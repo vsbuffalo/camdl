@@ -50,9 +50,14 @@ pub enum SimError {
     NumericalCollapse { kind: CollapseKind, t: f64 },
 
     /// A compartment count is below zero, for a reason in the model or its
-    /// configuration: an initial state that is negative, or an effect that
-    /// adds or transfers a negative amount or leaves a compartment negative.
-    /// [`NegativeCountCause`] says which. A *transition*
+    /// configuration ([`NegativeCountCause`]): an initial state that
+    /// evaluates negative at these parameters (`InitialState`) or that a
+    /// random initial law drew negative (`InitialStateDrawn`), or an effect
+    /// that adds or transfers a negative amount or leaves a compartment
+    /// negative. The two initial-state causes are handled differently:
+    /// the first rejects θ, and the second stops the run, because discarding
+    /// only the negative draws would condition the initial-state
+    /// distribution the model declares. A *transition*
     /// never produces one — a negative left by the transition stage is a
     /// simulator bug and is reported as [`SimError::SimulatorInvariant`].
     ///
@@ -67,20 +72,30 @@ pub enum SimError {
         cause: NegativeCountCause,
     },
 
-    /// The particle filter cannot return a finite log-likelihood at these
-    /// parameters. Detected at an observation-window boundary, in one of two
-    /// ways ([`PFDegenerateKind`]): the effective sample size has stayed at or
-    /// below `inference::degeneracy::ESS_FLOOR` for `ESS_COLLAPSE_WINDOWS`
-    /// consecutive windows, which a single-window dip at an epidemic peak
-    /// does not satisfy, or every particle has hit a per-particle-recoverable
-    /// error.
+    /// A particle-filter run degenerated and returned no likelihood estimate.
+    /// This describes one run of a finite swarm at these parameters. It does
+    /// not establish that `p(y | θ)` is zero: more particles or another seed
+    /// may return a finite estimate at the same θ.
     ///
-    /// The whole filter call fails, so this is not per-particle recoverable.
-    /// It is not `is_structural` either: at a *proposed* θ a degenerate filter
-    /// means the θ is uninformative, so the likelihood evaluator reports −∞
-    /// and the Metropolis–Hastings step rejects the proposal. At a chain's
-    /// initial θ the caller reports a `BadInit` diagnostic and skips the
-    /// chain.
+    /// Detected at an observation-window boundary, in one of two ways
+    /// ([`PFDegenerateKind`]):
+    ///
+    /// - `EssCollapsed`: the effective sample size has stayed at or below
+    ///   `inference::degeneracy::ESS_FLOOR` for `ESS_COLLAPSE_WINDOWS`
+    ///   consecutive windows. A run of windows is required because a
+    ///   single-window dip is ordinary at an epidemic peak.
+    /// - `AllParticlesDead`: every particle hit a per-particle-recoverable
+    ///   error. This is the limiting case of ESS collapse, reported
+    ///   separately because it is cheap to detect and its cause is a failure
+    ///   in propagation, where `EssCollapsed` is a failure of the weights.
+    ///
+    /// Handling: the whole filter call fails, so this is not per-particle
+    /// recoverable. It is not `is_structural` either. When a sampler
+    /// evaluates a *proposed* θ, the caller scores the failed run as −∞ and
+    /// the Metropolis–Hastings step rejects the proposal; that is the policy
+    /// for a failed estimate, and it is not a claim about the likelihood at
+    /// that θ. At a chain's initial θ the caller reports a `BadInit`
+    /// diagnostic and skips the chain.
     #[error("particle filter degeneracy ({kind:?}) at obs_window {obs_window}, elapsed {elapsed_s:.2}s")]
     PFDegenerate {
         kind: PFDegenerateKind,
@@ -89,17 +104,23 @@ pub enum SimError {
     },
 
     /// Propagating an observation window would push the particle filter's
-    /// cumulative particle-substep count past the fixed budget
-    /// `inference::degeneracy::ITER_BUDGET`. The count is
-    /// `n_particles · ceil((obs_time − t)/dt)` summed over windows, so the
-    /// limit trips identically on every machine and thread count, and a
-    /// fit's log-likelihood never depends on wall-clock time.
+    /// cumulative particle-substep count past
+    /// `inference::degeneracy::ITER_BUDGET`, a fixed limit on the compute one
+    /// filter call may spend. The limit is a resource policy and says nothing
+    /// about the likelihood at these parameters.
+    ///
+    /// The count is `n_particles · ceil((obs_time − t)/dt)` summed over
+    /// windows, a function of the configuration alone. A limit on elapsed
+    /// time would trip on a slow machine and not on a fast one, so the
+    /// log-likelihood a fit stores would depend on where it ran; a limit on
+    /// this count trips identically at any machine speed or thread count.
     ///
     /// The count depends only on `n_particles`, `dt` and the observation
     /// schedule, none of which vary across the chains or iterations of a
-    /// fit, so every chain trips it alike. It is therefore fatal: the remedy
-    /// is a larger `dt`, a shorter horizon or fewer particles, not another
-    /// chain.
+    /// fit, so a fit that trips the limit trips it in every chain. The error
+    /// is therefore handled as fatal: the remedy is a larger `dt`, a shorter
+    /// horizon or fewer particles, and moving on to another chain would not
+    /// help.
     #[error("particle filter compute budget exceeded at obs_window {obs_window}: \
              propagating this window needs {attempted_substeps} cumulative particle-substeps, \
              over the engine budget of {budget_substeps} (gh#147 M3.1: a deterministic \
@@ -112,28 +133,34 @@ pub enum SimError {
         budget_substeps: u64,
     },
 
-    /// A PGAS (particle Gibbs with ancestor sampling) chain's start has zero
-    /// posterior density and did not recover: the complete-data log-posterior
-    /// at `(θ₀, X₀)`, `log p(y, X₀ | θ₀) + log p(θ₀)`, is non-finite, and is
+    /// A PGAS (particle Gibbs with ancestor sampling) chain was refused at
+    /// its start: the complete-data log-posterior at the starting pair
+    /// `(θ₀, X₀)`, `log p(y, X₀ | θ₀) + log p(θ₀)`, is non-finite, and is
     /// still non-finite after the sampler's first complete Gibbs sweep.
     ///
-    /// Both halves of the test are needed. A `−∞` at `(θ₀, X₀)` is usually
-    /// the observation term, which is a property of the pair: `X₀` is one
-    /// stochastic reference draw, and the `X|θ,y` move routinely replaces it
-    /// with a trajectory that explains the data at the same `θ₀`. Refusing on
-    /// the initial value alone would refuse chains that recover.
+    /// The value belongs to the pair and does not show that `θ₀` has zero
+    /// posterior density. A `−∞` at `(θ₀, X₀)` is usually the observation
+    /// term: `X₀` is one stochastic reference draw, and the `X|θ,y` move
+    /// routinely replaces it with a trajectory that explains the data at the
+    /// same `θ₀`. Refusing on the initial value alone would refuse chains
+    /// that recover, so the chain is given one sweep.
     ///
-    /// Once a full sweep has failed, the chain cannot move: the `θ|X` step
-    /// scores each proposal against the current `X`, so with both at `−∞` the
-    /// Metropolis–Hastings ratio is NaN and rejects. Under NUTS,
-    /// `log p = −∞` gives `h0 = +∞`, so `(h_new − h0).abs() > delta_max`
-    /// flags every doubling divergent and the tree stops at depth 0. Every
-    /// later sweep retries the same failed `X`-move at the same `θ₀`, and an
-    /// unrefused chain of this kind contributes one repeated parameter vector
-    /// to the pooled posterior and to R̂.
+    /// A chain that is still at `−∞` after that sweep makes no progress in θ
+    /// while `X` stays where it is. The `θ|X` step scores each proposal
+    /// against the current `X`, so with both the current and the proposed
+    /// value at `−∞` the Metropolis–Hastings ratio is NaN and rejects. Under
+    /// NUTS, `log p = −∞` gives `h0 = +∞`, so
+    /// `(h_new − h0).abs() > delta_max` flags every doubling divergent and
+    /// the tree stops at depth 0. The `X|θ,y` move is stochastic, so a later
+    /// sweep could still find a finite trajectory: each later sweep is an
+    /// independent retry of the move that has just failed, at the same `θ₀`.
+    /// Refusing after one sweep is therefore a policy and not a proof that
+    /// the chain could never recover. Its reason is that a chain left to
+    /// retry contributes one repeated parameter vector to the pooled
+    /// posterior and to R̂ for as long as the retries fail.
     ///
-    /// Not `is_structural`: like `PFDegenerate` this is a property of the
-    /// chain's start, not of the model, and the fit's other chains run
+    /// Handling: not `is_structural`. Like `PFDegenerate` this concerns one
+    /// chain's start and not the model, and the fit's other chains run
     /// normally. The driver (`cli/src/fit/pgas.rs`) turns it into a `BadInit`
     /// diagnostic and skips the chain, and fails the fit only when every
     /// chain is refused.
@@ -443,8 +470,12 @@ impl InitFallback {
 impl std::fmt::Display for InitFallback {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            // The sentence is rendered from `attempts`, so it cannot disagree
-            // with the fields a tool parses.
+            // The sentence is rendered from `attempts`, so the line a modeller
+            // reads first cannot disagree with the fields a tool parses.
+            // `write_attempts` names the streams that scored `-inf` first,
+            // because they are what refused, and still lists the others, so
+            // that a stream not scheduled at this observation is shown as
+            // such and does not have to be inferred from its absence.
             InitFallback::SwarmCollapsed { obs_index, substep, attempts } => {
                 write!(
                     f,
@@ -467,23 +498,38 @@ impl std::fmt::Display for InitFallback {
 }
 
 impl SimError {
-    /// True when the inference layer absorbs this error for one particle:
-    /// the particle's log-likelihood becomes −∞, resampling removes it, and
-    /// the filter call continues.
+    /// Whether a particle filter may absorb this error for the one particle
+    /// that raised it. If so the filter marks the particle dead, gives it
+    /// log-weight −∞ at the next observation so that resampling removes it,
+    /// and continues the call (`inference::degeneracy::DeathMask`). Any
+    /// other error ends the filter call, and [`Self::is_structural`] says
+    /// what the caller of the filter then does.
     ///
-    /// The errors admitted are the ones a particle or a proposal reaches in
-    /// an extreme parameter region: a collapsed rate expression, a start
-    /// that is negative as a function of θ alone, a non-finite parameter,
-    /// and a table lookup out of range.
+    /// Without this class one particle's failure would end the call, the
+    /// caller would score the whole proposal −∞, and a sampler would be
+    /// biased against regions near a boundary, where an occasional particle
+    /// failure is expected.
+    ///
+    /// Admitted: a collapsed rate expression (`NumericalCollapse`), a
+    /// non-finite parameter (`NonFiniteParameter`), a table lookup out of
+    /// range (`TableLookup`), and a start that is negative as a function of
+    /// θ alone (`NegativeCount` with cause `InitialState`). These arise when
+    /// a particle or a proposal reaches an extreme region of state or
+    /// parameter space.
+    ///
+    /// Excluded on purpose: `NegativeCount` with cause `InitialStateDrawn`,
+    /// a negative start drawn from a random initial law. Killing only the
+    /// particles whose draw went negative would condition the fit on the
+    /// draw being feasible, which replaces the initial-state distribution
+    /// the model declares with a truncated one, so the run stops. Also
+    /// excluded are the effect causes of `NegativeCount`, which are errors
+    /// in the model's configuration.
     ///
     /// A `TableLookup` raised for a running particle has an index that
     /// depends on the state or the parameters, which a proposal can move out
     /// of range for one particle. A constant index out of range and a lookup
     /// with other than one index are refused by `ir::validate` when the
     /// model is loaded.
-    ///
-    /// Every other error fails the whole call, and [`Self::is_structural`]
-    /// says whether a fit then rejects θ or stops.
     pub fn is_per_particle_recoverable(&self) -> bool {
         matches!(
             self,
@@ -494,18 +540,28 @@ impl SimError {
         )
     }
 
-    /// True when the model or its configuration cannot run at any θ, so a
-    /// fit must stop. False when the error belongs to one θ or one chain:
-    /// the likelihood evaluator then reports −∞ and the Metropolis–Hastings
-    /// step rejects that θ.
+    /// What a caller that evaluates a likelihood at one parameter vector θ
+    /// must do with this error. `true`: stop and report it. `false`: the
+    /// caller may treat the evaluation as failed, score it −∞, and let the
+    /// Metropolis–Hastings step reject θ.
     ///
-    /// A structural failure reported as −∞ would let a model that cannot run
-    /// return a degenerate posterior with exit status 0.
+    /// The −∞ is a handling convention. It records that the evaluation
+    /// failed at this θ, and does not assert that the likelihood there is
+    /// zero: a degenerate particle filter, for one, is a failed estimate.
+    ///
+    /// An error is classed `true` when continuing would produce a result
+    /// from a run that is wrong or cannot mean what it appears to: an error
+    /// in the model or its configuration, a broken simulator guarantee, a
+    /// negative start drawn from a random initial law, or the compute
+    /// budget. The class is defined by that consequence and not by where the
+    /// error arises; some of these errors need not arise at every θ. Scored
+    /// as −∞ they would be rejected one proposal at a time, and the fit
+    /// would return a degenerate posterior with exit status 0.
     ///
     /// [`Self::is_per_particle_recoverable`] asks a different question,
     /// whether one filter call can absorb the error by killing a particle.
-    /// `PFDegenerate` is false for both: the call fails, and at a *proposed*
-    /// θ that means the filter run is uninformative. At a chain's initial θ,
+    /// `PFDegenerate` is false for both: the filter call fails, and the
+    /// caller evaluating a *proposed* θ rejects it. At a chain's initial θ,
     /// `PFDegenerate` and `NonFiniteChainStart` become a `BadInit` skip, in
     /// the CLI's init guard and the PGAS driver respectively.
     ///
@@ -556,8 +612,8 @@ impl SimError {
             // A coarse ODE step overshooting below zero depends on θ.
             | SimError::OdeStepNegative { .. }
             | SimError::PFDegenerate { .. }
-            // A start with zero posterior density is a property of one
-            // chain's starting point, so the driver skips that chain.
+            // A refused start concerns one chain's starting pair `(θ₀, X₀)`
+            // and not the model, so the driver skips that chain.
             | SimError::NonFiniteChainStart { .. } => false,
         }
     }
