@@ -474,9 +474,11 @@ pub fn run_method(
                 // ODE-MH init-eval guard: no PF, so the PFDegenerate skip arm
                 // does not apply. Evaluate the
                 // deterministic loglik once at the chain's start; a structural
-                // error aborts the whole fit (as PMMH's structural arm does),
-                // and any other outcome (Ok, including −∞, or a non-structural
-                // error) proceeds to sampling.
+                // error aborts the whole fit (as PMMH's structural arm does).
+                // Any other outcome proceeds, since MH's
+                // accept/reject handles an uninformative init: a start that
+                // scores −∞ and a start whose evaluation stops with an error
+                // that depends on the parameter values each get a warning.
                 let obs_model = ode_obs_model.as_ref()
                     .expect("ode_obs_model built on the is_ode_mh path");
                 match sim::inference::compute_ode_loglik(
@@ -514,9 +516,22 @@ pub fn run_method(
                             ChainIndex(chain_id),
                             w = crate::out::paint::stderr().paint("warning", Style::Warn)));
                     }
-                    _ => {
-                        // Ok(finite) or a recoverable Err (ruled-out θ) — MH
-                        // proceeds via the standard accept/reject path.
+                    Err(e) => {
+                        // An error that depends on the parameter values: the
+                        // chain's evaluator scores this start −∞ (`eval_loglik`
+                        // below), so the chain starts as it does from a start
+                        // the data rule out. Say why the start has no value.
+                        out.say(format_args!(
+                            "  {w}: chain {}: the log-likelihood could not be evaluated at its start \
+                             ({}): {}. The chain starts from -inf and moves only if a proposal \
+                             reaches values where the evaluation runs.",
+                            ChainIndex(chain_id),
+                            start_values(&config.estimated_params, &chain_starts[chain_id]), e,
+                            w = crate::out::paint::stderr().paint("warning", Style::Warn)));
+                    }
+                    Ok(_) => {
+                        // A finite start: MH proceeds via the standard
+                        // accept/reject path.
                     }
                 }
             } else if resume_states[chain_id].is_none() {
@@ -606,16 +621,23 @@ pub fn run_method(
                         // is already loud on stderr above.
                         return Ok(None);
                     }
-                    Err(other) => {
-                        // Non-degeneracy structural error — surface as
-                        // a hard failure rather than a skip. These are
-                        // config bugs (UnknownCompartment, etc.) that
-                        // every chain would hit, so abort the whole fit
-                        // (a structural error must not be hidden as a
-                        // ruled-out θ). `try_run_chains` stops dispatching.
+                    Err(other) if other.is_structural() => {
+                        // The model or its configuration cannot run
+                        // (`SimError::is_structural`): every chain would hit
+                        // it, so abort the whole fit (a structural error
+                        // must not be hidden as a ruled-out θ).
+                        // `try_run_chains` stops dispatching.
                         return Err(format!(
                             "chain {} init-eval failed with structural error: {}",
                             ChainIndex(chain_id), other));
+                    }
+                    Err(other) => {
+                        // Any other error was raised at this start's values.
+                        // It ends the fit too, reported with the start.
+                        return Err(format!(
+                            "chain {} init-eval failed at its start ({}): {}",
+                            ChainIndex(chain_id),
+                            start_values(&config.estimated_params, &start_vec), other));
                     }
                     Ok(_) => {
                         // Finite (or even -inf-but-not-degenerate)
@@ -1343,6 +1365,12 @@ pub(crate) fn completion_line(method_name: &str, is_ode_mh: bool, cost: &Samplin
     let what = if is_ode_mh { "ODE likelihood evaluations" } else { "PF evaluations" };
     format!("{method_name} complete in {:.1}s ({} {what}, {:.1}ms/eval)",
         cost.sampling_seconds, cost.evaluations, cost.ms_per_evaluation)
+}
+
+/// The estimated parameters' values in the full parameter vector `start`, as
+/// `name=value, …`, for a message about a chain's start.
+fn start_values(specs: &[EstimatedParam], start: &[f64]) -> String {
+    specs.iter().map(|spec| format!("{}={}", spec.name, start[spec.index])).collect::<Vec<_>>().join(", ")
 }
 
 /// `Err` naming every estimated parameter whose prior log-density is not

@@ -1758,6 +1758,15 @@ fn run_profile(
         // start produced (the cooling end state for IF2, the completion flag
         // for both), written to the point's `[diagnostics]` block.
         let mut diag = crate::profile_diagnostics::PerStartDiagnostics::default();
+        // A point a structural error stopped was not scored: it is failed
+        // with that error, and the profile ends with no table.
+        let fail_point = |run: store::Run<crate::profile_store::ProfilePoint>, reason: String| {
+            let _ = run.fail("evaluating", &reason);
+            point_failures.lock().unwrap_or_else(|e| e.into_inner())
+                .push(format!("profile grid point {grid_idx} (start {start_idx}): {reason}"));
+        };
+        // The error a stage stopped with, when the point is stored at -inf.
+        let mut cause: Option<NonFiniteCause> = None;
         let (final_loglik, mle_params): (f64, Vec<f64>) = match profile_algo {
             ProfileAlgo::If2 => {
                 let config = profile_if2_config(
@@ -1809,10 +1818,21 @@ fn run_profile(
                         // ChaCha8 (StatefulRng) produces uncorrelated
                         // sequences for seeds 1 apart.
                         let clean_seed = job_seed.wrapping_add(1);
-                        let true_ll = sim::inference::bootstrap_filter(
+                        let true_ll = match sim::inference::bootstrap_filter(
                             &*process, &*obs_model_obj, &r.mle, &smc_config, clean_seed,
-                        ).map(|res| res.log_likelihood)
-                          .unwrap_or(f64::NEG_INFINITY);
+                        ) {
+                            Ok(res) => res.log_likelihood,
+                            Err(e) => match point_error(PointStage::EstimateEvaluation, e) {
+                                Ok(stopped) => {
+                                    cause = Some(stopped);
+                                    f64::NEG_INFINITY
+                                }
+                                Err(reason) => {
+                                    fail_point(run, reason);
+                                    return;
+                                }
+                            },
+                        };
                         // Trace = per-iteration `if2_perturbed_loglik`.
                         // `IF2IterResult::loglik` is NaN here: the
                         // unperturbed re-evaluation above runs once, at the
@@ -1836,12 +1856,20 @@ fn run_profile(
                         diag.loglik_trace = trace;
                         (true_ll, r.mle)
                     }
-                    Err(_) => {
-                        // diag.completed stays false; iterations_used /
-                        // cooling_final / loglik_trace stay at defaults,
-                        // and the start is stored with `final_loglik = -inf`.
-                        (f64::NEG_INFINITY, params.clone())
-                    }
+                    Err(e) => match point_error(PointStage::If2Run, e) {
+                        Ok(stopped) => {
+                            // diag.completed stays false; iterations_used /
+                            // cooling_final / loglik_trace stay at defaults,
+                            // and the start is stored with
+                            // `final_loglik = -inf`.
+                            cause = Some(stopped);
+                            (f64::NEG_INFINITY, params.clone())
+                        }
+                        Err(reason) => {
+                            fail_point(run, reason);
+                            return;
+                        }
+                    },
                 }
             }
             ProfileAlgo::Nlopt(nlopt_algo) => {
@@ -1890,10 +1918,7 @@ fn run_profile(
                         (r.loglik, mle)
                     }
                     Err(e) => {
-                        out.say(format_args!(
-                            "warning: nlopt optimize_cell failed at grid {}/start {}: {}",
-                            grid_idx, start_idx, e
-                        ));
+                        cause = Some(NonFiniteCause { stage: PointStage::Optimizer, error: e, filter_refusal: false });
                         (f64::NEG_INFINITY, params.clone())
                     }
                 }
@@ -1917,18 +1942,29 @@ fn run_profile(
         // -inf`, and every reader of it (the table, the curve) then has
         // nothing to plot for this grid point. Say so on stderr: a dropped
         // grid point is a result the user must see, not a gap to infer. The
-        // usual cause is a particle filter too small to score a θ far from
-        // the optimum (the swarm dies and the estimate is −inf);
-        // `--particles` is the lever.
+        // warning ends with the error a stage stopped with, when one did.
+        // More particles are advised only where they can help: for a filter
+        // refusal, and for an IF2 estimate the filter ran at and scored −inf.
         if !final_loglik.is_finite() {
+            let why = match (&cause, profile_algo) {
+                (Some(stopped), _) if stopped.filter_refusal => format!(
+                    "Its {} stopped with: {}. More `--particles` help when the filter lost its \
+                     particles by chance, and not when the data rule these values out.",
+                    stopped.stage.phrase(), stopped.error),
+                (Some(stopped), _) => format!("Its {} stopped with: {}.", stopped.stage.phrase(), stopped.error),
+                (None, ProfileAlgo::If2) =>
+                    "The filter ran at the IF2 estimate and scored it -inf. This is usually a \
+                     particle filter too small to score a θ this far from the optimum; re-run \
+                     with more `--particles`.".to_string(),
+                (None, ProfileAlgo::Nlopt(_)) =>
+                    "The optimizer returned no finite log-likelihood from this start.".to_string(),
+            };
             out.say(format_args!(
                 "warning: profile grid point {} (start {}) produced a non-finite \
                  log-likelihood ({}); it is stored with no value and the \
                  start counts as not completed in the profile table (a cell with no \
-                 completed start is a row of NaN). This is usually a \
-                 particle filter too small to score a θ this far from the optimum — \
-                 re-run with more `--particles`.",
-                grid_idx, start_idx, final_loglik,
+                 completed start is a row of NaN). {}",
+                grid_idx, start_idx, final_loglik, why,
             ));
         }
         let algorithm_payload = match profile_algo {
@@ -1949,6 +1985,10 @@ fn run_profile(
             "n_chains": 1,
             "algorithm": algorithm_payload,
             "best_loglik": if final_loglik.is_finite() { Some(final_loglik) } else { None },
+            // The error a stage stopped with, for a point stored at -inf
+            // because of one; null otherwise.
+            "non_finite_cause": cause.as_ref().map(|stopped| serde_json::json!({
+                "stage": stopped.stage.phrase(), "error": stopped.error })),
             // The class of the profiled loglik follows the profile method
             // (`if2` or `ode_marginal`): a marginal likelihood, never PGAS's
             // joint.
@@ -2175,6 +2215,64 @@ fn render_mle_toml(
     body.push_str("\n[diagnostics]\n");
     body.push_str(&diag.to_toml_fragment());
     body
+}
+
+/// The stage of a profile point's computation an error came from.
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PointStage {
+    /// The IF2 run that estimates the parameters the cell does not hold.
+    If2Run,
+    /// The particle filter that scores the IF2 run's estimate.
+    EstimateEvaluation,
+    /// The nl-* optimizer.
+    Optimizer,
+}
+
+impl PointStage {
+    /// The stage as messages and `provenance.json` name it.
+    fn phrase(self) -> &'static str {
+        match self {
+            PointStage::If2Run => "IF2 run",
+            PointStage::EstimateEvaluation => "evaluation of the IF2 estimate",
+            PointStage::Optimizer => "optimizer",
+        }
+    }
+}
+
+/// The error a stage of a profile point's computation stopped with, for a
+/// point stored with a log-likelihood of -inf because of it. It is stored in
+/// the point's `provenance.json` and shown in the warning, so that a filter
+/// that lost its particles can be told from, for example, a negative rate.
+#[derive(Clone, Debug, PartialEq)]
+struct NonFiniteCause {
+    stage: PointStage,
+    /// The error as a stored `pfilter` result holds one
+    /// (`pfilter::failure_text`): a filter refusal without the elapsed
+    /// wall-clock time it carries, so the stored text follows from the
+    /// point's identity. An nl-* cell's is the optimizer's own message.
+    error: String,
+    /// Whether the error is the filter refusing the swarm
+    /// (`SimError::PFDegenerate`), the one error more particles can repair.
+    filter_refusal: bool,
+}
+
+/// Sorts an error a stage of a profile point's computation returned, by
+/// `SimError::is_structural`.
+///
+/// A structural error (the model or its configuration cannot run, the
+/// simulator broke an invariant, or the compute budget was exceeded) is `Err`
+/// with the sentence the point is failed with. The point was not scored, so
+/// it has no log-likelihood, and storing -inf for it would draw a profile
+/// from a configuration error.
+///
+/// Any other error depends on the parameter values. It is the cause the
+/// point's -inf is stored with.
+fn point_error(stage: PointStage, e: sim::error::SimError) -> Result<NonFiniteCause, String> {
+    if e.is_structural() {
+        return Err(format!("the {}: {e}", stage.phrase()));
+    }
+    let filter_refusal = matches!(e, sim::error::SimError::PFDegenerate { .. });
+    Ok(NonFiniteCause { stage, error: crate::pfilter::failure_text(&e), filter_refusal })
 }
 
 
@@ -2408,6 +2506,40 @@ mod tests {
              [focal]\nR0 = 25\n\n\
              [mle]\nbeta = 0.42\n\n\
              [diagnostics]\ncompleted = false\n",
+        );
+    }
+
+    /// gh#1374. An error `SimError::is_structural` classes as structural
+    /// fails the point, with the stage and the error's own message. Any other
+    /// is the cause a point is stored at -inf with: a filter refusal without
+    /// its elapsed time, and marked as the error more particles can repair.
+    #[test]
+    fn point_error_fails_the_point_on_a_structural_error_and_keeps_any_other_as_the_cause() {
+        use sim::error::{PFDegenerateKind, SimError};
+        let budget = SimError::PFIterationBudget { obs_window: 5, attempted_substeps: 12, budget_substeps: 10 };
+        let reason = point_error(PointStage::EstimateEvaluation, budget).unwrap_err();
+        assert!(reason.starts_with("the evaluation of the IF2 estimate: particle filter compute budget exceeded at obs_window 5"),
+            "{reason}");
+        let invariant = SimError::SimulatorInvariant { what: "x".into(), t: 1.0 };
+        assert!(point_error(PointStage::If2Run, invariant).unwrap_err().starts_with("the IF2 run: "));
+
+        let rate = SimError::NegativePropensity { transition: "infection".into(), value: -2.0, t: 0.0 };
+        assert_eq!(
+            point_error(PointStage::If2Run, rate),
+            Ok(NonFiniteCause {
+                stage: PointStage::If2Run,
+                error: r#"NegativePropensity { transition: "infection", value: -2.0, t: 0.0 }"#.into(),
+                filter_refusal: false,
+            }),
+        );
+        let refusal = SimError::PFDegenerate { kind: PFDegenerateKind::AllParticlesDead, obs_window: 3, elapsed_s: 1.5 };
+        assert_eq!(
+            point_error(PointStage::EstimateEvaluation, refusal),
+            Ok(NonFiniteCause {
+                stage: PointStage::EstimateEvaluation,
+                error: "particle filter degeneracy (AllParticlesDead) at obs_window 3".into(),
+                filter_refusal: true,
+            }),
         );
     }
 

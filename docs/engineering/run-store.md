@@ -590,18 +590,21 @@ second test, `a_budget_below_one_pass_is_refused_and_stores_nothing`, runs it at
 399 and requires a failed run with no result file (`input_fixtures.rs:116`,
 `pfilter_store/tests.rs:756`).
 
-In `profile` the cap is `identity`. A profile point is an IF2 fit at one value
-of the focal parameter, and an IF2 cell that hits the cap does not end the
-command: the point is stored as completed, with a log-likelihood of `-inf`
-(`profile.rs:1814`). The cap therefore changes what a stored point holds, and
-two requests that differ in it must not share a point. The two commands declare
-the flag in separate structs, `PfilterCore` and `ProfileCore`, for this reason
-(`args/mod.rs:254`, `:330`).
+In `profile` the cap is declared `identity`: it is one of a point's method
+settings (`profile_store::CellSettings::If2`), so two requests that differ in it
+do not share a point. A profile point is an IF2 fit at one value of the focal
+parameter. A cell that hits the cap is failed with the budget error, as it is
+for every error `SimError::is_structural` classes as structural
+(`profile::point_error`), and the profile writes no table. A cell that stays
+under the cap computes the same point whatever the cap was. The cap therefore
+does in `profile` what makes it `execution` in `pfilter`; whether to reclassify
+it there is gh#1383. The two commands declare the flag in separate structs,
+`PfilterCore` and `ProfileCore` (`args/mod.rs:254`, `:330`).
 
-`pfilter --save-final-state` is `identity` for a similar reason. Under a fit
-configuration's `holdout_after`, it binds only the training rows, which changes
-the log-likelihood, and the identity records how many rows each stream bound
-(`PfilterConfig::training_rows`).
+`pfilter --save-final-state` is `identity` because it changes what is stored.
+Under a fit configuration's `holdout_after`, it binds only the training rows,
+which changes the log-likelihood, and the identity records how many rows each
+stream bound (`PfilterConfig::training_rows`).
 
 ### How the derive splits arguments
 
@@ -1930,11 +1933,15 @@ profile_point/<model>-…/<focal>-…/<method>-…/seed_<n>-start_<i>-…/
 no by-products. The profile table is the rendering `ProfileTableRendering`
 (`profile_store.rs:549`) of the points the invocation lists.
 
-A point whose log-likelihood is not finite, including an IF2 cell that hit the
-substep budget, is a completed result whose `mle.toml` holds
-`final_loglik = -inf`. A point that cannot be computed at all, because a forcing
-would be evaluated outside its range or the model fails to compile for the
-point, is failed with that reason (`profile.rs:1661`, `:1675`).
+A point whose log-likelihood is not finite is a completed result whose
+`mle.toml` holds `final_loglik = -inf`. When an error that depends on the
+parameter values stopped the IF2 run, the evaluation of its estimate or the
+optimizer, the point's `provenance.json` holds the stage and the error's text as
+`non_finite_cause`. A point that cannot be computed at all is failed with the
+reason: a forcing would be evaluated outside its range, the model fails to
+compile for the point, or a stage stopped with an error
+`SimError::is_structural` classes as structural, such as the substep budget
+(`profile::point_error`).
 
 ## Adding an artifact kind or a command
 

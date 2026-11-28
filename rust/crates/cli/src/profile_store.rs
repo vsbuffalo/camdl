@@ -21,6 +21,8 @@
 //! A point whose log-likelihood is not finite (the optimizer or the filter
 //! failed at those values) is a completed result whose `mle.toml` holds
 //! `final_loglik = -inf`: the failure is determined by the point's identity.
+//! A point a structural error stopped (`SimError::is_structural`) was not
+//! scored and is failed with that error.
 //!
 //! ```text
 //! <build>/profile_point/<model>-…/<focal>-…/<method>-…/seed_<n>-start_<i>-…/

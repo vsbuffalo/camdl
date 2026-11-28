@@ -1529,7 +1529,7 @@ fn refuses_the_run(e: &sim::SimError) -> bool {
 /// A filter error as a stored result holds it: the text depends only on the
 /// run's identity, so a degeneracy error leaves out the wall-clock time it
 /// carries.
-fn failure_text(e: &sim::SimError) -> String {
+pub(crate) fn failure_text(e: &sim::SimError) -> String {
     match e {
         sim::SimError::PFDegenerate { kind, obs_window, .. } =>
             format!("particle filter degeneracy ({kind:?}) at obs_window {obs_window}"),
