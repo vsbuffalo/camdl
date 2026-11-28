@@ -16,3 +16,4 @@ pub mod interval;
 pub mod num;
 pub mod preflight;
 pub mod trace;
+pub mod weighted;
