@@ -46,14 +46,15 @@ and specification disagree and the comment was left alone).
    reachable only for a model that skipped validation. Fix: a separate variant
    for the arity error, or an `unreachable` with the validator named.
 
-6. **Unused: `SimError::AbsorbingState` is never raised.** No code outside tests
-   constructs it: a search of `rust/crates` finds the definition, the two
-   classification predicates, their tests, and one message test in
-   `cli/src/util.rs`. Both predicates classify an error the simulator does not
-   produce. Fix: delete the variant, or find the Gillespie condition it was
-   meant for and raise it.
+6. **Unused (read): three more `SimError` variants are never raised.**
+   `WrongArgCount` and `UnknownOp` appear nowhere in `rust/crates` outside
+   `error.rs`. `DivisionByZero` appears only in a test list and a comment in
+   `inference/pgas.rs`; a division by zero in a rate is reported as
+   `NumericalCollapse { kind: DivByZero }`. `is_structural` classifies all
+   three. Fix: delete them. (`AbsorbingState`, found the same way, was removed
+   in its own commit.)
 
-Entries 7 to 22 were found by a subagent reading the named file. "Read" means
+Entries 7 onward were found by a subagent reading the named file. "Read" means
 the session lead also read the code that shows it; the rest were verified by the
 subagent only. None has been run.
 
@@ -135,6 +136,148 @@ subagent only. None has been run.
     the first `counts.len()` entries of a thread-local buffer, so entries past
     that keep values from an earlier, longer call.
 
+The rate evaluators (`propensity.rs`, `resolved_expr.rs`, `flat_eval.rs`) and
+`rng.rs`:
+
+23. **Mismatch: three evaluators hold the same operator rules, and one pair is
+    untested.** `eval_expr` (string-keyed), `eval_resolved` and `flat_eval` each
+    implement the binary and unary operators. A byte-identity test compares the
+    flat and resolved evaluators. Nothing compares `eval_expr` with
+    `eval_resolved`, and the subagent found three differences: a sum over
+    compartments starts at `+0.0` in one and `-0.0` in the other; a sum over
+    integer and real compartments is folded once in one and in two parts in the
+    other; `Projected` and `ObsColumnRef` are an error in one and `0.0` in the
+    other. A comment in `propensity.rs` says the unresolved path "returns the
+    same value as the default path"; it was left as it is. Fix: a differential
+    test, or one shared operator kernel.
+
+24. **Mismatch: the default evaluator does not count degenerate operations.**
+    `eval_expr` and `eval_resolved` increment the `eval_stats` counters for a
+    division by zero, a non-finite power and a non-finite unary result.
+    `flat_eval`, the default path, does not. `refuse_propensity` then reports
+    every non-finite rate as `CollapseKind::DivByZero`, with a comment that the
+    counter holds the specific kind. On the default path nothing records it.
+    Fix: carry the kind out of the evaluator.
+
+25. **Wildcard arm:** `references_state` in `resolved_expr.rs` ends in
+    `_ => false`; its sibling `first_real_state_read` matches every variant.
+
+26. **State held in a thread-local:** an out-of-range table lookup is recorded
+    in `LAST_TABLE_OOB` because `eval_resolved` returns `f64`. Paths that never
+    read the record (observation likelihood, gradients) leave it set. It is
+    cleared before each rate evaluation, which is what makes that harmless.
+
+27. **Non-determinism in an error:** `NonFiniteParameter` names the first
+    non-finite parameter found by iterating a `HashMap`, so with several the one
+    named varies between processes. Fix: iterate in index order.
+
+28. **Undecided: a discontinuity in the overdispersion guard (suspected).**
+    `gamma_multiplier` and `neg_binomial` return no noise when
+    `shape = dt/σ² < 1e-6`. Just above that threshold the multiplier is near
+    zero with rare large values; at the threshold it is exactly 1. The comment
+    calls the limit "smooth" and "physically correct" and was left alone.
+
+29. **Undecided: the large-`n` fence of the BTRS binomial sampler covers one of
+    three exactness conditions (suspected).** A test comment reports that the
+    sampler's probabilities stop being proportional to the binomial's from about
+    `n = 4.6e8`, while `BTRS_MAX_N = 1e12` is derived from the domination
+    condition alone. Open as gh#802.
+
+30. **Message:** a `debug_assert!` in `eval_deriv_entry` names work phases
+    ("coeff_guard/P4 for rate, P5 for obs/σ²").
+
+The ODE and Gillespie backends and the gradient preflight:
+
+31. **Message (verified by subagent): a refusal with runs of embedded spaces.**
+    The grouped-count-transfer message in `gradient_capability.rs` is one source
+    line broken without `\` continuations, so the printed text contains about 29
+    spaces at each of four places.
+
+32. **Message:** about a dozen refusal strings in `gradient_capability.rs` and
+    `ode.rs` carry "(gh#275 §1c)", "§1d", "§1g", "§1h" or "ir/VERSION 0.45".
+
+33. **Unreachable branch:** the real-compartment initial-condition branch in
+    `gradient_capability.rs` cannot run, because any real compartment is refused
+    earlier in the same preflight.
+
+34. **Duplicated refusals:** `integrate_obs_sensitivity` repeats the rk45 and
+    runtime-`dt` refusals of `preflight_gradient_ode` with near-identical text,
+    and the coarse-burn-in refusal of `events {}` is copied from `run_ode`
+    without its `balance {}` half.
+
+35. **Undecided: the ODE backend's `balance {}` refusal (suspected).** Its
+    message says balance "is applied every substep", which describes
+    chain-binomial; the ODE backend has no balance code and the capability check
+    refuses such a model first.
+
+36. **Illegal state: `OptStatus`.** `MaxTimeReached` cannot occur because no
+    time limit is ever set, and `Converged(SuccessState)` can hold two success
+    states that are mapped away before it is built.
+
+37. **Wildcard arms:** two of the four hand-written expression walks in
+    `gradient_capability.rs` end in `_ => false`.
+
+38. **Undecided: two policies for a negative excursion.** The adaptive
+    integrator sets a negative compartment to zero after an accepted step; the
+    fixed-step integrator refuses the step because setting it to zero adds
+    people. The comment names the difference. The argument for refusing applies
+    to both.
+
+39. **Duplicated code:** Gillespie's two effect-and-record closures are verbatim
+    copies.
+
+The inference support modules:
+
+40. **A trait nothing requires: `DensityProcess`.** One type implements it and
+    no function is generic over it; `run_pgas` takes `&CompiledModel`. Three doc
+    comments say PGAS requires it at compile time and were left alone. Fix:
+    delete the trait or make PGAS generic over it.
+
+41. **Mismatch: `mcmc_ess` pairs autocorrelations differently from its doc.**
+    The doc calls it "the canonical variant used by Stan" with pairs
+    `ρ_{2j} + ρ_{2j+1}`. The code pairs `(ρ₁+ρ₂), (ρ₃+ρ₄), …`. The value feeds
+    the per-chain effective sample size. Fix: decide the pairing and test it
+    against the `posterior` R package.
+
+42. **Wildcard arm:** `DiagnosticKind::severity` ends in a wildcard, so a new
+    diagnostic is a warning by default; `merge_key` matches every variant.
+
+43. **Message:** the `ConvergenceIncomplete` text hard-codes "Â > 1.1" and the
+    variant does not carry the threshold the gate used. The `ChainFrozen` hint
+    carries "gh#1032" and run measurements, as does `PathRenewalCoalesced`.
+
+44. **Unused:** `LOG_PROB_FLOOR` has no users; `let _ = delta2_i;` in `pmmh.rs`
+    computes a value nothing reads; `ParticleState::clamp_nonneg` is suspected
+    unused.
+
+45. **Compatibility shims, which the alpha policy forbids:** `#[serde(default)]`
+    on `AdaptiveProposal.log_scale`; optional `band_lo`, `band_hi` and
+    `chain_id` on `AcceptanceRateUnhealthy` with a stored-message rendering
+    path; the recompute in `restore_z_values` for a state with no names.
+
+46. **Undecided: IF2 does not absorb a particle's failure (suspected).** The
+    bootstrap filter and the PGAS initialization pass kill one particle on a
+    recoverable error. IF2's inner filter propagates it and ends the evaluation.
+
+`cli/src/fit` and `cli/src/pfilter.rs`, read while tracing error handling:
+
+47. **(read) An error of any class becomes −∞ at one site.** `runner.rs`, in the
+    evaluation of the starting log-likelihood, ends
+    `run_quick_pfilter(..).unwrap_or(f64::NEG_INFINITY)`. `run_quick_pfilter`
+    returns `Err` only for an error `is_structural` classes as "stop", so this
+    is the one caller that discards exactly the errors the classification exists
+    to surface.
+
+48. **(read) The standalone filter stores every error but one as a result.**
+    `pfilter.rs` has its own classifier, `refuses_the_run`, which is true only
+    for `PFIterationBudget`. Any other error, `SimulatorInvariant` included, is
+    stored as a failed result or a `−∞` replicate.
+
+49. **(read) `PFDegenerate.elapsed_s` is excluded by hand at four sites.** Entry
+    4, confirmed: `fit/pmmh.rs` (twice), `fit/runner.rs` and `pfilter.rs` each
+    rebuild the error's text without the field, each with a comment that stored
+    bytes must not depend on execution. The `Display` text includes it.
+
 ## Architectural findings in `SimError`
 
 These are larger than a fix-it entry. Each is a place where a comment in
@@ -201,38 +344,93 @@ differently: `is_structural` is a `match` with no wildcard arm, so a new variant
 must be classified, while `is_per_particle_recoverable` is a `matches!`, so a
 new variant is "not recoverable" without anyone deciding so.
 
-A representation in which the fourth row cannot be written:
-
-```rust
-pub enum Handling {
-    /// The filter kills the particle that raised it and continues.
-    KillParticle,
-    /// The evaluation at this θ failed; a sampler scores −∞ and rejects.
-    RejectEvaluation,
-    /// The run stops and reports the error.
-    Stop,
-}
-impl SimError {
-    pub fn handling(&self) -> Handling { match self { /* no wildcard arm */ } }
-}
-```
-
 The call sites are `DeathMask::classify`, which asks whether to kill the
 particle, and seven that ask whether to stop: three in `cli/src/fit/pmmh.rs`,
 one each in `fit/runner.rs` and `fit/dt_check.rs`, and two in
-`inference/pgas.rs`, a high-risk file. The drift-guard test is then deleted. No
-error changes class.
+`inference/pgas.rs`, a high-risk file.
 
-### Errors from three levels share one type
+A single method `handling() -> { KillParticle, RejectEvaluation, Stop }` would
+remove the fourth row. It would also be wrong, for the reason in the next
+section: what a caller does with a failure depends on the caller.
 
-`SimError` holds errors raised while evaluating a rate or stepping one particle
-(`NumericalCollapse`, `NegativeCount`), errors raised by a whole filter call
-(`PFDegenerate`, `PFIterationBudget`), and one raised by a sampler about a chain
-(`NonFiniteChainStart`). Both predicates accept all of them, so
-`is_per_particle_recoverable` answers for a chain-level error that no particle
-can raise. The handling of `PFDegenerate` and `NonFiniteChainStart` at a chain's
-start, a `BadInit` skip, is a fourth class that neither predicate expresses:
-callers match on the two variants by name (`cli/src/fit/pmmh.rs:532` and `:563`,
-`fit/runner.rs:969`, `fit/pgas.rs:1058`). This is an observation with no
-proposed representation yet. The `Handling` enum above could carry a `SkipChain`
-class, or the levels could be separate types.
+### The failure, its scope and the caller's policy are three things
+
+The two predicates return a disposition ("kill the particle", "stop the run"). A
+disposition is a property of the failure and the caller together. One failure, a
+degenerate particle filter (`SimError::PFDegenerate`), is handled five ways
+today:
+
+| Where the filter was called                                                    | What the caller does                                |
+| ------------------------------------------------------------------------------ | --------------------------------------------------- |
+| a proposed θ in PMMH (`fit/pmmh.rs:688`), a noise replicate, a step-check rung | scores −∞; the proposal is rejected                 |
+| a chain's starting θ (`fit/pmmh.rs:528`, `fit/runner.rs:964`)                  | draws another start, up to 10; then skips the chain |
+| the likelihood reported at the estimate (`fit/mod.rs:905`)                     | abandons the method                                 |
+| one posterior draw of a one-step prediction (`fit/predict.rs:5244`)            | skips the draw and counts it                        |
+| the standalone `pfilter` command (`pfilter.rs:1047`, `:1083`)                  | stores the failure as the run's result              |
+
+Three callers get this by matching `PFDegenerate` by name, because
+`is_structural` cannot express their answer. The standalone command has a third
+hand-written classifier, `refuses_the_run`. One caller discards every class with
+`unwrap_or` (entry 47). The classification is therefore already spread over the
+predicates and seven call sites, and the predicates' names describe the policy
+of one caller, the proposal evaluator.
+
+What belongs to the failure alone, whoever called:
+
+- **What kind of thing went wrong.** Reading every variant, there are five
+  kinds. A defect: the model, its configuration or the simulator is wrong
+  (`Validation`, the `Unknown*` errors, `ConfigMismatch`, `SimulatorInvariant`,
+  the drawn-initial-state and effect causes of `NegativeCount`). A resource
+  limit (`PFIterationBudget`). The model could not be evaluated at one state
+  (`NumericalCollapse`, `NonFiniteParameter`, `TableLookup`, the θ-only cause of
+  `NegativeCount`). The model could not be run at one θ (`NegativePropensity`,
+  `OdeStepNegative`). A Monte Carlo computation did not produce its result
+  (`PFDegenerate`, `NonFiniteChainStart`).
+- **The scope it arose in**: one particle's step, one filter call, one chain.
+  The variant already determines this, and so does the function that returned
+  the error.
+
+The smallest representation that fits these facts keeps one error type and one
+classifier, and moves each policy to the caller that owns it:
+
+```rust
+/// What went wrong, independent of who called.
+pub enum FailureKind {
+    Defect,
+    ResourceLimit,
+    UndefinedAtState,
+    UndefinedAtTheta,
+    NoEstimate,
+}
+impl SimError {
+    pub fn kind(&self) -> FailureKind { match self { /* no wildcard arm */ } }
+}
+
+// each caller states its own policy, with no wildcard arm:
+// the particle loop
+match e.kind() { UndefinedAtState => kill, _ => propagate }
+// a proposal evaluation
+match e.kind() { Defect | ResourceLimit => stop, _ => score −∞ }
+// a chain start
+match e.kind() { Defect | ResourceLimit => stop, NoEstimate => redraw or skip, _ => score −∞ }
+// the standalone filter
+match e.kind() { ResourceLimit => refuse the run, _ => store the failure }
+```
+
+What this removes: the combination "recoverable and structural" cannot be
+written, since a failure has one kind; the drift-guard test is deleted; a new
+`SimError` variant does not compile until it has a kind, and a new kind does not
+compile until every caller has a policy for it; the five matches on
+`PFDegenerate` by name and `refuses_the_run` become policies over the kind. It
+adds one enum of five unit variants and no new error types. No error changes its
+handling anywhere, except where a caller's policy is found to be wrong (entries
+47 and 48 are candidates).
+
+Two questions the later proposal must settle. First, `NonFiniteChainStart` is
+returned only by `run_pgas`, and only the PGAS driver can receive it, yet every
+other caller would still have to classify it. Returning it from `run_pgas` in
+that function's own error type would remove it from `SimError`; that is one
+targeted split and not a hierarchy of error types. Second, whether
+`UndefinedAtState` and `UndefinedAtTheta` are really two kinds: the code kills a
+particle for a collapsed rate and fails the whole filter call for a negative
+rate, and no comment says why the two are treated differently.
