@@ -15,5 +15,6 @@ pub mod evidence;
 pub mod interval;
 pub mod num;
 pub mod preflight;
+pub mod psis;
 pub mod trace;
 pub mod weighted;
