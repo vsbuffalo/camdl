@@ -813,6 +813,29 @@ sim: build-rust
 known-profiles:
 	cd tests/external/known_profiles && python3 gen/known_profiles.py
 
+# ── Reweighting oracle ────────────────────────────────────────────────────────
+#
+# The exact answers the draw-weight measurement of the prediction-requests
+# proposal is scored against (tests/external/reweighting_oracle/README.md).
+# reweighting-oracle-data simulates data/cases.tsv with camdl at a fixed seed;
+# reweighting-oracle writes ref/ from it with numpy, offline; both are
+# byte-identical on re-run.
+RW_DIR  := tests/external/reweighting_oracle
+RW_SEED := 33
+RW_PY   := uv run --quiet --with numpy==2.5.4 python
+RW_ENV  = CAMDLC=$(CAMDLC_ABS) CAMDL_SKIP_VERSION_CHECK=1 CAMDL=$(abspath $(CAMDL))
+
+.PHONY: reweighting-oracle-data reweighting-oracle
+reweighting-oracle-data: build-ocaml build-rust
+	@tmp=$$(mktemp -d) && \
+	  $(RW_ENV) $(CAMDL) simulate $(RW_DIR)/models/sir20.camdl \
+	    --params $(RW_DIR)/params/fixed.toml --params $(RW_DIR)/params/truth.toml \
+	    --seed $(RW_SEED) --store $$tmp/store --obs-only-dir $$tmp/obs --progress none && \
+	  $(RW_PY) $(RW_DIR)/gen/oracle.py --data-from $$tmp/obs/cases.tsv; \
+	  status=$$?; rm -rf $$tmp; exit $$status
+reweighting-oracle:
+	$(RW_PY) $(RW_DIR)/gen/oracle.py
+
 # ── Benchmarks & profiling (FOI scaling study) ────────────────────────────────
 #
 # See docs/dev/notes/2026-05-29-foi-scaling-bench.md. The toy model generator
