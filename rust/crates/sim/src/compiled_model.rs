@@ -6,21 +6,20 @@ use crate::error::SimError;
 use crate::resolved_expr::{ResolvedExpr, ResolveCtx, resolve_expr};
 use crate::state::{IntState, RealState};
 
-/// A compiled time function.
+/// A forcing, compiled for evaluation.
 ///
-/// **Scalar coefficients are `ResolvedExpr`, evaluated live against the params
-/// slice** — exactly like rates and observation likelihoods. A coefficient that
-/// references a parameter (`amplitude = alpha`) is therefore not frozen at
-/// construction; there is no `f64` slot for it to freeze into. (Incident
-/// `2026-06-09-forcing-coefficient-param-frozen-at-construction.md`; proposal
-/// `2026-06-09-const-parametric-forcing.md` §3.) `Sinusoidal`, `Periodic`,
-/// `Fourier`, `PeriodicSpline` and `BSpline` carry live coefficients.
+/// Scalar coefficients are `ResolvedExpr`, evaluated against the params slice
+/// at every call, as rates and observation likelihoods are. A coefficient that
+/// references a parameter (`amplitude = alpha`) therefore follows that
+/// parameter during a fit; there is no `f64` slot for it to be fixed into.
+/// `Sinusoidal`, `Periodic`, `Fourier`, `PeriodicSpline` and `BSpline` carry
+/// live coefficients.
 ///
-/// **Structural data stays precomputed `f64`.** Interpolation knot arrays, the
+/// Structural data is precomputed `f64`: interpolation knot arrays, the
 /// cubic-spline basis (a construction-time Thomas solve), a spline's period,
-/// window and breakpoints, and piecewise step arrays/breakpoints are *data*,
-/// not coefficients — a param-referencing entry in any of these is rejected at
-/// construction (see the build loop) rather than silently frozen.
+/// window and breakpoints, and piecewise breakpoints and values. A structure
+/// derived from them at construction cannot follow a parameter, so an entry
+/// that references one is refused at construction (`eval_structural`).
 #[derive(Debug, Clone)]
 pub enum CompiledTimeFuncKind {
     Sinusoidal {
@@ -36,16 +35,15 @@ pub enum CompiledTimeFuncKind {
     Constant { times: Vec<f64>, values: Vec<f64> },
     CubicSpline(CubicSpline),
     Periodic    { period: ResolvedExpr, values: Vec<ResolvedExpr> },
-    /// gh#59: finite Fourier series. `period` is a live coefficient
-    /// (`period_inv = 1/period` is computed per evaluation); harmonics is a flat
-    /// `[(a_1, b_1), (a_2, b_2), …]` of live coefficient pairs.
+    /// A finite Fourier series. `period` is a live coefficient, evaluated at
+    /// every call; `harmonics` is `[(a_1, b_1), (a_2, b_2), …]`, live
+    /// coefficient pairs.
     Fourier { period: ResolvedExpr, harmonics: Vec<(ResolvedExpr, ResolvedExpr)> },
-    /// gh#59 v2: periodic B-spline forcing with uniform knots. The period is
-    /// structural; the coefficients are live, as Fourier's harmonics are.
+    /// A periodic B-spline with uniform knots. The period is structural; the
+    /// coefficients are live, as Fourier's harmonics are.
     PeriodicSpline(CompiledPeriodicSpline),
-    /// A clamped B-spline over a window, held at its end values outside it
-    /// (proposal 2026-10-27-estimable-bsplines §4.3). Knots are structural;
-    /// the coefficients are live.
+    /// A clamped B-spline over a window, held at its end values outside it.
+    /// Knots are structural; the coefficients are live.
     BSpline(CompiledBSpline),
 }
 
@@ -74,7 +72,7 @@ pub struct CompiledBSpline {
 pub enum CompiledSplineCoefs {
     /// One live expression per basis function.
     Explicit(Vec<ResolvedExpr>),
-    /// The whitened penalized curve of proposal §6.3: the coefficients are
+    /// The whitened penalized curve: the coefficients are
     /// w = level·1 + slope·(ξ − t_m·1) + (scale/κ)·M·modes, so
     /// g(t) = level + slope·(t_c − t_m) + (scale/κ) Σᵢ modesᵢ Wᵢ(t_c), with
     /// Wᵢ = Σⱼ M_ji Bⱼ (partition of unity and linear precision give the first
@@ -218,9 +216,8 @@ impl CompiledBSpline {
     }
 }
 
-/// A compiled `periodic_spline` forcing (proposal
-/// 2026-10-27-estimable-bsplines §4.2): the structural basis — period,
-/// n_basis, degree — checked once, and one live coefficient expression per
+/// A compiled `periodic_spline` forcing: the structural basis (period,
+/// n_basis, degree), checked once, and one live coefficient expression per
 /// basis function, evaluated per call against the params slice. A call
 /// evaluates only the `degree + 1` coefficients nonzero at `t`.
 #[derive(Debug, Clone)]
@@ -357,12 +354,10 @@ impl CubicSpline {
 #[derive(Debug, Clone)]
 pub struct CompiledTimeFunc {
     pub kind: CompiledTimeFuncKind,
-    /// gh#314: optional evaluation-time shift. When `Some(lag)`, the forcing is
-    /// evaluated at `t − eval_resolved(lag)` instead of `t` — a single shift
-    /// applied uniformly across every `CompiledTimeFuncKind`. `lag` is a live
-    /// coefficient (resolved like a forcing coefficient: a constant, a `Param`,
-    /// or arithmetic over them), already in model time units, so the subtraction
-    /// is direct. `None` ⇒ no shift.
+    /// A shift of the forcing's argument: with `Some(lag)` the forcing is
+    /// evaluated at `t − lag`, for every `CompiledTimeFuncKind` alike. `lag`
+    /// is a live coefficient (a constant, a `Param`, or arithmetic over them,
+    /// as `resolve_coeff` admits) in model time units. `None` is no shift.
     pub lag: Option<ResolvedExpr>,
     /// The range the forcing is defined on, for the kinds that have one (a
     /// data table's first to last time, a `bspline` window); `None` for the
@@ -488,26 +483,20 @@ fn collect_int_comp_deps(
                 collect_int_comp_deps(t, comp_index, global_to_int, bindings, deps);
             }
         }
-        // Fix B: a BindingRef's compartment dependencies are exactly those of
-        // the binding body. Recurse into it so Gillespie's sparse propensity
-        // updates recompute this transition whenever any compartment the
-        // binding reads changes (else stale propensities → silent wrong
-        // dynamics). Bindings are topologically ordered (acyclic), so this
-        // terminates.
+        // A binding's compartment dependencies are those of its body. Without
+        // them Gillespie's sparse update would not recompute this transition
+        // when a compartment the binding reads changes, and would run on a
+        // stale propensity. Bindings are acyclic, so this terminates.
         Expr::BindingRef(w) => {
             if let Some(body) = bindings.get(w.binding_ref.as_str()) {
                 collect_int_comp_deps(body, comp_index, global_to_int, bindings, deps);
             }
         }
-        // gh#272: a per-eval body is param/table-only (no compartments), so it
-        // contributes no integer-compartment dependencies — no descent needed.
+        // A per-eval body reads only parameters and tables.
         Expr::PerEvalRef(_) => {}
-        // gh#336: `unchecked_dim(inner)` is a transparent dimensional-escape
-        // wrapper — its compartment dependencies are exactly those of `inner`.
-        // Without this arm a compartment referenced only through
-        // `unchecked_dim(...)` fell to `_ => {}` and was omitted from the sparse
-        // dependency set, so Gillespie would not recompute the propensity when
-        // that compartment changed (stale propensities → silent wrong dynamics).
+        // `unchecked_dim(inner)` is the identity at run time, so its
+        // dependencies are those of `inner`; the catch-all below would drop a
+        // compartment read only through it.
         Expr::UncheckedDim(w) => {
             collect_int_comp_deps(&w.unchecked_dim.inner, comp_index, global_to_int, bindings, deps);
         }
@@ -516,27 +505,27 @@ fn collect_int_comp_deps(
     }
 }
 
-/// Returns true if the expression's value depends on simulation time `t` —
-/// either via a named time function (`TimeFunc`, e.g. a seasonal forcing) or a
-/// bare time reference (`Time`, e.g. `t` in `lambda / (1 + exp(-(t-tau)/w))`).
-///
-/// This builds `time_dep_transitions`, one half of the `TIME_VARYING_RATES`
-/// requirement that makes the Gillespie backend refuse the model. A case
-/// missed here would let Gillespie run a rate that changes during its waits
-/// and hold it at a stale value.
-// A memo-free convenience over `expr_is_time_dependent_memo`, used only by the
-// unit tests below (production callers share a memo across a transition scan).
+/// [`expr_is_time_dependent_memo`] with a fresh memo, for the unit tests below.
 #[cfg(test)]
 fn expr_is_time_dependent(expr: &Expr, bindings: &HashMap<&str, &Expr>) -> bool {
     expr_is_time_dependent_memo(expr, bindings, &mut HashMap::new())
 }
 
-/// Memoized `expr_is_time_dependent`. Caches, per hoisted binding, whether its
-/// body is time-dependent, so a rate that reuses a shared aggregate (e.g. a
-/// mean-field `sum` over H strata) does not re-descend the O(H) binding body
-/// once per transition. Share one `memo` across a whole transition scan to keep
-/// it O(1) in the binding rather than O(H) per transition (the O(H²) that
-/// otherwise dominates model build for globally-coupled models).
+/// True if the expression's value depends on simulation time `t`, through a
+/// named time function (`TimeFunc`, e.g. a seasonal forcing) or a bare time
+/// reference (`Time`, e.g. `t` in `lambda / (1 + exp(-(t-tau)/w))`), directly
+/// or through a binding.
+///
+/// This builds `time_dep_transitions`, one half of the `TIME_VARYING_RATES`
+/// requirement that makes the Gillespie backend refuse the model. A case
+/// missed here would let Gillespie run a rate that changes during its waits
+/// and hold it at a stale value.
+///
+/// `memo` caches, per binding, whether its body is time-dependent, so a rate
+/// that reuses a shared aggregate (e.g. a mean-field `sum` over H strata) does
+/// not re-descend the O(H) binding body once per transition. Share one `memo`
+/// across a whole transition scan; without it a globally coupled model costs
+/// O(H²) at build.
 fn expr_is_time_dependent_memo(
     expr: &Expr,
     bindings: &HashMap<&str, &Expr>,
@@ -556,15 +545,13 @@ fn expr_is_time_dependent_memo(
         }
         Expr::TableLookup(w) => w.table_lookup.indices.iter()
             .any(|e| expr_is_time_dependent_memo(e, bindings, memo)),
-        // A binding/sum that transitively reads a time function must count as
-        // time-dependent, or Gillespie freezes it at t=0 (silent wrong dynamics).
+        // A sum that transitively reads a time function is time-dependent, or
+        // Gillespie would hold it at its value at t = 0.
         Expr::Reduce(w) => w.reduce.iter().any(|e| expr_is_time_dependent_memo(e, bindings, memo)),
-        // Fix B: a BindingRef is time-dependent iff its body is. State-only FOI
-        // aggregates (N, I_lga) are NOT time-dependent, so a rate that uses them
-        // keeps the exact pre-extraction classification — Gillespie stays
-        // byte-identical. A binding that transitively reads a forcing correctly
-        // propagates time-dependence. Bindings are acyclic → this terminates;
-        // the memo makes the per-binding descent happen at most once.
+        // A binding is time-dependent iff its body is. A state-only
+        // aggregate (`N`, `I_lga`) is not, so a rate reads the same here
+        // whether the aggregate is inlined or hoisted into a binding. Bindings
+        // are acyclic, so this terminates.
         Expr::BindingRef(w) => {
             let name = w.binding_ref.as_str();
             if let Some(&v) = memo.get(name) {
@@ -577,14 +564,14 @@ fn expr_is_time_dependent_memo(
             memo.insert(name.to_string(), v);
             v
         }
-        // gh#272: a per-eval body is param/table-only (no Time/Dt/forcing) by the
-        // keystone invariant, so it is never time-dependent.
+        // A per-eval body reads only parameters and tables, never `t`, `dt` or
+        // a forcing (`per_eval_staging_violation`, checked in
+        // `CompiledModel::new`).
         Expr::PerEvalRef(_) => false,
-        // gh#336: `unchecked_dim(inner)` is a transparent dimensional-escape
-        // wrapper (identity at runtime) — time-dependent iff `inner` is. Without
-        // this arm a forcing wrapped to satisfy the dim-checker (e.g.
-        // `unchecked_dim(seasonal(t), …)`) fell to `_ => false` and Gillespie
-        // froze the propensity at `t=0` (silent wrong dynamics).
+        // `unchecked_dim(inner)` is the identity at run time, so it is
+        // time-dependent iff `inner` is; a forcing wrapped to satisfy the
+        // dimension checker (`unchecked_dim(seasonal(t), …)`) would otherwise
+        // fall to the catch-all and be held at its value at t = 0.
         Expr::UncheckedDim(w) => expr_is_time_dependent_memo(&w.unchecked_dim.inner, bindings, memo),
         _ => false,
     }
@@ -642,21 +629,13 @@ fn expr_reads_real_compartment_memo(
     }
 }
 
-/// Fix B safety net: true if `expr` directly references an estimated `Param`.
+/// Refuses a model that still carries an unresolved observation anchor: an
+/// anchored simulation start or horizon, an anchored scenario horizon, or an
+/// anchored forcing breakpoint.
 ///
-/// Shared bindings must be **state-only** (`d(binding)/dp ≡ 0`): `autodiff`
-/// maps `BindingRef → 0` and `pgas::collect_param_refs` returns `{}` for a
-/// `BindingRef`, both correct *only* under that invariant. A `Param` inside a
-/// binding body would silently zero a real gradient. Exhaustively matched (no
-/// `_` arm) so a future `Expr` variant forces a decision here rather than
-/// defaulting to "no param". Does **not** recurse through `BindingRef`: every
-/// binding is checked independently by the caller, so a `Param` reachable only
-/// via another binding is caught when that binding is itself checked.
-/// gh#616: refuse a model that still carries an unresolved observation anchor.
-///
-/// Two forms, both named in the message with the flag that supplies the data,
-/// because "resolve it" is not actionable on its own — the user has to know
-/// WHICH construct is anchored and WHERE the observation times come from.
+/// Each message names the anchored construct and the flag that supplies the
+/// observation times, because "resolve it" does not tell the user which
+/// construct is anchored or where the data come from.
 fn refuse_unresolved_anchors(model: &Model) -> Result<(), SimError> {
     const HOW: &str = "An observation anchor resolves from the run's bound observation \
                        streams, so the command must have data: pass `--fit <fit.toml | fit \
@@ -684,9 +663,9 @@ fn refuse_unresolved_anchors(model: &Model) -> Result<(), SimError> {
             p.name
         )));
     }
-    // Forcing knots. Only `breakpoints` can carry an anchor (the DSL
-    // interception is scoped to that key), but the walk is over every forcing
-    // expression so a future emission site cannot slip past this guard.
+    // Forcing knots. Only `breakpoints` can carry an anchor (the DSL accepts
+    // one only under that key), but the walk covers every forcing expression,
+    // so an anchor emitted anywhere else is refused too.
     for tf in &model.time_functions {
         for e in forcing_exprs(&tf.kind) {
             if let Some(a) = first_obs_anchor(e) {
@@ -749,6 +728,16 @@ fn first_obs_anchor(e: &Expr) -> Option<&ir::anchor::AnchoredTime> {
     }
 }
 
+/// True if `expr` directly references a `Param`.
+///
+/// Bindings must be state-only (`d(binding)/dθ ≡ 0`): the OCaml autodiff
+/// differentiates a `BindingRef` to 0 with respect to a parameter, and
+/// `inference::gradient_capability::collect_param_refs` collects nothing from
+/// one, and both are correct only under that invariant. A `Param` inside a
+/// binding body would silently zero a real gradient. Matched exhaustively, so
+/// a new `Expr` variant must be classified here. Does not recurse through
+/// `BindingRef`: the caller checks every binding, so a `Param` reachable only
+/// through another binding is found when that binding is checked.
 fn expr_refs_param(expr: &Expr) -> bool {
     match expr {
         Expr::Param(_) => true,
@@ -762,11 +751,9 @@ fn expr_refs_param(expr: &Expr) -> bool {
         Expr::TableLookup(w) => w.table_lookup.indices.iter().any(expr_refs_param),
         Expr::Reduce(w) => w.reduce.iter().any(expr_refs_param),
         Expr::UncheckedDim(w) => expr_refs_param(&w.unchecked_dim.inner),
-        // Leaves / non-param nodes. A model constant is not a parameter.
-        // BindingRef: not traversed (see doc above).
-        // PerEvalRef: likewise not traversed — this net only runs on `model.bindings`
-        // (which never contain a PerEvalRef), so the value is moot; grouped with
-        // BindingRef for consistency.
+        // Leaves and nodes not traversed. A model constant is not a parameter.
+        // `BindingRef` is not followed (see the doc above). `PerEvalRef` is
+        // not followed either; this check runs only on `model.bindings`.
         Expr::Const(_)
         | Expr::UnitLiteral(_)
         | Expr::ConstRef(_)
@@ -778,9 +765,9 @@ fn expr_refs_param(expr: &Expr) -> bool {
         | Expr::Projected(_)
         | Expr::ObsColumnRef(_)
         | Expr::BindingRef(_)
-        // gh#616: an unresolved observation anchor is not a param reference —
-        // and it never reaches here, since `CompiledModel::new` refuses a model
-        // that still carries one.
+        // An observation anchor is not a parameter reference, and
+        // `CompiledModel::new` refuses a model that still carries one before
+        // this check runs.
         | Expr::ObsAnchor(_)
         | Expr::PerEvalRef(_) => false,
     }
@@ -820,11 +807,8 @@ fn eval_table_expr(
                 BinOp::Mul => a * b,
                 BinOp::Div => if b == 0.0 { 0.0 } else { a / b },
                 BinOp::Pow => {
-                    // RM6 in 2026-04-19 engine review: align with
-                    // eval_expr / eval_resolved, which both guard
-                    // NaN/Inf Pow results. Inline tables with Pow
-                    // expressions previously could cache NaN values
-                    // that fed the hot path as silent wrong answers.
+                    // A NaN or infinite power evaluates to 0, so no
+                    // non-finite value enters a structural array.
                     let r = a.powf(b);
                     if r.is_nan() || r.is_infinite() { 0.0 } else { r }
                 }
@@ -853,10 +837,8 @@ fn eval_table_expr(
                 UnOp::Cos   => a.cos(),
                 UnOp::Tanh  => a.tanh(),
             };
-            // Coerce any non-finite table value to 0: a NaN (sqrt of neg — the
-            // arm above), a −inf (log of non-positive), or a ±inf (overflow),
-            // matching the Pow arm's `is_infinite` guard. A non-finite constant
-            // table cell is never a valid coefficient.
+            // Any non-finite result evaluates to 0: a −inf (log of a
+            // non-positive value) or a ±inf (overflow), as in the Pow arm.
             Ok(if !r.is_finite() { 0.0 } else { r })
         }
         Expr::UncheckedDim(w) => eval_table_expr(&w.unchecked_dim.inner, param_index, consts, params),
@@ -867,11 +849,12 @@ fn eval_table_expr(
     }
 }
 
-/// gh#938: name-check every expression the initial-state seam evaluates at run
+/// Name-checks every expression the initial-state functions evaluate at run
 /// time, so a built model cannot fail a name lookup there.
 ///
-/// The seam (`initial_state_mean` / `_draw` / `_logpdf` / `_logpdf_grad`,
-/// `initial_state_continuous`, `ic_grad_seed`) evaluates with the name-keyed
+/// Those functions (`initial_state_mean` / `_draw` / `_logpdf` /
+/// `_logpdf_grad`, `initial_state_continuous`, `ic_grad_seed`) evaluate with
+/// the name-keyed
 /// `propensity::eval_expr` rather than a stored `ResolvedExpr`, because it needs
 /// that evaluator's typed errors (a `sqrt` of a negative is a
 /// `NumericalCollapse`, not a NaN the infallible `eval_resolved` would hand to
@@ -881,9 +864,9 @@ fn eval_table_expr(
 ///
 /// Covered: every `init {}` expression ([`InitSpec::exprs`], which includes each
 /// law argument); each law argument's emitted `∂arg/∂θ` map, keys and
-/// expressions both, through the shared `resolve_grad_map` (an unknown key was
-/// otherwise skipped at run time — a silently dropped gradient component, the
-/// gh#128 class); and every `ic_grad` entry, compartment key included. Whether an
+/// expressions both, through the shared `resolve_grad_map`, so the run-time
+/// gradient can look up every key as a declared parameter; and every
+/// `ic_grad` entry, compartment key included. Whether an
 /// `ic_grad` compartment is a *real* one stays a run-time refusal in
 /// `ic_grad_seed`: that is a gradient-path capability limit, not a malformed
 /// name, and must not stop gradient-free methods from running the model.
@@ -922,13 +905,13 @@ fn check_initial_state_names(model: &Model, ctx: &ResolveCtx<'_>) -> Result<(), 
     Ok(())
 }
 
-/// gh#938 sibling: name-check each `#[lineage]` transition's parent-pool
-/// weights — the compartment key and the weight expression — at build.
+/// Name-checks each `#[lineage]` transition's parent-pool weights, the
+/// compartment key and the weight expression, at build.
 ///
 /// The lineage event recorder (`lineage/event_log.rs`) evaluates the weights
-/// with the name-keyed `propensity::eval_expr` at each lineage event, so without
-/// this a wrong name surfaced mid-simulation, and only on a run that records
-/// lineage. As in [`check_initial_state_names`], the resolved form is checked
+/// with the name-keyed `propensity::eval_expr` at each lineage event, so an
+/// unchecked wrong name would fail mid-simulation, and only on a run that
+/// records lineage. As in [`check_initial_state_names`], the resolved form is checked
 /// and dropped: `resolve_expr` and `eval_expr` read the same name indices.
 fn check_lineage_weight_names(model: &Model, ctx: &ResolveCtx<'_>) -> Result<(), SimError> {
     for tr in &model.transitions {
@@ -949,18 +932,16 @@ fn check_lineage_weight_names(model: &Model, ctx: &ResolveCtx<'_>) -> Result<(),
     Ok(())
 }
 
-/// Resolve a forcing scalar coefficient `Expr` into a live `ResolvedExpr`,
-/// preserving the historical coefficient grammar whitelist that
-/// `eval_table_expr` enforces: only `Const`, `Param`, `BinOp`, `UnOp`, and
-/// `UncheckedDim` are valid. A coefficient that references compartment state,
-/// time, another forcing, a table, or a binding is rejected here with a clear
-/// error — `resolve_expr` would silently admit those, which the spec never
-/// defined for a coefficient.
+/// Resolves a forcing coefficient, a forcing lag or an inline table value
+/// into a live `ResolvedExpr`. Only constants (`Const`, `ConstRef`,
+/// `UnitLiteral`), `Param`, `BinOp`, `UnOp` and `UncheckedDim` are accepted.
+/// A coefficient that references compartment state, time, another forcing, a
+/// table or a binding is refused: `resolve_expr` would admit those, and no
+/// specification defines what they mean in a coefficient.
 ///
-/// Needs only `param_index`, so it runs before the full `ResolveCtx` is built
-/// (which depends on `table_meta`, derived after the table loop) — no
-/// constructor reorder. This is the "coefficient-only resolve context" of
-/// proposal §3, realized as a function.
+/// Needs only `param_index` and the constants, so it runs before the full
+/// `ResolveCtx` exists (that context needs `table_meta`, which is derived
+/// from the resolved table values).
 fn resolve_coeff(
     expr: &Expr,
     param_index: &HashMap<String, usize>,
@@ -1096,8 +1077,9 @@ fn render_expr(expr: &Expr) -> String {
 ///
 /// Unlike scalar coefficients, these feed a structure derived at construction
 /// (a sorted knot table, a Thomas-solved spline basis, a periodic spline's
-/// knot spacing), so they cannot vary live. A param-referencing entry is rejected with a clear
-/// error rather than silently baked to its default-param value (the freeze).
+/// knot spacing), so they cannot follow a parameter. An entry that references
+/// one is refused; evaluating it at the default parameter values would fix it
+/// there for the whole fit without saying so.
 fn eval_structural(
     forcing: &str,
     what: &str,
@@ -1165,10 +1147,13 @@ pub struct CompiledModel {
 
     /// parameter name → index in the params slice passed to simulate
     pub param_index: HashMap<String, usize>,
-    /// Fix B: model-level binding name → slot (index into `resolved.bindings`).
+    /// Model-level binding name → slot (index into `resolved.bindings`).
     pub binding_index: HashMap<String, usize>,
-    /// gh#272 LICM: per-eval binding name → slot (index into
-    /// `resolved.per_eval_bindings`). Empty by default.
+    /// Per-eval binding name → slot (index into `resolved.per_eval_bindings`).
+    /// A per-eval binding is a parameter- and table-only subexpression the
+    /// compiler's loop-invariant code motion (LICM) hoisted out of the rates,
+    /// so it is evaluated once per parameter vector. Empty when nothing was
+    /// hoisted.
     pub per_eval_index: HashMap<String, usize>,
     /// Model constant name → value (`Model.constants`). A `ConstRef` resolves
     /// to `ResolvedExpr::Const` of this value.
@@ -1228,15 +1213,15 @@ pub struct CompiledModel {
     /// For each ODE equation, the local real-compartment index.
     pub ode_real_indices: Vec<usize>,
 
-    /// Per-table value expressions, resolved to live `ResolvedExpr` (not baked
-    /// to `f64`) so a param-referencing inline-table value tracks the params
-    /// slice — the sibling of the forcing-coefficient fix. Indexed in the same
-    /// order as model.tables / table_index; each inner vec is the table's
-    /// values, looked up by integer index and evaluated at lookup time.
+    /// Per-table value expressions, resolved to live `ResolvedExpr` so a
+    /// table value that references a parameter follows the params slice.
+    /// Indexed in the same order as model.tables / table_index; each inner vec
+    /// is the table's values, looked up by integer index and evaluated at
+    /// lookup time.
     pub table_values_cache: Vec<Vec<ResolvedExpr>>,
 
-    /// Per-time-function resolved values (Expr fields evaluated at load time).
-    /// Indexed in the same order as model.time_functions / time_func_index.
+    /// Each time function, compiled ([`CompiledTimeFunc`]). Indexed in the
+    /// same order as model.time_functions / time_func_index.
     pub time_func_cache: Vec<CompiledTimeFunc>,
 
     /// Gillespie's propensity-invalidation graph: for each integer compartment
@@ -1250,12 +1235,9 @@ pub struct CompiledModel {
     /// Per-compartment stratum assignment, the authority on "which patch /
     /// age class / stage is this compartment in" (see
     /// [`crate::lineage::DemeMap`]). Built lazily via
-    /// [`CompiledModel::deme_map`] because building it reconstructs every
-    /// expanded compartment name — 4.2 ms on a 774-patch × 5-compartment
-    /// model, versus 1.5 µs to answer a query once built. The IVP Binomial
-    /// denominator reads it inside the complete-data log-likelihood, which
-    /// runs once per NUTS leapfrog step, so per-call construction is not an
-    /// option (gh#649).
+    /// [`CompiledModel::deme_map`] and kept, because building it reconstructs
+    /// every expanded compartment name, which is far more expensive than a
+    /// query; the lineage event recorder is its only reader.
     deme_map_cache: std::sync::OnceLock<crate::lineage::DemeMap>,
 
     /// Indices of transitions whose rate reads `t` or a forcing, directly or
@@ -1272,41 +1254,37 @@ pub struct CompiledModel {
     /// to satisfy a population conservation expression.
     pub balance: Option<ResolvedBalance>,
 
-    /// Continuous fire **times** for each intervention/event, in the
-    /// model's `time_unit`. Indexed by intervention position; per-
-    /// intervention vector lists every wall time at which that
-    /// intervention fires (sorted, dt-invariant).
+    /// Fire times of each intervention or event with a constant schedule, in
+    /// the model's `time_unit`, indexed by intervention position: every time
+    /// at which it fires, independent of `dt`. Empty for a parametric
+    /// `at [...]` schedule ([`Self::resolve_fire_times`] evaluates those per
+    /// run) and for a reactive fire source.
     ///
-    /// Every run derives its firing instants from these through the effect
+    /// Each run derives its firing instants from these through the effect
     /// plan ([`crate::effect_plan::EffectPlan::build`]) at its own clock,
-    /// `t_start` and `dt`. This split is load-bearing: prior to gh#53 the
-    /// CompiledModel stored fire **steps** baked at compile time
-    /// using `model.simulation.dt`, which silently went wrong any
-    /// time the runtime integrator's dt differed (every
-    /// `camdl pfilter --dt 0.5` against a model declared at
-    /// `dt = 1.0`). Storing the dt-invariant times here and
-    /// resolving on the simulator side keeps the compile/runtime
-    /// seam honest.
+    /// `t_start` and `dt`. Fire steps computed here from
+    /// `model.simulation.dt` would be wrong for any run whose integrator `dt`
+    /// differs, such as `camdl pfilter --dt 0.5` on a model declared at
+    /// `dt = 1.0`.
     pub fire_times: Vec<Vec<f64>>,
 
     /// Evaluation order for `model.initial_conditions`, as indices into that
-    /// map: every entry appears after the entries it reads (gh#733).
+    /// map: every entry appears after the entries it reads.
     ///
     /// An initial condition may name another compartment (`S = N0 - I`), and
-    /// the runtime evaluates it against the state built so far — so the order
-    /// is load-bearing, not cosmetic. Sorted once at build; a reference cycle
-    /// is refused by `CompiledModel::new`. Declaration order breaks ties, so
-    /// two independent entries keep the order the model file wrote them in.
+    /// it is evaluated against the state built so far, so evaluating it out
+    /// of order changes its value. Sorted once at build; a reference cycle is
+    /// refused by `CompiledModel::new`. Declaration order breaks ties, so two
+    /// independent entries keep the order the model file wrote them in.
     pub init_order: Vec<usize>,
 
-    /// Whether any `init {}` entry is DRAWN rather than computed.
+    /// Whether any `init {}` entry is drawn from a law rather than computed.
     ///
-    /// The one predicate the sampler, the density and the gradient all branch
-    /// on, so they cannot disagree about whether this model has an
-    /// initial-state term. For the deterministic corpus it is `false` and each
-    /// of the three short-circuits — `initial_state_draw` to the shared mean
-    /// producer (consuming nothing from the RNG), the density to `0.0`, the
-    /// gradient to zeros.
+    /// The sampler, the density and the gradient all branch on this one
+    /// field, so they cannot disagree about whether this model has an
+    /// initial-state term. When it is `false`, `initial_state_draw` returns
+    /// `initial_state_mean` (consuming nothing from the RNG), the density is
+    /// `0.0` and the gradient is zeros.
     pub has_init_law: bool,
 
     /// Per **local integer** compartment: whether its initial value depends on
@@ -1341,75 +1319,71 @@ pub struct ResolvedBalance {
 pub struct ResolvedModel {
     /// Per-transition resolved rate expression.
     pub rates: Vec<ResolvedExpr>,
-    /// Fix B: resolved shared-binding bodies, indexed by slot (matches
-    /// `CompiledModel.binding_index`). Evaluated on-demand by `BindingRef`.
+    /// Resolved model-level binding bodies, indexed by slot (matches
+    /// `CompiledModel.binding_index`). Evaluated on demand by `BindingRef`.
     pub bindings: Vec<ResolvedExpr>,
-    /// gh#272 LICM: resolved per-eval binding bodies, indexed by slot (matches
-    /// `CompiledModel.per_eval_index`). Evaluated on-demand by `PerEvalRef` (with
-    /// a per-eval cache tier added in a later increment). Empty by default.
+    /// Resolved per-eval binding bodies, indexed by slot (matches
+    /// `CompiledModel.per_eval_index`). Evaluated once per parameter vector by
+    /// `resolved_expr::stage_per_eval`, or on demand by `PerEvalRef` on a path
+    /// that has not staged them. Empty when the compiler hoisted nothing.
     pub per_eval_bindings: Vec<ResolvedExpr>,
     /// Per-transition resolved overdispersion σ² (None for Poisson/Deterministic).
     pub overdispersion: Vec<Option<ResolvedExpr>>,
     /// Per-transition resolved σ² gradient map (`Some` iff `Overdispersed`, in
-    /// lockstep with `overdispersion`). The obs/σ² analogue of
-    /// `rate_grads_indexed`: model-param-indexed `∂σ²/∂θ` entries consumed by the
-    /// PGAS gamma-density gradient via `eval_emitted_grad` (gh#180). An empty map
-    /// means every σ² derivative is a genuine zero.
+    /// lockstep with `overdispersion`): model-param-indexed `∂σ²/∂θ` entries
+    /// consumed by the PGAS gamma-density gradient via `eval_emitted_grad`. An
+    /// empty map means every σ² derivative is zero.
     pub overdispersion_grad: Vec<Option<crate::resolved_expr::ResolvedGradMap>>,
-    /// Per-transition resolved rate gradient map, model-param-indexed
-    /// (`ResolvedGradMap`, the obs/σ² analogue). Each entry is a real `Grad`
-    /// (resolved for hot-path eval) or a carried `Unsupported` refusal; consumed
-    /// by the PGAS transition-density gradient via `eval_deriv_entry`. Built via
-    /// the shared `resolve_grad_map`, which rejects an unknown-parameter key
-    /// loudly (a dropped gradient reads as zero to NUTS — gh#128).
+    /// Per-transition resolved rate gradient map, model-param-indexed. Each
+    /// entry is a `Grad` expression or a carried `Unsupported` refusal;
+    /// consumed by the PGAS transition-density gradient via
+    /// `eval_deriv_entry` and by the ODE forward sensitivities. Built with
+    /// `resolve_grad_map`, which refuses a key that names no parameter: a
+    /// dropped component would read as a zero gradient to NUTS.
     pub rate_grads_indexed: Vec<crate::resolved_expr::ResolvedGradMap>,
-    /// Per-transition resolved ∂rate/∂compartment map, COMPARTMENT-indexed
-    /// (`ResolvedCompGradMap`, the `J_x` ingredient for the ODE forward
-    /// sensitivities, gh#275). Empty for every transition until the WrtPop
-    /// emission is wired into the compiler; then consumed by `det_grad`'s
-    /// augmented-sensitivity integration via `eval_deriv_entry`. Built via the
-    /// shared `resolve_comp_grad_map`, which rejects an unknown-compartment key
-    /// loudly (a dropped component reads as zero to the sensitivity).
+    /// Per-transition resolved ∂rate/∂compartment map, indexed by compartment
+    /// (`ResolvedCompGradMap`): the `J_x` term of the ODE forward
+    /// sensitivities (`ode.rs`). Empty for every transition when the compiler
+    /// was told not to emit state gradients. Built with `resolve_comp_grad_map`, which refuses a
+    /// key that names no compartment: a dropped component would read as zero
+    /// to the sensitivity.
     pub rate_state_grads_indexed: Vec<crate::resolved_expr::ResolvedCompGradMap>,
     /// Per-ODE-equation resolved derivative expression.
     pub ode_derivatives: Vec<ResolvedExpr>,
     /// Per-intervention, per-action resolved expression (count/fraction/value).
     pub intervention_exprs: Vec<Vec<ResolvedExpr>>,
     /// Per-intervention, per-action resolved `∂amount/∂θ` (the action's
-    /// `*_grad`), model-param-indexed — the source term of the event-jump
+    /// `*_grad`), model-param-indexed: the source term of the event-jump
     /// sensitivity `S⁺ = ∂Φ/∂x·S⁻ + ∂Φ/∂θ` the ODE gradient path applies when
-    /// the effect fires (gh#275 §1g). `None` for an `AbsoluteTransfer` and for
-    /// a `GroupedTransfer` of a count, which carry no gradient (the gradient
-    /// gate refuses them). Built via the shared
-    /// `resolve_grad_map`, so an unknown-parameter key is rejected loudly, as a
-    /// rate's is. In lockstep with `intervention_exprs`.
+    /// the effect fires (`effects.rs`). `None` for an `AbsoluteTransfer` and
+    /// for a `GroupedTransfer` of a count, which carry no gradient (the
+    /// gradient gate refuses them). Built with `resolve_grad_map`, which
+    /// refuses a key that names no parameter, as for a rate. In lockstep with
+    /// `intervention_exprs`.
     pub intervention_amount_grads: Vec<Vec<Option<crate::resolved_expr::ResolvedGradMap>>>,
-    /// gh#69: per-intervention pre-resolved `at [...]` time expressions.
+    /// Per-intervention resolved `at [...]` time expressions.
     /// `Some(exprs)` iff the schedule is `InterventionSchedule::AtTimesExpr`,
     /// `None` otherwise. Evaluated once per run in
     /// [`CompiledModel::resolve_fire_times`] against the run's `params`.
     pub intervention_at_time_exprs: Vec<Option<Vec<ResolvedExpr>>>,
-    /// gh#209: flat-bytecode VM for the propensity hot path, built once at
+    /// Flat-bytecode VM for the propensity hot path, built once at
     /// construction from `rates` and `bindings`. `eval_propensities` runs every
-    /// rate through it; its values are bit-identical to `eval_resolved` on the
-    /// same expression (`tests/flat_eval_byte_identity.rs`).
+    /// rate through it unless `EvalSettings::eval_unresolved` is set; its
+    /// values are bit-identical to `eval_resolved` on the same expression
+    /// (`tests/flat_eval_byte_identity.rs`).
     pub flat_vm: crate::flat_eval::FlatVm,
 }
 
-/// True if the expression tree references the runtime substep `dt`
-/// (`Expr::Dt`) anywhere, INCLUDING transitively through a model-level
-/// binding. Used by `required_capabilities` to derive the `RUNTIME_DT`
-/// requirement from the rate ASTs (gh#54). `bindings` maps a binding name to
-/// its body so a `BindingRef` is followed into `model.bindings` — a param-free
-/// `let dtf = dt` is hoisted there by the compiler (Fix-B), so treating
-/// `BindingRef` as a leaf would let a `dt`-scaled rate slip past the gate and
-/// run silently on Gillespie with a frozen nominal `dt`. This mirrors the
-/// sibling Gillespie-classification walkers `collect_int_comp_deps` and
-/// `expr_is_time_dependent`, which both recurse through `BindingRef`. Bindings
-/// are acyclic (topologically ordered), so the recursion terminates.
-/// Memoized `expr_contains_dt` — see `expr_is_time_dependent_memo`. Share one
-/// `memo` across a transition scan so a reused `BindingRef` (e.g. a mean-field
-/// aggregate) is descended at most once, not once per transition.
+/// True if the expression references the runtime substep `dt` (`Expr::Dt`)
+/// anywhere, including through a model-level binding. Used by
+/// `required_capabilities` to derive the `RUNTIME_DT` requirement from the
+/// rates. `bindings` maps a binding name to its body so a `BindingRef` is
+/// followed into `model.bindings`: the compiler hoists a parameter-free
+/// `let dtf = dt` there, and treating `BindingRef` as a leaf would let a
+/// `dt`-scaled rate run on Gillespie with a fixed nominal `dt`. Bindings are
+/// acyclic, so the recursion terminates. `memo` is shared across a transition
+/// scan, as in [`expr_is_time_dependent_memo`], so a reused binding is
+/// descended at most once.
 fn expr_contains_dt_memo(e: &Expr, bindings: &HashMap<&str, &Expr>, memo: &mut HashMap<String, bool>) -> bool {
     match e {
         Expr::Dt(_) => true,
@@ -1422,13 +1396,13 @@ fn expr_contains_dt_memo(e: &Expr, bindings: &HashMap<&str, &Expr>, memo: &mut H
         | Expr::Time(_)
         | Expr::Projected(_)
         | Expr::ObsColumnRef(_)
-        // gh#616: a knot, not a step — and refused at CompiledModel::new anyway.
+        // An observation anchor is a time, not a step, and `CompiledModel::new`
+        // refuses a model that still carries one.
         | Expr::ObsAnchor(_)
-        // gh#272: a per-eval body is param/table-only — `per_eval_staging_violation`
-        // (enforced at CompiledModel::new) rejects `Dt` in a per-eval body — so
-        // this leaf is provably false without descending into the body.
+        // `per_eval_staging_violation`, checked in `CompiledModel::new`,
+        // refuses `Dt` in a per-eval body.
         | Expr::PerEvalRef(_) => false,
-        // Fix B: a BindingRef references `dt` iff its body does. Follow it (memoized).
+        // A binding references `dt` iff its body does.
         Expr::BindingRef(w) => {
             let name = w.binding_ref.as_str();
             if let Some(&v) = memo.get(name) {
@@ -1501,25 +1475,25 @@ impl CompiledModel {
             .unwrap_or_else(|| format!("(local-real-{local})"))
     }
 
-    /// gh#122: reject a source compartment that mixes a `deterministic(...)`
-    /// exit with any other outgoing transition, for the stochastic backends.
+    /// Refuses a source compartment that mixes a `deterministic(...)` exit with
+    /// any other outgoing transition, for the chain-binomial paths.
     ///
-    /// A `deterministic(rate)` transition that is the SOLE exit from its source
-    /// is supported (`chain_binomial::step_one` fires `round(rate*dt)` capped by
-    /// the source count). But when a source has a deterministic exit AND ≥1
-    /// other exit, the chain-binomial competing-risk draw would compute the
-    /// deterministic flow and the stochastic flow(s) INDEPENDENTLY — each capped
-    /// only by the source count — so together they can exceed the source
-    /// population and drive the compartment negative. The correct treatment (a
-    /// reserve-off-the-top law: draw the deterministic reserve first, then split
-    /// the stochastic remainder over what is left) is not implemented; rather
-    /// than silently over-draw, reject the model here with a located error.
+    /// A `deterministic(rate)` transition that is the only exit from its
+    /// source is supported (`chain_binomial::step_one` fires `round(rate*dt)`
+    /// capped by the source count). When a source has a deterministic exit and
+    /// at least one other, the chain-binomial competing-risk draw would
+    /// compute the deterministic and stochastic flows independently, each
+    /// capped only by the source count, so together they can exceed the source
+    /// population and drive the compartment negative. The correct treatment
+    /// (draw the deterministic reserve first, then split the stochastic
+    /// remainder over what is left) is not implemented, so the model is
+    /// refused with a located error.
     ///
-    /// The ODE backend runs every transition as a deterministic flow regardless
-    /// of `draw_method`, so the mix is well-defined there — ODE paths do NOT
-    /// call this. Gillespie ignores `draw_method` entirely (every transition is
-    /// an ordinary CTMC event), so it has neither the freeze bug nor the
-    /// over-draw hazard and also does not call this.
+    /// The ODE backend runs every transition as a deterministic flow whatever
+    /// its `draw_method`, so the mix is well-defined there, and ODE paths do
+    /// not call this. Gillespie ignores `draw_method` (every transition is an
+    /// ordinary CTMC event), so it has no over-draw hazard and does not call
+    /// this either.
     ///
     /// Called at the stochastic dispatch chokepoints: the forward chain-binomial
     /// entry (`run_chain_binomial_with_observer`) and the inference dispatch gate
@@ -1575,42 +1549,39 @@ impl CompiledModel {
         Ok(())
     }
 
-    /// gh#121: reject a transition that draws from **two or more** source
-    /// compartments (≥2 negative-stoichiometry entries, e.g. `A + B --> C`) on
-    /// the stochastic chain-binomial paths.
+    /// Refuses a transition that draws from two or more source compartments
+    /// (e.g. `A + B --> C`) on the chain-binomial paths.
     ///
-    /// Chain-binomial groups a transition under a SINGLE source compartment
-    /// (`source_groups` keys on the FIRST negative-stoich entry) and bounds the
-    /// drawn flow by that one source's count. A multi-source transition's flow
-    /// is therefore capped by only the first source, then applied to every
-    /// source — so a *secondary* source with fewer members than the drawn flow
-    /// is driven negative: silently in a mild regime (the secondary source stays
-    /// abundant) and, in a harsher regime, as a cryptic runtime negative-count
-    /// error that never names the real cause.
-    /// The correct treatment (a joint draw bounded by `min` over all sources)
-    /// is not implemented; rather than over-draw, reject the model up front with
-    /// a located error.
+    /// Chain-binomial groups a transition under a single source compartment
+    /// (`source_groups` keys on the first negative-stoichiometry entry) and
+    /// bounds the drawn flow by that one source's count. A multi-source
+    /// transition's flow is therefore capped by only the first source, then
+    /// applied to every source, so a secondary source with fewer members than
+    /// the drawn flow is driven negative. While the secondary source stays
+    /// abundant the flow is mis-bounded without any error; when it is not,
+    /// the run fails with a negative-count error that does not name the
+    /// cause. The correct treatment (a joint draw
+    /// bounded by the minimum over all sources) is not implemented, so the
+    /// model is refused with a located error.
     ///
-    /// Gillespie applies each firing as one atomic CTMC event that decrements
-    /// every source together (bounded by the event's own occurrence), and the
-    /// ODE backend runs every transition as a continuous flow — neither has the
-    /// single-source-bound hazard, so those paths do NOT call this.
+    /// Gillespie applies each firing as one CTMC event that decrements every
+    /// source together, and the ODE backend runs every transition as a
+    /// continuous flow, so neither has this hazard and neither calls this.
     ///
-    /// Scans `self.transition_stoich` DIRECTLY (not `self.source_groups`, which
-    /// has already collapsed each transition onto its first source and would
-    /// hide the secondary sources this check exists to find). Called at the same
+    /// Scans `self.transition_stoich`, not `self.source_groups`, which has
+    /// already collapsed each transition onto its first source and would hide
+    /// the secondary sources this check looks for. Called at the same
     /// stochastic dispatch chokepoints as
     /// [`Self::validate_deterministic_source_exits`]: the forward chain-binomial
     /// entry, the inference dispatch gate (`check_model_capabilities` for the
     /// chain-binomial producer), and the standalone `pfilter` command.
     pub fn validate_single_source_transitions(&self) -> Result<(), SimError> {
         for (tr_idx, stoich) in self.transition_stoich.iter().enumerate() {
-            // gh#121 review: count DISTINCT source compartments, not stoich
-            // entries. camdlc always collapses stoichiometry per compartment, but
-            // the IR is a public contract (`camdl simulate model.ir.json`) and a
-            // hand-authored IR may carry one source as several un-collapsed
-            // negative entries (`[["S",-1],["S",-1],…]`); dedup so the same
-            // reaction can't get opposite verdicts by representation.
+            // Count distinct source compartments, not stoichiometry entries.
+            // camdlc collapses stoichiometry per compartment, but a
+            // hand-authored IR (`camdl simulate model.ir.json`) may carry one
+            // source as several negative entries (`[["S",-1],["S",-1],…]`), and
+            // the same reaction must get the same verdict in either form.
             let mut sources: Vec<usize> = stoich
                 .iter()
                 .filter(|&&(_, d)| d < 0)
@@ -1690,11 +1661,10 @@ impl CompiledModel {
             .all(|&(local, units)| counts[local] >= units)
     }
 
-    /// Resolve per-intervention fire **times** for the current
-    /// parameter vector. For constant schedules (`AtTimes`,
-    /// `Recurring`) returns the baked `self.fire_times`; for
-    /// parametric `AtTimesExpr` schedules (gh#69) evaluates the
-    /// resolved expressions against `params`.
+    /// Each intervention's fire times at the parameter vector `params`. For
+    /// constant schedules (`AtTimes`, `Recurring`) these are
+    /// `self.fire_times`; a parametric `AtTimesExpr` schedule is evaluated
+    /// against `params`.
     pub fn resolve_fire_times(&self, params: &[f64]) -> Vec<Vec<f64>> {
         use crate::intervention::intervention_fire_times;
         self.model.interventions.iter()
@@ -1714,26 +1684,24 @@ impl CompiledModel {
             .collect()
     }
 
-    /// Validate the runtime time-axis at simulation start (gh#126): the
-    /// integrator step `dt` must be finite and positive, and every
-    /// resolved fire time must be finite. Backends call this ONCE at
-    /// their entry point, before building the effect plan and the substep
-    /// loop.
+    /// Checks a run's time axis at simulation start: the integrator step `dt`
+    /// must be finite and positive, every resolved fire time must be finite,
+    /// and no recurring schedule may put two fires on one step of a grid
+    /// clock. Backends call this once at their entry point, before building
+    /// the effect plan and the substep loop.
     ///
-    /// The inference/fit path does NOT call this — it has no single dispatch
-    /// point holding both a `dt` and a resolved parameter vector, and the
-    /// parametric-schedule half genuinely needs params the fit gate has not
-    /// resolved yet. The half that does not need params —
-    /// [`Self::validate_recurring_dt_collisions`] — is factored out below and
-    /// called from the fit pre-flight instead (gh#449).
+    /// The fit path does not call this: it has no single dispatch point
+    /// holding both a `dt` and a resolved parameter vector, and the
+    /// parametric-schedule check needs parameters the fit pre-flight has not
+    /// resolved. The check that needs none,
+    /// [`Self::validate_recurring_dt_collisions`], is called from the fit
+    /// pre-flight instead.
     ///
-    /// This is the RELEASE-build guard: the per-conversion checks in
-    /// `crate::time` are `debug_assert!`-only and compiled out of
-    /// `--release`, so a bad (or parameter-proposed) `dt`/schedule would
-    /// otherwise hang the substep loop (`dt <= 0` never advances time) or
-    /// silently fire an intervention at a garbage step (`NaN as i64`).
-    /// Returns a named [`SimError::Validation`] instead. See
-    /// `docs/dev/notes/2026-06-08-static-typing-as-bug-prevention.md` §6.
+    /// The per-conversion checks in `crate::time` are `debug_assert!`s,
+    /// compiled out of release builds, so without this a bad (or
+    /// parameter-proposed) `dt` or schedule would hang the substep loop
+    /// (`dt <= 0` never advances time) or fire an intervention at a garbage
+    /// step (`NaN as i64`). Returns a named [`SimError::Validation`] instead.
     pub fn validate_schedule(
         &self,
         dt: f64,
@@ -1743,29 +1711,24 @@ impl CompiledModel {
     ) -> Result<(), SimError> {
         crate::time::validate_dt(dt)?;
 
-        // gh#257: the output-step and recurrence-period positivity guards live
-        // in `CompiledModel::new` (the construction boundary), not here — the
-        // recurring fire-time loop enumerates at construction, so a non-positive
-        // period must be rejected before `new` returns, or it OOMs before any
-        // backend calls this. A constructed `CompiledModel` therefore already
-        // has a positive output step and positive recurrence periods. What
-        // remains runtime-dependent is checked here: the integrator `dt` (a
-        // config value) and the finiteness of resolved fire times (parametric
-        // `AtTimesExpr` schedules resolve against `params`).
+        // The output step and recurrence periods are checked positive in
+        // `CompiledModel::new`, which enumerates recurring fire times. What
+        // depends on the run is checked here: the integrator `dt` and the
+        // finiteness of fire times resolved against `params`.
         for times in self.resolve_fire_times(params).iter() {
             crate::time::validate_fire_times(times)?;
         }
         self.validate_recurring_dt_collisions(t_start, clock)
     }
 
-    /// item 23: a `Recurring` schedule promises "exactly one fire per period
-    /// regardless of `dt`" (§13.7). On a [`FireClock::Grid`] that promise breaks
+    /// A `Recurring` schedule fires exactly once per period
+    /// (`docs/camdl-language-spec.md` §13.2, §13.7). On a [`FireClock::Grid`] that breaks
     /// when `dt` is coarser than the period: consecutive targets (one period
     /// apart) fall on the same step of the run's grid
     /// ([`crate::effect_plan::fire_step`]), and the plan fires one intervention
-    /// once per step, so a fire is silently dropped. `dt` is a runtime value
-    /// (unlike the period, checked at construction), so the collision is
-    /// detected here and hard-errors instead of merging. Under
+    /// at most once per step, so a fire would be dropped. `dt` is known only
+    /// at run time (unlike the period, checked at construction), so the
+    /// collision is refused here. Under
     /// [`FireClock::Exact`] two fires closer than `dt` are distinct instants and
     /// nothing is dropped, so the check does not apply.
     ///
@@ -1774,22 +1737,19 @@ impl CompiledModel {
     /// least `dt` no two fires share a shortened last step, and with a shorter
     /// period the nominal keys already collide.
     ///
-    /// **Parameter-free by construction, and that is the point** (gh#449). A
-    /// `Recurring` schedule's fire times are baked at construction — the
-    /// `_ =>` arm of [`Self::resolve_fire_times`] returns `self.fire_times`
-    /// unchanged — so this check reads them directly rather than taking a
-    /// `params` argument it would have to be trusted not to misuse. That is
-    /// what lets the fit pre-flight call it: the fit gate runs before
-    /// estimated parameters are resolved and compiles the model with
-    /// *placeholder* values, so a params-taking check would resolve parametric
-    /// `AtTimesExpr` schedules against placeholders and could reject a valid
-    /// model on fire times the run will never use. Only the parametric half
-    /// needs params, and only that half stays in [`Self::validate_schedule`].
+    /// Takes no parameters. A `Recurring` schedule's fire times are computed
+    /// at construction (the `_ =>` arm of [`Self::resolve_fire_times`]
+    /// returns `self.fire_times` unchanged), so this check reads them
+    /// directly. That lets the fit pre-flight call it: the pre-flight runs
+    /// before estimated parameters are resolved and compiles the model with
+    /// placeholder values, so a check that took `params` would resolve
+    /// parametric `AtTimesExpr` schedules against placeholders and could
+    /// refuse a valid model on fire times the run never uses.
     ///
-    /// Scoped to `Recurring` deliberately: an explicit `at [...]` list
-    /// (`AtTimes`/`AtTimesExpr`) carries NO one-per-period promise, and on a
-    /// Grid clock two listed fires within one step are one fire on purpose
-    /// (gh#198). Only the recurring guarantee is at stake here.
+    /// Only `Recurring` schedules are checked: an explicit `at [...]` list
+    /// (`AtTimes`/`AtTimesExpr`) makes no once-per-period promise, and on a
+    /// grid clock two listed fires within one step fire once, as the language
+    /// spec §13.2 states.
     ///
     /// [`FireClock::Grid`]: crate::effect_plan::FireClock::Grid
     /// [`FireClock::Exact`]: crate::effect_plan::FireClock::Exact
@@ -1813,10 +1773,10 @@ impl CompiledModel {
             for &t in &self.fire_times[iv_idx] {
                 let step = ((t - t_start) / dt + 0.5 + crate::schedule::GRID_TOL).floor() as i64;
                 match step_of.get(&step) {
-                    // Same step already claimed by an EARLIER, DISTINCT fire
-                    // time — the two would merge to one fire. (An exact
+                    // An earlier, distinct fire time already claimed this
+                    // step, so the two would merge into one fire. An exact
                     // duplicate `t` is the same fire declared twice, not a
-                    // dropped fire, so it is allowed.)
+                    // dropped fire, so it is allowed.
                     Some(&prev) if prev != t => {
                         return Err(SimError::Validation(format!(
                             "intervention '{}': fire times {prev} and {t} both fall on \
@@ -1842,9 +1802,8 @@ impl CompiledModel {
     /// `None`. The parameter-reference sibling of
     /// [`crate::resolved_expr::references_state`]: it answers "does this
     /// expression move with an estimated parameter?", which the PGAS and IF2
-    /// refusals (proposal 2026-10-04 §5, D3) ask of effect actions and
-    /// schedules. The match is exhaustive on purpose: a new variant must be
-    /// classified here.
+    /// refusals ask of effect actions and schedules. The match is exhaustive,
+    /// so a new variant must be classified here.
     pub fn first_param_read(
         &self,
         expr: &ResolvedExpr,
@@ -1905,15 +1864,17 @@ impl CompiledModel {
     /// expression reads a parameter for which `wanted` holds, directly or
     /// through a binding: `(compartment, parameter, the entry as source)`, e.g.
     /// `("I", "I0", "init { I = I0 }")`. A law entry (`I ~ poisson(..)`) is not
-    /// reported — its parameters reach the initial-state density. Used by the
-    /// PGAS refusal of D3 (proposal 2026-10-04 §5).
+    /// reported, since its parameters reach the initial-state density. Used by
+    /// `inference::pgas::refuse_unscored_parameters`, which refuses an
+    /// estimated parameter that no term of the PGAS complete-data likelihood
+    /// scores.
     pub fn deterministic_init_param_read(
         &self,
         wanted: &dyn Fn(&str) -> bool,
     ) -> Option<(String, String, String)> {
-        // The first parameter found, reported at the entry that IS that
-        // parameter (`I = I0`) when there is one — the entry a law replaces —
-        // else at the first entry that reads it (`S = N0 - I0`).
+        // The first parameter found, reported at the entry that is exactly
+        // that parameter (`I = I0`) when there is one, the entry a law
+        // replaces, else at the first entry that reads it (`S = N0 - I0`).
         let entry = |name: &str, expr: &Expr| format!("init {{ {name} = {} }}", render_expr(expr));
         let mut first: Option<(String, String, String)> = None;
         for (name, spec) in &self.model.initial_conditions {
@@ -1935,11 +1896,8 @@ impl CompiledModel {
     }
 
     /// Gillespie's propensity-invalidation graph: compartment (local int index) →
-    /// transitions whose rate depends on it. Built lazily on first call because it
-    /// is O(transitions × deps) — quadratic for globally-coupled mean-field models
-    /// where every rate references a global aggregate — and only the Gillespie
-    /// backend's sparse update needs it. The other backends recompute all
-    /// propensities each step, so they never trigger the build.
+    /// transitions whose rate depends on it, built on first call and kept
+    /// (`comp_to_transitions_cache`, whose doc says why it is lazy).
     pub fn comp_to_transitions(&self) -> &[Vec<usize>] {
         self.comp_to_transitions_cache.get_or_init(|| {
             let binding_bodies: HashMap<&str, &Expr> = self
@@ -1968,49 +1926,43 @@ impl CompiledModel {
 
     /// The model's per-compartment stratum assignment, built once and reused.
     ///
-    /// One authority for "which stratum is this compartment in", derived from
-    /// the declared `model_structure.dimensions` / `compartment_dims` — never
-    /// from the compartment name, because a dimension value may itself contain
-    /// `_` (`patch = [north_kivu, south_kivu]`).
+    /// Derived from the declared `model_structure.dimensions` /
+    /// `compartment_dims`, not from the compartment name, because a dimension
+    /// value may itself contain `_` (`patch = [north_kivu, south_kivu]`).
     pub fn deme_map(&self) -> &crate::lineage::DemeMap {
         self.deme_map_cache
             .get_or_init(|| crate::lineage::DemeMap::build(&self.model, &self.comp_index))
     }
 
     pub fn new(model: Model) -> Result<Self, SimError> {
-        // gh#616: refuse an UNRESOLVED observation anchor here, at the one choke
-        // point every path goes through, rather than one guard per entry point.
+        // An unresolved observation anchor is refused here, where every path
+        // that runs a model passes, rather than at each entry point.
         //
-        // There is deliberately no sentinel: the anchor FIELD is the unresolved
-        // marker, and an anchored horizon's `t_end` is NaN. A placeholder value
-        // would be worse than nothing — two placeholders compare EQUAL, which
-        // silently defeats `refuse_scenario_horizon`, the `--to` conflict rule,
-        // `check_baked_recurring_ends`, and the `--obs` preflight (the gh#561
-        // silent-drop class). The runtime resolver substitutes and clears both
-        // forms before reaching here; a model that still carries one has taken a
-        // path that never resolved, and running it would produce a plausible
-        // wrong horizon or a wrong forcing fork.
+        // The anchor field is the unresolved marker, and an anchored horizon's
+        // `t_end` is NaN. A placeholder number would be worse: two
+        // placeholders compare equal, which would defeat
+        // `refuse_scenario_horizon`, the `--to` conflict rule,
+        // `check_baked_recurring_ends` and the `--obs` preflight without a
+        // message. The run-time resolver substitutes and clears every anchor
+        // before this point; a model that still carries one took a path that
+        // never resolved it, and running it would give a plausible wrong
+        // horizon or forcing.
         refuse_unresolved_anchors(&model)?;
         // A `forcing_basis` in a gradient must name a spline forcing and one of
-        // its basis functions (proposal 2026-10-27-estimable-bsplines §5.1);
-        // the resolution context cannot see forcing kinds, so it is checked here.
+        // its basis functions; the resolution context cannot see forcing
+        // kinds, so it is checked here.
         ir::validate::validate_forcing_basis(&model).map_err(|errs| {
             SimError::Validation(errs.iter().map(|e| e.to_string()).collect::<Vec<_>>().join("; "))
         })?;
 
-        // gh#257: the output schedule's `t += step` and each recurring
-        // intervention's `t += period` are infinite-loop hazards with the same
-        // shape as a non-positive integrator `dt` — a non-positive step/period
-        // never advances the loop cursor. But unlike `dt` (a runtime config
-        // value checked at each backend's entry), the recurring fire-time loop
-        // below (`Recurring` arm of the `fire_times` enumeration) runs HERE, at
-        // construction — so a non-positive period does not merely hang, it
-        // `push`es to a `Vec` unbounded and exhausts memory before any backend
-        // guard could run. Validate at the construction boundary so a bad model
-        // is a controlled setup error, not an OOM: once a `CompiledModel`
-        // exists, its schedule is provably safe to enumerate. `dt` and resolved
-        // fire-time finiteness stay in `validate_schedule` (they depend on the
-        // runtime `dt` / parameter vector, unknown here).
+        // The output schedule's `t += step` and each recurring intervention's
+        // `t += period` never advance with a non-positive step or period. The
+        // recurring fire-time loop below (the `Recurring` arm of the
+        // `fire_times` enumeration) runs here, at construction, so a
+        // non-positive period would push to a `Vec` without bound and exhaust
+        // memory before any backend check ran. Once a `CompiledModel` exists,
+        // its schedule can be enumerated. `dt` and the finiteness of resolved
+        // fire times depend on the run and are checked in `validate_schedule`.
         if let ir::model::OutputSchedule::Regular(reg) = &model.output.times {
             crate::time::validate_output_step(reg.step)?;
         }
@@ -2056,11 +2008,10 @@ impl CompiledModel {
         let mut default_params = Vec::with_capacity(model.parameters.len());
         for (i, p) in model.parameters.iter().enumerate() {
             param_index.insert(p.name.clone(), i);
-            // Only `Fixed` carries a concrete value; `Estimated`/`Required`
-            // resolve at runtime (override / inference start). "Has no value"
-            // is reachable here exactly when a parameter is still unresolved —
-            // the gh#191 conflation is gone, but the demand is unchanged for a
-            // concrete forward run.
+            // A `Fixed` parameter carries its value, an `Estimated` one its
+            // start once the fit layer has set it, and a `Required` one none
+            // until an override supplies it. A parameter with no value here is
+            // still unresolved, and a model cannot be built without one.
             let v = p.value.resolved_value().ok_or_else(|| SimError::Validation(
                 format!("parameter '{}' has no value; supply it via --params or --param", p.name)
             ))?;
@@ -2124,20 +2075,16 @@ impl CompiledModel {
             }
         }
 
-        // Build dependency graph for sparse propensity updates.
-        // comp_to_transitions[local_int_idx] = [transition indices that reference it]
-        // time_dep_transitions = [transition indices whose rate depends on time
-        // `t` — via a TimeFunc forcing or a bare `Time` reference]
+        // time_dep_transitions: the transitions whose rate depends on time `t`,
+        // through a forcing or a bare `Time` reference.
         let mut time_dep_transitions: Vec<usize> = Vec::new();
-        // Fix B: binding name → body, so collect_int_comp_deps can see through
-        // a BindingRef to the compartments the binding reads.
+        // Binding name → body, so the classifiers can follow a `BindingRef`.
         let binding_bodies: HashMap<&str, &Expr> = model.bindings.iter()
             .map(|b| (b.name.as_str(), &b.expr)).collect();
-        // Fix B safety net: bindings must be state-only (no estimated Param) —
-        // the invariant autodiff (`BindingRef → 0`) and `collect_param_refs`
-        // (`{}`) silently rely on. The OCaml extraction guard enforces it for
-        // compiler output; reject a hand-written/future IR that smuggles a
-        // Param into a binding body rather than zeroing its gradient in silence.
+        // Bindings must be state-only (`expr_refs_param` says why). The
+        // compiler extracts only parameter-free bindings; this refuses a
+        // hand-written IR that puts a `Param` in a binding body, whose
+        // gradient would otherwise be zero without a message.
         for b in &model.bindings {
             if expr_refs_param(&b.expr) {
                 return Err(SimError::Validation(format!(
@@ -2157,10 +2104,10 @@ impl CompiledModel {
 
         // Group transitions by source compartment for multinomial draws.
         //
-        // Iteration order of `source_groups` drives RNG consumption in the
-        // chain-binomial/PGAS/PMMH paths. HashMap::into_iter() is
-        // nondeterministic, so we sort by src_local after collecting — same
-        // seed + same model must always produce the same trajectory.
+        // The order of `source_groups` is the order of RNG draws in the
+        // chain-binomial, PGAS and PMMH paths. `HashMap::into_iter()` order is
+        // unspecified, so the groups are sorted by source after collecting:
+        // the same seed and model must give the same trajectory.
         let source_groups: Vec<(usize, Vec<usize>)> = {
             let mut groups: HashMap<usize, Vec<usize>> = HashMap::new();
             for (tr_idx, stoich) in transition_stoich.iter().enumerate() {
@@ -2186,10 +2133,11 @@ impl CompiledModel {
             ode_real_indices.push(local);
         }
 
-        // Resolve table value expressions to live `ResolvedExpr` (evaluated at
-        // lookup time against the params slice, not baked at load).
-        // External tables (TableSource::External) are left empty here; the CLI
-        // fills them in before calling CompiledModel::new() via --table flags.
+        // Resolve table value expressions to live `ResolvedExpr`, evaluated at
+        // lookup time against the params slice. The CLI replaces every
+        // external table (`TableSource::External`) with inline values from
+        // `--table` before calling `CompiledModel::new`, so one that reaches
+        // here was never bound and is refused.
         let mut table_values_cache: Vec<Vec<ResolvedExpr>> = Vec::with_capacity(model.tables.len());
         for table in &model.tables {
             match &table.source {
@@ -2200,12 +2148,8 @@ impl CompiledModel {
                     table_values_cache.push(vals?);
                 }
                 ir::table::TableSource::External { external, .. } => {
-                    // Rm5 in 2026-04-19 engine review: the CLI is
-                    // responsible for replacing External with Inline
-                    // before calling CompiledModel::new — unreplaced
-                    // externals caused a panic when the empty cached
-                    // vec was indexed during propensity eval. Fail
-                    // loud at construction instead.
+                    // An empty value list here would be indexed during
+                    // propensity evaluation and panic.
                     return Err(SimError::Validation(format!(
                         "table '{}' is declared external() but was not replaced \
                          before CompiledModel::new; populate TableSource::Inline \
@@ -2216,14 +2160,10 @@ impl CompiledModel {
             }
         }
 
-        // Build each time function. Live coefficients (Sinusoidal / Periodic /
-        // Fourier, and PeriodicSpline's basis coefficients) resolve to
-        // `ResolvedExpr`, evaluated per-step against the params slice;
-        // structural data (interpolation knots and values, the cubic-spline
-        // basis, piecewise steps, a periodic spline's period) stays
-        // precomputed `f64` and rejects param references. Build-time numeric checks that depend on a
-        // now-live coefficient evaluate it at `default_params` for the early
-        // diagnostic (the live path guards the runtime value).
+        // Build each time function (see `CompiledTimeFuncKind` for which parts
+        // are live and which structural). A build-time check of a live
+        // coefficient evaluates it at `default_params`, for an early
+        // diagnostic; the run-time evaluation guards the value it sees.
         let mut time_func_cache: Vec<CompiledTimeFunc> = Vec::with_capacity(model.time_functions.len());
         for tf in &model.time_functions {
             use ir::time_func::TimeFuncKind;
@@ -2267,11 +2207,10 @@ impl CompiledModel {
                     let ts = times?;
                     let vs = vals?;
                     // The knot arrays must be aligned and non-empty: a length
-                    // mismatch mis-pairs times with values, and zero knots makes
-                    // every lookup return 0 — silently zeroing any rate that
-                    // multiplies through the forcing (gh#308). Every IR producer
-                    // funnels through here, so this is the one place the
-                    // invariant is enforced for all of them.
+                    // mismatch mis-pairs times with values, and with no knots
+                    // every lookup returns 0, zeroing any rate that multiplies
+                    // through the forcing. Every IR producer passes through
+                    // here, so the check covers all of them.
                     if ts.len() != vs.len() {
                         return Err(SimError::Validation(format!(
                             "interpolated forcing '{}': {} knot times but {} values \
@@ -2284,12 +2223,12 @@ impl CompiledModel {
                              time/value pair to interpolate)",
                             tf.name)));
                     }
-                    // Interpolation requires strictly-increasing knot times:
-                    // `interpolated_value` indexes by position and `constant_value`
-                    // binary-searches, so an out-of-order time axis silently returns
-                    // wrong values. The OCaml producers emit knots in file/dimension
-                    // order without sorting, so reject a non-monotone axis here — the
-                    // one place every IR producer funnels through (gh#345).
+                    // Interpolation requires strictly increasing knot times:
+                    // `interpolated_value` and `constant_value` binary-search
+                    // the times, so an out-of-order axis returns wrong values
+                    // without an error. The OCaml producers emit knots in file
+                    // or dimension order without sorting, so a non-monotone
+                    // axis is refused here.
                     for w in ts.windows(2) {
                         // NaN arm explicit: a NaN knot must be rejected, not
                         // read as ordered (every NaN comparison is false).
@@ -2319,8 +2258,8 @@ impl CompiledModel {
                     CompiledTimeFuncKind::Periodic { period, values: vals? }
                 }
                 TimeFuncKind::Fourier(f) => {
-                    // `period <= 0` early check at default params (the live path
-                    // guards a non-positive runtime value by returning 0).
+                    // `period <= 0` checked early at the default parameters;
+                    // at run time a non-positive period evaluates to 0.
                     let period_at_default = eval_table_expr(&f.period, &param_index, &const_values, &default_params)?;
                     if period_at_default <= 0.0 {
                         return Err(SimError::Validation(format!(
@@ -2398,13 +2337,8 @@ impl CompiledModel {
                     )
                 }
             };
-            // gh#314: resolve the optional lag into a live coefficient. It uses
-            // the same `resolve_coeff` path as Sinusoidal/Periodic/Fourier
-            // coefficients — a constant, a `Param`, or arithmetic over them —
-            // so a lag-as-parameter is resolved to a `ResolvedExpr::Param` and
-            // evaluated per-call. Structural data (interpolation knots, piecewise
-            // grids) is never a valid lag, so `resolve_coeff` is the right (and
-            // only) seam.
+            // The lag is a live coefficient, resolved as the other coefficients
+            // are, so a lag that is a parameter is evaluated at every call.
             let lag = match &tf.lag {
                 None => None,
                 Some(e) => Some(resolve_coeff(e, &param_index, &const_values)?),
@@ -2413,20 +2347,15 @@ impl CompiledModel {
             time_func_cache.push(CompiledTimeFunc { kind, lag, range, held: None });
         }
 
-        // Precompute fire **times** (continuous, dt-invariant) for all
-        // interventions/events with constant schedules. The runtime view
-        // (firing instants) is derived per run by the effect plan — see the
-        // field docstring and gh#53 for why this split is load-bearing.
-        //
-        // gh#69: parametric `AtTimesExpr` schedules cannot be evaluated
-        // here (we don't have `params` yet). Their slot is left empty
-        // and the per-run resolver fills it from
-        // `resolved.intervention_at_time_exprs`.
+        // Fire times of every intervention or event with a constant schedule
+        // (see the `fire_times` field). A parametric `AtTimesExpr` schedule
+        // needs `params`, so its slot is left empty and `resolve_fire_times`
+        // evaluates `resolved.intervention_at_time_exprs` per run.
         let fire_times: Vec<Vec<f64>> = model.interventions.iter()
             .map(|iv| match iv.fire.schedule() {
-                // Reactive fire sources have no static schedule — their fire
-                // times are discovered at runtime by the reactive agenda
-                // (forward chain-binomial; every other backend rejects a
+                // A reactive fire source has no static schedule; its fire
+                // times are found during the run by the reactive agenda
+                // (forward chain-binomial; every other backend refuses a
                 // reactive model at dispatch).
                 None => Vec::new(),
                 Some(ir::intervention::InterventionSchedule::AtTimes(ts)) => ts.clone(),
@@ -2459,13 +2388,14 @@ impl CompiledModel {
             .map(|(t, cached)| (t.out_of_bounds.clone(), cached.len()))
             .collect();
 
-        // Fix B: binding name -> slot (index into resolved.bindings).
+        // Binding name -> slot (index into resolved.bindings).
         let binding_index: HashMap<String, usize> = model.bindings.iter()
             .enumerate().map(|(i, b)| (b.name.clone(), i)).collect();
 
-        // gh#272 LICM: per-eval binding name -> slot. Assert-unique on insert (a
-        // duplicate name would mis-resolve a self-reference); LICM mints
-        // collision-proof names, so a duplicate here is a compiler bug.
+        // Per-eval binding name -> slot, refusing a duplicate name (which
+        // would resolve a reference to the wrong body). The compiler's LICM
+        // pass generates unique names, so a duplicate is a compiler bug or a
+        // hand-edited IR.
         let mut per_eval_index: HashMap<String, usize> =
             HashMap::with_capacity(model.per_eval_bindings.len());
         for (i, b) in model.per_eval_bindings.iter().enumerate() {
@@ -2507,30 +2437,25 @@ impl CompiledModel {
             .map(|tr| resolve_expr(&tr.rate, &resolve_ctx))
             .collect::<Result<_, _>>()?;
 
-        // Fix B: resolve shared-binding bodies (slot order matches binding_index).
+        // Resolve binding bodies (slot order matches binding_index).
         let resolved_bindings: Vec<ResolvedExpr> = model.bindings.iter()
             .map(|b| resolve_expr(&b.expr, &resolve_ctx))
             .collect::<Result<_, _>>()?;
 
-        // gh#272 LICM: resolve per-eval binding bodies (slot order matches
-        // per_eval_index). Param/table-only and topologically ordered.
+        // Resolve per-eval binding bodies (slot order matches per_eval_index).
         let resolved_per_eval_bindings: Vec<ResolvedExpr> = model.per_eval_bindings.iter()
             .map(|b| resolve_expr(&b.expr, &resolve_ctx))
             .collect::<Result<_, _>>()?;
 
-        // gh#284: enforce the LICM per-eval staging contract here, not just in
-        // the OCaml pass. `stage_per_eval` evaluates each body ONCE at `t_start`
-        // against a zero scratch, lends body `i` only the prefix `&scratch[..i]`,
-        // and reads the result every substep. So each body must be (a)
-        // loop-invariant — a body referencing compartment state would panic on
-        // the zero scratch (`IntState::new(0)` index-OOB) and a time-varying one
-        // would be staged stale (silent-wrong) — AND (b) topologically ordered:
-        // a forward/self `PerEvalRef(j >= i)` reads an unfilled scratch slot. The
-        // OCaml LICM pass never emits such a body (`licm.ml is_invariant`, and it
-        // produces no inter-binding references), but a hand-edited or
-        // future-emitted IR could; reject it with a located error. Mirrors the
-        // overdispersion σ² and intervention-schedule `references_state` guards
-        // below, with the stronger `per_eval_staging_violation`.
+        // `stage_per_eval` evaluates each per-eval body once per parameter
+        // vector against an empty state, lends body `i` only the values of
+        // bodies before it, and the result is read at every substep. So each
+        // body must be loop-invariant (a body reading compartment state would
+        // index the empty state and panic, and a time-varying one would be
+        // read at a stale value) and must reference only earlier bodies (a
+        // forward or self reference reads an unfilled slot). The OCaml LICM
+        // pass emits only such bodies (`licm.ml` `is_invariant`); this refuses
+        // a hand-edited IR that does not, with a located error.
         for (i, (b, rb)) in model.per_eval_bindings.iter()
             .zip(&resolved_per_eval_bindings).enumerate()
         {
@@ -2555,9 +2480,9 @@ impl CompiledModel {
             })
             .collect::<Result<_, _>>()?;
 
-        // gh#180: resolve each transition's compiler-emitted `∂σ²/∂θ` map into the
-        // model-param-indexed carrier the PGAS gamma-density gradient consumes.
-        // In lockstep with `overdispersion`: `Some` iff `Overdispersed`.
+        // Resolve each transition's compiler-emitted `∂σ²/∂θ` map, indexed by
+        // model parameter, for the PGAS gamma-density gradient. In lockstep
+        // with `overdispersion`: `Some` iff `Overdispersed`.
         let overdispersion_grad: Vec<Option<crate::resolved_expr::ResolvedGradMap>> =
             model.transitions.iter()
                 .map(|tr| match &tr.draw_method {
@@ -2591,29 +2516,26 @@ impl CompiledModel {
             }
         }
 
-        // Resolve each transition's rate gradient map to its model-param-indexed
-        // form via the shared `resolve_grad_map` — the same seam the obs/σ² grads
-        // use, so rate now resolves (and, below, evaluates) through one path, not
-        // a fork. It resolves each `Grad` expression, maps the parameter NAME to a
-        // model index, carries an `Unsupported` refusal forward for the fit-time
-        // gate, and rejects an unknown-parameter key loudly (gh#128: a dropped
-        // gradient reads as zero to NUTS, silently optimizing a different model).
+        // Resolve each transition's rate gradient map, indexed by model
+        // parameter, with `resolve_grad_map`, as the observation and σ²
+        // gradients are. It resolves each `Grad` expression, maps the
+        // parameter name to a model index, carries an `Unsupported` refusal
+        // forward for the fit-time gate, and refuses a key that names no
+        // parameter: a dropped component would read as a zero gradient to NUTS,
+        // which would then sample a different model.
         let rate_grads_indexed: Vec<crate::resolved_expr::ResolvedGradMap> =
             model.transitions.iter()
                 .map(|tr| crate::resolved_expr::resolve_grad_map(&tr.rate_grad, &resolve_ctx)
-                    // Re-add the transition-name context the shared (obs-neutral)
-                    // resolver cannot know, so an unknown rate_grad key names its
-                    // transition (error-quality; unknown_rate_grad_key_is_rejected).
+                    // The shared resolver does not know the transition, so its
+                    // name is added here (`unknown_rate_grad_key_is_rejected`).
                     .map_err(|e| SimError::Validation(
                         format!("transition '{}' rate_grad: {}", tr.name, e))))
                 .collect::<Result<_, _>>()?;
 
-        // Resolve each transition's ∂rate/∂compartment map to its
-        // compartment-indexed form via `resolve_comp_grad_map` (gh#275). Empty for
-        // every transition until the WrtPop emission is wired; a state-dependent
-        // rate then carries `J_x`'s ingredient for the ODE forward sensitivities.
-        // The `CompGradMap` newtype forces the compartment resolver here (not the
-        // parameter one); an unknown-compartment key is rejected loudly.
+        // Resolve each transition's ∂rate/∂compartment map, indexed by
+        // compartment, with `resolve_comp_grad_map`; the `CompGradMap` newtype
+        // makes this the compartment resolver, not the parameter one. A key
+        // that names no compartment is refused.
         let rate_state_grads_indexed: Vec<crate::resolved_expr::ResolvedCompGradMap> =
             model.transitions.iter()
                 .map(|tr| crate::resolved_expr::resolve_comp_grad_map(&tr.rate_state_grad, &resolve_ctx)
@@ -2642,9 +2564,9 @@ impl CompiledModel {
             })
             .collect::<Result<_, _>>()?;
 
-        // Resolve each action's compiler-emitted ∂amount/∂θ (gh#275 §1g), the
-        // event-jump sensitivity source term, through the shared gradient-map
-        // resolver (an unknown-parameter key is a malformed IR, refused loudly).
+        // Resolve each action's compiler-emitted ∂amount/∂θ, the source term of
+        // the event-jump sensitivity, with the shared gradient-map resolver (a
+        // key that names no parameter is a malformed IR and is refused).
         let intervention_amount_grads: Vec<Vec<Option<crate::resolved_expr::ResolvedGradMap>>> =
             model.interventions.iter()
                 .map(|iv| {
@@ -2669,16 +2591,12 @@ impl CompiledModel {
                 })
                 .collect::<Result<_, _>>()?;
 
-        // gh#69: resolve parametric `at [...]` time expressions for each
-        // intervention/event with an `AtTimesExpr` schedule. We also
-        // reject any expression that references compartment state
-        // (`Pop`/`PopSum`) or projected output — these would silently
-        // evaluate against a zero scratch state in
-        // `intervention_fire_times`, which is wrong. Time and dt are
-        // similarly meaningless at schedule-resolution time, but the IR
-        // expander never emits them in this position; we leave them
-        // allowed so future use-cases (e.g. `t_seed = t_start + 5`) can
-        // be supported without revisiting the validation.
+        // Resolve the parametric `at [...]` time expressions of each
+        // intervention or event with an `AtTimesExpr` schedule, refusing one
+        // that references compartment state: `intervention_fire_times`
+        // evaluates them against an all-zero state. `t` and `dt` are not
+        // refused; that evaluation sets both to 0, and the expander does not
+        // emit them in this position.
         let intervention_at_time_exprs: Vec<Option<Vec<ResolvedExpr>>> = model.interventions.iter()
             .enumerate()
             .map(|(idx, iv)| match iv.fire.schedule() {
@@ -2704,16 +2622,17 @@ impl CompiledModel {
             })
             .collect::<Result<_, SimError>>()?;
 
-        // gh#209: build the flat-bytecode VM once. Mirrors
-        // `cm.resolved.{rates,bindings}`; a gh#272 LICM-hoisted `PerEvalRef`
-        // lowers to `Op::PerEval` (gh#815), so it composes with LICM.
+        // Build the flat-bytecode VM once from `rates` and the bindings. A
+        // `PerEvalRef` compiles to `Op::PerEval`, which reads the staged
+        // per-eval values.
         let flat_vm = crate::flat_eval::build(&rates, &resolved_bindings);
 
-        // gh#733: an initial condition may read another compartment's initial
-        // value, so the entries are evaluated in dependency order against the
-        // partially built state. Sort once here (declaration order breaks ties
-        // between independent entries) rather than per `initial_state` call —
-        // the bootstrap PF and IF2 build one initial state per particle.
+        // An initial condition may read another compartment's initial value,
+        // so the entries are evaluated in dependency order against the
+        // partially built state. Sorted once here (declaration order breaks
+        // ties between independent entries) rather than per initial-state
+        // call, because the bootstrap PF and IF2 build one initial state per
+        // particle.
         // A cycle is rejected by `ir::validate` at load; a model built in
         // memory bypasses that, so refuse it here too rather than pick an
         // arbitrary order and report a number.
@@ -2854,19 +2773,18 @@ impl CompiledModel {
             caps |= crate::Capabilities::REAL_COMPARTMENTS;
         }
         if self.balance.is_some() {
-            // gh#audit-C3. balance{} is chain-binomial-only; declaring
-            // the requirement makes other backends fail dispatch
-            // rather than silently drop it.
+            // Only chain-binomial applies `balance {}`; declaring the
+            // requirement makes the other backends fail dispatch instead of
+            // running without it.
             caps |= crate::Capabilities::BALANCE;
         }
-        // gh#54. A rate (or its gradient, evaluated in PGAS) that references
-        // the runtime substep `dt` (`Expr::Dt`) is only meaningful on a
-        // backend that realizes a substep length. Gillespie freezes it to
-        // the nominal `simulation.dt`-or-`1.0`, so it would silently produce
-        // a different trajectory. Walk the rate ASTs — following `BindingRef`
-        // into `model.bindings`, since a param-free `let dtf = dt` is hoisted
-        // there — and if any contains `Expr::Dt`, require RUNTIME_DT so
-        // gillespie fails dispatch.
+        // A rate (or its gradient, evaluated in PGAS) that references the
+        // runtime substep `dt` (`Expr::Dt`) is meaningful only on a backend
+        // that has a substep length. Gillespie fixes it at the nominal
+        // `simulation.dt` (or `1.0`), so it would produce a different
+        // trajectory without an error. If any rate or gradient contains
+        // `Expr::Dt`, directly or through a binding, the model requires
+        // RUNTIME_DT and Gillespie fails dispatch.
         let binding_bodies: HashMap<&str, &Expr> = self.model.bindings.iter()
             .map(|b| (b.name.as_str(), &b.expr)).collect();
         let mut dt_memo: HashMap<String, bool> = HashMap::new();
@@ -2900,10 +2818,10 @@ impl CompiledModel {
         if !self.time_dep_transitions.is_empty() || reads_real {
             caps |= crate::Capabilities::TIME_VARYING_RATES;
         }
-        // gh#204. A reactive fire source is parsed and represented in the IR
-        // but executed by no backend yet — raise the requirement so dispatch
-        // rejects it (no backend grants it) rather than silently dropping the
-        // policy.
+        // Only forward chain-binomial simulation runs a reactive fire source;
+        // the other backends and the inference paths do not grant the
+        // capability, so dispatch refuses the model there instead of running
+        // it without the policy.
         if self.model.interventions.iter().any(|iv| iv.fire.is_reactive()) {
             caps |= crate::Capabilities::REACTIVE_INTERVENTIONS;
         }
@@ -2913,33 +2831,32 @@ impl CompiledModel {
     /// The initial state with every `init {}` entry at its **mean** — the
     /// deterministic answer to "where does this model start?".
     ///
-    /// One of the four questions the initial-state seam answers (proposal
-    /// `2026-08-23-initial-state-parameters.md`, "one initial-state producer,
-    /// four questions"): [`Self::initial_state_mean`],
-    /// [`Self::initial_state_draw`], [`Self::initial_state_logpdf`],
-    /// [`Self::initial_state_logpdf_grad`]. A law is a sampler AND a density
-    /// AND a gradient; splitting the single producer into the four is what
-    /// makes "added to one, forgotten in the others" a compile-visible gap
-    /// rather than a silently-zero coordinate in the NUTS gradient.
+    /// One of four functions that answer the initial-state questions:
+    /// [`Self::initial_state_mean`], [`Self::initial_state_draw`],
+    /// [`Self::initial_state_logpdf`] and [`Self::initial_state_logpdf_grad`].
+    /// An initial-state law is a sampler, a density and a gradient at once.
+    /// Each of the other three matches every law exhaustively, so a law added
+    /// to one and forgotten in another fails to compile instead of appearing
+    /// as a silently zero coordinate in the NUTS gradient.
     ///
     /// This is the start of a discrete backend whose `init {}` declares no
     /// law: [`Self::initial_state_draw`] returns it unchanged in that case.
     /// The ODE backend does not call it — it starts from the un-rounded
     /// [`Self::initial_state_continuous`].
     ///
-    /// A DRAWN entry (`I ~ poisson(rate = I0)`) contributes its law's **mean**
+    /// A drawn entry (`I ~ poisson(rate = I0)`) contributes its law's **mean**
     /// here — `rate` for Poisson, `n·p` for Binomial, `mean` for NegBinomial
     /// and Normal ([`InitSpec::mean_expr`]), the same expression the
     /// `∂init/∂θ` forward-sensitivity seed differentiates.
     ///
     /// Entries are evaluated in dependency order ([`Self::init_order`]) against
     /// the state built so far, so `init { I = I0   S = N0 - I }` reads the `I`
-    /// this call just seeded. Before gh#733 every entry saw a throwaway
-    /// all-zero state, which made `S = N0 - I` silently evaluate to `N0`.
+    /// this call just seeded. Evaluated against an all-zero state instead,
+    /// `S = N0 - I` would evaluate to `N0`.
     ///
     /// An integer compartment's value is rounded as it is placed, and a later
-    /// entry reading it therefore reads the ROUNDED count — the state a
-    /// discrete backend actually starts from.
+    /// entry reading it therefore reads the rounded count, the state a
+    /// discrete backend starts from.
     pub fn initial_state_mean(
         &self,
         params: &[f64],
@@ -2960,13 +2877,12 @@ impl CompiledModel {
             let global = self.comp_index.get(name.as_str())
                 .copied()
                 .ok_or_else(|| SimError::UnknownCompartment(name.clone()))?;
-            // t is the run's start, `simulate { from }` (language spec §17:
+            // t is the run's start, `simulate { from }` (language spec §15.1:
             // `init {}` is evaluated at `t_start`), so an entry reading `t` or
             // a forcing sees its value at the first instant of the run. Every
             // initial-state evaluation in this impl uses the same `t`.
-            // dt: 0.0 — initial-condition expressions don't have
-            // access to a meaningful integrator step (init runs once,
-            // before stepping). Users referencing `dt` here get 0.0.
+            // dt is 0.0: initial conditions are evaluated once, before any
+            // step, so there is no integrator step for them to read.
             let v = {
                 let ctx = EvalCtx { model: self, int_s: &int_s, real_s: &real_s, params, t: self.model.simulation.t_start, dt: 0.0, projected: None, aux: None, int_float_override: None, per_eval: None };
                 eval_expr(expr, &ctx)?
@@ -2983,23 +2899,23 @@ impl CompiledModel {
 
     /// One **draw** of the initial state, `x₀ ~ p(· | θ)`.
     ///
-    /// The sampler half of the initial-state seam (see
+    /// The sampler among the initial-state functions (see
     /// [`Self::initial_state_mean`] for the other three). Every stochastic
-    /// forward path routes here — the chain-binomial and Gillespie forward
-    /// runs, the bootstrap particle filter, IF2's per-particle initialisation,
-    /// and PGAS's reference-trajectory walk — so that when a law lands they all
-    /// get it from one place.
+    /// forward path draws its initial state here: the chain-binomial and
+    /// Gillespie forward runs, the bootstrap particle filter, IF2's
+    /// per-particle initialisation and PGAS's reference-trajectory walk, so
+    /// every law is drawn the same way on all of them.
     ///
     /// Entries are evaluated in dependency order against the state built so
     /// far, exactly as in [`Self::initial_state_mean`], so a deterministic
-    /// entry reads the value a law just DREW: `I ~ poisson(rate = I0)` followed
+    /// entry reads the value a law just drew: `I ~ poisson(rate = I0)` followed
     /// by `S = N0 - I` keeps `S + I == N0` on every draw, without a
     /// `balance {}` block.
     ///
     /// **Consumes nothing from `rng` for a model whose `init {}` is entirely
-    /// deterministic**, so such a caller's RNG stream is byte-identical to what
-    /// the single pre-split `initial_state` produced. A model that declares a
-    /// law consumes one draw per law entry, in dependency order.
+    /// deterministic**, so such a run's later draws are the same as if its
+    /// initial state had come from [`Self::initial_state_mean`]. A model that
+    /// declares a law consumes one draw per law entry, in dependency order.
     pub fn initial_state_draw(
         &self,
         params: &[f64],
@@ -3008,9 +2924,8 @@ impl CompiledModel {
         use ir::model::{InitCountLaw, InitRealLaw, InitSpec};
         use crate::propensity::{eval_expr, EvalCtx};
 
-        // A block with no law has nothing to draw and nothing to allocate;
-        // short-circuit to the shared producer so the deterministic corpus
-        // keeps one code path (and one RNG stream).
+        // A block with no law has nothing to draw, so it takes the same path
+        // as the mean and consumes no RNG.
         if !self.has_init_law {
             return self.initial_state_mean(params);
         }
@@ -3066,9 +2981,12 @@ impl CompiledModel {
         // A count that depends on a law and came out negative is a modelling
         // error (`InitialStateDrawn`). Refused here, before any rate reads it,
         // so it cannot surface first as a θ-dependent rate error that the
-        // inference layer would treat as a rejected θ. The balance target is
-        // exempt, as in the per-step scan. A θ-only negative is not refused
-        // here: it is the same in every particle and rejects θ downstream.
+        // inference layer would treat as a rejected θ. Dropping only the
+        // particles whose draw went negative would condition the initial state
+        // on being non-negative, a different distribution from the one the
+        // model declares. The balance target is exempt, as in the per-step
+        // scan. A θ-only negative is not refused here: it is the same in every
+        // particle and rejects θ downstream.
         let bal_idx = self.balance.as_ref().map(|b| b.local_int_idx);
         if let Some((local, &value)) = int_s.counts.iter().enumerate().find(|&(i, &c)| {
             c < 0 && Some(i) != bal_idx && self.init_depends_on_law[i]
@@ -3084,21 +3002,19 @@ impl CompiledModel {
         Ok((int_s, real_s))
     }
 
-    /// `log p(x₀ | θ)` — the initial-state term of the complete-data
-    /// likelihood, the density half of the initial-state seam (see
+    /// `log p(x₀ | θ)`, the initial-state term of the complete-data
+    /// likelihood: the density among the initial-state functions (see
     /// [`Self::initial_state_mean`]).
     ///
     /// `x0_int` / `x0_real` are the integer and real halves of the state
     /// [`Self::initial_state_draw`] produces, taken as slices so a caller
     /// holding `IntState.counts` (or PGAS's `PGASTrajectory::initial_counts`,
-    /// a bare `Vec<i64>`) passes them without allocating. This is the one
-    /// departure from the proposal's shorthand `(x0, params)`, which does not
-    /// type `x0`.
+    /// a bare `Vec<i64>`) passes them without allocating.
     ///
-    /// **Only DRAWN entries contribute.** A deterministic `init {}` entry is a
+    /// **Only drawn entries contribute.** A deterministic `init {}` entry is a
     /// function of `θ` and of the entries before it, not a random variable, so
     /// it adds no `θ`-dependent term: a model whose `init {}` declares no law
-    /// returns `0.0`, exactly as before the laws landed.
+    /// returns `0.0`.
     ///
     /// Each law's arguments are evaluated against `x0` itself, not against a
     /// rebuilt state. Dependency order guarantees a law's arguments name only
@@ -3107,8 +3023,8 @@ impl CompiledModel {
     /// the finished state is what makes this a pure function of `(x0, θ)`,
     /// which is what the PGAS `θ | X` update needs.
     ///
-    /// Fallible, unlike the proposal's shorthand signature: evaluating a law's
-    /// arguments goes through `eval_expr`, whose error surface (a table lookup
+    /// Fallible because evaluating a law's arguments goes through
+    /// `eval_expr`, whose error surface (a table lookup
     /// off its domain, a division by zero, a non-finite parameter) is real and
     /// θ-dependent. Swallowing it into a `0.0` would silently drop the
     /// initial-state term from the target for exactly the θ where it is
@@ -3161,7 +3077,7 @@ impl CompiledModel {
         (IntState::from_vec(x0_int.to_vec()), RealState::from_vec(x0_real.to_vec()))
     }
 
-    /// The realized value of a DRAWN entry, read out of the given state;
+    /// The realized value of a drawn entry, read out of the given state;
     /// `None` for a deterministic entry (nothing to score or differentiate).
     fn init_law_value(
         &self,
@@ -3183,25 +3099,24 @@ impl CompiledModel {
         })
     }
 
-    /// `∂/∂θ log p(x₀ | θ)` — the gradient half of the initial-state seam (see
-    /// [`Self::initial_state_mean`]).
+    /// `∂/∂θ log p(x₀ | θ)`, the gradient among the initial-state functions
+    /// (see [`Self::initial_state_mean`]).
     ///
     /// Indexed by **model** parameter index, so the returned vector has
     /// `params.len()` entries. A caller working in an estimated-parameter
     /// basis maps it through its own `estimated_to_model`; keeping the full
-    /// basis here is what lets the signature stay `(x0, params)` as the
-    /// proposal specifies, with no estimated-set argument.
+    /// basis here means the function takes no estimated-set argument.
     ///
     /// **All zeros for a model whose `init {}` declares no law**, and zero
-    /// there *because there is no law*, not because the gradient was
-    /// forgotten. That distinction is the whole point of the split — the
-    /// density and the gradient move together or not at all.
+    /// there because there is no law, not because the gradient was left out:
+    /// [`Self::initial_state_logpdf`] is `0.0` for the same models, so the
+    /// density and its gradient agree.
     ///
     /// For a law entry the chain rule is `Σ_arg ∂logpdf/∂arg · ∂arg/∂θ`, where
     /// `∂arg/∂θ` is the compiler-emitted [`Diffable::grad`] (OCaml
     /// `Autodiff.differentiate_initial_conditions`) evaluated at `x0`, and
     /// `∂logpdf/∂arg` is the same analytic helper the observation scorer uses.
-    /// `x0` is held FIXED, which is what makes this the honest derivative of
+    /// `x0` is held fixed, which makes this the derivative of
     /// [`Self::initial_state_logpdf`] and finite-difference-checkable against
     /// it. Binomial's `n` is θ-independent (`#[differentiate(skip)]`) and
     /// contributes no term.
@@ -3234,8 +3149,8 @@ impl CompiledModel {
                 }
                 for (pname, entry) in &d.grad {
                     // Every key is a declared parameter: `check_initial_state_names`
-                    // refused any other at build (gh#938). Skipping one would drop
-                    // a gradient component silently.
+                    // refused any other at build. Skipping one would drop a
+                    // gradient component silently.
                     let j = self.param_index.get(pname.as_str()).copied().expect(
                         "initial-state gradient key validated by CompiledModel::new (gh#938)",
                     );
@@ -3296,7 +3211,7 @@ impl CompiledModel {
 
     /// Continuous initial compartment values for the ODE backend — the value
     /// path (`ode::run_ode`) and the forward-sensitivity path
-    /// (`ode::integrate_obs_sensitivity`, gh#275 §1c): the un-rounded initial
+    /// (`ode::integrate_obs_sensitivity`): the un-rounded initial
     /// state, returned as `(int_as_f64, real)`.
     ///
     /// [`Self::initial_state_mean`] rounds integer compartments to `i64`,
@@ -3309,15 +3224,15 @@ impl CompiledModel {
     /// exactly `initial_state_mean`'s values; the two differ only where an
     /// entry evaluates to a non-integer.
     ///
-    /// This is the un-rounded *sibling* of `initial_state_mean`, not a fifth
-    /// question of the initial-state seam: there is no continuous "draw",
-    /// because the ODE path is deterministic by construction.
+    /// This is the un-rounded counterpart of `initial_state_mean`, not a fifth
+    /// initial-state question: there is no continuous "draw", because the ODE
+    /// path is deterministic.
     ///
-    /// The dependency order is the same as `initial_state_mean`'s (gh#733), but
-    /// a compartment reference reads the UNROUNDED value built here, via
-    /// `int_float_override` — so this path is internally continuous end to end
-    /// and matches the `ic_grad` seed, which differentiates each entry with the
-    /// referenced entries' expressions substituted in.
+    /// The dependency order is the same as `initial_state_mean`'s, but a
+    /// compartment reference reads the unrounded value built here, via
+    /// `int_float_override`, so this path is continuous end to end and matches
+    /// the `ic_grad` seed, which differentiates each entry with the referenced
+    /// entries' expressions substituted in.
     pub fn initial_state_continuous(
         &self,
         params: &[f64],
@@ -3353,20 +3268,21 @@ impl CompiledModel {
         Ok((int_values, real_s.values))
     }
 
-    /// The forward-sensitivity seed `S(t_start) = ∂(initial state)/∂θ` (`ic_grad`,
-    /// gh#275 §1c C-seed), laid out as the `n_int × d` row-major block the ODE
-    /// gradient path expects (`state_sens_0`), where `d = estimated.len()` and the
-    /// column order matches `estimated_to_model`.
+    /// The forward-sensitivity seed `S(t_start) = ∂(initial state)/∂θ`
+    /// (`ic_grad`), laid out as the `n_int × d` row-major block the ODE
+    /// gradient path expects (`state_sens_0`), where
+    /// `d = estimated_to_model.len()` and the column order matches
+    /// `estimated_to_model`.
     ///
     /// Reads the compiler-emitted [`ir::Model::ic_grad`] (`compartment → param →
-    /// ∂init/∂param`). Zero everywhere for an `Explicit` (constant) IC or a
-    /// gradient-free build (empty `ic_grad`). A `Parameterized` IC contributes
-    /// `seed[comp_local·d + pos] = ∂(initial comp)/∂param` for each estimated
-    /// `param`; a **fixed** parameter in an IC expression contributes no column
-    /// (it has no sensitivity to seed). The compartment key is validated against
-    /// the int-compartment index — a real compartment (whose ODE-equation
-    /// sensitivity is a separate follow-up) or an unknown name is a hard error,
-    /// not a silently-dropped seed (schema-review flag B2).
+    /// ∂init/∂param`). Zero everywhere when `ic_grad` is empty (every initial
+    /// condition is constant, or the build emitted no gradients). An entry
+    /// contributes `seed[comp_local·d + pos] = ∂(initial comp)/∂param` for each
+    /// estimated `param`; a **fixed** parameter in an initial-condition
+    /// expression contributes no column (it has no sensitivity to seed). The
+    /// compartment key is checked against the integer-compartment index: a
+    /// real compartment (whose forward sensitivity is not implemented) or an
+    /// unknown name is an error, not a silently dropped seed.
     pub fn ic_grad_seed(
         &self,
         params: &[f64],
@@ -3379,7 +3295,7 @@ impl CompiledModel {
         let n_int = self.int_local_to_global.len();
         let mut seed = vec![0.0f64; n_int * d];
         if self.model.ic_grad.is_empty() {
-            return Ok(seed); // Explicit IC or no emission → ∂init/∂θ ≡ 0.
+            return Ok(seed); // Constant initial conditions or no emission: ∂init/∂θ ≡ 0.
         }
 
         // Estimated-parameter name → seed column (position in `estimated_to_model`).
@@ -3473,7 +3389,7 @@ mod tests {
 
     // ── gh#616: unresolved observation anchors are refused at construction ────
 
-    /// The three forms, each at the single choke point, each naming the
+    /// The four forms, each refused by `CompiledModel::new`, each naming the
     /// construct and the flag that supplies the data. Without this guard an
     /// anchored horizon runs with `t_end = NaN` (an empty grid at exit 0) and an
     /// anchored forcing knot runs with whatever the structural evaluator makes
@@ -3561,12 +3477,11 @@ mod tests {
         );
     }
 
-    /// gh#308: a malformed `Interpolated` forcing — `times` and `values` of
-    /// unequal length — is rejected at the IR→compiled boundary, not stored and
-    /// silently mis-evaluated. The OCaml loader now keeps the arrays aligned,
-    /// but `CompiledModel::new` is the single chokepoint every IR producer
-    /// (file-backed forcing, inline forcing, hand-written IR) funnels through,
-    /// so the length invariant is enforced here for all of them.
+    /// gh#308: a malformed `Interpolated` forcing, with `times` and `values` of
+    /// unequal length, is rejected at the IR→compiled boundary, not stored and
+    /// silently mis-evaluated. Every IR producer (file-backed forcing, inline
+    /// forcing, hand-written IR) passes through `CompiledModel::new`, so the
+    /// length invariant is enforced there for all of them.
     #[test]
     fn interpolated_mismatched_knot_lengths_rejected() {
         use ir::expr::ConstExpr;
@@ -3595,8 +3510,8 @@ mod tests {
     }
 
     /// gh#345: a non-monotone time axis silently mis-interpolates
-    /// (`interpolated_value` indexes by position, `constant_value`
-    /// binary-searches). The OCaml producers emit knots in file/dimension order
+    /// (`interpolated_value` and `constant_value` binary-search the knot
+    /// times). The OCaml producers emit knots in file/dimension order
     /// without sorting, so reject a non-strictly-increasing axis at construction.
     #[test]
     fn interpolated_nonmonotone_times_rejected() {
@@ -3658,8 +3573,8 @@ mod tests {
 
     /// gh#308: an `Interpolated` forcing with zero knots interpolates to 0 at
     /// every time (`interpolated_value` returns 0 on an empty array), silently
-    /// zeroing any rate that multiplies through it — the exact silent-wrong this
-    /// PR removes. Reject it at construction instead.
+    /// zeroing any rate that multiplies through it. Reject it at construction
+    /// instead.
     #[test]
     fn interpolated_empty_knots_rejected() {
         use ir::time_func::{InterpMethod, Interpolated, TimeFuncKind, TimeFunction};
@@ -3718,12 +3633,11 @@ mod tests {
     }
 
     /// gh#204: a model carrying a reactive (state/observation-triggered) fire
-    /// source is parsed and compiles, and `required_capabilities()` raises
-    /// `REACTIVE_INTERVENTIONS` — so the
-    /// dispatch gate (`!caps.contains(required)`) routes by backend: forward
-    /// chain-binomial grants the capability and runs the agenda (PR2), while
-    /// Gillespie and ODE still lack it, so the gate rejects them rather than
-    /// silently dropping the policy.
+    /// source compiles, and `required_capabilities()` raises
+    /// `REACTIVE_INTERVENTIONS`, so the dispatch gate
+    /// (`!caps.contains(required)`) routes by backend: forward chain-binomial
+    /// grants the capability and runs the agenda, while Gillespie and ODE lack
+    /// it, so the gate rejects them rather than silently dropping the policy.
     #[test]
     fn reactive_fire_source_capability_is_granted_only_by_chain_binomial() {
         use crate::Capabilities;
@@ -3782,7 +3696,7 @@ mod tests {
             "a reactive fire source must raise REACTIVE_INTERVENTIONS"
         );
 
-        // Forward chain-binomial grants it (PR2) ⇒ the gate passes there.
+        // Forward chain-binomial grants it, so the gate passes there.
         assert!(
             ChainBinomialSim
                 .capabilities()
@@ -3794,7 +3708,7 @@ mod tests {
             "the dispatch gate (!caps.contains(required)) must accept a reactive model on chain-binomial"
         );
 
-        // Gillespie and ODE do NOT declare it ⇒ the gate rejects them (PR3).
+        // Gillespie and ODE do not declare it, so the gate rejects them.
         for caps in [GillespieSim.capabilities(), OdeSim.capabilities()] {
             assert!(
                 !caps.contains(Capabilities::REACTIVE_INTERVENTIONS),
@@ -3855,7 +3769,7 @@ mod tests {
 
     /// gh#128: a `rate_grad` entry keyed on a parameter that does not exist in
     /// the model must be rejected at compile time, naming the bad key and the
-    /// transition — NOT silently dropped via `filter_map`. A dropped key means
+    /// transition, not silently dropped. A dropped key means
     /// gradient-based inference (NUTS) optimizes a different model than the
     /// simulator's likelihood, with no error surfaced.
     #[test]
@@ -3867,7 +3781,7 @@ mod tests {
             .find(|t| t.name == "infection")
             .expect("sir_basic has an `infection` transition");
         // Take the real (resolvable) derivative expression for `beta` and
-        // re-key it under a parameter name that is NOT declared. The expression
+        // re-key it under a parameter name that is not declared. The expression
         // itself resolves fine, so a failure can only come from the key check —
         // this keeps the test non-vacuous (it isn't catching a resolve error).
         let grad_expr = tr
@@ -3900,11 +3814,12 @@ mod tests {
     }
 
     /// gh#275: a `rate_state_grad` keyed by a valid compartment resolves to that
-    /// compartment's index — via the compartment resolver the `CompGradMap`
-    /// newtype forces (not the parameter resolver) — and is stored in
-    /// `rate_state_grads_indexed`, the `J_x` ingredient the sensitivity assembly
+    /// compartment's index, through the compartment resolver the `CompGradMap`
+    /// newtype selects (not the parameter resolver), and is stored in
+    /// `rate_state_grads_indexed`, the `J_x` term the sensitivity assembly
     /// consumes. Reuses `beta`'s (resolvable) grad expression re-keyed under a
-    /// compartment, so the test exercises the KEY resolution, not the expr.
+    /// compartment, so the test exercises the key resolution, not the
+    /// expression.
     #[test]
     fn rate_state_grad_resolves_to_compartment_index() {
         let mut model = load_with_params("sir_basic");
@@ -3925,9 +3840,9 @@ mod tests {
             .get("beta")
             .expect("infection has a beta gradient")
             .clone();
-        // sir_basic now carries compiler-EMITTED rate_state_grad ({S,I,R} over
-        // N=PopSum); clear it so this test isolates the KEY resolution mechanic
-        // (a single compartment key → its compartment index) rather than the
+        // sir_basic carries a compiler-emitted rate_state_grad ({S,I,R} over
+        // N=PopSum); clear it so this test isolates the key resolution (a
+        // single compartment key → its compartment index) rather than the
         // emitted map's size.
         model.transitions[inf_pos].rate_state_grad.0.clear();
         model.transitions[inf_pos]
@@ -3984,9 +3899,10 @@ mod tests {
     }
 
     /// Regression: a bare `Time` reference must classify as time-dependent.
-    /// Before the fix, only `TimeFunc` (named forcings) matched, so a rate like
-    /// `lambda / (1 + exp(-(t - tau)/w))` was excluded from
-    /// `time_dep_transitions` and Gillespie froze its propensity at `t=0`.
+    /// Were only `TimeFunc` (named forcings) to match, a rate like
+    /// `lambda / (1 + exp(-(t - tau)/w))` would be excluded from
+    /// `time_dep_transitions` and Gillespie would hold its propensity at its
+    /// value at `t=0`.
     #[test]
     fn bare_time_is_time_dependent() {
         let nb: HashMap<&str, &Expr> = HashMap::new();
@@ -4009,13 +3925,12 @@ mod tests {
         assert!(expr_is_time_dependent(&pulse, &nb));
     }
 
-    /// gh#336: `unchecked_dim(...)` is a transparent dimensional-escape wrapper —
-    /// it is time-dependent iff its inner expression is. Before the fix,
-    /// `expr_is_time_dependent` had no `UncheckedDim` arm, so it fell to the
-    /// `_ => false` catch-all: a forcing wrapped in `unchecked_dim` (a realistic
-    /// pattern used to satisfy the dim-checker) was misclassified as
-    /// time-INdependent, and Gillespie froze the propensity at `t=0` — silent
-    /// wrong dynamics.
+    /// gh#336: `unchecked_dim(...)` is a transparent dimensional-escape
+    /// wrapper, time-dependent iff its inner expression is. Without an
+    /// `UncheckedDim` arm the wrapper falls to the `_ => false` catch-all: a
+    /// forcing wrapped in `unchecked_dim` (a common way to satisfy the
+    /// dimension checker) is classified as time-independent, and Gillespie
+    /// holds the propensity at its value at `t=0`.
     #[test]
     fn unchecked_dim_is_transparent_for_time_dependence() {
         let nb: HashMap<&str, &Expr> = HashMap::new();
