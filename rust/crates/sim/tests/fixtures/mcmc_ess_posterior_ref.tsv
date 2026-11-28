@@ -1,0 +1,34 @@
+# posterior's effective sample size of each chain in mcmc_ess_chains.tsv (gh#1361).
+# Oracle: R package `posterior` 1.7.0 under R 4.6.1,
+# `ess_basic(matrix(x, ncol = 1), split = FALSE)`.
+# Regenerate with: Rscript scripts/gen_mcmc_ess_posterior_fixture.R
+# Values are printed at %.17g so they round-trip through IEEE-754 exactly.
+# `capped` is 1 where posterior warned that its upper bound n * log10(n) applied.
+case	statistic	value
+ar1_positive	n_draws	1000
+ar1_positive	ess	171.20504998082913
+ar1_positive	capped	0
+ar1_slow	n_draws	1000
+ar1_slow	ess	33.785201871000062
+ar1_slow	capped	0
+iid	n_draws	1000
+iid	ess	1030.9702052264993
+iid	capped	0
+ar1_negative	n_draws	1000
+ar1_negative	ess	1578.3325447574286
+ar1_negative	capped	0
+ar1_strongly_negative	n_draws	1000
+ar1_strongly_negative	ess	3000
+ar1_strongly_negative	capped	1
+rwm_ties	n_draws	1000
+rwm_ties	ess	132.71173924703749
+rwm_ties	capped	0
+odd_draws	n_draws	501
+odd_draws	ess	216.6183624270881
+odd_draws	capped	0
+seven_draws	n_draws	7
+seven_draws	ess	5.9156862800997976
+seven_draws	capped	1
+four_draws	n_draws	4
+four_draws	ess	2
+four_draws	capped	0

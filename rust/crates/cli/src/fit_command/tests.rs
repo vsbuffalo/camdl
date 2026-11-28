@@ -937,8 +937,8 @@ const MACOS_AARCH64: Pins = &[
         ("diagnostics.json", "e06e1a6aedf33167"),
         ("draws.tsv", "fa9f7eec64e9b83d"),
         ("fit_state.toml", "34b172c60dc0f605"),
-        ("mh_summary.json", "73bd43f302f43a55"),
-        ("summary.json", "bd4d73f76b1147c6"),
+        ("mh_summary.json", "bdb43fe6dbca8d80"),
+        ("summary.json", "58346db0a9b9898a"),
     ]),
     ("sbplx", &[
         ("chain_results.tsv", "dbdead979318df7d"),
@@ -1020,8 +1020,8 @@ const LINUX: Pins = &[
         ("diagnostics.json", "e06e1a6aedf33167"),
         ("draws.tsv", "fa9f7eec64e9b83d"),
         ("fit_state.toml", "34b172c60dc0f605"),
-        ("mh_summary.json", "73bd43f302f43a55"),
-        ("summary.json", "bd4d73f76b1147c6"),
+        ("mh_summary.json", "bdb43fe6dbca8d80"),
+        ("summary.json", "58346db0a9b9898a"),
     ]),
     ("sbplx", &[
         ("chain_results.tsv", "dbdead979318df7d"),

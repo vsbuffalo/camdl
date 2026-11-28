@@ -73,8 +73,8 @@ stuck	stderr	line	beta         Rhat=	3.479 ✗ ESS bulk=5 tail=— (2.7% of 200 
 stuck	stderr	line	gamma        Rhat=	2.157 ✗ ESS bulk=6 tail=5 (3.2% of 200 draws)
 stuck	stderr	line	R̂ = max(bulk 3.479, folded 2.317)	classic 16.647; the bulk half is larger
 stuck	stderr	line	R̂ = max(bulk 2.157, folded 1.610)	classic 2.675; the bulk half is larger
-stuck	stderr	line	per-chain ESS	[50, 1, 1, 24]
-stuck	stderr	line	per-chain ESS	[50, 1, 1, 27]
+stuck	stderr	line	per-chain ESS	[53, 1, 1, 27]
+stuck	stderr	line	per-chain ESS	[52, 1, 1, 27]
 stuck	stderr	line	draws.tsv:	200 posterior samples (all 4 params)
 stuck	stderr	line	x chain 1: took no step after burn-in	None of its 500 post-burn-in proposals was accepted (burn_in = 1000).
 stuck	stderr	line	x chain 2: took no step after burn-in	all 50 retained draws are one parameter vector
@@ -108,14 +108,14 @@ stuck.summary	stdout	line	chains 1 and 2 took no step after burn-in	the retained
 stuck.summary	stdout	line	chains' log-likelihoods compared	2 of 4 chains' log-likelihoods compared, none differs · 0/200 forkable
 stuck.summary	stdout	line	beta                   0.7425	5          —    3.479
 stuck.summary	stdout	line	gamma                  0.1317	6          5    2.157
-stuck.summary	stdout	line	beta              3.479	2.317    16.647   bulk   50 1 1 24
-stuck.summary	stdout	line	gamma             2.157	1.610     2.675   bulk   50 1 1 27
+stuck.summary	stdout	line	beta              3.479	2.317    16.647   bulk   53 1 1 27
+stuck.summary	stdout	line	gamma             2.157	1.610     2.675   bulk   52 1 1 27
 stuck.summary	stdout	line	acceptance =	0.180 (mean across chains)
 stuck.summary	stdout	line	ESS/iter =	0.00274  (min-param ESS 5 / 2000 raw sampling iters)
-stuck.summary	stdout	line	      0  	-44.66     -0.44    1.96
+stuck.summary	stdout	line	      0  	-44.66     -0.44    2.00
 stuck.summary	stdout	line	      1  	-158.12         —       —   not assessed
 stuck.summary	stdout	line	      2  	-679.42         —       —   not assessed
-stuck.summary	stdout	line	      3  	-44.22     +0.44    1.96
+stuck.summary	stdout	line	      3  	-44.22     +0.44    2.00
 stuck.summary	stdout	line	⚠ chain 1:	took no step after burn-in
 stuck.summary	stdout	line	⚠ chain 2:	took no step after burn-in
 stuck.summary	stdout	line	chains 1, 2 not compared:	the trace has 1.0 effective draws
@@ -148,11 +148,11 @@ converged.summary	stdout	line	parameters above threshold	0 of 2 parameters above
 converged.summary	stdout	line	forkable	0/400 forkable
 converged.summary	stdout	line	gamma                  0.1172	344        337    1.001
 converged.summary	stdout	line	beta                   0.5795	324        342    0.998
-converged.summary	stdout	line	gamma             1.001	1.000     0.997   bulk   69 100 100 85
-converged.summary	stdout	line	beta              0.998	0.997     0.996   bulk   49 87 79 66
+converged.summary	stdout	line	gamma             1.001	1.000     0.997   bulk   73 92 93 84
+converged.summary	stdout	line	beta              0.998	0.997     0.996   bulk   48 79 84 74
 converged.summary	stdout	line	acceptance =	0.322 (mean across chains)
 converged.summary	stdout	line	ESS/iter =	0.0811  (min-param ESS 324 / 4000 raw sampling iters)
-converged.summary	stdout	line	      1  	-44.59     +0.22    2.89
+converged.summary	stdout	line	      1  	-44.59     +0.22    2.91
 resumed	stderr	line	fit:	pmmh_resumed.toml (method=pmmh)
 resumed	stderr	line	chain 0:	resuming from step 2000
 resumed	stderr	line	chain 3:	resuming from step 2000
@@ -186,7 +186,7 @@ pgas	stderr	line	chain 0:	beta=88%   gamma=88%
 pgas	stderr	line	chain 1:	beta=90%   gamma=90%
 pgas	stderr	line	beta         Rhat=	1.753 ✗ ESS bulk=5 tail=50 (12.2% of 40 draws)
 pgas	stderr	line	gamma        Rhat=	2.150 ✗ ESS bulk=4 tail=28 (10.5% of 40 draws)
-pgas	stderr	line	per-chain ESS	[17, 20]
+pgas	stderr	line	per-chain ESS	[19, 26]
 pgas	stderr	line	prefix (mean b0-b4):	0.972   gradient (b9 - b0): 0.062   aggregate trajectory_renewal: 0.961
 pgas	stderr	line	ancestor-sampling acceptance	0.7626 (379/497 proposals)
 pgas	stderr	line	mean ESS over sweeps, by observation:	min 22.4   10% quantile 27.3   median 39.1
@@ -264,7 +264,7 @@ stuck.excluded	stdout	line	chain 1 took no step after burn-in	its retained draws
 stuck.excluded	stdout	line	none differs	(over every chain, not the retained subset)
 stuck.excluded	stdout	line	0/150 forkable	over the retained chains (chain(s) 2 excluded)
 stuck.excluded	stdout	line	beta                   0.4763	6          4    1.765
-stuck.excluded	stdout	line	beta              1.765	1.751     4.586   bulk   50 1 24
+stuck.excluded	stdout	line	beta              1.765	1.751     4.586   bulk   53 1 27
 stuck.excluded	stdout	line	ESS/iter =	0.00383  (min-param ESS 6 / 1500 raw sampling iters)
 stuck.excluded	stdout	block	(every chain is listed, including the excluded 2	the chains are compared over all of them)
 stuck.excluded	stdout	line	      2  	-679.42         —       —   not assessed
@@ -278,12 +278,12 @@ pgas.summary	stdout	line	parameters above threshold	2 of 2 parameters above thre
 pgas.summary	stdout	line	forkable	40/40 forkable
 pgas.summary	stdout	line	gamma                  0.1079	4         28    2.150
 pgas.summary	stdout	line	beta                   0.5754	5         50    1.753
-pgas.summary	stdout	line	gamma             2.150	4.477   bulk   10 5
-pgas.summary	stdout	line	beta              1.753	1.042     2.394   bulk   17 20
+pgas.summary	stdout	line	gamma             2.150	4.477   bulk   11 6
+pgas.summary	stdout	line	beta              1.753	1.042     2.394   bulk   19 26
 pgas.summary	stdout	line	ESS/iter =	0.0211  (min-param ESS 4 / 200 raw sampling iters)
 pgas.summary	stdout	line	chain         obs ll  Δ others	Z   transition ll    complete ll   paths   forkable   flag
-pgas.summary	stdout	line	      0         -41.80	-0.54    0.78          -82.74        -124.54      20         20
-pgas.summary	stdout	line	      1         -41.27	+0.54    0.78          -80.20        -121.47      20         20
+pgas.summary	stdout	line	      0         -41.80	-0.54    0.80          -82.74        -124.54      20         20
+pgas.summary	stdout	line	      1         -41.27	+0.54    0.80          -80.20        -121.47      20         20
 pgas.summary	stdout	line	filter ESS (gh#685;	over 40 retained post-burn-in sweep(s) across 2 chain(s), 50 particles
 pgas.summary	stdout	line	mean ESS over sweeps, by observation:	min 22.4   10% quantile 27.3   median 39.1
 pgas.summary	stdout	line	observations starved	0 of 14 observations starved (mean ESS below 0, 1% of the particle count)
