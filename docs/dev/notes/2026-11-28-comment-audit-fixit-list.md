@@ -13,6 +13,89 @@ builds), **message** (user-facing text that is wrong or carries an issue
 number), **unused** (a field or item nothing reads), **mismatch** (comment, code
 and specification disagree and the comment was left alone).
 
+## Entries independently verified
+
+Seven entries were checked by the session lead on 2026-11-28, three by running a
+reproduction and four by reading the code. The reproductions were an uncommitted
+test file in `rust/crates/sim/tests/`; each is described closely enough to
+rewrite. Each entry is placed in one of three categories, which the later
+proposals keep apart.
+
+**Category 1: a correctness defect that exists today.**
+
+- **Entry 7, reproduced.** A forcing value written as a division by zero becomes
+  0 with no error. Source `values = [1.0 / 0.0, 0.3]` in a `piecewise` forcing
+  compiles (with the installed `camdlc`) to a `bin_op` `div` node in the IR.
+  Loading the golden `flu_data_forcing.ir.json` with its first knot value
+  replaced by that node, `CompiledModel::new` succeeds and the compiled
+  forcing's first value is `0.0`. A transmission rate multiplied by that forcing
+  is silently zero. The rate evaluator refuses the same expression with
+  `NumericalCollapse`.
+- **Entry 24, reproduced.** Under `allow_degenerate_rates`, the default
+  evaluator sets a rate that divides by zero to 0 and counts nothing. Running
+  the fixture `fold_empty_patch_coupled_unfolded` (chain-binomial, `dt = 1`,
+  seed 1) with the flag set: the default path adds 0 to
+  `eval_stats::DIV_BY_ZERO`; the same run with `eval_unresolved` adds 90. The
+  end-of-command summary that reports coerced operations
+  (`EvalStatsReportGuard`) therefore prints nothing on the default path, and a
+  user who set the flag is not told that rates were zeroed. `flat_eval`'s own
+  doc says it omits the increments.
+- **Entry 41, reproduced.** `mcmc_ess` does not compute the estimator its doc
+  cites, and differs for a negatively autocorrelated chain. On a first-order
+  autoregressive chain of 20,000 draws with coefficient `a`:
+
+  | `a`  | theory `n(1−a)/(1+a)` | Geyer pairs `ρ₂ₘ+ρ₂ₘ₊₁` | `mcmc_ess` |
+  | ---- | --------------------- | ----------------------- | ---------- |
+  | +0.7 | 3,529                 | 3,798                   | 3,796      |
+  | 0.0  | 20,000                | 20,197                  | 20,000     |
+  | −0.3 | 37,143                | 38,835                  | 20,000     |
+  | −0.7 | 113,333               | 140,720                 | 20,000     |
+
+  The code's first pair is `ρ₁+ρ₂`, which is negative for such a chain, so the
+  sum stops at once and the result is `n`. The error is conservative: it
+  under-reports, and agrees with the cited estimator for positively
+  autocorrelated chains. The value is a per-chain figure in the fit summary; the
+  headline effective sample size comes from `score::convergence`.
+
+**Category 2: a weakness that permits a future defect.**
+
+- **Entry 14, read.** No defect today. The eleven expression variants the
+  wildcard arm of `collect_int_comp_deps` covers hold no sub-expression and read
+  no compartment (`ir/src/expr.rs`). A new variant that did would be left out of
+  Gillespie's recomputation set without a compile error.
+- **Entry 23, read in part.** The string-keyed evaluator runs only under
+  `CAMDL_EVAL_UNRESOLVED`, a debugging switch. Its compartment sum folds integer
+  and real compartments in declaration order (`propensity.rs:127`); the resolved
+  evaluator holds them as separate index lists. A difference would be in the
+  last bits of a sum over both kinds. The entry-24 run is an executed case where
+  the two paths differ in a side effect. Not reproduced as a numerical
+  difference.
+- **Entry 47, read.** `best_start_loglik` runs only after every chain's final
+  estimate scored −∞, to word a diagnostic, and its doc says it returns −∞ when
+  the filter fails. A model or configuration error there is reported as a start
+  the data rule out. No stored result depends on it.
+
+**Not a defect.**
+
+- **Entry 48, read.** The standalone filter stores a failure with a failure
+  count and the message (`loglik.n_failed`, `loglik.failure`) and the process
+  exits with status 3 (`FILTER_FAILED`). The failure is unmistakable in the
+  stored result and in the exit status. What remains is that a
+  `SimulatorInvariant` error, which reports a camdl bug, is given the same
+  status as an ordinary filter failure.
+
+**Category 3: dead code, each removable on its own.**
+
+- The `SimError` variants `AbsorbingState`, `WrongArgCount` and `UnknownOp` are
+  removed, in two commits. `DivisionByZero` remains: its one use is a test list
+  in `inference/pgas.rs`, a high-risk file.
+- **Entry 40, read.** `DensityProcess` can be deleted alone. Nothing calls
+  `log_transition_density` or the trait's `compiled_model` through it, and no
+  function is generic over it. The deletion touches `inference/traits.rs`,
+  `inference/chain_binomial_process.rs` and `inference/mod.rs`, none of them
+  high-risk. `docs/dev/reviews/2026-11-09-whole-repository-audit.md`, item 57,
+  lists it as unused.
+
 ## `rust/crates/sim`
 
 1. **Illegal state: `PFDegenerateKind::IterationBudgetExceeded` inside
