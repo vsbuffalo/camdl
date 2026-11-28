@@ -36,8 +36,8 @@ pub struct PMMHConfig {
     /// Start adapting after this many steps.
     pub adapt_start: usize,
     /// End of the warm-up window: the first step at which the transition
-    /// kernel is frozen. Adaptation — *both* the Robbins–Monro global scale λ
-    /// and the Haario shape term — runs while `step < adapt_stop` and stops
+    /// kernel is frozen. Adaptation (both the Robbins–Monro global scale λ
+    /// and the Haario shape term) runs while `step < adapt_stop` and stops
     /// there; every later step proposes from the fixed kernel warm-up left
     /// behind. Freezing is not a reversion to the initial diagonal: the
     /// learned Cholesky factor and the learned λ keep being *used*, they stop
@@ -48,11 +48,11 @@ pub struct PMMHConfig {
     /// past the boundary never adapts again and one resumed inside it
     /// continues to the same boundary.
     ///
-    /// Why this is its own field rather than a second job for one of the
-    /// other two. `adapt_start` is where the *shape* term switches on, not an
-    /// end. `burn_in` selects which draws are discarded from the output — the
-    /// CLI does set `adapt_stop = burn_in` (warm-up is the discarded prefix,
-    /// as in Stan), but that is the caller's policy, and the sampler has to
+    /// It is a field of its own because neither of the other two can serve.
+    /// `adapt_start` is where the *shape* term switches on, not an end.
+    /// `burn_in` selects which draws are discarded from the output; the CLI
+    /// sets `adapt_stop = burn_in` (warm-up is the discarded prefix, as in
+    /// Stan), but that is the caller's policy, and the sampler has to
     /// be able to express "adapt for the whole run" (what the adaptation
     /// tests need) without also changing which draws are kept.
     pub adapt_stop: usize,
@@ -101,17 +101,16 @@ pub struct PMMHResult {
     /// (`DiagnosticKind::ScaleAtFloor`) and persists it; `run_pmmh` prints
     /// nothing.
     pub steps_at_scale_floor: usize,
-    /// The Robbins–Monro global scale λ the run finished with — the λ every
+    /// The Robbins–Monro global scale λ the run finished with: the λ every
     /// kept draw was proposed under, since adaptation stops at
     /// [`PMMHConfig::adapt_stop`].
     ///
     /// λ multiplies a proposal already scaled to the estimated posterior
     /// covariance by the optimal 2.38²/d factor, so λ = 1 is the optimum by
-    /// construction and the distance from 1 is a statement about the run:
-    /// λ = 4.8e-4, where a σ = 2 run of the synthetic target in
-    /// `tests/pmmh_scale_collapse.rs` ends, means the chain sampled with a
-    /// proposal 2,000× narrower than the covariance it was scaling — and it
-    /// mixes as λ⁻². The caller reports it, and a finding when
+    /// construction and the distance from 1 is a statement about the run: a
+    /// final λ of 1e-3 means the chain sampled with a proposal a thousand
+    /// times narrower than the covariance it was scaling, and posterior
+    /// traversal time grows as λ⁻². The caller reports it, and a finding when
     /// [`scale_is_far_from_optimum`] holds (`DiagnosticKind::
     /// ScaleFarFromOptimum`). 1.0 when `adapt = false`,
     /// where no scale multiplies the configured diagonal.
@@ -150,7 +149,7 @@ pub struct PMMHResumeState {
     pub n_accepted: usize,
     /// Of `n_accepted`, those at or past `burn_in`: the numerator of
     /// [`PMMHResult::acceptance_rate`], whose denominator counts every
-    /// post-burn-in step of the chain, the base's included (gh#1011).
+    /// post-burn-in step of the chain, those of the run it resumes included.
     pub n_accepted_post_burn: usize,
     /// Adaptive proposal state (None if adapt=false).
     pub adaptive: Option<AdaptiveProposal>,
@@ -167,32 +166,32 @@ pub struct PMMHResumeState {
 // The proposal is θ' = θ + λ·L·z (z ~ N(0, I)). Two things adapt, and they are
 // complementary:
 //
-//   * L — the covariance *shape* (orientation + relative widths), learned
+//   * L, the covariance *shape* (orientation + relative widths), learned
 //     online from the empirical covariance of visited states
 //     (Haario, Saksman & Tamminen 2001, "An adaptive Metropolis algorithm",
 //     *Bernoulli* 7(2):223–242).
 //
-//   * λ — a scalar *global scale*, adapted by Robbins–Monro stochastic
+//   * λ, a scalar *global scale*, adapted by Robbins–Monro stochastic
 //     approximation toward a target acceptance rate (see `adapt_scale`).
 //
 // Why both: Haario learns the shape from movement, so a chain stuck at 0%
-// acceptance (a too-large initial scale — gh#347) has ~zero visited covariance
-// and *cannot* recover from the shape term alone. The Robbins–Monro scale
-// adapts from the accept/reject signal itself, which is informative even when
-// the chain is frozen, so it shrinks λ until proposals land. This is the
-// standard robust construction of Andrieu & Thoms (2008, "A tutorial on
-// adaptive MCMC", *Stat. Comput.* 18:343–373) and Roberts & Rosenthal (2009,
-// "Examples of Adaptive MCMC", *JCGS* 18(2):349–367).
+// acceptance (a too-large initial scale) has ~zero visited covariance and
+// cannot recover from the shape term alone. The Robbins–Monro scale adapts
+// from the accept/reject signal itself, which is informative even when the
+// chain is frozen, so it shrinks λ until proposals land. This is the standard
+// construction of Andrieu & Thoms (2008, "A tutorial on adaptive MCMC",
+// *Stat. Comput.* 18:343–373) and Roberts & Rosenthal (2009, "Examples of
+// Adaptive MCMC", *JCGS* 18(2):349–367).
 //
 // Both stop together at `PMMHConfig::adapt_stop`: adaptation is a warm-up
 // activity, and the draws a run keeps are produced by the one kernel warm-up
 // arrived at. Adapting into the sampling phase means the kept draws come from
-// a proposal that is still moving under them, and — because the Robbins–Monro
+// a proposal that is still moving under them, and (because the Robbins–Monro
 // recursion may have no root under a pseudo-marginal likelihood, which is why
-// `LOG_SCALE_MIN` exists — moving in one direction for as long as the run is
+// `LOG_SCALE_MIN` exists) moving in one direction for as long as the run is
 // allowed to continue, so the drift is bounded by the run length rather than
 // by the warm-up budget. Freezing also puts this sampler on the usual footing
-// — adapt over a warm-up period, then sample — as in Stan, where "when
+// (adapt over a warm-up period, then sample) as in Stan, where "when
 // adaptation is engaged … the warmup period is split into three stages"
 // (Stan Development Team, *Stan Reference Manual*, "HMC algorithm parameters:
 // automatic parameter tuning"), and it makes the adaptation finite, which is a
@@ -213,14 +212,12 @@ pub struct PMMHResumeState {
 // N(−σ²/2, σ²), and in the λ → 0 limit (where the θ-move contributes nothing)
 // acceptance → E[min(1, e^X)] with X ~ N(−σ², 2σ²), which evaluates to
 // 2Φ(−σ/√2): a vanishing step cannot beat a current state whose likelihood
-// estimate came out high by chance. At σ = 2 that is 15.7% (direct Monte Carlo
-// of the noise-only chain: 15.6%), below the a* = 26.8% target at d = 6, and
-// the θ-move only lowers it further — the measured run-mean acceptance at
-// σ = 2 is ~16%. So g(λ) < 0 at every λ and the recursion has nothing to
-// converge to. Vanishing gain does not save it: γ_t → 0 but Σγ_t = ∞ is
-// exactly the Robbins–Monro condition, so the drift accumulates as
-// log λ ≈ −(a* − a)·T^0.4/0.4. At T = 200k and a = 15% that predicts
-// λ ≈ 1e-17; measured before this bound, λ = 5.9e-17.
+// estimate came out high by chance. At σ = 2 that is 15.7%, below the
+// a* = 26.8% target at d = 6, and the θ-move only lowers it further. So
+// g(λ) < 0 at every λ and the recursion has nothing to converge to. Vanishing
+// gain does not save it: γ_t → 0 but Σγ_t = ∞ is exactly the Robbins–Monro
+// condition, so the drift accumulates as log λ ≈ −(a* − a)·T^0.4/0.4, which at
+// T = 200k and a = 15% is λ ≈ 1e-17.
 //
 // Projecting the adaptation onto a compact set is the standard truncation
 // device for stochastic approximation whose root may not exist or may lie
@@ -228,7 +225,7 @@ pub struct PMMHResumeState {
 // MCMC", *Stat. Comput.* 18:343–373, §3), and it is also the simplest way to
 // satisfy the *containment* condition that adaptive-MCMC ergodicity needs
 // alongside diminishing adaptation (Roberts & Rosenthal 2007, *J. Appl. Probab.*
-// 44:458–475). `pgas.rs` already does this for its own Robbins–Monro
+// 44:458–475). `pgas.rs` does the same for its own Robbins–Monro
 // scale (`log_proposal_sd.clamp(-20.0, 5.0)`).
 //
 // Why the floor is −10 here and −20 there: the two quantities have different
@@ -237,23 +234,23 @@ pub struct PMMHResumeState {
 // This `log_scale` is a *relative* multiplier on a proposal that is already
 // scaled to the estimated posterior covariance by the optimal 2.38²/d factor,
 // so λ = 1 is the optimum by construction. λ = 4.5e-5 proposes steps 2×10⁴
-// times narrower than that optimum — posterior traversal time scales as λ⁻², so
-// ~5×10⁸ times slower — which no legitimate tuning ever wants, while still
-// leaving room for the gh#347 rescue to correct an initial diagonal
+// times narrower than that optimum (posterior traversal time scales as λ⁻², so
+// ~5×10⁸ times slower), which no legitimate tuning ever wants, while still
+// leaving room for the scale adaptation to correct an initial diagonal
 // `proposal_sd` that overshoots by up to four orders of magnitude.
 //
-// The bound also restores a floor on the *composite* proposal width. Haario's
+// The bound also puts a floor on the *composite* proposal width. Haario's
 // εI term (`update_cholesky`) floors the shape term's SD at √ε = 1e-3, but λ
-// multiplies that term, so an unbounded λ voided the only floor the algorithm
-// had.
+// multiplies that term, so without a bound on λ the composite width would have
+// no floor.
 pub const LOG_SCALE_MIN: f64 = -10.0;
 pub const LOG_SCALE_MAX: f64 = 5.0;
 
 /// How far λ may drift from 1 before a run is reported as badly scaled: a
 /// factor of [`SCALE_DEVIATION_FACTOR`] either way.
 ///
-/// λ = 1 is the optimum by construction — it multiplies a proposal already
-/// scaled to the estimated posterior covariance by 2.38²/d — so the departure
+/// λ = 1 is the optimum by construction (it multiplies a proposal already
+/// scaled to the estimated posterior covariance by 2.38²/d), so the departure
 /// from 1 is what matters, in either direction. The factor is 3 because
 /// posterior traversal time scales as λ⁻² in the small-step diffusion limit
 /// (Roberts, Gelman & Gilks 1997, *Ann. Appl. Probab.* 7(1):110–120), so a
@@ -261,11 +258,9 @@ pub const LOG_SCALE_MAX: f64 = 5.0;
 /// of 2 is inside the range a converging adaptation legitimately passes
 /// through.
 ///
-/// This is the *silent* case the [`LOG_SCALE_MIN`] floor warning misses: that
+/// This catches the case the [`LOG_SCALE_MIN`] floor warning misses: that
 /// warning fires only when λ reaches the bound, and a run can finish far from
-/// 1 without ever touching it — 5,000 steps of the synthetic target in
-/// `tests/pmmh_scale_collapse.rs` at σ = 2, d = 6 end at λ = 1.4e-4 with zero
-/// steps on the floor.
+/// 1 without ever touching it (`tests/pmmh_scale_collapse.rs` has such a run).
 pub const SCALE_DEVIATION_FACTOR: f64 = 3.0;
 
 /// Whether the Robbins–Monro global scale sits more than
@@ -304,8 +299,8 @@ pub struct AdaptiveProposal {
     chol_valid: bool,
     /// Log of the Robbins–Monro global scale λ = exp(log_scale). Starts at 0
     /// (λ = 1) and is driven toward the target acceptance by [`adapt_scale`].
-    /// `serde(default)` = 0.0 so a checkpoint written before this field
-    /// resumes at the neutral scale.
+    /// `serde(default)` = 0.0: a checkpoint without the field resumes at the
+    /// neutral scale.
     #[serde(default)]
     log_scale: f64,
 }
@@ -345,8 +340,8 @@ impl AdaptiveProposal {
     ///
     /// This is stochastic approximation (Robbins & Monro 1951, "A Stochastic
     /// Approximation Method", *Ann. Math. Statist.* 22(3):400–407) applied to
-    /// adaptive MCMC. We want the scale λ whose expected acceptance equals the
-    /// target `a*` — i.e. the root of `g(λ) = E[accept | λ] − a* = 0`. `a(λ)` is
+    /// adaptive MCMC. The target is the scale λ whose expected acceptance equals
+    /// `a*`, i.e. the root of `g(λ) = E[accept | λ] − a* = 0`. `a(λ)` is
     /// not available in closed form, but each step's `accepted` indicator is a
     /// noisy one-sample estimate of it, which is exactly what Robbins–Monro
     /// consumes. On the log scale (to keep λ > 0):
@@ -363,27 +358,28 @@ impl AdaptiveProposal {
     /// adaptive chain ergodic (Roberts & Rosenthal 2007, "Coupling and
     /// ergodicity of adaptive MCMC", *J. Appl. Probab.* 44:458–475).
     ///
-    /// gh#347: a chain stuck at 0% acceptance has `(accepted − a*) = −a* < 0`
-    /// every step, so log λ decreases monotonically — the scale shrinks with no
+    /// A chain stuck at 0% acceptance has `(accepted − a*) = −a* < 0` every
+    /// step, so log λ decreases monotonically: the scale shrinks with no
     /// dependence on the chain ever moving, breaking the deadlock the Haario
     /// covariance term cannot (it needs movement to learn a shape).
     fn adapt_scale(&mut self, accepted: bool, step: usize) {
         let gamma = ((step + 1) as f64).powf(-0.6);
         let accept_indicator = if accepted { 1.0 } else { 0.0 };
-        // Projected onto the compact region — see `LOG_SCALE_MIN`. Projecting
+        // Projected onto the compact region (see `LOG_SCALE_MIN`). Projecting
         // here rather than at read time keeps `log_scale` itself bounded, so a
         // chain that later starts accepting climbs off the floor in a few
         // steps instead of having to unwind an arbitrarily deep excursion.
-        // A checkpoint written before this bound existed may deserialize a
-        // `log_scale` outside the region; the first update brings it back in.
+        // A deserialized `log_scale` outside the region is brought back in by
+        // the first update.
         self.log_scale = (self.log_scale + gamma * (accept_indicator - self.target_accept()))
             .clamp(LOG_SCALE_MIN, LOG_SCALE_MAX);
     }
 
     /// Whether the Robbins–Monro scale is pinned at the bottom of its compact
     /// region. True means the adaptation is chasing an acceptance rate that no
-    /// scale attains — under a particle-filter likelihood, that the estimator
-    /// is too noisy for the target. Surfaced as an end-of-run warning.
+    /// scale attains; under a particle-filter likelihood, that the estimator
+    /// is too noisy for the target. Counted into
+    /// `PMMHResult::steps_at_scale_floor`.
     fn at_scale_floor(&self) -> bool {
         self.log_scale <= LOG_SCALE_MIN
     }
@@ -394,7 +390,9 @@ impl AdaptiveProposal {
         let n = self.n as f64;
         let d = self.d;
 
-        // Welford: delta = x - old_mean, update mean, delta2 = x - new_mean
+        // Welford: delta = x - old_mean, update mean, then
+        // M₂ += (x - old_mean)(x - new_mean)ᵀ, which is symmetric because
+        // x - new_mean = (x - old_mean)·(n-1)/n.
         let mut delta = vec![0.0; d];
         for i in 0..d {
             delta[i] = x[i] - self.mean[i];
@@ -404,11 +402,7 @@ impl AdaptiveProposal {
             let delta2_i = x[i] - self.mean[i];
             for j in 0..d {
                 self.m2[i * d + j] += delta[i] * (x[j] - self.mean[j]);
-                // Symmetrize using the Welford identity for cross-terms:
-                // We need M₂[i,j] = Σ (x_k - mean)(x_k - mean)ᵀ
-                // The update above handles the rank-1 correction correctly
-                // for both i,j simultaneously.
-                let _ = delta2_i; // used implicitly via the outer product
+                let _ = delta2_i;
             }
         }
 
@@ -443,7 +437,8 @@ impl AdaptiveProposal {
             }
             Err(e) => crate::run_notes::record(crate::run_notes::RunNote::NotPositiveDefinite(e)),
         }
-        // If Cholesky fails (shouldn't with eps regularization), keep old factor.
+        // If Cholesky fails (not expected with the ε regularization), the old
+        // factor is kept and a run note records the failure.
 
         self.steps_since_chol = 0;
     }
@@ -475,8 +470,8 @@ impl AdaptiveProposal {
 mod adaptive_scale_tests {
     use super::AdaptiveProposal;
 
-    /// gh#347: the Robbins–Monro global scale must SHRINK under a persistent
-    /// 0%-acceptance deadlock — this is the property that rescues a chain stuck
+    /// gh#347: the Robbins–Monro global scale must shrink under a persistent
+    /// 0%-acceptance deadlock, the property that rescues a chain stuck
     /// at a too-large initial proposal, which the Haario covariance term alone
     /// (learned only from *movement*) cannot. Each all-reject step contributes
     /// `γ_t·(0 − a*) < 0`, so log_scale is monotonically non-increasing and λ
@@ -496,7 +491,7 @@ mod adaptive_scale_tests {
     }
 
     /// The mirror: accepting far above target means the steps are too timid, so
-    /// λ must GROW to explore faster.
+    /// λ must grow to explore faster.
     #[test]
     fn rm_scale_grows_when_accepting_above_target() {
         let mut ap = AdaptiveProposal::new(2);
@@ -520,27 +515,27 @@ mod adaptive_scale_tests {
 
 /// Run PMMH.
 ///
-/// Unlike PF/IF2/PGAS, PMMH intentionally uses a closure-based API rather
-/// than `ProcessModel`/`ObservationModel` traits. This is the right design:
-/// PMMH wraps a Metropolis-Hastings loop around a black-box likelihood
-/// estimator. It doesn't need to know how the PF is constructed — only that
-/// `eval_loglik(params, seed) -> Result<log L̂(θ)>` returns an unbiased estimate.
-/// This decoupling means PMMH works with any likelihood estimator (bootstrap
-/// PF, importance sampling, etc.) without code changes.
+/// Unlike PF/IF2/PGAS, PMMH takes a closure rather than
+/// `ProcessModel`/`ObservationModel` traits, because it wraps a
+/// Metropolis-Hastings loop around a black-box likelihood estimator: it needs
+/// only that `eval_loglik(params, seed) -> Result<log L̂(θ)>` returns an
+/// unbiased estimate, so any estimator (bootstrap PF, a deterministic ODE
+/// likelihood) can drive it.
 ///
-/// `eval_loglik` runs a particle filter at the given params and returns
-/// `Ok(log L̂(θ))` — where `Ok(-∞)` is a legitimate "θ ruled out" result the
-/// MH ratio rejects — or `Err(structural)` for a non-recoverable model failure
-/// the caller must surface rather than mistake for a ruled-out θ (gh#224). The
-/// closure owns the recoverable-vs-structural classification
-/// (`SimError::is_per_particle_recoverable`); `run_pmmh` only propagates.
-/// Built in the CLI layer from `run_quick_pfilter`. Takes `(full_params, pf_seed)`.
+/// `eval_loglik` evaluates the likelihood at the given params and returns
+/// `Ok(log L̂(θ))`, where `Ok(-∞)` is a legitimate "θ ruled out" result the
+/// MH ratio rejects, or `Err(structural)` for a non-recoverable model failure
+/// the caller must surface rather than mistake for a ruled-out θ. The
+/// closure owns the ruled-out-vs-structural classification
+/// (`SimError::is_structural`); `run_pmmh` only propagates. The CLI builds it
+/// from `run_quick_pfilter`, or from `compute_ode_loglik` for the ODE `mh`
+/// path. Takes `(full_params, pf_seed)`.
 ///
-/// `on_step` optional progress callback: `(step, loglik, accepted)`.
+/// `on_step` optional progress callback: `(step, loglik, accepted, params)`.
 // `param_names`: full parameter names, parallel to `base_params` (positional,
 // not subset to estimated params). Used to build the name → value env for
-// hierarchical prior resolution. Wave 2 / #3 Gate 3a. When no hierarchical
-// priors are in `priors`, this slice can be empty — no lookups happen.
+// hierarchical prior resolution. When no hierarchical priors are in
+// `priors`, this slice can be empty and no lookups happen.
 pub fn run_pmmh(
     if2_params: &[EstimatedParam],
     priors: &[Prior],
@@ -575,7 +570,7 @@ pub fn run_pmmh(
     let mut map_loglik: f64;
     let mut adaptive: Option<AdaptiveProposal>;
     let mut n_accepted: usize;
-    let mut n_accepted_post_burn: usize;  // gh#audit-M4
+    let mut n_accepted_post_burn: usize;
     let mut rng: StatefulRng;
 
     if let Some(state) = resume_from {
@@ -609,7 +604,7 @@ pub fn run_pmmh(
 
         // Current state on transformed scale
         // A start exactly on a bound has no finite z; the fit refuses one
-        // before it gets here (support-keyed transforms proposal D3).
+        // before it gets here.
         debug_assert!(!if2_params.iter().any(|p| p.transform.on_an_end(current_params[p.index])),
             "a PMMH chain started exactly on a bound");
         current_transformed = if2_params.iter()
@@ -655,8 +650,8 @@ pub fn run_pmmh(
     let mut steps = Vec::new();
     // How often the Robbins–Monro scale sat at the bottom of its compact
     // region (`LOG_SCALE_MIN`). Non-zero means the proposal was as narrow as
-    // the sampler is allowed to make it, which is a run-invalidating condition
-    // the user has to be told about — see the end-of-run warning.
+    // the sampler is allowed to make it, a condition that invalidates the run
+    // and that the caller reports (`DiagnosticKind::ScaleAtFloor`).
     let mut steps_at_scale_floor = 0usize;
     // Steps on which adaptation actually ran, i.e. the part of `adapt_stop`'s
     // window this call covered. The denominator for the floor warning: a run
@@ -665,8 +660,8 @@ pub fn run_pmmh(
     let mut adapt_steps = 0usize;
 
     for step in start_step..config.n_steps {
-        // Inside the warm-up window? Both adapting quantities — λ and the
-        // Haario shape statistics — are updated while this holds and frozen
+        // Inside the warm-up window? Both adapting quantities (λ and the
+        // Haario shape statistics) are updated while this holds and frozen
         // once it does not, so the sampling phase runs one fixed transition
         // kernel. Freezing stops the *updates*, not the *use*: the proposal
         // below still draws through the learned Cholesky factor and still
@@ -675,9 +670,9 @@ pub fn run_pmmh(
 
         // Propose: θ' = θ + λ·Δ on transformed scale. Δ is the shape term
         // (Haario Cholesky once learned, else the diagonal proposal_sd); λ is
-        // the Robbins–Monro global scale. gh#347: λ scales BOTH branches and
-        // adapts from the first warm-up step (gated on `adapt`, not
-        // `adapt_start` — which gates only the covariance shape), so it can
+        // the Robbins–Monro global scale. λ scales both branches and
+        // adapts from the first warm-up step (gated on `adapt`, not on
+        // `adapt_start`, which gates only the covariance shape), so it can
         // break a 0%-acceptance deadlock during the pre-`adapt_start` phase
         // where the shape term is still the fixed, possibly-too-large diagonal.
         let mut delta = if let Some(ref ap) = adaptive {
@@ -710,7 +705,7 @@ pub fn run_pmmh(
         }
 
         // Log prior at proposed params (env-aware for hierarchical priors;
-        // plain variants ignore the env and return the same value as before).
+        // plain variants ignore the env).
         let proposed_log_prior: f64 = {
             let env = crate::inference::hierarchical::NamedParams {
                 names: param_names,
@@ -738,7 +733,7 @@ pub fn run_pmmh(
 
         let accepted = super::mh_accept(log_alpha, rng.uniform().ln());
 
-        // gh#347: Robbins–Monro update of the global proposal scale from this
+        // Robbins–Monro update of the global proposal scale from this
         // accept/reject outcome. Runs from the first warm-up step (independent
         // of `adapt_start`) so it can shrink an over-large initial scale before
         // the covariance shape adaptation begins, and stops at `adapt_stop`.
@@ -759,10 +754,8 @@ pub fn run_pmmh(
             current_log_prior = proposed_log_prior;
             current_log_jacobian = proposed_log_jacobian;
             n_accepted += 1;
-            // gh#audit-M4. Track post-burn-in acceptances separately
-            // so the reported acceptance_rate excludes the warm-up
-            // exploration phase. Bare n_accepted / n_steps reports
-            // the wrong rate when burn_in is large.
+            // Post-burn-in acceptances are counted separately so the
+            // reported acceptance_rate excludes the warm-up phase.
             if step >= config.burn_in {
                 n_accepted_post_burn += 1;
             }
@@ -775,9 +768,8 @@ pub fn run_pmmh(
             }
         }
 
-        // Update the Haario statistics with the current position (whether to
-        // include rejected steps is debated — we include all steps, matching
-        // the original Haario algorithm). Warm-up only: past `adapt_stop` the
+        // Update the Haario statistics with the current position, after
+        // rejected steps as well as accepted ones, as in the Haario algorithm. Warm-up only: past `adapt_stop` the
         // shape term is frozen alongside λ, so the kept draws come from one
         // kernel rather than from a proposal that is still moving under them.
         if adapting {
@@ -803,19 +795,16 @@ pub fn run_pmmh(
     }
 
     // The scale the kept draws were proposed under. What it says about the
-    // run — a floor reached, a scale far from its optimum — is judged by the
+    // run (a floor reached, a scale far from its optimum) is judged by the
     // caller from this and `steps_at_scale_floor` (`DiagnosticKind::
     // ScaleAtFloor`, `ScaleFarFromOptimum`); the library reports nothing.
     let final_scale = adaptive.as_ref().map_or(1.0, |ap| ap.scale());
 
-    // gh#audit-M4. acceptance_rate now divides by post-burn-in step
-    // count so it reports the rate over the *sampling* phase, not
-    // the exploration phase. The struct field name is unchanged so
-    // downstream readers don't need to migrate, but the semantics
-    // are now Stan-canonical (post-warmup acceptance). On a resumed chain
-    // both counts cover the whole chain: the numerator starts from the
-    // base's post-burn-in accepts (gh#1011), as the denominator counts the
-    // base's post-burn-in steps.
+    // acceptance_rate divides by the post-burn-in step count, so it reports
+    // the rate over the sampling phase, as Stan reports post-warm-up
+    // acceptance. On a resumed chain both counts cover the whole chain: the
+    // numerator starts from the resumed run's post-burn-in accepts, as the
+    // denominator counts its post-burn-in steps.
     let post_burn_steps = config.n_steps.saturating_sub(config.burn_in);
     let acceptance_rate = if post_burn_steps > 0 {
         n_accepted_post_burn as f64 / post_burn_steps as f64
@@ -839,18 +828,18 @@ pub fn run_pmmh(
         map_log_posterior,
     };
 
-    // gh#347: the recorded `map_loglik` is the SINGLE likelihood estimate at the
+    // The recorded `map_loglik` is the single likelihood estimate at the
     // accepted MAP θ. For a particle-filter likelihood that estimate is the
-    // MAXIMUM over many noisy per-step estimates, so it is biased UPWARD — and
+    // maximum over many noisy per-step estimates, so it is biased upward, and
     // the bias grows with better mixing (more distinct θ visited → a higher max
-    // of noisy draws ≈ σ·√(2 ln n) above the truth). Report an honest
+    // of noisy draws ≈ σ·√(2 ln n) above the truth). The result reports a
     // re-evaluation at the MAP θ instead: the mean of a few independent
     // estimates. A deterministic (ODE) likelihood is exact in one eval, so its
     // mean reproduces the recorded value; only a stochastic (PF) likelihood is
-    // corrected. This makes the reported best-loglik a faithful estimate of
-    // L(θ̂), independent of how well the chain happened to mix. The RESUME state
-    // keeps the recorded value (its MAP tracking must stay on the same scale it
-    // was accumulated on).
+    // corrected. The reported best loglik is then an estimate of L(θ̂) that
+    // does not depend on how well the chain mixed. The resume state keeps the
+    // recorded value, so its MAP tracking stays on the scale it was
+    // accumulated on.
     const MAP_REEVAL_REPS: usize = 8;
     let honest_map_loglik = {
         let mut samples = Vec::with_capacity(MAP_REEVAL_REPS);
@@ -891,12 +880,9 @@ pub fn run_pmmh(
 /// estimator with **pair-sum** truncation — the canonical variant
 /// used by Stan, PyMC, and BDA3.
 ///
-/// IM11 in 2026-04-19 inference review batch 3: the previous
-/// implementation truncated on the first negative single-lag
-/// autocorrelation, which overestimates ESS by 2–5× on chains
-/// with non-monotonic autocorrelation (NUTS during tuning, PMMH
-/// near a mode boundary). Pair-sum is strictly more conservative:
-/// it stops when `ρ_{2k} + ρ_{2k+1} < 0`.
+/// Truncating on the first negative single-lag autocorrelation instead
+/// overestimates ESS on chains with non-monotonic autocorrelation (NUTS
+/// during tuning, PMMH near a mode boundary).
 ///
 /// Formula:
 ///   ESS = n / (1 + 2 · Σ_{k=1}^{K} ρ_k)
@@ -942,10 +928,9 @@ mod adaptive_scale_bound_tests {
 
     /// The end-of-run report flags a departure from λ = 1 in either direction,
     /// at the factor the constant names and not before. The band has to admit
-    /// the ordinary case — an adaptation that settles at 1.5 is doing its job —
-    /// while catching a chain that sampled at 1e-4, which is the failure the
-    /// `LOG_SCALE_MIN` floor warning cannot see because it never reaches the
-    /// floor.
+    /// the ordinary case (an adaptation that settles at 1.5 is doing its job)
+    /// while catching a chain that sampled at 1e-4, which the `LOG_SCALE_MIN`
+    /// floor warning cannot see because it never reaches the floor.
     #[test]
     fn the_scale_report_flags_departures_beyond_the_named_factor() {
         assert!(!scale_is_far_from_optimum(1.0), "λ = 1 is the optimum");
@@ -956,9 +941,8 @@ mod adaptive_scale_bound_tests {
         assert!(!scale_is_far_from_optimum(1.0 / SCALE_DEVIATION_FACTOR));
         assert!(scale_is_far_from_optimum(SCALE_DEVIATION_FACTOR * 1.01));
         assert!(scale_is_far_from_optimum(1.0 / (SCALE_DEVIATION_FACTOR * 1.01)));
-        // The measured cases: a chain that ended 2,000× narrower than its own
-        // covariance estimate (σ = 2 on the synthetic target of
-        // `tests/pmmh_scale_collapse.rs`), and one pinned to the floor.
+        // A chain that ended ~2,000× narrower than its own covariance
+        // estimate, and one pinned to the floor.
         assert!(scale_is_far_from_optimum(4.788e-4));
         assert!(scale_is_far_from_optimum(LOG_SCALE_MIN.exp()));
         // A scale that is not a number is not a scale near 1.
@@ -967,13 +951,12 @@ mod adaptive_scale_bound_tests {
 
     /// The Robbins–Monro scalar λ multiplies the Haario shape term (`run_pmmh`,
     /// the `*dz *= lambda` loop). Haario et al.'s `εI` floors the *shape*
-    /// term's SD at 1e-3, but λ multiplies that term, so an unbounded λ voided
-    /// the only floor the composite proposal had — and a pseudo-marginal chain
-    /// drives λ down without bound, because the target acceptance it is chasing
-    /// is unattainable and the recursion therefore has no root.
+    /// term's SD at 1e-3, but λ multiplies that term, so an unbounded λ would
+    /// void the only floor the composite proposal has, and a pseudo-marginal
+    /// chain drives λ down without bound, because the target acceptance it is
+    /// chasing is unattainable and the recursion therefore has no root.
     ///
-    /// The projection onto `[LOG_SCALE_MIN, LOG_SCALE_MAX]` restores that
-    /// floor. Before it, this chain reached λ = 5.888e-17.
+    /// The projection onto `[LOG_SCALE_MIN, LOG_SCALE_MAX]` gives that floor.
     #[test]
     fn robbins_monro_scale_stops_at_its_lower_bound() {
         let mut ap = AdaptiveProposal::new(6);
@@ -999,9 +982,9 @@ mod adaptive_scale_bound_tests {
     }
 
     /// The bound must not bind on a chain that can reach its target. An exact
-    /// likelihood at the optimal acceptance leaves λ near 1, six orders of
-    /// magnitude clear of the floor — the deterministic `mh` sampler's regime,
-    /// which this change must not perturb.
+    /// likelihood at the optimal acceptance leaves λ near 1, far clear of the
+    /// floor: the deterministic `mh` sampler's regime, which the bound must
+    /// not perturb.
     #[test]
     fn a_chain_meeting_its_target_never_reaches_the_bound() {
         let mut ap = AdaptiveProposal::new(6);

@@ -1,17 +1,16 @@
-//! How a PGAS chain obtains its initial reference trajectory `X₀` (gh#784).
+//! How a PGAS chain obtains its initial reference trajectory `X₀`.
 //!
 //! Particle Gibbs needs a starting latent path to condition the first
 //! conditional-SMC sweep on. Drawing that path by simulating the model forward
-//! at `θ₀` — one unconditioned realization of the process — puts no weight on
+//! at `θ₀` (one unconditioned realization of the process) puts no weight on
 //! the observations at all, so on any model where the data are informative the
 //! draw routinely lands where the observation model scores `−∞`. The sweep is
-//! then asked to repair a reference it has been conditioned on, which gh#780
-//! measured failing: the reference can take essentially the whole normalised
-//! weight in an early observation window, and the swarm becomes its own
-//! descendants.
+//! then asked to repair a reference it has been conditioned on, and it can
+//! fail to: the reference can take essentially the whole normalised weight in
+//! an early observation window, and the swarm becomes its own descendants.
 //!
-//! Standard particle-Gibbs practice is to seed the reference from an ORDINARY
-//! UNCONDITIONAL particle filter at `θ₀` and hand one particle's ancestral path
+//! Standard particle-Gibbs practice is to seed the reference from an ordinary
+//! unconditional particle filter at `θ₀` and hand one particle's ancestral path
 //! to the sampler (Andrieu, Doucet & Holenstein 2010, *JRSS-B* 72:269-342, §4.5;
 //! Lindsten, Jordan & Schön 2014, *JMLR* 15:2145-2184, §2.3). That filter
 //! reweights against the data at every observation, so the path it returns
@@ -22,36 +21,37 @@
 //!
 //! [`crate::inference::particle_filter::bootstrap_filter`] cannot produce what
 //! PGAS needs. Its `AncestorTrace` records one state vector per particle per
-//! OBSERVATION, while a [`PGASTrajectory`] is a per-SUBSTEP record carrying, for
+//! observation, while a [`PGASTrajectory`] is a per-substep record carrying, for
 //! each substep, the pre-state, the post-state, the realized per-transition
 //! `flows`, and the overdispersion `gammas` that produced them. Those are
 //! exactly the quantities `log_transition_density_substep` scores, and they are
 //! not recoverable from an observation-resolution state path: reconstructing
-//! flows by differencing compartment counts is unsafe under event/balance
-//! interactions (gh#48, gh#264), and the gamma multipliers are not a function of
-//! the states at all. `bootstrap_filter` is also generic over `ProcessModel`,
-//! whose `step` does not surface either quantity.
+//! flows by differencing compartment counts is unsafe when events and the
+//! balance constraint also change the counts, and the gamma multipliers are not
+//! a function of the states at all. `bootstrap_filter` is also generic over
+//! `ProcessModel`, whose `step` does not surface either quantity.
 //!
 //! So the pass runs here, in PGAS's own representation, over the same substep
-//! grid `run_pgas` built and through the same `step_one` producer seam every
-//! other cell uses. What it returns is exact, not a conversion.
+//! grid `run_pgas` built and through `step_one`, the chain-binomial producer
+//! the CSMC sweeps and `ChainBinomialProcess` also step with. What it returns
+//! is exact, not a conversion.
 //!
 //! # Deliberate differences from the production filter
 //!
 //! **No ESS watchdog.** `bootstrap_filter` bails with `PFDegenerate` when the
 //! effective sample size collapses over a window. That check exists to refuse a
-//! marginal-likelihood ESTIMATE whose variance is unusable. Here we are not
-//! estimating anything — we want one path. A filter whose ESS has collapsed
+//! marginal-likelihood estimate whose variance is unusable. This pass estimates
+//! nothing; it produces one path. A filter whose ESS has collapsed
 //! still returns a lineage, and if that lineage has finite complete-data density
 //! it is a valid conditioning path for PGAS. Refusing it would refuse chains the
 //! sampler can run.
 //!
 //! **The only failure is an empty support.** The pass fails when no particle in
-//! the swarm carries non-zero weight — every particle scored `−∞` at some
+//! the swarm carries non-zero weight: every particle scored `−∞` at some
 //! observation, or every particle died on a recoverable per-particle error. That
-//! is a statement about this swarm at this `θ₀`, NOT a claim that
-//! `p(y | θ₀) = 0`. gh#784's `STRUCTURALLY_INFEASIBLE` status is reserved for
-//! support logic that can prove infeasibility; nothing here ever asserts it.
+//! is a statement about this swarm at this `θ₀`, not a claim that
+//! `p(y | θ₀) = 0`. Infeasibility may be asserted only by support logic that
+//! can prove it, and nothing here asserts it.
 
 use rayon::prelude::*;
 
@@ -77,30 +77,28 @@ use super::types::{init_particle_rngs, RESAMPLE_RNG_STREAM};
 /// every CSMC sweep seed (`seed ^ (sweep+1)·φ ^ …`, `pgas.rs`).
 const INIT_SEED_SALT: u64 = 0x1f83_d9ab_fb41_bd6b;
 
-/// Obtain a PGAS chain's initial reference trajectory `X₀` (gh#784).
+/// Obtain a PGAS chain's initial reference trajectory `X₀`.
 ///
 /// Runs the unconditional SMC pass at `params` and returns its lineage when
-/// that lineage has finite complete-data density. Otherwise falls back to the
-/// forward `simulate_reference` draw, reporting WHY in the returned
+/// that lineage has finite complete-data density. Otherwise falls back to a
+/// forward draw (`simulate_reference_on_grid`), reporting why in the returned
 /// [`InitSource`].
 ///
 /// # The correctness bar
 ///
 /// PGAS conditions its first sweep on `X₀`, so `X₀` must be a point the target
-/// gives positive density — a path the transition/observation densities score as
-/// impossible would reintroduce gh#780's failure in a new place. The finiteness
-/// of `log p(y, X₀ | θ₀)` is therefore CHECKED here, on the same
-/// `complete_data_loglik` the sampler scores with, not assumed from the fact
-/// that a filter produced it.
+/// gives positive density: conditioning on a path the transition or
+/// observation densities score as impossible is the failure the pass exists to
+/// avoid. The finiteness of `log p(y, X₀ | θ₀)` is therefore checked here, on
+/// the same `complete_data_loglik` the sampler scores with, not assumed from
+/// the fact that a filter produced it.
 ///
 /// # What happens when the pass fails
 ///
-/// The chain falls back to today's behaviour: one forward draw at `θ₀`, taken
-/// off the caller's own `forward_rng`, which the pass never touches. A chain
-/// that falls back therefore consumes exactly the RNG a pre-gh#784 run consumed
-/// and is bit-identical to it. The fallback is RECORDED rather than silent —
-/// how often it fires is the measurement that decides whether gh#784's step 3b
-/// (the alive extension) is needed at all.
+/// The chain falls back to one forward draw at `θ₀`, taken off the caller's
+/// own `forward_rng`, which the pass never touches, so the fallback draw is the
+/// one the chain would have made had the pass not run. The fallback is
+/// recorded in the returned `InitSource::ForwardDraw`, not silent.
 ///
 /// Nothing here ever asserts `p(y | θ₀) = 0`.
 #[allow(clippy::too_many_arguments)]
@@ -129,11 +127,11 @@ pub fn initial_reference_trajectory(
                 return Ok((traj, InitSource::UnconditionalFilter));
             }
             // A traced lineage with `-inf` complete-data density. The filter's
-            // own weights cannot rule this out: they score the OBSERVATION terms
+            // own weights cannot rule this out: they score the observation terms
             // at the observation substeps, while `complete_data_loglik` also
             // charges the initial-state law and every substep's transition
-            // density. Report the components — a non-finite TRANSITION term here
-            // is a step_one/density disagreement (gh#80), not a bad start.
+            // density. Report the components: a non-finite transition term here
+            // is a step_one/density disagreement, not a bad start.
             InitFallback::NonFiniteDensity {
                 transition: ll.transition,
                 observation: ll.observation,
@@ -156,15 +154,15 @@ pub enum UnconditionalPass {
 }
 
 /// Run an ordinary unconditional bootstrap particle filter at `params` over the
-/// PGAS substep grid, and return ONE particle's ancestral path.
+/// PGAS substep grid, and return one particle's ancestral path.
 ///
 /// The loop is the free-particle half of [`super::pgas::csmc_as`] with the three
 /// things that make that sweep conditional removed: no slot is clamped to a
 /// reference's recorded noise, the resample is the ordinary unconditional
 /// systematic scheme over the whole swarm rather than
 /// `conditional_multinomial_resample`, and there is no ancestor-sampling move.
-/// Every particle is a free draw, which is the point — nothing here is
-/// conditioned on a path we have diagnosed as the problem.
+/// Every particle is a free draw, so nothing here is conditioned on a
+/// reference path.
 ///
 /// `grid[s] = (t0, dt_substep)` is the realized substep grid from
 /// `build_substep_grid`, the same one the sweeps will tile against.
@@ -173,7 +171,7 @@ pub enum UnconditionalPass {
 ///
 /// Only structural / non-per-particle-recoverable `SimError`s propagate; a
 /// recoverable per-particle failure kills that particle through the shared
-/// [`DeathMask`] policy (gh#367), exactly as `bootstrap_filter` does.
+/// [`DeathMask`] policy, exactly as `bootstrap_filter` does.
 #[allow(clippy::too_many_arguments)]
 pub fn unconditional_smc_pass(
     model: &CompiledModel,
@@ -186,8 +184,9 @@ pub fn unconditional_smc_pass(
     obs_at_substep: &ObsAtSubstep,
     // The run's effect plan (`pgas::pgas_effect_plan`).
     plan: &crate::effect_plan::EffectPlan,
-    // gh#747: the init pass draws too, so it must use the same sampler the
-    // sweeps will -- otherwise a `btrs`-addressed run seeds itself with BTPE.
+    // The init pass draws too, so it must use the same binomial sampler the
+    // sweeps will; otherwise a run whose identity records `btrs` would seed
+    // itself with BTPE.
     binomial: crate::rng::BinomialAlgorithm,
 ) -> Result<UnconditionalPass, SimError> {
     assert!(n_particles > 0, "unconditional init pass needs at least one particle");
@@ -195,7 +194,7 @@ pub fn unconditional_smc_pass(
     let n_substeps = grid.len();
     let n_tr = model.model.transitions.len();
 
-    // gh#272 LICM: stage the per-eval prologue ONCE for this θ, as every other
+    // Stage the per-eval prologue once for this θ, as every other
     // producer/density loop does, and lend it into each substep's rate eval.
     let per_eval_scratch = crate::resolved_expr::stage_per_eval(model, params, t_start, dt);
     let per_eval = per_eval_scratch.as_deref();
@@ -209,17 +208,18 @@ pub fn unconditional_smc_pass(
     let mut counts: Vec<Vec<i64>> = (0..n_particles)
         .map(|j| draw_free_particle_initial_state(model, params, &mut rngs[j], per_eval))
         .collect::<Result<Vec<_>, _>>()?;
-    // x₀, the state the `init {}` law scores — taken BEFORE the origin batch.
+    // x₀, the state the `init {}` law scores, taken before the origin batch.
     let initial_counts_per_particle: Vec<Vec<i64>> = counts.clone();
 
     let mut substep_flows: Vec<Vec<u64>> = vec![vec![0u64; n_tr]; n_particles];
     let mut substep_gammas: Vec<Vec<f64>> = vec![Vec::new(); n_particles];
 
-    // KNOWN LIMITATION (docs/dev/incidents/2026-06-07-chain-binomial-stale-
+    // Known limitation (docs/dev/incidents/2026-06-07-chain-binomial-stale-
     // real-state.md, §inference scope): like the CSMC free particles, these
-    // track integer counts only — no real reservoir is advanced, so rates
-    // coupling to a real compartment read 0. Real-coupled models already fail
-    // the chain-binomial inference capability check (gh#191) upstream.
+    // track integer counts only; no real reservoir is advanced, so rates
+    // coupling to a real compartment read 0. Models with real compartments
+    // fail the chain-binomial inference capability check
+    // (`check_model_capabilities` in `cli/src/fit/methods.rs`) before this runs.
     let n_real = model.real_local_to_global.len();
     let mut particle_reals: Vec<RealState> =
         (0..n_particles).map(|_| RealState::new(n_real)).collect();
@@ -238,12 +238,12 @@ pub fn unconditional_smc_pass(
     let mut ancestors: Vec<Vec<usize>> = Vec::with_capacity(n_substeps);
 
     let mut log_weights = vec![0.0f64; n_particles];
-    // gh#367: the shared per-particle death policy. A particle that dies keeps a
+    // The shared per-particle death policy. A particle that dies keeps a
     // `−∞` weight until the next resample removes it, so it can never be an
     // ancestor of a surviving lineage.
     let mut deaths = DeathMask::new(n_particles);
 
-    // D1: the effects at t_start map each x₀ to its substep-0 pre-state, as in
+    // The effects at t_start map each x₀ to its substep-0 pre-state, as in
     // the reference walk and the CSMC sweep. A particle the map leaves negative
     // dies like one a step would. No-op when the origin batch is empty.
     if !plan.at_origin().is_empty() {
@@ -260,7 +260,7 @@ pub fn unconditional_smc_pass(
     }
 
     // An observation at t_start weights each live particle on its post-origin
-    // state over an empty interval, before substep 0 (D1), as the CSMC sweep
+    // state over an empty interval, before substep 0, as the CSMC sweep
     // and the complete-data density score it.
     if let Some(obs_idx) = obs_at_substep.at_origin() {
         for (((lw, a), (cflows, cnt)), &dead) in log_weights
@@ -300,10 +300,10 @@ pub fn unconditional_smc_pass(
         // ── 1. Resample (unconditional, systematic) ──
         // Between observations every live weight is equal, so a resample would
         // only duplicate particles for nothing; the weights go non-uniform
-        // exactly at the substep FOLLOWING an observation, and also as soon as
-        // any particle is dead, which is when we want the dead purged. The test
-        // is the unconditional filters' (D77): normalised log weights exactly
-        // equal.
+        // exactly at the substep following an observation, and also as soon as
+        // any particle is dead, which is when the dead must be purged. The test
+        // is the unconditional filters' (`log_weights_all_equal`): normalised
+        // log weights exactly equal.
         let weights_are_uniform = log_weights_all_equal(&log_weights);
         let substep_ancestors: Vec<usize> = if weights_are_uniform {
             (0..n_particles).collect()
@@ -328,10 +328,10 @@ pub fn unconditional_smc_pass(
 
         let prev_counts: Vec<Vec<i64>> = counts.clone();
 
-        // ── 2. Propagate every particle (parallel; gh#209) ──
+        // ── 2. Propagate every particle (parallel) ──
         // Each particle writes only its own slot and draws from its own stream,
-        // so this is byte-identical to the serial loop (the same CRN property
-        // `csmc_as` and the bootstrap filter rely on).
+        // so this is byte-identical to the serial loop (the same common-random-
+        // numbers property `csmc_as` and the bootstrap filter rely on).
         let outcomes: Vec<Result<bool, SimError>> = counts
             .par_iter_mut()
             .zip(substep_flows.par_iter_mut())
@@ -377,18 +377,16 @@ pub fn unconditional_smc_pass(
 
         // ── 4. Weight ──
         //
-        // SCORE → CHECK → RESET, in three passes rather than one closure. The
-        // reset used to run in the same closure that scores, so by the time the
-        // collapse check below read the swarm, every particle's `acc` had
-        // already been zeroed and the evidence for WHAT the model managed at
-        // this observation was gone. The three passes are equivalent
-        // arithmetic in a different order: every slot is particle-local
-        // (`log_weights`, `cum_flows`, `acc`, `counts`, `deaths` are zipped
-        // index-wise), nothing between the passes mutates `acc` or `cum_flows`,
-        // and the check is a read-only reduction. Pinned byte-for-byte by
-        // `tests/gate_unconditional_pass_ab.rs`.
+        // Score, check, reset, in three passes. The collapse check reads each
+        // particle's `acc` to report what the model managed at this
+        // observation, so it must run before the reset zeroes it. Splitting
+        // the passes does not change the arithmetic: every slot is
+        // particle-local (`log_weights`, `cum_flows`, `acc`, `counts`, `deaths`
+        // are zipped index-wise), nothing between the passes mutates `acc` or
+        // `cum_flows`, and the check is a read-only reduction. Pinned
+        // byte-for-byte by `tests/gate_unconditional_pass_ab.rs`.
         if let Some(&obs_idx) = obs_at_substep.get(&s) {
-            // SCORE. `fold_into_acc` stays HERE, not in the reset pass: it
+            // Score. `fold_into_acc` stays here, not in the reset pass: it
             // accumulates (`acc[k] += bin`), so deferring it past the score
             // would silently score against an unclosed interval.
             log_weights
@@ -398,10 +396,8 @@ pub fn unconditional_smc_pass(
                 .zip(counts.par_iter())
                 .zip(deaths.as_slice().par_iter())
                 .for_each(|((((lw, cflows), a), cnt), &dead)| {
-                    // FOLD (Phase 2a): close the interval's per-transition flows
-                    // into the per-stream bins BEFORE scoring — the
-                    // per-transition tally blanket, the per-stream bins only for
-                    // the Interval streams scheduled at this union index.
+                    // Fold: close the interval's per-transition flows into the
+                    // per-stream bins before scoring.
                     obs_model.fold_into_acc(cflows, a);
                     *lw = if dead {
                         f64::NEG_INFINITY
@@ -409,15 +405,15 @@ pub fn unconditional_smc_pass(
                         obs_model.log_likelihood_from_flows_and_counts(a, cnt, obs_idx, params)
                     };
                 });
-            // CHECK, while `acc` and `counts` still hold what was scored.
+            // Check, while `acc` and `counts` still hold what was scored.
             if !log_weights.iter().any(|w| w.is_finite()) {
-                // Reduce over LIVE particles only. A particle killed earlier by
+                // Reduce over live particles only. A particle killed earlier by
                 // the process model carries `-inf` without the observation model
                 // having been consulted (the score pass never calls it for a
                 // dead particle), so pooling the two would report a
-                // process-model failure as a unanimous observation refusal —
-                // exactly the confusion this record exists to remove. `n_dead`
-                // is reported beside the live reductions instead.
+                // process-model failure as a unanimous observation refusal,
+                // which is the distinction this record exists to report. The
+                // dead count is reported beside the live reductions instead.
                 let live: Vec<(&[u64], &[i64])> = acc
                     .iter()
                     .zip(counts.iter())
@@ -433,7 +429,7 @@ pub fn unconditional_smc_pass(
                     attempts,
                 }));
             }
-            // RESET.
+            // Reset.
             cum_flows
                 .par_iter_mut()
                 .zip(acc.par_iter_mut())
@@ -460,7 +456,7 @@ pub fn unconditional_smc_pass(
     // ── Draw one lineage and walk it back ──
     // `sample_categorical_log` returns `None` only when every final weight is
     // `−∞`, which the per-observation check above already refuses at a scoring
-    // substep; it can still happen when the LAST substep carries no observation
+    // substep; it can still happen when the last substep carries no observation
     // and every particle died there.
     let Some(k) = sample_categorical_log(&log_weights, &mut resample_rng) else {
         return Ok(UnconditionalPass::NoSupport(

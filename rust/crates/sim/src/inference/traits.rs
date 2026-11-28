@@ -22,8 +22,8 @@ use crate::rng::StatefulRng;
 /// Trait bound for particle state types that support observation-interval resets.
 ///
 /// After each observation time, the inference algorithm resets accumulators
-/// (e.g., flow counters for incidence projection). This is a STATE lifecycle
-/// concern — it belongs on the state type, not on the observation model.
+/// (e.g., flow counters for incidence projection). The accumulators belong to
+/// the state, so the reset is a method of the state type.
 pub trait Resettable {
     /// Reset observation-interval accumulators to zero.
     fn reset_accumulators(&mut self);
@@ -57,14 +57,13 @@ pub trait ProcessModel: Send + Sync {
     /// Draw one initial state, `x₀ ~ p(· | params)`.
     ///
     /// The `ProcessModel`-level face of
-    /// [`CompiledModel::initial_state_draw`](crate::compiled_model::CompiledModel::initial_state_draw)
-    /// — the sampler question of the initial-state seam (proposal
-    /// `2026-08-23-initial-state-parameters.md`). Every caller of this trait is
-    /// a stochastic filter, so every caller wants a draw; the mean, the
-    /// density and its gradient are asked of the `CompiledModel` directly.
+    /// [`CompiledModel::initial_state_draw`](crate::compiled_model::CompiledModel::initial_state_draw).
+    /// Every caller of this trait is a stochastic filter, so every caller wants
+    /// a draw; the mean, the density and its gradient are asked of the
+    /// `CompiledModel` directly.
     ///
     /// `rng` is the stream the returned state is drawn from, and for a model
-    /// whose `init {}` declares a law it IS consumed — so pass the stream whose
+    /// whose `init {}` declares a law it is consumed, so pass the stream whose
     /// spread you want (per-particle, not shared). For a deterministic
     /// `init {}` nothing is consumed and the returned state is the `init {}`
     /// evaluation.
@@ -79,26 +78,27 @@ pub trait ProcessModel: Send + Sync {
     /// This is the hot path — called n_particles × n_substeps × n_obs times.
     /// Must not allocate. Uses scratch buffers for temporaries.
     ///
-    /// `due_effects` lists EVERY effect — always-active events AND scheduled
-    /// interventions — that fires at the END of this substep (`t + dt`): the
+    /// `due_effects` lists every effect (always-active events and scheduled
+    /// interventions) that fires at the end of this substep (`t + dt`): the
     /// batch of the run's [`crate::effect_plan::EffectPlan`] at the firing
     /// instant the driver's schedule landed on. It is empty on every
     /// off-boundary substep. The process splits it by kind via
-    /// [`crate::effects::split_due_batch`]: events at PROPOSE (fused with the
-    /// kernel draw), interventions at INTERVENE (post-advance). The instant comes
-    /// from the plan, not from the substep, so off-grid observation anchoring
-    /// cannot shift it (gh#216).
+    /// [`crate::effects::split_due_batch`]: events at the propose stage (fused
+    /// with the kernel draw), interventions at the intervene stage (after the
+    /// advance). The instant comes from the plan, not from the substep, so an
+    /// off-grid observation time cannot shift it.
     fn step(
         &self,
         state: &mut Self::State,
         params: &[f64],
         t: f64,
         dt: f64,
-        // gh#272 LICM: the per-eval prologue staged once at this filter's θ-stable
-        // boundary (whole filter for PF/PMMH θ-global; per-particle for IF2;
-        // per-sweep for PGAS) and lent into the rate eval. `None` ⇒ on-demand
-        // (byte-identical). The producer must NOT stage it here — that would
-        // re-stage per substep, defeating the hoist.
+        // The per-eval prologue (the rate bindings that depend only on
+        // parameters and tables), staged once at this filter's θ-stable boundary (the whole filter for
+        // PF/PMMH; per particle for IF2; per sweep for PGAS) and lent into the
+        // rate eval. `None` ⇒ evaluated on demand, with identical results. The
+        // implementation must not stage it here: that would re-stage it every
+        // substep, defeating the hoist.
         per_eval: Option<&[f64]>,
         rng: &mut StatefulRng,
         scratch: &mut Self::Scratch,
@@ -110,21 +110,20 @@ pub trait ProcessModel: Send + Sync {
 
     /// The underlying `CompiledModel`, when this process wraps one.
     ///
-    /// Default `None` so non-model process mocks (e.g. the watchdog's
-    /// `CountingProcess`) need not synthesize one. The production
-    /// `ChainBinomialProcess` returns `Some`, which lets the generic PF/IF2
-    /// drivers reach the model for setup-time guards (gh#216: refuse Exact +
-    /// off-grid observations for a scheduled-intervention-bearing model). Named
-    /// distinctly from
+    /// Default `None` so test processes with no model (e.g. `CountingProcess`
+    /// in `tests/pf_watchdog.rs`) need not synthesize one; such a process has
+    /// no effects and no per-eval prologue. `ChainBinomialProcess` returns
+    /// `Some`, which lets the generic PF/IF2 drivers reach the model to stage
+    /// the per-eval prologue and to build the effect timeline, whose
+    /// construction runs the inference refusals. Named distinctly from
     /// `DensityProcess::compiled_model` (PGAS-only, infallible `&CompiledModel`)
-    /// to avoid a two-trait method-name collision; this is the optional,
-    /// `ProcessModel`-level hook.
+    /// to avoid a two-trait method-name collision.
     fn try_compiled_model(&self) -> Option<&crate::compiled_model::CompiledModel> {
         None
     }
 
     /// The clock this process's dynamics fire effects on, for a filter stepping
-    /// it at `dt` (proposal 2026-10-04, D2). The step arrives per call, as it does
+    /// it at `dt`. The step arrives per call, as it does
     /// for `step`, because a process stores none. Every process the particle
     /// filters drive is a fixed-step discrete-time process, hence the default.
     fn fire_clock(&self, dt: f64) -> crate::effect_plan::FireClock {
@@ -133,7 +132,7 @@ pub trait ProcessModel: Send + Sync {
 
     /// Apply `plan`'s origin batch — the effects at `t_start` — to one
     /// particle's starting state, after `initial_state_draw` and before the
-    /// first step or any observation at `t_start` is scored (D1). `params` is
+    /// first step or any observation at `t_start` is scored. `params` is
     /// this particle's θ (IF2: its own perturbed θ); `dt` the filter's step, for
     /// amount evaluation. A no-op when the batch is empty. The default refuses a
     /// non-empty batch: a process that cannot apply effects must not drop one.
@@ -164,19 +163,18 @@ pub trait ProcessModel: Send + Sync {
 ///
 /// The `obs_idx` parameter indexes into the observation time series.
 /// `params` is always passed — IF2 uses per-particle params, PGAS/PMMH
-/// pass updated params each sweep/step. This is the correct interface:
-/// the observation likelihood IS a function of params in general
-/// (e.g., sigma_se for overdispersion).
+/// pass updated params each sweep/step, because the observation likelihood
+/// is in general a function of params (e.g., sigma_se for overdispersion).
 pub trait ObservationModel<S>: Send + Sync {
     /// Joint log p(y_{obs_idx} | state, params) across all streams.
     ///
-    /// This is the ONLY method required for inference. All algorithms
-    /// (PF, IF2, PMMH, PGAS) call this for particle weighting.
+    /// The one scoring method inference requires: every algorithm
+    /// (PF, IF2, PMMH, PGAS) calls it for particle weighting.
     fn log_likelihood(&self, state: &S, obs_idx: usize, params: &[f64]) -> f64;
 
     /// Per-stream breakdown of [`log_likelihood`]: one log-likelihood
-    /// contribution per stream, whose sum equals the joint `log_likelihood`
-    /// (gh#269). A stream not scheduled at this index or a hole contributes
+    /// contribution per stream, whose sum equals the joint `log_likelihood`.
+    /// A stream not scheduled at this index or a hole contributes
     /// `0.0`. Default is empty (impls with no stream breakdown — e.g.
     /// `NullObsModel` — need not override). Uses no RNG.
     fn log_likelihood_per_stream(
@@ -185,7 +183,7 @@ pub trait ObservationModel<S>: Send + Sync {
         Vec::new()
     }
 
-    /// The scoring likelihood (D79): per stream, the log-likelihood of the
+    /// The scoring likelihood: per stream, the log-likelihood of the
     /// held-out value at `obs_idx` under `state`, NaN for a stream holding no
     /// held-out value there. It never enters the weights. Default is empty (an
     /// impl with no held-out values). Uses no RNG.
@@ -195,7 +193,7 @@ pub trait ObservationModel<S>: Send + Sync {
         Vec::new()
     }
 
-    /// Whether some stream holds a held-out value at `obs_idx` (D79). Default
+    /// Whether some stream holds a held-out value at `obs_idx`. Default
     /// `false`: an observation model with no held-out values.
     fn holds_held_out_at(&self, _obs_idx: usize) -> bool {
         false
@@ -226,14 +224,14 @@ pub trait ObservationModel<S>: Send + Sync {
     /// log-likelihood (`SMCConfig::skip_first_obs_from_loglik`). It is index
     /// 0 only when index 0 carries an observation: a reset-only boundary (a
     /// declared period opening after the run's start) or a leading hole
-    /// carries none, and skipping THAT step would drop a zero and count the
-    /// real first observation (gh#833). `None` when nothing is observed.
+    /// carries none, and skipping that step would drop a zero and count the
+    /// real first observation. `None` when nothing is observed.
     fn first_observation_idx(&self) -> Option<usize> {
         (0..self.n_observations()).find(|&obs_idx| self.assimilates_at(obs_idx))
     }
 
     /// Whether the filter assimilates at union index `obs_idx`: some stream
-    /// scheduled there holds an observed value (D72). Every stream observed
+    /// scheduled there holds an observed value. Every stream observed
     /// at that index is then scored in the one joint update. A stop where
     /// nothing is observed (every scheduled stream's row `NA`, or only a
     /// declared period opening) exists so the accumulators fold and reset
@@ -272,33 +270,34 @@ pub trait ObservationModel<S>: Send + Sync {
         (0..self.n_streams()).map(|i| format!("stream_{}", i)).collect()
     }
 
-    // ── Multi-cadence per-stream incidence bins (Phase 2a, "Option Z") ───────
+    // ── Per-stream incidence bins for streams on different cadences ─────────
     //
     // An `Interval` (incidence) stream is scored against the flow accumulated
-    // since ITS OWN last observation. With streams on different cadences the
+    // since its own last observation. With streams on different cadences the
     // single global per-transition accumulator cannot be blanket-reset at every
-    // observation (an ES-only union time would wrongly zero AFP's monthly bin).
-    // So each Interval stream carries its own persistent bin in
-    // `ParticleState.acc`, folded once per interval and reset per-stream.
+    // observation (a union time at which only a weekly stream is observed would
+    // wrongly zero a monthly stream's bin). So each Interval stream carries its
+    // own persistent bin in `ParticleState.acc`, folded once per interval and
+    // reset per stream.
     //
     // Default impls keep `NullObsModel` and non-incidence mocks no-ops:
     // `n_interval_streams() == 0` ⇒ `acc` is empty ⇒ fold/reset are vacuous.
 
     /// The length each particle's `acc` bin vector must have: one bin per
-    /// `Interval` (incidence) stream, two per flow-ratio stream (proposal
-    /// 2026-09-09), so it is the number of bins, not of streams — the name
-    /// predates ratio streams. `0` for models with no incidence stream.
+    /// `Interval` (incidence) stream and two per flow-ratio stream, so it is
+    /// the number of bins, not of streams, despite the name. `0` for models
+    /// with no incidence stream.
     fn n_interval_streams(&self) -> usize { 0 }
 
     /// Fold this interval's per-transition `flow_accumulators` into the
     /// per-stream `acc`: for each Interval stream `k`,
     /// `acc[k] += Σ_{i ∈ flow_indices(k)} flow_accumulators[i]`. Called once per
-    /// observation interval, after the substeps and BEFORE scoring. Does NOT
+    /// observation interval, after the substeps and before scoring. Does not
     /// zero `flow_accumulators`.
     fn fold_into_acc(&self, _flow_accumulators: &[u64], _acc: &mut [u64]) {}
 
     /// Reset (zero) the per-stream `acc` bins for exactly the Interval streams
-    /// SCHEDULED at union index `union_idx` (`at_union[union_idx].is_some()`).
+    /// scheduled at union index `union_idx` (`at_union[union_idx].is_some()`).
     /// A stream not scheduled here (a sibling's cadence) keeps accumulating
     /// toward its own next observation. Called after scoring + resampling, in
     /// lockstep with the blanket `reset_flows()` of `flow_accumulators`.
@@ -329,9 +328,9 @@ pub trait DensityProcess: ProcessModel {
         params: &[f64],
         t: f64,
         dt: f64,
-        // gh#272 LICM: per-eval prologue staged once at the PGAS sweep boundary
-        // (θ fixed across the conditional filter) and lent into the rate eval.
-        // `None` ⇒ on-demand (byte-identical).
+        // Per-eval prologue staged once at the PGAS sweep boundary (θ is
+        // fixed across the conditional filter) and lent into the rate eval.
+        // `None` ⇒ evaluated on demand, with identical results.
         per_eval: Option<&[f64]>,
     ) -> Result<f64, crate::error::SimError>;
 
@@ -341,8 +340,8 @@ pub trait DensityProcess: ProcessModel {
 
 /// Configuration shared by all SMC-based algorithms.
 ///
-/// Note: `seed` is NOT here. Seed is per-chain, passed to the algorithm
-/// call, not bundled into config. Config describes the statistical problem.
+/// It holds no seed: the seed is per chain and passed to the algorithm
+/// call.
 #[derive(Clone, Debug)]
 pub struct SMCConfig {
     pub n_particles: usize,
@@ -351,17 +350,17 @@ pub struct SMCConfig {
     pub t_start: f64,
     /// IC-free inference: weight and resample at the first observation
     /// (so y₁ pins the initial state via Bayesian update on the particle
-    /// cloud) but do NOT accumulate that step's log-sum-exp into the
+    /// cloud) but do not accumulate that step's log-sum-exp into the
     /// returned log-likelihood. Log-likelihood accumulation starts from
     /// the second observation.
     ///
     /// The caller is responsible for ensuring particle spread at t=0. Two
-    /// things provide it: a model whose `init {}` DECLARES a law, which every
-    /// filter draws per particle (gh#732), or — under IF2 only — a
+    /// things provide it: a model whose `init {}` declares a law, which every
+    /// filter draws per particle, or, under IF2 only, a
     /// `perturb_only_at_t0 = true` estimated parameter, which moves each
-    /// particle's θ before it draws (gh#364). Without spread, the first
-    /// reweight is a no-op and ic-free degenerates to silently dropping the
-    /// first observation. Validation is at the fit-config layer. See
+    /// particle's θ before it draws. Without spread, the first reweight is a
+    /// no-op and ic-free degenerates to silently dropping the first
+    /// observation. Validation is at the fit-config layer. See
     /// docs/dev/proposals/archive/pre-alpha/2026-04-18-ic-free-inference.md.
     pub skip_first_obs_from_loglik: bool,
 
@@ -370,7 +369,7 @@ pub struct SMCConfig {
     /// filtering marginals or sample smoothing paths via ancestor
     /// tracing. Off by default (extra memory + copy cost). See
     /// `sim::inference::ancestor_trace` for the consumer side and
-    /// `docs/dev/proposals/2026-04-19-pf-latent-trajectories.md`
+    /// `docs/dev/proposals/archive/pre-alpha/2026-04-19-pf-latent-trajectories.md`
     /// for why this is gated.
     #[doc(alias = "save_trajectories")]
     pub record_ancestry: bool,
@@ -382,22 +381,16 @@ pub struct SMCConfig {
     /// log-likelihoods needed to build a `PrequentialTrace` (log
     /// score, CRPS, PIT). Roughly N × T f64 per step; cheap
     /// relative to the filter itself. See
-    /// `docs/dev/proposals/2026-04-20-prequential-evaluation.md`.
+    /// `docs/dev/proposals/archive/pre-alpha/2026-04-20-prequential-evaluation.md`.
     pub record_prequential: bool,
 
     /// Compute the one-step-ahead `PredictionDiag` block (per-particle
     /// `obs_model.mean()` + `obs_model.sample()` draw + two weighted-quantile
-    /// sorts, at every observation). Off by default: this used to be inferred
-    /// from the observation model's shape (`obs_model.n_streams() > 0` and a
-    /// non-empty `mean()`), which made it true for essentially every fitted
-    /// model — including the inner likelihood evaluation of every PMMH step,
-    /// every IF2 iteration's periodic re-check, and every preflight
-    /// call, none of which read `PFilterResult.predictions` (gh#520). Only
-    /// `camdl pfilter --trace <path>` (single-run, not `--replicates`) reads
-    /// it. Requesting this with an observation model that has no streams, or
+    /// sorts, at every observation). Only `camdl pfilter --trace <path>`
+    /// (single run, not `--replicates`) sets it; every other filter call
+    /// would pay that per-particle cost and discard the result. Requesting this with an observation model that has no streams, or
     /// whose `mean()`/`sample()` are unimplemented (return `vec![]`), is not
-    /// an error — `PFilterResult.predictions` is simply `None`, exactly as
-    /// before.
+    /// an error: `PFilterResult.predictions` is then `None`.
     pub record_predictions: bool,
 
     /// Summarise, at every stop of the observation axis and for every stream
@@ -410,19 +403,19 @@ pub struct SMCConfig {
     /// the same with it on or off.
     pub record_stream_means: bool,
 
-    /// gh#241. The deterministic per-call compute budget: the maximum
+    /// The deterministic per-call compute budget: the maximum
     /// cumulative particle-substep count one filter evaluation may execute
     /// before bailing with `PFIterationBudget`. Default
-    /// [`degeneracy::ITER_BUDGET`](crate::inference::degeneracy::ITER_BUDGET).
-    /// A typed input (`--pf-max-substeps`), reproducible across machines —
-    /// it replaced a machine-speed-dependent wall-clock timeout (which made a
-    /// fit's log-likelihood depend on hardware and was an un-typed env-var
-    /// channel). Bigger ⇒ more headroom before a misconfiguration aborts; it
-    /// never changes a *completing* filter's result, so it is not part of run
-    /// identity.
+    /// [`degeneracy::ITER_BUDGET`](crate::inference::degeneracy::ITER_BUDGET);
+    /// set by `--pf-max-substeps`. The count does not depend on machine speed
+    /// or thread count, so a budget trips identically everywhere. Bigger ⇒
+    /// more headroom before a misconfiguration aborts; it never changes a
+    /// completing filter's result. Whether it enters a run's identity is the
+    /// command's decision: a `pfilter` run that trips it stores nothing, while
+    /// a `profile` point that trips it stores a log-likelihood of -inf.
     pub max_substeps: u64,
 
-    /// gh#747: the binomial sampler every particle's propagation draws use —
+    /// The binomial sampler every particle's propagation draws use:
     /// BTPE or BTRS. Required, not defaulted: the two are not bit-compatible,
     /// so each construction site names the one its run's identity records
     /// (the method's `binomial` field) rather than inheriting a silent BTPE.
@@ -431,9 +424,9 @@ pub struct SMCConfig {
 
 /// Shared interface for algorithm config structs that drive a particle filter.
 ///
-/// All three inference algorithms — IF2, PGAS, PMMH — carry `n_particles` and
-/// `dt` with identical types and semantics. This trait makes that surface
-/// explicit, enabling generic progress logging and sizing code.
+/// IF2, PGAS and PMMH configs all carry `n_particles` and `dt` with identical
+/// types and semantics; this trait exposes them to code generic over the
+/// algorithm.
 pub trait InferenceConfig {
     fn n_particles(&self) -> usize;
     fn dt(&self) -> f64;

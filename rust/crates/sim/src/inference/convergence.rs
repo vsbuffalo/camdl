@@ -19,14 +19,14 @@
 //!   the tail the interval endpoints are read from.
 //!
 //! Unlike the per-chain Geyer sum in [`crate::inference::pmmh::mcmc_ess`],
-//! these use the **between-chain** variance, so they do not overstate the
-//! effective N when chains sit in different modes — and they are defined
+//! these use the between-chain variance, so they do not overstate the
+//! effective N when chains sit in different modes, and they are defined
 //! whatever R̂ reads, so nothing has to be suppressed.
 //!
 //! # Why the layout of this file mirrors an R package
 //!
 //! Every step here is written to reproduce the R package `posterior`
-//! bit-for-bit, including two conventions that are easy to get plausibly
+//! bit-for-bit, including two conventions that are easy to get subtly
 //! wrong: the rank offset is `(r − 3/8) / (S − 2·3/8 + 1)` (note the trailing
 //! `+ 1`), and Geyer's truncated estimator keeps `ρ̂₀` in the sum when the
 //! very first pair sum is non-positive. `posterior`'s numbers on committed
@@ -42,8 +42,9 @@
 //!   averaged within tied groups; assigning distinct ranks to tied draws would
 //!   distort the transform in proportion to the rejection rate.
 //! * **Frozen chains.** A chain that never accepted a move has zero variance.
-//!   Zero *within-chain* variance is fine — one chain's autocovariances are
-//!   then identically zero and the estimator still has the others. Zero
+//!   Zero *within-chain* variance in one chain is fine: that chain's
+//!   autocovariances are identically zero and the estimator still has the
+//!   others. Zero
 //!   variance across *all* draws is not: R̂ would divide by it. That case is
 //!   refused by name ([`ConvergenceError::ConstantDraws`]) rather than
 //!   returned as `NaN`/`inf`.
@@ -56,19 +57,20 @@ use score::convergence::{ConvergenceError, RhatDriver};
 /// `posterior` uses an absolute `.Machine$double.eps`, which is the wrong
 /// comparison for a parameter measured in cases per year: draws spread over
 /// `1e-9` at a mean of `1e6` are constant in every sense that matters and
-/// would otherwise produce an R̂ built from rounding noise. This mirrors the
-/// `degenerate_w_threshold` already used for the IF2 chain-agreement statistic.
+/// would otherwise produce an R̂ built from rounding noise. The IF2
+/// chain-agreement statistic's `degenerate_w_threshold` (`cli/src/fit/runner.rs`)
+/// is likewise relative to the parameter's scale.
 pub const DEGENERATE_REL_TOL: f64 = 1e-12;
 
 /// Draws per chain below which the bulk and tail ESS of
-/// [`rank_convergence`] are a CONSTANT rather than a measurement: exactly half
+/// [`rank_convergence`] are a constant rather than a measurement: exactly half
 /// the pooled draw count, whatever the draws happen to be.
 ///
 /// The estimator splits every chain in half before estimating the effective
 /// sample size, and Geyer's initial-positive-sequence truncation cannot take
 /// even its first step unless a half holds more than five draws. Below that
-/// the estimated integrated autocorrelation time -- the factor by which
-/// within-chain autocorrelation inflates the variance of a chain mean --
+/// the estimated integrated autocorrelation time (the factor by which
+/// within-chain autocorrelation inflates the variance of a chain mean)
 /// falls back to its `-1 + 2*rho_0 + rho_0 = 2` default, so ESS comes out as
 /// `n_chains * (n_draws / 2)` for every input (integer division: an odd draw
 /// count loses its middle draw to the split). Twelve draws per chain is the
@@ -78,7 +80,7 @@ pub const DEGENERATE_REL_TOL: f64 = 1e-12;
 /// `posterior::ess_bulk` behaves the same way; this is a property of the
 /// reference estimator, not a camdl deviation, and the oracle case
 /// `two_chains_short` (2 chains x 8 draws, ESS 8) pins it. The number is
-/// therefore not wrong and must not be "corrected" -- but a report that prints
+/// therefore not wrong and must not be "corrected", but a report that prints
 /// it beside real diagnostics has to say that it measures nothing, or a reader
 /// will read mixing into a quantity that only counts draws.
 pub const MIN_DRAWS_FOR_INFORMATIVE_ESS: usize = 12;
@@ -88,10 +90,10 @@ pub const MIN_DRAWS_FOR_INFORMATIVE_ESS: usize = 12;
 pub struct RankConvergence {
     /// The headline: `max(rhat_bulk, rhat_folded)`.
     pub rhat: f64,
-    /// Rank-normalized split-R̂ — disagreement in **location**.
+    /// Rank-normalized split-R̂: disagreement in location.
     pub rhat_bulk: f64,
-    /// Rank-normalized split-R̂ of `|x − median(x)|` — disagreement in
-    /// **scale**, which `rhat_bulk` cannot see.
+    /// Rank-normalized split-R̂ of `|x − median(x)|`: disagreement in
+    /// scale, which `rhat_bulk` cannot see.
     pub rhat_folded: f64,
     /// Bulk effective sample size. `NaN` only when a chain carries fewer than
     /// six draws (each split half then has fewer than the three the
@@ -105,9 +107,11 @@ pub struct RankConvergence {
     /// `n_chains × n_draws` — the denominator for [`Self::ess_bulk_ratio`].
     pub n_draws_total: usize,
     /// Every chain sat at its own single value: the sampler never accepted a
-    /// move. R̂ is `+∞` and ESS is near its floor when this is set; the flag is
-    /// what lets a report say *why* instead of printing an infinity and
-    /// leaving the reader to infer the cause.
+    /// move. When this is set `rhat_bulk` is `+∞`, the headline `rhat` is
+    /// `+∞` or, when the folded half is undefined (two chains frozen at two
+    /// values), `NaN`, and ESS is small. The flag lets a report say why
+    /// instead of printing a non-finite R̂ and leaving the reader to infer the
+    /// cause.
     pub all_chains_frozen: bool,
 }
 
@@ -121,10 +125,10 @@ impl RankConvergence {
     ///
     /// Report it alongside the ESS itself. Geyer's initial-positive-sequence
     /// truncation destabilizes as the integrated autocorrelation time
-    /// approaches the run length: bulk-ESS 11 from 1400 draws per chain means
-    /// the estimator summed autocorrelations out to nearly the whole run, and
-    /// is then reporting mostly about its own truncation point. The ratio is
-    /// what makes that visible; the ESS alone is not.
+    /// approaches the run length: a bulk-ESS near ten from more than a
+    /// thousand draws per chain means the estimator summed autocorrelations
+    /// out to nearly the whole run, and is then reporting mostly about its own
+    /// truncation point. The ratio makes that visible; the ESS alone does not.
     pub fn ess_bulk_ratio(&self) -> f64 {
         if self.n_draws_total == 0 {
             return f64::NAN;
@@ -169,14 +173,13 @@ pub fn rank_convergence(chains: &[Vec<f64>]) -> Result<RankConvergence, Converge
         return Err(ConvergenceError::ConstantDraws { value: mean });
     }
 
-    // Every chain internally constant — the 0%-acceptance deadlock — is
-    // DETECTED but not refused. With the exact-zero variance above, R̂ comes
-    // out as +∞, which is the mathematically correct answer and is what
-    // `posterior` reports; ESS stays computable and is still worth having
-    // (`posterior` reverted per-chain constancy checking for ESS in #198,
-    // as overly conservative). What camdl adds over `posterior` is the
-    // REASON, carried alongside the ∞ so the reader is told what to fix
-    // rather than left to infer it from an infinity.
+    // Every chain internally constant (a sampler that accepted no move) is
+    // detected but not refused. With exact-zero within-chain variance the
+    // bulk R̂ comes out as +∞, which is the mathematically correct answer and
+    // is what `posterior` reports; ESS stays computable and is still worth
+    // having (`posterior` reverted per-chain constancy checking for ESS in
+    // #198, as overly conservative). camdl adds the reason, carried
+    // alongside the non-finite R̂ so the reader is told what to fix.
     let all_chains_frozen = chains.iter().all(|c| {
         let (lo, hi) = c.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(l, h), &v| {
             (l.min(v), h.max(v))
@@ -196,9 +199,9 @@ pub fn rank_convergence(chains: &[Vec<f64>]) -> Result<RankConvergence, Converge
 
     let ess_bulk = ess(&rank_normalize(&split));
 
-    // The indicator is formed on the UNSPLIT draws (one quantile for the whole
-    // cloud), then split — the order matters, and the reverse would compute a
-    // different quantile per half.
+    // The indicator is formed on the unsplit draws (one quantile for the whole
+    // cloud), then split; the reverse order would compute a different
+    // quantile per half.
     let tail_ess = |p: f64| -> f64 {
         let q = quantile_type7(&pooled, p);
         let ind: Vec<Vec<f64>> = chains.iter()
@@ -215,9 +218,9 @@ pub fn rank_convergence(chains: &[Vec<f64>]) -> Result<RankConvergence, Converge
     // headline undefined. `f64::max` returns the non-NaN operand, which would
     // silently publish the bulk value as though the folded check had passed.
     // The folded half is genuinely undefined whenever `|x − median(x)|` is
-    // constant — a two-point symmetric marginal, which is exactly what a pair
-    // of frozen chains produces. ArviZ has this same latent inconsistency;
-    // `posterior` propagates, and `posterior` is what the oracle pins.
+    // constant: a two-point symmetric marginal, which is what a pair of
+    // frozen chains produces. `posterior` propagates, and `posterior` is what
+    // the oracle pins.
     let rhat_headline = if rhat_bulk.is_nan() || rhat_folded.is_nan() {
         f64::NAN
     } else {
@@ -240,8 +243,7 @@ pub fn rank_convergence(chains: &[Vec<f64>]) -> Result<RankConvergence, Converge
 /// Split every chain into its first and second half, doubling the chain count.
 ///
 /// An odd draw count drops the middle draw rather than sharing it between the
-/// halves — `posterior`'s convention, and the only one that keeps the two
-/// halves independent.
+/// halves: `posterior`'s convention, which keeps the two halves disjoint.
 fn split_chains(chains: &[Vec<f64>]) -> Vec<Vec<f64>> {
     let n = chains[0].len();
     if n < 2 {
@@ -262,8 +264,7 @@ fn split_chains(chains: &[Vec<f64>]) -> Vec<Vec<f64>> {
 /// Average ranks of every draw across all chains, mapped through the inverse
 /// standard normal CDF at the Blom offset `c = 3/8`.
 ///
-/// Ties share their average rank. That is not a nicety here: a PMMH chain's
-/// rejections are exact repeats, so tied groups are large and systematic, and
+/// Ties share their average rank. A PMMH chain's rejections are exact repeats, so tied groups are large and systematic, and
 /// breaking them arbitrarily would inject the rejection pattern into the
 /// transformed scale.
 fn rank_normalize(chains: &[Vec<f64>]) -> Vec<Vec<f64>> {
@@ -310,8 +311,8 @@ fn rank_normalize(chains: &[Vec<f64>]) -> Vec<Vec<f64>> {
     out
 }
 
-/// Gelman & Rubin's R̂ on the chains exactly as given — no splitting, no rank
-/// transform. `rank_convergence` composes it with both.
+/// Gelman & Rubin's R̂ on the chains exactly as given, with no splitting and
+/// no rank transform. `rank_convergence` composes it with both.
 ///
 /// `NaN` when the input is constant, which the caller has already refused for
 /// the raw draws but which can still arise for a folded/indicator transform.
@@ -329,14 +330,14 @@ fn rhat_basic(chains: &[Vec<f64>]) -> f64 {
         .collect();
     let vars: Vec<f64> = chains.iter().zip(&means)
         .map(|(c, &mu)| {
-            // A chain that never moved has variance EXACTLY zero, and R̂'s
+            // A chain that never moved has variance exactly zero, and R̂'s
             // denominator must be exactly zero so the ratio is +∞.
             //
             // Computing it as Σ(x−μ)²/(n−1) does not give that: μ = Σx/n does
             // not round-trip through the summation, so a constant chain leaves
             // a one-ulp residue around 1e-32. That residue then becomes the
-            // denominator, and R̂ comes back as a FINITE ~1e15 whose magnitude
-            // is set by the array shape rather than by the chains — the same
+            // denominator, and R̂ comes back as a finite ~1e15 whose magnitude
+            // is set by the array shape rather than by the chains: the same
             // input at a different draw count gives a different number, and
             // different inputs at the same shape give the identical one.
             // R's `matrixStats::colVars` returns exact zero here; so must this.
@@ -366,7 +367,7 @@ fn ess(chains: &[Vec<f64>]) -> f64 {
     }
 
     // Biased (denominator `n`) autocovariance, averaged over chains, computed
-    // lag by lag — Geyer's truncation usually stops far short of `n`.
+    // lag by lag, because Geyer's truncation usually stops far short of `n`.
     let mut cache: Vec<Option<f64>> = vec![None; n];
     let centered: Vec<Vec<f64>> = chains.iter()
         .map(|c| {
@@ -420,7 +421,7 @@ fn ess(chains: &[Vec<f64>]) -> f64 {
         rho[max_t] = rho_even;
     }
 
-    // Geyer's initial MONOTONE sequence: the pair sums must not increase.
+    // Geyer's initial monotone sequence: the pair sums must not increase.
     let mut t = 0_usize;
     while max_t >= 4 && t <= max_t - 4 {
         t += 2;
@@ -437,8 +438,8 @@ fn ess(chains: &[Vec<f64>]) -> f64 {
     let sum_head: f64 = if max_t == 0 { rho[0] } else { rho[..max_t].iter().sum() };
     let mut tau = -1.0 + 2.0 * sum_head + rho[max_t];
     let draws = (m * n) as f64;
-    // Cap: as τ̂ approaches 1/log10(N) the estimate is dominated by where the
-    // truncation happened rather than by the chain.
+    // Lower bound τ̂ at 1/log10(N), so ESS never exceeds N·log10(N)
+    // (`posterior`'s cap, reached by antithetic chains).
     let tau_bound = 1.0 / draws.log10();
     if tau < tau_bound {
         tau = tau_bound;
@@ -447,8 +448,8 @@ fn ess(chains: &[Vec<f64>]) -> f64 {
 }
 
 /// True when every value across every chain is identical to machine epsilon.
-/// Matches `posterior`'s `is_constant`, and is the guard the transformed
-/// (folded, rank, indicator) intermediates need — the scale-relative check in
+/// Matches `posterior`'s `is_constant`, and is the guard for the transformed
+/// (folded, rank, indicator) intermediates; the scale-relative check in
 /// [`rank_convergence`] applies to the raw draws.
 fn is_constant(chains: &[Vec<f64>]) -> bool {
     let mut lo = f64::INFINITY;
@@ -495,8 +496,8 @@ mod tests {
     /// is pinned against the estimator rather than left as a comment.
     ///
     /// Below the threshold, bulk-ESS is exactly half the split draw count for
-    /// two datasets that share nothing but their shape -- one strongly
-    /// autocorrelated, one strongly antithetic -- which is what "measures
+    /// two datasets that share nothing but their shape (one strongly
+    /// autocorrelated, one strongly antithetic), which is what "measures
     /// nothing" means. At the threshold the two separate. This is the
     /// mechanism behind
     /// `ESS min (mixed)` reading the same number in every bin of the
@@ -575,7 +576,7 @@ mod tests {
         ));
     }
 
-    /// The degenerate-variance guard is RELATIVE to the parameter's scale: a
+    /// The degenerate-variance guard is relative to the parameter's scale: a
     /// spread of 1e-9 around a mean of 1e6 is eleven orders of magnitude below
     /// the value and carries no information, even though it is far above
     /// machine epsilon in absolute terms.
@@ -607,7 +608,7 @@ mod tests {
             "a 1e-9 spread at scale 1e-9 is the whole parameter");
     }
 
-    /// The transform is invariant to any monotone reparameterization — the
+    /// The transform is invariant to any monotone reparameterization, the
     /// property that makes it usable on camdl's bounded and heavy-tailed
     /// marginals. R̂ of `x` must equal R̂ of `exp(x)` exactly.
     #[test]
@@ -640,7 +641,7 @@ mod tests {
         assert_eq!(split_chains(&even), vec![vec![1.0, 2.0], vec![3.0, 4.0]]);
     }
 
-    /// Tied draws — a rejected PMMH proposal repeats θ exactly — share the
+    /// Tied draws (a rejected PMMH proposal repeats θ exactly) share the
     /// mean of the ranks their group spans.
     #[test]
     fn ties_take_the_average_rank() {
@@ -654,20 +655,17 @@ mod tests {
         assert!(z[0][0] < z[0][4], "5.0 must rank below 9.0");
     }
 
-    /// EVERY chain frozen at its own value — the 0%-acceptance deadlock.
+    /// Every chain frozen at its own value: a sampler that accepted no move.
     ///
     /// R̂ is mathematically `+∞` here (within-chain variance exactly zero,
     /// between-chain variance positive), and that is what `posterior` reports.
-    /// The trap is that a naive `Σ(x−μ)²/(n−1)` does NOT give `+∞`: `μ` does
-    /// not round-trip through the summation, so a constant chain leaves a
-    /// ~1e-32 residue and R̂ comes back as a FINITE ~1e15. That number passes
-    /// every `is_finite` check, and its magnitude is set by the array shape,
-    /// not the chains — measured in ArviZ, five different frozen-value pairs
-    /// give the identical `3372237941944279.0` while changing the draw count
-    /// changes it.
+    /// A naive `Σ(x−μ)²/(n−1)` does not give `+∞`: `μ` does not round-trip
+    /// through the summation, so a constant chain leaves a ~1e-32 residue and
+    /// R̂ comes back as a finite ~1e15. That number passes every `is_finite`
+    /// check, and its magnitude is set by the array shape, not the chains.
     ///
-    /// So: report the infinity, not the artifact — and carry the REASON, which
-    /// is what camdl adds over `posterior`'s bare `Inf`.
+    /// So the result is non-finite, not the artifact, and carries the reason,
+    /// which camdl adds over `posterior`'s bare `Inf`.
     #[test]
     fn all_chains_frozen_reports_infinity_with_a_reason_not_a_shape_artifact() {
         let frozen: Vec<Vec<f64>> = vec![vec![0.239349270; 30], vec![0.438170322; 30]];
@@ -684,15 +682,15 @@ mod tests {
         assert!(d.ess_bulk < 10.0,
             "and it is small, which is the honest answer; got {}", d.ess_bulk);
 
-        // The magnitude must not depend on the VALUES the chains are stuck at.
+        // The magnitude must not depend on the values the chains are stuck at.
         let other: Vec<Vec<f64>> = vec![vec![1.0; 30], vec![2.0; 30]];
         let e = rank_convergence(&other).expect("scored");
         assert_eq!(d.rhat.is_finite(), e.rhat.is_finite(),
             "two different frozen pairs must not differ in whether R̂ is finite");
 
-        // Negative control: one frozen chain among moving ones is a FINDING,
-        // not a frozen fit — `posterior` reports 1.5268 for that shape and so
-        // must camdl (pinned against the oracle by `one_stuck_chain`).
+        // Negative control: one frozen chain among moving ones is a finding,
+        // not a frozen fit, and R̂ stays finite; the oracle case
+        // `one_stuck_chain` pins `posterior`'s value for this shape.
         let mut mixed: Vec<Vec<f64>> = (0..3)
             .map(|c| (0..40).map(|i| ((i * 13 + c * 29) % 47) as f64 / 47.0).collect())
             .collect();
@@ -703,9 +701,9 @@ mod tests {
     }
 
     /// R's `max` propagates `NA`; `f64::max` returns the non-NaN operand. When
-    /// the folded half is undefined — `|x − median(x)|` constant, which a
-    /// two-point symmetric marginal produces — the headline must be undefined
-    /// too, not the bulk value smuggled through.
+    /// the folded half is undefined (`|x − median(x)|` constant, which a
+    /// two-point symmetric marginal produces), the headline must be undefined
+    /// too, not the bulk value.
     #[test]
     fn an_undefined_folded_half_makes_the_headline_undefined() {
         let two_point: Vec<Vec<f64>> = vec![vec![0.239349270; 30], vec![0.438170322; 30]];
@@ -717,9 +715,9 @@ mod tests {
             "while the bulk half is a well-defined +inf; got {}", d.rhat_bulk);
     }
 
-    /// A chain frozen at one value is not a reason to refuse the parameter —
-    /// the other chains still carry information, and the frozen chain is
-    /// exactly what R̂ should be loud about.
+    /// A chain frozen at one value is not a reason to refuse the parameter:
+    /// the other chains still carry information, and R̂ must report the
+    /// frozen chain as disagreement.
     #[test]
     fn one_frozen_chain_still_scores() {
         let mut chains: Vec<Vec<f64>> = (0..3)

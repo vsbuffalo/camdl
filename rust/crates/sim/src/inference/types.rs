@@ -3,10 +3,9 @@
 //! Flat array layout for cache-friendly resampling — copying a particle's
 //! state is one contiguous memcpy, not a pointer chase through Vec<Vec<...>>.
 //!
-//! Also owns the shared inference infrastructure types — `Transform`,
-//! `EstimatedParam` — that all algorithms (IF2, PGAS, PMMH) use. These
-//! live here rather than in `if2.rs` so that removing or replacing IF2
-//! does not take the shared type contract with it.
+//! Also owns the shared inference types, `Transform` and `EstimatedParam`,
+//! that all algorithms (IF2, PGAS, PMMH) use, so none of them depends on
+//! another algorithm's module for them.
 
 use super::prior::PriorPoint;
 use super::traits::Resettable;
@@ -25,7 +24,7 @@ use super::traits::Resettable;
 ///
 /// Built by [`Transform::for_domain`], which chooses the map from which ends
 /// are finite and, for a box with 0 < lo, from whether the kind is positive
-/// (support-keyed transforms proposal, §4.1 and D11).
+/// (`docs/dev/proposals/2026-10-29-support-keyed-transforms.md` §4.1).
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Transform {
     /// (−∞, ∞): θ = z.
@@ -62,14 +61,14 @@ impl std::fmt::Display for DomainError {
 /// lower-bounded map's absolute inward move, θ = lo + ε, z = ln ε.
 pub const EDGE_START_EPS: f64 = PROB_FRACTION_EPS;
 
-// IF2's default steps in z, one per map family (proposal D8). These are
-// pragmatic starting heuristics, chosen for robustness to poor
-// initialisation, not optimal values: the best step depends on where the
-// chains start, the iteration budget, the cooling and the model. A smaller
-// step finishes more precisely once the swarm is in the optimum's basin; a
-// larger one lets the swarm escape a start the filter cannot score. The
-// measurements are docs/dev/notes/2026-10-29-support-keyed-transforms-benchmark.md
-// (harness: tests/bench/support-transforms).
+// IF2's default steps in z, one per map family. These are pragmatic starting
+// heuristics, chosen for robustness to poor initialisation, not optimal
+// values: the best step depends on where the chains start, the iteration
+// budget, the cooling and the model. A smaller step finishes more precisely
+// once the swarm is in the optimum's basin; a larger one lets the swarm
+// escape a start the filter cannot score. The benchmark behind them is
+// docs/dev/notes/2026-10-29-support-keyed-transforms-benchmark.md (harness:
+// tests/bench/support-transforms).
 
 /// IF2's default step in z on the interval map: a starting heuristic.
 pub const IF2_INTERVAL_STEP: f64 = 1.0 / 20.0;
@@ -86,17 +85,17 @@ pub const IF2_LOG_INTERVAL_STEP: f64 = 1.0 / 20.0;
 pub const IF2_HALF_BOUNDED_STEP: f64 = 1.0 / 5.0;
 
 /// IF2's default step for a member of a simplex group, on the group's
-/// log-ratio coordinate, whatever the member's box: a starting heuristic. It
-/// is the step a member on [0, 1] took as (hi − lo)/6.
+/// log-ratio coordinate, whatever the member's box: a starting heuristic,
+/// equal to (hi − lo)/6 for a member on [0, 1].
 pub const SIMPLEX_LOG_RATIO_STEP: f64 = 1.0 / 6.0;
 
 /// PMMH's and MH's default initial proposal SD in z, every map with a finite
-/// end (proposal D8). Robbins–Monro adaptation tunes it from the first
-/// warm-up step. It is near the scale adaptation reaches on a
-/// well-identified parameter (about 2.4 posterior SDs in z), not far above
-/// it: the PMMH preflight measures the likelihood-ratio spread over one
-/// initial step, and a step of 1.0 made that spread read as hopeless filter
-/// noise (2·Φ(−s/2) < 0.1% on a plain SIR).
+/// end. Robbins–Monro adaptation tunes it from the first warm-up step. It is
+/// near the scale adaptation reaches on a well-identified parameter (about
+/// 2.4 posterior SDs in z), not far above it: the PMMH preflight measures the
+/// likelihood-ratio spread over one initial step, and a step much larger than
+/// that scale makes the spread read as hopeless filter noise (an implied
+/// acceptance 2·Φ(−s/2) near zero).
 pub const MH_DEFAULT_STEP: f64 = 0.25;
 
 /// PGAS MH-within-Gibbs's initial proposal SD in z, for every parameter
@@ -160,7 +159,7 @@ impl Transform {
         matches!(self, Transform::LogInterval { .. })
     }
 
-    /// IF2's default step in z (proposal D8), one constant per map family;
+    /// IF2's default step in z, one constant per map family;
     /// `None` for `Identity`, which has no scale to take one from.
     pub fn default_if2_step(&self) -> Option<f64> {
         match self {
@@ -171,7 +170,7 @@ impl Transform {
         }
     }
 
-    /// PMMH's and MH's default initial proposal SD in z (proposal D8);
+    /// PMMH's and MH's default initial proposal SD in z;
     /// `None` for `Identity`.
     pub fn default_mh_step(&self) -> Option<f64> {
         match self {
@@ -281,7 +280,7 @@ impl Transform {
     /// [`Transform::forward`] gives its edge value or beyond, i.e. σ(z) ≤ ε of
     /// the way in on the interval maps and θ within ε of the bound on the
     /// half-bounded ones (ε = [`EDGE_START_EPS`]). A start the fit draws there
-    /// is redrawn (proposal D3).
+    /// is redrawn.
     pub fn within_rounding_of_an_end(&self, theta: f64) -> bool {
         let z_edge = (1.0 / EDGE_START_EPS - 1.0).ln();
         match self {
@@ -331,7 +330,8 @@ impl Transform {
     }
 
     /// θ and the logarithms a prior needs, computed from z so that they stay
-    /// exact where θ rounds to an end (proposal §6).
+    /// exact where θ rounds to an end
+    /// (`docs/dev/proposals/2026-10-29-support-keyed-transforms.md` §6).
     pub fn prior_point(&self, z: f64) -> PriorPoint {
         let theta = self.inverse(z);
         let (lo, hi) = self.bounds();
@@ -533,8 +533,7 @@ impl If2Step {
 /// `log_sum_exp`, which rounds to −∞ for that particle but does not
 /// corrupt the normaliser.
 ///
-/// Do NOT reduce below `f64::MIN_POSITIVE` (≈ 5×10⁻³²⁴), which would
-/// produce −∞ and defeat the purpose.
+/// It must stay positive: `ln(0)` is −∞, which would defeat the purpose.
 pub const LOG_PROB_FLOOR: f64 = 1e-300;
 
 /// Interior clamp keeping an IVP probability strictly inside (0, 1), so the
@@ -547,9 +546,9 @@ pub const PROB_FRACTION_EPS: f64 = 1e-10;
 /// Reserved stream index for the per-algorithm resampling RNG.
 ///
 /// Per-particle streams use indices `[0, n_particles)`. This constant
-/// is set high enough (2^48) to never collide with any realistic particle
-/// count, making it safe to pass to `StatefulRng::new_stream` alongside
-/// per-particle streams from the same base seed.
+/// is high enough never to collide with any realistic particle count, so it
+/// can be passed to `StatefulRng::new_stream` alongside per-particle streams
+/// from the same base seed.
 pub const RESAMPLE_RNG_STREAM: u64 = 1u64 << 48;
 
 /// Base stream index of the bootstrap filter's per-particle draws for the
@@ -583,9 +582,9 @@ pub fn init_particle_rngs(
     seed: u64,
     n: usize,
     stream_offset: u64,
-    // gh#747: stamped onto every particle's RNG at construction. This is why the
-    // choice cannot be lost to work-stealing: it rides on the particle, not on
-    // whichever rayon worker happens to pick it up.
+    // Stamped onto every particle's RNG at construction, so the binomial
+    // sampler rides on the particle, not on whichever rayon worker happens to
+    // pick it up, and work-stealing cannot change it.
     algo: crate::rng::BinomialAlgorithm,
 ) -> Vec<crate::rng::StatefulRng> {
     (0..n)
@@ -601,7 +600,7 @@ pub fn init_particle_rngs(
 /// Because HashMap iteration order is non-deterministic, the current run's
 /// `if2_params` may be in a different order than when the state was saved.
 /// Parameters missing from the saved state are recomputed from `current_params`.
-/// If `saved_names` is empty (legacy state before param_names was added), all
+/// If `saved_names` is empty or does not match `saved_z` in length, all
 /// z-values are recomputed from `current_params`. [`z_restore_gaps`] says which
 /// of the two happens, for the caller to report.
 pub fn restore_z_values(
@@ -685,20 +684,18 @@ pub struct ParticleState {
     /// Cumulative transition flows since last observation.
     /// Reset after each observation time (used for incidence projections).
     ///
-    /// This is the per-TRANSITION, this-interval tally written by `step_one`
+    /// This is the per-transition, this-interval tally written by `step_one`
     /// (an additive `flows[tr] += count` per substep), blanket-reset by
-    /// `reset_flows()` once per observation interval. Its lifecycle is
-    /// UNCHANGED by multi-cadence Phase 2a — the forward/substep path and
-    /// `write_final_states` (`pfilter.rs`) keep reading it exactly as before.
+    /// `reset_flows()` once per observation interval.
     pub flow_accumulators: Vec<u64>,
-    /// Per-Interval-stream incidence bin (multi-cadence Phase 2a, "Option Z").
-    /// One `u64` per incidence (`FlowSum`) observation stream, in the obs
-    /// model's `interval_slots` order. PERSISTENT across observation intervals:
-    /// folded once per interval from `flow_accumulators` (via
-    /// `ObservationModel::fold_into_acc`), read at scoring time as the stream's
-    /// already-summed bin, and reset PER-STREAM (only the streams scheduled at
-    /// the current union index — `ObservationModel::reset_due_acc`), NOT
-    /// blanket-reset by `reset_flows()`.
+    /// Per-`Interval`-stream incidence bins, for streams observed on
+    /// different cadences. One `u64` per incidence (`FlowSum`) stream and two
+    /// per flow-ratio stream, in the obs model's `interval_slots` order.
+    /// Persistent across observation intervals: folded once per interval from
+    /// `flow_accumulators` (via `ObservationModel::fold_into_acc`), read at
+    /// scoring time as the stream's already-summed bin, and reset per stream
+    /// (only the streams scheduled at the current union index,
+    /// `ObservationModel::reset_due_acc`), not blanket-reset by `reset_flows()`.
     ///
     /// Homogeneous (every stream scheduled every interval) ⇒ folded-scored-reset
     /// every interval ⇒ byte-identical to scoring the global accumulator.
@@ -746,11 +743,11 @@ impl NoiseAcc {
 
 impl ParticleState {
     /// `n_interval_streams` sizes `acc` (one bin per incidence stream, two per
-    /// flow-ratio stream — owned by the OBS model, not the compiled model,
-    /// which reports it as `n_interval_streams()`). The process model's
-    /// `initial_state` does not know it and passes `0`; the FILTER (which holds
-    /// the obs model) allocates the swarm states with the real count, since the
-    /// filter copies only `init.counts` into the swarm.
+    /// flow-ratio stream; the count belongs to the obs model, which reports it
+    /// as `n_interval_streams()`, not to the compiled model). The process
+    /// model's `initial_state_draw` does not know it and passes `0`; the filter
+    /// (which holds the obs model) allocates the swarm states with the real
+    /// count, since it copies only `init.counts` into the swarm.
     pub fn new(n_compartments: usize, n_transitions: usize, n_interval_streams: usize) -> Self {
         ParticleState {
             counts: vec![0; n_compartments],
@@ -761,10 +758,11 @@ impl ParticleState {
     }
 
     /// Reset flow accumulators to zero (called after each observation).
-    /// Zeroes ONLY the per-transition this-interval tallies,
+    /// Zeroes only the per-transition this-interval tallies,
     /// `flow_accumulators` and `noise`.
-    /// The per-stream `acc` is reset SEPARATELY and per-stream by the obs model
-    /// (`reset_due_acc`), because it must survive a sibling stream's union-time.
+    /// The per-stream `acc` is reset separately, per stream, by the obs model
+    /// (`reset_due_acc`), because it must survive a union time at which only
+    /// another stream is observed.
     pub fn reset_flows(&mut self) {
         self.reset_accumulators();
     }
@@ -825,7 +823,7 @@ impl ParticleSwarm {
 }
 
 /// Effective sample size from log-weights: `ESS = (Σw)² / Σw²` on max-shifted
-/// weights. The single source for [`ParticleSwarm::ess`] and IF2's
+/// weights. Computes [`ParticleSwarm::ess`] and the ESS of IF2's
 /// per-iteration degeneracy watchdog, which holds a `Vec<f64>` of log-weights
 /// rather than a `ParticleSwarm`.
 ///
@@ -1045,9 +1043,9 @@ mod tests {
         assert!(sharp > mild);
     }
 
-    // ── Support-keyed transforms (proposal §5, §12.1) ────────────────────
+    // ── Support-keyed transforms (2026-10-29-support-keyed-transforms.md §5, §12.1)
 
-    /// Every map on every domain of §12.1: [0, ∞), [0, 1], [0, 2],
+    /// Every map on every domain of the proposal's §12.1: [0, ∞), [0, 1], [0, 2],
     /// [1e-6, 2.5], [1, 100], [−120, 120], [−120, −60], plus the hand-built
     /// `LowerBounded { 1e-6 }`, `UpperBounded { 30 }` and `{ 0.8 }`, and
     /// `Identity`.
@@ -1101,7 +1099,7 @@ mod tests {
     /// asks for 4 ulp of the distance to the nearer end; that is not
     /// attainable through a logarithm and an exponential: z carries a
     /// relative rounding error ε, which eᶻ turns into an error |z|·ε in θ's
-    /// distance to its end (measured: 12 ulp at θ = 1e-4 on [0, 1], z = −9.2).
+    /// distance to its end.
     /// Points run from the interior to within 1e-9 of the width of either end.
     #[test]
     fn theta_round_trips() {
@@ -1204,8 +1202,8 @@ mod tests {
     }
 
     /// The log-Jacobian is finite for every |z| ≤ 700, and g(z) is inside the
-    /// closed domain at z ∈ {±40, ±800, ±∞}. The logit log-Jacobian before
-    /// this change was ln((hi − lo)·p·(1 − p)), −∞ from z = 37 on.
+    /// closed domain at z ∈ {±40, ±800, ±∞}. Evaluated as
+    /// ln((hi − lo)·p·(1 − p)), the logit log-Jacobian is −∞ from z = 37 on.
     #[test]
     fn no_map_has_a_wall() {
         for (label, t) in maps() {
@@ -1257,7 +1255,8 @@ mod tests {
     /// A start exactly on a finite end has no finite preimage; the forward
     /// map moves it inward to z = ±ln(1/ε − 1) ≈ ±23.03 on the interval maps
     /// and to θ = lo + ε, z = ln ε, on the half-bounded ones.
-    /// Proposal D8: the IF2 defaults the benchmark and the maintainer chose
+    ///
+    /// The IF2 defaults the benchmark and the maintainer chose
     /// (docs/dev/notes/2026-10-29-support-keyed-transforms-benchmark.md). A
     /// change here is a decision, not a refactor; the behaviour they buy is
     /// pinned by cli/tests/if2_default_step_regression.rs.
@@ -1272,8 +1271,8 @@ mod tests {
         assert_eq!(PGAS_MWG_DEFAULT_STEP, 0.25);
     }
 
-    /// Proposal D3: within rounding of an end is where the forward map gives
-    /// its edge value or beyond.
+    /// Within rounding of an end is where the forward map gives its edge
+    /// value or beyond.
     #[test]
     fn within_rounding_of_an_end_is_where_forward_reaches_its_edge() {
         let iv = Transform::Interval { lo: 0.0, hi: 1.0 };
@@ -1309,9 +1308,9 @@ mod tests {
     }
 
     /// `log_normal` on `LowerBounded { 0 }` (θ = eᶻ) equals, bit for bit, the
-    /// value and gradient the z-based formulas gave before priors read a
-    /// `PriorPoint`, on z ∈ [−745, 30]. Below −745 θ underflows to 0, which
-    /// the old guard scored −∞; the new value is finite and correct there.
+    /// closed-form value and gradient in z, on z ∈ [−745, 30]. Below −745 θ
+    /// underflows to 0, and the value read from the `PriorPoint` stays finite
+    /// and correct there.
     #[test]
     fn log_normal_on_the_half_line_is_bit_identical_to_the_z_formula() {
         use crate::inference::prior::{Density, Prior};

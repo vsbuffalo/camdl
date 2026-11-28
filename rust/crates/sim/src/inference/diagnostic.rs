@@ -24,8 +24,8 @@ pub struct Diagnostic {
     pub severity: Severity,
     pub message: String,
     /// The inference method that emitted it (`if2`, `pgas`, `pmmh`, `nuts`,
-    /// …) — the label of the `method` store level the run wrote under, which
-    /// is what every collector is constructed with (gh#901).
+    /// …): the label of the `method` store level the run wrote under, which
+    /// is what every collector is constructed with.
     pub method: String,
     // No time: `diagnostics.json` is part of a fit leaf's stored bytes, which
     // are a function of the computation, and a finding's wall-clock time is a
@@ -33,10 +33,10 @@ pub struct Diagnostic {
     // pushed (its `elapsed`), and the execution record when the run started.
 }
 
-/// The θ-move kernel behind an acceptance rate (gh#631). Bands differ:
-/// random-walk MH targets ~[15%, 50%]; NUTS dual-averaging targets ~0.8,
-/// healthy ≈ [60%, 95%] — applying the RW band to NUTS reported every
-/// well-tuned fit as `severity: error`, burying real failures.
+/// The θ-move kernel behind an acceptance rate. Bands differ: random-walk MH
+/// is healthy in about [15%, 50%]; NUTS dual averaging targets 0.8, healthy
+/// in about [60%, 95%]. Applying the random-walk band to NUTS would report
+/// every well-tuned NUTS fit as `severity: error`, burying real failures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum AcceptanceKernel {
@@ -47,17 +47,15 @@ pub enum AcceptanceKernel {
 impl AcceptanceKernel {
     /// The healthy acceptance band `(lo, hi)`, inclusive at both ends.
     ///
-    /// **The only place these numbers live.** They were previously spelled
-    /// three ways — `[15%, 50%]` in the message a user reads, `[10%, 50%]` in
-    /// the predicate that decides whether to emit it, and a third pair in
-    /// `severity()` — so a random-walk chain accepting 12% was inside the
-    /// applied band and outside the published one, and passed silently.
+    /// These numbers are defined only here: the emitter
+    /// ([`acceptance_diagnostic`]) decides with them and the message renders
+    /// them, so the band a user reads is the band that was applied.
     ///
     /// Random-walk MH: optimal scaling for a high-dimensional target is 0.234
     /// (Roberts, Gelman & Gilks 1997, _Ann. Appl. Probab._ 7(1):110-120), and
-    /// `[0.15, 0.50]` is the band around it that camdl publishes in
-    /// `docs/workflow.md`. NUTS: dual averaging targets 0.8 by construction, so
-    /// a rate of 0.9-0.99 is the sampler working, not failing (gh#631).
+    /// `[0.15, 0.50]` is the band around it that camdl uses. NUTS: dual
+    /// averaging targets 0.8 by construction, so a rate of 0.9-0.99 is the
+    /// sampler working, not failing.
     pub fn healthy_band(self) -> (f64, f64) {
         match self {
             Self::RandomWalk => (0.15, 0.50),
@@ -121,7 +119,7 @@ pub struct AcceptanceBand {
 }
 
 /// [`band_label`] of a finding's recorded band, or `(band not recorded)`
-/// when the entry predates it: no number is guessed.
+/// when the entry does not carry one: no number is guessed.
 fn recorded_band_label(kernel: AcceptanceKernel, lo: Option<f64>, hi: Option<f64>) -> String {
     match (lo, hi) {
         (Some(lo), Some(hi)) => band_label(kernel, lo, hi),
@@ -143,10 +141,10 @@ fn band_label(kernel: AcceptanceKernel, lo: f64, hi: f64) -> String {
 /// it is inside that kernel's healthy band. `chain` is the chain whose rate it
 /// is, when the rate belongs to one.
 ///
-/// Every emitter routes through this rather than re-deriving the comparison:
-/// a band that is decided in one place and rendered from another is how the
-/// NUTS false-firing of gh#631 and the 10%-vs-15% discrepancy of gh#299 item 3
-/// both arose.
+/// Every emitter routes through this rather than re-deriving the comparison,
+/// so the band that decides whether a finding fires is the band its message
+/// names; a band decided in one place and rendered from another can drift
+/// apart from it.
 pub fn acceptance_diagnostic(
     chain: Option<usize>,
     rate: f64,
@@ -186,7 +184,7 @@ pub fn fmt_rate(rate: f64) -> String {
 /// Every `f64` a variant carries, nested ones included, is written through
 /// [`json_f64`]: a finite value is the plain JSON number, a non-finite one is
 /// `"inf"` / `"-inf"` / `"NaN"`. Without it `serde_json` writes `null`, which
-/// does not read back as an `f64` — one infinite R̂ made the whole
+/// does not read back as an `f64`, so one infinite R̂ would make the whole
 /// `diagnostics.json` unreadable, refused chains' records with it. A new `f64`
 /// field takes the same attribute; `every_variant_round_trips_non_finite_
 /// numbers_losslessly` fails on one that does not.
@@ -242,16 +240,15 @@ pub enum DiagnosticKind {
         start_loglik: f64,
         steps: Vec<String>,
     },
-    /// gh#110. The chain's *initial* PF evaluation at its starting
-    /// θ returned NEG_INFINITY (typically via Err(PFDegenerate)
-    /// collapsing through run_quick_pfilter_with_dt's Err→-∞ path).
-    /// The chain is skipped — other chains in a multi-chain run
-    /// continue normally. The reason string carries the upstream
-    /// diagnostic (e.g. "ESS collapsed at obs 7 after 0.4s") so
-    /// the user can tell which init was pathological.
+    /// The chain's *initial* likelihood evaluation at its starting θ failed
+    /// (typically a `PFDegenerate` from the filter, or a PGAS start with zero
+    /// posterior density). The chain is skipped; other chains in a
+    /// multi-chain run continue normally. The reason string carries the
+    /// upstream diagnostic (e.g. "ESS collapsed at obs 7 after 0.4s") so the
+    /// user can tell which init was pathological.
     BadInit {
         /// The chain's number, counted from 0 like every chain index camdl
-        /// shows (gh#990): the same number as the `chain_N/` directory, the
+        /// shows: the same number as the `chain_N/` directory, the
         /// stderr refusal, `chain_starts.tsv`'s `chain_id` column,
         /// `progress.json`'s per-chain rows and `draws.tsv`'s `chain` column,
         /// so this record joins the others with no arithmetic.
@@ -288,7 +285,7 @@ pub enum DiagnosticKind {
     },
 
     // ── Any sampler ──────────────────────────────────────────────
-    /// gh#1032. Every retained draw of one chain is the same parameter vector:
+    /// Every retained draw of one chain is the same parameter vector:
     /// the chain took no step after burn-in, so its draws are a point mass at
     /// wherever it stood when warm-up ended, not a sample from the posterior.
     ///
@@ -313,12 +310,11 @@ pub enum DiagnosticKind {
         /// The θ-move that did not move, with what it recorded.
         sampler: FrozenSampler,
     },
-    /// gh#406, gh#1008. One chain's mean log-likelihood differs from the
-    /// pooled mean of the other chains by more than the standard error of the
-    /// difference explains: the leave-one-out `Z` of
-    /// `cli::fit::chain_diagnostics`, above its Bonferroni cutoff. It
-    /// corroborates R̂ and ESS; it is not the convergence verdict, and it does
-    /// not name a cause — a side mode, a ridge along a weakly identified
+    /// One chain's mean log-likelihood differs from the pooled mean of the
+    /// other chains by more than the standard error of the difference
+    /// explains: the leave-one-out `Z` of `cli::fit::chain_diagnostics`, above
+    /// its Bonferroni cutoff. It corroborates R̂ and ESS; it is not the
+    /// convergence verdict, and it does not name a cause: a side mode, a ridge along a weakly identified
     /// parameter, a chain that has not mixed, or for IF2 a start that reached
     /// another optimum all produce it.
     ChainLoglikDiffers {
@@ -349,44 +345,42 @@ pub enum DiagnosticKind {
         #[serde(with = "json_f64")]
         renewal: f64,
     },
-    /// gh#791. Renewal is concentrated at the END of the series: the per-bin
-    /// profile rises steeply from the first bin to the last.
+    /// Renewal is concentrated at the end of the series: the per-bin profile
+    /// rises steeply from the first bin to the last.
     ///
     /// A **different** finding from [`Self::LowTrajectoryRenewal`], which keys
     /// on the aggregate. The aggregate is a weighted mean over the bins, and
-    /// its late terms are high in most runs, so a run whose early bins sit at
-    /// 0.03 can still average a third and never trip the aggregate rule. Keyed
-    /// on the SHAPE (`last_bin − first_bin`) rather than the level, so a run
-    /// that renews poorly but uniformly in time draws the aggregate finding
-    /// instead: that is a different failure with a different remedy.
+    /// its late terms are high in most runs, so a run whose early bins sit
+    /// near zero can still average a third and never trip the aggregate rule.
+    /// Keyed on the shape (`last_bin − first_bin`) rather than the level, so a
+    /// run that renews poorly but uniformly in time draws the aggregate
+    /// finding instead: that is a different failure with a different remedy.
     ///
-    /// # What this finding does NOT claim
+    /// # What this finding does not claim
     ///
     /// **It does not name a cause.** The gradient reads only the two end bins,
     /// so it cannot distinguish the two shapes that produce a steep rise, and
     /// [`Self::render`] therefore describes the shape and hands the reader the
     /// discriminator rather than asserting a mechanism:
     ///
-    /// - a **flat, near-zero early region followed by a step** — the coalesced
-    ///   genealogy, measured at 0.03-0.07 across six bins on the gh#791 Ebola
-    ///   runs;
-    /// - a **smooth monotone ramp** — the ordinary finite coalescence depth of
-    ///   a long series, which fires with a perfectly respectable prefix. The
-    ///   repository's own `tests/fixtures/polio_afp_es` fires at prefix 0.449
-    ///   on a 0.06 → 0.31 → 0.53 → … → 0.99 ramp with no flat region, and
-    ///   `sir_T160_N40` at prefix 0.618. Firing is defensible on both; a 45% or
-    ///   62% prefix is not a path "held at the reference", and a message saying
-    ///   so would contradict the number printed beside it.
+    /// - a **flat, near-zero early region followed by a step**: the coalesced
+    ///   genealogy;
+    /// - a **smooth monotone ramp**: the ordinary finite coalescence depth of
+    ///   a long series, which fires with a respectable prefix (a ramp with no
+    ///   flat region can fire with an early-half mean near one half). Firing
+    ///   is defensible on both; a prefix near one half is not a path "held at
+    ///   the reference", and a message saying so would contradict the number
+    ///   printed beside it.
     PathRenewalCoalesced {
         /// Mean renewal over the first half of the bins.
         #[serde(with = "json_f64")]
         prefix: f64,
         /// `last_bin − first_bin`. Near 0 when renewal is uniform in time,
-        /// large when it is concentrated late. Reads only the two end bins —
+        /// large when it is concentrated late. Reads only the two end bins;
         /// see the type doc for what it therefore cannot say.
         #[serde(with = "json_f64")]
         gradient: f64,
-        /// Renewal in the first bin — the earliest tenth of the series, where
+        /// Renewal in the first bin: the earliest tenth of the series, where
         /// the initial condition and the earliest dynamics live.
         #[serde(with = "json_f64")]
         first_bin: f64,
@@ -397,20 +391,20 @@ pub enum DiagnosticKind {
         /// message can say what reading the aggregate alone would have given.
         #[serde(with = "json_f64")]
         aggregate: f64,
-        /// Bins in the profile, and in the `prefix` mean — carried so the
+        /// Bins in the profile, carried so the
         /// message states the span rather than assuming the reader knows it.
         n_bins: usize,
         /// Leading bins the `prefix` mean spans.
         n_prefix_bins: usize,
     },
-    /// gh#783. Sweeps in which every particle scored zero observation density
-    /// at some observation window, so the filter weight vector there could not
-    /// be sampled. Distinct from `DegenerateAncestorSampling`, which is about
-    /// the ANCESTOR weights: that one says no particle could reach the
-    /// reference, this one says no particle could explain the data.
+    /// Sweeps in which every particle scored zero observation density at some
+    /// observation window, so the filter weight vector there could not be
+    /// sampled. Distinct from `DegenerateAncestorSampling`, which is about the
+    /// ancestor weights: that one says no particle could reach the reference,
+    /// this one says no particle in that sweep explained the data.
     ///
-    /// Reported rather than fatal — `pgas::WeightCollapse` carries the argument
-    /// — so this is the only place a run says the sweeps happened.
+    /// Reported rather than fatal (`pgas::WeightCollapse` carries the
+    /// argument), so this is the only place a run says the sweeps happened.
     FilterWeightCollapse {
         /// Sweeps with at least one collapsed observation window.
         n_sweeps: usize,
@@ -419,11 +413,11 @@ pub enum DiagnosticKind {
         /// Collapsed observation windows summed over those sweeps.
         n_windows: usize,
     },
-    /// gh#685. Observations at which the conditional filter's effective
-    /// sample size, averaged over the retained sweeps, is below a small
-    /// fraction of the particle count. Distinct from `FilterWeightCollapse`:
-    /// there every weight was zero, here the weights are finite and one or a
-    /// few particles carry all of the mass — which `min_alive` reads as the
+    /// Observations at which the conditional filter's effective sample size,
+    /// averaged over the retained sweeps, is below a small fraction of the
+    /// particle count. Distinct from `FilterWeightCollapse`: there every
+    /// weight was zero, here the weights are finite and one or a few
+    /// particles carry all of the mass, which `min_alive` reads as the
     /// full swarm. The following resample copies those few particles into
     /// every slot, so the path through that observation is drawn from a
     /// handful of candidates, sweep after sweep.
@@ -457,20 +451,20 @@ pub enum DiagnosticKind {
         #[serde(with = "json_f64")]
         rate: f64,
         param: Option<String>,
-        /// Which θ-move kernel produced the rate (gh#631): the healthy band is
-        /// kernel-specific — [15%, 50%] for random-walk MH, [60%, 95%] for a
-        /// NUTS block (≈0.8 is the TARGET there, not a failure). Serialized so
+        /// Which θ-move kernel produced the rate: the healthy band is
+        /// kernel-specific ([`AcceptanceKernel::healthy_band`]; for a NUTS
+        /// block ≈0.8 is the target, not a failure). Serialized so
         /// diagnostics.json readers can key on it too.
         kernel: AcceptanceKernel,
         /// The chain whose rate it is; `None` for a rate pooled across chains
-        /// or recorded before the field existed.
+        /// or an entry that does not record it.
         #[serde(default)]
         chain_id: Option<usize>,
         /// The healthy band the rate fell outside, as fractions: `kernel`'s
         /// [`AcceptanceKernel::healthy_band`], recorded so a reader has the
         /// numbers without parsing the message, which is rendered from them.
-        /// `None` on an entry written before the band was recorded: that
-        /// entry is read, and printed as the message it stored
+        /// `None` on an entry that does not record the band: that entry is
+        /// read, and printed as the message it stored
         /// ([`render_findings_entry`]); no band is guessed for it.
         #[serde(default, skip_serializing_if = "Option::is_none", with = "json_f64::option")]
         band_lo: Option<f64>,
@@ -566,9 +560,9 @@ pub enum DiagnosticKind {
 /// The chain-agreement value above which a `RhatHigh` / `ConvergenceIncomplete`
 /// finding is an **error** rather than a warning.
 ///
-/// This is the SEVERITY ladder, and it is deliberately not the band a renderer
-/// glyphs against (`method_result::RhatBand`, keyed on the threshold camdl
-/// certifies at) nor the band the refine gate refuses at
+/// This is the severity ladder, and it is deliberately not the band a renderer
+/// glyphs against (`score::convergence::RhatBand`, keyed on the threshold
+/// camdl certifies at) nor the band the refine gate refuses at
 /// (`GateConfig::a_thresh`). "May this fit be reported as converged", "does
 /// this finding stop a run", and "which glyph goes in this cell" are three
 /// questions; one constant answering all three would move all three together.
@@ -584,16 +578,6 @@ const START_VALUE_SMALL: f64 = 1e-3;
 /// part followed by four decimals nobody set.
 const START_VALUE_LARGE: f64 = 1e5;
 
-/// A chain's starting value as the `BadInit` line should print it: scientific
-/// notation where four fixed decimals would hide the number, plain decimals
-/// otherwise.
-///
-/// `{:.4}` alone is not a rendering of a rate. Three chains that started at
-/// `6.678e-5`, `1.375e-4` and `5.922e-5` each printed `0.0001` — the same
-/// string as one another and as the true value — on the one line a reader
-/// consults to judge whether the start was sane. An ordinary bad-start
-/// refusal therefore read as a refusal at the truth, and cost gh#876 its
-/// whole investigation (gh#880).
 /// How many times less a step in z moves θ at coordinate `z` of an interval map
 /// than at its midpoint: dθ/dz is (hi − lo)·σ(z)σ(−z), a quarter of the width
 /// at z = 0, so the ratio is 1/(4σ(z)σ(−z)). The log-interval map's dθ/dz
@@ -604,11 +588,19 @@ fn compression_factor(z: f64) -> f64 {
     1.0 / (4.0 * s * (1.0 - s))
 }
 
+/// A chain's starting value as the `BadInit` line should print it: scientific
+/// notation where four fixed decimals would hide the number, plain decimals
+/// otherwise.
+///
+/// `{:.4}` alone is not a rendering of a rate: starts of `6.678e-5`,
+/// `1.375e-4` and `5.922e-5` all print `0.0001`, the same string as one
+/// another and as a true value of 1e-4, on the one line a reader consults to
+/// judge whether the start was sane, so an ordinary bad-start refusal reads
+/// as a refusal at the truth.
 pub fn format_start_value(v: f64) -> String {
     let mag = v.abs();
-    // A NaN `mag` takes the exponential branch here where the two-comparison
-    // form took the decimal one; both render NaN and ±inf identically, so the
-    // output is unchanged.
+    // A NaN `mag` is outside the range and takes the exponential branch;
+    // `{:.4e}` and `{:.4}` render NaN and ±inf identically.
     if v != 0.0 && !(START_VALUE_SMALL..START_VALUE_LARGE).contains(&mag) {
         format!("{:.4e}", v)
     } else {
@@ -619,10 +611,9 @@ pub fn format_start_value(v: f64) -> String {
 /// What a hint needs to know about the run around a finding, as opposed to
 /// about the finding itself.
 ///
-/// Advice that is wrong for the run is worse than no advice. The `BadInit`
-/// list told the reader of a run in which every chain was refused to "treat
-/// the surviving chains as the result", three times over, with no surviving
-/// chain to treat (gh#880). Anything a hint asserts about the run is read
+/// Advice that is wrong for the run is worse than no advice: a `BadInit` hint
+/// to "treat the surviving chains as the result" is false in a run in which
+/// every chain was refused. Anything a hint asserts about the run is read
 /// from here, and the default asserts nothing.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct HintContext {
@@ -663,11 +654,11 @@ impl DiagnosticKind {
                 if !(kernel.error_band().0..=kernel.error_band().1).contains(rate) => Severity::Error,
             Self::AcceptanceRateUnhealthy { .. } => Severity::Warning,
             Self::ScaleAtFloor { .. } | Self::ScaleFarFromOptimum { .. } => Severity::Warning,
-            // gh#791: never an error, at any gradient. The threshold behind it
-            // is a midpoint of the statistic's own range and not a calibrated
-            // bar (see `cli::fit::path_renewal::COALESCENCE_GRADIENT`), so it
-            // must not be able to stop a run — it is a pointer at the profile,
-            // which is the actual diagnostic.
+            // Never an error, at any gradient. The threshold behind it is a
+            // midpoint of the statistic's own range and not a calibrated bar
+            // (see `cli::fit::path_renewal::COALESCENCE_GRADIENT`), so it must
+            // not be able to stop a run: it is a pointer at the profile, which
+            // is the actual diagnostic.
             Self::PathRenewalCoalesced { .. } => Severity::Warning,
             _ => Severity::Warning,
         }
@@ -678,10 +669,10 @@ impl DiagnosticKind {
             // `{:.3}` on the threshold, not `{:.1}`: every value in the band
             // camdl cares about — 1.01, 1.05, 1.1 — rounds to "1.0" at one
             // decimal, so the reader could not tell which bar was applied.
-            // Name the statistic too: R̂ has been the rank-normalized split
-            // statistic of Vehtari et al. (2021) since gh#84, not the classic
-            // Gelman & Rubin one, and the two disagree by a third on a
-            // drifting-chain fit.
+            // Name the statistic too: R̂ is the rank-normalized split
+            // statistic of Vehtari et al. (2021), not the classic Gelman &
+            // Rubin one, and the two can disagree substantially on a fit whose
+            // chains drift.
             Self::RhatHigh { param, rhat, threshold } =>
                 format!("rank-normalized split R̂ for '{}' is {:.3} \
                          (threshold {:.3}). Chain estimates have not \
@@ -737,9 +728,9 @@ impl DiagnosticKind {
                 format!("Trajectory renewal is {:.1}% — CSMC may not be mixing.",
                     renewal * 100.0),
             // Describes the shape and stops. Naming a mechanism here would be
-            // false on the runs that fire with a healthy prefix — the polio
-            // fixture fires at prefix 0.449 — and the contradiction would be
-            // visible against the prefix printed in the same sentence.
+            // false on the runs that fire with a healthy prefix, and the
+            // contradiction would be visible against the prefix printed in the
+            // same sentence.
             Self::PathRenewalCoalesced {
                 prefix, gradient, first_bin, last_bin, aggregate, n_bins, n_prefix_bins,
             } =>
@@ -854,9 +845,9 @@ impl DiagnosticKind {
                     "If a start sits on a parameter bound, draw the starts \
                      inside the bounds instead; consider --starts lhs",
                 ];
-                // Only when a chain actually finished. A run in which every
-                // chain was refused printed this line once per refusal,
-                // pointing at survivors that did not exist (gh#880).
+                // Only when a chain actually finished: in a run in which every
+                // chain was refused, this line would point at survivors that
+                // do not exist, once per refusal.
                 if ctx.chains_completed.is_some_and(|n| n >= 1) {
                     hints.push(
                         "Other chains in this run completed normally; treat \
@@ -1051,8 +1042,8 @@ impl DiagnosticKind {
     }
 
     /// Whether the kind carries every value its sentence is rendered from.
-    /// False for an `acceptance_rate_unhealthy` entry written before its
-    /// band was recorded, which is printed as the message it stored.
+    /// False for an `acceptance_rate_unhealthy` entry that does not record
+    /// its band, which is printed as the message it stored.
     pub fn rerenders(&self) -> bool {
         !matches!(self,
             Self::AcceptanceRateUnhealthy { band_lo: None, .. }
@@ -1130,9 +1121,9 @@ impl DiagnosticKind {
     }
 }
 
-/// [`render_entry`] for findings as recorded. An entry written before a
-/// field its sentence is rendered from existed (an `acceptance_rate_unhealthy`
-/// without its band) prints the message it stored, as written, with the chain
+/// [`render_entry`] for findings as recorded. An entry missing a field its
+/// sentence is rendered from (an `acceptance_rate_unhealthy` without its
+/// band) prints the message it stored, as written, with the chain
 /// label in front as any other entry has; it never merges
 /// ([`DiagnosticKind::merge_key`]), so it is always alone.
 pub fn render_findings_entry(group: &[&Diagnostic]) -> String {
@@ -1205,8 +1196,8 @@ pub struct DiagnosticCollector {
 }
 
 impl DiagnosticCollector {
-    /// `method` is the inference method's own name — the string every call
-    /// site already passes (`"pgas"`, `"nuts"`, `Algorithm::method_name()`).
+    /// `method` is the inference method's own name (`"pgas"`, `"nuts"`,
+    /// `Algorithm::method_name()`).
     pub fn new(method: &str) -> Self {
         DiagnosticCollector {
             diagnostics: std::sync::Mutex::new(Vec::new()),
@@ -1417,7 +1408,7 @@ mod tests {
     /// value in the band camdl actually cares about rendered the same: 1.01,
     /// 1.05 and 1.1 all printed as "1.0". A reader could not tell which bar
     /// the finding was drawn against, and "1.0" is not a threshold anything
-    /// applies. The message must also name WHICH statistic — R̂ has been the
+    /// applies. The message must also name which statistic — R̂ has been the
     /// rank-normalized split statistic of Vehtari et al. (2021) since gh#84,
     /// not the classic Gelman & Rubin one, and the two disagree by a third on
     /// a drifting-chain fit.
@@ -1820,7 +1811,7 @@ mod tests {
 
     /// A near-bound report shows a small estimate, not `0.0000` (a box
     /// [0, 1e-3] reports one below 1e-5), and names the methods that can
-    /// place an estimate on the bound (proposal D10).
+    /// place an estimate on the bound.
     #[test]
     fn a_small_near_bound_value_is_shown() {
         let d = DiagnosticKind::ParamNearBound {

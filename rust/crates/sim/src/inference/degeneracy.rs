@@ -18,10 +18,11 @@
 //!      cumulative particle-substep count (default [`ITER_BUDGET`]), the
 //!      compute-blowup safety.
 //!
-//! The module also owns [`DeathMask`] — the per-particle recovery policy the
-//! `dead_count` those watchdogs read is derived from. It lives here rather than
-//! in either filter because both filters must apply the *same* policy; see its
-//! own docs.
+//! The module also owns [`DeathMask`], the per-particle recovery policy from
+//! which the `dead_count` read by [`check_pf_degeneracy`] is derived. It lives
+//! here because `bootstrap_filter` and the unconditional SMC pass of
+//! `pgas_init` apply the same policy; IF2's inner filter does not use it (any
+//! step error ends that filter evaluation), so IF2 passes a `dead_count` of 0.
 //!
 //! There is no wall-clock limit. A limit on elapsed time would make the
 //! log-likelihood depend on machine speed: two runs with identical inputs could
@@ -30,20 +31,20 @@
 //! instead, and aborts at the same point on every machine. It is a typed input
 //! (`--pf-max-substeps`, `SMCConfig::max_substeps`).
 //!
-//! `ESS_FLOOR = 2.0` over `ESS_COLLAPSE_WINDOWS = 3` consecutive obs windows
-//! on a 200-obs SEIR fit means we bail only if the filter is producing one
-//! usable particle across 1.5% of the observation series — generous against
-//! legitimate peak-dynamics dips, tight against sustained collapse.
+//! With [`ESS_FLOOR`] and [`ESS_COLLAPSE_WINDOWS`] at their values, a
+//! 200-observation series bails only if the filter has had at most two
+//! effective particles across 1.5% of the series: generous against
+//! legitimate dips at an epidemic peak, tight against sustained collapse.
 
 use crate::error::{PFDegenerateKind, SimError};
 
-/// Effective sample size below this value at an observation
+/// Effective sample size at or below this value at an observation
 /// window counts as "collapsed" for that window. Floor of 1.0 is
 /// "literally one particle dominates"; 2.0 gives a small margin and
 /// matches conventional resampling triggers.
 pub const ESS_FLOOR: f64 = 2.0;
 
-/// Number of *consecutive* obs windows below `ESS_FLOOR`
+/// Number of *consecutive* obs windows at or below `ESS_FLOOR`
 /// required to bail. Single-window dips are normal at epidemic
 /// peaks; sustained collapse is the pathology this watchdog catches.
 pub const ESS_COLLAPSE_WINDOWS: usize = 3;
@@ -53,44 +54,42 @@ pub const ESS_COLLAPSE_WINDOWS: usize = 3;
 /// counted in substeps rather than time so that it trips at the same point on
 /// every machine.
 ///
-/// A particle filter never θ-wedges (it requires the chain-binomial backend,
-/// whose per-window substep count `ceil(Δt/dt)` is deterministic and whose
-/// per-substep work is θ-bounded), so "runs effectively forever" means
-/// "executes pathologically many substeps". The deterministic analog of "too
-/// many substeps" is a cap on the substep *count* itself — independent of how
-/// fast each one runs.
+/// A particle filter cannot stall at a particular θ (it requires the
+/// chain-binomial backend, whose per-window substep count `ceil(Δt/dt)` is
+/// deterministic and whose per-substep work is bounded independently of θ),
+/// so a filter that runs effectively forever is one that executes
+/// pathologically many substeps, and a cap on the substep count bounds it
+/// independently of how fast each substep runs.
 ///
 /// Sizing: the national worst case is ~2000 particles × a 2-year horizon at
 /// dt = 0.1 day ≈ 1.5e7 substeps for one filter pass. A larger-than-national
 /// pass (5000 particles × 4 years × dt = 0.05 ≈ 1.5e8) is still two orders of
-/// magnitude under this budget, while a genuine wedge (a sub-microsecond dt,
+/// magnitude under this budget, while a misconfiguration (a sub-microsecond dt,
 /// or a non-positive dt) overshoots it by many orders and is caught
-/// immediately. 1e10 is the headroom point: generous enough never to
-/// false-trip a legitimate fit, tight enough that a misconfiguration fails
-/// fast instead of hanging.
+/// immediately. 1e10 is generous enough never to trip on a legitimate fit and
+/// tight enough that a misconfiguration fails fast instead of hanging.
 ///
-/// This is the *default*; callers may override it via `SMCConfig::max_substeps`
-/// / `IF2Config::max_substeps` (a typed input). It bounds a single PF
-/// evaluation (one `bootstrap_filter` call; one IF2 iteration's inner filter),
-/// so it is independent of how many IF2 iterations or chains a fit runs. Never
-/// derived from core count, wall-clock, or any machine state.
+/// This is the default; callers may override it via `SMCConfig::max_substeps`
+/// / `IF2Config::max_substeps`. It bounds a single PF evaluation (one
+/// `bootstrap_filter` call; one IF2 iteration's inner filter), so it is
+/// independent of how many IF2 iterations or chains a fit runs, and it is
+/// never derived from core count, wall-clock, or any machine state.
 pub const ITER_BUDGET: u64 = 10_000_000_000; // 1e10 particle-substeps
 
-/// The per-particle **death mask** — the single
-/// definition of "one bad particle must not kill the whole evaluation" for the
-/// bootstrap particle filter ([`super::particle_filter::bootstrap_filter`]).
+/// The per-particle death mask: the policy by which one bad particle does not
+/// end the whole evaluation, used by the bootstrap particle filter
+/// ([`super::particle_filter::bootstrap_filter`]) and the unconditional SMC
+/// pass of `pgas_init`.
 ///
-/// The policy has three coupled parts, and they must not drift apart:
+/// The policy has three coupled parts:
 ///
-///   1. **Classify** ([`DeathMask::classify`]) — a particle that hits a
-///      *per-particle-recoverable* `SimError`
-///      ([`SimError::is_per_particle_recoverable`]: `NumericalCollapse`,
-///      `NegativeCount{InitialState}`, `NonFiniteParameter`,
-///      `TableLookup`) is marked dead and stops propagating. **Every other**
-///      error propagates and tears the evaluation down.
-///   2. **Score** — a dead particle's log-weight is `−∞`, so systematic
+///   1. **Classify** ([`DeathMask::classify`]): a particle that hits a
+///      per-particle-recoverable `SimError`
+///      ([`SimError::is_per_particle_recoverable`]) is marked dead and stops
+///      propagating. Every other error propagates and ends the evaluation.
+///   2. **Score**: a dead particle's log-weight is `−∞`, so systematic
 ///      resampling discards it (call sites read [`DeathMask::is_dead`]).
-///   3. **Clear** ([`DeathMask::clear`]) — after resampling, every surviving
+///   3. **Clear** ([`DeathMask::clear`]): after resampling, every surviving
 ///      particle had finite weight, and resampling shuffles by index anyway,
 ///      so the mask is reset.
 ///
@@ -98,12 +97,12 @@ pub const ITER_BUDGET: u64 = 10_000_000_000; // 1e10 particle-substeps
 /// branch: the limit case where the mask has nothing left to absorb.
 ///
 /// A filter without the mask propagates any particle's error out of
-/// the whole evaluation, which the PMMH driver maps to a `−∞` log-likelihood
-/// for that θ (`fit/pmmh.rs`: `Err(e) if e.is_structural() => Err(e),
-/// Err(_) => Ok(f64::NEG_INFINITY)`). One particle's recoverable excursion
-/// would then reject the entire proposal, silently biasing PMMH against
-/// boundary regions where occasional particle failure is expected. The policy
-/// lives on this type so a filter cannot carry a second, subtly different copy.
+/// the whole evaluation, which the PMMH evaluator maps to a `−∞`
+/// log-likelihood for that θ (`ruled_out_or_surface` in
+/// `cli/src/fit/runner.rs`). One particle's recoverable excursion would then
+/// reject the entire proposal, silently biasing PMMH against boundary regions
+/// where occasional particle failure is expected. Both filters that apply the
+/// policy call this type, so neither carries its own copy.
 pub struct DeathMask {
     dead: Vec<bool>,
 }
@@ -114,7 +113,7 @@ impl DeathMask {
         Self { dead: vec![false; n_particles] }
     }
 
-    /// Classify ONE particle's propagation outcome, inside the per-particle
+    /// Classify one particle's propagation outcome, inside the per-particle
     /// (parallel) closure. `Ok(false)` = survived, keep stepping; `Ok(true)` =
     /// died recoverably, stop stepping this particle; `Err` = not recoverable,
     /// propagate out of the filter.
@@ -189,10 +188,8 @@ impl DeathMask {
 ///   errors propagate immediately).
 /// - `n_particles` — total particles in the swarm.
 ///
-/// Discrimination order (deterministic on tie cases):
-///   1. `AllParticlesDead` — the limit case of ESS collapse, cheap and
-///      diagnostically distinct; check first.
-///   2. `EssCollapsed` — requires `ESS_COLLAPSE_WINDOWS` history.
+/// `AllParticlesDead`, the limit case of ESS collapse, is checked before
+/// `EssCollapsed`, so a swarm satisfying both reports `AllParticlesDead`.
 pub fn check_pf_degeneracy(
     ess_history: &[f64],
     dead_count: usize,
@@ -207,7 +204,7 @@ pub fn check_pf_degeneracy(
 
     // EssCollapsed: K consecutive obs windows at or below the floor.
     // Single-window dips during epidemic peaks are not pathology;
-    // sustained collapse is. We need at least K windows of history
+    // sustained collapse is. At least K windows of history are needed
     // before this can fire.
     if ess_history.len() >= ESS_COLLAPSE_WINDOWS {
         let tail = &ess_history[ess_history.len() - ESS_COLLAPSE_WINDOWS..];
@@ -224,14 +221,14 @@ pub fn check_pf_degeneracy(
 ///
 /// This is a closed-form scalar over values already in scope at the top of the
 /// per-window loop, not a per-particle reduction, so it is identical
-/// regardless of thread count (`--parallel`-invariant by construction). The
-/// `ceil` matches the per-particle substep loop in `bootstrap_filter`/`run_if2`
+/// regardless of thread count (`--parallel`). The `ceil` matches the
+/// per-particle substep loop in `bootstrap_filter`/`run_if2`
 /// (`while t_local < obs_time − ε`, last step clamped), so accumulating this
 /// per window equals the true total substep count up to the ε boundary (a
-/// ≤1-step-per-window slack that is irrelevant against a 1e10 budget).
+/// slack of at most one step per window, negligible against [`ITER_BUDGET`]).
 ///
-/// Degenerate `dt`: a non-positive or non-finite `dt` is itself a wedge (the
-/// substep loop would never advance), so it reports `u64::MAX` to trip the
+/// Degenerate `dt`: with a non-positive or non-finite `dt` the substep loop
+/// would never advance, so it reports `u64::MAX` to trip the
 /// budget rather than silently returning 0. A window with `obs_time <= t` does
 /// no substeps and costs 0.
 pub fn window_substep_cost(n_particles: usize, t: f64, obs_time: f64, dt: f64) -> u64 {
@@ -241,9 +238,9 @@ pub fn window_substep_cost(n_particles: usize, t: f64, obs_time: f64, dt: f64) -
     let span = obs_time - t;
     // No work when the window has already passed (`span <= 0`). A NaN span
     // (a broken obs schedule) also costs 0 — the substep loop's
-    // `t_local < obs_time` guard runs zero iterations on a NaN bound, so
-    // matching that here keeps the budget honest rather than misreporting a
-    // schedule bug as a compute blow-up.
+    // `t_local < obs_time` guard runs zero iterations on a NaN bound, and
+    // matching that here keeps a schedule bug from being reported as a
+    // compute blow-up.
     if span <= 0.0 || span.is_nan() {
         return 0;
     }
@@ -251,8 +248,8 @@ pub fn window_substep_cost(n_particles: usize, t: f64, obs_time: f64, dt: f64) -
     if !substeps.is_finite() || substeps < 0.0 {
         return u64::MAX;
     }
-    // Saturating throughout: an astronomically small dt can overflow u64,
-    // which is itself a wedge → saturate to MAX and let the budget trip.
+    // Saturating throughout: an astronomically small dt can overflow u64;
+    // saturate to MAX and let the budget trip.
     let substeps = if substeps >= u64::MAX as f64 {
         u64::MAX
     } else {
@@ -267,7 +264,7 @@ pub fn window_substep_cost(n_particles: usize, t: f64, obs_time: f64, dt: f64) -
 /// `Some(IterationBudgetExceeded)` iff propagating that window would push the
 /// cumulative count *past* `budget` (strictly greater — exactly hitting the
 /// budget is allowed). `None` means "proceed". Pure: no clock, no env, no
-/// thread state — the same inputs always give the same answer.
+/// thread state.
 pub fn check_iteration_budget(iters: u64, cost: u64, budget: u64) -> Option<PFDegenerateKind> {
     let attempted = iters.saturating_add(cost);
     if attempted > budget {
@@ -284,11 +281,10 @@ pub fn check_iteration_budget(iters: u64, cost: u64, budget: u64) -> Option<PFDe
 /// [`check_iteration_budget`]) to the right `SimError`.
 /// `IterationBudgetExceeded` is a *resource* limit and gets its own error type
 /// ([`SimError::PFIterationBudget`]), distinct from the statistical
-/// `PFDegenerate` pathologies (EssCollapsed/AllParticlesDead). All are
-/// whole-call bails, so call-site behaviour is preserved — only the type and
-/// message differ. `elapsed_s` is a display-only diagnostic on the statistical
-/// bail (how long the doomed call ran); the deterministic iteration budget
-/// ignores it (its diagnostic — the substep counts — rides on the `kind`).
+/// `PFDegenerate` pathologies (EssCollapsed/AllParticlesDead). Both end the
+/// whole filter call. `elapsed_s` is a display-only diagnostic on the
+/// statistical bail (how long the failed call ran); the iteration-budget
+/// error ignores it and carries the substep counts from the `kind` instead.
 pub fn pf_bail_error(kind: PFDegenerateKind, obs_window: usize, elapsed_s: f64) -> SimError {
     match kind {
         PFDegenerateKind::IterationBudgetExceeded { attempted_substeps, budget_substeps } => {
@@ -303,7 +299,7 @@ mod tests {
     use super::*;
     use crate::error::{CollapseKind, NegativeCountCause};
 
-    /// gh#367. `classify` is the single definition of the recovery policy: a
+    /// gh#367. `classify` defines the recovery policy: a
     /// per-particle-recoverable error kills the particle (`Ok(true)`); a
     /// structural one propagates so the caller tears the evaluation down.
     #[test]
@@ -468,7 +464,7 @@ mod tests {
         assert!(check_pf_degeneracy(&short, 0, 1000).is_none());
     }
 
-    /// gh#147 (M3.1). The iteration-budget bail maps to its own
+    /// gh#147. The iteration-budget bail maps to its own
     /// resource-limit error (`PFIterationBudget`), carrying the substep counts
     /// forward — distinct from the statistical `PFDegenerate` pathologies.
     #[test]
@@ -500,7 +496,7 @@ mod tests {
         ));
     }
 
-    /// gh#147 (M3.1). The per-window substep cost is exactly
+    /// gh#147. The per-window substep cost is exactly
     /// `n_particles · ceil((obs_time − t)/dt)`, matching the substep loop's
     /// iteration count (last step clamped → ceil, not floor).
     #[test]
@@ -511,7 +507,7 @@ mod tests {
         assert_eq!(window_substep_cost(3, 5.0, 6.0, 0.25), 12);
     }
 
-    /// gh#147 (M3.1). Degenerate inputs: a window that does no work costs 0; a
+    /// gh#147. Degenerate inputs: a window that does no work costs 0; a
     /// non-positive / non-finite dt reports `u64::MAX` so the budget trips.
     #[test]
     fn window_substep_cost_handles_degenerate_inputs() {
@@ -524,7 +520,7 @@ mod tests {
         assert_eq!(window_substep_cost(2000, 0.0, 1.0, 1e-18), u64::MAX);
     }
 
-    /// gh#147 (M3.1). The budget check fires strictly past the budget;
+    /// gh#147. The budget check fires strictly past the budget;
     /// exactly hitting it is allowed. `None` means "proceed".
     #[test]
     fn check_iteration_budget_fires_strictly_past_budget() {
