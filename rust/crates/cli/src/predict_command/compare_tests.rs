@@ -259,7 +259,7 @@ fn held_out_rows_given_alone_are_the_outcome_the_whole_file_gives() {
     ]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{err}");
-    assert!(err.contains("--data and --data-held-out both give the outcomes of stream `daily_cases`"), "{err}");
+    assert!(err.contains("--data and --data-held-out both give the rows of stream `daily_cases`"), "{err}");
 
     let daily = std::fs::read_to_string(cwd.path().join("daily_cases.tsv")).unwrap();
     let early: String = daily.lines().enumerate().filter(|(i, l)| *i == 0 || l.split('\t').next().unwrap().parse::<f64>().unwrap() >= 24.0)

@@ -38,19 +38,20 @@ pub(crate) fn bound_source<'b, V>(model: &ir::Model, bound: &'b BTreeMap<String,
 }
 
 /// Each held-out file `held_out` (`STREAM=FILE`, `--data-held-out`) of a
-/// source the prediction binds, written into `dir` as the whole file it
-/// completes and returned as a `STREAM=FILE` of that file: the stored lines the
-/// prediction conditioned on (`conditioned`, by source), then the held-out
-/// file's lines after its header, beside the path of the held-out file it
-/// completes. Refused: a stream named by both `--data`
-/// (`whole`) and `--data-held-out`; a header that differs from the conditioned
-/// file's; and a held-out row of a stream that ends at or before that
-/// stream's last conditioning row, naming the first.
-#[expect(clippy::disallowed_methods, reason = "reads each `--data-held-out` file, declared `#[input(identity)]` on `ScoreArgs` and on compare's arguments, and the copy of the stored conditioned lines `repose` wrote, to complete it into the whole outcome file whose lines after the conditioning rows the score's identity holds")]
+/// bound stream source, written into `dir` as the whole file it completes and
+/// returned as a `STREAM=FILE` of that file: the stored training lines of the
+/// source (`training`, a file per source), then the held-out file's lines
+/// after its header, beside the path of the held-out file it completes. The
+/// training lines are a stored fit's, or a fixed point's data through
+/// `--holdout-after`. Refused: a stream named by both `--data` (`whole`) and
+/// `--data-held-out`; a header that differs from the training file's; and a
+/// held-out row of a stream that ends at or before that stream's last
+/// training row, naming the first.
+#[expect(clippy::disallowed_methods, reason = "reads each `--data-held-out` file, declared `#[input(identity)]` on `ScoreArgs`, on compare's arguments and on `PosteriorFlags`, and the stored training lines a scratch copy holds, to complete it into the whole file it continues")]
 pub(crate) fn complete_held_out(
     model_ir: &Path,
     config_dt: f64,
-    conditioned: &BTreeMap<String, String>,
+    training: &BTreeMap<String, String>,
     whole: &[String],
     held_out: &[String],
     skip_unbound: bool,
@@ -65,7 +66,7 @@ pub(crate) fn complete_held_out(
         t_start: model.simulation.t_start,
         format: crate::caltime_load::TimeFormat::Auto,
     };
-    let source_of = |name: &str| bound_source(&model, conditioned, name).cloned();
+    let source_of = |name: &str| bound_source(&model, training, name).cloned();
     let whole_sources: Vec<String> =
         whole.iter().filter_map(|spec| StreamFileArg::split(spec).and_then(|a| source_of(a.name))).collect();
     let mut out = Vec::new();
@@ -77,14 +78,14 @@ pub(crate) fn complete_held_out(
                 continue;
             }
             return Err(format!(
-                "--data-held-out {name}=…: the prediction binds no stream source `{name}`; it binds {}",
-                conditioned.keys().map(|s| format!("`{s}`")).collect::<Vec<_>>().join(", ")
+                "--data-held-out {name}=…: no stream source `{name}` is bound; the bound sources are {}",
+                training.keys().map(|s| format!("`{s}`")).collect::<Vec<_>>().join(", ")
             ));
         };
         if whole_sources.contains(&source) {
             return Err(format!(
-                "--data and --data-held-out both give the outcomes of stream `{source}`: --data is a whole file, \
-                 beginning with the rows the prediction conditioned on, and --data-held-out the rows after them \
+                "--data and --data-held-out both give the rows of stream `{source}`: --data is a whole file, \
+                 beginning with the stream's training rows, and --data-held-out the rows after the training rows \
                  alone; give one"
             ));
         }
@@ -93,23 +94,23 @@ pub(crate) fn complete_held_out(
         }
         seen.push(source.clone());
         let held = std::fs::read(path).map_err(|e| format!("--data-held-out {spec}: cannot read {path}: {e}"))?;
-        let base = std::fs::read(&conditioned[&source]).map_err(|e| format!("the conditioned rows of `{source}`: {e}"))?;
+        let base = std::fs::read(&training[&source]).map_err(|e| format!("the training rows of `{source}`: {e}"))?;
         let header = |b: &[u8]| -> Vec<u8> {
             b.split(|c| *c == b'\n').next().unwrap_or_default().strip_suffix(b"\r").map(<[u8]>::to_vec).unwrap_or_else(|| b.split(|c| *c == b'\n').next().unwrap_or_default().to_vec())
         };
         if header(&held) != header(&base) {
             return Err(format!(
-                "--data-held-out {spec}: its header is `{}`, and the file the prediction conditioned on has `{}`; \
-                 a held-out file has the columns of the stream's data file",
+                "--data-held-out {spec}: its header is `{}`, and the stream's training file has `{}`; a held-out \
+                 file has the columns of the stream's data file",
                 String::from_utf8_lossy(&header(&held)),
                 String::from_utf8_lossy(&header(&base))
             ));
         }
-        // Every held-out row ends after the stream's last conditioning row.
+        // Every held-out row ends after the stream's last training row.
         for o in model.observations.iter().filter(|o| o.source == source) {
             let siblings: Vec<&ir::observation::ObservationModel> =
                 model.observations.iter().filter(|x| x.source == o.source).collect();
-            let before = crate::fit::runner::load_observations(&conditioned[&source], o, &siblings, &opts)?;
+            let before = crate::fit::runner::load_observations(&training[&source], o, &siblings, &opts)?;
             let after = crate::fit::runner::load_observations(path, o, &siblings, &opts)
                 .map_err(|e| format!("--data-held-out {spec}: {e}"))?;
             let Some(last) = before.last().map(|r| r.measures.end()) else { continue };
@@ -117,8 +118,8 @@ pub(crate) fn complete_held_out(
                 after.iter().enumerate().find(|(_, r)| r.measures.end() <= last + crate::fit::runner::TIME_TIE_EPS)
             {
                 return Err(format!(
-                    "--data-held-out {spec}: row {} of '{}' (time {}) ends at t = {}, at or before the last row the \
-                     prediction conditioned on (t = {}); a held-out file holds only the rows after them",
+                    "--data-held-out {spec}: row {} of '{}' (time {}) ends at t = {}, at or before the stream's last \
+                     training row (t = {}); a held-out file holds only the rows after the training rows",
                     i + 1,
                     o.name,
                     crate::quantile::fmt_time(r.label),

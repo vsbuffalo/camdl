@@ -192,7 +192,7 @@ fn a_supplied_row_the_prediction_cannot_condition_on_is_refused() {
         &one_step(&["--data", "weekly_cases=weekly_cases.tsv", "--data-held-out", "weekly_cases=held.tsv"]),
         &[("held.tsv", weekly_held_out())],
     );
-    assert!(err.contains("--data and --data-held-out both give"), "{err}");
+    assert!(err.contains("--data and --data-held-out both give the rows of stream `weekly_cases`"), "{err}");
 
     let err = refused(cwd.path(), &root, &one_step(&["--data", "weekly_cases.tsv"]), &[]);
     assert!(err.contains("a prediction from a stored fit takes --data STREAM=FILE"), "{err}");
