@@ -1,0 +1,57 @@
+# Widths of the 90% and 50% central predictive intervals on the committed data set (seed 33), mean and standard error across replicates.
+# Written by gen/measure.py score from the oracle (gen/oracle.py), data/, ref/ and measured/filter_increments.tsv.
+# S = 200 draws of beta from the exact p(beta | y_1:6) per replicate; weights by camdl's score crate (examples/reweighting_bridge.rs).
+# kl: KL(P*_week || P^_week) in nats over the 21 counts; log_score_loss: E_{y ~ P*_week}[-log P^_week(y)] in nats.
+# Each draw is represented by 500 samples from its exact predictive, each of weight v_m / 500; E3z at N = 500.
+# rule type7_weighted: camdl's weighted type-7 quantile (score::weighted::WeightedSample::quantile); plotting_position: gen/measure.py hazen_quantile.
+# exact_*_inverse_cdf: the interval of P* by its inverse distribution function; exact_*_plotting_position: hazen_quantile applied to P* itself.
+# Regenerate: make reweighting-measure (from the repository root).
+estimator	rule	week	replicates	width90_mean	width90_se	width50_mean	width50_se	exact_width90_inverse_cdf	exact_width90_plotting_position	exact_width50_inverse_cdf	exact_width50_plotting_position
+E0	plotting_position	7	50	4.15207	0.0210414	1.82752	0.00699634	4	4.1649	2	1.81987
+E0	plotting_position	8	50	4.51887	0.017316	2.0725	0.00676022	5	4.93557	2	2.23336
+E0	plotting_position	9	50	3.74947	0.0100113	1.71458	0.00351355	4	3.74275	2	1.71905
+E0	plotting_position	10	50	3.36873	0.00973693	1.62237	0.00232563	4	3.78021	1	1.81102
+E0	plotting_position	11	50	2.74951	0.00403485	1.41633	0.0022303	3	2.93157	2	1.51714
+E0	plotting_position	12	50	2.32273	0.00497751	1.0973	0.00365959	2	2.52893	1	1.27687
+E0	type7_weighted	7	50	4	0	2	0	4	4.1649	2	1.81987
+E0	type7_weighted	8	50	4.1	0.0428571	2	0.0285714	5	4.93557	2	2.23336
+E0	type7_weighted	9	50	3.721	0.063921	2	0	4	3.74275	2	1.71905
+E0	type7_weighted	10	50	3	0	2	0	4	3.78021	1	1.81102
+E0	type7_weighted	11	50	2.14	0.0495696	1	0	3	2.93157	2	1.51714
+E0	type7_weighted	12	50	2	0	1	0	2	2.52893	1	1.27687
+E1	plotting_position	7	50	4.15207	0.0210414	1.82752	0.00699634	4	4.1649	2	1.81987
+E1	plotting_position	8	50	4.93356	0.0161738	2.22949	0.00515257	5	4.93557	2	2.23336
+E1	plotting_position	9	50	3.73566	0.00689204	1.71606	0.00240655	4	3.74275	2	1.71905
+E1	plotting_position	10	50	3.7748	0.00553776	1.80685	0.00357042	4	3.78021	1	1.81102
+E1	plotting_position	11	50	2.93054	0.00246228	1.51673	0.0012291	3	2.93157	2	1.51714
+E1	plotting_position	12	50	2.5279	0.00257286	1.27639	0.00188643	2	2.52893	1	1.27687
+E1	type7_weighted	7	50	4	0	2	0	4	4.1649	2	1.81987
+E1	type7_weighted	8	50	5	0	2	0	5	4.93557	2	2.23336
+E1	type7_weighted	9	50	3.72	0.0641427	2	0	4	3.74275	2	1.71905
+E1	type7_weighted	10	50	3.7	0.0654654	1.02	0.02	4	3.78021	1	1.81102
+E1	type7_weighted	11	50	3	0	1.72	0.0641427	3	2.93157	2	1.51714
+E1	type7_weighted	12	50	2	0	1	0	2	2.52893	1	1.27687
+E2	plotting_position	7	50	4.15207	0.0210414	1.82752	0.00699634	4	4.1649	2	1.81987
+E2	plotting_position	8	50	4.93784	0.0161593	2.23102	0.00512346	5	4.93557	2	2.23336
+E2	plotting_position	9	50	3.73564	0.00689141	1.71606	0.00240617	4	3.74275	2	1.71905
+E2	plotting_position	10	50	3.77708	0.00544893	1.80837	0.0034958	4	3.78021	1	1.81102
+E2	plotting_position	11	50	2.93114	0.00243487	1.51704	0.001215	3	2.93157	2	1.51714
+E2	plotting_position	12	50	2.52815	0.00255653	1.2766	0.00187248	2	2.52893	1	1.27687
+E2	type7_weighted	7	50	4	0	2	0	4	4.1649	2	1.81987
+E2	type7_weighted	8	50	5	0	2	0	5	4.93557	2	2.23336
+E2	type7_weighted	9	50	3.72	0.0641427	2	0	4	3.74275	2	1.71905
+E2	type7_weighted	10	50	3.72	0.0641427	1.02	0.02	4	3.78021	1	1.81102
+E2	type7_weighted	11	50	3	0	1.72	0.0641427	3	2.93157	2	1.51714
+E2	type7_weighted	12	50	2	0	1	0	2	2.52893	1	1.27687
+E3z	plotting_position	7	50	4.15207	0.0210414	1.82752	0.00699634	4	4.1649	2	1.81987
+E3z	plotting_position	8	50	4.93874	0.0161084	2.23107	0.00508783	5	4.93557	2	2.23336
+E3z	plotting_position	9	50	3.73601	0.00677556	1.71626	0.00236323	4	3.74275	2	1.71905
+E3z	plotting_position	10	50	3.77742	0.00564525	1.80855	0.0035884	4	3.78021	1	1.81102
+E3z	plotting_position	11	50	2.93104	0.00250004	1.51704	0.00125331	3	2.93157	2	1.51714
+E3z	plotting_position	12	50	2.52803	0.00280002	1.27662	0.0020959	2	2.52893	1	1.27687
+E3z	type7_weighted	7	50	4	0	2	0	4	4.1649	2	1.81987
+E3z	type7_weighted	8	50	5	0	2	0	5	4.93557	2	2.23336
+E3z	type7_weighted	9	50	3.74	0.062662	2	0	4	3.74275	2	1.71905
+E3z	type7_weighted	10	50	3.7	0.0654654	1.02	0.02	4	3.78021	1	1.81102
+E3z	type7_weighted	11	50	3	0	1.74	0.062662	3	2.93157	2	1.51714
+E3z	type7_weighted	12	50	2	0	1	0	2	2.52893	1	1.27687

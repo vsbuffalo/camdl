@@ -1,0 +1,18 @@
+# camdl's PSIS diagnostics of E2, E3 and E3z on the committed data set, over replicates and weeks 8-12.
+# Written by gen/measure.py score from the oracle (gen/oracle.py), data/, ref/ and measured/filter_increments.tsv.
+# S = 200 draws of beta from the exact p(beta | y_1:6) per replicate; weights by camdl's score crate (examples/reweighting_bridge.rs).
+# kl: KL(P*_week || P^_week) in nats over the 21 counts; log_score_loss: E_{y ~ P*_week}[-log P^_week(y)] in nats.
+# threshold at S = 200: 1 - 1/log10(200) = 0.5654. kish_ess_q10/q50/q90: quantiles of 1 / sum of squared weights.
+# Regenerate: make reweighting-measure (from the repository root).
+estimator	particles	weight_sets	khat_median	khat_not_estimable_fraction	khat_above_threshold_fraction	reliable_fraction	kish_ess_q10	kish_ess_q50	kish_ess_q90	r_eff_median	psis_ess_median
+E2	NA	250	-1.12885	0	0	1	111.841	134.087	187.95	1.02109	132.503
+E3	50	0	NA	NA	NA	NA	NA	NA	NA	NA	NA
+E3z	50	165	0.0781262	0	0.00606061	0	53.4441	67.6373	149.987	1	67.6373
+E3	200	36	-0.128467	0	0	1	153.356	166.416	178.607	1.00338	165.667
+E3z	200	250	-0.0260973	0	0	0.144	89.4451	104.347	175.679	1	104.102
+E3	500	76	-0.170108	0	0	1	154.226	170.051	184.898	0.988989	167.081
+E3z	500	250	-0.0925588	0	0	0.304	102.167	120.778	182.97	1	120.34
+E3	2000	94	-0.267408	0	0	1	154.546	172.726	188.318	0.98881	163.701
+E3z	2000	250	-0.219282	0	0	0.376	109.147	130.019	186.905	1	127.507
+E3	5000	100	-0.305976	0	0	1	155.627	173.191	188.878	0.980863	164.209
+E3z	5000	250	-0.295099	0	0	0.4	110.605	132.678	187.26	1	129.869

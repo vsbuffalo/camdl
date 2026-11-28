@@ -1,0 +1,20 @@
+# Each estimator's error on the committed data set (seed 33): a replicate's mean over weeks 8-12, then mean and standard error across replicates.
+# Written by gen/measure.py score from the oracle (gen/oracle.py), data/, ref/ and measured/filter_increments.tsv.
+# S = 200 draws of beta from the exact p(beta | y_1:6) per replicate; weights by camdl's score crate (examples/reweighting_bridge.rs).
+# kl: KL(P*_week || P^_week) in nats over the 21 counts; log_score_loss: E_{y ~ P*_week}[-log P^_week(y)] in nats.
+# minus_E0, minus_E2: the paired difference of the replicate's error from E0's or E2's, mean and standard error. The exact frozen predictive's error is 0.0181595 nats.
+# Regenerate: make reweighting-measure (from the repository root).
+estimator	particles	replicates	kl_mean	kl_se	log_score_loss_mean	log_score_loss_se	minus_E0_mean	minus_E0_se	minus_E2_mean	minus_E2_se
+E0	NA	50	0.0192325	0.000714212	1.42889	0.000714212	0	0	0.0189205	0.000704845
+E1	NA	50	0.00031996	5.38173e-05	1.40998	5.38173e-05	-0.0189126	0.000701435	7.9463e-06	3.99646e-06
+E2	NA	50	0.000312014	5.23759e-05	1.40997	5.23759e-05	-0.0189205	0.000704845	0	0
+E3	50	0	NA	NA	NA	NA	NA	NA	NA	NA
+E3z	50	33	0.000367478	5.48202e-05	1.41003	5.48202e-05	-0.0182582	0.000843589	5.54029e-05	4.05534e-05
+E3	200	0	NA	NA	NA	NA	NA	NA	NA	NA
+E3z	200	50	0.000336905	5.03156e-05	1.41	5.03156e-05	-0.0188956	0.000705553	2.48907e-05	1.36829e-05
+E3	500	0	NA	NA	NA	NA	NA	NA	NA	NA
+E3z	500	50	0.000323137	5.05871e-05	1.40998	5.05871e-05	-0.0189094	0.000703747	1.11232e-05	8.51797e-06
+E3	2000	0	NA	NA	NA	NA	NA	NA	NA	NA
+E3z	2000	50	0.000316052	5.21432e-05	1.40998	5.21432e-05	-0.0189165	0.000704901	4.03758e-06	4.53146e-06
+E3	5000	0	NA	NA	NA	NA	NA	NA	NA	NA
+E3z	5000	50	0.000312341	5.18678e-05	1.40997	5.18678e-05	-0.0189202	0.000704246	3.26963e-07	2.91416e-06

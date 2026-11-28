@@ -1,0 +1,10 @@
+# E0, E1 and E2 across the 50 usable data sets: each data set's error (datasets_by_seed.tsv), mean and standard error across data sets.
+# Written by gen/measure.py score from the oracle (gen/oracle.py), data/, ref/ and measured/filter_increments.tsv.
+# S = 200 draws of beta from the exact p(beta | y_1:6) per replicate; weights by camdl's score crate (examples/reweighting_bridge.rs).
+# kl: KL(P*_week || P^_week) in nats over the 21 counts; log_score_loss: E_{y ~ P*_week}[-log P^_week(y)] in nats.
+# minus_E0: the paired difference from E0, with its 95% interval (mean +/- 1.96 se); fraction_below_E0: the share of data sets where the estimator's error is below E0's.
+# Regenerate: make reweighting-measure (from the repository root).
+estimator	datasets	kl_mean	kl_se	minus_E0_mean	minus_E0_se	minus_E0_lo95	minus_E0_hi95	fraction_below_E0
+E0	50	0.00588955	0.00168467	0	0	0	0	0
+E1	50	0.000131225	2.19701e-05	-0.00575833	0.00166439	-0.00902053	-0.00249612	1
+E2	50	0.000131566	2.23211e-05	-0.00575799	0.00166395	-0.00901933	-0.00249665	1
