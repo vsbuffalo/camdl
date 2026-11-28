@@ -214,6 +214,10 @@ impl PredictionRequest {
         self.conditioning
     }
 
+    pub(crate) fn origins(&self) -> Origins {
+        self.origins
+    }
+
     /// The engine that computes this request. Every admitted combination has
     /// exactly one.
     pub(crate) fn engine(&self) -> Engine {
