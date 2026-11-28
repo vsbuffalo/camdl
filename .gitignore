@@ -75,7 +75,8 @@ mprocs.log
 # content; collapsed to full exclusion 2026-05-26 alongside removal of
 # 4.6 GB of stale March-vintage outputs. If a worked example is meant
 # to live in version control, put it under docs/ or its own repo.
-examples/
+# Anchored, so a crate's `examples/` (cargo's example binaries) is not ignored.
+/examples/
 
 # Web
 web/node_modules/
