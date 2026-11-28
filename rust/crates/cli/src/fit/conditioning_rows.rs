@@ -85,6 +85,26 @@ pub(crate) struct TargetRows {
     streams: BTreeMap<String, Vec<ObservedRow>>,
 }
 
+/// One stream's target rows without their values: per row, its position among
+/// the stream's rows, its label, what it measures, and the auxiliary columns
+/// its likelihood reads to draw the prediction (`tested` in
+/// `binomial(n = tested)`). It is [`store::Content`], so an identity can hold
+/// it as a `Hashed<TargetRowRecord>` whose bytes are a result file of the run.
+///
+/// The columns are read from each row's design, which the loader keeps for a
+/// row whose value is `NA`; the row's `aux`, which the row digest hashes, is
+/// empty for such a row. A tab-separated table with the header `position`,
+/// `label`, `measures` (`instant` or `period`), `start`, `end`, then one
+/// `aux.<name>` column per auxiliary column of any row, sorted by name; a cell
+/// absent from a row's design, because the file wrote `NA` there, is `NA`.
+/// Times are model time, every number in Rust's shortest form. The bytes are
+/// a function of the rows alone, so two predictions of the same target rows
+/// hold the same digest.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct TargetRowRecord {
+    bytes: Vec<u8>,
+}
+
 /// The rows bound to one prediction, divided by [`split`].
 #[cfg_attr(not(test), expect(dead_code, reason = "`camdl predict --data` and `camdl score` do not bind rows through it yet"))]
 #[derive(Debug, Clone)]
@@ -430,6 +450,51 @@ impl TargetRows {
     /// The target rows of `stream`; empty for a stream with none.
     pub(crate) fn rows(&self, stream: &str) -> &[ObservedRow] {
         self.streams.get(stream).map_or(&[], Vec::as_slice)
+    }
+
+    /// Each stream's target rows without their values, by stream name; a
+    /// stream with no target row has no record.
+    pub(crate) fn records(&self) -> BTreeMap<String, TargetRowRecord> {
+        self.streams.iter().map(|(stream, rows)| (stream.clone(), TargetRowRecord::of(rows))).collect()
+    }
+}
+
+impl TargetRowRecord {
+    /// The record of `rows`, one stream's target rows.
+    fn of(rows: &[ObservedRow]) -> Self {
+        let mut columns: Vec<&str> = rows.iter().flat_map(|r| r.design.iter().map(|(k, _)| k.as_str())).collect();
+        columns.sort_unstable();
+        columns.dedup();
+        let mut text = String::from("position\tlabel\tmeasures\tstart\tend");
+        for name in &columns {
+            text.push_str(&format!("\taux.{name}"));
+        }
+        text.push('\n');
+        for r in rows {
+            let kind = match r.measures {
+                Measures::Instant(_) => "instant",
+                Measures::Period(_) => "period",
+            };
+            text.push_str(&format!("{}\t{}\t{kind}\t{}\t{}", r.position, r.label, r.measures.start(), r.measures.end()));
+            for name in &columns {
+                match r.design.iter().find(|(k, _)| k == name) {
+                    Some((_, v)) => text.push_str(&format!("\t{v}")),
+                    None => text.push_str("\tNA"),
+                }
+            }
+            text.push('\n');
+        }
+        TargetRowRecord { bytes: text.into_bytes() }
+    }
+}
+
+impl store::Content for TargetRowRecord {
+    fn to_bytes(&self) -> Vec<u8> {
+        self.bytes.clone()
+    }
+
+    fn from_bytes(bytes: &[u8]) -> store::Result<Self> {
+        Ok(TargetRowRecord { bytes: bytes.to_vec() })
     }
 }
 
@@ -838,5 +903,42 @@ mod tests {
 
         let err = EvaluationOutcomes::new(&c, by_stream(&[("deaths", weeks(1, 10))])).unwrap_err();
         assert!(err.contains("'deaths'"), "{err}");
+    }
+    /// The record holds each target row's position, dates and design columns,
+    /// sorted by name, and no value: a row whose value is `NA` keeps its
+    /// `tested`, a column the file wrote `NA` is `NA`, and the bytes do not
+    /// change with a value.
+    #[test]
+    fn the_target_row_record_is_the_rows_without_their_values() {
+        use store::Content;
+        let design = |row: &mut ObservedRow, cols: &[(&str, f64)]| {
+            row.design = cols.iter().map(|(k, v)| (k.to_string(), *v)).collect();
+            if row.cell.is_some() {
+                row.aux = row.design.clone();
+            }
+        };
+        let mut rows = vec![week(9, 10, Some(4.0)), week(10, 11, None), week(11, 12, None)];
+        design(&mut rows[0], &[("tested", 40.0), ("offset", 0.5)]);
+        design(&mut rows[1], &[("tested", 38.0), ("offset", 0.25)]);
+        design(&mut rows[2], &[("offset", 1.0)]);
+        rows[2].measures = Measures::Instant(84.0);
+        let bytes = TargetRowRecord::of(&rows).to_bytes();
+        assert_eq!(
+            String::from_utf8(bytes.clone()).unwrap(),
+            "position\tlabel\tmeasures\tstart\tend\taux.offset\taux.tested\n\
+             9\t70\tperiod\t63\t70\t0.5\t40\n\
+             10\t77\tperiod\t70\t77\t0.25\t38\n\
+             11\t84\tinstant\t84\t84\t1\tNA\n"
+        );
+        let mut valued = rows.clone();
+        valued[0].cell = Some(ObsCell::Scalar(400.0));
+        valued[1].cell = Some(ObsCell::Scalar(7.0));
+        assert_eq!(TargetRowRecord::of(&valued).to_bytes(), bytes, "a value changes nothing");
+        let mut tested = rows.clone();
+        tested[1].design[0].1 = 39.0;
+        assert_ne!(TargetRowRecord::of(&tested).to_bytes(), bytes, "a design column is recorded");
+        assert_eq!(TargetRowRecord::from_bytes(&bytes).unwrap().to_bytes(), bytes);
+        let targets = TargetRows { streams: BTreeMap::from([("cases".to_string(), rows)]) };
+        assert_eq!(targets.records()["cases"].to_bytes(), bytes);
     }
 }
