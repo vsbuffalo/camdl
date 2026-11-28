@@ -1,8 +1,11 @@
 //! Shared chain-running logic for all fit methods.
 //!
-//! Handles: model loading, EstimatedParam construction from fit.toml,
-//! obs_loglik construction from IR observation model, chain execution,
-//! chain-agreement (Â) computation, and MAD-based auto rw_sd calibration.
+//! Handles: model loading and parameter resolution ([`FitRunConfig::build`]),
+//! the estimated parameters' search boxes and transforms, observation-stream
+//! loading and the holdout partition, chain starts and their pre-flight
+//! scoring, IF2 chain execution with clean re-evaluation of each chain's
+//! estimate, chain agreement (Â) and the samplers' R̂ / ESS diagnostics
+//! ([`MethodConvergence`]), and prior resolution and validation.
 
 use crate::out::paint::Style;
 use score::convergence::ChainIndex;
@@ -26,7 +29,6 @@ use super::training_partition::{observed_window, PartitionError, PartitionRule, 
 use crate::caltime_load::TemporalCell;
 use std::sync::Arc;
 
-/// Everything needed to run IF2 chains, built from fit.toml + optional prior state.
 /// One observation data stream with its projection and likelihood.
 #[derive(Clone)]
 pub struct ObsStream {
@@ -36,24 +38,24 @@ pub struct ObsStream {
     pub projection: sim::inference::multi_stream_obs::StreamProjection,
     pub obs_model_ir: ir::observation::ObservationModel,
     /// Dense placeholder view (a hole shows as value 0) used only by the
-    /// startup diagnostics and the canonical-times path. NOT load-bearing for
-    /// scoring — the authoritative per-grid-time cells (with holes) are in
-    /// `cells`. Times are always correct here regardless of holes.
+    /// startup diagnostics and the canonical-times path. Scoring does not
+    /// read its values; the per-time cells, with their holes, are in
+    /// `cells`. The times are correct whether or not a row is a hole.
     pub data: Vec<Observation>,
-    /// Authoritative per-grid-time observation cells, parallel to `data` and to
-    /// `obs_times`. `None` = a hole (the `NA` token): its time stays in the
+    /// The per-time observation cells the likelihood scores, parallel to
+    /// `data`. `None` is a hole (the `NA` token): its time stays in the
     /// grid (so the incidence accumulator still resets at its index) but it
-    /// carries no value (no likelihood term). `Some(ObsCell::Scalar(v))` =
-    /// observed value `v`. Threaded into the obs model so the already
-    /// hole-correct scoring seam (`MultiStreamObsModel`) handles missing values.
+    /// carries no value and contributes no likelihood term.
+    /// `Some(ObsCell::Scalar(v))` is the observed value `v`. The observation
+    /// model (`MultiStreamObsModel`) skips holes when scoring.
     pub cells: Vec<Option<sim::inference::ObsCell>>,
     /// Per-observation auxiliary data (binomial `n = tested`, person-time
     /// offset), parallel to `cells`; each row a name→value list the likelihood
     /// reads by `Expr::ObsColumnRef`. Empty inner vec when the likelihood
     /// references no aux column or the cell is a hole. (§3, §6.1.)
     pub aux: Vec<Vec<(String, f64)>>,
-    /// What this stream's rows cover (gh#833) — the periods the model's
-    /// declaration assigns them, or the instants a state read is taken at.
+    /// What this stream's rows cover: the periods the model's declaration
+    /// assigns them, or the instants a state read is taken at.
     /// Built once by the loader, from the same file read that produced `data`,
     /// so a row's window and its scoring boundary cannot come from two
     /// different places.
@@ -65,17 +67,14 @@ pub struct ObsStream {
 }
 
 impl ObsStream {
-    /// Keep the first `n` rows, across EVERY per-row vector at once: the
+    /// Keep the first `n` rows, across every per-row vector at once: the
     /// training prefix a [`super::training_partition::TrainingPartition`]
     /// records.
     ///
-    /// A stream carries five vectors indexed by the same row — `rows`,
-    /// `data`, `cells`, `aux` and `times` — and `bind` rejects any
-    /// disagreement in their lengths. Holdout truncation used to filter some
-    /// of them by hand, which silently went stale when `times` was added
-    /// (gh#833) and surfaced as an internal binder length mismatch. Mutating
-    /// them through one method makes updating a subset impossible rather than
-    /// merely discouraged.
+    /// A stream carries five vectors indexed by the same row (`rows`,
+    /// `data`, `cells`, `aux` and `times`), and `bind` rejects any
+    /// disagreement in their lengths. Truncating all five here, in one
+    /// method, keeps a caller from cutting some of them and not the others.
     pub(crate) fn truncate_rows(&mut self, n: usize) {
         self.rows.truncate(n);
         self.data.truncate(n);
@@ -99,6 +98,9 @@ pub(crate) fn truncate_stream_times(
     }
 }
 
+/// Everything a fit method needs to run on one problem: the compiled model,
+/// the parameter values and estimated parameters, the observation streams
+/// cut to their training rows, and the filter settings.
 pub struct FitRunConfig {
     pub compiled: Arc<CompiledModel>,
     pub model: ir::Model,
@@ -112,7 +114,7 @@ pub struct FitRunConfig {
     /// Names of all parameters, parallel to `base_params`. Built from
     /// `model.parameters` at setup time. Used by the PMMH / PGAS
     /// hierarchical-prior env to resolve `Expr::Param(name)` references
-    /// against current values. Wave 2 / #3 Gate 3a.
+    /// against current values.
     pub param_names: Vec<String>,
     pub estimated_params: Vec<EstimatedParam>,
     /// The method's resolved step for each estimated parameter, by name.
@@ -133,22 +135,25 @@ pub struct FitRunConfig {
     /// IC-free inference flag. When true, the PF/IF2/PGAS log-likelihood
     /// accumulation skips the first observation (y₁ is still used to
     /// weight and resample — that's how the initial state gets pinned).
-    /// Mirrors `FitConfigV2::ic_free`.
-    /// Flows into `SMCConfig.skip_first_obs_from_loglik`. See
+    /// Set from the problem's likelihood objective
+    /// (`skips_first_observation`), and passed to the filter as
+    /// `SMCConfig.skip_first_obs_from_loglik`. See
     /// docs/dev/proposals/archive/pre-alpha/2026-04-18-ic-free-inference.md.
     pub ic_free: bool,
-    /// Clean-evaluation re-scoring config (Step 4 plumbing for §Proposal 1).
-    /// Set per method at the `camdl fit run` dispatch site (CLI overrides
-    /// over the `[method]` table; the `Default` is 4000 × 8, logmeanexp).
-    /// Consumed by Step 5.
+    /// How each IF2 chain's final estimate is re-scored by high-particle
+    /// filter replicates before the winner is chosen. `build` leaves the
+    /// `Default` (`LoglikEvalConfig::default()`); the `camdl fit run`
+    /// dispatch (`fit/mod.rs`) overwrites it with the method's resolved
+    /// setting.
     pub loglik_eval: super::config_v2::LoglikEvalConfig,
-    /// Compound convergence gate config (Step 4 plumbing for
-    /// §Proposal 3). Same per-method override semantics as `loglik_eval`.
-    /// Consumed by Step 8.
+    /// The compound convergence gate's thresholds, set the same way as
+    /// `loglik_eval`.
     pub gate: super::config_v2::GateConfig,
     /// Which rows the streams above were cut to: decided by `build` from the
     /// fit's holdout declaration (every row, without one). Recorded into
-    /// `fit.meta.json` as the §3.7.3(b) proof.
+    /// `fit.meta.json` as the record that no held-out row trained the fit
+    /// (docs/dev/proposals/2026-08-29-honest-predictive-evaluation.md
+    /// §3.7.3(b)).
     pub training_partition: TrainingPartition,
     /// The startup lines saying which rows trained, decided with the
     /// partition. `build` does not print them: a fit builds its config more
@@ -159,15 +164,14 @@ pub struct FitRunConfig {
 
 /// Result of running multiple IF2 chains.
 ///
-/// `best_chain` / `best_loglik` are the clean-eval winner — each
+/// `best_chain` / `best_loglik` are the clean-evaluation winner: each
 /// chain's IF2 final-iteration mean re-scored with M high-particle
-/// PF replicates and combined via logmeanexp on the likelihood scale
-/// (matches pomp's `coef(mif2_out)` + `pfilter` workflow; Ionides et
-/// al. 2015 PNAS). They no longer reflect in-run noisy
-/// `IF2Result::final_loglik` argmax — that selection was upward-biased
-/// from argmaxing over noisy in-run PF estimates. The full per-chain
-/// table lives in `loglik_eval.per_chain`; consumers needing the
-/// winner's θ̂ / SE read from
+/// filter replicates, combined as `loglik_eval` says (logmeanexp on the
+/// likelihood scale by default; pomp's `coef(mif2_out)` + `pfilter`
+/// workflow, Ionides et al. 2015 PNAS). The in-run
+/// `IF2Result::final_loglik` is not used to choose: the maximum over
+/// noisy in-run filter estimates is biased upward. The full per-chain
+/// table is `loglik_eval.per_chain`; the winner's θ̂ and SE are
 /// `loglik_eval.per_chain[overall_winner_idx]`.
 pub struct ChainResults {
     /// `(chain index, result)` for every chain that ran, in chain order.
@@ -176,8 +180,8 @@ pub struct ChainResults {
     /// before the end because its particle filter degenerated. Together with
     /// `results` it covers every chain the run started.
     pub skipped: Vec<(usize, String)>,
-    /// The winner — the same number `fit_state.toml`, `run.json`, the
-    /// `chain_N/` directory and the stderr lines carry (gh#912, gh#990).
+    /// The winner: the same number `fit_state.toml`, `run.json`, the
+    /// `chain_N/` directory and the stderr lines carry.
     pub best_chain: ChainIndex,
     pub best_loglik: f64,
     pub chain_agreement: HashMap<String, f64>,
@@ -248,9 +252,9 @@ pub(crate) fn seed_estimate_starts(
                 });
                 if let Some(v) = value {
                     // Fill the optimiser start without collapsing to a Fixed
-                    // constant — keeps the parameter estimated (bounds/prior
-                    // intact) so the resolver passes (gh#34) and `default_params`
-                    // gets the start.
+                    // constant: the parameter stays estimated (bounds and
+                    // prior intact), the resolver accepts it as set, and
+                    // `default_params` gets the start.
                     p.value = p.value.with_value(v);
                     seeded.insert(name.clone(), crate::params_resolver::ValueSource::EstimateStart {
                         drawn: spec.start.is_none(),
@@ -266,7 +270,7 @@ pub(crate) fn seed_estimate_starts(
 /// Pure of reporting: the caller emits the resolution's notices.
 ///
 /// `seed` draws the start of an estimated parameter that has neither a value
-/// nor an `[estimate].start` (gh#34).
+/// nor an `[estimate].start`.
 pub(crate) fn resolve_fit_parameters(
     fit: &super::config_v2::Problem,
     seed: u64,
@@ -277,16 +281,16 @@ pub(crate) fn resolve_fit_parameters(
     // identity path is always `model.camdl`, not this.
     let model_path = fit.compiled_model()?;
     let (mut model_pre, model_ir_json) = crate::util::load_ir(model_path)?;
-    // gh#616: resolve the model's observation anchors from THIS fit's bound
-    // data, before anything compiles. Not optional: `ode_grad.rs` takes the
+    // Resolve the model's observation anchors from this fit's bound data,
+    // before anything compiles. Not optional: `ode_grad.rs` takes the
     // integration window from `simulation.t_end`, so an unresolved horizon
     // would integrate nothing.
     //
     // `run_fit` normally resolves once up front and repoints `compiled_ir`
-    // at the substituted IR, so this is a no-op there. It stays because a
+    // at the substituted IR, so this is a no-op there. It is needed because a
     // `FitRunConfig` can also be built by entry points that do not go
-    // through `run_fit` — same window, same function, so resolving again is
-    // idempotent rather than a second opinion.
+    // through `run_fit`. The same function on the same window gives the same
+    // result, so resolving again is idempotent.
     if crate::obs_anchor::fit_resolves(&model_pre, fit) {
         let moved = crate::obs_anchor::resolve_for_fit(&mut model_pre, fit).map_err(|e| {
             format!("resolving this model's start and observation anchors from [data]: {e}")
@@ -301,11 +305,10 @@ pub(crate) fn resolve_fit_parameters(
     // intervention list is small.
     let model_declared = model_pre.clone();
 
-    // Per spec §14.4, toggleable interventions default OFF; events
-    // (always_active) stay on unless explicitly disabled. If neither
-    // scenario nor enable/disable are set in fit.toml, interventions
-    // are cleared (spec default). The unified resolver handles this
-    // contract — see 2026-05-25 CLI UX rev 2 proposal.
+    // Toggleable interventions default off; events (always_active) stay on
+    // unless explicitly disabled. If neither a scenario nor enable/disable is
+    // set in fit.toml, interventions are cleared. The parameter resolver
+    // below applies this.
     if fit.scenario.is_some()
         && (!fit.enable.is_empty() || !fit.disable.is_empty())
     {
@@ -313,45 +316,33 @@ pub(crate) fn resolve_fit_parameters(
             with `enable`/`disable`. Use one approach.".into());
     }
 
-    // Resolve fixed up-front (file load + inline overlay, or
-    // scenario lookup via gh#33's `from_scenario`). The
-    // pre-processor produces the IndexMap fed into the unified
-    // resolver as `fit_toml_fixed`.
+    // Resolve [fixed] up front (file load + inline overlay, or a scenario
+    // lookup via `from_scenario`), producing the map the resolver takes as
+    // `fit_toml_fixed`.
     let mut fixed_cfg = fit.fixed.clone();
     fixed_cfg.expand_from_scenario(&model_pre, &fit.estimate)?;
     let fixed_resolved: indexmap::IndexMap<String, f64> =
         fixed_cfg.resolve_with_model(&model_pre)?;
 
-    // Apply the [estimate].start fall-back BEFORE the resolver so
-    // that params with no model default but an [estimate] block
-    // can carry an inferred starting value past the resolver's
-    // `UnsetRequired` check (gh#34). This mirrors the legacy code
-    // path's ordering — start fall-back, then validate — under the
-    // new resolver scaffolding. We seed values into a temporary
-    // copy of the IR; the resolver still owns the final
-    // tier-merge.
-    //
-    // Priority: fit_state start_values > estimate.start > model default
-    //
-    // gh#34: when [estimate] entry has no explicit `start =` AND
-    // the model param has no value yet (no scenario default, no
-    // model-declared `value`), fall back to a Transform-aware
-    // uniform draw within bounds.
+    // Seed starts before the resolver, so that a parameter with no model
+    // value but an [estimate] entry carries a starting value past the
+    // resolver's `UnsetRequired` check. The values are seeded into
+    // `model_pre`; the resolver still merges every source.
+    // `seed_estimate_starts` gives the order of fall-backs.
     let seeded = seed_estimate_starts(
         &mut model_pre, &fit.estimate, seed, &std::collections::HashSet::new());
 
-    // Route value resolution through the unified resolver. fit.toml
-    // has no CLI-level --fixed; the [fixed] block becomes
-    // `fit_toml_fixed` and the [estimate] keys become
-    // `fit_toml_estimate`. The resolver handles tier ordering,
-    // intervention filter, bounds, and finite-value checks.
+    // A fit has no CLI-level --fixed: the [fixed] block becomes
+    // `fit_toml_fixed` and the [estimate] keys become `fit_toml_estimate`.
+    // The resolver applies the source order, the intervention filter,
+    // bounds and finite-value checks.
     let fit_toml_estimate: indexmap::IndexSet<String> =
         fit.estimate.keys().cloned().collect();
     let no_external = crate::external_inputs::ExternalBindings::none();
-    // gh#561: a fit's window is the observation times, so a scenario's own
-    // `simulate { to }` cannot be honoured here — refuse rather than drop
-    // it silently. "Honour it instead" would be actively wrong on this
-    // path: the ODE gradient config reads `simulation.t_end`
+    // A fit's window is the observation times, so a scenario's own
+    // `simulate { to }` is refused here rather than dropped silently.
+    // Honouring it would be wrong on this path: the ODE gradient config
+    // reads `simulation.t_end`
     // (`sim/src/inference/ode_grad.rs`), so a shortened scenario horizon
     // would truncate integration before the last scored observation.
     crate::util::refuse_scenario_horizon(
@@ -388,10 +379,10 @@ impl FitRunConfig {
     /// boundary off its grid) — `None` skips them, for callers that build a
     /// config with no method in hand.
     ///
-    /// `cooling_target_iters` is IF2-specific — for non-IF2 methods
-    /// (PGAS / PMMH / PFilter), passing `n_iterations` matches the
-    /// pre-2026-04-30 behavior. The IF2 dispatch site reads it from
-    /// `Algorithm::IF2.cooling_target_iters` (default 50).
+    /// `cooling_target_iters` is IF2-specific; a non-IF2 method (PGAS,
+    /// PMMH, pfilter) may pass `n_iterations`. The IF2 dispatch site reads
+    /// it from `Algorithm::IF2.cooling_target_iters` (default
+    /// `CoolingSchedule::POMP_TARGET_ITERS`).
     #[allow(clippy::too_many_arguments)]
     pub fn build(
         fit: &super::config_v2::Problem,
@@ -464,24 +455,24 @@ impl FitRunConfig {
         };
 
         // Resolve the bound observation streams (by source) and load each one's
-        // per-observation values + aux, via the single shared seam that pfilter
+        // per-observation values + aux, through the loader that pfilter
         // and profile also route through (multi-cadence: each stream keeps its
-        // OWN times + cells; `bind` merges to the union below).
+        // own times + cells; `bind` merges to the union below).
         let mut streams =
             resolve_and_load_obs_streams(&model, &compiled, effective, &time_opts)?;
 
         // Once the method is known: a method that steps only on its grid
         // refuses a period boundary off it, rather than scoring the row on a
-        // different period (D43). Every row is checked, held-out ones too.
+        // different period. Every row is checked, held-out ones too.
         if let Some(algorithm) = algorithm {
             refuse_periods_off_the_grid(
                 algorithm.method_kind(), &streams, compiled.model.simulation.t_start, dt)?;
         }
 
-        // gh#585 / Stage 3.1: the declared holdout, applied. Training
-        // truncation happens at the callsite — here, and in `profile --fit`
-        // — never inside `resolve_and_load_obs_streams`, whose other callers
-        // (pfilter, compare's holdout scoring) must see the full series.
+        // The declared holdout, applied. Training truncation happens at the
+        // call site (here, and in `profile --fit`) and not inside
+        // `resolve_and_load_obs_streams`, whose other callers (pfilter,
+        // compare's holdout scoring) must see the full series.
         let (training_partition, partition_lines) = apply_holdout_declaration(
             &mut streams,
             fit.data.as_ref().and_then(|d| d.holdout_after.as_ref()),
@@ -490,19 +481,18 @@ impl FitRunConfig {
             &time_opts,
         )?;
 
-        // Canonical observations: the UNION axis the bound observation model
-        // scores along — every stream's scoring boundaries plus every declared
-        // period's opening boundary inside the run (multi-cadence, proposal
-        // 2026-06-10 §3.3; periods, gh#833). This feeds the filter's substep
-        // grid, `n_observations` and the single-stream output labels, and the
-        // PGAS / ODE / NUTS drivers index the obs model by position along it —
-        // so it is taken FROM `bind`, the one place the
-        // axis is built, never rebuilt from the rows' labels: a label list
-        // agrees with the boundaries only when every period closes at its label
+        // Canonical observations: the union axis the bound observation model
+        // scores along, which is every stream's scoring boundaries plus every
+        // declared period's opening boundary inside the run. This feeds the
+        // filter's substep grid, `n_observations` and the single-stream output
+        // labels, and the PGAS / ODE / NUTS drivers index the obs model by
+        // position along it. So it is taken from `bind`, which builds the
+        // axis, and not rebuilt from the rows' labels: a label list agrees
+        // with the boundaries only when every period closes at its label
         // (`closing_at`), and under `day(time)` it is one entry short. The
-        // per-stream scored VALUES live in each `ObsStream.cells`; the
-        // canonical's `value` is a never-scored placeholder (0.0). The drivers
-        // check the two agree (`MultiStreamObsModel::check_axis`).
+        // per-stream scored values are in each `ObsStream.cells`; the
+        // canonical's `value` is a placeholder (0.0) that nothing scores. The
+        // drivers check the two agree (`MultiStreamObsModel::check_axis`).
         let observations: Vec<Observation> = {
             let specs = stream_specs_from_obs_streams(&streams);
             let (bound, _report) = sim::inference::BoundObs::bind(
@@ -545,11 +535,11 @@ impl FitRunConfig {
             dt,
             t_start: compiled.model.simulation.t_start,
             skip_first_obs_from_loglik: ic_free,
-            // gh#241: deterministic compute budget (engine default). Fits are
-            // content-addressed; with no wall-clock watchdog, theta-hat is a
-            // pure function of inputs (reproducible across machines).
+            // A compute budget counted in particle-substeps, not wall-clock
+            // time, so θ̂ is a function of the inputs alone and a
+            // content-addressed fit gives the same result on any machine.
             max_substeps: sim::inference::degeneracy::ITER_BUDGET,
-            // gh#747: the method's sampler, which its identity records. A
+            // The method's binomial sampler, which its identity records. A
             // build with no method in hand runs no method's filter.
             binomial: algorithm.map_or(sim::rng::BinomialAlgorithm::Btpe, |m| m.binomial()),
         };
@@ -575,16 +565,16 @@ impl FitRunConfig {
                  stream — there is nothing to condition on. Provide the first \
                  observation, or disable ic_free.".into());
         }
-        // IC-free precondition (config): the swarm must have SOME source of
+        // IC-free precondition (config): the swarm must have some source of
         // per-particle variation at t=0, or the first reweight cannot
         // discriminate between particles and ic-free degenerates to silently
         // dropping y₁. There are exactly two sources, and either suffices:
         //
         //   * a declared `init { }` law — every filter draws x₀ per particle
-        //     from that particle's own stream, so the draws differ (gh#732);
+        //     from that particle's own stream, so the draws differ;
         //   * a parameter `[method.perturbation]` declares `initial_state` — under IF2
         //     the t=0 perturbation moves each particle's θ and each particle
-        //     then draws its own x₀ from that θ (gh#364). This one is IF2-only:
+        //     then draws its own x₀ from that θ. This one is IF2-only:
         //     under `pfilter`/`pmmh` θ is global to the swarm. That asymmetry
         //     is already handled — `methods::validate_ic_free` admits those two
         //     algorithms only for a model that declares a law — so the
@@ -645,9 +635,10 @@ impl FitRunConfig {
     }
 
     /// Build the inference process. The integrator `dt` is supplied per call to
-    /// `step`/`density` (and per rung by the gh#52 Richardson dt-check via the
-    /// SMCConfig), so the process itself is dt-agnostic: each filter run builds
-    /// its effect plan at its own dt (`ProcessModel::fire_clock`).
+    /// `step`/`density` (and per rung by the Richardson dt-convergence check,
+    /// `fit::dt_check`, through the SMCConfig), so the process itself is
+    /// dt-agnostic: each filter run builds its effect plan at its own dt
+    /// (`ProcessModel::fire_clock`).
     pub fn build_process(&self) -> sim::inference::ChainBinomialProcess {
         sim::inference::ChainBinomialProcess::new(self.compiled.clone())
     }
@@ -671,9 +662,8 @@ impl FitRunConfig {
         let (model, warning) = self.try_build_obs_model().unwrap_or_else(|e| {
             unreachable!("a built FitRunConfig's observation data bind: {e}")
         });
-        // gh#812: a non-fatal bind report was previously discarded, so the
-        // Warn channel was write-only. Surface it — a zero denominator scores
-        // as zero, and the user must be told which rows and why.
+        // A non-fatal bind report is printed: a zero denominator scores as
+        // zero, and the user is told which rows and why.
         if !warning.is_empty() {
             crate::out::detached().say(format_args!("{warning}"));
         }
@@ -687,22 +677,20 @@ impl FitRunConfig {
             skip_first_obs_from_loglik: self.ic_free,
             record_ancestry: false, path_recording: Default::default(),
             record_prequential: false,
-            // gh#520: nothing downstream of this shared default reads
-            // `.predictions` — PMMH's uncorrelated per-step `eval_loglik`
-            // (via `run_quick_pfilter_with_dt` below) keeps only
-            // `.log_likelihood`; every other caller of `..config.smc_config()`
-            // is likewise a likelihood-only or prequential-only evaluation.
+            // Nothing downstream of this shared default reads `.predictions`:
+            // `run_quick_pfilter_with_dt` below keeps only `.log_likelihood`,
+            // and every other caller of `..config.smc_config()` is likewise a
+            // likelihood-only or prequential-only evaluation.
             record_predictions: false,
             record_stream_means: false,
-            // gh#241: deterministic compute budget (engine default); no
-            // wall-clock watchdog. See the IF2Config above.
+            // The particle-substep compute budget, as in the IF2Config
+            // `build` makes.
             max_substeps: sim::inference::degeneracy::ITER_BUDGET,
             binomial: self.if2_config.binomial,
         }
     }
 }
 
-// load_model is now in util.rs
 
 /// The `[[simplex_groups]]` entries as IF2 takes them
 /// (`sim::inference::if2::SimplexGroup`): each member's index into the model's
@@ -741,11 +729,9 @@ fn build_if2_params(
     let specs: Vec<ParamSpec> = estimate.iter().map(|(name, est)| {
         ParamSpec {
             name: name.clone(),
-            // Bounds plumbing (gh#42-followup + bounds-optional fix):
-            // pass through the Option as-is. `build_if2_params_from_specs`
-            // resolves fit.toml > model > unbounded fallback. None now
-            // means "no bounds in fit.toml — use model's"; previously it
-            // could only mean "non-fit caller (profile/pfilter)".
+            // Passed through as-is: `None` means fit.toml gives no bounds,
+            // and `build_if2_params_from_specs` resolves the box
+            // (`resolve_search_box`).
             bounds: est.bounds,
         }
     }).collect();
@@ -820,8 +806,8 @@ pub fn refuse_starts_on_an_end(
     }
 }
 
-/// The refusal of starts exactly on a finite end of their domain
-/// (support-keyed transforms proposal D3), or `None` when there are none.
+/// The refusal of starts exactly on a finite end of their domain, or `None`
+/// when there are none.
 ///
 /// A value on an end has no finite transformed coordinate (z = ±∞), so a
 /// chain started there would begin far out in the map's tail. A start the
@@ -891,9 +877,11 @@ fn interior_start(lo: f64, hi: f64, lower: bool) -> String {
     format!("{}", if inside { rounded } else { v })
 }
 
-/// A fresh start for one chain under the resolved rule — attempt `attempt`
-/// of the bounded retry (gh#887) — through the same context
-/// [`draw_chain_starts_for`] draws with.
+/// A fresh start for one chain under the resolved rule (attempt `attempt`
+/// of a bounded retry, [`super::chain_starts::MAX_START_ATTEMPTS`] at most),
+/// through the same context [`draw_chain_starts_for`] draws with. IF2's
+/// pre-flight ([`preflight_spread_starts`]), PMMH and PGAS each retry
+/// through it.
 pub fn redraw_chain_start_for(
     config: &FitRunConfig,
     estimate: &indexmap::IndexMap<String, super::config_v2::EstimateSpecV2>,
@@ -931,12 +919,14 @@ pub fn ess_at_refusal(e: &sim::error::SimError) -> Option<f64> {
 }
 
 /// Score every chain's start with one filter pass before IF2 runs, and
-/// redraw a start the filter cannot score (gh#887). A spread rule is a
-/// lottery over one draw; up to [`MAX_START_ATTEMPTS`] independent draws are
+/// redraw a start whose filter run degenerates (`SimError::PFDegenerate`).
+/// Under a spread rule one draw can land where the filter degenerates and
+/// another need not; up to [`MAX_START_ATTEMPTS`] independent draws are
 /// tried, every rejected one is recorded with its ESS, and a chain is refused
 /// only when all of them fail. A point rule has nothing to redraw and is
-/// scored once, as before, by the chain itself. Runs the chains' pre-flight in
-/// parallel; a structural error (the model cannot run) aborts the fit.
+/// scored once, by the chain itself (`run_one_chain`). Runs the chains'
+/// pre-flight in parallel. Any other error from the filter aborts the fit,
+/// whether or not `is_structural` classes it so.
 pub fn preflight_spread_starts(
     out: &crate::out::Out,
     config: &FitRunConfig,
@@ -951,7 +941,7 @@ pub fn preflight_spread_starts(
         return Ok(drawn);
     }
     let n_particles = config.if2_config.n_particles;
-    // One chain's pre-flight per worker at a time (gh#821, `chain_fanout`).
+    // One chain's pre-flight per worker at a time (`chain_fanout`).
     let outcomes: Vec<Result<(Option<super::chain_starts::ChainStart>, Vec<RejectedStart>, bool), String>> =
         super::chain_fanout::run_chains(n_chains, |chain_id| {
                 let mut current = drawn.starts[chain_id].clone();
@@ -1036,15 +1026,20 @@ pub fn record_chain_starts(
     }
 }
 
-/// gh#224. Map a raw particle-filter eval `Result` to the inference
-/// convention: a **structural** error (`SimError::is_structural` — the
-/// model or its configuration cannot run) surfaces unchanged; every
-/// other failure is a per-θ excursion or a degenerate / over-budget
-/// filter that the MH step rejects, so it collapses to `-∞` (with
-/// `FilterStats::failed()`). This is the single classification seam the
-/// PMMH / IF2 / PF parameter evaluators share — a structural error must
-/// never be silently mistaken for a ruled-out θ (which would yield a
-/// degenerate posterior with a successful exit status).
+/// Map a raw particle-filter evaluation at one θ to what its caller does
+/// with it. An error `SimError::is_structural` classes as stopping the run
+/// (an error in the model or its configuration, a broken simulator
+/// guarantee, the compute budget) is returned unchanged. Every other
+/// failure, a per-θ excursion or a degenerate filter, is scored `-∞` with
+/// `FilterStats::failed()`, so a Metropolis–Hastings step rejects the θ.
+/// The `-∞` is the policy for a failed evaluation; it does not establish
+/// that the likelihood at θ is zero.
+///
+/// `run_quick_pfilter`, the clean-evaluation replicates (`loglik_eval`)
+/// and the dt-convergence check (`dt_check`) classify through this
+/// function. Scoring a structural error as `-∞` instead would reject every
+/// proposal one at a time and end in a degenerate posterior with exit
+/// status 0.
 pub fn ruled_out_or_surface(
     r: Result<(f64, super::loglik_eval::FilterStats), sim::error::SimError>,
 ) -> Result<(f64, super::loglik_eval::FilterStats), sim::error::SimError> {
@@ -1055,10 +1050,10 @@ pub fn ruled_out_or_surface(
     }
 }
 
-/// Run a quick pfilter at given params and return the loglik under the
-/// inference convention (`Ok(-∞)` = θ ruled out, `Err` = structural —
-/// see `ruled_out_or_surface`). Used by scout for the initial_loglik
-/// baseline and by the PMMH / IF2 parameter evaluators.
+/// Run a bootstrap particle filter at `params` and return its
+/// log-likelihood estimate as `ruled_out_or_surface` classifies it:
+/// `Ok(-∞)` for a failed evaluation the caller rejects, `Err` for a
+/// structural error.
 pub fn run_quick_pfilter(
     config: &FitRunConfig, params: &[f64], n_particles: usize, seed: u64,
 ) -> Result<f64, sim::error::SimError> {
@@ -1068,10 +1063,8 @@ pub fn run_quick_pfilter(
 
 /// Variant of `run_quick_pfilter` that also returns filter-health
 /// statistics (mean / min ESS, the observation step where ESS is
-/// worst, and a count of −∞ log-likelihood increments). Cheap to
-/// compute since these are already in `PFilterResult.{ess_trace,
-/// ll_increments}` — phase 2 of the fit-summary proposal just plumbs
-/// them out instead of throwing them away.
+/// worst, and a count of −∞ log-likelihood increments), computed from the
+/// filter result's `ess_trace` and `ll_increments`.
 ///
 /// Returns the **raw** filter outcome: `Err` carries the underlying
 /// `SimError` so the caller can distinguish structural from recoverable
@@ -1087,12 +1080,12 @@ pub fn run_quick_pfilter_full(
 
 /// As `run_quick_pfilter_full` but lets the caller override the
 /// integrator step `dt`. `dt_override = None` keeps the fit's
-/// `if2_config.dt`. Used by the gh#52 Richardson dt-convergence
-/// check at θ̂ to evaluate `loglik(θ̂; dt)` on a halving ladder
-/// without rebuilding the run config. Returns the **raw** filter
-/// outcome (see `run_quick_pfilter_full`); the gh#110 init-eval guard
-/// matches on the raw `Err` to distinguish a `PFDegenerate` bail
-/// (→ `BadInit`, skip the chain) from a structural error (→ fatal).
+/// `if2_config.dt`. The Richardson dt-convergence check at θ̂
+/// (`fit::dt_check`) uses it to evaluate `loglik(θ̂; dt)` on a halving
+/// ladder without rebuilding the run config. Returns the **raw** filter
+/// outcome (see `run_quick_pfilter_full`): the chain-start checks match on
+/// the raw `Err` to tell a `PFDegenerate` (redraw the start, or skip the
+/// chain) from any other error.
 pub fn run_quick_pfilter_with_dt(
     config: &FitRunConfig,
     params: &[f64],
@@ -1102,7 +1095,7 @@ pub fn run_quick_pfilter_with_dt(
 ) -> Result<(f64, super::loglik_eval::FilterStats), sim::error::SimError> {
     let dt = dt_override.unwrap_or(config.if2_config.dt);
     // The process is dt-agnostic; the filter builds its effect plan at the
-    // SMCConfig's dt, the override included (gh#52 Richardson ladder).
+    // SMCConfig's dt, the override included.
     let process = config.build_process();
     let obs_model = config.build_obs_model();
     let smc_config = sim::inference::traits::SMCConfig {
@@ -1120,12 +1113,11 @@ pub fn run_quick_pfilter_with_dt(
 /// Which `EstimatedParam` set the preflight table should report, and whether
 /// the chains start at different points.
 ///
-/// gh#513: the table used to read `config.estimated_params` unconditionally
-/// while the chains ran from `per_chain_params`, so it could disagree with the
-/// run in BOTH directions — showing a random draw when the chains used a
-/// declared start, and a declared start when the chains used draws. This table
-/// is the only thing most users look at to confirm a method begins where they
-/// asked, so a value that is merely *plausible* is worse than none.
+/// The table shows where the chains actually start: the per-chain override
+/// when there is one, and not `config.estimated_params`, which no chain runs
+/// from in that case. Most users read this table, and nothing else, to
+/// confirm a method begins where they asked, so a value that is merely
+/// plausible is worse than none.
 ///
 /// Reports chain 1. With more than one chain the table cannot show them all
 /// without becoming unreadable, so it names which chain it is showing and
@@ -1155,7 +1147,7 @@ fn preflight_specs<'a>(
 ///
 /// `per_chain_params` is the per-chain start override the chains will actually
 /// run from (`None` when every chain uses `config.estimated_params`). It is
-/// reported rather than the config, per gh#513.
+/// reported in place of the config ([`preflight_specs`]).
 pub fn print_preflight(
     out: &crate::out::Out,
     config: &FitRunConfig,
@@ -1226,13 +1218,14 @@ pub fn print_preflight(
             n_auto, specs.len()), Style::Warn)));
     }
 
-    // Cooling schedule preview — uses the SAME per-iteration multiplier the run
-    // applies (`cooling_multiplier_at_iter`), so preview and actual can't drift.
+    // Cooling schedule preview: it calls the per-iteration multiplier the run
+    // applies (`CoolingSchedule::multiplier_at_iter`), so the preview and the
+    // run agree.
     let schedule = config.if2_config.cooling;
     let (frac, target_iters) = (schedule.fraction, schedule.target_iters);
     let iters = config.if2_config.n_iterations;
     // IF2 perturbs and cools once per assimilation event — a union index where
-    // some stream holds a value (D72) — not once per stop of the union axis,
+    // some stream holds a value — not once per stop of the union axis,
     // which also holds `NA` rows and declared period starts. Count them the
     // way the run does, from the same bind. A bind that fails here already
     // failed when `config.observations` was built, so it cannot be reached;
@@ -1271,9 +1264,9 @@ pub fn print_preflight(
 ///
 /// The compiler always records a kind (`ast.ml` makes it mandatory), so only
 /// hand-built IR, or IR written before the field existed, has none. Its
-/// support is then unknown: the search used to default to `[0, ∞)` while the
-/// partition record called its support `(−∞, ∞)`. A parameter without a kind
-/// is therefore refused rather than given either guess.
+/// support is then unknown, and a guess (`[0, ∞)` or `(−∞, ∞)`) would choose
+/// a search box and transform the model never declared, so the parameter is
+/// refused.
 pub fn estimated_kind(ir_param: &ir::parameter::Parameter) -> Result<ir::parameter::ParamKind, String> {
     ir_param.param_kind.ok_or_else(|| format!(
         "estimate.{name}: the model IR records no kind for `{name}` (rate, probability, \
@@ -1306,7 +1299,7 @@ pub fn default_search_box(
 /// The transform for an estimated parameter: the map onto its effective
 /// domain `(lower, upper)` — the search box [`resolve_search_box`] gives,
 /// which lies within the support — chosen by which ends are finite
-/// ([`Transform::for_domain`], support-keyed transforms proposal §4.1):
+/// ([`Transform::for_domain`]):
 ///
 /// | ends             | kind                                  | map            |
 /// | ---------------- | ------------------------------------- | -------------- |
@@ -1363,8 +1356,9 @@ pub fn resolve_search_box(
     // `resolved_bounds`: the loosen check is about the range a model
     // author wrote down ("widen the model bounds" is its remedy), so a
     // kind's implicit range must not silently constrain an explicit
-    // fit.toml box. The kind is consulted only where nothing is declared
-    // anywhere (gh#763). A parameter with no kind is refused first.
+    // fit.toml box. The kind's support bounds a fit.toml box only where the
+    // model declares nothing, and is the box only where nothing is declared
+    // anywhere. A parameter with no kind is refused first.
     let kind = estimated_kind(ir_param)?;
     match (fit_bounds, ir_param.bounds()) {
         (Some((flo, fhi)), Some((mlo, mhi))) => {
@@ -1381,10 +1375,10 @@ pub fn resolve_search_box(
         }
         // Nothing declared: the fit box may narrow the kind's support but not
         // leave it. A box past it is not kept by the kind's transform, and a
-        // prior on that support is then read on another coordinate (a
-        // log_normal `rate` boxed to [-1, 1] got the scaled logit, whose z the
-        // prior read as ln θ: posterior mean 0.080 where the truncated law has
-        // 0.398).
+        // prior on that support is then read on another coordinate: a
+        // log_normal `rate` boxed to [-1, 1] would get the scaled logit, whose
+        // z the prior would read as ln θ, so the posterior would not be the
+        // truncated prior's.
         (Some((flo, fhi)), None) => {
             if let Some(((slo, shi), shown)) = kind_support(kind) {
                 if flo < slo || fhi > shi {
@@ -1399,9 +1393,8 @@ pub fn resolve_search_box(
             Ok((flo, fhi))
         }
         (None, Some(b)) => Ok(b),
-        // Nothing declared anywhere: the kind's own support (gh#763 —
-        // `probability` is `[0, 1]`, `real`/`instant` the whole line), else
-        // `[0, ∞)`.
+        // Nothing declared anywhere: the kind's own box
+        // ([`default_search_box`]).
         (None, None) => Ok(default_search_box(ir_param, kind)),
     }
 }
@@ -1419,21 +1412,19 @@ pub fn resolve_search_box(
 /// (`fit::steps`), not the parameter's.
 pub struct ParamSpec {
     pub name: String,
-    /// Caller-supplied bounds override (typically from fit.toml's
-    /// `[estimate].bounds`). When `Some`, replaces the model-declared
-    /// `ir_param.bounds` for both the `EstimatedParam.{lower, upper}`
-    /// fields AND the `Transform::{Log, Logit}.{lo, hi}` clamp ranges,
-    /// so IF2's bound enforcement and the init samplers (LHS, uniform)
-    /// honour the user's tightening. Must lie within `ir_param.bounds`
-    /// when those are present (a fit cannot loosen physical bounds).
-    /// `None` = use model bounds verbatim (the profile / pfilter
-    /// pattern, where no fit.toml is involved).
+    /// Caller-supplied bounds (typically fit.toml's `[estimate].bounds`).
+    /// When `Some`, they replace the model-declared `ir_param.bounds` as the
+    /// domain the parameter's transform maps onto, so IF2 and the start
+    /// samplers stay within the user's tightening. They must lie within
+    /// `ir_param.bounds` when those are present (a fit cannot loosen the
+    /// model's bounds). `None` uses the model's box
+    /// ([`resolve_search_box`]).
     pub bounds: Option<(f64, f64)>,
 }
 
 /// Whether IF2's estimate `v` of `spec` is near an end of its domain, and
 /// which: within [`NEAR_BOUND_FRACTION`] of the width from either end of a
-/// box finite at both ends (proposal D10). A domain with an infinite end has
+/// box finite at both ends. A domain with an infinite end has
 /// no width and gets no report: telling a maximum at its bound from a small
 /// interior one needs the likelihood near the bound, a separate design.
 pub fn near_a_bound(spec: &EstimatedParam, v: f64) -> Option<(f64, &'static str)> {
@@ -1449,8 +1440,9 @@ pub fn near_a_bound(spec: &EstimatedParam, v: f64) -> Option<(f64, &'static str)
 
 /// The best log-likelihood of the chains' starts, by one particle-filter pass
 /// each at the clean-evaluation particle count (−∞ when none is finite or the
-/// filter fails). Used only after every chain's final estimate scored −∞, to
-/// tell a start the data rule out from a swarm the perturbations moved there.
+/// filter fails, a structural error included). Used only after every chain's
+/// final estimate scored −∞, to tell a fit whose starts can be evaluated
+/// from one whose starts cannot.
 fn best_start_loglik(config: &FitRunConfig, per_chain: Option<&[Vec<EstimatedParam>]>) -> f64 {
     let starts: Vec<&[EstimatedParam]> = match per_chain {
         Some(pc) if !pc.is_empty() => pc.iter().map(|c| c.as_slice()).collect(),
@@ -1467,7 +1459,7 @@ fn best_start_loglik(config: &FitRunConfig, per_chain: Option<&[Vec<EstimatedPar
 }
 
 /// The fraction of a finite box's width from either end within which IF2's
-/// estimate is reported as near the bound (proposal D10).
+/// estimate is reported as near the bound.
 const NEAR_BOUND_FRACTION: f64 = 0.01;
 
 /// One estimated parameter's IF2 step as `profile` takes it, from `--rw-sd`
@@ -1553,14 +1545,12 @@ pub fn build_if2_params_from_specs(
 
         // Resolve bounds: caller-supplied (fit.toml [estimate].bounds)
         // wins over model-declared ir_param.bounds, and a fit may not
-        // loosen the model's range. This propagates through
-        // `EstimatedParam.{lower, upper}` (used by LHS / uniform-random
-        // init samplers) AND through the `Transform::{Log, Logit}` clamp
-        // bounds (used by IF2 to keep particles in the search box).
+        // loosen the model's range.
         let (lo, hi) = resolve_search_box(&spec.name, spec.bounds, ir_param)?;
 
-        // Transform: from the kind, built with the resolved (lo, hi) so the
-        // clamp bounds match the search box.
+        // The transform maps onto the resolved (lo, hi), so
+        // `EstimatedParam::bounds()`, which the start samplers read, and the
+        // domain IF2 keeps particles inside are the search box.
         let transform = derive_transform_with_bounds(estimated_kind(ir_param)?, (lo, hi))
             .map_err(|e| format!("estimate.{}: {e}", spec.name))?;
 
@@ -1623,12 +1613,12 @@ pub(crate) fn load_observations(
     opts: &crate::caltime_load::TimeOpts,
 ) -> Result<Vec<super::observed_rows::ObservedRow>, String> {
     let mut rows = super::observed_rows::observed_rows(path, obs_model, siblings, opts)?;
-    // A HOLE whose declared period opens before the run carries nothing the
+    // A hole whose declared period opens before the run carries nothing the
     // run could have said anything about — no value to score, and a reset at
-    // a time the run never reaches — so it is dropped rather than refused
-    // (gh#833). The shape arises naturally: a wide synthetic file carries an
+    // a time the run never reaches — so it is dropped rather than refused.
+    // The shape arises naturally: a wide synthetic file carries an
     // `NA` for an incidence stream at the run's start, where its instant
-    // siblings have a row. A row WITH a value there stays, for
+    // siblings have a row. A row with a value there stays, for
     // `stream_times_of_rows` to refuse: that is data the run cannot score.
     // Only a uniform form is judged here; a row with a per-row window is
     // judged with the stream's other periods.
@@ -1648,10 +1638,9 @@ pub(crate) fn load_observations(
 
 /// The columns an [`ObsStream`] holds, from [`load_observations`]'s rows: a
 /// dense placeholder view of `Observation`s at each row's label (a hole shows
-/// as value 0) for the diagnostics and time-axis callers, where a hole's value
-/// is not load-bearing; the authoritative cells (`None` a hole), which are
-/// threaded into the obs model so the hole-correct scoring seam handles
-/// missing values; and the auxiliary values. The placeholder view is never
+/// as value 0) for the diagnostics and time-axis callers, which do not read a
+/// hole's value; the cells the observation model scores (`None` a hole, which
+/// it skips); and the auxiliary values. The placeholder view is never
 /// scored.
 pub(crate) fn observation_columns(
     rows: &[super::observed_rows::ObservedRow],
@@ -1673,22 +1662,21 @@ pub(crate) fn observation_columns(
 
 /// Convert a resolved data-binding list (`resolve_data_specs` for the CLI
 /// `--data NAME=PATH` form, or `load_data_observations_from_fit_toml` for the
-/// fit-toml `[data.observations]` form) into the by-SOURCE `effective` map that
+/// fit-toml `[data.observations]` form) into the by-source `effective` map that
 /// [`resolve_and_load_obs_streams`] consumes.
 ///
-/// This is the boundary adapter between the CLI/toml key spaces and the seam.
 /// Each binding key is resolved to a stream `source`: a key equal to a stream's
 /// `source` (the fit-toml family-root / `[data.observations]` form) is used
-/// directly; a key equal to a leaf NAME (the CLI form, where `resolve_data_specs`
+/// directly; a key equal to a leaf name (the CLI form, where `resolve_data_specs`
 /// has already expanded a family root to its leaf names) resolves to that leaf's
 /// source. Because a stratified family's leaves share one source, several leaf
-/// bindings to the same file dedup to one `(source → path)` entry, so the seam
+/// bindings to the same file dedup to one `(source → path)` entry, so the loader
 /// binds every leaf of the source from that one long-form file.
 ///
 /// Errors:
 /// - a key matching neither a source nor a leaf name (a typo, not a silent
 ///   no-op);
-/// - the same source bound to two DIFFERENT files (the seam loads one file per
+/// - the same source bound to two different files (the loader reads one file per
 ///   source — a stratified family shares one long-form file; split files across
 ///   one source cannot be honoured).
 pub(crate) fn data_bindings_to_effective(
@@ -1698,10 +1686,9 @@ pub(crate) fn data_bindings_to_effective(
     let mut effective: indexmap::IndexMap<String, String> = indexmap::IndexMap::new();
     for (key, path) in bindings {
         let path_str = path.to_string_lossy().into_owned();
-        // Match by SOURCE first, then by leaf NAME — the same precedence
-        // `profile`'s prior fan-out used (`k == o.source || k == o.name`). Both
-        // realistic forms (a source family root, a CLI-expanded leaf name)
-        // resolve to the same source regardless of precedence.
+        // Match by source first, then by leaf name. Both realistic forms (a
+        // source family root, a CLI-expanded leaf name) resolve to the same
+        // source whichever is tried first.
         let source = model.observations.iter()
             .find(|o| &o.source == key)
             .or_else(|| model.observations.iter().find(|o| &o.name == key))
@@ -1732,10 +1719,10 @@ pub(crate) fn data_bindings_to_effective(
     Ok(effective)
 }
 
-/// Resolve the DATA-bound observation streams (BY SOURCE) and load each one's
+/// Resolve the data-bound observation streams (by source) and load each one's
 /// per-observation values + aux, returning one [`ObsStream`] per bound leaf.
 ///
-/// `effective` maps observation SOURCE → data-file path — the `[data]`
+/// `effective` maps observation source → data-file path — the `[data]`
 /// resolution the caller has already done
 /// ([`super::stream_bindings::StreamBindings::training_by_source`] for a fit
 /// config, or `data_bindings_to_effective` for the CLI `--data` form). This function:
@@ -1749,10 +1736,10 @@ pub(crate) fn data_bindings_to_effective(
 ///   holes + aux), resolves its projection, and runs the per-stream
 ///   origin / first-window guards.
 ///
-/// This is the single seam that fit run, pfilter, and profile route through, so
-/// the resolve + slice + aux behaviour cannot be live in one command and
-/// silently absent in another. The holdout declaration is NOT applied here —
-/// it is fit-specific and stays in `FitRunConfig::build`.
+/// `fit run`, `pfilter`, `profile` and `fit predict` all load their streams
+/// through this function, so the resolve, slice and aux behaviour is the same
+/// in each. The holdout declaration is not applied here: it is fit-specific
+/// and applied by the callers that fit ([`apply_holdout_declaration`]).
 pub(crate) fn resolve_and_load_obs_streams(
     model: &ir::Model,
     compiled: &CompiledModel,
@@ -1787,12 +1774,10 @@ pub(crate) fn resolve_and_load_obs_streams(
             &obs_model.projection, compiled, &stream_name,
         )?;
 
-        // F4: reject an observation strictly before the model origin. The
+        // Reject an observation strictly before the model origin. The
         // integrator never propagates a particle to a time it has already
         // passed, so the window yields zero substeps yet the obs is still
-        // scored — a silent wrong answer. Hard error at load. gh#174: reject a
-        // positive incidence observation at the model origin (zero-width first
-        // window → -Inf masquerading as filter degeneracy).
+        // scored — a silent wrong answer. Hard error at load.
         // The decision reads what each row measures: an instant here, and a
         // period's start in `stream_times_of_rows`, which refuses a period
         // opening before the run in those terms. A row AT the origin is a
@@ -1836,7 +1821,7 @@ pub(crate) fn resolve_and_load_obs_streams(
 /// hole's period still resets its stream's running total. The first such row
 /// is named with the two grid times either side of its boundary. A method
 /// that steps exactly to any boundary is not checked: its schedule lands on
-/// every one (`docs/camdl-run-spec.md` §6.5, D43).
+/// every one (`docs/camdl-run-spec.md` §6.5).
 ///
 /// [`PeriodBoundaries::OnGrid`]: crate::fit::methods::PeriodBoundaries::OnGrid
 pub(crate) fn refuse_periods_off_the_grid(
@@ -1882,26 +1867,26 @@ pub(crate) fn refuse_periods_off_the_grid(
 }
 
 /// Map loaded [`ObsStream`]s to the [`StreamSpec`]s that
-/// [`sim::inference::BoundObs::bind`] consumes. Single source of the
-/// `ObsStream -> StreamSpec` mapping for every consumer (fit run's
-/// `build_obs_model`, and — once routed — pfilter/profile).
+/// [`sim::inference::BoundObs::bind`] consumes. `fit run`'s
+/// `build_obs_model`, `pfilter`, `profile` and the forecast and predict
+/// paths all build their specs here.
 ///
-/// Multi-cadence (§3.3): each stream is fed its OWN schedule (`s.data`'s times),
-/// NOT the union; `bind` re-merges to the union and records per-stream
-/// `at_union` membership. `s.cells` is already this stream's own cells
-/// (`cells.len() == this stream's obs_times.len()`).
+/// Each stream is given its own schedule (`s.times`), not the union; `bind`
+/// merges the streams onto the union axis and records each stream's
+/// `at_union` membership. `s.cells` holds this stream's own cells, one per
+/// row.
 pub(crate) fn stream_specs_from_obs_streams(
     streams: &[ObsStream],
 ) -> Vec<sim::inference::multi_stream_obs::StreamSpec> {
     streams.iter()
         .map(|s| sim::inference::multi_stream_obs::StreamSpec {
             // What this stream's rows cover, as the loader built it from the
-            // model's declaration — NOT re-derived from `s.data`'s times, which
-            // would silently reinstate the row-spacing inference this replaces.
+            // model's declaration. Deriving periods from the spacing of
+            // `s.data`'s times would guess at what the declaration states.
             times: s.times.clone(),
             projection: s.projection.clone(),
             ir_model: s.obs_model_ir.clone(),
-            // Authoritative per-grid-time cells (holes = `None`). A hole
+            // The per-row cells the likelihood scores (holes = `None`). A hole
             // contributes no likelihood term but its obs time stays in the grid,
             // so the per-obs-index incidence reset still fires at it.
             observations: s.cells.clone(),
@@ -1911,11 +1896,11 @@ pub(crate) fn stream_specs_from_obs_streams(
 }
 
 /// Decide the fit's training partition from its holdout declaration, apply it
-/// to the loaded training streams, and say what it decided (D38;
-/// `docs/engineering/forecasting.md` §3.3).
+/// to the loaded training streams, and say what it decided
+/// (`docs/engineering/forecasting.md` §3.3).
 ///
 /// - `holdout_after = τ` (bare model time, a date, or `first_obs`/`last_obs`
-///   ± N unit through the shared gh#626 grammar; the anchors resolve over the
+///   ± N unit through the shared time grammar, [`parse_time_spec`]; the anchors resolve over the
 ///   full files, [`resolve_holdout_cutoff`]): a row trains if the end of what
 ///   it measures is at or before τ. Every stream must keep a training row and
 ///   some row must be held out; both are hard errors otherwise.
@@ -2019,8 +2004,8 @@ pub(crate) fn partition_error(e: PartitionError, cutoff: Option<(&str, f64)>) ->
 /// strictly after the training extent, the latest end among the training rows
 /// of *every* bound stream, whether or not it has a holdout file — otherwise
 /// a stream with no holdout file that trained past another stream's held-out
-/// rows would have those rows scored as held out. Tail-only, v1. Returns the
-/// number of held-out rows the files hold.
+/// rows would have those rows scored as held out. Only a held-out tail is
+/// accepted. Returns the number of held-out rows the files hold.
 pub(crate) fn check_holdout_files(
     partition: &TrainingPartition,
     rows: &BTreeMap<String, Vec<ObservedRow>>,
@@ -2077,7 +2062,7 @@ pub(crate) fn check_holdout_files(
 }
 
 /// The `holdout_after` cutoff: the model time `spec` names, with the anchors
-/// `first_obs` and `last_obs` resolved over `rows`, the full files (D40): the
+/// `first_obs` and `last_obs` resolved over `rows`, the full files: the
 /// earliest start and the latest end of an observed row across every bound
 /// stream, rows whose value is `NA` counting toward neither. Whether the
 /// cutoff leaves a training row in every stream and some row held out is the
@@ -2208,36 +2193,36 @@ pub(crate) const TIME_TIE_EPS: f64 = 1e-9;
 
 /// The index of the first observation a trace scored past `score_from` scores:
 /// the number of `obs_times` at or before it, observation-time ties resolved by
-/// [`TIME_TIE_EPS`]. The one rule behind `camdl pfilter --score-from` and the
-/// ODE trace `compare` derives (gh#312), so the two windows cannot differ.
+/// [`TIME_TIE_EPS`]. Both `camdl pfilter --score-from` and the ODE trace
+/// `compare` derives use this rule, so the two windows agree.
 pub(crate) fn first_scored_index(obs_times: &[f64], score_from: f64) -> usize {
     obs_times.iter().filter(|&&t| t <= score_from + TIME_TIE_EPS).count()
 }
 
-/// An observation anchor in a time spec (gh#626): `first_obs` / `last_obs`.
-/// Which observation(s) it folds over is the CALLER's semantics — the union
+/// An observation anchor in a time spec: `first_obs` / `last_obs`.
+/// Which observation(s) it folds over is the caller's choice: the union
 /// of all bound streams for `simulate --to` and `holdout_after`.
 ///
-/// This is the IR's anchor type, not a CLI-local copy (gh#616): the DSL spells
-/// the same two anchors in `simulate { to }` / `breakpoints` / `value_at`, and
-/// a second enum would be a fork the two sides drift across.
+/// This is the IR's anchor type, not a CLI-local copy: the DSL spells the
+/// same two anchors in `simulate { to }` / `breakpoints` / `value_at`, and
+/// one type keeps the two spellings from diverging.
 pub(crate) use ir::anchor::ObsAnchor;
 
-/// A parsed, data-free time spec (gh#626): either an absolute model time
+/// A parsed, data-free time spec: either an absolute model time
 /// (number or date, resolved at parse) or an observation anchor plus a signed
 /// offset already converted to model time units. Parsing needs no data, so a
 /// caller can decide whether to load observations before resolving.
 ///
 /// The anchored arm carries the IR's [`ir::anchor::AnchoredTime`], so a CLI
 /// `--to "last_obs + 8 weeks"` and a model's `to = last_obs + 8 'weeks` are the
-/// SAME value once parsed, and resolve through the same `AnchoredTime::resolve`.
+/// same value once parsed, and resolve through the same `AnchoredTime::resolve`.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum TimeSpec {
     Absolute(f64),
     Anchored(ir::anchor::AnchoredTime),
 }
 
-/// Parse the shared obs-anchored time grammar (gh#626):
+/// Parse the shared obs-anchored time grammar:
 ///
 /// ```text
 /// SPEC   := NUMBER | date("YYYY-MM-DD") | YYYY-MM-DD
@@ -2319,8 +2304,8 @@ pub(crate) fn parse_time_spec(
         // Under a calendar origin a month or year from an anchor is a calendar
         // step from a date known only when the model runs, which the DSL
         // refuses (E321, the one-step calendar rule); the same spelling must
-        // not mean the average span here (decision F of
-        // docs/dev/proposals/2026-11-16-calendar-durations-by-position.md).
+        // not mean the average span here
+        // (docs/dev/proposals/2026-11-16-calendar-durations-by-position.md).
         if origin.is_some() && is_calendar_unit(&unit) {
             let sign_str = if sign > 0.0 { "+" } else { "-" };
             return Err(calendar_offset_refusal(
@@ -2366,9 +2351,6 @@ pub(crate) fn parse_time_spec(
              origin '{origin}' (time_unit = {time_unit}): {e:?}"))
 }
 
-/// Normalize a user-written duration unit token to the canonical
-/// [`ir::caltime::days_per_unit`] spelling, accepting common singular/plural
-/// abbreviations so `"1 week"` and `"7 days"` both work.
 /// A month or year: a calendar unit, whose length depends on the date it is
 /// counted from.
 pub(crate) fn is_calendar_unit(canonical: &str) -> bool {
@@ -2376,8 +2358,8 @@ pub(crate) fn is_calendar_unit(canonical: &str) -> bool {
 }
 
 /// The refusal of a month or year counted from a date known only when the
-/// model runs, under a calendar origin (decision F of
-/// docs/dev/proposals/2026-11-16-calendar-durations-by-position.md). The DSL
+/// model runs, under a calendar origin
+/// (docs/dev/proposals/2026-11-16-calendar-durations-by-position.md). The DSL
 /// refuses `last_obs + 6 'months` (E321, the one-step calendar rule) with the
 /// same hint, so one spelling cannot mean the average span on the command line
 /// and a refusal in the model. [subject] opens the message (`--to =
@@ -2404,6 +2386,9 @@ pub(crate) fn calendar_offset_refusal(
          known when the model compiles. State the offset {fix}.")
 }
 
+/// Normalize a user-written duration unit token to the canonical
+/// [`ir::caltime::days_per_unit`] spelling, accepting common singular/plural
+/// abbreviations so `"1 week"` and `"7 days"` both work.
 pub(crate) fn canonical_duration_unit(tok: &str) -> String {
     match tok.trim().to_lowercase().as_str() {
         "day" | "days" | "d" => "days",
@@ -2415,7 +2400,8 @@ pub(crate) fn canonical_duration_unit(tok: &str) -> String {
     .to_string()
 }
 
-/// Run one IF2 chain (called from thread::scope).
+/// Run one IF2 chain, on one worker of the chain fan-out
+/// ([`run_chains_with_per_chain_params`]).
 fn run_one_chain(
     chain_id: usize,
     config: &FitRunConfig,
@@ -2423,7 +2409,7 @@ fn run_one_chain(
     task: Option<&crate::out::progress::Task>,
     files: Option<&dyn super::output::RunWriter>,
     // The method's liveness/progress heartbeat, owned by the runner
-    // (`fit::method_heartbeat`). Its step is one IF2 cooling iteration (gh#900).
+    // (`fit::method_heartbeat`). Its step is one IF2 cooling iteration.
     heartbeat: &io::HeartbeatGuard,
 ) -> Result<IF2Result, sim::error::SimError> {
     let chain_seed = crate::util::derive_chain_seed(config.seed, chain_id);
@@ -2436,8 +2422,8 @@ fn run_one_chain(
 
     // Streaming trace writer (opt-in via `files`). Each chain writes
     // its own `chain_N/parameter_traces.tsv` from inside the IF2
-    // progress callback, one row per iteration. Users can `tail -f`
-    // during a long scout run to watch parameters move in real time.
+    // progress callback, one row per iteration, so a user can `tail -f` it
+    // during a long run to watch parameters move.
     // The post-hoc `write_chain_outputs` overwrites this file with the
     // same column schema after the clean-PF re-eval populates
     // `IF2IterResult.loglik`; until then the `loglik` column is `NA`
@@ -2469,10 +2455,10 @@ fn run_one_chain(
             t.set(crate::out::progress::ll_kind(loglik, crate::fit::loglik::LoglikType::If2));
             t.inc(1);
         }
-        // gh#900: and to the run's heartbeat, whose step is one cooling
-        // iteration. A relaxed `fetch_max` on a shared atomic — no I/O on the
-        // iteration path, monotonic across the parallel chains, and it
-        // consumes no RNG, so it cannot touch a fit number.
+        // And to the run's heartbeat, whose step is one cooling iteration.
+        // A relaxed `fetch_max` on a shared atomic: no I/O on the iteration
+        // path, monotonic across the parallel chains, and it consumes no
+        // RNG, so it cannot change a fit's numbers.
         heartbeat.bump(iter as u64);
         // Stream one row per iteration. `loglik` column is `NA` until
         // the post-hoc clean-PF re-eval; `if2_perturbed_loglik` is the
@@ -2484,7 +2470,7 @@ fn run_one_chain(
                 let _ = write!(w, "{}\tNA\t{:.2}", iter, loglik);
                 for spec in if2_params {
                     let v = param_means.get(spec.index).copied().unwrap_or(f64::NAN);
-                    let _ = write!(w, "\t{}", v); // round-trippable; gh#266
+                    let _ = write!(w, "\t{}", v); // `{}` round-trips the f64
                 }
                 let _ = writeln!(w);
                 if iter.is_multiple_of(10) || iter + 1 == n_iter { let _ = w.flush(); }
@@ -2530,7 +2516,8 @@ fn run_one_chain(
     Ok(result)
 }
 
-/// Run N chains with optional per-chain EstimatedParam overrides (for scout random starts).
+/// Run the IF2 chains, each from its own start when `per_chain_params` gives
+/// one, then re-score each chain's final estimate and choose the winner.
 pub fn run_chains_with_per_chain_params(
     out: &crate::out::Out,
     config: &FitRunConfig,
@@ -2543,10 +2530,10 @@ pub fn run_chains_with_per_chain_params(
         config.n_chains, config.if2_config.n_particles, config.if2_config.n_iterations,
         config.if2_config.cooling.fraction, config.if2_config.dt));
 
-    // GH #14: one `Reporter` hands out a per-chain `Task` rendered as a
+    // One `Reporter` hands out a per-chain `Task` rendered as a
     // coordinated stack. The Reporter honors --progress (Pretty=bars,
     // Plain=throttled `chain N pos/len ll=…` log lines, None=silent), so the
-    // callback no longer branches on mode.
+    // callback does not branch on mode.
     let reporter = crate::out::progress::Reporter::new();
     let bars: Vec<crate::out::progress::Task> = (0..config.n_chains)
         .map(|chain_id| reporter.task(
@@ -2559,7 +2546,7 @@ pub fn run_chains_with_per_chain_params(
     print_preflight(out, config, per_chain_params, collector);
 
     // At most one chain per worker, so a started chain is never displaced by
-    // another (gh#821, `chain_fanout`).
+    // another (`chain_fanout`).
     let outcomes: Vec<Result<(usize, IF2Result), (usize, String)>> =
         super::chain_fanout::run_chains(config.n_chains, |chain_id| {
             let per_chain = per_chain_params.map(|pcp| &pcp[chain_id][..]);
@@ -2567,20 +2554,17 @@ pub fn run_chains_with_per_chain_params(
                 chain_id, config, per_chain, Some(&bars[chain_id]), files, heartbeat,
             ) {
                 Ok(result) => Ok((chain_id, result)),
-                // gh#110 (IF2 follow-up): a chain whose IF2 search wandered
-                // into the PF-degenerate region is skipped with a BadInit
-                // diagnostic and omitted from downstream R̂/agreement/winner
-                // aggregation; the surviving chains continue. Mirrors PMMH's
-                // skip-and-continue (`pmmh.rs`) so one bad chain can't kill an
-                // otherwise-healthy multi-chain fit. The loud diagnostic
-                // (collector + stderr) keeps the skip visible — never silent.
+                // A chain whose filter degenerated during the IF2 search is
+                // skipped with a BadInit diagnostic and omitted from the
+                // agreement and winner computations; the other chains
+                // continue, as PMMH's do (`pmmh.rs`), so one chain's
+                // degeneracy does not end a multi-chain fit. The diagnostic
+                // goes to the collector and to stderr.
                 Err(e @ sim::error::SimError::PFDegenerate { .. }) => {
-                    // A statistically-degenerate chain (ESS collapse / all
-                    // particles dead) is skipped with a BadInit diagnostic; the
-                    // surviving chains continue. (A deterministic compute-budget
-                    // bail, PFIterationBudget, is fatal — it falls through to the
-                    // structural `Err(other)` arm below, since it trips
-                    // identically for every chain.)
+                    // ESS collapse or every particle dead. The compute-budget
+                    // error, PFIterationBudget, is not caught here: it falls
+                    // through to the `Err(other)` arm below and ends the fit,
+                    // since the same count trips it for every chain.
                     let (reason, label) = match &e {
                         // Not its `elapsed_s`: the reason lands in `chain_starts.tsv` and
                         // `diagnostics.json`, whose bytes are the result, not the execution.
@@ -2589,18 +2573,12 @@ pub fn run_chains_with_per_chain_params(
                              "PF degenerate"),
                         _ => unreachable!(),
                     };
-                    // gh#513: report the start THIS chain ran from, not the
-                    // configured one. `per_chain` is the same slice
-                    // `run_one_chain` resolved with above, and `.initial` is
-                    // what `if2.rs` seeds each estimated slot from — so this is
-                    // the value that actually produced the degeneracy.
-                    //
-                    // Reading `config.base_params[spec.index]` here made the
-                    // diagnostic contradict its own advice: under any dispersing
-                    // `init` mode it printed the declared start, then told the
-                    // reader to consult `chain_starts.tsv`, which disagreed. The
-                    // one place a user looks to find out why a chain died is the
-                    // worst place to name a value no chain used.
+                    // Report the start this chain ran from, not the configured
+                    // one. `per_chain` is the same slice `run_one_chain`
+                    // resolved with above, and `.initial` is what `if2.rs`
+                    // seeds each estimated slot from. Under a dispersing starts
+                    // rule `config.base_params` holds a value no chain used,
+                    // and would disagree with `chain_starts.tsv`.
                     let init_specs = per_chain.unwrap_or(&config.estimated_params);
                     let params: std::collections::BTreeMap<String, f64> =
                         init_specs.iter()
@@ -2612,7 +2590,7 @@ pub fn run_chains_with_per_chain_params(
                     // `StreamAttempt` to carry.
                     collector.push(DiagnosticKind::BadInit {
                         // The chain's number, as the stderr line below and
-                        // every other artifact name it (gh#990).
+                        // every other artifact name it.
                         chain_id, params, reason: reason.clone(),
                         attempts: Vec::new(),
                     });
@@ -2643,17 +2621,14 @@ pub fn run_chains_with_per_chain_params(
     // per-chain summary is the `best chain: …` report below.
     for t in bars { t.finish(); }
 
-    // gh#110 (IF2 follow-up): if EVERY chain degenerated there is no
-    // inference to report. Fail with an actionable message rather than
-    // letting a later reader trip over an empty result set.
+    // If every chain degenerated there is no inference to report. Fail with
+    // an actionable message rather than letting a later reader trip over an
+    // empty result set.
     if results.is_empty() {
-        // gh#885: the reason and the remedies come from the one string the
-        // other two all-chains-refused errors also carry (pgas's start
-        // refusal, pmmh's init-eval refusal). The advice here used to end
-        // "tighten parameter bounds" with no reason attached, which reads as
-        // though the bounds were the lever; they are, but only in the
-        // direction the shared sentence names, and the cause is the start the
-        // filter cannot score.
+        // The reason and the remedies are `UNSCOREABLE_START_ADVICE`, which
+        // PGAS's and PMMH's all-chains-refused errors also carry. It names the
+        // cause, a start the filter cannot score, and says that widening the
+        // bounds makes the refusal more likely.
         super::abandon_method(
             out,
             format!(
@@ -2665,8 +2640,9 @@ pub fn run_chains_with_per_chain_params(
         );
     }
 
-    // Evaluate true (unperturbed) loglik at selected iterations for ALL chains.
-    // Every 10 iterations, run a clean PF at the filter mean params.
+    // Evaluate the unperturbed loglik at selected iterations of every chain:
+    // every `eval_interval` iterations and the last, a filter run at the
+    // iteration's parameter means.
     let eval_interval = 10;
     let mut results = results;
     {
@@ -2677,9 +2653,9 @@ pub fn run_chains_with_per_chain_params(
         for (chain_id, result) in results.iter_mut() {
             for it in &mut result.iterations {
                 if it.iteration % eval_interval == 0 || it.iteration == config.if2_config.n_iterations - 1 {
-                    // gh#224: a ruled-out θ scores −∞; a structural error
-                    // (model/config can't run) aborts the clean-eval rather
-                    // than silently reporting a degenerate true-loglik.
+                    // A failed evaluation scores −∞ (`ruled_out_or_surface`);
+                    // a structural error ends the method rather than being
+                    // reported as a −∞ log-likelihood.
                     it.loglik = run_quick_pfilter(
                         config, &it.param_means,
                         n_eval_particles,
@@ -2702,14 +2678,12 @@ pub fn run_chains_with_per_chain_params(
     // trajectories — independent of clean-eval scoring.
     let chain_agreement = compute_chain_agreement(&results, &config.estimated_params, config.if2_config.n_iterations);
 
-    // Step 6 (proposal §Proposal 1): clean-eval re-scoring at high
-    // particle count and M replicates. The winner is the argmax over
-    // logmeanexp-combined logliks across chains' IF2 final-iteration
-    // means, matching pomp's coef(mif2_out) + pfilter convention.
-    // Replaces the prior `argmax over result.final_loglik`, which was
-    // driven by 500-particle in-run PF noise and exhibited a ~40-nat
-    // extraction bias on production runs. The in-run trace above is
-    // preserved for diagnostics (Unit B territory).
+    // Clean-evaluation re-scoring at a high particle count and M
+    // replicates. The winner is the argmax over the combined logliks of the
+    // chains' IF2 final-iteration means, matching pomp's coef(mif2_out) +
+    // pfilter convention. Choosing by `result.final_loglik` would take the
+    // maximum over low-particle filter estimates, whose noise biases the
+    // maximum upward. The in-run trace above is kept for diagnostics.
     out.say(format_args!("\nloglik-eval: re-scoring final-iter θ̂ ({} chains × {} replicates @ {} particles)...",
         results.len(), config.loglik_eval.n_replicates, config.loglik_eval.n_particles));
     let loglik_eval_outcome = loglik_eval::run_loglik_eval(
@@ -2720,18 +2694,19 @@ pub fn run_chains_with_per_chain_params(
     let (best_chain, best_loglik, best_se) =
         select_winner_summary(&loglik_eval_outcome);
 
-    // gh#226. Whole-fit backstop: the clean-eval winner across every
-    // surviving chain reached no finite log-likelihood. IF2 has no MH
-    // acceptance, so `best_loglik` non-finite is the whole signal — the
-    // reachable surface is uniformly `-inf` at every evaluated θ. Without
-    // this, the run selects a `-inf` "winner", writes a degenerate
-    // fit_state, and exits 0. Fires ONLY when NOT ONE chain is finite (a
-    // single finite chain makes the winner finite → no fire); the
-    // is_empty guard above already handles the all-PFDegenerate case.
+    // Whole-fit backstop: the clean-evaluation winner across every surviving
+    // chain has no finite log-likelihood, so every chain's final estimate
+    // either scored −∞ or failed to evaluate. IF2 has no MH acceptance, so
+    // `best_loglik` is the only signal of this. Without the check, the run
+    // selects a `-inf` "winner", writes a degenerate fit_state, and exits 0.
+    // It fires only when no chain is finite (a single finite chain makes the
+    // winner finite); the is_empty guard above handles the case where every
+    // chain degenerated.
     if sim::inference::no_finite_anchor(best_loglik) {
-        // The check above ran on each chain's FINAL estimate, after IF2's
+        // The check above ran on each chain's final estimate, after IF2's
         // perturbations. Score the starts too: a finite start means the
-        // perturbed swarm, not the start, is what the data rule out.
+        // starts can be evaluated and the perturbed swarm's estimates could
+        // not.
         let start_loglik = best_start_loglik(config, per_chain_params);
         if start_loglik.is_finite() {
             // The step in z each parameter took at its start.
@@ -2776,7 +2751,7 @@ pub fn run_chains_with_per_chain_params(
 
     // Report Â (chain agreement) with diagnostic warnings.
     //
-    // gh#45: filter NaN entries — these come from degenerate-W param
+    // Filter NaN entries: these come from degenerate-W param
     // chains (typically refine under cold cooling, where the
     // perturbation has cooled out and per-iteration filter means stop
     // moving). For those params the G-R formula has no diagnostic
@@ -2792,9 +2767,8 @@ pub fn run_chains_with_per_chain_params(
         let ll_spread = logliks.iter().cloned().fold(f64::NEG_INFINITY, f64::max)
             - logliks.iter().cloned().fold(f64::INFINITY, f64::min);
 
-        // Â = chain agreement (renamed from Rhat: this is not a
-        // posterior mixing statistic; it measures IF2 optimizer chain
-        // agreement). Suppress the leg entirely when every param's W
+        // Â = chain agreement: not a posterior mixing statistic, but the
+        // agreement of IF2 optimizer chains. Suppress the leg entirely when every param's W
         // collapsed; print per-param "unavailable" alongside finite
         // entries when only some collapsed. An unavailable Â is never a pass
         // (`gating::assess_if2`): the verdict is incomplete.
@@ -2804,10 +2778,9 @@ pub fn run_chains_with_per_chain_params(
                        convergence verdict is incomplete (not a pass).");
         } else {
             // Name the statistic and the threshold. Â is IF2 chain agreement,
-            // NOT a posterior R̂, and the band comes from the gate that will
-            // judge this method — a literal here diverged from `a_thresh` the
-            // moment the default moved to 1.01, so the same number printed ✓
-            // at the end of the method and ✗ in `fit summary`'s gate block.
+            // not a posterior R̂, and the band comes from the gate that will
+            // judge this method (`config.gate`), so the mark printed here
+            // agrees with `fit summary`'s gate block.
             out.say(format_args!("\nÂ (IF2 chain agreement), threshold {:.2}:",
                 config.gate.a_thresh));
             for spec in &config.estimated_params {
@@ -2831,7 +2804,7 @@ pub fn run_chains_with_per_chain_params(
         }
 
         // Diagnostics fire only when at least one finite Â value
-        // exists AND it crosses the threshold. NaN entries can't
+        // exists and it crosses the threshold. NaN entries can't
         // contribute (the compound gate's Δ_dB leg already covers
         // the all-suppressed case).
         if n_finite > 0 {
@@ -2852,13 +2825,12 @@ pub fn run_chains_with_per_chain_params(
         }
     }
 
-    // gh#audit-H4. LowESSAtMLE — wired from the clean-eval
-    // FilterStats already aggregated per chain. Threshold: ess_min < 5%
-    // of n_particles at the MLE θ̂. The MLE is exactly the regime
-    // where ESS *should* be highest; if it isn't, the filter is
-    // struggling at the point estimate and the loglik estimate has
-    // wide variance. ParamNearBound: any chain's clean-eval θ̂ within
-    // 1% of an estimated parameter's bounds (when bounds exist).
+    // LowESSAtMLE, from the clean-eval FilterStats already aggregated per
+    // chain. Threshold: ess_min < 5% of n_particles at the MLE θ̂. The MLE
+    // is the regime where ESS should be highest; if it isn't, the filter is
+    // struggling at the point estimate and the loglik estimate has wide
+    // variance. ParamNearBound: any chain's clean-eval θ̂ near an end of a
+    // box finite at both ends ([`near_a_bound`]).
     let n_eval_particles = config.loglik_eval.n_particles;
     let ess_threshold = 0.05 * n_eval_particles as f64;
     for chain in &loglik_eval_outcome.per_chain {
@@ -2892,9 +2864,9 @@ pub fn run_chains_with_per_chain_params(
 }
 
 impl ChainResults {
-    /// Per-chain clean-eval log-likelihoods in chain-id order. Used by
-    /// scout/refine/validate to populate `FitState.chain_eval_logliks`
-    /// for the compound convergence gate.
+    /// Per-chain clean-eval log-likelihoods in chain-id order. `fit/mod.rs`
+    /// writes them to `FitState.chain_eval_logliks` for the compound
+    /// convergence gate.
     pub fn chain_eval_logliks(&self) -> Vec<f64> {
         let mut v: Vec<(ChainIndex, f64)> = self.loglik_eval.per_chain.iter()
             .map(|s| (s.chain_id, s.loglik)).collect();
@@ -2906,8 +2878,7 @@ impl ChainResults {
     /// Reported rather than reconstructed from the position: IF2 drops
     /// PF-degenerate chains, so `per_chain` is a subset and its index is not
     /// a chain number. Written to `fit_state.toml` and printed by
-    /// `fit summary`, where each names a `chain_N/` directory (gh#912,
-    /// gh#972, gh#990).
+    /// `fit summary`, where each names a `chain_N/` directory.
     pub fn chain_eval_ids(&self) -> Vec<ChainIndex> {
         let mut v: Vec<ChainIndex> = self.loglik_eval.per_chain.iter()
             .map(|s| s.chain_id).collect();
@@ -2927,26 +2898,22 @@ impl ChainResults {
     /// Estimated-param θ̂ of the overall clean-eval winner. Indexed by
     /// `EstimatedParam::index`, parallel to `IF2Result.mle`.
     ///
-    /// **Use this — not `IF2Result.mle` of the winning chain — anywhere
-    /// the user-facing "MLE" parameters are needed** (e.g. building
-    /// `start_values` a later fit starts from, writing
-    /// `mle_params.toml`, status / summary tables). `IF2Result.mle` is
-    /// the IF2 chain's argmax over its own noisy `if2_perturbed_loglik`
-    /// — a separate, biased estimator. The clean-eval θ̂ is the
-    /// chain's IF2 final-iteration mean (Ionides et al. 2015's
-    /// theoretical estimator), unchanged by clean re-evaluation; what
-    /// the clean re-eval changes is the *loglik* attached to that θ̂,
-    /// and the cross-chain selection of which chain's θ̂ to report.
+    /// Use this anywhere the user-facing "MLE" parameters are needed (e.g.
+    /// building `start_values` a later fit starts from, writing
+    /// `mle_params.toml`, status / summary tables). The clean-eval θ̂ is
+    /// the chain's IF2 final-iteration mean (Ionides et al. 2015's
+    /// estimator), unchanged by clean re-evaluation; what the clean
+    /// re-evaluation decides is the *loglik* attached to that θ̂, and so
+    /// which chain's θ̂ is reported.
     pub fn winner_theta(&self) -> &[f64] {
         &self.loglik_eval.per_chain[self.loglik_eval.overall_winner_idx].theta
     }
 
 }
 
-/// Pure helper: extract the (chain_id, ll, se) summary from a
-/// `LoglikEvalOutcome`. Factored out so the wiring change in
-/// `run_chains_with_per_chain_params` is unit-testable without paying
-/// for a real IF2 + PF run. Tested in `tests::winner_summary_*`.
+/// The winner's `(chain_id, ll, se)` from a `LoglikEvalOutcome`. A separate
+/// function so the selection is testable without a real IF2 + PF run
+/// (`tests::winner_summary_*`).
 fn select_winner_summary(
     outcome: &loglik_eval::LoglikEvalOutcome,
 ) -> (ChainIndex, f64, f64) {
@@ -2955,13 +2922,10 @@ fn select_winner_summary(
 }
 
 /// Compute chain agreement (Â) across IF2 chains (last half of
-/// iterations). The underlying formula is Gelman-Rubin 1992 R̂; the
-/// renamed output label reflects that this is applied to IF2
-/// optimizer chains, not posterior samples. See
-/// docs/dev/proposals/2026-04-24-if2-scout-findings-remediation.md.
-///
-/// See [`gelman_rubin_1992`] for the split-chain / rank-norm
-/// caveat.
+/// iterations). The formula is Gelman and Rubin's (1992) R̂; it is
+/// labelled Â because it is applied to IF2 optimizer chains, not
+/// posterior samples. See
+/// docs/dev/proposals/archive/pre-alpha/2026-04-24-if2-scout-findings-remediation.md.
 pub fn compute_chain_agreement(
     results: &[(usize, IF2Result)],
     if2_params: &[EstimatedParam],
@@ -2970,13 +2934,9 @@ pub fn compute_chain_agreement(
     let n_chains = results.len();
     if n_chains < 2 { return HashMap::new(); }
 
-    // Im25 in 2026-04-19 inference review batch 3: use each chain's
-    // own last-half rather than `n_iterations` uniformly. Resumed
-    // chains have `iterations.len() > n_iterations`; the old formula
-    // was `skip(n_iterations − n_tail)` for all chains — so a
-    // resumed chain's "last half" started at an absolute iteration
-    // index that didn't correspond to the physical last half of its
-    // trace. Now each chain defines its own last-half window.
+    // Each chain's tail is taken from the end of its own trace. A resumed
+    // chain has `iterations.len() > n_iterations`, so a window placed by
+    // `n_iterations` alone would not be the last part of its trace.
     let mut agreement_map = HashMap::new();
 
     let chain_tail = |r: &IF2Result, spec: &EstimatedParam| -> Vec<f64> {
@@ -3011,7 +2971,7 @@ pub fn compute_chain_agreement(
             * min_tail / (n_chains - 1).max(1) as f64;
         let within = chain_vars.iter().sum::<f64>() / n_chains as f64;
 
-        // gh#45: under cold cooling (refine default cf=0.05) the
+        // Under cold cooling the
         // within-chain variance W collapses to ~0 by mid-tail —
         // perturbations are cooled out and per-iteration filter
         // means stop moving. The G-R formula Â = √(V̂/W) then blows
@@ -3047,23 +3007,21 @@ pub fn compute_chain_agreement(
 /// yielded, or the named precondition that refused them all.
 ///
 /// The rank-normalized statistics of Vehtari, Gelman, Simpson, Carpenter &
-/// Bürkner (2021), _Bayesian Analysis_ 16(2):667-718, are carried **whole**, as
-/// the [`RankConvergence`] `rank_convergence` returned. Re-listing a subset of
-/// its fields here is what dropped `rhat_bulk` and `rhat_folded` — the two
-/// halves whose split is the answer to "*why* is R̂ high" — before they reached
-/// any surface a user reads.
+/// Bürkner (2021), _Bayesian Analysis_ 16(2):667-718, are carried whole, as
+/// the [`RankConvergence`] `rank_convergence` returned, so every field reaches
+/// the surfaces a user reads. Among them are `rhat_bulk` and `rhat_folded`,
+/// the two halves whose split answers "*why* is R̂ high".
 ///
 /// `rhat_classic` is the classic Gelman & Rubin (1992) statistic, kept because
 /// the healthy band published in `docs/workflow.md` was calibrated against it,
 /// because a reader comparing an old fit to a new one needs both numbers to be
-/// legible, and because the rank-normalized statistic is BOUNDED (ceiling ~1.85
+/// legible, and because the rank-normalized statistic is bounded (ceiling ~1.85
 /// for two chains, ~4.5 for eight) and so cannot express severity while this one
 /// can — see `docs/dev/proposals/2026-08-22-reporting-two-rhat-estimators.md`.
 ///
 /// `ess_bulk` needs no R-hat gate: it uses the *between-chain* variance, so it
-/// does not overstate the effective N when chains sit in different modes. That
-/// is what retired the previous R-hat-gated pooled ESS, which reported nothing
-/// exactly when a fit most needed a number (gh#299).
+/// does not overstate the effective N when chains sit in different modes, and
+/// it reports a number when the chains disagree, where a fit most needs one.
 ///
 /// `ess_per_chain` holds the Geyer initial-positive-sequence ESS for each chain
 /// — interpretable as that chain's effective N for whatever distribution it is
@@ -3086,14 +3044,14 @@ pub enum RhatEss {
     /// `rank_convergence` refused the input, naming which precondition failed
     /// and with what numbers. Rendered by name rather than left as a bare
     /// `NaN`, which reads as a numerical failure and hides which precondition
-    /// was missed (gh#84).
+    /// was missed.
     NotScored(ConvergenceError),
 }
 
 impl RhatEss {
     /// The rank-normalized statistics, or `None` when the input was refused.
-    /// The one accessor everything else goes through — there is no second copy
-    /// of any of its fields here to drift from it.
+    /// Every rank-normalized statistic this module reports is read through
+    /// this accessor; none of its fields is copied elsewhere.
     pub fn rank(&self) -> Option<&RankConvergence> {
         match self {
             Self::Scored { rank, .. } => Some(rank),
@@ -3144,11 +3102,11 @@ pub fn compute_rhat_ess(chains: &[Vec<f64>]) -> RhatEss {
     };
 
     // Classic Gelman & Rubin (1992): between-chain variance of the chain
-    // MEANS over unsplit chains on the raw scale. Reported alongside the
-    // rank-normalized statistic, never as the headline — on the ebola
-    // 8-chain PGAS fit of gh#84 it read 1.03 where the rank-normalized
-    // statistic read 1.13, i.e. inside the published healthy band on a
-    // parameter whose chains drift within their own runs.
+    // means over unsplit chains on the raw scale. Reported alongside the
+    // rank-normalized statistic, never as the headline: without splitting,
+    // it does not detect chains that drift within their own runs, and can
+    // read inside the healthy band where the rank-normalized statistic
+    // does not.
     let n_chains = chains.len();
     let n_samples = chains[0].len() as f64;
     let chain_means: Vec<f64> = chains.iter()
@@ -3176,13 +3134,12 @@ pub fn compute_rhat_ess(chains: &[Vec<f64>]) -> RhatEss {
 /// Per-parameter convergence diagnostics for one Bayesian method — the single
 /// shape every sampler fills and every renderer and serializer reads.
 ///
-/// PGAS, PMMH and nuts previously each carried their own parallel maps and
-/// their own copy of the report loop, which is how a new statistic ends up
-/// live in one sampler and absent in another. They now differ only in how they
-/// extract a parameter's per-chain trace from their own result type.
+/// PGAS, PMMH and NUTS differ only in how they extract a parameter's
+/// per-chain trace from their own result type, so a statistic is reported
+/// by all of them or by none.
 ///
 /// It also carries the chains that took no step after burn-in
-/// ([`crate::fit::chain_diagnostics::chain_is_frozen`], gh#1032): the same
+/// ([`crate::fit::chain_diagnostics::chain_is_frozen`]): the same
 /// per-chain draws the statistics are computed from decide it, and it is
 /// written beside them, so the verdict every reader takes from the summary
 /// (`PosteriorDiagnostics::max_rhat_status`) knows of a frozen chain whatever
@@ -3264,11 +3221,11 @@ impl MethodConvergence {
         self.finite_rank(|r| r.rhat_folded)
     }
 
-    /// Why each param ABSENT from [`Self::rhat`] is absent.
+    /// Why each param absent from [`Self::rhat`] is absent.
     ///
-    /// Without this the two halves of `rhat` — "assessed and fine" and "could
-    /// not be assessed" — are indistinguishable downstream, which is how a fit
-    /// with no computable R̂ came to report `converged: true`. Two sources:
+    /// Without this, "assessed and fine" and "could not be assessed" are
+    /// indistinguishable downstream, and a fit with no computable R̂ could
+    /// report `converged: true`. Two sources:
     /// a refusal `rank_convergence` named, and an R̂ that evaluated non-finite
     /// (every chain internally constant at its own value — the 0%-acceptance
     /// deadlock — which is not an `Err` but is just as fatal).
@@ -3322,13 +3279,12 @@ impl MethodConvergence {
     /// The convergence half of a `*_summary.json`, as one object.
     ///
     /// Every Bayesian sampler merges this into its own method-specific fields,
-    /// so a statistic cannot be live in one sampler's summary and silently
-    /// absent from another's — the divergence [`MethodConvergence`] exists to
-    /// prevent, and which three hand-written `json!` blocks reintroduced.
+    /// so a statistic cannot be in one sampler's summary and silently
+    /// absent from another's.
     /// [`crate::fit::method_result::ConvergenceMaps`] is the matching reader.
     ///
-    /// `withheld` is the refusal the run's R̂ is withheld for (a point start,
-    /// gh#890), or `None`. It changes only `rhat_band`: the R̂ numbers are kept
+    /// `withheld` is the refusal the run's R̂ is withheld for (a point
+    /// start), or `None`. It changes only `rhat_band`: the R̂ numbers are kept
     /// for anyone who wants them, and a reader withholds them again on read.
     pub fn summary_fields(
         &self,
@@ -3348,7 +3304,7 @@ impl MethodConvergence {
         put("ess_tail", serde_json::json!(self.ess_tail()));
         put("ess_per_chain", serde_json::json!(self.ess_per_chain()));
         put(FROZEN_CHAINS_KEY, serde_json::json!(self.frozen));
-        // gh#1199: camdl's verdict on each parameter's R̂, by name. Read back
+        // camdl's verdict on each parameter's R̂, by name. Read back
         // from the keys above the way every reader of the summary reads them
         // (`ConvergenceMaps`), so the band is the one the method report and
         // the end-of-run table give for the same leaf.
@@ -3380,7 +3336,7 @@ impl MethodConvergence {
         self.finite(|d| d.rank().map_or(f64::NAN, &f))
     }
 
-    /// One rank-normalized statistic per param, EVERY param present — the
+    /// One rank-normalized statistic per param, every param present — the
     /// encoding the ESS maps need (a NaN becomes JSON `null`, read back as
     /// absent).
     fn per_param_rank(&self, f: impl Fn(&RankConvergence) -> f64) -> BTreeMap<String, f64> {
@@ -3391,7 +3347,7 @@ impl MethodConvergence {
 
     /// The `RhatHigh` findings the run draws: one per parameter whose R̂ is
     /// above `rhat_threshold`, in parameter order, and none when the R̂ is
-    /// `withheld` (a point start, gh#890). The run's R̂ table
+    /// `withheld` (a point start). The run's R̂ table
     /// (`report::render::rhat_run_table`) glyphs no greener than the same
     /// bar, so the table and the findings agree.
     pub fn rhat_findings(
@@ -3416,12 +3372,11 @@ impl MethodConvergence {
 /// `final_params.toml` under `<dir>/chain_<N>/`.
 ///
 /// When `loglik_eval` is `Some`, each chain's `final_params.toml` also
-/// records the clean-eval winning candidate label and SE for that chain
-/// (Step 7, proposal §Proposal 1). PMMH and other consumers that don't
-/// run clean-eval pass `None`. The winning θ̂ written into the TOML is
-/// also taken from the clean-eval per-chain winner when present (it can
-/// be the tail mean or best-in-run iter, not just `result.mle`); this
-/// is what makes scout→refine handoff consume the de-biased estimate.
+/// records that chain's clean-eval log-likelihood and SE in a
+/// `[provenance]` table, and its estimated values are the chain's
+/// clean-eval θ̂ (`ChainScore::theta`, the IF2 final-iteration mean).
+/// Callers that do not run clean-eval pass `None`, and the values are
+/// `result.mle`.
 pub fn write_chain_outputs(
     files: &dyn super::output::RunWriter,
     results: &[(usize, IF2Result)],
@@ -3436,21 +3391,21 @@ pub fn write_chain_outputs(
     for (chain_id, result) in results {
         let chain = ChainIndex(*chain_id);
 
-        // Parameter traces: post-hoc write is a *fallback* now. The
-        // chain-side streaming writer in `run_one_chain` writes this
-        // file incrementally during IF2 (so users can `tail -f` long
-        // scout runs). When it ran, the file exists and is the source
-        // of truth — we skip the post-hoc write to avoid clobbering
-        // it. When it didn't run (e.g. an embedded test or non-CLI
-        // consumer that called `run_chains_with_per_chain_params`
-        // with no files), fall back to the post-hoc write.
+        // Parameter traces: the post-hoc write is a fallback. The
+        // streaming writer in `run_one_chain` writes this file
+        // incrementally during IF2 (so users can `tail -f` a long run).
+        // When it ran, the file exists and is kept as written; the
+        // post-hoc write is skipped so as not to overwrite it. When it
+        // did not run (a caller of `run_chains_with_per_chain_params`
+        // with no files, such as an embedded test), the post-hoc write
+        // produces the file.
         //
         // Trade-off: the streaming version writes `NA` in the
         // `loglik` column (clean-PF re-eval is post-hoc). The
-        // post-hoc fallback populates `loglik` for every 10th
-        // iteration from `IF2IterResult.loglik`. Consumers that need
-        // the clean-PF values per-iteration can join with
-        // `clean_eval.tsv` / `fit_state.toml` on iteration index.
+        // post-hoc fallback populates `loglik` from
+        // `IF2IterResult.loglik`, at the iterations
+        // `run_chains_with_per_chain_params` evaluated (every
+        // `eval_interval`-th and the last).
         let trace_name = parameter_traces_file(chain);
         if !files.opened(&trace_name) {
             let mut f: Vec<u8> = Vec::new();
@@ -3461,16 +3416,15 @@ pub fn write_chain_outputs(
             for it in &result.iterations {
                 let loglik_str = if it.loglik.is_finite() { format!("{:.2}", it.loglik) } else { "NA".into() };
                 write!(f, "{}\t{}\t{:.2}", it.iteration, loglik_str, it.if2_perturbed_loglik).unwrap();
-                for spec in if2_params { write!(f, "\t{}", it.param_means[spec.index]).unwrap(); } // gh#266
+                for spec in if2_params { write!(f, "\t{}", it.param_means[spec.index]).unwrap(); } // `{}` round-trips the f64
                 writeln!(f).unwrap();
             }
             files.put(&trace_name, &f)?;
         }
 
-        // Resolve this chain's clean-eval score (if any). Falls back to
-        // `result.mle` when no loglik_eval was run (PMMH path). Note: the
-        // chain's θ̂ is the IF2 final-iteration mean either way; what
-        // clean-eval changes is the *loglik* attached to that θ̂.
+        // Resolve this chain's clean-eval score (if any), falling back to
+        // `result.mle` when no loglik_eval was run. What clean-eval adds is
+        // the *loglik* attached to the chain's θ̂.
         let chain_score = loglik_eval.and_then(|ce|
             ce.per_chain.iter().find(|s| s.chain_id == chain));
 
@@ -3491,13 +3445,11 @@ pub fn write_chain_outputs(
         // `simulate --params`). Clean-eval metadata lives in a
         // `[provenance]` table at the bottom — keeping it within the
         // file but out of the flat-key namespace (the params loader
-        // rejects non-numeric top-level keys; see GH #17).
+        // rejects non-numeric top-level keys).
         for name in all_param_names {
             let value = if let Some(spec) = if2_params.iter().find(|p| p.name == *name) {
-                // Prefer clean-eval score's θ for estimated params.
-                // (Equal to result.mle's per-spec entry under FinalIter
-                // semantics, but kept routed through clean_eval for
-                // consistency with the run-root final_params.toml.)
+                // The clean-eval score's θ for estimated params, as the
+                // run-root final_params.toml writes.
                 chain_score
                     .map(|s| s.theta[spec.index])
                     .unwrap_or_else(|| result.mle[spec.index])
@@ -3534,11 +3486,8 @@ fn parameter_traces_file(chain: ChainIndex) -> String {
 /// configured `combine` mode (logmeanexp by default).
 ///
 /// `ess_min_step` is `-1` when no observations were scored (filter
-/// failed); `n_neg_inf_incr` counts steps where the filter completely
-/// lost the data.
-///
-/// Used downstream by `camdl fit summary`, the gate's per-chain SE
-/// consumption, and book vignettes that report ESS-at-θ̂ diagnostics.
+/// failed); `n_neg_inf_incr` counts observation steps whose
+/// log-likelihood increment was −∞.
 pub fn write_clean_eval_tsv(
     files: &dyn super::output::RunWriter,
     outcome: &loglik_eval::LoglikEvalOutcome,
@@ -3558,7 +3507,7 @@ pub fn write_clean_eval_tsv(
             s.filter_stats.ess_mean, s.filter_stats.ess_min,
             ess_min_step_str, s.filter_stats.n_neg_inf_increments).unwrap();
         for spec in if2_params {
-            write!(f, "\t{}", s.theta[spec.index]).unwrap(); // round-trippable; gh#266
+            write!(f, "\t{}", s.theta[spec.index]).unwrap(); // `{}` round-trips the f64
         }
         writeln!(f).unwrap();
     }
@@ -3586,7 +3535,7 @@ pub fn write_run_root_final_params(
     writeln!(f).unwrap();
     // Top-level keys are parameters only — keeps the file loadable via
     // the standard params loader. Clean-eval metadata lives in the
-    // `[provenance]` table at the bottom. See GH #17.
+    // `[provenance]` table at the bottom.
     for name in all_param_names {
         let value = if let Some(spec) = if2_params.iter().find(|p| p.name == *name) {
             s.theta[spec.index]
@@ -3634,7 +3583,7 @@ pub fn write_iteration_trace(files: &dyn super::output::RunWriter, results: &[(u
     files.put("diagnostics.tsv", &f)
 }
 
-/// Collect ALL parameter values (estimated + fixed) for MLE output.
+/// Collect every parameter value (estimated + fixed) for MLE output.
 pub fn collect_all_params(
     mle: &[f64],
     if2_params: &[EstimatedParam],
@@ -3642,7 +3591,7 @@ pub fn collect_all_params(
     base_params: &[f64],
     compiled: &CompiledModel,
 ) -> std::collections::BTreeMap<String, f64> {
-    // gh#519: BTreeMap, not HashMap — this map is serialized into
+    // BTreeMap, not HashMap: this map is serialized into
     // `fit_state.toml` and the params TOMLs, whose byte layout must be a
     // function of their contents alone.
     let mut params = std::collections::BTreeMap::new();
@@ -3663,7 +3612,7 @@ pub fn collect_all_params(
 ///   1. fit.toml `[estimate.<name>.prior]` (typed `ir::PriorDist`;
 ///      override for sensitivity analysis)
 ///   2. model IR parameter.prior (from `~` syntax in .camdl)
-///   3. Prior::Flat (improper uniform, default for inference)
+///   3. `Prior::Fixed(Density::Flat)` (improper uniform, the fallback)
 ///
 /// Returns the prior and a string describing the source (for logging).
 pub fn resolve_prior(
@@ -3672,12 +3621,12 @@ pub fn resolve_prior(
     model: &ir::Model,
 ) -> (Prior, &'static str) {
     use super::config_v2::EstimatePriorSpec;
-    // 1. fit.toml override — recognised in two shapes (gh#75):
-    //    (a) regular distribution → `Prior::from_ir(pd)`, source = "fit.toml"
-    //    (b) explicit flat opt-in → `Prior::Flat`, source = "flat (explicit)"
-    //    The two flat shapes (b vs the tier-3 silent fallback below) are
-    //    distinguished in provenance so reviewers can audit the user's
-    //    intent — explicit-flat is accountable, silent-flat is a warning.
+    // 1. fit.toml override, in three shapes: a distribution
+    //    (`Prior::from_ir(pd)`), uniform over the bounds, and an explicit
+    //    flat opt-in (source "flat (explicit)"). The explicit flat and the
+    //    tier-3 fallback below are distinguished in provenance so reviewers
+    //    can audit the user's intent: an explicit flat prior was chosen, a
+    //    fallback flat prior is a warning.
     if let Some(est) = estimate.get(name) {
         if let Some(ref spec) = est.prior {
             match spec {
@@ -3709,7 +3658,7 @@ pub fn resolve_prior(
         }
         // Hierarchical priors carry expression-valued args; wrap them
         // verbatim — evaluation at each MCMC step resolves references
-        // against current hyperparameter values. Wave 2 / #3 Gate 3a.
+        // against current hyperparameter values.
         if let Some(hp) = ir_param.hierarchical() {
             return (Prior::from_hierarchical_ir(hp), "model (hierarchical)");
         }
@@ -3720,7 +3669,7 @@ pub fn resolve_prior(
 }
 
 /// Validate each estimated parameter's resolved prior against its
-/// effective domain (support-keyed transforms proposal §6): the domain must
+/// effective domain: the domain must
 /// lie within the prior family's support, or the prior is zero on part of
 /// the domain — a wall by another route.
 ///
@@ -3733,9 +3682,8 @@ pub fn resolve_prior(
 /// Every density reads the logarithms of θ it needs from the transform's
 /// coordinate, so any map is exact inside the support.
 ///
-/// Call from every fit-method entry point *before* building IF2
-/// params so the user sees a clean error, not a miscalibrated
-/// posterior.
+/// `fit run` calls this for each problem before any method runs, so the
+/// user sees an error and not a miscalibrated posterior.
 pub fn validate_prior_transform_compat(
     estimate: &indexmap::IndexMap<String, super::config_v2::EstimateSpecV2>,
     model: &ir::Model,
@@ -3744,7 +3692,7 @@ pub fn validate_prior_transform_compat(
         // Build the same Transform the engine will use.
         let ir_param = match model.parameters.iter().find(|p| p.name == *name) {
             Some(p) => p,
-            None => continue, // validate_partition catches unknown params.
+            None => continue,
         };
         // `prior = { uniform = {} }` is uniform over the parameter's bounds;
         // it needs bounds from *some* source. Catch the missing-bounds case
@@ -3760,7 +3708,7 @@ pub fn validate_prior_transform_compat(
                  model or `bounds = [lo, hi]` to `[estimate.{}]`.", name, name));
         }
 
-        // The support rule (support-keyed transforms proposal §6): the
+        // The support rule: the
         // effective domain must lie within the prior family's support. A
         // prior that is zero on part of the domain is a wall by another
         // route. The domain is the one the engine maps onto, built from the
@@ -3785,9 +3733,9 @@ pub fn validate_prior_transform_compat(
                 prior.kind_str(), show(slo), show(shi), show(lo), show(hi), show(slo), show(shi)));
         }
         // truncated_normal is a natural-scale Gaussian truncated to the
-        // parameter's bounds. INVARIANT: the truncation support MUST equal the
+        // parameter's bounds. Invariant: the truncation support must equal the
         // parameter's resolved inference bounds, else the prior truncates to one
-        // interval while the search box / transform clamp uses another (a silent
+        // interval while the search box and transform use another (a silent
         // disagreement). Only fixed priors can be truncated_normal
         // (HierarchicalKind has no truncated_normal variant). The DSL bakes the
         // bounds equal from `in [lo,hi]`; this guards the fit.toml path (explicit
@@ -3884,17 +3832,15 @@ mod tests {
         assert!(!differ);
     }
 
-    /// Step 6 wiring regression: when in-run `IF2Result::final_loglik`
-    /// disagrees with the clean-eval winner, `select_winner_summary`
-    /// must follow clean-eval. The handoff calls this out as the
-    /// canonical Step 6 test ("synthetic 2-chain run picks the
-    /// higher-clean-ll chain even when the other has higher in-run
-    /// final_loglik"). Since `run_chains_with_per_chain_params`
-    /// requires a real PF, we test the post-IF2 selection helper
-    /// (`select_winner_summary`) on a `LoglikEvalOutcome` constructed
-    /// via `run_loglik_eval_with_scorer`. The synthetic IF2Results
-    /// carry deliberately misleading `final_loglik` values; the
-    /// helper must ignore them.
+    /// When in-run `IF2Result::final_loglik` disagrees with the clean-eval
+    /// winner, `select_winner_summary` must follow clean-eval: a synthetic
+    /// 2-chain run picks the higher-clean-ll chain even when the other has
+    /// the higher in-run final_loglik. Since
+    /// `run_chains_with_per_chain_params` requires a real PF, this tests the
+    /// post-IF2 selection helper on a `LoglikEvalOutcome` constructed via
+    /// `run_loglik_eval_with_scorer`. The synthetic IF2Results carry
+    /// deliberately misleading `final_loglik` values; the helper must
+    /// ignore them.
     #[test]
     fn winner_summary_follows_clean_eval_not_in_run_loglik() {
         use crate::fit::loglik_eval::run_loglik_eval_with_scorer;
@@ -3938,7 +3884,7 @@ mod tests {
         assert!(best_se.abs() < 1e-12, "deterministic scorer → SE = 0");
     }
 
-    /// Verify that write_chain_outputs writes correct values for BOTH
+    /// Verify that write_chain_outputs writes correct values for both
     /// estimated and fixed parameters. Regression test for bug where
     /// fixed params all got base_params[0] instead of their actual value.
     #[test]
@@ -4118,9 +4064,9 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
-    /// Step 7: run-root `final_params.toml` carries the overall winner
-    /// chain + candidate label and writes the winner's θ̂ for estimated
-    /// params (here: chain 1's TailMean theta, NOT chain 0's MLE).
+    /// The run-root `final_params.toml` names the overall winner chain and
+    /// writes the winner's θ̂ for estimated params (here chain 1's theta,
+    /// not chain 0's).
     #[test]
     fn run_root_final_params_uses_overall_winner() {
         use crate::fit::loglik_eval::{ChainScore, LoglikEvalOutcome, FilterStats};
@@ -4196,15 +4142,14 @@ mod tests {
         // Header records overall winner chain.
         assert!(content.contains("# winner: chain=1"),
             "header missing or wrong: {}", content);
-        // Provenance moved under [provenance] table — top-level keys
+        // Provenance is under the [provenance] table: top-level keys
         // are parameters only so the file is loadable via the standard
-        // params loader (GH #17). The metadata is still present, just
-        // under the right scope.
+        // params loader (GH #17).
         assert!(content.contains("[provenance]"),
             "expected [provenance] table; got: {}", content);
         assert!(content.contains("chain = 1"));
         // The estimated-param value is the overall winner's θ (0.42),
-        // NOT chain 0's 0.10.
+        // not chain 0's 0.10.
         assert!(content.contains("beta = 0.42"),
             "expected beta = 0.42 (winner's θ); got: {}", content);
 
@@ -4225,17 +4170,12 @@ mod tests {
     }
 
     /// Regression for GH #17: `final_params.toml` (run-root) must be
-    /// loadable by the standard params loader. The bug pre-fix emitted
-    /// a string-typed metadata key at the top level, which
-    /// `load_params_toml` rejected with `expected a number or table
-    /// section, got String("…")`. The post-fix writer keeps all
-    /// metadata under a `[provenance]` table, which the loader skips.
-    /// (The original key, `winning_candidate_label`, was itself
-    /// dropped in commit `20d48fe`'s clean-eval strip — the
-    /// loadability invariant is what this test now guards.) This
-    /// asserts loadability + correct parameter values, both of which
-    /// are required for "rerun pfilter at the reported MLE"
-    /// workflows to function.
+    /// loadable by the standard params loader. A string-typed metadata key
+    /// at the top level is rejected by `load_params_toml` with `expected a
+    /// number or table section, got String("…")`; the writer keeps all
+    /// metadata under a `[provenance]` table, which the loader skips. This
+    /// asserts loadability and correct parameter values, both of which
+    /// "rerun pfilter at the reported MLE" workflows require.
     #[test]
     fn final_params_toml_is_loadable_by_params_loader() {
         use crate::fit::loglik_eval::{ChainScore, LoglikEvalOutcome, FilterStats};
@@ -4310,7 +4250,7 @@ mod tests {
         assert!((r0 - 87.668938).abs() < 1e-6,
             "loaded R0 must equal clean-eval winner θ̂; got {}", r0);
 
-        // Provenance keys are intentionally NOT in the parameter map
+        // Provenance keys are not in the parameter map
         // (the loader skips the [provenance] section).
         assert!(!loaded.contains_key("winning_candidate_label"));
         assert!(!loaded.contains_key("loglik"));
@@ -4321,41 +4261,32 @@ mod tests {
     }
 
     /// Regression for GH #16 (silent-wrong-answer): `winner_theta`
-    /// returns the clean-eval θ̂ (= IF2 final-iter param_means under
-    /// FinalIter-only semantics), NOT `IF2Result.mle` (= argmax over
-    /// the IF2 chain's noisy `if2_perturbed_loglik`). These are
-    /// distinct selection mechanisms even under FinalIter-only clean-
-    /// eval: `IF2Result.mle` picks the iteration whose perturbed
-    /// loglik happened to be highest, while clean-eval reports
-    /// `iterations.last().param_means`. They generally agree when
-    /// IF2 has converged but can diverge mid-cooling, and historically
-    /// produced silent disagreement between `mle_params.toml` and
-    /// `final_params.toml` (GH #16).
+    /// returns the clean-eval θ̂ of the winning chain, read from
+    /// `loglik_eval`, and not the `IF2Result.mle` of `best_chain`. When the
+    /// two were read from different places, `mle_params.toml` and
+    /// `final_params.toml` silently disagreed. The fixture gives `.mle` a
+    /// value different from the clean-eval θ̂ so the test can tell which
+    /// one `winner_theta` read.
     #[test]
     fn winner_theta_picks_clean_eval_winner_not_if2_argmax() {
         use crate::fit::loglik_eval::{ChainScore, LoglikEvalOutcome, FilterStats};
 
-        // IF2 results: .mle represents what pre-fix code would have
-        // selected (the chain's IF2 argmax over perturbed loglik). The
-        // clean-eval θ̂ for each chain is the chain's final-iter mean,
-        // distinct from .mle when IF2's perturbed-loglik argmax landed
-        // on a different iteration.
+        // IF2 results whose `.mle` differs from the clean-eval θ̂ below.
         let if2_chain0 = sim::inference::if2::IF2Result {
-            mle: vec![0.10, 0.20],   // chain 0's IF2 argmax
+            mle: vec![0.10, 0.20],
             final_loglik: -100.0,
             last_loglik: -100.0,
             iterations: vec![],
         };
         let if2_chain1 = sim::inference::if2::IF2Result {
-            mle: vec![0.30, 0.40],   // chain 1's IF2 argmax (pre-fix bug returned this)
+            mle: vec![0.30, 0.40],   // what reading `best_chain`'s `.mle` returns
             final_loglik: -50.0,
             last_loglik: -50.0,
             iterations: vec![],
         };
 
-        // Clean-eval reports each chain's final-iter mean as θ̂. Chain
-        // 1's clean-eval θ̂ ([0.31, 0.41]) differs from its IF2 .mle
-        // ([0.30, 0.40]) — that divergence is what the test discriminates.
+        // Chain 1's clean-eval θ̂ ([0.31, 0.41]) differs from its IF2 .mle
+        // ([0.30, 0.40]); that difference is what the test discriminates.
         let loglik_eval = LoglikEvalOutcome {
             per_chain: vec![
                 ChainScore { chain_id: ChainIndex(0), theta: vec![0.10, 0.20],
@@ -4386,7 +4317,7 @@ mod tests {
              mle_params.toml will diverge from final_params.toml — \
              the GH #16 silent-wrong-answer is back.");
 
-        // Pre-fix path for reference: what `&best.mle` of best_chain returns.
+        // For reference: what `&best.mle` of best_chain returns.
         let best = &cr.results.iter().find(|(id, _)| ChainIndex(*id) == cr.best_chain).unwrap().1;
         assert_eq!(&best.mle, &vec![0.30, 0.40],
             "sanity: chain 1's IF2 mle is [0.30, 0.40] (different \
@@ -4574,8 +4505,8 @@ mod tests {
 
     /// The support rule for log_uniform(L, U): the effective domain must lie
     /// within [L, U]. Inside it any map is exact, because the density reads
-    /// ln θ from the transform's coordinate (gh#155 asked for this pairing to
-    /// be checked; it is now a support check, not a transform check).
+    /// ln θ from the transform's coordinate (gh#155), so the check is on the
+    /// support and not on the transform.
     #[test]
     fn log_uniform_requires_its_support() {
         use ir::parameter::{Parameter, ParamValue, PriorSpec, PriorDist, LogUniformPrior,
@@ -4660,8 +4591,9 @@ mod tests {
     // ── IC-free inference: config validation ────────────────────────────
 
     /// A minimal v2 `fit.toml` over the `seir_observations` golden IR, with
-    /// `ic_free` and I0's `perturb_only_at_t0` flag set independently so the
-    /// tests below can build all four combinations.
+    /// `ic_free` and I0's `initial_state` perturbation entry set
+    /// independently so the tests below can build all four combinations.
+    /// The tests' `perturb_only_at_t0` names refer to that entry.
     fn ic_free_fixture(dir: &std::path::Path, ic_free: bool, perturb_t0: bool)
         -> super::super::config_v2::Problem
     {
@@ -4683,9 +4615,6 @@ mod tests {
     fn ic_free_fit(dir: &std::path::Path, ic_free: bool, perturb_t0: bool)
         -> (super::super::config_v2::Problem, super::super::config_v2::Algorithm)
     {
-        // Minimal v2 fit.toml against the seir_observations golden IR.
-        // Toggles ic_free and whether I0 is perturb_only_at_t0-flagged independently
-        // so all four combinations can be built.
         let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
         let ir_path = format!(
             "{}/../../../ocaml/golden/seir_observations.ir.json", manifest);
@@ -4793,8 +4722,8 @@ dt = 1.0
         d
     }
 
-    /// ic_free=true WITHOUT any perturb_only_at_t0 estimate → build errors with a
-    /// helpful message naming the fix.
+    /// ic_free=true with no `initial_state` entry and no `init {}` law → build
+    /// errors with a message naming the fix.
     #[test]
     fn ic_free_true_requires_perturb_only_at_t0() {
         let dir = ic_free_test_dir("requires_ivp");
@@ -4810,7 +4739,7 @@ dt = 1.0
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// ic_free=true WITH a perturb_only_at_t0 estimate → build succeeds and
+    /// ic_free=true with an `initial_state` entry → build succeeds and
     /// config.ic_free is propagated.
     #[test]
     fn ic_free_true_with_perturb_only_at_t0_succeeds() {
@@ -4849,15 +4778,16 @@ dt = 1.0
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// ic_free=true WITH perturb_only_at_t0 but the FIRST observation is a hole (`NA`) →
-    /// build errors: there is no y₁ to condition on, so ic_free would silently
-    /// degenerate to no initial-state conditioning. The perturb_only_at_t0 precondition is
-    /// satisfied here, so only the missing-y₁ guard can fire — isolating it.
+    /// ic_free=true with an `initial_state` entry but the first observation a
+    /// hole (`NA`) → build errors: there is no y₁ to condition on, so ic_free
+    /// would silently degenerate to no initial-state conditioning. The
+    /// per-particle-variation precondition is satisfied here, so only the
+    /// missing-y₁ guard can fire.
     #[test]
     fn ic_free_with_missing_first_obs_is_rejected() {
         let dir = ic_free_test_dir("first_na");
-        let fit = ic_free_fixture(&dir, true, true); // passes the perturb_only_at_t0 check
-        // Overwrite the data so the FIRST observation (t=7) is a hole. build()
+        let fit = ic_free_fixture(&dir, true, true); // passes the per-particle-variation check
+        // Overwrite the data so the first observation (t=7) is a hole. build()
         // loads the data fresh, so it sees this holed series.
         std::fs::write(dir.join("obs.tsv"),
             "time\tweekly_cases\n7\tNA\n14\t2\n21\t3\n28\t4\n35\t5\n").unwrap();
@@ -4870,10 +4800,10 @@ dt = 1.0
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// ic_free absent (default false) → build succeeds regardless of
-    /// perturb_only_at_t0 presence, and the SMCConfig view reports ic_free=false.
-    /// Regression guard: the new flag must default to OFF so no
-    /// existing fit.toml silently changes behaviour.
+    /// ic_free absent (default false) → build succeeds with no
+    /// `initial_state` entry, and the SMCConfig view reports ic_free=false.
+    /// The flag defaults to off, so a fit.toml that does not set it does not
+    /// drop y₁.
     #[test]
     fn ic_free_default_off_does_not_require_perturb_only_at_t0() {
         let dir = ic_free_test_dir("default_off");
@@ -4942,8 +4872,8 @@ dt = 1.0
         std::fs::remove_dir_all(&dir2).ok();
     }
 
-    /// End-to-end pin: a parameter declared `perturb_only_at_t0` in fit.toml
-    /// lands in `FitState::initial_state_params`, and is gated by the Â
+    /// End-to-end pin: a parameter declared `initial_state` in fit.toml's
+    /// `[method.perturbation]` lands in `FitState::initial_state_params`, and is gated by the Â
     /// check like any other estimate — an Â far above `a_thresh` fails it.
     ///
     /// The unit test in `gating.rs` starts from a hand-written FitState, so it
@@ -5089,10 +5019,8 @@ dt = 1.0
         assert!(matches!(p, Prior::Fixed(Density::HalfNormal { .. })));
     }
 
-    /// Replaces the v1-era `parse_prior_covers_all_distributions` +
-    /// `parse_prior_rejects_invalid_input` tests. fit.toml carries `prior`
-    /// as `ir::PriorDist`; each variant must map onto the correct runtime
-    /// `Prior` via `Prior::from_ir`.
+    /// fit.toml carries `prior` as `ir::PriorDist`; each variant must map
+    /// onto the correct runtime `Prior` via `Prior::from_ir`.
     #[test]
     fn prior_dist_to_prior_maps_each_variant() {
         use ir::parameter::{
@@ -5117,8 +5045,7 @@ dt = 1.0
             }
             other => panic!("Beta: {:?}", other),
         }
-        // Uniform now carries explicit bounds (no silent reduction to Flat
-        // on missing fields — that v2 behaviour is intentionally removed).
+        // Uniform carries explicit bounds; it is never reduced to Flat.
         match Prior::from_ir(&PriorDist::Uniform(UniformPrior { lower: -1.0, upper: 2.0 })) {
             Prior::Fixed(Density::Uniform { lower, upper }) => {
                 assert_eq!(lower, -1.0); assert_eq!(upper, 2.0);
@@ -5142,13 +5069,12 @@ dt = 1.0
     }
 
     /// gh#34: when [estimate] entry omits `start =`, the run-config
-    /// builder fills in a value automatically. The current rule is a
-    /// Transform-aware uniform draw within bounds (log-uniform for
-    /// Log-typed positive bounds, linear otherwise), seeded by
-    /// (run-seed, param-name). Verifies (i) build succeeds with no
-    /// explicit start and (ii) the assigned value is inside
-    /// `[estimate].bounds`. No more "parameter 'foo' has no value"
-    /// failure for forgetful users.
+    /// builder fills in a value automatically: a transform-aware uniform
+    /// draw within bounds (log-uniform when the map is log-spaced, linear
+    /// otherwise), seeded by (run-seed, param-name). Verifies (i) build
+    /// succeeds with no explicit start, where it would otherwise fail with
+    /// "parameter 'foo' has no value", and (ii) the assigned value is inside
+    /// `[estimate].bounds`.
     #[test]
     fn estimate_without_start_falls_back_within_bounds() {
         use crate::fit::config_v2::Problem;
@@ -5164,11 +5090,10 @@ dt = 1.0
         std::fs::write(&data_path,
             "time\tweekly_cases\n7\t1\n14\t2\n21\t3\n28\t4\n35\t5\n").unwrap();
 
-        // beta has bounds [0.01, 0.5] and NO `start =`. The fallback
-        // is a log-uniform draw within (0.01, 0.5) — beta is param_kind
+        // beta has bounds [0.01, 0.5] and no `start =`. The fallback
+        // is a log-uniform draw within (0.01, 0.5): beta is param_kind
         // = "rate" in the seir model, so derive_transform_with_bounds yields
-        // Transform::Log and the helper picks the log branch. Pre-gh#34
-        // this would fail with "parameter 'beta' has no value".
+        // `Transform::LogInterval` and the helper picks the log branch.
         let fit_toml_path = data_dir.join("fit.toml");
         let toml = format!(r#"
 store = "{}"
@@ -5231,17 +5156,13 @@ dt = 1.0
         std::fs::remove_dir_all(&data_dir).ok();
     }
 
-    // ── Fit-bounds plumbing (gh#42 follow-up) ────────────────────────
+    // ── Fit-bounds plumbing (gh#42) ──────────────────────────────────
     //
-    // `[estimate].bounds` in fit.toml must propagate to:
-    //   - `EstimatedParam.{lower, upper}` — read by LHS / uniform init
-    //   - `Transform::{Log, Logit}.{lo, hi}` — read by IF2 to clamp
-    //     particles to the search box
-    //
-    // Without this, fit.toml bounds were advisory only: the search
-    // proceeded over the model-declared bounds even when the user
-    // tightened. LHS made the bug visible (init draws spanning model
-    // bounds, not fit bounds).
+    // `[estimate].bounds` in fit.toml must become the domain of the
+    // parameter's transform: `EstimatedParam::bounds()`, read by the start
+    // samplers, and the map IF2 keeps particles inside. Otherwise fit.toml
+    // bounds would be advisory only, and the search would proceed over the
+    // model-declared bounds even when the user tightened them.
 
     fn make_one_param_model(name: &str, lo: f64, hi: f64, kind: Option<ir::parameter::ParamKind>)
         -> (ir::Model, sim::CompiledModel)
@@ -5299,9 +5220,9 @@ dt = 1.0
 
     #[test]
     fn fit_bounds_propagate_to_log_transform_clamp() {
-        // Transform clamp ranges drive IF2 particle clamping. If they
-        // don't track fit bounds, the inference walks particles out to
-        // model bounds even when the user tightened.
+        // The transform's domain is where IF2 keeps particles. If it
+        // didn't track fit bounds, the inference would walk particles out
+        // to model bounds even when the user tightened.
         let (model, compiled) = make_one_param_model("beta", 1e-5, 1.0, Some(ir::parameter::ParamKind::Rate));
         let base_params = compiled.default_params.clone();
         let specs = vec![ParamSpec {
@@ -5354,9 +5275,8 @@ dt = 1.0
     fn fit_bounds_propagate_to_rw_sd_auto_log_scale() {
         // The automatic step is the same in z for every log-interval box;
         // its natural-scale size at the start is what an explicit rw_sd is
-        // compared against. The
-        // load-bearing thing is that the *log-scale* perturbation
-        // magnitude shrinks with tighter bounds — IF2 perturbs in
+        // compared against. What the test checks is that the *log-scale*
+        // perturbation magnitude shrinks with tighter bounds — IF2 perturbs in
         // transformed space, so that's what governs how many steps it
         // takes to traverse the search box. (Natural-scale rw_sd isn't
         // directly comparable across bound widths because the midpoint
@@ -5383,21 +5303,18 @@ dt = 1.0
 
     // ── Bounded real/instant params honour fit bounds (gh#66) ────────
     //
-    // `derive_transform_with_bounds` mapped `real` (the `_` fallback)
-    // and `instant` to `Transform::Identity`, which applies NO clamping.
-    // A bounded real/instant param could then random-walk arbitrarily
-    // far outside its declared search bounds during IF2 (the issue
-    // observed a seed-time param escaping to τ = −968). When finite
-    // bounds are present, the scaled-logit (`Transform::Logit`) must
-    // be used so IF2 perturbations stay in `[lo, hi]` — matching the
-    // other bounded kinds and inference-spec §3.2 rule #2. With no
-    // finite bounds, `Transform::Identity` is still correct.
+    // `Transform::Identity` keeps nothing inside a box, so a bounded
+    // real/instant param given it could random-walk arbitrarily far
+    // outside its declared search bounds during IF2. When finite bounds
+    // are present, the scaled logit (`Transform::Interval`) must be used
+    // so IF2 perturbations stay in `[lo, hi]`, as for the other bounded
+    // kinds. With no finite bounds, `Transform::Identity` is correct.
 
     #[test]
     fn real_param_with_bounds_gets_bounded_transform_not_none() {
-        // A `real` param WITH finite fit bounds must NOT get
+        // A `real` param with finite fit bounds must not get
         // Transform::Identity (which lets IF2 escape the box). It must get
-        // the scaled-logit that clamps to the search bounds.
+        // the scaled logit, which keeps it inside the search bounds.
         let (model, compiled) = make_one_param_model("tau", 0.0, 55.0, Some(ir::parameter::ParamKind::Real));
         let base_params = compiled.default_params.clone();
         let specs = vec![ParamSpec {
@@ -5423,7 +5340,7 @@ dt = 1.0
         // `instant` is origin-relative and may be negative (a seed
         // before the anchor). The scaled-logit handles a negative lower
         // bound fine — it maps the whole [lo, hi] interval regardless of
-        // sign — so a bounded `instant` must clamp, not escape.
+        // sign — so a bounded `instant` must stay inside, not escape.
         let (model, compiled) = make_one_param_model("tau", -30.0, 30.0, Some(ir::parameter::ParamKind::Instant));
         let base_params = compiled.default_params.clone();
         let specs = vec![ParamSpec {
@@ -5445,9 +5362,8 @@ dt = 1.0
 
     #[test]
     fn unbounded_real_param_stays_none() {
-        // No finite bounds → there is no box to clamp to, so an
-        // unconstrained real remains Transform::Identity (no regression for
-        // genuinely-unbounded params).
+        // No finite bounds → there is no box to keep, so an
+        // unconstrained real remains Transform::Identity.
         use ir::parameter::Parameter;
         let real_param = Parameter { name: "tau".into(), value: ir::parameter::ParamValue::Fixed { value: 0.0 }, param_kind: Some(ir::parameter::ParamKind::Real), param_dim: None };
         let instant_param = Parameter {
@@ -5466,7 +5382,7 @@ dt = 1.0
 
     // ── Every finite search box gets a transform that keeps it ───────
     //
-    // `Transform::Identity` applies no clamp and `Transform::Log` cannot
+    // `Transform::Identity` keeps nothing inside a box and a log map cannot
     // represent a negative value, so either one on a box that is finite at
     // both ends lets a sampler or IF2 put the parameter outside the box (or
     // never reach its negative part). The scaled logit maps `[lo, hi]`
@@ -5479,7 +5395,8 @@ dt = 1.0
     }
 
     /// gh#967: a `duration` (a seasonal phase, say) whose box straddles zero
-    /// got `Log`, mapping a start of −20 to log(1e-300) = −690.
+    /// must get the scaled logit; a log map would send a start of −20 to
+    /// log(1e-300) = −690.
     #[test]
     fn duration_with_negative_lower_bound_gets_scaled_logit_not_log() {
         let (model, compiled) = make_one_param_model(
@@ -5502,9 +5419,8 @@ dt = 1.0
         assert_eq!(r[0].transform, Transform::LogInterval { lo: 1.0, hi: 30.0 });
     }
 
-    /// D6: a parameter whose IR records no kind has no known support (the
-    /// search used `[0, ∞)` while the record said `(−∞, ∞)`), so estimating
-    /// it is refused, naming the parameter, whatever its box.
+    /// A parameter whose IR records no kind has no known support, so
+    /// estimating it is refused, naming the parameter, whatever its box.
     #[test]
     fn an_estimated_parameter_without_a_kind_is_refused() {
         let (model, compiled) = make_one_param_model("c", -1.0, 1.0, None);
@@ -5522,13 +5438,11 @@ dt = 1.0
     // ── `probability` carries [0, 1] with no `in [...]` (gh#763) ─────
     //
     // `docs/camdl-language-spec.md` §4.1 states `probability : ∈ [0, 1]`.
-    // Before this fix the support was documented on the type and carried
-    // nowhere: an undeclared `probability` resolved to `[0, ∞)`, which made
-    // `Transform::Logit` degenerate — every finite value mapped to
-    // logit(ε) = −23.03, the auto `rw_sd` `(hi − lo)/6` was `∞`, and a beta
-    // prior was refused with "requires bounds [0, 1], got [0, inf]".
+    // An undeclared `probability` must resolve to that box: resolved to
+    // `[0, ∞)`, it would get a degenerate map with no finite default step,
+    // and a beta prior on it would be refused.
 
-    /// The one-parameter model with the `in [lo, hi]` clause REMOVED: the
+    /// The one-parameter model with the `in [lo, hi]` clause removed: the
     /// parameter keeps its kind and a start value but declares no bounds,
     /// which is the gh#763 shape.
     fn make_unbounded_param_model(name: &str, init: f64, kind: ir::parameter::ParamKind)
@@ -5552,8 +5466,8 @@ dt = 1.0
 
     /// Consumer 1 — the transform. This is what
     /// `validate_prior_transform_compat` reads to decide whether a beta
-    /// prior is admissible, so `hi` reaching it as `∞` is the refusal in
-    /// the issue.
+    /// prior is admissible, so `hi` reaching it as `∞` would refuse the
+    /// prior.
     #[test]
     fn undeclared_probability_gets_a_logit_over_the_unit_interval() {
         let (model, _) = make_unbounded_param_model(
@@ -5569,9 +5483,8 @@ dt = 1.0
         }
     }
 
-    /// Consumer 2 — the IF2 search box, and the auto `rw_sd` computed from
-    /// it. `(hi − lo)/6` over `[0, ∞)` is `∞`, whose first perturbation is
-    /// the `NonFiniteParameter { value: NaN }` chain error in the issue.
+    /// Consumer 2 — the IF2 search box, and the default step taken from its
+    /// map, which must be finite.
     #[test]
     fn undeclared_probability_if2_box_is_finite_and_so_is_its_rw_sd() {
         let (model, compiled) = make_unbounded_param_model(
@@ -5587,10 +5500,10 @@ dt = 1.0
             "the default step is the interval map's, finite, in z");
     }
 
-    /// Consumer 3 — the fit.toml `[estimate].bounds` override path. An
-    /// explicit fit-toml box still wins outright: the kind's support is a
-    /// fallback for "nothing declared anywhere", not a second constraint
-    /// layered on top.
+    /// Consumer 3 — the fit.toml `[estimate].bounds` override path. A
+    /// fit-toml box inside the kind's support is the box; the support is the
+    /// box only where nothing is declared anywhere (a fit box outside it is
+    /// refused, `fit_box_outside_the_kinds_support_is_refused`).
     #[test]
     fn fit_toml_bounds_still_win_over_the_kind_support() {
         let (model, compiled) = make_unbounded_param_model(
@@ -5604,9 +5517,9 @@ dt = 1.0
             "the transform must clamp to the fit.toml box, got {:?}", out[0].transform);
     }
 
-    /// The other half of the fix: no kind gains a support it did not have.
-    /// A `rate` with no `in [...]` keeps `Log` over `[0, ∞)`; `real` and
-    /// `instant` keep `Transform::Identity`.
+    /// No other kind gains a support it did not have. A `rate` with no
+    /// `in [...]` keeps `LowerBounded` over `[0, ∞)`; `real` and `instant`
+    /// keep `Transform::Identity`.
     #[test]
     fn other_kinds_keep_their_existing_unbounded_fallback() {
         use ir::parameter::ParamKind::*;
@@ -5632,10 +5545,9 @@ dt = 1.0
         }
     }
 
-    /// Consumer 4 — the prior-compatibility check. The beta refusal in the
-    /// issue was the transform handing it `Logit { hi: ∞ }`; the same
-    /// check must still refuse a beta prior on a kind that is genuinely not
-    /// on `[0, 1]`, so the test is not vacuous.
+    /// Consumer 4 — the prior-compatibility check. It must admit a beta
+    /// prior on an undeclared `probability`, and still refuse one on a kind
+    /// that is not on `[0, 1]`, so the test is not vacuous.
     #[test]
     fn beta_prior_is_admitted_on_an_undeclared_probability_but_not_on_a_rate() {
         use super::super::config_v2::{EstimatePriorSpec, EstimateSpecV2};
@@ -5699,10 +5611,10 @@ dt = 1.0
         ir::parameter::PriorDist::Beta(ir::parameter::BetaPrior { alpha: 2.0, beta: 5.0 })
     }
 
-    /// Defect A, the reviewer's reproduction: `phi : rate ~ log_normal(-1, 0.5)`
-    /// with no declared range and a fit box [-1, 1]. The engine gave the box
-    /// the scaled logit and the prior read z as ln θ: posterior mean 0.080
-    /// where the truncated law has 0.398. The fit must be refused.
+    /// `phi : rate ~ log_normal(-1, 0.5)` with no declared range and a fit
+    /// box [-1, 1]. The engine would give the box the scaled logit and the
+    /// prior would read z as ln θ, so the posterior would not be the
+    /// truncated law. The fit must be refused.
     #[test]
     fn log_normal_rate_with_a_fit_box_below_zero_is_refused() {
         use ir::parameter::ParamKind::Rate;
@@ -5713,7 +5625,7 @@ dt = 1.0
             "the refusal must name the parameter, the box and the support: {err}");
     }
 
-    /// D7: a fit box on a parameter that declares no range may not leave its
+    /// A fit box on a parameter that declares no range may not leave its
     /// kind's support. A declared range is the support, and a fit box inside
     /// it is accepted whatever its sign (the gh#967 signed phase).
     #[test]
@@ -5746,7 +5658,7 @@ dt = 1.0
     }
 
     /// The prior check must read the transform built from the fit box. A
-    /// `real` has no support for D7 to enforce, and the fit box [-1, 1] gives
+    /// `real` has no support for the kind check to enforce, and the fit box [-1, 1] gives
     /// it the scaled logit, on which a log_normal reads the wrong coordinate.
     #[test]
     fn prior_check_reads_the_transform_of_the_fit_box() {
@@ -5781,11 +5693,10 @@ dt = 1.0
             .expect("beta with a declared range [0.1, 0.9]");
     }
 
-    /// Proposal §12.1, D8: the automatic step is the map's IF2 default in
-    /// z, the same at every scale of box, and every map with a finite end
-    /// has one; only the identity map (an unbounded `real`) is refused. A
-    /// rate on [0, 2] gets the interval map's step, 1/20 in z; under the walled
-    /// log map it got ~1e-148 / θ, which never moved it.
+    /// The automatic step is the map's IF2 default in z, the same at every
+    /// scale of box, and every map with a finite end has one; only the
+    /// identity map (an unbounded `real`) is refused. A rate on [0, 2] gets
+    /// the interval map's step, `IF2_INTERVAL_STEP` in z.
     #[test]
     fn the_auto_step_is_the_maps_default_in_z() {
         use ir::parameter::ParamKind::{Rate, Real};
@@ -5952,7 +5863,7 @@ dt = 1.0
             "moving-param Â must be finite; got {}", r_active);
     }
 
-    /// gh#299 item 2: a parameter whose chains have NOT mixed must still
+    /// gh#299 item 2: a parameter whose chains have not mixed must still
     /// report a finite ESS. `ESS = NaN` is uninformative for triage — a small
     /// finite number tells you *how* bad and sorts against the other
     /// parameters. Bulk-ESS is finite by construction here because it uses the
@@ -6052,12 +5963,11 @@ dt = 1.0
     }
 
     /// The ✓/~/✗ glyph in the end-of-run block and the `RhatHigh` finding in
-    /// `diagnostics.json` must agree about where the band is. They came from
-    /// two places — the finding from the caller's `rhat_threshold`, the glyph
-    /// from a literal `1.1` — which agreed only because the two numbers
-    /// happened to be equal. Adopting Vehtari et al.'s 1.01 (the open decision
-    /// on gh#84) would have made a parameter at 1.05 print green while drawing
-    /// an error.
+    /// `diagnostics.json` must agree about where the band is. A glyph drawn
+    /// from a literal threshold would agree with the caller's
+    /// `rhat_threshold` only while the two numbers happened to be equal; at
+    /// a finding bar of Vehtari et al.'s 1.01 (gh#84), a parameter at 1.05
+    /// would print green while drawing an error.
     #[test]
     fn the_report_glyph_and_the_finding_use_the_same_threshold() {
         use sim::inference::diagnostic::DiagnosticKind;
@@ -6230,14 +6140,13 @@ dt = 1.0
 
     /// One R̂, two commands, two glyphs.
     ///
-    /// The end-of-run block glyphed against the caller's `rhat_threshold`
-    /// (`RHAT_REPORT_THRESHOLD` = 1.1, the bar that draws a `RhatHigh`
-    /// FINDING); `fit summary` glyphs against `RHAT_CONVERGED_THRESHOLD`
-    /// (1.05, the bar `converged_at` and the machine-readable `converged`
-    /// column key on). A parameter in `[1.05, 1.1)` therefore printed ✓ when
-    /// the fit finished and ✗ when the user ran `fit summary` on the same
-    /// directory. Certification is one question; both surfaces must give it
-    /// one answer.
+    /// `fit summary` glyphs against `RHAT_CONVERGED_THRESHOLD`, the bar
+    /// `converged_at` and the machine-readable `converged` column key on;
+    /// `RHAT_REPORT_THRESHOLD`, the higher bar, draws a `RhatHigh` finding.
+    /// An end-of-run block that glyphed against the finding bar would print
+    /// ✓ for a parameter between the two bars when the fit finished, and ✗
+    /// when the user ran `fit summary` on the same directory. Certification
+    /// is one question; both surfaces must give it one answer.
     #[test]
     fn the_method_report_glyphs_rhat_against_the_bar_camdl_certifies_against() {
         use score::convergence::{RhatBand, RHAT_CONVERGED_THRESHOLD};
@@ -6265,7 +6174,7 @@ dt = 1.0
             "and the shared band agrees"
         );
 
-        // The finding is a SEPARATE band and must not have moved: nothing is
+        // The finding is a separate band and must not have moved: nothing is
         // drawn below `RHAT_REPORT_THRESHOLD`.
         assert!(
             !findings.iter().any(|f| matches!(
@@ -6275,7 +6184,7 @@ dt = 1.0
             "the finding bar is 1.1 and this R̂ is below it — no finding"
         );
 
-        // And the line must NAME the statistic and the threshold it applied,
+        // And the line must name the statistic and the threshold it applied,
         // so a reader is never left to infer which bar a glyph used.
         assert!(
             out.contains("1.05"),
@@ -6318,9 +6227,9 @@ dt = 1.0
     /// assessed** by `fit summary` (proposal 2026-09-08 §3.4) — chains that
     /// began together agree by construction, so the between-chain statistic
     /// says nothing about whether the posterior was explored. The method block
-    /// printed at the end of that same run printed `Rhat=1.09 ✗` anyway, so
-    /// the two surfaces disagreed about the same numbers on the same
-    /// directory, and the one printed first is the one a user sees.
+    /// printed at the end of that same run must say the same, or the two
+    /// surfaces disagree about the same numbers on the same directory, and
+    /// the one printed first is the one a user sees.
     ///
     /// The ESS is a within-cloud measurement, unaffected by how the chains
     /// were started, and is still reported — the assertion below states that
@@ -6367,11 +6276,11 @@ dt = 1.0
         );
     }
 
-    /// Two numbers camdl computes on every fit, writes to `*_summary.json`,
-    /// and never showed anyone.
+    /// Two numbers camdl computes on every fit and writes to
+    /// `*_summary.json` must also be shown in the end-of-run report.
     ///
     /// The classic Gelman & Rubin R̂ is the only one of the two estimators that
-    /// carries SCALE: the rank-normalized one is bounded — ceiling ≈1.85 at two
+    /// carries scale: the rank-normalized one is bounded — ceiling ≈1.85 at two
     /// chains — and reads between 1.81 and 1.90 across thirteen orders of
     /// magnitude of within-chain movement, from chains frozen at
     /// floating-point resolution to chains that genuinely explore. It cannot
@@ -6414,10 +6323,10 @@ dt = 1.0
     }
 
     /// A high R̂ has two structurally different causes and the end-of-run
-    /// report must say WHICH: chains disagreeing about **location**
+    /// report must say which: chains disagreeing about **location**
     /// (`rhat_bulk`) or about **spread** (`rhat_folded`). Both halves are
-    /// computed by `rank_convergence`; carrying only their `max` outward left
-    /// the reader a number with no action attached to it.
+    /// computed by `rank_convergence`; their `max` alone would leave the
+    /// reader a number with no action attached to it.
     ///
     /// `scale_disagree` is the spread case — four chains centred on the same
     /// value with different widths. `posterior` 1.7.0 on this fixture:
@@ -6449,7 +6358,7 @@ dt = 1.0
         );
     }
 
-    /// The mirror case: `within_chain_drift` is driven by the LOCATION half
+    /// The mirror case: `within_chain_drift` is driven by the location half
     /// (each chain drifts across its own run), so the same line must name the
     /// other cause. Without this a report that hard-coded "spread" would pass
     /// the test above.
@@ -6475,8 +6384,8 @@ dt = 1.0
         );
     }
 
-    /// The classic Gelman & Rubin statistic is still computed and still
-    /// available — it is just no longer the headline. On the drifting-chain
+    /// The classic Gelman & Rubin statistic is computed and available, and
+    /// is not the headline. On the drifting-chain
     /// fixture the two differ by more than a third, in the direction that
     /// certifies a bad fit as good.
     #[test]
@@ -6569,9 +6478,8 @@ dt = 1.0
     /// the classic Gelman-Rubin (1992) statistic.
     ///
     /// The two disagree in the direction that matters. On the
-    /// `within_chain_drift` case — chains whose MEANS agree while each drifts
-    /// across its own run, the pattern measured on the ebola 8-chain PGAS fit
-    /// in gh#84 — classic R̂ reads 1.0008 (inside any published healthy band)
+    /// `within_chain_drift` case — chains whose means agree while each drifts
+    /// across its own run (gh#84) — classic R̂ reads 1.0008 (inside any published healthy band)
     /// and the rank-normalized statistic reads 1.4280. Certifying that fit as
     /// converged is the silent-wrong-answer surface this test closes.
     #[test]
@@ -6604,25 +6512,25 @@ dt = 1.0
         assert!(checked >= 10, "expected ≥10 comparable cases, checked {checked}");
     }
 
-    // ── ODE incidence across a HOLE: the bin reset must still fire ──────────
+    // ── ODE incidence across a hole: the bin reset must still fire ──────────
     //
     // `compute_ode_loglik` walks ODE snapshots, accumulates `cum_flows`, and
-    // resets at each obs time. A HOLE keeps its time in the grid, so the reset
-    // SHOULD fire across it (fixed-bin / pomp `accumvars` semantics): a missing
-    // week still closes its weekly incidence bin — it must NOT merge two weeks
+    // resets at each obs time. A hole keeps its time in the grid, so the reset
+    // should fire across it (fixed-bin / pomp `accumvars` semantics): a missing
+    // week still closes its weekly incidence bin — it must not merge two weeks
     // of incidence into the next observed bin. This mirrors the stochastic
     // `sparse_holes_reset.rs` test for the ODE-MLE loglik path.
     //
-    // Probe: a DETERMINISTIC inflow `--> R @ K`, observed as `incidence` with a
+    // Probe: a deterministic inflow `--> R @ K`, observed as `incidence` with a
     // Normal likelihood `mean = projected`, on a weekly grid 7/14/21/28 with a
-    // HOLE at t=14. With K=10/day the per-week tally is 70. We probe the t=21
-    // bin (the week AFTER the hole) by sweeping its datum and locating the
+    // hole at t=14. With K=10/day the per-week tally is 70. We probe the t=21
+    // bin (the week after the hole) by sweeping its datum and locating the
     // likelihood peak (the data value the model's projection most prefers):
     //   * reset fired at the hole  → projected@21 = 70  (one week)  → peak at 70
-    //   * reset SKIPPED (merge)     → projected@21 = 140 (two weeks) → peak at 140
+    //   * reset skipped (merge)     → projected@21 = 140 (two weeks) → peak at 140
     // The Normal observation likelihood is the He-et-al-2010 *discretized* PMF
-    // (a ±0.5 continuity correction, NOT the continuous PDF), so we assert the
-    // peak LOCATION (70, not 140) rather than a closed-form gap. ll(70) beating
+    // (a ±0.5 continuity correction, not the continuous PDF), so we assert the
+    // peak location (70, not 140) rather than a closed-form gap. ll(70) beating
     // both ll(71) and ll(140) pins projected@21 = one week ⇒ the reset fired.
     #[test]
     fn ode_incidence_reset_fires_across_hole() {
@@ -6736,7 +6644,7 @@ dt = 1.0
         let score = |data21: f64| -> f64 {
             let cells = vec![
                 Some(ObsCell::Scalar(weekly)), // t=7
-                None,                          // t=14 HOLE
+                None,                          // t=14 hole
                 Some(ObsCell::Scalar(data21)), // t=21 (the probe)
                 Some(ObsCell::Scalar(weekly)), // t=28
             ];
@@ -6762,9 +6670,9 @@ dt = 1.0
             "ODE loglik across a hole must be finite: one_week={ll_one_week}, \
              near={ll_near_one}, two_weeks={ll_two_weeks}");
 
-        // Peak LOCATION: the t=21 datum the projection most prefers is the
+        // Peak location: the t=21 datum the projection most prefers is the
         // projected value itself. If the reset fired at the hole, projected = 70
-        // (one week) — so ll(70) is the maximum and beats BOTH a neighbour (71)
+        // (one week) — so ll(70) is the maximum and beats both a neighbour (71)
         // and the merge value (140). If the reset had been (wrongly) skipped,
         // projected = 140 and ll(140) would be the maximum instead.
         assert!(ll_one_week > ll_near_one,
@@ -6778,7 +6686,7 @@ dt = 1.0
              suppressed the incidence-bin reset (merged two weeks into one bin).",
             2.0 * weekly);
         // The merge value is far in the tail of the one-week-centred density:
-        // the gap must be large (not a numerical wobble). With sd = {sd} the
+        // the gap must be large (not a numerical wobble). With `sd` = 5 the
         // residual at 140 is 70 = 14·sd — many nats below the peak.
         assert!(ll_one_week - ll_two_weeks > 10.0,
             "the merge datum (140) must score MUCH worse than one week (70) — a \
@@ -6786,10 +6694,10 @@ dt = 1.0
             ll_one_week - ll_two_weeks);
     }
 
-    /// gh#585 (Stage 3.1): the declared holdout is APPLIED at fit load —
+    /// gh#585: the declared holdout is applied at fit load —
     /// `holdout_after` truncates training, `[data.holdout]` files are
     /// tail-only validated, and the applied window rides on the run config
-    /// for the fit.meta.json proof.
+    /// for the fit.meta.json record.
     mod holdout_build {
         use crate::fit::config_v2::Problem;
         use crate::fit::runner::FitRunConfig;
@@ -6940,7 +6848,7 @@ dt = 1.0
         #[test]
         fn explicit_holdout_must_be_tail_only() {
             // A holdout file strictly after the training tail binds; the
-            // partition's extent is the end of the last TRAINING row.
+            // partition's extent is the end of the last training row.
             let dir = test_dir("tail");
             let fit = fixture(&dir, None,
                 Some("time\tweekly_cases\n42\t6\n49\t7\n"));
@@ -6950,7 +6858,8 @@ dt = 1.0
             assert_eq!(config.observations.len(), 5,
                 "training streams are left whole");
 
-            // An interleaved holdout is h-block territory (decision 6).
+            // An interleaved holdout is refused; the message names h-block
+            // validation.
             let dir = test_dir("interleaved");
             let fit = fixture(&dir, None,
                 Some("time\tweekly_cases\n21\t9\n42\t6\n"));
@@ -7023,7 +6932,7 @@ dt = 1.0
         assert!(parse_time_spec("--to", "last_obs + -8 weeks", None, "days").is_err());
     }
 
-    // Decision F (proposal 2026-11-16-calendar-durations-by-position.md): under
+    // docs/dev/proposals/2026-11-16-calendar-durations-by-position.md: under
     // a calendar origin a month or year offset from an observation anchor is
     // refused with the DSL's hint, since the DSL refuses
     // `to = last_obs + 6 'months` (E321); without an origin it stays the
@@ -7054,8 +6963,8 @@ dt = 1.0
                        anchor: ObsAnchor::Last, offset: 365.2425 / 12.0 }));
     }
 
-    // ── Support-keyed transforms: near-bound report (D10) and the notice
-    //    for a start on an end (D3) ──────────────────────────────────────
+    // ── Support-keyed transforms: the near-bound report and the refusal
+    //    of a start on an end ────────────────────────────────────────────
 
     fn domain_param(name: &str, transform: Transform, initial: f64) -> EstimatedParam {
         EstimatedParam {
@@ -7063,7 +6972,7 @@ dt = 1.0
         }
     }
 
-    /// Proposal §9.5: a simplex member's log-ratio step is its own
+    /// A simplex member's log-ratio step is its own
     /// `[method.perturbation]` SD, else the simplex default of its box —
     /// (hi − lo)/6 on the interval map — and not the member's step in its
     /// own z.
@@ -7085,8 +6994,9 @@ dt = 1.0
         assert_eq!(groups[0].sds.iter().map(|sd| sd.get()).collect::<Vec<_>>(), vec![1.0 / 6.0, 0.3]);
     }
 
-    /// Proposal D10: a box finite at both ends reports an estimate within
-    /// 1% of its width of either end; a half-infinite domain reports none.
+    /// A box finite at both ends reports an estimate within
+    /// `NEAR_BOUND_FRACTION` of its width of either end; a half-infinite
+    /// domain reports none.
     #[test]
     fn near_a_bound_is_for_boxes_finite_at_both_ends() {
         let boxed = domain_param("b", Transform::Interval { lo: 0.0, hi: 2.0 }, 1.0);
@@ -7103,7 +7013,7 @@ dt = 1.0
         assert_eq!(near_a_bound(&line, -1e9), None);
     }
 
-    /// Proposal D3: a start exactly on a bound is refused, once per
+    /// A start exactly on a bound is refused, once per
     /// parameter, naming the bound, the chains, where the start came from
     /// and an interior value to start from instead.
     #[test]
