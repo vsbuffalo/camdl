@@ -936,7 +936,9 @@ pub fn ess_at_refusal(e: &sim::error::SimError) -> Option<f64> {
 /// tried, every rejected one is recorded with its ESS, and a chain is refused
 /// only when all of them fail. A point rule has nothing to redraw and is
 /// scored once, as before, by the chain itself. Runs the chains' pre-flight in
-/// parallel; a structural error (the model cannot run) aborts the fit.
+/// parallel. Any error other than a filter refusal aborts the fit: a
+/// structural one (the model cannot run) is reported as structural, and any
+/// other with the start it was raised at.
 pub fn preflight_spread_starts(
     out: &crate::out::Out,
     config: &FitRunConfig,
@@ -997,10 +999,20 @@ pub fn preflight_spread_starts(
                                 config, estimate, starts, n_chains, chain_id, seed, attempt,
                             )?;
                         }
-                        Err(other) => {
+                        // The model or its configuration cannot run (`SimError::is_structural`).
+                        Err(other) if other.is_structural() => {
                             return Err(format!(
                                 "chain {} start pre-flight failed with structural error: {}",
                                 ChainIndex(chain_id), other));
+                        }
+                        // Any other error was raised at this start's values.
+                        Err(other) => {
+                            let values: Vec<String> = config.estimated_params.iter()
+                                .filter_map(|p| current.values.get(&p.name).map(|v| format!("{}={}", p.name, v)))
+                                .collect();
+                            return Err(format!(
+                                "chain {} start pre-flight failed at its drawn start ({}): {}",
+                                ChainIndex(chain_id), values.join(", "), other));
                         }
                     }
                 }
@@ -1448,22 +1460,33 @@ pub fn near_a_bound(spec: &EstimatedParam, v: f64) -> Option<(f64, &'static str)
 }
 
 /// The best log-likelihood of the chains' starts, by one particle-filter pass
-/// each at the clean-evaluation particle count (−∞ when none is finite or the
-/// filter fails). Used only after every chain's final estimate scored −∞, to
+/// each at the clean-evaluation particle count (−∞ when the filter rules every
+/// start out). Used only after every chain's final estimate scored −∞, to
 /// tell a start the data rule out from a swarm the perturbations moved there.
-fn best_start_loglik(config: &FitRunConfig, per_chain: Option<&[Vec<EstimatedParam>]>) -> f64 {
+///
+/// `Err` carries the chain whose start the filter could not run at, and why.
+/// [`run_quick_pfilter`] returns an error only when it is structural
+/// (`SimError::is_structural`), so the start was not scored and the error says
+/// nothing about the data; the caller reports it as itself.
+fn best_start_loglik(
+    config: &FitRunConfig, per_chain: Option<&[Vec<EstimatedParam>]>,
+) -> Result<f64, (usize, sim::error::SimError)> {
     let starts: Vec<&[EstimatedParam]> = match per_chain {
         Some(pc) if !pc.is_empty() => pc.iter().map(|c| c.as_slice()).collect(),
         _ => vec![config.estimated_params.as_slice()],
     };
-    starts.iter().enumerate().map(|(k, specs)| {
+    let mut best = f64::NEG_INFINITY;
+    for (k, specs) in starts.iter().enumerate() {
         let mut params = config.base_params.clone();
         for p in specs.iter() {
             params[p.index] = p.initial;
         }
-        run_quick_pfilter(config, &params, config.loglik_eval.n_particles, config.seed ^ k as u64)
-            .unwrap_or(f64::NEG_INFINITY)
-    }).fold(f64::NEG_INFINITY, f64::max)
+        let ll = run_quick_pfilter(
+            config, &params, config.loglik_eval.n_particles, config.seed ^ k as u64,
+        ).map_err(|e| (k, e))?;
+        best = best.max(ll);
+    }
+    Ok(best)
 }
 
 /// The fraction of a finite box's width from either end within which IF2's
@@ -2732,7 +2755,12 @@ pub fn run_chains_with_per_chain_params(
         // The check above ran on each chain's FINAL estimate, after IF2's
         // perturbations. Score the starts too: a finite start means the
         // perturbed swarm, not the start, is what the data rule out.
-        let start_loglik = best_start_loglik(config, per_chain_params);
+        let start_loglik = best_start_loglik(config, per_chain_params).map_err(|(k, e)| format!(
+            "if2: every chain's final estimate has log-likelihood -inf (best = {best_loglik}), \
+             and the particle filter could not run at chain {}'s start with the {} particles of \
+             the clean evaluation: {e}. The filter did not score that start, so this says \
+             nothing about whether the data rule it out.",
+            ChainIndex(k), config.loglik_eval.n_particles))?;
         if start_loglik.is_finite() {
             // The step in z each parameter took at its start.
             let rows = config.steps.launch_rows();
