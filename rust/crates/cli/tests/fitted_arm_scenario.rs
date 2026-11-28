@@ -221,17 +221,17 @@ fn predict_fitted_arm_and_scenario_arms_carry_the_fits_selection() {
     ok(run(tmp.path(), &["predict", &leaf.to_string_lossy(),
         "--condition", "none", "--scenario", "vax,same,novax"]), "predict");
 
-    let fitted = predict_rows(&leaf, "fitted", "free_forward");
+    let fitted = predict_rows(&leaf, "fitted", "none");
     // `vax` restates the fit's own selection, and the paired seeds are shared
     // across arms, so the two must be the same bands.
-    assert_eq!(fitted, predict_rows(&leaf, "vax", "free_forward"),
+    assert_eq!(fitted, predict_rows(&leaf, "vax", "none"),
         "the `fitted` arm of a fit with enable = [\"vax\"] must replay vax: it \
          differs from the `vax` arm");
     // A named arm that toggles nothing keeps the fit's interventions.
-    assert_eq!(fitted, predict_rows(&leaf, "same", "free_forward"),
+    assert_eq!(fitted, predict_rows(&leaf, "same", "none"),
         "a scenario that toggles nothing must run on the fit's own selection");
     // An arm that disables vax is a different model.
-    assert_ne!(fitted, predict_rows(&leaf, "novax", "free_forward"),
+    assert_ne!(fitted, predict_rows(&leaf, "novax", "none"),
         "`novax` disables the fitted vax and must differ from the fitted arm");
 }
 
@@ -257,8 +257,8 @@ fn predict_one_step_filters_through_the_fitted_model() {
         ok(run(tmp.path(), &["predict", &l.to_string_lossy(),
             "--condition", "filter"]), "predict one_step");
     }
-    assert_eq!(predict_rows(&l_both, "fitted", "one_step"),
-               predict_rows(&l_one, "fitted", "one_step"),
+    assert_eq!(predict_rows(&l_both, "fitted", "filter"),
+               predict_rows(&l_one, "fitted", "filter"),
         "the one-step band ran an intervention the fit did not (vax2 is declared \
          but not enabled)");
 }

@@ -43,8 +43,8 @@ pub(crate) struct StateConditioning(Kind);
 #[derive(Debug, Clone, PartialEq)]
 enum Kind {
     /// A particle filter ran through these rows of each stream, ending at
-    /// `through`.
-    Filtered { through: f64, rows: Vec<RowPrefix> },
+    /// `through`; the latest of them with a value ends at `valued_through`.
+    Filtered { through: f64, valued_through: Option<f64>, rows: Vec<RowPrefix> },
 }
 
 impl StateConditioning {
@@ -59,6 +59,14 @@ impl StateConditioning {
     pub(crate) fn rows(&self) -> &[RowPrefix] {
         let Kind::Filtered { rows, .. } = &self.0;
         rows
+    }
+
+    /// The end of the latest of those rows that holds a value, in model
+    /// time; `None` when every one is `NA`. A trailing `NA` row ends the
+    /// rows the filter ran through, [`Self::through`], and not this.
+    pub(crate) fn conditioning_end(&self) -> Option<f64> {
+        let Kind::Filtered { valued_through, .. } = &self.0;
+        *valued_through
     }
 }
 
@@ -572,11 +580,12 @@ pub(crate) fn declared_read(
 }
 
 /// The conditioning rows: the rows of each stream handed to the filter, which
-/// must be the training prefix the training partition records, and end at or
-/// before the origin.
+/// must be the training prefix the training partition records, for every
+/// stream it records, and end at or before the origin.
 fn conditioning(plan: &ForecastPlan, training: &[ObsStream]) -> Result<StateConditioning, ForecastFailure> {
     let mut rows = Vec::with_capacity(training.len());
     let mut through = f64::NEG_INFINITY;
+    let mut valued_through: Option<f64> = None;
     for s in training {
         let digest = row_digest(&s.rows).map_err(setup)?;
         let recorded = plan.parameters().streams().iter().find(|p| p.stream == s.name);
@@ -587,15 +596,25 @@ fn conditioning(plan: &ForecastPlan, training: &[ObsStream]) -> Result<StateCond
         }
         for r in &s.rows {
             through = through.max(r.measures.end());
+            if matches!(r.cell, Some(sim::inference::ObsCell::Scalar(_))) {
+                valued_through = Some(valued_through.map_or(r.measures.end(), |e| e.max(r.measures.end())));
+            }
         }
         rows.push(RowPrefix { stream: s.name.clone(), rows: s.rows.len(), digest });
+    }
+    // Every stream the fit bound conditions the state, whether or not the
+    // plan gave it targets: one left out would leave its rows unassimilated.
+    if let Some(p) = plan.parameters().streams().iter().find(|p| !training.iter().any(|s| s.name == p.stream)) {
+        return Err(setup(format!(
+            "internal error: stream '{}', which the fit bound, was not handed to the filter; \
+             every bound stream conditions the forecast", p.stream)));
     }
     if through > plan.origin() + TIME_TIE_EPS {
         return Err(setup(format!(
             "internal error: a conditioning row ends at {through}, after the origin {}",
             plan.origin())));
     }
-    Ok(StateConditioning(Kind::Filtered { through, rows }))
+    Ok(StateConditioning(Kind::Filtered { through, valued_through, rows }))
 }
 
 /// Each training stream's spec with its targets appended as rows carrying no

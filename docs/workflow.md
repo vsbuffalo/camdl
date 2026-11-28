@@ -429,11 +429,12 @@ integrates over the cloud by pooling and quantiling, and writes two files under
 the run directory:
 
 - `predictive/<stream>.tsv` —
-  `time | <dims…> | mode | treatment | role | quantity | fit_rhat_max | fit_ess_min | rhat_mean | ess_mean | rhat_pred | ess_pred | n_draws | q05 q25 q50 q75 q95`.
-  The `q05…q95` columns are the ribbon; the `mode` and `treatment` columns make
-  the two predictive axes explicit (so an honestly-wide posterior band is never
-  confused with a narrow plug-in one), and `fit_rhat_max`/`fit_ess_min` carry
-  the fit's own convergence numbers alongside every band. `quantity` is
+  `time | <dims…> | condition | origin | lead | treatment | role | quantity | fit_rhat_max | fit_ess_min | rhat_mean | ess_mean | rhat_pred | ess_pred | n_draws | q05 q25 q50 q75 q95`.
+  The `q05…q95` columns are the ribbon; the `condition` and `treatment` columns
+  make the two predictive axes explicit (so an honestly-wide posterior band is
+  never confused with a narrow plug-in one), `origin` and `lead` say when each
+  row was predicted from and how far ahead, and `fit_rhat_max`/`fit_ess_min`
+  carry the fit's own convergence numbers alongside every band. `quantity` is
   `observation` on every row: the band is of draws `y` from the observation
   model, which is what observed data are compared with, not of its mean
   `E[y | x, θ]`. The `role` column says what part the row played in the fit:
@@ -445,15 +446,17 @@ the run directory:
   [Which R̂, and which ESS](#which-r-and-which-ess)); `fit_ess_min` is left empty
   when any assessed parameter has no pooled ESS, rather than minimizing over the
   ones that do. The sibling `predictive.json` tags this contract
-  `camdl.predictive/v7`. Earlier tags are not join-compatible with it and **must
-  not be joined without keying on the tag**: `/v6` had an always-empty
-  `periods_ahead` column after `mode`, `/v5` named the `periods_ahead` column
-  `horizon` and called the manifest's `training_rows` `parameter_set` and its
-  `conditioning_rows` `state_sets`, `/v4` held the mode in a column named
-  `horizon` and had no `quantity` column, `/v3` had no `role` column, `/v2`
-  spelled these two columns `rhat_max`/`ess_min` and had no per-row channels,
-  and `/v1` carried classic Gelman–Rubin R̂ and a per-chain Geyer sum under those
-  same two names — the same header, a different statistic.
+  `camdl.predictive/v9`. Earlier tags are not join-compatible with it and **must
+  not be joined without keying on the tag**: `/v8` listed a `failed` key of
+  streams that could not be produced, `/v7` named the `condition` column `mode`
+  (`free_forward`, `one_step`) and had no `origin` or `lead`, `/v6` had an
+  always-empty `periods_ahead` column after `mode`, `/v5` named the
+  `periods_ahead` column `horizon` and called the manifest's `training_rows`
+  `parameter_set` and its `conditioning_rows` `state_sets`, `/v4` held the mode
+  in a column named `horizon` and had no `quantity` column, `/v3` had no `role`
+  column, `/v2` spelled these two columns `rhat_max`/`ess_min` and had no
+  per-row channels, and `/v1` carried classic Gelman–Rubin R̂ and a per-chain
+  Geyer sum under those same two names — the same header, a different statistic.
 
   `fit_rhat_max`/`fit_ess_min` describe **the fit**, not the row — which is what
   their names say. They are the worst parameter's numbers, repeated identically
@@ -528,7 +531,7 @@ emit every one that applies to the fit's backend:
   re-condition on the data each step. Chain-binomial only (an ODE fit's one-step
   is identical to its free-forward and is refused with a redirect). Pools over a
   posterior subsample (`--n-draws`, default 200); both modes stack in the same
-  file, distinguished by the `mode` column.
+  file, distinguished by the `condition` column.
 
 `camdl predict` refuses an optimizer fit (IF2 / NLopt) with an actionable
 message — such a fit returns one best-fit point, not a distribution, so there is

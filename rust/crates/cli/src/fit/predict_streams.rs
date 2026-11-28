@@ -2,22 +2,21 @@
 //!
 //! Every mode follows one contract. A stream the fit bound data to is
 //! _eligible_; a stream with no bound data that nobody asked for is _skipped_,
-//! named with the reason `no_bound_data`, and does not affect the exit status,
-//! because it was never eligible. A stream asked for by `--stream` that cannot
-//! be produced is a failure, and so the exit status is 1 while every stream that
-//! was produced is still written. When no stream is eligible at all there is
-//! nothing to produce, and the command fails before any work.
+//! named with the reason `no_bound_data`, and does not affect the exit status.
+//! A stream the user asked for by `--stream` that produces nothing, for a
+//! reason known before anything is computed, refuses the whole request:
+//! nothing is written and the exit status is 1. When no stream is eligible at
+//! all there is nothing to produce, and the command fails before any work.
 //!
-//! | situation                                                    | exit |
-//! | ------------------------------------------------------------ | ---- |
-//! | every eligible stream produced                               | 0    |
-//! | every eligible stream produced, streams with no data skipped | 0    |
-//! | a stream with no bound data asked for by `--stream`          | 1    |
-//! | several streams asked for and any one cannot be produced     | 1    |
-//! | no stream eligible                                           | 1    |
-//! | an eligible stream fails while it is produced                | 1    |
+//! | situation                                                             | exit |
+//! | --------------------------------------------------------------------- | ---- |
+//! | every eligible stream produced                                        | 0    |
+//! | every eligible stream produced, streams with no data skipped          | 0    |
+//! | a stream with no bound data asked for by `--stream` (nothing written) | 1    |
+//! | no stream eligible (nothing written)                                  | 1    |
+//! | an eligible stream fails while it is produced                         | 1    |
 
-use super::failures::{DeterministicFailure, SkipReason, SkippedStream, Site};
+use super::failures::{SkipReason, SkippedStream};
 use ir::observation::ObservationModel;
 
 /// The streams one `camdl predict` covers, and the ones it leaves out.
@@ -29,8 +28,6 @@ pub(crate) struct StreamSelection {
     requested: Vec<String>,
     /// Streams left out without failing the run.
     pub skipped: Vec<SkippedStream>,
-    /// Streams asked for by `--stream` that cannot be produced.
-    pub failures: Vec<DeterministicFailure>,
 }
 
 impl StreamSelection {
@@ -50,14 +47,14 @@ impl StreamSelection {
 ///
 /// `bound` says whether the fit bound data to a leaf's source. `requested` is
 /// `--stream`, each entry a logical stream name (which selects all of its
-/// leaves) or a leaf name. `site` names a requested stream's failure in the
-/// caller's mode. Refused outright: a requested name the model does not
-/// declare, and a selection with no eligible stream.
+/// leaves) or a leaf name. Refused outright, before anything is computed: a
+/// requested name the model does not declare, a requested stream the fit
+/// bound no data to (every such stream is named), and a selection with no
+/// eligible stream.
 pub(crate) fn select_streams(
     observations: &[ObservationModel],
     bound: impl Fn(&ObservationModel) -> bool,
     requested: &[String],
-    site: fn(String) -> Site,
 ) -> Result<StreamSelection, String> {
     let matches = |o: &ObservationModel, r: &str| o.source == r || o.name == r;
     for r in requested {
@@ -73,8 +70,8 @@ pub(crate) fn select_streams(
         eligible: Vec::new(),
         requested: Vec::new(),
         skipped: Vec::new(),
-        failures: Vec::new(),
     };
+    let mut unbound_asked: Vec<String> = Vec::new();
     for o in observations {
         let asked = requested.iter().any(|r| matches(o, r));
         if !requested.is_empty() && !asked {
@@ -89,19 +86,18 @@ pub(crate) fn select_streams(
                 stream: o.name.clone(),
                 reason: SkipReason::NoBoundData,
             }),
-            (false, true) => out.failures.push(DeterministicFailure::EvaluationFailed {
-                at: site(o.name.clone()),
-                reason: format!(
-                    "--stream asked for it, but the fit bound no data to its source '{}', so \
-                     there are no observed rows to predict it from. Bind a file to '{}' in the \
-                     fit's [data.observations] and re-run the fit, or drop it from --stream.",
-                    o.source, o.source),
-            }),
+            (false, true) => unbound_asked.push(format!(
+                "--stream asked for stream `{}`, but the fit bound no data to its source '{}', \
+                 so there are no observed rows to predict it from. Bind a file to '{}' in the \
+                 fit's [data.observations] and re-run the fit, or drop it from --stream.",
+                o.name, o.source, o.source)),
         }
     }
+    if !unbound_asked.is_empty() {
+        return Err(format!("{}\nNothing was written.", unbound_asked.join("\n")));
+    }
     if out.eligible.is_empty() {
-        let mut why: Vec<String> = out.failures.iter().map(|f| f.describe()).collect();
-        why.extend(out.skipped.iter().map(|s| s.describe()));
+        let why: Vec<String> = out.skipped.iter().map(|s| s.describe()).collect();
         return Err(format!("no observation stream can be predicted:\n  {}", why.join("\n  ")));
     }
     Ok(out)
@@ -148,22 +144,20 @@ mod tests {
     /// with `no_bound_data`, not refused, and nothing fails.
     #[test]
     fn an_unbound_stream_not_asked_for_is_skipped() {
-        let s = select_streams(&model(), daily_only, &[], Site::Stream).unwrap();
+        let s = select_streams(&model(), daily_only, &[]).unwrap();
         assert_eq!(names(&s.eligible), ["daily"]);
         assert_eq!(s.skipped, vec![SkippedStream { stream: "weekly".into(), reason: SkipReason::NoBoundData }]);
-        assert!(s.failures.is_empty());
     }
 
-    /// Row 4: two streams asked for, one with no data: the bound one is
-    /// produced and the other is a failure, sited in the caller's mode.
+    /// Row 4: two streams asked for, one with no data: the request is
+    /// refused, naming the unbound stream, whatever the mode.
     #[test]
-    fn an_unbound_stream_asked_for_beside_a_bound_one_fails_alone() {
+    fn an_unbound_stream_asked_for_beside_a_bound_one_refuses_the_request() {
         let req = ["daily".to_string(), "weekly".to_string()];
-        let s = select_streams(&model(), daily_only, &req, Site::ForecastStream).unwrap();
-        assert_eq!(names(&s.eligible), ["daily"]);
-        assert!(s.skipped.is_empty());
-        assert!(matches!(&s.failures[..], [DeterministicFailure::EvaluationFailed {
-            at: Site::ForecastStream(w), .. }] if w == "weekly"), "{:?}", s.failures);
+        let err = select_streams(&model(), daily_only, &req).unwrap_err();
+        assert!(err.starts_with("--stream asked for stream `weekly`, but the fit bound no data")
+            && err.ends_with("Nothing was written."), "{err}");
+        let s = select_streams(&model(), |_| true, &req).unwrap();
         assert!(s.was_requested("weekly") && s.was_requested("daily"));
     }
 
@@ -171,9 +165,9 @@ mod tests {
     /// naming why each stream is out.
     #[test]
     fn d76_row5_no_eligible_stream_is_refused() {
-        let err = select_streams(&model(), daily_only, &["weekly".to_string()], Site::Stream).unwrap_err();
+        let err = select_streams(&model(), daily_only, &["weekly".to_string()]).unwrap_err();
         assert!(err.contains("stream `weekly`") && err.contains("bound no data"), "{err}");
-        let err = select_streams(&model(), |_| false, &[], Site::Stream).unwrap_err();
+        let err = select_streams(&model(), |_| false, &[]).unwrap_err();
         assert!(err.contains("skipped stream `daily` (no_bound_data)"), "{err}");
         assert!(err.contains("skipped stream `weekly` (no_bound_data)"), "{err}");
     }
@@ -183,9 +177,9 @@ mod tests {
     #[test]
     fn a_logical_name_selects_its_leaves_and_an_unknown_name_is_refused() {
         let obs = vec![leaf("cases_a", "cases"), leaf("cases_b", "cases"), leaf("deaths", "deaths")];
-        let s = select_streams(&obs, |_| true, &["cases".to_string()], Site::Stream).unwrap();
+        let s = select_streams(&obs, |_| true, &["cases".to_string()]).unwrap();
         assert_eq!(names(&s.eligible), ["cases_a", "cases_b"]);
-        let err = select_streams(&obs, |_| true, &["hosp".to_string()], Site::Stream).unwrap_err();
+        let err = select_streams(&obs, |_| true, &["hosp".to_string()]).unwrap_err();
         assert!(err.contains("\"hosp\"") && err.contains("cases, deaths"), "{err}");
     }
 }
