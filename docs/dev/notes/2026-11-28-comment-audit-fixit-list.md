@@ -597,6 +597,71 @@ change it.
     comment says a surviving particle had finite weight, which entry 83
     contradicts.
 
+The chain-binomial step, the PGAS gradient and the observation densities
+(high-risk files):
+
+89. **(read; filed as gh#1368; not run) The NUTS energy and the value function
+    disagree in the rejected region.** `pgas_grad::log_transition_density_grad`
+    skips any transition with `rate <= RATE_EPSILON`, whatever its recorded
+    flow, where `pgas::compute_source_group_probs` returns −∞ for a zero rate
+    with positive flow. The value function also returns −∞ when the state
+    consumes a different number of gamma multipliers than the record holds, and
+    the gradient function has no such check. NUTS takes its energy from the
+    gradient function, so it can accept a θ at which the fixed trajectory has
+    zero probability. Reachable only where θ can drive a rate to zero or across
+    `RATE_EPSILON`. Likely category 1.
+
+90. **(subagent-verified) A group with total rate at or below `RATE_EPSILON` is
+    scored differently from how it is simulated.** `step_one` skips the group on
+    `total_rate <= 0.0` and marks its members handled; both PGAS density
+    functions skip on `total_rate <= RATE_EPSILON` without marking them, so each
+    member is then scored by the source-less Poisson loop.
+
+91. **(subagent-verified) A NaN overdispersion is an error in simulation and a
+    dropped term in the density.** `step_one` refuses a non-finite σ²; the
+    density sites evaluate σ² with a bare `eval_resolved`, and a NaN fails the
+    `> OVERDISP_SIGMA_SQ_FLOOR` test, so the gamma term is silently omitted.
+
+92. **(read) A NaN or infinite Normal `sd` gives a NaN gradient beside a −∞
+    value.** `obs_model.rs`, both gradient arms: `let d_sd = d_var * 2.0 * s`.
+    For an invalid `sd` the helper returns a zero `d_var`, and `0 · 2 · NaN` and
+    `0 · 2 · ∞` are NaN. The `normal_variance` doc says both gradient arms get
+    the zero gradient. The existing test checks −3, −0 and 0 only. Fix: return
+    the zero contribution when `sd` is not finite and positive.
+
+93. **(subagent-verified) A negative observed count is read as zero.**
+    `y.round().max(0.0)` in the count densities and the Binomial and
+    BetaBinomial arms scores a negative datum as an observed 0 when the mean is
+    positive, and as −∞ when the mean is not. Fix: one rule, or refuse at data
+    load.
+
+94. **(subagent-verified) Samplers and the mean do not follow the value
+    function's domain rules.** The Binomial and BetaBinomial samplers round a
+    negative `n` to 0 and draw 0 uncounted where the value scores −∞;
+    `eval_obs_mean_resolved` clamps a zero-inflation probability into `[0, 1]`
+    and returns `n·p` unchecked; the Binomial initial-state law reads a NaN or
+    negative `n` as zero trials (`compiled_model.rs`).
+
+95. **A test pins a function production does not call:**
+    `test_log_gamma_density_matches_scipy` checks `numerics::log_gamma_density`;
+    PGAS uses `gamma_multiplier_log_density`, which floors `ln(g)`.
+
+96. **Uncited claims about other software, to verify or remove:**
+    `DEFAULT_TOL = 1e-18` "matches pomp's `tol` parameter" (the subagent recalls
+    a different pomp default); "He et al. 2010" without a full reference; the
+    pscl and statsmodels gradient citations without versions; the chain-binomial
+    comparison with pomp's `reulermultinom` ("matches exactly"); the Marsaglia
+    and Tsang citation a subagent added in `cli/src/fit/chain_starts.rs`.
+
+97. **(read by subagent) `coeff_guard.rs` gives a false reason for a correct
+    refusal** (resolves entry 58). PGAS with NUTS refuses an estimated
+    coefficient in a deterministic initial condition, saying there is no
+    `ic_grad`. `ir::Model::ic_grad` exists and seeds the ODE's forward
+    sensitivity. The PGAS update holds the trajectory, initial counts included,
+    fixed, and a deterministic initial value contributes no density term, so
+    there is nothing for that gradient to enter. The refusal stands; its message
+    and comments need the real reason.
+
 ## Architectural findings in `SimError`
 
 These are larger than a fix-it entry. Each is a place where a comment in
