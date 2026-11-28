@@ -827,7 +827,9 @@ fn scored_targets(
                 role: crate::fit::predict::RowRole::Future,
                 streams: ks.iter().map(|&k| fc.plan.targets()[k].stream.clone()).collect(),
                 log_liks: sum,
-                weights: crate::fit::scoring::StateWeights::Equal,
+                // After the origin no particle dies: the driver refuses the
+                // forecast at any non-finite weight there.
+                mixture: crate::fit::mixture::Mixture::complete(fc.n_draws, fc.n_particles),
             }
         };
         let mut by_end: Vec<(f64, Vec<usize>)> = Vec::new();
@@ -847,7 +849,7 @@ fn scored_targets(
                 observed: y,
                 samples: fc.draws[k].clone(),
                 log_liks: ll.clone(),
-                weights: crate::fit::scoring::StateWeights::Equal,
+                mixture: crate::fit::mixture::Mixture::complete(fc.n_draws, fc.n_particles),
             });
             match by_end.last_mut() {
                 Some((end, ks)) if (*end - t.measures.end()).abs() <= crate::fit::runner::TIME_TIE_EPS => ks.push(k),

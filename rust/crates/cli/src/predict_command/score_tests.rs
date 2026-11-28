@@ -1008,16 +1008,15 @@ fn a_one_step_band_and_its_score_read_the_live_particles_alone() {
     }
 }
 
-/// Where some particles die, a one-step row's log score is the log density
-/// of the mixture of the live particles, each of a draw's n live particles
-/// at weight 1/n. With one draw it exceeds the filter's likelihood increment
-/// there, the mean over all N particles with the dead ones at density zero,
-/// by log(N/n), so the per-row scores sum to more than `pfilter`'s
-/// log-likelihood at the same particles and seed; where none dies, they sum
-/// to it (`the_one_step_score_sums_to_the_pfilter_log_likelihood`). The
-/// joint rows, of the one stream, read the same mixture.
+/// Where some particles die, a one-step row's log score is the joint log
+/// density of the outcome and of no failure: each live particle at weight
+/// 1/N and a dead one at zero, the filter's likelihood increment at the row.
+/// So the per-row scores sum to `pfilter`'s log-likelihood at the same
+/// particles and seed, as they do where none dies
+/// (`the_one_step_score_sums_to_the_pfilter_log_likelihood`). The joint
+/// rows, of the one stream, read the same mixture.
 #[test]
-fn a_one_step_log_score_is_normalised_over_the_live_particles() {
+fn a_one_step_log_score_is_the_joint_density_of_the_outcome_and_survival() {
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
@@ -1048,7 +1047,7 @@ fn a_one_step_log_score_is_normalised_over_the_live_particles() {
     );
     let pf = folders(&root).into_iter().find(|(_, id, _)| id["kind"] == "pfilter").expect("a stored pfilter run").0;
     let loglik: f64 = toml::from_str::<toml::Table>(&read(&pf, "loglik.toml")).unwrap()["loglik"].as_float().unwrap();
-    assert!(per_row > loglik + 1e-6, "per-row sum {per_row} vs pfilter {loglik}");
+    assert!((per_row - loglik).abs() <= 1e-9 * loglik.abs(), "per-row sum {per_row} vs pfilter {loglik}");
     assert!((per_row - joint).abs() <= 1e-9 * per_row.abs(), "per-row sum {per_row} vs joint sum {joint}");
 }
 
@@ -1057,9 +1056,9 @@ fn a_one_step_log_score_is_normalised_over_the_live_particles() {
 /// substep of a day, before any of the day's flow, so its dead state gives a
 /// positive count density zero, as a live particle's state can. The filter's
 /// record says which particles it held dead: the band of a one-step row and
-/// its score read the live particles alone, and the log scores, normalised
-/// over them, sum to more than `pfilter`'s log-likelihood at the same
-/// particles and seed.
+/// its score read the live particles alone. Each row's joint log score is
+/// `pfilter`'s at the same particles and seed, row by row in its
+/// prequential trace, and the scores sum to its log-likelihood.
 #[test]
 fn a_dead_particle_at_density_zero_is_no_state_of_a_one_step_row() {
     let fresh = tempfile::tempdir().unwrap();
@@ -1097,14 +1096,23 @@ fn a_dead_particle_at_density_zero_is_no_state_of_a_one_step_row() {
     let seed = draw_zero_seed(7).to_string();
     ok(
         &predict_in(cwd.path(), &root, &[
-            &["pfilter", "plain.camdl", "--params", "point.toml"][..], &data, &["--particles", "200", "--seed", &seed],
+            &["pfilter", "plain.camdl", "--params", "point.toml"][..], &data,
+            &["--particles", "200", "--seed", &seed, "--save-prequential", "q"],
         ]
         .concat()),
         "pfilter",
     );
     let pf = folders(&root).into_iter().find(|(_, id, _)| id["kind"] == "pfilter").expect("a stored pfilter run").0;
     let loglik: f64 = toml::from_str::<toml::Table>(&read(&pf, "loglik.toml")).unwrap()["loglik"].as_float().unwrap();
-    assert!(per_row > loglik + 1e-6, "per-row sum {per_row} vs pfilter {loglik}");
+    assert!((per_row - loglik).abs() <= 1e-9 * loglik.abs(), "per-row sum {per_row} vs pfilter {loglik}");
+    let trace: serde_json::Value = serde_json::from_str(&read(cwd.path(), "q.json")).unwrap();
+    let steps = trace["steps"].as_array().unwrap();
+    assert_eq!(steps.len(), scored.len(), "one prequential step per scored row");
+    for (s, step) in scored.iter().zip(steps) {
+        assert_eq!(s["t_stop"].parse::<f64>().unwrap(), step["t"].as_f64().unwrap());
+        let (a, b) = (s["log_score"].parse::<f64>().unwrap(), step["per_stream"][0]["log_score"].as_f64().unwrap());
+        assert!((a - b).abs() <= 1e-12 * b.abs().max(1.0), "the row ending {}: score {a}, pfilter {b}", s["t_stop"]);
+    }
 }
 
 /// Every predicted row records its origin, and its lead is the end of what

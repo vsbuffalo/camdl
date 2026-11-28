@@ -4703,7 +4703,9 @@ fn free_forward_scored(
                 observed: *y,
                 samples: accum.samples[si][ti].clone(),
                 log_liks: accum.log_liks[si][ti].clone(),
-                weights: crate::fit::scoring::StateWeights::Equal,
+                // One trajectory per draw, at equal weight; a failure of a
+                // draw's simulation refuses the free-forward tail.
+                mixture: crate::fit::mixture::Mixture::complete(accum.log_liks[si][ti].len(), 1),
             });
         }
     }
@@ -5325,8 +5327,12 @@ impl PredictParticles {
 /// One chain's share of the one-step pool, and the number of draws behind it.
 #[cfg_attr(test, derive(Debug))]
 struct ChainPool {
-    /// `pooled[stream_idx][obs_idx]` = ỹ over (particles × this chain's draws).
+    /// `pooled[stream_idx][obs_idx]` = ỹ over (live particles × this chain's
+    /// draws), draw by draw.
     pooled: Vec<Vec<Vec<f64>>>,
+    /// `dead[draw][obs_idx][particle]`: for each of this chain's draws in
+    /// order, the particles the filter held dead at each stop.
+    dead: Vec<Vec<Vec<bool>>>,
     /// Draws of this chain in the subsample, every one of which contributed a
     /// filter pass.
     n_pooled: usize,
@@ -5359,8 +5365,20 @@ struct PooledOneStep {
 }
 
 impl PooledOneStep {
+    /// The predictive mixture behind [`Self::cell`] at stop `ti`: every draw
+    /// at equal weight, with its particles' death mask there, in the order
+    /// the cell concatenates their samples.
+    fn mixture(&self, ti: usize) -> Result<crate::fit::mixture::Mixture, String> {
+        mixture_of(self.by_chain.values(), ti)
+    }
+
+    /// The predictive mixture of chain `chain`'s own band at stop `ti`.
+    fn chain_mixture(&self, chain: usize, ti: usize) -> Result<crate::fit::mixture::Mixture, String> {
+        mixture_of(std::iter::once(&self.by_chain[&Some(chain)]), ti)
+    }
+
     /// Every chain's ỹ at one `(stream, obs)` cell, concatenated — the operand
-    /// of the pooled band. NaN entries were already dropped at accumulation.
+    /// of the pooled band. A stream with no row at the stop has no entry.
     fn cell(&self, si: usize, ti: usize) -> Vec<f64> {
         let n: usize = self.by_chain.values().map(|c| c.pooled[si][ti].len()).sum();
         let mut out = Vec::with_capacity(n);
@@ -5375,6 +5393,13 @@ impl PooledOneStep {
     fn bandable_chains(&self) -> Vec<usize> {
         self.by_chain.keys().filter_map(|k| *k).collect()
     }
+}
+
+/// The mixture of the draws of `pools` at stop `ti`, each at equal weight.
+fn mixture_of<'a>(pools: impl Iterator<Item = &'a ChainPool>, ti: usize) -> Result<crate::fit::mixture::Mixture, String> {
+    let masks: Vec<&[bool]> = pools.flat_map(|c| c.dead.iter().map(|d| d[ti].as_slice())).collect();
+    let weights = score::weighted::Weights::equal(masks.len()).map_err(|e| format!("internal error: the draws' weights: {e}"))?;
+    crate::fit::mixture::Mixture::new(&weights, &masks)
 }
 
 /// What the one-step producer yields: the banded streams plus the draw
@@ -5470,6 +5495,7 @@ fn pool_one_step_draws(
         let chain = chain_of_draw.get(draw_idx).copied().flatten();
         let pool = by_chain.entry(chain).or_insert_with(|| ChainPool {
             pooled: vec![vec![Vec::new(); obs_times.len()]; stream_names.len()],
+            dead: Vec::new(),
             n_pooled: 0,
         });
         pool.n_pooled += 1;
@@ -5477,17 +5503,27 @@ fn pool_one_step_draws(
         // `per_stream_samples[obs_idx][stream_idx][particle]`. A particle the
         // filter killed holds a draw from its dead state, which is no sample
         // of the predictive: the pool keeps the live particles' draws, the
-        // set a score reads ([`draw_contribution`]).
+        // states of the row's mixture, which a score reads too
+        // ([`draw_contribution`]), and the mask that says which they are. A
+        // stream with no row at a stop has no finite draw at any particle.
         for (obs_idx, per_stream) in preq.per_stream_samples.iter().enumerate() {
             let dead = &preq.dead[obs_idx];
             for (stream_idx, particles) in per_stream.iter().enumerate() {
-                for (&y, &d) in particles.iter().zip(dead) {
-                    if y.is_finite() && !d {
-                        pool.pooled[stream_idx][obs_idx].push(y);
-                    }
+                let live: Vec<f64> = particles.iter().zip(dead).filter(|(_, &d)| !d).map(|(&y, _)| y).collect();
+                if live.iter().all(|y| !y.is_finite()) {
+                    continue;
                 }
+                if let Some(y) = live.iter().find(|y| !y.is_finite()) {
+                    return Err(format!(
+                        "the one-step predictive draw of stream '{}' at t = {} is not finite ({y}) at a live particle \
+                         of posterior draw {draw_idx}",
+                        stream_names[stream_idx], obs_times[obs_idx]
+                    ));
+                }
+                pool.pooled[stream_idx][obs_idx].extend(live);
             }
         }
+        pool.dead.push(preq.dead);
     }
 
     let n_total = param_sets.len();
@@ -5864,7 +5900,10 @@ fn one_step_bands(
                          where none of its {} rows ends, so the row's role cannot be read; \
                          please report this with the stream name and the time",
                         stream_names[si], row_ends[stream_names[si].as_str()].len()))?;
-                let quantiles = band(&cell)
+                let quantiles = pool
+                    .mixture(ti)
+                    .and_then(|m| m.sample(&cell))
+                    .and_then(|p| p.band())
                     .map_err(|e| format!("stream '{source}' (one_step) at t={t}: {e}"))?;
                 let role = training_rows.role(&stream_names[si], position);
                 // No per-row R̂ on the one-step horizon (gh#794). Its cell is a
@@ -5901,9 +5940,11 @@ fn one_step_bands(
                         predicted_from: from_stop[ti].clone(),
                         role,
                         stratum: stratum.clone(),
-                        quantiles: band(cc).map_err(|e| {
-                            format!("stream '{source}' (one_step) at t={t}, chain {}: {e}", ChainIndex(c))
-                        })?,
+                        quantiles: pool
+                            .chain_mixture(c, ti)
+                            .and_then(|m| m.sample(cc))
+                            .and_then(|p| p.band())
+                            .map_err(|e| format!("stream '{source}' (one_step) at t={t}, chain {}: {e}", ChainIndex(c)))?,
                         mean_conv: None,
                         pred_conv: None,
                     });
@@ -5953,8 +5994,8 @@ fn held_out_one_step_refusal(leaf: &str, source: &str, last: Option<f64>, after:
 /// Every row the one-step pass predicted whose value is observed, as a scored
 /// cell over the live particles of the draws the pool kept, and per stop the
 /// joint log density of every stream observed there at each live particle.
-/// Each draw's live particles are grouped as its states of the row's
-/// predictive mixture ([`crate::fit::scoring::StateWeights::PerDraw`]).
+/// Each draw has equal parameter weight in the row's predictive mixture
+/// ([`crate::fit::mixture::Mixture`]), and its live particles are its states.
 fn one_step_scored(
     obs_streams: &[crate::fit::runner::ObsStream],
     leaf_of_name: &std::collections::HashMap<&str, &ir::observation::ObservationModel>,
@@ -5964,8 +6005,14 @@ fn one_step_scored(
     records: &[Option<DrawRecord>],
     training_rows: &TrainingRows,
 ) -> Result<crate::fit::scoring::Scored, String> {
-    use crate::fit::scoring::{CellKind, JointCell, JointKind, ScoredCell, Scored, StateWeights};
+    use crate::fit::mixture::Mixture;
+    use crate::fit::scoring::{CellKind, JointCell, JointKind, ScoredCell, Scored};
     let kept: Vec<&DrawRecord> = records.iter().flatten().collect();
+    let equal = score::weighted::Weights::equal(kept.len()).map_err(|e| format!("internal error: the draws' weights: {e}"))?;
+    let mixture_at = |ti: usize| -> Result<Mixture, String> {
+        let masks: Vec<&[bool]> = kept.iter().map(|r| r.dead[ti].as_slice()).collect();
+        Mixture::new(&equal, &masks)
+    };
     let mut scored = Scored::default();
     let contribution = draw_contribution;
     // Per stop: the cells scored there, by index into `scored.cells`.
@@ -5990,16 +6037,13 @@ fn one_step_scored(
             };
             let mut samples = Vec::new();
             let mut log_liks = Vec::new();
-            let mut live = Vec::with_capacity(kept.len());
-            let mut fewer = false;
             for r in &kept {
                 let (ll, ys) = contribution(r, ti, Some((si, density)));
-                fewer |= ys.len() < r.samples[ti][si].len();
-                live.push(ll.len());
                 log_liks.extend(ll);
                 samples.extend(ys);
             }
-            if fewer {
+            let mixture = mixture_at(ti)?;
+            if mixture.survival().failed() {
                 fewer_rows += 1;
             }
             at_stop[ti].push(scored.cells.len());
@@ -6016,7 +6060,7 @@ fn one_step_scored(
                 observed: y,
                 samples,
                 log_liks,
-                weights: StateWeights::PerDraw(live),
+                mixture,
             });
         }
         if holes > 0 {
@@ -6039,8 +6083,7 @@ fn one_step_scored(
             ));
             continue;
         }
-        let joint: Vec<Vec<f64>> = kept.iter().map(|r| contribution(r, ti, None).0).collect();
-        let live = joint.iter().map(Vec::len).collect();
+        let joint: Vec<f64> = kept.iter().flat_map(|r| contribution(r, ti, None).0).collect();
         scored.joints.push(JointCell {
             scenario: String::new(),
             sweep: Vec::new(),
@@ -6049,8 +6092,8 @@ fn one_step_scored(
             stop: obs_times[ti],
             role,
             streams: cells.iter().map(|&c| scored.cells[c].leaf.clone()).collect(),
-            log_liks: joint.into_iter().flatten().collect(),
-            weights: StateWeights::PerDraw(live),
+            log_liks: joint,
+            mixture: mixture_at(ti)?,
         });
     }
     Ok(scored)
@@ -6911,6 +6954,25 @@ mod tests {
             .expect("one dead particle is no collapse");
         assert_eq!(out.cell(0, 0), vec![10.0, 11.0], "the dead particle's draw 1000 is no sample");
         assert_eq!(out.cell(0, 1), vec![10.0, 12.0, 11.0], "every particle is live at the second stop");
+        let at_death = out.mixture(0).unwrap().survival();
+        assert_eq!((at_death.n_particles, at_death.n_live), (3, 2));
+        assert!((at_death.surviving_mass - 2.0 / 3.0).abs() < 1e-15, "{at_death:?}");
+        assert_eq!(out.mixture(1).unwrap().survival().surviving_mass, 1.0);
+    }
+
+    /// A live particle whose one-step predictive draw is not finite, where
+    /// the other particles' draws are, is refused: dropping it would
+    /// condition the band on the particles whose draw could be computed.
+    #[test]
+    fn the_one_step_pool_refuses_a_live_particles_draw_that_is_not_finite() {
+        let param_sets = vec![vec![0.0]];
+        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), 42, |_, _, _| {
+            let mut r = fake_pf_result(10.0);
+            r.prequential.as_mut().unwrap().per_stream_samples[1][0] = vec![10.0, f64::NAN];
+            Ok(r)
+        })
+        .unwrap_err();
+        assert!(err.contains("stream 'cases' at t = 14 is not finite (NaN) at a live particle"), "{err}");
     }
 
     #[test]

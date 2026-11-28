@@ -869,7 +869,7 @@ fn lines_of<'a>(scored: &'a Scored, rules: &ScoreRules, forecast: bool) -> Resul
         let v = pit_rng.uniform();
         let (log_score, s) = match (c.log_liks.is_empty(), c.samples.is_empty()) {
             (true, _) => (f64::NAN, None),
-            (false, true) => (crate::fit::scoring::mixture_log_density(&c.log_liks, &c.weights)?, None),
+            (false, true) => (c.mixture.log_scores(&c.log_liks)?.joint, None),
             (false, false) => {
                 let s = crate::fit::scoring::score_cell(c, rules, v)?;
                 (s.log_score, Some(s))
@@ -913,8 +913,11 @@ fn lines_of<'a>(scored: &'a Scored, rules: &ScoreRules, forecast: bool) -> Resul
         }
         let log_score = match j.log_liks.is_empty() {
             true => f64::NAN,
-            false => crate::fit::scoring::mixture_log_density(&j.log_liks, &j.weights)
-                .map_err(|e| format!("the joint log score at t = {}: {e}", fmt_time(j.stop)))?,
+            false => j
+                .mixture
+                .log_scores(&j.log_liks)
+                .map_err(|e| format!("the joint log score at t = {}: {e}", fmt_time(j.stop)))?
+                .joint,
         };
         joints.push(JointLine {
             scenario: &j.scenario,
