@@ -13,25 +13,24 @@ pub enum Projection {
     CurrentPop(String),
     CurrentPopSum(Vec<String>),
     DerivedExpr(Expr),
-    // New variants append at the END: the model hash (`model_hash`) tags
-    // variants by position, so declaration order == hash index, and that
-    // index is permanent. Inserting earlier would churn stored run_ids.
+    // The model hash gives each variant a fixed index, written out in
+    // `ContentAddressed for Projection` (`model_hash/impls.rs`); declaration
+    // order here does not enter the hash.
     CumulativeFlowSum(Vec<String>),
     /// The ratio of two unit-weighted flow sums accumulated over the same row
     /// window: `Σ numerator / Σ denominator`, read when the window closes.
     /// Interval-valued; dimensionless. `NaN` when the denominator flow is 0.
     /// Each side is the object [`Projection::CumulativeFlowSum`] carries, and
     /// is never empty (the compiler refuses an empty side, E351; both
-    /// validators refuse it again). Proposal
-    /// 2026-09-09-proportion-of-flows-over-a-window.
+    /// validators refuse it again).
     FlowRatio { numerator: Vec<String>, denominator: Vec<String> },
 }
 
 /// Whether an observation stream measures a quantity accumulated over a
 /// reporting *interval* (incidence) or sampled at an *instant* (prevalence).
 ///
-/// This is a **derived classification of [`Projection`], never a stored
-/// field** — every projection variant maps to exactly one kind (see
+/// This is a derived classification of [`Projection`], not a stored
+/// field: every projection variant maps to exactly one kind (see
 /// [`Projection::temporal_kind`]), so an independently-stored `kind` could
 /// only ever *disagree* with the projection and would be an illegal state to
 /// validate against. Code that needs the distinction (reset semantics,
@@ -51,7 +50,8 @@ pub enum TemporalKind {
 impl Projection {
     /// Classify this projection as incidence ([`Interval`](TemporalKind::Interval))
     /// or prevalence ([`Instant`](TemporalKind::Instant)). Total over all
-    /// variants — the single source of truth for the distinction.
+    /// variants, with no wildcard arm, so a new variant must be classified
+    /// here.
     pub fn temporal_kind(&self) -> TemporalKind {
         match self {
             // incidence — cumulative flow over the reporting interval; a ratio
@@ -69,16 +69,16 @@ impl Projection {
 
 // ── Likelihood ────────────────────────────────────────────────────────────────
 
-// Each differentiable likelihood argument is a [`Diffable`] — its expression
-// paired with its per-parameter classified gradient (`Known | Unsupported` via
-// [`DerivEntry`]), populated by the OCaml obs-gradient autodiff pass. `n`
-// (Binomial/BetaBinomial) is **not** a `Diffable` — it must be θ-independent and
-// carries no gradient, so it is a bare [`Expr`] carrying `#[differentiate(skip)]`
-// (an unskipped non-`Diffable` field would fail to compile — the seal).
+// Each differentiable likelihood argument is a `Diffable`: its expression
+// paired with its per-parameter classified gradient (`Grad | Unsupported`, a
+// `DerivEntry`), populated by the OCaml autodiff pass. `n` (Binomial,
+// BetaBinomial) is not a `Diffable`: it must be θ-independent and carries no
+// gradient, so it is a bare `Expr` marked `#[differentiate(skip)]` (an
+// unskipped non-`Diffable` field fails to compile).
 //
 // `#[derive(Differentiate)]` folds every `Diffable` field into `diffables()`, so
-// the fit-time preflight and the run_id hash iterate the positions uniformly and
-// a new argument cannot be forgotten. On the wire a `Diffable` field is the
+// the fit-time preflight and the model hash iterate the positions uniformly and
+// a new argument cannot be left out. On the wire a `Diffable` field is the
 // nested shape `{"mean": {"expr": …, "grad": …}}` (grad omitted when empty).
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Differentiate)]
@@ -140,7 +140,7 @@ pub struct BernoulliLikelihood {
 /// form: with `w` the posterior probability that an observed zero is
 /// structural, the `mean` and `dispersion` derivatives are `(1 - w)` times the
 /// NegBinomial ones and `d/d(pi)` is `(1 - f(0))/S` at zero, `-1/(1 - pi)`
-/// above it. See [`sim::inference::obs_loglik::zi_negbin_logpmf_grad`].
+/// above it. See `zi_negbin_logpmf_grad` in `sim/src/inference/obs_loglik.rs`.
 ///
 /// The surface is the `zero_inflated(base = neg_binomial(...), pi = ...)`
 /// wrapper, desugared to this flat variant by the OCaml parser.
@@ -195,9 +195,11 @@ pub struct RegularSchedule {
     pub step:  f64,
     /// The emit window's end, baked from the model horizon — NaN while that
     /// horizon is an unresolved anchor (see [`crate::anchor::null_as_nan`]).
-    /// Since gh#143/gh#561 the runtime derives emission from the RUN horizon
-    /// and ignores this value, and the gh#616 resolver overwrites it with the
-    /// resolved horizon so it never stays NaN on a model that runs.
+    /// The anchor resolver overwrites it with the resolved horizon. The
+    /// reactive-trigger evaluator emits up to this value
+    /// (`schedule_emit_times` in `sim/src/reactive.rs`), which is why `--to`
+    /// may not extend the horizon of a model with reactive policies while a
+    /// stream's schedule ends at the old horizon (`cli/src/util.rs`).
     #[serde(with = "crate::anchor::null_as_nan")]
     pub end:   f64,
 }
@@ -211,8 +213,7 @@ pub enum ObservationSchedule {
 
 // ── Declared file columns ──────────────────────────────────────────────────────
 
-/// The role of a declared file column (the `columns { name : role }` block;
-/// 2026-06-10 observation data-entry §2.2).
+/// The role of a declared file column (the `columns { name : role }` block).
 ///
 /// Serialises to match the OCaml IR: `Time` → the bare string `"time"`;
 /// `Dim(d)` → `{"dim": d}`; `Value(k)` → `{"value": "<param_kind>"}`.
@@ -226,14 +227,14 @@ pub enum ColumnRole {
     /// An observed value of the given DSL type (count/real/probability/…) —
     /// either the `~` LHS (scored) or RHS-referenced auxiliary data.
     Value(ParamKind),
-    /// The opening boundary of the period this row covers (gh#833). Paired
+    /// The opening boundary of the period this row covers. Paired
     /// with exactly one [`ColumnRole::WindowStop`], and mutually exclusive
     /// with [`ColumnRole::Time`]: a stream declares exactly one set of
     /// temporal columns, either a time column or a window pair.
     WindowStart,
     /// The closing boundary of the period this row covers. Also the stream's
-    /// fit time source, so every downstream "observation time" consumer keeps
-    /// the position it has today. That is a position on the time axis only: it
+    /// fit time source, so every consumer of an "observation time" reads the
+    /// period's close. That is a position on the time axis only: it
     /// does not assert when the observation was reported, and camdl has no
     /// report-date concept — reporting delay is modelled, never read from a
     /// file's temporal columns.
@@ -256,12 +257,12 @@ pub struct StratumKey {
     pub level: String,
 }
 
-/// What each row of an interval stream covers (gh#833).
+/// What each row of an interval stream covers.
 ///
-/// This is the FULLY-EXPANDED form: every surface spelling lowers here, and
+/// This is the fully expanded form: every surface spelling lowers here, and
 /// all calendar arithmetic is done by the expander, so the runtime never needs
 /// to know how long a day is in the model's axis units. `offset` and `span`
-/// are already in AXIS units. With `t` the row's own label and `one_day`
+/// are already in axis units. With `t` the row's own label and `one_day`
 /// converted likewise:
 ///
 /// | surface              | lowers to                            | `t = 11 Jul`, `d = 7 days` |
@@ -273,19 +274,18 @@ pub struct StratumKey {
 /// | window columns       | `WindowColumns`                      | as written                 |
 ///
 /// Two anchors rather than one because the label pins a different end in each
-/// case: `ending_on` and `closing_at` fix the row's CLOSE and measure
+/// case: `ending_on` and `closing_at` fix the row's close and measure
 /// backwards. They are near-synonyms in English and differ by a whole day:
-/// "week ending 11 July" INCLUDES the 11th, so the close is the 12th;
-/// "closing at 11 July" EXCLUDES it — the label is the closing boundary, which
+/// "week ending 11 July" includes the 11th, so the close is the 12th;
+/// "closing at 11 July" excludes it — the label is the closing boundary, which
 /// is pomp's accumulator convention and what camdl's own `simulate --obs`
 /// writes.
 ///
-/// A uniform form's span is a CONSTANT. A width that varies row to row is
-/// expressible — as `WindowColumns`, which states both boundaries outright.
-/// A second spelling for it (a duration naming a data column) was considered
-/// and rejected: it says the same thing as the primitive, needs its own
-/// convention about whether the labelled day is included, and that convention
-/// is the exact off-by-one class this proposal exists to remove.
+/// A uniform form's span is a constant. A width that varies row to row is
+/// expressed as `WindowColumns`, which states both boundaries outright. A
+/// duration naming a data column would say the same thing and would need its
+/// own convention about whether the labelled day is included, which is the
+/// off-by-one this type exists to remove.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Covers {
@@ -333,7 +333,7 @@ pub struct ObservationModel {
     pub columns:       Vec<ObsColumn>,
     /// The `~` LHS — the declared value column the likelihood scores.
     pub scored:        String,
-    /// SIMULATE-only emission cadence (`emit_schedule`). The fit path reads
+    /// The emission cadence for simulation (`emit_schedule`). The fit path reads
     /// the data file's time column and never consults this; `None` for a
     /// fit-only model that omits it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -343,10 +343,10 @@ pub struct ObservationModel {
     /// leaf observes — `[{dim: "patch", level: "p1"}]`. Empty for an
     /// unstratified stream. Populated by the OCaml expander from the stream's
     /// header indices; the long-form loader routes each file row to the leaf
-    /// whose `stratum` matches the row's `: dim` column values BY NAME.
+    /// whose `stratum` matches the row's `: dim` column values by name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub stratum:       Vec<StratumKey>,
-    /// What each row covers (gh#833) — the `covers = …` declaration, or
+    /// What each row covers — the `covers = …` declaration, or
     /// [`Covers::WindowColumns`] when the stream carries a `window_start` /
     /// `window_stop` pair instead. An accumulating projection always carries
     /// `Some`: the compiler requires the declaration (E350) because no default
@@ -357,13 +357,13 @@ pub struct ObservationModel {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub covers:        Option<Covers>,
     pub projection:    Projection,
-    /// ∂projection/∂compartment for a `DerivedExpr` (nonlinear) projection — the
-    /// WrtPop differentiation the ODE observation gradient's factor-2 chain
-    /// consumes (`∂proj/∂θ = Σ_j ∂proj/∂x_j · S[j]`, gh#275 §1h). Empty (and
-    /// omitted) for a linear projection (`CurrentPop*`/`CumulativeFlow*` — a
-    /// trivial selection, not a nonlinear function of state) and on gradient-free
-    /// backends; populated by the OCaml WrtPop pass (the `rate_state_grad`
-    /// analogue for a projection expression).
+    /// ∂projection/∂compartment for a `DerivedExpr` (nonlinear) projection: the
+    /// state derivative the ODE observation gradient chains through the
+    /// forward sensitivities (`∂proj/∂θ = Σ_j ∂proj/∂x_j · S[j]`). Empty (and
+    /// omitted) for a linear projection (`CurrentPop*`/`CumulativeFlow*`, a
+    /// selection of state, not a nonlinear function of it) and when the
+    /// compile emits no state gradients; populated by the OCaml WrtPop pass,
+    /// as `rate_state_grad` is for a rate.
     #[serde(default, skip_serializing_if = "crate::deriv::CompGradMap::is_empty")]
     pub projection_state_grad: crate::deriv::CompGradMap,
     pub likelihood:    Likelihood,

@@ -1,7 +1,7 @@
 //! Hand-written `ContentAddressed` impls for the `ir` type tree reachable
 //! from [`crate::Model`].
 //!
-//! Why hand-written, not derived: the tree has ~60 nested types pervaded by
+//! Why hand-written, not derived: the tree's nested types are pervaded by
 //! `HashMap<String, f64>`, `HashMap<String, Vec<String>>`
 //! (`compartment_dims`), and raw `f64`, and hashing the IR via serde bytes
 //! would be unsound (NaN → `null`, `HashMap` order not guaranteed sorted).
@@ -26,9 +26,9 @@
 //! - **Sorted maps.** Every `HashMap`/`BTreeMap` is hashed in sorted key
 //!   order (`compartment_dims` is a `HashMap` inside the IR).
 //!
-//! `Expr` is a `Box`-recursive tree; `eval_expr` already recurses it plainly
-//! and production handles multi-GB IRs without overflow, so a recursive
-//! `hash_into` is exactly as safe as the engine itself.
+//! `Expr` is a `Box`-recursive tree. `eval_expr` already recurses it, so a
+//! recursive `hash_into` reaches the same stack depth as evaluating the
+//! expression does.
 
 use crate::deriv::Diffable;
 use crate::Differentiable;
@@ -106,7 +106,7 @@ fn hash_opt_f64(h: &mut CanonicalHasher, x: &Option<f64>) {
 //
 // The gradient maps (`rate_grad`, `rate_state_grad`, `sigma_sq_grad`,
 // `projection_state_grad`, `ic_grad`, obs `grad` / `proj_grad`) are not hashed
-// (SV = 2; proposal 2026-07-16-gradient-maps-out-of-run-identity.md).
+// (module doc).
 
 impl ContentAddressed for Diffable {
     fn hash_into(&self, h: &mut CanonicalHasher) {
@@ -116,10 +116,9 @@ impl ContentAddressed for Diffable {
         header(h, "ir::deriv::Diffable");
         // Only the semantic argument `expr` is identity. The classified gradient
         // maps `grad` (∂arg/∂θ) and `proj_grad` (∂arg/∂projected) are
-        // compiler-derived — pure autodiff of `expr` over the already-hashed
-        // params/forcings — so they are NOT hashed (SV = 2; proposal
-        // 2026-07-16-gradient-maps-out-of-run-identity.md). This is the obs half
-        // of gradient-independent model identity, mirroring the rate side below.
+        // compiler-derived — autodiff of `expr` over the already-hashed
+        // params/forcings — so they are not hashed, as the rate gradients
+        // below are not.
         expr.hash_into(h);
     }
 }
@@ -258,17 +257,16 @@ impl ContentAddressed for Expr {
                 h.write_u32(15);
                 h.write_str(obs_column_ref);
             }
-            // gh#272 LICM: fresh variant index 16 (not inserted between 14/15) so
-            // existing nodes keep their hash — only the new node and the empty
-            // `per_eval_bindings` field shift the model hash at 0.19.
+            // Each variant's index is permanent; a new variant takes the next
+            // unused one, so existing nodes keep their hash.
             //
-            // gh#1046: the name is the hoisting pass's numbering, which also
-            // counts subtrees hoisted out of gradient expressions, so it is not
+            // The name is the hoisting pass's numbering, which also counts
+            // subtrees hoisted out of gradient expressions, so it is not
             // identity. Inside a model the reference is hashed as the digest of
             // the subtree it names. The node stays distinct from that subtree
-            // written inline (variant 16 and the marker byte), as gh#272
-            // required. Outside a model, or for a name the model does not hold
-            // (which `ir::validate` refuses), the name is all there is.
+            // written inline (variant 16 and the marker byte). Outside a model,
+            // or for a name the model does not hold (which `ir::validate`
+            // refuses), the name is all there is.
             Expr::PerEvalRef(PerEvalRefWrap { per_eval_ref }) => {
                 h.write_u32(16);
                 match h.hoisted_body(per_eval_ref) {
@@ -282,24 +280,19 @@ impl ContentAddressed for Expr {
                     }
                 }
             }
-            // gh#616: fresh index 17, same reason — existing nodes keep their
-            // hash. Anchor and offset both enter, so two forcing forks that
+            // Anchor and offset both enter, so two forcing forks that
             // differ only in offset are different content.
             Expr::ObsAnchor(ObsAnchorWrap { obs_anchor: AnchoredTime { anchor, offset } }) => {
                 h.write_u32(17);
                 h.write_str(anchor.as_str());
                 h.write_f64_bits(*offset);
             }
-            // IR 0.41: a model-constant reference, fresh index 18 for the same
-            // reason. The name is hashed here and the value with
-            // `Model.constants`, so changing a constant's value re-keys.
+            // A model-constant reference. The name is hashed here and the value
+            // with `Model.constants`, so changing a constant's value re-keys.
             Expr::ConstRef(ConstRefExpr { const_ref }) => {
                 h.write_u32(18);
                 h.write_str(const_ref);
             }
-            // Appended after the model-constant reference (proposal
-            // 2026-10-27-estimable-bsplines §5.3), so every earlier variant
-            // keeps its tag.
             Expr::ForcingBasis(ForcingBasisWrap { forcing_basis: ForcingBasisRef { name, index, space } }) => {
                 h.write_u32(19);
                 h.write_str(name);
@@ -310,10 +303,9 @@ impl ContentAddressed for Expr {
                     BasisSpace::Linear => 2,
                 });
             }
-            // IR 0.43: a unit literal, fresh index 20 so every earlier variant
-            // keeps its tag. The unit name enters with the value, as the
-            // former escape's reason string did: `7 'days` and `1 'weeks`
-            // are written differently and stay different content.
+            // A unit literal. The unit name enters with the value: `7 'days`
+            // and `1 'weeks` are written differently and stay different
+            // content.
             Expr::UnitLiteral(UnitLiteralWrap { unit_literal: UnitLiteralExpr { value, dim, unit } }) => {
                 h.write_u32(20);
                 h.write_f64_bits(*value);
@@ -357,8 +349,7 @@ impl ContentAddressed for DrawMethod {
             DrawMethod::Overdispersed { sigma_sq, sigma_sq_grad: _ } => {
                 h.write_u32(1);
                 // Only the semantic σ² expr is identity; `sigma_sq_grad`
-                // (∂σ²/∂θ) is compiler-derived and NOT hashed (SV = 2; proposal
-                // 2026-07-16-gradient-maps-out-of-run-identity.md).
+                // (∂σ²/∂θ) is compiler-derived and not hashed.
                 sigma_sq.hash_into(h);
             }
             DrawMethod::Deterministic => h.write_u32(2),
@@ -391,11 +382,10 @@ impl ContentAddressed for Transition {
         rate.hash_into(h);
         metadata.hash_into(h);
         draw_method.hash_into(h);
-        // rate_grad (∂rate/∂θ) and rate_state_grad (∂rate/∂compartment, `J_x`,
-        // gh#275) are compiler-derived autodiff of `rate` over the already-hashed
-        // params/compartments/forcings, so they are NOT hashed — model identity is
-        // gradient-independent (SV = 2; proposal
-        // 2026-07-16-gradient-maps-out-of-run-identity.md).
+        // rate_grad (∂rate/∂θ) and rate_state_grad (∂rate/∂compartment, `J_x`)
+        // are compiler-derived autodiff of `rate` over the already-hashed
+        // params/compartments/forcings, so they are not hashed: the model hash
+        // does not depend on which gradients a compile emitted.
         lineage.hash_into(h);
     }
 }
@@ -607,13 +597,11 @@ impl ContentAddressed for Projection {
                 h.write_u32(3);
                 e.hash_into(h);
             }
-            // Added gh#160 (strata-summed incidence) — appended at 4.
             Projection::CumulativeFlowSum(v) => {
                 h.write_u32(4);
                 v.hash_into(h);
             }
-            // Added by proposal 2026-09-09 (proportion of flows over a
-            // window) — appended at 5; numerator then denominator.
+            // Numerator, then denominator.
             Projection::FlowRatio { numerator, denominator } => {
                 h.write_u32(5);
                 numerator.hash_into(h);
@@ -635,9 +623,9 @@ impl ContentAddressed for Likelihood {
             Likelihood::BetaBinomial(_) => 4,
             Likelihood::Bernoulli(_) => 5,
             Likelihood::ZeroInflatedNegBinomial(_) => 6,
-            // Appended (gh#440), NOT declaration-ordered — a new index must never
-            // renumber an existing variant, which would re-key every model using
-            // it. Beta's mean/concentration are both `Diffable`, so the derived
+            // Not in declaration order: a new index must not renumber an
+            // existing variant, which would re-key every model using it.
+            // Beta's mean/concentration are both `Diffable`, so the derived
             // `diffables()` traversal below hashes them; nothing to add to the
             // explicit-`n` match.
             Likelihood::Beta(_) => 7,
@@ -646,7 +634,7 @@ impl ContentAddressed for Likelihood {
         // it is not a `Diffable` and must be hashed explicitly, before the
         // differentiable positions. It is the only such argument left.
         //
-        // EXHAUSTIVE, no `_` arm (gh#734). A wildcard here would let a new
+        // Exhaustive, no `_` arm. A wildcard here would let a new
         // family whose argument is a bare `Expr` go silently un-hashed, and two
         // models differing only in that argument would share a hash. `n` is
         // the standing proof that the hazard is real rather than hypothetical.
@@ -788,16 +776,15 @@ impl ContentAddressed for ObservationModel {
         columns.hash_into(h);
         h.write_str(scored);
         emit_schedule.hash_into(h);
-        // `stratum` routes file rows to this leaf and `covers` (gh#833) changes
-        // what the likelihood scores, so both are identity — hashed as values,
-        // empty and absent included (SV = 3).
+        // `stratum` routes file rows to this leaf and `covers` changes what
+        // the likelihood scores, so both are identity — hashed as values,
+        // empty and absent included.
         stratum.hash_into(h);
         covers.hash_into(h);
         projection.hash_into(h);
-        // projection_state_grad (∂projection/∂compartment, gh#275 §1h) is the
-        // compiler-derived WrtPop gradient of a DerivedExpr projection — pure
-        // autodiff of `projection` — so it is NOT hashed (SV = 2; proposal
-        // 2026-07-16-gradient-maps-out-of-run-identity.md).
+        // projection_state_grad (∂projection/∂compartment) is the
+        // compiler-derived WrtPop gradient of a DerivedExpr projection —
+        // autodiff of `projection` — so it is not hashed.
         likelihood.hash_into(h);
     }
 }
@@ -978,7 +965,7 @@ impl ContentAddressed for TimeFuncKind {
     }
 }
 
-/// A spline's `link` (proposal 2026-10-27-estimable-bsplines §5.6). Matched
+/// A spline's `link`. Matched
 /// exhaustively, so a new link is a compile error here.
 fn hash_spline_link(link: SplineLink, h: &mut CanonicalHasher) {
     h.write_u32(match link {
@@ -996,20 +983,20 @@ impl ContentAddressed for TimeFunction {
         h.write_str(name);
         kind.hash_into(h);
         dim.hash_into(h);
-        // gh#314: lag is identity — two models that differ only by a forcing's
+        // Lag is identity — two models that differ only by a forcing's
         // evaluation-time shift produce different trajectories and must re-key.
         // The Option impl tags presence, so `None` (no lag) stays distinct from
         // any `Some(lag)`.
         lag.hash_into(h);
-        // `data_source` (ir/VERSION 0.33) is DELIBERATELY NOT FOLDED. It is the
+        // `data_source` is not folded. It is the
         // compile-time provenance of a `data = "path"` forcing — the path as
         // written plus the SHA-256 of the file's bytes — and neither can change
         // a trajectory, because `kind` already carries the knots that were read
-        // out of that file and IS hashed, two lines up.
+        // out of that file and is hashed, two lines up.
         //
         // The content hash is therefore redundant with what is already hashed:
         // a file edit that moves a compiled value re-keys through the value.
-        // Folding the byte hash in as well would ADD re-keys that no value
+        // Folding the byte hash in as well would add re-keys that no value
         // justifies — a comment line, a trailing newline, CRLF, a reordered
         // column, rows for a stratum this model does not read — invalidating
         // the cache for a model that is bit-for-bit the same model. And the
@@ -1017,7 +1004,7 @@ impl ContentAddressed for TimeFunction {
         // a checkout at a different relative prefix, are the same model.
         //
         // Pinned by `ir_forcing_data_source_excluded_from_hash` (both fields
-        // are inert) and `ir_forcing_knots_change_hash` (the file's CONTENT
+        // are inert) and `ir_forcing_knots_change_hash` (the file's content
         // still moves the hash, via the values) in `impls/tests.rs`. Adding the
         // field here would make a moved or re-saved data file a different
         // model.
@@ -1294,7 +1281,7 @@ impl ContentAddressed for InitCountLaw {
         // explicitly, or two models differing only in their number of trials
         // would share a hash. Exhaustive (no `_` arm) so a new law whose
         // argument is a bare `Expr` is a compile error here, not a silent
-        // omission (gh#734).
+        // omission.
         // The family structs are destructured exhaustively as in `Likelihood`:
         // `Diffable` fields are `_` (hashed by the traversal below), so a new
         // non-`Diffable` field is a compile error here.
@@ -1318,7 +1305,7 @@ impl ContentAddressed for InitRealLaw {
             InitRealLaw::Normal(_) => 0,
         });
         // No bare-`Expr` argument in any variant; exhaustive so adding one is a
-        // compile error (gh#734).
+        // compile error.
         match self {
             InitRealLaw::Normal(NormalLikelihood { mean: _, sd: _ }) => {}
         }
@@ -1417,11 +1404,11 @@ impl ContentAddressed for SimulationConfig {
         h.write_f64_bits(*t_end);
         hash_opt_f64(h, dt);
         rng_seed.hash_into(h);
-        // gh#166: the integrator changes the trajectory, so it is identity —
-        // its variant and tolerances, always, the default included (SV = 3).
+        // The integrator changes the trajectory, so it is identity — its
+        // variant and tolerances, always, the default included.
         hash_integrator(h, integrator);
-        // gh#616: an anchored horizon is identity. The sim path resolves and
-        // CLEARS it before the model is hashed, so what it guards is the
+        // An anchored horizon is identity. The sim path resolves and
+        // clears it before the model is hashed, so what it guards is the
         // paths that hash an as-compiled model (fit sidecar, model-level
         // provenance).
         hash_anchor_opt(h, t_end_anchor);
@@ -1532,7 +1519,7 @@ impl ContentAddressed for Binding {
 
 impl ContentAddressed for Model {
     fn hash_into(&self, h: &mut CanonicalHasher) {
-        // gh#1046: digest each hoisted subtree's body, in order, each in terms
+        // Digest each hoisted subtree's body, in order, each in terms
         // of the ones before it (a hoisted subtree may contain an earlier one).
         // Every reference in the fields is then hashed as the body it names.
         let mut hoisted = super::hash::HoistedBodies::new();
@@ -1557,7 +1544,7 @@ impl HashFields for Model {
         let Model {
             // The model's name is the source file's stem (`camdlc` sets it from
             // the path), a label like a leaf directory's label: renaming or
-            // copying the file must not re-key the model (SV = 4).
+            // copying the file must not re-key the model.
             name: _,
             version, time_unit, description, origin, origin_rata_die,
             compartments, transitions, ode_equations, time_functions, tables,
@@ -1585,23 +1572,20 @@ impl HashFields for Model {
         interventions.hash_into(h);
         observations.hash_into(h);
         parameters.hash_into(h);
-        // IR 0.41: typed constants left `parameters` for their own section. The
-        // value is identity (a different constant is a different model); hashed
-        // unconditionally, so the empty Vec's length prefix re-keys every model
-        // once at the bump — deliberate and version-bumped.
+        // A constant's value is identity (a different constant is a different
+        // model). Hashed unconditionally: an empty list writes its length
+        // prefix.
         constants.hash_into(h);
         bindings.hash_into(h);
         // `per_eval_bindings` (the subtrees hoisted by loop-invariant code
-        // motion, gh#272) is not hashed as a list. A subtree that a hashed
-        // expression refers to enters through that reference, as its body's
-        // digest; one that only a gradient map refers to is, like the gradient
-        // maps, not identity (gh#1046).
+        // motion) is not hashed as a list. A subtree that a hashed expression
+        // refers to enters through that reference, as its body's digest; one
+        // that only a gradient map refers to is, like the gradient maps, not
+        // identity.
         initial_conditions.hash_into(h);
-        // ic_grad (∂(initial_state)/∂θ, the forward-sensitivity seed, gh#275) is
+        // ic_grad (∂(initial_state)/∂θ, the forward-sensitivity seed) is
         // compiler-derived autodiff of the parameterized initial conditions over
-        // the already-hashed params, so it is NOT hashed — model identity is
-        // gradient-independent (SV = 2; proposal
-        // 2026-07-16-gradient-maps-out-of-run-identity.md).
+        // the already-hashed params, so it is not hashed.
         output.hash_into(h);
         simulation.hash_into(h);
         presets.hash_into(h);

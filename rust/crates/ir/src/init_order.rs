@@ -1,4 +1,4 @@
-//! Dependency order for `init { }` (gh#733).
+//! Dependency order for `init { }`.
 //!
 //! An initial-condition spec may read another compartment's initial value
 //! (`init { I = I0   S = N0 - I }`), so the entries form a directed graph over
@@ -6,11 +6,12 @@
 //! dependencies first, each entry against the partially built state. A
 //! reference cycle has no evaluation order and is rejected.
 //!
-//! Two consumers: [`crate::validate`] rejects a cycle at the load boundary, and
+//! [`crate::validate`] rejects a cycle at the load boundary;
 //! `sim::CompiledModel::new` sorts the entries once and evaluates in that
-//! order. `ocaml/lib/ir/init_order.ml` is the OCaml half of the same agreement
-//! — it sorts the same graph the same way so the compiler's IC-gradient
-//! inlining and the runtime cannot disagree about the order.
+//! order; `sim`'s gradient-capability check walks the same order.
+//! `ocaml/lib/ir/init_order.ml` is the OCaml half: it sorts the same graph the
+//! same way, so the compiler's inlining of initial-condition gradients and the
+//! runtime use one order.
 
 use std::collections::{HashMap, HashSet};
 
@@ -103,7 +104,7 @@ fn walk<'a>(
 /// deterministic. `Err(cycle)` names the compartments on one reference cycle,
 /// in the order they close it (`A -> B -> A` reports `["A", "B"]`).
 ///
-/// A referenced compartment with no init entry is NOT an edge: it starts at 0
+/// A referenced compartment with no init entry is not an edge: it starts at 0
 /// (the default) and constrains nothing.
 pub fn topo(ic: &InitialConditions, bindings: &[Binding]) -> Result<Vec<usize>, Vec<String>> {
     #[derive(Clone, Copy, PartialEq)]
@@ -158,7 +159,7 @@ pub fn topo(ic: &InitialConditions, bindings: &[Binding]) -> Result<Vec<usize>, 
                     mark.insert(i, Mark::Grey);
                     path.push(i);
                     stack.push(Step::Exit(i));
-                    // EVERY expression the spec evaluates is an edge source: a
+                    // Every expression the spec evaluates is an edge source: a
                     // law's arguments are evaluated against the partially built
                     // state exactly as a deterministic RHS is, so
                     // `I ~ binomial(n = N0 - R, p = q)` depends on `R`.
@@ -221,10 +222,10 @@ mod tests {
         assert_eq!(order_names(&block, &[]), vec!["A", "B"]);
     }
 
-    /// Independent entries keep the order the model file wrote them in, so two
-    /// models that differ only in an irrelevant reordering do not silently
-    /// evaluate in a different order (and, through `ContentAddressed`, key
-    /// differently for a reason nobody can see).
+    /// Independent entries keep the order the model file wrote them in, so the
+    /// evaluation order is the declaration order wherever dependencies leave
+    /// it free. The model hash covers the declaration order, so a reordering
+    /// that changes evaluation also changes the hash.
     #[test]
     fn independent_entries_keep_declaration_order() {
         let block = ic(&[
@@ -236,7 +237,7 @@ mod tests {
     }
 
     /// A compartment named in an init RHS that has no init entry of its own is
-    /// NOT an edge: it starts at 0 (the runtime default) and constrains
+    /// not an edge: it starts at 0 (the runtime default) and constrains
     /// nothing. Treating it as an edge would be a dangling reference, and
     /// treating it as a cycle would reject a legal model.
     #[test]

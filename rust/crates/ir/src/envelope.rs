@@ -1,53 +1,42 @@
-//! gh#audit-C8. IR envelope wrapper that enforces a version handshake
-//! at the OCaml↔Rust boundary.
+//! The envelope a compiled model is written in, and the version check at the
+//! boundary between the OCaml compiler and this runtime.
 //!
-//! Before this commit, `ir/schema.json` and `ir/VERSION` were declared
-//! as "the contract" in CLAUDE.md but referenced nowhere in source.
-//! Both sides hand-mirrored the IR shape; drift manifested as
-//! `serde::Error` at golden-test time (best case) or
-//! wrong-but-parseable simulation (worst case).
+//! The two sides mirror the IR's shape by hand. A difference between them can
+//! fail to parse, or can parse into a different model that simulates
+//! wrongly, so each envelope names the IR version it was written at:
 //!
-//! The envelope makes the handshake real:
-//!
-//! - `ir_version` — must match `IR_VERSION` (loaded from `ir/VERSION`
-//!   at compile time via `include_str!`). Mismatch → `IrError::
-//!   VersionMismatch`.
-//! - `validated_by` — optional marker emitted by the OCaml compiler
-//!   describing which validator it ran (e.g. "ocaml-compiler-v0.4").
-//!   Rust's `validate.rs` checks the marker; if present, can skip
-//!   OCaml-mirrored structural checks (audit H14). For now, opaque
-//!   string passed through.
-//! - `model` — the existing `Model` shape, unchanged.
-//! - `docs`, `declared` — the documentation dictionary and the declared model,
-//!   both outside `Model` and outside every identity.
-//!
-//! Long-term the goal is to generate `schema.json` from one
-//! authoritative side (Option B in the proposal). This commit
-//! establishes the version envelope so that subsequent IR changes
-//! must bump VERSION and CI catches drift.
+//! - `ir_version` must equal [`IR_VERSION`], read from `ir/VERSION` at build
+//!   time with `include_str!`. A different version is refused with
+//!   [`IrError::VersionMismatch`].
+//! - `validated_by` names the compiler that wrote the envelope. The runtime
+//!   carries it through and does not act on it; `camdl diff` reports it.
+//! - `model` is the compiled [`Model`].
+//! - `docs` and `declared` are the documentation dictionary and the declared
+//!   model. Both are outside `Model`, so neither the model hash nor a stored
+//!   result's key covers them.
 
 use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 use crate::Model;
 use crate::parameter::DocBlock;
 
-/// The model's `#'` documentation dictionary, carried at the envelope level —
-/// presentation metadata that sits **outside** `Model`, and therefore outside
-/// the content-addressed `run_id`. Maps a base declaration name → its doc, by
+/// The model's `#'` documentation dictionary, carried at the envelope level:
+/// presentation metadata outside `Model`, and so outside the model hash and
+/// every stored result's key. Maps a base declaration name to its doc, by
 /// category. Empty for an undocumented model. A downstream consumer (the fit
 /// sidecar, a plot, a report) labels any output column by joining the column
 /// name against this index.
 #[derive(Debug, Clone, Default, PartialEq, Serialize, Deserialize)]
 pub struct ModelDocs {
-    /// The model's own doc: the file-header `#'` block (gh#750) — what the
-    /// model is, what it is fitted to, what it branches from. Not a map, since
-    /// there is one model. `None` when the file opens with no `#'` block.
+    /// The model's own doc: the file-header `#'` block — what the model is,
+    /// what it is fitted to, what it branches from. Not a map, since there is
+    /// one model. `None` when the file opens with no `#'` block.
     ///
-    /// This is the answer to "what is this model?" that does not require
-    /// opening the `.camdl`. It is deliberately envelope metadata rather than a
-    /// second `Model::description`: a description inside `Model` re-keys every
-    /// fit when corrected, and a description nobody dares correct is worse than
-    /// none.
+    /// This answers "what is this model?" without opening the `.camdl`. It is
+    /// envelope metadata, not a second `Model::description`, because
+    /// `Model::description` enters the model hash: correcting it changes the
+    /// model identity `camdl` prints and compares, and a description nobody
+    /// dares correct is worse than none.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub model: Option<DocBlock>,
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
@@ -95,13 +84,13 @@ pub struct IrEnvelope {
     /// The actual model.
     pub model: Model,
     /// `#'` documentation dictionary (presentation metadata). Absent for an
-    /// undocumented model; never part of `run_id` (it sits outside `Model`).
+    /// undocumented model; outside `Model`, so no model identity or stored key
+    /// covers it.
     #[serde(default, skip_serializing_if = "ModelDocs::is_empty")]
     pub docs: ModelDocs,
-    /// The declared model: the model as its author wrote it, before expansion
-    /// (`docs/dev/proposals/2026-11-13-model-structure-diff.md`). Written by
-    /// the compiler from the same compile as `model`; like `docs` it sits
-    /// outside `Model`, so no model identity or `run_id` covers it.
+    /// The declared model: the model as its author wrote it, before expansion.
+    /// Written by the compiler from the same compile as `model`; like `docs`
+    /// it sits outside `Model`, so no model identity or stored key covers it.
     ///
     /// Three states ([`declared::DeclaredSection`]): not recorded (an envelope
     /// written without the compiler), recorded, and recorded at a
@@ -131,9 +120,9 @@ pub enum IrError {
 }
 
 impl IrEnvelope {
-    /// Wrap a `Model` in the envelope with the current `IR_VERSION`.
-    /// `validated_by` is set by the producer (OCaml compiler) — Rust
-    /// passes None for hand-emitted IR (e.g. tests).
+    /// Wraps a `Model` in an envelope at the current `IR_VERSION`, with empty
+    /// `docs`. `validated_by` names the producer; a Rust caller building IR
+    /// by hand (a test) passes `None`.
     ///
     /// `declared` has no default: a caller wrapping a model it read from a
     /// compiled envelope passes the section it read, and a caller wrapping a
@@ -164,7 +153,8 @@ impl IrEnvelope {
         Self { model, validated_by: None, ..self }
     }
 
-    /// Unwrap to a `Model`, asserting version matches. Discards `docs` (use
+    /// The model, after checking the envelope's version; refuses a different
+    /// version with [`IrError::VersionMismatch`]. Discards `docs` (use
     /// [`crate::envelope_from_str`] when you need the documentation dictionary).
     pub fn into_model_checked(self) -> Result<Model, IrError> {
         let expected = IR_VERSION.trim();
@@ -175,8 +165,8 @@ impl IrEnvelope {
             });
         }
         let mut model = self.model;
-        // gh#616: restore the NaN horizon an unresolved anchor implies (JSON has
-        // no NaN literal, so it travelled as `null`).
+        // Restore the NaN horizon an unresolved anchor implies (JSON has no NaN
+        // literal, so it travelled as `null`).
         model.restore_unresolved_horizons();
         Ok(model)
     }
@@ -196,7 +186,7 @@ mod doc_dict_tests {
             DocBlock { text: Some("rate".into()), symbol: Some("β".into()), reference: None },
         );
         assert!(!docs.is_empty());
-        // A generated quantity carries docs too (gh#318) — same DocBlock shape.
+        // A generated quantity carries docs too, in the same DocBlock shape.
         docs.quantities.insert(
             "peak_prev".into(),
             DocBlock { text: Some("peak prevalence".into()), symbol: Some("π_max".into()), reference: None },
@@ -212,10 +202,10 @@ mod doc_dict_tests {
         assert_eq!(docs, back);
     }
 
-    /// gh#750: the model's own `#'` block. A multi-line header — prose plus the
+    /// The model's own `#'` block. A multi-line header — prose plus the
     /// `@base`/`@adds`/`@changes` lineage lines the compiler keeps as free text
     /// — must survive the round trip with its line structure intact, because
-    /// that text IS the answer to "what is this model" for every consumer that
+    /// that text is the answer to "what is this model" for every consumer that
     /// reads the sidecar instead of the `.camdl`.
     #[test]
     fn model_docs_carry_the_models_own_doc_block() {
@@ -267,10 +257,10 @@ mod doc_dict_tests {
             text.contains("susceptible individuals become infectious"),
             "prose survived the compile: {text:?}"
         );
-        // The lineage lines are free text kept on their own lines (gh#750).
+        // The lineage lines are free text kept on their own lines.
         assert!(text.lines().any(|l| l.starts_with("@base ")), "{text:?}");
         assert_eq!(doc.reference.as_deref(), Some("Kermack and McKendrick 1927"));
-        // The parameter docs of the same model are untouched by the new slot.
+        // The parameter docs of the same model are untouched by the model slot.
         assert!(env.docs.parameters.contains_key("beta"));
     }
 

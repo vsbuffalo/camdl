@@ -272,7 +272,7 @@ impl CanonicalHasher {
     }
 
     /// A string-keyed map of structural IR floats, sorted by key and
-    /// count-prefixed (e.g. `InitialConditions::Explicit`, `Preset::params`).
+    /// count-prefixed (e.g. `Preset::params`, `Preset::scale`).
     pub fn write_str_f64_map<'a>(
         &mut self,
         entries: impl Iterator<Item = (&'a String, &'a f64)>,

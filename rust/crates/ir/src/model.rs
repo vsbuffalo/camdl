@@ -19,12 +19,11 @@ use crate::{
 
 fn default_time_unit() -> String { "days".to_string() }
 
-/// ODE integrator selection (gh#166). `Rk45` carries its adaptive tolerances, so
-/// the orphan state — tolerances without rk45, or rk4 with tolerances — is
-/// UNREPRESENTABLE (illegal-states-unrepresentable). Serializes internally-tagged:
-/// `{"method":"rk4"}` / `{"method":"rk45","atol":…,"rtol":…}`; omitted entirely
-/// from `simulation_config` at the `Rk4` default (no IR-body change for the
-/// pre-gh#166 corpus).
+/// ODE integrator selection. `Rk45` carries its adaptive tolerances, so
+/// tolerances without rk45, or rk4 with tolerances, are not representable.
+/// Serializes internally tagged: `{"method":"rk4"}` /
+/// `{"method":"rk45","atol":…,"rtol":…}`; omitted from the simulation config
+/// at the `Rk4` default.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 #[serde(tag = "method", rename_all = "snake_case")]
 pub enum Integrator {
@@ -32,7 +31,8 @@ pub enum Integrator {
     #[default]
     Rk4,
     /// Adaptive Dormand–Prince RK4(5). `atol`/`rtol` are dimensionless; `None` →
-    /// the runtime's calibrated default.
+    /// the runtime's default (`DEFAULT_ATOL`, `DEFAULT_RTOL` in
+    /// `sim/src/ode.rs`).
     Rk45 {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         atol: Option<f64>,
@@ -60,7 +60,7 @@ pub struct Compartment {
 
 // ── Initial conditions ────────────────────────────────────────────────────────
 
-/// A law an INTEGER compartment's initial count is drawn from.
+/// A law an integer compartment's initial count is drawn from.
 ///
 /// The argument structs are the observation ones ([`PoissonLikelihood`] and
 /// friends), reused deliberately — but **not** the [`Likelihood`] enum, which
@@ -87,7 +87,7 @@ pub enum InitCountLaw {
     NegBinomial(NegBinomialLikelihood),
 }
 
-/// A law a REAL compartment's initial value is drawn from. Real compartments
+/// A law a real compartment's initial value is drawn from. Real compartments
 /// hold a continuous quantity (a reservoir, a concentration), so the count
 /// laws are not admissible and vice versa — [`CompartmentKind`] selects the
 /// admissible set at construction, which is why these are two enums and not
@@ -100,7 +100,7 @@ pub enum InitRealLaw {
 
 /// What one compartment's initial value is.
 ///
-/// Deliberately NOT `#[derive(Differentiate)]`: `Deterministic(Expr)` is not a
+/// Not `#[derive(Differentiate)]`: `Deterministic(Expr)` is not a
 /// differentiable-argument carrier, and a uniform `diffables()` over the whole
 /// spec would present an init RHS as if it were a likelihood argument. The two
 /// law enums carry the derive; a consumer that wants every `Diffable` matches
@@ -297,30 +297,28 @@ pub struct SimulationConfig {
     #[serde(with = "crate::anchor::null_as_nan")]
     pub t_start:        f64,
     /// The simulation horizon. Encoded through `null_as_nan` because an
-    /// unresolved anchored horizon travels as JSON `null` (gh#616) — JSON has
-    /// no NaN literal, and a sentinel NUMBER is exactly what this design
-    /// refuses (two sentinels compare equal).
+    /// unresolved anchored horizon travels as JSON `null`: JSON has no NaN
+    /// literal, and a finite sentinel number would not do (two sentinels
+    /// compare equal).
     #[serde(with = "crate::anchor::null_as_nan")]
     pub t_end:          f64,
     pub dt:             Option<f64>,
     pub rng_seed:       Option<i64>,
-    /// ODE integrator + (for rk45) its adaptive tolerances (gh#166). `default`/
-    /// `skip_serializing_if` so pre-gh#166 IR (no field) deserializes to `Rk4`
-    /// and a default model adds no JSON noise.
+    /// ODE integrator and, for rk45, its adaptive tolerances. Omitted from the
+    /// JSON at the `Rk4` default, so a missing field reads as `Rk4`.
     #[serde(default, skip_serializing_if = "is_default_integrator")]
     pub integrator:     Integrator,
-    /// gh#616: `simulate { to = last_obs + 4 'weeks }` — an observation-anchored
+    /// `simulate { to = last_obs + 4 'weeks }` — an observation-anchored
     /// horizon whose value is not known until a run binds its data.
     ///
-    /// **This field IS the unresolved marker.** While it is `Some`, `t_end`
-    /// carries `f64::NAN`, deliberately: every equality-based horizon guard then
-    /// fails closed instead of passing on a coincidence (two placeholder
-    /// horizons comparing equal is the gh#561 silent-drop class). The runtime
-    /// resolver substitutes the resolved time into `t_end` and CLEARS this, and
-    /// `CompiledModel::new` refuses any model that still carries it — one guard
-    /// at the choke point every path goes through, rather than one per entry
-    /// point. `None` for a literal horizon; omitted from the JSON then, so an
-    /// unanchored model's IR is byte-identical to its pre-gh#616 form.
+    /// This field is the unresolved marker. While it is `Some`, `t_end`
+    /// carries `f64::NAN`, so every equality-based horizon guard fails closed
+    /// instead of passing on a coincidence: two placeholder horizons that
+    /// compared equal would let a guard accept a horizon nobody resolved. The
+    /// runtime resolver substitutes the resolved time into `t_end` and clears
+    /// this, and `CompiledModel::new`, which every path that runs a model goes
+    /// through, refuses a model that still carries it. `None` for a literal
+    /// horizon, and then omitted from the JSON.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t_end_anchor:   Option<crate::anchor::AnchoredTime>,
     /// `simulate { from = first_obs - 7 'days }` — an observation-anchored
@@ -335,10 +333,10 @@ pub struct SimulationConfig {
 }
 
 impl SimulationConfig {
-    /// gh#616: restore the "unresolved means not a usable number" invariant
-    /// after decoding. JSON has no NaN literal, so an anchored horizon travels
-    /// as `null` (see `serde.ml`); this turns it back into NaN, from the
-    /// ANCHOR's presence rather than from whatever the file happened to say.
+    /// Restores the "unresolved means not a usable number" invariant after
+    /// decoding. JSON has no NaN literal, so an anchored horizon travels as
+    /// `null` (see `serde.ml`); this turns it back into NaN, from the anchor's
+    /// presence rather than from whatever the file happened to say.
     /// Enforcing it here means a hand-edited or third-party IR cannot present a
     /// usable horizon alongside an unresolved anchor.
     fn restore_unresolved_horizon(&mut self) {
@@ -368,7 +366,7 @@ pub struct Preset {
     pub compose: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub t_end:  Option<f64>,
-    /// gh#616: a preset's own anchored horizon. Same contract as
+    /// A preset's own anchored horizon. Same contract as
     /// [`SimulationConfig::t_end_anchor`] — while this is `Some`, `t_end` is
     /// `Some(NAN)`, and the resolver clears it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -430,10 +428,10 @@ pub struct Model {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin:             Option<String>,
     /// Compiler-derived proleptic-Gregorian day number of `origin`. The
-    /// runtime reads this so it never re-parses the origin string
-    /// (2026-05-22 calendar-time §6.2). Derived by the OCaml compiler via
-    /// the same `days_of_date` the `date()` literal path uses, so it cannot
-    /// drift from `caltime::rata_die`. `None` when no `origin` is declared.
+    /// runtime reads this so it does not re-parse the origin string. Derived
+    /// by the OCaml compiler with the same `days_of_date` the `date()` literal
+    /// path uses; `caltime::rata_die` is its Rust mirror. `None` when no
+    /// `origin` is declared.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub origin_rata_die:    Option<i64>,
     pub compartments:       Vec<Compartment>,
@@ -448,26 +446,25 @@ pub struct Model {
     /// [`crate::expr::Expr::ConstRef`]. Not parameters. Omitted when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub constants:          Vec<crate::parameter::Constant>,
-    /// Fix B: shared per-coordinate bindings, topologically ordered. `default`
-    /// so pre-Fix-B IR (no field) deserializes to empty; `skip_serializing_if`
-    /// so an empty list adds no JSON noise (inc1a emits none).
+    /// Shared per-coordinate bindings, topologically ordered (see
+    /// [`Binding`]). Omitted from the JSON when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub bindings:           Vec<Binding>,
-    /// gh#272 LICM: param/table-only loop-invariant bindings, topologically
-    /// ordered. Produced by the LICM pass (post-autodiff), which is on by default
-    /// (`CAMDL_NO_LICM` / `--no-licm` disables it); empty only when the pass is
-    /// off or the model has no hoistable subexpression.
-    /// `default`/`skip_serializing_if` mirror `bindings` so an empty field is
-    /// omitted (byte-identical to a model that produced no per-eval bindings).
+    /// Bindings whose bodies read only parameters and tables, so they are
+    /// constant along a trajectory; topologically ordered. Produced by the
+    /// compiler's loop-invariant code motion (LICM) pass, run after autodiff
+    /// and on by default (`--no-licm`, or `CAMDL_NO_LICM=1` from `camdl` to
+    /// `camdlc`, disables it); empty when the pass is off or the model has
+    /// nothing to hoist. Omitted from the JSON when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub per_eval_bindings:  Vec<Binding>,
     pub initial_conditions: InitialConditions,
     /// ∂(initial_state)/∂θ per initial-condition compartment — the
-    /// forward-sensitivity seed `S(t_start)` for the ODE gradient (gh#275), keyed
+    /// forward-sensitivity seed `S(t_start)` for the ODE gradient, keyed
     /// `compartment → (param → DerivEntry)`. A `WrtParam` differentiation of the
     /// [`InitSpec::Deterministic`] expressions, each first closed over the other
-    /// entries (gh#733: `S = N0 - I` differentiates `I`'s own initial expression
-    /// too, because the runtime evaluates the block in dependency order);
+    /// entries (`S = N0 - I` differentiates `I`'s own initial expression too,
+    /// because the runtime evaluates the block in dependency order);
     /// parameter-keyed (hence [`crate::deriv::ParamGradMap`]), the `rate_grad`
     /// analogue for the IC map. Compartments whose initial value does not depend
     /// on any parameter are omitted, so a block of literals emits nothing.
@@ -481,26 +478,23 @@ pub struct Model {
     pub model_structure:    Option<ModelStructure>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub balance:            Option<BalanceSpec>,
-    /// Compartments whose individuals carry tracked IDs (individual-sampling
-    /// layer, 2026-05-19 proposal). Forward-reachable closure from
+    /// Compartments whose individuals carry tracked IDs (the
+    /// individual-sampling layer). Forward-reachable closure from
     /// `#[lineage]` event destinations ∪ parent pools. Empty when no
     /// `#[lineage]` annotations exist — the lineage subsystem is then
     /// statically inert. Cached here so the runtime does not recompute it.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub identity_tracked_compartments: Vec<String>,
-    /// Generated quantities (proposal 2026-06-25): named reductions of what a
-    /// simulation produces — derived reports, NOT scored data. `default`/
-    /// `skip_serializing_if` so a model with no `quantities {}` block is
-    /// byte-identical (the field is omitted), and **excluded from
-    /// `Model::hash_into`** — a quantity is non-identity and must never re-key a
-    /// sim/fit (the one Model field deliberately outside the run-id walk).
+    /// Generated quantities: named reductions of what a simulation produces,
+    /// reported and never scored. Omitted from the JSON when empty. Reporting
+    /// only: neither the model hash nor a stored result's model digest covers
+    /// it, so adding or editing a quantity changes no model identity.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub quantities: Vec<Quantity>,
-    /// Counterfactual contrasts (proposal 2026-06-25): named differences of two
-    /// run-rooted operands (cases averted). Like `quantities`, reporting-only and
-    /// **excluded from `Model::hash_into`** — a contrast is non-identity and must
-    /// never re-key a sim/fit. `default`/`skip_serializing_if` so a model with no
-    /// `contrasts {}` block is byte-identical (the field is omitted).
+    /// Counterfactual contrasts: named differences of two run-rooted operands
+    /// (cases averted). Like `quantities`, reporting only and outside the
+    /// model hash and the stored model digest. Omitted from the JSON when
+    /// empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contrasts: Vec<Contrast>,
 }
@@ -522,7 +516,7 @@ impl Model {
             n = c.name, k = c.kind.as_str(), v = c.value))
     }
 
-    /// gh#616: the post-decode normalisation every IR load applies (see
+    /// The post-decode normalisation every IR load applies (see
     /// [`SimulationConfig::restore_unresolved_horizon`]). Idempotent, and a
     /// no-op for a model that declares no anchor.
     pub fn restore_unresolved_horizons(&mut self) {
@@ -533,7 +527,7 @@ impl Model {
     }
 }
 
-/// A model-level shared binding (Fix B): a named value (e.g. N[l], I_agg[l],
+/// A model-level shared binding: a named value (e.g. N[l], I_agg[l],
 /// spatial force F[l]) referenced by `Expr::BindingRef`, defined once instead of
 /// inlined into every (patch,age) rate. Topologically ordered — a binding's body
 /// may reference earlier bindings via `BindingRef`. Evaluated on-demand.
@@ -548,7 +542,7 @@ mod integrator_serde_tests {
     use super::Integrator;
 
     // Pins the cross-language JSON contract for the tagged integrator — exactly
-    // the forms the OCaml compiler emits (internally-tagged on "method"). gh#166.
+    // the forms the OCaml compiler emits (internally tagged on "method").
     #[test]
     fn integrator_tagged_json_roundtrips() {
         let cases = [

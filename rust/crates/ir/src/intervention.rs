@@ -26,30 +26,29 @@ pub struct RecurringSchedule {
 #[serde(rename_all = "snake_case")]
 pub enum InterventionSchedule {
     AtTimes(Vec<f64>),
-    /// gh#69: parametric `at [...]` lists. Each `Expr` is evaluated
-    /// once per simulation start against the current `params` vector
-    /// to yield a concrete fire time. The OCaml expander emits this
-    /// variant only when at least one entry references a parameter
-    /// (or other non-constant expression); fully-constant lists stay
-    /// in `AtTimes` so existing golden IRs remain byte-identical.
+    /// A parametric `at [...]` list. Each `Expr` is evaluated once per
+    /// simulation start against the current `params` vector to yield a
+    /// concrete fire time. The OCaml expander emits this variant only when
+    /// at least one entry references a parameter (or another non-constant
+    /// expression); a fully constant list is `AtTimes`.
     AtTimesExpr(Vec<Expr>),
     Recurring(RecurringSchedule),
 }
 
 // ── Actions ───────────────────────────────────────────────────────────────────
 //
-// The smooth-jump actions carry `∂amount/∂θ` (`*_grad`, a
-// [`ParamGradMap`](crate::deriv::ParamGradMap)): the source term of the
-// event-jump sensitivity `S⁺ = ∂Φ/∂x·S⁻ + ∂Φ/∂θ` the ODE gradient path applies
-// when the effect fires (gh#275 §1g). The `rate_grad` analogue for an action's
-// amount: emitted by the compiler's `differentiate_action`, keyed by parameter
-// name, an absent key a genuine zero, a live-but-undifferentiated coefficient a
-// serialized `DerivEntry::Unsupported` the gradient gate refuses on. Omitted on
-// the wire when empty (a constant amount). `AbsoluteTransfer` carries none: its
-// jump `min(count, source)` is nonsmooth, so the gate refuses it rather than
+// The smooth-jump actions carry `∂amount/∂θ` (`*_grad`, a `ParamGradMap`):
+// the source term of the event-jump sensitivity `S⁺ = ∂Φ/∂x·S⁻ + ∂Φ/∂θ` that
+// the ODE gradient path applies when the effect fires. It is the action's
+// counterpart of `rate_grad`: emitted by the compiler's `differentiate_action`,
+// keyed by parameter name, an absent key a derivative of zero, and a
+// coefficient whose derivative is not emitted a serialized
+// `DerivEntry::Unsupported` that the gradient gate refuses. Omitted on the wire
+// when empty (a constant amount). `AbsoluteTransfer` carries none: its jump
+// `min(count, source)` is nonsmooth, so the gate refuses it rather than
 // differentiate it. A `GroupedTransfer` follows the same split: its fraction
-// form carries `fraction_grad`, its count form nothing. Not run identity (gradient maps are compiler-derived;
-// `model_hash`, SV = 2).
+// form carries `fraction_grad`, its count form nothing. The model hash leaves
+// these maps out, as it does every compiler-derived gradient map.
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct FractionTransfer {
@@ -191,8 +190,8 @@ pub enum Action {
 
 // ── Reactive trigger predicate ───────────────────────────────────────────────
 
-/// A comparison operator in a reactive trigger predicate (gh#204). Deliberately
-/// a *separate* type from the rate-expression `BinOp` comparisons: a trigger is
+/// A comparison operator in a reactive trigger predicate. A separate type
+/// from the rate-expression `BinOp` comparisons: a trigger is
 /// a different language with different leaves, so its operators do not belong in
 /// the shared `Expr`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -206,9 +205,10 @@ pub enum CmpOp {
     Neq,
 }
 
-/// How a windowed observation stream is reduced to a single trigger value
-/// (gh#204). `observed(s)` is `Latest`; `sum_observed(s, window=..)` is `Sum`.
-/// `Mean`/`Max` are carried by the IR for future DSL surfaces.
+/// How a windowed observation stream is reduced to a single trigger value.
+/// `observed(s)` is `Latest`; `sum_observed(s, window=..)` is `Sum`. `Mean`
+/// and `Max` have no DSL spelling: the IR and the runtime carry them, and the
+/// compiler does not emit them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ObsReducer {
@@ -222,11 +222,9 @@ pub enum ObsReducer {
     Max,
 }
 
-/// The observed quantity a trigger comparison reads — policy-visible
-/// surveillance history, NOT latent model state (gh#204). An enum (one variant
-/// today) so latent/derived quantities can be added behind their own scope gate
-/// later. Crucially this lives outside the shared rate `Expr`, so
-/// `observed(...)` cannot appear in a transition rate by construction.
+/// The observed quantity a trigger comparison reads: surveillance history a
+/// policy can see, not latent model state. It is outside the shared rate
+/// `Expr`, so `observed(...)` is not expressible in a transition rate.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TriggerQuantity {
@@ -243,10 +241,8 @@ pub enum TriggerQuantity {
     },
 }
 
-/// The right-hand side a trigger comparison tests against (gh#204). A static
-/// scalar: a literal or a parameter (resolved once per likelihood evaluation,
-/// shared across particles). (A restricted static `Expr` may be added later;
-/// phase 1 keeps it to the two cases the examples use.)
+/// The right-hand side a trigger comparison tests against: a static scalar,
+/// a literal or a parameter.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TriggerThreshold {
@@ -256,11 +252,10 @@ pub enum TriggerThreshold {
     Param(String),
 }
 
-/// A reactive trigger predicate (gh#204) — a boolean over observed-quantity
-/// comparisons. A dedicated ADT rather than the shared `Expr`: it is
-/// boolean-valued *by construction* (so a non-boolean `when` is unrepresentable,
-/// not merely rejected), and its `observed(...)` leaves cannot leak into rate
-/// expressions. Evaluated by the forward chain-binomial backend's reactive
+/// A reactive trigger predicate: a boolean over observed-quantity
+/// comparisons. Its own type, not the shared `Expr`, so it is boolean-valued
+/// by construction (a non-boolean `when` is not representable), and its
+/// `observed(...)` leaves are not expressible in rate expressions. Evaluated by the forward chain-binomial backend's reactive
 /// agenda (`sim::reactive::ReactiveAgenda`); every other backend, and every
 /// inference method, rejects a reactive model at dispatch by the capability
 /// check (`REACTIVE_INTERVENTIONS`).
@@ -283,7 +278,7 @@ pub enum TriggerExpr {
 
 // ── Fire source ─────────────────────────────────────────────────────────────
 
-/// A reactive (state/observation-triggered) fire source (gh#204): fire when
+/// A reactive (state/observation-triggered) fire source: fire when
 /// `when_` holds, `after` a non-negative lag, optionally rate-limited by
 /// `cooldown`. The action grammar and effect resolution are shared with
 /// scheduled interventions — only the fire source differs.
@@ -305,7 +300,7 @@ pub struct ReactiveTrigger {
     pub cooldown: Option<f64>,
 }
 
-/// How an intervention's fire times are produced (gh#204). Orthogonal to
+/// How an intervention's fire times are produced. Orthogonal to
 /// [`InterventionKind`] (the toggling/structural axis): a reactive policy is
 /// `kind = Scenario, fire = Reactive(..)`. Splitting the fire source from the
 /// kind makes one illegal pairing unrepresentable: a reactive policy cannot
@@ -346,12 +341,10 @@ impl FireSource {
 
 // ── Intervention ──────────────────────────────────────────────────────────────
 
-/// Distinguishes the two DSL constructs that both lower to [`Intervention`]
-/// (gh#107). Replaces the former `always_active: bool` — a named enum names the
-/// distinction without bolting on a second bool. This is the *toggling*
-/// (structural) axis; how fire times are *produced* is the orthogonal
-/// [`FireSource`] axis (gh#204), so a reactive policy is `kind = Scenario,
-/// fire = Reactive(..)`.
+/// Distinguishes the two DSL constructs that both lower to [`Intervention`].
+/// This is the *toggling* (structural) axis; how fire times are *produced* is
+/// the orthogonal [`FireSource`] axis, so a reactive policy is
+/// `kind = Scenario, fire = Reactive(..)`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InterventionKind {
@@ -364,14 +357,12 @@ pub enum InterventionKind {
 }
 
 impl InterventionKind {
-    /// True for `Scenario` — the serialisation default, skipped on the wire
-    /// (mirrors the former `always_active` skip-false discipline, so a
-    /// scenario intervention carries no `kind` key).
+    /// True for `Scenario` — the serialisation default, skipped on the wire,
+    /// so a scenario intervention carries no `kind` key.
     pub fn is_scenario(&self) -> bool {
         matches!(self, Self::Scenario)
     }
     /// True for `Event` — fires unconditionally, not scenario-toggled.
-    /// Reads at call sites exactly where `always_active` did.
     pub fn is_event(&self) -> bool {
         matches!(self, Self::Event)
     }
@@ -384,8 +375,7 @@ pub struct Intervention {
     pub base_name: Option<String>,
     /// How fire times are produced — a fixed schedule
     /// ([`FireSource::Scheduled`]) or a reactive trigger
-    /// ([`FireSource::Reactive`], gh#204). Replaces the former
-    /// `schedule: InterventionSchedule`.
+    /// ([`FireSource::Reactive`]).
     pub fire: FireSource,
     pub actions:  Vec<Action>,
     /// Which DSL construct declared this — `Event` (fires unconditionally,
@@ -399,7 +389,7 @@ pub struct Intervention {
 mod reactive_serde_tests {
     use super::*;
 
-    /// Pins the OCaml→Rust wire contract for a reactive intervention (gh#204):
+    /// Pins the OCaml→Rust wire contract for a reactive intervention:
     /// the exact JSON `camdlc` emits must deserialize to the expected structure,
     /// and round-trip. A drift in either serde impl trips this.
     #[test]
@@ -436,8 +426,8 @@ mod reactive_serde_tests {
         assert_eq!(iv, iv2, "reactive intervention must round-trip");
     }
 
-    /// Pins the OCaml→Rust wire contract for an action's `∂amount/∂θ` (gh#275
-    /// §1g): the keys `camdlc` emits (`count_grad`, `value_grad`,
+    /// Pins the OCaml→Rust wire contract for an action's `∂amount/∂θ`: the
+    /// keys `camdlc` emits (`count_grad`, `value_grad`,
     /// `fraction_grad`) must land in the fields the ODE gradient path reads. A
     /// key mismatch between the two serde implementations would not fail
     /// deserialization — `#[serde(default)]` would silently leave the map
@@ -466,7 +456,7 @@ mod reactive_serde_tests {
         let iv2: Intervention = serde_json::from_str(&reser).expect("re-deserialize");
         assert_eq!(iv, iv2, "action gradients must round-trip");
 
-        // An empty map is omitted on the wire (golden-neutral for a constant amount).
+        // An empty map is omitted on the wire (a constant amount writes none).
         let plain = Action::Add(AddAction {
             compartment: "I".into(),
             count: Expr::const_(5.0),

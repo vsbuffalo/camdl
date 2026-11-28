@@ -54,8 +54,8 @@ pub enum ValidationError {
     #[error("expression references unknown time function '{0}'")]
     UnknownTimeFunction(String),
 
-    /// Proposal 2026-10-27-estimable-bsplines §5.1: `forcing_basis` is a
-    /// derivative node the compiler writes only inside a gradient map.
+    /// `forcing_basis` is a derivative node the compiler writes only inside a
+    /// gradient map.
     #[error("forcing_basis({forcing}, {index}) appears outside a gradient map; only the compiler's derivative entries may hold it")]
     ForcingBasisOutsideGradient { forcing: String, index: u32 },
 
@@ -67,7 +67,7 @@ pub enum ValidationError {
     #[error("observation '{obs}' cumulative_flow references unknown transition '{transition}'")]
     UnknownTransitionInObservation { obs: String, transition: String },
 
-    /// gh#678. A `cumulative_flow_sum` is a UNION of flows, so it must be
+    /// A `cumulative_flow_sum` is a union of flows, so it must be
     /// disjoint — a repeated transition counts every event on it twice. The
     /// OCaml expander catches this at the lowering site with a source span
     /// (E342); this is the backstop for an IR that never passed through it.
@@ -114,7 +114,7 @@ pub enum ValidationError {
              whole count, or declare the compartment real if fractional state is intended")]
     InitialValueNotInteger { compartment: String, value: f64 },
 
-    /// gh#733 / E515 in the OCaml validator. An initial condition may read
+    /// E515 in the OCaml validator. An initial condition may read
     /// another compartment's initial value, so the entries are evaluated in
     /// dependency order; a cycle has no such order and no value to report.
     #[error("initial conditions reference each other in a cycle: {}. An initial \
@@ -170,7 +170,7 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
     let mut int_comps:   HashSet<&str> = HashSet::new();
     let mut param_names: HashSet<&str> = HashSet::new();
     let mut table_names: HashSet<&str> = HashSet::new();
-    // gh#127 (#12): per-table linear length, known statically only for Inline
+    // Per-table linear length, known statically only for Inline
     // tables (External tables get their values at runtime). Used to range-check
     // a compile-time-constant lookup index. External tables are absent from the
     // map → no static range check (the runtime handles them).
@@ -192,13 +192,12 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
         if !param_names.insert(p.name.as_str()) {
             errors.push(ValidationError::DuplicateParameter(p.name.clone()));
         }
-        // (Prior-and-hierarchical-both-set is now unrepresentable: PriorSpec
-        // is a single slot. The former runtime check + error variant were
-        // deleted with the gh#191 ParamValue ADT.)
+        // (A parameter with both a distribution and a hierarchical prior is
+        // not representable: `PriorSpec` is a single slot.)
     }
     for t in &model.tables {
         table_names.insert(t.name.as_str());
-        // Inline tables carry their cell exprs; the linear length is known now.
+        // Inline tables carry their cell exprs, so their linear length is known.
         // External tables are filled at runtime, so their length is not static.
         if let Some(values) = t.source.values() {
             table_lens.insert(t.name.as_str(), values.len());
@@ -291,7 +290,7 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
                             transition: tn.clone(),
                         });
                     }
-                    // gh#678: the union must be disjoint.
+                    // The union must be disjoint.
                     if !seen.insert(tn.as_str()) {
                         errors.push(ValidationError::DuplicateFlowInObservation {
                             obs: obs.name.clone(),
@@ -330,10 +329,10 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
         check_likelihood_exprs(&obs.likelihood, &ctx, &mut errors);
     }
 
-    // ── Intervention & event action target checks (gh#123) ────────────────────
+    // ── Intervention & event action target checks ─────────────────────────────
     //
-    // Interventions (`interventions {}`) and events (`events {}`, marked
-    // `always_active`) both lower to `Intervention` in the IR. Every action
+    // Interventions (`interventions {}`) and events (`events {}`, with
+    // `kind = Event`) both lower to `Intervention` in the IR. Every action
     // names compartment(s) it modifies; a dangling target reaches the runtime
     // as a silent no-op or an out-of-range panic. Validate the names — and
     // recurse into the action value/count/fraction expressions, which may
@@ -404,7 +403,7 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
         }
     }
 
-    // ── Balance constraint target check (gh#123) ──────────────────────────────
+    // ── Balance constraint target check ────────────────────────────────────────
     //
     // The balance constraint overwrites its target compartment with `expr`
     // every substep. A dangling target silently does nothing.
@@ -415,26 +414,24 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
         check_expr(&b.expr, &ctx, false, &mut errors);
     }
 
-    // ── Initial-condition key checks (gh#114 Rust-side) ────────────────────────
+    // ── Initial-condition key checks ───────────────────────────────────────────
     //
     // Every init key must resolve to a declared (expanded) compartment — a
     // stratified model can otherwise carry an init value for nonexistent `S`
     // while the real cells (e.g. `S_child_kano`) default to zero, silently
-    // starting the epidemic in an empty population. The Parameterized variant
-    // also carries an expression per key; recurse into it.
+    // starting the epidemic in an empty population. Each entry's expressions
+    // are name-checked too.
     //
-    // ── Initial-condition VALUE domain checks (gh#124) ─────────────────────────
+    // ── Initial-condition value domain checks ──────────────────────────────────
     //
-    // For the Explicit variant the IR carries a concrete f64 per compartment.
-    // The runtime converts an integer init via `*val as i64`
-    // (compiled_model.rs), which truncates and saturates: 0.6 → 0, -3 → a
-    // negative compartment from t=0, NaN/inf → 0 / i64::MAX. Each is a "model
-    // runs but starts in the wrong population" failure, so we reject them here
-    // at the contract boundary:
+    // A deterministic entry whose expression folds to a constant has a static
+    // value. A fractional count, a negative count or a non-finite value would
+    // start the run in a population the author did not write, so these are
+    // rejected here at the contract boundary:
     //   - non-finite (NaN / ±inf) for any compartment,
     //   - negative for any compartment (a count is nonnegative, int or real),
-    //   - non-integer for INTEGER compartments (a near-integer tolerance allows
-    //     for float round-trip noise; a clearly-fractional value errors).
+    //   - non-integer for integer compartments (a near-integer tolerance allows
+    //     for float round-trip noise; a clearly fractional value errors).
     // Real compartments may hold fractional (but finite, nonnegative) values.
     // An init expression that is not constant-foldable (it reads a parameter,
     // another compartment, a table) has no static value to range-check; it is
@@ -443,8 +440,7 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
         use crate::model::InitSpec;
         // Tolerance for the integer check: a value within this of its nearest
         // integer is treated as that integer (absorbs float round-trip noise
-        // like 3.0000000001). Mirrors the `1e-9` tolerance the issue specifies
-        // for `checked_int_initial_value`.
+        // like 3.0000000001).
         const INT_TOL: f64 = 1e-9;
         let check_init_key = |comp: &str, errors: &mut Vec<ValidationError>| {
             if !comp_names.contains(comp) {
@@ -522,11 +518,9 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
             // and the range checks above are the only thing standing between a
             // typo and a model that starts in a negative or fractional
             // population. Fold it here rather than at emission, so the check
-            // reaches a constant entry sitting beside a parameterized one — the
-            // mixed block that the old whole-block `Explicit`/`Parameterized`
-            // split could not express, and therefore never range-checked.
+            // reaches a constant entry sitting beside a parameterized one.
             //
-            // Only for a DETERMINISTIC entry. A law's mean is not the value the
+            // Only for a deterministic entry. A law's mean is not the value the
             // compartment starts at — a `poisson(rate = 0.4)` seed is a legal
             // draw of 0 or 1 whose mean is fractional, so range-checking the
             // mean would reject a well-formed model.
@@ -537,7 +531,7 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
             }
         }
 
-        // Dependency cycle (gh#733): an init entry may read another
+        // Dependency cycle: an init entry may read another
         // compartment's initial value, so the entries are evaluated in
         // topological order. `A = B + 1` beside `B = A - 1` has no order to
         // evaluate in. Mirrors E515 in the OCaml validator.
@@ -546,10 +540,10 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
         }
     }
 
-    // ── Generated quantities: state-expression legality (proposal 2026-06-25) ──
+    // ── Generated quantities: state-expression legality ────────────────────────
     // A quantity's state expression is the shared `Expr` restricted to a
     // validated subset. Name-resolution reuses `check_expr` (above); the
-    // forbidden-leaf + transitive-`BindingRef` legality is enforced HERE, at the
+    // forbidden-leaf + transitive-`BindingRef` legality is enforced here, at the
     // load boundary, because a constructor-only check over the quantity `Expr`
     // alone cannot see a forbidden leaf reached through a binding body. (LICM does
     // not process quantity bodies, so a `PerEvalRef` never appears legitimately.)
@@ -575,7 +569,7 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
     // (NaN/inf propagate into the grid). Checked here, at the single load
     // boundary every command goes through.
     //
-    // SKIPPED while `t_end_anchor` is set (gh#616). An unresolved anchored
+    // Skipped while `t_end_anchor` is set. An unresolved anchored
     // horizon bakes `t_end = NaN` on purpose, so this check would fire on every
     // anchored model at load — before any command has had the chance to bind
     // data and resolve it — and would report "not a forward interval" for a
@@ -633,9 +627,10 @@ fn quantity_state_exprs(body: &QuantityBody) -> Vec<&Expr> {
     out
 }
 
-/// Reject the four leaves meaningless in a quantity (read at output cadence over a
-/// finished trajectory) — `Dt`/`Projected`/`ObsColumnRef`/`PerEvalRef` — anywhere
-/// in the tree, recursing transitively through `BindingRef` over `model.bindings`
+/// Reject the leaves meaningless in a quantity (read at output cadence over a
+/// finished trajectory) — `Dt`, `Projected`, `ObsColumnRef`, `PerEvalRef`,
+/// `ObsAnchor` and `ForcingBasis` — anywhere in the tree, recursing
+/// transitively through `BindingRef` over `model.bindings`
 /// so a forbidden leaf cannot be smuggled in via a binding body. `seen` guards a
 /// (malformed) binding cycle. Name-resolution is `check_expr`'s job, not this.
 fn check_quantity_legal<'a>(
@@ -656,7 +651,7 @@ fn check_quantity_legal<'a>(
         Expr::Projected(_) => forbid(errors, quantity, "projected"),
         Expr::ObsColumnRef(_) => forbid(errors, quantity, "obs_column_ref"),
         Expr::PerEvalRef(_) => forbid(errors, quantity, "per_eval_ref"),
-        // gh#616: an observation anchor is a forcing knot, not a value a
+        // An observation anchor is a forcing knot, not a value a
         // quantity can read — and a quantity that wants one writes
         // `value_at(…, last_obs)`, which is a `TimeAnchor`, not this node.
         Expr::ObsAnchor(_) => forbid(errors, quantity, "obs_anchor"),
@@ -707,8 +702,7 @@ fn check_quantity_legal<'a>(
 /// Only the initial-condition range checks use this — an init entry that folds
 /// to a number is exactly the case where "starts at -5" or "starts at 3.7
 /// individuals" is knowable before the run, and rejecting it there is cheaper
-/// than a trajectory that silently truncates. The arithmetic covered mirrors
-/// what the OCaml expander used to fold at emission time.
+/// than a trajectory that silently truncates.
 fn const_fold(expr: &Expr) -> Option<f64> {
     match expr {
         Expr::Const(c) => Some(c.value),
@@ -746,7 +740,7 @@ fn const_fold(expr: &Expr) -> Option<f64> {
 /// Every `forcing_basis` inside a gradient map — a transition's `rate_grad`,
 /// `rate_state_grad` or `sigma_sq_grad`, an observation argument's gradient,
 /// an initial condition's — must name a spline forcing and a basis index below
-/// its basis count (proposal 2026-10-27-estimable-bsplines §5.1). The runtime
+/// its basis count. The runtime
 /// refuses the same at resolution; this names the fault at the IR boundary.
 /// Every rule about `forcing_basis`, for a loader that does not run the whole
 /// battery (`sim::CompiledModel::new`, so library callers are covered as well
@@ -968,7 +962,7 @@ struct RefCtx<'a> {
     param_names: &'a HashSet<&'a str>,
     const_names: &'a HashSet<&'a str>,
     table_names: &'a HashSet<&'a str>,
-    /// gh#127 (#12): Inline-table name → linear length, for constant-index
+    /// Inline-table name → linear length, for constant-index
     /// range checks. External tables are absent (length not static).
     table_lens:  &'a std::collections::HashMap<&'a str, usize>,
     tf_names:    &'a HashSet<&'a str>,
@@ -1033,31 +1027,29 @@ fn check_expr(expr: &Expr, ctx: &RefCtx<'_>, allow_projected: bool, errors: &mut
             if !ctx.table_names.contains(w.table_lookup.table.as_str()) {
                 errors.push(ValidationError::UnknownTable(w.table_lookup.table.clone()));
             }
-            // Arity check (gh#123, reviewer feedback on the prior #123 attempt):
-            // the IR table is rank-1 — the OCaml compiler pre-flattens any
+            // Arity check: the IR table is rank-1 — the OCaml compiler pre-flattens any
             // multi-dimensional table to a single linear index, and the
             // runtime evaluator rejects any other count (propensity.rs /
             // resolved_expr.rs). A lookup carrying ≠1 index is malformed IR; we
             // reject it here at the contract boundary rather than deferring to a
             // runtime eval error. This is an item-count (arity) check, NOT an
             // out-of-range linear-index check — the runtime already rejects a
-            // fully out-of-range index via OobPolicy::Error (gh#112 is the
-            // OCaml-side under-index-selects-wrong-cell fix, not this).
+            // fully out-of-range index via OobPolicy::Error.
             if w.table_lookup.indices.len() != 1 {
                 errors.push(ValidationError::TableLookupArity {
                     table: w.table_lookup.table.clone(),
                     got: w.table_lookup.indices.len(),
                 });
             }
-            // gh#127 (#12): for a COMPILE-TIME-CONSTANT index against an Inline
-            // table, the out-of-range condition is knowable now — reject it
-            // here (a named diagnostic) instead of deferring to a runtime
-            // panic/SimError. The runtime floors a fractional index before
+            // For a compile-time-constant index against an Inline table, the
+            // out-of-range condition is known here, so it is rejected with a
+            // named diagnostic instead of a runtime SimError. The runtime
+            // floors a fractional index before
             // bounds-checking (`raw.floor() as i64`, resolved_expr.rs /
             // propensity.rs), so mirror that flooring exactly to report the
             // same index the runtime would. A non-constant (state/param-
             // dependent) index is not statically range-checkable, so it is left
-            // to the runtime (which now returns a SimError, never panics).
+            // to the runtime, which returns a SimError.
             if let (Some(&len), [Expr::Const(c)]) =
                 (ctx.table_lens.get(w.table_lookup.table.as_str()), w.table_lookup.indices.as_slice())
             {
@@ -1092,7 +1084,7 @@ fn check_expr(expr: &Expr, ctx: &RefCtx<'_>, allow_projected: bool, errors: &mut
         }
         // Leaf: binding-name resolution happens at CompiledModel::new (binding_index).
         Expr::BindingRef(_) => {}
-        // gh#272 LICM: leaf; per-eval-name resolution happens at CompiledModel::new
+        // Leaf; per-eval-name resolution happens at CompiledModel::new
         // (per_eval_index), which errors on an unknown name.
         Expr::PerEvalRef(_) => {}
         // Leaf: a per-observation aux data column reference. Like `Projected`,
@@ -1100,7 +1092,7 @@ fn check_expr(expr: &Expr, ctx: &RefCtx<'_>, allow_projected: bool, errors: &mut
         // name against the stream's declared aux columns at load. No
         // model-name resolution applies here.
         Expr::ObsColumnRef(_) => {}
-        // gh#616: leaf, and one the resolver has already substituted away by the
+        // Leaf, and one the resolver has already substituted away by the
         // time a model is validated on a data-bearing path. Nothing to
         // name-resolve; `CompiledModel::new` is the guard that refuses a model
         // still carrying one.
@@ -1156,9 +1148,7 @@ mod tests {
         HierarchicalKind, HierarchicalPrior,
     };
 
-    /// An estimated parameter with the given prior spec. (Prior-and-
-    /// hierarchical-both-set is unrepresentable now — `PriorSpec` is one slot
-    /// — so the former `param_both_set` helper and its rejection test are gone.)
+    /// An estimated parameter with the given prior spec.
     fn param_estimated(name: &str, prior: PriorSpec) -> Parameter {
         Parameter {
             name: name.into(),
@@ -1174,7 +1164,7 @@ mod tests {
         let s = std::fs::read_to_string(concat!(
             env!("CARGO_MANIFEST_DIR"), "/../../../ir/golden/sir_basic.ir.json"))
             .expect("read sir_basic.ir.json");
-        // gh#audit-C8. Use envelope-aware deserializer.
+        // The envelope-aware deserializer.
         crate::from_str(&s).expect("parse sir_basic")
     }
 
@@ -1708,10 +1698,10 @@ mod tests {
             compartment: "R".into(),
             derivative: Expr::const_(0.0),
         });
-        // R no longer participates in integer stoichiometry in sir_basic's
-        // recovery transition; drop any stoichiometry entry naming R so the
-        // RealCompartmentInStoichiometry check doesn't fire (we're isolating
-        // the init-VALUE domain behaviour, not stoichiometry).
+        // R, now a real compartment, may not appear in integer stoichiometry;
+        // drop any stoichiometry entry naming R so the
+        // RealCompartmentInStoichiometry check doesn't fire (this test isolates
+        // the init value domain behaviour, not stoichiometry).
         for tr in &mut m.transitions {
             tr.stoichiometry.retain(|e| e.0 != "R");
         }

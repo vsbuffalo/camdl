@@ -42,10 +42,11 @@ pub mod validate;
 pub use envelope::{IrEnvelope, IrError, ModelDocs, IR_VERSION};
 pub use model::Model;
 
-/// Deserialise a `Model` from a JSON string. gh#audit-C8: enforces
-/// the `IrEnvelope` wrapper with version handshake. Returns
-/// `IrError::VersionMismatch` if the envelope's `ir_version` doesn't
-/// match the `IR_VERSION` baked from `ir/VERSION` at compile time.
+/// Reads a compiled model from the JSON `camdlc` writes.
+///
+/// The input must be a whole `IrEnvelope`, not a bare model. An envelope
+/// whose `ir_version` differs from [`IR_VERSION`], the version this runtime
+/// reads, is refused with [`IrError::VersionMismatch`].
 pub fn from_str(s: &str) -> Result<Model, IrError> {
     let env: IrEnvelope = serde_json::from_str(s)
         .map_err(|e| IrError::Parse(e.to_string()))?;
@@ -66,13 +67,13 @@ pub fn envelope_from_str(s: &str) -> Result<IrEnvelope, IrError> {
             found:    env.ir_version,
         });
     }
-    // gh#616: the same post-decode normalisation `into_model_checked` applies.
+    // The same post-decode normalisation `into_model_checked` applies.
     env.model.restore_unresolved_horizons();
     Ok(env)
 }
 
-/// Deserialise a `Model` from a JSON reader. gh#audit-C8: same
-/// envelope check as `from_str`.
+/// Reads a compiled model from a JSON reader, with the same envelope and
+/// version check as [`from_str`].
 pub fn from_reader<R: std::io::Read>(r: R) -> Result<Model, IrError> {
     let env: IrEnvelope = serde_json::from_reader(r)
         .map_err(|e| IrError::Parse(e.to_string()))?;

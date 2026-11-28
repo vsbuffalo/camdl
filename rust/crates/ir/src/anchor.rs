@@ -1,19 +1,18 @@
-//! Observation anchors (gh#616) — the symbolic end (or start) of observed data,
-//! plus a compile-time-folded constant offset.
+//! Observation anchors: the first or last observation time of a run's data,
+//! plus a constant offset the compiler has folded into model time units.
 //!
-//! An anchor is deliberately NOT an [`crate::expr::Expr`]: it may appear only in
-//! the three positions the DSL grants it (`simulate { to }` / a preset's, a
-//! forcing `breakpoints` entry, and `value_at`'s time argument), so it cannot
-//! leak into a propensity. Its VALUE is data-dependent, resolved once per run
-//! from the run's bound observation streams; its OFFSET is not, having been
-//! folded to model time units by the compiler. That split is what keeps the
-//! compiled model data-independent.
+//! An anchor is its own type, not an [`crate::expr::Expr`] leaf, and the DSL
+//! grants it three positions: `simulate { to }` (and a preset's), a forcing
+//! `breakpoints` entry, and `value_at`'s time argument. Inside an expression it
+//! appears only as `Expr::ObsAnchor`, which the compiler emits into a
+//! `breakpoints` list and nowhere else, so it does not reach a propensity. The
+//! anchor's value depends on the data and is resolved once per run from the
+//! run's bound observation streams; the offset does not, so the compiled model
+//! itself does not depend on any data.
 //!
-//! Wire form (see `ocaml/lib/ir/serde.ml`, `anchored_time_to_json` — the two
-//! sides must agree): a zero offset is the bare string `"last_obs"` /
-//! `"first_obs"`; a non-zero offset is `{"anchor": …, "offset": …}`. The bare
-//! string is exactly what `value_at(…, last_obs)` emitted before this feature,
-//! so the pre-gh#616 corpus is byte-identical.
+//! Wire form (`ocaml/lib/ir/serde.ml`, `anchored_time_to_json`; the two sides
+//! must agree): a zero offset is the bare string `"last_obs"` or
+//! `"first_obs"`; a non-zero offset is `{"anchor": …, "offset": …}`.
 
 use serde::{Deserialize, Serialize};
 use std::fmt;
@@ -124,12 +123,11 @@ impl From<AnchoredTime> for AnchoredTimeWire {
     }
 }
 
-/// A run's RESOLVED observation window: the min and max observation time over
-/// the run's bound streams. The resolved counterpart of [`AnchoredTime`], and
-/// the single input every anchor resolution takes — the CLI's model-level
-/// resolver (horizon, preset horizon, forcing knots) and `sim`'s quantity
-/// evaluator (`value_at`) both fold through it, so they cannot disagree about
-/// what `last_obs` meant for a given run.
+/// A run's resolved observation window: the minimum and maximum observation
+/// time over the run's bound streams. The CLI's model-level resolver (horizon,
+/// preset horizon, forcing knots) and `sim`'s quantity evaluator (`value_at`)
+/// both resolve anchors through [`ObsAnchorTimes::at`], so given the same
+/// window they agree on what `last_obs` means for a run.
 ///
 /// Both ends are carried even when a model uses only one, so no caller has to
 /// answer "which anchor did you mean" at the call site.
@@ -161,13 +159,12 @@ impl ObsAnchorTimes {
 
 /// `f64` to/from JSON, mapping a non-finite value to `null` in both directions.
 ///
-/// Every horizon the compiler BAKES from `simulate { to }` — the model's own
+/// Every horizon the compiler derives from `simulate { to }` (the model's own
 /// `t_end`, a preset's, a recurring schedule's `end`, an observation emit
-/// schedule's `end` — is NaN while the horizon is an unresolved anchor
-/// (gh#616). JSON has no NaN literal, so without this the emitted IR carries a
-/// bare `NaN` token that no conforming reader accepts and the model cannot be
-/// loaded at all. A sentinel NUMBER is not an option: two sentinels compare
-/// equal, which is precisely the failure this design exists to avoid.
+/// schedule's `end`) is NaN while the horizon is an unresolved anchor. JSON
+/// has no NaN literal, so without this the emitted IR would carry a bare `NaN`
+/// token that a conforming JSON reader refuses. A finite sentinel number would
+/// not do: two sentinels compare equal, and two NaN horizons do not.
 pub mod null_as_nan {
     use serde::{Deserialize, Deserializer, Serializer};
 
@@ -182,9 +179,10 @@ pub mod null_as_nan {
 
 impl std::str::FromStr for ObsAnchor {
     type Err = ();
-    /// The single place a string becomes an anchor — shared by the IR decoder
-    /// and the CLI's `--to` / `--score-from` spec parser, so the accepted
-    /// spellings cannot diverge between the DSL and the CLI.
+    /// Parses the DSL spelling of an anchor. The CLI's time-spec parser
+    /// (`parse_time_spec` in `cli/src/fit/runner.rs`, used for `--to`) calls
+    /// it, so the CLI accepts the spellings `as_str` prints. The IR decoder
+    /// does not: it reads the `#[serde(rename)]` on each variant.
     fn from_str(s: &str) -> Result<Self, ()> {
         match s {
             "first_obs" => Ok(ObsAnchor::First),
@@ -198,8 +196,7 @@ impl std::str::FromStr for ObsAnchor {
 mod tests {
     use super::*;
 
-    /// The canonical emission: a bare anchor is the bare string — byte-identical
-    /// to what `value_at(…, last_obs)` emitted before gh#616.
+    /// The canonical emission: a bare anchor is the bare string.
     #[test]
     fn zero_offset_serialises_as_the_bare_string() {
         let a = AnchoredTime::bare(ObsAnchor::Last);

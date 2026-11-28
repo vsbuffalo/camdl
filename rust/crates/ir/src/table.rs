@@ -1,9 +1,9 @@
 use serde::{Deserialize, Serialize};
 use crate::expr::Expr;
 
-/// Table out-of-range lookups fail loud (a model bug). `Clamp`/`Wrap`
-/// (silent flat-extrapolation / wrapping) were removed: the evaluator was
-/// built but unselectable, and silent extrapolation masks modeling errors.
+/// What a lookup does with an index outside the table: the runtime refuses it
+/// with an error. There is no clamping or wrapping policy, because silent
+/// extrapolation or wrapping would hide a modelling error.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum OobPolicy {
@@ -57,13 +57,12 @@ pub struct Table {
     #[serde(flatten)]
     pub source:        TableSource,
     pub out_of_bounds: OobPolicy,
-    /// Optional cell-type annotation (gh#32). When present, every cell in
-    /// the table is treated as having this dimensional kind (same vocabulary
-    /// as `Parameter::param_kind`: `"rate"`, `"probability"`, `"positive"`,
-    /// `"count"`, `"real"`). Absent = dimensionless cells (legacy
-    /// behaviour). The OCaml dim-checker treats this as authoritative; the
-    /// Rust backend currently passes the field through serde for round-trip
-    /// fidelity but does not consult it during simulation.
+    /// The dimensional kind of every cell, when the declaration gives one
+    /// (the vocabulary of `Parameter::param_kind`: `"rate"`, `"probability"`,
+    /// `"positive"`, `"count"`, `"real"`). Absent means dimensionless cells.
+    /// The OCaml dimension checker uses it; the Rust runtime carries it
+    /// through serde and the model hash, and does not read it when
+    /// simulating.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub cell_kind:     Option<String>,
 }

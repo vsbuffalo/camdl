@@ -1,68 +1,68 @@
-//! Derivative entries carried across the IR — the observation/σ² analogue of
-//! the transition `rate_grad`, but classified so a live-but-omitted coefficient
-//! never masquerades as a genuine zero.
+//! Derivative entries the compiler emits into the IR: for a differentiable
+//! position, the derivative of its expression with respect to each parameter
+//! (or compartment, or projected value), classified so that a coefficient
+//! whose derivative was not emitted is not read as a derivative of zero. Transition rates, initial conditions,
+//! intervention fractions, observation arguments and σ² all carry them.
 //!
 //! The OCaml compiler's autodiff pass (`autodiff.ml`) classifies each
-//! differentiable position as `Known | Omitted | Unsupported`. The obs/σ² driver
-//! collapses that to the two states the IR needs to carry — a real gradient
-//! expression ([`DerivEntry::Grad`]) or a loud, coded refusal
-//! ([`DerivEntry::Unsupported`]) — so the fit-time gate consumes the reason
-//! rather than re-deriving coverage (proposal
-//! `2026-07-03-unified-obs-gradient-autodiff.md` §4.1). An **absent** map key is
-//! a genuine zero.
+//! derivative as `Known | Omitted | Unsupported`. Its drivers reduce that to
+//! the two states the IR carries:
+//! a derivative expression ([`DerivEntry::Grad`]) or a coded refusal
+//! ([`DerivEntry::Unsupported`]), so the fit-time gate reads the reason
+//! instead of re-deriving coverage. An absent map key is a derivative of zero.
 //!
-//! Unlike the rate path (a rate `Unsupported` is a compile-time E600, so it never
-//! reaches the IR), an obs/σ² `Unsupported` is *serialized* into the IR and hashed
-//! into run_id identity. The refusal therefore carries a stable enum
-//! [`UnsupportedReason`] **code** — hashed, and the only part of the entry that
-//! is — while the human-readable label (`node`) and message are derived for
-//! display, so a message copy-edit cannot re-key run_id.
+//! In a transition rate's parameter gradient, autodiff's `Unsupported` class
+//! (structural data a parameter cannot drive, an operand of `mod`) is the
+//! compile-time error E600 and does not reach the IR, and its `Omitted` class
+//! becomes a [`DerivEntry::Unsupported`] entry. In every other gradient map both
+//! classes are serialized as [`DerivEntry::Unsupported`] entries. The model hash
+//! (`model_hash`) leaves every gradient map out. A stored result keys on the
+//! digest of its stored compiled model, which includes the serialized entry:
+//! its `node` label and its `code`. The message is not serialized; it is
+//! derived from the code ([`UnsupportedReason::reason_message`]), so editing
+//! its wording changes no stored key.
 
 use std::collections::HashMap;
 use serde::{Deserialize, Serialize};
 use crate::expr::Expr;
 
 /// Why a parameter's derivative through a differentiable position could not be
-/// emitted. A STABLE, hashed code — the human-readable message is derived from
-/// it at display time (§4.1), so a copy-edit never re-keys run_id.
-///
-/// New reasons append at the END: the model hash (`model_hash`) tags
-/// variants by position, so declaration order == hash index, and that index is
-/// permanent.
+/// emitted. The code is serialized by its snake_case name; the human-readable
+/// message is derived from it at display time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnsupportedReason {
-    /// The parameter drives a forcing's evaluation-time shift (`lag`, gh#314);
-    /// the closed forms differentiate against bare `Time`, so the derivative is
-    /// deliberately un-emitted (tier 2b).
+    /// The parameter drives a forcing's evaluation-time shift (`lag`). The
+    /// closed forms differentiate with respect to bare `Time`, so the
+    /// derivative is not emitted.
     Lag,
-    /// A Periodic forcing's step value or period — a live coefficient whose
-    /// derivative is deliberately not emitted (tier 2b).
+    /// A Periodic forcing's step value or period: a coefficient that does
+    /// affect the forcing, but whose derivative is not emitted.
     PeriodicCoeff,
     /// Structural forcing data a parameter cannot drive: Piecewise /
     /// Interpolated knots and values, a spline's knots, window or period —
-    /// fixed at construction (tier 3).
+    /// fixed when the model is built.
     StructuralForcing,
-    /// An inline-table value reached by a non-constant index (tier 2b/3).
+    /// An inline-table value reached by a non-constant index.
     NonConstTableIndex,
     /// The parameter enters through `mod`, which is not differentiable.
     Mod,
     /// The parameter reaches a Binomial/BetaBinomial `n`, which is rounded to an
     /// integer and must be θ-independent.
     ParametricN,
-    /// gh#275: a nonsmooth function of state — `floor`/`ceil`/`abs`/`min`/`max` of
-    /// a compartment — reached while differentiating a rate w.r.t. state (WrtPop).
-    /// Its state derivative is not smooth, so a gradient method (ODE-NUTS) is
-    /// refused. (Append-only, tier 2b: forward sim / IF2 / PF are unaffected.)
+    /// A nonsmooth function of state (`floor`/`ceil`/`abs`/`min`/`max` of a
+    /// compartment) reached while differentiating a rate with respect to state
+    /// (WrtPop). Its state derivative is not smooth, so a gradient method
+    /// (ODE NUTS) is refused; methods that use no gradient (forward
+    /// simulation, IF2, the particle filter) are unaffected.
     NonsmoothState,
 }
 
 impl UnsupportedReason {
-    /// The human-readable explanation, **derived** from the stable code — never
-    /// hashed, never serialized (§4.1). The fit-time preflight (proposal §4.4)
-    /// surfaces this as the refusal reason, so a copy-edit here changes only the
-    /// user message, never a golden or a run_id. Each clause completes the
-    /// sentence "parameter `X` …".
+    /// The human-readable explanation, derived from the code and neither
+    /// serialized nor hashed. The fit-time preflight shows it as the refusal
+    /// reason, so editing it changes the user message and no golden or stored
+    /// key. Each clause completes the sentence "parameter `X` …".
     pub fn reason_message(self) -> &'static str {
         match self {
             UnsupportedReason::Lag =>
@@ -92,7 +92,7 @@ impl UnsupportedReason {
 }
 
 /// One entry in a differentiable position's per-parameter gradient map: either a
-/// real derivative expression, or a loud, coded refusal.
+/// derivative expression, or a coded refusal.
 ///
 /// Serialises externally-tagged, mirroring [`crate::observation::Likelihood`]:
 /// `Grad` → `{"grad": <expr>}`, `Unsupported` →
@@ -103,38 +103,40 @@ pub enum DerivEntry {
     /// A real ∂arg/∂param derivative expression.
     Grad(Expr),
     /// The derivative could not be emitted. `node` is a human-readable label
-    /// (display only — NOT hashed); `code` is the stable, hashed reason.
+    /// of the construct, for display; `code` is the reason.
     Unsupported { node: String, code: UnsupportedReason },
 }
 
 /// `String → DerivEntry` — the raw shape shared by both keyings below. An
-/// **absent** key is a genuine zero; a present key is either a real gradient
+/// absent key is a derivative of zero; a present key is either a gradient
 /// ([`DerivEntry::Grad`]) or a coded refusal ([`DerivEntry::Unsupported`]).
 pub type GradMap = HashMap<String, DerivEntry>;
 
-/// A **parameter**-keyed gradient map — `parameter → DerivEntry`. The keying
-/// `rate_grad`, `ic_grad`, and every obs/σ² gradient use; resolved by
-/// `resolve_grad_map`, whose keys become model-**parameter** indices. An alias,
-/// not a newtype: all parameter-keyed maps share one resolver and one index
-/// space, so there is no illegal state among them to prevent.
+/// A parameter-keyed gradient map, `parameter → DerivEntry`: the keying of
+/// `rate_grad`, `ic_grad`, an action's `fraction_grad`, and every observation
+/// and σ² gradient. Resolved by `sim`'s `resolve_grad_map`, whose keys become
+/// model-parameter indices. An alias, not a newtype: all parameter-keyed maps
+/// share one resolver and one index space, so there is no confusion among
+/// them for a type to prevent.
 pub type ParamGradMap = GradMap;
 
-/// A **compartment**-keyed gradient map — `compartment → DerivEntry` — carrying
-/// `∂rate/∂compartment` (`rate_state_grad`, the `J_x` ingredient, gh#275). A
-/// **newtype**, not an alias, and deliberately so: it must NOT be resolved by
-/// `resolve_grad_map`, whose keys are looked up as *parameters*. A compartment
-/// map needs the compartment-index resolver; the distinct type makes reaching for
-/// the wrong resolver a **compile error** — the illegal state being that a
-/// compartment map silently mis-indexes through the parameter path. Serialises
-/// transparently (as the bare inner map), so the wire shape matches `rate_grad`.
+/// A compartment-keyed gradient map, `compartment → DerivEntry`, carrying
+/// `∂rate/∂compartment` (`rate_state_grad`, the `J_x` term of the ODE forward
+/// sensitivity). A newtype, not an alias, because it must not be resolved by
+/// `resolve_grad_map`, which looks its keys up as parameters and would
+/// mis-index a compartment map without an error. It needs the compartment
+/// resolver (`resolve_comp_grad_map`), and the distinct type makes passing it
+/// to the parameter resolver a compile error. Serializes transparently, as the
+/// bare inner map, so the wire shape matches `rate_grad`'s.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(transparent)]
 pub struct CompGradMap(pub GradMap);
 
 impl CompGradMap {
-    /// Empty ⇒ the compiler emitted no state gradient for this transition (the
-    /// pre-WrtPop state and the genuine all-zero case both). Drives
-    /// `skip_serializing_if`, so an empty map is omitted and golden-neutral.
+    /// Empty when the compiler emitted no state gradient for this transition:
+    /// either the compile emitted no state gradients, or every state
+    /// derivative is zero. Drives `skip_serializing_if`, so an empty map is
+    /// omitted from the JSON.
     pub fn is_empty(&self) -> bool {
         self.0.is_empty()
     }
@@ -144,10 +146,9 @@ impl CompGradMap {
 }
 
 /// A differentiable position: an expression paired with its per-parameter
-/// classified gradient. Bundling the two into one value means a derivative can
-/// never be written without a slot for its expression, and a new position cannot
-/// be added as a bare [`Expr`] that some passes differentiate and others miss
-/// (proposal `2026-07-06-seal-differentiation-coverage-3b.md` §4.1).
+/// classified gradient. Bundling the two into one value means a derivative
+/// has a slot only beside its expression, and a new position cannot be added
+/// as a bare [`Expr`] that some passes differentiate and others miss.
 ///
 /// Serialises as the nested shape `{"expr": <expr>}` (grad omitted when empty) or
 /// `{"expr": <expr>, "grad": {<param>: <DerivEntry>}}`, so a likelihood field
@@ -157,9 +158,10 @@ pub struct Diffable {
     pub expr: Expr,
     #[serde(default, skip_serializing_if = "GradMap::is_empty")]
     pub grad: GradMap,
-    /// `∂expr/∂projected` — the observation FACTOR-2 chain ingredient (gh#275):
-    /// `None` = a genuine zero (this argument does not read the projection
-    /// output), `Some(Grad e)` = the derivative w.r.t. the projected value,
+    /// `∂expr/∂projected`, the factor of the observation chain rule taken
+    /// through the projected value: `None` = zero (this argument does not
+    /// read the projection output), `Some(Grad e)` = the derivative w.r.t.
+    /// the projected value,
     /// `Some(Unsupported)` = a nonsmooth-of-projection refusal the ODE-gradient
     /// gate consumes. Sibling of `grad` (`∂expr/∂θ`); the two are the orthogonal
     /// factors of the same argument along θ and along the projection output.
@@ -168,7 +170,7 @@ pub struct Diffable {
 }
 
 impl Diffable {
-    /// A position with no computed gradient yet (empty map = all genuine zeros).
+    /// A position with no computed gradient (an empty map reads as all zeros).
     pub fn new(expr: Expr) -> Self {
         Diffable { expr, grad: GradMap::new(), proj_grad: None }
     }
@@ -177,13 +179,13 @@ impl Diffable {
 /// Every differentiable position of a value, in declaration order, as
 /// `(field_name, &Diffable)`. Generated by `#[derive(Differentiate)]`
 /// (`differentiate-derive`): a new [`Diffable`] field enters this list — and thus
-/// every consumer that iterates it (the fit-time preflight scan, the run_id hash)
+/// every consumer that iterates it (the fit-time preflight scan, the model hash)
 /// — automatically. A non-`Diffable` field must carry `#[differentiate(skip)]`
 /// (e.g. a Binomial `n`); an unskipped non-`Diffable` field is a compile error,
 /// so a mistyped new argument can never be silently dropped. [`Expr`] therefore
 /// deliberately does **not** implement this trait.
 ///
-/// The seal, demonstrated (gh#342 P5). The derive folds a `Diffable` field and
+/// The derive folds a `Diffable` field and
 /// skips a `#[differentiate(skip)]` one — this compiles and `diffables()` reports
 /// exactly the differentiable position:
 ///
@@ -212,11 +214,11 @@ impl Diffable {
 /// }
 /// ```
 ///
-/// Drop the `skip` — an unskipped non-`Diffable` field — and the SAME code no
-/// longer compiles, because the derive emits `&self.n` into a `&Diffable` slot.
-/// A new argument accidentally typed `Expr` rather than `Diffable` is rejected
-/// loudly, never silently dropped. (The passing case above shares the identical
-/// crate-root shim, so this failure is attributable to the field, not the paths.)
+/// Without the `skip`, the same code does not compile, because the derive
+/// emits `&self.n` into a `&Diffable` slot. A new argument typed `Expr` by
+/// mistake is a compile error, not a dropped position. (The passing case above
+/// uses the same crate-root shim, so this failure is due to the field, not the
+/// paths.)
 ///
 /// ```compile_fail
 /// pub use ir::Differentiate;
@@ -240,8 +242,8 @@ mod tests {
     use crate::expr::Expr;
 
     /// Pin the exact wire shape of `DerivEntry` — the OCaml `serde.ml`
-    /// (`deriv_entry_to_json`) must emit byte-identical JSON (verified
-    /// cross-language during P2). Externally-tagged, snake_case.
+    /// (`deriv_entry_to_json`) must emit byte-identical JSON. Externally
+    /// tagged, snake_case.
     #[test]
     fn deriv_entry_wire_shape_is_pinned() {
         let grad = DerivEntry::Grad(Expr::param("beta"));
@@ -260,11 +262,10 @@ mod tests {
         );
     }
 
-    /// gh#275: `CompGradMap` is `#[serde(transparent)]` over the inner map, so a
-    /// one-entry compartment map serialises as the BARE object — byte-identical
-    /// to `rate_grad`'s wire, NOT wrapped in a newtype array/object. Pins the
-    /// transparent attr (and the round-trip) before WrtPop starts emitting
-    /// `rate_state_grad`, so the cross-language wire shape is locked in advance.
+    /// `CompGradMap` is `#[serde(transparent)]` over the inner map, so a
+    /// one-entry compartment map serializes as the bare object, the shape of
+    /// `rate_grad`, not wrapped in a newtype array or object. Pins the
+    /// transparent attribute and the round trip.
     #[test]
     fn comp_grad_map_wire_shape_is_transparent() {
         let mut inner = std::collections::HashMap::new();
@@ -305,9 +306,8 @@ mod tests {
         }
     }
 
-    /// `Diffable` serialises as the nested shape (grad omitted when empty). This
-    /// is the wire a likelihood field `mean: Diffable` inherits — the obs goldens
-    /// move to it in P1 (§4.1).
+    /// `Diffable` serializes as the nested shape (grad omitted when empty), the
+    /// wire a likelihood field `mean: Diffable` inherits.
     #[test]
     fn diffable_wire_shape_nested_grad_skipped_when_empty() {
         let empty = Diffable::new(Expr::param("mu"));
@@ -330,8 +330,8 @@ mod tests {
 
     /// The derive folds every `Diffable` field into `diffables()`, in declaration
     /// order, and skips a `#[differentiate(skip)]` field — the coverage-by-type
-    /// guarantee. (A non-`Diffable` field *without* `skip` would fail to compile,
-    /// which is the seal; that negative is a P5 compile-fail test.)
+    /// guarantee. (A non-`Diffable` field without `skip` fails to compile; the
+    /// `compile_fail` doctest on `Differentiable` checks that.)
     #[test]
     fn derive_folds_diffable_fields_and_honors_skip() {
         #[derive(crate::Differentiate)]

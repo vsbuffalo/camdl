@@ -1,11 +1,12 @@
-//! Counterfactual contrasts (proposal 2026-06-25): named differences of two
-//! run-rooted operands — the "cases averted" object. The DSL `contrasts {}` block
-//! parses, dim-checks, and lowers to these IR *definition* types in the OCaml
-//! frontend; the two-arm replay reducer that evaluates them against a fit's keyed
-//! `(θ, X)` output is the backend (`sim`) — stage C, not here.
+//! Counterfactual contrasts: named differences of two run-rooted operands, such
+//! as cases averted by an intervention. The OCaml compiler parses, dimension-
+//! checks and lowers a `contrasts {}` block to these definition types; the
+//! two-arm replay that evaluates them against a fit's draws and trajectories is
+//! in `cli` (`cli/src/fit/contrasts.rs`).
 //!
-//! Reporting-only and non-identity: excluded from `Model::hash_into` (a contrast
-//! must never re-key a sim/fit), exactly like `quantity`.
+//! A contrast is reporting only. The model hash skips it, as it skips
+//! `quantity`, so adding or editing a contrast does not change the model's
+//! identity.
 
 use serde::{Deserialize, Serialize};
 use crate::expr::BinOp;

@@ -36,10 +36,9 @@ pub enum DrawMethod {
     /// Var[count] = mean + mean² · σ²/dt (quadratic scaling).
     ///
     /// `sigma_sq_grad` is the `∂σ²/∂param` map for each estimated parameter
-    /// (empty ⇒ not computed; absent key ⇒ genuine zero), carried alongside its
-    /// expression so a derivative can never be written without a slot for it (the
-    /// `Diffable` principle, proposal §4.1). Mirrors the transition `rate_grad`
-    /// but for the overdispersion argument.
+    /// (empty ⇒ not computed; absent key ⇒ zero), carried beside its
+    /// expression as a `Diffable` carries its gradient. The overdispersion
+    /// argument's counterpart of the transition `rate_grad`.
     Overdispersed { sigma_sq: Expr, sigma_sq_grad: HashMap<String, DerivEntry> },
     /// Deterministic rounding: count = nearbyint(rate × dt).
     /// Used for demographic flows where Poisson noise is unphysical
@@ -47,13 +46,12 @@ pub enum DrawMethod {
     Deterministic,
 }
 
-// Hand-written serde for `DrawMethod` (the derive can't express the byte-stable
-// shape). `Poisson`/`Deterministic` are bare strings; `Overdispersed` keeps the
-// legacy `{"overdispersed": <σ² expr>}` object — the σ² value stays the bare
-// expression so existing goldens are byte-identical — and carries its gradient as
-// an *adjacent sibling key* `"overdispersed_grad"` that appears only when
-// non-empty. Distinct keys (no shape-sniffing) keep the OCaml↔Rust round-trip
-// unambiguous.
+// Hand-written serde for `DrawMethod`, because the derive cannot express this
+// shape. `Poisson` and `Deterministic` are bare strings; `Overdispersed` is the
+// object `{"overdispersed": <σ² expr>}`, with the σ² expression as the bare
+// value, and carries its gradient under a sibling key `"overdispersed_grad"`
+// that appears only when non-empty. Distinct keys, with no shape-sniffing, keep
+// the OCaml↔Rust round trip unambiguous.
 impl Serialize for DrawMethod {
     fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
         match self {
@@ -125,21 +123,22 @@ pub struct Transition {
     #[serde(default, skip_serializing_if = "is_poisson")]
     pub draw_method:    DrawMethod,
     /// ∂rate/∂param for each estimated parameter, classified `Grad | Unsupported`
-    /// (the obs analogue via [`crate::deriv::GradMap`]). Populated by the OCaml
-    /// autodiff pass; empty (and omitted) if not computed, absent key ⇒ genuine
-    /// zero. A live-but-omitted coefficient (Periodic/`lag`/non-const table index)
-    /// serialises an `Unsupported` the fit-time gate refuses on — subsuming the
-    /// old `coeff_guard` (gh#342). A structural coefficient is still an E600 at
-    /// compile time (never reaches here).
+    /// (see [`crate::deriv`]). Populated by the OCaml autodiff pass; empty (and
+    /// omitted) if not computed, absent key ⇒ zero. A coefficient that affects
+    /// the rate but whose derivative is not emitted (a Periodic forcing's
+    /// values or period, a `lag`, a table value at a non-constant index) is
+    /// serialized as an `Unsupported` entry, which the fit-time gate refuses
+    /// for a gradient-based fit. A parameter in structural data is the compile
+    /// error E600 and does not reach here.
     #[serde(default, skip_serializing_if = "std::collections::HashMap::is_empty")]
     pub rate_grad:      crate::deriv::ParamGradMap,
     /// ∂rate/∂compartment for each compartment the rate depends on, classified
-    /// `Grad | Unsupported` (`J_x`'s ingredient for the ODE forward sensitivities,
-    /// gh#275). The `rate_grad` sibling, but keyed by **compartment** — hence the
-    /// distinct [`crate::deriv::CompGradMap`] type, which cannot be resolved by the
-    /// parameter resolver. Populated by the OCaml `WrtPop` autodiff pass; empty
-    /// (and omitted) until then and for gradient-free backends, absent key ⇒
-    /// genuine zero.
+    /// `Grad | Unsupported`: the entries of `J_x` for the ODE forward
+    /// sensitivities. Keyed by compartment, hence the distinct
+    /// [`crate::deriv::CompGradMap`] type, which the parameter resolver does not
+    /// accept. Populated by the OCaml `WrtPop` autodiff pass; empty (and
+    /// omitted) when the compile emits no state gradients (`camdlc
+    /// --no-state-grad`), absent key ⇒ zero.
     #[serde(default, skip_serializing_if = "crate::deriv::CompGradMap::is_empty")]
     pub rate_state_grad: crate::deriv::CompGradMap,
     /// Lineage annotation for `#[lineage]` transitions. `None` for ordinary
@@ -155,8 +154,8 @@ fn is_poisson(m: &DrawMethod) -> bool {
 /// Lineage (individual-sampling) annotation for a `#[lineage]` transition.
 ///
 /// Emitted by the OCaml compiler for transitions marked `#[lineage]` that
-/// pass the linear-in-parents check (2026-05-19 individual-sampling-layer
-/// proposal). `None` on [`Transition::lineage`] for ordinary transitions.
+/// pass the linear-in-parents check. `None` on [`Transition::lineage`] for
+/// ordinary transitions.
 ///
 /// `parent_pool_weights` is the linear decomposition of the rate over parent
 /// pools: `(parent_compartment, per_pool_weight_expr)` pairs. For `β·S·I/N`
@@ -180,8 +179,8 @@ mod draw_method_tests {
     use crate::deriv::{DerivEntry, UnsupportedReason};
     use crate::expr::Expr;
 
-    /// Empty `sigma_sq_grad` ⇒ the legacy byte-stable shape `{"overdispersed": <expr>}`
-    /// (the σ² value stays the bare expression, so existing goldens don't move).
+    /// Empty `sigma_sq_grad` ⇒ the shape `{"overdispersed": <expr>}`, with the σ²
+    /// value as the bare expression.
     #[test]
     fn overdispersed_empty_grad_is_byte_stable() {
         let dm = DrawMethod::Overdispersed {

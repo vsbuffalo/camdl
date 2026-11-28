@@ -31,9 +31,9 @@ pub enum UnOp {
     Abs,
     Floor,
     Ceil,
-    Sin,    // gh#58
-    Cos,    // gh#58
-    Tanh,   // gh#58
+    Sin,
+    Cos,
+    Tanh,
 }
 
 // ── Inner structs for compound variants ───────────────────────────────────────
@@ -67,20 +67,20 @@ pub struct TimeFuncRef {
 /// Basis function `index` (0-based) of spline forcing `name`, at the
 /// forcing's own evaluation time — t − lag, clamped to a `bspline`'s window or
 /// wrapped by a `periodic_spline`'s period. ∂f/∂cₖ = Bₖ(t): the derivative
-/// node the compiler emits for a spline coefficient (proposal
-/// 2026-10-27-estimable-bsplines §5.1). Only ever inside a gradient map.
+/// node the compiler emits for a spline coefficient. The compiler emits it only
+/// inside a gradient map.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ForcingBasisRef {
     pub name: String,
     pub index: u32,
-    /// Which basis (§6.4); omitted when `spline`, the only space an
+    /// Which basis; omitted when `spline`, the only space an
     /// explicit-coefficient forcing has.
     #[serde(default, skip_serializing_if = "BasisSpace::is_spline")]
     pub space: BasisSpace,
 }
 
 /// The function a `forcing_basis` node evaluates, at the forcing's clamped
-/// evaluation time t_c (proposal §6.4):
+/// evaluation time t_c:
 /// - `Spline`: Bₖ(t_c), the k-th B-spline;
 /// - `Whitened`: Wₖ(t_c)/κ = Σⱼ M_jk Bⱼ(t_c)/κ, a `smooth` forcing's k-th
 ///   whitened mode (κ known only to the runtime when the window is anchored);
@@ -151,19 +151,19 @@ pub struct PopSumExpr {
     pub pop_sum: Vec<String>,
 }
 
-/// `{"reduce": [<expr>, …]}` — n-ary sum over already-substituted terms (Fix D,
-/// proposal 2026-05-29-shared-bindings-and-reduction). Replaces the deep
-/// left-nested `BinOp(Add)` chain that `sum(...)` over a dimension lowered to,
-/// which tripped serde's recursion limit past ~50 patches. Evaluated as a
-/// left-fold to match the OCaml `List.fold_left (+)` order bit-for-bit. Sum
-/// semantics only; product is deferred.
+/// `{"reduce": [<expr>, …]}` — n-ary sum over already-substituted terms, the
+/// lowering of `sum(...)` over a dimension. A left-nested `BinOp(Add)` chain
+/// would nest as deep as the number of terms, and a large sum would exceed
+/// serde_json's recursion limit on reading. Evaluated as a left fold, to match
+/// the OCaml `List.fold_left (+)` order bit for bit. Sum only; there is no
+/// n-ary product.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ReduceWrap {
     pub reduce: Vec<Expr>,
 }
 
-/// `{"binding_ref": "<name>"}` — reference to a model-level `Binding` by name
-/// (Fix B). Resolved to a slot at `CompiledModel::new` (like `Param`/`Pop`) and
+/// `{"binding_ref": "<name>"}` — reference to a model-level `Binding` by name.
+/// Resolved to a slot at `CompiledModel::new` (like `Param`/`Pop`) and
 /// evaluated on-demand from the binding's body. Hoisted FOI aggregates (N[l],
 /// I_agg[l], spatial force F[l]) are defined once in `Model.bindings` instead of
 /// being inlined into every (patch,age) rate.
@@ -173,11 +173,11 @@ pub struct BindingRefWrap {
 }
 
 /// `{"per_eval_ref": "<name>"}` — reference to a model-level `per_eval_binding`
-/// by name (gh#272 LICM). Like `BindingRefWrap`, but the body is param/table-only
-/// (loop-invariant within a trajectory) and may be param-carrying, so it is cached
-/// once per θ-stable scope rather than per step. Produced by the LICM pass
-/// (on by default); absent only when LICM is disabled (`--no-licm`) or the model
-/// has nothing hoistable.
+/// by name. Like `BindingRefWrap`, but the body reads only parameters and
+/// tables, so it is constant along a trajectory and is cached once per
+/// parameter vector instead of evaluated per step. Produced by the compiler's
+/// loop-invariant code motion (LICM) pass, which is on by default; absent when
+/// LICM is disabled (`--no-licm`) or the model has nothing to hoist.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PerEvalRefWrap {
     pub per_eval_ref: String,
@@ -189,9 +189,9 @@ pub struct TimeExpr {
     pub time: (),
 }
 
-/// `{"dt": null}` — runtime integrator step. Has dimension `T` (same
-/// as `time`). Evaluator reads from `EvalCtx.dt` (populated from
-/// `SMCConfig.dt` or backend `cfg.dt` at substep level). gh#54.
+/// `{"dt": null}` — the runtime integrator step. Has dimension `T`, as
+/// `time` does. The evaluator reads it from `EvalCtx.dt`, which the backend
+/// sets from its step size (`SMCConfig.dt` or the backend config's `dt`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DtExpr {
     pub dt: (),
@@ -239,22 +239,22 @@ pub struct ProjectedExpr {
 /// referenced by name in a likelihood (e.g. binomial `n = tested`). Only valid
 /// in observation-model likelihood fields; the Rust binder resolves the name
 /// against the enclosing stream's bound aux columns and fills its value per
-/// observation. 2026-06-10 observation data-entry §3, §6.1.
+/// observation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObsColumnRefExpr {
     pub obs_column_ref: String,
 }
 
 /// `{"obs_anchor": "last_obs"}` / `{"obs_anchor": {"anchor": …, "offset": …}}` —
-/// an observation anchor ± a compile-folded constant offset (gh#616).
+/// an observation anchor ± a constant offset folded by the compiler.
 ///
-/// **Unresolved until a run binds its data.** The runtime resolver substitutes a
-/// `Const` for every one of these before compilation, and `CompiledModel::new`
-/// refuses a model that still carries one — so this node never reaches an
-/// evaluator, and no backend needs a case for it. The compiler emits it into a
-/// forcing `breakpoints` list and nowhere else (the DSL interception is scoped
-/// to that key), which is why it is a structural knot rather than a value in the
-/// dynamics.
+/// It has no value until a run binds its data. The runtime resolver
+/// substitutes a `Const` for each one before the model is compiled;
+/// `CompiledModel::new` refuses a model that still carries one in any forcing
+/// expression, and the evaluator returns an error rather than a number if one
+/// reaches it. The compiler emits it into a forcing `breakpoints` list and
+/// nowhere else (the DSL accepts an anchor only under that key), so it is a
+/// knot of a forcing, not a value in the dynamics.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObsAnchorWrap {
     pub obs_anchor: crate::anchor::AnchoredTime,
@@ -264,8 +264,7 @@ pub struct ObsAnchorWrap {
 /// subexpression has dimension `(dim_p, dim_t)` without the
 /// dim-checker verifying — the programmer takes responsibility.
 /// Runtime semantics: identity — the evaluator unwraps `inner` and
-/// returns its value. See
-/// `docs/dev/proposals/notes/unchecked-dim-escape.md`.
+/// returns its value. Language: `docs/camdl-language-spec.md` §2.2.2.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct UncheckedDimExpr {
     pub inner:  Box<Expr>,
@@ -305,15 +304,13 @@ pub struct UnitLiteralWrap {
 /// enum simply emits the inner wrapper — i.e. the single-key object
 /// (`{"const": …}`, `{"bin_op": …}`).
 ///
-/// **Deserialization** is hand-written below (see `impl Deserialize`), *not*
+/// **Deserialization** is hand-written below (see `impl Deserialize`), not
 /// derived. Derived `untagged` deserialization buffers every node into an
-/// owned `serde::private::de::Content` value and trial-deserializes each
-/// variant in turn (clone + drop per node) — pathological for a deeply
-/// recursive AST: profiling a 2 GB IR showed ~50% of `simulate` wall time in
-/// `content_clone`/`Content` drop/malloc. The single map key already names the
-/// variant, so the manual impl dispatches on it in one streaming pass with no
-/// buffering. The emitted JSON is unchanged (golden round-trip tests pin it).
-/// See docs/dev/notes/2026-05-29-foi-scaling-bench.md (Fix E).
+/// owned `serde::private::de::Content` value and tries each variant in turn,
+/// cloning and dropping the buffer per node, which is costly for a deep,
+/// large AST. The single map key already names the variant, so the manual
+/// impl dispatches on it in one streaming pass with no buffering. The JSON is
+/// the same in both directions; the round-trip tests below pin it.
 #[derive(Debug, Clone, PartialEq, Serialize)]
 #[serde(untagged)]
 pub enum Expr {
@@ -393,20 +390,18 @@ impl Expr {
 
 // ── Hand-written Deserialize (single-pass, no Content buffering) ──────────────
 //
-// Replaces the derived `#[serde(untagged)]` deserialization. Every `Expr` node
-// is a single-key object whose key names the variant, so we read that one key
-// and dispatch — no per-node buffer-allocate/clone/drop. See the doc comment on
-// `Expr` and docs/dev/notes/2026-05-29-foi-scaling-bench.md (Fix E).
+// Every `Expr` node is a single-key object whose key names the variant, so the
+// visitor reads that one key and dispatches, with no per-node buffering. See
+// the doc comment on `Expr`.
 //
-// MAINTENANCE: adding or renaming an `Expr` variant now requires updating the
-// match arm below *in addition to* the enum (Serialize is still derived). This
-// is one extra same-file edit on top of the cross-language IR changes a new
-// variant already needs (OCaml `ir.ml` + `ir/schema.json`). The omission is
-// loud, not silent: a missing arm makes that node's key fall to the `other =>`
-// hard error, and the `roundtrips_every_variant_*` test fails (Serialize emits
-// a key the Deserialize then rejects). A future externally-tagged refactor
-// (rename variants, drop the wrapper structs) would let the derive handle both
-// directions again and remove this second location — see the note's Fix E.
+// Adding or renaming an `Expr` variant requires a match arm below as well as
+// the enum variant (Serialize is derived), on top of the cross-language
+// changes a new variant needs (OCaml `ir.ml`, `ir/schema.json`). A missing arm
+// sends that node's key to the `other =>` error, and
+// `roundtrips_every_variant_and_a_deep_nesting` fails, because Serialize emits
+// a key the Deserialize rejects. An externally tagged representation (renamed
+// variants, no wrapper structs) would let the derive handle both directions
+// and remove this second place to edit.
 impl<'de> Deserialize<'de> for Expr {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where
@@ -542,8 +537,8 @@ mod deserialize_tests {
             Expr::reduce(vec![]), // empty sum (= 0)
             Expr::binding_ref("N_patch1"),
             Expr::obs_column_ref("tested"),
-            Expr::per_eval_ref("__licm_0"), // gh#272 LICM variant (gh#284: close the hole)
-            // gh#616 observation anchors, both wire forms.
+            Expr::per_eval_ref("__licm_0"), // the LICM variant
+            // Observation anchors, both wire forms.
             Expr::obs_anchor(crate::anchor::AnchoredTime::bare(crate::anchor::ObsAnchor::Last)),
             Expr::obs_anchor(crate::anchor::AnchoredTime {
                 anchor: crate::anchor::ObsAnchor::First,
@@ -606,8 +601,8 @@ mod deserialize_tests {
     #[test]
     fn rejects_malformed_nodes() {
         // Unknown kind, empty object, and the single-key-invariant violation
-        // must all be hard errors (the derived untagged impl silently ignored
-        // the extra key on multi-key objects; this is intentionally stricter).
+        // must all be hard errors. A derived untagged impl would ignore the
+        // extra key on a multi-key object.
         assert!(serde_json::from_str::<Expr>(r#"{"bogus": 1}"#).is_err(), "unknown key");
         assert!(serde_json::from_str::<Expr>("{}").is_err(), "empty object");
         assert!(

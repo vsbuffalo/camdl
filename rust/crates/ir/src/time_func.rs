@@ -34,7 +34,7 @@ impl Interpolated {
 /// Where an `interpolated` forcing's knots come from — the forcing
 /// counterpart of [`crate::table::TableSource`], and serialized the same way
 /// (untagged, flattened into the forcing), so a knot-backed forcing's JSON is
-/// `{"times": [...], "values": [...], "method": ...}` as it always was.
+/// `{"times": [...], "values": [...], "method": ...}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum InterpSource {
@@ -94,38 +94,36 @@ pub struct Periodic {
     pub values: Vec<Expr>,
 }
 
-/// gh#59: finite Fourier series with N estimable cos/sin pairs.
+/// A finite Fourier series with N estimable cos/sin pairs.
 /// `harmonics[k]` is the (a_k, b_k) pair for harmonic k = 1, 2, …
-/// (k=0 baseline is the caller's responsibility: `1 + sum_k a_k cos + b_k sin`).
+/// There is no k = 0 baseline term; the model writes it (`1 + fourier(t)`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Fourier {
     pub period:    Expr,
     pub harmonics: Vec<(Expr, Expr)>,
 }
 
-/// gh#59 v2 (2026-05-12): periodic B-spline with uniform knots.
+/// A periodic B-spline with uniform knots.
 ///
 /// Knots are implicit: `dx = period / n_basis`, knots at `k * dx`
 /// for `k = -degree..n_basis+degree`. `coefs` has length `n_basis`.
 /// Standard de Boor recurrence + periodic wrap-fold + (degree-1)/2
 /// centering shift; algorithm from de Boor 1978 §X, Eilers & Marx
-/// 1996, Wand & Ormerod 2008. See proposal at
-/// `docs/dev/proposals/2026-05-12-periodic-bspline-algorithm.md`.
+/// 1996, Wand & Ormerod 2008.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct PeriodicSpline {
     pub period:  Expr,
     pub n_basis: u32,
     pub degree:  u32,
     pub coefs:   Vec<Expr>,
-    /// How the basis sum becomes the forcing value. Omitted when identity, so
-    /// a model without `link = log` serializes as before.
+    /// How the basis sum becomes the forcing value. Omitted from the JSON
+    /// when identity.
     #[serde(default, skip_serializing_if = "SplineLink::is_identity")]
     pub link:    SplineLink,
 }
 
 /// The map from a spline's basis sum g(t) = Σ cₖ Bₖ(t) to the forcing value:
-/// `Identity` (f = g) or `Log` (f = exp g, positive by construction). Proposal
-/// 2026-10-27-estimable-bsplines §4.4.
+/// `Identity` (f = g) or `Log` (f = exp g, positive by construction).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SplineLink {
@@ -140,7 +138,7 @@ impl SplineLink {
     }
 }
 
-/// The knots of a clamped `bspline` forcing (proposal §4.3). `Uniform` keeps
+/// The knots of a clamped `bspline` forcing. `Uniform` keeps
 /// its window ends as single expressions, because an end may be an
 /// observation anchor the runtime substitutes; `n_intervals` equal intervals
 /// span it. `Explicit` lists strictly increasing breakpoints, the first and
@@ -155,7 +153,7 @@ pub enum BSplineKnots {
 /// A spline's coefficients.
 ///
 /// - `Explicit`: one live expression per basis function.
-/// - `Smooth` (proposal 2026-10-27-estimable-bsplines §6.3–§6.4): the
+/// - `Smooth`: the
 ///   whitened penalized curve w = level·1 + slope·(ξ − t_m·1) +
 ///   (scale/κ)·M·modes, with M built by the runtime from the resolved knots
 ///   (`sim::spline_penalty`) and κ = √(K − 2)·per^{3/2}. `modes` has K − 2
@@ -189,7 +187,7 @@ impl SplineCoefs {
 }
 
 /// A clamped B-spline of `degree` over a window, held at its end values
-/// outside it (proposal §4.3). The basis has `n_intervals + degree`
+/// outside it. The basis has `n_intervals + degree`
 /// functions, so that is the coefficient count.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct BSpline {
@@ -207,11 +205,11 @@ pub enum TimeFuncKind {
     Piecewise(Piecewise),
     Interpolated(Interpolated),
     Periodic(Periodic),
-    Fourier(Fourier),                  // gh#59
-    PeriodicSpline(PeriodicSpline),    // gh#59
+    Fourier(Fourier),
+    PeriodicSpline(PeriodicSpline),
     // `rename_all` would spell this `b_spline`.
     #[serde(rename = "bspline")]
-    BSpline(BSpline),                  // proposal 2026-10-27-estimable-bsplines
+    BSpline(BSpline),
 }
 
 impl TimeFuncKind {
@@ -287,26 +285,24 @@ pub struct DataSource {
 pub struct TimeFunction {
     pub name: String,
     pub kind: TimeFuncKind,
-    /// Declared dimension from the forcing's tier-3 unit literal
-    /// (GH #8): `(P_exp, T_exp)`. E.g. `(0, -1)` for `'per_day`,
+    /// Declared dimension from the forcing's unit literal,
+    /// `(P_exp, T_exp)`. E.g. `(0, -1)` for `'per_day`,
     /// `(1, 0)` for `'count`, `(0, 0)` for `'ratio`. Always present —
     /// the parser requires a unit literal on every forcing
     /// declaration, so the dim-checker can use this authoritatively
     /// without falling back on value-based inference.
     pub dim: (i32, i32),
-    /// gh#314: optional evaluation-time shift. When `Some(lag)`, every
-    /// forcing kind is evaluated at `t − lag` instead of `t` via one
-    /// shared shift. `lag` is a duration expression already rescaled to
-    /// the model's `time_unit` (a literal, or a `Param` reference — the
-    /// lag-as-parameter case is a primary motivation). `None` ⇒ no shift,
-    /// byte-identical to a forcing declared without `lag`.
+    /// Optional evaluation-time shift. When `Some(lag)`, every forcing kind
+    /// is evaluated at `t − lag` instead of `t`, through one shared shift.
+    /// `lag` is a duration expression already rescaled to the model's
+    /// `time_unit`: a literal, or a `Param` reference, so the lag can be
+    /// estimated. `None` ⇒ no shift, and the field is omitted from the JSON.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lag: Option<Expr>,
     /// The external file this forcing's knots were read from, when it declared
     /// `data = "path"`. `None` for every other forcing kind (and for the
-    /// `table =` / inline `times`/`values` forms of `interpolated`), which is
-    /// why it appends only when present (the `integrator` idiom): a model with
-    /// no file-backed forcing keeps its exact pre-0.33 bytes.
+    /// `table =` / inline `times`/`values` forms of `interpolated`), and then
+    /// omitted from the JSON.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub data_source: Option<DataSource>,
 }

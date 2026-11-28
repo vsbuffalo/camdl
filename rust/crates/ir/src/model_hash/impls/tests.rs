@@ -1,8 +1,9 @@
 //! Tests for the hand-written `ir`-tree `ContentAddressed` impls:
 //! a golden-hash regression pin over a representative `Model`, the ±0.0
-//! structural-float distinctness the IR treats as real, and a check that
-//! the sorted-map rule flows through the hand impls (insertion order of a
-//! `rate_grad` map does not change the hash).
+//! structural-float distinctness the IR treats as real, a check that the
+//! sorted-map rule flows through the hand impls (insertion order of
+//! `compartment_dims` does not change the hash), and pins of which fields
+//! are and are not identity.
 
 use std::collections::HashMap;
 
@@ -31,7 +32,7 @@ use crate::model_hash::{CanonicalHasher, ContentAddressed};
 /// slice of the IR tree: integer + real compartments, a transition with a
 /// rate expr + rate_grad + metadata, an ODE equation, a sinusoidal forcing,
 /// an inline table, a recurring intervention, a Poisson observation, a
-/// parameter with bounds/prior/transform/dim, a binding, explicit initial
+/// parameter with bounds/prior/dim, a binding, explicit initial
 /// conditions, a regular output schedule, a preset, model structure, and a
 /// balance constraint.
 fn representative_model() -> Model {
@@ -48,7 +49,7 @@ fn representative_model() -> Model {
 
     // Declaration order is part of the model's identity (`InitialConditions` is
     // an `IndexMap`, hashed in order), so this list is written out rather than
-    // collected from a `HashMap` — an unordered source would make the GOLDEN
+    // collected from a `HashMap` — an unordered source would make the golden
     // hash below flaky.
     let ic: Vec<(String, f64)> = vec![
         ("S".into(), 999.0),
@@ -210,123 +211,17 @@ fn representative_model() -> Model {
 /// this value; an unintended change to any hand impl trips it.
 #[test]
 fn model_golden_hash() {
-    // Updated for IR 0.17 (gh#204 reactive interventions, 2026-06-18): the
-    // intervention `schedule: InterventionSchedule` field became
-    // `fire: FireSource`, so the `Intervention` content address now hashes the
-    // `FireSource` enum layer (variant tag + inner schedule) instead of the
-    // bare schedule. All hash into the content address, so every run_id moves;
-    // the version handshake (ir/VERSION -> 0.17) signposts it. (Earlier moves:
-    // observation data-entry at 0.12; gh#191 ParamValue ADT at 0.11;
-    // param_kind/kind enum-ification at 0.10; table OOB Clamp/Wrap -> Error.)
-    // gh#272 LICM (ir/VERSION -> 0.19): `Model::hash_into` now folds
-    // `per_eval_bindings`. The empty Vec's length prefix shifts every model hash,
-    // so the GOLDEN moves once at the schema bump even with the pass default-off
-    // (a deliberate, version-bumped re-key — see the proposal's "Run identity").
-    // gh#314 (ir/VERSION -> 0.20): `TimeFunction::hash_into` now folds the
-    // optional `lag`. The representative model carries a forcing, so its
-    // `Option<Expr>` presence tag (`None` -> one byte) shifts the model hash —
-    // another deliberate, version-bumped re-key (forcing lag is run identity).
-    // gh#143 (ir/VERSION -> 0.23): `RegularOutputSchedule` dropped `end` (the
-    // output horizon collapsed onto `simulation.t_end`), so `hash_into` folds one
-    // fewer f64 and the model hash shifts once — a deliberate, version-bumped
-    // re-key (the horizon stays in identity via `simulation.t_end`).
-    // gh#180 (ir/VERSION -> 0.24): unified obs-gradient autodiff. `Likelihood`
-    // now folds each arg's `*_grad` map (and `DrawMethod::Overdispersed` its
-    // `sigma_sq_grad`) right after the arg — the obs/σ² analogue of the
-    // transition `rate_grad`, hashed into run identity. The representative model
-    // carries a Poisson observation, so its empty `rate_grad` length-0 prefix
-    // shifts the model hash once — a deliberate, version-bumped re-key (obs
-    // gradients are run identity, mirroring `rate_grad`).
-    // gh#342 (ir/VERSION -> 0.25): each differentiable obs arg is now a `Diffable`
-    // (expr + classified grad), and `Likelihood::hash_into` folds them via the
-    // derived `diffables()` traversal — so each arg gains a `Diffable` type-tag
-    // and hashes as (expr, grad) together instead of expr-then-adjacent-grad. The
-    // representative model's Poisson `rate` shifts the model hash once — a
-    // deliberate, version-bumped re-key (the obs wire moved to the nested shape).
-    // gh#342 P3 (ir/VERSION -> 0.26): the transition `rate_grad` value type moved
-    // from bare `Expr` to the classified `DerivEntry`, so its `write_str_map` now
-    // hashes each entry through `DerivEntry::hash_into` (type tag + `Grad` variant
-    // + expr) instead of the bare expr. The representative model's `rate_grad`
-    // (∂/∂beta) shifts the model hash once more — the same deliberate,
-    // version-bumped re-key on the rate side.
-    // gh#275 (ir/VERSION -> 0.27): the ODE gradient spine adds two compiler-emitted
-    // derivative fields — `Transition::rate_state_grad` (∂rate/∂compartment, `J_x`)
-    // and `Model::ic_grad` (∂init/∂θ, the sensitivity seed). Both are hashed into
-    // run identity like `rate_grad` (a state gradient changes the fit, so it must
-    // re-key). They are empty until the WrtPop/WrtParam passes emit them, but the
-    // two new length-0 prefixes shift the model hash once at the bump — a
-    // deliberate, version-bumped re-key (state/IC gradients are run identity).
-    // gh#275 (∂arg/∂projected): `Diffable` gains `proj_grad` — the compiler-emitted
-    // observation FACTOR-2 derivative (∂arg/∂projected, via the WrtProjected pass).
-    // It is hashed like `grad` (an obs gradient change re-keys the fit), so the
-    // representative model's Poisson `rate` (a bare `Projected` argument whose
-    // proj_grad = 1) shifts the model hash once — a deliberate re-key on the obs
-    // side, mirroring the `rate_grad`/`rate_state_grad` re-keys above.
-    // gh#275 (∂projection/∂compartment, §1h): `ObservationModel` gains
-    // `projection_state_grad` — the WrtPop gradient of a `DerivedExpr` (nonlinear)
-    // projection, the factor-2 ingredient. Hashed like `rate_state_grad` (a
-    // projection-gradient change re-keys a gradient fit); empty on the
-    // representative model, so its length-0 prefix shifts the hash once at the
-    // 0.29 bump — a deliberate, version-bumped re-key.
-    // SV=2 (2026-07-16, proposal 2026-07-16-gradient-maps-out-of-run-identity.md):
-    // model identity is now gradient-independent. All the compiler-derived gradient
-    // maps folded above (`rate_grad`, `rate_state_grad`, `sigma_sq_grad`,
-    // `projection_state_grad`, `ic_grad`, obs `grad`/`proj_grad`) are dropped from
-    // `hash_into`, and the SV header bumps 1→2. The representative model carries a
-    // `rate_grad` (∂/∂beta), so removing it AND the SV bump move the hash once — a
-    // deliberate, version-bumped re-key (gradients are derived, not identity).
-    // gh#733 (ir/VERSION -> 0.34): `initial_conditions` stopped being a
-    // three-variant enum over the whole block and became one ordered map of
-    // per-compartment `InitSpec`s. `hash_into` now writes an
-    // `crate::model::InitialConditions` header, a length, and then each entry
-    // through `InitSpec::hash_into` in DECLARATION order — where the
-    // `Explicit` arm previously wrote a SORTED `str -> f64` map. The
-    // representative model's three literals shift the model hash once — a
-    // deliberate, version-bumped re-key (the init block's order is now part of
-    // model identity, because the runtime evaluates entries in an order derived
-    // from it).
-    // SV=3 (gh#583): the integrator, the anchored horizons, and an observation
-    // model's `stratum` / `covers` are hashed unconditionally — the representative
-    // model's default `Rk4` and absent anchor now contribute a variant tag and a
-    // presence byte where they contributed nothing, and the SV header bumps 2→3.
-    // A deliberate, version-bumped re-key of every model-bearing leaf.
-    // IR 0.41 (typed constants leave `parameters`): `Model::hash_into` folds
-    // `constants` after `parameters`, unconditionally, so the representative
-    // model's empty list adds a length prefix and the hash moves once — a
-    // deliberate, version-bumped re-key.
-    // SV=4: the model's `name` (the source file's stem) is no longer hashed, and
-    // the SV header bumps 3→4. A deliberate, version-bumped re-key.
-    // IR 0.43: an estimated parameter no longer carries a `transform`, so the
-    // representative model's `beta` loses that field's bytes — a deliberate,
-    // version-bumped re-key.
-    // HASH_VERSION 1 -> 2 (gh#1018): the version is folded into every root
-    // hash, so the golden moves once with no change to the model encoding.
-    // HASH_VERSION 2 -> 3 (gh#1046): the model encoding changed (the table of
-    // hoisted subtrees is no longer hashed as a list, so its length prefix is
-    // gone) and the version moved with it.
-    // HASH_VERSION 3 -> 4 (D43): the version alone; the model encoding is
-    // unchanged.
-    // HASH_VERSION 4 -> 5 (temporal-architecture Stage 2, D58): the version
-    // alone.
-    // HASH_VERSION 5 -> 6 (D72): the version alone.
-    // HASH_VERSION 6 -> 7 (D77): the version alone.
-    // HASH_VERSION 7 -> 8 (proposal 2026-11-17): the version alone.
-    // IR 0.48: `SimulationConfig::hash_into` folds `t_start_anchor` (an
-    // observation-anchored `simulate { from }`), unconditionally, so the
-    // representative model's absent anchor adds a presence byte and the hash
-    // moves once — a deliberate, version-bumped re-key.
-    // IR 0.49: `output.format` and `simulation.time_semantics` leave the IR,
-    // so their two strings leave `hash_into` and the hash moves once — a
-    // deliberate, version-bumped re-key.
+    // A change that moves this value is a re-key of every model; it lands with
+    // an `ir/VERSION` or `HASH_VERSION` bump and says so in its commit.
     const GOLDEN: &str = "8775b6c24a6393402f3bf493415fd409fae05bc8677dd2b347170fe9c9654b46";
     let got = representative_model().content_hash().to_hex();
     assert_eq!(got, GOLDEN, "ir Model golden hash changed (got {got})");
 }
 
-/// IR 0.41: a model constant's value is model identity. Two models that differ
-/// only in a typed constant's value (or its kind, or its name) are different
-/// models, and must not share a run_id. The constant left `parameters`, so
-/// nothing else would carry its value into the hash.
+/// A model constant's value is model identity. Two models that differ only in
+/// a typed constant's value (or its kind, or its name) are different models,
+/// and must not share a model hash. A constant is not in `parameters`, so
+/// nothing else carries its value into the hash.
 #[test]
 fn ir_constant_value_changes_hash() {
     let constant = |name: &str, value: f64, kind: crate::parameter::ParamKind| {
@@ -442,13 +337,11 @@ fn a_hoisted_rate_and_the_inline_rate_differ() {
     assert_ne!(hoisted.content_hash(), inline.content_hash());
 }
 
-/// Model identity is gradient-independent (proposal
-/// 2026-07-16-gradient-maps-out-of-run-identity.md): `rate_state_grad`
-/// (∂rate/∂compartment, `J_x`, gh#275) is compiler-derived autodiff of `rate`, so
-/// it is NOT hashed. A model that carries a state gradient must therefore produce
-/// the SAME model hash as one that does not — the lean-vs-full guarantee that lets
-/// `camdlc --no-state-grad` (gh#439) dispatch by method without re-keying.
-/// (Previously asserted the opposite; flipped by the proposal.)
+/// Model identity is gradient-independent: `rate_state_grad`
+/// (∂rate/∂compartment, `J_x`) is compiler-derived autodiff of `rate`, so it is
+/// not hashed. A model that carries a state gradient must therefore produce the
+/// same model hash as one that does not, so that a `camdlc --no-state-grad`
+/// compile and a full compile of one source are one model.
 #[test]
 fn ir_rate_state_grad_is_inert() {
     use crate::deriv::{CompGradMap, DerivEntry};
@@ -465,11 +358,9 @@ fn ir_rate_state_grad_is_inert() {
     );
 }
 
-/// Model identity is gradient-independent (proposal
-/// 2026-07-16-gradient-maps-out-of-run-identity.md): `ic_grad` (∂init/∂θ, the
-/// forward-sensitivity seed, gh#275) is compiler-derived, so it is NOT hashed —
-/// a model with an IC gradient hashes the same as one without.
-/// (Previously asserted the opposite; flipped by the proposal.)
+/// Model identity is gradient-independent: `ic_grad` (∂init/∂θ, the
+/// forward-sensitivity seed) is compiler-derived, so it is not hashed — a
+/// model with an IC gradient hashes the same as one without.
 #[test]
 fn ir_ic_grad_is_inert() {
     use crate::deriv::DerivEntry;
@@ -486,11 +377,9 @@ fn ir_ic_grad_is_inert() {
     );
 }
 
-/// Model identity is gradient-independent (proposal
-/// 2026-07-16-gradient-maps-out-of-run-identity.md): a likelihood `Diffable`'s
-/// `proj_grad` (∂arg/∂projected, the obs FACTOR-2 derivative, gh#275) is
-/// compiler-derived, so it is NOT hashed — only the argument `expr` is identity.
-/// (Previously asserted the opposite; flipped by the proposal.)
+/// Model identity is gradient-independent: a likelihood `Diffable`'s
+/// `proj_grad` (∂arg/∂projected) is compiler-derived, so it is not hashed —
+/// only the argument `expr` is identity.
 #[test]
 fn ir_proj_grad_is_inert() {
     use crate::deriv::DerivEntry;
@@ -511,11 +400,9 @@ fn ir_proj_grad_is_inert() {
     );
 }
 
-/// Model identity is gradient-independent (proposal
-/// 2026-07-16-gradient-maps-out-of-run-identity.md): `projection_state_grad`
-/// (∂projection/∂compartment, the DerivedExpr factor-2 ingredient, gh#275 §1h) is
-/// compiler-derived, so it is NOT hashed — a model with it hashes the same as one
-/// without. (Previously asserted the opposite; flipped by the proposal.)
+/// Model identity is gradient-independent: `projection_state_grad`
+/// (∂projection/∂compartment of a DerivedExpr projection) is compiler-derived,
+/// so it is not hashed — a model with it hashes the same as one without.
 #[test]
 fn ir_projection_state_grad_is_inert() {
     use crate::deriv::DerivEntry;
@@ -533,12 +420,10 @@ fn ir_projection_state_grad_is_inert() {
     );
 }
 
-/// Model identity is gradient-independent (proposal
-/// 2026-07-16-gradient-maps-out-of-run-identity.md): the transition `rate_grad`
-/// (∂rate/∂θ) is compiler-derived, so it is NOT hashed. Populating it — even with
-/// distinct compartment/param derivatives — must NOT change the model hash. This
-/// is the rate-side lean-vs-full guarantee (the flipped form of the removed
-/// `rate_grad_map_order_invariant`, which pinned the now-deleted rate_grad sort).
+/// Model identity is gradient-independent: the transition `rate_grad`
+/// (∂rate/∂θ) is compiler-derived, so it is not hashed. Populating it — even
+/// with distinct compartment/param derivatives — must not change the model
+/// hash.
 #[test]
 fn ir_rate_grad_is_inert() {
     use crate::deriv::DerivEntry;
@@ -557,9 +442,8 @@ fn ir_rate_grad_is_inert() {
 }
 
 /// Model identity is gradient-independent: the overdispersion `sigma_sq_grad`
-/// (∂σ²/∂θ) is compiler-derived, so it is NOT hashed. The semantic σ² expression
-/// still is (a negative control below). Proposal
-/// 2026-07-16-gradient-maps-out-of-run-identity.md.
+/// (∂σ²/∂θ) is compiler-derived, so it is not hashed. The semantic σ²
+/// expression still is (a negative control below).
 #[test]
 fn ir_sigma_sq_grad_is_inert() {
     use crate::deriv::DerivEntry;
@@ -598,9 +482,8 @@ fn ir_sigma_sq_grad_is_inert() {
 
 /// Model identity is gradient-independent: a likelihood `Diffable`'s `grad` map
 /// (∂arg/∂θ, the obs autodiff sibling of `proj_grad`) is compiler-derived, so it
-/// is NOT hashed — only the argument `expr` is identity. The negative control
-/// pins that the argument expression itself still re-keys. Proposal
-/// 2026-07-16-gradient-maps-out-of-run-identity.md.
+/// is not hashed — only the argument `expr` is identity. The negative control
+/// pins that the argument expression itself still re-keys.
 #[test]
 fn ir_likelihood_grad_is_inert() {
     use crate::deriv::DerivEntry;
@@ -637,8 +520,7 @@ fn ir_likelihood_grad_is_inert() {
 /// `HashMap` iteration order irrelevant for the maps that remain in the hash.
 /// `compartment_dims` is a still-hashed `HashMap<String, Vec<String>>`
 /// (`ModelStructure::hash_into`); building it in two insertion orders must yield
-/// the same model hash. (Replaces the removed `rate_grad_map_order_invariant`,
-/// whose map is no longer hashed.)
+/// the same model hash.
 #[test]
 fn compartment_dims_map_order_invariant() {
     let build = |order_ab: bool| -> Model {
@@ -664,10 +546,9 @@ fn compartment_dims_map_order_invariant() {
 }
 
 /// Inverse polarity of `ir_per_eval_bindings_changes_hash`: a non-empty
-/// `quantities` must NOT change the model hash. Quantities (proposal 2026-06-25)
-/// are derived reports, deliberately excluded from `Model::hash_into` — the one
-/// Model field outside the run-id walk — so adding a `quantities {}` block must
-/// never re-key a model's sim/fit. This pins that the field is genuinely absent
+/// `quantities` must not change the model hash. Quantities are derived
+/// reports, excluded from `Model::hash_into`, so adding a `quantities {}`
+/// block must not change the model hash. This pins that the field is absent
 /// from the hash; a future refactor that re-adds the walk line (e.g. a
 /// derive-based `ContentAddressed`) would trip this.
 #[test]
@@ -693,10 +574,10 @@ fn ir_quantities_excluded_from_hash() {
 }
 
 /// Symmetric with `ir_quantities_excluded_from_hash`: a non-empty `contrasts`
-/// must NOT change the model hash. Contrasts (proposal 2026-06-25) are derived
-/// counterfactual reports, like quantities deliberately excluded from
-/// `Model::hash_into` — adding a `contrasts {}` block must never re-key a model's
-/// sim/fit. This pins that the field is genuinely absent from the hash; a future
+/// must not change the model hash. Contrasts are derived counterfactual
+/// reports, like quantities excluded from `Model::hash_into`, so adding a
+/// `contrasts {}` block must not change the model hash. This pins that the
+/// field is absent from the hash; a future
 /// refactor that re-adds the walk line would trip it.
 #[test]
 fn ir_contrasts_excluded_from_hash() {
@@ -727,8 +608,7 @@ fn ir_contrasts_excluded_from_hash() {
     );
 }
 
-/// Proposal 2026-10-27-estimable-bsplines §5.6: a spline's `link` is run
-/// identity. Under a `'ratio` unit the expander's unit rewrite is the identity
+/// A spline's `link` is model identity. Under a `'ratio` unit the expander's unit rewrite is the identity
 /// for both links, so two models differing only in `link` carry identical
 /// coefficients — and would share a `run_id`, the store serving one the other's
 /// trajectory (exp g against g), unless `link` itself is hashed. Checked for
@@ -767,11 +647,10 @@ fn ir_spline_link_changes_hash() {
     }
 }
 
-/// Proposal 2026-10-27-estimable-bsplines §5.3: the `forcing_basis` expression
-/// hashes by its forcing and its index (appended as tag 18, so no earlier
-/// variant's hash moves). Gradient maps themselves stay out of model identity
-/// (`SV = 2`), so this pins the node's own hash, which any future hashed use of
-/// it relies on.
+/// The `forcing_basis` expression hashes by its forcing and its index (variant
+/// tag 19, after every earlier variant, so no earlier variant's hash moves).
+/// Gradient maps themselves stay out of model identity, so this pins the
+/// node's own hash, which any future hashed use of it relies on.
 #[test]
 fn ir_forcing_basis_hashes_its_forcing_and_index() {
     use crate::expr::{ForcingBasisRef, ForcingBasisWrap};
@@ -821,7 +700,7 @@ fn ir_forcing_lag_changes_hash() {
     );
 }
 
-/// ir/VERSION 0.33: a forcing's `data_source` is provenance, NOT run identity.
+/// A forcing's `data_source` is provenance, not part of the model hash.
 /// Symmetric with `ir_quantities_excluded_from_hash` — it pins that the field
 /// is genuinely absent from `TimeFunction::hash_into`, which a bare struct
 /// field is otherwise invisible about (an absent-vs-present `Option` hashes
@@ -1019,10 +898,8 @@ fn init_condition_order_changes_the_model_hash() {
     );
 }
 
-// (`rate_grad_map_order_invariant` removed: `rate_grad` is no longer hashed
-// (SV = 2; proposal 2026-07-16-gradient-maps-out-of-run-identity.md). The
-// `write_str_map` sort it exercised is now pinned by
-// `compartment_dims_map_order_invariant` above, over a still-hashed map.)
+// The `write_str_map` sort is pinned by `compartment_dims_map_order_invariant`
+// above, over a hashed map.
 
 /// gh#166: the chosen integrator is part of the model's content identity (it
 /// changes the numerics), so it must flow into the run-id — every variant and
@@ -1114,7 +991,7 @@ fn preset_t_end_anchor_changes_run_id() {
 }
 
 /// The model's `name` is the source file's stem, a label: two models that
-/// differ only in it are the same model and share a hash (SV = 4). Negative
+/// differ only in it are the same model and share a hash. Negative
 /// control: a structural edit beside it still re-keys, so the test cannot pass
 /// by the hash ignoring every field.
 #[test]
@@ -1150,29 +1027,20 @@ fn changing_a_field_changes_the_hash() {
 // (a fold over `Model`) cannot see it. There is therefore no per-model doc
 // field to pin here — the exclusion is by construction.
 
-/// Run-id stability: every `Projection` variant has a PERMANENT hash index.
-/// This pins each variant's content hash. The `CumulativeFlowSum` addition
-/// (gh#160) originally renumbered `CurrentPop`/`CurrentPopSum`/`DerivedExpr`,
-/// silently churning the run_id of every prevalence/derived-projection model;
-/// nothing caught it because `representative_model()` only exercises the
-/// index-0 variant. A future insert-and-renumber (or a reorder of the
-/// `ir_hash` arms) now trips this. The four pre-existing variants keep their
-/// pre-gh#160 indices (0-3), so their pins are unchanged and existing run_ids
-/// are preserved; `CumulativeFlowSum` is appended at 4.
+/// Model-hash stability: every `Projection` variant has a permanent hash
+/// index. This pins each variant's content hash. Regression test for gh#160,
+/// where adding `CumulativeFlowSum` renumbered `CurrentPop`/`CurrentPopSum`/
+/// `DerivedExpr` and changed the hash of every prevalence and
+/// derived-projection model; `representative_model()` exercises only the
+/// index-0 variant, so nothing else caught it. An insert-and-renumber, or a
+/// reorder of the hash arms, trips this.
 #[test]
 fn projection_variant_hashes_are_pinned() {
     let hex = |p: Projection| p.content_hash().to_hex();
-    // The variant *indices* (0-4) are permanent — the property this pins. The
-    // absolute hexes moved once at SV=2 (2026-07-16, gradients out of identity:
-    // the per-type `header` folds the SV, so bumping it re-keys every ir hash),
-    // a deliberate, version-bumped re-key; the *relative* ordering/injectivity of
-    // the variants is unchanged. They moved again at SV=3 (gh#583: every field
-    // hashed unconditionally), and at SV=4 (the model name out of identity),
-    // each time for the same header reason — no projection's own encoding
-    // changed. And once more at HASH_VERSION 1 -> 2 (gh#1018), which every
-    // root hash folds, and at 2 -> 3 (gh#1046), 3 -> 4 (D43), 4 -> 5
-    // (temporal Stage 2), 5 -> 6 (D72), 6 -> 7 (D77) and 7 -> 8 (proposal
-    // 2026-11-17) for the same reason.
+    // The variant indices are permanent — the property this pins. The absolute
+    // hexes also move with the schema version `SV` (which every type's header
+    // writes) and with `HASH_VERSION` (which every root hash folds); such a
+    // move leaves the indices, and the distinctness of the variants, unchanged.
     assert_eq!(
         hex(Projection::CumulativeFlow("x".into())),
         "0af21a77757d3101e36b138581352a838343836eb068a895343dd41b9b7034bc"
@@ -1193,9 +1061,8 @@ fn projection_variant_hashes_are_pinned() {
         hex(Projection::CumulativeFlowSum(vec!["x".into()])),
         "39620efbb8dae24b00812454108d2786669a9696c95c7c40658adad262a639c8"
     );
-    // Proposal 2026-09-09 (proportion of flows over a window): appended at 5.
-    // The five pins above are unchanged by the addition — that is the
-    // run-id stability property for every existing model.
+    // `FlowRatio` is index 5. The five pins above do not depend on it — the
+    // stability property for every existing model.
     assert_eq!(
         hex(Projection::FlowRatio {
             numerator: vec!["x".into()],
@@ -1262,7 +1129,7 @@ fn a_model_level_doc_does_not_re_key_the_model() {
     );
 }
 
-// ── Proposal 2026-11-17 §1b: the gradient mode ──────────────────────────────
+// ── The gradient mode ────────────────────────────────────────────────────────
 
 fn grouped(pairs: &[(&str, &str)], amount: GroupedAmount) -> Action {
     Action::GroupedTransfer(GroupedTransfer {

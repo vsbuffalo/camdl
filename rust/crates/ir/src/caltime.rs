@@ -1,5 +1,5 @@
-//! Calendar-time conversion — the **boundary translator** between ISO calendar
-//! dates and camdl's internal continuous time axis (2026-05-22 proposal).
+//! Calendar-time conversion between ISO calendar dates and camdl's internal
+//! continuous time axis.
 //!
 //! Dates live only at the I/O edge: this module is the *only* place a calendar
 //! date becomes (or is recovered from) an `f64` internal time. Below it,
@@ -7,17 +7,17 @@
 //! `origin`.
 //!
 //! **Cross-language contract.** The day-number (`rata_die`) algorithm and the
-//! `days_per_unit` table MUST match the OCaml compiler
+//! `days_per_unit` table must match the OCaml compiler
 //! (`ocaml/lib/compiler/expander.ml`: `days_of_date` / `parse_date_to_float`)
 //! exactly, so a `date()` literal in a model and the same date in a data file
 //! convert identically. Both are pinned by the golden table in
 //! `ir/golden/caltime.tsv`, checked by a Rust test here and an OCaml test.
 //!
-//! v1 scope: **dates only** (`YYYY-MM-DD`), naive (no timezone semantics). A
-//! bare civil date is already zone-free and unambiguous, so a trailing zone
-//! designator supplies information this module has chosen not to model and is
-//! *refused*, never discarded (gh#846). Times of day (`…THH:MM:SS`) are
-//! likewise rejected; they are deferred (proposal F2).
+//! Scope: dates only (`YYYY-MM-DD`), naive (no timezone semantics). A bare
+//! civil date is already zone-free and unambiguous, so a trailing zone
+//! designator supplies information this module does not model and is
+//! *refused*, not discarded. Times of day (`…THH:MM:SS`) are likewise
+//! refused.
 
 /// Error parsing or converting a calendar instant.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -26,20 +26,21 @@ pub enum CalError {
     BadFormat(String),
     /// Month not in 1..=12, or day not valid for the month/year.
     OutOfRange(String),
-    /// A time-of-day component (`T…` / space + time) — deferred to F2.
+    /// A time-of-day component (`T…` / space + time), which this module
+    /// does not parse.
     DatetimeUnsupported(String),
     /// A trailing timezone designator (`Z`, `+HH:MM`, `-HH:MM`) on an
     /// otherwise well-formed date. camdl models civil calendar dates and has
     /// no timezone semantics, so the offset is information it cannot
     /// represent; silently dropping it is the one response that cannot be
-    /// right, so it is refused instead (gh#846). `date` is the civil date the
+    /// right, so it is refused instead. `date` is the civil date the
     /// cell reduces to, `zone` the designator that was refused — carried
     /// separately so the diagnostic can name both.
     ZoneUnsupported { date: String, zone: String },
     /// `time_unit` is not a recognised calendar unit.
     UnknownUnit(String),
-    /// A date with camdl's fractional-day suffix (`YYYY-MM-DD+<frac>d`,
-    /// gh#839) whose fraction is not a plain decimal strictly between 0 and 1.
+    /// A date with camdl's fractional-day suffix (`YYYY-MM-DD+<frac>d`)
+    /// whose fraction is not a plain decimal strictly between 0 and 1.
     BadSubDay(String),
     /// A calendar instant read on an axis with no origin to measure it from.
     NoOrigin(String),
@@ -87,7 +88,8 @@ impl std::error::Error for CalError {}
 
 /// Proleptic-Gregorian day number — **identical formula to the OCaml
 /// `days_of_date`** (Hatcher/Richards; the `-694025` epoch offset is arbitrary
-/// but shared, so absolute day numbers match too; only deltas are load-bearing).
+/// but shared, so absolute day numbers match too; model time uses only their
+/// differences).
 /// Valid for dates CE 1583+.
 pub fn rata_die(y: i64, m: i64, d: i64) -> i64 {
     let (yy, mm) = if m <= 2 { (y - 1, m + 12) } else { (y, m) };
@@ -124,8 +126,8 @@ fn days_in_month(y: i64, m: i64) -> i64 {
 /// Rejects a trailing **zone designator** (`Z`, `+HH:MM`, `-HH:MM`) as
 /// `ZoneUnsupported`: a bare date already denotes a civil-calendar day with no
 /// timezone semantics, so an offset is information camdl does not model and
-/// must not silently delete (gh#846). Rejects time-of-day forms (`T…` / space +
-/// time) as `DatetimeUnsupported` (v1). Validates month and day (leap-aware).
+/// must not silently delete. Rejects time-of-day forms (`T…` / space +
+/// time) as `DatetimeUnsupported`. Validates month and day (leap-aware).
 pub fn parse_iso_date(s: &str) -> Result<(i64, i64, i64), CalError> {
     let s = s.trim();
     // The date portion is the first 10 chars: YYYY-MM-DD.
@@ -139,10 +141,9 @@ pub fn parse_iso_date(s: &str) -> Result<(i64, i64, i64), CalError> {
     let (date_part, rest) = s.split_at(10);
 
     // Classify the remainder: a bare zone designator → refused, naming the
-    // offset (gh#846); a time-of-day (T/space then digits) → datetime,
-    // rejected in v1. The `is_zone` shape is deliberately narrow, so camdl's
-    // own fractional-day `--dates` suffix (`+0.25d`, gh#839) does not match
-    // it and keeps its own diagnostic.
+    // offset; a time-of-day (T/space then digits) → datetime, refused. The
+    // `is_zone` shape is narrow, so camdl's own fractional-day `--dates`
+    // suffix (`+0.25d`) does not match it and keeps its own diagnostic.
     if !rest.is_empty() {
         let is_zone = rest == "Z"
             || rest == "z"
@@ -237,7 +238,7 @@ pub fn civil_from_unix_epoch_days(days: i64) -> (i64, i64, i64) {
 /// rounded date can never coalesce distinct points. For the `--dates` *column*
 /// of simulation output — one row per `dt`-grid timepoint, which a user may
 /// join on — use [`internal_to_date_hires`], which keeps sub-day timepoints
-/// distinct (gh#108).
+/// distinct.
 pub fn internal_to_date(origin: &str, t: f64, time_unit: &str) -> Result<String, CalError> {
     let (oy, om, od) = parse_iso_date(origin)?;
     let delta_days = (t * days_per_unit(time_unit)?).round() as i64;
@@ -246,7 +247,7 @@ pub fn internal_to_date(origin: &str, t: f64, time_unit: &str) -> Result<String,
 }
 
 /// Render an internal time back to a calendar label that stays **one-to-one
-/// with the timepoint** (gh#108): [`CalendarAxis::date_of`] on the axis that
+/// with the timepoint**: [`CalendarAxis::date_of`] on the axis that
 /// `origin` and `time_unit` name.
 pub fn internal_to_date_hires(origin: &str, t: f64, time_unit: &str) -> Result<String, CalError> {
     CalendarAxis::parse(time_unit, Some(origin))?
@@ -403,7 +404,7 @@ impl CalendarAxis {
 
     /// The date of model time `t`: `YYYY-MM-DD` when `t` falls on a whole day,
     /// and otherwise the day it falls in followed by the elapsed fraction of
-    /// that day, `YYYY-MM-DD+<frac>d` (`2020-01-01+0.25d`; gh#108). `None`
+    /// that day, `YYYY-MM-DD+<frac>d` (`2020-01-01+0.25d`). `None`
     /// when the model has no origin, or `t` is not finite.
     ///
     /// The fraction is written to six decimals when that reads back to `t`
@@ -668,7 +669,7 @@ mod tests {
     fn subday_timepoints_render_distinctly() {
         // gh#108: with a sub-day `dt` the `--dates` column must not coalesce
         // distinct timepoints onto the same calendar label. t=0.0 and t=0.25
-        // are genuinely different instants and must render to DISTINCT strings.
+        // are different instants and must render to distinct strings.
         let d0 = internal_to_date_hires("2020-01-01", 0.0, "days").unwrap();
         let d_quarter = internal_to_date_hires("2020-01-01", 0.25, "days").unwrap();
         let d_half = internal_to_date_hires("2020-01-01", 0.5, "days").unwrap();
@@ -755,7 +756,7 @@ mod tests {
 
     #[test]
     fn grammar_rejects() {
-        // datetime forms (v1)
+        // datetime forms
         assert!(matches!(parse_iso_date("2020-03-15T12:00"), Err(CalError::DatetimeUnsupported(_))));
         assert!(matches!(parse_iso_date("2020-03-15 12:00"), Err(CalError::DatetimeUnsupported(_))));
         // malformed
@@ -786,12 +787,9 @@ mod tests {
         }
     }
 
-    /// Consolidation guard (2026-06-22 quality review, finding X-1): the
-    /// wall-clock timestamp parsers (browse/cas/fit_table/table_row + sim
-    /// diagnostic) used to each inline Howard Hinnant's `days_from_civil`
-    /// (epoch 1970). `unix_epoch_days` / `civil_from_unix_epoch_days` route
-    /// that through the canonical `rata_die`; this pins that they reproduce
-    /// the inlined formula exactly and round-trip.
+    /// `unix_epoch_days` / `civil_from_unix_epoch_days` compute Howard
+    /// Hinnant's `days_from_civil` (epoch 1970) through `rata_die`; this pins
+    /// that they reproduce Hinnant's formula exactly and round-trip.
     #[test]
     fn unix_epoch_days_matches_inlined_hinnant_and_round_trips() {
         // Well-known anchors.
@@ -800,7 +798,7 @@ mod tests {
         assert_eq!(unix_epoch_days(2000, 1, 1), 10_957);
         assert_eq!(unix_epoch_days(2020, 1, 1), 18_262);
 
-        // The exact `days_from_civil` formula the fork sites inlined.
+        // Hinnant's `days_from_civil` formula, written out.
         fn days_from_civil_inlined(y: i64, m: i64, d: i64) -> i64 {
             let y = if m <= 2 { y - 1 } else { y };
             let era = if y >= 0 { y } else { y - 399 } / 400;

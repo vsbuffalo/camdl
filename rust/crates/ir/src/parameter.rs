@@ -83,8 +83,7 @@ impl std::fmt::Display for HierarchicalKind {
     }
 }
 
-/// Hierarchical prior for a leaf parameter in a pooled group (wave 2 /
-/// malaria #3).
+/// Hierarchical prior for a leaf parameter in a pooled group.
 ///
 /// A "leaf" is a parameter whose prior references *other parameters*
 /// (hyperparameters) rather than being a pure-constant distribution.
@@ -93,8 +92,8 @@ impl std::fmt::Display for HierarchicalKind {
 /// the `args` expressions are resolved against the current
 /// hyperparameter values.
 ///
-/// - `kind` names the distribution family. Typed enum — rejected at
-///   IR deserialisation time, not at inference time.
+/// - `kind` names the distribution family. A typed enum, so an unknown family
+///   is rejected when the IR is deserialized, not at inference time.
 /// - `args` are keyword → expression pairs (e.g. `"mu" → Param("mu_h")`,
 ///   `"sigma" → Param("sigma_h")`).
 /// - `pool_over` names the dimension over which shrinkage is applied
@@ -116,11 +115,10 @@ pub use declared::ParamKind;
 
 // ── Prior specification ───────────────────────────────────────────────────────
 
-/// The prior on an *estimated* parameter. Collapses the former
-/// `prior: Option<PriorDist>` + `hierarchical: Option<HierarchicalPrior>`
-/// (which a comment declared "mutually exclusive") into a single slot, so
-/// both-set (a leaf with two prior specs) is unrepresentable and the
-/// previously-ambiguous both-`None` becomes the explicit `Flat`.
+/// The prior on an *estimated* parameter: none, one distribution, or a
+/// hierarchical leaf. One slot, so a parameter with both a distribution and
+/// a hierarchical prior is not representable, and "no prior" is the explicit
+/// `Flat`.
 ///
 /// JSON: `Flat` → `"flat"`; `Dist` → `{"dist": <prior_dist>}`;
 /// `Hierarchical` → `{"hierarchical": <hierarchical_prior>}`.
@@ -138,11 +136,10 @@ pub enum PriorSpec {
 
 // ── Parameter value ─────────────────────────────────────────────────────────
 
-/// The three real meanings the former `value: Option<f64>` conflated
-/// (gh#191). Inference configuration (`init`/`bounds`/`prior`) exists *only*
-/// on `Estimated`, so attaching a prior or bounds to a fixed
-/// constant — or shipping a value-less parameter that no one will supply — is
-/// unrepresentable.
+/// What a parameter's value is: fixed, estimated, or to be supplied when the
+/// model runs. Inference configuration (`init`/`bounds`/`prior`) exists only
+/// on `Estimated`, so a prior or bounds on a fixed value is not
+/// representable, and a parameter with no value is explicitly `Required`.
 ///
 /// JSON: internally tagged on `mode` —
 /// `{"mode":"fixed","value":0.3}`,
@@ -151,9 +148,9 @@ pub enum PriorSpec {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "mode", rename_all = "snake_case")]
 pub enum ParamValue {
-    /// Known at model-build time: a hand-crafted IR constant, a typed-const
-    /// `let`, or an applied `--set`/`[fixed]` override. Carries no inference
-    /// config.
+    /// Known at model-build time: a value written in the IR, or an applied
+    /// `--set`/`[fixed]` override. Carries no inference config. (A typed
+    /// constant `let` is a [`Constant`], not a parameter.)
     Fixed { value: f64 },
     /// Inference draws this. The optimiser's starting point (`init`), search
     /// box (`bounds`) and `prior` live here and nowhere else. A sampler's
@@ -172,11 +169,10 @@ pub enum ParamValue {
 }
 
 impl ParamValue {
-    /// The number this parameter currently resolves to — the faithful drop-in
-    /// for the former `value: Option<f64>`. `Fixed` → its constant;
-    /// `Estimated` → its `init` (the optimiser start, filled by the fit layer
-    /// or a placeholder gate — `None` until then); `Required` → `None`. A
-    /// `None` here is exactly the former "parameter has no value yet".
+    /// The number this parameter currently resolves to. `Fixed` → its
+    /// constant; `Estimated` → its `init` (the optimiser start, filled by the
+    /// fit layer or a placeholder gate — `None` until then); `Required` →
+    /// `None`. `None` means the parameter has no value yet.
     pub fn resolved_value(&self) -> Option<f64> {
         match self {
             ParamValue::Fixed { value } => Some(*value),
@@ -184,12 +180,11 @@ impl ParamValue {
             ParamValue::Required => None,
         }
     }
-    /// This value with a concrete number set, the drop-in for the former
-    /// `p.value = Some(v)`. Used by every consumer that supplies/overrides a
-    /// value: `--params`/`--set`/`[fixed]`/scenario overrides, the fit start
-    /// fall-back, and the gh#191 capability gate.
+    /// This value with a concrete number set: how a caller supplies or
+    /// overrides a value (`--params`/`--set`/`[fixed]`/scenario overrides,
+    /// the fit's fall-back start).
     ///
-    /// An `Estimated` parameter KEEPS its bounds/prior (the number
+    /// An `Estimated` parameter keeps its bounds/prior (the number
     /// lands in `init`), so a supplied value is still bounds-checked against
     /// the author's declared range — collapsing it to a bare `Fixed` would
     /// drop the bounds and silently accept an out-of-range value. `Fixed` is
@@ -211,7 +206,7 @@ impl ParamValue {
             _ => None,
         }
     }
-    /// The optimiser's starting point (former `initial_value`), if `Estimated`.
+    /// The optimiser's starting point, if `Estimated`.
     pub fn init(&self) -> Option<f64> {
         match self {
             ParamValue::Estimated { init, .. } => *init,
@@ -231,9 +226,9 @@ impl ParamValue {
 
 /// A `#'` declaration doc block: prose description plus optional `@symbol` /
 /// `@ref` tags, carried from the DSL for presentation (e.g. a fit report's
-/// parameter table). Presentation metadata only — it is **excluded from the
-/// content-addressed `run_id`** (the [`ContentAddressed`] impls do not visit
-/// it) and omitted from serialization when empty. Every field is optional.
+/// parameter table). Presentation metadata only: it is carried in the
+/// envelope's `docs`, outside `Model`, so neither the model hash nor a stored
+/// result's key covers it. Empty fields are omitted from serialization.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, Default)]
 pub struct DocBlock {
     /// Joined prose description (the non-`@tag` lines).
@@ -280,16 +275,16 @@ pub struct Parameter {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub param_dim:     Option<(i32, i32)>,
     // Parameter `#'` documentation lives in the model's envelope-level
-    // [`crate::ModelDocs`] dictionary, not here — presentation metadata kept off
-    // the computational record and out of `run_id`.
+    // `ModelDocs` dictionary, not here, so it stays out of the model hash and
+    // every stored result's key.
 }
 
 impl Parameter {
-    /// The inference search box (former `bounds` field), if `Estimated`.
+    /// The inference search box, if `Estimated`.
     pub fn bounds(&self) -> Option<(f64, f64)> {
         self.value.bounds()
     }
-    /// The single-level prior (former `prior` field): `Some` only for an
+    /// The single-level prior: `Some` only for an
     /// `Estimated` parameter whose `PriorSpec` is `Dist`.
     pub fn prior_dist(&self) -> Option<&PriorDist> {
         match &self.value {
@@ -297,7 +292,7 @@ impl Parameter {
             _ => None,
         }
     }
-    /// The hierarchical prior (former `hierarchical` field): `Some` only for
+    /// The hierarchical prior: `Some` only for
     /// an `Estimated` parameter whose `PriorSpec` is `Hierarchical`.
     pub fn hierarchical(&self) -> Option<&HierarchicalPrior> {
         match &self.value {
@@ -305,7 +300,7 @@ impl Parameter {
             _ => None,
         }
     }
-    /// The optimiser's starting point (former `initial_value` field).
+    /// The optimiser's starting point, if `Estimated`.
     pub fn initial_value(&self) -> Option<f64> {
         self.value.init()
     }
