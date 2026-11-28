@@ -719,6 +719,24 @@ rare.
 These are fixed in stage 2, with a red test on a fixture whose step fails for
 some particles.
 
+Both fixes need to know which particles were dead when a row's prediction was
+recorded. The filter keeps a death mask and did not record it, and inferring
+death afterwards, from a joint log weight of −∞ beside per-stream densities that
+are finite, misses a dead particle whose dead state gives the data zero density:
+with a plain Poisson observation every dead particle looked alive, and the fixes
+changed nothing. So the filter records its mask at each stop, as it stands when
+the predictive draws are recorded, and the fixes read it (d_l6dwemizpd). This is
+the one change this proposal makes to `sim/src/inference/particle_filter.rs`: it
+records, and changes no weight, no resampling decision and no random draw, which
+a test of bit-identical filter output holds.
+
+After stage 2 the log score of a row where particles died is the mixture above,
+each draw weighted equally over its own live particles, while the quantiles,
+CRPS, PIT and mean still weight every live particle equally across draws; the
+two agree when every draw keeps the same number of live particles. Stage 5's
+weighted rules make them one mixture, by summarising such a row with sample
+weights v_{mi}.
+
 **CRPS: which estimand.** Two quantities are close but distinct. The CRPS of the
 stored mixture F̂ = Σ v δ_x is
 
