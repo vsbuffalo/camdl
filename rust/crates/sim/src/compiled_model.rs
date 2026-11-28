@@ -1135,8 +1135,9 @@ pub struct EvalSettings {
     /// finite, a non-finite rate or overdispersion) evaluates to `0.0` instead
     /// of failing the run with [`crate::SimError::NumericalCollapse`]. Each
     /// operation coerced this way adds one to its [`crate::eval_stats`]
-    /// counter, on every evaluation path; without the setting nothing is
-    /// coerced and the counters of degenerate operations do not move.
+    /// counter, on every evaluation path. Without the setting the flat
+    /// evaluator and `eval_resolved`, which return NaN for such an operation,
+    /// count it too; `eval_expr` returns the error and counts nothing.
     pub allow_degenerate_rates: bool,
     /// `CAMDL_EVAL_UNRESOLVED`: every propensity is evaluated through the
     /// string-keyed `eval_expr` instead of the flat evaluator. A bench and

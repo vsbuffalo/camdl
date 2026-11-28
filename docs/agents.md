@@ -111,9 +111,11 @@ error costs much more. Default to pausing.
 - **Diagnostics fired in `camdl fit summary`.** Report which fired (R̂,
   ParamNearBound, DivergentTransitions, etc.), with the interpretation from the
   diagnostics table below. Don't decide unilaterally that "R̂ = 1.12 is fine."
-- **`degenerate_step_count > 0`** in the eval-stats summary. Even with
-  per-particle recovery handling it, the user should see the count and decide
-  whether the model needs a `Cond` guard.
+- **An `eval-stats summary` at the end of a run** with a `div_by_zero`,
+  `pow_nan_inf` or `unop_nan` line. An expression evaluated an operation with no
+  defined value that many times (see "`eval-stats` summary" below). Even when
+  per-particle recovery handled it, show the user the counts and decide whether
+  the model needs a `cond` guard.
 - **Profile likelihood non-monotonicity** or wide CIs from `camdl profile`.
   Identifiability problems are model-design issues, not fitting bugs.
 - **A scatter of log-likelihoods over a parameter design.** Agent vision is
@@ -188,6 +190,10 @@ Run-time errors from `camdl simulate` / `pfilter` / `fit`:
 | `IR version mismatch`                                                             | Stale `camdlc` binary vs `camdl` binary. The IR envelope's `ir_version` doesn't match what the runtime expects.                                                      | `make build && make install`. The runtime checks the on-PATH `camdlc` hash against its own.                                                                                                                             |
 | `SimError::NumericalCollapse { kind: DivByZero }`                                 | A rate expression hit `0/0` or similar (e.g. `beta * I[a] / N_local[a]` when stratum `a` is empty)                                                                   | Add a `Cond` guard: `cond(N_local[a] > 0, beta * I[a] / N_local[a], 0)`. **Do not** reach for `--allow-degenerate-rates` unless you've decided the silent-zero is the modeling intent.                                  |
 | `SimError::NumericalCollapse { kind: PowNanInf / SqrtNegative }`                  | Negative base raised to fractional power, or sqrt of negative                                                                                                        | Domain bug in the rate expression. Add a guard or fix the formula.                                                                                                                                                      |
+| `SimError::NumericalCollapse { kind: LogNonPositive }`                            | `log` of zero or of a negative number                                                                                                                                | Domain bug in the rate expression. Add a guard or fix the formula.                                                                                                                                                      |
+| `SimError::NumericalCollapse { kind: ModByZero }`                                 | A modulus whose divisor is zero                                                                                                                                      | Add a `cond` guard on the divisor, as for `DivByZero`.                                                                                                                                                                  |
+| `SimError::NumericalCollapse { kind: UnOpNan }`                                   | Another function returned NaN (`sin` of an infinite argument), or the overdispersion of a transition is not finite                                                   | Find the argument that overflows or is undefined and guard it.                                                                                                                                                          |
+| `SimError::NumericalCollapse { kind: NonFiniteRate }`                             | A rate is infinite or NaN although no single operation in it is undefined, usually an overflow such as `exp` of a large argument                                     | Bound the argument, or rewrite the rate so it stays finite.                                                                                                                                                             |
 | `SimError::NegativeCount { cause: InitialState }`                                 | A compartment's starting value is negative at these parameters, and its `init {}` entry is a function of the parameters alone, e.g. `S = N - I0` with `I0 > N`       | Constrain the parameters (bounds or priors so that `I0 <= N`). During `fit`, every particle starts there, so the parameters get `−Inf` log-likelihood and are rejected; the fit continues.                              |
 | `SimError::NegativeCount { cause: InitialStateDrawn }`                            | A random initial law produced a negative starting count, e.g. `S = N - I` after `I ~ poisson(...)` drew more than `N`                                                | Write the init so it cannot go negative, e.g. `I ~ binomial(n = N, p = ...)`. This stops `fit` and `pfilter` too: rejecting only those particles would condition the fit on the draw.                                   |
 | `transition 'X' consumes 2 units of S per firing; the chain-binomial backend ...` | A transition removes more than one member of a compartment per firing (`S + S --> D`); chain-binomial draws individuals one at a time and refuses it before any step | Simulate on `--backend gillespie` (which fires it only while `S >= 2`), fit on `ode`, or restructure the transition so each firing removes one member.                                                                  |
@@ -222,10 +228,27 @@ all "the fit failed"; they're typed signals.
 | `ConvergenceIncomplete`      | max R̂ > 1.1 with finite agreements                      | Some parameters haven't converged                                                                              | More sweeps; check the per-parameter R̂ table to see which.                                                                                                               |
 | `AcceptanceRateUnhealthy`    | < 10% or > 50%                                          | MH proposal SD is too big (low accept) or too small (high accept)                                              | Let burn-in run longer; the Robbins-Monro adapter usually fixes this. If not, write the proposal SD, in z, in `[method.proposal]` (`camdl docs fit-toml`, "Step sizes"). |
 
-`eval-stats` summary at end of run (separate from diagnostics) shows counter
-increments: `div_by_zero`, `pow_nan_inf`, `binomial_fallback`, etc. Non-zero
-counts mean the model hit a degenerate path during this run. Cross-reference
-with `camdl fit summary` for context.
+`eval-stats` summary at end of run (separate from diagnostics) shows the
+counters that moved during the run; a run in which none moved prints no summary.
+Three of them count operations with no defined value: `div_by_zero` (a division
+or a modulus by zero), `pow_nan_inf` (a power that is NaN or infinite) and
+`unop_nan` (`log` of a non-positive number, `sqrt` of a negative one, or another
+function that returned NaN). Each counts evaluations, so one division evaluated
+at 30 steps counts 30.
+
+- Under `--allow-degenerate-rates` every such operation was set to 0 and
+  counted, so the counts say how many zeros the run substituted.
+- Without the flag nothing is set to 0, and a rate that such an operation makes
+  undefined is refused. `camdl simulate` stops with `NumericalCollapse` and
+  prints no summary. Under inference the particle is killed and the run goes on,
+  so the summary at its end counts those operations. A count on a run that
+  finished with no error and no killed particle can mean the undefined value sat
+  inside `min`, `max` or the condition of a `cond` and was discarded, leaving a
+  finite rate that is wrong. Guard the operation.
+
+The other counters (`neg_binomial_pois`, `binomial_fallback`, `obs_sample_nan`,
+`table_oob`, `balance_negative`) record other fallbacks. Cross-reference with
+`camdl fit summary` for context.
 
 ---
 
@@ -865,8 +888,9 @@ Things to remember the compiler is doing for you, so you can lean on them:
   time with a hint.
 - **Per-particle recovery** in PGAS / particle filter: a particle that hits
   `NumericalCollapse` is killed in resampling (its log-weight goes to `−Inf`).
-  The chain continues. The `degenerate_step_count` in the eval-stats summary
-  tells you how often this fired.
+  The chain continues. The eval-stats summary's `div_by_zero`, `pow_nan_inf` and
+  `unop_nan` counts include the undefined operations those particles evaluated;
+  they count operations, not particles.
 
 ---
 

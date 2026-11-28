@@ -93,9 +93,10 @@ pub struct EvalCtx<'a> {
 /// What [`eval_expr`] gives a degenerate operation: one with no defined value,
 /// of kind `kind`. Under `--allow-degenerate-rates` the operation is coerced
 /// to `0.0` and `count`, its [`crate::eval_stats`] counter, is incremented.
-/// Otherwise it is the error that names the operation, and nothing is counted:
-/// the counters tally coerced operations. The infallible evaluators apply the
-/// same rule (`resolved_expr::degenerate`).
+/// Otherwise it is the error that names the operation, and nothing is
+/// counted: evaluation stops there and the caller receives the error. The
+/// infallible evaluators have no error to return, so they count under either
+/// setting (`resolved_expr::degenerate`).
 #[cold]
 fn collapse(ctx: &EvalCtx<'_>, kind: CollapseKind, count: fn()) -> Result<f64, SimError> {
     if ctx.model.eval.allow_degenerate_rates {
@@ -566,8 +567,8 @@ pub fn eval_forcing_basis(kind: &CompiledTimeFuncKind, t: f64, k: usize, space: 
 ///   before evaluating, where attribution matters). ±inf is an overflow (e.g.
 ///   `exp`) that escaped the per-op guards. Under `--allow-degenerate-rates` it
 ///   is coerced to a 0 rate; otherwise `SimError::NumericalCollapse`, whose
-///   kind is that of the first degenerate operation in the rate, or
-///   `CollapseKind::NonFiniteRate` when no operation in it is degenerate.
+///   kind is that of the first degenerate operation `eval_expr` meets in the
+///   rate, or `CollapseKind::NonFiniteRate` when it meets none.
 /// - A negative `p` means the rate expression has left the region the model
 ///   defines: `SimError::NegativePropensity`, naming the transition.
 ///
@@ -607,10 +608,13 @@ fn refuse_propensity(p: f64, tr_idx: usize, ctx: &EvalCtx<'_>) -> Result<f64, Si
         } else {
             // The infallible evaluators return NaN for a degenerate operation
             // without saying which one. `eval_expr` stops at the first
-            // degenerate operation with the error that names it, so the rate
-            // is evaluated once more through it, on this refusal path only. A
-            // rate it evaluates without error is non-finite with no degenerate
-            // operation in it.
+            // degenerate operation it meets with the error that names it, so
+            // the rate is evaluated once more through it, on this refusal path
+            // only; it counts nothing here. A rate it evaluates without error
+            // is non-finite with no degenerate operation in it. The operation
+            // it names is the first in evaluation order, which is the one
+            // whose NaN reached the rate unless an earlier NaN was discarded
+            // (gh#1382).
             return Err(match eval_expr(&transition.rate, ctx) {
                 Err(e) => e,
                 Ok(_) => SimError::NumericalCollapse { kind: CollapseKind::NonFiniteRate, t },
