@@ -819,13 +819,16 @@ known-profiles:
 # proposal is scored against (tests/external/reweighting_oracle/README.md).
 # reweighting-oracle-data simulates data/cases.tsv with camdl at a fixed seed;
 # reweighting-oracle writes ref/ from it with numpy, offline; both are
-# byte-identical on re-run.
+# byte-identical on re-run. check-reweighting-oracle compares the oracle's
+# stepping and observation density against camdl's simulate and pfilter
+# (about 6 minutes, most of it the run store's writes of 4000 simulated cells);
+# it is not part of `make test`.
 RW_DIR  := tests/external/reweighting_oracle
 RW_SEED := 33
-RW_PY   := uv run --quiet --with numpy==2.5.4 python
+RW_PY   := uv run --quiet --with numpy==2.5.4 --with scipy==1.18.1 python
 RW_ENV  = CAMDLC=$(CAMDLC_ABS) CAMDL_SKIP_VERSION_CHECK=1 CAMDL=$(abspath $(CAMDL))
 
-.PHONY: reweighting-oracle-data reweighting-oracle
+.PHONY: reweighting-oracle-data reweighting-oracle check-reweighting-oracle
 reweighting-oracle-data: build-ocaml build-rust
 	@tmp=$$(mktemp -d) && \
 	  $(RW_ENV) $(CAMDL) simulate $(RW_DIR)/models/sir20.camdl \
@@ -835,6 +838,8 @@ reweighting-oracle-data: build-ocaml build-rust
 	  status=$$?; rm -rf $$tmp; exit $$status
 reweighting-oracle:
 	$(RW_PY) $(RW_DIR)/gen/oracle.py
+check-reweighting-oracle: build-ocaml build-rust
+	$(RW_ENV) $(RW_PY) $(RW_DIR)/gen/check.py
 
 # ── Benchmarks & profiling (FOI scaling study) ────────────────────────────────
 #
