@@ -904,10 +904,14 @@ pub fn run_pmmh(
 ///   replaced by that earlier sum: Geyer's initial monotone sequence, the
 ///   criterion the Stan Reference Manual (2.40, "Effective sample size",
 ///   "Estimation of effective sample size") names.
-/// * **Estimate.** `τ̂ = −1 + 2·Σ_{m<k} Γ̂_m + ρ̂_{2k}`, where `Γ̂_k` is the
-///   pair at which the sum stopped and its even-lag term is added only when
-///   positive. `posterior` and Stan (`stan::analyze::ess`) add that term to
-///   reduce the estimator's variance for negatively autocorrelated chains.
+/// * **Estimate.** Let `Γ̂_k` be the pair at which the sum stopped. For
+///   `k ≥ 1`, `τ̂ = −1 + 2·Σ_{m<k} Γ̂_m + ρ̂_{2k}`, the last term added only
+///   when positive. `posterior` and Stan (`stan::analyze::ess`) add that term
+///   to reduce the estimator's variance for negatively autocorrelated chains.
+///   For `k = 0` (the first pair is non-positive, or the chain has five or
+///   fewer draws, for which the lag limit stops the sum before its first
+///   step) `ρ̂_0` stays in the sum, as it does in `posterior`:
+///   `τ̂ = −1 + 2·ρ̂_0 + ρ̂_0 = 2`, whatever the draws are.
 /// * **Upper bound.** `τ̂` is not allowed below `1 / log10(n)`, so the result
 ///   is at most `n·log10(n)`. `posterior` and Stan apply the same bound. A
 ///   negatively autocorrelated chain has `τ < 1` and an effective sample
@@ -916,6 +920,10 @@ pub fn run_pmmh(
 /// Geyer's results assume a reversible chain. The estimate uses one chain's
 /// own variance, so it cannot show that chains disagree with one another;
 /// [`super::convergence::rank_convergence`] does that.
+///
+/// A chain of three to five draws therefore has a value that does not depend
+/// on its draws: `n/2` for four and five, and the upper bound
+/// `3·log10(3) ≈ 1.43` for three, where the bound is below `3/2`.
 ///
 /// `posterior` returns `NA` for a constant chain and for fewer than three
 /// draws. Here a chain with no variance is 1 effective draw, fewer than three

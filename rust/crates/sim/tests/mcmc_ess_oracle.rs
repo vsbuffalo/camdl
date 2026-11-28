@@ -19,6 +19,8 @@
 //! | `odd_draws`             | an odd draw count; the monotone correction applies |
 //! | `seven_draws`           | the pairing loop takes one step                   |
 //! | `four_draws`            | the pairing loop takes no step                    |
+//! | `five_draws`            | the most draws for which it takes no step         |
+//! | `three_draws`           | the fewest draws scored; the upper bound applies  |
 
 use sim::inference::pmmh::mcmc_ess;
 use std::collections::BTreeMap;
@@ -84,7 +86,7 @@ fn assert_close(case: &str, got: f64, want: f64) {
 #[test]
 fn mcmc_ess_matches_posterior_on_every_case() {
     let (chains, reference) = (load_chains(), load_reference());
-    assert_eq!(chains.len(), 9, "the fixture holds nine cases");
+    assert_eq!(chains.len(), 11, "the fixture holds eleven cases");
     for (case, draws) in &chains {
         let want = &reference[case];
         assert_eq!(draws.len(), want.n_draws, "{case}: draw count");
@@ -118,6 +120,28 @@ fn the_estimate_is_bounded_above_at_n_log10_n() {
     let n = want.n_draws as f64;
     assert_close("ar1_strongly_negative", want.ess, n * n.log10());
     assert_close("ar1_strongly_negative", mcmc_ess(&chains["ar1_strongly_negative"]), n * n.log10());
+}
+
+/// With five or fewer draws the pairing loop takes no step and the estimated
+/// autocorrelation time is 2, so the value is `n/2` whatever the draws are. At
+/// three draws the upper bound `3·log10(3)` is below `3/2` and applies.
+/// posterior's values on the fixture's chains come first; two unlike chains
+/// of each length then give the same number.
+#[test]
+fn three_to_five_draws_give_a_value_that_does_not_depend_on_the_draws() {
+    let (chains, reference) = (load_chains(), load_reference());
+    let bound_at_three = 3.0 * 3.0_f64.log10();
+    for (case, want) in [("three_draws", bound_at_three), ("four_draws", 2.0), ("five_draws", 2.5)] {
+        let r = &reference[case];
+        assert_close(case, r.ess, want);
+        assert_eq!(r.capped, case == "three_draws", "{case}: whether posterior's bound applied");
+        assert_close(case, mcmc_ess(&chains[case]), r.ess);
+        let n = r.n_draws;
+        let rising: Vec<f64> = (0..n).map(|i| i as f64).collect();
+        let alternating: Vec<f64> = (0..n).map(|i| if i % 2 == 0 { 1.0 } else { -1.0 }).collect();
+        assert_close(case, mcmc_ess(&rising), want);
+        assert_close(case, mcmc_ess(&alternating), want);
+    }
 }
 
 /// Inputs for which posterior returns `NA` have camdl's own values: a constant
