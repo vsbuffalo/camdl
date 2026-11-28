@@ -2564,6 +2564,9 @@ struct LeafObs {
     /// (`binomial(n = n_examined, …)`) draws `y_rep ~ binomial(n_examined, p̂)`
     /// rather than `binomial(0, …) = 0`.
     aux: Vec<Vec<(String, f64)>>,
+    /// The leaf's rows as read, with what each measures; the free-forward
+    /// rows past the data continue from the last of them.
+    rows: Vec<crate::fit::observed_rows::ObservedRow>,
 }
 
 /// What `camdl predict` did: computed a prediction whose files wait to be
@@ -3346,56 +3349,56 @@ fn run_predict(
                 })
                 .collect();
 
-            // ── The free-forward emission grid (gh#696) ────────────────────────
+            // ── The free-forward rows past the data ───────────────────────────
             //
-            // The trajectory is integrated to the model horizon — `quantities/`
-            // carries rows out there and always has. Only the emission time list
-            // was restricted to the observed times, so a scenario's projected curve
-            // in OBSERVABLE units existed inside this same run and was discarded.
-            // Past the last observation each stream continues on its own reporting
-            // cadence, over the trajectory's own snapshot grid, to the horizon.
+            // The trajectory is integrated to `simulate { to }`, and `quantities/`
+            // is written on the output grid out there. Past a stream's last row,
+            // its emitted rows are the periods (or instants) the stream declares,
+            // from its uniform `covers` form or its `emit_schedule`, that end by
+            // `simulate { to }` (`forecast_plan::declared_periods`, the targets a
+            // forecast takes). A stream that declares no rhythm has no rows
+            // there, and the run says so.
             //
-            // This is the FREE-FORWARD grid only. The one-step band is
-            // `p(y_t | y_{1:t-1})` — data-conditioned by definition, so it has
-            // nothing to say past the data and keeps its own observed-time axis
-            // (`one_step_bands`, untouched below).
+            // The one-step band is `p(y_t | y_{1:t-1})`, conditioned on data, so
+            // it has no rows past the data and keeps its own observed-time axis
+            // (`one_step_bands`, below).
             //
-            // `leaf_times` itself is NOT extended: it is also the observed-data
+            // `leaf_times` itself is not extended: it is also the observed-data
             // axis that `value_at(..., last_obs)` anchors to (`quantity_obs_anchors`,
             // read above) and that the contrast reducer folds through. `last_obs`
-            // means the last OBSERVATION, not the last emitted row.
+            // means the last observation, not the last emitted row.
             let horizon_output_times: Vec<f64> =
                 sim::output::output_times(&model.output.times, model.simulation.t_end);
             let mut ff_emit_times: Vec<Vec<f64>> = leaf_times.clone();
+            let mut ff_tails: Vec<Vec<(f64, score::trace::Coverage)>> =
+                vec![Vec::new(); model.observations.len()];
             // One note per logical stream, not per stratum leaf.
             let mut noted: std::collections::HashSet<String> = std::collections::HashSet::new();
             for (si, obs_ir) in model.observations.iter().enumerate() {
-                let times = &ff_emit_times[si];
-                if times.is_empty() {
+                let Some(leaf) = leaves.iter().find(|l| leaf_matches(obs_ir, l)) else {
                     continue; // stream not bound to data (or filtered out)
-                }
-                let last_obs = times.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+                };
+                let last_end = leaf.rows.iter().map(|r| r.measures.end()).fold(f64::NEG_INFINITY, f64::max);
                 // NaN arm explicit: an unresolved horizon arrives as NaN and
-                // must fall through to "no forecast window", never to "extend"
-                // — and `t_end <= last_obs` alone is false for NaN.
+                // must fall through to "no rows past the data", never to
+                // "extend", and `t_end <= last_end` alone is false for NaN.
                 let t_end = model.simulation.t_end;
-                if t_end.is_nan() || last_obs.is_nan() || t_end <= last_obs {
-                    continue; // no forecast window — byte-identical to before
+                if t_end.is_nan() || !last_end.is_finite() || t_end <= last_end {
+                    continue;
                 }
                 // A likelihood whose arguments read an observation data column
-                // (`binomial(n = tested)`, a person-time offset) has NO value for
+                // (`binomial(n = tested)`, a person-time offset) has no value for
                 // that column past the data: `compile_obs_sample_pf` resolves an
                 // unavailable aux to 0, so a binomial denominator becomes 0 and
-                // every forecast draw is 0. An identically-zero ribbon presented as
-                // a projection is the worst outcome available here, so the stream is
-                // omitted from the extended grid and the omission is announced —
-                // silence would read as "this model has no horizon".
+                // every draw is 0. An identically-zero band presented as a
+                // projection is the worst outcome available here, so the stream
+                // has no rows past the data and the omission is announced.
                 let aux_cols = crate::pfilter::stream_aux_columns(obs_ir);
                 if !aux_cols.is_empty() {
                     if noted.insert(obs_ir.source.clone()) {
                         out.say(format_args!(
                             "predict: stream '{}' stops at its last observation \
-                             (t = {last_obs}) even though the model horizon is {}: its \
+                             (t = {last_end}) even though the model horizon is {t_end}: its \
                              likelihood reads the observed data column(s) [{}], which \
                              have no value past the data. Projecting it would draw \
                              against a zero denominator and report an identically-zero \
@@ -3404,50 +3407,53 @@ fn run_predict(
                              denominator in the model (a parameter or a compartment \
                              sum) rather than reading it from the data file.",
                             obs_ir.source,
-                            model.simulation.t_end,
                             aux_cols.join(", "),
                         ));
                     }
                     continue;
                 }
-                let extension = forecast_times(times, &horizon_output_times);
-                if extension.is_empty() {
-                    if noted.insert(obs_ir.source.clone()) {
-                        out.say(format_args!(
-                            "predict: stream '{}' stops at its last observation \
-                             (t = {last_obs}) even though the model horizon is {}: no \
-                             trajectory output time past the data continues this \
-                             stream's observed cadence, so there is no grid to project \
-                             onto.\n  \
-                             Fix: widen `output {{ trajectories {{ ... }} }}` so the \
-                             forecast window carries output times on the stream's \
-                             reporting cadence.",
-                            obs_ir.source,
-                            model.simulation.t_end,
-                        ));
+                match crate::fit::forecast_plan::declared_periods(obs_ir, &leaf.rows, last_end, t_end) {
+                    Ok(periods) => {
+                        let tail: Vec<(f64, score::trace::Coverage)> =
+                            periods.iter().map(|m| emitted_row(obs_ir, m)).collect();
+                        ff_emit_times[si].extend(tail.iter().map(|(label, _)| *label));
+                        ff_tails[si] = tail;
                     }
-                    continue;
+                    Err(refusal) => {
+                        if noted.insert(obs_ir.source.clone()) {
+                            let why = match &refusal {
+                                crate::fit::forecast_plan::StreamRefusal::NoRhythm { .. } => {
+                                    "it declares no rhythm (no uniform `covers` form and no \
+                                     `emit_schedule`), and the spacing of its past rows is not a \
+                                     declaration.\n  \
+                                     Fix: add an `emit_schedule` to the stream (e.g. \
+                                     `emit_schedule = every 7 'days`) to predict its periods past \
+                                     the data"
+                                        .to_string()
+                                }
+                                other => other.to_string(),
+                            };
+                            out.say(format_args!(
+                                "predict: stream '{}' has no free-forward rows past its data \
+                                 (its last row ends at t = {last_end}; the model runs to t = \
+                                 {t_end}): {}.",
+                                obs_ir.source,
+                                why.trim_end_matches('.'),
+                            ));
+                        }
+                    }
                 }
-                ff_emit_times[si].extend(extension);
             }
 
-            // What each emitted row covers (gh#833): the observed prefix per the
-            // stream's bound declaration — the very periods the likelihood scored
-            // — and the forecast tail per the same declaration continued.
+            // What each emitted row covers: each data row the period
+            // the likelihood scored, then the declared periods past the data.
             let leaf_coverages: Vec<Vec<(f64, score::trace::Coverage)>> = model
                 .observations
                 .iter()
                 .enumerate()
                 .map(|(si, o)| {
-                    let n_obs = leaf_times[si].len();
                     let observed = leaves.iter().find(|l| leaf_matches(o, l));
-                    leaf_row_coverages(
-                        o,
-                        observed.map(|l| &l.stream_times),
-                        &ff_emit_times[si][..n_obs],
-                        &ff_emit_times[si][n_obs..],
-                        model.simulation.t_start,
-                    )
+                    leaf_row_coverages(observed.map(|l| &l.stream_times), &leaf_times[si], &ff_tails[si])
                 })
                 .collect();
 
@@ -3468,61 +3474,14 @@ fn run_predict(
             // to the projection — `quantities/` is read off the trajectory cut
             // back to the declared output grid (`PredictiveSink::extra_snapshot_times`).
             //
-            // Two kinds of time:
-            //
-            // - Every label and every interval boundary of every row, observed
-            //   or forecast, that is not already on the declared grid and lies
-            //   inside the declared window. (Observed rows past the declared
-            //   horizon are left to `check_obs_times_on_snapshot_grid`, which
-            //   refuses them rather than silently extending the run.)
-            // - The *close* of the last forecast row, which can sit past the
-            //   horizon: a uniform `covers` form with a closing offset puts it
-            //   past the label — `ending_on(time, 7 'days)` closes the row
-            //   labelled `t` at `t + 1`, and the last forecast label sits at the
-            //   horizon, so the close sits one day beyond it, where nothing was
-            //   integrated. Without a snapshot there the only fix left to the
-            //   modeller is to move `simulate { to }` by one day, which re-keys
-            //   the model and orphans the fit
-            //   (2026-09-08-workflow-first-fit-config §1.5, §3.5).
-            //
-            // A windowed stream (`window_start`/`window_stop`) takes the contiguous
-            // continuation `[previous stop, label)` in `leaf_row_coverages`, so its
-            // tail closes at its label and this never fires — the list stays empty,
-            // and an empty list changes nothing about the run.
+            // Such a time is every label and every interval boundary of every
+            // row, observed or past the data, that is not already on the
+            // declared grid and lies inside the declared window. Observed rows
+            // past the declared horizon are left to
+            // `check_obs_times_on_snapshot_grid`, which refuses them rather than
+            // silently extending the run; a row past the data ends by
+            // `simulate { to }`.
             let mut required_output_times: Vec<f64> = Vec::new();
-            let mut extended: std::collections::HashSet<String> =
-                std::collections::HashSet::new();
-            for (si, obs_ir) in model.observations.iter().enumerate() {
-                let n_obs = leaf_times[si].len();
-                if ff_emit_times[si].len() <= n_obs {
-                    continue; // no forecast tail — nothing past the data to close
-                }
-                // An `Instant` row reads the state at its label, which is an
-                // emitted time and therefore already on the grid.
-                let Some(&(label, score::trace::Coverage::Interval { start, stop })) =
-                    leaf_coverages[si].last()
-                else {
-                    continue;
-                };
-                if horizon_output_times.iter().any(|o| (o - stop).abs() <= crate::OBS_SNAP_EPS) {
-                    continue; // the schedule already records the close
-                }
-                required_output_times.push(stop);
-                // One note per logical stream, not per stratum leaf.
-                if extended.insert(obs_ir.source.clone()) {
-                    out.say(format_args!(
-                        "predict: stream '{}': the last forecast row (t = {label}) \
-                         covers [{start}, {stop}) under its `covers` declaration, \
-                         which closes past the declared horizon t = {}. Integrating \
-                         to t = {stop} and recording a snapshot there, so the row's \
-                         closing cumulative flow can be read; `simulate {{ to }}` \
-                         keeps its declared value and the fit is unchanged.",
-                        obs_ir.source,
-                        model.simulation.t_end,
-                    ));
-                }
-            }
-            // Every other time the projection reads, inside the declared window.
             let t_start_decl = model.simulation.t_start;
             let t_end_decl = model.simulation.t_end;
             let mut n_between_grid = 0_usize;
@@ -4651,54 +4610,57 @@ fn load_leaf_obs(
         let stratum: Vec<(String, String)> =
             obs_model.stratum.iter().map(|k| (k.dim.clone(), k.level.clone())).collect();
         out.push(LeafObs {
-            source: obs_model.source.clone(), stratum, times, stream_times, observed, aux,
+            source: obs_model.source.clone(), stratum, times, stream_times, observed, aux, rows,
         });
     }
     Ok(out)
 }
 
 /// What each emitted row of a leaf covers, aligned 1:1 with the leaf's emitted
-/// times (gh#833). The observed rows are read off the stream's bound schedule —
-/// the periods the fit's likelihood scored, so the predictive's first bin opens
-/// exactly where the likelihood's did (gh#702) rather than at the model origin.
-/// The forecast tail continues the same declaration: a uniform form assigns each
-/// extrapolated label its period; per-row window columns, having no rule to
-/// extrapolate, continue as contiguous windows closing at each label. A leaf
-/// with no bound data has no rows.
+/// times: the observed rows read off the stream's bound schedule —
+/// the periods the fit's likelihood scored, so the predictive's first bin
+/// opens exactly where the likelihood's did rather than at the model
+/// origin — then `past_data`, the rows past the data. A leaf with no bound
+/// data has no observed rows.
 fn leaf_row_coverages(
-    obs_ir: &ir::observation::ObservationModel,
     observed: Option<&sim::inference::StreamTimes>,
     observed_times: &[f64],
-    forecast_times: &[f64],
-    t_start: f64,
+    past_data: &[(f64, score::trace::Coverage)],
 ) -> Vec<(f64, score::trace::Coverage)> {
-    use ir::observation::TemporalKind;
-    use score::trace::Coverage;
-    let mut rows: Vec<(f64, Coverage)> = match observed {
+    let mut rows: Vec<(f64, score::trace::Coverage)> = match observed {
         Some(st) => observed_times.iter().enumerate()
             .map(|(k, &t)| (t, st.coverage(k)))
             .collect(),
         None => Vec::new(),
     };
-    let mut prev_stop = rows.last().map(|(t, _)| *t).unwrap_or(t_start);
-    for &t in forecast_times {
-        let coverage = match obs_ir.projection.temporal_kind() {
-            TemporalKind::Instant => Coverage::Instant,
-            // A uniform form assigns the label its period. Per-row windows
-            // have no rule to extrapolate, so the forecast continues
-            // contiguously. (An interval stream with no declaration never
-            // binds — the loader refuses it — so `covers: None` is not
-            // reached here; it takes the contiguous reading, which is the only
-            // one with nothing to consult.)
-            TemporalKind::Interval => match obs_ir.covers.as_ref().and_then(|c| c.period_of(t)) {
-                Some((start, stop)) => Coverage::Interval { start, stop },
-                None => Coverage::Interval { start: prev_stop, stop: t },
-            },
-        };
-        prev_stop = t;
-        rows.push((t, coverage));
-    }
+    rows.extend_from_slice(past_data);
     rows
+}
+
+/// The emitted row for a declared period or instant `m` of the stream
+/// `obs_ir`: the time it is labelled with in `camdl predict`'s tables, as the
+/// stream's data file would label it, and what it covers. A uniform `covers`
+/// form labels a period by its arithmetic ([`ir::observation::Covers`]); a
+/// period with no such form (window columns under an `emit_schedule`) is
+/// labelled by its end, as `window_stop` labels a data row.
+fn emitted_row(
+    obs_ir: &ir::observation::ObservationModel,
+    m: &crate::fit::observed_rows::Measures,
+) -> (f64, score::trace::Coverage) {
+    use crate::fit::observed_rows::Measures;
+    use ir::observation::Covers;
+    use score::trace::Coverage;
+    match m {
+        Measures::Instant(t) => (*t, Coverage::Instant),
+        Measures::Period(p) => {
+            let label = match obs_ir.covers {
+                Some(Covers::From { offset, .. }) => p.start() - offset,
+                Some(Covers::Until { offset, .. }) => p.stop() - offset,
+                Some(Covers::WindowColumns) | None => p.stop(),
+            };
+            (label, Coverage::Interval { start: p.start(), stop: p.stop() })
+        }
+    }
 }
 
 /// The data file bound to an eligible leaf's source. An eligible leaf is bound
@@ -4710,92 +4672,6 @@ fn bound_path<'a>(
     bound.get(&o.source).ok_or_else(|| format!(
         "internal error: stream '{}' was selected as eligible but its source '{}' is bound \
          to no data", o.name, o.source))
-}
-
-// ── The free-forward forecast grid (gh#696) ────────────────────────────────
-
-/// How closely a trajectory output time must sit on the continued reporting
-/// cadence to be that cadence's next forecast time. Relative, so float
-/// accumulation over a long horizon does not drop a row; far below any real
-/// cadence, so two adjacent output times are never confusable.
-const CADENCE_MATCH_REL_TOL: f64 = 1e-6;
-
-/// The forecast times for one observation leaf: an UNBROKEN continuation of the
-/// stream's own reporting cadence past its last observation, over the
-/// trajectory's snapshot grid, out to the model horizon. Empty when there is no
-/// forecast window, no cadence to continue, or nothing on the grid to continue
-/// onto.
-///
-/// The continuation stops at the first cadence step the snapshot grid does not
-/// carry, rather than skipping it: on an incidence stream the emitted value is
-/// the flow accumulated since the PREVIOUS emitted time, so a skipped step
-/// would widen one row's interval — a lone spike in a column of otherwise
-/// uniform counts.
-///
-/// **Why the observed cadence and not every output time.** An incidence stream
-/// reports the flow accumulated since the previous emitted time
-/// ([`crate::project_all_obs_times`] differences the cumulative flow), so
-/// emitting weekly data and then daily forecast rows would put 1-day counts and
-/// 7-day counts in one column — a sevenfold cliff at the seam that reads as a
-/// collapse rather than a change of units. Continuing the cadence keeps every
-/// row in the column the same quantity.
-///
-/// **Why not `emit_schedule`.** It is optional — a fit-only model omits it
-/// entirely (spec §16.4: the data file's `time` column drives the fit) — and
-/// where it is present it is the SIMULATE-side cadence, which is free to
-/// disagree with the data the fit actually holds. The observed times are always
-/// present here and are what the rest of `camdl predict` is keyed to, so they are
-/// the single authority; `output_times` (the trajectory's own snapshot grid, the
-/// grid `quantities/` is written on) supplies the candidates, which is what
-/// makes the forecast band and the quantity sidecars agree by construction.
-///
-/// `output_times` must be the model's snapshot grid: every emitted time has to
-/// be one, or the projection would read a stale snapshot
-/// (`check_obs_times_on_snapshot_grid`, gh#589). Filtering candidates OUT of
-/// that grid is what makes that guard unreachable from here.
-fn forecast_times(obs_times: &[f64], output_times: &[f64]) -> Vec<f64> {
-    // Two observations are the fewest that define a spacing to continue.
-    if obs_times.len() < 2 {
-        return Vec::new();
-    }
-    let last_obs = obs_times.iter().copied().fold(f64::NEG_INFINITY, f64::max);
-    if !last_obs.is_finite() {
-        return Vec::new();
-    }
-    let gaps: Vec<f64> =
-        obs_times.windows(2).map(|w| w[1] - w[0]).filter(|g| *g > 0.0).collect();
-    if gaps.is_empty() {
-        return Vec::new();
-    }
-    // NaN arm explicit: `modal_value` returns NaN when it finds no positive
-    // gap, and NaN must fall through to "no cadence", not to "cadence is fine"
-    // — which `cadence <= 0.0` alone would do, being false for NaN.
-    let cadence = crate::util::modal_value(&gaps);
-    if cadence.is_nan() || cadence <= 0.0 {
-        return Vec::new();
-    }
-    let Some(&grid_end) = output_times.last() else {
-        return Vec::new();
-    };
-    // Walk the cadence forward, taking the snapshot time that sits on each step.
-    // The EXACT grid value is what is emitted (not the accumulated `last_obs +
-    // k·cadence`), so the projection's snapshot lookup gets a bit-identical
-    // time and never falls back to the previous snapshot.
-    let mut out: Vec<f64> = Vec::new();
-    let mut k = 1.0_f64;
-    loop {
-        let want = last_obs + k * cadence;
-        let tol = CADENCE_MATCH_REL_TOL * want.abs().max(cadence);
-        if want > grid_end + tol {
-            break;
-        }
-        match output_times.iter().copied().find(|o| (o - want).abs() <= tol) {
-            Some(on_grid) => out.push(on_grid),
-            None => break, // the cadence has left the snapshot grid
-        }
-        k += 1.0;
-    }
-    out
 }
 
 /// Quantile-reduce ONE scenario's accumulated free-forward samples into per-stream
@@ -6522,98 +6398,6 @@ mod tests {
         // Both horizons default to this cap; pin it so a silent drift is a test
         // failure, not a surprise 9-hour predict.
         assert_eq!(DEFAULT_PREDICT_DRAWS, 200);
-    }
-
-    // ── The free-forward forecast grid (gh#696) ─────────────────────────────
-
-    /// A regular output/snapshot grid `start, start+step, …, end`.
-    fn grid(start: f64, step: f64, end: f64) -> Vec<f64> {
-        let mut out = Vec::new();
-        let mut t = start;
-        while t <= end + step * 1e-9 {
-            out.push(t);
-            t += step;
-        }
-        out
-    }
-
-    #[test]
-    fn forecast_continues_the_observed_cadence_to_the_horizon() {
-        // Weekly data to t=56 on a DAILY snapshot grid running to t=80. The
-        // forecast rows must be weekly (63, 70, 77) — not daily. A daily
-        // continuation would put 1-day incidence counts in the same column as
-        // 7-day ones and show a sevenfold cliff at the seam.
-        let obs = vec![7.0, 14.0, 21.0, 28.0, 35.0, 42.0, 49.0, 56.0];
-        assert_eq!(forecast_times(&obs, &grid(0.0, 1.0, 80.0)), vec![63.0, 70.0, 77.0]);
-    }
-
-    #[test]
-    fn forecast_is_empty_when_the_horizon_does_not_run_past_the_data() {
-        // The snapshot grid ends AT the last observation — nothing to project
-        // onto, so the emitted grid is exactly the observed one (the change is
-        // a no-op for every model whose horizon is its data).
-        let obs = vec![7.0, 14.0, 21.0, 28.0];
-        assert!(forecast_times(&obs, &grid(0.0, 1.0, 28.0)).is_empty());
-    }
-
-    #[test]
-    fn forecast_survives_holes_in_the_observed_series() {
-        // A daily series missing three days: the gaps are 1, 1, 2, 1, 3, 1 — the
-        // MODE is 1, which is the cadence the series actually reports on. A
-        // mean or median gap would drift off the reporting grid and admit
-        // nothing.
-        let obs = vec![1.0, 2.0, 3.0, 5.0, 6.0, 9.0, 10.0];
-        assert_eq!(forecast_times(&obs, &grid(0.0, 1.0, 14.0)),
-                   vec![11.0, 12.0, 13.0, 14.0]);
-    }
-
-    #[test]
-    fn forecast_admits_nothing_off_the_reporting_cadence() {
-        // Weekly data (last observation t=52) against a coarse `at = [...]`
-        // output grid. The next weekly step, 59, is not a snapshot time — so
-        // nothing is emitted. In particular t=80 must NOT be picked up merely
-        // because 80 − 52 = 28 happens to be four cadences out: emitting it
-        // alone would put a 28-day accumulation in a column of 7-day counts.
-        let obs = vec![10.0, 17.0, 24.0, 31.0, 38.0, 45.0, 52.0];
-        let sparse_output = vec![0.0, 20.0, 40.0, 60.0, 80.0];
-        assert!(
-            forecast_times(&obs, &sparse_output).is_empty(),
-            "an isolated cadence multiple is not a continuation"
-        );
-    }
-
-    #[test]
-    fn forecast_stops_at_the_first_missing_cadence_step() {
-        // Weekly data to t=14 on a daily grid with t=28 punched out (an
-        // `at = [...]` list). 21 is available; 28 is not. The continuation ends
-        // at 21 rather than resuming at 35 with a doubled interval.
-        let obs = vec![7.0, 14.0];
-        let mut output = grid(0.0, 7.0, 49.0);
-        output.retain(|t| *t != 28.0);
-        assert_eq!(forecast_times(&obs, &output), vec![21.0]);
-    }
-
-    #[test]
-    fn forecast_needs_two_observations_to_have_a_cadence() {
-        // One observation defines no spacing to continue; do not guess one.
-        assert!(forecast_times(&[30.0], &grid(0.0, 1.0, 80.0)).is_empty());
-        assert!(forecast_times(&[], &grid(0.0, 1.0, 80.0)).is_empty());
-    }
-
-    #[test]
-    fn forecast_times_land_on_the_snapshot_grid() {
-        // Every emitted time must be an output time — the projection reads the
-        // snapshot at (or before) it, so an off-grid time would silently report
-        // a stale state (gh#589). Filtering candidates out of the grid is what
-        // makes that guard unreachable from here; pin the property.
-        let obs = vec![4.0, 8.0, 12.0, 16.0];
-        let output = grid(0.0, 2.0, 40.0);
-        let fc = forecast_times(&obs, &output);
-        assert_eq!(fc, vec![20.0, 24.0, 28.0, 32.0, 36.0, 40.0]);
-        for t in &fc {
-            assert!(output.iter().any(|o| (o - t).abs() < 1e-12),
-                    "forecast time {t} must be an output time");
-        }
     }
 
     // ── pool_one_step_draws: pooling and the collapse policy ────────────────

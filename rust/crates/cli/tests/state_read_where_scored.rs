@@ -205,10 +205,12 @@ fn fit_predict_evaluates_each_row_where_it_is_scored() {
         (f[tc].parse().unwrap(), f[qc].parse().unwrap())
     }).collect();
     let times: Vec<f64> = rows.iter().map(|r| r.0).collect();
-    assert_eq!(times, vec![0.0, 7.0, 14.0, 21.0, 28.0, 35.0, 42.0],
-        "the observed rows under their labels, then the weekly forecast");
-    // Every row whose period closes inside the trajectory read above.
-    for (t, q50) in rows.into_iter().filter(|(t, _)| *t + 7.0 <= 42.0) {
+    // The week labelled 42 covers [42, 49), which ends after `simulate { to }`
+    // = 42, so it is not written.
+    assert_eq!(times, vec![0.0, 7.0, 14.0, 21.0, 28.0, 35.0],
+        "the observed rows under their labels, then the declared weeks that end by 42");
+    // Every row's period closes inside the trajectory read above.
+    for (t, q50) in rows {
         let stop = t as usize + 7;
         let expected = mean_at(&i_at, stop);
         assert!((q50 - expected).abs() < 0.01,

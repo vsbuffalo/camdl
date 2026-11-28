@@ -1803,37 +1803,6 @@ pub fn check_obs_before_origin(
     Ok(())
 }
 
-/// Most-common value in `xs` under a relative tolerance (~1%). Used for the
-/// modal observation gap by `camdl predict`'s forecast grid (gh#696), which
-/// continues a stream's own reporting cadence past the data — the one notion
-/// of "this series' typical spacing".
-///
-/// Ties break toward the smaller value (the more frequent fine cadence) so a
-/// series that is half weekly / half fortnightly reports the weekly cadence,
-/// which is the stricter comparison.
-pub(crate) fn modal_value(xs: &[f64]) -> f64 {
-    // For each candidate value, count how many entries fall within rel-tol of
-    // it; pick the candidate with the highest count (smallest value on a tie).
-    // O(n^2) but n is the number of observations in a fit — tiny.
-    const REL_TOL: f64 = 0.01;
-    let mut best = f64::NAN;
-    let mut best_count = 0usize;
-    for &c in xs {
-        if c <= 0.0 {
-            continue;
-        }
-        let count = xs
-            .iter()
-            .filter(|&&x| x > 0.0 && (x - c).abs() <= REL_TOL * c.max(x))
-            .count();
-        if count > best_count || (count == best_count && c < best) {
-            best = c;
-            best_count = count;
-        }
-    }
-    best
-}
-
 #[cfg(test)]
 mod simulation_error_message_tests {
     use super::simulation_error_message;
@@ -1846,40 +1815,6 @@ mod simulation_error_message_tests {
         assert_eq!(simulation_error_message(refusal), "transition 'pair' refused\n  help: x");
         let runtime = sim::SimError::AbsorbingState(2.0);
         assert_eq!(simulation_error_message(runtime), "simulation error: AbsorbingState(2.0)");
-    }
-}
-
-#[cfg(test)]
-mod modal_value_tests {
-    use super::modal_value;
-
-    #[test]
-    fn collapses_dt_rounding_jitter_around_one_cadence() {
-        // Sub-percent floating-point jitter around a true 7-day cadence is
-        // exactly what the ~1% tolerance is for: all four gaps land in one
-        // bucket, so the mode is the shared cadence (~7), not a splinter.
-        let gaps = [7.0, 7.0 + 1e-9, 7.0 - 1e-9, 7.0];
-        assert!((modal_value(&gaps) - 7.0).abs() < 1e-6);
-    }
-
-    #[test]
-    fn does_not_collapse_calendar_month_lengths() {
-        // gh#837: 28/30/31-day calendar months differ by up to ~10%, well
-        // outside the ~1% tolerance, so they do NOT collapse into one
-        // "monthly" mode — they splinter into up to three. This pins the
-        // known limitation: widening the tolerance to make this collapse
-        // would also merge a 6-day gap into a 7-day (weekly) series.
-        let gaps = [30.0, 31.0, 28.0, 31.0, 30.0];
-        // 30 and 31 each recur twice; 28 recurs once. Ties break to the
-        // smaller value, so the winner is 30 — a specific month length, not
-        // "the typical monthly cadence".
-        assert!((modal_value(&gaps) - 30.0).abs() < 1e-9);
-    }
-
-    #[test]
-    fn ties_break_toward_the_smaller_value() {
-        let gaps = [7.0, 7.0, 14.0, 14.0];
-        assert!((modal_value(&gaps) - 7.0).abs() < 1e-9);
     }
 }
 

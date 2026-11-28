@@ -271,9 +271,8 @@ it covers are `future` too, gh#1309). A fixed-point prediction given no
 `--holdout-after` labels its data rows `unknown`. `quantity` is `observation`:
 the band is of draws from the observation model. For a stream labelled by each
 period's start, `one_step` rows carry the period's end in `time` while
-`free_forward` rows and `observed/` carry the label (gh#1152), and the
-`free_forward` rows past the data are mis-timed (gh#1151); `role` is read by row
-position and is right on both. The `one_step` band covers the training rows
+`free_forward` rows and `observed/` carry the label (gh#1152); `role` is read by
+row position and is right on both. The `one_step` band covers the training rows
 only: a stored fit keeps its held-out rows' dates and not their values, and
 filtering through a row needs its value. A forecast from the end of the training
 rows is `--horizon`. `--condition none` predicts the data rows free-forward and

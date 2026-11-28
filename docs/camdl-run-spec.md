@@ -1081,9 +1081,8 @@ those `--stream` names), earlier held-out rows among them, so it is not a
 forecast from the end of the training rows (`--horizon` writes that one). For a
 stream labelled by each period's start, the `one_step` rows' `time` is the
 period's end while `free_forward` rows and `observed/` carry the label
-(gh#1152), and the `free_forward` rows past the data are mis-timed (gh#1151);
-`role` is read by row position and is right on both. `predictive.json` records
-both sets:
+(gh#1152); `role` is read by row position and is right on both.
+`predictive.json` records both sets:
 
 - `training_rows`: the fit's training partition, as `forecast.json` carries it
   (the `rule`, the training `extent` as `{t, date}`, and each stream's training

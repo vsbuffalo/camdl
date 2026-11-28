@@ -1,22 +1,19 @@
-//! `camdl predict` forecasts through the declared horizon even when the last
-//! forecast row's period closes past it.
+//! `camdl predict`'s free-forward rows past the data end by `simulate { to }`
+//! and are never refused for a period boundary the run did not record.
 //!
 //! A row's predictive value is the difference of the recorded cumulative flow
 //! at its two period boundaries, so both boundaries must be recorded trajectory
-//! output times (`project_coverages`). Under a closing `covers` form the last
-//! forecast row's *close* sits past the label: `ending_on(time, 7 'days)` says
-//! the row labelled `D` covers `[D−6, D+1)`, and the forecast tail runs out to
-//! the horizon, so the final row closes one day beyond it — a day nothing was
-//! integrated to. `camdl predict` used to refuse the whole free-forward artifact
-//! there ("the period boundary t = … is not a recorded output time"), after the
-//! fit had already run; the only fix available was to move `simulate { to }` by
-//! a day, which re-keys the model and orphans the fit.
+//! output times (`project_coverages`). Past the data the rows are the stream's
+//! declared periods that end by `simulate { to }`. Under a closing `covers`
+//! form the label is not the close: `ending_on(time, 7 'days)` says the row
+//! labelled `D` covers `[D−6, D+1)`, so the week labelled with the horizon
+//! itself closes one day past it and is not written. Every boundary of a row
+//! that is written lies inside the run, and a boundary off the output grid is
+//! recorded as an extra snapshot rather than refused.
 //!
-//! Predict integrates its own trajectories per draw, so it decides where they
-//! stop: it asks for a snapshot at that close and reports the declared horizon
-//! everywhere else. These tests pin the three halves of that — the row is
-//! emitted, the windowed form (whose tail closes at its label) asks for
-//! nothing, and the `quantities/` sidecar still stops at `simulate { to }`.
+//! These tests pin the closing form, the windowed form, a real-shaped record
+//! with uneven windows, and the `quantities/` sidecar, which stops at
+//! `simulate { to }`.
 //!
 //! ## The oracle
 //!
@@ -131,8 +128,11 @@ fn at(rows: &[(f64, f64)], t: f64) -> f64 {
 /// `ending_on(time, 7 'days)` on labels 7, 14, …, 161, an
 /// observation-anchored horizon 55 days past the end of the last of them
 /// (`last_obs` is the end of row 161's period, 162; the horizon is t = 217),
-/// and a daily trajectory grid. The forecast tail continues the weekly cadence
-/// to 217, and that row covers `[211, 218)`.
+/// and a daily trajectory grid. The `covers` form alone declares the weeks:
+/// an `emit_schedule = every 7 'days` would give `[0, 7)`, `[7, 14)`, …, which
+/// cut across the rows' `[1, 8)`, `[8, 15)`, … . The weeks past the data are
+/// labelled 168 to 210; the week labelled 217 would cover `[211, 218)`, which
+/// ends after the horizon.
 const MODEL_ENDING_ON: &str = r#"
 time_unit = 'days
 
@@ -162,17 +162,16 @@ observations {
     columns       { time : time, cases : count }
     covers        = ending_on(time, 7 'days)
     projected     = incidence(flow)
-    emit_schedule = every 7 'days
     cases ~ poisson(rate = projected)
   }
 }
 "#;
 
-/// The same periods stated as `window_start`/`window_stop` columns instead.
-/// The stop is the stream's time axis, so the labels are 8, 15, …, 162 and the
-/// horizon is 218; the forecast tail has no rule to extrapolate and takes the
-/// contiguous reading `[previous stop, label)`, which closes at its label and
-/// so is always on the grid.
+/// Weekly periods stated as `window_start`/`window_stop` columns, on the
+/// weeks the `emit_schedule` gives (`every 7 'days` from `simulate { from }`
+/// = 0). The stop is the stream's time axis, so the labels are 7, 14, …, 161
+/// and the horizon is 217; past the data the rows are the schedule's periods,
+/// each labelled by its stop.
 const MODEL_WINDOWED: &str = r#"
 time_unit = 'days
 
@@ -224,11 +223,11 @@ const CASES: &str = "time\tcases\n7\t70\n14\t69\n21\t69\n28\t68\n35\t68\n42\t67\
 56\t66\n63\t66\n70\t65\n77\t65\n84\t65\n91\t64\n98\t64\n105\t63\n112\t63\n119\t62\n\
 126\t62\n133\t61\n140\t61\n147\t61\n154\t60\n161\t60\n";
 
-/// The same counts over the same periods, written as explicit windows.
-const CASES_WINDOWED: &str = "win_start\twin_stop\tcases\n1\t8\t70\n8\t15\t69\n15\t22\t69\n\
-22\t29\t68\n29\t36\t68\n36\t43\t67\n43\t50\t67\n50\t57\t66\n57\t64\t66\n64\t71\t65\n\
-71\t78\t65\n78\t85\t65\n85\t92\t64\n92\t99\t64\n99\t106\t63\n106\t113\t63\n113\t120\t62\n\
-120\t127\t62\n127\t134\t61\n134\t141\t61\n141\t148\t61\n148\t155\t60\n155\t162\t60\n";
+/// The same counts, written as explicit windows on the schedule's weeks.
+const CASES_WINDOWED: &str = "win_start\twin_stop\tcases\n0\t7\t70\n7\t14\t69\n14\t21\t69\n\
+21\t28\t68\n28\t35\t68\n35\t42\t67\n42\t49\t67\n49\t56\t66\n56\t63\t66\n63\t70\t65\n\
+70\t77\t65\n77\t84\t65\n84\t91\t64\n91\t98\t64\n98\t105\t63\n105\t112\t63\n112\t119\t62\n\
+119\t126\t62\n126\t133\t61\n133\t140\t61\n140\t147\t61\n147\t154\t60\n154\t161\t60\n";
 
 /// A chain-binomial fit — the backend the case was reported on, and the one
 /// whose output times must land on the `dt` grid.
@@ -278,10 +277,10 @@ fn fit_then_predict(bin: &Path, tmp: &Path, extra: &[&str]) -> std::process::Out
     run(bin, tmp, &args)
 }
 
-// ── The headline: the last forecast row is emitted, not refused ─────────────
+// ── The headline: a week closing past the horizon is not written ────────────
 
 #[test]
-fn a_row_closing_past_the_horizon_is_forecast_not_refused() {
+fn a_week_closing_past_the_horizon_is_not_written_and_nothing_is_refused() {
     let bin = skip_if_missing_binary();
     let tmp = setup("ending_on", MODEL_ENDING_ON, CASES);
 
@@ -289,23 +288,17 @@ fn a_row_closing_past_the_horizon_is_forecast_not_refused() {
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
         out.status.success(),
-        "the last forecast row closes one day past the horizon; predict must \
-         integrate to that close rather than refuse the artifact.\nstdout={}\n\
+        "predict must write the weeks that end by the horizon.\nstdout={}\n\
          stderr={stderr}",
         String::from_utf8_lossy(&out.stdout)
     );
     assert!(
         !stderr.contains("not a recorded output time"),
-        "the boundary refusal must be gone, not merely survived:\n{stderr}"
+        "no period boundary is refused:\n{stderr}"
     );
-
-    // The extension is announced, naming the stream, the row, and the day the
-    // run integrated to — a widened grid is never silent.
     assert!(
-        stderr.contains("stream 'cases'")
-            && stderr.contains("217")
-            && stderr.contains("Integrating to t = 218"),
-        "predict must say which stream it widened the grid for, and to when:\n{stderr}"
+        !stderr.contains("Integrating to"),
+        "no row closes past the horizon, so the run is not extended:\n{stderr}"
     );
 
     let cases_txt = std::fs::read_to_string(
@@ -313,37 +306,33 @@ fn a_row_closing_past_the_horizon_is_forecast_not_refused() {
     )
     .unwrap();
     let ff = q50_by_time(&cases_txt, Some("free_forward"));
+    let past: Vec<f64> = ff.iter().map(|(t, _)| *t).filter(|t| *t > 161.0).collect();
+    assert_eq!(
+        past,
+        [168.0, 175.0, 182.0, 189.0, 196.0, 203.0, 210.0],
+        "the weeks past the data that end by t = 217; the week labelled 217 covers \
+         [211, 218):\n{cases_txt}"
+    );
 
-    // All eight forecast weeks are there, out to the horizon.
-    for t in [168.0, 175.0, 182.0, 189.0, 196.0, 203.0, 210.0, 217.0] {
-        assert!(
-            ff.iter().any(|(rt, _)| (rt - t).abs() < 1e-9),
-            "no free_forward row at t = {t}; rows: {ff:?}\n{cases_txt}"
-        );
-    }
-
-    // And the last one is a whole 7-day bin like its neighbour, not a partial
-    // window and not an accumulation from the origin.
-    let ratio = at(&ff, 217.0) / at(&ff, 210.0);
+    // The last week written is a whole 7-day bin like its neighbour, not a
+    // partial window and not an accumulation from the origin.
+    let ratio = at(&ff, 210.0) / at(&ff, 203.0);
     assert!(
         (0.75..1.3).contains(&ratio),
-        "the row closing at 218 must carry the same 7 days of flow as the row \
-         before it: q50(217)/q50(210) = {ratio:.3}\n{cases_txt}"
+        "the week labelled 210 must carry the same 7 days of flow as the week \
+         before it: q50(210)/q50(203) = {ratio:.3}\n{cases_txt}"
     );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-// ── The other declaration: a windowed tail asks for nothing ─────────────────
+// ── The other declaration: a windowed stream on its schedule ────────────────
 
-/// A `window_start`/`window_stop` stream's forecast tail takes the contiguous
-/// reading `[previous stop, label)`, so it closes at its label — always a
-/// recorded output time. Nothing is required, nothing is widened, and the run
-/// is the one it was before the widening existed. (The strict no-op on the
-/// empty request is pinned at the unit level:
-/// `util::required_output_times_tests::no_required_time_leaves_the_schedule_and_the_horizon_untouched`.)
+/// Past the data, a `window_start`/`window_stop` stream's rows are the
+/// periods of its `emit_schedule`, labelled by their stops, through the
+/// horizon. Each closes at its label, inside the run, so nothing extends it.
 #[test]
-fn a_windowed_tail_closes_at_its_label_and_widens_nothing() {
+fn a_windowed_stream_continues_on_its_schedule_to_the_horizon() {
     let bin = skip_if_missing_binary();
     let tmp = setup("windowed", MODEL_WINDOWED, CASES_WINDOWED);
 
@@ -354,10 +343,50 @@ fn a_windowed_tail_closes_at_its_label_and_widens_nothing() {
         "predict failed:\nstdout={}\nstderr={stderr}",
         String::from_utf8_lossy(&out.stdout)
     );
+    assert!(!stderr.contains("Integrating to"), "nothing extends the run:\n{stderr}");
+
+    let cases_txt = std::fs::read_to_string(
+        find_artifact(&tmp.join("store"), "predictive", "cases").expect("predictive/cases.tsv"),
+    )
+    .unwrap();
+    let ff = q50_by_time(&cases_txt, Some("free_forward"));
+    let past: Vec<f64> = ff.iter().map(|(t, _)| *t).filter(|t| *t > 161.0).collect();
+    assert_eq!(
+        past,
+        [168.0, 175.0, 182.0, 189.0, 196.0, 203.0, 210.0, 217.0],
+        "the schedule's weeks past the data, through the horizon (last_obs 161 + \
+         8 weeks) and no further; rows: {ff:?}"
+    );
+
+    let _ = std::fs::remove_dir_all(&tmp);
+}
+
+/// The same counts over windows one day later, `[1, 8)` to `[155, 162)`, which
+/// cut across the schedule's weeks `[0, 7)`, `[7, 14)`, … . Which periods
+/// follow the data is then not declared, so the stream has no rows past its
+/// data and the run names the disagreement.
+const CASES_WINDOWED_OFF_SCHEDULE: &str = "win_start\twin_stop\tcases\n1\t8\t70\n8\t15\t69\n15\t22\t69\n\
+22\t29\t68\n29\t36\t68\n36\t43\t67\n43\t50\t67\n50\t57\t66\n57\t64\t66\n64\t71\t65\n\
+71\t78\t65\n78\t85\t65\n85\t92\t64\n92\t99\t64\n99\t106\t63\n106\t113\t63\n113\t120\t62\n\
+120\t127\t62\n127\t134\t61\n134\t141\t61\n141\t148\t61\n148\t155\t60\n155\t162\t60\n";
+
+#[test]
+fn a_windowed_stream_off_its_schedule_stops_at_its_data_and_says_so() {
+    let bin = skip_if_missing_binary();
+    let tmp = setup("off_schedule", MODEL_WINDOWED, CASES_WINDOWED_OFF_SCHEDULE);
+
+    let out = fit_then_predict(&bin, &tmp, &["--condition", "none"]);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
-        !stderr.contains("Integrating to"),
-        "a windowed tail closes at its label, so no grid widening may be \
-         requested for it:\n{stderr}"
+        out.status.success(),
+        "predict failed:\nstdout={}\nstderr={stderr}",
+        String::from_utf8_lossy(&out.stdout)
+    );
+    assert!(
+        stderr.contains("stream 'cases' has no free-forward rows past its data")
+            && stderr.contains("[1, 8)")
+            && stderr.contains("[0, 7)"),
+        "the run names the row and the schedule period that disagree:\n{stderr}"
     );
 
     let cases_txt = std::fs::read_to_string(
@@ -366,11 +395,7 @@ fn a_windowed_tail_closes_at_its_label_and_widens_nothing() {
     .unwrap();
     let ff = q50_by_time(&cases_txt, Some("free_forward"));
     let last = ff.iter().map(|(t, _)| *t).fold(f64::NEG_INFINITY, f64::max);
-    assert_eq!(
-        last, 218.0,
-        "the forecast runs to the declared horizon (last_obs 162 + 8 weeks) and \
-         no further; rows: {ff:?}"
-    );
+    assert_eq!(last, 162.0, "no row past the data; rows: {ff:?}");
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
@@ -423,17 +448,18 @@ burn_in = 40
 thin = 1
 "#;
 
-/// `camdl predict` on a short fit of the real-shaped bulletin emits a forecast
-/// row for every day from the end of the record through the declared horizon.
+/// `camdl predict` on a short fit of the real-shaped bulletin. The record is
+/// dated, irregular and holed, and it ends fourteen days before
+/// `simulate { to }`.
 ///
-/// The record is dated, irregular and holed, and it ends fourteen days before
-/// `simulate { to }`; the forecast tail has no data rows to follow, so it
-/// continues the stream's own cadence. Both the windowed incidence stream and
-/// the prevalence stream reading the same file's closing column are checked,
-/// because they reach the horizon by different routes — a period that must
-/// close on the grid, and an instant that must sit on it.
+/// The prevalence stream `in_care` reads the state at the instants of its
+/// daily `emit_schedule`, so past the data it has a row for every day through
+/// the horizon. The incidence stream `cases` states its windows in the file,
+/// and some of them span several days of its daily schedule, so the periods
+/// after its last row are not declared: it has no row past the data, and the
+/// run names the window and the schedule period that disagree.
 #[test]
-fn fit_predict_on_the_real_shaped_record_emits_through_the_horizon() {
+fn fit_predict_on_the_real_shaped_record_continues_only_the_declared_stream() {
     let bin = skip_if_missing_binary();
     let tmp = tempdir("real_shaped");
     for f in ["surveillance.camdl", "bulletin.tsv"] {
@@ -450,48 +476,54 @@ fn fit_predict_on_the_real_shaped_record_emits_through_the_horizon() {
         .lines()
         .find_map(|l| l.trim().strip_prefix("to   = ")?.strip_suffix(" 'days")?.parse().ok())
         .expect("the model states its horizon in days");
-    assert!(horizon > last_obs, "the fixture must have a forecast tail to emit");
+    assert!(horizon > last_obs, "the fixture must have days past the data");
 
     let out = fit_then_predict(&bin, &tmp, &["--condition", "none"]);
+    let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
         out.status.success(),
-        "predict must run on the real-shaped record:\nstdout={}\nstderr={}",
+        "predict must run on the real-shaped record:\nstdout={}\nstderr={stderr}",
         String::from_utf8_lossy(&out.stdout),
-        String::from_utf8_lossy(&out.stderr)
     );
 
-    for stream in ["cases", "in_care"] {
+    let ff = |stream: &str| -> Vec<(f64, f64)> {
         let tsv = std::fs::read_to_string(
             find_artifact(&tmp.join("store"), "predictive", stream)
                 .unwrap_or_else(|| panic!("predictive/{stream}.tsv")),
         )
         .unwrap();
-        let ff = q50_by_time(&tsv, Some("free_forward"));
-        let mut t = last_obs + 1.0;
-        while t <= horizon {
-            assert!(
-                ff.iter().any(|(rt, _)| (rt - t).abs() < 1e-9),
-                "stream '{stream}': no free_forward row at t = {t}; rows: {ff:?}"
-            );
-            t += 1.0;
-        }
-        let last = ff.iter().map(|(t, _)| *t).fold(f64::NEG_INFINITY, f64::max);
-        assert_eq!(
-            last, horizon,
-            "stream '{stream}': the forecast runs to the declared horizon and no \
-             further; rows: {ff:?}"
+        q50_by_time(&tsv, Some("free_forward"))
+    };
+
+    let in_care = ff("in_care");
+    let mut t = last_obs + 1.0;
+    while t <= horizon {
+        assert!(
+            in_care.iter().any(|(rt, _)| (rt - t).abs() < 1e-9),
+            "stream 'in_care': no free_forward row at t = {t}; rows: {in_care:?}"
         );
+        t += 1.0;
     }
+    let last = in_care.iter().map(|(t, _)| *t).fold(f64::NEG_INFINITY, f64::max);
+    assert_eq!(last, horizon, "stream 'in_care' runs to the declared horizon and no further");
+
+    let cases = ff("cases");
+    let last = cases.iter().map(|(t, _)| *t).fold(f64::NEG_INFINITY, f64::max);
+    assert_eq!(last, last_obs, "stream 'cases' has no row past its data; rows: {cases:?}");
+    assert!(
+        stderr.contains("stream 'cases' has no free-forward rows past its data")
+            && stderr.contains("emit_schedule gives"),
+        "the run names the disagreement between the windows and the schedule:\n{stderr}"
+    );
 
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
 // ── The sidecar keeps the declared horizon ──────────────────────────────────
 
-/// The widening is bookkeeping for the observation projection. `quantities {}`
-/// is reported over the window `simulate { to }` declares, so a series must not
-/// gain a row past it and a reduction must not fold a day the model does not
-/// declare.
+/// `quantities {}` is reported over the window `simulate { to }` declares, so a
+/// series must not gain a row past it and a reduction must not fold a day the
+/// model does not declare.
 #[test]
 fn the_quantities_sidecar_stops_at_the_declared_horizon() {
     let bin = skip_if_missing_binary();
@@ -514,11 +546,11 @@ fn the_quantities_sidecar_stops_at_the_declared_horizon() {
     assert_eq!(
         last, 217.0,
         "the series quantity is emitted on the declared window [0, 217], not on \
-         the widened emission grid; rows end at {last}"
+         any later grid; rows end at {last}"
     );
 
     // The reduction folds the same window: `final(B)` is the series' own last
-    // value, so a reduction over the widened grid would disagree with the row
+    // value, so a reduction over a longer grid would disagree with the row
     // above it.
     let scalar = std::fs::read_to_string(
         find_artifact(&tmp.join("store"), "quantities-model", "final_b")

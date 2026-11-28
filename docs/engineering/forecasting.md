@@ -369,11 +369,13 @@ not shift the periods ahead of the weeks after it. A held-out row within the
 reach whose period is not one of the stream's targets is refused. Skipping it
 would leave a period out of the score without saying so.
 
-`camdl predict --condition none` builds no plan. Past a stream's data its rows
-continue at the most common gap between the stream's observation times
-([`forecast_times`](rust:cli::fit::predict::forecast_times)). That rule is a
-plotting grid for an unconditioned projection, and it is never a source of
-forecast targets.
+`camdl predict --condition none` builds no plan. Past a stream's last row it
+writes the stream's declared periods that end by `simulate { to }`
+([`declared_periods`](rust:cli::fit::forecast_plan::declared_periods)): the
+targets `stream_targets` gives the stream from the end of its last row, with no
+held-out rows. A stream that declares no rhythm, or whose `emit_schedule`
+disagrees with its rows, writes no row past its data, and the run prints a note
+saying why.
 
 ### 1.6 Forecast targets that began before the origin
 

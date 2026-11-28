@@ -478,6 +478,22 @@ impl ForecastPlan {
     }
 }
 
+/// The periods (or instants) a stream declares that end in `(after, to]`,
+/// for a stream whose rows are `rows` and that reads no design column: the
+/// targets [`stream_targets`] gives a stream with no held-out rows. A stream
+/// that declares no rhythm, or whose `emit_schedule` disagrees with its rows,
+/// is refused with the [`StreamRefusal`] that says so.
+pub(crate) fn declared_periods(
+    obs: &ObservationModel,
+    rows: &[ObservedRow],
+    after: f64,
+    to: f64,
+) -> Result<Vec<Measures>, StreamRefusal> {
+    let s = PlanStream { obs, training: rows, held_out: &[], design: DesignInput::NotSupplied };
+    let (_, targets) = stream_targets(&s, after, to - after)?;
+    Ok(targets.into_iter().map(|t| t.measures).collect())
+}
+
 /// One stream's targets in `(origin, origin + horizon]`, and their source.
 fn stream_targets(
     s: &PlanStream,
