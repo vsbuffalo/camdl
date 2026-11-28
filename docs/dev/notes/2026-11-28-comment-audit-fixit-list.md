@@ -338,9 +338,14 @@ The inference support modules:
     `chain_id` on `AcceptanceRateUnhealthy` with a stored-message rendering
     path; the recompute in `restore_z_values` for a state with no names.
 
-46. **Undecided: IF2 does not absorb a particle's failure (suspected).** The
-    bootstrap filter and the PGAS initialization pass kill one particle on a
-    recoverable error. IF2's inner filter propagates it and ends the evaluation.
+46. **Undecided (read; filed as gh#1365): IF2 ends the fit on one particle's
+    recoverable error.** The bootstrap filter and the PGAS initialization pass
+    kill one particle on a recoverable error. IF2's inner loop propagates it
+    (`if2.rs`, `process.step(..)?` and `for r in errors { r?; }`), and the
+    driver's catch-all arm abandons the method (`fit/runner.rs`, the match on a
+    chain's IF2 result). The comment on that arm says every such error is
+    structural, which is false. Which policy IF2 should have is the maintainer's
+    decision.
 
 `cli/src/fit` and `cli/src/pfilter.rs`, read while tracing error handling:
 
@@ -413,11 +418,14 @@ The fit summary, diagnostics and report (`cli/src/fit`):
     gradient could use it decides whether the guard is too strict or only its
     wording is wrong. Needs `pgas_grad.rs` read.
 
-59. **(subagent-verified) A NaN turns off the low-renewal warning.**
-    `cli/src/fit/pgas.rs`: the `LowTrajectoryRenewal` check averages
-    `trajectory_renewal` without the finiteness filter `PathRenewalAccum`
-    applies, so one non-finite sweep makes the mean NaN and the `< 0.10`
-    comparison false.
+59. **(read) A non-finite renewal value would turn off the low-renewal warning;
+    it arises only for a sweep with no substeps.** `cli/src/fit/pgas.rs`: the
+    `LowTrajectoryRenewal` check averages `trajectory_renewal` without the
+    finiteness filter `PathRenewalAccum` applies, so one non-finite sweep makes
+    the mean NaN and the `< 0.10` comparison false. The value is
+    `1 − n_from_ref / n_substeps` (`sim/src/inference/pgas.rs`), which is
+    non-finite only when `n_substeps` is 0. A weakness, not a defect in a real
+    fit.
 
 60. **Stringly-typed prior source:** `runner.rs` `resolve_prior` returns a label
     as `&'static str`; `PriorSource::from_runner_source` maps it back with a
@@ -455,6 +463,90 @@ The fit summary, diagnostics and report (`cli/src/fit`):
 66. **Stale references in files outside this pass:** `Model::hash_into`, which
     does not exist, is cited in `ir/src/time_func.rs`, `ir/src/contrast.rs` and
     `ir/src/quantity.rs`.
+
+The fit runner, configuration and method drivers (`cli/src/fit`). All
+subagent-verified unless marked; none run.
+
+67. **Code and specification disagree in eight places on the fit configuration
+    file.** `fit/config_v2.rs` against `docs/camdl-run-spec.md` §6; neither was
+    edited. §6.2 says `[data]` and `[synthetic]` are mutually exclusive and the
+    code accepts both; §6.2 omits `[simulate]`, the `[config]` key
+    `allow_forcing_extrapolation` (while saying any other key is refused) and
+    `[data] tables`; §6.1's list of anchored paths omits `[data.tables]`; §6.5
+    omits `dt_check` for `mh` and the `nl-*` methods, never lists `prior_only`,
+    and lists `binomial` only under `pgas` where the code accepts it for four
+    methods. Each is a decision about which side is right.
+
+68. **An optimizer scores a model or configuration error as −∞.**
+    `fit/nlopt_method.rs`: the derivative-free objective ends
+    `compute_ode_loglik(..).unwrap_or(f64::NEG_INFINITY)`, so an error the
+    classification says must stop the run is treated as a bad parameter value.
+    The gradient path latches any error and reports the chain failed.
+
+69. **Mislabelled aborts at a chain's start.** `fit/pmmh.rs` and `fit/runner.rs`
+    (`preflight_spread_starts`, in gh#1364) abort on any error other than
+    `PFDegenerate` and call it "structural" without asking `is_structural`.
+
+70. **A point start rule can give chains different starting values.**
+    `fit/chain_starts.rs`, `apply_point_to_all_chains`: for a parameter missing
+    from a `from_mle` or `from_params` source, each chain draws its own value
+    within bounds, from a seed derived from a constant and not from the fit's
+    seed. `ChainStarts::Point` is documented as every chain at one vector, and R̂
+    is withheld on that basis. The standalone filter refuses the same case.
+
+71. **Reproducibility across toolchains (suspected).** `fit/init.rs`,
+    `draw_start_in_bounds` hashes with
+    `std::collections::hash_map::DefaultHasher`, whose algorithm the standard
+    library does not fix across releases, so a seed gives the same start only
+    within one Rust toolchain.
+
+72. **Order-dependent winner:** `fit/nlopt_method.rs` picks the best chain with
+    `partial_cmp(..).unwrap_or(Equal)`, so whether a chain with a NaN
+    log-likelihood wins depends on chain order.
+
+73. **A chain silently left out of the draws file:** `fit/pmmh.rs` writes
+    `draws.tsv` with `if let Ok(content) = read_to_string(trace)`.
+
+74. **A failed evaluation looks like a run with no observations:**
+    `FilterStats::failed()` and `from_pfilter_result(&[], ..)` give the same
+    values.
+
+75. **Dead and two-step configuration in the runner:** `random_starts` is
+    `false` at every caller of `FitRunConfig::build`, so its branch and the ±10%
+    jitter are dead; `loglik_eval` and `gate` are left at their defaults by
+    `build` and set afterwards by one caller only.
+
+76. **Two functions named `kind_support` disagree:** `params_resolver.rs` gives
+    `[0, 1]` for a probability only; `runner.rs` also gives `[0, ∞)` for rate,
+    positive, count and duration.
+
+77. **Stale doc in a high-risk file:** `sim/src/inference/if2.rs` documents
+    `IF2Result.mle` as the parameter means of the best-log-likelihood iteration;
+    the code stores the final iteration's means.
+
+78. **Names:** `config_v2.rs` and `EstimateSpecV2` have no first version left;
+    `write_clean_eval_tsv` writes `chain_evaluations.tsv`;
+    `pgas_identity_payload_omits_n_trajectories` asserts the count is included.
+
+79. **Wildcard arms over the fit method:** `gates_on_one_chain`,
+    `refuse_inert_cli_overrides`, the step-table arm of `validate_method_keys`
+    (`config_v2.rs`); `rejection_reason` (`methods.rs`).
+
+80. **Messages:** issue numbers, phase names or history in user-facing text in
+    `config_v2.rs` (`validate_method_keys`, `validate_burnin_dt`), `methods.rs`
+    (`validate_ic_free`, `capability_hint`, `rejection_reason`, a
+    `status_note`), `dt_check.rs`, `runner.rs` (`check_holdout_files`, the
+    all-chains error) and the `chain_starts.tsv` header; tests assert several of
+    them. Two messages overclaim: "an MH chain started there cannot move" and
+    "so no chain could move".
+
+81. **Compatibility shims:** `set_aside_legacy_step_keys` strips old keys from
+    stored configs; `PfNoiseCheck::ll_mean` has a serde default for old state
+    files; `starts.rs` corrects removed spellings.
+
+82. **Duplicated logic:** the three `from_scenario` refusals appear twice in
+    `config_v2.rs`, as does the duplicate-seed check; resume-state loading and
+    the start-retry loop are near-identical in `pmmh.rs` and `pgas.rs`.
 
 ## Architectural findings in `SimError`
 
