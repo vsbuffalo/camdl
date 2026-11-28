@@ -52,6 +52,8 @@ pub struct WeightDiagnostics {
 /// Whether the weights can be relied on, and if not, why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reliability {
+    /// k̂ was estimated and is at or below the threshold. A diagnostic that
+    /// could not be computed never gives `Reliable`.
     Reliable,
     /// One reason or more; the list is never empty.
     Unreliable(Vec<WhyUnreliable>),
@@ -68,8 +70,9 @@ pub enum WhyUnreliable {
     /// five draws, its values are all equal, or the fit returned no k̂. The
     /// weights are the ratios, normalised, without smoothing.
     KhatNotEstimable,
-    /// There are fewer than 10 draws, too few for k̂ to mean anything; it is
-    /// not reported, and the weights are the ratios, normalised.
+    /// There are fewer than 10 draws, too few for k̂ to mean anything,
+    /// whatever their ratios; k̂ is not reported, and the weights are the
+    /// ratios, normalised.
     FewerThanTenDraws,
 }
 
@@ -88,12 +91,20 @@ impl ImportanceWeights {
     /// the order the chain visited them. The diagnostics follow these rules,
     /// in order:
     ///
-    /// - every log ratio equal: equal weights, `Reliable`, and no k̂, which is
-    ///   not needed;
-    /// - fewer than 10 draws: no k̂, `Unreliable(FewerThanTenDraws)`;
+    /// - fewer than 10 draws: no k̂, `Unreliable(FewerThanTenDraws)`, whatever
+    ///   the ratios, one draw included;
     /// - a tail that cannot be fitted: no k̂, `Unreliable(KhatNotEstimable)`;
     /// - k̂ above the threshold: `Unreliable(KhatAboveThreshold)`;
-    /// - otherwise `Reliable`.
+    /// - otherwise, k̂ at or below the threshold: `Reliable`.
+    ///
+    /// Ratios that happen to be equal take the same path. Equal ratios in a
+    /// sample do not show that the ratio function is constant, and from 10
+    /// draws on their tail is constant, so k̂ is not estimable: the weights are
+    /// equal and the result is `Unreliable(KhatNotEstimable)`.
+    ///
+    /// A caller that knows no parameter update took place, such as one whose
+    /// conditioning rows carry no likelihood information, does not construct
+    /// `ImportanceWeights`; it records equal weights by other means.
     ///
     /// Refused: no draws; a log ratio that is not finite, naming the first
     /// such draw (a ratio of zero, log `−∞`, has no weight a prediction can
@@ -129,11 +140,8 @@ impl ImportanceWeights {
         let kish_ess = 1.0 / weights.iter().map(|w| w * w).sum::<f64>();
         let threshold = khat_threshold(s);
 
-        let all_equal = log_ratios.iter().all(|x| *x == log_ratios[0]);
         let k = smoothed.pareto_k();
-        let (khat, reliability) = if all_equal {
-            (None, Reliability::Reliable)
-        } else if s < MIN_DRAWS_FOR_KHAT {
+        let (khat, reliability) = if s < MIN_DRAWS_FOR_KHAT {
             (None, Reliability::Unreliable(vec![WhyUnreliable::FewerThanTenDraws]))
         } else if !k.is_finite() {
             (None, Reliability::Unreliable(vec![WhyUnreliable::KhatNotEstimable]))
@@ -176,9 +184,8 @@ impl ImportanceWeights {
 impl WeightDiagnostics {
     /// The estimated shape k̂ of the generalized Pareto distribution fitted
     /// to the largest ratios (Vehtari et al. 2024, section 3). `None` where
-    /// every ratio is equal, where there are fewer than 10 draws, and where
-    /// the tail could not be fitted; [`reliability`](Self::reliability) says
-    /// which.
+    /// there are fewer than 10 draws and where the tail could not be fitted,
+    /// equal ratios included; [`reliability`](Self::reliability) says which.
     pub fn khat(&self) -> Option<f64> {
         self.khat
     }
@@ -237,16 +244,26 @@ mod tests {
         (0..n).map(|i| numerics::normal_quantile((i as f64 + 0.5) / n as f64)).collect()
     }
 
+    /// Equal realised ratios do not show that the ratio function is constant:
+    /// from 10 draws on they take the ordinary path, where a constant tail
+    /// leaves k̂ not estimable, and the weights are equal and finite.
     #[test]
-    fn equal_log_ratios_give_equal_weights_and_are_reliable() {
-        for n in [3, 50, 400] {
-            let iw = ImportanceWeights::from_log_ratios(vec![-7.5; n], &one_chain(n)).unwrap();
-            let w0 = iw.weights()[0];
-            assert!(iw.weights().iter().all(|w| *w == w0), "n = {n}: weights not equal");
-            assert!((w0 * n as f64 - 1.0).abs() < 1e-14, "n = {n}: weight {w0}");
-            let d = iw.diagnostics();
-            assert_eq!(d.khat(), None, "n = {n}");
-            assert_eq!(d.reliability(), &Reliability::Reliable, "n = {n}");
+    fn equal_log_ratios_give_equal_weights_and_no_diagnostic() {
+        for n in [10, 15, 20, 21, 25, 26, 50, 400, 1000] {
+            for value in [-7.5, 0.0, 812.25, -1.0e4] {
+                let iw = ImportanceWeights::from_log_ratios(vec![value; n], &one_chain(n)).unwrap();
+                let w0 = iw.weights()[0];
+                assert!(w0.is_finite(), "n = {n}, {value}: weight {w0}");
+                assert!(iw.weights().iter().all(|w| *w == w0), "n = {n}, {value}: not equal");
+                assert_eq!(w0, 1.0 / n as f64, "n = {n}, {value}");
+                let d = iw.diagnostics();
+                assert_eq!(d.khat(), None, "n = {n}, {value}");
+                assert_eq!(
+                    d.reliability(),
+                    &Reliability::Unreliable(vec![WhyUnreliable::KhatNotEstimable]),
+                    "n = {n}, {value}"
+                );
+            }
         }
     }
 
@@ -276,21 +293,23 @@ mod tests {
         assert_eq!(d.reliability(), &Reliability::Unreliable(vec![WhyUnreliable::KhatNotEstimable]));
     }
 
-    /// One draw is not in this test: its single ratio is a vector of equal
-    /// ratios, which the first rule answers.
+    /// Fewer than 10 draws are unreliable whatever their ratios, equal ones
+    /// and a single draw included.
     #[test]
     fn fewer_than_ten_draws_are_unreliable_with_no_khat() {
-        for n in [2, 5, 9] {
-            let iw = ImportanceWeights::from_log_ratios(spread(n), &one_chain(n)).unwrap();
-            let d = iw.diagnostics();
-            assert_eq!(d.khat(), None, "n = {n}");
-            assert_eq!(
-                d.reliability(),
-                &Reliability::Unreliable(vec![WhyUnreliable::FewerThanTenDraws]),
-                "n = {n}"
-            );
-            let sum: f64 = iw.weights().iter().sum();
-            assert!((sum - 1.0).abs() < 1e-14, "n = {n}: weights sum to {sum}");
+        for n in 1..10 {
+            for lr in [spread(n), vec![-3.0; n]] {
+                let iw = ImportanceWeights::from_log_ratios(lr.clone(), &one_chain(n)).unwrap();
+                let d = iw.diagnostics();
+                assert_eq!(d.khat(), None, "n = {n}, {lr:?}");
+                assert_eq!(
+                    d.reliability(),
+                    &Reliability::Unreliable(vec![WhyUnreliable::FewerThanTenDraws]),
+                    "n = {n}, {lr:?}"
+                );
+                let sum: f64 = iw.weights().iter().sum();
+                assert!((sum - 1.0).abs() < 1e-14, "n = {n}: weights sum to {sum}");
+            }
         }
     }
 

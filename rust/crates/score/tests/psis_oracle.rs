@@ -233,12 +233,17 @@ fn importance_weights_match_loo_on_finite_cases() {
                     c.name
                 );
             }
-            None => assert!(
-                constant || c.s < 10 || c.pareto_k.is_infinite(),
-                "{}: k̂ withheld though loo estimated {}",
-                c.name,
-                c.pareto_k
-            ),
+            None => {
+                assert!(
+                    c.s < 10 || c.pareto_k.is_infinite(),
+                    "{}: k̂ withheld though loo estimated {}",
+                    c.name,
+                    c.pareto_k
+                );
+                let why =
+                    if c.s < 10 { WhyUnreliable::FewerThanTenDraws } else { WhyUnreliable::KhatNotEstimable };
+                assert_eq!(d.reliability(), &Reliability::Unreliable(vec![why]), "{}", c.name);
+            }
         }
         n += 1;
     }
