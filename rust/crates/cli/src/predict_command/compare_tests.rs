@@ -381,3 +381,58 @@ fn an_outcome_file_that_answers_nothing_is_refused() {
     assert!(err.contains("the outcome files give no one_step row past the rows its prediction conditioned on")
         && err.contains("--in-sample"), "{err}");
 }
+
+/// A one-step comparison of a model whose recovery rate cannot be evaluated
+/// at one state, so some particles fail, against the fixture's model:
+/// compare differences the joint log scores, so the failing model's elpd is
+/// the sum of its score's joint `log_score`, and it reports for each model
+/// how many compared rows had a failure and the smallest surviving mass.
+#[test]
+fn compare_differences_the_joint_score_and_reports_the_rows_with_failures() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let model = std::fs::read_to_string(cwd.path().join("model.camdl")).unwrap();
+    let plain = model
+        .replace("recovery  : I --> R  @ gamma * I", "recovery  : I --> R  @ gamma * I * (R - 12 'count) / (R - 12 'count)");
+    assert!(plain.contains("(R - 12 'count)"), "the fixture model moved");
+    std::fs::write(cwd.path().join("plain.camdl"), plain).unwrap();
+    let data = ["--data", "daily_cases=daily_cases.tsv"];
+    for (file, label) in [("plain.camdl", "plain"), ("model.camdl", "base")] {
+        ok(
+            &predict_in(cwd.path(), &root, &[
+                &["predict", file, "--params", "point.toml"][..], &data,
+                &["--condition", "filter", "--n-draws", "1", "--particles", "200", "--seed", "7", "--label", label],
+            ]
+            .concat()),
+            "predict",
+        );
+    }
+    let line = [&["compare", "@plain", "@base"][..], &data, &["--replicates", "1"]].concat();
+    let out = run(cwd.path(), &root, &[&line[..], &["--format", "json"]].concat());
+    ok(&out, "compare");
+    let rows = compared(&out);
+    let plain_score = score_folders(&root)
+        .into_iter()
+        .find(|s| std::fs::read_to_string(s.join("score.json")).unwrap().contains("\"rows_with_failure\": 3"))
+        .expect("the failing model's score");
+    let scored = tsv_rows(&std::fs::read_to_string(plain_score.join("scored_rows.tsv")).unwrap());
+    let failed: Vec<f64> =
+        scored.iter().map(|r| r["surviving_mass"].parse::<f64>().unwrap()).filter(|s| *s < 1.0).collect();
+    assert_eq!(failed.len(), 3, "the fixture's failing rows");
+    let (_, joint) = joint_sum(&plain_score, "unknown");
+    let elpd = rows["@plain"]["elpd"].as_f64().unwrap();
+    assert!((elpd - joint).abs() <= 1e-9 * joint.abs(), "elpd {elpd} vs the joint log scores' sum {joint}");
+    let given: f64 = scored.iter().map(|r| r["log_score_given_survival"].parse::<f64>().unwrap()).sum();
+    assert!(given > elpd + 0.1, "the score given survival is not what compare differences: {given} vs {elpd}");
+    assert_eq!(rows["@plain"]["rows_with_failure"], 3);
+    assert_eq!(rows["@plain"]["min_surviving_mass"].as_f64(), Some(failed.iter().copied().fold(1.0, f64::min)));
+    assert_eq!(rows["@base"]["rows_with_failure"], 0);
+    let table = run(cwd.path(), &root, &line);
+    let text = String::from_utf8_lossy(&table.stdout);
+    assert!(
+        text.contains("'@plain': 3 of 63 compared rows had particles whose simulation step failed"),
+        "{text}"
+    );
+    assert_eq!(text.matches("compared rows had particles whose simulation step failed").count(), 1, "{text}");
+}

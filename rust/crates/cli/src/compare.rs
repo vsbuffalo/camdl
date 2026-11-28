@@ -190,6 +190,21 @@ struct ScoreFacts {
     /// row's joint step scores are not defined there, and only a table of
     /// one stream (`--streams`) compares it.
     no_joint: Option<f64>,
+    /// How many of the row's compared rows had a particle fail, read off a
+    /// stored score's `surviving_mass`; `None` for a `prequential.json`,
+    /// which does not record it.
+    failures: Option<RowFailures>,
+}
+
+/// The compared rows of one model at which some particle's simulation step
+/// failed: their number, the number of compared rows, and the smallest
+/// surviving mass among them. The log scores compare differences are the
+/// joint ones, of the outcome and of no failure together.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct RowFailures {
+    rows: usize,
+    of: usize,
+    min_surviving_mass: Option<f64>,
 }
 
 impl ScoreFacts {
@@ -214,6 +229,7 @@ impl ScoreFacts {
             realised: false,
             stored: false,
             no_joint: None,
+            failures: None,
         }
     }
 }
@@ -2981,6 +2997,19 @@ fn warning_lines(rows: &[Row], base_idx: usize, checks: &Preflight, accuracy: &[
             .map(|(name, why)| format!("'{name}' ({why})")).collect();
         lines.push(format!("ⓘ CRPS and PIT calibration not available for {}.", named.join(", ")));
     }
+    // The rows at which particles failed: the log scores differenced are the
+    // joint ones, which count the failure against the model.
+    for r in rows {
+        if let Some(RowFailures { rows: k, of, min_surviving_mass: Some(m) }) = r.facts.failures {
+            lines.push(format!(
+                "⚠ '{}': {k} of {of} compared rows had particles whose simulation step failed (smallest surviving \
+                 mass {}). Their log scores are the joint ones, the density of the outcome and of no computational \
+                 failure together, which is what compare differences.",
+                r.name,
+                crate::quantile::fmt_value(m)
+            ));
+        }
+    }
     // Propagate trace-level warnings.
     for r in rows {
         for w in &r.trace.warnings {
@@ -3285,6 +3314,10 @@ fn json_document(rows: &[Row], base_idx: usize, metrics: &[String], checks: &Pre
             entry["lead"] = json!(r.facts.lead);
             entry["reach"] = json!(r.facts.reach);
             entry["covariates_realised"] = json!(r.facts.realised);
+            if let Some(f) = r.facts.failures {
+                entry["rows_with_failure"] = json!(f.rows);
+                entry["min_surviving_mass"] = json!(f.min_surviving_mass);
+            }
             // Whether the evidence label was checked against filter noise:
             // both rows of the pair carry an MC SE (`--replicates` ≥ 2).
             entry["filter_noise_measured"] = match i == base_idx {

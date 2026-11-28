@@ -53,7 +53,7 @@ use crate::fit::prediction_request::{Engine, RequestFlags, ResolvedPredict};
 use crate::fit::stream_bindings::StreamBindings;
 use crate::fit_store::{OpenedFit, ParameterSourceRecord, Prediction, Score};
 
-use super::{DataIdentity, Loaded, RecordedData, RowStreams, ScoreFacts};
+use super::{DataIdentity, Loaded, RecordedData, RowFailures, RowStreams, ScoreFacts};
 
 /// The label `score.json` gives a forecast read under a `realised` covariate
 /// statement.
@@ -330,11 +330,21 @@ pub(super) fn load(
         out.say(format_args!("compare: '{text}': {note}"));
     }
     let mut loaded = Vec::with_capacity(first.len());
-    for (k, g) in first.into_iter().enumerate() {
+    for (k, mut g) in first.into_iter().enumerate() {
         let mut traces = vec![g.trace.clone()];
         for gs in &replicate_groups {
             let o = gs.get(k).ok_or("internal error: the replicate scores of one prediction hold different leads")?;
             traces.push(o.trace.clone());
+            // A row counts as failed when it failed in any replicate.
+            g.failed.extend(o.failed.iter().cloned());
+            g.min_surviving_mass = match (g.min_surviving_mass, o.min_surviving_mass) {
+                (Some(a), Some(b)) => Some(a.min(b)),
+                (a, b) => a.or(b),
+            };
+        }
+        if let Some(f) = g.facts.failures.as_mut() {
+            f.rows = g.failed.len();
+            f.min_surviving_mass = g.min_surviving_mass;
         }
         let totals = score::combine::ReplicateTotals::of(&traces);
         let mut trace = if replicated { combine_replicates(&traces)? } else { g.trace };
@@ -949,6 +959,10 @@ struct Group {
     trace: PrequentialTrace,
     facts: ScoreFacts,
     notes: Vec<String>,
+    /// The compared rows at which some particle failed, as `(stream,
+    /// t_stop)`, and the smallest surviving mass among them.
+    failed: std::collections::BTreeSet<(String, String)>,
+    min_surviving_mass: Option<f64>,
 }
 
 /// The groups of `s` that compare reads under `req`, in lead order.
@@ -1119,6 +1133,19 @@ fn groups_of(
         let mine: Vec<&Line> = rows.iter().filter(of_lead).copied().collect();
         let my_joints: Vec<&Line> = joints.iter().filter(of_lead).copied().collect();
         let (steps, no_joint) = steps_of(&mine, &my_joints)?;
+        let mut failed = std::collections::BTreeSet::new();
+        let mut min_surviving_mass: Option<f64> = None;
+        for r in &mine {
+            let s = match r.get("surviving_mass").map(String::as_str) {
+                None | Some("") => continue,
+                Some(v) => v.parse::<f64>().map_err(|e| format!("the score's `surviving_mass` = {v:?}: {e}"))?,
+            };
+            if s < 1.0 {
+                failed.insert((r["stream"].clone(), r["t_stop"].clone()));
+                min_surviving_mass = Some(min_surviving_mass.map_or(s, |m| m.min(s)));
+            }
+        }
+        let n_rows = mine.len();
         let mut trace = PrequentialTrace {
             schema_version: score::trace::SCHEMA_RECORDING_HELD_FORCINGS,
             t0: 0,
@@ -1150,8 +1177,11 @@ fn groups_of(
                 realised,
                 stored: true,
                 no_joint,
+                failures: Some(RowFailures { rows: failed.len(), of: n_rows, min_surviving_mass }),
             },
             notes: notes.clone(),
+            failed,
+            min_surviving_mass,
         });
     }
     Ok(groups)
