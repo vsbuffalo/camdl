@@ -663,8 +663,12 @@ pub struct BandRow {
     pub role: RowRole,
     /// `(dim, level)` pairs, aligned to the stream's `index_dims`.
     pub stratum: Vec<(String, String)>,
-    /// Quantile values, aligned to [`QUANTILE_LEVELS`].
+    /// Quantile values, aligned to [`QUANTILE_LEVELS`], of the row's
+    /// predictive mixture conditional on survival.
     pub quantiles: Vec<f64>,
+    /// How much of the row's mixture survived to it: the surviving mass and
+    /// the particles (or trajectories) behind it.
+    pub survival: crate::fit::mixture::Survival,
     /// R̂ / bulk-ESS of *this cell's* **latent expected value** across chains —
     /// "do the chains agree about the expected trajectory here?" (gh#794). The
     /// diagnostic to act on: it is the one an overdispersed observation model
@@ -777,7 +781,7 @@ pub fn render_predictive_tsv_sections(
     }
     out.push_str(
         "\tcondition\torigin\tlead\ttreatment\trole\tquantity\tfit_rhat_max\tfit_ess_min\
-         \trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws",
+         \trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tsurviving_mass\tn_particles\tn_live",
     );
     for (_, label) in QUANTILE_LEVELS {
         out.push('\t');
@@ -839,6 +843,12 @@ pub fn render_predictive_tsv_sections(
             out.push_str(&RowConvergence::ess_cell(row.pred_conv.as_ref()));
             out.push('\t');
             out.push_str(&n);
+            out.push('\t');
+            out.push_str(&fmt_value(row.survival.surviving_mass));
+            out.push('\t');
+            out.push_str(&row.survival.n_particles.to_string());
+            out.push('\t');
+            out.push_str(&row.survival.n_live.to_string());
             for q in &row.quantiles {
                 out.push('\t');
                 out.push_str(&fmt_value(*q));
@@ -4390,7 +4400,7 @@ fn run_predict(
             "diagnostics": [
                 "fit_rhat_max", "fit_ess_min",
                 "rhat_mean", "ess_mean", "rhat_pred", "ess_pred",
-                "n_draws",
+                "n_draws", "surviving_mass", "n_particles", "n_live",
             ],
             // What each row was predicted from: columns that follow from the
             // coordinates and are no key of their own.
@@ -4945,6 +4955,7 @@ fn assemble_predictive(
                         quantiles: band(&chain_draws).map_err(|e| {
                             format!("stream '{source}' at t={t}, chain {}: {e}", ChainIndex(chain))
                         })?,
+                        survival: crate::fit::mixture::Mixture::complete(chain_draws.len(), 1).survival(),
                         mean_conv: None,
                         pred_conv: None,
                     });
@@ -5002,6 +5013,9 @@ fn band_row(
         role,
         stratum,
         quantiles,
+        // One trajectory per draw: a failure of a draw's simulation refuses
+        // the free-forward tail, so none is missing here.
+        survival: crate::fit::mixture::Mixture::complete(draws.predictive.len(), 1).survival(),
         mean_conv: row_convergence(draws.mean, chains),
         pred_conv: row_convergence(draws.predictive, chains),
     })
@@ -5018,7 +5032,7 @@ fn band_row(
 pub(crate) const DEFAULT_PREDICT_DRAWS: usize = 200;
 
 /// The `schema` tag of `predictive.json`.
-pub(crate) const PREDICTIVE_SCHEMA: &str = "camdl.predictive/v9";
+pub(crate) const PREDICTIVE_SCHEMA: &str = "camdl.predictive/v10";
 
 /// Every input that changes what `camdl predict` writes, beyond the run it
 /// reads, resolved to the values the predict used. Together with the run and
@@ -5900,9 +5914,9 @@ fn one_step_bands(
                          where none of its {} rows ends, so the row's role cannot be read; \
                          please report this with the stream name and the time",
                         stream_names[si], row_ends[stream_names[si].as_str()].len()))?;
-                let quantiles = pool
-                    .mixture(ti)
-                    .and_then(|m| m.sample(&cell))
+                let mixture = pool.mixture(ti).map_err(|e| format!("stream '{source}' (one_step) at t={t}: {e}"))?;
+                let quantiles = mixture
+                    .sample(&cell)
                     .and_then(|p| p.band())
                     .map_err(|e| format!("stream '{source}' (one_step) at t={t}: {e}"))?;
                 let role = training_rows.role(&stream_names[si], position);
@@ -5920,6 +5934,7 @@ fn one_step_bands(
                     role,
                     stratum: stratum.clone(),
                     quantiles,
+                    survival: mixture.survival(),
                     mean_conv: None,
                     pred_conv: None,
                 });
@@ -5934,17 +5949,16 @@ fn one_step_bands(
                     if cc.is_empty() {
                         continue;
                     }
+                    let at = |e: String| format!("stream '{source}' (one_step) at t={t}, chain {}: {e}", ChainIndex(c));
+                    let mixture = pool.chain_mixture(c, ti).map_err(at)?;
                     per_chain.entry(c).or_default().push(BandRow {
                         time: t,
                         end: t,
                         predicted_from: from_stop[ti].clone(),
                         role,
                         stratum: stratum.clone(),
-                        quantiles: pool
-                            .chain_mixture(c, ti)
-                            .and_then(|m| m.sample(cc))
-                            .and_then(|p| p.band())
-                            .map_err(|e| format!("stream '{source}' (one_step) at t={t}, chain {}: {e}", ChainIndex(c)))?,
+                        quantiles: mixture.sample(cc).and_then(|p| p.band()).map_err(at)?,
+                        survival: mixture.survival(),
                         mean_conv: None,
                         pred_conv: None,
                     });
@@ -7022,7 +7036,8 @@ mod tests {
     /// A band row with no per-row convergence — the layout tests assert the
     /// column POSITIONS, and an unassessed row renders those four cells empty.
     fn bare_row(time: f64, stratum: Vec<(String, String)>, quantiles: Vec<f64>) -> BandRow {
-        BandRow { time, end: time, predicted_from: from_day_0(), role: RowRole::Trained, stratum, quantiles, mean_conv: None, pred_conv: None }
+        let survival = crate::fit::mixture::Mixture::complete(40, 1).survival();
+        BandRow { time, end: time, predicted_from: from_day_0(), role: RowRole::Trained, stratum, quantiles, survival, mean_conv: None, pred_conv: None }
     }
 
     /// A free-forward row's record: issued from day 0 by a posterior.
@@ -7425,6 +7440,7 @@ mod tests {
             role: RowRole::Trained,
             stratum: vec![],
             quantiles: pooled.quantiles.clone(),
+            survival: pooled.survival,
             mean_conv: None,
             pred_conv: None,
         };
@@ -7487,11 +7503,11 @@ mod tests {
         let lines: Vec<&str> = tsv.trim_end().lines().collect();
         assert_eq!(lines[0],
             "scenario\ttime\tpatch\tcondition\torigin\tlead\ttreatment\trole\tquantity\tfit_rhat_max\tfit_ess_min\
-             \trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tq05\tq25\tq50\tq75\tq95");
+             \trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tsurviving_mass\tn_particles\tn_live\tq05\tq25\tq50\tq75\tq95");
         assert_eq!(lines[1],
-            "fitted\t7\tBo\tnone\t0\t7\tposterior\ttrained\tobservation\t1.0100\t420\t\t\t\t\t40\t0\t1\t3\t6\t12");
+            "fitted\t7\tBo\tnone\t0\t7\tposterior\ttrained\tobservation\t1.0100\t420\t\t\t\t\t40\t1\t40\t40\t0\t1\t3\t6\t12");
         assert_eq!(lines[2],
-            "fitted\t7\tBombali\tnone\t0\t7\tposterior\ttrained\tobservation\t1.0100\t420\t\t\t\t\t40\t0\t0\t1\t3\t7");
+            "fitted\t7\tBombali\tnone\t0\t7\tposterior\ttrained\tobservation\t1.0100\t420\t\t\t\t\t40\t1\t40\t40\t0\t0\t1\t3\t7");
         assert_eq!(lines.len(), 3, "header + one row per (time, stratum)");
     }
 
@@ -7522,8 +7538,8 @@ mod tests {
         // values; n_draws is still carried. Scenario leads.
         assert_eq!(lines[0],
             "scenario\ttime\tcondition\torigin\tlead\ttreatment\trole\tquantity\tfit_rhat_max\tfit_ess_min\
-             \trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tq05\tq25\tq50\tq75\tq95");
-        assert_eq!(lines[1], "fitted\t1\tnone\t0\t1\tposterior\ttrained\tobservation\t\t\t\t\t\t\t12\t1\t2\t3\t4\t5");
+             \trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tsurviving_mass\tn_particles\tn_live\tq05\tq25\tq50\tq75\tq95");
+        assert_eq!(lines[1], "fitted\t1\tnone\t0\t1\tposterior\ttrained\tobservation\t\t\t\t\t\t\t12\t1\t40\t40\t1\t2\t3\t4\t5");
     }
 
     #[test]
@@ -7575,16 +7591,16 @@ mod tests {
         assert_eq!(
             lines[0],
             "scenario\tsweep:k\ttime\tcondition\torigin\tlead\ttreatment\trole\tquantity\tfit_rhat_max\tfit_ess_min\
-             \trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tq05\tq25\tq50\tq75\tq95",
+             \trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tsurviving_mass\tn_particles\tn_live\tq05\tq25\tq50\tq75\tq95",
             "sweep:k column follows scenario"
         );
         assert_eq!(lines[1],
-            "fitted\t8\t7\tnone\t0\t7\tposterior\ttrained\tobservation\t1.0000\t100\t\t\t\t\t10\t1\t2\t3\t4\t5");
+            "fitted\t8\t7\tnone\t0\t7\tposterior\ttrained\tobservation\t1.0000\t100\t\t\t\t\t10\t1\t40\t40\t1\t2\t3\t4\t5");
         assert_eq!(lines[2],
-            "fitted\t12\t7\tnone\t0\t7\tposterior\ttrained\tobservation\t1.0000\t100\t\t\t\t\t10\t1\t2\t3\t4\t5");
+            "fitted\t12\t7\tnone\t0\t7\tposterior\ttrained\tobservation\t1.0000\t100\t\t\t\t\t10\t1\t40\t40\t1\t2\t3\t4\t5");
         // One-step row: the sweep:k cell is blank (empty), not a fabricated value.
         assert_eq!(lines[3],
-            "fitted\t\t7\tfilter\t0\t7\tposterior\ttrained\tobservation\t1.0000\t100\t\t\t\t\t10\t1\t2\t3\t4\t5");
+            "fitted\t\t7\tfilter\t0\t7\tposterior\ttrained\tobservation\t1.0000\t100\t\t\t\t\t10\t1\t40\t40\t1\t2\t3\t4\t5");
     }
 
     #[test]

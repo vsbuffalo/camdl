@@ -33,6 +33,7 @@ use crate::fit::observed_rows::ObservedRow;
 use crate::fit::predict::RowRole;
 use crate::fit::predicted_from::PredictedFrom;
 use crate::fit::prediction_request::Conditioning;
+use crate::fit::mixture::{LogScores, Survival};
 use crate::fit::scoring::{CellKind, JointKind, OutcomeBinding, RowScore, ScoreMode, ScoreRules, Scored, TargetJoint};
 use crate::result_files::fit::ScoreFile;
 use crate::result_files::ResultFile;
@@ -43,7 +44,7 @@ use crate::quantile::{fmt_time, fmt_value};
 const INTERVALS: (f64, f64) = (0.5, 0.9);
 
 /// The `schema` tag of `score.json`.
-pub(crate) const SCORE_SCHEMA: &str = "camdl.score/v4";
+pub(crate) const SCORE_SCHEMA: &str = "camdl.score/v5";
 
 /// `camdl score PREDICTION`.
 pub(crate) fn cmd_score(inv: crate::args::ScoreInvocation) {
@@ -597,7 +598,11 @@ struct CoreLine<'a> {
     stop: f64,
     role: RowRole,
     observed: Option<f64>,
+    /// The joint log score, of the outcome and of no failure together.
     log_score: f64,
+    /// The log score given that the row's particles survived.
+    log_score_given_survival: f64,
+    survival: Survival,
     /// The sample rules, when some draw's state reached the row alive.
     rules: Option<RowScore>,
     /// No draw reached the row: it is counted in its summary's `n_unscored`
@@ -637,6 +642,8 @@ struct JointLine<'a> {
     streams: &'a [String],
     kind: &'a JointKind,
     log_score: f64,
+    log_score_given_survival: f64,
+    survival: Survival,
     unscored: bool,
 }
 
@@ -657,16 +664,23 @@ struct Sums {
     crps: f64,
     wis: f64,
     inside: (usize, usize),
+    /// Rows among `n` at which some particle failed, and the smallest
+    /// surviving mass of any row among `n`.
+    n_with_failure: usize,
+    min_surviving_mass: Option<f64>,
 }
 
 impl Sums {
-    fn add(&mut self, log_score: f64, rules: Option<&RowScore>, unscored: bool) {
+    fn add(&mut self, log_score: f64, survival: &Survival, rules: Option<&RowScore>, unscored: bool) {
         if unscored {
             self.n_unscored += 1;
             return;
         }
         self.n += 1;
         self.log_score += log_score;
+        self.n_with_failure += usize::from(survival.failed());
+        let s = survival.surviving_mass;
+        self.min_surviving_mass = Some(self.min_surviving_mass.map_or(s, |m| m.min(s)));
         if let Some(r) = rules {
             self.n_rules += 1;
             self.crps += r.crps;
@@ -680,6 +694,11 @@ impl Sums {
     fn log_score_cells(&self) -> [String; 4] {
         let some = |x: f64| if self.n > 0 { num(x) } else { String::new() };
         [self.n.to_string(), self.n_unscored.to_string(), some(self.log_score), some(self.log_score / self.n as f64)]
+    }
+
+    /// `n_rows_with_failure` and `min_surviving_mass`.
+    fn survival_cells(&self) -> [String; 2] {
+        [self.n_with_failure.to_string(), self.min_surviving_mass.map(num).unwrap_or_default()]
     }
 
     /// `crps_mean`, `wis_mean`, `coverage_50` and `coverage_90`.
@@ -808,8 +827,9 @@ impl Columns<'_> {
         h.extend(self.period_header());
         h.extend(
             [
-                "role", "parameters", "quantity", "mean", "q05", "q25", "q50", "q75", "q95", "observed", "log_score", "crps", "wis",
-                "wis_dispersion", "wis_over", "wis_under", "pit", "in_50", "in_90",
+                "role", "parameters", "quantity", "mean", "q05", "q25", "q50", "q75", "q95", "observed", "log_score",
+                "log_score_given_survival", "crps", "wis", "wis_dispersion", "wis_over", "wis_under", "pit", "in_50", "in_90",
+                "surviving_mass", "n_particles", "n_live",
             ]
             .map(String::from),
         );
@@ -828,6 +848,7 @@ impl Columns<'_> {
                 row.extend(s.quantiles.iter().map(|q| fmt_value(*q)));
                 row.push(fmt_value(l.observed.unwrap_or(f64::NAN)));
                 row.push(num(l.log_score));
+                row.push(num(l.log_score_given_survival));
                 row.push(num(s.crps));
                 row.push(num(s.wis.wis));
                 row.push(num(s.wis.dispersion));
@@ -841,11 +862,18 @@ impl Columns<'_> {
                 row.extend(vec![String::new(); 7]);
                 row.push(l.observed.map(fmt_value).unwrap_or_default());
                 row.push(num(l.log_score));
+                row.push(num(l.log_score_given_survival));
                 row.extend(vec![String::new(); 8]);
             }
         }
+        row.extend(survival_cells(&l.survival));
         row
     }
+}
+
+/// `surviving_mass`, `n_particles` and `n_live` of a row.
+fn survival_cells(s: &Survival) -> [String; 3] {
+    [num(s.surviving_mass), s.n_particles.to_string(), s.n_live.to_string()]
 }
 
 fn tsv(header: &[String], rows: &[Vec<String>]) -> String {
@@ -867,12 +895,12 @@ fn lines_of<'a>(scored: &'a Scored, rules: &ScoreRules, forecast: bool) -> Resul
         // One uniform per row, scored or not, so a row's PIT draw does not
         // depend on whether another row was reached.
         let v = pit_rng.uniform();
-        let (log_score, s) = match (c.log_liks.is_empty(), c.samples.is_empty()) {
-            (true, _) => (f64::NAN, None),
-            (false, true) => (c.mixture.log_scores(&c.log_liks)?.joint, None),
+        let (log, s) = match (c.log_liks.is_empty(), c.samples.is_empty()) {
+            (true, _) => (LogScores { joint: f64::NAN, given_survival: f64::NAN }, None),
+            (false, true) => (c.mixture.log_scores(&c.log_liks)?, None),
             (false, false) => {
                 let s = crate::fit::scoring::score_cell(c, rules, v)?;
-                (s.log_score, Some(s))
+                (s.log, Some(s))
             }
         };
         let core = CoreLine {
@@ -885,7 +913,9 @@ fn lines_of<'a>(scored: &'a Scored, rules: &ScoreRules, forecast: bool) -> Resul
             stop: c.stop,
             role: c.role,
             observed: Some(c.observed),
-            log_score,
+            log_score: log.joint,
+            log_score_given_survival: log.given_survival,
+            survival: c.mixture.survival(),
             rules: s,
             unscored: c.log_liks.is_empty(),
         };
@@ -911,13 +941,12 @@ fn lines_of<'a>(scored: &'a Scored, rules: &ScoreRules, forecast: bool) -> Resul
         if matches!(j.kind, JointKind::Target { .. }) != forecast {
             return Err(format!("internal error: a {} joint row in the score of another kind", j.kind.mode().as_str()));
         }
-        let log_score = match j.log_liks.is_empty() {
-            true => f64::NAN,
+        let log = match j.log_liks.is_empty() {
+            true => LogScores { joint: f64::NAN, given_survival: f64::NAN },
             false => j
                 .mixture
                 .log_scores(&j.log_liks)
-                .map_err(|e| format!("the joint log score at t = {}: {e}", fmt_time(j.stop)))?
-                .joint,
+                .map_err(|e| format!("the joint log score at t = {}: {e}", fmt_time(j.stop)))?,
         };
         joints.push(JointLine {
             scenario: &j.scenario,
@@ -927,11 +956,20 @@ fn lines_of<'a>(scored: &'a Scored, rules: &ScoreRules, forecast: bool) -> Resul
             role: j.role,
             streams: &j.streams,
             kind: &j.kind,
-            log_score,
+            log_score: log.joint,
+            log_score_given_survival: log.given_survival,
+            survival: j.mixture.survival(),
             unscored: j.log_liks.is_empty(),
         });
     }
     Ok((lines, joints))
+}
+
+/// The cells a joint row ends with: its two log scores and its survival.
+fn joint_score_cells(j: &JointLine) -> Vec<String> {
+    let mut row = vec![num(j.log_score), num(j.log_score_given_survival)];
+    row.extend(survival_cells(&j.survival));
+    row
 }
 
 fn render(
@@ -966,8 +1004,11 @@ fn render(
         }
     }
     let cols = Columns { sweep_names, dims, calendar };
-    let score_header = ["n", "n_unscored", "log_score_sum", "log_score_mean", "crps_mean", "wis_mean", "coverage_50", "coverage_90"];
-    let joint_score_header = ["n", "n_unscored", "log_score_sum", "log_score_mean"];
+    let score_header = [
+        "n", "n_unscored", "log_score_sum", "log_score_mean", "crps_mean", "wis_mean", "coverage_50", "coverage_90",
+        "n_rows_with_failure", "min_surviving_mass",
+    ];
+    let joint_score_header = ["n", "n_unscored", "log_score_sum", "log_score_mean", "n_rows_with_failure", "min_surviving_mass"];
     let mut scored_rows: Vec<Vec<String>> = Vec::new();
     let mut groups = Grouped::default();
     let mut joint_rows: Vec<Vec<String>> = Vec::new();
@@ -977,7 +1018,7 @@ fn render(
             for l in v {
                 let mut key = cols.stream_cells(&l.core);
                 key.extend([l.condition.as_str().to_string(), l.core.role.as_str().to_string()]);
-                groups.entry(key).add(l.core.log_score, l.core.rules.as_ref(), l.core.unscored);
+                groups.entry(key).add(l.core.log_score, &l.core.survival, l.core.rules.as_ref(), l.core.unscored);
                 if l.core.unscored {
                     continue;
                 }
@@ -990,7 +1031,7 @@ fn render(
                 let JointKind::DataRow { predicted_from } = j.kind else { unreachable!("checked by lines_of") };
                 let mut key = cols.arm_cells(j.scenario, j.sweep);
                 key.push(j.role.as_str().into());
-                joint_groups.entry(key).add(j.log_score, None, j.unscored);
+                joint_groups.entry(key).add(j.log_score, &j.survival, None, j.unscored);
                 if j.unscored {
                     continue;
                 }
@@ -998,7 +1039,7 @@ fn render(
                 row.extend(cols.period_cells(j.start, j.stop));
                 row.extend([j.role.as_str().to_string(), j.streams.join(",")]);
                 row.extend(cols.predicted_from_cells(predicted_from, j.stop));
-                row.push(num(j.log_score));
+                row.extend(joint_score_cells(j));
                 joint_rows.push(row);
             }
             (
@@ -1011,7 +1052,7 @@ fn render(
                 let lead = fmt_time(l.predicted_from.lead(l.core.stop));
                 let mut key = cols.stream_cells(&l.core);
                 key.extend([l.core.role.as_str().to_string(), lead.clone()]);
-                groups.entry(key).add(l.core.log_score, l.core.rules.as_ref(), l.core.unscored);
+                groups.entry(key).add(l.core.log_score, &l.core.survival, l.core.rules.as_ref(), l.core.unscored);
                 if l.core.unscored {
                     continue;
                 }
@@ -1028,13 +1069,14 @@ fn render(
                 };
                 let mut key = cols.arm_cells(j.scenario, j.sweep);
                 key.extend([j.role.as_str().to_string(), lead.clone()]);
-                joint_groups.entry(key).add(j.log_score, None, j.unscored);
+                joint_groups.entry(key).add(j.log_score, &j.survival, None, j.unscored);
                 if j.unscored {
                     continue;
                 }
                 let mut row = cols.arm_cells(j.scenario, j.sweep);
                 row.extend(cols.period_cells(j.start, j.stop));
-                row.extend([j.role.as_str().to_string(), j.streams.join(","), fmt_time(origin), lead, num(j.log_score)]);
+                row.extend([j.role.as_str().to_string(), j.streams.join(","), fmt_time(origin), lead]);
+                row.extend(joint_score_cells(j));
                 joint_rows.push(row);
             }
             (
@@ -1058,7 +1100,7 @@ fn render(
             joint_header.extend(["origin", "lead"].map(String::from));
         }
     }
-    joint_header.push("log_score".into());
+    joint_header.extend(["log_score", "log_score_given_survival", "surviving_mass", "n_particles", "n_live"].map(String::from));
     let mut summary_header = cols.stream_header();
     summary_header.extend(summary_key.map(String::from));
     summary_header.extend(score_header.map(String::from));
@@ -1067,7 +1109,7 @@ fn render(
         .iter()
         .map(|key| {
             let s = &groups.sums[key];
-            key.iter().cloned().chain(s.log_score_cells()).chain(s.rule_cells()).collect()
+            key.iter().cloned().chain(s.log_score_cells()).chain(s.rule_cells()).chain(s.survival_cells()).collect()
         })
         .collect();
     let mut joint_summary_header = cols.arm_header();
@@ -1079,7 +1121,10 @@ fn render(
     let joint_summary_rows: Vec<Vec<String>> = joint_groups
         .order
         .iter()
-        .map(|key| key.iter().cloned().chain(joint_groups.sums[key].log_score_cells()).collect())
+        .map(|key| {
+            let s = &joint_groups.sums[key];
+            key.iter().cloned().chain(s.log_score_cells()).chain(s.survival_cells()).collect()
+        })
         .collect();
 
     let held_out = cores.iter().any(|l| l.role == RowRole::HeldOut);

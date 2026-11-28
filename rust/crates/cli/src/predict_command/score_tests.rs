@@ -820,12 +820,20 @@ fn the_two_layouts_share_a_core_and_carry_their_own_columns() {
     }
     let core = |folder: &Path, file: &str| -> Vec<String> {
         let h = header_of(folder, file);
-        let end = h.iter().position(|c| c == "in_90").expect("the core ends at in_90") + 1;
+        let end = h.iter().position(|c| c == "n_live").expect("the core ends at n_live") + 1;
         h[..end].to_vec()
     };
     assert_eq!(core(&rows, "scored_rows.tsv"), core(&targets, "scored_targets.tsv"), "one shared core");
+    // No particle dies after a forecast's origin, so every target's mixture
+    // is whole: 2 draws of 20 particles.
+    for file in ["scored_targets.tsv", "joint_targets.tsv"] {
+        for r in tsv_rows(&read(&targets, file)) {
+            assert_eq!((r["surviving_mass"].as_str(), r["n_particles"].as_str(), r["n_live"].as_str()), ("1", "40", "40"), "{file}: {r:?}");
+            assert_eq!(r["log_score"], r["log_score_given_survival"], "{file}: {r:?}");
+        }
+    }
     let manifest: serde_json::Value = serde_json::from_str(&read(&targets, "score.json")).unwrap();
-    assert_eq!(manifest["schema"], "camdl.score/v4");
+    assert_eq!(manifest["schema"], "camdl.score/v5");
     assert!(manifest["modes"]["forecast"].is_object(), "score.json records the mode: {manifest:#}");
 }
 
@@ -1058,7 +1066,10 @@ fn a_one_step_log_score_is_the_joint_density_of_the_outcome_and_survival() {
 /// record says which particles it held dead: the band of a one-step row and
 /// its score read the live particles alone. Each row's joint log score is
 /// `pfilter`'s at the same particles and seed, row by row in its
-/// prequential trace, and the scores sum to its log-likelihood.
+/// prequential trace, and the scores sum to its log-likelihood. Each row
+/// reports its surviving mass, the share of the particles alive, and its
+/// log score given survival, which exceeds the joint one by −ln s; the band
+/// reports the same, and the summary counts the rows with a failure.
 #[test]
 fn a_dead_particle_at_density_zero_is_no_state_of_a_one_step_row() {
     let fresh = tempfile::tempdir().unwrap();
@@ -1105,6 +1116,28 @@ fn a_dead_particle_at_density_zero_is_no_state_of_a_one_step_row() {
     let pf = folders(&root).into_iter().find(|(_, id, _)| id["kind"] == "pfilter").expect("a stored pfilter run").0;
     let loglik: f64 = toml::from_str::<toml::Table>(&read(&pf, "loglik.toml")).unwrap()["loglik"].as_float().unwrap();
     assert!((per_row - loglik).abs() <= 1e-9 * loglik.abs(), "per-row sum {per_row} vs pfilter {loglik}");
+    let num = |r: &BTreeMap<String, String>, c: &str| -> f64 { r[c].parse().unwrap_or_else(|_| panic!("{c}: {r:?}")) };
+    let mut failed = Vec::new();
+    for (b, s) in bands.iter().zip(&scored) {
+        let mass = num(s, "surviving_mass");
+        let (joint, given) = (num(s, "log_score"), num(s, "log_score_given_survival"));
+        assert!((given - joint + mass.ln()).abs() <= 1e-12 * joint.abs().max(1.0), "{s:?}");
+        assert_eq!(s["n_particles"], "200");
+        assert!((mass - num(s, "n_live") / 200.0).abs() <= 1e-15, "one draw: s is the share alive: {s:?}");
+        for c in ["surviving_mass", "n_particles", "n_live"] {
+            assert_eq!(b[c], s[c], "the band's {c} at {}", s["t_stop"]);
+        }
+        if mass < 1.0 {
+            failed.push(mass);
+        } else {
+            assert_eq!((s["surviving_mass"].as_str(), s["n_live"].as_str()), ("1", "200"));
+        }
+    }
+    assert!(!failed.is_empty(), "some row had a failure");
+    let summary = tsv_rows(&read(&folder, "summary_rows.tsv"));
+    assert_eq!(summary.len(), 1);
+    assert_eq!(summary[0]["n_rows_with_failure"], failed.len().to_string());
+    assert_eq!(num(&summary[0], "min_surviving_mass"), failed.iter().copied().fold(1.0, f64::min));
     let trace: serde_json::Value = serde_json::from_str(&read(cwd.path(), "q.json")).unwrap();
     let steps = trace["steps"].as_array().unwrap();
     assert_eq!(steps.len(), scored.len(), "one prequential step per scored row");

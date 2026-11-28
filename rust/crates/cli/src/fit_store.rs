@@ -418,7 +418,7 @@ pub(crate) enum ParameterSource {
 
 /// One prediction.
 #[derive(store::Identity, Clone, Debug)]
-#[identity(tag = "prediction", version = 6)]
+#[identity(tag = "prediction", version = 7)]
 pub(crate) struct PredictIdentity {
     pub source: ParameterSource,
     /// A fixed point's data, by stream source: the rows it is predicted

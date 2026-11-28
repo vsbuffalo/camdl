@@ -15,7 +15,7 @@ use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
 
 /// The `schema` tag every `<algorithm>_summary.json` carries as its first key,
-/// in the form the predictive manifests use (`camdl.predictive/v9`,
+/// in the form the predictive manifests use (`camdl.predictive/v10`,
 /// `camdl.predict-report/v4`).
 ///
 /// Under this tag, `rhat` is `max(rank-normalized split-R̂, folded split-R̂)`

@@ -106,14 +106,30 @@ fn sha256_hex(bytes: &[u8]) -> String {
 }
 
 /// Replace the stored `predictive.json` in `folder` by `bytes`, and the
-/// digest its run record holds for it by theirs, so the store reads the
-/// file as stored rather than refusing it as damaged.
+/// digest and size its run record holds for it by theirs, so the store
+/// reads the file as stored rather than refusing it as damaged.
 fn store_manifest(folder: &Path, bytes: &[u8]) {
     let path = folder.join("predictive.json");
     let old = sha256_hex(&std::fs::read(&path).unwrap());
     let record = std::fs::read_to_string(folder.join("run.json")).unwrap();
     assert_eq!(record.matches(&old).count(), 1, "the run record holds the manifest's digest once");
-    std::fs::write(folder.join("run.json"), record.replace(&old, &sha256_hex(bytes))).unwrap();
+    let mut run: serde_json::Value = serde_json::from_str(&record).unwrap();
+    let mut entries = vec![&mut run];
+    let mut found = 0;
+    while let Some(v) = entries.pop() {
+        match v {
+            serde_json::Value::Object(m) if m.get("sha256").and_then(|s| s.as_str()) == Some(old.as_str()) => {
+                m.insert("sha256".into(), sha256_hex(bytes).into());
+                m.insert("bytes".into(), bytes.len().into());
+                found += 1;
+            }
+            serde_json::Value::Object(m) => entries.extend(m.values_mut()),
+            serde_json::Value::Array(a) => entries.extend(a.iter_mut()),
+            _ => {}
+        }
+    }
+    assert_eq!(found, 1, "the run record has one entry for the manifest");
+    std::fs::write(folder.join("run.json"), serde_json::to_string_pretty(&run).unwrap()).unwrap();
     std::fs::write(&path, bytes).unwrap();
 }
 

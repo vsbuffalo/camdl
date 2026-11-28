@@ -212,7 +212,8 @@ pub(crate) struct ScoreRules {
 /// The rules computed for one cell.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct RowScore {
-    pub log_score: f64,
+    /// The joint log score and the log score given survival.
+    pub log: crate::fit::mixture::LogScores,
     pub crps: f64,
     pub wis: score::interval::Wis,
     pub pit: f64,
@@ -237,7 +238,7 @@ pub(crate) fn score_cell(cell: &ScoredCell, rules: &ScoreRules, v: f64) -> Resul
     let levels = crate::quantile::QUANTILE_LEVELS;
     let q = |k: usize| p.quantile(levels[k].0);
     Ok(RowScore {
-        log_score: log.joint,
+        log,
         crps: p.crps(y),
         wis,
         pit: p.pit(y, v),
@@ -282,9 +283,9 @@ mod tests {
     fn the_log_score_of_a_mixture_is_the_log_of_the_mean_density() {
         let c = cell(vec![3.0, 5.0], vec![0.02_f64.ln(), 0.18_f64.ln()], 4.0);
         let s = score_cell(&c, &RULES, 0.5).unwrap();
-        assert!((s.log_score - 0.1_f64.ln()).abs() < 1e-14, "{}", s.log_score);
+        assert!((s.log.joint - 0.1_f64.ln()).abs() < 1e-14, "{}", s.log.joint);
         let mean_of_logs = (0.02_f64.ln() + 0.18_f64.ln()) / 2.0;
-        assert!(s.log_score > mean_of_logs + 0.5, "log of mean {} vs mean of logs {mean_of_logs}", s.log_score);
+        assert!(s.log.joint > mean_of_logs + 0.5, "log of mean {} vs mean of logs {mean_of_logs}", s.log.joint);
     }
 
     /// The CRPS, PIT and coverage are the kernels' on the samples, and the
