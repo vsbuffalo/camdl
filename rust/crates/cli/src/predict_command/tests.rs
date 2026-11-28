@@ -1091,9 +1091,10 @@ fn each_prediction_computes_its_pinned_bytes() {
 
 /// The pins of [`each_prediction_computes_its_pinned_bytes`], per
 /// `(target_os, target_arch)`.
-/// Linux arm64 computes the macOS arm64 table, digest for digest, so the two
-/// share it. Linux x86-64 is not measured, and has no row.
-const PINS: &[((&str, &str), Pins)] = &[(("macos", "aarch64"), ARM64), (("linux", "aarch64"), ARM64)];
+/// Linux arm64 and Linux x86-64 each compute the macOS arm64 table, digest for
+/// digest, so the three share it.
+const PINS: &[((&str, &str), Pins)] =
+    &[(("macos", "aarch64"), ARM64), (("linux", "aarch64"), ARM64), (("linux", "x86_64"), ARM64)];
 
 const ARM64: Pins = &[
     ("all", &[

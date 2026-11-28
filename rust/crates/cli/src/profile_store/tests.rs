@@ -1127,9 +1127,13 @@ fn the_deterministic_profiles_store_what_they_stored_before_the_move() {
 use crate::test_support::Pins;
 
 /// The pins of [`the_deterministic_profiles_store_what_they_stored_before_the_move`],
-/// per `(target_os, target_arch)`.
-const PINS: &[((&str, &str), Pins)] =
-    &[(("macos", "aarch64"), MACOS_AARCH64), (("linux", "aarch64"), LINUX_AARCH64)];
+/// per `(target_os, target_arch)`. Linux x86-64 computes the Linux arm64
+/// table, digest for digest, so the two share it.
+const PINS: &[((&str, &str), Pins)] = &[
+    (("macos", "aarch64"), MACOS_AARCH64),
+    (("linux", "aarch64"), LINUX_AARCH64),
+    (("linux", "x86_64"), LINUX_AARCH64),
+];
 
 /// macOS arm64: taken from the old store's points of the same fixtures, at
 /// `78f32ece0`.
