@@ -3,15 +3,15 @@ use ir::model::{OutputSchedule, RegularOutputSchedule};
 /// Convert an `OutputSchedule` to a sorted, deduplicated list of output times,
 /// confined to the horizon `[start, t_end]`.
 ///
-/// `t_end` is the sole horizon authority (`simulation.t_end`, gh#143): the
-/// output schedule no longer carries its own end. A `Regular` schedule
+/// The horizon is `t_end` (`simulation.t_end`); the output schedule carries no
+/// end of its own. A `Regular` schedule
 /// enumerates `start, start+step, …` up to and including `t_end` (already
 /// ascending and unique by construction); an `AtTimes` list is filtered to
 /// entries `≤ t_end`, so an explicitly-listed time beyond the dynamics horizon
 /// is dropped, not emitted against a frozen state. Both bounds allow
 /// [`crate::schedule::output_tol`]`(t_end)` of rounding past `t_end`.
 ///
-/// gh#257: an author-supplied `at = [...]` list may arrive out of order or with
+/// An author-supplied `at = [...]` list may arrive out of order or with
 /// repeats. The `AtTimes` branch is sorted and deduplicated here so the result
 /// honours the "sorted list" contract and a repeated time does not emit a
 /// duplicate snapshot row. Non-finite entries are not this function's concern —
@@ -19,8 +19,8 @@ use ir::model::{OutputSchedule, RegularOutputSchedule};
 /// backends build their schedule through (`NaN`/`+∞` never satisfy `≤ t_end`
 /// and drop out here; a surviving `-∞` is rejected there).
 pub fn output_times(sched: &OutputSchedule, t_end: f64) -> Vec<f64> {
-    // The horizon test the observation axis (`obs_schedule_times`) also uses,
-    // so the two axes agree on whether the terminal point is in (gh#606).
+    // The horizon test the observation axis (`obs_schedule_times` in the CLI)
+    // also uses, so the two axes agree on whether the terminal point is in.
     let in_horizon = |t: f64| t <= t_end + crate::schedule::output_tol(t_end);
     match sched {
         OutputSchedule::Regular(RegularOutputSchedule { start, step }) => {
@@ -49,9 +49,9 @@ mod tests {
         OutputSchedule::Regular(RegularOutputSchedule { start, step })
     }
 
-    /// gh#143 upward: `simulation.t_end` is the sole horizon authority, so a
-    /// Regular schedule enumerates all the way to `t_end` — the schedule no
-    /// longer carries an `end` that could cap emission short.
+    /// gh#143: `simulation.t_end` is the horizon, so a Regular schedule
+    /// enumerates all the way to `t_end`; the schedule carries no `end` that
+    /// could cap emission short.
     #[test]
     fn regular_enumerates_up_to_t_end() {
         let times = output_times(&reg(0.0, 1.0), 160.0);
@@ -59,7 +59,7 @@ mod tests {
         assert_eq!(times.len(), 161); // 0,1,…,160
     }
 
-    /// gh#143 downward: a shorter horizon confines emission to `[start, t_end]`
+    /// gh#143: a shorter horizon confines emission to `[start, t_end]`
     /// with no frozen-padding rows past it.
     #[test]
     fn regular_confines_to_t_end_no_padding() {

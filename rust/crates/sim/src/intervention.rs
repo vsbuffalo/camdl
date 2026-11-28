@@ -40,15 +40,13 @@ fn action_label(action: &Action) -> String {
     }
 }
 
-/// Validate that an intervention/event action's resolved value is finite
-/// before it is cast to a count. A non-finite value otherwise casts
-/// silently and wrongly — `NaN as i64 == 0`, `inf as i64 == i64::MAX`,
-/// `-inf as i64 == i64::MIN` — corrupting the trajectory with no error.
-/// The finite guard on the intervention *time* has no analogue for the
-/// resolved *value*; this is it. Hard error (not per-particle-recoverable):
-/// a non-finite effect amount is a structural/config defect in the action
-/// expression, not a stochastic exploration artifact, so it surfaces
-/// regardless of caller (forward-sim or inference).
+/// Checks that an intervention or event action's resolved value is finite
+/// before it is cast to a count. A non-finite value would otherwise cast
+/// without an error to a wrong count (`NaN as i64 == 0`,
+/// `inf as i64 == i64::MAX`, `-inf as i64 == i64::MIN`). The error is
+/// `SimError::Validation`, which is structural, not per-particle recoverable,
+/// so forward simulation and inference alike stop and name the action
+/// expression.
 pub(crate) fn finite_action_value(
     value: f64,
     iv_name: &str,
@@ -69,13 +67,12 @@ pub(crate) fn finite_action_value(
 
 /// Convert an `InterventionSchedule` to a sorted list of fire times.
 ///
-/// For parametric `at [...]` lists (gh#69, `AtTimesExpr`) the caller
-/// supplies pre-resolved `ResolvedExpr`s for the entries — evaluated
-/// here against the current `params` vector with the rest of `EvalCtx`
-/// (state, time, dt) filled by scratch. Schedule-time expressions are
-/// constrained at compile time to reference only parameters and
-/// constants (see `CompiledModel::new` validation, gh#69), so the
-/// scratch values are never consulted.
+/// For parametric `at [...]` lists (`AtTimesExpr`) the caller supplies
+/// pre-resolved `ResolvedExpr`s for the entries, evaluated here against the
+/// current `params` with the rest of `EvalCtx` (state, time, dt) filled with
+/// placeholders. Schedule-time expressions are restricted at compile time to
+/// parameters and constants (`CompiledModel::new` validation), so the
+/// placeholder values are never read.
 pub fn intervention_fire_times(
     sched: &InterventionSchedule,
     resolved_at_times: Option<&[ResolvedExpr]>,
@@ -126,21 +123,19 @@ pub fn intervention_fire_times(
     }
 }
 
-/// Apply a known due batch of scheduled interventions at time `t_end` (in
-/// declaration order). The INTERVENE-stage apply half: it consumes the
-/// `intervention_idx` half of a plan batch
+/// Applies a due batch of scheduled interventions at time `t_end`, in
+/// declaration order, and returns whether the batch was non-empty. It consumes
+/// the `intervention_idx` half of a plan batch
 /// ([`EffectPlan`](crate::effect_plan::EffectPlan), split by
-/// [`split_due_batch`](crate::effects::split_due_batch)) and does ONE job —
-/// apply those interventions — without re-deriving due-ness.
+/// [`split_due_batch`](crate::effects::split_due_batch)): `intervention_idx`
+/// lists exactly the scheduled (`!always_active`) interventions that fire, and
+/// this function does not re-check which are due.
 ///
-/// `intervention_idx` lists exactly the firing scheduled (`!always_active`)
-/// interventions in declaration order; this function does not re-check them.
-///
-/// `dt` is `dt_actual` — the realized integrator substep (not
-/// `model.simulation.dt`, which the compiled model carries only as a default —
-/// the runtime can override it via `SimConfig.dt`); it drives the effect-amount
-/// evaluation. See docs/dev/proposals/2026-06-07-scheduling-spine-v2.md §A/§B
-/// for the two step lengths and the due-batch seam.
+/// `dt` is `dt_actual`, the realized integrator substep, used to evaluate the
+/// effect amounts. It can differ from `model.simulation.dt`, which the compiled
+/// model carries only as a default that `SimConfig` overrides. The two step
+/// lengths and the due-batch split are described in
+/// `docs/dev/proposals/2026-06-07-scheduling-spine-v2.md` §A/§B.
 pub fn apply_effect_batch(
     t_end: f64,
     model: &CompiledModel,
@@ -150,8 +145,7 @@ pub fn apply_effect_batch(
     real_s: &mut RealState,
     params: &[f64],
 ) -> Result<bool, SimError> {
-    // Rm4 in 2026-04-19 engine review: guard against a NaN t reaching the
-    // amount evaluation; the runtime guard on the apply path.
+    // A non-finite t would reach the amount evaluation.
     if !t_end.is_finite() {
         return Err(SimError::Validation(format!(
             "apply_effect_batch: non-finite t = {}", t_end
@@ -166,13 +160,14 @@ pub fn apply_effect_batch(
     Ok(!intervention_idx.is_empty())
 }
 
-/// §3.6 hard-error: a parametric `at [<param>]` (`AtTimesExpr`) scheduled
-/// intervention under `Exact` inference. The cursor-keyed firing registers ONE
-/// shared `effect_times` per filter run; a parametric schedule resolves to
-/// per-particle fire times (IF2 carries per-particle params) that a single
-/// immutable `Schedule` cannot represent. Reject it loudly rather than silently
-/// fire at the swarm-mean times. (Constant `at [..]`, `Recurring`, and `AtTimes`
-/// schedules are unaffected.)
+/// Refuses a scheduled intervention with a parametric `at [<param>]`
+/// (`AtTimesExpr`) schedule under `Exact` inference. The cursor-keyed firing
+/// registers one shared `effect_times` per filter run, and a parametric
+/// schedule resolves to per-particle fire times (IF2 carries per-particle
+/// parameters) that a single immutable `Schedule` cannot represent; firing at
+/// one shared set of times would fit a different model without a warning.
+/// Constant `at [..]`, `Recurring` and `AtTimes` schedules are unaffected, and
+/// events are not checked here.
 pub fn guard_attimesexpr_exact(
     model: &CompiledModel,
     policy: StepPolicy,
@@ -198,13 +193,13 @@ pub fn guard_attimesexpr_exact(
     Ok(())
 }
 
-/// IF2 refusal (D3, gh#984): an estimated parameter inside any effect's
-/// schedule. IF2 carries a θ per particle, but the effect plan is built once per
+/// Refuses, under IF2, an estimated parameter inside any effect's schedule. IF2 carries a θ per particle, but the effect plan is built once per
 /// run from the base parameters, so a fire time that depends on an estimated
 /// parameter would stay at its starting value for every particle and every
-/// iteration while the swarm's value for it performs a cooled random walk — a
-/// flat likelihood and a plausible-looking estimate, exit 0. Amounts stay
-/// allowed: `step` evaluates them with the particle's own θ.
+/// iteration while the swarm's value for it performs a cooled random walk: a
+/// flat likelihood and a plausible-looking estimate, with exit status 0.
+/// Amounts stay allowed, because `step` evaluates them with the particle's own
+/// θ.
 ///
 /// `per_particle` lists the parameter indices that vary per particle (IF2's
 /// estimated set); empty for a filter whose θ is shared (PF, PMMH), which
@@ -235,13 +230,13 @@ pub fn refuse_per_particle_schedule(
     Ok(())
 }
 
-/// A validated inference timeline (gh#233 Layer 2.5): the [`Schedule`] the
-/// bootstrap PF / IF2 step, plus the [`EffectPlan`] whose batches the producer
-/// fires at each landing. Built ONLY via [`ExactInferenceTimeline::build`],
-/// which runs the inference refusals FIRST — so no inference path can construct
-/// a timeline that skipped one (the gh#187 class: a forgotten guard is a latent
-/// silent-wrong). PGAS builds its substep grid differently
-/// (`build_substep_grid`) and is not a consumer.
+/// A validated inference timeline: the [`Schedule`] the bootstrap particle
+/// filter and IF2 step through, and the [`EffectPlan`] whose batches the
+/// producer fires at each landing. [`ExactInferenceTimeline::build`] runs the
+/// inference refusals before it builds either, so a timeline from `build` has
+/// passed them; a guard skipped by a caller would fit a different model
+/// without an error. PGAS builds its substep grid separately
+/// (`build_substep_grid`) and does not use this type.
 pub struct ExactInferenceTimeline {
     pub schedule: Schedule,
     pub plan: EffectPlan,
@@ -251,7 +246,7 @@ impl ExactInferenceTimeline {
     /// Run the inference refusals, build the effect plan on the process's
     /// `clock` over the model's declared window `[t_start, simulation.t_end]` —
     /// the plan `simulate` builds for the same model, so the data never move an
-    /// effect (D2) — and build the `Schedule` that lands on each observation and
+    /// effect — and build the `Schedule` that lands on each observation and
     /// each firing instant up to the last observation. `model = None`
     /// (a process with no compiled model) means no effects. `per_particle` is
     /// the set of parameter indices that vary per particle (IF2's estimated

@@ -8,7 +8,7 @@
 //! each distinct note in a process goes to the reporter the command installed
 //! ([`set_reporter`]), which says it then; with no reporter installed it waits
 //! in a queue that [`take`] drains. Later occurrences of the same note are
-//! dropped, as the once-per-process warnings these replace were.
+//! dropped.
 //!
 //! The exception is a forcing evaluated outside its range
 //! ([`RunNote::ForcingOutsideRange`]): what it means is the command's policy,

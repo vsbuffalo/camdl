@@ -1,19 +1,19 @@
-//! Three-layer lineage architecture — event log → line list → tree.
+//! Individual lineages in three layers: event log, line list, tree.
 //!
-//! Implements Layers 1–2 of the 2026-05-20 proposal
-//! (`docs/dev/proposals/2026-05-20-lineage-resampling-and-likelihood.md`),
-//! refactoring the shipped two-layer (inline-attribution) design:
+//! The design is
+//! `docs/dev/proposals/archive/post-alpha/2026-05-20-lineage-resampling-and-likelihood.md`.
 //!
-//! - **Layer 1 — [`event_log`]:** the simulation records an [`EventLog`] (the
-//!   ordered event sequence + evaluated per-pool FOI masses at `#[lineage]`
-//!   events). It draws *no* identities. `simulate --event-log` writes it.
-//! - **Layer 2 — [`realize`]:** an offline replay (`camdl lineage realize`)
+//! - **Layer 1, [`event_log`]:** the simulation records an [`EventLog`]: the
+//!   ordered event sequence and, at `#[lineage]` events, the evaluated
+//!   per-pool force-of-infection masses. It draws *no* identities.
+//!   `simulate --event-log` writes it.
+//! - **Layer 2, [`realize`]:** an offline replay (`camdl lineage realize`)
 //!   reads the event log, maintains the per-pool [`IdentityState`], samples
-//!   *which individuals* at each event from the recorded masses, mints IDs, and
-//!   writes a [`LineListEntry`] line list — accumulating the §4a attribution
-//!   log-probability per event.
-//! - **Layer 3 (downstream, unchanged):** [`tree`] / [`project`] consume the
-//!   realized line list (transmission tree, sojourn, cohort).
+//!   *which individuals* take part in each event from the recorded masses,
+//!   mints IDs, and writes a [`LineListEntry`] line list, accumulating the
+//!   attribution log-probability of each event (the proposal's §4a).
+//! - **Layer 3, [`tree`] and [`project`]:** pure functions of a realized line
+//!   list (transmission tree, sojourn, cohort).
 //!
 //! ## The factorization (why the split)
 //!
@@ -26,11 +26,10 @@
 //! ## The separate RNG stream
 //!
 //! Identity draws (which parent pool, which individual) come from
-//! [`LineageRng`], an *independent* ChaCha8 stream seeded `seed ⊕
-//! LINEAGE_RNG_OFFSET`. In the refactored design the *count* simulation draws
-//! no identities at all (the recorder is identity-free), so a `--event-log`
-//! run's count trajectory is byte-identical to a plain run at the same seed —
-//! trivially, because the simulation is literally unchanged (Tier 2a).
+//! [`LineageRng`], a ChaCha8 stream seeded from the replay's identity seed
+//! (`--identity-seed`) XOR [`LINEAGE_RNG_OFFSET`]. The count simulation draws
+//! no identities (the recorder only records), so a `--event-log` run's count
+//! trajectory is byte-identical to a plain run at the same seed.
 //!
 //! ## Stratified / spatial attribution
 //!
@@ -128,7 +127,8 @@ pub enum ParentRef {
 pub struct LineageRng(ChaCha8Rng);
 
 impl LineageRng {
-    /// Derive the lineage stream from the simulation seed.
+    /// Derive the lineage stream from a seed: the identity seed of a replay
+    /// (`realize`).
     pub fn from_sim_seed(sim_seed: u64) -> Self {
         // Reuse the same seed-expansion as StatefulRng so the byte layout is
         // consistent, but XOR in the fixed offset first to make the stream
@@ -245,8 +245,8 @@ impl Default for IdentityState {
     }
 }
 
-/// The seam the core simulation loop calls into. The default `None` path is
-/// today's behaviour, byte-for-byte. `on_fired` is invoked after the loop has
+/// The interface the core simulation loop calls when lineage recording is on.
+/// `on_fired` is invoked after the loop has
 /// drawn its own RNG and applied stoichiometry-determining decisions. The
 /// concrete implementor is [`EventRecorder`] (Layer 1): it records each firing
 /// (and the evaluated per-pool weights at lineage events) but draws no
@@ -258,9 +258,9 @@ pub trait TransitionObserver {
     /// so weight expressions see the event-instant (Gillespie) /
     /// start-of-step (batched) state, and `X_b == pre_int.counts[b]`.
     //
-    // The argument list mirrors the proposal's `TransitionObserver` seam
-    // (transition / deme / multiplicity / time / pre-state / params); bundling
-    // them into a struct would only obscure the call site in the hot loop.
+    // Bundling the arguments (transition, deme, multiplicity, time,
+    // pre-state, params) into a struct would only obscure the call site in the
+    // hot loop.
     #[allow(clippy::too_many_arguments)]
     fn on_fired(
         &mut self,
@@ -291,8 +291,7 @@ mod tests {
     #[test]
     fn lineage_rng_is_disjoint_from_main_seed() {
         // The lineage stream must differ from the main stream for the same
-        // seed, else identity draws could (in a buggy refactor) be confused
-        // with simulation draws.
+        // seed, so identity draws cannot coincide with simulation draws.
         let mut main = crate::rng::StatefulRng::new(42);
         let mut lin = LineageRng::from_sim_seed(42);
         let a: Vec<f64> = (0..8).map(|_| main.uniform()).collect();

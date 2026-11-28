@@ -10,12 +10,12 @@
 //!   *other* parameters (hyperparents), resolved against the current
 //!   parameter values at each evaluation.
 //!
-//! The tag is the type-level marker the inference stack branches on (PGAS
-//! refuses hierarchical leaves until the NUTS gradient lands — gh#175; PMMH
-//! builds a [`ParamEnv`] only when a hierarchical prior is present). It
-//! carries **no** density math of its own — that is the single source of
-//! truth in `Density`, so a hierarchical leaf and an equivalent fixed prior
-//! can never score the same value differently.
+//! The tag is the marker the inference stack branches on: PGAS refuses
+//! hierarchical leaves, whose NUTS gradient is not implemented, and PMMH
+//! builds a [`ParamEnv`] only when a hierarchical prior is present. It
+//! carries **no** density math of its own; both variants evaluate the one
+//! formula in `Density`, so a hierarchical leaf and an equivalent fixed prior
+//! score every θ identically.
 //!
 //! # Parameterization conventions
 //!
@@ -47,8 +47,8 @@ pub enum ParamArg {
     Expr(ir::expr::Expr),
 }
 
-/// A distribution parameter resolvable to an `f64`. The single seam that lets
-/// [`Density`]'s formula be written once, generic over its parameter source:
+/// A distribution parameter resolvable to an `f64`. It lets [`Density`]'s
+/// formula be written once, generic over its parameter source:
 /// `f64` for fixed priors (identity — ignores the env) and [`ParamArg`] for
 /// hierarchical priors (`Expr` resolves against the env).
 pub trait ResolveArg {
@@ -112,9 +112,9 @@ impl PriorPoint {
     }
 }
 
-/// Distribution families and the **single source of truth** for prior
-/// log-densities. Generic over the parameter source `P` (`f64` for fixed
-/// priors, [`ParamArg`] for hierarchical ones).
+/// Distribution families, and the only implementation of prior
+/// log-densities ([`Density::log_density_env`]). Generic over the parameter
+/// source `P` (`f64` for fixed priors, [`ParamArg`] for hierarchical ones).
 #[derive(Clone, Debug)]
 pub enum Density<P> {
     /// Flat (improper) prior — log-density 0 everywhere within transform bounds.
@@ -161,8 +161,9 @@ impl<P> Density<P> {
 
 /// The closed interval a density's family puts its mass on, with an end
 /// that is an expression over hyperparameters taken at the family's widest.
-/// The support rule (proposal §6): an estimated parameter's effective domain
-/// must lie within it, or the density is zero inside the domain.
+/// The support rule (`docs/dev/proposals/2026-10-29-support-keyed-transforms.md`
+/// §6): an estimated parameter's effective domain must lie within it, or the
+/// density is zero inside the domain.
 fn family_support<P: ResolveArg>(d: &Density<P>) -> (f64, f64) {
     const LINE: (f64, f64) = (f64::NEG_INFINITY, f64::INFINITY);
     let konst = |p: &P| -> Option<f64> {
@@ -189,7 +190,7 @@ impl<P: ResolveArg> Density<P> {
     /// `TransformedNormal` (the `log_normal` family) reads `at.ln_theta`, and
     /// returns the natural-scale density `log N(ln θ; μ, σ) − ln θ`, so a
     /// caller adding the transform's `log_jacobian(z)` recovers the z-scale
-    /// density without double-counting it (IC3, 2026-04-19 inference review).
+    /// density without double-counting it.
     ///
     /// Degenerate resolved parameters (non-finite, σ ≤ 0, lower ≥ upper) and
     /// any non-finite formula result collapse to `-∞` rather than propagating
@@ -349,13 +350,13 @@ impl Prior {
         }
     }
 
-    /// Prior log-density AND its gradient in the sampler's coordinate z, at
+    /// Prior log-density *and* its gradient in the sampler's coordinate z, at
     /// `at`, where `dtheta_dz` is the transform's dθ/dz there.
     ///
-    /// The single authority for the prior term of PGAS's NUTS target. A
+    /// PGAS's NUTS target takes its prior term from this function. A
     /// hierarchical prior returns `(−∞, 0)`: its NUTS gradient needs an
     /// environment this signature does not carry, and `run_pgas` refuses
-    /// hierarchical priors up front (gh#175), so the arm is defensive.
+    /// hierarchical priors up front, so the arm is defensive.
     pub fn log_density_and_grad_z(&self, at: &PriorPoint, dtheta_dz: f64) -> (f64, f64) {
         let lp = self.log_density(at);
         let theta = at.theta;
@@ -374,13 +375,13 @@ impl Prior {
                 dlp_dtheta * dtheta_dz
             }
             Density::TransformedNormal { mean, sd } => {
-                // d/dz of the NATURAL-scale log-normal density
+                // d/dz of the natural-scale log-normal density
                 // −ln θ − ½((ln θ − μ)/σ)²: d ln θ/dz · (−(ln θ − μ)/σ² − 1).
                 // Under Log, d ln θ/dz = 1, giving −(z−μ)/σ² − 1; the caller
                 // adds jacobian_grad = +1, recovering d/dz log N(z) =
-                // −(z−μ)/σ². Omitting the −1 left the NUTS gradient for
-                // log_normal priors off by +1 (uncovered: the only FD gradient
-                // test used a flat prior).
+                // −(z−μ)/σ². Without the −1 the NUTS gradient for log_normal
+                // priors is off by +1, which a finite-difference gradient test
+                // with a flat prior does not detect.
                 if !at.ln_theta.is_finite() { return (lp, 0.0); }
                 (-(at.ln_theta - mean) / (sd * sd) - 1.0) * at.d_ln_theta_dz
             }
@@ -529,7 +530,7 @@ mod tests {
 
     #[test]
     fn transformed_normal_natural_scale_integrates_to_one() {
-        // IC3 regression: TransformedNormal returns the natural-scale
+        // TransformedNormal returns the natural-scale
         // log-density of a log-normal. Numerically integrate on the
         // natural axis and check the density integrates to ~1.
         let p = Prior::Fixed(Density::TransformedNormal { mean: 0.0, sd: 1.0 });
@@ -549,7 +550,7 @@ mod tests {
 
     #[test]
     fn transformed_normal_plus_jacobian_equals_z_scale_normal() {
-        // IC3 regression: for transformed-space MH the density is
+        // For transformed-space MH the density is
         //   log p̃(z) = log p(θ(z)) + log|dθ/dz|
         // For a log-normal(μ, σ) with Log transform log|dθ/dz| = z, so
         //   log p̃(z) = log N(z; μ, σ). Verify the identity holds.
@@ -758,10 +759,10 @@ mod tests {
         }
     }
 
-    /// Proposal §12.1: each log-family density evaluated at a transform's
-    /// `prior_point(z)` equals the density evaluated directly at θ wherever θ
-    /// is representable well inside the domain, on every §12.1 domain in the
-    /// family's support. The point's logarithms come from z, the direct ones
+    /// `docs/dev/proposals/2026-10-29-support-keyed-transforms.md` §12.1: each
+    /// log-family density evaluated at a transform's `prior_point(z)` equals
+    /// the density evaluated directly at θ wherever θ is representable well
+    /// inside the domain, on every §12.1 domain in the family's support. The point's logarithms come from z, the direct ones
     /// from θ, so agreement checks the map's logarithms, not only ln θ.
     #[test]
     fn densities_at_a_prior_point_match_direct_evaluation() {

@@ -1,5 +1,5 @@
-//! The curvature penalty of a clamped B-spline and its whitening (proposal
-//! 2026-10-27-estimable-bsplines §6.1, §6.3).
+//! The curvature penalty of a clamped B-spline and its whitening
+//! (`docs/dev/proposals/2026-10-27-estimable-bsplines.md` §6.1, §6.3).
 //!
 //! For g(t) = Σⱼ wⱼ Bⱼ(t) on the window [a, b], the integrated squared
 //! curvature is the quadratic form ∫ g''(t)² dt = wᵀΩw with
@@ -254,7 +254,8 @@ impl Whitening {
 }
 
 /// κ = √(K − 2) · T_ref^{3/2}: makes τ dimensionless and independent of the
-/// knot count (§6.3). `t_ref` is the reference duration in model time units.
+/// knot count (the proposal's §6.3). `t_ref` is the reference duration in
+/// model time units.
 pub fn kappa(n_basis: usize, t_ref: f64) -> f64 {
     ((n_basis - 2) as f64).sqrt() * t_ref.powf(1.5)
 }

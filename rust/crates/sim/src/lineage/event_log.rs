@@ -1,40 +1,33 @@
-//! Layer 1 of the three-layer lineage architecture (2026-05-20 proposal):
-//! the **event log** and the **event recorder**.
+//! Layer 1 of the lineage layers (`lineage`): the **event log** and the
+//! **event recorder**.
 //!
 //! The simulation fixes the *count* trajectory and the ordered event sequence;
 //! it draws **no** identities. The [`EventRecorder`] is a [`TransitionObserver`]
-//! that, at every firing, records an [`EventRecord`] — and at `#[lineage]`
-//! events additionally records the *evaluated* per-pool FOI masses
-//! `{(b, w_b·X_b)}`. It mints no individual IDs and consumes no randomness, so
-//! a `--event-log` run's count trajectory is byte-identical to a plain run at
-//! the same seed (Tier 2a, now trivially true: the simulation is literally
-//! unchanged).
+//! that, at every firing that touches a tracked compartment, records an
+//! [`EventRecord`], and at `#[lineage]` events also records the *evaluated*
+//! per-pool force-of-infection masses `{(b, w_b·X_b)}`. It mints no individual
+//! IDs and consumes no randomness, so a `--event-log` run's count trajectory is
+//! byte-identical to a plain run at the same seed.
 //!
 //! ## Self-containment
 //!
-//! The event log is the canonical Layer-1 artifact and is **self-contained**:
-//! Layer-2 replay ([`super::realize`]) needs only the event log, not the model
-//! or the rate AST. To honor that, the log records — alongside the proposal's
-//! §5.1 `EventRecord` sketch — a per-transition [`RouteInfo`] table (source /
-//! destination / child deme / candidate parent pools) and the t=0 tracked-pool
-//! seeding. These are the structural facts replay would otherwise have to read
-//! off the model; recording them once (the route table is one row per
-//! transition; the weights are sparse, only at lineage events) keeps the log
-//! cheap while making it model-free. This refines the §5.1 sketch
-//! (`lineage_weights: Option<Vec<(CompartmentId, f64)>>`) by pairing each
-//! candidate pool with its deme in the route table, because in the
-//! fully-expanded IR a compartment's deme is otherwise derivable only from the
-//! model.
+//! Replay ([`super::realize`]) needs only the event log, not the model or the
+//! rate AST. So the log also records a per-transition [`RouteInfo`] table
+//! (source, destination, child deme, candidate parent pools) and the t=0
+//! tracked-pool seeding: the structural facts replay would otherwise read off
+//! the model. Recording them once (the route table is one row per transition;
+//! the weights appear only at lineage events) keeps the log small. Each
+//! candidate pool is paired with its deme in the route table because in the
+//! fully expanded IR a compartment's deme can be derived only from the model.
 //!
-//! ## Pool count == compartment count
+//! ## Pool count equals compartment count
 //!
 //! The recorder reads the per-pool count `X_b` directly from the integer state
 //! `pre_int` passed to [`TransitionObserver::on_fired`]. For Gillespie that is
 //! the event-instant state; for the batched backends it is the frozen
-//! start-of-step state. In both cases it equals the identity-pool size the
-//! shipped observer read from its live pool / snapshot — because the pools
-//! always mirror the counts exactly. So `w_b·X_b` is computed without any
-//! identity bookkeeping.
+//! start-of-step state. Replay's identity pools always hold exactly as many
+//! IDs as the compartment's count, so `X_b` is the pool size and `w_b·X_b` is
+//! computed without any identity bookkeeping.
 
 use serde::{Deserialize, Serialize};
 
@@ -79,17 +72,14 @@ pub struct EventRecord {
     /// batched backends (chain-binomial).
     pub multiplicity: u64,
     /// `true` if this event fired inside a batched (frozen-pool) step. Replay
-    /// uses this to reproduce the shipped sub-`dt` bias accounting and to
-    /// sample all `k` attributions against the start-of-step pools.
+    /// uses this for its sub-`dt` ordering diagnostic and to sample all `k`
+    /// attributions against the start-of-step pools.
     pub batched: bool,
     /// Monotone batched-step index. All events sharing a `step` value fired in
-    /// the same chain-binomial step and must, in replay, sample
-    /// their identity attributions against the **frozen start-of-step** identity
-    /// pools (mirroring the shipped observer's per-step pool snapshot — see
-    /// proposal §11 open-question 3: "all attributions in a batched step use
-    /// start-of-step pool membership"). Gillespie events are each their own
-    /// step (one event per step), so this never groups them. `0` for the first
-    /// step / for un-batched events that precede any batched step.
+    /// the same chain-binomial step and must, in replay, sample their identity
+    /// attributions against the **frozen start-of-step** identity pools: all
+    /// attributions in a batched step use start-of-step pool membership.
+    /// Each Gillespie event is its own step, so this never groups them.
     pub step: u64,
     /// `Some` only at `#[lineage]` events: the evaluated per-pool FOI masses
     /// `w_b·X_b`, aligned to the transition's [`RouteInfo::parent_pools`]. The
@@ -102,8 +92,8 @@ pub struct EventRecord {
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct EventLog {
     /// Initial tracked-compartment pools to seed at t=0, as
-    /// `(deme, compartment, count)`. Mirrors the shipped observer's t=0 seeding
-    /// (tracked compartments, in declaration order, each in its own stratum).
+    /// `(deme, compartment, count)`: the tracked compartments with a positive
+    /// initial count, in declaration order, each in its own stratum's deme.
     pub initial_pools: Vec<(DemeId, CompartmentId, i64)>,
     /// Per-transition routing, indexed by [`TransitionId`].
     pub transitions: Vec<RouteInfo>,
@@ -131,11 +121,10 @@ pub struct EventRecorder<'m> {
 }
 
 impl<'m> EventRecorder<'m> {
-    /// Build the recorder and capture the t=0 tracked-pool seeding.
-    ///
-    /// Mirrors [`super::LineageObserver::new`]: resolves tracked compartments,
-    /// precomputes per-transition routing, and records the initial pools — but
-    /// owns no identity state and no RNG.
+    /// Build the recorder and capture the t=0 tracked-pool seeding: resolves
+    /// the tracked compartments, precomputes per-transition routing, and
+    /// records the initial pools. It owns no identity state and no random
+    /// number generator.
     pub fn new(model: &'m CompiledModel, initial_int: &IntState) -> Result<Self, SimError> {
         // One construction site for the stratum table: the model memoizes it,
         // so a run that both records a lineage log and fits pays for it once.
@@ -271,15 +260,15 @@ impl TransitionObserver for EventRecorder<'_> {
     ) -> Result<(), SimError> {
         let route = &self.routes[transition.0];
         if !route.touches_tracked {
-            // Untracked transition — no event recorded, no overhead beyond the
-            // flag check (matches the shipped observer's early return).
+            // Untracked transition: no event recorded, no cost beyond the
+            // flag check.
             return Ok(());
         }
 
         // At a lineage event, evaluate and record the per-pool FOI masses
         // `w_b·X_b` against the event-instant (Gillespie) / start-of-step
         // (batched) state. `X_b` is read from `pre_int`, which equals the
-        // identity-pool count the shipped observer sampled against.
+        // size of the identity pool replay samples from.
         let lineage_weights = if let Some(exprs) = &self.parent_weight_exprs[transition.0] {
             let ctx = EvalCtx {
                 model: self.model,

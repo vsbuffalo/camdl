@@ -26,11 +26,10 @@ impl IntState {
         clamped
     }
 
-    /// gh#audit-C5 / S2. Detect a negative count and return the
-    /// (local_idx, value) pair without modifying state. Caller
-    /// converts to SimError::NegativeCount with the appropriate
-    /// cause discriminator. Used by gillespie / chain-binomial to
-    /// replace the previous "warn + silently clamp" anti-pattern.
+    /// The first negative count, as `(local_idx, value)`, without modifying
+    /// the state. The caller turns it into `SimError::NegativeCount` with the
+    /// cause that applies; clamping it to zero would hide a model or simulator
+    /// fault and change the population.
     pub fn first_negative(&self) -> Option<(usize, i64)> {
         self.counts.iter()
             .enumerate()
@@ -102,10 +101,10 @@ impl FlowVec {
 /// Integer for the stochastic backends (Gillespie, chain-binomial): a flow is a
 /// genuine count of fired events. Real for the ODE backend: a flow is the
 /// continuous `rate·dt` accumulation, and rounding it to an integer would
-/// silently zero out sub-unit flows — the regime of slow transitions such as TB
-/// reactivation, where the deterministic likelihood then collapses to `-∞`. The
-/// two backends produce genuinely different objects, so the type keeps them
-/// distinct rather than quantizing the real one through a `u64`.
+/// zero out sub-unit flows: the regime of slow transitions such as TB
+/// reactivation, where the deterministic likelihood would then be `-∞`. The
+/// two backends produce different objects, so the type keeps them distinct
+/// and the real one is never quantized through a `u64`.
 #[derive(Debug, Clone, PartialEq)]
 pub enum Flows {
     Int(Vec<u64>),
@@ -165,8 +164,8 @@ pub struct Snapshot {
 
 /// The full time series produced by a simulation run.
 ///
-/// **Initial-row convention (load-bearing for any consumer that differences
-/// state against flows).** Every writer of a `(state, flows)` trajectory MUST
+/// **Initial-row convention**, which any consumer that differences state
+/// against flows relies on. Every writer of a `(state, flows)` trajectory must
 /// emit the initial-condition row first: a snapshot at `t_start` carrying the
 /// initial state and **zeroed** flows (no interval precedes `t_start`).
 /// Subsequent rows carry the flows accumulated over the interval ending at
@@ -179,10 +178,10 @@ pub struct Snapshot {
 /// The three forward backends (`chain_binomial`, `gillespie`, `ode`) honour
 /// this via the `if output_due_at { push t_start row; reset flows }` prologue
 /// before their integration loop; the PGAS smoother honours it by prepending
-/// the row in `PGASTrajectory::to_trajectory`. Dropping the `t_start` row is a
-/// silent-wrong bug (gh#270): the per-step delta still reconciles, but the
-/// aggregate is off by exactly the first interval's flow — invisible to a
-/// per-step check, caught by `tests/trajectory_flow_reconciliation.rs`.
+/// the row in `PGASTrajectory::to_trajectory`. Dropping the `t_start` row gives
+/// a wrong answer without an error: the per-step delta still reconciles, but
+/// the aggregate is off by exactly the first interval's flow. A per-step check
+/// does not see it; `tests/trajectory_flow_reconciliation.rs` does.
 ///
 /// When no output is due at the run's start (an `at = [...]` schedule that
 /// omits `t_start`), the initial row is not recorded, and the first row's flows
@@ -199,7 +198,7 @@ pub struct Trajectory {
     pub flow_origin: Option<f64>,
     /// Per-transition firing diagnostics (populated by Gillespie; empty for chain-binomial).
     pub transition_diagnostics: Vec<crate::transition_diagnostics::TransitionDiagnostics>,
-    /// Reactive-policy firings (gh#204) — the source of `reactive_log.tsv`.
+    /// Reactive-policy firings, the source of `reactive_log.tsv`.
     /// `Some` exactly when the run had an active reactive agenda (so the log is
     /// a declared artifact written even with zero firings); `None` when the
     /// model has no active reactive policy (no log artifact). The `Option`
@@ -239,10 +238,10 @@ impl Trajectory {
     /// one per snapshot in order: `[previous snapshot's t, this t)`; the first
     /// row's period starts at [`Trajectory::run_start`] — for the
     /// initial-condition row, which no interval precedes, that is the empty
-    /// `[t, t)`, whose flows are zero by the convention above. This is the
-    /// one statement of what a flow column's row covers, and every trajectory
-    /// writer names it as `t_start`/`t_stop` beside `t` (gh#833), so a flow is
-    /// never labelled by one boundary alone.
+    /// `[t, t)`, whose flows are zero by the convention above. Trajectory
+    /// writers take a flow row's period from this function and write it as
+    /// `t_start`/`t_stop` beside `t`, so a flow is never labelled by one
+    /// boundary alone.
     pub fn flow_periods(&self) -> impl Iterator<Item = (f64, f64)> + '_ {
         let mut prev: Option<f64> = self.run_start();
         self.snapshots.iter().map(move |s| {

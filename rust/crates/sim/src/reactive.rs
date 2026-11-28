@@ -1,11 +1,15 @@
-//! Reactive intervention runtime (gh#204, PR2) — forward chain-binomial.
+//! Reactive interventions on the forward chain-binomial backend: policies
+//! that fire when a realized observation crosses a threshold.
 //!
-//! Slice 1: the **trigger-predicate evaluator**. Given a [`TriggerExpr`] and a
-//! way to resolve its observed quantities and thresholds, decide whether a
-//! policy fires. This is pure (no I/O, no RNG); the boolean structure and the
-//! windowed reducers are unit-tested here. Later slices feed it the realized
-//! observation draws (on a dedicated RNG stream) and enqueue the resulting
-//! effects through the scheduled-intervention due-batch.
+//! Three parts. [`eval_trigger`] and [`reduce_obs`] decide whether a policy's
+//! [`TriggerExpr`] holds, given its observed quantities and thresholds; they
+//! are pure (no I/O, no random numbers). [`ReactiveObs`] projects each
+//! observation stream a trigger reads over that stream's own interval and
+//! draws the realized observation from its measurement model, on a random
+//! stream separate from the dynamics. [`ReactiveAgenda`] holds the per-policy
+//! state and the pending effects, which fire through the same due-batch as
+//! scheduled interventions. Every other backend and every inference method
+//! refuses a reactive model through `Capabilities::REACTIVE_INTERVENTIONS`.
 
 use crate::compiled_model::CompiledModel;
 use crate::inference::multi_stream_obs::{eval_stream_projection, StreamProjection};
@@ -101,13 +105,15 @@ fn apply_cmp(op: CmpOp, l: f64, r: f64) -> bool {
     }
 }
 
-// ── Slice 2: per-observation-stream interval evaluator ────────────────────────
+// ── Per-observation-stream interval evaluator ─────────────────────────────────
 
 /// Tolerance for matching an emit time to the current substep boundary.
 const EMIT_EPS: f64 = 1e-9;
 
-/// Resolve an observation `emit_schedule` to concrete emit times. Mirrors the
-/// CLI's `obs_schedule_times` (kept here so the sim crate is self-contained).
+/// Resolve an observation `emit_schedule` to concrete emit times. The CLI's
+/// `obs_schedule_times` answers the same question for `simulate --obs`, with a
+/// horizon test at `t_end` and a restart-origin filter that this function does
+/// not apply.
 fn schedule_emit_times(s: &ObservationSchedule) -> Vec<f64> {
     match s {
         ObservationSchedule::AtTimes(ts) => ts.clone(),
@@ -126,11 +132,9 @@ fn schedule_emit_times(s: &ObservationSchedule) -> Vec<f64> {
 /// Forward-sim observation evaluator for the streams a reactive trigger reads.
 /// Per stream it owns the resolved [`StreamProjection`] (reusing the inference
 /// projection machinery) and a **per-stream interval flow accumulator reset at
-/// that stream's own emit times** — NOT the output-tied `current_flows`, whose
-/// cadence can differ (constraint: read flow over the *observation* interval).
-///
-/// Slice 2 is the deterministic projection over the obs interval; the realized
-/// draw `Y` (the sampler on a dedicated obs RNG) is wired in slice 3.
+/// that stream's own emit times**. The output-tied `current_flows` cannot serve,
+/// because its cadence can differ from the stream's, and an incidence stream
+/// counts flow over the *observation* interval.
 pub struct ReactiveObs {
     streams: Vec<ReactiveStream>,
 }
@@ -139,8 +143,8 @@ struct ReactiveStream {
     name: String,
     projection: StreamProjection,
     kind: TemporalKind,
-    /// The stream's resolved measurement model — used to draw the realized
-    /// observation `Y` (slice 3) via [`sample_obs_resolved`].
+    /// The stream's resolved measurement model, used to draw the realized
+    /// observation `Y` via [`sample_obs_resolved`].
     resolved: ResolvedLikelihood,
     /// Per-transition flows accumulated since this stream's last emit (length =
     /// n_transitions). Meaningful for `Interval` (incidence) streams, where
@@ -153,8 +157,8 @@ struct ReactiveStream {
 impl ReactiveObs {
     /// Build the evaluator for the observation-stream names a reactive trigger
     /// references. Each must be a declared observation carrying an
-    /// `emit_schedule`. (Stream existence is also enforced at compile time —
-    /// E279 — so the not-found arms here are defensive.)
+    /// `emit_schedule`. The compiler also refuses a trigger that names an
+    /// unknown stream (E279), so the not-found arm is defensive.
     pub fn from_model(compiled: &CompiledModel, stream_names: &[String]) -> Result<Self, String> {
         let n_tr = compiled.model.transitions.len();
         let mut streams = Vec::with_capacity(stream_names.len());
@@ -234,12 +238,13 @@ impl ReactiveObs {
     }
 
     /// Draw the realized observation `Y` for stream `idx` at time `t`: compute
-    /// the interval projection (slice 2), then sample from the stream's
-    /// measurement model on the supplied obs RNG. `rng` is a stream dedicated to
-    /// observation draws (kept separate from the dynamics RNG by the caller, so
-    /// paired-seed / CRN coupling holds). `aux` is empty — forward reactive
-    /// triggers read projection-based likelihoods (poisson / normal /
-    /// neg_binomial); aux-data-column likelihoods are not a PR2 trigger surface.
+    /// the interval projection, then sample from the stream's measurement model
+    /// on `rng`. `rng` is a stream dedicated to observation draws, kept separate
+    /// from the dynamics stream by the caller so that the observation draws do
+    /// not shift the dynamics draws and paired-seed coupling holds. The
+    /// auxiliary-data argument is empty: a forward reactive trigger reads
+    /// projection-based likelihoods (poisson, normal, neg_binomial), and
+    /// likelihoods that read an auxiliary data column are not supported here.
     pub fn draw(
         &self,
         idx: usize,
@@ -292,8 +297,9 @@ impl ReactiveObs {
     }
 }
 
-/// Collect the observation-stream names a trigger predicate reads (deduplicated,
-/// declaration order). Mirrors the expander's `trigger_stream_refs`.
+/// Collect the observation-stream names a trigger predicate reads, deduplicated,
+/// in order of first appearance. The expander's `trigger_stream_refs` collects
+/// the same names, without deduplicating.
 pub fn trigger_stream_refs(expr: &TriggerExpr) -> Vec<String> {
     let mut out = Vec::new();
     collect_refs(expr, &mut out);
@@ -316,10 +322,9 @@ fn collect_refs(expr: &TriggerExpr, out: &mut Vec<String>) {
 }
 
 /// The leftmost `Cmp` leaf of a trigger predicate — the comparison whose
-/// realized observed value and threshold the reactive log reports. Exact for a
-/// single-comparison trigger (the only kind any behavior golden uses); for a
-/// compound predicate it is the leftmost leaf, with the full predicate in the
-/// model.
+/// realized observed value and threshold the reactive log reports. For a
+/// single-comparison trigger that is the whole predicate; for a compound
+/// predicate it is the leftmost leaf, and the full predicate is in the model.
 fn primary_comparison(expr: &TriggerExpr) -> Option<(&TriggerQuantity, &TriggerThreshold)> {
     match expr {
         TriggerExpr::Cmp { lhs, rhs, .. } => Some((lhs, rhs)),
@@ -361,13 +366,13 @@ pub fn format_reactive_log(firings: &[ReactiveFiring]) -> String {
     s
 }
 
-// ── Slice 4: the reactive agenda ──────────────────────────────────────────────
+// ── The reactive agenda ───────────────────────────────────────────────────────
 
 /// Per-reactive-policy runtime state for one forward run.
 struct PolicyRt {
-    /// Index into `model.interventions` — the action this policy fires (applied
-    /// through the SAME `apply_intervention_effects` due-batch as a scheduled
-    /// intervention).
+    /// Index into `model.interventions`: the action this policy fires, applied
+    /// through the same `apply_intervention_effects` due-batch as a scheduled
+    /// intervention.
     iv_idx: usize,
     when: TriggerExpr,
     after: f64,
@@ -403,13 +408,13 @@ impl Ord for Pending {
     }
 }
 
-/// A reactive firing recorded for the `reactive_log.tsv` (slice 5).
+/// A reactive firing recorded for `reactive_log.tsv`.
 ///
-/// `trigger_value`/`threshold` report the policy's *primary* (leftmost)
-/// comparison — exact for a single-comparison trigger (what policies use in
-/// practice and what every behavior golden exercises). For a compound `&&`/`||`
-/// predicate they reflect the leftmost `Cmp` leaf; the full predicate stays in
-/// the model. `action` is the action verb(s) the policy fires.
+/// `trigger_value` and `threshold` report the policy's *primary* (leftmost)
+/// comparison, which is the whole predicate for a single-comparison trigger.
+/// For a compound `&&`/`||` predicate they are those of the leftmost `Cmp`
+/// leaf; the full predicate stays in the model. `action` is the action verb or
+/// verbs the policy fires.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ReactiveFiring {
     pub trigger_time: f64,
@@ -484,9 +489,9 @@ impl ReactiveAgenda {
     /// then evaluate each policy's trigger and enqueue its effect at
     /// `t + after`. Read-then-write split avoids aliasing the agenda's fields.
     ///
-    /// Triggers are evaluated ONLY when new surveillance arrives — i.e. when at
-    /// least one observed stream emits at `t`. Between emits the observed value
-    /// is unchanged, so re-deciding there would be meaningless: it would fire on
+    /// Triggers are evaluated only when new surveillance arrives, that is, when
+    /// at least one observed stream emits at `t`. Between emits the observed
+    /// value is unchanged, so re-deciding there would fire on
     /// stale data at an arbitrary grid step (e.g. re-fire the instant a cooldown
     /// elapses rather than at the next report), and a `>= 0` trigger would fire
     /// at the first grid boundary before any report exists. So a non-emit
@@ -588,7 +593,7 @@ impl ReactiveAgenda {
         out
     }
 
-    /// The firings recorded this run (for `reactive_log.tsv`, slice 5).
+    /// The firings recorded this run (for `reactive_log.tsv`).
     pub fn firings(&self) -> &[ReactiveFiring] {
         &self.log
     }
@@ -695,7 +700,7 @@ mod tests {
         assert!(eval_trigger(&TriggerExpr::Not(Box::new(lt)), &q, &t));
     }
 
-    // ── slice 2: interval accumulator + emit schedule ──
+    // ── interval accumulator and emit schedule ──
 
     #[test]
     fn emit_schedule_regular_and_at_times() {
@@ -761,9 +766,9 @@ mod tests {
 
     #[test]
     fn format_reactive_log_matches_proposal_columns() {
-        // Pins the exact `reactive_log.tsv` schema from the proposal's lag
-        // fixture: `trigger_time policy trigger_value threshold fire_time
-        // action`, whole-valued times printed without a trailing `.0`.
+        // Pins the exact `reactive_log.tsv` schema: `trigger_time policy
+        // trigger_value threshold fire_time action`, whole-valued times printed
+        // without a trailing `.0`.
         let firings = vec![ReactiveFiring {
             trigger_time: 28.0,
             policy: "sia".into(),

@@ -1,8 +1,7 @@
 //! Streamed, append-only line-list writers.
 //!
 //! One [`LineListEntry`] is written per identity-tracked event. Records are
-//! streamed to disk and never held whole in RAM (the proposal's online
-//! constraint). Two formats:
+//! streamed to disk and never held whole in memory. Two formats:
 //!
 //! - **TSV** ([`TsvLineListWriter`]) — dependency-free, the always-available
 //!   baseline. The `--tsv` / `--format tsv` path.
@@ -38,7 +37,7 @@ pub struct LineListEntry {
     /// pair (`parent_deme`, `deme`) is the contact-structured edge `b → a`.
     pub parent_deme: Option<DemeId>,
     /// The log-probability of *this event's* identity attribution, given the
-    /// event log (§4a of the 2026-05-20 three-layer proposal):
+    /// event log (derived in `lineage::realize`):
     ///   - transmission (parent = individual in pool `b`): `log(w_b / Λ)`,
     ///     where `Λ = Σ_b' w_b' X_b'` is the realized total FOI mass and the
     ///     within-pool `1/X_b` cancels the pool-count factor;
@@ -47,8 +46,7 @@ pub struct LineListEntry {
     ///   - import / seed / non-routable: `0.0` (no attribution choice).
     ///
     /// Summing this column over a line list gives
-    /// `log P(line list | event log)` — the only clean exact likelihood the
-    /// architecture provides.
+    /// `log P(line list | event log)`.
     pub attribution_logprob: f64,
 }
 
@@ -78,8 +76,8 @@ pub trait LineListWriter {
     fn finish(&mut self) -> Result<(), SimError>;
 }
 
-/// Lets the CLI pick the format at runtime (`Box<dyn LineListWriter>`) and
-/// still satisfy the generic `LineageObserver<W: LineListWriter>` bound.
+/// Lets a writer whose format is chosen at runtime (`Box<dyn LineListWriter>`)
+/// stand where a `LineListWriter` is expected.
 impl LineListWriter for Box<dyn LineListWriter> {
     fn init(&mut self) -> Result<(), SimError> {
         (**self).init()
@@ -192,9 +190,9 @@ mod parquet_impl {
     use parquet::arrow::ArrowWriter;
     use parquet::file::properties::WriterProperties;
 
-    /// Rows per Arrow record batch / Parquet row group. A few thousand rows
-    /// keeps the in-RAM buffer small while amortising encode overhead — the
-    /// streaming invariant holds (we never buffer the whole log).
+    /// Rows per Arrow record batch and Parquet row group. A few thousand rows
+    /// keeps the in-memory buffer small while amortising encode overhead; the
+    /// whole line list is never buffered.
     const BATCH_ROWS: usize = 8192;
 
     struct Buffer {

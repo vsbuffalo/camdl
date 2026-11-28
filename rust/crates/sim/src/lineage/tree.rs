@@ -1,9 +1,8 @@
 //! Offline projection: line list → transmission tree → Newick.
 //!
-//! Pure functions over a parsed line list. No simulation dependency — the
+//! Pure functions over a parsed line list, with no simulation dependency: the
 //! input is the on-disk artifact ([`super::writer`] columns), the output is a
-//! Newick string. Independently unit-testable and re-runnable (the proposal's
-//! content-addressable "offline" half).
+//! Newick string.
 //!
 //! Pipeline:
 //!   1. [`TransmissionForest::from_entries`] — build parent→child edges from
@@ -116,8 +115,9 @@ impl TransmissionForest {
         TransmissionForest { nodes, roots }
     }
 
-    /// All individuals that are leaves of the *full* forest (no children) —
-    /// the candidate tips a sampling scheme draws from.
+    /// All individuals that are leaves of the *full* forest (no children):
+    /// the individuals that infected no one. A sampling scheme draws from all
+    /// individuals, not only these.
     pub fn leaves(&self) -> Vec<IndividualId> {
         let mut v: Vec<IndividualId> = self
             .nodes
@@ -336,9 +336,9 @@ impl PrunedNode {
 /// An individual's **deme as a function of time**: the ordered `(entry_time,
 /// deme)` segments it occupies, derived from the `deme` column of its line-list
 /// events. A non-migrating individual has exactly one segment (its birth deme);
-/// each migration appends a segment. This is what makes human migration correct:
-/// a migrant's deme at *sampling* time differs from its birth deme, and the
-/// structured-coalescent migration term (future) reads deme-at-arbitrary-time.
+/// each migration appends a segment. A migrant's deme at *sampling* time
+/// differs from its birth deme, so sampling by deme reads the deme at the
+/// sampling time ([`IndividualSummary::deme_at_sampling`]).
 #[derive(Debug, Clone, PartialEq)]
 pub struct DemeTrajectory {
     /// `(entry_time, deme)`, sorted ascending by time, consecutive equal demes
@@ -449,10 +449,10 @@ pub fn summarize(
     let mut acc: HashMap<IndividualId, Acc> = HashMap::new();
     let mut sim_end = 0.0_f64;
 
-    // Entries MUST be in recorded (time) order, so each individual's events
-    // arrive in order — required to classify deme changes (migration vs
-    // removal) correctly. Guard the precondition rather than silently
-    // misclassifying a hand-edited or reordered line list (H12).
+    // Entries must be in recorded (time) order, so each individual's events
+    // arrive in order; classifying a deme change as a migration or a removal
+    // depends on it. A hand-edited or reordered line list is refused, since it
+    // would otherwise be misclassified without an error.
     let mut last_time = f64::NEG_INFINITY;
     for e in entries {
         if e.time < last_time {
@@ -480,7 +480,7 @@ pub fn summarize(
             a.cur_deme = Some(e.deme);
         } else {
             // A non-lineage focal event is either a migration (deme changes —
-            // the individual stays infectious, so it is NOT a removal) or a
+            // the individual stays infectious, so it is not a removal) or a
             // removal/progression in place (deme unchanged — recovery/death).
             // Take the latest in-place event as the removal time; migrations are
             // interior to the infectious period.
@@ -564,7 +564,7 @@ pub fn cross_deme_transmission_fraction(entries: &[LineListEntry]) -> Option<f64
 pub fn migration_event_count(entries: &[LineListEntry]) -> Result<u64, SimError> {
     let mut cur: HashMap<IndividualId, DemeId> = HashMap::new();
     let mut count = 0u64;
-    // Deme-change detection needs entries in recorded (time) order; guard it (H12).
+    // Deme-change detection needs entries in recorded (time) order.
     let mut last_time = f64::NEG_INFINITY;
     for e in entries {
         if e.time < last_time {
@@ -593,8 +593,6 @@ pub fn migration_event_count(entries: &[LineListEntry]) -> Result<u64, SimError>
 /// A scheme that decides, per individual, whether it is sampled and the
 /// *sampling time* at which its pendant tip is placed. The candidate set is
 /// **all** individuals (an infector can be a tip), not just chain endpoints.
-/// The trait fixes the shape so later schemes (time-varying, conditional-on-
-/// removal) slot in without changing callers.
 pub trait SamplingScheme {
     /// Given an individual's summary and a deterministic RNG, return its
     /// sampling time (a pendant tip is placed there) or `None` if excluded.
@@ -650,8 +648,7 @@ impl SamplingScheme for Flat {
 /// Stratified sampling: each individual is sampled at its deme's rate (falling
 /// back to `default` for demes without an explicit rate). Sampling time = the
 /// individual's removal time (or the horizon if never removed). Rates are keyed
-/// on the integer deme index; the model-block path that resolves stratum
-/// *names* and rates-as-parameters is a future milestone.
+/// on the integer deme index, not on stratum names.
 pub struct Stratified {
     pub rates: HashMap<DemeId, f64>,
     pub default: f64,
@@ -1012,7 +1009,7 @@ mod tests {
     fn deme_trajectory_tracks_human_migration() {
         // Individual 1: infected in deme 0 (t=1), migrates to deme 1 (t=3),
         // recovers in deme 1 (t=5). Individual 2: same but never recovers — the
-        // migration must NOT be mistaken for a removal.
+        // migration must not be mistaken for a removal.
         let entries = vec![
             lineage_entry_deme(1.0, 1, 0, 1, 0), // infection, deme 0
             lineage_entry_deme(1.0, 2, 0, 1, 0), // infection, deme 0
@@ -1073,8 +1070,8 @@ mod tests {
         assert_eq!(cross_deme_transmission_fraction(&[]), None);
     }
 
-    /// H12: `summarize` requires entries in recorded time order — a line list
-    /// whose time column regresses is rejected, not silently misclassified.
+    /// `summarize` requires entries in recorded time order: a line list whose
+    /// time column regresses is rejected, not misclassified.
     #[test]
     fn summarize_rejects_out_of_time_order() {
         let entries = vec![
@@ -1084,7 +1081,7 @@ mod tests {
         assert!(matches!(summarize(&entries), Err(SimError::Validation(_))));
     }
 
-    /// H12: `migration_event_count` has the same recorded-time-order
+    /// `migration_event_count` has the same recorded-time-order
     /// precondition and rejects a regression.
     #[test]
     fn migration_event_count_rejects_out_of_time_order() {
@@ -1101,8 +1098,8 @@ mod tests {
     #[test]
     fn flat_all_individuals_can_sample_an_infector() {
         // Chain 0 -> 1 -> 2. Individual 1 is an infector (internal node).
-        // With rate 1.0 over ALL individuals, 1 must be in the sampled set —
-        // impossible under the old leaf-only scheme.
+        // With rate 1.0 over all individuals, 1 must be in the sampled set,
+        // which a scheme drawing only from leaves could not produce.
         let entries = vec![lineage_entry(1.0, 1, 0, 1), lineage_entry(2.0, 2, 1, 1)];
         let (summaries, sim_end) = summarize(&entries).unwrap();
         let mut rng = StatefulRng::new(1);

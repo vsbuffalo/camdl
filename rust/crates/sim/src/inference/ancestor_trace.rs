@@ -2,20 +2,23 @@
 //! bootstrap particle filter run.
 //!
 //! After running the filter, the per-step pre-resample particle states
-//! give you filtering marginals `p(x_t | y_{1..t})` at each `t` — but
-//! joining particles across `t` by index does NOT give sample paths
+//! give filtering marginals `p(x_t | y_{1..t})` at each `t`, but joining
+//! particles across `t` by index does *not* give sample paths
 //! from the smoothing distribution `p(x_{1:T} | y_{1:T})`, because
 //! resampling rearranges the swarm at every step.
 //!
 //! To recover smoothing draws: pick a particle `j` at the final step
 //! with probability proportional to its final log-weight, walk its
 //! ancestor chain back to the first step, and collect the state at
-//! each point. Doing this N times yields N independent samples from
-//! the smoothing distribution (all equally weighted).
+//! each point. Doing this N times yields N equally weighted draws, i.i.d.
+//! given the filter run, from the filter's particle approximation of the
+//! smoothing distribution. Resampling makes the paths share ancestors at
+//! early steps (path degeneracy), so they are not independent draws from the
+//! smoothing distribution itself, and the early states of N paths may come
+//! from few distinct particles.
 //!
-//! This module is the primitive both `sim::inference::particle_filter`
-//! and (future) `sim::inference::pgas` can share. See
-//! `docs/dev/proposals/2026-04-19-pf-latent-trajectories.md`.
+//! The design is
+//! `docs/dev/proposals/archive/pre-alpha/2026-04-19-pf-latent-trajectories.md`.
 
 use crate::rng::StatefulRng;
 use super::types::{normalize_log_weights, NoiseAcc};
@@ -42,13 +45,13 @@ pub struct PathRecording {
 /// computed).
 ///
 /// `ancestors[t][i]` is the resampling index used for particle `i`
-/// at the END of step `t` — i.e. the parent-in-step-`t` of the
+/// at the end of step `t`, i.e. the parent-in-step-`t` of the
 /// particle that propagates into position `i` at step `t+1`. The
 /// last entry (`ancestors[T-1]`) is unused for path tracing and
-/// MAY be omitted by the recorder.
+/// may be omitted by the recorder.
 #[derive(Debug, Clone)]
 pub struct AncestorTrace {
-    /// Compartment names (for schema clarity at write time).
+    /// Number of integer compartments in each recorded state.
     pub n_compartments: usize,
     /// `states[t][i][k]` = count in compartment `k` of pre-resample
     /// particle `i` at observation step `t`.
@@ -63,7 +66,7 @@ pub struct AncestorTrace {
     pub ancestors: Vec<Vec<usize>>,
     /// Observation times, one per step (matches `states.len()`).
     pub obs_times: Vec<f64>,
-    /// gh#48: per-step per-particle per-stream model-predicted
+    /// Per-step, per-particle, per-stream model-predicted
     /// observation. `projections[t][i][s] = E[y_s | state_{t,i}, params]`,
     /// computed via `obs_model.mean(...)` at recording time. Length
     /// matches `states`. Empty when the obs model doesn't implement
@@ -100,7 +103,7 @@ pub struct AncestorTrace {
 pub struct SampledPath {
     pub states: Vec<Vec<f64>>,
     pub obs_times: Vec<f64>,
-    /// gh#48: per-step per-stream model-predicted observation, walked
+    /// Per-step, per-stream model-predicted observation, walked
     /// along the ancestor chain in lockstep with `states`. Length
     /// matches `states`; inner length matches the trace's
     /// `stream_names`. Empty when the source trace's `projections`
@@ -126,9 +129,10 @@ pub struct SampledPath {
 ///
 /// Algorithm: for each output path, sample a final-step particle
 /// with probability ∝ `exp(log_weights[T-1])`, then walk backwards
-/// collecting each step's pre-resample state. Each returned path is
-/// an independent, equally-weighted draw from the smoothing
-/// distribution.
+/// collecting each step's pre-resample state. The returned paths are
+/// equally weighted draws, i.i.d. given the trace, from the trace's particle
+/// approximation of the smoothing distribution (see the module doc on path
+/// degeneracy).
 pub fn sample_paths(
     trace: &AncestorTrace,
     n_paths: usize,
@@ -168,7 +172,7 @@ pub fn sample_paths(
         }
 
         // Walk back. states[t] is pre-resample; ancestors[t] points
-        // into states[t]'s indices and IS the parent of position i
+        // into states[t]'s indices and is the parent of position i
         // at step t+1.
         // `lineage[t]` is the step-`t` particle this path reads every
         // per-step record from.
@@ -375,8 +379,8 @@ mod tests {
     fn projections_empty_when_obs_model_doesnt_record_them() {
         // Trace with no projections (default-empty) — sample_paths
         // should still work and return paths with empty projection
-        // arrays. This is the backward-compat case for obs models
-        // that don't override `mean()`.
+        // arrays. This is the case for obs models that don't override
+        // `mean()`.
         let trace = make_trace(3, 4, 1);
         assert!(trace.projections.is_empty());
         let paths = sample_paths(&trace, 5, 0);

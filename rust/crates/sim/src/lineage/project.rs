@@ -1,4 +1,4 @@
-//! Offline line-list projections beyond the transmission tree (Phase 3).
+//! Offline line-list projections beyond the transmission tree.
 //!
 //! Like [`super::tree`], these are **pure functions over a parsed line list** —
 //! no model, no simulation re-run. The line list speaks compartment / transition
@@ -125,9 +125,9 @@ pub fn sojourn(entries: &[LineListEntry], compartment: CompartmentId) -> Sojourn
 /// Which events the cohort projection counts.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CohortEvent {
-    /// New transmission (lineage) events — `parent_kind == individual`. Model-
-    /// independent: identifiable purely from the line list. This is the
-    /// proposal's `--event infection`.
+    /// New transmission (lineage) events: `parent_kind == individual`.
+    /// Identifiable from the line list alone, without the model. Selected on the
+    /// command line by `camdl lineage cohort --event infection`.
     Infection,
     /// Events of a specific transition id.
     Transition(usize),

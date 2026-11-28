@@ -4,7 +4,7 @@
 //! steps via a tree-doubling procedure with a U-turn criterion. No manual
 //! tuning of trajectory length.
 //!
-//! Used in PGAS as the θ|X update step, replacing one-at-a-time MH.
+//! Used by PGAS for the θ|X update, which proposes all parameters jointly.
 //! The target density is the complete-data log-posterior:
 //!   log π(θ | X, y) = complete_data_loglik(θ, X, y) + log_prior(θ)
 
@@ -14,11 +14,12 @@ use crate::rng::StatefulRng;
 /// Mass matrix for HMC/NUTS. Controls how momentum translates into movement.
 ///
 /// Diagonal: rescales each parameter independently by its posterior variance.
-///   Handles scale differences (R0 ~30 vs sigma ~0.1) but NOT correlations.
+///   Handles scale differences (R0 ~30 vs sigma ~0.1) but not correlations.
 ///
 /// Dense: full covariance matrix via Cholesky decomposition. Handles both
-///   scale differences AND correlations (e.g., R0-amplitude ridge with r=0.94).
-///   NUTS proposes along the ridge instead of zigzagging across it.
+///   scale differences and correlations (e.g. a ridge between R0 and a
+///   seasonal amplitude), so NUTS proposes along the ridge instead of
+///   zigzagging across it.
 #[derive(Clone, Serialize, Deserialize)]
 pub enum MassMatrix {
     /// Diagonal: M_inv[i] = Var(z_i). Identity when all 1.0.
@@ -112,7 +113,7 @@ fn matvec_lower(l: &[f64], x: &[f64], d: usize) -> Vec<f64> {
     y
 }
 
-/// Lower triangular matrix TRANSPOSE × vector (row-major storage).
+/// Transpose of a lower triangular matrix × vector (row-major storage).
 fn matvec_lower_transpose(l: &[f64], x: &[f64], d: usize) -> Vec<f64> {
     let mut y = vec![0.0; d];
     for i in 0..d {
@@ -144,9 +145,9 @@ fn cholesky_lower(a: &[f64], d: usize) -> Vec<f64> {
         Ok(l) => l,
         Err(e) => {
             crate::run_notes::record(crate::run_notes::RunNote::NotPositiveDefinite(e));
-            // Fallback: use a small diagonal factor so NUTS doesn't crash.
-            // The mass matrix geometry will be wrong, but the sampler will
-            // self-correct via step-size adaptation.
+            // Fallback: a small diagonal factor, so NUTS can continue. The
+            // mass matrix's geometry is then wrong, and only step-size
+            // adaptation can compensate.
             let mut l = vec![0.0; d * d];
             for i in 0..d {
                 l[i * d + i] = 1e-5;
@@ -248,16 +249,12 @@ pub fn nuts_step(
         n_accept_steps += sub.n_accept_steps;
 
         if !stop_prime && n_prime > 0 {
-            // gh#audit-H1. Hoffman & Gelman (2014) Algorithm 6 line 4
-            // (slice-NUTS uniform-acceptance combine):
-            //   p_accept = min(n_prime / n_valid, 1)
-            // The previous form `n_prime / (n_valid + n_prime)` was
-            // close to Algorithm 3's biased-toward-newer-subtree
-            // combine and was undocumented — non-standard and a real
-            // departure from H&G. The Alg-6 form is the canonical
-            // slice-NUTS combine for the doubling-tree termination
-            // scheme this implementation uses (cf. nuts.rs:323 slice
-            // indicator).
+            // Hoffman & Gelman (2014), Algorithm 6: at the top level the new
+            // subtree's proposal replaces the current one with probability
+            //   p_accept = min(n_prime / n_valid, 1),
+            // the slice-NUTS combine for this doubling scheme and its slice
+            // indicator (`log_slice <= -h_new` in `build_tree`). Inside a
+            // subtree the choice is uniform over valid leaves (`build_tree`).
             let accept_prob = if n_valid == 0 {
                 1.0
             } else {
@@ -284,22 +281,17 @@ pub fn nuts_step(
         if stop { break; }
     }
 
-    // Im14 in 2026-04-19 inference review: Vec!= here is bit-pattern
-    // equality on f64 elements. A multinomial tree move that happens
-    // to land on a numerically-equal proposal reports "rejected."
-    // Vanishingly improbable; the correct notion — "some actual move
-    // happened" — matches in practice.
+    // `accepted` uses `!=` on the f64 vectors, which is bit-pattern
+    // equality: a tree move that lands on a numerically equal point reports
+    // "rejected". That is vanishingly improbable, and "some move happened" is
+    // what the flag means.
     //
-    // gh#81 Phase 2. Defense in depth: refuse to "accept" a proposal
-    // whose z components or log_p are non-finite. The build_tree
-    // slice-indicator already drops NaN-energy leaves from n_valid
-    // (so z_proposal usually stays at current_z), but that is a
-    // happy side-effect rather than an enforced invariant. The
-    // explicit finiteness gate here documents the invariant: a
-    // committed NUTS proposal MUST be finite. Without it, a future
-    // refactor that changes the slice-indicator branch (or an
-    // implementation choice where n_valid defaults to 1) would
-    // silently regress this safety property.
+    // A committed NUTS proposal must be finite. The slice indicator in
+    // `build_tree` drops non-finite-energy leaves from `n_valid`, so
+    // `z_proposal` usually stays at `current_z`, but nothing there
+    // guarantees it (the starting leaf counts as valid with `n_valid = 1`).
+    // This check enforces it: a proposal with a non-finite component or
+    // log-density is never accepted.
     let proposal_finite = log_p_proposal.is_finite()
         && z_proposal.iter().all(|x| x.is_finite());
     let accepted = proposal_finite && z_proposal != current_z;
@@ -387,16 +379,14 @@ fn build_tree(
             leapfrog(z, p, grad, eps, direction, mass, log_prob_and_grad);
 
         let h_new = -log_p_new + mass.kinetic_energy(&p_new);
-        // gh#81 Phase 2. A non-finite proposal energy is ALWAYS
-        // divergent. The legacy check `(h_new - h0).abs() > delta_max`
-        // evaluates to `false` for NaN h_new (IEEE-754 unordered
-        // comparison), so a NaN-energy leaf was reported as
-        // non-divergent and the doubling tree happily continued past
-        // it. The corollary at the top of `nuts_step` (slice indicator
-        // `log_slice <= -h_new` also returns false for NaN h_new) just
-        // happened to drop NaN proposals from the multinomial choice,
-        // but the divergence flag itself was wrong — under-reporting
-        // chain pathology to the adaptation loop and to the user.
+        // A non-finite proposal energy is always divergent. The test
+        // `(h_new - h0).abs() > delta_max` alone is `false` for a NaN
+        // h_new (IEEE-754 unordered comparison), so it would report a
+        // NaN-energy leaf as non-divergent and the doubling would continue
+        // past it, under-reporting the pathology to adaptation and to the
+        // user. The slice indicator `log_slice <= -h_new` is also `false`
+        // for NaN, which is what keeps such a leaf out of the proposal
+        // choice.
         let energy_nonfinite = !h_new.is_finite();
         let n_valid = if !energy_nonfinite && log_slice <= -h_new { 1 } else { 0 };
         let divergent = energy_nonfinite || (h_new - h0).abs() > delta_max;
@@ -440,7 +430,7 @@ fn build_tree(
     // Algorithm 3). The point `z` it was extended from is not one of its
     // leaves; including it makes the stopping rule depend on where in the
     // trajectory the chain started, and the kernel loses its invariant
-    // distribution in ≥2 dimensions (gh#956).
+    // distribution in ≥2 dimensions.
     let (z_minus, p_minus, z_plus, p_plus) = if direction > 0.0 {
         (&inner.z_near, &inner.p_near, &outer.z_far, &outer.p_far)
     } else {

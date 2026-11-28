@@ -7,20 +7,19 @@
 //! evaluation those expressions are resolved against the current parameter
 //! values via [`eval_prior_arg`] and a [`ParamEnv`].
 //!
-//! The density math itself lives in `crate::inference::prior` — a hierarchical
-//! prior is a `Prior::Hierarchical(Density<ParamArg>)` and shares the single
+//! The density math itself lives in `crate::inference::prior`: a hierarchical
+//! prior is a `Prior::Hierarchical(Density<ParamArg>)` and shares the one
 //! `Density::log_density_env` formula with fixed priors (a `ParamArg::Expr` is
 //! resolved here; a fixed prior's `f64` parameter ignores the env). This module
-//! owns only the resolution machinery.
+//! owns only the resolution machinery, under three constraints
+//! (`docs/dev/notes/hierarchical-priors-gate2-plan.md`):
 //!
-//! Gate 2 constraints (from
-//! `docs/dev/proposals/notes/hierarchical-priors-gate2-plan.md`):
-//! - **B**: `Expr::Param(name)` resolves against an env passed in by the
-//!   caller; no rebuild-per-step.
-//! - **D3**: `--set` overrides on hyperparents flow through naturally because
-//!   the env carries current values.
-//! - **E**: NaN / out-of-support → `f64::NEG_INFINITY`, never panic (the
-//!   collapse-to-`-∞` happens in `Density::log_density_env`).
+//! - `Expr::Param(name)` resolves against an env the caller passes in; nothing
+//!   is rebuilt per step.
+//! - `--set` overrides on hyperparents take effect because the env carries
+//!   current values.
+//! - A NaN or out-of-support argument gives `f64::NEG_INFINITY`, never a
+//!   panic (the collapse to `-∞` happens in `Density::log_density_env`).
 
 use ir::expr::{BinOp, Expr, UnOp};
 
@@ -46,7 +45,7 @@ impl ParamEnv for &[(String, f64)] {
 
 /// Zero-allocation env backed by parallel name/value slices.
 /// Used by the MCMC inner loop where the name slice is constant across
-/// proposals and only the value slice moves. Wave 2 / #3 Gate 3.
+/// proposals and only the value slice moves.
 pub struct NamedParams<'a> {
     pub names:  &'a [String],
     pub values: &'a [f64],
@@ -129,8 +128,8 @@ pub fn eval_prior_arg<E: ParamEnv>(expr: &Expr, env: &E) -> f64 {
         // NaN ensures a bogus prior arg propagates to `-∞` log-density
         // rather than undefined behaviour.
         Expr::Pop(_) | Expr::PopSum(_) | Expr::Time(_) | Expr::Dt(_) | Expr::TimeFunc(_) | Expr::ForcingBasis(_)
-        // gh#616: an anchor is not a valid prior argument either; NaN for the
-        // same defence-in-depth reason as the rest of this group.
+        // An anchor is not a valid prior argument either; NaN for the same
+        // defence-in-depth reason as the rest of this group.
         | Expr::ObsAnchor(_)
         | Expr::TableLookup(_) | Expr::Projected(_) | Expr::ObsColumnRef(_) => f64::NAN,
         // Dimensional escape is transparent — evaluate the inner.
@@ -138,7 +137,7 @@ pub fn eval_prior_arg<E: ParamEnv>(expr: &Expr, env: &E) -> f64 {
         Expr::Reduce(w) => w.reduce.iter().map(|t| eval_prior_arg(t, env)).sum(),
         // Bindings are state-derived → invalid in prior args (like Pop): NaN.
         Expr::BindingRef(_) => f64::NAN,
-        // gh#272: a per-eval ref is equally invalid in a prior argument: NaN.
+        // A per-eval ref is equally invalid in a prior argument: NaN.
         Expr::PerEvalRef(_) => f64::NAN,
     }
 }

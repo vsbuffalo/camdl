@@ -1,12 +1,15 @@
-//! Tallies for silent fallback paths in expression evaluation.
+//! Tallies of degenerate evaluations and fallback paths in expression
+//! evaluation, random draws and observation sampling.
 //!
-//! RM2 in 2026-04-19 engine review: eval_resolved, eval_expr, and
-//! rng all have silent fallback paths (Div-by-zero → 0, Pow-NaN → 0,
-//! NegBinomial degenerate → Poisson, etc.). Logging on each hit is
-//! either ignored (default log level) or a firehose for inference
-//! runs with millions of steps. Atomic counters give a cheap summary
-//! the caller can check at sim end: if the count is non-zero, the
-//! model hit a degenerate regime the user should know about.
+//! The rate evaluators (`propensity::eval_expr`, `resolved_expr`) count a
+//! division or modulus by zero, a NaN or infinite power and a NaN unary
+//! result before returning an error, or 0.0 under `allow_degenerate_rates`;
+//! `rng` counts a degenerate negative binomial drawn as Poisson and a
+//! binomial fallback. Logging each hit would be either hidden (at the default
+//! log level) or a flood for inference runs with millions of steps. Atomic
+//! counters give a cheap summary the caller can check at the end of a run: a
+//! non-zero count means the model reached a degenerate regime the user should
+//! know about.
 //!
 //! Counters are process-global. Callers that care about per-sim
 //! isolation should snapshot at start and diff at end.
@@ -18,13 +21,13 @@ pub static POW_NAN_INF:       AtomicU64 = AtomicU64::new(0);
 pub static UNOP_NAN:          AtomicU64 = AtomicU64::new(0);
 pub static NEG_BINOMIAL_POIS: AtomicU64 = AtomicU64::new(0);
 pub static BINOMIAL_FALLBACK: AtomicU64 = AtomicU64::new(0);
-/// gh#619: a likelihood argument (mean, rate, p, …) evaluated to NaN during
+/// A likelihood argument (mean, rate, p, …) evaluated to NaN during
 /// observation *sampling* — typically 0/0 from a collapsed-compartment
 /// denominator in a degenerate prior draw. The sampler draws 0 (the honest
 /// dead-epidemic value) instead of panicking or handing NaN to rand_distr.
 pub static OBS_SAMPLE_NAN:    AtomicU64 = AtomicU64::new(0);
-/// gh#127 (#12): out-of-range table lookups hit by the fast evaluator. Unlike
-/// the others this is NOT a silent-fallback path — the lookup returns NaN and
+/// Out-of-range table lookups hit by the resolved evaluator. Unlike the
+/// others this is not a fallback path: the lookup returns NaN and
 /// the run hard-errors at the `eval_propensities` boundary — but it is counted
 /// here for the same end-of-run summary so a user sees an OOB happened.
 pub static TABLE_OOB:         AtomicU64 = AtomicU64::new(0);
@@ -111,12 +114,10 @@ impl std::fmt::Display for EvalStats {
     }
 }
 
-/// gh#audit-H5. What every CLI entry point that runs simulation or
-/// inference reports at its end: snapshot at the start of `cmd_*`, then the
-/// counters that moved since, or `None` when none did. The caller prints it
-/// (its `Display` is the summary). Does not write JSON — `eval_stats.json`
-/// was the audit's recommendation for fit runs with a results dir; left as
-/// future work for now.
+/// The counters that moved since `start`, or `None` when none did. A CLI
+/// command that runs simulation or inference snapshots at its start and
+/// prints this at its end (its `Display` is the summary). Nothing is written
+/// to a run's stored output.
 pub fn nonzero_since(start: &EvalStats) -> Option<EvalStats> {
     let diff = EvalStats::snapshot().diff_since(start);
     (diff.total() > 0).then_some(diff)

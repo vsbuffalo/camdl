@@ -76,19 +76,20 @@ impl ProcessModel for ChainBinomialProcess {
         // The driver decided due-ness from the effect plan: the schedule lands
         // on each of the plan's firing instants and the cursor reports that
         // instant's batch here — empty off a boundary. Split it by kind into the
-        // lifecycle halves: events at PROPOSE (fused with the kernel draw),
-        // interventions at INTERVENE. step_one applies what we put here.
+        // lifecycle halves: events fused with the kernel draw, interventions
+        // after it. step_one applies what is put here.
         crate::effects::split_due_batch(&self.compiled, due_effects, &mut scratch.effect_batch);
-        // KNOWN LIMITATION (docs/dev/incidents/2026-06-07-chain-binomial-
+        // Known limitation (docs/dev/incidents/2026-06-07-chain-binomial-
         // stale-real-state.md, §inference scope): inference particles
-        // (`ParticleState`) track integer counts only — there is no real
-        // compartment state being advanced anywhere in the filter. We pass a
-        // freshly-zeroed `RealState` here, so a model whose rate couples to a
-        // real compartment is fit with that real value pinned at 0 (== its
-        // init for cholera SIWR). For real-free models (`n_real == 0`) this is
-        // an empty vector and the step is byte-identical to before. Fitting
-        // real-coupled models on chain-binomial is a separate, larger fix
-        // (the particle state must carry and RK4-advance the real reservoir).
+        // (`ParticleState`) track integer counts only, and no real compartment
+        // state is advanced anywhere in the filter. A freshly zeroed
+        // `RealState` is passed here, so a rate that reads a real compartment
+        // would see 0. The CLI's chain-binomial inference capability table
+        // (`check_model_capabilities`) withholds `REAL_COMPARTMENTS` for this
+        // reason, so such models are refused at dispatch; for the real-free
+        // models that reach here (`n_real == 0`) this is an empty vector.
+        // Supporting them needs a particle state that carries and RK4-advances
+        // the real reservoir.
         let mut real = crate::state::RealState::new(self.compiled.real_local_to_global.len());
         // `dt` is the realized substep the filter handed us (clipped under Exact
         // to land on an off-grid observation).
@@ -97,9 +98,10 @@ impl ProcessModel for ChainBinomialProcess {
             &mut state.counts,
             &mut state.flow_accumulators,
             &mut real,
-            // gh#272 LICM: the scratch staged at the filter's θ-stable boundary
-            // (or `None` ⇒ on-demand). Threaded, NOT staged here (per-substep
-            // staging would defeat the hoist).
+            // `per_eval` is the scratch staged at the filter's θ-stable boundary
+            // (or `None`, evaluated on demand). It is passed through, not staged
+            // here: staging it per substep would undo the hoist out of the
+            // substep loop.
             params, t, dt, per_eval, rng, scratch,
         )?;
         for &(tr, g) in &scratch.noise_drawn {
@@ -128,7 +130,8 @@ impl ProcessModel for ChainBinomialProcess {
             return Ok(());
         }
         // Integer counts only, as in `step`: the particle carries no real
-        // reservoir (the known limitation below), so the real state is zeroed.
+        // reservoir (the known limitation noted in `step`), so the real state
+        // is zeroed.
         let mut int_s = crate::state::IntState::from_vec(state.counts.clone());
         let mut real = crate::state::RealState::new(self.compiled.real_local_to_global.len());
         crate::effects::apply_origin_batch_discrete(

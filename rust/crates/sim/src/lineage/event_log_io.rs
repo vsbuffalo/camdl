@@ -1,4 +1,4 @@
-//! On-disk I/O for the Layer-1 [`EventLog`] (the `simulate --event-log`
+//! On-disk I/O for the [`EventLog`] (the `simulate --event-log`
 //! artifact and the `lineage realize` input).
 //!
 //! Two formats, mirroring the line-list writer conventions:
@@ -29,7 +29,7 @@ use super::{CompartmentId, DemeId, TransitionId};
 /// Read up front (Parquet footer / TSV header) so events can then be streamed.
 type EventLogMeta = (Vec<(DemeId, CompartmentId, i64)>, Vec<RouteInfo>);
 
-/// On-disk format tag (TSV reuses [`LineListFormat`]).
+/// The first line of a TSV event log, naming the format and its version.
 const TSV_MAGIC: &str = "# camdl-event-log v1";
 
 fn weights_cell(w: &Option<Vec<f64>>) -> String {
@@ -125,10 +125,10 @@ pub fn write_tsv(log: &EventLog, path: &Path) -> Result<(), SimError> {
         .map_err(|e| SimError::Validation(format!("event log flush: {}", e)))
 }
 
-/// Serialize the event log as TSV into any writer. The single source of the
-/// canonical TSV byte layout — shared by [`write_tsv`] (to a file) and
-/// [`to_tsv_bytes`] (to the in-leaf `event_log.tsv` CAS artifact), so the
-/// stored artifact and the `--event-log PATH` mirror are byte-identical.
+/// Serialize the event log as TSV into any writer. [`write_tsv`] (to a file)
+/// and [`to_tsv_bytes`] (to the `event_log.tsv` artifact stored with a
+/// simulation run) both write through this function, so they produce the same
+/// bytes.
 pub fn write_tsv_into<W: Write>(log: &EventLog, out: &mut W) -> Result<(), SimError> {
     let werr = |e: std::io::Error| SimError::Validation(format!("event log write: {}", e));
     writeln!(out, "{}", TSV_MAGIC).map_err(werr)?;
@@ -397,10 +397,9 @@ mod parquet_impl {
     const KV_INITIAL_POOLS: &str = "camdl.event_log.initial_pools";
     const KV_TRANSITIONS: &str = "camdl.event_log.transitions";
 
-    /// Rows per Arrow record batch / Parquet row group. Mirrors the line-list
-    /// writer: a few thousand rows keeps the in-RAM column buffers small (the
-    /// writer never materialises columns for the whole log at once) and lets the
-    /// reader stream row-group by row-group.
+    /// Rows per Arrow record batch and Parquet row group, as in the line-list
+    /// writer. A few thousand rows keeps each batch's column buffers small and
+    /// lets the reader stream row group by row group.
     pub(super) const BATCH_ROWS: usize = 8192;
 
     fn batch_for(events: &[EventRecord], schema: &Arc<Schema>) -> Result<RecordBatch, SimError> {

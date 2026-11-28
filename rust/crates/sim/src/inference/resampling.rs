@@ -22,7 +22,7 @@ pub fn systematic_resample(log_weights: &[f64], rng: &mut StatefulRng) -> Vec<us
 }
 
 /// Whether every normalised log weight is exactly equal — the case in which the
-/// unconditional filters (`particle_filter`, `if2`) do not resample (D77).
+/// unconditional filters (`particle_filter`, `if2`) do not resample.
 ///
 /// Normalised log weights are `lw_i − log Σ_j exp(lw_j)`. When they are all
 /// equal the weight vector is exactly uniform, so resampling it is not needed:
@@ -37,8 +37,8 @@ pub fn systematic_resample(log_weights: &[f64], rng: &mut StatefulRng) -> Vec<us
 /// the smallest positive double (`-1000` and `-1001`) both exponentiate to `0`,
 /// yet one is `e` times the other, and the resample must see that. A vector
 /// whose normaliser is not finite (every particle at `−∞`, or a `+∞`/`NaN`
-/// weight) is never called equal, so those cases keep the resampling call they
-/// had before. A particle at `−∞` beside finite ones is unequal, so a swarm
+/// weight) is never called equal, so those cases are resampled. A particle at
+/// `−∞` beside finite ones is unequal, so a swarm
 /// with dead particles is always resampled and the dead are purged.
 ///
 /// Exact equality, not a tolerance: the decision to resample depends only on
@@ -91,15 +91,16 @@ pub(crate) fn systematic_resample_core(weights: &[f64], u0: f64) -> Vec<usize> {
 /// Systematic resampling wastes fewer particles and is the right default for
 /// the unconditional filters (`particle_filter`, `if2`), which fill every slot
 /// from every pick. It is the wrong tool inside particle Gibbs, for two
-/// separate reasons that cost four months of wrong posteriors (gh#718):
+/// separate reasons, either of which gives a sampler that does not target the
+/// posterior:
 ///
 /// - **Its picks are not separable.** A conditional sweep fills only `n - 1`
 ///   slots. Taking an `n`-pick systematic draw and dropping the entry at
 ///   `reference` does not yield the conditional law: the picks are locked to an
 ///   ordered grid, so dropping one drops a *specific* stratum — the last, which
-///   is exactly where the reference lies. Measured at `n = 5` with
-///   `w_ref = 0.1`, the reference drew **zero** descendants against the 0.1 it
-///   was owed, and the deficit does not shrink with `n`.
+///   is exactly where the reference lies. At `n = 5` with `w_ref = 0.1` the
+///   reference draws **no** descendants against the 0.1 it is owed, and the
+///   deficit does not shrink with `n`.
 /// - **Ancestor sampling needs slot independence.** The accept/reject ratio for
 ///   an ancestor move is derived assuming the ancestry factorises across slots
 ///   (Lindsten, Jordan & Schön 2014). Under a scheme whose picks are dependent,
@@ -166,7 +167,7 @@ mod tests {
         }
     }
 
-    /// D77: equal log weights are recognised whatever their common value,
+    /// Equal log weights are recognised whatever their common value,
     /// including one so small that `exp` of it is 0.
     #[test]
     fn equal_log_weights_are_equal_at_any_scale() {
@@ -177,7 +178,7 @@ mod tests {
         assert!(log_weights_all_equal(&[]), "no particles: nothing to resample");
     }
 
-    /// D77: weights that differ only where `exp` underflows to 0 are not equal.
+    /// Weights that differ only where `exp` underflows to 0 are not equal.
     /// `exp(-1000) == exp(-1001) == 0.0` in f64, but the second weight is `1/e`
     /// of the first, and a resample must see that.
     #[test]
@@ -192,7 +193,7 @@ mod tests {
         assert!(!log_weights_all_equal(&[w, w, next]));
     }
 
-    /// D77: a dead particle (`−∞`) beside live ones is unequal, so the dead are
+    /// A dead particle (`−∞`) beside live ones is unequal, so the dead are
     /// purged by a resample; a vector with no finite normaliser is never equal.
     #[test]
     fn dead_or_non_finite_weights_are_never_equal() {
@@ -233,19 +234,19 @@ mod tests {
     /// a free slot picks particle `m` with probability `W_m`, and that includes
     /// the reference particle.
     ///
-    /// The previous scheme filled the `n-1` free slots from an `n`-stratum
+    /// The defect filled the `n-1` free slots from an `n`-stratum
     /// `systematic_resample` and discarded the entry at the reference slot,
-    /// which threw away the last stratum. The reference — laid down last, so
-    /// occupying the far right of the resampling line — drew ZERO descendants
+    /// which threw away the last stratum. The reference, laid down last and so
+    /// occupying the far right of the resampling line, drew no descendants
     /// here instead of `w_ref`, and every other particle was inflated by
-    /// `n/(n-1)`. This test fails catastrophically against that code.
+    /// `n/(n-1)`. This test fails by a wide margin against that code.
     #[test]
     fn free_slot_ancestors_are_the_weight_vector() {
         const N: usize = 5;
         const REF: usize = N - 1;
         const DRAWS: usize = 400_000;
-        // Reference deliberately LIGHT (`w_ref < 1/n`), the case the old scheme
-        // excluded outright.
+        // Reference deliberately light (`w_ref < 1/n`), the case the defective
+        // scheme excluded outright.
         let w = [0.30_f64, 0.25, 0.20, 0.15, 0.10];
         let log_weights: Vec<f64> = w.iter().map(|x| x.ln()).collect();
 

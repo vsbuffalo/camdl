@@ -1,7 +1,5 @@
 //! Per-compartment deme (stratum / patch) assignment.
 //!
-//! Phase 2 of the individual-sampling layer (2026-05-19 proposal,
-//! §"Mathematical structure" — stratified case) makes [`super::DemeId`] real.
 //! A compartment in stratum `b` lives in pool `(b, comp)`; when a `#[lineage]`
 //! event in stratum `a` fires, the parent is attributed to whichever
 //! stratum-specific pool `(b, I_b)` the per-class weights select, and the line
@@ -33,9 +31,10 @@
 //! here". The `DemeId` is a mixed-radix digest of that row. [`DemeMap`] stores
 //! the rows and answers both questions from them:
 //!
-//! - [`DemeMap::deme_of`] — the digest, for the lineage pools.
-//! - [`DemeMap::stratum_members`] — the compartments lying in the stratum a
-//!   given compartment names, for the IVP Binomial denominator N₀ (gh#649).
+//! - [`DemeMap::deme_of`]: the digest, for the lineage pools.
+//! - [`DemeMap::stratum_members`]: the compartments lying in the stratum a
+//!   given compartment names, the grouping a population denominator needs
+//!   (the N₀ of an initial-state draw `S₀ ~ Binom(N₀, s₀)`).
 //!
 //! The two differ where a model is only *partially* stratified
 //! (`stratify(by = latent_stage, only = [E])`): the digest pins a dimension a
@@ -44,11 +43,10 @@
 //! for a population denominator, so `stratum_members` reads the row directly
 //! instead of comparing digests.
 //!
-//! Unstratified compartments — and every compartment in a model with no
-//! `model_structure` or no dimensions — map to deme 0. That makes the
-//! single-population slice the `DemeId = 0` special case exactly, so the
-//! Phase-1 behaviour (and Tier-2a byte identity) is preserved: the deme is
-//! pure line-list metadata, never consulted by the count dynamics.
+//! Unstratified compartments, and every compartment in a model with no
+//! `model_structure` or no dimensions, map to deme 0, so the single-population
+//! model is the `DemeId = 0` special case exactly. The deme is line-list
+//! metadata; the count dynamics never read it.
 
 use std::collections::HashMap;
 
@@ -116,7 +114,7 @@ impl DemeMap {
         // values match the compartment's, with the unreferenced dimensions
         // pinned to their first value. This gives a single consistent stratum
         // numbering shared across compartments that carry the same dimensions
-        // (the spatial / age-structured case), which is what Phase 2 needs.
+        // (the spatial / age-structured case).
         //
         // We enumerate by reconstructing names rather than parsing them.
         for (base, dims) in &ms.compartment_dims {
@@ -185,7 +183,7 @@ impl DemeMap {
     /// model (`stratify(by = latent_stage, only = [E])`) the whole population
     /// rather than whichever cells happen to share its deme digest.
     ///
-    /// This is the grouping the IVP Binomial denominator N₀ needs (gh#649):
+    /// This is the grouping an initial-state Binomial denominator needs:
     /// `S₀ ~ Binom(N₀, s₀)` where N₀ is the population `S₀` is a fraction of.
     pub fn stratum_members(&self, comp: CompartmentId) -> impl Iterator<Item = CompartmentId> + '_ {
         let nd = self.n_dims;
@@ -210,7 +208,7 @@ impl DemeMap {
     }
 }
 
-/// Index of a compartment's stratum within the cartesian product of ALL model
+/// Index of a compartment's stratum within the cartesian product of all model
 /// dimensions (in `ms.dimensions` order), from its `assign` row. Dimensions the
 /// compartment is *not* stratified by are pinned to value index 0. This yields
 /// a consistent global stratum numbering: compartments carrying the same

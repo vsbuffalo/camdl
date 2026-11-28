@@ -1,5 +1,5 @@
-//! Layer 2 of the three-layer lineage architecture (2026-05-20 proposal):
-//! **realize an event log into a line list**.
+//! Layer 2 of the lineage layers (`lineage`): **realize an event log into a
+//! line list**.
 //!
 //! Given an [`EventLog`] (Layer 1) and an `identity_seed`, [`realize`] replays
 //! the recorded event sequence, maintains the per-pool identity state, and at
@@ -7,17 +7,15 @@
 //! `b ∝ w_b·X_b` then uniform within pool for transmissions; uniform within the
 //! source pool for recoveries/progressions. It mints IDs and writes one
 //! [`LineListEntry`] per event, carrying that event's attribution
-//! log-probability (§4a). Different `identity_seed`s give i.i.d. draws from
-//! `P(identities | event log)`.
+//! log-probability (the design proposal's §4a; see the `lineage` module). Different
+//! `identity_seed`s give i.i.d. draws from `P(identities | event log)`.
 //!
-//! The sampling logic is **relocated verbatim** from the shipped inline
-//! observer (`LineageObserver::sample_parent` and the per-firing routing): the
-//! pool-then-individual draw order, the `swap_remove` within-pool removal, and
-//! the mint/move/remove routing are identical, only their location moved from
-//! the simulation hot loop to this offline replay. So a realize at identity
-//! seed `s` reproduces the shipped observer's line list for the same seed.
+//! The line list for a given identity seed depends on the order of the lineage
+//! random draws: the pool draw before the individual draw, the `swap_remove`
+//! within-pool removal, and the mint/move/remove routing. Changing any of them
+//! changes every realized line list.
 //!
-//! ## The attribution log-probability (§4a)
+//! ## The attribution log-probability
 //!
 //! Per event, with `Λ = Σ_b' w_b'·X_b'` the realized total FOI mass:
 //! - **transmission**, parent in pool `b`:
@@ -28,9 +26,10 @@
 //!   `|I_b|`, so `log P = −log|I_b|`.
 //! - **import / seed / non-routable**: no attribution choice, `log P = 0`.
 //!
-//! Summed over the line list this is `log P(line list | event log)`, the only
-//! clean exact likelihood (§4a). [`realize`] returns the running total
-//! alongside the per-entry column.
+//! Summed over the line list this is `log P(line list | event log)`, which the
+//! design proposal (§4a) identifies as the one exact likelihood that factors
+//! cleanly. [`realize`] returns the running total alongside the per-entry
+//! column.
 
 use std::collections::{HashMap, HashSet};
 
@@ -42,14 +41,13 @@ use super::{CompartmentId, DemeId, IdentityState, IndividualId, LineageRng, Pare
 
 /// A frozen clone of the parent pools at the start of a batched step.
 ///
-/// chain-binomial fires `k` events against rates and pools frozen at
-/// step start. The shipped observer sampled all `k` *parents* from a snapshot
-/// taken at step start, so a child minted earlier in the step is invisible as a
-/// same-step parent (proposal §11 open-question 3). Realize reproduces this:
-/// during a batched step it reads parent-pool membership (and the within-pool
-/// size used in the §4a `1/X_b`) from this snapshot; removals and mints still
-/// apply to the live [`IdentityState`]. Gillespie events are each their own
-/// step (one event), so they sample the live pool with no snapshot.
+/// Chain-binomial fires `k` events against rates and pools frozen at step
+/// start, so all `k` *parents* are sampled from the pools as they were at step
+/// start, and a child minted earlier in the step cannot be a same-step parent.
+/// During a batched step replay reads parent-pool membership (and the
+/// within-pool size in the attribution's `1/X_b`) from this snapshot; removals
+/// and mints still apply to the live [`IdentityState`]. Each Gillespie event is
+/// its own step, so it samples the live pool with no snapshot.
 struct StepSnapshot {
     pools: HashMap<(DemeId, CompartmentId), Vec<IndividualId>>,
 }
@@ -69,7 +67,7 @@ impl StepSnapshot {
 /// Outcome of a realize pass over an event log.
 #[derive(Debug, Clone)]
 pub struct RealizeSummary {
-    /// `log P(line list | event log)` (§4a): the sum of every entry's
+    /// `log P(line list | event log)`: the sum of every entry's
     /// `attribution_logprob`.
     pub total_logprob: f64,
     /// Number of transmission (lineage) edges realized.
@@ -115,10 +113,10 @@ fn readable_compartments(routes: &[RouteInfo]) -> HashSet<CompartmentId> {
     readable
 }
 
-/// Mutable replay state, threaded through every recorded event. Shared by the
-/// in-memory [`realize`] and the streaming [`realize_from_path`] entry points so
-/// the per-event attribution logic has a single source of truth regardless of
-/// whether the event log is materialised in RAM or streamed from disk.
+/// Mutable replay state, threaded through every recorded event. The in-memory
+/// [`realize`] and the streaming [`realize_from_path`] both feed events through
+/// `RealizeState::process`, so the two give the same line list whether the
+/// event log is held in memory or streamed from disk.
 struct RealizeState {
     rng: LineageRng,
     identity: IdentityState,
@@ -132,11 +130,10 @@ struct RealizeState {
     /// the `step` index changes on a batched event.
     snapshot: Option<StepSnapshot>,
     snapshot_step: Option<u64>,
-    /// The `(time, step)` of the most-recently processed event. Every recorded
-    /// event MUST be non-decreasing in this pair (the "recorded time order"
-    /// precondition the snapshot logic and RNG draws depend on); [`process`]
-    /// hard-errors on a regression rather than silently miscomputing. Seeded at
-    /// `(-inf, 0)` so the first event always passes.
+    /// The `(time, step)` of the most recently processed event. Recorded
+    /// events must be non-decreasing in this pair, the order the snapshot logic
+    /// and the random draws depend on; `process` returns an error on a
+    /// regression. Seeded at `(-inf, 0)` so the first event always passes.
     last_time: f64,
     last_step: u64,
 }
@@ -148,8 +145,8 @@ impl RealizeState {
         transitions: &[RouteInfo],
     ) -> Self {
         let mut identity = IdentityState::new();
-        // Seed the t=0 tracked pools exactly as the shipped observer did
-        // (declaration order → IDs 0.. minted in the same order).
+        // Seed the t=0 tracked pools in declaration order, so IDs 0.. are
+        // minted in that order.
         for &(deme, comp, count) in initial_pools {
             identity.seed_pool(deme, comp, count);
         }
@@ -170,21 +167,18 @@ impl RealizeState {
 
     /// Process one recorded event in order: refresh the batched-step snapshot,
     /// accumulate the sub-`dt` diagnostic, and realize the event's identities.
-    /// Events MUST be fed in recorded (time) order — the same order the
-    /// simulator produced them — for the snapshot logic and RNG draws to match
-    /// the shipped observer.
+    /// Events must be fed in recorded order, the order the simulator produced
+    /// them; an event that regresses in `(time, step)` is an error.
     fn process(
         &mut self,
         rec: &EventRecord,
         transitions: &[RouteInfo],
         writer: &mut dyn LineListWriter,
     ) -> Result<(), SimError> {
-        // Guard the "recorded time order" precondition (H12): the snapshot
-        // refresh, the sub-`dt` accounting, and the RNG draw order all assume
-        // events arrive in non-decreasing `(time, step)` order. A user-edited
-        // TSV, shuffled Parquet row groups, or a writer regression would
-        // otherwise silently miscompute — so reject a regression outright rather
-        // than trust the file order.
+        // The snapshot refresh, the sub-`dt` accounting and the random draw
+        // order all assume events arrive in non-decreasing `(time, step)`
+        // order. A hand-edited TSV, reordered Parquet row groups or a writer
+        // fault would otherwise give a wrong line list without an error.
         if rec.time < self.last_time
             || (rec.time == self.last_time && rec.step < self.last_step)
         {
@@ -214,12 +208,11 @@ impl RealizeState {
             self.snapshot_step = None;
         }
 
-        // Sub-`dt` bias accounting, mirroring the shipped observer: only the
-        // batched path accumulates mass. `p` is the destination pool size at
-        // *step start* — read from the frozen snapshot so later events in a
-        // multi-event step still see the start-of-step count (children minted
-        // earlier in the step are excluded, exactly as the shipped observer's
-        // snapshot did).
+        // Sub-`dt` ordering diagnostic: only the batched path accumulates
+        // mass. `p` is the destination pool size at *step start*, read from the
+        // frozen snapshot so later events in a multi-event step still see the
+        // start-of-step count (children minted earlier in the step are
+        // excluded).
         if rec.lineage_weights.is_some() {
             self.edges += rec.multiplicity;
             if let (true, Some(dst), Some(snap)) =
@@ -319,7 +312,7 @@ fn realize_event(
     let destination = route.destination;
     let child_deme = route.child_deme;
     // Only retain IDs in pools that are ever read (see `readable_compartments`).
-    // Pushing into a write-only pool (e.g. absorbing R) is a pure memory leak.
+    // Pushing into a write-only pool (e.g. absorbing R) only grows memory.
     let push_if_readable = |identity: &mut IdentityState, deme: DemeId, comp: CompartmentId, id: IndividualId| {
         if readable.contains(&comp) {
             identity.push(deme, comp, id);
@@ -331,17 +324,16 @@ fn realize_event(
             if let Some(masses) = &rec.lineage_weights {
                 // Transmission: sample the parent pool `b ∝ w_b·X_b`, then
                 // uniform within pool. Accumulate `log(w_b/Λ)`. During a batched
-                // step the within-pool member + size come from the frozen
-                // snapshot (same-step children invisible as parents).
+                // step the within-pool member and size come from the frozen
+                // snapshot, so same-step children cannot be parents.
                 let (parent_id, parent_deme, logp) =
                     sample_parent(masses, route, identity, snapshot, rng)?;
 
                 // The source individual (e.g. an S) is consumed if tracked; the
                 // child is a fresh ID in the destination. A non-empty source
-                // pool means the source compartment is tracked and populated —
-                // matches the shipped observer's `remove_uniform` on a tracked
-                // source at a lineage event (rare — S is usually untracked). The
-                // removal draws from the lineage RNG, preserving draw order.
+                // pool means the source compartment is tracked and populated
+                // (rare: S is usually untracked). The removal draws from the
+                // lineage stream, so it is part of the draw order.
                 if let Some(src) = source {
                     if identity.pool_len(route.source_deme, src) > 0 {
                         let _ = identity.remove_uniform(route.source_deme, src, rng);
@@ -415,11 +407,10 @@ fn realize_event(
 
 /// Sample a parent: pool `b ∝ mass_b` (the recorded `w_b·X_b`), then uniform
 /// within the live pool `b`. Returns `(parent_id, parent_deme, log P)` with
-/// `log P = log(mass_b) − log(|pool_b|) − log Λ = log(w_b / Λ)` (§4a).
+/// `log P = log(mass_b) − log(|pool_b|) − log Λ = log(w_b / Λ)`.
 ///
-/// Draw order — `rng.uniform()` for the pool, then `rng.below(len)` for the
-/// individual — is identical to the shipped `LineageObserver::sample_parent`,
-/// so the realized line list matches the shipped observer at the same seed.
+/// Draw order: `rng.uniform()` for the pool, then `rng.below(len)` for the
+/// individual. The realized line list at a given identity seed depends on it.
 fn sample_parent(
     masses: &[f64],
     route: &RouteInfo,
@@ -446,8 +437,8 @@ fn sample_parent(
         )));
     }
 
-    // Pool selection by cumulative mass against a uniform draw — identical to
-    // the shipped observer (default to the last pool, matching its fallback).
+    // Pool selection by cumulative mass against a uniform draw. The default is
+    // the last pool, which a rounding shortfall in the cumulative sum selects.
     let u = rng.uniform() * total;
     let mut cumulative = 0.0;
     let last = route.parent_pools[route.parent_pools.len() - 1];
@@ -467,7 +458,7 @@ fn sample_parent(
     // Within-pool size + member: the frozen snapshot during a batched step
     // (start-of-step membership; same-step children excluded), the live pool
     // for Gillespie. The size used here is the same `X_b` baked into the
-    // recorded `mass_b = w_b·X_b`, so the `1/X_b` cancels to give `w_b/Λ` (§4a).
+    // recorded `mass_b = w_b·X_b`, so the `1/X_b` cancels to give `w_b/Λ`.
     let pool_len = match snapshot {
         Some(snap) => snap.pool_len(chosen_deme, chosen),
         None => identity.pool_len(chosen_deme, chosen),
@@ -490,7 +481,7 @@ fn sample_parent(
         None => identity.pool_member(chosen_deme, chosen, idx),
     };
 
-    // §4a: P = (mass_b/Λ) · (1/|pool_b|) = w_b/Λ.
+    // P = (mass_b/Λ) · (1/|pool_b|) = w_b/Λ.
     let logp = chosen_mass.ln() - (pool_len as f64).ln() - total.ln();
     Ok((parent, chosen_deme, logp))
 }
@@ -527,9 +518,9 @@ mod tests {
         }
     }
 
-    /// H12: replay must reject an event log whose events regress in `(time,
-    /// step)` order. A hand-edited TSV or shuffled Parquet row groups would
-    /// otherwise silently miscompute snapshots and parent draws.
+    /// Replay must reject an event log whose events regress in `(time, step)`
+    /// order. A hand-edited TSV or shuffled Parquet row groups would otherwise
+    /// give wrong snapshots and parent draws without an error.
     #[test]
     fn realize_rejects_out_of_time_order_events() {
         use super::super::event_log::{EventLog, EventRecord};

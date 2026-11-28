@@ -12,7 +12,7 @@
 //! swarm has already lost support and the chain is being abandoned — so it may
 //! re-score and re-project freely; the hot loop's `f64` return is untouched.
 //!
-//! # Every field is reduced over LIVE particles only
+//! # Every field is reduced over live particles only
 //!
 //! A particle killed earlier by a chain-binomial overshoot carries `−∞` without
 //! the observation model having been consulted at all (`pgas_init.rs` scores
@@ -29,7 +29,7 @@ use serde::{Deserialize, Serialize};
 
 /// What the ensemble managed at one stream of one observation.
 ///
-/// Every count is over the LIVE particles unless its name says otherwise, and
+/// Every count is over the live particles unless its name says otherwise, and
 /// `n_live + n_dead == n_particles`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct StreamAttempt {
@@ -49,7 +49,7 @@ pub struct StreamAttempt {
     /// distinction that says whether this stream was even asked a question.
     pub cell: ObsCellState,
     /// The stream's projected quantity across the live particles — the value
-    /// the likelihood family is built on, NOT the family's mean in general.
+    /// the likelihood family is built on, not the family's mean in general.
     /// `None` when no particle was live, when every live projection was NaN,
     /// or when the stream is not scheduled at this observation.
     ///
@@ -106,7 +106,7 @@ pub enum ObsCellState {
     /// marginalized, not scored as zero — but the accumulator reset still
     /// fires on schedule.
     Hole,
-    /// Scheduled here with a held-out value (D79): evaluated by the scoring
+    /// Scheduled here with a held-out value: evaluated by the scoring
     /// likelihood, never assimilated, so to the filter it is a hole.
     HeldOut {
         #[serde(with = "score::num::json_f64")]
@@ -129,7 +129,7 @@ impl ObsCellState {
 
 /// Which `−∞` guard the observation likelihood took, for one live particle.
 ///
-/// `log_likelihood_per_stream_from_flows_and_counts` says WHICH stream returned
+/// `log_likelihood_per_stream_from_flows_and_counts` says *which* stream returned
 /// `−∞`; it cannot say why, and the causes have different fixes. For
 /// `beta_binomial_logpmf` the four guards are `n == 0 && k != 0`,
 /// `alpha.is_nan() || beta.is_nan()`, `k > n`, and `alpha <= 0 || beta <= 0`.
@@ -150,11 +150,11 @@ pub enum NegInfCause {
     ObservationNotFinite,
     /// Zero trials (`n == 0`) against a positive observed count.
     ///
-    /// When `n` is a bound denominator COLUMN this is data only — no parameter
+    /// When `n` is a bound denominator *column* this is data only — no parameter
     /// and no modelled flow can move it — and it is then unreachable here,
     /// because `BoundObs::bind` refuses that data outright ("no trials cannot
     /// yield a positive count"). It reaches the runtime only when `n` is an
-    /// EXPRESSION the binder cannot evaluate ahead of a trajectory, in which
+    /// *expression* the binder cannot evaluate ahead of a trajectory, in which
     /// case the expression is what to look at.
     ZeroTrialsPositiveCount,
     /// The observed count exceeds the denominator (`k > n`).

@@ -1,14 +1,14 @@
-//! gh#audit-H3. Numerically-stable primitives shared across inference
-//! and simulation backends. The audit found four near-identical
-//! `(1.0 - (-total_rate * dt).exp()).clamp(...)` sites
-//! (chain_binomial.rs:304, pgas.rs:339,
-//! pgas_grad.rs:165) that all hit the same catastrophic-cancellation
-//! regime when `total_rate * dt ≫ 1` — the direct subtraction
-//! `1 - exp(-large)` collapses to floating-point noise. Particle
-//! weights and gradients in this regime become essentially noise,
-//! pinning NUTS step-size adaptation low and biasing the posterior
-//! toward parameter values that keep p_total in the interior
-//! (smaller rates).
+//! Numerically stable primitives shared by the inference and simulation
+//! backends: the probability that a source compartment's individuals leave in
+//! one step, as used by chain-binomial (`chain_binomial.rs`), the PGAS
+//! transition density (`pgas.rs`) and its gradient (`pgas_grad.rs`).
+//!
+//! The direct form `1 - exp(-r·dt)` loses precision to cancellation: for
+//! small `r·dt` it subtracts two numbers near 1, and its complement
+//! `1 - p` taken afterwards is noise when `r·dt ≫ 1`. Particle weights and
+//! gradients computed from such values are noise in turn, which holds NUTS
+//! step-size adaptation low and pulls the posterior toward parameter values
+//! that keep the probability in the interior (smaller rates).
 //!
 //! `prob_q_from_rate_dt` returns `(p, q = 1 - p)` as a pair without
 //! ever subtracting near-1 values:
@@ -20,19 +20,13 @@
 //! pair is the right primitive for binomial split rates: callers
 //! that need only `p` discard `q`; those that need both (e.g. the
 //! gradient form `k/p - (n-k)/q`) get them without re-subtracting.
-//!
-//! Future work (proposal §6, deferred from this commit): thread the
-//! `(p, q)` pair through `binom_logpmf` and the PGAS gradient form
-//! so the gradient at extreme rates avoids `(n-k)/(1-p)` instability
-//! too. The primitive extracted here is the foundation.
 
 /// Compute (p, q) = (1 - exp(-r·dt), exp(-r·dt)) without
 /// catastrophic cancellation. p+q = 1 by construction (modulo ULP).
 ///
 /// `r` may be 0 (degenerate: returns (0, 1)) or +∞ (returns (1, 0)).
-/// NaN inputs propagate through the `expm1`/`exp` pair as NaN; the
-/// caller's NaN guard (e.g. eval_propensities post-eval check from
-/// audit C6/S1) catches those.
+/// NaN inputs propagate through the `expm1`/`exp` pair as NaN; checking
+/// for them is the caller's job.
 #[inline]
 pub fn prob_q_from_rate_dt(r: f64, dt: f64) -> (f64, f64) {
     let neg_x = -r * dt;
@@ -45,9 +39,10 @@ pub fn prob_q_from_rate_dt(r: f64, dt: f64) -> (f64, f64) {
 
 /// Interior clamp for binomial split/exit probabilities so `log(p)` /
 /// `log(1−p)` and their NUTS gradients stay finite. Shared by the PGAS
-/// log-density (`pgas.rs`) and its gradient (`pgas_grad.rs`); they MUST use
-/// the same value — a one-sided change makes the Hamiltonian
-/// non-conservative (energy drift → spurious divergences). Distinct in
+/// log-density (`pgas.rs`) and its gradient (`pgas_grad.rs`), which must use
+/// the same value: a change on one side only makes the gradient disagree with
+/// the density, so the Hamiltonian is not conserved (energy drift and
+/// spurious divergences). Distinct in
 /// *concept* from the `1e-15` rate/step floors (`RATE_EPSILON`,
 /// `MIN_STEP_EPS`) despite the shared magnitude.
 pub const BINOM_PROB_EPS: f64 = 1e-15;

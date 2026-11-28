@@ -5,7 +5,7 @@
 //! and the command-line crate decides what a user sees (proposal
 //! `docs/dev/proposals/2026-11-08-cli-reporting.md`, "The reporting
 //! interface"). These traces are the exception because they are not a report
-//! of a run: they are a firehose a developer switches on to watch the engine
+//! of a run: they are a high-volume stream a developer switches on to watch the engine
 //! step, emitted at the point the value exists, with no effect on results. Each
 //! is one function here, which writes to stderr.
 //!
