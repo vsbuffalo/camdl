@@ -296,11 +296,15 @@ pub fn zi_negbin_logpmf_grad(y: f64, mu: f64, k: f64, pi: f64) -> (f64, f64, f64
     // log-density paired with a NaN gradient. `exp(709)` ≈ 8.2e307 is the
     // largest power of e below `f64::MAX`; saturating there keeps the
     // restoring direction and only engages where `log S < -709`, i.e. logit
-    // positions the prior gradient dominates long before. (The reference
-    // implementations avoid the ratio by differentiating on the logit scale —
-    // pscl's `gradNegBin`, statsmodels' `GenericZeroInflated.score_obs` —
-    // which this kernel cannot: `pi` is an arbitrary expression behind the
-    // generic transform seam.)
+    // positions the prior gradient dominates long before. pscl 1.5.9
+    // (`R/zeroinfl.R`, `gradNegBin`) and statsmodels 0.14.6
+    // (`GenericZeroInflated.score_obs`) compute the same score but
+    // differentiate with respect to the linear predictor of `pi` (logit by
+    // default in pscl, the only analytic case in statsmodels). There the
+    // y = 0 term `pi(1−pi)(1−f0)/S` is bounded by 1, and statsmodels also
+    // clips `pi` to `[ε, 1−ε]`. This kernel differentiates with respect to
+    // `pi` itself, because `pi` is an arbitrary expression behind the generic
+    // transform seam, so it caps the ratio instead.
     const ZI_LOG_D_PI_CAP: f64 = 709.0;
     if mu <= 0.0 || k <= 0.0 {
         return (0.0, 0.0, 0.0);
@@ -366,12 +370,20 @@ pub fn normal_logpdf(y: f64, mu: f64, sigma: f64) -> f64 {
     -0.5 * ((y - mu) / sigma).powi(2) - sigma.ln() - 0.5 * (2.0 * PI).ln()
 }
 
-/// Default likelihood tolerance — matches pomp's `tol` parameter. The
-/// observation model (`obs_model.rs`) passes this value at every call, and no
-/// option changes it.
+/// Floor on the discretized-Normal probability before the log;
+/// `ln(1e-18) ≈ −41.4`. The value is the `tol` of the He et al. (2010) measles
+/// measurement model in King and Ionides's course code
+/// (`github.com/kingaa/sbied`, `measles/codes.R` at commit `4edbea1`), which
+/// adds it to the probability where this code floors the probability at it.
+/// It is unrelated to the `tol` argument of pomp's `pfilter`, which defaulted
+/// to `1e-17` and was removed in pomp 3.0.0. The observation model
+/// (`obs_model.rs`) passes this value at every call, and no option changes it.
 pub const DEFAULT_TOL: f64 = 1e-18;
 
-/// Discretized Normal log-PMF (He et al. 2010 observation model).
+/// Discretized Normal log-PMF, the case-report model of He, Ionides & King
+/// (2010), "Plug-and-play inference for disease dynamics: measles in large and
+/// small populations as a case study", J. R. Soc. Interface 7(43):271–283,
+/// doi:10.1098/rsif.2009.0151, appendix A, eq. (A6).
 ///
 /// P(y | mean, variance) = Φ((y+0.5-μ)/σ) - Φ((y-0.5-μ)/σ)  for y > 0
 ///                        = Φ((0.5-μ)/σ)                       for y = 0

@@ -82,10 +82,12 @@ pub fn normal_cdf(x: f64) -> f64 {
 /// Inverse standard normal CDF (probit), Φ⁻¹(p) for p ∈ (0, 1).
 ///
 /// Acklam's rational approximation (P. J. Acklam, "An algorithm for computing
-/// the inverse normal cumulative distribution function", 2003): a central
-/// rational function for `p ∈ [0.02425, 0.97575]` and a tail rational function
-/// in `√(−2 ln p)` outside it, with relative error below about 1.15e-9 over
-/// the whole range. Used for exact inverse-CDF sampling
+/// the inverse normal cumulative distribution function", a web note archived
+/// at `web.archive.org/web/20070930045715/http://home.online.no/~pjacklam/notes/invnorm/`):
+/// a central rational function for `p ∈ [0.02425, 0.97575]` and a tail
+/// rational function in `√(−2 ln p)` outside it, with relative error below
+/// 1.15e-9 over the whole range. The note's optional refinement step is not
+/// applied. Used for exact inverse-CDF sampling
 /// of truncated distributions (`log_uniform`, `truncated_normal` prior
 /// draws) so the draw lands inside the support without rejection. `libm`
 /// 0.2 has no `erfinv`, hence the explicit polynomial here.
@@ -276,10 +278,12 @@ pub fn sample_sd(xs: &[f64]) -> f64 {
 /// `SE(Y) = SD(L_i) / (L̄ · √M)`. Numerically stable form (max-shift):
 /// the `exp(m)` factor cancels between SD and L̄.
 ///
-/// This is the correct SE for log-mean-exp combining of replicate
-/// particle-filter log-likelihoods (matches pomp's `pfilter` output;
-/// see Ionides et al. 2015 PNAS supplement and the pomp manual on
-/// `logmeanexp`). The naïve `sd(xs)/√M` is only correct for the
+/// This is the delta-method SE for log-mean-exp combining of replicate
+/// particle-filter log-likelihoods. pomp's `logmeanexp(x, se = TRUE)`
+/// (`R/logmeanexp.R` at commit e7be054) reports a different estimator, a
+/// jackknife: `(n−1)·sd(jk)/√n` over the leave-one-out values. The two agree
+/// when the replicates spread by much less than one log unit and differ
+/// otherwise. The naïve `sd(xs)/√M` is only correct for the
 /// *arithmetic* mean of the logs, not for log-of-arithmetic-mean of
 /// likelihoods, and departs from the delta-method SE, in a direction that
 /// depends on the replicates, whenever per-replicate variance is

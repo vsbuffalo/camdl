@@ -837,10 +837,17 @@ pub fn step_one(
 
     // Euler-multinomial draws for transitions sharing a source compartment.
     //
-    // Matches pomp's reulermultinom exactly:
     //   1. Compute effective per-capita rates (with gamma noise if overdispersed)
     //   2. Draw total exits from Binom(n_src, 1-exp(-sum_rates * dt))
     //   3. Split total exits across transitions proportional to their rates
+    //
+    // Steps 2 and 3 are the algorithm of pomp's `reulermultinom`
+    // (`inst/include/pomp.h` lines 157–189 at commit e7be054): the total exit
+    // count, then sequential conditional binomials with probability r_k over
+    // the rate not yet assigned, the last exit taking the remainder. The
+    // draws have the same distribution; the random streams differ. The gamma
+    // noise of step 1 and the omission of exits with propensity at or below
+    // `RATE_EPSILON` are camdl's and are not part of `reulermultinom`.
     //
     // This is not equivalent to sequential conditional binomials with
     // individual probabilities p_i = 1-exp(-r_i*dt), because

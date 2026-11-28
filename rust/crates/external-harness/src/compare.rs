@@ -220,7 +220,7 @@ fn check_scalar(
 }
 
 /// Two-sided z critical value for given alpha: z = Φ⁻¹(1 − alpha/2), from
-/// `numerics::normal_quantile` (Beasley–Springer–Moro), the same function
+/// `numerics::normal_quantile` (Acklam's rational approximation), the same function
 /// the runtime uses.
 fn z_two_sided(alpha: f64) -> f64 {
     numerics::normal_quantile(1.0 - alpha / 2.0)

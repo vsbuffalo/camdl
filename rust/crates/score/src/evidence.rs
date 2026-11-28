@@ -80,9 +80,12 @@ pub fn jeffreys_label(db: f64) -> &'static str {
 }
 
 /// The Newey–West bandwidth used for the HAC `se(Δ)`:
-/// `L = floor(4·(T/100)^(2/9))` — the default of R's `sandwich` package
-/// (Zeileis 2004, J. Stat. Software 11(10)), from the Newey–West (1994)
-/// lag-selection family. Pinned as a constant rule, and pinned in the
+/// `L = floor(4·(T/100)^(2/9))`, the Bartlett-kernel truncation rule that
+/// `sandwich` 3.1-3 (`R/vcovHAC.R`, `bwNeweyWest`) attributes to Newey & West
+/// (1994, Rev. Econ. Stud. 61(4):631–653, Table II C). `sandwich` uses this
+/// rule only as the pilot truncation inside `bwNeweyWest`; the default lag of
+/// its `NeweyWest` is the data-dependent `floor(bwNeweyWest(x))`. The fixed
+/// rule is camdl's choice. Pinned as a constant rule, and pinned in the
 /// committed oracle fixture, so a future "improvement" cannot silently
 /// change reported SEs.
 pub fn newey_west_lag(t: usize) -> usize {
@@ -263,7 +266,7 @@ pub fn evidence_cell(delta_nats: f64, se_nats: f64, mc_se_delta: Option<f64>) ->
 /// Loss differentials are autocorrelated exactly when a model is
 /// misspecified — the interesting case — so the iid `√(T·Var_t(d_t))` is
 /// anti-conservative there. The Diebold–Mariano standard: a Bartlett
-/// long-run variance at the pinned `sandwich`-default lag
+/// long-run variance at the fixed lag
 /// (`evidence::newey_west_lag`), the SE divided by the HLN factor
 /// `√((T−1)/T)`, with `t_{T−1}` as the reference distribution (stated in
 /// the footnote; the evidence gate stays the descriptive 2·se band).

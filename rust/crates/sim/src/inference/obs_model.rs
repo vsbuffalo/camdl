@@ -129,7 +129,8 @@ pub(crate) fn eval_likelihood_resolved(
             negbin_logpmf(observed, m, k)
         }
         ResolvedLikelihood::Normal { mean, sd, .. } => {
-            // `Normal` is pomp/He-et-al.'s discretized-Normal *count* likelihood.
+            // `Normal` is He et al. (2010)'s discretized-Normal *count*
+            // likelihood (`discretized_normal_logpmf`).
             // A clearly-fractional observation probably means the user
             // intended a continuous Normal PDF; say so once so the
             // silent-coercion failure mode is visible. The flag keeps the

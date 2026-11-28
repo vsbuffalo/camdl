@@ -1002,9 +1002,12 @@ pub(crate) fn sample_prior_natural(prior: &Prior, rng: &mut StatefulRng, base: O
     }
 }
 
-/// Marsaglia & Tsang's Gamma(shape, rate) sampler (ACM TOMS 26(3), 2000): a
-/// squeeze-and-rejection loop on a normal draw for shape ≥ 1, and the
-/// boost `Gamma(s, r) = U^(1/s) · Gamma(s+1, r)` for shape < 1.
+/// Marsaglia & Tsang's Gamma sampler (G. Marsaglia and W. W. Tsang, "A simple
+/// method for generating gamma variables", ACM Transactions on Mathematical
+/// Software 26(3):363–372, 2000, doi:10.1145/358407.358414): a
+/// squeeze-and-rejection loop on a cubed scaled normal draw for shape ≥ 1, and
+/// `Gamma(s) = U^(1/s) · Gamma(s+1)` for shape < 1. The result is divided by
+/// `rate`.
 fn sample_gamma_shape_rate(rng: &mut StatefulRng, shape: f64, rate: f64) -> f64 {
     if shape < 1.0 {
         // Recursive boost: Gamma(α, r) = U^(1/α) · Gamma(α+1, r).
