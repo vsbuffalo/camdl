@@ -39,8 +39,9 @@ pub(crate) struct ResolvedProfileConfig {
     pub algo: ProfileAlgo,
     /// The fit `--fit` names, read once: its problem supplies the estimated
     /// set and its bounds and priors, `[fixed]`, the scenario selection, the
-    /// data when no `--data` is given, the written `[config] dt`, the holdout,
-    /// the objective, `[[simplex_groups]]` and the two policies below.
+    /// data, the written `[config] dt`, the holdout, the objective,
+    /// `[[simplex_groups]]` and the two policies below. [`resolve`] refuses a
+    /// profile without `--fit`, so it returns this as `Some`.
     pub fit: Option<FitProblem>,
     /// `--allow-degenerate-rates`, or the fit's `[config]
     /// allow_degenerate_rates`: carried on the compiled model every cell runs.
@@ -133,7 +134,6 @@ pub(crate) struct ProfileGates {
 /// naming what to write instead. They are skip-class inputs, which the split
 /// does not carry, so they are read here, before it.
 pub(crate) fn refuse_data_beside_fit(a: &crate::args::ProfileArgs, out: &crate::out::Out) {
-    // gh#1354: data and stream selection beside `--fit`'s problem.
     if !a.data.is_empty() {
         out.fail("error: --data binds data beside --fit, whose problem names its own data; \
             put the data in the fit file's [data] (gh#1354).");
@@ -221,11 +221,10 @@ pub(crate) fn resolve(
         crate::run_meta::FitAlgorithm::If2 => ProfileAlgo::If2,
         crate::run_meta::FitAlgorithm::NlSbplx => ProfileAlgo::Nlopt(sim::inference::deterministic::NloptAlgorithm::Sbplx),
         crate::run_meta::FitAlgorithm::NlBobyqa => ProfileAlgo::Nlopt(sim::inference::deterministic::NloptAlgorithm::Bobyqa),
-        // gh#275: the same per-cell `optimize_cell` the derivative-free NLopt
-        // algorithms use, taking the gradient branch. `profile` reaches it
-        // without further wiring because it loads the model through
-        // `util::load_model_with`, which always compiles the full IR — the
-        // WrtPop state-Jacobian the forward sensitivity reads is present.
+        // The same per-cell `optimize_cell` the derivative-free NLopt
+        // algorithms use, taking its gradient branch. The forward sensitivity
+        // reads the state Jacobian, so an `nl-lbfgs` profile's cells run the
+        // compile that carries it (`profile_store::jacobian_compile`).
         crate::run_meta::FitAlgorithm::NlLbfgs => ProfileAlgo::Nlopt(sim::inference::deterministic::NloptAlgorithm::Lbfgs),
         other => {
             out.fail(format!(
@@ -265,7 +264,6 @@ pub(crate) fn resolve(
     };
     // A profile's problem is a stored fit problem: the one a fit file poses,
     // or a stored fit's. Flags do not pose one.
-    // gh#1354: a problem posed by flags, and `--data` or `--obs` beside `--fit`.
     let Some(fit) = fit else {
         out.fail(
             "error: a profile is of a fit problem: pass `--fit FIT.toml` (the problem the file poses, \
@@ -299,7 +297,7 @@ pub(crate) fn resolve(
     let eval = crate::env::eval_settings(settings.allow_degenerate_rates);
     // A forcing evaluated outside its range holds its end value under
     // `--allow-forcing-extrapolation` or the fit's `[config]
-    // allow_forcing_extrapolation` (gh#1235), and is refused otherwise: the
+    // allow_forcing_extrapolation`, and is refused otherwise: the
     // policy every cell runs under and every record names, installed for the
     // rest of the command and keyed in the base identity from this value.
     let forcing = crate::forcing_extrapolation::ForcingPolicy::new(settings.allow_forcing_extrapolation);
@@ -312,12 +310,12 @@ pub(crate) fn resolve(
     let fit_method = fit.as_ref().and_then(|f| f.config.inference.method.as_ref());
     let (tolerance, max_evals, from_fit) = crate::profile::nlopt_cell_budget(fit_method.map(|m| &m.algorithm));
     // Where each cell's chains begin: `--starts <spec>` (the rule grammar and
-    // typed `ChainStarts` `fit run` takes, gh#889), else the fit's `[method]
+    // typed `ChainStarts` `fit run` takes), else the fit's `[method]
     // starts` (its path sources anchored at the file, as `fit run` reads
     // them), else `fit run`'s default rule, decided once the estimated set is
     // known. `--starts-chains` restricts the rule in force, the file's
     // included, to chains of its `from_posterior` source, by the function
-    // `fit run` applies it with (gh#1056).
+    // `fit run` applies it with.
     let file_starts = fit_method.and_then(|m| m.starts.clone());
     let (rule_in_force, from): (Option<crate::fit::starts::ChainStarts>, &'static str) = match (starts, &file_starts) {
         (Some(rule), _) => (Some(rule), "from --starts"),

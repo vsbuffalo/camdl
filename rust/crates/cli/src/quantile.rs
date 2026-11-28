@@ -1,15 +1,9 @@
-//! Quantile reduction and numeric formatting — the shared substrate under every
-//! banded artifact.
+//! Quantile reduction and numeric formatting for every banded artifact.
 //!
-//! These primitives are used by three consumers that have nothing to do with one
-//! another: [`crate::quantity_output`] (generated quantities),
-//! [`crate::fit::predict`] (posterior predictive bands) and
-//! [`crate::fit::contrasts`] (counterfactual differences). They lived in
-//! `fit/predict.rs` and were imported *by* the shared renderer — a consumer
-//! owning the substrate its siblings depend on. Moving them to a neutral module
-//! removes the inversion rather than relocating it.
-//!
-//! Proposal: `docs/dev/proposals/2026-08-11-scenario-banding-in-simulate.md` §3.6.
+//! The consumers are unrelated to one another, among them
+//! [`crate::quantity_output`] (generated quantities), [`crate::fit::predict`]
+//! (posterior predictive bands) and [`crate::fit::contrasts`] (counterfactual
+//! differences), so the primitives live in a module none of them owns.
 
 /// The default quantile levels and their column labels. A small fixed set —
 /// `fill_between` wants columns, not a long-format `quantile` key.
@@ -64,8 +58,8 @@ pub fn quantile(xs: &[f64], q: f64) -> f64 {
 }
 
 /// The full quantile band (`QUANTILE_LEVELS`) of one cell's draws. Rejects a
-/// non-finite sample (a `NaN`/±∞ `y_rep` is an upstream bug, not a band to
-/// publish) so a quietly-wrong band can never reach the artifact.
+/// non-finite sample: a `NaN`/±∞ `y_rep` is an upstream bug, and a band
+/// computed over it would be written to the artifact without any sign of it.
 pub fn band(xs: &[f64]) -> Result<Vec<f64>, String> {
     if xs.iter().any(|x| !x.is_finite()) {
         return Err(format!(

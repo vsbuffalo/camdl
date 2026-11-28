@@ -71,9 +71,9 @@ const JEFFREYS_SCALE_NOTE: &str =
     "The Jeffreys tiers calibrate Bayes factors; these are in-sample \
      likelihood ratios, not Bayes factors.";
 
-/// The last line of every human rendering (gh#806).
+/// The last line of every human rendering.
 ///
-/// The footer's job is to state what is specific to THIS comparison — how many
+/// The footer states what is specific to this comparison — how many
 /// steps were scored, what θ saw, the numbers the noise gates read. The
 /// definitions behind the column names are the same on every render, so they
 /// live in one place that can hold citations and derivations, and the footer
@@ -86,8 +86,7 @@ const METHODS_POINTER: &str =
 ///
 /// Held-out and in-sample scores answer different questions, and the answer
 /// changes how a Δelpd should be read — an in-sample Δ tilts toward the more
-/// flexible model, a held-out one does not. Until now the stamp reached only
-/// the JSON, so the table a reader actually looks at never said which it was.
+/// flexible model, a held-out one does not, so the table states which it is.
 /// One line, not per row: the conditioning preflight refuses a cohort whose
 /// rows disagree, so the baseline's stamp is the cohort's.
 fn conditioning_line(trace: &PrequentialTrace) -> String {
@@ -107,10 +106,9 @@ fn conditioning_line(trace: &PrequentialTrace) -> String {
 }
 
 /// What predictive the scores come from, in one line, from the traces'
-/// `PredictiveBasis` stamp (gh#312); `None` for the particle filter's, the
-/// basis of every trace before the ODE path existed, which the JSON states
-/// per row. One line, not per row: the basis preflight refuses a cohort whose
-/// rows disagree, so the baseline's stamp is the cohort's.
+/// `PredictiveBasis` stamp; `None` for the particle filter's, which the JSON
+/// states per row. One line, not per row: the basis preflight refuses a
+/// cohort whose rows disagree, so the baseline's stamp is the cohort's.
 fn basis_line(trace: &PrequentialTrace) -> Option<&'static str> {
     match trace.basis {
         PredictiveBasis::Filtered => None,
@@ -125,7 +123,7 @@ fn basis_line(trace: &PrequentialTrace) -> Option<&'static str> {
 }
 
 #[derive(Debug, Clone, Deserialize)]
-#[serde(deny_unknown_fields)] // gh#241 G3: reject typo'd compare.toml keys instead of silently dropping
+#[serde(deny_unknown_fields)] // reject typo'd compare.toml keys instead of silently dropping
 struct CompareToml {
     baseline: Option<String>,
     metrics: Option<Vec<String>>,
@@ -312,8 +310,7 @@ fn resolve_selection(names: &[String], rows: &[Row]) -> Result<Vec<String>, Stri
     Ok(selected)
 }
 
-/// What a compared row can say about the observations it was scored against
-/// (gh#713).
+/// What a compared row can say about the observations it was scored against.
 ///
 /// Two fits bound to different data produce a Δelpd that mixes a model
 /// difference with a data difference, and neither the table nor the trace says
@@ -347,7 +344,7 @@ struct RecordedData {
 const FULL_DIGEST_LEN: usize = 64;
 
 /// Row names for positional inputs: the file basename, extended leftward with
-/// parent directory components until every name is distinct (gh#806).
+/// parent directory components until every name is distinct.
 ///
 /// The convention that names a row by its basename renders `a/fit.toml
 /// b/fit.toml` as two rows both called `fit.toml` — the arrangement a
@@ -357,7 +354,7 @@ const FULL_DIGEST_LEN: usize = 64;
 /// an ambiguous name is not only unreadable but unaddressable.
 ///
 /// Only the colliding names grow, and only far enough to separate them, so a
-/// cohort with distinct basenames renders exactly as before. Identical paths
+/// cohort with distinct basenames is named by its basenames. Identical paths
 /// stay identical — that is one fit listed twice, which `parse_cohort_exclude`
 /// rejects by name as ambiguous.
 ///
@@ -485,7 +482,7 @@ pub(crate) fn cmd_compare(a: &crate::args::CompareArgs, compile: crate::util::Co
         out.fail(format!("error: compare needs ≥2 models; got {}", models.len()));
     }
 
-    // gh#417/gh#418: chain exclusion resolved PER FIT, bound to each model's
+    // Chain exclusion resolved per fit, bound to each model's
     // name. `@a:4` targets one fit; bare `3,4` is cohort-wide (every fit). Parsed
     // and name-validated at the boundary, before anything is predicted. An
     // input that is not a fit run has no posterior cloud to filter, so the
@@ -549,8 +546,8 @@ pub(crate) fn cmd_compare(a: &crate::args::CompareArgs, compile: crate::util::Co
     };
     let groups = grouped(loaded).unwrap_or_else(|e| refuse(&out, e));
 
-    // #295 Ask 1 — the optimism caveat, the miscalibration flags and the trace
-    // warnings are emitted by the RENDERERS (`warning_lines`), not here, so they
+    // The optimism caveat, the miscalibration flags and the trace
+    // warnings are emitted by the renderers (`warning_lines`), not here, so they
     // travel with the artifact: a markdown table pasted into a report and a JSON
     // document read by a script carry the same caveats the terminal shows.
 
@@ -800,13 +797,13 @@ fn same_sealed_boundary(a: f64, b: f64) -> bool {
     (a - b).abs() <= crate::fit::runner::TIME_TIE_EPS
 }
 
-/// A comparison refused because its rows are not commensurable: exit 2, as
-/// every such refusal always has, distinct from the 1 of an input error.
+/// A comparison refused because its rows are not commensurable: exit 2,
+/// distinct from the 1 of an input error.
 fn refuse(out: &crate::out::Out, message: String) -> ! {
     out.error(crate::out::CommandError { code: crate::out::ExitCode(2), message, hint: None }).exit()
 }
 
-// ── the cross-row checks, computed once (D13) ───────────────────────────
+// ── the cross-row checks, computed once ─────────────────────────────────
 
 /// The waivers the command line gave.
 #[derive(Debug, Clone, Copy, Default)]
@@ -934,7 +931,7 @@ fn assimilated_sets_differ(rows: &[Row]) -> bool {
     sets.iter().any(Option::is_none) || sets.windows(2).any(|w| w[0] != w[1])
 }
 
-/// A trace's predictive basis, as the basis refusal names it (gh#312).
+/// A trace's predictive basis, as the basis refusal names it.
 fn basis_kind(b: &PredictiveBasis) -> String {
     match b {
         PredictiveBasis::Filtered =>
@@ -1122,7 +1119,7 @@ fn variants_differ<V>(groups: &[(V, Vec<String>)]) -> bool {
     groups.windows(2).any(|w| std::mem::discriminant(&w[0].0) != std::mem::discriminant(&w[1].0))
 }
 
-/// gh#312: rows on different predictive bases are never differenced. A
+/// Rows on different predictive bases are never differenced. A
 /// filter's score is a Monte-Carlo estimate whose log is biased downward by
 /// an amount that depends on the model and the particle count; an ODE
 /// trace's is exact. Their Δ would carry that bias as if it were a model
@@ -1140,8 +1137,8 @@ fn check_basis(rows: &[Row]) -> CheckResult {
     simple_result(CheckId::Basis, failure, rows.len() >= 2)
 }
 
-/// Fairness, part zero (gh#585, Stage 3.4): rows with different
-/// conditioning modes are never differenced. An in-sample score (θ saw the
+/// Fairness: rows with different conditioning modes are never
+/// differenced. An in-sample score (θ saw the
 /// scored window) and a held-out score (θ sealed before it) answer
 /// different questions; their Δ is meaningless however displayed, so there
 /// is no override: the fix is to make the modes agree.
@@ -1205,7 +1202,7 @@ fn check_in_sample_ablation(rows: &[Row]) -> CheckResult {
     simple_result(CheckId::InSampleAblation, failure, rows.len() >= 2)
 }
 
-/// Provenance preflight (Stage 4.1): a plug-in trace (under-dispersed: one
+/// Provenance preflight: a plug-in trace (under-dispersed: one
 /// θ) against a posterior mixture is a Δ between predictives of different
 /// dispersion. Overridable, unlike conditioning: an optimizer fit has no
 /// posterior and comparing it against a Bayesian fit is a legitimate ask, as
@@ -1230,7 +1227,7 @@ fn check_scored_steps(rows: &[Row]) -> CheckResult {
     simple_result(CheckId::ScoredSteps, failure, rows.len() >= 2)
 }
 
-/// Fairness, part two: equal T_score is not an equal observation axis.
+/// Fairness: equal T_score is not an equal observation axis.
 /// `paired_delta` zips steps by index, so two traces scoring the same number
 /// of observations at different times (a hole in one series, a different
 /// `t0`) produce a Δelpd, an se(Δ) and a deciban verdict computed across two
@@ -1241,8 +1238,8 @@ fn check_scored_steps(rows: &[Row]) -> CheckResult {
 ///
 /// With the horizons differing (and the flag set: otherwise this check is
 /// not evaluated), the flag waives the times only one row scored, and
-/// nothing else: at every time two or more rows scored, the stream-set
-/// (gh#570) and coverage (gh#833) checks still hold.
+/// nothing else: at every time two or more rows scored, the stream-set and
+/// coverage checks still hold.
 fn check_pairing(rows: &[Row], horizons_differ: bool) -> CheckResult {
     simple_result(CheckId::Pairing, pairing_finding(rows, horizons_differ), rows.len() >= 2)
 }
@@ -1299,16 +1296,17 @@ fn pairing_finding(rows: &[Row], by_time: bool) -> Option<Finding> {
 /// The rows' steps at one observation time scored the same streams, and the
 /// same quantity for each stream.
 ///
-/// A v1 trace carries no per-stream breakdown at all (an empty stream set).
-/// Two such traces have nothing to check and pass; one of each cannot be
-/// checked, and an unverifiable stream set is not a verified one.
+/// A trace with no per-stream breakdown has an empty stream set. Two such
+/// traces have nothing to check and pass; one of each cannot be checked, and
+/// an unverifiable stream set is not a verified one.
 ///
-/// The coverage half (gh#833): two fits of one file that differ only in what
+/// The coverage half: two fits of one file that differ only in what
 /// a row is declared to cover (a gapped window against a merged one, a
 /// stream read as an instant against the same name read as a flow) score at
 /// the same times and produce different likelihoods, and nothing else in the
 /// pipeline can tell that apart from a model difference. An `Unrecorded`
-/// coverage (a trace older than schema 4) is treated as the v1 case is.
+/// coverage (a trace of schema below 4) is treated as a missing per-stream
+/// breakdown is.
 fn step_finding(at: &[(&Row, &score::trace::PrequentialStep)]) -> Option<Finding> {
     use score::trace::Coverage;
     let t = at.first()?.1.t;
@@ -1349,7 +1347,7 @@ fn step_finding(at: &[(&Row, &score::trace::PrequentialStep)]) -> Option<Finding
     None
 }
 
-/// Fairness, part three (gh#713): the compared fits must have been bound to
+/// Fairness: the compared fits must have been bound to
 /// the same observations. Two fits on different data produce a Δelpd that is
 /// part model difference and part data difference, with nothing in the
 /// table to say which. Overridable, unlike the pairing check: comparing a fit
@@ -1365,8 +1363,8 @@ fn step_finding(at: &[(&Row, &score::trace::PrequentialStep)]) -> Option<Finding
 /// those come from the same model.
 ///
 /// Per source, the rows that record a hash for it or bind it not at all are
-/// compared pair by pair, each pair on the shorter of its two hashes (an
-/// older sidecar records 8 characters of the digest a newer one records in
+/// compared pair by pair, each pair on the shorter of its two hashes (a
+/// record may hold 8 characters of the digest where another holds it in
 /// full), and partitioned by [`hash_groups`]; an empty hash names nothing and
 /// matches nothing, and a row that binds the source beside one that does not
 /// is a failure. A row with no data identity, and a source a row could not
@@ -1906,16 +1904,15 @@ fn filter_settings_unchecked_note(checks: &Preflight, rows: &[Row]) -> Option<St
     (!unrecorded.is_empty()).then(|| unrecorded.join("; "))
 }
 
-// ── the pointwise Δelpd vector (gh#706) ──────────────────────────────────
+// ── the pointwise Δelpd vector ───────────────────────────────────────────
 
 /// One emitted row: a candidate's log score at one observation, the baseline's
 /// at the same observation, and their difference.
 ///
 /// `log_score` and `baseline_log_score` are `Option` because a stream one model
-/// scored and the other did not is a real and load-bearing case — gh#570's
-/// failure mode, where an elpd difference is quietly taken across two different
-/// stream sets. Here it shows as an empty cell and an empty difference instead
-/// of being summed into a scalar.
+/// scored and the other did not is a real case: summed into a scalar, it would
+/// take an elpd difference across two different stream sets without saying
+/// so. Here it shows as an empty cell and an empty difference.
 #[derive(Debug, Clone, PartialEq)]
 struct PointwiseRow {
     model: String,
@@ -2018,8 +2015,8 @@ fn short_digest(hex: &str) -> String {
     hex.chars().take(8).collect()
 }
 
-/// The set of stream names scored at one step. Empty for a v1 trace, which has
-/// no per-stream breakdown at all.
+/// The set of stream names scored at one step. Empty for a trace with no
+/// per-stream breakdown.
 fn step_streams(s: &score::trace::PrequentialStep)
     -> std::collections::BTreeSet<&str>
 {
@@ -2093,7 +2090,7 @@ fn pointwise_rows(rows: &[Row], base_idx: usize) -> Result<Pointwise, String> {
     Ok(out)
 }
 
-/// A score cell. An absent score is an EMPTY cell, never `NaN` or `0` — the
+/// A score cell. An absent score is an empty cell, never `NaN` or `0` — the
 /// reader must be able to tell "this model did not score here" from "this
 /// model scored zero here".
 fn pointwise_cell(v: Option<f64>) -> String {
@@ -2262,8 +2259,10 @@ fn row_mc_se(row: &Row) -> Option<f64> {
 }
 
 /// The pair's combined filter-noise SE for a Δ against the baseline,
-/// `√(mc_a² + mc_b²)` (§3.4 remedy 4); `None` unless both rows carry a
-/// replicate-derived MC SE. Conservative under common random numbers.
+/// `√(mc_a² + mc_b²)`, the SE of a difference of independent estimates;
+/// `None` unless both rows carry a replicate-derived MC SE. Conservative
+/// under common random numbers, which correlate the two estimates
+/// positively.
 fn mc_se_delta(row: &Row, base: &Row) -> Option<f64> {
     match (row_mc_se(row), row_mc_se(base)) {
         (Some(a), Some(b)) => Some((a * a + b * b).sqrt()),
@@ -2380,7 +2379,7 @@ impl CohortChainSelection {
         self.per_fit.get(name)
     }
 
-    /// The loud, non-quietable bias warning, once, before derivations run.
+    /// The bias warning, once, before derivations run.
     /// Cohort-wide reuses the shared `each fit` phrasing; the per-fit form names
     /// each targeted fit and states the bias caveat a single time.
     fn warn(&self, out: &crate::out::Out) {
@@ -2409,7 +2408,7 @@ impl CohortChainSelection {
 /// value in either is refused when either holds a per-fit value. The two flags
 /// may name different fits; one fit named in both, or both flags given
 /// cohort-wide (which names every fit in both), is refused. A named fit must
-/// match EXACTLY ONE model — an unknown or ambiguous name is a hard error, so a
+/// match exactly one model — an unknown or ambiguous name is a hard error, so a
 /// per-fit token can never silently bind nowhere or to the wrong fit.
 fn parse_cohort_selection(
     keep: &[String],
@@ -2453,10 +2452,10 @@ fn parse_cohort_selection(
         return Ok(CohortChainSelection { per_fit, cohort_wide: true });
     }
 
-    // Per-fit: `fit:ids`. Split on the LAST ':' so a fit name may contain one.
-    // The name is matched VERBATIM against the compared fits' names — a
+    // Per-fit: `fit:ids`. Split on the last ':' so a fit name may contain one.
+    // The name is matched verbatim against the compared fits' names — a
     // handle-referenced fit is named `@a`, a path-referenced one `ctl_rm.toml`.
-    // The `@` is part of a handle name, NOT a per-fit sigil to prepend.
+    // The `@` is part of a handle name, not a per-fit sigil to prepend.
     for (tokens, polarity) in [(keep, Polarity::Keep), (drop, Polarity::Drop)] {
         let flag = polarity.read_flag();
         for tok in tokens {
@@ -2802,9 +2801,10 @@ fn evidence_text(row: &Row, base: &Row, d: f64, se: f64) -> String {
 /// means the candidate assigned the observed series 100× the predictive
 /// likelihood the baseline did; `LR = 0.01`, one hundredth of it.
 ///
-/// The ratio is computed at a θ̂ fit to the very observations it scores, so it
-/// is optimistic in level and biased toward the more flexible model — read it
-/// with `se(Δ)` and the caveats under the table, not on its own.
+/// For in-sample plug-in rows the ratio is computed at a θ̂ fit to the very
+/// observations it scores, so it is optimistic in level and biased toward the
+/// more flexible model — read it with `se(Δ)` and the caveats under the
+/// table, not on its own.
 ///
 /// The value ranges over many orders of magnitude: compact decimal inside the
 /// readable band [0.001, 1000], scientific notation outside it.
@@ -2827,8 +2827,7 @@ fn render_table(rows: &[Row], base_idx: usize, metrics: &[String], checks: &Pref
     let want = Want::of(metrics, &accuracy);
 
     // Δelpd (nats) is the primary machine-readable column; "evidence"
-    // (decibans + Jeffreys label) is the human-interpretable alongside —
-    // see docs/dev/proposals/2026-04-23-evidence-in-decibans.md §Scope.
+    // (decibans + Jeffreys label) is the human-interpretable one beside it.
     // CRPS and PIT columns only when every row scored the same one stream;
     // otherwise they are per stream, in the block below the table.
     let mut header = vec!["Model".to_string()];
@@ -2880,9 +2879,9 @@ fn render_table(rows: &[Row], base_idx: usize, metrics: &[String], checks: &Pref
     // The footer states what is specific to this comparison — the scored
     // window, the baseline, what θ saw, and the numbers behind the noise
     // gates — and points at the methods page for everything that is the same
-    // on every render (gh#806). The static explanations it used to carry are
-    // still in the JSON (`evidence_scale_note`, `se_caveat`), which is the
-    // machine surface and loses nothing by repeating itself.
+    // on every render. The static explanations are in the JSON
+    // (`evidence_scale_note`, `se_caveat`), which is the machine surface and
+    // loses nothing by repeating itself.
     out.push('\n');
     // `t0` indexes each fit's own time axis, which differs between fits that
     // assimilated different streams, so a re-scored table does not print it.
@@ -2983,10 +2982,9 @@ fn warning_lines(rows: &[Row], base_idx: usize, checks: &Preflight, accuracy: &[
             lines.push(held_forcing_line(&r.name, w).unwrap_or_else(|| format!("ⓘ {}: {:?}", r.name, w)));
         }
     }
-    // §3.4 remedy 4: print each row's filter-noise MC SE so the reader
-    // sees the scale the "within filter noise" gate reads. The numbers are
-    // this comparison's; what they are and where they come from is the
-    // methods page's job (gh#806).
+    // Each row's filter-noise MC SE, so the reader sees the scale the
+    // "within filter noise" gate reads. The numbers are this comparison's;
+    // what they are and where they come from is on the methods page.
     let with_mc: Vec<String> = rows.iter()
         .filter_map(|r| row_mc_se(r).map(|se| format!("{} ±{:.2}", r.name, se)))
         .collect();
@@ -2998,9 +2996,8 @@ fn warning_lines(rows: &[Row], base_idx: usize, checks: &Preflight, accuracy: &[
     if let Some(note) = filter_noise_unassessed_note(rows, base_idx) {
         lines.push(format!("ⓘ {note}"));
     }
-    // Stage 4.3 (§3.4 remedy 2): the serial dependence the HAC se(Δ)
-    // exists for — printed so the reader sees how far from iid the
-    // per-step differentials are. Same split: the value here, the
+    // The serial dependence the HAC se(Δ) exists for, printed so the
+    // reader sees how far from iid the per-step differentials are. Same split: the value here, the
     // Newey–West/HLN construction on the methods page.
     let lag1: Vec<String> = rows.iter().enumerate()
         .filter(|(i, _)| *i != base_idx)
@@ -3021,10 +3018,11 @@ fn warning_lines(rows: &[Row], base_idx: usize, checks: &Preflight, accuracy: &[
     lines
 }
 
-/// The optimism caveat carried by the compared traces (#295) — plug-in and/or
-/// in-sample, and what that does to the level and to the differences. Today
-/// every trace is both, so this always fires; when posterior / LFO traces
-/// exist, the per-trace tag drives it.
+/// The optimism caveat carried by the compared traces — plug-in, in-sample
+/// or of unknown conditioning, and what that does to the level and to the
+/// differences — from the first row whose trace carries one
+/// (`PrequentialTrace::optimism_caveat`); `None` when every trace is a
+/// posterior mixture scored held out.
 fn optimism_caveat(rows: &[Row]) -> Option<String> {
     rows.iter().find_map(|r| r.trace.optimism_caveat())
 }
@@ -3106,7 +3104,7 @@ fn render_md(rows: &[Row], base_idx: usize, metrics: &[String], checks: &Preflig
             md_table(&mut out, &accuracy_header(want), &block);
         }
     }
-    // Same footer as the text table (gh#806), in markdown: the sort order,
+    // Same footer as the text table, in markdown: the sort order,
     // the conditioning stamp, the comparison-specific notes, and the pointer
     // at the methods page.
     if !t_mismatch {
@@ -3213,8 +3211,7 @@ fn json_document(rows: &[Row], base_idx: usize, metrics: &[String], checks: &Pre
         // machine-readable quantity (delta_elpd). The label is
         // `within_noise` when |Δ| < 2·se(Δ), else the Jeffreys tier —
         // consumers reading the tier without the SE get the same gate the
-        // table shows. See
-        // docs/dev/proposals/2026-04-23-evidence-in-decibans.md.
+        // table shows.
         let (d_elpd_db, evidence_label) = if d_elpd.is_finite() {
             let db = d_elpd * score::evidence::NATS_TO_DB;
             (option_finite(db),
@@ -3233,14 +3230,14 @@ fn json_document(rows: &[Row], base_idx: usize, metrics: &[String], checks: &Pre
             "evidence_label": evidence_label,
             "lr": option_finite(lr),
             "se_delta_elpd": option_finite(se_elpd),
-            // Filter-noise Monte-Carlo SE from replicate derives (§3.4
-            // remedy 4): this row's own, and the pair's combined SE the
+            // Filter-noise Monte-Carlo SE from replicate derives: this row's
+            // own, and the pair's combined SE the
             // evidence gate reads. Null without replication.
             "mc_se_elpd": row_mc_se(r).map_or(serde_json::Value::Null,
                 option_finite),
             "mc_se_delta_elpd": mc_se_delta(r, &rows[base_idx])
                 .map_or(serde_json::Value::Null, option_finite),
-            // Stage 4.3: serial dependence of the per-step Δelpd — the
+            // Serial dependence of the per-step Δelpd — the
             // reason se_delta_elpd is a Newey–West HAC SE (HLN-corrected,
             // t_{T−1} reference). Null for the baseline row.
             "lag1_autocorr_delta_elpd": if i == base_idx {
@@ -3258,11 +3255,10 @@ fn json_document(rows: &[Row], base_idx: usize, metrics: &[String], checks: &Pre
             "per_stream": per_stream,
             "per_stream_unavailable": unavailable,
             // How this row's score was built and what it saw: the two optimism
-            // axes (#295), per row because a cohort may mix them once posterior
-            // / LFO traces exist.
+            // axes, per row.
             "provenance": r.trace.provenance,
             "conditioning": r.trace.conditioning,
-            // Which predictive the scores come from (gh#312): a particle
+            // Which predictive the scores come from: a particle
             // filter's estimate, or the ODE skeleton's exact density.
             "basis": r.trace.basis,
             // How the trace was computed (schema 5); null for an older trace.
@@ -3309,12 +3305,12 @@ fn json_document(rows: &[Row], base_idx: usize, metrics: &[String], checks: &Pre
         // concerned, what differed, and what it does to the reading. Empty
         // when every cross-row check passed.
         "overrides": checks.overrides().iter().map(override_json).collect::<Vec<_>>(),
-        // The bound-data check (gh#713): present only under
+        // The bound-data check: present only under
         // --allow-data-mismatch, and the rows the check could not cover.
         "data_mismatch": checks.waived_finding(CheckId::SharedData).map(shared_data_statement),
         "data_unchecked": data_unchecked_note(checks, rows),
-        // Rows whose recorded hashes are 8 characters (an older fit.meta.json):
-        // the shared-data check compared them on that prefix.
+        // Rows whose recorded hashes are 8 characters: the shared-data check
+        // compared them on that prefix.
         "data_compared_on_prefix": data_prefix_note(checks, rows),
         // Particle-filter settings that differ across rows (present only under
         // --allow-mismatched-filter-settings), and the rows that record none.
@@ -3324,8 +3320,8 @@ fn json_document(rows: &[Row], base_idx: usize, metrics: &[String], checks: &Pre
         // Rows whose evidence label skipped the within-filter-noise gate
         // because only one side of the pair carries an MC SE.
         "filter_noise_unassessed": filter_noise_unassessed_note(rows, base_idx),
-        // #295: the plug-in / in-sample caveat, `null` only when every compared
-        // trace is honest on both axes.
+        // The plug-in / in-sample caveat, `null` only when every compared
+        // trace is a posterior mixture scored held out.
         "optimism_caveat": optimism_caveat(rows),
         "rows": entries,
     });
@@ -3524,10 +3520,10 @@ mod tests {
             "the JSON label is the tier:\n{json}");
     }
 
-    /// gh#706. `paired_delta` pairs steps BY INDEX, which is safe for the
+    /// gh#706. `paired_delta` pairs steps by index, which is safe for the
     /// scalar only because the T_score preflight refuses mismatched horizons.
     /// Equal horizons are not equal observation axes: two traces can score the
-    /// same NUMBER of observations at different times (a hole in one series, a
+    /// same number of observations at different times (a hole in one series, a
     /// different `t0`). Differencing those is not a comparison, and a pointwise
     /// file is exactly where it would become a plot that looks fine — so it is
     /// refused by name here.
@@ -3554,7 +3550,7 @@ mod tests {
         assert!(err.contains("same observations"), "{err}");
     }
 
-    /// An absent score is an EMPTY cell, never `NaN` and never `0` — a reader
+    /// An absent score is an empty cell, never `NaN` and never `0` — a reader
     /// must be able to tell "did not score here" from "scored zero here", and
     /// zero is a perfectly ordinary log score.
     #[test]
@@ -3581,7 +3577,7 @@ mod tests {
         assert!(!tsv.contains("NaN"), "never NaN: {tsv}");
     }
 
-    /// D16: the joint scores and the per-stream scores go to two files, and
+    /// The joint scores and the per-stream scores go to two files, and
     /// neither has a `scope` column. Each header says what its `log_score` is;
     /// the per-stream file says its rows do not sum to the joint file's.
     #[test]
@@ -3670,7 +3666,7 @@ mod tests {
     }
 
     /// gh#570. Equal T_score and equal times still permit two traces to have
-    /// scored DIFFERENT streams at those times — a national fit scoring two
+    /// scored different streams at those times — a national fit scoring two
     /// districts against one scoring a single district. The joint `log_score`
     /// is a cross-stream quantity, so differencing them subtracts a 2-stream
     /// joint from a 1-stream joint and calls the gap evidence about the model.
@@ -3695,8 +3691,8 @@ mod tests {
             "names both traces: {err}");
         assert!(err.contains("t=7"), "and the step where they diverge: {err}");
 
-        // Two legacy v1 traces (no per-stream breakdown at all) carry no
-        // information to check, so they are allowed through.
+        // Two traces with no per-stream breakdown carry no information to
+        // check, so they are allowed through.
         let a = row_at("a", &t, &[-6.0, -6.0, -6.0]);
         let b = row_at("b", &t, &[-6.0, -6.0, -6.0]);
         axis(&[a, b])
@@ -4191,7 +4187,7 @@ mod tests {
             "120 scored steps is not a small-T window:\n{json}");
     }
 
-    /// gh#806. The footer states what is specific to THIS comparison and
+    /// gh#806. The footer states what is specific to this comparison and
     /// points at the methods page for the rest. Both human renderings end at
     /// the pointer; neither repeats the Jeffreys-scale note, the small-T
     /// citation, or the Newey–West/HLN construction — and the JSON, the
@@ -4352,7 +4348,7 @@ mod tests {
         Waiver::MismatchedFilterSettings, Waiver::InSampleAblation,
     ];
 
-    /// D13: a comparison that renders only because a flag waived a failed
+    /// A comparison that renders only because a flag waived a failed
     /// check states that override once, in every format: the flag, the rows
     /// it concerned and what it does to the reading. Without the flag the
     /// same rows are refused.
@@ -4496,7 +4492,7 @@ _Conditioning: in-sample — θ fit to all scored data; Δelpd favors the more f
 _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-comparison`)._
 "#;
 
-    /// D14: when every row scored exactly one stream, and the same one, the
+    /// When every row scored exactly one stream, and the same one, the
     /// table keeps its `crps`, `Δcrps` and `PIT_cov90` columns, with the same
     /// numbers as before CRPS and calibration became per-stream, and the JSON
     /// row keeps its row-level fields alongside the per-stream entry.
@@ -4550,7 +4546,7 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
         vec![a, b]
     }
 
-    /// D14: a comparison of multi-stream fits drops the CRPS and PIT columns
+    /// A comparison of multi-stream fits drops the CRPS and PIT columns
     /// from the main table and reports them per stream × model, in every
     /// format, with the calibration warning naming the stream — and no output
     /// carries a figure that combines the streams.
@@ -4730,7 +4726,7 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
     }
 
     /// gh#833. Equal times and equal stream sets still permit two traces to
-    /// have scored DIFFERENT QUANTITIES: the same file read with its windows
+    /// have scored different quantities: the same file read with its windows
     /// gapped in one fit and merged in the other, or a stream read as an
     /// instant in one and as a flow in the other. The times agree, the names
     /// agree, the data hashes agree; only what each value covered differs, and
@@ -4785,7 +4781,7 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
             "{err}");
     }
 
-    /// gh#241 G3: `deny_unknown_fields` — a typo'd compare.toml key must ERROR.
+    /// gh#241: `deny_unknown_fields` — a typo'd compare.toml key must error.
     #[test]
     fn compare_toml_rejects_unknown_keys() {
         let ok = "baseline = \"a\"\n[[model]]\nname = \"a\"\npath = \"p\"\n";
@@ -4840,7 +4836,7 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
         assert_eq!(names(&["@a", "@b"]), vec!["@a", "@b"]);
     }
 
-    /// The disambiguation runs at name-assignment time, BEFORE
+    /// The disambiguation runs at name-assignment time, before
     /// `parse_cohort_exclude` reads the names — so a per-fit
     /// `--exclude-chains NAME:IDS` token matches the name the table shows.
     /// Assigning names after parsing would have made the grown rows
@@ -4863,7 +4859,7 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
     /// gh#418: per-fit `@fit:ids` binds to one fit; bare ids are cohort-wide.
     #[test]
     fn parse_cohort_exclude_forms() {
-        // Fit names are matched VERBATIM. A handle-referenced fit carries the
+        // Fit names are matched verbatim. A handle-referenced fit carries the
         // `@` in its name (`@a`); a path-referenced one does not (`ctl_rm.toml`).
         let names = vec!["@a".to_string(), "@b".to_string()];
 
@@ -4876,7 +4872,7 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
         assert_eq!(c.for_fit("@a").unwrap().ids_csv(), "3,4");
         assert_eq!(c.for_fit("@b").unwrap().ids_csv(), "3,4");
 
-        // Per-fit → ONLY the named fit is filtered; the other keeps all chains.
+        // Per-fit → only the named fit is filtered; the other keeps all chains.
         let c = parse_cohort_selection(&[], &["@a:2".to_string()], &names).unwrap();
         assert!(!c.cohort_wide);
         assert_eq!(c.for_fit("@a").unwrap().ids_csv(), "2");
@@ -5532,10 +5528,9 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
     // ── pinned renderings ───────────────────────────────────────────────
 
     // The text and markdown renderings of the in-memory fixtures, held as
-    // committed text so that a commit moving the scoring code between crates
-    // is seen to change no output. Captured from the code at 868585f7. A
-    // change to any of them is a change to what `compare` prints, and is the
-    // subject of the commit that makes it. `single_stream_rows` is pinned by
+    // committed text so that a refactor of the scoring code is seen to change
+    // no output. A change to any of them is a change to what `compare`
+    // prints, and is the subject of the commit that makes it. `single_stream_rows` is pinned by
     // `a_single_stream_comparison_renders_as_before`, and the JSON of
     // `two_stream_rows` by `without_streams_the_json_document_is_unchanged`.
     const TWO_STREAM_TABLE: &str = r#"Model   T_score     elpd   Δelpd       LR   se(Δ)                    evidence
@@ -5867,8 +5862,8 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
         }
     }
 
-    /// Row `b` scored one step at −∞. This pins what the renderers print
-    /// today: `-inf` for its elpd and Δelpd, `0` for the LR, `0.00` for
+    /// Row `b` scored one step at −∞. This pins what the renderers print:
+    /// `-inf` for its elpd and Δelpd, `0` for the LR, `0.00` for
     /// se(Δ), `—` for the evidence, and no line below the table naming the
     /// non-finite score.
     #[test]
@@ -5883,7 +5878,7 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
         assert_eq!(md, NONFINITE_MD);
     }
 
-    // ── every check evaluated and recorded (proposal step 6) ─────────────
+    // ── every check evaluated and recorded ──────────────────────────────
 
     /// Three rows failing three independent checks: mixed provenance,
     /// differing filter settings and differing bound data.
@@ -5940,7 +5935,7 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
         out
     }
 
-    /// Guarantee 2: one result per check, in declaration order, whatever
+    /// One result per check, in declaration order, whatever
     /// fails and whatever is waived. The order and the count are stated
     /// here, not read from `CheckId::ALL`: the match is exhaustive, so a new
     /// check fails to compile until it is placed, and a check missing from
@@ -5974,8 +5969,8 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
         }
     }
 
-    /// Test 18: three independent failures are three refusals, and the
-    /// command prints all three, in check order, where it printed the first.
+    /// Three independent failures are three refusals, and the command prints
+    /// all three, in check order.
     #[test]
     fn three_independent_failures_are_refused_together() {
         let rows = three_failures();
@@ -5998,7 +5993,7 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
         }
     }
 
-    /// Test 19: a check that reads what a failed check established is
+    /// A check that reads what a failed check established is
     /// recorded as not evaluated, naming that check.
     #[test]
     fn a_check_whose_prerequisite_failed_is_not_evaluated() {
@@ -6039,7 +6034,7 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
         r.not_checked.iter().map(|u| u.member.as_str()).collect()
     }
 
-    /// Guarantee 3 and test 20: a row lacking the fact a check reads is
+    /// A row lacking the fact a check reads is
     /// listed as not checked whatever the outcome over the other rows. Two
     /// rows that differ and one that carries nothing: a failure over the two,
     /// and the third not checked; for the bound-data and filter-settings
@@ -6103,7 +6098,7 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
         }
     }
 
-    /// Guarantee 4: an override is listed when, and only when, its check
+    /// An override is listed when, and only when, its check
     /// failed and its waiver was given. Per fixture, stated here rather than
     /// recomputed: the waivers it needs, and the checks it fails that have no
     /// waiver (conditioning, basis, training boundary, pairing), which stay
@@ -6148,8 +6143,8 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
     /// Differing training boundaries are refused, with no waiver to give.
     /// Boundaries are grouped within the time tolerance of a group's
     /// smallest, so three boundaries each within the tolerance of the next
-    /// but not of the smallest are refused in every order, where the code
-    /// comparing adjacent rows passed them in that order; three within the
+    /// but not of the smallest are refused in every order, which a comparison
+    /// of adjacent rows alone would pass in some orders; three within the
     /// tolerance of the smallest pass.
     #[test]
     fn differing_training_boundaries_are_refused_whatever_is_waived() {
@@ -6196,7 +6191,7 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
         assert_eq!(v["overrides"][0]["rows"], serde_json::json!(["a", "b", "c"]), "{v}");
     }
 
-    /// Guarantee 11, for the checks: permuting the rows changes no result,
+    /// For the checks, permuting the rows changes no result,
     /// because a finding partitions the rows by value.
     #[test]
     fn permuting_the_rows_changes_no_check_result() {
@@ -6315,7 +6310,7 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
     /// Between two rows of stored filtered scores, a verdict outside the
     /// se(Δ) band says the filter noise was not measured when a row carries
     /// no filter-noise SE (`--replicates 1`), and carries no such note when
-    /// both do; a prequential.json's row is rendered as before.
+    /// both do; a prequential.json's row carries no such note.
     #[test]
     fn an_unmeasured_filter_noise_is_said_in_the_evidence_cell() {
         let t = [7.0, 14.0, 21.0];

@@ -1,19 +1,19 @@
-//! gh#74 Option B: per-cell convergence diagnostics for `camdl profile`.
+//! Per-start convergence records for `camdl profile`.
 //!
-//! Each profile grid cell runs K independent `--n-starts` optimizations
-//! under one of two algorithm families (IF2, NLopt). The diagnostic
-//! data each start produces — per-iteration loglik traces and
-//! cooling-schedule end-states — is kept so a user (or coding agent)
-//! can tell whether a jagged profile is Monte Carlo noise that more
-//! compute would smooth, genuine multimodality, or per-cell
-//! optimization failures.
+//! Each profile grid cell runs `--n-starts` independent optimizations under
+//! one of two algorithm families (IF2, NLopt). What each start produces
+//! beyond its optimum (the per-iteration log-likelihood trace and the
+//! cooling schedule's end state) is kept so a user can tell whether a jagged
+//! profile is Monte Carlo noise that more compute would smooth, genuine
+//! multimodality, or per-cell optimization failures.
 //!
 //! `PerStartDiagnostics` is the per-start record. The profile driver
 //! populates one per (cell × start) and serializes it into that start's
 //! `mle.toml` under a `[diagnostics]` block, documented in
-//! `docs/inference.md` ("The profile table"). The run's collected table
-//! (`crate::profile_table`) aggregates the starts' log-likelihoods per
-//! cell; it does not read this block.
+//! `docs/inference.md` ("The profile table"). Nothing in camdl reads the
+//! block back: the run's collected table (`crate::profile_table`) aggregates
+//! the starts' log-likelihoods per cell, and computes no statistic from
+//! these records.
 
 use serde::{Deserialize, Serialize};
 
@@ -39,30 +39,27 @@ impl DiagAlgo {
     }
 }
 
-/// Per-start convergence record. Persisted into each `mle.toml`'s
-/// `[diagnostics]` block; the rollup parses it back and aggregates
-/// across the K starts at one cell.
+/// Per-start convergence record, written into each start's `mle.toml`
+/// `[diagnostics]` block.
 #[derive(Clone, Debug, Default)]
 pub struct PerStartDiagnostics {
-    /// Which algorithm produced this start. Drives the aggregate
-    /// column population at rollup time.
+    /// Which algorithm produced this start, and so which fields are set.
     pub algo: Option<DiagAlgo>,
-    /// Whether the start ran to completion. False when the inference
-    /// engine returned `Err` (treated as -Inf loglik by the profile
-    /// driver) or when `final_loglik` is non-finite.
+    /// Whether the start produced a finite log-likelihood. False when the
+    /// inference engine returned `Err` (the profile driver then scores the
+    /// start −∞) or when `final_loglik` is non-finite.
     pub completed: bool,
-    /// Final cooling-step index reached (IF2 only).
+    /// IF2 iterations completed: the last iteration's 0-based index plus one
+    /// (IF2 only).
     pub iterations_used: Option<usize>,
     /// The cooling factor of the last IF2 iteration, the multiplier on every
     /// parameter's step there (IF2 only; `profile::cooling_final`).
     pub cooling_final: Option<f64>,
-    /// Per-iteration (IF2) loglik trace. Used by
-    /// the rollup to compute Gelman-Rubin Rhat across the K starts.
-    /// Empty for NLopt (no trace surface). For IF2 the trace carries
-    /// `if2_perturbed_loglik` — a diagnostic, not the model loglik —
-    /// matching how the IF2 engine docs describe it; Rhat is a chain-
-    /// level agreement metric, so the perturbed trace is a fine
-    /// proxy for "are the starts wandering the same basin."
+    /// Per-iteration log-likelihood trace (IF2 only; empty for NLopt). It
+    /// carries `if2_perturbed_loglik`, the log-likelihood the filter
+    /// computed over each iteration's perturbed particle parameters. It is
+    /// not the model's log-likelihood at any one parameter vector, and the
+    /// IF2 engine documents it as an internal diagnostic only.
     pub loglik_trace: Vec<f64>,
 }
 
@@ -115,11 +112,10 @@ fn write_f64_trace(body: &mut String, name: &str, trace: &[f64]) {
 mod tests {
     use super::*;
 
-    /// The per-start `[diagnostics]` block is what each CAS leaf's
-    /// `mle.toml` carries; the M4 reindex (gh#154) parses it back to
-    /// rebuild the per-cell rollup. Pin that the live serializer emits
-    /// the algorithm tag, the completion flag, the IF2 cooling end-state
-    /// and the trace array as a TOML-parseable fragment.
+    /// The per-start `[diagnostics]` block is what each stored point's
+    /// `mle.toml` carries. Pin that the serializer emits the algorithm tag,
+    /// the completion flag, the IF2 cooling end-state and the trace array as
+    /// a TOML-parseable fragment.
     #[test]
     fn to_toml_fragment_emits_parseable_diagnostics() {
         let d = PerStartDiagnostics {
@@ -139,8 +135,7 @@ mod tests {
         assert_eq!(t.get("cooling_final").and_then(|v| v.as_float()), Some(0.25));
         // `write_f64_trace` emits integer-valued floats as bare ints
         // (`-10`, not `-10.0`), which TOML parses back as Integer, not
-        // Float. A correct parser of this fragment (the M4 reindex,
-        // gh#154) must accept both — mirror that here.
+        // Float. A correct parser of this fragment must accept both.
         let trace: Vec<f64> = t
             .get("loglik_trace")
             .and_then(|v| v.as_array())

@@ -2,7 +2,7 @@
 //! (IF2 or deterministic nl-* MLE, per `--algorithm`).
 //!
 //! For one or more focal parameters, fix them at a grid of values and
-//! run IF2 to maximise over the remaining parameters at each grid
+//! maximise the likelihood over the remaining parameters at each grid
 //! point. The profile likelihood shows how the MLE changes as you move
 //! the focal parameter(s) — revealing identifiability, confidence
 //! intervals, and parameter interactions. 2D profiles (two `--sweep`
@@ -50,11 +50,11 @@ pub(crate) const PROFILE_NO_PMMH: &str = "`camdl profile` has no per-cell PMMH. 
     a posterior of that parameter, fit once with `camdl fit run` (PMMH or \
     PGAS) and read its marginal from the draws.";
 
-/// Per-cell optimizer choice. `--algorithm if2 --backend chain-binomial`
-/// (the default) keeps the historical PF-based per-cell MLE; the new
-/// `--algorithm nl-* --backend ode` paths run NLopt deterministic MLE
-/// against `compute_ode_loglik`. See gh#47 for the dispatch rationale
-/// and the proposal for the (algorithm, backend) matrix.
+/// The optimizer each profile cell runs. `If2` (`--algorithm if2 --backend
+/// chain-binomial`, the default) maximises the particle-filter likelihood by
+/// iterated filtering; `Nlopt` (`--algorithm nl-* --backend ode`) maximises
+/// the deterministic ODE likelihood (`compute_ode_loglik`) with an NLopt
+/// optimizer.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum ProfileAlgo {
     If2,
@@ -75,11 +75,6 @@ impl ProfileAlgo {
     }
 }
 
-// Observation family resolution lives in `crate::util::resolve_data_specs`
-// (gh#90). Profile's previous `resolve_obs_family` (gh#38) is subsumed
-// there: `--data PATH --obs <family-root>` matches every IR obs whose
-// name starts with `<root>_`, and `--data NAME=PATH` (gh#90 named form)
-// also expands NAME as a family root. Same semantics, single dispatch.
 
 /// Normalized coordinates of grid cell `gi` — each focal value mapped to
 /// `[0, 1]` over its axis's grid range, so the nearest-to-best ordering is
@@ -270,8 +265,8 @@ pub(crate) fn profile_if2_config(
         simplex_groups,
         steps,
         skip_first_obs_from_loglik,
-        max_substeps: pf_max_substeps.unwrap_or(sim::inference::degeneracy::ITER_BUDGET), // gh#241
-        binomial, // gh#747
+        max_substeps: pf_max_substeps.unwrap_or(sim::inference::degeneracy::ITER_BUDGET),
+        binomial,
     }
 }
 
@@ -480,11 +475,11 @@ fn run_profile(
         Some(crate::args::types::RwSd::Auto) | None => HashMap::new(),
     };
 
-    // Load model (pre-resolution). `mut` because the gh#34
-    // `[estimate].start` fall-back below seeds values into
-    // `model_pre.parameters[i].value` before the resolver call —
-    // same pattern as `fit/runner.rs:144-180`. It is the stored problem's
-    // compile, or for `nl-lbfgs` the compile with the state Jacobian.
+    // The model before parameter resolution: the stored problem's compile,
+    // or for `nl-lbfgs` the compile with the state Jacobian. `mut` because
+    // the `[estimate]` start fall-back below (`seed_estimate_starts`, as
+    // `fit run` applies it) writes values into `model_pre.parameters[i].value`
+    // before the resolver runs.
     let (mut model_pre, _) = crate::util::load_ir(&ir_path)
         .unwrap_or_else(|e| { out.fail(format!("error: {}", e)); });
     // Every point runs this model, so it must be the stored compile the
@@ -500,19 +495,14 @@ fn run_profile(
     // The model before any value is written into it, for the partition.
     let model_declared = model_pre.clone();
 
-    // ── Optional --fit toml resolution (gh#73) ──────────────────────
+    // ── The --fit config's problem ──────────────────────────────────
     //
-    // When `--fit <path.toml>` is supplied, the fit-toml is the source
-    // of truth for priors, bounds, and the default fixed list — same
-    // shape `camdl fit run` reads. The toml's `[fixed]` block is
-    // pre-processed against the model so scenario-driven fixed values
-    // come through; the resulting IndexMap is fed to the unified
-    // resolver as `fit_toml_fixed` (per 2026-05-25 CLI UX rev 2).
+    // The fit config supplies the priors, the bounds and the `[fixed]` list,
+    // read as `camdl fit run` reads them. Its `[fixed]` block is expanded
+    // against the model so that values a scenario fixes are included. Its
+    // `[estimate]` map is what `resolve_priors_with_precedence` reads first;
+    // a parameter it does not cover takes the model's `~` prior.
     //
-    // The estimate IndexMap returned here is the canonical prior
-    // source used downstream by `resolve_priors_with_precedence`. When
-    // `--fit` is absent the map is empty and the resolver falls
-    // through to model-IR priors (tier 2) for every parameter.
     // The fit config's holdout, applied to the bound data below by the function
     // `fit run` applies it with: `holdout_after` cuts the training rows,
     // `[data.holdout]` files are checked to lie after them.
@@ -545,7 +535,7 @@ fn run_profile(
         // through the same function `fit run` uses, so a profile curve is on
         // the scale of the fit it profiles.
         let objective = fit_cfg.likelihood_objective();
-        // The fit's holdout, applied once the data are loaded (gh#1059).
+        // The fit's holdout, applied once the data are loaded.
         if let Some(data) = fit_cfg.data.as_ref() {
             fit_holdout_after = data.holdout_after.clone();
             fit_holdout_files = data.holdout.clone().unwrap_or_default();
@@ -648,7 +638,7 @@ fn run_profile(
     }
 
     // A `--fixed` the scenario sets or scales would override it in every cell:
-    // refused, not resolved (gh#571).
+    // refused, not resolved.
     if let Err(msg) = crate::params_resolver::refuse_fixed_flag_over_scenario(
         &model_pre, scenario_name.as_deref(), &fixed_cli_vec,
     ) {
@@ -658,7 +648,7 @@ fn run_profile(
     // A single-point starts rule (`--starts from_params=<toml>`,
     // `--starts from_mle=<fit>`) loads one parameter point. Its values are
     // the base value of every parameter they name — so a parameter the
-    // profile neither fixes nor estimates is HELD at the file's value — and
+    // profile neither fixes nor estimates is held at the file's value — and
     // the chain-start draw below reads the same rule again to start the
     // estimated (nuisance) parameters there. They enter the resolver as
     // their own tier, just above the model default
@@ -674,7 +664,7 @@ fn run_profile(
     // The `[estimate]` start fall-back, by the function `fit run` uses
     // (run-spec §1.4): an entry with a `start` carries it, one without
     // (`beta = {}`) gets a draw within its bounds, recorded as
-    // `estimate_start_drawn`. Applied BEFORE the resolver, which refuses a
+    // `estimate_start_drawn`. Applied before the resolver, which refuses a
     // parameter with no value. A swept parameter takes its value from the
     // sweep at every point, so it needs no start of its own: it is never
     // drawn from a prior, and a swept parameter still without a value
@@ -694,33 +684,20 @@ fn run_profile(
         }
     }
 
-    // ── Resolve --data and --obs against the IR's observation list ──
+    // ── The observation data the fit config binds ──
     //
-    // gh#90: polymorphic `--data` is the primary multi-stream surface.
-    //   --data PATH         → single-stream, optionally narrowed by --obs.
-    //   --data NAME=PATH    → multi-stream, joint scoring of every bound
-    //                         stream (repeatable; one flag per stream).
+    // The streams are the fit config's `[data]` / `[data.observations]`
+    // (`--data` and `--obs` beside `--fit` are refused before the split).
     //
-    // gh#38 family resolution survives: in the single-PATH form,
-    // `--obs <root>` matches every IR obs whose name starts with
-    // `<root>_`, so a single wide TSV covers an indexed
-    // `cases[s,a]` family with one `--data <file>` flag plus
-    // `--obs cases`.
-    //
-    // fit-toml fallback: when no `--data` flags supplied AND `--fit`
-    // is, read `[data]` / `[data.observations]` from the toml. CLI
-    // flags always win when both are supplied.
-    //
-    // This sits BEFORE the resolver and the compile because the observation
-    // anchors below fold over exactly these bindings (gh#616), and
+    // This sits before the resolver and the compile because the observation
+    // anchors below fold over exactly these bindings, and
     // `CompiledModel::new` refuses a model that still carries one. Binding is a
-    // pure read of the args plus `model.observations`, which neither the
+    // pure read of the fit config plus `model.observations`, which neither the
     // `[estimate].start` seeding above nor the resolver below touches.
     //
-    // `None` means nothing was bound at all (no `--data`, no `--fit`). That is
-    // reported LATER, where it always was — after the compile — so the
-    // capability gate keeps first say on an invocation that has a more specific
-    // problem than a missing flag.
+    // `None` means nothing was bound. That is reported after the compile, so
+    // the capability gate keeps first say on an invocation that has a more
+    // specific problem than missing data.
     let model_obs_names: Vec<String> = model_pre.observations.iter()
         .map(|o| o.name.clone()).collect();
     let bound_streams: Option<Vec<(String, std::path::PathBuf)>> = fit.as_ref().map(|f| {
@@ -728,18 +705,17 @@ fn run_profile(
             .unwrap_or_else(|e| out.fail(format!("error: --fit {}: {e}", f.handle)))
     });
 
-    // gh#616: profile binds observation data, so it RESOLVES a model's
-    // observation anchors instead of letting `CompiledModel::new` refuse them.
-    // The window is folded from the bindings just resolved, so it is the same
-    // window every profile point scores.
+    // Profile binds observation data, so it resolves a model's observation
+    // anchors, which `CompiledModel::new` would otherwise refuse. The window is
+    // folded from the bindings just resolved, so it is the same window every
+    // profile point scores.
     //
     // Everything downstream reads the substituted model: `model_pre` is the
-    // resolver's input and `resolved.model` is what compiles, and this path has
-    // exactly one `load_model` and one `CompiledModel::new`. A second fresh load
-    // of the compiled IR would re-introduce the unresolved marker (gh#616
-    // regression, commit 7af5c9fa).
+    // resolver's input and `resolved.model` is what compiles, and this path
+    // loads the model once and calls `CompiledModel::new` once. A second fresh
+    // load of the compiled IR would bring back the unresolved anchor marker.
     //
-    // With nothing bound, an ANCHORED model is refused here rather than
+    // With nothing bound, an anchored model is refused here rather than
     // deferred: it has no horizon at all, so nothing later can be computed from
     // it. An unanchored model falls through untouched.
     // A fit config's `[simulate] from` moves the start as `fit run` does.
@@ -768,12 +744,12 @@ fn run_profile(
             }
         }
     }
-    // gh#561: every profile point runs the filter, whose window is the
-    // observation times — the model horizon is never read here. A scenario's
-    // own `simulate { to }` therefore moves nothing, so refuse it rather than
-    // discard it silently (the same guard as `pfilter` and `camdl predict`).
+    // Every profile point scores over the observation times, and the model
+    // horizon is not read here. A scenario's own `simulate { to }` therefore
+    // moves nothing, so it is refused rather than discarded silently (the same
+    // guard as `pfilter` and `camdl predict`).
     //
-    // It runs AFTER the substitution above so it compares two RESOLVED numbers:
+    // It runs after the substitution above so it compares two resolved numbers:
     // an anchored model and an anchored scenario that resolve to the same time
     // are a no-op and must pass, and two that differ must be named with times a
     // reader can check against the data.
@@ -851,8 +827,9 @@ fn run_profile(
     let base_params = compiled.default_params.clone();
 
     // Reject overdispersed models on the ODE backend (and any other
-    // backend / model-capability mismatch). The `validate_combo` call
-    // above is structural-only; this check sees the actual model.
+    // backend / model-capability mismatch). The (algorithm, backend) check
+    // in `profile_config::resolve` (`methods::parse_combo`) does not read
+    // the model; this check does.
     if let Err(msg) = crate::fit::methods::check_model_capabilities(
         method.backend, &compiled,
     ) {
@@ -887,18 +864,13 @@ fn run_profile(
         out.fail("error: zero streams resolved from --data / --fit toml.");
     }
 
-    // Resolve the bound observation streams (BY SOURCE) and load each one's
-    // per-observation values + aux via the single shared seam that `fit run`
-    // and `pfilter` also route through (`fit::runner::resolve_and_load_obs_streams`).
-    // The seam filters `model.observations` by `source`, dispatches long-form vs
-    // wide loading (holes + aux), resolves each projection, and runs the per-
-    // stream origin / first-window guards — so a stratified family bound by its
-    // ROOT (`[data.observations] prevalence = FILE`, source `prevalence`) fans
-    // out to every leaf exactly as `fit run` binds it. `bound_streams` (the
-    // CLI/toml key-space bindings) is mapped to the by-source `effective` map at
-    // the boundary; it is retained below for the data tables the problem
-    // holds, by binding name (leaf name / family root). The typo guard (a
-    // binding key matching no source or name) lives in the adapter.
+    // Load the bound observation streams by the function `fit run` and
+    // `pfilter` load theirs with (`fit::runner::resolve_and_load_obs_streams`),
+    // so a stratified family bound by its root (`[data.observations]
+    // prevalence = FILE`, source `prevalence`) fans out to every leaf exactly
+    // as `fit run` binds it. `data_bindings_to_effective` maps the bindings,
+    // keyed by binding name, to the by-source map that function takes, and
+    // refuses a key that matches no source or stream name.
     log::debug!("profile: the cells bind the stored problem's data");
     let time_opts = crate::caltime_load::TimeOpts {
         origin: model.origin.as_deref(),
@@ -912,8 +884,7 @@ fn run_profile(
     let mut streams = crate::fit::runner::resolve_and_load_obs_streams(
         &model, &compiled, &effective, &time_opts,
     ).unwrap_or_else(|e| { out.fail(format!("error: {}", e)); });
-    // The fit config's holdout, applied to the bound data (`--data` or the
-    // config's own) by the function `fit run` applies it with, so every cell
+    // The fit config's holdout, applied to the bound data by the function `fit run` applies it with, so every cell
     // fits the rows the fit fits: `holdout_after` keeps the rows ending at or
     // before the cutoff, and `[data.holdout]` files leave the training rows
     // whole and must end after them.
@@ -936,12 +907,11 @@ fn run_profile(
             streams[0].name));
     }
 
-    // gh#90: silent-wrong-answer warning. If the model declares N>1 observation
-    // blocks but only M<N are bound, the unbound streams contribute zero to the
-    // likelihood — the result looks plausible but is methodologically wrong. The
-    // bound set is the RESOLVED leaf names (a family root fans out to its
-    // leaves), not the raw binding keys — else an indexed family bound by its
-    // root would look entirely unbound and false-warn.
+    // If the model declares several observation blocks and only some are
+    // bound, the unbound streams contribute nothing to the likelihood, and the
+    // profile is of a different likelihood than the model declares; warn. The
+    // bound set is the resolved leaf names, not the binding keys: a family
+    // bound by its root would otherwise look entirely unbound.
     {
         let bound_names: Vec<String> = streams.iter()
             .map(|s| s.name.clone()).collect();
@@ -952,14 +922,14 @@ fn run_profile(
         }
     }
 
-    // Canonical schedule: the UNION axis the bound observation model scores
-    // along — every stream's scoring boundaries plus every declared period's
-    // opening boundary inside the run (multi-cadence, proposal 2026-06-10
-    // §3.3; periods, gh#833). Downstream code reads it for `obs_times` (the
-    // substep grid + the ODE-MLE / PMMH consumers, which index the obs model
-    // by position along it), so it is taken FROM `bind` — the same call that
-    // builds the model below — never rebuilt from the rows' labels, which
-    // agree with the boundaries only under `closing_at`.
+    // The schedule the bound observation model scores along: the union of
+    // every stream's scoring boundaries and every declared period's opening
+    // boundary inside the run. Downstream code reads it for `obs_times` (the
+    // substep grid, and the ODE likelihood of an nl-* cell, which indexes the
+    // observation model by position along it), so it is taken from
+    // `BoundObs::bind`, the function that builds the observation model below,
+    // and is not rebuilt from the rows' labels, which agree with the
+    // boundaries only under `closing_at`.
     let observations: Vec<Observation> = {
         let specs = crate::fit::runner::stream_specs_from_obs_streams(&streams);
         let (bound, _report) = BoundObs::bind(compiled.model.simulation.t_start, specs)
@@ -1017,19 +987,11 @@ fn run_profile(
     // under a run id do not depend on the order of the `--sweep` flags.
     focal_grids.sort_by(|a, b| a.name.cmp(&b.name));
 
-    // Build the resolved fixed set: CLI `--fixed` wins for collisions
-    // with `--fit toml`'s `[fixed]` (per gh#73 §2 precedence). The
-    // toml's `[fixed]` is the *artifact's* default; the CLI flag is
-    // the per-invocation override.
-    //
-    // Per 2026-05-25 CLI UX rev 2, `--fixed NAME=VALUE` carries
-    // *both* a value (handled by the resolver above) and the kick-out
-    // assertion (this set). Names from `--fixed-file` are pulled in
-    // via the resolver's provenance — they kick out of [estimate]
-    // identically, and `--rw-sd auto` never estimates them. A file name a
-    // later tier (a scenario, `--fixed`) re-valued is still pinned: the
-    // override record keeps the file as the replaced source. A focal name
-    // the file also carries stays focal (the sweep writes over it per cell).
+    // The names this profile pins: `--fixed`, the fit config's `[fixed]` and
+    // every `--fixed-file`. Their values were resolved above (a `--fixed`
+    // value wins over the config's); this set removes them from the estimated
+    // set, and `--rw-sd auto` never estimates them. A focal name a file also
+    // carries stays focal (the sweep writes over it per cell).
     let cli_fixed_names: std::collections::HashSet<String> =
         fixed_cli_vec.iter().map(|(n, _)| n.clone()).collect();
     let mut fixed_names: std::collections::HashSet<String> = cli_fixed_names.clone();
@@ -1047,7 +1009,7 @@ fn run_profile(
         }
     }
 
-    // Focal-vs-fixed conflict check (gh#73 §2): a parameter cannot
+    // Focal-vs-fixed conflict check: a parameter cannot
     // simultaneously be the sweep axis and a fixed value. Surface
     // *which* source declared the fixed entry so the user knows where
     // to remove it.
@@ -1122,8 +1084,8 @@ fn run_profile(
     // The scenario × estimate rule, on the set this profile estimates. The
     // check at the top of the function reads the fit config's `[estimate]`;
     // the estimated set is what `--rw-sd` selects (every parameter that is not
-    // swept or pinned under `auto`), which a fit config need not list, and
-    // which exists without `--fit` (run spec §1.3).
+    // swept or pinned under `auto`), which a fit config need not list (run
+    // spec §1.3).
     if let Some(scenario) = scenario_name.as_deref() {
         let fit_path_str: Option<String> = fit.as_ref().map(|f| f.handle.clone());
         let estimated: Vec<&str> = param_names_to_estimate.iter().map(|n| n.as_str()).collect();
@@ -1140,8 +1102,10 @@ fn run_profile(
         }
     }
 
-    // The profile's partition: today's selection, translated into role
-    // declarations by the one adapter that reads it. Recorded, not acted on.
+    // The profile's partition of the parameters into roles, translated from
+    // the selection above (estimated, focal, the fit's `[estimate]` and
+    // `[fixed]`, `--fixed`, `--fixed-file`) by `legacy_role_inputs`.
+    // Recorded, not acted on.
     let profile_roles: Result<crate::roles::Partition, String> =
         legacy_role_inputs(LegacySelection {
             estimated: &param_names_to_estimate,
@@ -1157,9 +1121,9 @@ fn run_profile(
             &decls.inputs(&model_declared, &fit_simplex_groups), &crate::roles::PROFILE,
         ).map_err(|e| e.to_string()));
 
-    // Specs honour the fit-toml `[estimate]` bounds when supplied (gh#73),
-    // through `build_if2_params_from_specs`'s fit-toml-bounds-within-model
-    // resolver.
+    // Specs honour the fit config's `[estimate]` bounds when it gives them,
+    // through `build_if2_params_from_specs`; a fit may not loosen the model's
+    // range.
     let specs: Vec<crate::fit::runner::ParamSpec> = param_names_to_estimate.iter().map(|name| {
         let from_fit = fit_estimate.get(name);
         crate::fit::runner::ParamSpec {
@@ -1316,7 +1280,7 @@ fn run_profile(
     }
     let if2_params = Arc::new(if2_params);
 
-    // ── Prior resolution (gh#73) ─────────────────────────────────────
+    // ── Prior resolution ─────────────────────────────────────────────
     //
     // IF2 and the nl-* optimizers maximise the likelihood and read no prior.
     // The per-parameter source (fit_toml / model_ir / flat_fallback) is still
@@ -1329,7 +1293,7 @@ fn run_profile(
             &fit_estimate,
             &model,
         );
-    // gh#369: a `--fit` prior that displaces a model `~` prior, said once
+    // A `--fit` prior that displaces a model `~` prior, said once
     // before the grid (as `fit run` does). Over every `[estimate]` entry,
     // not only the non-focal set: the override holds wherever a prior is read.
     let prior_overrides = crate::fit::priors_precedence::prior_overrides(
@@ -1358,11 +1322,9 @@ fn run_profile(
         _ => out.say(format_args!("profile: starts: {}", starts_resolution.describe())),
     }
 
-    // Per-start init draws across non-focal estimated params (gh#42).
-    // Computed once, reused at every grid cell so start_idx=k means the
-    // same draw across cells (lets the per-start TSV rows be compared
-    // cell-to-cell). `None` → every start uses `if2_params` directly
-    // (Single mode; or `--starts 1`).
+    // Per-start initial values of the non-focal estimated parameters, drawn
+    // once and reused at every grid cell, so start `k` begins from the same
+    // values in every cell and the starts can be compared cell to cell.
     // Every rule draws through the one seam the fit runners use
     // (`chain_starts::draw_chain_starts`), with a sourced rule's handle
     // resolved once. A source that did not converge is refused, as on
@@ -1390,9 +1352,8 @@ fn run_profile(
             .collect();
         // The rules bind the resolver's `estimate_set`, which here is the fit
         // config's [estimate] keys: it still holds a swept name (pinned per
-        // cell, so a source need not carry it) and is empty without --fit
-        // (so a `from_posterior` source would start nothing). A cell
-        // estimates `if2_params`, so that is the set the starts bind.
+        // cell, so a source need not carry it). A cell estimates
+        // `if2_params`, so that is the set the starts bind.
         let mut starts_view = resolved.clone();
         starts_view.estimate_set = if2_params.iter().map(|p| p.name.clone()).collect();
         let ctx = crate::fit::chain_starts::StartContext {
@@ -1409,11 +1370,10 @@ fn run_profile(
         Arc::new(drawn_starts.to_estimated_params(&if2_params));
 
     let process = Arc::new(ChainBinomialProcess::new(compiled.clone()));
-    // Build the multi-stream observation model from the loaded `ObsStream`s via
-    // the single shared builder. Each stream's projection + likelihood come from
-    // its `observations { }` block (the modern observation system, exactly as
-    // `fit run` / `pfilter` resolve them) — there is no `--flow` override.
-    // Concrete `Arc<MultiStreamObsModel>` — the IF2 per-cell call site
+    // The multi-stream observation model, built from the loaded `ObsStream`s.
+    // Each stream's projection and likelihood come from its `observations { }`
+    // block, resolved as `fit run` and `pfilter` resolve them.
+    // Concrete `Arc<MultiStreamObsModel>`: the IF2 per-cell call site
     // accepts `&dyn ObservationModel<ParticleState>` (auto-coerced from
     // `&MultiStreamObsModel`); the NLopt path needs the concrete type
     // for `optimize_cell` (`compute_ode_loglik` reads
@@ -1421,21 +1381,20 @@ fn run_profile(
     let obs_times_vec: Vec<f64> = observations.iter().map(|o| o.time).collect();
 
     let obs_model_obj: Arc<MultiStreamObsModel> = {
-        // The `ObsStream -> StreamSpec` mapping is the single shared builder
-        // (`stream_specs_from_obs_streams`): authoritative per-grid-time cells
-        // (holes = `None`, skipped in the likelihood) + survey denominators
-        // (`aux`), each stream fed its OWN schedule; `bind` re-merges to the
-        // union and validates aux — identical to how `fit run` and `pfilter`
-        // build their obs model, so an indexed survey family scores identically.
+        // `stream_specs_from_obs_streams`, the `ObsStream -> StreamSpec`
+        // mapping `fit run` and `pfilter` also use, gives each stream its own
+        // schedule of cells (a hole is `None`, skipped in the likelihood) and
+        // its survey denominators (`aux`); `bind` merges the schedules to their
+        // union and validates `aux`. An indexed survey family therefore scores
+        // here as it does under `fit run`.
         let stream_specs = crate::fit::runner::stream_specs_from_obs_streams(&streams);
         let (bound, report) = BoundObs::bind(compiled.model.simulation.t_start, stream_specs)
             .unwrap_or_else(|report| {
             out.fail(format!("error: observation data invalid:\n{}", report.render()));
         });
 
-        // gh#812: a non-fatal bind report was previously discarded, so the
-        // Warn channel was write-only. Surface it — a zero denominator scores
-        // as zero, and the user must be told which rows and why.
+        // A non-fatal bind report is printed: a zero denominator scores as
+        // zero, and the user must be told which rows and why.
         if !report.findings().is_empty() {
             out.say(format_args!("{}", report.render()));
         }
@@ -1471,13 +1430,13 @@ fn run_profile(
         })
         .collect::<Result<_, String>>()
         .unwrap_or_else(|e| out.fail(format!("error: {e}")));
-    // gh#83/gh#85 step 9: build parameters_provenance from the
-    // unified resolver output (populated upstream). Each entry maps a
-    // resolved parameter name to the value + source + role + audit
-    // fields. Provenance: no identity holds it.
+    // `parameters_provenance`, from the resolver's output: each resolved
+    // parameter's value, source, role and override record. Provenance: no
+    // identity holds it.
     //
     // The resolver knows only `[estimate]` and the pins, so on its own it
-    // records every parameter of a CLI-only profile as `fixed`. The roles
+    // records a parameter that only `--rw-sd` or the sweep selects as
+    // `fixed`. The roles
     // this profile actually gives them are set here: a swept parameter is
     // `focal` (pinned per cell at its grid value; the value recorded is the
     // base value the grid writes over), and every parameter IF2 or the
@@ -1577,9 +1536,8 @@ fn run_profile(
     let dim_str = focal_grids.iter()
         .map(|fg| format!("{}={}", fg.name, fg.values.len()))
         .collect::<Vec<_>>().join(" × ");
-    // Banner names the actual per-cell optimizer + its real budget — a
-    // deterministic nl-* cell has no particles/iterations, so labelling every
-    // run "IF2 (N particles × M iter)" was misleading.
+    // The banner names the per-cell optimizer and its budget: a deterministic
+    // nl-* cell has no particles or iterations to report.
     let algo_label = match profile_algo {
         ProfileAlgo::If2 => "IF2",
         ProfileAlgo::Nlopt(sim::inference::deterministic::NloptAlgorithm::Sbplx) => "nl-sbplx",
@@ -1690,8 +1648,8 @@ fn run_profile(
     // (Pretty=bar, Plain=throttled `profile pos/len` log lines, None=silent).
     let bar = crate::out::progress::Reporter::new().task(claimed.len() as u64, "profile", "points");
 
-    // gh#audit-H13: --parallel / CAMDL_PARALLEL throttles the rayon thread
-    // budget. Build a SCOPED local pool and run the parallel job sweep inside
+    // --parallel / CAMDL_PARALLEL throttles the rayon thread
+    // budget. Build a scoped local pool and run the parallel job sweep inside
     // `pool.install(...)`: by the time profile reaches here the global pool is
     // already initialised, so `build_global` would be ignored. parallel == 0
     // means "use rayon's default" (all logical cores): leave the pool unset
@@ -1785,23 +1743,20 @@ fn run_profile(
         let job_seed = run.identity().seed.seed;
         let job_t0 = std::time::Instant::now();
 
-        // gh#42: each start uses its own draw across the non-focal estimated
+        // Each start uses its own draw across the non-focal estimated
         // params. The focal params are already pinned in `params` above, so
         // the draw on non-focal indices doesn't perturb the grid point.
         let per_start_specs: &[sim::inference::if2::EstimatedParam] = per_start_params[start_idx].as_slice();
 
-        // Dispatch on algorithm. IF2 keeps the historical PF-driven
-        // per-cell MLE; NLopt branches into the
-        // deterministic-MLE path (gh#47) — same `compute_ode_loglik`
-        // closure that fit.toml methods call, with the focal grid value
-        // pinned in `params` and optimization confined to the non-focal
-        // estimated indices.
+        // Dispatch on algorithm. IF2 maximises the particle-filter
+        // likelihood; NLopt maximises the deterministic ODE likelihood
+        // (`compute_ode_loglik`, as the fit config's nl-* methods do), with
+        // the focal grid value pinned in `params` and optimization confined
+        // to the non-focal estimated indices.
         //
-        // gh#74 Option B: each branch also populates a
-        // `PerStartDiagnostics` carrying the convergence info this
-        // start produced (cooling-end state for IF2, completion flag
-        // for everyone). The rollup phase
-        // aggregates these across K starts → per-cell columns.
+        // Each branch also fills a `PerStartDiagnostics` with what this
+        // start produced (the cooling end state for IF2, the completion flag
+        // for both), written to the point's `[diagnostics]` block.
         let mut diag = crate::profile_diagnostics::PerStartDiagnostics::default();
         let (final_loglik, mle_params): (f64, Vec<f64>) = match profile_algo {
             ProfileAlgo::If2 => {
@@ -1815,28 +1770,25 @@ fn run_profile(
                 let result = run_if2(
                     &*process, &*obs_model_obj, &params, per_start_specs, &config, job_seed,
                 );
-                // gh#74 Option B: per-start IF2 diagnostics. Populate
-                // the trace + cooling end-state on success; on Err the
-                // engine returned, leave `diag` at defaults so the
-                // aggregator records "not completed" for this start.
+                // Per-start IF2 diagnostics: the trace and cooling end
+                // state on success; on `Err`, `diag` stays at its defaults,
+                // which record the start as not completed.
                 diag.algo = Some(crate::profile_diagnostics::DiagAlgo::If2);
                 match result {
                     Ok(r) => {
-                        // Clean-eval re-pass at the swarm-mean MLE. IF2's
-                        // `final_loglik` is the perturbed-params loglik
-                        // from the last cooling iteration
-                        // (`if2.rs:540: final_loglik:
-                        // last_iter.if2_perturbed_loglik`), NOT the
-                        // loglik at `r.mle` (the swarm mean). Without
-                        // this re-pass, mle.toml reports a loglik that
-                        // isn't reproducible by `camdl pfilter` at the
-                        // saved MLE — historically a ~40-nat extraction
-                        // bias on noisy PF runs, and finite-vs-(-inf)
-                        // catastrophic on PF-degenerate models (events
-                        // blocks, GH #68). Fit-run already does this via
-                        // `run_quick_pfilter` (cf. runner.rs:1208-1224);
-                        // this mirrors the same pattern for profile's
-                        // per-cell path.
+                        // Clean re-evaluation at the swarm-mean MLE. IF2's
+                        // `final_loglik` is the last iteration's
+                        // perturbed-parameter log-likelihood
+                        // (`IF2Result::final_loglik`), not the
+                        // log-likelihood at `r.mle` (the swarm mean).
+                        // Without this pass, `mle.toml` would report a
+                        // log-likelihood that `camdl pfilter` at the saved
+                        // MLE does not reproduce: the perturbation biases it,
+                        // and on a model where the filter degenerates it can
+                        // be finite where the unperturbed filter is −∞.
+                        // `fit run` re-scores its IF2 estimate with an
+                        // unperturbed filter in the same way
+                        // (`run_quick_pfilter`).
                         let smc_config = sim::inference::traits::SMCConfig {
                             n_particles: n_particles.min(500),
                             dt,
@@ -1844,10 +1796,10 @@ fn run_profile(
                             skip_first_obs_from_loglik: objective.skips_first_observation(),
                             record_ancestry: false, path_recording: Default::default(),
                             record_prequential: false,
-                            record_predictions: false, // gh#520: only `.log_likelihood` is read below
+                            record_predictions: false, // only `.log_likelihood` is read below
                             record_stream_means: false,
-                            max_substeps: pf_max_substeps.unwrap_or(sim::inference::degeneracy::ITER_BUDGET), // gh#241
-                            // gh#747: the cell's own sampler, so the re-scored
+                            max_substeps: pf_max_substeps.unwrap_or(sim::inference::degeneracy::ITER_BUDGET),
+                            // The cell's own sampler, so the re-scored
                             // loglik is the one its IF2 run would reproduce.
                             binomial,
                         };
@@ -1862,15 +1814,12 @@ fn run_profile(
                         ).map(|res| res.log_likelihood)
                           .unwrap_or(f64::NEG_INFINITY);
                         // Trace = per-iteration `if2_perturbed_loglik`.
-                        // The `IF2IterResult.loglik` field is NaN here
-                        // (the post-hoc clean-PF re-eval only runs at
-                        // the swarm mean, not per iter — see
-                        // if2.rs:121-129), so we surface the engine's
-                        // own perturbed-loglik trace. It's documented
-                        // as "NOT useful for model assessment" but is
-                        // a valid signal for chain-level agreement
-                        // across the K starts, which is exactly what
-                        // Rhat measures.
+                        // `IF2IterResult::loglik` is NaN here: the
+                        // unperturbed re-evaluation above runs once, at the
+                        // swarm mean, not per iteration. The engine
+                        // documents the perturbed log-likelihood as not
+                        // useful for model assessment; it is recorded as a
+                        // signal of whether the starts agree.
                         let trace: Vec<f64> = r.iterations.iter()
                             .map(|it| it.if2_perturbed_loglik)
                             .collect();
@@ -1889,9 +1838,8 @@ fn run_profile(
                     }
                     Err(_) => {
                         // diag.completed stays false; iterations_used /
-                        // cooling_final / loglik_trace stay at defaults
-                        // — the aggregator records NaN for this start's
-                        // contribution.
+                        // cooling_final / loglik_trace stay at defaults,
+                        // and the start is stored with `final_loglik = -inf`.
                         (f64::NEG_INFINITY, params.clone())
                     }
                 }
@@ -1899,7 +1847,7 @@ fn run_profile(
             ProfileAlgo::Nlopt(nlopt_algo) => {
                 // Per-cell starting point: copy `params` (focal pinned)
                 // and overwrite the non-focal estimated slots with the
-                // per-start LHS draws. `per_start_specs` contains only
+                // per-start draws. `per_start_specs` contains only
                 // non-focal estimated specs, so the focal pin survives.
                 let mut full_start = params.clone();
                 for spec in per_start_specs {
@@ -1927,7 +1875,7 @@ fn run_profile(
                     tolerance,
                     max_evals,
                     // A profile's progress unit is a grid cell, not an
-                    // evaluation; `profile` reports its own bar (gh#900).
+                    // evaluation; `profile` reports its own bar.
                     None,
                 ) {
                     Ok(r) => {
@@ -2002,8 +1950,8 @@ fn run_profile(
             "algorithm": algorithm_payload,
             "best_loglik": if final_loglik.is_finite() { Some(final_loglik) } else { None },
             // The class of the profiled loglik follows the profile method
-            // (gh#280): if2 / marginal / ode_marginal — a marginal in every
-            // case, never PGAS's joint.
+            // (`if2` or `ode_marginal`): a marginal likelihood, never PGAS's
+            // joint.
             "loglik_type": crate::fit::loglik::LoglikType::from(profile_algo.method_kind()).tag(),
             // Which likelihood `best_loglik` is: `full` scores every
             // observation, `conditional_on_first_observation` (`ic_free`)
@@ -2087,7 +2035,7 @@ fn run_profile(
         }
     };
     // One worker loop per pool thread, placed by `broadcast` in that thread's
-    // private queue (gh#821, `fit::chain_fanout`). Spawned as ordinary scope
+    // private queue (as `fit::chain_fanout` does). Spawned as ordinary scope
     // jobs, a not-yet-started loop could be stolen by a worker blocked inside
     // an IF2 run's particle `par_iter`, which would then drain the whole queue
     // on top of the run it had not finished.
@@ -2230,9 +2178,10 @@ fn render_mle_toml(
 }
 
 
-/// Today's `profile` selection: the estimated set `--rw-sd` chose (its names,
-/// or with `auto` every parameter not swept, held or a constant) and the
-/// declarations that held the rest.
+/// `profile`'s parameter selection: the estimated set (the fit config's
+/// `[estimate]`, or the names `--rw-sd` lists, or with `--rw-sd auto` every
+/// parameter not swept, held or a constant) and the declarations that held
+/// the rest.
 struct LegacySelection<'a> {
     estimated: &'a [String],
     focal: &'a [String],
@@ -2275,21 +2224,18 @@ impl LegacyRoleDecls {
             cli_fixed_files: &self.files,
             design: &self.design,
             slice: self.slice,
-            // A scenario is a value source in today's `profile`, its values
-            // the starting points of the estimated parameters (proposal
-            // §3.2 item 11); it is checked against the roles from Stage 3.
+            // A scenario is a value source in `profile`, its values the
+            // starting points of the estimated parameters, so no scenario
+            // footprint is checked against the roles here.
             scenarios: &[],
         }
     }
 }
 
-/// The one adapter between `profile`'s legacy selection and the partition
-/// (proposal `2026-10-26-parameter-roles.md` §11, Stage 1): `roles` never
-/// sees `--rw-sd`, and no rule in `resolve_roles` depends on it. Stage 3
-/// deletes this and builds the declarations from `--estimate` and
-/// `[estimate]` directly.
+/// Translates `profile`'s selection into the role declarations the partition
+/// is resolved from. `roles` never sees `--rw-sd`, and no rule in `resolve_roles` depends on it.
 ///
-/// The translation states today's outcome as declarations:
+/// The translation states the selection's outcome as declarations:
 ///
 /// - an estimated name is its `[estimate]` entry, else an `--estimate`
 ///   declaration with no bounds of its own;
@@ -2298,7 +2244,7 @@ impl LegacyRoleDecls {
 /// - an `[estimate]` name neither estimated nor focal is held: it is left
 ///   undeclared, fixed by default, or held by the `--fixed` that named it;
 /// - a plain `--fixed-file`'s entries for a focal name are dropped (the grid
-///   writes over them today); a fit artifact's are kept, and the partition
+///   writes over them); a fit artifact's are kept, and the partition
 ///   lists them as unused;
 /// - nothing estimated is a slice.
 fn legacy_role_inputs(sel: LegacySelection<'_>) -> Result<LegacyRoleDecls, String> {
@@ -2343,7 +2289,7 @@ fn legacy_role_inputs(sel: LegacySelection<'_>) -> Result<LegacyRoleDecls, Strin
 mod tests {
     use super::*;
 
-    /// D21: `cooling_final` is the last iteration's cooling factor, the same
+    /// `cooling_final` is the last iteration's cooling factor, the same
     /// for every parameter, and not a mean of the parameters' SDs. For
     /// cooling 0.9 over 50 iterations, the last of 20 iterations (index 19)
     /// ends at factor 0.9^(20/50) = 0.9587; with steps 0.1 and 0.3 the mean
@@ -2385,8 +2331,8 @@ mod tests {
     }
 
     /// An nl-* profile optimizes each cell with the `--fit` file's own
-    /// tolerance and budget when its [method] is an nl-* optimizer; it used to
-    /// hard-code 1e-4 / 1500 and ignore them.
+    /// tolerance and budget when its [method] is an nl-* optimizer, and the
+    /// profile defaults otherwise.
     #[test]
     fn nlopt_cells_use_the_fit_methods_budget() {
         let cfg = crate::fit::config_v2::FitConfig::from_toml_str(

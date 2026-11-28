@@ -3,15 +3,15 @@
 //! A completed Bayesian fit is a cloud of posterior draws concatenated across
 //! MCMC chains, written to `draws.tsv` with a leading `chain` key column. When a
 //! near-unidentified parameter carves out a flat ridge, a minority of chains can
-//! wander into a non-representative side mode; the per-chain diagnostics (gh#406)
+//! wander into a non-representative side mode; the per-chain diagnostics
 //! name them. A [`ChainSelection`] names the chains to use, on two sides:
 //!
 //! - the **read side**, `--chains` (keep) or `--exclude-chains` (drop) at
 //!   `camdl predict` / `fit summary` / `fit table` / `compare` /
 //!   `simulate --draws posterior` / `cat` time, which never re-runs the fit
-//!   and never re-keys its CAS identity;
+//!   and never re-keys its stored identity;
 //! - the **start side**, `starts = { from_posterior = "@base", chains = [..] }`
-//!   or `--starts-chains` (gh#1056), where the kept chains are part of the new
+//!   or `--starts-chains`, where the kept chains are part of the new
 //!   run's identity ([`crate::fit::starts::ChainStarts::identity_value`]).
 //!
 //! One type serves both, so the parse rules cannot drift between them.
@@ -25,13 +25,12 @@
 //! 3 and 5 of six and dropping chains 0, 1, 2 and 4 are therefore one
 //! selection, with one record and one artifact address.
 //!
-//! ## The one filter, once
+//! ## The filter
 //!
-//! [`ChainSelection::apply_keyed`] is the single place a chain filter is applied
-//! to a draws cloud. Every read-side consumer routes its cloud through it
-//! (predict via [`crate::posterior_draws`], summary's subset recompute), so the
-//! selection is validated and applied identically — there is no per-command
-//! re-implementation to drift.
+//! [`ChainSelection::apply_keyed`] applies a chain filter to a keyed draws
+//! cloud. The read-side consumers route their clouds through it (predict via
+//! [`crate::posterior_draws`], summary's subset recompute), so each validates
+//! and applies the selection by the same code.
 //!
 //! ## Parse at the boundary
 //!
@@ -45,16 +44,17 @@
 //!
 //! A chain id here is a [`ChainIndex`]: the number of the `chain_N/` directory,
 //! of the per-chain summary table, and of the `chain` column in `draws.tsv`,
-//! all counted from 0 (gh#990). A user id `k` matches a draw row whose `chain`
+//! all counted from 0. A user id `k` matches a draw row whose `chain`
 //! field is `k`; there is no conversion to own.
 //!
-//! ## Loaded gun (why the guardrails)
+//! ## Why every selection is announced
 //!
 //! Post-hoc chain exclusion can bias a posterior (cherry-picking modes). R̂ > 1.1
-//! with chains in different modes is the model telling you something true. So a
-//! read-side selection is never silent: [`warn_active_selection`] prints a loud,
-//! non-quietable warning naming the dropped chains, and the primary remedy
-//! (is a parameter unidentified?) is surfaced first.
+//! with chains in different modes is often evidence about the model, such as an
+//! unidentified parameter, and not a sampler fault to discard. So a read-side
+//! selection is never silent: [`warn_active_selection`] prints a warning naming
+//! the dropped chains, states the bias, and points at the per-chain
+//! diagnostics.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
@@ -110,7 +110,7 @@ impl serde::Serialize for ChainSelection {
 /// What a chain selection actually did to a cloud — the provenance record, and
 /// the normal form of a selection resolved against a fit's chains.
 ///
-/// `n_total` is the number of distinct chains that were present BEFORE
+/// `n_total` is the number of distinct chains that were present before
 /// filtering, so `kept.len() + excluded.len() == n_total`. Stamped into
 /// `predictive.json` and printed in the `fit summary` header so a chain-subset
 /// artifact is never mistakable for a full-cloud one. It carries no polarity:
@@ -314,12 +314,11 @@ impl ChainSelection {
 
     /// Apply the selection to a keyed draws cloud.
     ///
-    /// This is THE chain filter — the single definition every read-side consumer
-    /// shares. Steps, in order:
+    /// The chain filter the read-side consumers share. Steps, in order:
     ///
     /// 1. Determine the present chain set from the rows (the distinct `chain`
-    ///    keys). A cloud with no `chain` column (an old param-only
-    ///    `draws.tsv`) cannot be chain-selected → hard error.
+    ///    keys). A cloud with no `chain` column (a param-only `draws.tsv`)
+    ///    cannot be chain-selected → hard error.
     /// 2. Resolve the selection against it ([`ChainSelection::resolve`]): an
     ///    absent id or a selection that keeps no chain is a hard error.
     /// 3. Drop the rows of the excluded chains.
@@ -437,8 +436,8 @@ fn csv<'a>(ids: impl Iterator<Item = &'a ChainIndex>) -> String {
 
 impl SubsetInfo {
     /// The `chain_selection` block stamped into `predictive.json`,
-    /// `forecast.json` and any other artifact produced under a selection
-    /// (D86): `{excluded, kept, n_total, summary}`, the last a sentence a
+    /// `forecast.json` and any other artifact produced under a selection:
+    /// `{excluded, kept, n_total, summary}`, the last a sentence a
     /// reader can take in without knowing the fields.
     pub fn to_json(&self) -> serde_json::Value {
         serde_json::json!({
@@ -469,26 +468,25 @@ impl SubsetInfo {
     }
 }
 
-/// The convergence diagnostics recomputed over a chain SUBSET — the shared
-/// output of applying `--exclude-chains` and re-running the fit's own
+/// The convergence diagnostics recomputed over a chain subset: the output of
+/// applying a chain selection and re-running the fit's own
 /// [`compute_rhat_ess`](crate::fit::runner::compute_rhat_ess) on the retained
 /// chains.
 ///
 /// `fit summary` consumes the whole struct (it also derives posterior means from
 /// [`kept`](Self::kept)); `camdl predict` reduces it to a band label (max R̂ / min
-/// ESS). Both routing through [`recompute_subset_diagnostics`] is what keeps the
-/// two from ever disagreeing on the same fit + selection — the divergence that
-/// let a chain-subset predictive band carry the polluted full-cloud R̂.
+/// ESS). Both compute it with [`recompute_subset_diagnostics`], so on the same
+/// fit and selection they report the same diagnostics, and a chain-subset
+/// predictive band does not carry the full cloud's R̂.
 pub struct SubsetDiagnostics {
     /// Provenance: which chains were dropped / kept.
     pub info: SubsetInfo,
     /// The retained draw rows (chain-keyed), for any per-row derivation the
     /// caller needs (e.g. `fit summary`'s posterior means).
     pub kept: Vec<KeyedDraw>,
-    /// Per-param Gelman–Rubin R̂ over the retained chains — FINITE entries only.
-    /// A constant / fixed param yields a non-finite R̂ and is omitted, so a `max`
-    /// over this map is the max R̂ across the *estimated* params (mirrors
-    /// `PosteriorDiagnostics::max_rhat`).
+    /// Per-parameter convergence over the retained chains, one entry for every
+    /// estimated parameter: `Scored` with its R̂ and ESS, or `NotScored` with
+    /// the reason. Pinned parameters are not entered.
     pub per_param: BTreeMap<String, score::convergence::ParamConvergence>,
 
     /// Retained draw count (rows kept).
@@ -501,28 +499,22 @@ pub struct SubsetDiagnostics {
 }
 
 /// Drop the selected chains from a method's `draws.tsv` and recompute the
-/// per-param R̂ / ESS over the RETAINED chains, using the SAME
+/// per-param R̂ / ESS over the retained chains, using the
 /// [`compute_rhat_ess`](crate::fit::runner::compute_rhat_ess) the fit used at
-/// completion and the SAME [`apply_keyed`](ChainSelection::apply_keyed) filter.
+/// completion and the [`apply_keyed`](ChainSelection::apply_keyed) filter.
 ///
-/// This is the one recompute both `fit summary --exclude-chains` and
-/// `camdl predict --exclude-chains` call — so the diagnostics a chain-subset band
-/// carries are the diagnostics the summary reports for the same subset, never
-/// the stored full-cloud value that includes the dropped chains.
+/// Both `fit summary --exclude-chains` and `camdl predict --exclude-chains`
+/// call it, so the diagnostics a chain-subset band carries are the ones the
+/// summary reports for the same subset, and not the stored full-cloud value
+/// that includes the dropped chains.
 ///
-/// `estimated` is the **estimated (non-pinned)** parameter names — and it is
-/// required, because "score every column and drop the non-finite results" is
-/// not a safe default.
-///
-/// `draws.tsv` carries estimated params first and then the model's PINNED ones,
-/// constant across every row by construction. Scoring all of them and filtering
-/// non-finite results at insertion made one filter do two jobs: it correctly
-/// hid a pinned parameter, which has no meaningful R̂, and it incorrectly hid an
-/// ESTIMATED parameter frozen by a sampler that never accepted a move. The
-/// benign half worked by accident and the pathological half disappeared with
-/// it. Iterating only the estimated set separates them: a `ConstantDraws`
-/// refusal in this map now means exactly one thing — an estimated parameter
-/// that never moved.
+/// `estimated` is the estimated (non-pinned) parameter names, and only they
+/// are scored. `draws.tsv` carries the estimated parameters first and then the
+/// model's pinned ones, constant across every row by construction. A pinned
+/// parameter has no meaningful R̂; an estimated parameter whose draws are
+/// constant was frozen by a sampler that never accepted a move. Scoring only
+/// the estimated set keeps the two apart, so a `ConstantDraws` refusal in the
+/// result means an estimated parameter that never moved.
 pub fn recompute_subset_diagnostics(
     draws_path: &Path,
     selection: &ChainSelection,
@@ -550,14 +542,14 @@ pub fn recompute_subset_diagnostics(
             .values()
             .map(|rows| rows.iter().filter_map(|r| r.params.get(p).copied()).collect())
             .collect();
-        // EVERY estimated param gets an entry, whatever the estimator
+        // Every estimated param gets an entry, whatever the estimator
         // managed — a parameter must never leave the fit by failing to be
         // diagnosed.
         per_param.insert(p.clone(), d_to_param(&crate::fit::runner::compute_rhat_ess(&chains)));
     }
 
     // The retained chains that took no step after burn-in, by the test the
-    // run applied to the same draws (gh#1032), so the subset's verdict cannot
+    // run applied to the same draws, so the subset's verdict cannot
     // pass a frozen chain the run caught.
     let frozen_chains: Vec<ChainIndex> = grouped.iter()
         .filter(|(_, rows)| {
@@ -608,9 +600,10 @@ fn d_to_param(
     }
 }
 
-/// The two load-bearing caveat lines, single-sourced so the per-fit
-/// ([`warn_active_selection`]) and cohort ([`ChainSelection::warn_requested`])
-/// warnings state the bias risk identically.
+/// The two caveat lines every selection warning prints, defined once so the
+/// per-fit ([`warn_active_selection`]) and cohort
+/// ([`ChainSelection::warn_requested`]) warnings state the bias risk
+/// identically.
 const BIAS_CAVEAT_A: &str =
     "Post-hoc chain exclusion BIASES the posterior toward the retained mode — it is not a \
      convergence fix.";
@@ -627,7 +620,7 @@ pub fn eprint_bias_caveat(out: &crate::out::Out, ) {
 }
 
 /// The artifact address for a report derived from a chain-selected cloud:
-/// `base` for the full cloud, `<base>-excl<ids>` for a subset (gh#795).
+/// `base` for the full cloud, `<base>-excl<ids>` for a subset.
 ///
 /// `base` is the full-cloud artifact name — `predictive`, `contrasts`, or an
 /// already-keyed `quantities-<key8>` — and the manifest beside it is always
@@ -635,20 +628,19 @@ pub fn eprint_bias_caveat(out: &crate::out::Out, ) {
 ///
 /// ## Why the address is keyed and not just stamped
 ///
-/// `--exclude-chains` does not re-key the fit: no fit is re-run, the CAS store
+/// `--exclude-chains` does not re-key the fit: no fit is re-run, the run store
 /// is untouched, and `predictive.json` already stamps `chain_selection`. But a
 /// stamp inside a file cannot stop the file from being written over. A subset
-/// predictive at the pooled address REPLACES the run's canonical posterior
+/// predictive at the pooled address would replace the run's canonical posterior
 /// predictive, and a reader (`camdl-scope`, or a person) then renders a
 /// deliberately cherry-picked minority of chains as the posterior predictive of
-/// the fit, with nothing in the run directory saying so. Two exclusions in a row
-/// destroy each other as well.
+/// the fit, with nothing in the run directory saying so, and two exclusions in
+/// a row would overwrite each other.
 ///
-/// This is the line `quantities-<key8>` drew (proposal 2026-08-19): it is the
-/// *report* that is keyed, not the run. Same convention, same shape, so a run
-/// directory has one addressing scheme rather than two.
+/// As with `quantities-<key8>`, it is the *report* that is keyed, not the run,
+/// so a run directory has one addressing scheme.
 ///
-/// ## The key is the dropped SET
+/// ## The key is the dropped set
 ///
 /// The address is built from the selection's normal form, the [`SubsetInfo`]
 /// it resolved to against the fit's chains, so `4,2` and `2,4` are one
@@ -660,9 +652,10 @@ pub fn eprint_bias_caveat(out: &crate::out::Out, ) {
 ///
 /// The ids are spelled out rather than digested: a reader who lists the run
 /// directory must be able to see which artifact is which without opening a
-/// file, and an exclusion set has a short canonical literal form. The cost is that the name grows with the set — a
-/// selection of some tens of chains would exceed a filesystem's 255-byte
-/// component limit, and fails loudly at write time if it ever does.
+/// file, and an exclusion set has a short canonical literal form. The cost is
+/// that the name grows with the set: a selection of some tens of chains would
+/// exceed a filesystem's 255-byte component limit, and fails at write time if
+/// it ever does.
 pub fn artifact_name(base: &str, selection: Option<&SubsetInfo>) -> String {
     match selection {
         None => base.to_string(),
@@ -671,13 +664,12 @@ pub fn artifact_name(base: &str, selection: Option<&SubsetInfo>) -> String {
     }
 }
 
-/// The loud, non-quietable warning printed to stderr on EVERY active selection.
+/// The warning printed to stderr on every active selection.
 ///
-/// The failure mode this guards is silent: a cherry-picked posterior read as if
-/// it were a normal one. So the warning cannot be a warning the tooling can
-/// suppress — it prints whenever a selection actually dropped a chain. It names
-/// the dropped chains and states the bias direction (toward the retained mode),
-/// and points at `fit summary` for the per-chain diagnostics (gh#406). `stderr`
+/// The failure it guards against is silent: a cherry-picked posterior read as
+/// if it were a normal one. So it prints whenever a selection actually dropped
+/// a chain. It names the dropped chains, states the bias direction (toward the
+/// retained mode), and points at `fit summary` for the per-chain diagnostics. `stderr`
 /// paints the tag under the command's own colour policy (its `--no-color`).
 pub fn warn_active_selection(
     out: &crate::out::Out,
@@ -738,8 +730,7 @@ mod tests {
             ChainSelection::parse_exclude("3,5").unwrap(),
             "order is canonical",
         );
-        // A repeated id was collapsed before the start-side and read-side
-        // selectors were one type; both now refuse it.
+        // A repeated id is refused.
         let e = ChainSelection::parse_exclude("3,3").unwrap_err();
         assert!(e.contains("--exclude-chains lists chain 3 twice"), "{e}");
         let e = ChainSelection::parse_exclude("5,3,5").unwrap_err();
@@ -866,7 +857,7 @@ mod tests {
         assert_eq!(artifact_name("contrasts", None), "contrasts");
     }
 
-    /// The key is the dropped SET, so two spellings of one exclusion are one
+    /// The key is the dropped set, so two spellings of one exclusion are one
     /// address, and a kept set and its complementary dropped set are one
     /// address.
     #[test]
@@ -955,13 +946,11 @@ mod tests {
         );
     }
 
-    /// Review blocker 1, the half that makes `ConstantDraws` decidable.
-    ///
-    /// `draws.tsv` carries estimated parameters and then the model's PINNED
+    /// `draws.tsv` carries estimated parameters and then the model's pinned
     /// ones, constant across every row. Scoring every column and dropping the
-    /// non-finite results made one filter do two jobs — correctly hiding a
-    /// pinned parameter, which has no meaningful R̂, and incorrectly hiding an
-    /// ESTIMATED parameter that a stuck sampler froze. Iterating only the
+    /// non-finite results would do two jobs with one filter: correctly hiding
+    /// a pinned parameter, which has no meaningful R̂, and incorrectly hiding
+    /// an estimated parameter that a stuck sampler froze. Iterating only the
     /// estimated set separates them.
     #[test]
     fn a_frozen_estimated_param_is_a_pathology_a_pinned_one_is_not_scored() {
@@ -995,7 +984,7 @@ mod tests {
         assert!(!sub.per_param.contains_key("sigma"),
             "a pinned parameter is never scored: {:?}", sub.per_param.keys());
 
-        // The frozen ESTIMATED parameter is PRESENT — never dropped for having
+        // The frozen estimated parameter is present — never dropped for having
         // failed to be diagnosed — and is classified as a pathology.
         let frozen = sub.per_param.get("frozen")
             .unwrap_or_else(|| panic!("frozen must stay in the map: {:?}", sub.per_param.keys()));

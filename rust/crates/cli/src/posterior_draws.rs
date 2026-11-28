@@ -3,13 +3,13 @@
 //! A Bayesian fit method (PGAS / PMMH / MH) writes `<method_dir>/draws.tsv`: the
 //! post-warm-up, thinned parameter draws, concatenated across chains, carrying
 //! *every* model parameter (estimated columns first, then the fixed values).
-//! That file — not the raw per-chain `trace.tsv`, which now carries warm-up
-//! rows (PGAS sweeps and PMMH/MH steps below `burn_in`, for live burn-in
-//! observability) — is the canonical posterior. Reading `trace.tsv` would
-//! silently fold warm-up draws into a "posterior" band.
+//! That file is the canonical posterior. The per-chain `trace.tsv` also
+//! carries warm-up rows (PGAS sweeps and PMMH/MH steps below `burn_in`, so
+//! burn-in can be watched live), and reading it would silently fold warm-up
+//! draws into a "posterior" band.
 //!
-//! Resolution is **by artifact, not by method name** (proposal §"types first"):
-//! a method has a posterior iff it wrote a `draws.tsv`. An optimizer-only fit
+//! Resolution is **by artifact, not by method name**: a method has a
+//! posterior iff it wrote a `draws.tsv`. An optimizer-only fit
 //! (IF2 / NLopt) wrote none, so it resolves to an error, not a silent single
 //! point dressed up as a distribution.
 
@@ -34,15 +34,14 @@ pub struct PosteriorDrawsRef {
     /// directly with no fit-level view to read the method from.
     pub method: Option<FitAlgorithm>,
     /// The simulation backend the method ran on (`chain_binomial` / `ode`), so a
-    /// downstream predictive replays on the SAME forward simulator the fit used
-    /// — not a hardcoded default. `None` when a method dir was passed directly.
+    /// downstream predictive replays on the forward simulator the fit used
+    /// rather than a hardcoded default. `None` when a method dir was passed directly.
     pub backend: Option<InferenceBackend>,
     /// Read-side chain selection (`--exclude-chains`) to apply when the cloud is
     /// loaded — `None` for every consumer that does not surface the flag, so the
-    /// filter is a no-op there (byte-identical to the pre-selection behaviour).
-    /// Attached via [`PosteriorDrawsRef::with_selection`]; applied ONCE, in the
-    /// load methods, so the filter lives at the draws authority rather than in
-    /// each consumer.
+    /// cloud is read unfiltered there. Attached via
+    /// [`PosteriorDrawsRef::with_selection`] and applied once, in the load
+    /// methods, so no consumer applies the filter itself.
     pub chain_selection: Option<ChainSelection>,
 }
 
@@ -52,11 +51,10 @@ const DRAWS_FILE: &str = "draws.tsv";
 ///
 /// Several readers have a fallback for a fit without a posterior — `compare`
 /// scores an optimizer fit at its single winner, `fit table --quantity` renders
-/// `—` — and before this type they took it on *any* error. That turned a
-/// refusal (a leaf whose chain directories count from 1, gh#990) or an
-/// unknown method name into a silent point-estimate answer. The two cases are
-/// distinct values so a caller can fall back on the first and must propagate
-/// the second.
+/// `—`. Taken on any error, that fallback would turn a refusal (a leaf whose
+/// chain directories count from 1) or an unknown method name into a silent
+/// point-estimate answer. The two cases are distinct values so a caller can
+/// fall back on the first and must propagate the second.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum PosteriorDrawsError {
     /// The fit has no posterior cloud: no method (or not the named method)
@@ -165,10 +163,10 @@ pub fn resolve_posterior_draws(
         }
 
         // No selector: the one leaf that wrote a posterior cloud. Several are
-        // refused with them listed rather than one chosen by label order
-        // (gh#896). A leaf whose chain directories count from 1 is refused
-        // here, before any reader follows a draw's `chain` key into
-        // `chain_<key>/` (gh#990). A run with draws that did not complete is
+        // refused with them listed rather than one chosen by label order. A
+        // leaf whose chain directories count from 1 is refused here, before any
+        // reader follows a draw's `chain` key into `chain_<key>/`. A run with
+        // draws that did not complete is
         // refused before any is chosen.
         for s in &with_draws {
             require_completed(s)?;
@@ -225,10 +223,9 @@ impl PosteriorDrawsRef {
     /// chain selection (if any). Returns the retained rows and — when a
     /// selection was active — the [`SubsetInfo`] provenance record.
     ///
-    /// This is the single point where the chain filter meets the cloud: the raw
-    /// parse ([`crate::load_draws_tsv_keyed`]) then, once, the shared filter
-    /// ([`ChainSelection::apply_keyed`]). Every consumer that reads a cloud
-    /// through the ref inherits the filter here rather than re-deriving it.
+    /// The raw parse ([`crate::load_draws_tsv_keyed`]) then the shared filter
+    /// ([`ChainSelection::apply_keyed`]), so every consumer that reads a cloud
+    /// through the ref gets the filter from here.
     pub fn load_keyed_with_info(&self) -> Result<(Vec<KeyedDraw>, Option<SubsetInfo>), String> {
         let rows = crate::load_draws_tsv_keyed(&self.draws_path.to_string_lossy())?;
         match &self.chain_selection {
@@ -250,8 +247,8 @@ impl PosteriorDrawsRef {
     }
 }
 
-/// The "this method has no `draws.tsv`" error, framed by the leaf's algorithm
-/// (gh#343). A Bayesian sampler (PGAS / PMMH / MH) writes its cloud at
+/// The "this method has no `draws.tsv`" error, framed by the leaf's algorithm.
+/// A Bayesian sampler (PGAS / PMMH / MH) writes its cloud at
 /// completion, so a missing file means the method is incomplete or still running
 /// — not an optimizer. An optimizer (IF2 / NLopt) never has a band.
 fn no_draws_for_method(name: &str, method: FitAlgorithm) -> String {
@@ -271,7 +268,7 @@ fn no_draws_for_method(name: &str, method: FitAlgorithm) -> String {
     }
 }
 
-/// A refusal naming every candidate run, for a reader that needs one (gh#896).
+/// A refusal naming every candidate run, for a reader that needs one.
 fn several_runs(fit_ref: &str, what: &str, runs: &[&crate::fit::fit_view::FitMethodView]) -> String {
     let mut msg = format!(
         "{fit_ref} holds {} {what}, and this reads one; pass the run's directory (or its \
@@ -286,7 +283,7 @@ fn several_runs(fit_ref: &str, what: &str, runs: &[&crate::fit::fit_view::FitMet
 
 /// Build the actionable "no posterior cloud here" error. A Bayesian sampler
 /// leaf with no `draws.tsv` is incomplete / still running — never an
-/// "optimizer fit" (gh#343); only a folder of genuine optimizers is
+/// "optimizer fit"; only a folder of genuine optimizers is
 /// redirected to the plug-in-simulate workflow.
 fn no_posterior_error(fit_ref: &str, view: &FitView) -> String {
     let methods: Vec<String> = view
@@ -333,7 +330,7 @@ fn fit_algorithm_label(m: FitAlgorithm) -> &'static str {
     }
 }
 
-/// Resolve a fit's `[fixed]` block, for #273 backfill: fill any parameter
+/// Resolve a fit's `[fixed]` block, for backfill: fill any parameter
 /// *absent* from a raw draws TSV with the value the fit held it fixed at.
 ///
 /// `fit_ref` is a fit-config TOML (read the `[fixed]` block), a directory of
@@ -451,7 +448,7 @@ mod tests {
     #[test]
     fn pgas_method_without_draws_is_not_called_an_optimizer() {
         // gh#343: a Bayesian sampler method (pgas) that has not written draws.tsv
-        // — incomplete or still running — must NOT be framed as an optimizer fit,
+        // — incomplete or still running — must not be framed as an optimizer fit,
         // on either the default (last leaf) or the name-selected path.
         let tmp = crate::test_support::unique_temp_dir("pdraws_pgas_nodraws");
         let seg = fixture_segment(&tmp, &[("pgas", "pgas", None)]);

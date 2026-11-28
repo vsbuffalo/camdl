@@ -5,10 +5,10 @@
 //! - [`FitAlgorithm`] / [`InferenceBackend`] — the (algorithm, backend) tags a
 //!   fit method records and a reader projects.
 //! - [`ResolvedPriorEntry`] / [`ParameterProvenance`] / [`InitProvenance`] —
-//!   the gh#75 / gh#83/gh#85 provenance records embedded in a leaf's `inputs`
-//!   and in the fit-level [`FitSidecar`].
-//! - [`FitSidecar`] + [`write_fit_sidecar`] / [`read_fit_sidecar`] — the
-//!   fit-level provenance sidecar (`fit.meta.json`) a CAS fit segment carries
+//!   the prior, parameter-value and chain-start provenance records embedded
+//!   in a leaf's `inputs` and in the fit-level [`FitSidecar`].
+//! - [`FitSidecar`] + [`read_fit_sidecar`] — the
+//!   fit-level provenance sidecar (`fit.meta.json`) a fit segment carries
 //!   alongside its method leaves.
 
 use serde::{Deserialize, Serialize};
@@ -18,25 +18,15 @@ use std::collections::{BTreeMap, HashMap};
 /// in the form the predictive manifests use (`camdl.predictive/v9`,
 /// `camdl.predict-report/v4`).
 ///
-/// It exists because two keys of this file changed *meaning* under unchanged
-/// names (gh#728): `rhat` was the classic Gelman–Rubin statistic and is now
-/// `max(rank-normalized split-R̂, folded split-R̂)`; `ess` was a sum of
-/// per-chain Geyer estimates, suppressed to NaN above R̂ 1.1, and is now the
-/// cross-chain bulk-ESS of Vehtari et al. (2021), never suppressed. Both
-/// vintages sit in one store for as long as a project keeps its fits, and
-/// nothing in an untagged file distinguishes them — a summary with no nulls is
-/// either a new fit or an old fit that converged. A consumer that labels a
-/// column "R̂" is therefore labelling two different estimators.
-///
-/// **Absence means the pre-tag vintage** — the classic statistics — and this
-/// tag means the rank-normalized ones. A later change of meaning bumps the
-/// version rather than reusing it.
-///
-/// v2 (gh#901): the key naming the algorithm is `method`, not `stage`. The
-/// `[stages]` → `[method]` split left this file spelling a word the store
-/// levels, the fit config and the CLI no longer use, and the file is
-/// machine-read. A key that changes name under an unchanged tag is exactly
-/// the vintage problem the tag exists to prevent, so the rename is a bump.
+/// Under this tag, `rhat` is `max(rank-normalized split-R̂, folded split-R̂)`
+/// and `ess` is the cross-chain bulk-ESS of Vehtari et al. (2021), never
+/// suppressed, and the key naming the algorithm is `method`. A file without
+/// the tag holds the classic Gelman–Rubin statistic under `rhat` and a sum of
+/// per-chain Geyer estimates, suppressed to NaN above R̂ 1.1, under `ess`:
+/// the same names for different estimators, which nothing else in the file
+/// distinguishes (a summary with no nulls could be either). The file is
+/// machine-read, so any change to a key's meaning or name bumps the version
+/// rather than reusing it.
 pub const FIT_SUMMARY_SCHEMA: &str = "camdl.fit-summary/v2";
 
 /// Check a parsed `<algorithm>_summary.json` against [`FIT_SUMMARY_SCHEMA`].
@@ -99,21 +89,20 @@ impl FitAlgorithm {
     }
 
     /// The per-method convergence-summary filename a Bayesian sampler writes into
-    /// its method dir: `<algorithm>_summary.json`. The single source of this
-    /// naming convention — written by the pgas / pmmh / mh runners, read
-    /// back by `read_convergence` and the `MethodResult` loaders. Deterministic
-    /// mh-ODE shares the PMMH runner but gets its OWN file (`mh_summary.json`),
-    /// not the misleading `pmmh_summary.json`.
+    /// its method dir: `<algorithm>_summary.json`. The only function that
+    /// forms the name; the pgas / pmmh / mh runners write it and
+    /// `read_convergence` and the `MethodResult` loaders read it back.
+    /// Deterministic mh-ODE shares the PMMH runner and writes
+    /// `mh_summary.json`, so its file does not name the wrong algorithm.
     pub fn summary_filename(self) -> String {
         format!("{}_summary.json", self.as_str())
     }
 
     /// A Bayesian posterior sampler: it explores the full posterior and writes a
     /// `draws.tsv` cloud, so a completed run has a posterior band to draw. PGAS
-    /// (the default Bayesian path), PMMH, and MH are samplers. This is the
-    /// authoritative sampler/optimizer partition used to frame `camdl predict`'s
-    /// refusals — a sampler with no resolvable draws is *incomplete*, never an
-    /// "optimizer fit" (gh#343).
+    /// (the default Bayesian path), PMMH, and MH are samplers. `camdl predict`
+    /// frames its refusals by this partition: a sampler with no resolvable
+    /// draws is *incomplete*, never an "optimizer fit".
     pub fn is_posterior_sampler(self) -> bool {
         matches!(
             self,
@@ -124,9 +113,8 @@ impl FitAlgorithm {
     /// An optimizer: it returns a single best-fit point (no posterior cloud), so
     /// a predictive can only ever plug those parameters in — there is no band.
     /// IF2 and the NLopt family (sbplx / bobyqa / lbfgs) are optimizers.
-    /// `Pfilter` is a
-    /// likelihood evaluation, not a fit, so it is *neither* a sampler nor an
-    /// optimizer.
+    /// `Pfilter` is a likelihood evaluation, not a fit, so it is *neither* a
+    /// sampler nor an optimizer.
     pub fn is_optimizer(self) -> bool {
         matches!(
             self,
@@ -262,12 +250,10 @@ pub enum PriorLaw {
 #[serde(deny_unknown_fields)]
 pub struct FlatPrior {}
 
-// ── Parameter-value provenance into `run.json` (gh#83/gh#85 step 9) ─────────
+// ── Parameter-value provenance into `run.json` ─────────────────────────────
 //
 // Mirrors `params_resolver::ResolvedParameter` plus the per-chain
-// `chain_starts::ChainStart` into a JSON-serializable shape. See
-// `docs/dev/proposals/2026-05-25-cli-init-and-params-ux.md`
-// §"Provenance into run.json" for the design.
+// `chain_starts::ChainStart` into a JSON-serializable shape.
 //
 // Every subcommand that writes a `run.json` populates
 // `parameters_provenance`; inference subcommands that initialize
@@ -470,9 +456,9 @@ impl InitProvenance {
 /// and label panels by level name with no DSL parsing.
 ///
 /// Derived as a pure fold over the model's observation leaves
-/// ([`ObsSchema::from_model`]). It reads the **same** IR the particle filter
-/// binds, so the schema cannot disagree with what was fit — it is derived
-/// provenance, never a second source of truth.
+/// ([`ObsSchema::from_model`]). It reads the same IR observation records the
+/// particle filter binds and nothing else, so it describes the streams that
+/// were fit. It is recorded for reading and is not read back as an input.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObsSchema {
     /// Each indexing dimension → its ordered levels (union over all streams).
@@ -484,9 +470,8 @@ pub struct ObsSchema {
     pub streams: Vec<StreamDescriptor>,
 }
 
-/// A dimension's ordered levels (e.g. `patch → [Bo, Bombali, …]`). A struct
-/// rather than a bare `Vec` so the JSON shape (`{"levels": [...]}`) matches the
-/// proposal and leaves room for future per-dimension metadata.
+/// A dimension's ordered levels (e.g. `patch → [Bo, Bombali, …]`), written as
+/// `{"levels": [...]}`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DimensionLevels {
     pub levels: Vec<String>,
@@ -505,8 +490,8 @@ pub struct StreamDescriptor {
     /// The scored value column — the `~` LHS the likelihood scores.
     pub value_column: String,
     /// DSL kind of the scored value (`count`/`real`/`probability`/…). Absent
-    /// only when the model predates the explicit `columns {}` block (no
-    /// declared role to read), so a consumer treats `None` as "unspecified".
+    /// when the observation's `columns` declare no value role for the scored
+    /// column, so a consumer treats `None` as "unspecified".
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub value_kind: Option<String>,
     /// Likelihood family (`poisson`/`neg_binomial`/…), matching the IR tag.
@@ -525,9 +510,8 @@ impl ObsSchema {
         Self::from_observations(&model.observations)
     }
 
-    /// The fold proper — over just the observation leaves the filter binds.
-    /// `from_model` is a thin wrapper; the schema reads nothing else off the
-    /// model, which is exactly why it cannot disagree with what was fit.
+    /// The fold proper, over the observation leaves the filter binds;
+    /// `from_model` passes the model's.
     pub fn from_observations(
         observations: &[ir::observation::ObservationModel],
     ) -> ObsSchema {
@@ -591,15 +575,8 @@ impl ObsSchema {
     }
 }
 
-/// The fit-level provenance sidecar (`fits/{stem}-{h8}/fit.meta.json`). A CAS
-/// fit's fit level is a path segment with no `RunRecord`; this sidecar is the
-/// single authoritative home for the fit-wide attributes that are NOT carried
-/// on the method leaves — the user `--label` and the fit-wide provenance
-/// (`resolved_priors` = gh#75 per-parameter prior source,
-/// `estimated`/`fixed`/`data_hashes`, `model_identity`, paths).
-///
-/// Which rows the fit trained on (`docs/engineering/forecasting.md` §3.3,
-/// D38): per stream the number of leading rows that trained and their row
+/// Which rows the fit trained on (`docs/engineering/forecasting.md` §3.3):
+/// per stream the number of leading rows that trained and their row
 /// digest, the training extent, and the rule that decided it. The record of
 /// a `fit::training_partition::TrainingPartition`, value type for
 /// [`FitSidecar::training_partition`]; produced by
@@ -666,125 +643,94 @@ impl TrainingPartitionRecord {
     }
 }
 
-/// The `schema_version` [`write_fit_sidecar`] stamps on `fit.meta.json`, and
-/// the only one [`read_fit_sidecar`] accepts. A record without the field was
-/// written before it existed and is version 1.
-///
-/// v2: the producing config's location is `source_config`, relative to the fit
-/// folder that holds the sidecar, replacing v1's `fit_toml_path`, which was
-/// relative to whatever directory `fit run` was started from and so resolved
-/// wrongly from anywhere else (gh#1009).
-///
-/// v3: `calendar` is required (D59); a v2 record could omit it.
-///
-/// v4: the model's `#'` documentation is not recorded here; it is the model
-/// source's `docs.json`.
-///
-/// v5: each `resolved_priors` entry records the prior with its arguments
-/// (`prior`) and the interval the run searches (`bounds`).
+/// The `schema_version` a fit run stamps on `fit.meta.json`
+/// (`fit::run_sidecar`), and the only one [`read_fit_sidecar`] accepts; it
+/// reads a record without the field as version 1. A change to a field's
+/// meaning or presence bumps it.
 pub const FIT_META_SCHEMA_VERSION: u32 = 5;
 
-/// The fit-level provenance sidecar (`fits/{stem}-{h8}/fit.meta.json`). A CAS
-/// fit's fit level is a path segment with no `RunRecord`; this sidecar is the
-/// single authoritative home for the fit-wide attributes that are NOT carried
-/// on the method leaves — the user `--label` and the fit-wide provenance
-/// (`resolved_priors` = gh#75 per-parameter prior source,
-/// `estimated`/`fixed`/`data_hashes`, `model_identity`, paths).
+/// The fit-level provenance sidecar (`fit.meta.json`): the fit-wide
+/// attributes that the method leaves do not carry, among them each estimated
+/// parameter's prior and its source (`resolved_priors`), the
+/// `estimated`/`fixed` partition, `data_hashes` and `model_identity`.
 ///
-/// It is **derived provenance, not a source of truth**: a faithful readable
-/// projection of inputs the run's identity already holds (different priors
-/// already pose a different problem). It is written
-/// post-identity and is never fed back into any hash. The producing `fit.toml`
+/// It is derived provenance: a readable projection of inputs the run's
+/// identity already holds (different priors already pose a different
+/// problem). It is written after the identity is computed and is never fed
+/// back into any hash. The producing `fit.toml`
 /// is archived beside it byte for byte as `fit.toml.original`, and the
 /// configuration the folder's fits ran under as `fit.resolved.toml`: the
 /// config-diff source for `fit table` and the config a run handle recovers.
 ///
-/// Every field except `calendar` and `resolved_priors`-class provenance
-/// defaults, so partial sidecars round-trip; [`crate::fit::fit_view::FitView`]
-/// enforces that a Bayesian fit's `resolved_priors` is present (no silent
-/// default). `calendar` is required: no sidecar is written without the
+/// Every field except `calendar` has a serde default, so a partial sidecar
+/// deserializes. `calendar` is required: no sidecar is written without the
 /// model's axis, so there is no production `Default`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FitSidecar {
-    /// [`FIT_META_SCHEMA_VERSION`], stamped by [`write_fit_sidecar`] whatever
-    /// the caller set; [`read_fit_sidecar`] refuses any other.
+    /// [`FIT_META_SCHEMA_VERSION`]; [`read_fit_sidecar`] refuses any other.
     #[serde(default)]
     pub schema_version: u32,
     /// The run store's format ([`store::STORE_FORMAT`]) the run was written
-    /// under. Absent, and so 0, in a record written before formats were
-    /// numbered. Nothing reads it.
+    /// under; 0 when the record lacks it. Nothing reads it.
     #[serde(default)]
     pub store_layout: u32,
     /// A profile's label. A fit segment's sidecar carries none: a fit's label
-    /// lives on its runs' `run.json` (`provenance.label`, gh#896).
+    /// lives on its runs' `run.json` (`provenance.label`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub label: Option<String>,
     /// The model file the fit ran on (`[model] camdl`, a `.camdl` or
     /// `.ir.json`), as a path **relative to the fit folder holding this
-    /// sidecar**, by the same rule and computation as [`Self::source_config`];
-    /// set by [`write_fit_sidecar`]. The archived copies are this folder's
-    /// `model.camdl.original` (a `.camdl` source) and `model.ir.json`. `None`
-    /// when the model was not a file at write time.
+    /// sidecar**, by the same rule and computation as [`Self::source_config`].
+    /// The archived copies are this folder's `model.camdl.original` (a
+    /// `.camdl` source) and `model.ir.json`. `None` when the model was not a
+    /// file at write time; the fit run's own sidecar (`fit::build_fit_sidecar`)
+    /// leaves it `None`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_model: Option<String>,
     #[serde(default)]
     pub model_identity: String,
     /// The producing config file (the user's `fit.toml`, which may since have
     /// moved or changed), as a path **relative to the fit folder holding this
-    /// sidecar** (`fits/{stem}-{h8}/`), e.g. `../../../fits/sir.toml`; set by
-    /// [`write_fit_sidecar`]. Not the archived copy: that is
-    /// `fit.toml.original` in the same folder, which carries the config's text
-    /// but not its location, as does the resolved config, `fit.resolved.toml`.
+    /// sidecar**, e.g. `../../../fits/sir.toml`. Not the archived copy: that
+    /// is `fit.toml.original` in the same folder, which carries the config's
+    /// text but not its location, as does the resolved config,
+    /// `fit.resolved.toml`. The fit run's own sidecar
+    /// (`fit::build_fit_sidecar`) leaves it `None`.
     ///
-    /// Load-bearing: the stored configs' relative `[model]` / `[data]` paths were
-    /// written against the source config's directory, so recovering the config
-    /// from the segment anchors them at `<fit folder>/<source_config>` (gh#652,
-    /// [`crate::fit::config_v2::FitConfigV2::load_anchored_at`]) — from any
-    /// working directory, and after the project directory moves as a whole
-    /// (gh#1009). `None` for a CLI-only fit, which has no config to archive and
-    /// no directory to anchor.
+    /// The stored configs' relative `[model]` / `[data]` paths were written
+    /// against the source config's directory, so recovering the config from
+    /// the segment anchors them at `<fit folder>/<source_config>`
+    /// (`fit::config_v2::FitConfig::load_anchored_at`), from any working
+    /// directory and after the project directory moves as a whole.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub source_config: Option<String>,
     /// SHA-256 of the producing config's raw bytes, as read — the bytes of
     /// `fit.toml.original`, not of `fit.resolved.toml`. **Provenance**: which
     /// exact bytes produced this fit, down to the whitespace. Nothing looks a
-    /// fit up by it.
-    ///
-    /// The neighbouring question — does a config in hand MEAN what this fit was
-    /// run from? — is a different fact and has a different answer: the canonical
-    /// hash of the parsed value tree ([`crate::fit::cas::config_identity_hash`]),
-    /// which each run records in `inputs.config_identities` and a `fit.toml`
-    /// handle is matched against.
-    /// Reflowing a comment changes this field and not that one, which is the
-    /// point: it is why the raw hash cannot serve as identity (gh#653) and why
-    /// the canonical hash cannot serve as provenance.
+    /// fit up by it. Reflowing a comment in the config changes this hash
+    /// without changing what the config means, which is why the raw hash is
+    /// not a run's identity.
     #[serde(default)]
     pub fit_toml_hash: String,
-    // gh#542: the three maps below are `BTreeMap`, not `HashMap`, for the same
-    // reason gh#519 changed `FitState` — serde emits a map in ITERATION order,
-    // and only `serde_json::Value` normalises (its `Map` is a `BTreeMap` with
-    // `preserve_order` off). A `HashMap` here made `fit.meta.json` differ
-    // between two identical runs by key order alone, which defeats diffing two
-    // runs' metadata. The ordering requirement belongs to the artifact, so the
-    // type says so.
+    // The maps below are `BTreeMap`, not `HashMap`: serde emits a map in
+    // iteration order, and only `serde_json::Value` normalises (its `Map` is a
+    // `BTreeMap` with `preserve_order` off). A `HashMap` would make
+    // `fit.meta.json` differ between two identical runs by key order alone,
+    // which defeats diffing two runs' metadata. The ordering requirement
+    // belongs to the artifact, so the type says so.
     /// Observation source → full SHA-256 (64 hex characters) of the training
     /// file bound to it, in every `[data]` form: the digests the fit's run
-    /// identity folds (`StreamBindings::digests`). A sidecar written before
-    /// these were full digests holds the first 8 characters, and one written
-    /// before they were keyed by source keys a one-file-shorthand fit by leaf.
+    /// identity folds (`StreamBindings::digests`).
     #[serde(default)]
     pub data_hashes: BTreeMap<String, String>,
     /// Observation source → full SHA-256 of the explicit `[data.holdout]` file
-    /// bound to it. Empty, and omitted, without one; also absent from sidecars
-    /// written before holdout files were recorded.
+    /// bound to it. Empty, and omitted, without one.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub holdout_hashes: BTreeMap<String, String>,
     /// External input name → full SHA-256 of the file `[data.tables]` bound
     /// to it; the problem's identity holds the bytes
-    /// (`FitProblemIdentity::tables`). The
-    /// bytes themselves are stored beside this record, in
-    /// [`STORED_INPUTS_DIR`]. Empty, and omitted, for a model with no external
-    /// input.
+    /// (`FitProblemIdentity::tables`). Empty, and omitted, for a model with
+    /// no external input.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub table_hashes: BTreeMap<String, String>,
     /// Generated from `partition` by
@@ -795,8 +741,7 @@ pub struct FitSidecar {
     #[serde(default)]
     pub fixed: BTreeMap<String, f64>,
     /// The run's roles: which parameters were fixed, estimated or swept, and
-    /// what declared each. The authoritative record; absent from sidecars
-    /// written before it existed.
+    /// what declared each. `estimated` and `fixed` are generated from it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub partition: Option<crate::roles::PartitionField>,
     #[serde(default)]
@@ -805,16 +750,14 @@ pub struct FitSidecar {
     pub parameters_provenance: BTreeMap<String, ParameterProvenance>,
     /// The run's observation/dimension schema ([`ObsSchema`]) — `streams` ×
     /// `dimensions` derived from the model's observation leaves. `None` for a
-    /// sidecar written without a model in hand (CLI-only profile fits, test
-    /// fixtures). The parameter *roles* are not re-nested here: `estimated` /
-    /// `fixed` above are the single source of truth.
+    /// sidecar written without a model in hand (test fixtures). The
+    /// parameter roles are not repeated here: they are `partition`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub schema: Option<ObsSchema>,
     /// Which rows the fit trained on ([`TrainingPartitionRecord`]), recorded
     /// for every fit by the engine that applied it at load. Under a holdout
     /// its *presence* is the positive proof `camdl compare`'s non-leakage
-    /// check reads (§3.7.3(b) of the 2026-08-29 honest-predictive-evaluation
-    /// proposal): a fit recorded without it is not scored held out. Sticky
+    /// check reads: a fit recorded without it is not scored held out. Sticky
     /// like `label`: recorded after the data load, and a rerun that skips the
     /// load (all-cache-hit) must not erase it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -843,8 +786,7 @@ pub struct FitSidecar {
     /// The model's calendar axis (`docs/camdl-run-spec.md` §2.2.2):
     /// its time unit and the date of `t = 0`, so the fit's model times — the
     /// estimates' instants, the training window — can be dated without the
-    /// model source. `origin` is null for a model that has none. Required
-    /// (D59).
+    /// model source. `origin` is null for a model that has none. Required.
     pub calendar: ir::caltime::CalendarAxis,
 }
 
@@ -886,8 +828,8 @@ impl Default for FitSidecar {
 /// rewriting a sidecar that was read back.
 #[cfg(test)]
 pub fn store_fit_sidecar(fit_segment: &std::path::Path, sidecar: &FitSidecar) -> std::io::Result<()> {
-    // gh#29: keep a profile's label sticky. gh#585: the training partition is
-    // sticky the same way — it is recorded after the data load, and a rerun
+    // A profile's label is sticky. The training partition is sticky the
+    // same way: it is recorded after the data load, and a rerun
     // that never loads (all-cache-hit short-circuit) writes the sidecar with
     // `None`, which must not erase the recorded proof. A record of an older
     // schema carries nothing forward: it is replaced whole.
@@ -939,11 +881,11 @@ pub fn read_fit_sidecar(fit_segment: &std::path::Path) -> Result<Option<FitSidec
 }
 
     /// gh#542: `fit.meta.json` must be byte-reproducible. serde emits a map in
-    /// ITERATION order and only `serde_json::Value` normalises, so a `HashMap`
+    /// iteration order and only `serde_json::Value` normalises, so a `HashMap`
     /// here made two identical runs differ by key order alone — which defeats
     /// diffing two runs' metadata, the thing the sidecar exists for.
     ///
-    /// Asserts the emitted key ORDER, not just that two serialisations of the
+    /// Asserts the emitted key order, not just that two serialisations of the
     /// same instance agree: within one process a `HashMap` iterates the same
     /// way twice, so a round-trip check would pass with the bug present.
     #[test]
@@ -1022,7 +964,7 @@ mod tests {
     #[test]
     fn summary_filename_matches_algorithm_name() {
         // The naming seam: each sampler's summary is `<algorithm>_summary.json`.
-        // In particular mh gets its OWN file, never the pmmh one.
+        // In particular mh gets its own file, never the pmmh one.
         assert_eq!(FitAlgorithm::Pgas.summary_filename(), "pgas_summary.json");
         assert_eq!(FitAlgorithm::Pmmh.summary_filename(), "pmmh_summary.json");
         assert_eq!(FitAlgorithm::Mh.summary_filename(), "mh_summary.json");
@@ -1033,11 +975,11 @@ mod tests {
         );
     }
 
-    // ─── gh#241: backend domain types (ForwardBackend / InferenceBackend) ──
+    // ─── Backend domain types (ForwardBackend / InferenceBackend) ──
 
-    /// Zero-re-key guarantee: `InferenceBackend` (renamed from
-    /// `run_meta::Backend`) serializes to the same snake_case string it always
-    /// has, so the fit blob is byte-identical and no `run_id` moves.
+    /// `InferenceBackend` serializes to its snake_case spelling. The string is
+    /// part of a fit's stored record, so changing it would move every
+    /// `run_id`.
     #[test]
     fn inference_backend_serde_spelling_is_snake_case() {
         assert_eq!(serde_json::to_string(&InferenceBackend::ChainBinomial).unwrap(),
@@ -1046,10 +988,9 @@ mod tests {
                    r#""ode""#);
     }
 
-    /// Zero-re-key guarantee for gh#241 PR C: renaming `MethodKind` ->
-    /// `FitAlgorithm` must not change the serialized wire spelling — it is
-    /// stored in a fit-method leaf's `inputs.method`, part of the factored
-    /// fit-method identity. Pins serialize, deserialize, and `as_str` together.
+    /// `FitAlgorithm`'s serialized spelling is pinned: it is stored in a
+    /// fit-method leaf's `inputs.method`, part of the fit-method identity.
+    /// Pins serialize, deserialize, and `as_str` together.
     #[test]
     fn fit_algorithm_serde_spelling_is_pinned() {
         let cases = [
@@ -1071,8 +1012,8 @@ mod tests {
         }
     }
 
-    /// The sampler/optimizer partition is the authoritative classifier `predict`
-    /// uses to frame its refusals (gh#343). PGAS / PMMH / MH are
+    /// The sampler/optimizer partition is the classifier `predict` uses to
+    /// frame its refusals (gh#343). PGAS / PMMH / MH are
     /// Bayesian samplers (a completed run has a posterior band); IF2 and the
     /// NLopt family are optimizers (a single point, refused); a particle filter
     /// is neither (a likelihood eval, not a fit). Every variant is covered so a
@@ -1092,8 +1033,8 @@ mod tests {
         assert!(!FitAlgorithm::Pfilter.is_optimizer());
     }
 
-    /// `ForwardBackend` (renamed from `args::types::Backend`) keeps its wire
-    /// spelling too — the sim/config identity surfaces are unchanged.
+    /// `ForwardBackend`'s serialized spelling is pinned too: the sim and
+    /// config identities hold it.
     #[test]
     fn forward_backend_serde_spelling_unchanged() {
         use crate::args::types::ForwardBackend;
@@ -1105,8 +1046,7 @@ mod tests {
                    r#""ode""#);
     }
 
-    /// The load-bearing type-boundary property: a forward `Gillespie` cannot
-    /// become a fit/inference backend.
+    /// A forward `Gillespie` cannot become a fit/inference backend.
     #[test]
     fn gillespie_is_not_an_inference_backend() {
         use crate::args::types::ForwardBackend;
@@ -1129,13 +1069,12 @@ mod tests {
                    ForwardBackend::Ode);
     }
 
-    // ─── gh#83/gh#85 step 9: parameter / init provenance round-trip ──
+    // ─── Parameter / init provenance round-trip ──
 
     /// Round-trips `ParameterProvenance` from a resolved parameter
     /// through JSON serialization (the shape a leaf's
-    /// `inputs.parameters_provenance` carries). Covers audit checklist
-    /// item 4: every entry's `source` matches a `ValueSource`
-    /// variant tag.
+    /// `inputs.parameters_provenance` carries): every entry's `source`
+    /// matches a `ValueSource` variant tag.
     #[test]
     fn parameter_provenance_round_trips() {
         use crate::params_resolver::{
@@ -1210,7 +1149,7 @@ mod tests {
         let json = serde_json::to_string(&parameters_provenance).unwrap();
         let meta: HashMap<String, ParameterProvenance> =
             serde_json::from_str(&json).unwrap();
-        // Non-empty, per audit item 4.
+        // Non-empty.
         assert!(!meta.is_empty(), "parameters_provenance must be populated");
         assert_eq!(meta.len(), 5);
         // Every entry's `source` matches a `ValueSource` variant tag.
@@ -1245,9 +1184,8 @@ mod tests {
         assert!(beta.kicked_from_estimate.is_none());
     }
 
-    /// Audit checklist item 5: every starts rule has at least one
-    /// round-trip producing a `run.json` whose `init_provenance.method`
-    /// equals that rule's tag.
+    /// Every starts rule has at least one round-trip producing a `run.json`
+    /// whose `init_provenance.method` equals that rule's tag.
     #[test]
     fn init_provenance_method_tag_matches_for_every_variant() {
         use crate::fit::chain_starts::{ChainStart, DrawnStarts, InitSource};
@@ -1292,8 +1230,8 @@ mod tests {
     }
 
     /// Init-source per-chain provenance round-trips through JSON
-    /// preserving the InitSource tag. Pairs with the above method-tag
-    /// test to cover audit item 5 at the per-chain level.
+    /// preserving the InitSource tag: the per-chain counterpart of the
+    /// method-tag test above.
     #[test]
     fn init_source_per_chain_tags_round_trip() {
         use crate::fit::chain_starts::{ChainStart, DrawnStarts, InitSource};
@@ -1449,7 +1387,7 @@ mod tests {
     fn schema_groups_stratified_leaves_into_one_logical_stream() {
         // The expander emits one leaf per stratum (`cases_Bo`, `cases_Bombali`)
         // but every leaf shares `source = "cases"`. The descriptor must fold
-        // them back into ONE stream with `index_dims = [patch]`, never one
+        // them back into one stream with `index_dims = [patch]`, never one
         // descriptor per leaf.
         let obs = vec![
             leaf("cases_Bo",      "cases", "cases", &[("patch", "Bo")],      Some(ParamKind::Count), neg_binomial()),
@@ -1470,7 +1408,7 @@ mod tests {
     fn schema_two_dim_stream_and_multiple_streams() {
         // `deaths[patch, age]` plus a separate `onset[patch]` stream. Two
         // logical streams; `deaths` carries both index dims; dimensions union
-        // levels across BOTH streams (patch appears in each).
+        // levels across both streams (patch appears in each).
         let obs = vec![
             leaf("onset_Bo",        "onset",  "onset",  &[("patch", "Bo")],                Some(ParamKind::Count), poisson()),
             leaf("onset_Kailahun",  "onset",  "onset",  &[("patch", "Kailahun")],          Some(ParamKind::Count), poisson()),
@@ -1495,7 +1433,7 @@ mod tests {
 
     #[test]
     fn schema_stream_set_equals_distinct_sources() {
-        // Agreement pin: the descriptor's logical streams are EXACTLY the
+        // Agreement pin: the descriptor's logical streams are exactly the
         // distinct `source` keys the filter binds — not the expanded leaf
         // names. A refactor that grouped by `name` would split `cases` into
         // `cases_Bo`/`cases_Bombali` and fail here.
@@ -1517,8 +1455,8 @@ mod tests {
 
     #[test]
     fn schema_value_kind_absent_without_columns_block() {
-        // A model that predates the explicit `columns {}` block has no declared
-        // role for the scored column ⇒ value_kind is None (omitted in JSON),
+        // An observation whose `columns` declare no role for the scored
+        // column ⇒ value_kind is None (omitted in JSON),
         // not a fabricated default.
         let obs = vec![leaf("cases", "cases", "cases", &[], None, poisson())];
         let s = ObsSchema::from_observations(&obs);
