@@ -310,3 +310,108 @@ fn the_default_prediction_predicts_supplied_rows_under_both_requests() {
         assert_eq!(held, ["28", "35", "42", "49", "56", "63"], "condition {condition}");
     }
 }
+
+/// `camdl score` in `cwd`, as a line of words after `score`.
+fn score(cwd: &Path, root: &Path, line: &[&str]) -> Output {
+    let args: Vec<String> = std::iter::once("score").chain(line.iter().copied()).map(str::to_string).collect();
+    camdl(cwd, root, &args, &[])
+}
+
+/// The scored rows of the one score under `root`.
+fn scored_rows(root: &Path) -> Vec<BTreeMap<String, String>> {
+    let found: Vec<PathBuf> = folders(root)
+        .into_iter()
+        .filter(|(_, id, _)| id["kind"] == crate::fit_store::Score::KIND)
+        .map(|(p, _, _)| p)
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    tsv_rows(&std::fs::read_to_string(found[0].join("scored_rows.tsv")).unwrap())
+}
+
+/// A score of a one-step prediction given weeks 4 to 9 scores every row the
+/// prediction holds, week 9's outcome evaluated and not assimilated, and no
+/// row it does not hold: each scored weekly row is a row of the prediction's
+/// `predictive/weekly_cases.tsv`. Scored against another value of week 9,
+/// only week 9's score moves.
+#[test]
+fn a_score_evaluates_the_target_rows_and_scores_no_row_the_prediction_does_not_hold() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let (_, folder) =
+        predicted(cwd.path(), &root, &one_step(&["--data", "weekly_cases=weekly_cases.tsv", "--label", "os"]), &[]);
+    let predicted_times: Vec<String> = weekly_one_step(&folder).into_keys().collect();
+    let out = score(cwd.path(), &root, &["@os", "--data", "weekly_cases=weekly_cases.tsv"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let weekly = |rows: Vec<BTreeMap<String, String>>| -> BTreeMap<String, BTreeMap<String, String>> {
+        rows.into_iter()
+            .filter(|r| r["stream"] == "weekly_cases" && r["quantity"] == "observation")
+            .map(|r| (r["t_stop"].clone(), r))
+            .collect()
+    };
+    let first = weekly(scored_rows(&root));
+    assert!(first.keys().all(|t| predicted_times.contains(t)), "{:?} against {predicted_times:?}", first.keys());
+    assert_eq!(first.keys().count(), 9, "weeks 1 to 9");
+    assert_eq!(first["63"]["role"], "held_out");
+    assert!(first["63"]["log_score"].parse::<f64>().unwrap().is_finite());
+
+    // Another outcome of week 9, in a store of its own.
+    let other = tempfile::tempdir().unwrap();
+    let root2 = other.path().join("camdl-store");
+    let cwd2 = workdir(&root2);
+    predicted(cwd2.path(), &root2, &one_step(&["--data", "weekly_cases=weekly_cases.tsv", "--label", "os"]), &[]);
+    std::fs::write(cwd2.path().join("w9.tsv"), weekly_with(9, "3")).unwrap();
+    let out = score(cwd2.path(), &root2, &["@os", "--data", "weekly_cases=w9.tsv"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let second = weekly(scored_rows(&root2));
+    for (t, row) in &first {
+        let same = row["log_score"] == second[t]["log_score"];
+        assert_eq!(same, t != "63", "week ending {t}: {} against {}", row["log_score"], second[t]["log_score"]);
+    }
+}
+
+/// A held-out one-step score of a prediction that holds no held-out rows is
+/// refused, naming the `camdl predict` command that makes one; so is a fixed
+/// point's, which needs a stored fit. A fixed point's free-forward score of
+/// the rows after its cut is unchanged.
+#[test]
+fn a_held_out_one_step_score_needs_a_prediction_that_holds_the_rows() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    predicted(cwd.path(), &root, &one_step(&["--label", "plain"]), &[]);
+    let out = score(cwd.path(), &root, &["@plain", "--data", "weekly_cases=weekly_cases.tsv"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("camdl predict RUN --condition filter --data weekly_cases=FILE"), "{err}");
+
+    let point = [
+        "predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--n-draws", "2",
+        "--particles", "20", "--holdout-after", "20",
+    ];
+    predicted(cwd.path(), &root, &[&point[..], &["--condition", "filter", "--label", "pt"]].concat(), &[]);
+    let out = score(cwd.path(), &root, &["@pt", "--data", "daily_cases=daily_cases.tsv"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("One-step predictions past the training rows need a stored fit"), "{err}");
+
+    predicted(cwd.path(), &root, &[&point[..8], &point[10..], &["--condition", "none", "--label", "ff"]].concat(), &[]);
+    let out = score(cwd.path(), &root, &["@ff", "--data", "daily_cases=daily_cases.tsv"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}
+
+/// A stored prediction whose target-row record was edited is not the
+/// prediction its identity names, and its score is refused.
+#[test]
+fn a_score_of_a_prediction_with_an_edited_target_record_is_refused() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let (_, folder) =
+        predicted(cwd.path(), &root, &one_step(&["--data", "weekly_cases=weekly_cases.tsv", "--label", "os"]), &[]);
+    let record = folder.join("target_rows/weekly_cases.tsv");
+    let text = std::fs::read_to_string(&record).unwrap();
+    std::fs::write(&record, text.replace("\t56\t63", "\t57\t63")).unwrap();
+    let out = score(cwd.path(), &root, &["@os", "--data", "weekly_cases=weekly_cases.tsv"]);
+    assert!(!out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+}

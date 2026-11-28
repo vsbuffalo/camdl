@@ -95,8 +95,8 @@ const BASE: &[&[&str]] = &[
     &["predict", "@fit", "--n-draws", "10", "--particles", "30", "--seed", "99", "--label", "pred", "--progress", "none"],
     &[
         "predict", "model.camdl", "--params", "truth.params.toml", "--data", "daily_cases=daily_cases.tsv",
-        "--data", "weekly_cases=weekly_cases.tsv", "--n-draws", "10", "--particles", "30", "--seed", "99",
-        "--holdout-after", "28", "--label", "point_pred", "--progress", "none",
+        "--data", "weekly_cases=weekly_cases.tsv", "--n-draws", "10", "--seed", "99",
+        "--holdout-after", "28", "--condition", "none", "--label", "point_pred", "--progress", "none",
     ],
     &[
         "profile", "model.camdl", "--fit", "@fit", "--sweep", "gamma=0.25", "--particles", "20", "--iterations",

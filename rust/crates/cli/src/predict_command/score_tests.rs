@@ -129,9 +129,11 @@ fn the_ode_score_is_the_observation_density_at_the_trajectory() {
     assert_eq!(n, 63);
 }
 
-/// The outcomes enter the score and never the prediction: an edited held-out
-/// outcome makes another score of the same prediction, and the prediction's
-/// files are the same bytes before and after it is scored.
+/// The outcomes enter the score and never the prediction: an edited outcome
+/// of the prediction's target row, the daily row of day 63 that `--data`
+/// supplied after `@fit`'s training rows, makes another score of the same
+/// prediction, and the prediction's files are the same bytes before and
+/// after it is scored.
 #[test]
 fn a_held_out_outcome_changes_the_score_and_never_the_prediction() {
     let fresh = tempfile::tempdir().unwrap();
@@ -139,8 +141,8 @@ fn a_held_out_outcome_changes_the_score_and_never_the_prediction() {
     let cwd = workdir(&root);
     ok(
         &predict_in(cwd.path(), &root, &[
-            "predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--condition",
-            "filter", "--n-draws", "2", "--particles", "40", "--holdout-after", "20", "--label", "held",
+            "predict", "@fit", "--condition", "filter", "--n-draws", "2", "--particles", "40", "--data",
+            "daily_cases=daily_cases.tsv", "--label", "held",
         ]),
         "predict",
     );
@@ -153,7 +155,7 @@ fn a_held_out_outcome_changes_the_score_and_never_the_prediction() {
     let edited: String = daily
         .lines()
         .map(|l| match l.split_once('\t') {
-            Some(("40", _)) => "40\t99\n".to_string(),
+            Some(("63", _)) => "63\t99\n".to_string(),
             _ => format!("{l}\n"),
         })
         .collect();
@@ -169,8 +171,8 @@ fn a_held_out_outcome_changes_the_score_and_never_the_prediction() {
     let mut now = files_under(&prediction);
     now.retain(|name, _| !name.starts_with("scores/"));
     assert_eq!(now, before, "the prediction's files are the same bytes with and without its scores");
-    // The rows before the edited one score identically: the pass that
-    // predicts them has assimilated nothing of it.
+    // Only the edited row's score moves: its outcome is evaluated, and the
+    // filter assimilates no outcome.
     let by_time = |folder: &Path| -> BTreeMap<String, String> {
         tsv_rows(&read(folder, "scored_rows.tsv"))
             .into_iter()
@@ -182,7 +184,7 @@ fn a_held_out_outcome_changes_the_score_and_never_the_prediction() {
     let (a, b) = (by_time(&found[0].0), by_time(&found[1].0));
     let mut differ: Vec<f64> = a.iter().filter(|(t, s)| b.get(*t) != Some(s)).map(|(t, _)| t.parse().unwrap()).collect();
     differ.sort_by(f64::total_cmp);
-    assert_eq!(differ.first(), Some(&40.0), "the first row whose score moves is the edited one: {differ:?}");
+    assert_eq!(differ, [63.0], "the edited row's score alone moves: {differ:?}");
 }
 
 /// An outcome file whose rows differ from the ones the prediction conditioned
@@ -236,10 +238,10 @@ fn the_score_recomputes_every_prediction_and_pools_nothing() {
     let cwd = workdir(&root);
     let data = ["--data", "daily_cases=daily_cases.tsv", "--data", "weekly_cases=weekly_cases.tsv", "--data", "survey=survey.tsv"];
     let lines: Vec<(&str, Vec<&str>, Vec<&str>)> = vec![
-        ("posterior, both modes", vec!["predict", "@fit", "--n-draws", "6", "--particles", "20"], data.to_vec()),
+        ("posterior, both modes", [&["predict", "@fit", "--n-draws", "6", "--particles", "20"][..], &data].concat(), data.to_vec()),
         ("posterior forecast", vec!["predict", "@fit", "--horizon", "2 weeks", "--stream", "daily_cases", "--stream", "weekly_cases", "--n-draws", "6", "--particles", "20"], data.to_vec()),
         ("ODE posterior", vec!["predict", "@ode", "--n-draws", "4"], data.to_vec()),
-        ("fixed point, both modes", vec!["predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--n-draws", "3", "--particles", "20", "--holdout-after", "24"], vec!["--data", "daily_cases=daily_cases.tsv"]),
+        ("fixed point, both modes", vec!["predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--n-draws", "3", "--particles", "20"], vec!["--data", "daily_cases=daily_cases.tsv"]),
         ("fixed-point forecast", vec!["predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--horizon", "10 days", "--n-draws", "3", "--particles", "20", "--holdout-after", "24"], vec!["--data", "daily_cases=daily_cases.tsv"]),
     ];
     for (i, (what, predict, outcomes)) in lines.iter().enumerate() {
@@ -284,24 +286,29 @@ fn the_score_recomputes_every_prediction_and_pools_nothing() {
 }
 
 /// A fixed point's rows after `--holdout-after` are held out as declared,
-/// which the score records and labels as not verified; without
-/// `--holdout-after` its conditioning is unknown.
+/// which the score of its free-forward prediction records as its
+/// conditioning. The prediction does not hold those rows, so the
+/// free-forward rows it writes for their days are `future`, and the score
+/// carries no label for held-out rows. Without `--holdout-after` its
+/// conditioning is unknown.
 #[test]
 fn a_fixed_points_held_out_rows_are_labelled_as_declared() {
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
-    let base = ["predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--condition", "filter", "--n-draws", "2", "--particles", "30"];
+    let base = ["predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--condition", "none", "--n-draws", "2"];
     ok(&predict_in(cwd.path(), &root, &[base.as_slice(), &["--holdout-after", "20", "--label", "declared"]].concat()), "predict");
     ok(&score_in(cwd.path(), &root, &["@declared", "--data", "daily_cases=daily_cases.tsv"]), "score");
     let folder = the_score(&root);
     let manifest: serde_json::Value = serde_json::from_str(&read(&folder, "score.json")).unwrap();
     assert_eq!(manifest["conditioning"], serde_json::json!({"hold_out_declared": {"trained_through": 20.0}}), "{manifest:#}");
-    assert!(manifest["labels"].as_array().unwrap().contains(&serde_json::json!("held out as declared, not verified")), "{manifest:#}");
+    // The label marks held-out rows, and a fixed point's prediction holds
+    // none: its rows after the cut are `future`.
+    assert!(!manifest["labels"].as_array().unwrap().contains(&serde_json::json!("held out as declared, not verified")), "{manifest:#}");
     let rows = tsv_rows(&read(&folder, "scored_rows.tsv"));
     let role_at = |t: f64| rows.iter().find(|r| r["stream"] == "daily_cases" && r["t_stop"].parse::<f64>().unwrap() == t).unwrap()["role"].clone();
     assert_eq!(role_at(20.0), "trained");
-    assert_eq!(role_at(21.0), "held_out");
+    assert_eq!(role_at(21.0), "future");
 
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path().join("camdl-store");
@@ -415,7 +422,7 @@ fn two_streams_reading_one_source_are_scored_apart() {
     ok(
         &predict_in(cwd.path(), &root, &[
             "predict", "shared.camdl", "--params", "shared.toml", "--data", "weekly=surv.tsv", "--data", "recovered=surv.tsv",
-            "--condition", "filter", "--n-draws", "2", "--particles", "30", "--holdout-after", "28", "--label", "shared",
+            "--condition", "none", "--n-draws", "2", "--holdout-after", "28", "--label", "shared",
         ]),
         "predict",
     );
@@ -429,7 +436,7 @@ fn two_streams_reading_one_source_are_scored_apart() {
     }
     let summary = tsv_rows(&read(&folder, "summary_rows.tsv"));
     for stream in ["weekly", "recovered"] {
-        for (role, n) in [("trained", "4"), ("held_out", "4")] {
+        for (role, n) in [("trained", "4"), ("future", "4")] {
             let r: Vec<_> = summary.iter().filter(|r| r["stream"] == stream && r["role"] == role).collect();
             assert_eq!(r.len(), 1, "{stream} {role}: {summary:?}");
             assert_eq!(r[0]["n"], n, "never pooled across the blocks of one source: {summary:?}");
@@ -455,12 +462,14 @@ fn a_fit_with_no_holdout_is_labelled_held_out_past_its_data() {
     assert!(!fit.contains("holdout_after") && fit.contains("daily24.tsv"), "the fixture's fit moved");
     std::fs::write(cwd.path().join("fit_all.toml"), fit).unwrap();
     ok(&predict_in(cwd.path(), &root, &["fit", "run", "fit_all.toml", "--label", "all"]), "fit");
+    let one_step = ["predict", "@all", "--condition", "filter", "--n-draws", "3", "--particles", "20"];
+    ok(&predict_in(cwd.path(), &root, &[&one_step[..], &["--label", "os_all"]].concat()), "predict");
     ok(
-        &predict_in(cwd.path(), &root, &["predict", "@all", "--condition", "filter", "--n-draws", "3", "--particles", "20", "--label", "os_all"]),
-        "predict",
+        &predict_in(cwd.path(), &root, &[&one_step[..], &["--data", "daily_cases=daily_cases.tsv", "--label", "os_past"]].concat()),
+        "predict past its rows",
     );
     ok(&score_in(cwd.path(), &root, &["@os_all", "--data", "daily_cases=daily24.tsv"]), "score on its own rows");
-    ok(&score_in(cwd.path(), &root, &["@os_all", "--data", "daily_cases=daily_cases.tsv"]), "score past its rows");
+    ok(&score_in(cwd.path(), &root, &["@os_past", "--data", "daily_cases=daily_cases.tsv"]), "score past its rows");
     let found = scores(&root);
     assert_eq!(found.len(), 2);
     let mut seen = Vec::new();
@@ -473,18 +482,29 @@ fn a_fit_with_no_holdout_is_labelled_held_out_past_its_data() {
     assert!(seen.iter().any(|(c, held)| *held && c["hold_out_tail"]["train_end"] == serde_json::json!(24.0)), "{seen:?}");
 }
 
-/// Under `--holdout-after`, a fixed point's one-step score of the whole file
-/// sums over every row to `pfilter`'s log-likelihood of the whole file: the
-/// pass through the held-out rows is the filter run over them.
+/// A one-step prediction from a stored fit given its rows after the training
+/// rows, scored against them, sums over every row to `pfilter`'s
+/// log-likelihood of the whole file at the same point, particles and seed:
+/// the prediction's filter runs through the supplied rows, and the score
+/// evaluates the last row's outcome at the density the filter would have
+/// assimilated it at. The point is an IF2 run's winner, which `predict`
+/// predicts from as one copy, and which `fit summary --params-only` writes.
 #[test]
-fn the_onward_pass_ties_with_the_pfilter_on_the_whole_file() {
+fn a_one_step_score_of_supplied_rows_ties_with_the_pfilter_on_the_whole_file() {
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
+    let if2 = super::FIT.split("[method]").next().unwrap().to_string()
+        + "[method]\nalgorithm = \"if2\"\nbackend = \"chain_binomial\"\nchains = 2\nparticles = 30\niterations = 3\ncooling = 0.9\n";
+    std::fs::write(cwd.path().join("fit_if2.toml"), if2).unwrap();
+    ok(&predict_in(cwd.path(), &root, &["fit", "run", "fit_if2.toml", "--label", "scout"]), "fit");
+    let summary = predict_in(cwd.path(), &root, &["fit", "summary", "@scout", "--params-only"]);
+    ok(&summary, "fit summary");
+    std::fs::write(cwd.path().join("winner.toml"), &summary.stdout).unwrap();
     ok(
         &predict_in(cwd.path(), &root, &[
-            "predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--condition",
-            "filter", "--n-draws", "1", "--particles", "200", "--seed", "7", "--holdout-after", "20", "--label", "held",
+            "predict", "@scout", "--condition", "filter", "--stream", "daily_cases", "--particles", "200", "--seed", "7",
+            "--data", "daily_cases=daily_cases.tsv", "--label", "held",
         ]),
         "predict",
     );
@@ -497,7 +517,7 @@ fn the_onward_pass_ties_with_the_pfilter_on_the_whole_file() {
     let seed = draw_zero_seed(7).to_string();
     ok(
         &predict_in(cwd.path(), &root, &[
-            "pfilter", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--particles",
+            "pfilter", "model.camdl", "--params", "winner.toml", "--data", "daily_cases=daily_cases.tsv", "--particles",
             "200", "--seed", &seed,
         ]),
         "pfilter",
@@ -508,31 +528,35 @@ fn the_onward_pass_ties_with_the_pfilter_on_the_whole_file() {
 }
 
 /// The one-step prediction at `--seed SEED` of two copies of the point at 3
-/// particles, the rows after day 20 held out, and the store and working
-/// directory it ran in.
-fn degenerating(seed: &str) -> (tempfile::TempDir, PathBuf, tempfile::TempDir, Output) {
+/// particles, the rows after day 20 held out when `holdout` is set, and the
+/// store and working directory it ran in.
+fn degenerating(seed: &str, holdout: bool) -> (tempfile::TempDir, PathBuf, tempfile::TempDir, Output) {
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
+    let cut: &[&str] = if holdout { &["--holdout-after", "20"] } else { &[] };
     let out = predict_in(cwd.path(), &root, &[
-        "predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--condition",
-        "filter", "--n-draws", "2", "--particles", "3", "--seed", seed, "--holdout-after", "20", "--label", "deg",
-    ]);
+        &["predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--condition",
+          "filter", "--n-draws", "2", "--particles", "3", "--seed", seed, "--label", "deg"][..],
+        cut,
+    ].concat());
     (fresh, root, cwd, out)
 }
 
-/// A draw whose one-step filter collapses on a held-out row fails the score,
-/// as it fails a forecast: dropping it would leave out the draw under which
-/// the outcomes were least probable. At seed 4, draw 0 of two collapses at
-/// t = 29, after the conditioning rows, so the prediction succeeds and the
-/// score fails, naming the draw and the remedy.
+/// A draw whose one-step filter collapses on a row the prediction conditions
+/// on fails the prediction, as it fails a forecast: dropping it would leave
+/// out the draw under which the rows were least probable. At seed 4, draw 0
+/// of two collapses at t = 29: with the rows after day 20 held out the
+/// prediction conditions on none of them and succeeds, and conditioned on
+/// every row it fails, naming the draw and the remedy. A score assimilates
+/// no row, so it never collapses a filter the prediction did not.
 #[test]
-fn a_draw_collapsing_on_a_held_out_row_fails_the_score() {
-    let (_fresh, root, cwd, out) = degenerating("4");
-    ok(&out, "predict");
-    let o = score_in(cwd.path(), &root, &["@deg", "--data", "daily_cases=daily_cases.tsv"]);
-    let err = String::from_utf8_lossy(&o.stderr);
-    assert!(!o.status.success(), "a collapsed draw must fail the score:\n{err}");
+fn a_draw_collapsing_on_a_row_after_the_cut_fails_the_prediction_that_conditions_on_it() {
+    let (_fresh, _root, _cwd, out) = degenerating("4", true);
+    ok(&out, "predict, the rows after day 20 held out");
+    let (_fresh, _root, _cwd, out) = degenerating("4", false);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "a collapsed draw must fail the prediction:\n{err}");
     assert!(err.contains("1 of 2 posterior draws collapsed") && err.contains("draw 0"), "{err}");
     assert!(err.contains("--particles"), "{err}");
 }
@@ -541,7 +565,7 @@ fn a_draw_collapsing_on_a_held_out_row_fails_the_score() {
 /// prediction. At seed 2, draw 1 of two collapses before day 20.
 #[test]
 fn a_draw_collapsing_on_a_conditioning_row_fails_the_prediction() {
-    let (_fresh, _root, _cwd, out) = degenerating("2");
+    let (_fresh, _root, _cwd, out) = degenerating("2", true);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "a collapsed draw must fail the prediction:\n{err}");
     assert!(err.contains("1 of 2 posterior draws collapsed") && err.contains("draw 1"), "{err}");
@@ -679,7 +703,7 @@ fn monthly(cwd: &Path) {
 
 /// A one-step score of a stream of calendar months has one summary row per
 /// role: the rows' periods of 28 to 31 days do not split the stream's
-/// summary.
+/// summary. The point declares no training rows, so every row is `unknown`.
 #[test]
 fn a_one_step_score_of_a_monthly_stream_has_one_summary_row_per_role() {
     let fresh = tempfile::tempdir().unwrap();
@@ -689,7 +713,7 @@ fn a_one_step_score_of_a_monthly_stream_has_one_summary_row_per_role() {
     ok(
         &predict_in(cwd.path(), &root, &[
             "predict", "monthly.camdl", "--params", "point.toml", "--data", "daily_cases=months.tsv", "--condition",
-            "filter", "--n-draws", "2", "--particles", "100", "--holdout-after", "59", "--label", "months",
+            "filter", "--n-draws", "2", "--particles", "100", "--label", "months",
         ]),
         "predict",
     );
@@ -697,7 +721,7 @@ fn a_one_step_score_of_a_monthly_stream_has_one_summary_row_per_role() {
     let summary = tsv_rows(&read(&the_score(&root), "summary_rows.tsv"));
     let mine: Vec<_> = summary.iter().filter(|r| r["stream"] == "daily_cases").collect();
     let roles: Vec<(&str, &str)> = mine.iter().map(|r| (r["role"].as_str(), r["n"].as_str())).collect();
-    assert_eq!(roles, [("trained", "2"), ("held_out", "2")], "one summary row per role: {summary:?}");
+    assert_eq!(roles, [("unknown", "4")], "one summary row per role: {summary:?}");
 }
 
 /// The header row of a score's file `file`.
@@ -705,14 +729,14 @@ fn header_of(folder: &Path, file: &str) -> Vec<String> {
     read(folder, file).lines().next().unwrap_or_default().split('\t').map(str::to_string).collect()
 }
 
-/// A one-step score of the daily and the weekly stream at a fixed point, the
-/// rows after day 24 held out: its folder.
+/// A one-step score of `@fit`'s daily and weekly streams, given their rows
+/// after the training rows, which end at day 24: its folder.
 fn two_stream_one_step(root: &Path, cwd: &Path) -> PathBuf {
     let data = ["--data", "daily_cases=daily_cases.tsv", "--data", "weekly_cases=weekly_cases.tsv"];
     ok(
         &predict_in(cwd, root, &[
-            &["predict", "model.camdl", "--params", "point.toml"][..], &data,
-            &["--condition", "filter", "--n-draws", "2", "--particles", "40", "--holdout-after", "24", "--label", "two"],
+            &["predict", "@fit", "--stream", "daily_cases", "--stream", "weekly_cases"][..], &data,
+            &["--condition", "filter", "--n-draws", "2", "--particles", "40", "--label", "two"],
         ]
         .concat()),
         "predict",
@@ -850,8 +874,8 @@ fn a_weekly_row_is_predicted_from_the_daily_row_before_it() {
 /// weekly stream alone: a row is predicted from the end of the previous
 /// week, with lead 7 days, and the first row from the start of the run. An
 /// `NA` row ends a week and so is an origin, but assimilates nothing, so the
-/// row after it keeps the week before as its conditioning end; a held-out
-/// row is assimilated after it is scored, so it conditions the rows after
+/// row after it keeps the week before as its conditioning end; every other
+/// row is assimilated after it is predicted, so it conditions the rows after
 /// it. A free-forward score's rows are predicted from the start of the run.
 #[test]
 fn an_na_row_moves_the_conditioning_end_and_not_the_origin() {
@@ -863,7 +887,7 @@ fn an_na_row_moves_the_conditioning_end_and_not_the_origin() {
     assert_ne!(with_na, weekly, "the fixture's weekly row 14 moved");
     std::fs::write(cwd.path().join("weekly_na.tsv"), with_na).unwrap();
     let data = ["--data", "weekly_cases=weekly_na.tsv"];
-    let base = ["predict", "model.camdl", "--params", "point.toml", "--n-draws", "2", "--holdout-after", "24"];
+    let base = ["predict", "model.camdl", "--params", "point.toml", "--n-draws", "2"];
     let one_step = ["--condition", "filter", "--particles", "40", "--label", "os"];
     ok(&predict_in(cwd.path(), &root, &[&base[..], &data, &one_step].concat()), "predict");
     ok(&score_in(cwd.path(), &root, &[&["@os"][..], &data].concat()), "score");
@@ -876,17 +900,17 @@ fn an_na_row_moves_the_conditioning_end_and_not_the_origin() {
     assert_eq!(
         from,
         [
-            ("7", "trained", "0", "7", ""),
-            ("21", "trained", "14", "7", "7"),
-            ("28", "held_out", "21", "7", "21"),
-            ("35", "held_out", "28", "7", "28"),
-            ("42", "held_out", "35", "7", "35"),
-            ("49", "held_out", "42", "7", "42"),
-            ("56", "held_out", "49", "7", "49"),
-            ("63", "held_out", "56", "7", "56"),
+            ("7", "unknown", "0", "7", ""),
+            ("21", "unknown", "14", "7", "7"),
+            ("28", "unknown", "21", "7", "21"),
+            ("35", "unknown", "28", "7", "28"),
+            ("42", "unknown", "35", "7", "35"),
+            ("49", "unknown", "42", "7", "42"),
+            ("56", "unknown", "49", "7", "49"),
+            ("63", "unknown", "56", "7", "56"),
         ],
-        "the NA row of day 14 is not scored and assimilates nothing, and is the origin of day 21; the held-out \
-         row of day 28 conditions day 35"
+        "the NA row of day 14 is not scored and assimilates nothing, and is the origin of day 21; the row of \
+         day 28 conditions day 35"
     );
     assert!(rows.iter().all(|r| r["condition"] == "filter"), "{rows:?}");
 
@@ -1100,8 +1124,9 @@ fn every_predicted_row_records_its_origin_and_its_lead() {
     let through_40: String = daily.lines().take(41).map(|l| format!("{l}\n")).collect();
     std::fs::write(cwd.path().join("through_40.tsv"), through_40).unwrap();
     let data = ["--data", "daily_cases=through_40.tsv", "--data", "weekly_cases=weekly_cases.tsv"];
-    let base = ["predict", "model.camdl", "--params", "point.toml", "--n-draws", "2", "--holdout-after", "24"];
-    ok(&predict_in(cwd.path(), &root, &[&base[..], &data, &["--particles", "20", "--label", "both"]].concat()), "predict");
+    let point = ["predict", "model.camdl", "--params", "point.toml", "--n-draws", "2"];
+    let base = [&point[..], &["--holdout-after", "24"]].concat();
+    ok(&predict_in(cwd.path(), &root, &[&point[..], &data, &["--particles", "20", "--label", "both"]].concat()), "predict");
     ok(&score_in(cwd.path(), &root, &[&["@both"][..], &data].concat()), "score");
     let num = |r: &BTreeMap<String, String>, c: &str| -> f64 { r[c].parse().unwrap_or_else(|_| panic!("{c}: {r:?}")) };
 
@@ -1119,7 +1144,7 @@ fn every_predicted_row_records_its_origin_and_its_lead() {
         }
     }
     assert!(seen.contains(&("none".to_string(), "future".to_string())), "a free-forward row past the data: {seen:?}");
-    assert!(seen.contains(&("filter".to_string(), "trained".to_string())), "{seen:?}");
+    assert!(seen.contains(&("filter".to_string(), "unknown".to_string())), "{seen:?}");
 
     let score = the_score(&root);
     let rows = tsv_rows(&read(&score, "scored_rows.tsv"));

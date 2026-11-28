@@ -2230,7 +2230,9 @@ impl Reposed {
 /// through `--holdout-after` binds the outcome file `outcomes` gives for a
 /// stream source in place of its stored data, which holds no row after the
 /// declaration and so cannot be cut by it; the conditioned lines it yields
-/// must be the stored ones, which the prediction's run id then checks.
+/// must be the stored ones, which the prediction's run id then checks. The
+/// file only poses the cut: the rows the prediction reads are the stored
+/// ones, and its rows after the cut reach the computation only as outcomes.
 pub(crate) fn repose(
     out: &crate::out::Out,
     store: &store::Store,
@@ -2827,10 +2829,10 @@ fn winner_point(
 /// `binding` is `camdl score`'s: the outcomes of the rows the prediction
 /// predicts. Bound, they change no weight and draw no random number, so the
 /// files written are the prediction's own; the rows they score come back in
-/// [`PredictOutcome::scored`]. A one-step pass then continues through the
-/// rows after the conditioning ones, predicting and assimilating each
-/// (chain-binomial only), and its bands for those rows are returned there and
-/// written to no file.
+/// [`PredictOutcome::scored`]. Every engine reads the prediction's own rows:
+/// an outcome is only evaluated, as a held-out cell of a target row or
+/// against a free-forward or forecast row, and an outcome row after the rows
+/// a one-step prediction predicts is refused.
 ///
 /// `restored` is the supplied rows of a stored prediction posed again from
 /// its identity; `None` binds the rows `args.data` and
@@ -3247,6 +3249,24 @@ fn run_predict(
     // their values, with how many are conditioning rows. A prediction given
     // no rows reads each stream's training rows.
     let split = if supplied.is_empty() { None } else { Some(supplied.split(&fit_rows)?) };
+    // Under a score, the outcomes it evaluates: each outcome file's rows,
+    // which begin with the prediction's conditioning rows, row by row. No
+    // engine assimilates them; the one-step filter and the free-forward rows
+    // evaluate the target rows' outcomes.
+    let evaluation = match binding {
+        Some(b) => {
+            let conditioning = match &split {
+                Some(s) => s.conditioning.clone(),
+                None => crate::fit::conditioning_rows::ConditioningRows::new(
+                    &training_rows.partition,
+                    &training_rows.rows,
+                    training_rows.rows.clone(),
+                )?,
+            };
+            Some(crate::fit::conditioning_rows::EvaluationOutcomes::new(&conditioning, b.rows.clone())?)
+        }
+        None => None,
+    };
     let prediction_rows: BTreeMap<String, (Vec<crate::fit::observed_rows::ObservedRow>, usize)> = training_rows
         .rows
         .iter()
@@ -3660,10 +3680,7 @@ fn run_predict(
                         // A target row's outcome is the outcome row at its
                         // position, evaluated at the row's own design.
                         let outcome_at = |ti: usize| -> Option<f64> {
-                            match b.rows.get(&o.name)?.get(ti)?.cell {
-                                Some(sim::inference::ObsCell::Scalar(y)) => Some(y),
-                                _ => None,
-                            }
+                            evaluation.as_ref()?.outcomes(&o.name).get(ti)?.value
                         };
                         let mut cells: Vec<Option<(f64, Vec<(String, f64)>)>> = (0..ff_emit_times[si].len())
                             .map(|ti| match (ti < n_obs, leaf) {
@@ -4158,7 +4175,8 @@ fn run_predict(
             args.posterior.by_chain,
             &training_rows,
             &prediction_rows,
-            binding,
+            evaluation.as_ref(),
+            matches!(source, PredictSource::FixedPoint(_)),
         )?),
         None => None,
     };
@@ -5536,7 +5554,8 @@ fn one_step_bands(
     by_chain: bool,
     training_rows: &TrainingRows,
     prediction_rows: &BTreeMap<String, (Vec<crate::fit::observed_rows::ObservedRow>, usize)>,
-    binding: Option<&crate::fit::scoring::OutcomeBinding>,
+    evaluation: Option<&crate::fit::conditioning_rows::EvaluationOutcomes>,
+    fixed_point: bool,
 ) -> Result<OneStepBands, String> {
     use sim::inference::{
         bootstrap_filter, multi_stream_obs::StreamProjection,
@@ -5569,41 +5588,29 @@ fn one_step_bands(
     // into the obs model's `stream_names()`) maps back to its IR leaf here.
     let mut bound_leaves: Vec<&ir::observation::ObservationModel> = Vec::new();
     let mut obs_streams: Vec<ObsStream> = Vec::new();
-    // Per leaf, how many of its rows the prediction conditions on, and how
-    // many it predicts: its conditioning rows, then the target rows supplied
-    // after them. Every row it predicts is written as a band; rows a score
-    // binds past them are predicted by the score's pass alone.
+    // Per leaf, how many of its rows the prediction conditions on: its
+    // conditioning rows come first, then the target rows supplied after
+    // them. Every row it predicts is written as a band. The filter is
+    // handed the conditioning rows to assimilate and the target rows as rows
+    // it only predicts, under a score as under `camdl predict`.
     let mut n_conditioning: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
-    let mut n_predicted: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for obs_model in &model.observations {
         if !selection.includes(&obs_model.name) {
             continue; // not eligible: skipped or failed, and named by the caller (D76)
         }
-        let mut data_path = bound_path(effective, obs_model)?;
+        let data_path = bound_path(effective, obs_model)?;
         let (mut rows, n_cond) = prediction_rows
             .get(&obs_model.name)
             .cloned()
             .ok_or_else(|| format!("internal error: no rows of the bound stream '{}'", obs_model.name))?;
         let n_rows = rows.len();
         n_conditioning.insert(obs_model.name.clone(), n_cond);
-        n_predicted.insert(obs_model.name.clone(), n_rows);
-        if let Some((all, file)) = binding.and_then(|b| Some((b.rows.get(&obs_model.name)?, b.files.get(&obs_model.source)?))) {
-            // The outcome file's first rows are the conditioning rows, by
-            // row digest.
-            if all.len() < n_cond
-                || crate::fit::training_partition::row_digest(&all[..n_cond])?
-                    != crate::fit::training_partition::row_digest(&rows[..n_cond])?
-            {
-                return Err(format!(
-                    "the outcome rows of '{}' do not begin with the {n_cond} rows the prediction conditions on; \
-                     score with the rows the prediction was given, extended by the rows after them",
-                    obs_model.name
-                ));
-            }
+        if let Some(e) = evaluation {
+            let outcomes = e.outcomes(&obs_model.name);
             // A target row's outcome is bound as a held-out cell: the
             // filter's scoring likelihood evaluates it and nothing the
             // filter does reads it, so the predictions do not change.
-            for (target, outcome) in rows[n_cond..].iter_mut().zip(&all[n_cond..]) {
+            for (target, outcome) in rows[n_cond..].iter_mut().zip(outcomes.get(n_cond..).unwrap_or(&[])) {
                 if target.measures != outcome.measures {
                     return Err(format!(
                         "row {} of the outcome rows of '{}' measures {:?}, and the prediction predicted {:?} there",
@@ -5613,13 +5620,18 @@ fn one_step_bands(
                         target.measures
                     ));
                 }
-                if let Some(sim::inference::ObsCell::Scalar(v)) = outcome.cell {
+                if let Some(v) = outcome.value {
                     target.cell = Some(sim::inference::ObsCell::HeldOut(v));
                 }
             }
-            if all.len() > n_rows {
-                rows.extend_from_slice(&all[n_rows..]);
-                data_path = file;
+            if let Some(after) = outcomes.get(n_rows) {
+                return Err(held_out_one_step_refusal(
+                    &obs_model.name,
+                    &obs_model.source,
+                    rows.last().map(|r| r.measures.end()),
+                    after.measures.end(),
+                    fixed_point,
+                ));
             }
         }
         let projection = StreamProjection::from_ir(&obs_model.projection, &compiled, &obs_model.name)?;
@@ -5749,31 +5761,11 @@ fn one_step_bands(
         })
         .collect();
 
-    // The latest end among the rows the prediction predicts: a score's pass
-    // reads every row up to it exactly as the prediction did, and goes on
-    // past it.
-    let conditioning_end = obs_streams
-        .iter()
-        .flat_map(|s| s.rows[..n_predicted[&s.name]].iter().map(|r| r.measures.end()))
-        .fold(f64::NEG_INFINITY, f64::max);
-    if let Some(s) = obs_streams.iter().find(|s| {
-        s.rows[n_predicted[&s.name]..].iter().any(|r| r.measures.end() <= conditioning_end + crate::OBS_SNAP_EPS)
-    }) {
-        // A stored fit and `--holdout-after` cut a stream by a row's end, and
-        // the loader refuses rows out of time order, so this is not reached
-        // from a file.
-        return Err(format!(
-            "internal error: a row of '{}' after the ones the prediction conditions on ends at or before \
-             t = {conditioning_end}, the end of the last conditioning row: the one-step pass would assimilate \
-             it before rows the prediction predicted, and so change their bands",
-            s.name
-        ));
-    }
     // Each draw's record, kept for a score.
     let mut records: Vec<Option<DrawRecord>> = (0..param_sets.len()).map(|_| None).collect();
     let pool = pool_one_step_draws(&param_sets, &chain_of_draw, base_seed, |d, params, seed| {
         let result = bootstrap_filter(&process, &obs_model, params, &smc_config, seed);
-        if binding.is_none() {
+        if evaluation.is_none() {
             return result;
         }
         // The pool reads the same record, so the record is copied rather
@@ -5863,11 +5855,6 @@ fn one_step_bands(
                          where none of its {} rows ends, so the row's role cannot be read; \
                          please report this with the stream name and the time",
                         stream_names[si], row_ends[stream_names[si].as_str()].len()))?;
-                // A row past the ones the prediction predicts is predicted
-                // only by a score's pass, whose bands are the score's.
-                if position >= n_predicted[stream_names[si].as_str()] {
-                    continue;
-                }
                 let quantiles = band(&cell)
                     .map_err(|e| format!("stream '{source}' (one_step) at t={t}: {e}"))?;
                 let role = training_rows.role(&stream_names[si], position);
@@ -5922,11 +5909,36 @@ fn one_step_bands(
         });
     }
 
-    let scored = match binding {
+    let scored = match evaluation {
         Some(_) => one_step_scored(&obs_streams, &leaf_of_name, &stream_names, &obs_times, &from_stop, &records, training_rows)?,
         None => crate::fit::scoring::Scored::default(),
     };
     Ok(OneStepBands { streams, n_pooled, n_pooled_by_chain, filtered, scored })
+}
+
+/// The refusal of an outcome row of `leaf` (of stream source `source`) that
+/// ends at `after`, past the last row a one-step prediction predicts (ending
+/// at `last`). A one-step prediction of a row conditions on every row before
+/// it, and a score gives the filter no row to assimilate, so the prediction
+/// of that row is not the stored prediction's to score.
+fn held_out_one_step_refusal(leaf: &str, source: &str, last: Option<f64>, after: f64, fixed_point: bool) -> String {
+    use crate::quantile::fmt_time;
+    let held = match last {
+        Some(t) => format!("the outcome rows of '{leaf}' go on past the last row the prediction predicts one step ahead (ending at t = {}) to a row ending at t = {}", fmt_time(t), fmt_time(after)),
+        None => format!("the outcome rows of '{leaf}' hold a row ending at t = {}, and the prediction predicts none of '{leaf}' one step ahead", fmt_time(after)),
+    };
+    match fixed_point {
+        false => format!(
+            "{held}. A one-step prediction of a row conditions on the rows before it, and a score assimilates no \
+             row, so the prediction scored must hold the row: predict it first, `camdl predict RUN --condition \
+             filter --data {source}=FILE`, and score that prediction."
+        ),
+        true => format!(
+            "{held}, which lie past the rows the point was fitted to. One-step predictions past the training rows \
+             need a stored fit, whose predictions take the rows after its training rows with `--data`; at a fixed \
+             point, score the free-forward or forecast prediction of those rows."
+        ),
+    }
 }
 
 /// Every row the one-step pass predicted whose value is observed, as a scored

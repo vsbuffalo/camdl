@@ -1093,3 +1093,113 @@ fn a_trailing_na_row_moves_a_forecasts_origin_and_not_its_conditioning_end() {
         assert_eq!(from.lead(t.measures.end()), t.lead, "the plan's lead is the record's");
     }
 }
+
+/// The comparison behind the evaluate-only tests: the daily rows of `s`,
+/// whose last ends at the last stop, filtered with the last daily row in
+/// three forms from one seed: assimilated (a value the filter weights with),
+/// held out (a value it only evaluates), and a hole (no value, as `camdl
+/// predict` gives a target row). The held-out and the hole filters must be
+/// identical in every likelihood increment, effective sample size, log
+/// weight, death mask and recorded sample, so binding an outcome changes no
+/// prediction; all three agree before the last stop; and at the last stop the
+/// held-out value's log density at each particle is the assimilated value's,
+/// with the same particles dead. Returns how many particles are dead at the
+/// last stop, and the row's log score by the assimilating and by the
+/// evaluating path.
+fn evaluated_against_assimilated(s: &Setup, seed: u64) -> (usize, f64, f64) {
+    use sim::inference::ObsCell;
+    let daily = s.streams.iter().position(|x| x.name == "daily_cases").unwrap();
+    let last = s.streams[daily].cells.len() - 1;
+    let Some(ObsCell::Scalar(y)) = s.streams[daily].cells[last] else { panic!("the last daily row carries a value") };
+    let run = |cell: Option<ObsCell>| {
+        let mut specs = crate::fit::runner::stream_specs_from_obs_streams(&s.streams);
+        specs[daily].observations[last] = cell;
+        let (bound, _) = BoundObs::bind(0.0, specs).unwrap();
+        let obs = MultiStreamObsModel::new(bound, s.compiled.clone()).unwrap();
+        let process = ChainBinomialProcess::new(s.compiled.clone());
+        let smc = SMCConfig {
+            n_particles: 200, dt: 1.0, t_start: 0.0, skip_first_obs_from_loglik: false,
+            record_ancestry: false, path_recording: Default::default(), record_prequential: true,
+            record_predictions: false, record_stream_means: false,
+            max_substeps: sim::inference::degeneracy::ITER_BUDGET,
+            binomial: sim::rng::BinomialAlgorithm::Btpe,
+        };
+        bootstrap_filter(&process, &obs, &s.params(), &smc, seed).unwrap()
+    };
+    let assimilated = run(Some(ObsCell::Scalar(y)));
+    let held_out = run(Some(ObsCell::HeldOut(y)));
+    let hole = run(None);
+    let (pa, ph, pn) = (
+        assimilated.prequential.as_ref().unwrap(),
+        held_out.prequential.as_ref().unwrap(),
+        hole.prequential.as_ref().unwrap(),
+    );
+    let end = s.streams[daily].rows[last].measures.end();
+    let stop = pa.obs_times.iter().position(|t| (t - end).abs() < 1e-9).unwrap();
+    assert_eq!(stop, pa.obs_times.len() - 1, "the last daily row ends at the last stop");
+
+    // Compared bit for bit: a stream with no row at a stop records NaN there.
+    let bits1 = |v: &[f64]| -> Vec<u64> { v.iter().map(|x| x.to_bits()).collect() };
+    let bits2 = |v: &[Vec<f64>]| -> Vec<Vec<u64>> { v.iter().map(|x| bits1(x)).collect() };
+    let bits3 = |v: &[Vec<Vec<f64>>]| -> Vec<Vec<Vec<u64>>> { v.iter().map(|x| bits2(x)).collect() };
+    // With and without the outcome, the filter is the same filter.
+    assert_eq!(bits1(&held_out.ll_increments), bits1(&hole.ll_increments), "the likelihood increments");
+    assert_eq!(bits1(&held_out.ess_trace), bits1(&hole.ess_trace), "the effective sample sizes");
+    assert_eq!(bits2(&ph.log_liks), bits2(&pn.log_liks), "the log weights");
+    assert_eq!(ph.dead, pn.dead, "the death masks");
+    assert_eq!(bits3(&ph.per_stream_samples), bits3(&pn.per_stream_samples), "the recorded samples");
+    // Before the last stop, assimilating it changes nothing either.
+    assert_eq!(bits1(&assimilated.ll_increments[..stop]), bits1(&hole.ll_increments[..stop]));
+    assert_eq!(bits3(&pa.per_stream_samples), bits3(&pn.per_stream_samples), "every sample is drawn before its stop's assimilation");
+    assert_eq!(pa.dead, pn.dead, "a particle dies in propagation, before any assimilation");
+
+    // At the last stop: the same density at every particle, the same dead.
+    let held = &ph.per_stream_held_out_log_liks[stop][daily];
+    assert_eq!(bits1(held), bits1(&pa.per_stream_log_liks[stop][daily]), "the evaluated density is the assimilated one");
+    let (dead_a, dead_h) = (&pa.dead[stop], &ph.dead[stop]);
+    let mixture = |ll: &[f64], dead: &[bool]| -> f64 {
+        let live: Vec<f64> = ll.iter().zip(dead).filter(|(_, d)| !**d).map(|(l, _)| *l).collect();
+        let m = live.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        m + (live.iter().map(|l| (l - m).exp()).sum::<f64>() / live.len() as f64).ln()
+    };
+    let by_assimilating = mixture(&pa.per_stream_log_liks[stop][daily], dead_a);
+    let by_evaluating = mixture(held, dead_h);
+    (dead_a.iter().filter(|d| **d).count(), by_assimilating, by_evaluating)
+}
+
+/// A one-step score evaluates a target row's outcome and assimilates none
+/// (the prediction-requests proposal, "How an outcome is evaluated"): with
+/// daily rows to day 24 and weekly rows to day 21, the evaluating and the
+/// assimilating path give the last row one log score
+/// ([`evaluated_against_assimilated`]).
+#[test]
+fn an_evaluated_outcome_changes_nothing_the_filter_does_and_scores_as_an_assimilated_one() {
+    let (_, by_assimilating, by_evaluating) = evaluated_against_assimilated(&fixture_setup(24, "evaluate_only"), 29);
+    assert!(by_assimilating.is_finite());
+    assert_eq!(by_assimilating, by_evaluating, "the row's one-step log score");
+}
+
+/// The same where particles are dead at the last stop. The recovery rate
+/// cannot be evaluated while R holds exactly k, so a particle whose step
+/// starts there dies, under the plain Poisson likelihood of the daily cases;
+/// k is the first count from 12 at which some particle is dead at the stop
+/// of day 24, the last daily row, so the two paths read one death mask with
+/// a death in it, and give the row one score.
+#[test]
+fn an_evaluated_outcome_scores_as_an_assimilated_one_where_particles_are_dead() {
+    let (daily, weekly) = daily_through(24);
+    let found = (12..=400).step_by(2).find_map(|k| {
+        let source = fixture_source().replace(
+            "recovery  : I --> R  @ gamma * I",
+            &format!("recovery  : I --> R  @ gamma * I * (R - {k} 'count) / (R - {k} 'count)"),
+        );
+        assert!(source.contains("'count) / (R - "), "the fixture model moved");
+        let model = with_truth(compile(&source, &format!("evaluate_only_dying_{k}")));
+        let s = setup(model, &daily, &weekly, &format!("evaluate_only_dying_{k}")).unwrap();
+        let (dead, a, e) = evaluated_against_assimilated(&s, 29);
+        (dead > 0).then_some((k, dead, a, e))
+    });
+    let (k, dead, by_assimilating, by_evaluating) = found.expect("some k leaves a particle dead at day 24's stop");
+    assert!(by_assimilating.is_finite(), "k = {k}, {dead} dead: {by_assimilating}");
+    assert_eq!(by_assimilating, by_evaluating, "k = {k}, {dead} particle(s) dead: the row's one-step log score");
+}

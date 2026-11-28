@@ -111,11 +111,13 @@ impl JointKind {
 #[derive(Debug, Clone, Default)]
 pub(crate) struct OutcomeBinding {
     /// Per leaf stream: every row of its outcome file, in file order. The
-    /// first `conditioning[leaf]` are the rows the prediction conditioned on,
-    /// equal to them by row digest.
+    /// first `conditioning[leaf]` are the stream's stored training rows (a
+    /// fixed point's rows through `--holdout-after`), equal to them by row
+    /// digest. An engine reads these rows only to evaluate an outcome: the
+    /// rows a filter assimilates are the prediction's own.
     pub rows: BTreeMap<String, Vec<ObservedRow>>,
     pub conditioning: BTreeMap<String, usize>,
-    /// Per stream source: the outcome file, which the one-step pass binds.
+    /// Per stream source: the outcome file bound for it.
     pub files: BTreeMap<String, String>,
 }
 

@@ -563,8 +563,10 @@ newest row with a value the filter had assimilated before predicting it),
 per target, with its `origin`, `periods_ahead` and `lead`),
 `summary_targets.tsv` (one row per stream, role and lead), `joint_targets.tsv`
 and `joint_summary_targets.tsv`. Both write `score.json`. A one-step score
-continues the filter through the held-out rows, predicting each from the rows
-before it. The files and the rules are in the run specification, §2.2.4.
+evaluates the rows its prediction holds: held-out rows are predicted one step
+ahead by `camdl predict RUN --condition filter --data STREAM=FILE`, and an
+outcome row after the rows a one-step prediction holds is refused. The files and
+the rules are in the run specification, §2.2.4.
 
 ### Sweeps and scenario grids: `simulate --sweep`
 

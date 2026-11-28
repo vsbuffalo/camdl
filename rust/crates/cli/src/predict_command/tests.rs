@@ -1004,7 +1004,10 @@ fn an_optimizer_run_is_predicted_at_its_winner_with_verified_conditioning() {
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("--n-draws 2") && err.contains("optimizer fit"), "{err}");
 
-    let out = run(&["predict", "@scout", "--condition", "filter", "--particles", "20", "--label", "point"]);
+    let out = run(&[
+        "predict", "@scout", "--condition", "filter", "--particles", "20", "--data", "daily_cases=daily_cases.tsv",
+        "--data", "weekly_cases=weekly_cases.tsv", "--data", "survey=survey.tsv", "--label", "point",
+    ]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let (folder, _) = predictions(&root).into_iter().next().expect("a prediction");
     let band = tsv_rows(&std::fs::read_to_string(folder.join("predictive/daily_cases.tsv")).unwrap());

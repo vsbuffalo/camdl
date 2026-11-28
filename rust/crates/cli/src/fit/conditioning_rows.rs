@@ -675,7 +675,6 @@ fn split_readings(
     })
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "`camdl predict --data` and `camdl score` do not bind rows through it yet"))]
 impl EvaluationOutcomes {
     /// The outcome rows `given`, per stream, of a prediction that conditioned
     /// on `conditioning`. Every stream of `given` must be one `conditioning`

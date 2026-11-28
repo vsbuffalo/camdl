@@ -1557,18 +1557,22 @@ score.
 ```bash
 camdl predict @sir --horizon "8 weeks" --label sir_fc
 camdl score @sir_fc --data cases=london.tsv
-camdl predict measles.camdl --params he2010.toml --data cases=london.tsv \
-    --condition filter --holdout-after 1960-12-31 --label he
-camdl score @he --data cases=london.tsv
+camdl predict @sir --condition filter --data cases=london.tsv --label sir_os
+camdl score @sir_os --data cases=london.tsv
 ```
 
 The positional argument is the prediction's handle (`@label`, a run-id prefix or
 its folder). `--data STREAM=FILE` gives one outcome file per stream source: for
 a stored fit, the file the fit was given, held-out rows included; for a fixed
-point, the file the prediction was given, extended past `--holdout-after`.
-`--data-held-out STREAM=FILE` gives instead a file of a stream's held-out rows
-alone, with the columns of its data file: every row must end after the last row
-the prediction conditioned on for that stream, which `score` reads from the
+point, the file the prediction was given, extended past `--holdout-after`. A
+one-step prediction is scored on the rows it holds: an outcome row after them is
+refused, since predicting it one step ahead conditions on the rows before it,
+and a score assimilates no row. A held-out one-step score is of a prediction
+made with those rows, `camdl predict RUN --condition filter --data
+STREAM=FILE`;
+a fixed point cannot hold them. `--data-held-out STREAM=FILE` gives instead a
+file of a stream's held-out rows alone, with the columns of its data file: every
+row must end after the stream's training rows, which `score` reads from the
 store, or the file is refused, naming the first row that does not. The rows are
 read as the whole file they complete (the stored conditioning rows, then these),
 so one outcome stated by `--data` or by `--data-held-out` is one score; a stream
