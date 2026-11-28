@@ -1,19 +1,21 @@
-//! Fit.toml schema types.
+//! The `fit.toml` schema: its types, its parse, and the checks a file must
+//! pass before anything runs it. The keys are specified in
+//! `docs/camdl-run-spec.md` §6.
 //!
-//! A `fit.toml` is one (problem, method) pair. The *problem* — model, data,
-//! the estimate/fixed partition, scenario, simulator settings — is the half
-//! every command that takes `--fit` reads. The *method* — one algorithm with
-//! its knobs and a chain-starts rule under `[method]` — is the half only
-//! `fit run` reads. The file is parsed flat (serde's `flatten` is incompatible
-//! with `deny_unknown_fields`), then split into [`Problem`] and [`Inference`];
-//! [`Problem::load`] is the entry point for every non-fit reader and discards
-//! the inference half, so a file with no `[method]` is a complete problem for
-//! them and `fit run` refuses it by name.
+//! A `fit.toml` is one (problem, method) pair. The *problem* (model, data,
+//! the estimate/fixed partition, scenario, simulator settings) is the half
+//! every command that takes `--fit` reads. The *method* (one algorithm with
+//! its settings and a chain-starts rule under `[method]`) is the half only
+//! `fit run` reads. The file is parsed flat, because serde's `flatten` is
+//! incompatible with `deny_unknown_fields`, then split into [`Problem`] and
+//! [`Inference`]. [`Problem::load`] is the entry point for every non-fit
+//! reader and discards the inference half, so a file with no `[method]` is a
+//! complete problem for them, and `fit run` refuses it by name.
 //!
-//! The store factors a fit the same way — the fit level hashes the problem
-//! alone, the method level hashes `[method]` — so a second way of fitting one
+//! The store factors a fit the same way: the fit level holds the problem
+//! alone (`fit_store::FitProblemIdentity`) and the method level holds
+//! `[method]` (`fit_store::MethodIdentity`). A second way of fitting one
 //! problem is a second file, and the two land under one fit-level digest.
-//! Proposal: `docs/dev/proposals/2026-09-08-workflow-first-fit-config.md`.
 
 use indexmap::IndexMap;
 use serde::{Deserialize, Serialize};
@@ -26,14 +28,14 @@ pub use super::starts::{ChainStarts, Point, Spread};
 
 /// The file as written: every top-level key, parsed flat.
 ///
-/// `deny_unknown_fields` (gh#173): a misplaced or typo'd top-level key is a
-/// hard error, not a silent drop. The honored `dt` lives under `[config]`; a
-/// top-level `dt` used to be silently ignored (dt=1/2/5 gave byte-identical
-/// fits — a wasted timing experiment). The same strictness is applied to the
-/// nested config structs below, except `FixedParams`, whose `#[serde(flatten)]`
-/// for arbitrary `param = value` entries is incompatible with — and the very
-/// opposite of — `deny_unknown_fields`. This is also why the split into
-/// [`Problem`] / [`Inference`] happens after the parse rather than through
+/// `deny_unknown_fields` makes a misplaced or misspelled top-level key a load
+/// error. A key the parse dropped would leave the fit running at that
+/// setting's default while the file appears to set it: a top-level `dt`, for
+/// one, would be ignored, since the step is read from `[config] dt`. The
+/// nested config structs below carry the same attribute, except
+/// `FixedParams`, whose `#[serde(flatten)]` map of arbitrary `param = value`
+/// entries cannot have it. That incompatibility is also why the split into
+/// [`Problem`] / [`Inference`] happens after the parse and not through
 /// `flatten` on two nested structs.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
@@ -71,9 +73,10 @@ struct FitConfigWire {
 
 /// The inference problem: what is estimated, from what, on which model.
 ///
-/// Every command that accepts `--fit` takes `&Problem` and nothing more. It
-/// is what the fit level of the store hashes (`fit::cas::fit_level_hash`), so
-/// two files that differ only in `[method]` share a fit-level digest.
+/// Every command that accepts `--fit` takes `&Problem` and nothing more. The
+/// fit level of the store is resolved from it alone
+/// (`fit_store::resolve_problem` builds `FitProblemIdentity`), so two files
+/// that differ only in `[method]` share a fit-level digest.
 #[derive(Debug, Clone, Serialize)]
 pub struct Problem {
     pub model: ModelRef,
@@ -84,28 +87,21 @@ pub struct Problem {
     /// from `[synthetic]`.
     pub data: Option<DataSpec>,
 
-    /// Synthetic-data source — generates N datasets from known truth and
-    /// fits each one (simulation-based calibration). See proposal
-    /// docs/dev/proposals/2026-04-17-synthetic-fit-replicates.md §"Config
-    /// shape".
+    /// Synthetic-data source: generates N datasets from known truth and
+    /// fits each one (simulation-based calibration).
     pub synthetic: Option<SyntheticSpec>,
 
     /// Simplex constraints between estimated parameters. Each group's
     /// members must appear in `[estimate]`, be non-negative, and form
-    /// a probability simplex (sum = 1). This is a *parameter-space
-    /// property*, not an algorithm knob — algorithms read it.
+    /// a probability simplex (sum = 1). It is a property of the parameter
+    /// space, which the algorithms read, and not a setting of one algorithm.
     ///
-    /// IF2 perturbs members jointly via barycentric (log-ratio + softmax)
-    /// transform; a member's `[method.perturbation]` SD is on the log-ratio
-    /// scale. PGAS / PMMH / PFilter currently treat members as
-    /// independent and rely on the model to enforce sum = 1 indirectly
-    /// — `validate()` warns when a non-IF2 method runs against a fit
-    /// that declares simplex groups.
-    ///
-    /// Forward-compat note: the natural prior on a simplex is Dirichlet,
-    /// which lives at the *group* level (one prior over k correlated
-    /// quantities). The schema accommodates a future `prior` field on
-    /// `SimplexGroup` without breaking changes.
+    /// IF2 perturbs the members jointly through a barycentric (log-ratio and
+    /// softmax) transform, and a member's `[method.perturbation]` SD is on
+    /// the log-ratio scale. The other methods treat the members as
+    /// independent and rely on the model to enforce sum = 1 indirectly;
+    /// [`FitConfig::validate`] warns when a non-IF2 method runs a fit that
+    /// declares simplex groups.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub simplex_groups: Vec<SimplexGroup>,
 
@@ -121,53 +117,53 @@ pub struct Problem {
     /// estimate ∪ fixed must cover all model parameters.
     pub fixed: FixedParams,
 
-    /// Time step and observation alignment. Default dt=1.0.
+    /// Fit-wide simulator settings: the step `dt` and the evaluator policies.
     pub config: FitBackendConfig,
 
     /// `[simulate]`: run-time choices about the simulated window that the
     /// config makes for the model. `from` overrides the model's
     /// `simulate { from }` (and is itself overridden by `simulate --from`).
-    /// Not in the fit's hashed config blob: the resolved start enters the fit
-    /// through the model digest, so two spellings of one start are one fit
-    /// (`fit::cas::FIT_PROVENANCE_KEYS`).
+    /// The fit level does not hold this field: the start it resolves to is
+    /// written into the compiled model the fit level holds, so two spellings
+    /// of one start are one fit.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub simulate: Option<SimulateSpec>,
 
-    /// Named scenario from the model. Applies scenario's enable/disable lists
-    /// and param overrides before inference. Mutually exclusive with
-    /// `enable`/`disable`. Per spec §14.4, toggleable interventions default
-    /// OFF; events always fire unless explicitly disabled.
+    /// Named scenario from the model. Applies the scenario's enable/disable
+    /// lists and parameter overrides before inference. Mutually exclusive
+    /// with `enable`/`disable`. Toggleable interventions are off unless a
+    /// run enables them; events fire unless explicitly disabled.
     pub scenario: Option<String>,
-    /// Ad-hoc enable list (intervention names or family base_names).
-    /// Wildcard `"*"` enables every toggleable intervention.
+    /// Ad-hoc enable list (intervention names or family base names).
+    /// The wildcard `"*"` enables every toggleable intervention.
     pub enable: Vec<String>,
-    /// Ad-hoc disable list. Explicit disable wins over always_active —
-    /// the only way to silence an event during inference.
+    /// Ad-hoc disable list. An explicit disable takes precedence over
+    /// `always_active`, which makes it the way to silence an event during
+    /// inference.
     pub disable: Vec<String>,
 
-    /// IC-free inference: condition the likelihood on the first
-    /// observation rather than an initial-state commitment. Absent or
-    /// false means standard inference over `y_{1:T}` with a committed
-    /// initial state. True means the PF / IF2 / PGAS weight-and-resample
-    /// at y₁ (pinning the initial state) but accumulate log-likelihood
-    /// only from y₂ onward. Conditions the estimand; validated per method.
-    ///
-    /// See docs/dev/proposals/archive/pre-alpha/2026-04-18-ic-free-inference.md.
+    /// IC-free inference: condition the likelihood on the first observation
+    /// instead of an initial-state commitment. Absent or false is standard
+    /// inference over `y_{1:T}` with a committed initial state. True makes
+    /// the filter weight and resample at y₁, which conditions the initial
+    /// state on it, and accumulate the log-likelihood only from y₂ onward.
+    /// It changes the estimand, so [`FitConfig::validate`] admits it only
+    /// under the methods that implement it (`methods::validate_ic_free`).
+    /// Read through [`Problem::likelihood_objective`].
     pub ic_free: Option<bool>,
 
-    /// Optional lineage metadata for the reader (not used by the runner).
-    /// Not identity: normalized out of the fit level and the config lookup
-    /// (`fit::cas::FIT_PROVENANCE_KEYS`, gh#583 item F).
+    /// Optional lineage metadata for the reader, not read by the runner.
+    /// `fit_store::resolve_problem` drops it, so it is not part of the fit
+    /// level.
     pub provenance: Option<FitProvenance>,
 
-    /// Runtime-only: the path to the model **already compiled to IR**
-    /// (`.ir.json`). `cmd_fit_run_v2` compiles `model.camdl` → IR exactly
-    /// once up front and records the temp path here; every per-cell
-    /// `FitRunConfig::build` then loads this pre-compiled IR instead of
-    /// re-invoking camdlc per (cell × sweep point). Read through
-    /// [`Problem::compiled_model`]. Never serialized — `model.camdl` remains
-    /// the sole identity-bearing source path (the fit content hash hashes its
-    /// bytes).
+    /// Runtime-only: the path to the model already compiled to IR
+    /// (`.ir.json`). `fit run` (`fit/run_config.rs`) compiles `model.camdl`
+    /// once and records the path here, so each per-cell and per-sweep-point
+    /// `FitRunConfig::build` loads this IR and does not invoke `camdlc`
+    /// again. Read through [`Problem::compiled_model`]. Never serialized:
+    /// the fit level holds the compiled model itself
+    /// (`FitProblemIdentity::model`), not this path.
     #[serde(skip)]
     pub compiled_ir: Option<String>,
 
@@ -189,11 +185,11 @@ pub struct Inference {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub method: Option<Method>,
 
-    /// Fit RNG seeds. A list (`[42]` for a single fit, `[101, 102, 103]`
-    /// for start-sensitivity sweeps). When absent, the top-level
-    /// `--seed` CLI flag (or its default) is used as the single seed.
-    /// Duplicates are rejected at validation time — each seed must be
-    /// unique to avoid provenance-hash collisions.
+    /// Fit RNG seeds, one fit per seed (`[42]` for a single fit,
+    /// `[101, 102, 103]` for a start-sensitivity sweep). When absent, the
+    /// `--seed` CLI flag (or its default) is the single seed. Duplicates are
+    /// refused by [`Inference::validate`]: two fits with one seed would
+    /// collide on their provenance hash.
     pub fit_seeds: Option<Vec<u64>>,
 }
 
@@ -223,8 +219,7 @@ impl FitConfigWire {
 }
 
 impl FitConfig {
-    /// The file's flat shape, for the whole-document serializations
-    /// (`config_identity_hash`).
+    /// The file's flat shape, which `FitConfig`'s `Serialize` writes.
     fn to_wire(&self) -> FitConfigWire {
         let Problem {
             model, data, synthetic, simplex_groups, store, estimate, fixed, config,
@@ -283,25 +278,25 @@ pub struct ModelRef {
 pub struct FitBackendConfig {
     #[serde(default = "default_dt")]
     pub dt: f64,
-    /// gh#audit-C6 / S1. Treat a numerical collapse in a rate expression
-    /// (div-by-zero, `Pow`→NaN/Inf, `Sqrt` of a negative, any unary→NaN) as
-    /// `0.0` instead of a hard error. Genuinely semantic — it changes the
-    /// trajectory — so it lives in the keyed `[config]` rather than as an
-    /// ephemeral CLI flag (which would bypass the fit-identity hash). Rarely
-    /// needed for fits (the particle filter kills NaN-rate particles via
-    /// per-particle recovery); kept for forward-sim parity and testing.
-    /// `skip_serializing_if` keeps the common `false` out of the identity hash,
-    /// so existing fits don't re-key.
+    /// Treat a numerical collapse in a rate expression (division by zero,
+    /// `Pow` giving NaN or ∞, `Sqrt` of a negative, any unary operation
+    /// giving NaN) as `0.0` instead of an error. It changes the trajectory,
+    /// so it is a key of `[config]`, which the fit level holds
+    /// (`fit_store::FitSettings`), and not an unkeyed CLI flag. Rarely
+    /// needed for fits, since the particle filter drops a particle whose
+    /// rate collapses and carries on with the rest; kept for forward-sim
+    /// parity and testing. `skip_serializing_if` leaves the default `false`
+    /// out of a serialized config.
     #[serde(default, skip_serializing_if = "is_false")]
     pub allow_degenerate_rates: bool,
     /// Let the fit evaluate a forcing outside the range it is defined on (a
     /// data table past its data, a `bspline` past its window), holding its
     /// end value, with one warning per forcing; without it such a fit is
-    /// refused (`docs/engineering/forecasting.md` §1.7). Keyed: a fit
-    /// made under it and one refused without it are different computations,
-    /// and a stored fit must not answer for a run that would be refused.
-    /// `skip_serializing_if` keeps the common `false` out of the identity
-    /// hash, so existing fits do not re-key. `fit run
+    /// refused (`docs/engineering/forecasting.md` §1.7). The fit level holds
+    /// it (`fit_store::FitSettings`): a fit made under it and one refused
+    /// without it are different computations, and a stored fit must not
+    /// answer for a run that would be refused. `skip_serializing_if` leaves
+    /// the default `false` out of a serialized config. `fit run
     /// --allow-forcing-extrapolation` sets it.
     #[serde(default, skip_serializing_if = "is_false")]
     pub allow_forcing_extrapolation: bool,
@@ -358,12 +353,12 @@ pub struct DataSpec {
     #[serde(default)]
     pub observations: IndexMap<String, String>,
 
-    /// Time threshold for temporal holdout: observations at t > this value
-    /// are withheld from training; `camdl compare` scores them out-of-sample
-    /// (gh#585, Algorithm 3 of the 2026-08-29 honest-predictive-evaluation
-    /// proposal). Accepts a bare model-time number or the shared time-spec
-    /// grammar (`parse_time_spec`: a date under a calendar-anchored model,
-    /// or `last_obs - N weeks`), resolved at fit load.
+    /// Time threshold for temporal holdout: an observation row that ends
+    /// after this value is withheld from training, and `camdl compare`
+    /// scores it out of sample (`docs/camdl-run-spec.md` §6.2). Accepts a
+    /// bare model-time number or the shared time-spec grammar
+    /// (`parse_time_spec`: a date under a calendar-anchored model, or
+    /// `last_obs - N weeks`), resolved at fit load.
     /// Mutually exclusive with `holdout`.
     #[serde(default)]
     pub holdout_after: Option<TimeSpecToml>,
@@ -385,7 +380,7 @@ pub struct DataSpec {
 }
 
 /// A time value in `fit.toml` that feeds the shared time-spec grammar
-/// (`parse_time_spec`, gh#626): TOML lets the user write either a bare
+/// (`fit::runner::parse_time_spec`). TOML lets the user write either a bare
 /// number (`holdout_after = 120.0`) or a string spec
 /// (`holdout_after = "2020-03-01"`, `"last_obs - 6 weeks"`). Both arms
 /// canonicalize to the raw string the parser consumes.
@@ -424,22 +419,17 @@ impl DataSpec {
     }
 }
 
-// ─── Synthetic data ──────────────────────────────────────────────────────────
-
 // ─── Simplex groups ─────────────────────────────────────────────────────────
 
 /// A group of estimated parameters that must form a probability simplex
-/// (non-negative, summing to 1). See `FitConfigV2.simplex_groups` for
-/// the full design.
+/// (non-negative, summing to 1). [`Problem::simplex_groups`] describes how
+/// each method treats one.
 ///
-/// CLI-side type: members are listed by name. At fit-config build time
-/// names are resolved to model param indices, and each member's SD is
-/// its `[method.perturbation]` entry or the default (`fit::steps`) — the runtime
-/// `sim::inference::if2::SimplexGroup` carries indices + SDs on the
+/// Members are listed by name. When the fit's configuration is built, the
+/// names are resolved to model parameter indices and each member's SD is its
+/// `[method.perturbation]` entry or the default (`fit::steps`); the runtime
+/// `sim::inference::if2::SimplexGroup` carries the indices and the SDs on the
 /// log-ratio scale.
-///
-/// Schema is forward-compatible with a future `prior:
-/// MultivariatePriorSpec` field for Dirichlet support.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SimplexGroup {
@@ -450,11 +440,14 @@ pub struct SimplexGroup {
     pub params: Vec<String>,
 }
 
-/// Synthetic-data generation spec. Mutually exclusive with `[data]`:
-/// when present, the runner generates `len(sim_seeds)` datasets from
-/// `true_params` using the model's observation block, then fits each
-/// one. Output directory structure places these under `synthetic/ds_NN/`
-/// — see docs/dev/proposals/2026-04-17-synthetic-fit-replicates.md.
+// ─── Synthetic data ─────────────────────────────────────────────────────────
+
+/// Synthetic-data generation spec. Without `[data]`, `fit run` generates
+/// `len(sim_seeds)` datasets from `true_params` using the model's
+/// observation block, each written to its own `ds_NN` directory
+/// (`format_dataset_dir`), then fits each one. Beside `[data]`, the real
+/// data are fitted and
+/// this table is `fit recovery`'s truth ([`Problem::is_synthetic_fit`]).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct SyntheticSpec {
@@ -479,9 +472,9 @@ pub struct SyntheticSpec {
     #[serde(default)]
     pub scenario: Option<String>,
 
-    /// Forward-simulation backend used to GENERATE the synthetic datasets
-    /// (`chain_binomial` | `gillespie` | `ode`). This is a property of data
-    /// generation, not of fitting — fit methods declare their own backends.
+    /// Forward-simulation backend used to generate the synthetic datasets
+    /// (`chain_binomial` | `gillespie` | `ode`). It is a property of data
+    /// generation; each fit method declares its own backend.
     #[serde(default = "default_backend")]
     pub backend: crate::args::types::ForwardBackend,
 }
@@ -554,9 +547,9 @@ impl<'de> Deserialize<'de> for SeedsSpec {
 
 impl SeedsSpec {
     /// Expand to a concrete list. Parses the range form on demand.
-    /// Returns `Err` on malformed range strings (typo `"1-20"` instead
-    /// of `"1:20"`, inverted bounds `"20:1"`, non-integer tokens) so a
-    /// silently-empty fit replicate set is impossible.
+    /// Returns `Err` on a malformed range string (`"1-20"` for `"1:20"`,
+    /// inverted bounds `"20:1"`, non-integer tokens), which would otherwise
+    /// expand to an empty set of replicates.
     pub fn to_vec(&self) -> Result<Vec<u64>, String> {
         match self {
             SeedsSpec::List(xs) => Ok(xs.clone()),
@@ -595,30 +588,20 @@ fn parse_seed_range(s: &str) -> Option<Vec<u64>> {
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct EstimateSpecV2 {
-    /// Search bounds. When `None`, the model file's
-    /// `parameters { foo : rate in [lo, hi] }` declaration is the source
-    /// of truth — `build_if2_params_from_specs` already handles the
-    /// fit-toml-bounds-tighten-but-not-loosen rule and falls back to
-    /// model bounds when the toml side is absent. Set explicitly in
-    /// fit.toml only when you want to *narrow* the search relative
-    /// to the model's declared range.
+    /// Search bounds. When `None`, the box is the model's declared
+    /// `in [lo, hi]`, else the range of the parameter's declared type. Set
+    /// it in fit.toml only to narrow the search within the model's declared
+    /// range: `fit::runner::resolve_search_box` refuses a box that loosens
+    /// it.
     #[serde(default)]
     pub bounds: Option<(f64, f64)>,
 
-    /// Prior distribution. Required for Bayesian methods (PGAS, PMMH).
-    /// Optional for MLE (IF2 ignores priors).
-    ///
-    /// Wire format is externally-tagged (matches the OCaml IR emission):
-    ///   `prior = { log_normal = { mu = 0.0, sigma = 1.0 } }`
-    ///
-    /// gh#75: an explicit flat-prior opt-in is also recognized:
-    ///   `prior = { flat = {} }`
-    /// The flat variant is *only* meaningful in fit tomls — there is
-    /// no DSL `~ flat(...)` syntax. Honored by Bayesian methods as
-    /// the "I want flat priors here, on purpose" declaration. The
-    /// runner emits provenance `flat_explicit` for each such param.
-    ///
-    /// See [`EstimatePriorSpec`] for the typed wrapper.
+    /// Prior distribution; it takes precedence over the model's `~`
+    /// declaration (`fit::priors_precedence`). The methods
+    /// that read a prior (`pgas`, `pmmh`, `mh`) need one from this key or
+    /// from the model ([`FitConfig::validate_priors_present`]); IF2 and the
+    /// optimizers ignore it. The wire forms, including the fit-toml-only
+    /// `prior = { flat = {} }`, are on [`EstimatePriorSpec`].
     #[serde(default)]
     pub prior: Option<EstimatePriorSpec>,
 
@@ -683,46 +666,34 @@ impl<'de> Deserialize<'de> for PerturbationSpec {
     }
 }
 
-// Prior specification for `[estimate.<name>.prior]` is `ir::parameter::PriorDist`.
-//
-// One serialization form across the workspace: the externally-tagged
-// enum the OCaml compiler already emits for in-model `~`-syntax priors
-// (`{ log_normal = { mu = 0, sigma = 1 } }`). Re-exported here so
-// downstream `use config_v2::PriorDist` imports keep working without
-// touching the `ir` crate dependency directly.
+// A `[estimate.<name>.prior]` distribution is `ir::parameter::PriorDist`,
+// the externally tagged enum the OCaml compiler emits for in-model `~`
+// priors (`{ log_normal = { mu = 0, sigma = 1 } }`), so a fit-toml prior and
+// a model prior have one serialized form. Re-exported for the modules that
+// import it from here.
 pub use ir::parameter::PriorDist;
 
-/// gh#75: Marker for explicit flat-prior opt-in in fit tomls.
-///
-/// Deserializes from `{}` (an empty TOML inline table). Used inside
-/// [`EstimatePriorSpec::Flat`] to carry the "I have written this"
-/// opt-in marker while preserving room for future flat-prior fields
-/// (e.g. an explicit `support = [lo, hi]` improper-uniform window)
-/// without breaking the wire format.
+/// The value of `prior = { flat = {} }`: an empty table whose presence is
+/// the explicit opt-in to a flat prior ([`EstimatePriorSpec::Flat`]).
 #[derive(Debug, Clone, Default, Deserialize, Serialize, PartialEq)]
 pub struct FlatMarker {}
 
-/// gh#75: Fit-toml-side prior specification. Either a regular
-/// distribution from the IR's prior catalogue, or an explicit opt-in
-/// to a flat (improper uniform) prior via `prior = { flat = {} }`.
+/// A fit-toml prior: a distribution from the IR's prior catalogue, a
+/// uniform over the parameter's bounds, or an explicit opt-in to a flat
+/// (improper uniform) prior via `prior = { flat = {} }`.
 ///
-/// Flat is a fit-toml-only concept: there is no DSL `~ flat(...)`
-/// syntax in `.camdl` model files (flat means "no prior", so
-/// declaring it inside a parameter block would be a contradiction).
-/// `EstimatePriorSpec::Flat` thus lives only at the fit-toml layer
-/// — the IR `PriorDist` is unchanged.
+/// Flat exists only in fit tomls: there is no `~ flat(...)` in a `.camdl`
+/// model, since a flat prior is the absence of a prior and a parameter
+/// declaration has no use for one. The IR's `PriorDist` has no flat variant.
 ///
-/// Why a flat opt-in exists at all: `camdl fit run`'s validator
-/// rejects estimated parameters that lack a resolved prior (per
-/// gh#75's "Flat-fallback fires as an Error" rule). Users who
-/// genuinely want flat priors (because the chain is meant to target
-/// the unconditioned likelihood / scaled-likelihood posterior)
-/// declare the choice accountably — the TOML records the
-/// intent, `run_meta.json` records `flat_explicit` as the resolved
-/// source, no warning fires.
+/// The opt-in exists because `fit run` refuses an estimated parameter that
+/// has no resolved prior under a method that reads priors
+/// ([`FitConfig::validate_priors_present`]). An author who wants a flat
+/// prior (a chain that targets the likelihood itself, the scaled-likelihood
+/// posterior) writes the choice in the file, and `fit.meta.json` records
+/// `flat_explicit` as the prior's source.
 ///
-/// Wire format
-/// -----------
+/// Wire format:
 ///
 ///   prior = { log_normal = { mu = -0.3, sigma = 0.5 } }   # → Dist(...)
 ///   prior = { uniform = {} }                              # → UniformOverBounds
@@ -758,19 +729,13 @@ pub enum EstimatePriorSpec {
     },
 }
 
-/// Empty marker for `prior = { uniform = {} }`. `deny_unknown_fields` so a
-/// half-specified `{ uniform = { lower = .. } }` does NOT silently match the
-/// bounds-derived form — it falls through (and `Dist` rejects it for the
-/// missing field, surfacing the mistake).
+/// Empty marker for `prior = { uniform = {} }`. `deny_unknown_fields` keeps a
+/// half-specified `{ uniform = { lower = .. } }` from matching the
+/// bounds-derived form, so the parse fails, with `Dist` refusing it for the
+/// missing field.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct UniformOverBoundsMarker {}
-
-// (Previously: `impl EstimatePriorSpec { pub fn is_flat(&self) }` —
-// removed in gh#86 when `--draws prior` switched to the unified
-// precedence resolver, which handles the explicit-flat case via
-// `PriorSource::FlatExplicit`. Callers that need the bool predicate
-// inline can use `matches!(spec, EstimatePriorSpec::Flat { .. })`.)
 
 // ─── Fixed ──────────────────────────────────────────────────────────────────
 
@@ -783,23 +748,21 @@ pub struct FixedParams {
     #[serde(default)]
     pub from_file: Option<String>,
 
-    /// Bulk load from a named scenario block declared in the .camdl
-    /// model (gh#33). Reads the scenario's `set = { ... }` map and
-    /// uses every entry as a fixed value. Mutually exclusive with
-    /// `from_file` and inline `values` — by design (see comment on
-    /// `expand_scenario` below).
+    /// Bulk load from a named scenario declared in the .camdl model: the
+    /// values `simulate --scenario` runs at (`scenario_import`) become
+    /// fixed values. Mutually exclusive with `from_file` and inline
+    /// `values`; [`FixedParams::resolve_with_model`] gives the reason.
     ///
-    /// Resolution requires the loaded model and so happens after
-    /// load via `expand_scenario` (called from each fit-pipeline
-    /// entry point that has the model in hand). After `expand_scenario`
-    /// runs, this field is cleared and the scenario's params land in
-    /// `values` for the rest of the pipeline.
+    /// Resolution needs the loaded model, so it happens after load, in
+    /// [`FixedParams::expand_from_scenario`], called from each fit-pipeline
+    /// entry point that has the model in hand. That call clears this field
+    /// and moves the scenario's values into `values` for the rest of the
+    /// pipeline.
     #[serde(default)]
     pub from_scenario: Option<String>,
 
     /// Inline fixed values. Override `from_file` entries on key
-    /// collision. **Mutually exclusive with `from_scenario`** — see
-    /// `expand_scenario` for the design rationale.
+    /// collision. Mutually exclusive with `from_scenario`.
     #[serde(flatten)]
     pub values: IndexMap<String, f64>,
 }
@@ -815,49 +778,21 @@ fn scenario_import(model: &ir::Model, scen_name: &str) -> Result<IndexMap<String
 }
 
 impl FixedParams {
-    /// Resolve to a concrete map, with scenario lookup if needed.
+    /// Expand `from_scenario` in place: copy the named scenario's values
+    /// into the inline `values` map and clear `from_scenario`. A second call
+    /// does nothing. Afterwards [`FixedParams::resolve`] returns the full map
+    /// without the model.
     ///
-    /// **Design choice — no inline overrides on top of `from_scenario`.**
-    /// If both `from_scenario` and inline `values` (or `from_file`) are
-    /// set in fit.toml, this errors loudly. Reasoning:
+    /// Call it once per fit-pipeline entry point, after the model is loaded
+    /// and before [`Problem::validate`], whose check that every parameter is
+    /// estimated or fixed must see the scenario's values.
     ///
-    /// 1. **Scenario semantics get muddy.** If `[fixed]` can override
-    ///    a scenario's params, the fit no longer faithfully represents
-    ///    that scenario — it's a hybrid that doesn't correspond to
-    ///    anything in the .camdl. Reading the fit.toml in isolation no
-    ///    longer tells you what parameters the model actually uses.
-    /// 2. **Pressure on naming.** Users who want "baseline with
-    ///    low_kappa" are best served by defining a `low_kappa` scenario
-    ///    in the .camdl, where the deviation lives next to the canonical
-    ///    values. Forcing this surfaces scenario sprawl as a data-
-    ///    modeling concern rather than letting it accumulate as
-    ///    fit-config drift.
-    /// 3. **Cheap to add later** if user demand surfaces, behind a
-    ///    loud warning. Until then, the simpler form is one less
-    ///    footgun.
-    ///
-    /// Asymmetry vs `from_file` (which DOES allow inline overrides)
-    /// is intentional: `from_file` is just bulk-load convenience for
-    /// numbers the user authored; `from_scenario` references a named
-    /// abstraction in the .camdl that has its own meaning. Overriding
-    /// the named abstraction silently is the whole problem.
-    /// Expand `from_scenario` (gh#33) in-place, copying the named
-    /// scenario's params into the inline `values` map and clearing
-    /// `from_scenario`. Idempotent. After this runs, `resolve()`
-    /// returns the right map without needing the model.
-    ///
-    /// Call this once per fit-pipeline entry point AFTER the model is
-    /// loaded but BEFORE `FitConfigV2::validate(&model_params)` (the
-    /// every-param-resolved check needs to see the scenario-expanded
-    /// values).
-    ///
-    /// See `resolve_with_model` for the design rationale on
-    /// mutual-exclusion of `from_scenario` with `from_file` and
-    /// inline `values`.
     /// `estimate` is the fit's `[estimate]` map. A scenario that sets or
     /// scales a parameter `[estimate]` lists is refused
     /// ([`crate::params_resolver::from_scenario_estimate_collision`]): the
-    /// import would make that parameter both fixed and estimated.
+    /// import would make that parameter both fixed and estimated. A
+    /// `from_scenario` beside `from_file` or inline values is refused, for
+    /// the reasons on [`FixedParams::resolve_with_model`].
     pub fn expand_from_scenario(
         &mut self,
         model: &ir::Model,
@@ -903,6 +838,18 @@ impl FixedParams {
         Ok(())
     }
 
+    /// Resolve to a concrete map, importing `from_scenario` from `model`
+    /// when it is set.
+    ///
+    /// A `from_scenario` beside inline `values` or `from_file` is refused.
+    /// If `[fixed]` could override a scenario's values, the fit would be a
+    /// hybrid that corresponds to nothing in the .camdl, and the fit.toml
+    /// read alone would not say which values the model runs at. An
+    /// author who wants "baseline with a different kappa" declares that
+    /// scenario in the .camdl, where the deviation sits next to the values
+    /// it departs from. `from_file` does allow inline overrides: it loads
+    /// numbers the author wrote, where `from_scenario` names a scenario the
+    /// model defines and gives a meaning.
     pub fn resolve_with_model(&self, model: &ir::Model) -> Result<IndexMap<String, f64>, String> {
         if let Some(scen_name) = &self.from_scenario {
             if self.from_file.is_some() {
@@ -936,13 +883,12 @@ impl FixedParams {
         self.resolve()
     }
 
-    /// Resolve to a concrete map: load from_file, then overlay inline values.
-    /// Does NOT handle `from_scenario` — call `resolve_with_model` for that.
-    /// This method is kept for callers (config_diff, etc.) that don't have
-    /// the model loaded; if a fit.toml uses `from_scenario`, those callers
-    /// will see an empty map and may produce slightly less informative
-    /// output — that's fine for diff/inspection paths, not OK for the
-    /// fit pipeline (which uses `resolve_with_model`).
+    /// Resolve to a concrete map: load `from_file`, then overlay the inline
+    /// values. It does not read `from_scenario`, so on a `[fixed]` that
+    /// still names one it returns an empty map: the fit pipeline calls it
+    /// only after [`FixedParams::expand_from_scenario`], and a caller
+    /// without the model (`fit diff`) accepts the incomplete map. Use
+    /// [`FixedParams::resolve_with_model`] where the model is at hand.
     #[expect(clippy::disallowed_methods, reason = "a library parser of `[fixed] from_file`, the params file a fit config names; `fit run` holds the values read in its problem identity (`FitProblemIdentity::fixed`), `--fit` of `simulate`, `pfilter` and `profile` is declared `#[input(identity)]`, and `fit diff`, `fit validate` and `design lhs` store nothing")]
     pub fn resolve(&self) -> Result<IndexMap<String, f64>, String> {
         let mut merged = match &self.from_file {
@@ -1011,9 +957,10 @@ impl FixedParams {
 
 /// Serialisation predicate for every method's `binomial` field.
 ///
-/// Deliberately named for the VALUE, not for the default: absence in a stored
-/// payload means BTPE, permanently, because that is what every run predating
-/// the field used. If the default flips (gh#761) this must NOT follow it.
+/// It tests the value BTPE and not the default: an absent field in a written
+/// method means BTPE, and must keep meaning it if the default changes, or
+/// every method already written without the field would be read as the new
+/// default.
 pub(crate) fn is_btpe(a: &sim::rng::BinomialAlgorithm) -> bool {
     matches!(a, sim::rng::BinomialAlgorithm::Btpe)
 }
@@ -1043,13 +990,10 @@ impl PriorOnlyPolicy {
     }
 }
 
-/// One inference algorithm with its knobs — the `[method]` table minus
-/// `starts`. Tagged by `algorithm`. Each variant carries an explicit `backend`
-/// field; the (algorithm, backend) pair is validated against
-/// `methods::METHODS` at config-load time. See proposal
-/// 2026-05-04-ode-inference-three-phase.md §"Tuple schema" for the rationale
-/// (algorithm and backend used to be smuggled together as `method = "if2"`
-/// implying chain_binomial).
+/// One inference algorithm with its settings: the `[method]` table minus
+/// `starts`, tagged by `algorithm`. Each variant carries an explicit
+/// `backend`, so the file names both halves of the pair, and
+/// [`FitConfig::validate`] checks the pair against `methods::METHODS`.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(tag = "algorithm")]
 pub enum Algorithm {
@@ -1059,38 +1003,35 @@ pub enum Algorithm {
         chains: usize,
         particles: usize,
         iterations: usize,
-        /// Fraction of initial perturbation magnitude remaining at
-        /// `cooling_target_iters` iterations.
-        /// Matches pomp's `cooling.fraction.50` semantics:
-        /// `cooling = 0.7` and `cooling_target_iters = 50` means
-        /// perturbation SD reaches 70% of initial after 50 iterations,
-        /// continuing to cool past that.
+        /// Fraction of the initial perturbation SD remaining after
+        /// `cooling_target_iters` iterations, as pomp's `mif2` argument
+        /// `cooling.fraction.50`: `cooling = 0.7` with
+        /// `cooling_target_iters = 50` gives 70% of the initial SD after 50
+        /// iterations, and cooling continues past that.
         cooling: f64,
-        /// Iterations over which `cooling` is reached. Default 50 (pomp's
-        /// default; not `iterations`). Decoupling target from total length
-        /// lets you cool fast then continue at the noise floor.
+        /// Iterations over which `cooling` is reached; defaults to pomp's
+        /// 50 (`CoolingSchedule::POMP_TARGET_ITERS`), not to `iterations`.
+        /// Decoupling the target from the run's length lets a run cool fast
+        /// and then continue at the noise floor.
         #[serde(default = "default_cooling_target_iters")]
         cooling_target_iters: usize,
         /// Clean-evaluation re-scoring of candidate parameter points after
-        /// IF2 finishes. See proposal §Proposal 1. Defaults give 4000
-        /// particles × 8 replicates combined via logmeanexp.
+        /// IF2 finishes ([`LoglikEvalConfig`]).
         #[serde(default)]
         loglik_eval: LoglikEvalConfig,
-        /// Compound gate thresholds for chain agreement (Â) and
-        /// inter-chain log-likelihood spread (decibans). See proposal
-        /// §Proposal 3.
+        /// Compound gate thresholds for chain agreement (Â) and the
+        /// inter-chain log-likelihood spread in decibans ([`GateConfig`]).
         #[serde(default)]
         gate: GateConfig,
-        /// Post-fit Richardson dt-convergence check at θ̂ (gh#52).
-        /// Auto-runs at end-of-final-method; halving-ladder pfilter
-        /// eval that warns when the MLE is discretization-dependent.
-        /// Defaults to `enabled = true`. Set `enabled = false` on
-        /// scout / smoke fits where the check is unnecessary.
+        /// Post-fit Richardson dt-convergence check at θ̂: particle-filter
+        /// evaluations on a halving ladder of `dt` that warn when the MLE
+        /// depends on the discretization ([`DtCheckConfig`]). On by
+        /// default; `enabled = false` turns it off for a scout or smoke fit.
         #[serde(default)]
         dt_check: DtCheckConfig,
-        /// gh#747: which binomial sampler the chain-binomial draws use,
-        /// `btpe` (default) or `btrs`. Identity-bearing and serialised only
-        /// when `btrs`, for the reasons on `Algorithm::PGAS.binomial`.
+        /// Which binomial sampler the chain-binomial draws use, `btpe`
+        /// (default) or `btrs`. Part of the method's identity and serialised
+        /// only when `btrs`, for the reasons on `Algorithm::PGAS.binomial`.
         #[serde(default, skip_serializing_if = "is_btpe")]
         binomial: sim::rng::BinomialAlgorithm,
         /// `[method.perturbation]`: per estimated parameter, its random-walk
@@ -1107,8 +1048,8 @@ pub enum Algorithm {
         chains: usize,
         particles: usize,
         sweeps: usize,
-        /// gh#747: which binomial sampler the chain-binomial draws use.
-        /// `btpe` (default) or `btrs`.
+        /// Which binomial sampler the chain-binomial draws use: `btpe`
+        /// (default) or `btrs`.
         ///
         /// Selecting `btrs` changes the draws (a different rejection scheme
         /// accepts different values from the same stream), so this field is
@@ -1130,17 +1071,18 @@ pub enum Algorithm {
         thin: Option<usize>,
 
         /// Maximum NUTS tree depth (Hoffman & Gelman 2014). Stiff
-        /// posteriors hit this and need a higher value. Default: 10.
+        /// posteriors reach it and need a higher value. Default:
+        /// `default_max_tree_depth`.
         #[serde(default = "default_max_tree_depth")]
         max_tree_depth: usize,
-        /// CSMC-only sweeps before parameter updates begin. The
-        /// trajectory is refreshed via CSMC-AS but parameters stay
-        /// fixed. Default: 0 (no warm-up).
+        /// CSMC-only sweeps before parameter updates begin: the trajectory
+        /// is refreshed by conditional SMC with ancestor sampling while the
+        /// parameters stay fixed. Default: 0 (no warm-up).
         #[serde(default)]
         trajectory_warmup: usize,
-        /// CSMC trajectory updates per parameter update. Higher
-        /// values (3–5) help on long time series where ancestor
-        /// sampling is the bottleneck. Default: 1.
+        /// CSMC trajectory updates per parameter update. Higher values (3–5)
+        /// help on long time series, where ancestor sampling is the
+        /// bottleneck. Default: `default_csmc_sweeps_per_nuts`.
         #[serde(default = "default_csmc_sweeps_per_nuts")]
         csmc_sweeps_per_nuts: usize,
         /// Posterior trajectory samples saved to disk (evenly spaced
@@ -1148,22 +1090,24 @@ pub enum Algorithm {
         /// chain's draws, and like every `[method]` key but the length,
         /// `starts` and `prior_only` it is part of the run's method identity
         /// (`fit_store::MethodIdentity`), so a different count is a
-        /// different run. Default: 200.
+        /// different run. Default: `default_n_trajectories`.
         #[serde(default = "default_n_trajectories")]
         n_trajectories: usize,
-        /// NUTS mass matrix shape. `true` = full covariance (handles
-        /// parameter correlations like the R0/amplitude ridge),
-        /// `false` = diagonal-only (faster but ignores correlations).
-        /// Default: true.
+        /// NUTS mass matrix shape. `true` is a full covariance, which
+        /// adapts to correlations between parameters (an R0/amplitude
+        /// ridge, for one); `false` is diagonal, cheaper but blind to
+        /// correlations. Default: `default_dense_mass`.
         #[serde(default = "default_dense_mass")]
         dense_mass: bool,
-        /// Use NUTS (gradient-based) for the θ|X update. `false`
-        /// falls back to MH-within-Gibbs. Requires `rate_grad`
-        /// expressions in the IR (compiled with autodiff). Default: true.
+        /// Use NUTS (gradient-based) for the θ|X update; `false` uses
+        /// Metropolis-within-Gibbs. NUTS needs the `rate_grad` expressions
+        /// the compiler emits; on a model where no estimated parameter
+        /// reaches a rate, [`nuts_unavailable`] decides between a refusal
+        /// and the fallback. Default: `default_use_nuts`.
         #[serde(default = "default_use_nuts")]
         use_nuts: bool,
         /// Run the ancestor-sampling move in the CSMC sweep. `false` is plain
-        /// particle Gibbs without AS (Andrieu, Doucet & Holenstein 2010) — a
+        /// particle Gibbs without AS (Andrieu, Doucet & Holenstein 2010), a
         /// valid kernel used as a diagnostic control: it measures what AS
         /// contributes to trajectory renewal, and what its density pass costs.
         /// Spelled `ancestor_sampling = false` in the `[method]` table or
@@ -1201,12 +1145,12 @@ pub enum Algorithm {
         adapt: bool,
         /// MCMC step at which adaptation begins. Earlier values risk
         /// adapting on burn-in noise; later values delay convergence.
-        /// Default: 300.
+        /// Default: `default_pmmh_adapt_start`.
         #[serde(default = "default_pmmh_adapt_start")]
         adapt_start: usize,
-        /// gh#747: which binomial sampler the chain-binomial draws use,
-        /// `btpe` (default) or `btrs`. Identity-bearing and serialised only
-        /// when `btrs`, for the reasons on `Algorithm::PGAS.binomial`.
+        /// Which binomial sampler the chain-binomial draws use, `btpe`
+        /// (default) or `btrs`. Part of the method's identity and serialised
+        /// only when `btrs`, for the reasons on `Algorithm::PGAS.binomial`.
         #[serde(default, skip_serializing_if = "is_btpe")]
         binomial: sim::rng::BinomialAlgorithm,
         /// `[method.proposal]`: per estimated parameter, the initial
@@ -1220,11 +1164,11 @@ pub enum Algorithm {
     },
 
     /// Metropolis-Hastings on the deterministic ODE marginal likelihood
-    /// (`p(y|θ, ODE_skeleton)` via `compute_ode_loglik`). Reuses the PMMH
-    /// chain/adaptive-proposal/diagnostics machinery, swapping the
-    /// particle-filter likelihood for the deterministic ODE evaluation —
-    /// so it carries no `particles` (no PF). Bayesian posteriors on ODE /
-    /// equilibrium models without gradients.
+    /// (`p(y|θ, ODE_skeleton)` via `compute_ode_loglik`): Bayesian
+    /// posteriors on ODE or equilibrium models without gradients. It reuses
+    /// the PMMH chain, adaptive-proposal and diagnostics machinery with the
+    /// particle-filter likelihood replaced by the deterministic ODE
+    /// evaluation, so it has no `particles`.
     #[serde(rename = "mh")]
     Mh {
         backend: crate::run_meta::InferenceBackend,
@@ -1242,25 +1186,26 @@ pub enum Algorithm {
         adapt: bool,
         /// MCMC step at which adaptation begins. Earlier values risk
         /// adapting on burn-in noise; later values delay convergence.
-        /// Default: 300.
+        /// Default: `default_pmmh_adapt_start`.
         #[serde(default = "default_pmmh_adapt_start")]
         adapt_start: usize,
-        /// Coarse RK4 step for the *unscored* warm-up `[t_start, first_obs)` on the
-        /// deterministic ODE likelihood (gh#396 follow-on). `None` (default) or a
-        /// value `<= dt` disables it — the whole trajectory integrates at `dt`. A
-        /// larger value takes big steps on the transient, cutting the per-eval cost
-        /// of a model whose origin is long before the data (no monodromy, so it is
-        /// dimension-free — unlike the equilibrium warm-start). Forcing-only warm-up
-        /// only: a model with `events {}` / `balance {}` in the warm-up is refused
-        /// (per-substep constructs cannot be coarsened). Identity-defining: it
-        /// changes the scored trajectory, so it re-keys the run.
+        /// Coarse RK4 step for the unscored warm-up `[t_start, first_obs)` on
+        /// the deterministic ODE likelihood. `None` (default) or a value
+        /// equal to `dt` turns it off, and the whole trajectory integrates at
+        /// `dt`; a value below `dt` is refused ([`validate_burnin_dt`]). A
+        /// larger value takes big steps on the transient, cutting the cost of
+        /// each evaluation of a model whose origin is long before the data.
+        /// It needs no monodromy computation, so its cost does not grow with
+        /// the state dimension, as the equilibrium warm-start's does. A model
+        /// with `events {}` or `balance {}` is refused (`sim::ode`), because
+        /// per-substep constructs cannot be coarsened. Part of the method's
+        /// identity: it changes the scored trajectory.
         #[serde(default)]
         burnin_dt: Option<f64>,
-        /// Post-fit deterministic-ODE dt-check at the MAP (gh#52, gh#227).
-        /// Same schema as `Algorithm::IF2::dt_check`. Identity-defining: the
-        /// result is stored in `fit_state.toml.dt_check` (gh#726 — this
-        /// field's addition is what made the CLI dt-check flags keyable
-        /// on mh methods).
+        /// Post-fit deterministic-ODE dt-check at the MAP, with the schema of
+        /// `Algorithm::IF2::dt_check`. Part of the method's identity, since
+        /// its result is stored in `fit_state.toml.dt_check`; the CLI
+        /// dt-check flags write this field.
         #[serde(default)]
         dt_check: DtCheckConfig,
         /// `[method.proposal]`, as under `pmmh`.
@@ -1283,25 +1228,24 @@ pub enum Algorithm {
         /// See `sim::inference::ancestor_trace`.
         #[serde(default)]
         record_ancestry: bool,
-        /// Record per-step predictive samples + log-likelihoods for
+        /// Record per-step predictive samples and log-likelihoods for
         /// `camdl compare`'s prequential scoring (log score, CRPS, PIT).
-        /// Roughly N × T f64 per step; cheap relative to the filter
-        /// itself. **On by default** — the post-fit PFilter method is
-        /// where prequential is needed and the proposal calls for
-        /// it as a first-class output. Set `false` to skip the trace
-        /// write (e.g. when running PFilter purely for a loglik SD).
+        /// Roughly N × T f64 per step, cheap relative to the filter itself.
+        /// On by default (`default_record_prequential`); set `false` to
+        /// skip the trace write, as when running PFilter only for a
+        /// log-likelihood SD.
         #[serde(default = "default_record_prequential")]
         record_prequential: bool,
-        /// gh#747: which binomial sampler the chain-binomial draws use,
-        /// `btpe` (default) or `btrs`. Identity-bearing and serialised only
-        /// when `btrs`, for the reasons on `Algorithm::PGAS.binomial`.
+        /// Which binomial sampler the chain-binomial draws use, `btpe`
+        /// (default) or `btrs`. Part of the method's identity and serialised
+        /// only when `btrs`, for the reasons on `Algorithm::PGAS.binomial`.
         #[serde(default, skip_serializing_if = "is_btpe")]
         binomial: sim::rng::BinomialAlgorithm,
     },
 
-    /// NLopt Sbplx (subspace-searching simplex) — deterministic MLE on the
-    /// ODE-skeleton likelihood. Default for ODE-backend MLE; robust to
-    /// boundary non-smoothness. Phase 1 of the ODE-inference proposal.
+    /// NLopt Sbplx (subspace-searching simplex): derivative-free
+    /// deterministic MLE on the ODE-skeleton likelihood, robust to
+    /// non-smoothness at the parameter bounds.
     #[serde(rename = "nl-sbplx")]
     NlSbplx(NloptConfig),
 
@@ -1321,9 +1265,9 @@ pub enum Algorithm {
     NlLbfgs(NloptConfig),
 }
 
-/// Shared config for the three NLopt deterministic MLE methods
-/// (`nl-sbplx`, `nl-bobyqa`, `nl-lbfgs`). All three read identical knobs;
-/// the variant tag picks which NLopt algorithm runs.
+/// The settings of the three NLopt deterministic MLE methods (`nl-sbplx`,
+/// `nl-bobyqa`, `nl-lbfgs`). All three read the same keys; the variant tag
+/// picks which NLopt algorithm runs.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct NloptConfig {
@@ -1339,7 +1283,7 @@ pub struct NloptConfig {
     /// xtol-reached signal can lie there (every neighbouring point also
     /// -inf); such a chain reports a `-inf` log-likelihood and loses the
     /// winner comparison to any finite chain, and when every chain lands
-    /// there the method refuses (gh#916). For such models, narrow the bounds.
+    /// there the method refuses. For such models, narrow the bounds.
     pub chains: usize,
     /// `xtol_rel` passed to NLopt. Optimizer stops when relative
     /// parameter change between iterations falls below this.
@@ -1350,14 +1294,13 @@ pub struct NloptConfig {
     /// `Success | XtolReached | FtolReached`.
     #[serde(default = "default_nlopt_max_evals")]
     pub max_evals: usize,
-    /// Convergence-gate thresholds. Two-leg version of IF2's gate
-    /// (chain-agreement + decibans-spread); see proposal §"Convergence
-    /// diagnostics for NLopt chains".
+    /// Convergence-gate thresholds, the two of IF2's gate: chain agreement
+    /// and the decibans spread between chains ([`GateConfig`]).
     #[serde(default)]
     pub gate: GateConfig,
-    /// Post-fit deterministic-ODE dt-check at θ̂ (gh#52, gh#227). Same
-    /// schema as `Algorithm::IF2::dt_check`. Identity-defining: the result is
-    /// stored in `fit_state.toml.dt_check` (gh#726).
+    /// Post-fit deterministic-ODE dt-check at θ̂, with the schema of
+    /// `Algorithm::IF2::dt_check`. Part of the method's identity, since its
+    /// result is stored in `fit_state.toml.dt_check`.
     #[serde(default)]
     pub dt_check: DtCheckConfig,
 }
@@ -1396,20 +1339,21 @@ impl Method {
         })
     }
 
-    /// Resolve an absent `starts` to the default rule (§3.4): `from_prior`
+    /// Resolve an absent `starts` to the default rule
+    /// (`docs/camdl-run-spec.md` §6.6, [`default_starts`]): `from_prior`
     /// when every estimated parameter's resolved prior is a distribution the
     /// chains can be drawn from, `uniform_unconstrained` otherwise. Returns
     /// what was decided and why, for the run's startup block; a rule the file
     /// spelled out is left alone and reported as declared.
     ///
-    /// The reason is measured (gh#876): a bounds-uniform draw at province
-    /// scale is routinely a start the bootstrap filter cannot score, because a
-    /// fixed relative error in a rate is a standardised residual that grows
-    /// with the square root of the population, and wide bounds carry no
-    /// scale. A prior does.
+    /// The prior is preferred because a bounds-uniform draw for a large
+    /// population, such as a province, is routinely a start the bootstrap
+    /// filter cannot score: a fixed relative error in a rate is a
+    /// standardised residual that grows with the square root of the
+    /// population, and wide bounds carry no scale. A prior does.
     ///
     /// A `pfilter` method is the exception: it scores one θ, so it takes
-    /// [`Method::resolve_pfilter_point`]'s rule instead and never defaults to
+    /// `Method::resolve_pfilter_point`'s rule instead and never defaults to
     /// a draw.
     pub fn resolve_starts(
         &mut self,
@@ -1473,7 +1417,8 @@ impl Method {
 
 }
 
-/// The chain-starts rule a run that names none draws under (§3.4), for the
+/// The chain-starts rule a run that names none draws under
+/// (`docs/camdl-run-spec.md` §6.6), for the
 /// parameters `names` it estimates: `from_prior` when each one's resolved
 /// prior (`estimate` over the model's `~`) is a distribution the chains can
 /// be drawn from, `uniform_unconstrained` otherwise. `fit run`
@@ -1553,11 +1498,10 @@ impl StartsResolution {
 }
 
 impl Algorithm {
-    /// The binomial sampler this method's particle filter draws with (gh#747).
-    /// The methods that run no chain-binomial particle filter (`mh`, nl-*)
-    /// have no such field and draw nothing through it; they report BTPE, the
-    /// sampler any incidental filter they build would have used before the
-    /// field existed.
+    /// The binomial sampler this method's particle filter draws with. The
+    /// methods that run no chain-binomial particle filter (`mh`, nl-*) have
+    /// no such field and draw nothing through it; they report BTPE, the
+    /// value an absent field means (`is_btpe`).
     pub fn binomial(&self) -> sim::rng::BinomialAlgorithm {
         match self {
             Algorithm::IF2 { binomial, .. }
@@ -1667,13 +1611,10 @@ impl Algorithm {
     /// this function and checks that it moves the method iff the table lists
     /// it.
     fn write_cli_overrides(&mut self, cli: &CliMethodOverrides) -> Result<(), String> {
-        // ── Sampler and output overrides (gh#540) ──
-        // Each of these used to be written into the `*MethodOpts` struct at the
-        // dispatch site, AFTER the identity was taken from this one — so a run
-        // differing only in `--n-trajectories` or `--no-nuts` shared a `run_id`
-        // with the previous run and was served its result. Writing them here
-        // means the identity sees them, and the dispatch site has nothing left
-        // to override: `*MethodOpts::from_algorithm` reads what is written below.
+        // The overrides are written into the method, which the identity is
+        // taken from, so a run differing only in `--n-trajectories` or
+        // `--no-nuts` gets its own `run_id`. The dispatch site overrides
+        // nothing: `*MethodOpts::from_algorithm` reads what is written below.
         match self {
             Algorithm::PGAS {
                 max_tree_depth, trajectory_warmup,
@@ -1686,10 +1627,6 @@ impl Algorithm {
                 if let Some(n) = cli.n_trajectories { *n_trajectories = n; }
                 if cli.diagonal_mass { *dense_mass = false; }
                 if cli.no_nuts { *use_nuts = false; }
-                // gh#747: resolved INTO the method, so the flag is keyed into
-                // the method's identity rather than acting as an untracked
-                // side channel. Two runs differing only here get different
-                // addresses.
                 if let Some(b) = cli.binomial { *binomial = b; }
                 if cli.no_ancestor_sampling { *ancestor_sampling = false; }
             }
@@ -1894,22 +1831,21 @@ impl OverrideFlag {
     }
 }
 
-/// Every CLI flag that changes what a method COMPUTES or STORES, collected in
+/// Every CLI flag that changes what a method computes or stores, collected in
 /// one place so it can be written into the method before its content address
-/// is taken. `--starts` is the one exception by design: it writes
-/// `Method::starts` directly, which the identity payload also carries.
+/// is taken. `--starts` is the one exception: it writes `Method::starts`
+/// directly, which the identity payload also carries.
 ///
-/// The point of the struct is that it is the only route. gh#514 fixed five
-/// chain-start flags by folding them into the identity; gh#540 found thirteen
-/// more with the same defect, because each was applied at its own dispatch
-/// site and nothing forced a new flag to go through the identity. A flag added
-/// to `FitRunArgs` and forgotten here still bypasses — but it now has to bypass
-/// ONE place with a name, rather than blend into a list of `if let Some(..)`
-/// lines two hundred lines from the claim.
+/// The struct is the only route by which a `fit run` flag reaches the
+/// method. A flag applied at its own dispatch site, after the identity was
+/// taken, would let two runs that differ in it share a run id, and the
+/// second be served the first's result. Nothing in the types forces a flag
+/// added to `FitRunArgs` through this struct, so a new flag that changes
+/// what a method computes must be added here by hand.
 ///
 /// Presentation-only flags (progress bars, `--no-run`, output verbosity) are
-/// deliberately absent: they do not change the artifact, so keying on them
-/// would invalidate cached fits for nothing.
+/// absent: they do not change the stored output, so keying on them would
+/// invalidate stored fits for nothing.
 #[derive(Debug, Clone, Default, PartialEq)]
 pub struct CliMethodOverrides {
     pub max_tree_depth: Option<usize>,
@@ -1933,18 +1869,17 @@ pub struct CliMethodOverrides {
     pub decibans_thresh: Option<f64>,
     /// `--no-dt-check`: disables the post-fit Richardson dt-check, whose
     /// result is stored in `fit_state.toml.dt_check`. Applies to the
-    /// methods that run one: if2, mh, nl-* (gh#726).
+    /// methods that run one: if2, mh, nl-*.
     pub no_dt_check: bool,
     /// `--dt-check-halvings`: dt-check ladder depth. Same methods as
     /// `no_dt_check`.
     pub dt_check_halvings: Option<usize>,
     /// `--dt-check-strict`: use the strict warning threshold. Resolved to a
-    /// concrete `dt_check.threshold_nats` when applied (gh#730), because the
-    /// threshold is STORED in `fit_state.toml.dt_check` — it was treated as
-    /// leaf-byte-neutral abort policy, but it selects the stored verdict and
-    /// threshold whenever the TOML leaves `threshold_nats` unset.
+    /// concrete `dt_check.threshold_nats` when applied
+    /// (`resolve_dt_check_strict`), because the threshold, and the verdict
+    /// derived from it, are stored in `fit_state.toml.dt_check`.
     pub dt_check_strict: bool,
-    /// gh#747: `--binomial`. `None` leaves the method's own value (or its
+    /// `--binomial`. `None` leaves the method's own value (or its
     /// `serde(default)`) untouched.
     pub binomial: Option<sim::rng::BinomialAlgorithm>,
     /// `--record-ancestry` (PFilter): one-way override to true; adds the
@@ -1955,18 +1890,16 @@ pub struct CliMethodOverrides {
     pub record_prequential: bool,
 }
 
-/// Resolve `--dt-check-strict` into a concrete stored threshold (gh#730).
+/// Resolve `--dt-check-strict` into a concrete stored threshold.
 ///
-/// The flag was treated as un-keyed abort policy, but it is not
-/// leaf-byte-neutral: `threshold_nats` (and the verdict and notes derived from
-/// it) are serialized into `fit_state.toml.dt_check`, so two runs differing
-/// only in the flag stored different bytes under one `run_id`. Rather than add
-/// a `strict` field to the schema, resolve the flag HERE — before the identity
-/// is taken — into the `threshold_nats` the config already carries and already
-/// hashes.
+/// `threshold_nats`, and the verdict and notes derived from it, are
+/// serialized into `fit_state.toml.dt_check`, so the flag changes the stored
+/// output and must reach the identity. It is resolved here, before the
+/// identity is taken, into the `threshold_nats` the config already carries
+/// and the identity already holds, so the schema needs no `strict` field.
 ///
 /// A TOML-set `threshold_nats` leaves the flag nothing to select, so the flag
-/// is refused there rather than silently ignored.
+/// is refused there rather than ignored.
 fn resolve_dt_check_strict(
     dt_check: &mut DtCheckConfig,
     backend: crate::run_meta::InferenceBackend,
@@ -1987,7 +1920,8 @@ fn resolve_dt_check_strict(
 }
 
 impl CliMethodOverrides {
-    /// The flags this set carries, in [`OverrideFlag::ALL`] order.
+    /// The flags this set carries, in the order of the test-only
+    /// `OverrideFlag::ALL`.
     ///
     /// Destructured without `..`: a field added to the struct is a compile
     /// error here until it names its [`OverrideFlag`], which in turn cannot
@@ -2023,13 +1957,12 @@ impl CliMethodOverrides {
         .collect()
     }
 
-    /// True when nothing was passed — the caller skips the whole override step,
-    /// so a run with no CLI overrides keys byte-identically to before and no
-    /// stored fit is invalidated.
+    /// True when nothing was passed. The caller then skips the whole override
+    /// step, so a run with no CLI overrides keys exactly as a bare `fit run`
+    /// of the same file.
     ///
-    /// Compared structurally against `Self::default()` so a field added to the
-    /// struct can never be forgotten here — the previous hand-enumerated
-    /// conjunction silently ignored any field it didn't list.
+    /// Compared structurally against `Self::default()`, so a field added to
+    /// the struct is covered here without being listed.
     pub fn is_empty(&self) -> bool {
         *self == Self::default()
     }
@@ -2049,15 +1982,16 @@ pub enum CombineMode {
     Mean,
 }
 
-/// Re-evaluate IF2 candidate points (final iter, tail mean, best-in-run)
-/// with a high-particle, multi-replicate clean PF before declaring a
-/// winner. Closes the ~40-nat extraction bias from argmax over noisy
-/// 500-particle in-run evaluations. See proposal §Proposal 1.
+/// Re-evaluate IF2 candidate points (final iteration, tail mean, best in
+/// run) with a high-particle, multi-replicate clean particle filter before
+/// declaring a winner. Choosing the argmax over noisy in-run estimates
+/// selects the points whose estimates happened to be high, so the in-run
+/// value of the winner is biased upward; an independent evaluation is not.
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct LoglikEvalConfig {
-    /// Particle count per clean PF replicate. Must be ≫ in-run scout
-    /// particle count to bring SE under control.
+    /// Particle count per clean PF replicate. It must be much larger than
+    /// the in-run particle count to bring the standard error under control.
     #[serde(default = "default_loglik_eval_particles")]
     pub n_particles: usize,
     /// Independent PF replicates per candidate. Combined via `combine`.
@@ -2069,8 +2003,8 @@ pub struct LoglikEvalConfig {
 
 fn default_loglik_eval_particles() -> usize { 4000 }
 fn default_loglik_eval_replicates() -> usize { 8 }
-/// Pomp's `cooling.fraction.50` default: cooling fraction is reached
-/// at iteration 50, then continues at the noise floor.
+/// pomp's `cooling.fraction.50` convention: the cooling fraction is reached
+/// at iteration `CoolingSchedule::POMP_TARGET_ITERS`.
 fn default_cooling_target_iters() -> usize { sim::inference::if2::CoolingSchedule::POMP_TARGET_ITERS }
 
 // PGAS defaults
@@ -2081,18 +2015,18 @@ fn default_dense_mass() -> bool { true }
 fn default_use_nuts() -> bool { true }
 fn default_ancestor_sampling() -> bool { true }
 /// The `skip_serializing_if` predicate for `Algorithm::PGAS::ancestor_sampling`.
-/// Deliberately `*b` (i.e. `== true`), NOT `== default_ancestor_sampling()`:
-/// absence in a stored payload must mean AS-on permanently, whatever the
-/// default may later become — see the field's doc comment.
+/// It is `*b` (`== true`) and not `== default_ancestor_sampling()`: an absent
+/// field in a written method must mean AS on whatever the default becomes, as
+/// the field's doc comment explains.
 fn ancestor_sampling_is_on(b: &bool) -> bool { *b }
 
-/// Validate a `burnin_dt` coarse warm-up step (gh#396 follow-on) against the
-/// fit-wide `dt` and the observation streams, for the `mh` ODE path: coarsening
-/// is valid only for a prevalence (state-scored) fit with a genuine unscored
-/// warm-up window and a step LARGER than `dt`. Returns the effective step: `dt`
-/// (off) for `None` / `== dt`; the validated `b` otherwise. The `events`/`balance`
-/// per-substep refusal is a model-structure gate enforced downstream in `run_ode`
-/// / the gradient integrator, not here.
+/// Validate a `burnin_dt` coarse warm-up step against the fit-wide `dt` and
+/// the observation streams, for the `mh` ODE path: coarsening is valid only
+/// for a prevalence (state-scored) fit with an unscored warm-up window and a
+/// step larger than `dt`. Returns the effective step: `dt` (off) for `None`
+/// or a value equal to `dt`, the validated `b` otherwise. The refusal of
+/// `events` and `balance`, which act every substep, depends on the model's
+/// structure and is made downstream, in `sim::ode`, not here.
 pub fn validate_burnin_dt(
     burnin_dt: Option<f64>,
     dt: f64,
@@ -2143,16 +2077,13 @@ fn default_pmmh_adapt() -> bool { true }
 fn default_pmmh_adapt_start() -> usize { 300 }
 
 // PFilter defaults
-/// Default to recording the prequential trace under a `pfilter` method.
-/// Per the 2026-04-20 prequential proposal, every fit
-/// should produce a `PrequentialTrace` as a first-class output —
-/// downstream `camdl compare` consumes the per-step log-score / CRPS
-/// / PIT samples that this flag toggles. Cost is one extra
-/// per-particle obs draw per observation, on the first replicate
-/// only; the trace is auto-written to `prequential.{tsv,json}` in
-/// the method dir. Set `record_prequential = false` in `[method]`
-/// to opt out (e.g. running PFilter purely for loglik SD without
-/// the diagnostic write).
+/// Default to recording the prequential trace under a `pfilter` method:
+/// `camdl compare` reads the per-step log-score, CRPS and PIT samples the
+/// trace holds. The cost is one extra per-particle observation draw per
+/// observation, on the first replicate only; the trace is written to
+/// `prequential.{tsv,json}` in the method directory. `record_prequential =
+/// false` in `[method]` turns it off, as when running PFilter only for a
+/// log-likelihood SD.
 fn default_record_prequential() -> bool { true }
 
 impl Default for LoglikEvalConfig {
@@ -2165,9 +2096,9 @@ impl Default for LoglikEvalConfig {
     }
 }
 
-/// Compound convergence gate: chain agreement (Â) AND inter-chain
-/// log-likelihood spread (decibans, with an SE-aware floor). See
-/// proposal §Proposal 3.
+/// Compound convergence gate: chain agreement (Â) and the inter-chain
+/// log-likelihood spread (in decibans, with an SE-aware floor), both of
+/// which must pass (`fit::gating`).
 #[derive(Debug, Clone, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct GateConfig {
@@ -2194,31 +2125,29 @@ impl Default for GateConfig {
     }
 }
 
-// ─── Richardson dt-convergence check (gh#52) ─────────────────────────
+// ─── Richardson dt-convergence check ─────────────────────────────────
 
-/// Configuration for the post-fit Richardson dt-convergence check.
-/// Auto-runs at the end of `camdl fit run`'s final method (after the
-/// compound gate); evaluates `loglik(θ̂; dt)` on a halving ladder
-/// `{dt_fit, dt_fit/2, ..., dt_fit/2^n}` and warns when the loglik
-/// is still drifting. See `docs/dev/proposals/2026-05-07-richardson-dt-check.md`.
+/// Configuration for the post-fit Richardson dt-convergence check, which
+/// runs after the method has fitted θ̂: it evaluates `loglik(θ̂; dt)` on a
+/// halving ladder `{dt_fit, dt_fit/2, ..., dt_fit/2^n}` and warns when the
+/// log-likelihood is still drifting (`fit::dt_check`).
 ///
-/// Defaults are backend-dependent at the *threshold* level (see
-/// `effective_threshold_for_backend` in `dt_check.rs`); the struct
-/// fields here are pre-resolution.
+/// The fields are as written. The threshold default depends on the backend
+/// (`dt_check::default_threshold_for_backend`), and the particle, replicate
+/// and combiner defaults come from the method's `loglik_eval`.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 #[serde(deny_unknown_fields)]
 pub struct DtCheckConfig {
-    /// Master toggle. Default `true` — every fit gets the audit.
-    /// Set `false` to opt out (CI smoke fits, known-converged-dt
-    /// rerenders).
+    /// Whether the check runs. Default `true`; set `false` to turn it off
+    /// (CI smoke fits, a rerun at a `dt` already known to have converged).
     #[serde(default = "default_dt_check_enabled")]
     pub enabled: bool,
     /// Number of halvings beyond `dt_fit`. `n_halvings = 2` evaluates
     /// at `{dt_fit, dt_fit/2, dt_fit/4}` (3 ladder rungs total).
-    /// Cost grows like `Σ 2^k = 2^(n+1) − 1` because finer dt has
-    /// more sub-steps; default 2 keeps cost ≤ 7× the loglik_eval at
-    /// θ̂. `--extended` (n_halvings=3) adds dt_fit/8 for ambiguous
-    /// cases.
+    /// Cost grows like `Σ 2^k = 2^(n+1) − 1` because a finer dt has
+    /// more substeps, so the default of 2 costs at most 7× the
+    /// `loglik_eval` at θ̂. `--dt-check-halvings 3` adds dt_fit/8 for
+    /// ambiguous cases.
     #[serde(default = "default_dt_check_halvings")]
     pub n_halvings: usize,
     /// Particle count per ladder-rung evaluation. Default `None` →
@@ -2232,16 +2161,16 @@ pub struct DtCheckConfig {
     #[serde(default)]
     pub n_replicates: Option<usize>,
     /// User-set warning threshold floor in nats. The effective
-    /// threshold is `max(threshold_nats, 4·σ_max)` so noisy
-    /// evaluations don't trip spuriously (mirrors the compound
-    /// gate's `8·σ_max·NATS_TO_DB` shape, halved because this is a
-    /// per-evaluation comparison rather than a chain-level spread).
-    /// Default `None` → backend-specific (2.0 for chain_binomial /
-    /// euler_*, 0.5 for ode_rk4).
+    /// threshold is `max(threshold_nats, 4·σ_max)`
+    /// (`dt_check::se_aware_threshold`), so noisy evaluations do not trip
+    /// it spuriously; the factor is half the compound gate's `8·σ_max`
+    /// because this is a per-evaluation comparison and not a chain-level
+    /// spread. Default `None`: the backend's default
+    /// (`dt_check::default_threshold_for_backend`).
     #[serde(default)]
     pub threshold_nats: Option<f64>,
     /// Combiner for replicate logliks. Default `None` → inherit
-    /// from the method's `loglik_eval.combine`. Almost always
+    /// from the method's `loglik_eval.combine`, which is almost always
     /// `LogMeanExp` (unbiased on the likelihood scale).
     #[serde(default)]
     pub combine: Option<CombineMode>,
@@ -2767,8 +2696,8 @@ fn detect_misplaced_step_table(contents: &str) -> Result<(), String> {
     Ok(())
 }
 
-/// The `[stages]` rejection (proposal 2026-09-08-workflow-first-fit-config,
-/// §5). A file that still carries the method map is refused at load with the
+/// The `[stages]` rejection (`docs/camdl-run-spec.md` §6.9). A file that
+/// carries a map of methods is refused at load with the
 /// rewrite spelled out: the last-declared method becomes the file's `[method]`,
 /// every other method goes in its own file, `init` is `starts`, and a chained
 /// `init_mle` — which started every chain at the upstream point estimate and
@@ -2884,17 +2813,20 @@ pub fn detect_legacy_stages(contents: &str, file_name: &str) -> Result<(), Strin
     Err(msg)
 }
 
-/// gh#241 (C3): reject unknown keys inside `[method]`.
+/// Refuse unknown keys inside `[method]`.
 ///
 /// `Algorithm` is internally tagged (`#[serde(tag = "algorithm")]`), and serde
-/// cannot apply `deny_unknown_fields` to such an enum — so a typo on an
+/// cannot apply `deny_unknown_fields` to such an enum, so a typo on an
 /// *optional* method key (a required-field typo is already caught as "missing
-/// field") is silently dropped: neither applied nor reaching the method
-/// identity hash. This post-parse pass compares the raw `[method]` keys
+/// field") would be dropped: neither applied nor reaching the method
+/// identity. This post-parse pass compares the raw `[method]` keys
 /// against the set serde actually recognized: the key set the parsed
 /// `Method` serializes back to, plus the keys a `skip_serializing_if` keeps
 /// out of that serialization at their default (`binomial`,
-/// `ancestor_sampling`, and `starts` when unset). Nested sub-tables
+/// `ancestor_sampling`, `prior_only`, the step tables `perturbation` and
+/// `proposal`, and `starts` when unset). A retired key (`init`, `tempering`,
+/// `rho`, …) gets a message naming its replacement in place of "unknown
+/// key". Nested sub-tables
 /// (`loglik_eval`/`gate`/`dt_check`) are ordinary structs that carry their own
 /// `deny_unknown_fields`, so only the top-level keys need this.
 fn validate_method_keys(contents: &str, method: &Method) -> Result<(), String> {
@@ -2934,8 +2866,8 @@ fn validate_method_keys(contents: &str, method: &Method) -> Result<(), String> {
         if known.contains(key) {
             continue;
         }
-        // The keys the `[stages]` → `[method]` split retired name their
-        // replacement rather than a bare "unknown key".
+        // A retired key names its replacement, or says to delete the line,
+        // so the author does not read the refusal as a typo.
         let retired = match key.as_str() {
             "init" => Some(match value.as_str() {
                 Some("survey_top_k") => "`init = \"survey_top_k\"` was removed with the \
@@ -3001,10 +2933,10 @@ fn validate_method_keys(contents: &str, method: &Method) -> Result<(), String> {
 }
 
 /// Refuse the `[method]` keys this file's method leaves inert. Run by
-/// `fit run` only, on the file it is about to run — never by the shared
+/// `fit run` only, on the file it is about to run, and not by the shared
 /// parser, which also reads stored fits' `fit.resolved.toml` for
-/// `fit table` and handle resolution: a fit stored before a key became
-/// refused must stay listable.
+/// `fit table` and handle resolution: a stored fit whose config carries a
+/// key `fit run` refuses must stay listable.
 pub fn refuse_inert_method_keys_in(contents: &str, method: &Method) -> Result<(), String> {
     let raw: toml::Value = toml::from_str(contents).map_err(|e| format!("parse error: {e}"))?;
     match raw.get("method").and_then(toml::Value::as_table) {
@@ -3135,7 +3067,8 @@ impl FitConfig {
         detect_nuts_algorithm(contents)?;
         let wire: FitConfigWire = toml::from_str(contents)
             .map_err(|e| format!("parse error: {}", e))?;
-        // gh#241 (C3): catch typo'd method keys serde silently drops.
+        // Unknown optional keys under `[method]`, which the typed parse
+        // cannot refuse (`validate_method_keys`).
         if let Some(method) = &wire.method {
             validate_method_keys(contents, method)?;
         }
@@ -3154,8 +3087,8 @@ impl FitConfig {
     /// segment (`fit.resolved.toml`): its relative `[model] camdl` /
     /// `[data.observations]` paths were written against the *original* fit.toml
     /// directory, so anchoring them at the archive's own location resolves
-    /// `../data/x.tsv` to `results/fits/data/x.tsv` — a path that never existed
-    /// (gh#652). The segment's sidecar records `source_config`, the original
+    /// `../data/x.tsv` to `results/fits/data/x.tsv`, a path that never existed.
+    /// The segment's sidecar records `source_config`, the original
     /// file's path relative to the segment, so its directory is known even when
     /// that file has moved or changed; pass `<segment>/<source_config>` here and
     /// every path resolves as it did at fit time.
@@ -3189,9 +3122,9 @@ impl FitConfig {
             format!("error in {}:\n{}", path, e)
         })?;
 
-        // gh#307: warn (do not error) on absolute file references — checked on
-        // the as-written paths, before the relative-path resolution below turns
-        // every relative path absolute.
+        // Warn (not refuse) on absolute file references, checked on the
+        // as-written paths, before the resolution below turns every relative
+        // path absolute.
         for w in config.problem.absolute_path_warnings() {
             crate::out::detached().say(format_args!("{w}"));
         }
@@ -3208,16 +3141,16 @@ impl FitConfig {
         Ok(config)
     }
 
-    /// gh#439 A2: does the method read the WrtPop state-Jacobian
-    /// (`rate_state_grad` / `projection_state_grad`)? The one `ode`-backend
-    /// gradient cell does — `nl-lbfgs` (MLE), driven by the ODE
-    /// forward-sensitivity gradient (`ode_grad::det_grad`). Every other (algorithm, backend) cell — IF2, PGAS, PMMH, `mh`, `nl-sbplx`,
-    /// `nl-bobyqa`, the particle filter — is gradient-free with respect to the
-    /// state, so the model can compile lean (`camdlc --no-state-grad`), dropping
-    /// the dense ~O(G^3) Jacobian that dominates coupled-model IR. Consumed by
-    /// `cmd_fit_run_v2` to pick the compile mode; the resulting bit is folded into
-    /// the IR-cache key, so a lean entry is never reused for a gradient fit (and
-    /// run identity is gradient-independent, so lean vs full hash the same model).
+    /// Whether the method reads the state Jacobian of the rates and
+    /// projections (`rate_state_grad` / `projection_state_grad`). Only
+    /// `nl-lbfgs` on the `ode` backend does, through the ODE
+    /// forward-sensitivity gradient (`ode_grad::det_grad`). Every other
+    /// (algorithm, backend) pair is gradient-free with respect to the state,
+    /// so the model can compile without it (`camdlc --no-state-grad`),
+    /// dropping the dense ~O(G³) Jacobian that dominates the IR of a coupled
+    /// model. `fit run` (`fit/run_config.rs`) reads it to pick the compile
+    /// mode; the choice is part of the IR-cache key, so a compile without
+    /// the Jacobian is never reused for a gradient fit.
     pub fn needs_state_grad(&self) -> bool {
         use crate::run_meta::{FitAlgorithm, InferenceBackend};
         self.inference.method.as_ref().is_some_and(|m| {
@@ -3230,8 +3163,8 @@ impl FitConfig {
     /// `from_mle`, `from_params` with `chains > 1`): every chain then starts at
     /// the same point, so the between-chain R̂ cannot tell whether the
     /// posterior was explored, and `fit summary` will report it as not
-    /// assessed. Not an error — writing the point rule is the acknowledgement
-    /// (proposal §3.4) — but said once at startup so the choice is deliberate.
+    /// assessed. Not an error, since writing the point rule is the
+    /// acknowledgement, but said once at startup so the choice is deliberate.
     /// Optimizer-only methods report no R̂ and get no note.
     pub fn point_start_multichain_note(&self) -> Option<String> {
         let method = self.inference.method.as_ref()?;
@@ -3256,11 +3189,11 @@ impl FitConfig {
     /// The whole-file check: the problem's own rules, the seed list, and the
     /// method-dependent cells (`ic_free`, burn-in, the algorithm/backend pair).
     ///
-    /// `init_law` is the one MODEL fact this otherwise config-only check needs:
-    /// whether `init { }` DRAWS a compartment from a law. It decides the
+    /// `init_law` is the one model fact this otherwise config-only check needs:
+    /// whether `init { }` draws a compartment from a law. It decides the
     /// `ic_free` × `pfilter`/`pmmh` cells, because under the bootstrap particle
-    /// filter a declared law is the whole source of the swarm's spread at t=0
-    /// (gh#732). Derive it at the call site with
+    /// filter a declared law is the whole source of the swarm's spread at
+    /// t = 0. Derive it at the call site with
     /// `model.initial_conditions.iter().any(|(_, s)| s.is_law())`.
     pub fn validate(
         &self,
@@ -3275,21 +3208,19 @@ impl FitConfig {
         };
         let algorithm = &method.algorithm;
 
-        // (algorithm, backend) must be a supported pair. Method registry
-        // is the single source of truth (see fit/methods.rs); errors name
-        // the right alternative when the user picked an incoherent combo.
+        // (algorithm, backend) must be a pair the `METHODS` registry
+        // (`fit/methods.rs`) lists; its error names the alternative.
         if let Err(msg) = super::methods::validate_combo(algorithm.method_kind(), algorithm.backend()) {
             return Err(format!("[method]: {}", msg));
         }
 
-        // ic_free / conditioning support check (F1). `ic_free = true` is
-        // honored only by the cells that BOTH drop y₁ from the accumulated
-        // loglik AND give the swarm spread at t=0. PGAS and the ODE-MLE
-        // optimizers score every obs unconditionally; `pfilter` / `pmmh` do
-        // condition, but only have the spread when the MODEL declares an
-        // `init { }` law — hence `init_law` here.
-        // Running ic_free without either property would silently compute the
-        // UNCONDITIONAL likelihood while the banner claims conditioning.
+        // `ic_free = true` is honored only by the cells that both drop y₁
+        // from the accumulated loglik and give the swarm spread at t = 0.
+        // PGAS and the ODE algorithms score every observation
+        // unconditionally; `pfilter` / `pmmh` drop y₁, but have the spread
+        // only when the model declares an `init { }` law, hence `init_law`.
+        // Without either property the run would compute the unconditional
+        // likelihood while the banner claims conditioning.
         if self.problem.likelihood_objective().skips_first_observation() {
             if let Err(msg) =
                 super::methods::validate_ic_free(algorithm.method_kind(), init_law)
@@ -3298,9 +3229,9 @@ impl FitConfig {
             }
         }
 
-        // IF2 requires at least one iteration — zero iterations would leave
-        // `iterations` empty and cause `last().unwrap()` to panic in
-        // `run_if2`. Catch it here so the user gets a config error, not a crash.
+        // IF2 requires at least one iteration: with zero, `run_if2` would
+        // find no last iteration and panic (its `iterations.last().expect`).
+        // Refused here so the user gets a config error, not a crash.
         if let Algorithm::IF2 { iterations, .. } = algorithm {
             if *iterations == 0 {
                 return Err(
@@ -3325,13 +3256,12 @@ impl FitConfig {
             );
         }
 
-        // gh#347: a sampler retains only its post-burn-in draws. A
-        // burn_in ≥ the run length discards EVERY sample, so the fit produces
-        // no posterior no matter how well the chain mixes — and the reported
-        // post-burn acceptance rate degenerates to 0/0, which reads as a
-        // misleading "0% acceptance". Reject at config validation rather than
-        // burn compute for an empty result. (The `profile` path already
-        // enforces the same steps-vs-burn_in invariant.)
+        // A sampler retains only its post-burn-in draws. A burn_in ≥ the run
+        // length discards every sample, so the fit produces no posterior
+        // however well the chain mixes, and the reported post-burn
+        // acceptance rate degenerates to 0/0, which reads as a misleading
+        // "0% acceptance". Refused here so no compute is spent on an empty
+        // result.
         let burn = match algorithm {
             Algorithm::Mh { iterations, burn_in, .. }
             | Algorithm::PMMH { iterations, burn_in, .. } => Some((
@@ -3370,47 +3300,12 @@ impl FitConfig {
                 indirectly.", tag, algorithm.method_name()));
         }
 
-        // Bayesian prior presence is checked separately by
-        // `validate_priors_present(&ir_priors)`, which needs the model IR
-        // in scope to honor the gh#73 precedence fallback. validate()
-        // itself only needs parameter names, so the prior check is
-        // factored out — production callers do both.
+        // Prior presence is checked by `validate_priors_present`, which needs
+        // the model's `~` priors; this check needs only parameter names.
+        // Production callers run both.
         Ok(())
     }
 
-    /// Refuse `nl-lbfgs` on a model whose ODE gradient cannot be taken —
-    /// here, at config-validation time, rather than partway through a search.
-    ///
-    /// `nl-lbfgs` is the only method whose objective calls `det_grad`
-    /// (`fit::nlopt_method::score_with_gradient`), and `det_grad` runs
-    /// `preflight_gradient_ode` — the ONE place that answers "can this model be
-    /// fit by the ODE gradient?" — before any gradient is taken. Running that
-    /// same gate here, against the same model, converts a mid-search failure
-    /// into a refusal before a leaf is claimed: the user is told what is wrong
-    /// and which method to reach for instead, and no half-written method is left
-    /// behind. The rules are not restated; the gate's own sentence is quoted.
-    ///
-    /// Like [`Self::validate_priors_present`], this is factored out of
-    /// [`Self::validate`] because it needs the model IR in scope; production
-    /// callers run both.
-    ///
-    /// **What the parameter values are for.** `preflight_gradient_ode` reads
-    /// `params` in exactly one place: to place the model's scheduled effects
-    /// (`EffectPlan::build`), i.e. to resolve a parametric `at [t_seed]` fire
-    /// time. That is a question about the model's structure, not about where
-    /// the optimizer will end up — and a fire time that reads an *estimated*
-    /// parameter is refused by name whatever its value — so any finite value
-    /// serves an estimated parameter here: its `start`, the midpoint of its fit
-    /// or model box, else a placeholder. The gate must not be skipped for want
-    /// of a value: a fit that restates no `bounds` or `start` for a parameter
-    /// the model declares with `in [lo, hi]` is the common case, and skipping
-    /// it here pushed the refusal into every chain at run time.
-    ///
-    /// **What it does NOT do** is re-report parameter-resolution problems. If a
-    /// value is still missing, or the model does not compile, this returns `Ok`
-    /// and leaves the report to `FitRunConfig::build`, whose resolver says
-    /// which parameter and which tier — a better message than anything phrased
-    /// in terms of gradients.
     /// Refuse an estimated hyperparameter whose hierarchical leaves are held,
     /// under the samplers that read a prior (PMMH, MH, PGAS).
     ///
@@ -3462,11 +3357,11 @@ impl FitConfig {
             lines.join("\n"), kind.as_str()))
     }
 
-    /// Proposal 2026-10-27-estimable-bsplines §6.4: IF2 and the NLopt
-    /// optimizers read no prior, and the likelihood depends on a `smooth`
-    /// forcing's scale τ and modes z only through w = … + (τ/κ)Mz, so an
-    /// estimated τ beside them is a ridge with no maximum. Refused, naming the
-    /// scale, its forcing and the remedy.
+    /// Refuse an estimated `smooth` forcing scale under a method that reads
+    /// no prior (IF2 and the NLopt optimizers). The likelihood depends on the
+    /// forcing's scale τ and modes z only through w = … + (τ/κ)Mz, so without
+    /// a prior an estimated τ beside them is a ridge with no maximum. The
+    /// refusal names the scale, its forcing and the remedy.
     pub fn validate_smooth_scale(&self, model: &ir::Model) -> Result<(), String> {
         use crate::run_meta::FitAlgorithm;
         use ir::time_func::{BSpline, SplineCoefs, TimeFuncKind};
@@ -3500,20 +3395,21 @@ impl FitConfig {
         Ok(())
     }
 
-    /// Proposal 2026-10-27-estimable-bsplines §6.3-§6.4: the level, slope and
-    /// modes of a `smooth` forcing are coordinates the prior is built in — the
-    /// modes standard normal by construction, w linear in all three — so the
-    /// samplers must move them on the identity scale. A finite search box (the
-    /// model's `in [lo, hi]` or `[estimate]` bounds) gives such a parameter the
-    /// scaled logit transform, which bends that geometry, and for a mode also
-    /// truncates the law the whitening assumes. The scale is sampled on the
-    /// log scale, and a box there is a hard wall: `log_jacobian` is −∞ outside
-    /// it, so a leapfrog step that crosses it counts as a divergence (the
-    /// prior-only runs: 10-31 divergences per chain boxed, 0 unboxed). Refused under the
-    /// methods that sample a posterior, naming the parameters and the remedy:
-    /// declare them without a range so they are searched over (−∞, ∞).
-    /// Forcing the identity on a boxed parameter instead would leave the
-    /// declared box unenforced, the silent escape of gh#66.
+    /// Refuse, under the methods that sample a posterior, a `smooth`
+    /// forcing's level, slope, scale or modes with a finite search box.
+    ///
+    /// The level, slope and modes are coordinates the prior is built in (the
+    /// modes standard normal by construction, w linear in all three), so the
+    /// samplers must move them on the identity scale. A finite search box
+    /// (the model's `in [lo, hi]` or `[estimate]` bounds) gives such a
+    /// parameter the scaled logit transform, which bends that geometry, and
+    /// for a mode also truncates the law the whitening assumes. The scale is
+    /// sampled on the log scale, and a box there is a hard wall:
+    /// `log_jacobian` is −∞ outside it, so a leapfrog step that crosses it
+    /// counts as a divergence. The refusal names the parameters and the
+    /// remedy: declare them without a range so they are searched over
+    /// (−∞, ∞). Forcing the identity on a boxed parameter instead would leave
+    /// the declared box unenforced, letting the sampler leave it unnoticed.
     pub fn validate_smooth_coordinates(&self, model: &ir::Model) -> Result<(), String> {
         use crate::run_meta::FitAlgorithm;
         use ir::time_func::{BSpline, SplineCoefs, TimeFuncKind};
@@ -3581,10 +3477,13 @@ impl FitConfig {
     /// the box but not renormalised by P(box | hyperparameter). For a fixed
     /// prior that constant does not move and the omission is harmless; for a
     /// hierarchical leaf it depends on the hyperparameter, so leaving it out
-    /// biases the hyperparameter (`mu ~ normal(0, 1)` with four leaves
-    /// `a_k ~ normal(mu, 1)` boxed to `[1, 2]` gives a posterior mean of 1.18
-    /// for `mu` under a flat likelihood, where the truth is 0). PGAS already
-    /// refuses hierarchical priors, and IF2 and the optimizers read no prior.
+    /// biases the hyperparameter: with `mu ~ normal(0, 1)` and four leaves
+    /// `a_k ~ normal(mu, 1)` boxed to `[1, 2]`, under a flat likelihood,
+    /// the target for `mu` should be its prior, but without the division by
+    /// P(box | mu) it carries a factor P(box | mu)⁴, which is largest near
+    /// the box and pulls `mu` toward it. PGAS refuses
+    /// hierarchical priors (`sim::inference::pgas`), and IF2 and the
+    /// optimizers read no prior.
     ///
     /// The box compared is the effective domain the transform maps onto
     /// ([`sim::inference::types::Transform::bounds`]); an unbounded `real` or
@@ -3629,6 +3528,41 @@ impl FitConfig {
             cut.join("\n"), kind.as_str()))
     }
 
+    /// Refuse `nl-lbfgs` on a model whose ODE gradient cannot be taken, at
+    /// config-validation time rather than partway through a search.
+    ///
+    /// `nl-lbfgs` is the only method whose objective calls `det_grad`
+    /// (`fit::nlopt_method::score_with_gradient`), and `det_grad` runs
+    /// `preflight_gradient_ode`, the gate that decides whether the ODE
+    /// gradient can be taken of a model, before any gradient is taken.
+    /// Running the same gate here, against the same model, turns a
+    /// mid-search failure into a refusal before a leaf is claimed: the user
+    /// is told what is wrong and which method to use instead, and no
+    /// half-written method is left behind. The rules are not restated; the
+    /// gate's own sentence is quoted.
+    ///
+    /// Like [`Self::validate_priors_present`], this is factored out of
+    /// [`Self::validate`] because it needs the model IR in scope; production
+    /// callers run both.
+    ///
+    /// *The parameter values.* `preflight_gradient_ode` reads `params` in one
+    /// place: to place the model's scheduled effects (`EffectPlan::build`),
+    /// that is, to resolve a parametric `at [t_seed]` fire time. That is a
+    /// question about the model's structure, not about where the optimizer
+    /// will end up, and a fire time that reads an *estimated* parameter is
+    /// refused by name whatever its value, so any finite value serves an
+    /// estimated parameter here: its `start`, the midpoint of its fit or
+    /// model box, else a placeholder. The gate is not skipped for want of a
+    /// value: a fit that restates no `bounds` or `start` for a parameter the
+    /// model declares with `in [lo, hi]` is the common case, and skipping the
+    /// gate would push the refusal into every chain at run time.
+    ///
+    /// *What it leaves to others.* It does not re-report parameter-resolution
+    /// problems. If a value is still missing, or the model does not compile,
+    /// this returns `Ok` and leaves the report to `FitRunConfig::build`,
+    /// whose resolver says which parameter and which tier, a better message
+    /// than anything phrased in terms of gradients. A fit with a named
+    /// `scenario` is not checked here (see the comment in the body).
     pub fn validate_gradient_capability(&self, model: &ir::Model) -> Result<(), String> {
         let Some(method) = &self.inference.method else {
             return Ok(());
@@ -3648,11 +3582,11 @@ impl FitConfig {
         }
 
         let mut seeded = model.clone();
-        // Toggleable interventions default OFF (spec §14.4), so the model this
-        // gate sees must be the one the run will integrate — otherwise a fit
-        // that never enables its `interventions { }` block would be refused for
-        // a scheduled effect that is not in its trajectory. Same seam the
-        // resolver uses.
+        // Toggleable interventions are off unless the run enables them, so the
+        // gate must see the model the run will integrate: otherwise a fit
+        // that never enables its `interventions { }` block would be refused
+        // for a scheduled effect that is not in its trajectory. The resolver
+        // filters through the same function.
         if let Err(e) = crate::util::apply_scenario_filter(
             &mut seeded, &self.problem.enable, &self.problem.disable,
         ) {
@@ -3709,41 +3643,32 @@ impl FitConfig {
         }
     }
 
-    /// gh#75: Validate that every estimated parameter has a prior available
-    /// from at least one source — either this fit toml's
-    /// `[estimate.<name>.prior]` block, or the model IR's `~` syntax —
-    /// when the method is Bayesian (PGAS / PMMH / MH).
+    /// Refuse, under a method that reads priors (PGAS, PMMH, MH), an
+    /// estimated parameter with no prior from any source.
     ///
-    /// This mirrors the gh#73 precedence chain used in `camdl profile`,
-    /// extending it to `camdl fit run`. Without the IR fallback, every
-    /// fit toml has to reproduce the model's priors verbatim, defeating
-    /// the model file as the source of truth.
+    /// A parameter's prior is available when any of these holds:
     ///
-    /// Factored out of `validate()` because it needs the model IR in
-    /// scope (validate() only needs parameter names). Production callers
-    /// invoke both.
+    ///   (i)   the fit toml declares `[estimate.<param>.prior] = { <dist> = ... }`;
+    ///   (ii)  the fit toml declares `[estimate.<param>.prior] = { flat = {} }`,
+    ///         the explicit opt-in to a flat prior;
+    ///   (iii) the model declares a `~ <dist>(...)` prior for it, which puts
+    ///         its name in `ir_prior_params`.
     ///
-    /// `ir_prior_params` is the set of parameter names that have a
-    /// `~` prior declared in the model IR — production callers build it
-    /// from `model.parameters.iter().filter_map(|p| p.prior.as_ref().map(|_| p.name.as_str())).collect()`.
-    ///
-    /// gh#75 — three-tier resolution rule:
-    ///
-    ///   A parameter's prior is "available" when ANY of:
-    ///     (i)   fit toml declares `[estimate.<param>.prior] = { <dist> = ... }`
-    ///     (ii)  fit toml declares `[estimate.<param>.prior] = { flat = {} }`
-    ///           (explicit opt-in to flat — gh#75)
-    ///     (iii) model IR declares a `~ <dist>(...)` prior for the param
-    ///           (populated into `ir_prior_params`)
-    ///
-    /// If none of (i)/(ii)/(iii) holds, the parameter is "missing". The
-    /// returned error names every missing parameter and lists all three
-    /// remedies so the user can pick whichever fits their workflow.
+    /// The model's priors count, as in the precedence chain
+    /// (`fit::priors_precedence`), so a fit toml need not restate them. A
+    /// parameter with none of the three is missing; the error names every
+    /// missing parameter and lists the three remedies.
     ///
     /// The error refuses to start the fit, so downstream consumers of
-    /// `fit_summary.json` (which treat the chain as the canonical
-    /// posterior) never see a chain that silently targeted the
-    /// unconditioned likelihood.
+    /// `fit_summary.json`, which treat the chain as the posterior, never see
+    /// a chain that targeted the likelihood alone without the author asking
+    /// for it.
+    ///
+    /// `ir_prior_params` is the set of parameter names with a `~` prior in
+    /// the model IR; production callers build it from
+    /// `model.parameters.iter().filter_map(|p| p.prior.as_ref().map(|_| p.name.as_str())).collect()`.
+    /// Factored out of [`Self::validate`] because it needs the model IR in
+    /// scope; production callers run both.
     pub fn validate_priors_present(
         &self,
         ir_prior_params: &BTreeSet<&str>,
@@ -3755,7 +3680,7 @@ impl FitConfig {
             return Ok(());
         }
         // "Missing" = no fit-toml prior of any kind (regular dist
-        // *or* explicit flat) AND no IR `~` prior.
+        // *or* explicit flat) and no IR `~` prior.
         let missing_priors: Vec<&str> = self.problem.estimate.iter()
             .filter(|(name, spec)| {
                 spec.prior.is_none() && !ir_prior_params.contains(name.as_str())
@@ -3899,9 +3824,9 @@ impl ChainStarts {
 ///
 /// Every command that scores a [`Problem`] — `fit run`, `profile --fit`,
 /// `pfilter --fit` — reads it from [`Problem::likelihood_objective`], so a
-/// profile curve is on the same scale as the fit it belongs to. The two objectives differ by `log p(y₁ | θ)`, a term that
-/// varies with θ, so neither can be compared with, or ranked against, the
-/// other.
+/// profile curve is on the same scale as the fit it belongs to. The two
+/// objectives differ by `log p(y₁ | θ)`, a term that varies with θ, so
+/// neither can be compared with, or ranked against, the other.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LikelihoodObjective {
@@ -3959,19 +3884,19 @@ impl Problem {
         FitConfig::load(path).map(|c| c.problem)
     }
 
-    /// Portability lint (gh#307): one warning line per file reference in the
-    /// fit config that is written as an ABSOLUTE path. Absolute paths bake one
-    /// machine's filesystem layout into the config, breaking sharing and
-    /// reproducibility (the content-addressable design) — the fit-config
-    /// counterpart of the compiler's W104 on model-file paths. Covered
-    /// surfaces: `[model] camdl`, `store`, the wide-TSV `[data] file`, and
-    /// every `[data.observations]` stream source.
+    /// Portability lint: one warning line per file reference in the fit
+    /// config that is written as an absolute path. An absolute path bakes
+    /// one machine's filesystem layout into the config, so the config does
+    /// not run elsewhere; this is the fit-config counterpart of the
+    /// compiler's W104 on model-file paths. Covered: `[model] camdl`,
+    /// `store`, the wide-TSV `[data] file`, every `[data.observations]`
+    /// stream source and every `[data.tables]` file.
     ///
-    /// Checked on the AS-WRITTEN strings, so it must run BEFORE
+    /// Checked on the as-written strings, so it must run before
     /// [`FitConfig::load`] resolves relative paths against the fit.toml
-    /// directory (which rewrites every relative path to an absolute one,
-    /// erasing the distinction). Pure and side-effect-free so it is
-    /// unit-testable; the loader prints the returned lines to stderr.
+    /// directory, which turns every relative path absolute and erases the
+    /// distinction. It returns the lines and prints nothing, so it is
+    /// unit-testable; the loader prints them.
     pub fn absolute_path_warnings(&self) -> Vec<String> {
         let mut out = Vec::new();
         let mut check = |what: &str, path: &str| {
@@ -4000,14 +3925,14 @@ impl Problem {
         out
     }
 
-    /// Resolve toml-relative paths against the toml's directory
-    /// (Cargo / pyproject convention). Closes GH #22: pre-fix, paths
-    /// inside the toml were resolved against the user's CWD, which
-    /// broke any invocation pattern other than "always cd into the
-    /// toml's directory before camdl fit run". Post-fix, every
-    /// downstream consumer (the fit-level digest, the runner's data loaders)
-    /// sees absolute paths regardless of where the binary was invoked from.
-    /// Absolute paths in the toml pass through unchanged.
+    /// Resolve the toml's relative paths against the toml's directory, as
+    /// Cargo and pyproject do, so a config runs the same from any working
+    /// directory: every downstream consumer (the fit-level identity, the
+    /// runner's data loaders) sees absolute paths. Absolute paths in the toml
+    /// pass through unchanged. Covered: `[model] camdl`, `store`,
+    /// `[data] file`, `[data.observations]`, `[data.holdout]` and
+    /// `[data.tables]`; `[fixed] from_file` and `[synthetic] true_params` are
+    /// not anchored and resolve against the working directory.
     fn anchor_paths_at(&mut self, toml_path: &std::path::Path) {
         self.model.camdl = crate::util::resolve_relative_to_toml(toml_path, &self.model.camdl);
         // The store root is written in the file, so it anchors at the file
@@ -4037,25 +3962,20 @@ impl Problem {
     /// (`FixedParams::expand_from_scenario`), refusing a scenario that sets
     /// or scales a parameter in `[estimate]`.
     ///
-    /// Call this once per fit-pipeline entry point AFTER the model is
-    /// loaded but BEFORE `validate(&model_params)` (the every-param-
-    /// resolved check needs to see the scenario-expanded values).
+    /// Call this once per fit-pipeline entry point after the model is
+    /// loaded and before [`Problem::validate`], whose check that every
+    /// parameter is estimated or fixed must see the scenario's values.
     pub fn expand_fixed_from_scenario(&mut self, model: &ir::Model) -> Result<(), String> {
         self.fixed.expand_from_scenario(model, &self.estimate)
     }
 
     /// Does `fit run` generate its data? Only when `[synthetic]` is present
     /// and `[data]` is not: when both are, the real data are fitted and
-    /// `[synthetic]` is `fit recovery`'s truth (proposal §8, item 19).
+    /// `[synthetic]` is `fit recovery`'s truth.
     pub fn is_synthetic_fit(&self) -> bool {
         self.data.is_none() && self.synthetic.is_some()
     }
 
-    /// Real-data observation paths. Returns an error with a helpful
-    /// message when the config is synthetic-only or when neither
-    /// source is present (should be caught by `validate()`, but
-    /// callers downstream of validation still need a concrete
-    /// `DataSpec`).
     /// The files `[data.tables]` binds to the model's external inputs; none
     /// when the config has no `[data]` (a `[synthetic]` fit).
     pub fn external_bindings(&self) -> crate::external_inputs::ExternalBindings {
@@ -4063,6 +3983,10 @@ impl Problem {
             self.data.iter().flat_map(|d| d.tables.iter().map(|(n, p)| (n.clone(), p.clone()))))
     }
 
+    /// The real-data source. An error when the config has only
+    /// `[synthetic]`, whose datasets the replicate runner writes before the
+    /// per-fit path reads them, or neither source ([`Problem::validate`]
+    /// refuses that case first).
     pub fn data_spec(&self) -> Result<&DataSpec, String> {
         match (&self.data, &self.synthetic) {
             (Some(d), _)    => Ok(d),
@@ -4082,8 +4006,8 @@ impl Problem {
     /// scenario / holdout exclusions. Needs only the model's parameter names.
     pub fn validate(&self, model_params: &[String]) -> Result<(), String> {
         // Data source: at least one of [data] / [synthetic]. Both may be
-        // present — `fit run` fits the real data and `fit recovery` reads the
-        // design from [data] and the truth from [synthetic] (proposal §8, 19).
+        // present: `fit run` fits the real data and `fit recovery` reads the
+        // design from [data] and the truth from [synthetic].
         if self.data.is_none() && self.synthetic.is_none() {
             return Err(
                 "fit config has neither [data] nor [synthetic] — one must be supplied.".to_string());
@@ -4150,11 +4074,10 @@ impl Problem {
             ));
         }
 
-        // Validate bounds. Only check entries that supply explicit
-        // fit.toml bounds — entries that omit `bounds = [...]` will
-        // resolve to the model's parameters block bounds at
-        // build_if2_params_from_specs time, and those have already
-        // been validated by the dim-check phase.
+        // Only entries that write `bounds = [...]` are checked here. An
+        // entry without them takes the model's declared box when the run
+        // resolves its search box (`runner::resolve_search_box`), and the
+        // dim-check phase has already validated that box.
         for (name, spec) in &self.estimate {
             if let Some((lo, hi)) = spec.bounds {
                 if lo >= hi {
@@ -4205,11 +4128,11 @@ impl Problem {
                          appears in another simplex group. Each parameter \
                          can belong to at most one simplex.", gi, name));
                 }
-                // Skip when fit.toml omits bounds — model bounds get
-                // resolved later, and the simplex non-negativity is
-                // also enforced at the model level by the dim-check
-                // phase. Validating here would force users to mirror
-                // bounds in fit.toml just to silence this check.
+                // Without fit.toml bounds the check passes: the model's
+                // bounds are resolved later, and the dim-check phase
+                // enforces the members' non-negativity at the model level.
+                // Validating here would make users restate the bounds in
+                // fit.toml to pass this check.
                 let lo = spec.bounds.map(|(lo, _)| lo).unwrap_or(0.0);
                 if lo < 0.0 {
                     return Err(format!(
@@ -4223,9 +4146,8 @@ impl Problem {
     }
 }
 
-/// Format a dataset index as `ds_01`, `ds_02`, … zero-padded to the
-/// minimum width for a 2-digit grid. Grids beyond 99 datasets just
-/// stop padding and render as `ds_100`, `ds_101`, etc.
+/// Format a dataset index as `ds_01`, `ds_02`, …, zero-padded to two
+/// digits. From 100 on the padding has no effect: `ds_100`, `ds_101`.
 pub(crate) fn format_dataset_dir(idx: usize) -> String {
     format!("ds_{:02}", idx)
 }
@@ -4286,10 +4208,9 @@ mod tests {
     use crate::fit::starts::Handle;
 
     fn parse(toml_str: &str) -> Result<FitConfig, String> {
-        // Route every test fixture through the same migration detectors the
-        // production `load` path uses — so an in-source fixture that still
-        // carries a `[stages]` table or a removed key fails loudly here
-        // rather than parsing under the new schema by accident.
+        // Every fixture goes through the refusals the production `load` path
+        // runs, so a fixture that carries a `[stages]` table or a retired
+        // key fails here instead of parsing by accident.
         FitConfig::from_toml_str(toml_str)
     }
 
@@ -4391,8 +4312,8 @@ cooling = 0.70
 
     // gh#307: absolute-path portability lint over fit-config file references.
 
-    /// A minimal but valid fit config parametrized by the four file-reference
-    /// surfaces the lint covers, so a test can flip any of them absolute/relative
+    /// A minimal valid fit config parametrized by four of the file references
+    /// the lint covers, so a test can make any of them absolute or relative
     /// without repeating the boilerplate.
     fn cfg_with_paths(camdl: &str, obs: &str, store: &str) -> FitConfig {
         parse(&format!(
@@ -4492,9 +4413,9 @@ record_prequential  = false
         method(&cfg)
     }
 
-    /// An `mh` method, for the gh#726 dt-check refusal: Mh stores the
-    /// dt-check result in the leaf but has no dt_check TOML field, so the
-    /// CLI flags cannot reach its identity and must be refused.
+    /// An `mh` method, for the dt-check overrides (gh#726): Mh stores the
+    /// dt-check result in the leaf, and its `dt_check` field is what lets
+    /// the CLI flags reach its identity.
     fn mh_method() -> Method {
         let cfg = parse(r#"
 [model]
@@ -4560,12 +4481,12 @@ starts     = "{starts}"
         method(&cfg)
     }
 
-    /// The count-in-the-key rule: anything that changes where the chains
-    /// start changes the stored output, so it must change the method's
-    /// identity. Before gh#514 the CLI overrides were applied after the CAS
-    /// claim, so two runs differing only in the start rule collided and the
-    /// second was served the first's result. `fit run --starts` writes the
-    /// rule into the in-memory method before the identity is taken — this
+    /// Regression test for gh#514. The count-in-the-key rule: anything that
+    /// changes where the chains start changes the stored output, so it must
+    /// change the method's identity. A start rule applied after the identity
+    /// was taken would let two runs differing only in it collide, and the
+    /// second be served the first's result. `fit run --starts` writes the
+    /// rule into the in-memory method before the identity is taken; this
     /// pins that the write reaches the payload.
     #[test]
     fn cli_starts_override_changes_the_method_identity() {
@@ -4586,16 +4507,13 @@ starts     = "{starts}"
              the toml — they are the same fit");
     }
 
-    /// gh#540: EVERY sampler/output flag must move the method identity, not
-    /// just the five chain-start ones gh#514 covered. Each of these was
-    /// applied to the `*MethodOpts` struct at the dispatch site, AFTER the
-    /// identity was taken from the method — so `--n-trajectories 500` was
-    /// served the 200-trajectory leaf, and `--no-nuts` was served a posterior
-    /// drawn by NUTS.
+    /// Regression test for gh#540: every sampler and output flag must move
+    /// the method identity. A flag applied at the dispatch site, after the
+    /// identity was taken from the method, would serve `--n-trajectories 500`
+    /// the 200-trajectory leaf, and `--no-nuts` a posterior drawn by NUTS.
     ///
-    /// Table-driven so a flag added to `CliMethodOverrides` without a case here
-    /// is conspicuous. A per-flag test would let the fourteenth flag slip in
-    /// silently, which is exactly how the thirteen got here.
+    /// Table-driven, so a flag added to `CliMethodOverrides` without a case
+    /// here is conspicuous.
     ///
     /// `--n-trajectories` is not in this table: it is in the method's
     /// settings like every other key (`pgas_identity_payload_omits_n_trajectories`
@@ -4622,8 +4540,6 @@ starts     = "{starts}"
              CliMethodOverrides { no_adapt: true, ..Default::default() }),
             ("--adapt-start", pmmh_method(),
              CliMethodOverrides { adapt_start: Some(42), ..Default::default() }),
-            // The 2026-08-23 batch: found applied at the dispatch site,
-            // after the CAS claim, exactly like the thirteen above.
             ("--cooling-target-iters", scout_method("single"),
              CliMethodOverrides { cooling_target_iters: Some(20), ..Default::default() }),
             ("--decibans-thresh", scout_method("single"),
@@ -4645,10 +4561,10 @@ starts     = "{starts}"
              CliMethodOverrides { dt_check_halvings: Some(3), ..Default::default() }),
             ("--no-dt-check (nl-sbplx)", nl_sbplx_method(),
              CliMethodOverrides { no_dt_check: true, ..Default::default() }),
-            // gh#730: --dt-check-strict selects the threshold that is STORED
-            // in fit_state.toml.dt_check (verdict + threshold_nats +
-            // threshold_se_aware_nats + notes all derive from it), so it was
-            // never the leaf-byte-neutral abort policy it was treated as.
+            // gh#730: --dt-check-strict selects the threshold stored in
+            // fit_state.toml.dt_check (verdict, threshold_nats,
+            // threshold_se_aware_nats and notes all derive from it), so it
+            // changes the stored output.
             ("--dt-check-strict (if2)", scout_method("single"),
              CliMethodOverrides { dt_check_strict: true, ..Default::default() }),
             ("--dt-check-strict (mh)", mh_method(),
@@ -4669,10 +4585,10 @@ starts     = "{starts}"
         }
     }
 
-    /// gh#730: `--dt-check-strict` resolves to a CONCRETE threshold at
-    /// override time, so it is keyed like any other stored setting — and a
-    /// method that declares its own `threshold_nats` is unaffected, exactly as
-    /// before (the flag was already inert there).
+    /// Regression test for gh#730: `--dt-check-strict` resolves to a concrete
+    /// threshold at override time, so it is keyed like any other stored
+    /// setting; on a method that declares its own `threshold_nats` the flag
+    /// has nothing to select and is refused.
     #[test]
     fn dt_check_strict_resolves_to_the_stored_threshold() {
         use crate::fit::dt_check::default_threshold_for_backend;
@@ -4688,8 +4604,8 @@ starts     = "{starts}"
                 "strict must be resolved into the stored threshold"),
             other => panic!("expected IF2, got {}", other.method_name()),
         }
-        // chain_binomial strict is 0.5 nats (vs 2.0 routine) — pin the value
-        // so a change to the constant surfaces here rather than in a fit.
+        // Pin the chain_binomial strict value, so a change to the constant
+        // surfaces here and not in a fit.
         assert_eq!(default_threshold_for_backend(InferenceBackend::ChainBinomial, true), 0.5);
 
         // A TOML-declared threshold leaves the flag nothing to select: it is
@@ -4900,9 +4816,9 @@ starts     = "{starts}"
         }
     }
 
-    /// The extension dimension must stay OUT: a resumed run extends a base
-    /// run, so the two share a prefix identity by design — the length reaches
-    /// identity through `run_length` instead.
+    /// The extension dimension stays out of the payload: a resumed run
+    /// extends a base run, so the two share a prefix identity, and the
+    /// length reaches identity through `run_length` instead.
     #[test]
     fn extension_dimension_stays_out_of_the_payload() {
         let base = pmmh_method();
@@ -4915,9 +4831,9 @@ starts     = "{starts}"
             "…but it MUST reach identity through run_length");
     }
 
-    /// `--n-trajectories` is the sharpest case, because `cas.rs` documents it
-    /// as folded count-in-the-key and it was not. Pinned separately from the
-    /// table so the claim in that doc comment has a test under it.
+    /// `--n-trajectories` reaches the method, and so its identity: the count
+    /// changes the trajectories a run stores (the count-in-the-key rule).
+    /// Pinned separately from the table above, which leaves it out.
     #[test]
     fn n_trajectories_is_count_in_the_key() {
         let base = pgas_method();
@@ -4982,8 +4898,8 @@ starts     = "{starts}"
         assert_ne!(base.identity_payload(), overridden.identity_payload());
     }
 
-    /// The other half, and the one that protects existing users: a run with
-    /// no CLI overrides must key exactly as it did before.
+    /// The other half: a run with no CLI overrides keys exactly as the
+    /// method the file declares, so its stored fits are found again.
     #[test]
     fn no_cli_override_leaves_the_method_identity_untouched() {
         let declared = scout_method("uniform");
@@ -5040,7 +4956,7 @@ starts     = "{starts}"
     }
 
     /// Every override flag is in the table, and the table is the truth: on
-    /// every method, a flag the table lists is accepted AND changes the
+    /// every method, a flag the table lists is accepted and changes the
     /// method, and a flag it does not list is refused with a message naming
     /// the flag, the method, and the methods that read it. A flag the table
     /// claims but `apply_cli_overrides` ignores fails the first half; a flag
@@ -5326,11 +5242,6 @@ cooling = 0.7
         assert!(warnings[0].contains("[data] file") && warnings[0].contains("/abs/data/wide.tsv"));
     }
 
-    /// gh#241 C3: serde cannot apply `deny_unknown_fields` to the
-    /// internally-tagged `Algorithm` enum, so a typo'd method key was silently
-    /// dropped (neither applied nor reaching the method identity hash). A
-    /// post-parse pass must reject it with an error naming the table and
-    /// key; a valid method (including optional keys) still parses.
     /// `algorithm = "nuts"` is refused as an unknown algorithm with the steer
     /// to PGAS's NUTS move and the ODE sampler, on either backend; the same
     /// file with `mh` validates.
@@ -5466,6 +5377,12 @@ cooling = 0.7
         FitConfig::from_toml_str(&without).expect("the same file without the key parses");
     }
 
+    /// Regression test for gh#241: serde cannot apply `deny_unknown_fields`
+    /// to the internally tagged `Algorithm` enum, so without the post-parse
+    /// pass a misspelled method key would be dropped, neither applied nor
+    /// reaching the method identity. The pass refuses it with an error naming
+    /// the table and the key; a valid method, optional keys included, still
+    /// parses.
     #[test]
     fn method_rejects_unknown_keys() {
         let base = "[model]\ncamdl = \"models/sir.camdl\"\n\
@@ -5486,10 +5403,10 @@ cooling = 0.7
         );
         assert!(parse(&ok_pgas).is_ok(), "a valid PGAS method with optional keys must parse");
 
-        // A typo on an OPTIONAL key is the real footgun: every required field
-        // is present, so serde parses fine and *silently drops* the typo
-        // (using the default), unlike a required-field typo which serde already
-        // catches as "missing field". `cooling_target_iters` has a default.
+        // A typo on an optional key is the case serde misses: every required
+        // field is present, so serde parses and drops the typo (using the
+        // default), where a required-field typo is already caught as
+        // "missing field". `cooling_target_iters` has a default.
         let bad = format!(
             "{base}[method]\nalgorithm = \"if2\"\nbackend = \"chain_binomial\"\n\
              chains = 8\nparticles = 1000\niterations = 80\ncooling = 0.70\n\
@@ -5536,8 +5453,8 @@ cooling = 0.7
         assert!(parse(&without).is_ok(),
             "the same file without the line must parse: {:?}", parse(&without).err());
 
-        // `rho` left with correlated pseudo-marginal PMMH (proposal
-        // 2026-10-24 §5.6). Same contract: the message says the key was
+        // `rho` left with correlated pseudo-marginal PMMH. Same contract:
+        // the message says the key was
         // removed and that the fix is to delete the line; the same file
         // without the line parses.
         let stale_rho = format!(
@@ -5552,13 +5469,13 @@ cooling = 0.7
             "the same file without the line must parse: {:?}", parse(&without).err());
     }
 
-    /// The NLopt methods carry the same five keys whether or not the algorithm
-    /// takes a gradient, so a key invented for the gradient one — `gradient =
-    /// true`, the shape a user reaches for after reading that `nl-lbfgs` is
-    /// "the gradient method" — is not a knob on either. serde cannot deny it
-    /// (the `Algorithm` enum is internally tagged, gh#241 C3), so the
-    /// post-parse `validate_method_keys` pass is what refuses it; pin that for
-    /// `nl-lbfgs` and for a gradient-free sibling so the two cannot drift.
+    /// The NLopt methods carry the same keys (`NloptConfig`) whether or not
+    /// the algorithm takes a gradient, so a key invented for the gradient
+    /// one, `gradient = true`, the shape a user reaches for after reading
+    /// that `nl-lbfgs` is "the gradient method", is a setting of neither. The
+    /// post-parse `validate_method_keys` pass refuses it, as serde cannot on
+    /// the internally tagged `Algorithm` enum; pinned for `nl-lbfgs` and for
+    /// a gradient-free sibling so the two cannot drift.
     #[test]
     fn nlopt_methods_reject_a_key_neither_of_them_has() {
         let base = "[model]\ncamdl = \"models/sir.camdl\"\n\
@@ -5661,10 +5578,10 @@ cooling = 0.7
     }
 
     /// The gate sees the model the run will integrate, not the model as
-    /// written. Toggleable interventions default OFF (spec §14.4), so a fit
-    /// that never enables a declared `interventions { }` block has no scheduled
-    /// effect in its trajectory; one that enables it has — and the gate then
-    /// judges that effect on its own terms (gh#275 §1g): the fixed-fraction
+    /// written. Toggleable interventions are off unless the run enables them,
+    /// so a fit that never enables a declared `interventions { }` block has no
+    /// scheduled effect in its trajectory; one that enables it has, and the
+    /// gate then judges that effect on its own terms: the fixed-fraction
     /// SIA the fixture declares is one the sensitivity crosses, so the enabled
     /// fit is admitted; the same intervention rewritten as a fixed-count
     /// transfer is refused, by name.
@@ -5735,10 +5652,10 @@ cooling = 0.7
 
     /// The gate must run when the estimated parameter has a box only in the
     /// model (`beta : rate in [0.001, 0.5]`) and the fit.toml restates neither
-    /// `bounds` nor `start` — the common shape. The gate needs a value for
-    /// every parameter only to place fire times, and it used to return `Ok`
-    /// when it could not find one, which let an unsupported effect through to
-    /// fail every chain at run time instead of being refused here.
+    /// `bounds` nor `start`, the common shape. The gate needs a value for
+    /// every parameter only to place fire times; returning `Ok` when it could
+    /// not find one would let an unsupported effect through to fail every
+    /// chain at run time instead of being refused here.
     #[test]
     fn the_gradient_gate_runs_when_an_estimated_parameter_has_only_model_bounds() {
         let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
@@ -5771,9 +5688,10 @@ cooling = 0.7
         assert!(err.contains("transfer(count"), "got: {err}");
     }
 
-    /// A three-stage `[stages]` file — the shape the split retires — is refused
-    /// at load with the §5 rewrite: the last stage becomes `[method]`, the
-    /// others go in their own files, and each chained `init_mle` is handed
+    /// A three-stage `[stages]` file is refused at load with the rewrite
+    /// spelled out (`docs/camdl-run-spec.md` §6.9): the last stage becomes
+    /// `[method]`, the others go in their own files, and each chained
+    /// `init_mle` is handed
     /// back as the choice between the two sourced `starts` rules.
     #[test]
     fn legacy_pipeline_is_rejected_with_the_rewrite() {
@@ -6108,11 +6026,10 @@ cooling = 0.70
 
     #[test]
     fn validate_pgas_requires_priors() {
-        // gh#75: prior-presence check is now a separate method
-        // `validate_priors_present(&ir_priors)`. validate() no longer
-        // looks at priors at all. When called with an empty
-        // ir_prior_params set (no IR `~` priors), missing toml priors
-        // on Bayesian-method params still produce the same error.
+        // gh#75: prior presence is checked by `validate_priors_present`, not
+        // by `validate()`. With an empty `ir_prior_params` set (no model `~`
+        // priors), a missing toml prior under a method that reads priors is
+        // refused.
         let config = parse(r#"
 [model]
 camdl = "models/sir.camdl"
@@ -6140,10 +6057,10 @@ sweeps = 5000
         let model_params = vec!["beta".to_string(), "N0".to_string()];
         // The partition/dag/etc. check passes — priors are not its concern.
         config.validate(&model_params, InitLaw::Absent).expect("validate() should not check priors");
-        // The new prior-presence check, with empty IR-priors, still fails.
-        // gh#75 reworded the error text to enumerate three remedies
-        // (model `~`, fit-toml `prior`, explicit `prior = { flat = {} }`);
-        // assert on the stable, structural anchors of the new wording.
+        // The prior-presence check, with no model priors, fails. The error
+        // enumerates three remedies (fit-toml `prior`, model `~`, explicit
+        // `prior = { flat = {} }`); the asserts are on its structural
+        // anchors, not its wording.
         let err = config.validate_priors_present(&BTreeSet::new()).unwrap_err();
         assert!(err.contains("no resolved prior"),
             "error must explain the resolution failure; got:\n{}", err);
@@ -6157,10 +6074,10 @@ sweeps = 5000
 
     #[test]
     fn validate_priors_present_passes_when_ir_supplies_prior() {
-        // gh#75: the fix. When the toml doesn't declare a prior but the
-        // model IR does (via `~` syntax), validate_priors_present must
-        // accept it — resolve_prior in fit/runner.rs falls through to
-        // the IR prior at fit time.
+        // gh#75: when the toml declares no prior but the model does (via
+        // `~`), validate_priors_present must accept it, since
+        // `runner::resolve_prior` falls through to the model's prior at
+        // fit time.
         let config = parse(r#"
 [model]
 camdl = "models/sir.camdl"
@@ -6192,9 +6109,9 @@ sweeps = 5000
     }
 
     /// gh#75: an explicit `prior = { flat = {} }` in the fit toml
-    /// satisfies the validator without an IR fallback. This is the
-    /// "I really do want flat priors" path; silent fallback to flat
-    /// is still rejected.
+    /// satisfies the validator without a model prior. It is the path for an
+    /// author who wants a flat prior; an unstated fallback to flat is
+    /// refused.
     #[test]
     fn validate_priors_present_passes_with_explicit_flat() {
         let config = parse(r#"
@@ -6360,10 +6277,9 @@ cooling = 0.70
 
     #[test]
     fn validate_bad_backend() {
-        // A typo'd `[synthetic].backend` (the relocated forward backend,
-        // gh#241) is a typed `ForwardBackend`, so an unknown string is
-        // rejected at TOML parse time (not at config.validate) — surfacing
-        // the error sooner, with a toml/serde location.
+        // `[synthetic].backend` is a typed `ForwardBackend`, so a misspelled
+        // value is refused at TOML parse time, with a serde location, and
+        // not later at `validate`.
         let err = parse(r#"
 [model]
 camdl = "models/sir.camdl"
@@ -6562,8 +6478,8 @@ params = ["S0_y", "S0_a", "S0_e"]
     #[test]
     fn validate_data_and_synthetic_coexist() {
         // Both [data] and [synthetic] supplied: `fit run` fits the real data
-        // and `fit recovery` reads the truth from [synthetic] (proposal §8,
-        // item 19). Not a synthetic fit.
+        // and `fit recovery` reads the truth from [synthetic]. Not a
+        // synthetic fit.
         let config = parse(r#"
 [model]
 camdl = "models/sir.camdl"
@@ -6795,10 +6711,10 @@ cooling = 0.9
     fn from_scenario_walks_compose_inherits_params() {
         // gh#36: `[fixed] from_scenario = "parent"` where `parent` is a
         // compose-based scenario must import the params it inherits via
-        // `compose = [child]`, not just `parent.set`. Pre-fix the inline
-        // walk copied only `parent.params`, so `gamma`/`N0` (which live in
-        // `child`) were silently dropped — the fit then errored with
-        // "parameters neither estimated nor fixed: N0, gamma".
+        // `compose = [child]`, not just `parent.set`. Copying only
+        // `parent.params` would drop `gamma`/`N0`, which live in `child`, and
+        // the fit would then fail with "parameters neither estimated nor
+        // fixed: N0, gamma".
         let model = model_with_compose_scenario(
             "baseline_compose", &[("beta", 0.3)],
             "fit_pinned", &[("gamma", 0.1), ("N0", 1000.0)]);
@@ -6926,9 +6842,8 @@ cooling = 0.9
 
     #[test]
     fn from_scenario_rejects_inline_overrides() {
-        // Design choice: no inline overrides on top of from_scenario.
-        // Document via test so a future "let's allow it" PR notices the
-        // intentional asymmetry vs from_file.
+        // No inline overrides on top of from_scenario, unlike from_file
+        // (`FixedParams::resolve_with_model` gives the reasons).
         let model = model_with_scenario("gh33_inline", &[("beta", 0.3)]);
         let mut values = IndexMap::new();
         values.insert("beta".to_string(), 0.5);
@@ -7035,8 +6950,8 @@ cooling = 0.70
 
     #[test]
     fn from_scenario_still_rejects_inline_override_with_different_value() {
-        // An inline value with a DIFFERENT number for a scenario key is a
-        // hard error (silent semantic mutation of a named scenario). Here
+        // An inline value with a different number for a scenario key is
+        // refused: it would change a named scenario's values. Here
         // baseline.set.gamma = 0.1 but the fit.toml inlines gamma = 0.5.
         let model = model_with_scenario("baseline", &[
             ("beta", 0.3), ("gamma", 0.1),
@@ -7048,8 +6963,8 @@ cooling = 0.70
             from_scenario: Some("baseline".into()),
             values,
         };
-        // `gamma` is NOT estimated — it is an inline override that
-        // disagrees with the scenario. Must still error.
+        // `gamma` is not estimated: it is an inline override that disagrees
+        // with the scenario, and is still refused.
         let err = fixed.expand_from_scenario(&model, &estimate_set(&["beta"]))
             .unwrap_err();
         assert!(err.contains("does not allow inline overrides"),
@@ -7322,7 +7237,7 @@ cooling = 0.7
         "#).unwrap();
         assert_eq!(cfg.problem.synthetic.as_ref().unwrap().backend, ForwardBackend::Gillespie);
 
-        // Omitted → default chain_binomial (matching the old `[config].backend` default).
+        // Omitted → the default, chain_binomial.
         let cfg2 = parse(r#"
 [model]
 camdl = "m.camdl"
@@ -7344,7 +7259,7 @@ cooling = 0.7
         assert_eq!(cfg2.problem.synthetic.as_ref().unwrap().backend, ForwardBackend::ChainBinomial);
     }
 
-    // ── `starts` (proposal §3.1) ───────────────────────────────────────────
+    // ── `starts` (`docs/camdl-run-spec.md` §6.6) ───────────────────────────
 
     fn method_with_starts(starts_line: &str) -> Result<Method, String> {
         parse(&format!(r#"
@@ -7431,9 +7346,9 @@ cooling = 0.70
     /// A `pfilter` method scores the log-likelihood at one θ, so the file must
     /// determine it: a `start` for every estimated parameter, a sourced point
     /// or cloud, or an explicitly requested `from_prior` draw. With none of
-    /// those it is refused — it used to score one random prior draw (the
-    /// default rule when every parameter has a prior) and report that as the
-    /// filter's log-likelihood.
+    /// those it is refused, where the default rule (one random prior draw,
+    /// when every parameter has a prior) would report that draw's score as
+    /// the filter's log-likelihood.
     #[test]
     fn pfilter_needs_a_determined_theta() {
         let model = model_with_scenario("baseline", &[]);
@@ -7494,8 +7409,8 @@ particles = 100
         }
     }
 
-    /// The default (§8, item 20): `from_prior` when every estimated
-    /// parameter has a prior the chains can be drawn from, otherwise
+    /// The default (`docs/camdl-run-spec.md` §6.6): `from_prior` when every
+    /// estimated parameter has a prior the chains can be drawn from, otherwise
     /// `uniform_unconstrained`, naming the parameters without one. A spelled
     /// rule is left alone.
     #[test]
@@ -7637,11 +7552,12 @@ cooling = 0.70
         assert_eq!(resolved["I0"], 50.0); // inline overrides from_file
     }
 
-    /// gh#439 A2: `needs_state_grad` is true for exactly the one ODE gradient
-    /// cell — `nl-lbfgs`, the consumer of the WrtPop state-Jacobian — and false for every other (algorithm, backend)
-    /// combination, including the near-misses `mh` on `ode` (Bayesian on the
-    /// ODE backend, but gradient-free) and `nl-sbplx` on `ode` (deterministic
-    /// MLE on the ODE backend, but derivative-free); both must compile lean.
+    /// gh#439: `needs_state_grad` is true for exactly the one ODE gradient
+    /// cell, `nl-lbfgs`, the consumer of the state Jacobian, and false for
+    /// every other (algorithm, backend) pair, including the near-misses `mh`
+    /// on `ode` (Bayesian on the ODE backend, but gradient-free) and
+    /// `nl-sbplx` on `ode` (deterministic MLE on the ODE backend, but
+    /// derivative-free); both must compile without the Jacobian.
     #[test]
     fn needs_state_grad_only_for_the_ode_gradient_cells() {
         let cfg = |method: &str| -> FitConfig {
@@ -7691,7 +7607,7 @@ cooling = 0.70
         assert!(!cfg("").needs_state_grad(), "no method, no gradient consumer");
     }
 
-    // ── Synthetic / fit_seeds schema extension ─────────────────────────────
+    // ── Synthetic / fit_seeds ──────────────────────────────────────────────
 
     fn minimal_fit_methods() -> &'static str {
         r#"
@@ -7838,7 +7754,7 @@ cases = "data/cases.tsv"
         assert_eq!(config.inference.fit_seeds.unwrap(), vec![101u64, 102, 103]);
     }
 
-    // ── point-start note (proposal §3.4) ──────────────────────────────────
+    // ── point-start note ──────────────────────────────────────────────────
 
     /// A posterior-sampling method with a tunable `starts` / `chains`, filled
     /// in per test so the trigger and its controls share one fixture.
@@ -7936,13 +7852,13 @@ cases = "data/cases.tsv"
         assert!(err.contains("duplicate"), "must reject duplicate fit seeds: {}", err);
     }
 
-    // ── ic_free / conditioning support check (F1) ──────────────────────────
+    // ── ic_free / conditioning support check ───────────────────────────────
     //
     // `ic_free = true` needs an algorithm that drops y₁ from the accumulated
-    // loglik AND a swarm whose particles differ in x₀. PGAS and the ODE-MLE
+    // loglik and a swarm whose particles differ in x₀. PGAS and the ODE-MLE
     // optimizers score every obs unconditionally, for every model. `pfilter`
-    // and `pmmh` DO drop y₁, and their bootstrap PF
-    // draws x₀ per particle — so they have the spread exactly when the MODEL's
+    // and `pmmh` do drop y₁, and their bootstrap PF
+    // draws x₀ per particle — so they have the spread exactly when the model's
     // `init { }` declares a law, and not when it computes every compartment
     // from an expression (gh#732). `validate()` therefore takes that model fact
     // as `InitLaw`.
@@ -7954,9 +7870,9 @@ cases = "data/cases.tsv"
 
     #[test]
     fn ic_free_with_if2_method_still_validates() {
-        // IF2 both drops y₁ from the accumulated loglik AND gives each
+        // IF2 both drops y₁ from the accumulated loglik and gives each
         // particle its own x₀ drawn from its own perturbed θ (gh#364), so
-        // ic_free = true must NOT be rejected. Negative control for the
+        // ic_free = true must not be rejected. Negative control for the
         // gh#732 refusals below: without this, "refuse everything" would
         // pass them all.
         let src = format!(
@@ -8001,7 +7917,7 @@ sweeps = 100
         assert!(err.contains("pgas"), "error must name the offending method's algorithm: {err}");
     }
 
-    // gh#347: a sampler method whose burn_in ≥ the run length retains ZERO
+    // gh#347: a sampler method whose burn_in ≥ the run length retains no
     // posterior draws (every sample discarded), and the post-burn acceptance
     // rate degenerates to 0/0 = a misleading "0%". Reject at config validation.
     #[test]
@@ -8030,8 +7946,8 @@ burn_in = 3000
         assert!(err.contains("iterations"), "error must name iterations: {err}");
     }
 
-    // `thin = 0` keeps no well-defined set of draws: PGAS divided by it in its
-    // startup banner (a panic after the leaf was claimed) and PMMH/MH kept one
+    // `thin = 0` keeps no well-defined set of draws: PGAS divides by it in its
+    // startup banner (a panic after the leaf is claimed) and PMMH/MH keep one
     // draw per chain. It is refused at validation for all three.
     #[test]
     fn thin_zero_is_rejected() {
@@ -8065,8 +7981,9 @@ thin = 0
         }
     }
 
-    /// The exact gh#347 repro config: `iterations` below the *default* burn_in
-    /// (5000) must be rejected too — the default must not silently discard all.
+    /// The exact gh#347 repro config: `iterations` below the *default*
+    /// burn_in (`pmmh::DEFAULT_BURN_IN`, which `mh` shares) must be refused
+    /// too: the default must not discard every draw.
     #[test]
     fn default_burn_in_exceeding_iterations_is_rejected() {
         let src = r#"[model]
@@ -8145,7 +8062,7 @@ chains = 1
         assert!(err.contains("nl-sbplx"), "error must name the offending algorithm: {err}");
     }
 
-    /// gh#732. Plain PMMH (no `rho`) wraps the bootstrap particle filter,
+    /// gh#732. PMMH wraps the bootstrap particle filter,
     /// which draws x₀ per particle — but on a model whose `init { }` computes
     /// every compartment from an expression each of those draws returns the
     /// same state, so `ic_free`'s first reweight scores every particle
@@ -8221,10 +8138,10 @@ particles = 500
             "error must say why the spread is absent: {err}");
     }
 
-    /// gh#732, the cell this change OPENS, at the config seam: the SAME two
-    /// configs that are refused above validate against a model whose `init { }`
-    /// declares a law. Only the model fact differs — which is the point: the
-    /// refusal is a property of (algorithm × model), not of the algorithm.
+    /// gh#732, the admitted cell, at the config seam: the same two configs
+    /// that are refused above validate against a model whose `init { }`
+    /// declares a law. Only the model fact differs, so the refusal is a
+    /// property of (algorithm × model), not of the algorithm.
     #[test]
     fn ic_free_with_bootstrap_pf_methods_validates_when_the_model_draws_x0() {
         for (who, method) in [
@@ -8340,11 +8257,13 @@ algorithm = "{algorithm}"
         assert!(err.contains("`pgas` reads neither key"), "{err}");
     }
 
-    // ── The old step keys converted on the model (§7.3, §7.4) ──────────────
+    // ── The old step keys converted on the model ───────────────────────────
     //
+    // The § numbers in these tests are sections of the design these
+    // messages implement, `docs/dev/proposals/2026-10-29-method-scoped-settings.md`.
     // The model is `sir_basic`'s compiled IR: beta, gamma rate in
     // [0.001, 2] and [0.001, 1], N0 and I0 count. The fit boxes below narrow
-    // them to the proposal's §10 SIR, so beta, gamma and I0 take the
+    // them to that document's §10 SIR, so beta, gamma and I0 take the
     // log-interval map.
 
     fn sir_ir_path() -> String {
@@ -8582,9 +8501,8 @@ I0    = {{ bounds = [1, 100], start = 10, rw_sd = 2.0, perturb_only_at_t0 = true
 
     #[test]
     fn pfilter_record_prequential_defaults_to_true() {
-        // Per the 2026-04-20 prequential proposal, the post-fit
-        // PFilter method should record a PrequentialTrace by default —
-        // omitting the field in TOML must produce `true`, not `false`.
+        // A PFilter method records a PrequentialTrace by default: omitting
+        // the field in TOML must produce `true`, not `false`.
         let cfg = parse(r#"
 [model]
 camdl = "models/sir.camdl"
@@ -8838,7 +8756,7 @@ decibans_thresh = 100.0
     #[test]
     fn pgas_identity_payload_includes_new_algorithmic_knobs() {
         // max_tree_depth, trajectory_warmup, csmc_sweeps_per_nuts,
-        // dense_mass, use_nuts ALL change chain dynamics and MUST
+        // dense_mass, use_nuts all change chain dynamics and must
         // invalidate identity.
         let base = make_pgas_method(1000);
 
@@ -8960,7 +8878,8 @@ decibans_thresh = 100.0
                 assert_eq!(binomial, sim::rng::BinomialAlgorithm::Btrs),
             _ => panic!("expected a PGAS method"),
         }
-        // Absent -> BTPE. Every fit.toml written before this field relies on it.
+        // Absent -> BTPE. Every fit.toml that does not write the field
+        // relies on it.
         let absent: Algorithm = toml::from_str(
             "algorithm = \"pgas\"\nbackend = \"chain_binomial\"\nchains = 4\n\
              particles = 100\nsweeps = 1000\n").unwrap();
@@ -9052,8 +8971,7 @@ decibans_thresh = 100.0
         // IF2 has no extension dimension — its cooling schedule is
         // determined by the total iteration count, so changing
         // iterations *must* invalidate identity (and thus reject
-        // resume). This guards against a future refactor accidentally
-        // moving `iterations` out of identity.
+        // resume). This catches `iterations` being moved out of identity.
         let s50 = if2_method(Algorithm::IF2 {
             backend: crate::run_meta::InferenceBackend::ChainBinomial,
             chains: 4, particles: 100, iterations: 50, cooling: 0.95,
@@ -9107,11 +9025,9 @@ decibans_thresh = 100.0
 
     #[test]
     fn estimate_bounds_optional_serde_default() {
-        // gh#NN-followup: bounds was previously a required (f64, f64);
-        // omitting it produced a parse error. Now it's Option<(f64, f64)>
-        // with #[serde(default)], so an [estimate.X] block with no
-        // explicit bounds should deserialize cleanly to None and let
-        // build_if2_params_from_specs fall back to the model file.
+        // `bounds` is optional: an [estimate.X] block with no explicit
+        // bounds deserializes to None, and the run takes the model's box
+        // (`runner::resolve_search_box`).
         let toml_str = r#"
 [model]
 camdl = "models/sir.camdl"
@@ -9143,10 +9059,9 @@ cooling = 0.7
 
     #[test]
     fn estimate_bounds_explicit_still_parses() {
-        // Backwards compat: existing fit.toml files that DO supply
-        // bounds = [lo, hi] continue to parse and the value lands as
-        // Some((lo, hi)) — the gh#42-followup `tighten-but-not-loosen`
-        // logic in build_if2_params_from_specs reads this Some.
+        // A fit.toml that writes bounds = [lo, hi] parses to
+        // Some((lo, hi)), which the tighten-but-not-loosen rule
+        // (`runner::resolve_search_box`) reads.
         let toml_str = r#"
 [model]
 camdl = "models/sir.camdl"
@@ -9206,7 +9121,7 @@ cooling = 0.7
 
     #[test]
     fn validate_bounds_still_rejects_inverted_explicit_bounds() {
-        // Even with bounds optional, when the user DOES supply bounds
+        // Even with bounds optional, when the user does supply bounds
         // and they're inverted (lo >= hi), the validator must still
         // refuse. Regression guard for the Option-aware check.
         let toml_str = r#"
@@ -9239,11 +9154,11 @@ cooling = 0.7
             "error must name the lo/hi violation; got: {err}");
     }
 
-    // ─── Migration: `[stages]` and the removed keys (proposal §5) ───────────
+    // ─── `[stages]` and the retired keys ────────────────────────────────────
 
-    /// `starts` is a key of `[method]` whatever the algorithm — the NLopt
-    /// methods included, which used to carry their own `init` inside
-    /// `NloptConfig` and could answer differently (gh#881).
+    /// gh#881: `starts` is a key of `[method]` whatever the algorithm, the
+    /// NLopt methods included, so no method carries a start rule of its own
+    /// that could answer differently.
     #[test]
     fn starts_parses_on_every_algorithm() {
         let base = "[model]\ncamdl = \"models/sir.camdl\"\n\
@@ -9397,7 +9312,7 @@ survey_top_k_n = 4
             .expect("a problem with no method has nothing method-dependent to check");
     }
 
-    // ── gh#173: strict fit.toml — unknown keys must hard-error ───────────────
+    // ── gh#173: strict fit.toml, unknown keys are refused ────────────────────
 
     /// A minimal, valid fit.toml. Tests below inject one bad key into it.
     const STRICT_BASE: &str = r#"
@@ -9435,9 +9350,9 @@ cooling = 0.70
 
     #[test]
     fn top_level_dt_is_rejected() {
-        // The honored dt lives under [config]; a top-level `dt` was silently
-        // dropped pre-fix (dt=1/2/5 gave byte-identical fits — a wasted
-        // timing experiment, gh#173). It must now hard-error and name `dt`.
+        // gh#173: the step is read from [config]; a top-level `dt` that
+        // parsed would be ignored, and fits at different `dt` would be
+        // identical. It must be refused, naming `dt`.
         let bad = format!("dt = 5.0\n{STRICT_BASE}");
         let err = parse(&bad).expect_err(
             "a top-level `dt` (belongs under [config]) must be rejected");
@@ -9458,8 +9373,8 @@ cooling = 0.70
 
     #[test]
     fn fixed_params_still_accept_arbitrary_param_keys() {
-        // Guard the deny_unknown_fields CAVEAT: [fixed] uses serde(flatten)
-        // for arbitrary `param = value` entries, so it must NOT gain
+        // Guard the deny_unknown_fields exception: [fixed] uses serde(flatten)
+        // for arbitrary `param = value` entries, so it must not gain
         // deny_unknown_fields — a model parameter name is a legitimate
         // "unknown" key there. STRICT_BASE's [fixed] already carries N0; this
         // confirms an additional arbitrary param key flattens in.
