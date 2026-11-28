@@ -1040,7 +1040,17 @@ tables stay on the declared output grid.
 
 <run folder>/predict/<mode>-<12 hex>/observed/<stream>.tsv
   time | <dims…> | value
+
+<run folder>/predict/<mode>-<12 hex>/target_rows/<stream>.tsv
+  position | label | measures | start | end | aux.<name>…
 ```
+
+A prediction given rows after the training rows (`--data`, `--data-held-out`)
+holds `target_rows/<stream>.tsv` for each stream with supplied rows that it
+predicts and conditions no prediction on: each row's position among the stream's
+rows, its label, whether it measures an instant or a period, its start and end,
+and its design columns, without its value. `observed/` then holds the rows the
+prediction conditions on, and not the target rows.
 
 `predictive/<stream>.tsv` summarizes the model's distribution over the
 observable as quantiles of sampled `y_rep` per
@@ -7675,6 +7685,8 @@ predictive/<stream>.tsv   time | <dims…> | condition | origin | lead
                           | rhat_mean | ess_mean | rhat_pred | ess_pred
                           | n_draws | q05..q95
 observed/<stream>.tsv     time | <dims…> | value
+target_rows/<stream>.tsv  position | label | measures | start | end | aux.<name>…
+                          (given --data rows it predicts and does not condition on)
 ```
 
 with two modes where the backend supports them — `free_forward` (one forward
