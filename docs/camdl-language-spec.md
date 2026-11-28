@@ -1620,6 +1620,14 @@ which can then be estimated (`amplitude = alpha`). The breakpoints and values of
 splines (a window end, a breakpoint, a `periodic_spline` period) fix the
 forcing's structure and must be constants: a parameter there is **E600**.
 
+Each of those constants is computed once, when the model is built. One written
+as arithmetic with no finite value (a division or `mod` by zero, `log` or `sqrt`
+outside its domain, a power that is not finite, a result too large for a number)
+is refused then, by the command that builds the model, with a message naming
+the forcing and the value. `--allow-degenerate-rates` does not change this. The
+period of a `fourier` forcing must be positive, and is checked in the same way
+at the parameter values the model is built with.
+
 **Periodic forms.** `periodic` takes one of two forms:
 
 - **Values form.** `values = [v₀, v₁, …]` lists the value of each bin, `n`
@@ -3294,7 +3302,10 @@ expression nodes:
 | `max(a, b)` | 2     | larger of two values                           |
 
 An undefined value is `NaN` when the model is run, and a rate that reads one is
-refused (§9.6); under `--allow-degenerate-rates` it is 0. A call with the wrong
+refused (§9.6); under `--allow-degenerate-rates` it is 0. In a forcing value
+that is fixed when the model is built, an undefined value is refused at that
+point, with or without `--allow-degenerate-rates` (§7, "Parameters in
+arguments"). A call with the wrong
 number of arguments is **E120**, and an unknown function name (`tan`, `pow`) is
 **E100**. `mod` of an expression that reads a parameter is **E600**: `mod` is
 discontinuous where it wraps, so its derivative in the parameter is undefined.

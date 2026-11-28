@@ -788,11 +788,9 @@ fn expr_refs_param(expr: &Expr) -> bool {
 
 /// Why [`eval_table_expr`] could not give an expression a value.
 enum StructuralEvalError {
-    /// The expression holds an operation with no defined result.
-    Undefined(CollapseKind),
-    /// The expression holds an operation on finite numbers whose result is
-    /// `±inf`.
-    Overflow,
+    /// The expression is arithmetic this evaluator computes, and it has no
+    /// finite value.
+    NoValue(NoValue),
     /// The expression holds a node other than a number, a model constant, a
     /// parameter, or arithmetic over those.
     Unsupported,
@@ -800,16 +798,23 @@ enum StructuralEvalError {
     Lookup(SimError),
 }
 
-impl StructuralEvalError {
-    /// The error `CompiledModel::new` returns for `expr`, the value `what` of
-    /// the forcing named `forcing`.
-    fn at(self, forcing: &str, what: &str, expr: &Expr) -> SimError {
-        // `render_expr` spells out only `+ - * /`; an expression it cannot
-        // spell is named by its role alone.
-        let shown = render_expr(expr);
-        let value = if shown.contains('…') { what.to_string() } else { format!("{what} `{shown}`") };
+/// Why arithmetic over numbers, model constants and parameters has no finite
+/// value.
+enum NoValue {
+    /// It holds an operation with no defined result.
+    Undefined(CollapseKind),
+    /// It holds an operation on finite numbers whose result is `±inf`.
+    Overflow,
+    /// It reads `leaf` (a number, a model constant or a parameter), whose
+    /// value is NaN or `±inf`.
+    NonFiniteLeaf { leaf: String, value: f64 },
+}
+
+impl NoValue {
+    /// The clause that follows the expression's name in a refusal.
+    fn cause(&self) -> String {
         match self {
-            StructuralEvalError::Undefined(kind) => {
+            NoValue::Undefined(kind) => {
                 let operation = match kind {
                     CollapseKind::DivByZero => "a division by zero",
                     CollapseKind::ModByZero => "a modulus by zero",
@@ -818,18 +823,33 @@ impl StructuralEvalError {
                     CollapseKind::LogNonPositive => "the logarithm of a number that is not positive",
                     CollapseKind::UnOpNan => "a function whose result is not a number",
                 };
-                SimError::Validation(format!(
-                    "forcing '{forcing}': {value} contains {operation}, so it has no \
-                     value. It is fixed when the model is built: correct the arithmetic, \
-                     or write the finite value you mean. \
-                     --allow-degenerate-rates does not apply here; it covers rates \
-                     evaluated while the model runs."
-                ))
+                format!("contains {operation}")
             }
-            StructuralEvalError::Overflow => SimError::Validation(format!(
-                "forcing '{forcing}': {value} contains arithmetic with a result too \
-                 large for a number, so it has no value. It is fixed when the model \
-                 is built: correct the arithmetic, or write the finite value you mean."
+            NoValue::Overflow => "contains arithmetic with a result too large for a number".to_string(),
+            NoValue::NonFiniteLeaf { leaf, value } => format!("reads {leaf}, whose value is {value}"),
+        }
+    }
+}
+
+/// `` `what` `expr` ``, or `what` alone for an expression `render_expr` cannot
+/// spell (it spells only `+ - * /`).
+fn name_value(what: &str, expr: &Expr) -> String {
+    let shown = render_expr(expr);
+    if shown.contains('…') { what.to_string() } else { format!("{what} `{shown}`") }
+}
+
+impl StructuralEvalError {
+    /// The error `CompiledModel::new` returns for `expr`, the value `what` of
+    /// the forcing named `forcing`, which is fixed when the model is built.
+    fn at(self, forcing: &str, what: &str, expr: &Expr) -> SimError {
+        let value = name_value(what, expr);
+        match self {
+            StructuralEvalError::NoValue(why) => SimError::Validation(format!(
+                "forcing '{forcing}': {value} {}, so it has no value. It is fixed \
+                 when the model is built: correct the arithmetic, or write the finite \
+                 value you mean. --allow-degenerate-rates does not apply here; it \
+                 covers rates evaluated while the model runs.",
+                why.cause()
             )),
             StructuralEvalError::Unsupported => SimError::Validation(format!(
                 "forcing '{forcing}': {value} is not a value that can be computed \
@@ -839,6 +859,55 @@ impl StructuralEvalError {
             )),
             StructuralEvalError::Lookup(e) => e,
         }
+    }
+
+    /// The error `CompiledModel::new` returns for `expr`, a coefficient `what`
+    /// of the forcing named `forcing`. A coefficient is read each time the
+    /// forcing is evaluated; this is the check made once when the model is
+    /// built, at its default parameter values `params`.
+    fn at_default_params(
+        self,
+        forcing: &str,
+        what: &str,
+        expr: &Expr,
+        param_index: &HashMap<String, usize>,
+        params: &[f64],
+    ) -> SimError {
+        let value = name_value(what, expr);
+        let why = match self {
+            StructuralEvalError::NoValue(why) => why,
+            StructuralEvalError::Unsupported => return SimError::Validation(format!(
+                "forcing '{forcing}': {value} is not a coefficient. It may hold \
+                 numbers, model constants, parameters, and arithmetic over them; it \
+                 cannot reference compartment state, time, another forcing, a table, \
+                 or a binding."
+            )),
+            StructuralEvalError::Lookup(e) => return e,
+        };
+        let cause = why.cause();
+        let mut names = Vec::new();
+        collect_param_names(expr, &mut names);
+        if names.is_empty() {
+            return SimError::Validation(format!(
+                "forcing '{forcing}': {value} {cause}, so it has no value. It reads \
+                 no parameter: correct the arithmetic, or write the finite value you \
+                 mean. --allow-degenerate-rates does not apply to this check."
+            ));
+        }
+        let at = names.iter()
+            .map(|n| match param_index.get(n.as_str()) {
+                Some(&i) => format!("{n} = {}", params[i]),
+                None => n.clone(),
+            })
+            .collect::<Vec<_>>()
+            .join(", ");
+        SimError::Validation(format!(
+            "forcing '{forcing}': {value} was evaluated at the default parameter \
+             values ({at}) and has no value there: it {cause}. The {what} is \
+             checked once at those values when the model is built; give the \
+             parameters values at which it is defined. \
+             --allow-degenerate-rates does not apply to this check."
+        ))
     }
 }
 
@@ -850,30 +919,41 @@ impl StructuralEvalError {
 /// an operator added there must be added here too. The two differ in what an
 /// operation with no defined result does. `eval_expr` raises
 /// `SimError::NumericalCollapse`, which `--allow-degenerate-rates` turns into a
-/// rate of `0`. Here it is [`StructuralEvalError::Undefined`] unconditionally:
-/// the value is fixed for the life of the model, and a `0` in its place would
-/// silence every rate that multiplies it (gh#1359). An operation that
-/// overflows to `±inf` is [`StructuralEvalError::Overflow`]: no forcing
-/// structure is defined at an infinite value, and a rate that multiplied one
-/// would itself collapse.
+/// rate of `0`. Here it is [`NoValue::Undefined`] unconditionally: the value is
+/// fixed for the life of the model, and a `0` in its place would silence every
+/// rate that multiplies it. An operation that overflows to `±inf` is
+/// [`NoValue::Overflow`]: no forcing structure is defined at an infinite value,
+/// and a rate that multiplied one would itself collapse.
+///
+/// Every leaf is checked to be finite ([`NoValue::NonFiniteLeaf`]), so each
+/// operation has finite operands and an `Ok` value is finite.
 fn eval_table_expr(
     expr: &Expr,
     param_index: &HashMap<String, usize>,
     consts: &HashMap<String, f64>,
     params: &[f64],
 ) -> Result<f64, StructuralEvalError> {
-    use StructuralEvalError::{Lookup, Overflow, Undefined, Unsupported};
-    // The result of an operation on finite operands, refused if it overflowed.
-    let finite = |r: f64| if r.is_infinite() { Err(Overflow) } else { Ok(r) };
+    use NoValue::{NonFiniteLeaf, Overflow, Undefined};
+    use StructuralEvalError::{Lookup, NoValue as No, Unsupported};
+    // The value of a leaf, refused if it is NaN or infinite.
+    let leaf = |value: f64, name: &dyn Fn() -> String| {
+        if value.is_finite() { Ok(value) } else { Err(No(NonFiniteLeaf { leaf: name(), value })) }
+    };
+    // The result of `+ - * /` or a function of finite operands: finite, or
+    // infinite when it overflowed.
+    let finite = |r: f64| if r.is_infinite() { Err(No(Overflow)) } else { Ok(r) };
     match expr {
-        Expr::Const(c) => Ok(c.value),
-        Expr::ConstRef(c) => consts.get(c.const_ref.as_str()).copied()
-            .ok_or_else(|| Lookup(SimError::UnknownConstant(c.const_ref.clone()))),
+        Expr::Const(c) => leaf(c.value, &|| format!("the number {}", c.value)),
+        Expr::ConstRef(c) => {
+            let v = consts.get(c.const_ref.as_str()).copied()
+                .ok_or_else(|| Lookup(SimError::UnknownConstant(c.const_ref.clone())))?;
+            leaf(v, &|| format!("constant '{}'", c.const_ref))
+        }
         Expr::Param(p) => {
             let idx = param_index.get(p.param.as_str())
                 .copied()
                 .ok_or_else(|| Lookup(SimError::UnknownParameter(p.param.clone())))?;
-            Ok(params[idx])
+            leaf(params[idx], &|| format!("parameter '{}'", p.param))
         }
         Expr::BinOp(w) => {
             let a = eval_table_expr(&w.bin_op.left, param_index, consts, params)?;
@@ -882,12 +962,12 @@ fn eval_table_expr(
                 BinOp::Add => finite(a + b),
                 BinOp::Sub => finite(a - b),
                 BinOp::Mul => finite(a * b),
-                BinOp::Div => if b == 0.0 { Err(Undefined(CollapseKind::DivByZero)) } else { finite(a / b) },
+                BinOp::Div => if b == 0.0 { Err(No(Undefined(CollapseKind::DivByZero))) } else { finite(a / b) },
                 BinOp::Pow => {
                     let r = a.powf(b);
-                    if r.is_nan() || r.is_infinite() { Err(Undefined(CollapseKind::PowNanInf)) } else { Ok(r) }
+                    if r.is_nan() || r.is_infinite() { Err(No(Undefined(CollapseKind::PowNanInf))) } else { Ok(r) }
                 }
-                BinOp::Mod => if b == 0.0 { Err(Undefined(CollapseKind::ModByZero)) } else { Ok(a.rem_euclid(b)) },
+                BinOp::Mod => if b == 0.0 { Err(No(Undefined(CollapseKind::ModByZero))) } else { Ok(a.rem_euclid(b)) },
                 BinOp::Min => Ok(a.min(b)),
                 BinOp::Max => Ok(a.max(b)),
                 BinOp::Eq  => Ok(if a == b { 1.0 } else { 0.0 }),
@@ -903,8 +983,8 @@ fn eval_table_expr(
             let r = match w.un_op.op {
                 UnOp::Neg   => -a,
                 UnOp::Exp   => a.exp(),
-                UnOp::Log   => if a > 0.0 { a.ln() } else { return Err(Undefined(CollapseKind::LogNonPositive)) },
-                UnOp::Sqrt  => if a >= 0.0 { a.sqrt() } else { return Err(Undefined(CollapseKind::SqrtNegative)) },
+                UnOp::Log   => if a > 0.0 { a.ln() } else { return Err(No(Undefined(CollapseKind::LogNonPositive))) },
+                UnOp::Sqrt  => if a >= 0.0 { a.sqrt() } else { return Err(No(Undefined(CollapseKind::SqrtNegative))) },
                 UnOp::Abs   => a.abs(),
                 UnOp::Floor => a.floor(),
                 UnOp::Ceil  => a.ceil(),
@@ -912,10 +992,10 @@ fn eval_table_expr(
                 UnOp::Cos   => a.cos(),
                 UnOp::Tanh  => a.tanh(),
             };
-            if r.is_nan() { Err(Undefined(CollapseKind::UnOpNan)) } else { finite(r) }
+            if r.is_nan() { Err(No(Undefined(CollapseKind::UnOpNan))) } else { finite(r) }
         }
         Expr::UncheckedDim(w) => eval_table_expr(&w.unchecked_dim.inner, param_index, consts, params),
-        Expr::UnitLiteral(w) => Ok(w.unit_literal.value),
+        Expr::UnitLiteral(w) => leaf(w.unit_literal.value, &|| format!("the number {}", w.unit_literal.value)),
         _ => Err(Unsupported),
     }
 }
@@ -2375,7 +2455,7 @@ impl CompiledModel {
                     // `period <= 0` early check at default params (the live path
                     // guards a non-positive runtime value by returning 0).
                     let period_at_default = eval_table_expr(&f.period, &param_index, &const_values, &default_params)
-                        .map_err(|e| e.at(&tf.name, "fourier period", &f.period))?;
+                        .map_err(|e| e.at_default_params(&tf.name, "fourier period", &f.period, &param_index, &default_params))?;
                     if period_at_default <= 0.0 {
                         return Err(SimError::Validation(format!(
                             "fourier forcing period must be positive, got {}", period_at_default)));

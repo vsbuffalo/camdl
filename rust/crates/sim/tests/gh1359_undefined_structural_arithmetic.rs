@@ -31,6 +31,11 @@ use sim::error::SimError;
 
 /// One compartment, one forcing `f`, one fixed parameter `v` (= 1).
 fn model_with(kind: TimeFuncKind) -> Model {
+    model_with_v(kind, 1.0)
+}
+
+/// One compartment, one forcing `f`, one fixed parameter `v` with value `v`.
+fn model_with_v(kind: TimeFuncKind, v: f64) -> Model {
     Model {
         ic_grad: Default::default(),
         name: "gh1359".into(),
@@ -51,7 +56,7 @@ fn model_with(kind: TimeFuncKind) -> Model {
         constants: vec![],
         parameters: vec![Parameter {
             name: "v".into(),
-            value: ParamValue::Fixed { value: 1.0 },
+            value: ParamValue::Fixed { value: v },
             param_kind: None,
             param_dim: None,
         }],
@@ -90,7 +95,12 @@ fn piecewise_with_first_value(first: Expr) -> TimeFuncKind {
 
 /// The `Validation` message `CompiledModel::new` refuses `kind` with.
 fn refusal(kind: TimeFuncKind) -> String {
-    match CompiledModel::new(model_with(kind)) {
+    refusal_of(model_with(kind))
+}
+
+/// The `Validation` message `CompiledModel::new` refuses `model` with.
+fn refusal_of(model: Model) -> String {
+    match CompiledModel::new(model) {
         Err(SimError::Validation(msg)) => msg,
         Err(other) => panic!("expected a Validation refusal, got {other:?}"),
         Ok(compiled) => panic!(
@@ -286,18 +296,79 @@ fn bspline_window_end_is_refused() {
     );
 }
 
-/// A Fourier period is a live coefficient; `CompiledModel::new` evaluates it
-/// once, at the default parameters, to refuse a non-positive period. `2 + 1/0`
-/// evaluated to `2` there before, and passed that check.
+// ── the Fourier period: a live coefficient checked at the default parameters ─
+
+/// A Fourier forcing with the given period and one harmonic.
+fn fourier(period: Expr) -> TimeFuncKind {
+    TimeFuncKind::Fourier(Fourier { period, harmonics: vec![(c(1.0), c(0.0))] })
+}
+
+/// The sentence that is true of a value fixed at build and false of a Fourier
+/// period, which is read each time the forcing is evaluated.
+const FIXED_AT_BUILD: &str = "fixed when the model is built";
+
+/// `CompiledModel::new` evaluates a Fourier period once, at the default
+/// parameters, to refuse a non-positive period. `2 + 1/0` evaluated to `2`
+/// there before, and passed that check.
 #[test]
 fn fourier_period_is_refused() {
-    assert_site_refused(
-        TimeFuncKind::Fourier(Fourier {
-            period: Expr::bin_op(BinOp::Add, c(2.0), one_over_zero()),
-            harmonics: vec![(c(1.0), c(0.0))],
-        }),
-        "fourier period",
+    let kind = fourier(Expr::bin_op(BinOp::Add, c(2.0), one_over_zero()));
+    assert_site_refused(kind.clone(), "fourier period");
+    let msg = refusal(kind);
+    assert!(!msg.contains(FIXED_AT_BUILD), "a Fourier period is not fixed at build: {msg}");
+}
+
+/// `period = 365 / v` with `v = 0`: the arithmetic is sound and the cause is
+/// the value of `v`, so the refusal says where the period was evaluated and at
+/// which value.
+#[test]
+fn fourier_period_undefined_at_the_default_parameters_names_them() {
+    let period = Expr::bin_op(BinOp::Div, c(365.0), Expr::param("v"));
+    let msg = refusal_of(model_with_v(fourier(period), 0.0));
+    assert!(msg.contains("forcing 'f'"), "must name the forcing: {msg}");
+    assert!(msg.contains("fourier period `365 / v`"), "must name the period: {msg}");
+    assert!(
+        msg.contains("was evaluated at the default parameter values (v = 0) and has no value there"),
+        "must say where it was evaluated and at which values: {msg}"
     );
+    assert!(msg.contains("division by zero"), "must name the operation: {msg}");
+    assert!(!msg.contains(FIXED_AT_BUILD), "a Fourier period is not fixed at build: {msg}");
+}
+
+/// The same period at a parameter value where it is defined builds.
+#[test]
+fn fourier_period_defined_at_the_default_parameters_builds() {
+    let period = Expr::bin_op(BinOp::Div, c(365.0), Expr::param("v"));
+    CompiledModel::new(model_with_v(fourier(period), 2.0)).expect("365 / 2 is a positive period");
+}
+
+/// A NaN parameter made the period NaN, and `NaN <= 0` is false, so it passed
+/// the positivity check. It is refused, naming the parameter.
+#[test]
+fn fourier_period_reading_a_nan_parameter_is_refused() {
+    let period = Expr::bin_op(BinOp::Add, Expr::param("v"), c(1.0));
+    let msg = refusal_of(model_with_v(fourier(period), f64::NAN));
+    assert!(msg.contains("forcing 'f'"), "must name the forcing: {msg}");
+    assert!(msg.contains("reads parameter 'v', whose value is NaN"), "must name the parameter: {msg}");
+    assert!(!msg.contains("too large"), "a NaN parameter is not an overflow: {msg}");
+}
+
+/// An infinite parameter made `v + 1` infinite. That is the parameter's value,
+/// not an overflow of the arithmetic.
+#[test]
+fn fourier_period_reading_an_infinite_parameter_is_refused() {
+    let period = Expr::bin_op(BinOp::Add, Expr::param("v"), c(1.0));
+    let msg = refusal_of(model_with_v(fourier(period), f64::INFINITY));
+    assert!(msg.contains("reads parameter 'v', whose value is inf"), "must name the parameter: {msg}");
+    assert!(!msg.contains("too large"), "an infinite parameter is not an overflow: {msg}");
+}
+
+/// A bare infinite parameter as the period: `inf <= 0` is false, so it passed
+/// the positivity check before.
+#[test]
+fn fourier_period_that_is_an_infinite_parameter_is_refused() {
+    let msg = refusal_of(model_with_v(fourier(Expr::param("v")), f64::INFINITY));
+    assert!(msg.contains("reads parameter 'v', whose value is inf"), "must name the parameter: {msg}");
 }
 
 // ── `--allow-degenerate-rates` does not apply ───────────────────────────────
