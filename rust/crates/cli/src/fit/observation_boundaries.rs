@@ -22,7 +22,6 @@ use super::observed_rows::ObservedRow;
 use super::runner::TIME_TIE_EPS;
 
 /// The row ends of every stream a filter binds, and the start of the run.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct ObservationBoundaries {
     /// The start of the run, `simulate { from }` in model time.
@@ -33,7 +32,6 @@ pub(crate) struct ObservationBoundaries {
 
 /// A time an origin or a refusal can name: an observation boundary, or the
 /// start of the run, which precedes every boundary and is not one.
-#[cfg_attr(not(test), allow(dead_code))]
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) enum BoundaryTime {
     /// The start of the run.
@@ -42,9 +40,9 @@ pub(crate) enum BoundaryTime {
     RowEnd(f64),
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl BoundaryTime {
     /// The time, in model time units.
+    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn time(&self) -> f64 {
         match self {
             BoundaryTime::RunStart(t) | BoundaryTime::RowEnd(t) => *t,
@@ -61,7 +59,6 @@ impl std::fmt::Display for BoundaryTime {
     }
 }
 
-#[cfg_attr(not(test), allow(dead_code))]
 impl ObservationBoundaries {
     /// The boundaries of `rows`, the rows of every stream the filter binds,
     /// for a run starting at `t_start`. Every row counts, whatever its value.

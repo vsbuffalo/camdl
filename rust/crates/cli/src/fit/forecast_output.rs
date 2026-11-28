@@ -495,7 +495,12 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
             "internal error: stream '{}' was selected as eligible but its rows were not loaded",
             o.name));
     }
-    let plan = ForecastPlan::new(partition, reach, &plan_streams).map_err(|e| e.to_string())?;
+    // The boundaries of every stream the filter binds, `--stream` or not:
+    // the driver filters all of `streams`, so a target may begin before the
+    // origin only where one of their rows ends.
+    let boundaries = crate::fit::observation_boundaries::ObservationBoundaries::new(
+        model.simulation.t_start, streams.iter().flat_map(|s| &s.rows));
+    let plan = ForecastPlan::new(partition, &boundaries, reach, &plan_streams).map_err(|e| e.to_string())?;
     for s in &streams {
         if let Some(note) = trailing_unobserved_note(&s.name, &s.rows, plan.origin(), job.calendar) {
             out.say(format_args!("{note}"));

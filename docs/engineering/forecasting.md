@@ -837,7 +837,12 @@ end of the training rows, because `new` takes the partition and no origin. Two
 commands cannot disagree about a stream's targets, because `stream_targets` is
 the only function that makes them (§1.5). A period under way at the origin
 cannot be dropped, because the first target of a tiled stream is the first
-period that ends after the origin, whenever it began.
+period that ends after the origin. A target that begins before the origin must
+begin where some row of some bound stream ends, or at the start of the run;
+otherwise the forecast is refused
+([`PlanError::TargetStartsBetweenBoundaries`](rust:cli::fit::forecast_plan::PlanError)),
+because the filter stops where a target begins, and a stop between the rows'
+ends can change how it steps through the rows before the origin.
 
 `new` is the only constructor and the fields are private. After building the
 targets it asserts, in every build, that each target ends after the origin and

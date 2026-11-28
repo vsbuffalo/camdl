@@ -111,12 +111,33 @@ impl Setup {
     /// A plan whose targets are on the streams named in `with_targets`; every
     /// stream conditions the state either way.
     fn plan(&self, horizon: f64, with_targets: &[&str]) -> ForecastPlan {
+        self.try_plan(horizon, with_targets).unwrap()
+    }
+
+    fn try_plan(&self, horizon: f64, with_targets: &[&str]) -> Result<ForecastPlan, crate::fit::forecast_plan::PlanError> {
+        self.try_plan_with(&self.boundaries(), horizon, with_targets)
+    }
+
+    /// [`Setup::try_plan`] against `boundaries` in place of the bound rows'.
+    fn try_plan_with(
+        &self,
+        boundaries: &crate::fit::observation_boundaries::ObservationBoundaries,
+        horizon: f64,
+        with_targets: &[&str],
+    ) -> Result<ForecastPlan, crate::fit::forecast_plan::PlanError> {
         let partition = TrainingPartition::whole(&self.rows, WholeFiles::NoHoldout).unwrap();
         let streams: Vec<PlanStream> = self.model.observations.iter()
             .filter(|o| with_targets.contains(&o.name.as_str()))
             .map(|o| PlanStream { obs: o, training: &self.rows[&o.name], held_out: &[], design: DesignInput::NotSupplied })
             .collect();
-        ForecastPlan::new(partition, horizon, &streams).unwrap()
+        ForecastPlan::new(partition, boundaries, horizon, &streams)
+    }
+
+    /// The observation boundaries of every bound stream: the rows the
+    /// driver filters, in the fixture's run, which starts at 0.
+    fn boundaries(&self) -> crate::fit::observation_boundaries::ObservationBoundaries {
+        crate::fit::observation_boundaries::ObservationBoundaries::new(
+            self.model.simulation.t_start, self.streams.iter().flat_map(|s| &s.rows))
     }
 
     fn params(&self) -> Vec<f64> {
@@ -457,22 +478,26 @@ fn conditioning_check(m: usize) -> String {
     format!("{measured}; {m} simulations each")
 }
 
-/// What declaring a target does to the filter over the observed rows: nothing.
-/// The driver puts each target's start and end on the filter's axis. Two cases:
+/// What declaring a target does to the filter over the observed rows. The
+/// driver puts each target's start and end on the filter's axis, so a target
+/// that begins before the origin adds a stop there unless a row already ends
+/// at that time. Three cases:
 ///
-/// - the target's start is already a stop of the bound data (the week
-///   [21, 28) when a daily row covers [20, 21)): the stops before the origin
-///   are unchanged;
-/// - the start falls between two data stops (daily rows only on days 23 and
-///   24, so the stops are 22, 23 and 24, and none at 21): the target adds a
-///   stop at 21 before the origin. It holds no observed value, so the filter
-///   does not assimilate or resample there (D72), and at `dt = 1` the step
-///   grid is the same.
-///
-/// Either way the observed rows' log-likelihood increments are bit-identical
-/// with and without the target.
+/// - the start is an observation boundary (the week [21, 28) when a daily row
+///   covers [20, 21) and a weekly `NA` row ends at 21): the forecast is
+///   admitted, and the observed rows' log-likelihood increments are
+///   bit-identical with and without its targets;
+/// - the start falls between two observation boundaries (daily rows only on
+///   days 23 and 24, weekly rows ending at 7 and 14, so no row ends at 21):
+///   the forecast is refused;
+/// - the start falls between boundaries and off the step grid (weekly rows
+///   ending at 7.5 and 14.5, so the week under way is [21.5, 28.5), and daily
+///   rows from day 17 to day 24, so the steps after 16 end on whole days):
+///   refused, and a plan admitted by boundaries that pretend a row ends at
+///   21.5 moves the increments of the daily rows after it, because the stop
+///   splits the step [21, 22).
 #[test]
-fn a_targets_start_leaves_the_observed_likelihood_unchanged() {
+fn a_target_beginning_before_the_origin_leaves_the_observed_likelihood_unchanged_or_is_refused() {
     let filter = |s: &Setup, plan: Option<&ForecastPlan>| {
         let specs = match plan {
             Some(p) => specs_with_targets(p, &s.streams, &HeldOutValues::none(p)).unwrap(),
@@ -499,28 +524,48 @@ fn a_targets_start_leaves_the_observed_likelihood_unchanged() {
     let observed = |v: &[(f64, f64)]| -> Vec<(f64, f64)> {
         v.iter().copied().filter(|(_, ll)| *ll != 0.0).collect()
     };
+    let refusal = |s: &Setup| match s.try_plan(7.0, &["weekly_cases"]) {
+        Ok(plan) => panic!("admitted: {:?}", plan.targets()),
+        Err(e) => e,
+    };
+    let all = std::fs::read_to_string(fixture_dir().join("daily_cases.tsv")).unwrap();
+    let days = |keep: &[&str]| -> String {
+        all.lines()
+            .filter(|l| l.starts_with("time") || keep.iter().any(|d| l.starts_with(&format!("{d}\t"))))
+            .map(|l| format!("{l}\n")).collect()
+    };
 
-    // A start on an existing stop: identical.
+    // A start at an observation boundary: admitted, and identical.
     let s = fixture_setup(24, "stop_on");
     let plan = s.plan(7.0, &["weekly_cases"]);
-    assert_eq!(filter(&s, None), filter(&s, Some(&plan)));
-
-    // A start between stops: a new stop at 21 before the origin.
-    let all = std::fs::read_to_string(fixture_dir().join("daily_cases.tsv")).unwrap();
-    let daily: String = all.lines()
-        .filter(|l| l.starts_with("time") || l.starts_with("23\t") || l.starts_with("24\t"))
-        .map(|l| format!("{l}\n")).collect();
-    let weekly = "time\tweekly_cases\n7\tNA\n14\tNA\n".to_string();
-    let s = setup(with_truth(compile(&fixture_source(), "stop_between")), &daily, &weekly, "stop_between").unwrap();
-    let plan = s.plan(7.0, &["weekly_cases"]);
+    assert_eq!(plan.targets()[0].measures.start(), 21.0);
     let (without, with) = (filter(&s, None), filter(&s, Some(&plan)));
-    let has_21 = |v: &[(f64, f64)]| v.iter().any(|(t, _)| (*t - 21.0).abs() < 1e-9);
-    assert!(!has_21(&without) && has_21(&with), "the target adds a stop at 21");
-    let (a, b) = (observed(&without), observed(&with));
-    assert_eq!(a.len(), b.len());
-    // The new stop holds no observed value: no resampling draw is spent
-    // there (D72), so every later increment is the same too.
-    assert_eq!(a, b, "the stop at 21 moved the observed increments");
+    assert!(observed(&without).len() >= 5, "a vacuous comparison: {without:?}");
+    assert_eq!(without, with);
+
+    // A start between boundaries, on the grid: refused.
+    let weekly = "time\tweekly_cases\n7\tNA\n14\tNA\n".to_string();
+    let s = setup(with_truth(compile(&fixture_source(), "stop_between")), &days(&["23", "24"]), &weekly, "stop_between").unwrap();
+    let err = refusal(&s).to_string();
+    assert!(err.contains("'weekly_cases'") && err.contains("[21, 28)") && err.contains("t = 14 and t = 23"), "{err}");
+
+    // A start between boundaries, off the grid: refused, and the stop it
+    // would add moves the observed increments.
+    let src = fixture_source().replacen("    emit_schedule = every 7 'days\n", "", 1);
+    assert_ne!(src, fixture_source());
+    let weekly = "time\tweekly_cases\n7.5\tNA\n14.5\tNA\n".to_string();
+    let s = setup(with_truth(compile(&src, "stop_off_grid")), &days(&["17", "18", "19", "20", "21", "22", "23", "24"]), &weekly, "stop_off_grid").unwrap();
+    let err = refusal(&s).to_string();
+    assert!(err.contains("[21.5, 28.5)") && err.contains("t = 21 and t = 22"), "{err}");
+    let mut pretend = s.rows["weekly_cases"][0].clone();
+    pretend.measures = Measures::Period(Period::new(20.5, 21.5).unwrap());
+    let pretended = crate::fit::observation_boundaries::ObservationBoundaries::new(
+        0.0, s.streams.iter().flat_map(|x| &x.rows).chain([&pretend]));
+    let plan = s.try_plan_with(&pretended, 7.0, &["weekly_cases"]).unwrap();
+    assert_eq!(plan.targets()[0].measures.start(), 21.5);
+    let (without, with) = (filter(&s, None), filter(&s, Some(&plan)));
+    assert_eq!(observed(&without).len(), observed(&with).len());
+    assert_ne!(observed(&without), observed(&with), "the stop at 21.5 left the observed increments unchanged");
 }
 
 /// gh#747: the driver's filters draw with the sampler `DriverConfig` names,
@@ -673,7 +718,7 @@ impl Setup {
         let streams: Vec<PlanStream> = self.model.observations.iter()
             .map(|o| PlanStream { obs: o, training: &self.rows[&o.name], held_out: &held[&o.name], design: DesignInput::NotSupplied })
             .collect();
-        ForecastPlan::new(partition, horizon, &streams).unwrap()
+        ForecastPlan::new(partition, &self.boundaries(), horizon, &streams).unwrap()
     }
 
     fn run_held(&self, plan: &ForecastPlan, values: &HeldOutValues, seed: u64) -> Forecast {
@@ -841,7 +886,7 @@ impl Setup {
             held_out: if o.name == "survey" { held } else { &[] },
             design,
         }).collect();
-        ForecastPlan::new(partition, 14.0, &ps).unwrap()
+        ForecastPlan::new(partition, &self.boundaries(), 14.0, &ps).unwrap()
     }
 
     fn survey_values(&self, plan: &ForecastPlan, held: &[HeldOut]) -> HeldOutValues {
@@ -943,7 +988,7 @@ fn held_out_outcomes_change_only_the_scores_and_never_the_samples_or_the_address
             held_out: if o.name == "survey" { held } else { &none },
             design: DesignInput::ExPost,
         }).collect();
-        ForecastPlan::new(partition, 14.0, &ps).unwrap()
+        ForecastPlan::new(partition, &s.boundaries(), 14.0, &ps).unwrap()
     };
     let address = |plan: &ForecastPlan| crate::fit::forecast_output::forecast_options(
         &PredictOptions::defaults(), plan, &Default::default()).address_key("run-under-test");
