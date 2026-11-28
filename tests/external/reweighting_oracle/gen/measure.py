@@ -311,7 +311,7 @@ def run_pfilter(camdl: str, beta: float, particles: int, seed: int, data: Path, 
         "--trace", str(trace), "--no-store", "--progress", "none",
     ], capture_output=True, text=True)
     if r.returncode != 0:
-        return None, next((ln for ln in r.stderr.splitlines() if "error" in ln), f"status {r.returncode}").replace("\t", " ")
+        return None, next((ln for ln in r.stderr.splitlines() if "error:" in ln or "error " in ln[:16]), f"status {r.returncode}").replace("\t", " ")
     with trace.open() as f:
         rows = list(csv.DictReader(f, delimiter="\t"))
     trace.unlink()
@@ -329,11 +329,18 @@ def truncated_data(work: Path, weeks: int) -> Path:
 
 def filter_draw(camdl: str, beta: float, particles: int, seed: int, work: Path) -> tuple[int | None, list[str], str]:
     """The increments of one draw's filter on data/cases.tsv: (None, the 12
-    increments, "") when it completes. When it collapses at week k, camdl
-    writes no trace, so the filter is rerun with the same seed on the weeks
-    before k, which it steps through with the same random numbers (checked by
-    `prefix_check`): (k, the increments of weeks 1..k-1, then "-inf", then
-    "NA", camdl's message)."""
+    increments, "") when it completes. When it fails, camdl writes no trace,
+    so the filter is rerun with the same seed on the first j weeks, which it
+    steps through with the same random numbers (checked by `prefix_check`),
+    for j decreasing from the stop camdl names until a run completes. Its
+    collapse week is k = j + 1, the first week no run through which
+    completes; the result is (k, the increments of weeks 1..k-1, then "-inf",
+    then "NA", camdl's message for the full run).
+
+    camdl names the stop in two ways: "every live particle scored -inf at
+    observation i" (0-based), or "degeneracy (EssCollapsed …) at obs_window
+    i", which is raised a window after the swarm's estimate became 0, so the
+    stop it names is only where the search starts."""
     full, message = run_pfilter(camdl, beta, particles, seed, DATA, work)
     if full is not None:
         if len(full) != oracle.WEEKS:
@@ -342,12 +349,17 @@ def filter_draw(camdl: str, beta: float, particles: int, seed: int, work: Path) 
     m = COLLAPSE_AT.search(message)
     if m is None:
         raise SystemExit(f"pfilter at beta = {beta}, N = {particles}, seed {seed} failed without naming a stop: {message}")
-    k = int(m.group(1)) + 1
-    before: list[str] = []
-    if k > 1:
-        before, again = run_pfilter(camdl, beta, particles, seed, truncated_data(work, k - 1), work)
-        if before is None or len(before) != k - 1:
-            raise SystemExit(f"pfilter at beta = {beta}, N = {particles}, seed {seed}: the run through week {k - 1} did not complete: {again}")
+    j = min(int(m.group(1)), oracle.WEEKS - 1)
+    while j > 0:
+        before, _ = run_pfilter(camdl, beta, particles, seed, truncated_data(work, j), work)
+        if before is not None:
+            if len(before) != j:
+                raise SystemExit(f"pfilter at beta = {beta}, N = {particles}, seed {seed}: {len(before)} stops through week {j}")
+            break
+        j -= 1
+    else:
+        before = []
+    k = j + 1
     return k, [*before, "-inf", *["NA"] * (oracle.WEEKS - k)], message
 
 
@@ -380,17 +392,36 @@ def filter_runs(camdl: str, jobs: int) -> None:
         for n in PARTICLES:
             for m, b in enumerate(draws):
                 tasks.append((n, rep, m, int(b), filter_seed(COMMITTED_SEED, rep, m)))
+    # Each finished (particle count, replicate) is kept in a cache directory,
+    # so an interrupted run resumes where it stopped; the cache is deleted
+    # once the table is written.
+    cache = RESULTS / "filter_runs.partial"
+    cache.mkdir(parents=True, exist_ok=True)
+    groups: dict[tuple[int, int], list] = {}
+    for t in tasks:
+        groups.setdefault((t[0], t[1]), []).append(t)
+
+    def cached(key: tuple[int, int]) -> Path:
+        return cache / f"N{key[0]}_r{key[1]}.tsv"
+
     with tempfile.TemporaryDirectory(prefix="reweighting-measure-") as tmp:
         work = Path(tmp)
         prefix_check(camdl, o, work)
 
         def one(t):
             n, rep, m, b, seed = t
-            return t, filter_draw(camdl, float(oracle.BETA_GRID[b]), n, seed, work)
+            k, incs, msg = filter_draw(camdl, float(oracle.BETA_GRID[b]), n, seed, work)
+            return [n, rep, m, b + 1, seed, "NA" if k is None else k, *incs, msg or "NA"]
 
         with ThreadPoolExecutor(max_workers=jobs) as pool:
-            results = list(pool.map(one, tasks))
-    rows = [[n, rep, m, b + 1, seed, "NA" if k is None else k, *incs, msg or "NA"] for (n, rep, m, b, seed), (k, incs, msg) in results]
+            for key, group in groups.items():
+                if cached(key).exists():
+                    continue
+                rows_of_group = list(pool.map(one, group))
+                part = cached(key).with_suffix(".tmp")
+                part.write_text("".join("\t".join(str(c) for c in r) + "\n" for r in rows_of_group))
+                part.rename(cached(key))
+    rows = [ln.split("\t") for key in groups for ln in cached(key).read_text().splitlines()]
     header = [
         "Per draw: camdl pfilter's log-likelihood increment at each weekly stop, as its --trace writes it (4 decimals).",
         f"Written by gen/measure.py filter-runs: data/cases.tsv (seed {COMMITTED_SEED}), {R_COMMITTED} replicates x {S_DRAWS} draws of beta from the exact p(beta | y_1:6),",
@@ -401,8 +432,10 @@ def filter_runs(camdl: str, jobs: int) -> None:
     ]
     lines = [f"# {h}" for h in header] + ["\t".join(INCREMENT_COLUMNS)]
     lines += ["\t".join(str(c) for c in r) for r in rows]
-    RESULTS.mkdir(exist_ok=True)
     (RESULTS / "filter_increments.tsv").write_text("\n".join(lines) + "\n")
+    for key in groups:
+        cached(key).unlink()
+    cache.rmdir()
 
 
 @dataclass
