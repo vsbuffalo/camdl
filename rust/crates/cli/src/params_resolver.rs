@@ -1,96 +1,25 @@
-//! Unified parameter-value resolver — single source of truth for the
-//! precedence chain documented in `docs/camdl-run-spec.md §1.3`.
+//! Resolves the value of every parameter of a run from the sources the run
+//! names: the compiled model, a `--starts` rule, a fit config's `[fixed]`
+//! table, params files, a draw or sweep point, a scenario and `--fixed`. The
+//! order in which they override one another is `docs/camdl-run-spec.md` §1.3.
 //!
-//! Background
-//! ----------
+//! Each resolved value records where it came from
+//! ([`ResolvedParameter::source`]). A parameter named by `--fixed` or in a
+//! `--fixed-file` is also removed from the fit's `[estimate]` set, and the
+//! run says so in an info notice. A `--fixed-file` entry for a parameter the
+//! run sweeps (`ParameterInputs::swept`) is not applied and removes nothing.
+//! A draw or sweep value and a scenario's value change the value only; they
+//! do not remove a parameter from `[estimate]`.
 //!
-//! Before this module, three half-resolvers + several inline blocks
-//! implemented the same precedence rules independently:
-//!
-//!   - `util::resolve_run_model` for `simulate` / `lineage` (no
-//!     `[estimate]` semantics)
-//!   - `fit::config_v2::FixedParams::resolve_with_model` for `survey`
-//!     / `profile` `[fixed]` resolution (no CLI `--fixed`)
-//!   - inline blocks in `profile.rs:437-453`, `if2.rs:109-168`,
-//!     `pfilter.rs:47-55` (each subcommand-specific)
-//!
-//! Each was correct on its own slice; together they let small details
-//! drift silently. See
-//! `docs/dev/proposals/2026-05-25-cli-init-and-params-ux.md` for the
-//! full audit and design rationale.
-//!
-//! Design
-//! ------
-//!
-//! Two verbs, one resolver:
-//!
-//!   - `--fixed` carries explicit `NAME=VALUE` pairs (CLI side) and
-//!     bulk files (`--fixed-file`).
-//!   - On inference subcommands, names that appear in `--fixed` are
-//!     also kicked out of the `[estimate]` set — `gamma=0.1` on a
-//!     profile means "slice through gamma=0.1", which requires gamma
-//!     to be fixed at 0.1 *and* not estimated.
-//!
-//! The resolver owns precedence (`resolve_parameters`), records
-//! provenance (`ResolvedParameter.source`), and is the sole writer of
-//! `model.parameters[i].value` outside the IR layer.
-//!
-//! Precedence (last wins)
-//! ----------------------
-//!
-//! This implements `docs/camdl-run-spec.md §1.3` exactly:
-//!
-//! ```text
-//!   1. Model parameter default (`p.value` from DSL)
-//!   1.5. A single-point `--starts` rule's values (`starts`): the file
-//!        `from_params=FILE` names, or the estimate `from_mle=FIT` names
-//!        (`profile` only)
-//!   2. `fit.toml [fixed]` block (when present)
-//!   3. `--fixed-file <toml>` (each file layered in order; later
-//!      overrides earlier)
-//!   3.5. Draw row / sweep point (`point_overrides`) — automated
-//!        M-layer variation (a posterior/prior/uniform draw, an
-//!        explicit draws file, or a sweep grid point)
-//!   4. Scenario (`preset.params` + multiplicative `preset.scale`, or
-//!      an inline ad-hoc scenario's `set`/`scale`)
-//!   5. `--fixed NAME=VALUE` (highest)
-//! ```
-//!
-//! The structural distinction between tiers 3.5 and 5: a draw/sweep
-//! value is *automated M-layer variation* and is counterfactual-
-//! modifiable, so a scenario `set`/`scale` (a counterfactual on M)
-//! overrides it. A `--fixed` value is the user's *explicit assertion*
-//! about a specific run and overrides everything else. On a parameter a
-//! selected scenario sets or scales the combination is refused before the
-//! resolver runs ([`scenario_param_flag_collision`], gh#571), so tier 5
-//! over tier 4 is reached only for parameters the scenario leaves alone.
-//!
-//! Precedence orders values; it does not grant permission. A scenario
-//! that touches a parameter a *user-authored* coordinate varies — a
-//! sweep point set or a `--draws <file>` — is refused before the
-//! resolver runs ([`scenario_coordinate_collision`], gh#572): tier 4
-//! would discard every value the user listed. So tier 4 over tier 3.5
-//! is reached only for distinct parameters and for generated draws
-//! (`--draws posterior|prior|uniform`), where a scenario over the
-//! draws is the intended counterfactual.
-//! Inline and named scenarios resolve at the SAME tier 4 — an inline
-//! scenario is a preset with no model lookup — so the two are
-//! indistinguishable to a parameter's final value (only the
-//! provenance label differs).
-//!
-//! `[estimate]` membership rule:
-//!   - Start: `estimate_set = inputs.fit_toml_estimate`
-//!   - Remove every name that appears in (3) or (5) — i.e. user-
-//!     explicit `--fixed{,-file}` assertions. Neither the scenario
-//!     tier (4) nor the draw/sweep tier (3.5) kicks from
-//!     `[estimate]`: scenarios are σ-layer constructs (counterfactual
-//!     modifications) and draws/sweeps are automated M-layer
-//!     variation — neither is a user assertion that a parameter is
-//!     fixed at a value.
-//!   - Emit a warning (not an error) for each such removal
-//!
-//! On non-inference subcommands, `inputs.fit_toml_estimate` is empty;
-//! the kick-out logic is a no-op.
+//! The module also holds the checks that refuse a combination of sources
+//! precedence would otherwise settle without a word: a scenario against a
+//! `--param`/`--fixed` value ([`scenario_param_flag_collision`]), against a
+//! sweep or a user's draws file ([`scenario_coordinate_collision`]), against
+//! a fit config's `[fixed]` ([`scenario_fixed_collision`]), and against the
+//! estimated set ([`scenario_estimate_collision`],
+//! [`from_scenario_estimate_collision`]). Each reads what a named scenario does
+//! through [`resolve_preset_params`] and [`composed_preset_scale`], the
+//! `compose` walks the resolver applies.
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -107,7 +36,7 @@ use crate::out::notice::{Notice, Notices, Severity};
 /// `probability` is the only kind whose type pins a finite interval
 /// (`docs/camdl-language-spec.md` §4.1: `probability : ∈ [0, 1]`); without it
 /// an undeclared `probability` would be searched over `[0, ∞)` and its auto
-/// `rw_sd`, `(hi − lo)/6`, would be `∞` (gh#763).
+/// `rw_sd`, `(hi − lo)/6`, would be `∞`.
 ///
 /// Every other kind's range is either half-open (`rate`, `positive`, `count`,
 /// `duration` → `[0, ∞)`, mapped by `Transform::LowerBounded`) or unbounded
@@ -116,9 +45,8 @@ use crate::out::notice::{Notice, Notices, Severity};
 /// `None`.
 pub fn kind_support(kind: ir::parameter::ParamKind) -> Option<(f64, f64)> {
     use ir::parameter::ParamKind::*;
-    // Exhaustive over ParamKind (no `_`): a new kind is a compile error here,
-    // forcing an explicit range decision — the same gh#191 payoff
-    // `fit::runner::derive_transform_with_bounds` takes.
+    // Exhaustive over ParamKind (no `_`): a new kind is a compile error here
+    // until its range is stated.
     match kind {
         Probability => Some((0.0, 1.0)),
         Rate | Positive | Count | Duration | Real | Instant => None,
@@ -140,15 +68,14 @@ pub fn has_nonnegative_range(kind: ir::parameter::ParamKind) -> bool {
 /// The range a parameter is valid on: the model's declared `in [lo, hi]` when
 /// present, else the range its declared kind carries ([`kind_support`]).
 ///
-/// This is the interval the value check below and the fit's search box and
-/// transform clamp must all agree on — a `probability` whose start is checked
-/// against `[0, ∞)` but searched over `[0, 1]` gets silently clamped rather
-/// than rejected.
+/// This is the interval the value check in [`resolve_parameters`] and the
+/// fit's search box and transform must all agree on — a `probability` whose
+/// start is checked against `[0, ∞)` but searched over `[0, 1]` would be
+/// clamped rather than rejected.
 ///
-/// The kind fallback does not change precedence: an explicit `in [...]` in the
-/// model still wins over the type's range, and a fit.toml `[estimate].bounds`
-/// (which `fit::runner::build_if2_params_from_specs` consults first) still
-/// wins over both.
+/// An explicit `in [...]` in the model wins over the type's range, and a
+/// fit.toml `[estimate].bounds` (which `fit::runner::resolve_search_box`
+/// consults first) wins over both.
 pub fn resolved_bounds(p: &ir::parameter::Parameter) -> Option<(f64, f64)> {
     p.bounds().or_else(|| p.param_kind.and_then(kind_support))
 }
@@ -160,18 +87,18 @@ pub fn resolved_bounds(p: &ir::parameter::Parameter) -> Option<(f64, f64)> {
 /// per-parameter outcome plus provenance.
 pub struct ParameterInputs<'a> {
     pub model:              &'a ir::Model,
-    /// A NAMED scenario preset (looked up in `model.presets`). Mutually
+    /// A named scenario preset (looked up in `model.presets`). Mutually
     /// exclusive with the inline-scenario fields below — a scenario
-    /// reference is either a preset OR an ad-hoc inline patch, never both.
+    /// reference is either a preset or an ad-hoc inline patch. Nothing in the
+    /// type enforces this; when both are set, the inline fields are ignored.
     pub scenario:           Option<&'a str>,
     pub adhoc_enable:       &'a [String],
     pub adhoc_disable:      &'a [String],
-    /// An INLINE ad-hoc scenario's `set`/`scale` and display name. An
-    /// inline scenario resolves at the SAME tier as a named preset
-    /// (tier 4) — `set` overrides the draw/sweep tier, `scale` multiplies
-    /// the current value, both tagged `ValueSource::Scenario(name)`. This
-    /// is what makes an inline scenario resolve IDENTICALLY to the
-    /// equivalent named preset (spec §1.3). Set only when `scenario` is
+    /// An inline ad-hoc scenario's `set`/`scale` and display name. An
+    /// inline scenario resolves at the same tier as a named preset — `set`
+    /// replaces the current value, `scale` multiplies it, both tagged
+    /// `ValueSource::Scenario(name)` — so it resolves identically to the
+    /// equivalent named preset (run spec §1.3). Set only when `scenario` is
     /// `None` (the ad-hoc path); the named-preset path reads `set`/`scale`
     /// from the preset instead. `scenario_inline_name` carries the
     /// display label for provenance; empty `set`/`scale` with no name is
@@ -180,10 +107,9 @@ pub struct ParameterInputs<'a> {
     pub scenario_inline_set:   &'a [(String, f64)],
     pub scenario_inline_scale: &'a [(String, f64)],
     /// A draw row / sweep point's per-parameter overrides — automated
-    /// M-layer variation (spec §1.3, between `--fixed-file` and scenario).
-    /// Distinct from `fixed_cli`: a draw/sweep value is overridden by a
-    /// scenario `set`/`scale`, whereas `--fixed` is not. Empty for a plain
-    /// single-point run.
+    /// M-layer variation (run spec §1.3). Distinct from `fixed_cli`: a
+    /// draw/sweep value is overridden by a scenario `set`/`scale`, whereas
+    /// `--fixed` is not. Empty for a plain single-point run.
     pub point_overrides:    &'a [(String, f64)],
     pub fixed_cli:          &'a [(String, f64)],
     pub fixed_files:        &'a [PathBuf],
@@ -206,7 +132,9 @@ pub struct ParameterInputs<'a> {
 pub enum ValueSource {
     /// `p.value` from the DSL — the model's authored default.
     ModelDefault,
-    /// A named scenario's `preset.params` entry (or composed entries).
+    /// A scenario's value — a named preset's `set` and `scale`, composed
+    /// sub-presets included, or an inline scenario's — under the scenario's
+    /// name.
     Scenario(String),
     /// The `[fixed]` block of a `--fit` toml.
     FitTomlFixed,
@@ -214,8 +142,7 @@ pub enum ValueSource {
     /// provenance distinguishes which file won under layering.
     FixedFile { path: PathBuf },
     /// A draw row / sweep point override (automated M-layer variation).
-    /// Resolves below scenario (spec §1.3): a scenario `set`/`scale` wins
-    /// over a draw/sweep value.
+    /// Resolves below the scenario (run spec §1.3).
     SweepPoint,
     /// A `--fixed NAME=VALUE` CLI flag.
     FixedCli,
@@ -273,12 +200,10 @@ impl ValueSource {
     }
 }
 
-/// Resolver-decided role for a parameter. ADT-shaped rather than
-/// `bool fixed` so the *reason* a parameter ended up fixed is
-/// first-class — the `run.json` provenance distinguishes "never in
-/// [estimate]" from "was in [estimate], --fixed kicked it out",
-/// which matters for auditing whether a profile slice did what the
-/// user intended.
+/// Whether the resolver left a parameter estimated or fixed, and why it is
+/// fixed: "never in [estimate]" and "in [estimate], pinned by `--fixed`" are
+/// different findings when checking whether a profile slice did what the user
+/// intended.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ParameterRole {
     Fixed { reason: FixReason },
@@ -292,7 +217,7 @@ pub enum FixReason {
     /// non-inference subcommands, every parameter falls here.
     NotInEstimate,
     /// The parameter was listed in `[estimate]`, but `--fixed` /
-    /// `--fixed-file` pinned it to an explicit value, kicking it out.
+    /// `--fixed-file` pinned it to an explicit value, removing it.
     KickedFromEstimate { by: ValueSource },
 }
 
@@ -328,8 +253,8 @@ pub struct ResolveContext {
     /// `[provenance]` block, i.e. files whose values are a fit's estimate.
     pub fit_estimate_files: HashSet<PathBuf>,
     /// Per params file, the model constants whose entries were set aside
-    /// because the file is a verified fit artifact written before typed
-    /// constants left the IR's parameters (see [`load_fixed_file`]).
+    /// because the file is a verified fit artifact that records them as
+    /// parameters, at the value the model declares (see [`load_fixed_file`]).
     pub legacy_constant_entries: std::collections::BTreeMap<PathBuf, Vec<String>>,
     /// What the tier-5 values (`fixed_cli`) really are when they did not come
     /// from `--param` / `--fixed`: a `[synthetic] true_params` file, for the
@@ -517,14 +442,10 @@ pub enum ResolveError {
 impl std::fmt::Display for ResolveError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            // Single-quoted parameter / scenario / table names are the
-            // established convention across the codebase (matches
-            // `unknown parameter '{0}'` in sim error variants, the
-            // legacy `resolve_run_model` messages, and the
-            // integration-test assertions in `util.rs`'s test module).
-            // Resolver diagnostics follow the same convention so a
-            // user can grep stderr without worrying about quoting
-            // style varying between code paths.
+            // Parameter, scenario and table names are single-quoted, as in
+            // `unknown parameter '{0}'` among the `SimError` variants and
+            // the assertions in `util.rs`'s tests, so a user can grep
+            // stderr without the quoting varying between code paths.
             ResolveError::UnknownParameter { name, source, candidates, constant_hint, flags } => {
                 let src_label = match source {
                     ValueSource::FixedCli => flags.value_flag().to_string(),
@@ -628,9 +549,9 @@ pub fn fixed_estimate_overlap_message(names: &[&str]) -> String {
 /// walking `compose = [...]` left-to-right and then applying the
 /// parent's own `params` on top.
 ///
-/// Single source of truth for "what params does scenario X set", read by
-/// [`resolve_preset_delta`]. The values a scenario *gives* (its `set` with
-/// its `scale` applied) are [`scenario_values`].
+/// What scenario X sets, read by [`resolve_preset_delta`] and
+/// [`scenario_param_footprint`]. The values a scenario *gives* (its `set`
+/// with its `scale` applied) are [`scenario_values`].
 ///
 /// Semantics (matches the spec's compose ordering):
 ///   - composed sub-scenarios apply first, in list order;
@@ -680,14 +601,13 @@ pub fn resolve_preset_params(
 /// resolver-application order (parent last). Sub-presets may not themselves
 /// compose (`NestedCompose`).
 ///
-/// The single authority for "which parameters does this preset scale," shared by
-/// the value resolver's tier-4 application (so the scaling is applied) and the
-/// scenario×{draws,sweep} collision guards' footprint (so a collision is
-/// caught). Mirrors `resolve_preset_params` for `set`. Before this was shared,
-/// the footprint saw only the parent's `scale.keys()` while the resolver also
-/// applied composed sub-preset scale — so a swept parameter scaled by a COMPOSED
-/// sub-preset slipped past the guard and was then silently overwritten (the grid
-/// collapsed to one value, mislabeled across distinct `sweep:` columns).
+/// Read both by the resolver's scenario tier (through
+/// [`resolve_preset_delta`]) and by the collision guards' footprint
+/// ([`scenario_param_footprint`]), so the guards see every parameter the
+/// resolver scales. Mirrors [`resolve_preset_params`] for `set`. A footprint
+/// that saw only the parent's own `scale` would let a swept parameter scaled
+/// by a composed sub-preset past the guard, and the resolver would then
+/// rescale every grid point, labelling the results as distinct sweep values.
 pub fn composed_preset_scale(
     model: &ir::Model,
     preset_name: &str,
@@ -784,22 +704,20 @@ pub fn resolve_preset_delta(
 /// The simulation horizon a named scenario declares (`scenarios { x { simulate
 /// { to = … } } }`), walking its `compose` chain — or `None` when neither the
 /// preset nor anything it composes declares one, in which case the cell runs to
-/// `model.simulation.t_end` (gh#561).
+/// `model.simulation.t_end`.
 ///
-/// **The single authority for "what horizon does this scenario run to."** Every
-/// consumer goes through here — the window (`util::apply_scenario_horizon`, which
-/// the run identity reads back off the model a cell runs), and the two guards that refuse a
-/// horizon where reductions are differenced (`fit::contrasts`, `fit::predict`).
-/// Before this existed, four sites each did their own `model.presets` lookup and
-/// agreed only by coincidence; a window/identity divergence is a silent-wrong
-/// (the store would serve one trajectory under another's key), so it is worth
-/// making unrepresentable rather than merely absent.
+/// The consumers read the horizon through here or through
+/// [`effective_horizon`]: the window (`util::apply_scenario_horizon`, which
+/// the run identity reads back off the model a cell runs), and the guards that
+/// refuse a horizon a command cannot honour or where reductions are
+/// differenced. A window that differed from the identity's horizon would let
+/// the store serve one trajectory under another's key.
 ///
-/// Composition mirrors [`resolve_preset_params`] and [`composed_preset_scale`]
-/// exactly — composed sub-scenarios first in list order, the parent's own value
-/// last and winning — because a horizon is a preset field like any other and
-/// making it the one field that does NOT compose would be its own surprise.
-/// Nested compose is rejected, as it is for `set` and `scale`.
+/// Composition is that of [`resolve_preset_params`] and
+/// [`composed_preset_scale`] — composed sub-scenarios first in list order,
+/// the parent's own value last and winning — because a horizon is a preset
+/// field like any other. Nested compose is rejected, as it is for `set` and
+/// `scale`.
 pub fn composed_preset_t_end(
     model: &ir::Model,
     preset_name: &str,
@@ -839,13 +757,10 @@ pub fn composed_preset_t_end(
 /// model's. `None` scenario, an inline ad-hoc patch, or a name that is not a
 /// model preset (the implicit `baseline` / `fitted`) all resolve to the model's.
 ///
-/// The resolved-value form every consumer wants; see [`composed_preset_t_end`]
-/// for why this is one function and not four.
 /// Errors rather than falling back: a `NestedCompose` (or a compose list naming
-/// a preset that does not exist) must NOT resolve to "the model horizon". Both
-/// guards that refuse an unhonourable horizon read this, so a swallowed error
-/// would make them silently compare against the wrong number and pass — a guard
-/// that does not guard, which is the class of defect this whole change is about.
+/// a preset that does not exist) must not resolve to "the model horizon". The
+/// guards that refuse a horizon a command cannot honour read this, so a
+/// swallowed error would have them compare against the wrong number and pass.
 pub fn effective_horizon(
     model: &ir::Model,
     scenario: Option<&str>,
@@ -864,10 +779,10 @@ pub fn effective_horizon(
 /// `scale` ∪ composed-preset keys for a named preset, or its inline `params`
 /// keys for an ad-hoc patch.
 ///
-/// Single source of truth for "which parameters does scenario X pin/scale",
-/// read by [`scenario_coordinate_collision`] — behind both the engine's
-/// sweep / draws-file guard and `camdl predict`'s `--sweep` guard — so no two
-/// commands can disagree about a scenario's footprint. A `Named`
+/// Read by the scenario collision checks against flags, coordinates and the
+/// estimated set — among them [`scenario_coordinate_collision`], behind both the engine's sweep /
+/// draws-file guard and `camdl predict`'s `--sweep` guard — so the commands
+/// agree about which parameters a scenario touches. A `Named`
 /// reference that is not a model preset (e.g. the implicit `baseline`) touches
 /// nothing → an empty set (no collision possible).
 pub fn scenario_param_footprint(
@@ -887,10 +802,10 @@ pub fn scenario_param_footprint(
             if model.presets.iter().all(|p| p.name != *name) {
                 return Ok(keys);
             }
-            // `set` keys ∪ `scale` keys, BOTH walking the `compose` chain via the
-            // SAME authorities the resolver applies (`resolve_preset_params` for
-            // set, `composed_preset_scale` for scale) — so a swept parameter
-            // scaled by a COMPOSED sub-preset is caught, not just one the parent
+            // `set` keys ∪ `scale` keys, both walking the `compose` chain
+            // through the functions the resolver applies (`resolve_preset_params`
+            // for set, `composed_preset_scale` for scale) — so a swept parameter
+            // scaled by a composed sub-preset is caught, not just one the parent
             // scales directly.
             keys.extend(
                 resolve_preset_params(model, name)
@@ -1010,9 +925,9 @@ pub fn coordinate_values<'a>(
 /// *distinct* parameters and to generated draws. On the same parameter, a
 /// `set` would override every value the user listed (the coordinate would not
 /// vary it), and a `scale` would rescale every one; both are refused
-/// (proposal 2026-06-27 §4, gh#572). The one formatter behind the engine's
-/// guard ([`crate::engine::check_scenario_coordinate_collision`]) and
-/// `camdl predict`'s `--sweep` guard, so every command words it the same way.
+/// (run spec §1.3). The formatter behind both the engine's guard
+/// ([`crate::engine::check_scenario_coordinate_collision`]) and `camdl
+/// predict`'s `--sweep` guard, so the two word it the same way.
 pub fn scenario_coordinate_collision(
     model: &ir::Model,
     scenario: &crate::sim_job::ScenarioRef,
@@ -1192,9 +1107,9 @@ fn row_key<'p>(prefix: &str, param: &'p str) -> &'p str {
 /// parameter a selected scenario `set`s or `scale`s. `Ok(None)` when no
 /// selected scenario touches a flagged parameter; `Ok(Some(message))` names,
 /// per flagged parameter, every colliding scenario and what it does, why the
-/// combination is refused, and where the value belongs instead (gh#571).
+/// combination is refused, and where the value belongs instead.
 ///
-/// Precedence puts tier 5 above the scenario (spec §1.3), so the flag would
+/// Precedence puts tier 5 above the scenario (run spec §1.3), so the flag would
 /// replace the scenario's value in every cell: a multi-scenario run comes out
 /// as arms that all ran the flag's value, each still labelled as a different
 /// scenario. Like a `--draws` column or a sweep
@@ -1466,12 +1381,11 @@ fn fold_scenario_tier<'k>(
 /// sources and the fix.
 ///
 /// One fit.toml naming two different values for one parameter does not say
-/// which it means. Precedence would pick the scenario (tier 4 over tier 2,
-/// spec §1.3), but the `[fixed]` value is written in the same file as the
-/// scenario's name, so taking either silently is a guess. The same rule
-/// `simulate` applies to a scenario over a sweep
-/// ([`scenario_coordinate_collision`], gh#572). An equal value is not a
-/// collision: both sources agree.
+/// which it means. Precedence would pick the scenario (run spec §1.3), but
+/// the `[fixed]` value is written in the same file as the scenario's name, so
+/// taking either silently is a guess. The same rule `simulate` applies to a
+/// scenario over a sweep ([`scenario_coordinate_collision`]). An equal value
+/// is not a collision: both sources agree.
 ///
 /// `fixed` is the resolved `[fixed]` map (inline values, `from_file`, or an
 /// expanded `from_scenario`); `fit_toml` is the file it came from, for the
@@ -1909,8 +1823,9 @@ pub fn scenario_focal_notices(
 
 // ─── Entry point ──────────────────────────────────────────────────────────────
 
-/// Resolve a `ParameterInputs` to a `ResolvedParameters`, walking the
-/// 5-tier precedence chain and recording provenance.
+/// Resolve a `ParameterInputs` to a `ResolvedParameters`, layering the
+/// sources in the order `docs/camdl-run-spec.md` §1.3 gives and recording
+/// where each value came from.
 ///
 /// Side effect: the returned `ResolvedParameters.model` carries the
 /// mutated `parameters[*].value` fields (and any scenario-applied
@@ -1932,10 +1847,10 @@ pub fn resolve_parameters_with_starts<'a>(
     let mut model = inputs.model.clone();
     let mut pinned_over_estimate: Vec<PinnedOverEstimate> = Vec::new();
 
-    // ── Tier 1: model defaults (already in model.parameters) ────────────
+    // ── Tier 1: the value already in the IR ─────────────────────────────
     //
-    // No mutation needed — the IR carries `p.value` straight from the
-    // DSL. The resolver layers tiers 2..5 on top.
+    // No mutation needed. A model compiled from a `.camdl` carries a value
+    // here only where `camdlc --set` pinned one (run spec §1.3).
     //
     // Track each parameter's *current* source as we walk tiers, and every
     // replacement of one tier's value by another's ([`Layers::set`]). The
@@ -1972,19 +1887,18 @@ pub fn resolve_parameters_with_starts<'a>(
         (Vec<String>, Vec<String>, Vec<(String, f64)>, Vec<(String, f64)>,
          Option<String>) =
         if let Some(name) = scenario_name.as_deref() {
-            // The whole composed delta comes from the one authority the run
-            // identity also reads (gh#573), so what is applied here and what
-            // is hashed cannot disagree. `params` is the deduped (parent-wins)
-            // map shared with the fit `[fixed] from_scenario` path (gh#36);
-            // `scale` is the same list the collision guards' footprint reads.
+            // The whole composed delta comes from `resolve_preset_delta`.
+            // `params` is the deduplicated (parent-wins) map the fit
+            // `[fixed] from_scenario` import also reads (`scenario_values`);
+            // `scale` is the list the collision guards' footprint reads.
             let delta = resolve_preset_delta(&model, name)?;
             (delta.enable, delta.disable, delta.params.into_iter().collect(),
              delta.scale, Some(name.to_string()))
         } else {
             // Ad-hoc path: enable/disable always drive the filter; an
-            // INLINE scenario's `set`/`scale` resolve at the SAME tier 4 as
+            // inline scenario's `set`/`scale` resolve at the same tier as
             // a named preset, so an inline scenario is identical to the
-            // equivalent preset (spec §1.3). The inline scenario
+            // equivalent preset (run spec §1.3). The inline scenario
             // contributes a provenance label only when it actually carries
             // params/scale (an enable/disable-only or empty baseline patch
             // sets no parameter values, so it does not "win" any tier-4
@@ -2004,14 +1918,13 @@ pub fn resolve_parameters_with_starts<'a>(
 
     // ── Intervention filter (independent of value precedence) ───────────
     //
-    // Must be called **unconditionally** — even when no scenario and no
-    // adhoc enable/disable lists are present — because the filter is
-    // what enforces "toggleable interventions default OFF" (only
-    // `always_active` events survive an empty filter). Skipping the
-    // call leaves toggleable interventions live when the user didn't
-    // ask for them, which is a silent-wrong-answer bug
+    // Called unconditionally — even when no scenario and no adhoc
+    // enable/disable lists are present — because the filter is what turns
+    // toggleable interventions off by default (only events survive an empty
+    // filter). Skipping it would leave toggleable interventions live when the
+    // user did not ask for them
     // (`intervention_event_defaults::simulate_default_event_fires_intervention_does_not`
-    // pins this contract).
+    // pins this).
     //
     // When `scenario_name.is_some()`, the composed scenario
     // enable/disable lists drive the filter; otherwise the
@@ -2096,13 +2009,9 @@ pub fn resolve_parameters_with_starts<'a>(
 
     // ── Tier 3.5: draw row / sweep point overrides ──────────────────────
     //
-    // Automated M-layer variation (spec §1.3): a sweep point or a draw
-    // row sits between `--fixed-file` (tier 3) and scenario (tier 4). It
-    // overrides the model default / fit-toml / file values, but a
-    // scenario `set`/`scale` and `--fixed` (tiers 4/5) override it. This
-    // is the structural difference from `--fixed`: a draw/sweep value is
-    // counterfactual-modifiable; a `--fixed` value is the user's
-    // assertion and is not.
+    // Automated M-layer variation (run spec §1.3). A draw/sweep value is
+    // counterfactual-modifiable, so a scenario overrides it; a `--fixed`
+    // value is the user's assertion and is not.
     for (name, v) in inputs.point_overrides {
         if !model_param_set.contains(name) {
             return Err(ResolveError::UnknownParameter {
@@ -2122,11 +2031,8 @@ pub fn resolve_parameters_with_starts<'a>(
 
     // ── Tier 4: scenario params + scale ─────────────────────────────────
     //
-    // Order is spec-§1.3-compliant: scenarios override `--fixed-file`
-    // (the legacy `--params FILE`) and the draw/sweep tier. The
-    // intervention filter for the scenario was applied earlier; only
-    // `params` / `scale` happen here, layered on top of the file +
-    // draw/sweep overrides.
+    // The scenario's intervention filter was applied earlier; only its
+    // `set` / `scale` happen here.
     //
     // The scenario is one tier: its `set` and its `scale` on a parameter are
     // folded into one net value first (`set` replaces the current value,
@@ -2150,7 +2056,7 @@ pub fn resolve_parameters_with_starts<'a>(
         }
     }
 
-    // ── Tier 5: --fixed NAME=VALUE (highest) ────────────────────────────
+    // ── Tier 5: --fixed NAME=VALUE ──────────────────────────────────────
     //
     // One net value per name (a name given twice — `--param-vec` then
     // `--param` — is one tier-5 value, the last).
@@ -2187,21 +2093,19 @@ pub fn resolve_parameters_with_starts<'a>(
         return Err(ResolveError::FixedEstimateOverlap { names: overlap });
     }
 
-    // ── Estimate-set kick-out + provenance assembly ─────────────────────
+    // ── Estimated-set removals + provenance assembly ────────────────────
     let mut estimate_set: IndexSet<String> = inputs.fit_toml_estimate.clone();
 
-    // A name is "kicked from [estimate]" if it appears in tier 4 or
-    // tier 5 (CLI / file `--fixed*`) — those are user-explicit "pin
-    // this" assertions. Tier 3 (fit.toml [fixed]) is a no-op here
-    // because the toml's `[fixed]` block already excludes those
-    // names from `[estimate]` at config-load time.
+    // A name leaves `[estimate]` if a `--fixed-file` (tier 3) or `--fixed`
+    // (tier 5) names it: those are the user's explicit "pin this"
+    // assertions. A fit.toml `[fixed]` name (tier 2) cannot be in
+    // `[estimate]`: that overlap was refused above.
     let kicker_names: HashMap<String, (ValueSource, f64)> = {
         let mut m: HashMap<String, (ValueSource, f64)> = HashMap::new();
         for path in inputs.fixed_files {
             let path_str = path.to_string_lossy().into_owned();
-            // We already validated the file; load it again for the
-            // name list. The cost is negligible vs simulation, and
-            // it keeps tier 4 / tier 5 source attribution explicit.
+            // The file loaded successfully in tier 3; it is read again here
+            // for the name list, keeping each name's source attribution.
             if let Ok(overrides) = crate::util::load_params_toml(&path_str) {
                 for (name, &value) in overrides.iter().filter(|(n, _)| !inputs.swept.contains(n)) {
                     m.insert(name.clone(),
@@ -2262,10 +2166,10 @@ pub fn resolve_parameters_with_starts<'a>(
             continue;
         }
         // The declared `in [lo, hi]`, else the support the declared kind
-        // carries (gh#763: `probability` is `[0, 1]` whether or not the model
-        // wrote it). This must be the SAME interval the fit's transform
-        // clamps to — with the two apart, a `probability` start of 1.5 passed
-        // validation and was then silently clamped to 1.0 by the logit.
+        // carries (`probability` is `[0, 1]` whether or not the model wrote
+        // it). This must be the same interval the fit's transform maps onto:
+        // with the two apart, a `probability` start of 1.5 would pass here
+        // and then be clamped to 1.0 by the logit.
         if let Some((lo, hi)) = resolved_bounds(p) {
             if value < lo || value > hi {
                 violations.push(ResolveError::BoundsViolation {
@@ -2350,8 +2254,10 @@ struct Layers {
 impl Layers {
     /// Set `p` to `v` from `source`, recording an [`Override`] when this
     /// replaces a different value that a tier other than the model default
-    /// supplied. The single writer of a tier's value, so no tier can replace
-    /// another's without the replacement being recorded.
+    /// supplied. Every tier in [`resolve_parameters_with_starts`] writes
+    /// through here, so no tier replaces another's value without the
+    /// replacement being recorded; [`emit_notices`] checks this in debug
+    /// builds.
     fn set(&mut self, p: &mut ir::parameter::Parameter, source: ValueSource, v: f64) {
         let prev = self.source.get(&p.name).cloned().flatten();
         if let (Some(prev), Some(prev_v)) = (prev, p.value.resolved_value()) {
@@ -2369,8 +2275,8 @@ impl Layers {
 }
 
 /// Load a `--fixed-file` / `--params` file for `model`, setting aside the
-/// entries a fit wrote for the model's constants before typed constants left
-/// the IR's parameters (IR 0.41). Returns the values to apply and the names set
+/// entries a fit artifact records, as parameters, for names that are
+/// constants of this model. Returns the values to apply and the names set
 /// aside.
 ///
 /// An entry naming a model constant is set aside only when both hold:
@@ -2820,7 +2726,7 @@ mod tests {
 
     /// `probability` is the only kind whose type pins a finite interval. Every
     /// other kind returns `None` and keeps whatever fallback its consumer
-    /// already had — `Transform::Log` is well-formed with `hi = ∞`, and
+    /// already had — `Transform::LowerBounded` is well-formed with `hi = ∞`, and
     /// `instant`/`real` fall to `Transform::Identity` when a bound is infinite, so
     /// none of them has the gh#763 hole.
     #[test]
@@ -2915,7 +2821,7 @@ mod tests {
         assert!(matches!(err, ResolveError::UnsetRequired { ref name, .. } if name == "beta"));
     }
 
-    // ── Tier 2: scenario ────────────────────────────────────────────────
+    // ── Tier 4: scenario ────────────────────────────────────────────────
 
     #[test]
     fn tier2_scenario_overrides_model_default() {
@@ -2985,10 +2891,9 @@ mod tests {
     // ── The horizon authority (gh#561) ──────────────────────────────────────
     //
     // These mirror `resolve_preset_params`'s tests one-for-one, because the
-    // horizon composes by the SAME rule and the whole argument for composing it
-    // (rather than refusing) is that it behaves like its siblings. A divergence
-    // here is a silent-wrong: the window and the run identity both read these,
-    // so a wrong answer runs one trajectory and files it under another's key.
+    // horizon composes by the same rule. The window and the run identity both
+    // read these, so a wrong answer would run one trajectory and file it
+    // under another's key.
 
     #[test]
     fn composed_t_end_walks_compose() {
@@ -3083,8 +2988,8 @@ mod tests {
 
     #[test]
     fn footprint_includes_composed_sub_preset_scale() {
-        // gh#322 review (silent-wrong): a scenario that COMPOSES a sub-preset
-        // which SCALES `k` must report `k` in its footprint — else `--sweep
+        // gh#322: a scenario that composes a sub-preset which scales `k`
+        // must report `k` in its footprint — else `--sweep
         // k=…` passes the collision guard, then the resolver applies the
         // composed scale and silently overwrites the swept value, collapsing
         // the grid to one value mislabeled across distinct `sweep:` columns.
@@ -3106,7 +3011,7 @@ mod tests {
             t_end: None,
             t_end_anchor: None,
         });
-        // A parent that COMPOSES `scale_k` and sets `beta` (its own scale empty).
+        // A parent that composes `scale_k` and sets `beta` (its own scale empty).
         let mut parent_params = HashMap::new();
         parent_params.insert("beta".to_string(), 0.3);
         model.presets.push(Preset {
@@ -3156,7 +3061,7 @@ mod tests {
         assert!(matches!(err, ResolveError::ScenarioNotFound { ref name, .. } if name == "nope"));
     }
 
-    // ── Tier 3: fit.toml [fixed] ────────────────────────────────────────
+    // ── Tier 2: fit.toml [fixed] ────────────────────────────────────────
 
     #[test]
     fn tier3_fit_toml_fixed_overrides_model_default() {
@@ -3310,16 +3215,13 @@ mod tests {
             && !err.to_string().contains("model default"), "{err}");
     }
 
-    // ── Provenance round-trip ───────────────────────────────────────────
-
-    // ── Spec-§1.3 precedence: scenario > --fixed-file > --fixed CLI ─────
+    // ── Run spec §1.3 precedence: scenario over [fixed], --fixed over scenario
 
     #[test]
     fn scenario_beats_fit_toml_fixed_per_spec_section_1_3() {
-        // Spec §1.3 says: params.toml < scenario. The resolver
-        // implements this — fit-toml [fixed] (tier 2) is overwritten
-        // by scenario params (tier 4). Locked in by the integration
-        // test `scenario_runtime_application::scenario_set_replaces_mu_value`.
+        // Run spec §1.3: fit-toml [fixed] (tier 2) is overwritten by
+        // scenario params (tier 4). Also exercised by the integration test
+        // `scenario_runtime_application::scenario_set_replaces_mu_value`.
         let mut model = mk_model(vec![mk_param("beta", Some(0.5))]);
         let mut scen_params = HashMap::new();
         scen_params.insert("beta".to_string(), 0.9);
@@ -3381,8 +3283,8 @@ mod tests {
     #[test]
     fn scenario_scale_multiplies_resolved_value_not_just_model_default() {
         // Scenario `scale` applies multiplicatively to whatever
-        // value is currently in the slot. The order ensures that
-        // tier 2 + tier 3 layered values feed into the multiplication.
+        // value is currently in the slot, so values from the tiers below
+        // feed into the multiplication.
         let mut model = mk_model(vec![mk_param("beta", Some(0.5))]);
         let mut scen_scale = HashMap::new();
         scen_scale.insert("beta".to_string(), 2.0);
@@ -3411,14 +3313,13 @@ mod tests {
             resolved.params[0].value);
     }
 
-    // ── Draw/sweep tier: BELOW scenario, ABOVE fixed-file (spec §1.3) ───
+    // ── Draw/sweep tier: below scenario, above fixed-file (run spec §1.3) ──
 
     #[test]
     fn scenario_set_beats_draw_or_sweep_point() {
-        // Spec §1.3: sweep point overrides < scenario params. A scenario
-        // `set` must override a draw/sweep value on the same parameter.
-        // RED before the draw/sweep tier existed: the draw rode in
-        // `fixed_cli` (tier 5) and WON over scenario.
+        // Run spec §1.3: a scenario `set` overrides a draw/sweep value on
+        // the same parameter. A draw carried in `fixed_cli` (tier 5) would
+        // win over the scenario and fail this.
         let mut model = mk_model(vec![mk_param("beta", Some(0.5))]);
         let mut scen_params = HashMap::new();
         scen_params.insert("beta".to_string(), 0.9);
@@ -3453,7 +3354,7 @@ mod tests {
     #[test]
     fn scenario_scale_beats_draw_or_sweep_point() {
         // A scenario `scale` multiplies the draw/sweep value and the
-        // RESULT is the winner (source = Scenario): scale applies on top
+        // result is the winner (source = Scenario): scale applies on top
         // of the draw tier, then nothing higher overrides it.
         let mut model = mk_model(vec![mk_param("beta", Some(0.5))]);
         let mut scen_scale = HashMap::new();
@@ -3488,7 +3389,7 @@ mod tests {
 
     #[test]
     fn draw_or_sweep_point_beats_fixed_file_and_model_default() {
-        // A draw/sweep point overrides `--fixed-file` (tier 3) and the
+        // A draw/sweep point overrides fit.toml `[fixed]` (tier 2) and the
         // model default, but not scenario/`--fixed` (those are absent
         // here, so the draw is the winner with source = SweepPoint).
         let model = mk_model(vec![mk_param("beta", Some(0.5))]);
@@ -3508,7 +3409,7 @@ mod tests {
     #[test]
     fn fixed_cli_beats_draw_or_sweep_point() {
         // `--fixed NAME=V` (tier 5) must override a draw/sweep point
-        // (tier ~3.5). Guards against demoting `--param` below draws.
+        // (tier 3.5).
         let model = mk_model(vec![mk_param("beta", Some(0.5))]);
         let fcli = vec![("beta".to_string(), 1.5)];
         let ffiles = vec![];
@@ -3539,9 +3440,8 @@ mod tests {
 
     #[test]
     fn draw_or_sweep_does_not_kick_from_estimate() {
-        // A draw/sweep point on an [estimate] parameter does NOT kick it
-        // out of [estimate] — only user-explicit `--fixed{,-file}` do
-        // (mirrors the scenario rule).
+        // A draw/sweep point on an [estimate] parameter does not remove it
+        // from [estimate]; only `--fixed` and `--fixed-file` do.
         let model = mk_model(vec![mk_param("beta", Some(0.5))]);
         let fcli = vec![];
         let ffiles = vec![];
@@ -3594,8 +3494,8 @@ mod tests {
             "info: gamma: `--fixed gamma=0.2` pins it, so it is not estimated \
              (the fit config lists it in [estimate])");
 
-        // `emit_notices` is a thin wrapper; smoke-call it to confirm
-        // no panic and to keep the symbol live.
+        // `emit_notices` runs the debug cross-check of notices against
+        // records; call it to confirm it passes.
         emit_notices(&crate::out::Out::new(true), &[&resolved]);
     }
 

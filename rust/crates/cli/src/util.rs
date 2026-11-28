@@ -29,7 +29,7 @@ const SEED_MIX_REP:  u64 = 0x517cc1b727220a95;
 /// `point_idx` and replicate `rep` derives its process seed from `base` as
 /// `base ^ point·SEED_MIX_DRAW ^ rep·SEED_MIX_REP`. This is the one mix the
 /// whole CLI shares — `engine::run_job`'s `process_seed_for` routes through
-/// it. Scenario is deliberately NOT an input:
+/// it. The scenario is not an input:
 /// paired scenarios at the same (point, rep) share a cell seed, which is
 /// what makes their pre-divergence trajectories byte-identical (CRN).
 pub fn mix_cell_seed(base: u64, point_idx: u64, rep: u64) -> u64 {
@@ -38,13 +38,12 @@ pub fn mix_cell_seed(base: u64, point_idx: u64, rep: u64) -> u64 {
 
 // ─── Small helpers shared across subcommands ────────────────────────────────
 
-/// gh#audit-H5. RAII guard that snapshots `EvalStats` on construction
-/// and prints the per-counter diff on Drop. Constructed at the top of
-/// each `cmd_*` entry that runs simulation or inference; silent when
-/// no fallback path was hit, otherwise emits a stderr summary that
-/// localises attribution to this command invocation. Drop runs on the
-/// normal return path; std::process::exit bypasses Drop, but those
-/// paths are already error-printed so missing the summary is fine.
+/// A guard that snapshots `EvalStats` when constructed and, when dropped,
+/// prints to stderr the counters that changed since, so the summary is
+/// attributed to this one command invocation. Constructed at the top of each
+/// `cmd_*` entry that runs simulation or inference; prints nothing when no
+/// counter moved. `std::process::exit` bypasses `Drop`, so a command that exits
+/// that way prints no summary; those paths have already printed their error.
 pub struct EvalStatsReportGuard(sim::eval_stats::EvalStats);
 impl EvalStatsReportGuard {
     pub fn start() -> Self { Self(sim::eval_stats::EvalStats::snapshot()) }
@@ -76,8 +75,7 @@ pub fn report_run_note(note: &sim::run_notes::RunNote) {
 
 /// Derive an independent RNG seed for chain `id` from a base seed.
 /// XOR with `id * 2^64 * φ` (golden-ratio fractional bits) decorrelates
-/// consecutive-chain streams cheaply. Canonical helper for PGAS/PMMH/IF2;
-/// previously duplicated at 4+ sites.
+/// consecutive-chain streams cheaply. Shared by the fit drivers.
 pub fn derive_chain_seed(base: u64, id: usize) -> u64 {
     base ^ (id as u64).wrapping_mul(0x9e3779b97f4a7c15)
 }
@@ -312,7 +310,7 @@ pub(crate) fn camdlc_checked_flag() -> &'static std::sync::OnceLock<()> {
     &CAMDLC_CHECKED
 }
 
-// ─── The emitted-IR version guard (gh#888) ───────────────────────────────────
+// ─── The emitted-IR version guard ────────────────────────────────────────────
 //
 // `check_camdlc_version_once` compares the git hashes of the two *binaries*, and
 // every test harness and every ad-hoc worktree run skips it
@@ -397,22 +395,22 @@ fn check_emitted_ir_version(
 }
 
 /// Compile `camdl_path` to IR JSON. When `emit_deps` is `Some(path)`, camdlc
-/// additionally writes its read-closure depfile there in the SAME compile (one
-/// invocation, IR on stdout + depfile to the path), so the IR cache can key on
-/// the contents of `read()`-loaded files (gh#260).
+/// additionally writes its read-closure depfile there in the same compile (one
+/// invocation, IR on stdout and the depfile to the path), so the IR cache can
+/// check the contents of `read()`-loaded files.
 ///
-/// `needs_state_grad` selects whether camdlc emits the WrtPop state-Jacobian
-/// (`rate_state_grad` / `projection_state_grad`, gh#439). It is consumed only by
-/// the ODE forward-sensitivity gradient (`nl-lbfgs` on the `ode` backend); every
-/// other path — `simulate`, IF2, PMMH, PF, PGAS, `mh` — never reads it. When `false` we pass `--no-state-grad`, which skips the WrtPop
-/// autodiff pass and leaves both maps empty (often 95%+ of the IR on
-/// mean-field-coupled models). The IR-cache key folds this bit (`ir_cache_key`),
-/// so a lean-compiled entry is never served to an nl-lbfgs+ode fit (which needs
-/// the Jacobian) and vice-versa.
+/// `needs_state_grad` selects whether camdlc emits the state Jacobian of the
+/// rates and projections (`rate_state_grad` / `projection_state_grad`). Only
+/// the ODE forward-sensitivity gradient (`nl-lbfgs` on the `ode` backend)
+/// reads it. When `false` this passes `--no-state-grad`, which skips that
+/// autodiff pass and leaves both maps empty; on a coupled model they are most
+/// of the IR. The IR-cache key folds this bit (`ir_cache_key`), so an entry
+/// compiled without the Jacobian is never served to a fit that needs it, and
+/// the reverse.
 ///
-/// camdlc can take ~20s on large stratified models and `.output()` blocks
-/// the whole time. While it runs we show a progress indicator on **stderr**
-/// so the user knows the tool is working, respecting the `--progress` mode:
+/// camdlc can run for a long time on a large stratified model, and `.output()`
+/// blocks the whole time. While it runs a progress indicator is shown on
+/// stderr, following the `--progress` mode:
 ///   - Pretty (TTY): an indicatif steady-tick spinner `compiling <model> …`,
 ///     cleared on completion.
 ///   - Plain (off-TTY): a single `compiling <model> …` log line (no carriage
@@ -420,10 +418,8 @@ fn check_emitted_ir_version(
 ///   - None: nothing.
 ///
 /// The indicator draws to stderr only (via `progress::draw_target()`, which
-/// is `hidden()` in plain/none modes); stdout — the IR JSON returned here —
-/// is untouched, so the return value is byte-identical to an un-instrumented
-/// call. The camdlc error path is unchanged: a non-zero exit still surfaces
-/// camdlc's stderr as `Err`.
+/// is `hidden()` in plain/none modes); stdout, the IR JSON returned here, is
+/// not touched by it. A non-zero exit returns camdlc's stderr as `Err`.
 pub(crate) fn run_camdlc_compile(
     camdl_path: &str,
     emit_deps: Option<&std::path::Path>,
@@ -438,12 +434,11 @@ pub(crate) fn run_camdlc_compile(
         .map(|n| n.to_string_lossy().into_owned())
         .unwrap_or_else(|| camdl_path.to_string());
 
-    // Plain mode: emit one line up front on stderr (the bar below is hidden).
-    // We use `eprintln!` rather than `log::info!` because the camdl binary
-    // installs no `log` backend — `log::*` macros are silently dropped — and
-    // this line must actually reach the user off-TTY (the motivating fix).
-    // stderr keeps it off stdout (the IR JSON), and a plain line with no
-    // carriage returns is safe under `tee`/CI.
+    // Plain mode: one line up front on stderr (the spinner below is hidden).
+    // Not `log::info!`: the camdl binary installs no `log` backend, so `log`
+    // macros are dropped, and this line must reach the user off-TTY. stderr
+    // keeps it off stdout (the IR JSON), and a plain line with no carriage
+    // returns is safe under `tee`/CI.
     if crate::out::progress::is_plain() {
         crate::out::detached().say(format_args!("compiling {model_name}..."));
     }
@@ -470,12 +465,6 @@ pub(crate) fn run_camdlc_compile(
     // The IR-cache key folds the same setting, so a flag flip recompiles
     // rather than serving the stale variant.
     pass_compile_settings(&mut cmd, compile);
-    // gh#439 A2: skip the WrtPop state-Jacobian when no downstream consumer reads
-    // it. Only nl-lbfgs+ode does; the runtime passes `needs_state_grad = false` for
-    // every other path, shrinking the IR (`--no-state-grad` leaves
-    // `rate_state_grad` / `projection_state_grad` empty). This is IR-affecting, so
-    // the resolved bit is folded into the IR-cache key (`ir_cache_key`) — a flip
-    // recompiles rather than serving the wrong variant.
     if !needs_state_grad {
         cmd.arg("--no-state-grad");
     }
@@ -491,7 +480,7 @@ pub(crate) fn run_camdlc_compile(
     }
     let json = String::from_utf8(output.stdout)
         .map_err(|e| format!("camdlc output not UTF-8: {}", e))?;
-    // gh#888: the check the binary handshake cannot make, and that nothing
+    // The check the binary handshake cannot make, and that nothing
     // downstream makes before the IR cache has already stored the document.
     check_emitted_ir_version(&json, camdl_path, &camdlc)?;
     Ok(json)
@@ -521,7 +510,7 @@ pub(crate) fn camdlc_emit_deps(
 }
 
 /// Tell a camdlc subprocess the compile settings it runs under. LICM is on by
-/// default in camdlc; `CAMDL_NO_LICM=1` turns it off (gh#272). Set explicitly,
+/// default in camdlc; `CAMDL_NO_LICM=1` turns it off. Set explicitly,
 /// so the command-line flag reaches the subprocess: the environment variable
 /// would be inherited on its own, the flag would not.
 fn pass_compile_settings(cmd: &mut std::process::Command, compile: CompileSettings) {
@@ -548,10 +537,8 @@ fn pass_stderr_color_policy(cmd: &mut std::process::Command) {
 /// Resolve a path that appears inside a config file (fit.toml and the like)
 /// against the config's directory — matching the convention used by
 /// Cargo, pyproject.toml, package.json, and most other tooling. Absolute
-/// input paths pass through unchanged. Closes a class of footguns where
-/// running `camdl fit run subdir/fit.toml` and `camdl fit run fit.toml`
-/// (after `cd subdir`) gave different behavior despite using the same
-/// toml file (GH #22).
+/// input paths pass through unchanged. So `camdl fit run subdir/fit.toml`
+/// and `camdl fit run fit.toml` run from `subdir` read the same files.
 ///
 /// The helper is intentionally generic: the "anchor" arg is the path to
 /// the *config file itself*, not its directory, because every caller
@@ -560,7 +547,7 @@ fn pass_stderr_color_policy(cmd: &mut std::process::Command) {
 /// relative to and saves one `parent()` call at every site.
 ///
 /// Returns the resolved path as a `String` (matching the storage type
-/// used in `FitConfigV2.model.camdl` and `FitConfigV2.data.observations`).
+/// of a fit config's paths, such as `FitConfig::problem.model.camdl`).
 /// Lossy conversion is acceptable here because the inputs are
 /// user-supplied strings already; if a non-UTF8 path made it into the
 /// toml the parser would have rejected it.
@@ -582,8 +569,8 @@ pub fn resolve_relative_to_toml(toml_path: &std::path::Path, path: &str) -> Stri
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub(crate) struct CompileSettings {
     /// `--no-licm`, or `CAMDL_NO_LICM`: compile without loop-invariant code
-    /// motion (gh#272). LICM hoists param/table-only subexpressions out of the
-    /// rate trees; it is value-preserving (`gate_licm_ab`), so it is on by
+    /// motion. LICM hoists param/table-only subexpressions out of the
+    /// rate trees; it preserves values (`sim/tests/gate_licm_ab.rs`), so it is on by
     /// default and this is an escape hatch for debugging and A-B comparison.
     /// It changes the IR camdlc emits (`per_eval_bindings`,
     /// `Expr::PerEvalRef`) for a model with hoistable structure, so it is
@@ -638,23 +625,25 @@ fn camdlc_identity() -> Option<String> {
 /// distinct key (no stale IR can be served). `.camdl` is single-file (no
 /// includes), so the model bytes are the whole compile input.
 ///
-/// The key must fold in EVERY input that changes the emitted IR bytes: the
-/// model source, the compiler that will run (`camdlc_identity`), the IR schema
-/// version, and the compiler switches that alter output. That switch set is `CAMDL_NO_CONSTANT_FOLD`
-/// (presence flips the fold pass off → unfolded/dense IR), `CAMDL_NO_LICM` /
-/// `--no-licm` (presence flips loop-invariant code motion OFF → inlined IR
+/// The key must fold in every input that changes the emitted IR bytes: the
+/// model source, the file stem camdlc names the model after, the compiler that
+/// will run (`camdlc_identity`), the IR schema version, and the compiler
+/// switches that alter output. Those switches are `CAMDL_NO_CONSTANT_FOLD`
+/// (turns the fold pass off, giving unfolded, dense IR), `CAMDL_NO_LICM` /
+/// `--no-licm` (turns loop-invariant code motion off, giving inlined IR
 /// without `per_eval_bindings`; LICM is on by default), and `--no-state-grad`
-/// (gh#439: skips the WrtPop state-Jacobian → `rate_state_grad` /
-/// `projection_state_grad` empty). All are `compiler.ml` switches that alter
-/// output. Any future IR-affecting compiler env var or flag MUST be added here,
-/// or flipping it on an already-cached model would silently serve the stale
-/// variant. (`licm_enabled` and `state_grad_emitted` are resolved on/off states.)
+/// (skips the state Jacobian, leaving `rate_state_grad` /
+/// `projection_state_grad` empty). An IR-affecting compiler variable or flag
+/// that is not folded here would, flipped on an already-cached model, serve
+/// the other variant. (`licm_enabled` and `state_grad_emitted` are the
+/// resolved on/off states.)
 ///
-/// Note the state-Jacobian bit is a COMPILE-cache concern only, not a run-identity
-/// one: a lean IR and a full IR of the same model have different bytes (so must
-/// key distinctly here) but the SAME model digest (the model hash excludes the gradient
-/// maps, SV=2). Serving a lean entry to a nuts+ode fit would leave it without the
-/// Jacobian it needs, so the two variants must not collide in this cache.
+/// The state-Jacobian bit matters to this cache and not to run identity: IR
+/// compiled with and without the Jacobian has different bytes, so it keys
+/// distinctly here, but the same model digest, because the model hash
+/// excludes the gradient maps. Serving the entry without the Jacobian to an
+/// `nl-lbfgs` fit on the `ode` backend would leave that fit without the
+/// Jacobian it reads.
 pub(crate) fn ir_cache_key(
     content: &[u8],
     model_name: &str,
@@ -684,11 +673,11 @@ pub(crate) fn ir_cache_key(
     crate::hashing::sha256_hex(&buf)
 }
 
-// ─── read()-input freshness (gh#260) ─────────────────────────────────────────
+// ─── read()-input freshness ──────────────────────────────────────────────────
 //
 // The cache key (above) folds only the `.camdl` bytes, but a model can pull in
 // external files via `read("pop.tsv")` at compile time — and editing one of
-// those, with the `.camdl` untouched, must NOT serve IR built from the stale
+// those, with the `.camdl` untouched, must not serve IR built from the stale
 // data. The key can't carry the read()-contents (discovering them needs a
 // compile, which is exactly what the cache skips). So instead each cache entry
 // gets a sidecar recording its read()-closure with content hashes; a cache hit
@@ -785,7 +774,7 @@ fn read_deps_fresh(cache_path: &std::path::Path, model_path: &str) -> bool {
 }
 
 /// True iff the cached IR document declares the IR schema version its key was
-/// built from — i.e. the one this runtime reads (gh#888). A stale compiler whose
+/// built from — i.e. the one this runtime reads. A stale compiler whose
 /// output slipped past the binary handshake writes an older document under the
 /// current key; serving it makes every read of that model a hard error, so such
 /// an entry reads as a miss and is recompiled (the recompile's atomic rename
@@ -806,8 +795,8 @@ fn entry_ir_version_matches(cache_path: &std::path::Path) -> bool {
 }
 
 /// True iff a cache entry may be served for `model_path`: present, declaring the
-/// IR schema version its key was built from (gh#888), and with every `read()`
-/// input still hashing to what that compile saw (gh#260). Anything else is a
+/// IR schema version its key was built from, and with every `read()`
+/// input still hashing to what that compile saw. Anything else is a
 /// miss — the caller recompiles and republishes.
 fn cache_entry_servable(cache_path: &std::path::Path, model_path: &str) -> bool {
     cache_path.exists()
@@ -920,34 +909,34 @@ fn ir_cache_dir() -> Option<std::path::PathBuf> {
     Some(base.join("camdl").join("ir"))
 }
 
-/// Single-flight compile lock (gh#214).
+/// Single-flight compile lock: one compile per cache entry across concurrent
+/// processes.
 ///
-/// Without coordination, N concurrent `camdl simulate` of the SAME model on a
-/// COLD IR cache each independently miss the cache and spawn their own camdlc —
-/// N simultaneous compiles. On a national-scale model each compile peaks at
-/// ~11 GB RSS, so the herd OOMs the machine. `resolve_ir_path` already does an
-/// atomic tmp+rename cache *write*, which is race-safe for the filesystem, but
-/// does nothing to *dedupe the work*: every process still compiles.
+/// Without coordination, N concurrent `camdl simulate` runs of one model on a
+/// cold IR cache each miss the cache and spawn their own camdlc. On a
+/// national-scale model one compile uses many gigabytes of memory, so N of
+/// them can exhaust the machine. The atomic tmp+rename cache write in
+/// `resolve_ir_path` keeps the file system consistent but does not stop every
+/// process compiling.
 ///
-/// The fix is single-flight with double-checked locking. On a miss we take an
-/// advisory lock keyed on the cache path, then **re-check the cache** (a peer
-/// may have just published the IR while we contended). One process — the lock
-/// holder — compiles and atomic-writes; the others wait and serve the result.
+/// So a miss takes an advisory lock keyed on the cache path and then checks
+/// the cache again (a peer may have published the IR while this process
+/// contended). The lock holder compiles and writes the entry; the others wait
+/// and serve it.
 ///
 /// **Lock primitive.** O_EXCL `create_new` on `<cache_path>.lock`, the same
-/// race guard the run store's claims use, with no new dependency and no
-/// `flock`/`fs2`. Whoever creates the file is the leader; the create is atomic
-/// across processes. The holder's PID is written into the file so a contender
-/// can tell a live compile (keep waiting — a national compile legitimately
-/// takes 20 s+) from a crashed one (reclaim the stale lock and proceed).
+/// race guard the run store's claims use, with no `flock`/`fs2` dependency.
+/// Whoever creates the file is the leader; the create is atomic across
+/// processes. The holder's PID is written into the file so a contender can
+/// tell a live compile (keep waiting: a national-scale compile can take tens
+/// of seconds) from a crashed one (reclaim the stale lock and proceed).
 ///
-/// **Graceful, never deadlocks.** A contender waits only while the holder's PID
-/// is alive (`kill(pid, 0)`); a dead holder's lock is reclaimed. If the lock is
-/// unreadable, on a non-unix platform (no PID liveness), or the wait exceeds a
-/// generous ceiling, the fallback is to compile anyway — degrading to the
-/// pre-fix behavior for that one process rather than hanging. A redundant
-/// compile is wasteful, not wrong (the atomic rename keeps the cache correct);
-/// a hang would be worse than the storm.
+/// **No deadlock.** A contender waits only while the holder's PID is alive
+/// (`kill(pid, 0)`); a dead holder's lock is reclaimed. If the lock is
+/// unreadable, on a non-unix platform (no PID liveness), or the wait exceeds
+/// `MAX_WAIT`, the process compiles anyway, uncoordinated. A
+/// redundant compile costs work and leaves the cache correct (the atomic
+/// rename); a hang would cost more.
 mod single_flight {
     use std::path::{Path, PathBuf};
     use std::time::{Duration, Instant};
@@ -980,9 +969,9 @@ mod single_flight {
 
     /// How long a contender will wait on a *live* lock holder before giving up
     /// and compiling itself. Generous: a national-scale compile can take tens of
-    /// seconds, and waiting is cheap (idle sleep) versus a redundant 11 GB
-    /// compile. The ceiling only bounds a pathological holder that is alive but
-    /// wedged — it must never expire under a legitimate slow compile.
+    /// seconds, and waiting (an idle sleep) costs far less than a redundant
+    /// compile. The ceiling bounds a holder that is alive but stuck; it must not
+    /// expire under a legitimate slow compile.
     const MAX_WAIT: Duration = Duration::from_secs(300);
     /// Poll cadence while waiting. Short enough that a contender serves the
     /// cache promptly after the leader publishes; long enough to idle cheaply.
@@ -993,7 +982,7 @@ mod single_flight {
     /// compile (holding the lock) or to re-read the cache a peer just wrote.
     ///
     /// `is_cached` is the caller's freshness predicate (entry present *and* its
-    /// read()-inputs unchanged, gh#260) — not a bare `exists()`, so a
+    /// read()-inputs unchanged) — not a bare `exists()`, so a
     /// stale-but-present entry is correctly treated as a miss to recompile, and
     /// a peer that publishes a fresh entry while we wait is served.
     #[expect(clippy::disallowed_methods, reason = "creates camdlc's compile lock beside the IR cache entry, which holds no stored result, to write this process's id into it")]
@@ -1080,7 +1069,7 @@ mod single_flight {
     }
 
     /// `<cache_path>.lock` — colocated with the entry it guards, so the lock is
-    /// keyed on the exact cache key (model × compiler × schema × fold flag).
+    /// keyed on the exact cache key (`ir_cache_key`).
     fn lock_path_for(cache_path: &Path) -> PathBuf {
         let mut s = cache_path.as_os_str().to_owned();
         s.push(".lock");
@@ -1140,7 +1129,7 @@ mod single_flight {
         // No portable liveness check off-unix. Report "alive" so we never
         // reclaim a lock we can't reason about; the MAX_WAIT ceiling then bounds
         // the wait and falls back to an uncoordinated compile, so a crashed
-        // holder on Windows degrades to (at most) the pre-fix storm, not a hang.
+        // holder on Windows costs at most redundant compiles, not a hang.
         true
     }
 
@@ -1180,15 +1169,16 @@ mod single_flight {
 /// for the un-cacheable fallback, or (path, None) for a plain `.ir.json`.
 ///
 /// On a cache miss with caching enabled, concurrent invocations are coordinated
-/// by a single-flight lock (gh#214): one process compiles while the rest wait
-/// and serve its result, instead of every process spawning its own ~11 GB
-/// camdlc and OOMing the machine. See [`single_flight`].
+/// by a single-flight lock: one process compiles while the rest wait and serve
+/// its result, instead of every process spawning its own camdlc. See
+/// [`single_flight`].
 ///
-/// `needs_state_grad` decides whether the compile emits the WrtPop state-Jacobian
-/// (gh#439 A2). Only `fit --method nuts` on the `ode` backend reads it, so the
-/// simulate / predict paths pass `false` (lean IR, `--no-state-grad`) and
-/// the fit path passes `true` iff any method is nuts+ode. The bit is folded into
-/// the cache key, so a lean entry is never reused for a nuts+ode fit.
+/// `needs_state_grad` decides whether the compile emits the state Jacobian.
+/// Only `nl-lbfgs` on the `ode` backend reads it
+/// (`fit::config_v2::FitConfig::needs_state_grad`), so the other paths pass `false` and
+/// compile with `--no-state-grad`. The bit is folded into the cache key, so an
+/// entry compiled without the Jacobian is never reused for a fit that reads
+/// it.
 ///
 /// The compile runs under `compile`, the command's settings.
 #[expect(clippy::disallowed_methods, reason = "reads the model source to key the IR cache; the compiled IR it resolves to is what the model's identity hashes")]
@@ -1219,9 +1209,9 @@ pub(crate) fn resolve_ir_path(
         }
     };
 
-    // Cache HIT: reuse the compiled IR, skip camdlc entirely — but only if the
-    // entry's read()-loaded inputs are unchanged (gh#260) and it declares the IR
-    // schema version its key was built from (gh#888).
+    // Cache hit: reuse the compiled IR, skip camdlc entirely — but only if the
+    // entry's read()-loaded inputs are unchanged and it declares the IR
+    // schema version its key was built from.
     if let Some((cache_path, key)) = &cache_target {
         note_version_mismatched_entry(cache_path, path);
         if cache_entry_servable(cache_path, path) {
@@ -1231,8 +1221,8 @@ pub(crate) fn resolve_ir_path(
         }
     }
 
-    // MISS with caching enabled: take the single-flight lease (gh#214) so
-    // concurrent invocations of the SAME model don't each spawn camdlc. The
+    // Miss with caching enabled: take the single-flight lease so
+    // concurrent invocations of one model don't each spawn camdlc. The
     // lease either tells us a peer just published the IR (serve it), or hands us
     // the compile lock — held by `_compile_lock` for the duration of the compile
     // + atomic-write below, released on drop so a waiting contender wakes to the
@@ -1254,9 +1244,9 @@ pub(crate) fn resolve_ir_path(
         }
     }
 
-    // MISS (or caching off): compile once, banner once. When caching, emit the
-    // read-closure depfile in the same compile so we can key the entry on its
-    // read()-inputs (gh#260); build the sidecar contents and drop the tmp.
+    // Miss (or caching off): compile once, banner once. When caching, emit the
+    // read-closure depfile in the same compile so the entry records its
+    // read()-inputs; build the sidecar contents and drop the tmp.
     let started = std::time::Instant::now();
     // Unique per (pid, cache key) so concurrent compiles of different models
     // (or an uncoordinated-lease peer) can't clobber each other's depfile.
@@ -1296,7 +1286,7 @@ pub(crate) fn resolve_ir_path(
         crate::out::status::expansion(json.len() as u64, src_bytes),
     ));
 
-    // Persist to the cache (IR + sidecar together, atomically) when enabled AND
+    // Persist to the cache (IR + sidecar together, atomically) when enabled and
     // we captured the read-closure: every cached entry must carry a valid
     // sidecar from the same compile, else it would read as stale and recompile
     // forever — or, worse, pair with a foreign sidecar. A failure is non-fatal:
@@ -1322,11 +1312,11 @@ pub(crate) fn resolve_ir_path(
 #[expect(clippy::disallowed_methods, reason = "reads the compiled IR at the path its caller passes; a command that stores a result hashes the compiled model into its identity, and the other callers store nothing from it")]
 fn ir_text(path: &str, compile: Option<CompileSettings>) -> Result<String, String> {
     match compile {
-        // Full IR (state-Jacobian emitted). The metadata / identity / docs
-        // loaders that read through here must never withhold the WrtPop
-        // Jacobian: a full IR is a safe superset for every consumer, and run
-        // identity is gradient-independent (model hash SV=2), so a full vs lean
-        // compile of the same model share the same digest. The lean opt-out
+        // Full IR (state Jacobian emitted). The metadata / identity / docs
+        // loaders that read through here never withhold the Jacobian: a full
+        // IR is a superset of what every consumer reads, and the model hash
+        // excludes the gradient maps, so compiles with and without it share a
+        // digest. The opt-out
         // (`--no-state-grad`) lives on the run-producing path
         // (`resolve_ir_path`), which knows the method and so can safely drop
         // the Jacobian.
@@ -1370,17 +1360,14 @@ fn require_compiled(path: &str) -> Result<(), String> {
 /// Parse and check IR JSON read from `path`, for [`load_model`] and
 /// [`load_ir`].
 fn parse_model(path: &str, json: String) -> Result<(ir::Model, String), String> {
-    // gh#audit-C8. Use envelope-aware from_str so version mismatches
-    // surface as a typed IrError rather than a serde shape error
-    // somewhere deep in the model tree. Hint text in IrError points
-    // the user at the right rebuild target.
+    // The envelope-aware `from_str`, so a version mismatch surfaces as a
+    // typed `IrError` rather than a serde shape error somewhere deep in the
+    // model tree.
     let model: ir::Model = ir::from_str(&json)
         .map_err(|e| format!("IR load error from {}: {}", path, e))?;
-    // RC1 in 2026-04-19 engine review: run the structural integrity
-    // battery on every load. Catches silent-wrong-IR emitted by the
-    // compiler (unknown references, missing ODE, duplicate names,
-    // real compartments in stoichiometry, etc.) before simulation
-    // starts — not after the answer is already wrong.
+    // The structural checks run on every load, so IR the compiler emitted
+    // wrongly (unknown references, a missing ODE, duplicate names, real
+    // compartments in stoichiometry) is refused before simulation starts.
     ir::validate::validate(&model).map_err(|errs| {
         let mut msg = format!("IR validation failed ({} error(s)):\n", errs.len());
         for e in &errs {
@@ -1426,7 +1413,7 @@ pub(crate) fn load_ir_envelope(path: &str) -> Result<ir::IrEnvelope, String> {
 }
 
 /// Delegate a subcommand directly to camdlc, passing through all args, under
-/// the command's compile settings (gh#272: `compile`, `check`, `inspect`
+/// the command's compile settings (so `compile`, `check` and `inspect`
 /// emit and inspect the IR `--no-licm` asks for). Used for the purely
 /// compiler operations.
 pub(crate) fn delegate_to_camdlc(args: &[&str], compile: CompileSettings) -> Result<(), String> {
@@ -1469,47 +1456,18 @@ pub fn model_is_camdl_source(model_path: &str) -> bool {
 }
 
 
-// ─── Multi-stream binding diagnostics (gh#90) ───────────────────────────────
+// ─── Multi-stream data binding ──────────────────────────────────────────────
 
-/// Build the gh#90 unbound-streams warning string when the user is
-/// running profile/pfilter against a model that declares more than one
-/// observation block but only one stream is bound to data.
+/// Resolve `--data` flags against the model's observation blocks into one
+/// `(stream_name, path)` binding per stream.
 ///
-/// Symptom this catches: a SEIR with `observations { cases : ...,
-/// deaths : ... }`, run as `camdl profile model.camdl --data deaths.tsv
-/// --obs deaths ...`, silently drops `cases` from the likelihood —
-/// `cases` falls back to its priors. The result looks plausible but is
-/// methodologically wrong: it's profile-on-deaths with cases-side
-/// parameters floating, not profile-on-deaths-given-cases.
-///
-/// Arguments:
-///   `cmd`: subcommand name (`profile` or `pfilter`) — used in the
-///          warning text for actionable phrasing.
-///   `all_obs_names`: every observation block declared in the model,
-///                    in declaration order.
-///   `bound_names`: the names of streams actually bound to data by the
-///                  current invocation (resolved from `--obs` / `--fit`).
-///
-/// Returns `None` when no warning is needed: the model declares ≤ 1
-/// observation block, or every block is bound. Returns the formatted
-/// warning otherwise.
-///
-/// Family-root semantics: `bound_names` here is the *resolved leaf set*
-/// (e.g. `cases_a02, cases_a25, ...` after family expansion). The
-/// caller is responsible for handing in the post-resolution names so
-/// that `--obs cases` covering a 5-cell family is correctly seen as
-/// "binding 5 streams", not "binding 1 stream".
-/// gh#90: resolve `--data` flags against the model's observation
-/// blocks into a canonical per-stream binding map.
-///
-/// Returns `Vec<(stream_name, path)>` in the order the resolver
-/// determined (deterministic for a given input). Errors are
-/// user-facing: pick the right form, point at the model's stream
-/// names if a NAME mismatched, give an actionable suggestion when
-/// the user is implicitly trying to drop streams.
+/// Returns the bindings in flag order, a family root expanded to its leaves in
+/// model order. Errors are user-facing: they name the form to use, list the
+/// model's stream names when a NAME does not match, and say what to do when
+/// the flags would leave streams unscored.
 ///
 /// Validation rules:
-///   1. Empty `--data` list → caller decides (fit-toml fallback).
+///   1. An empty `--data` list is refused.
 ///   2. All-Single or all-Named only — mixed forms error.
 ///   3. Single-form: max one flag. Two single PATHs is ambiguous.
 ///      With N=1 obs block: bind to that block. With N>1: requires
@@ -1590,8 +1548,7 @@ pub fn resolve_data_specs(
         // Validate NAME against the model. Two acceptable shapes:
         //   1. Exact match on a leaf obs block (`name == obs.name`).
         //   2. Family-root match — every IR obs whose name starts
-        //      with `<name>_` is bound to this path. Mirrors profile's
-        //      existing family resolution so a single `--data
+        //      with `<name>_` is bound to this path, so a single `--data
         //      cases=cases.tsv` on a stratified `cases_a02, cases_a25`
         //      family covers both leaves with one wide TSV.
         let exact_match = model_obs_names.iter().any(|n| n == &name);
@@ -1638,10 +1595,8 @@ fn resolve_single_form(
         if let Some(name) = obs_arg {
             // --obs NAME redundant but allowed: must match.
             if name != model_obs_names[0] {
-                // Also accept a family-root if the single block looks
-                // like an expanded leaf (`<name>_<idx>...`). Conservative
-                // here — only accept exact match. Family-root semantics
-                // on a single-block model are odd.
+                // Exact match only: a family root naming a single-block
+                // model's one leaf is not accepted.
                 return Err(format!(
                     "--obs '{}' does not match the model's single \
                      observation block '{}'.",
@@ -1691,6 +1646,23 @@ fn resolve_single_form(
     }
 }
 
+/// The warning for a `profile` or `pfilter` run against a model that declares
+/// more than one observation block when only some streams are bound to data.
+///
+/// A SEIR with `observations { cases : ..., deaths : ... }`, run as
+/// `camdl profile model.camdl --data deaths.tsv --obs deaths ...`, leaves
+/// `cases` out of the likelihood, so no data constrain the parameters only
+/// `cases` informs. The result is a profile on deaths alone, not on
+/// deaths given cases, and nothing in it shows that.
+///
+/// `cmd` is the subcommand name, which prefixes the warning. `all_obs_names`
+/// are every observation block the model declares, in declaration order;
+/// `bound_names` are the streams this invocation binds, as resolved leaves
+/// (`cases_a02, cases_a25, …` after family expansion), so that `--obs cases`
+/// covering a five-leaf family counts as five bound streams.
+///
+/// `None` when the model declares at most one observation block or every
+/// block is bound.
 pub fn format_unbound_streams_warning(
     cmd: &str,
     all_obs_names: &[String],
@@ -1736,31 +1708,28 @@ pub fn format_unbound_streams_warning(
     ))
 }
 
-/// Reject any observation strictly before the model origin `t_start` (F4).
+/// Reject any observation strictly before the model origin `t_start`.
 ///
 /// An observation dated before the model begins cannot be scored: the
 /// integrator never advances a particle to a time it has already passed, so
-/// the inference window for that obs yields zero substeps (the particle does
-/// not propagate) yet the obs is still handed to the likelihood — a silent
-/// wrong answer. (Mechanically: `Schedule::substeps` returns `None`
-/// immediately when `t >= obs_time`, and the only sim-side guard,
-/// `interval_steps`' `debug_assert!(t1 >= t0)`, is stripped in release.)
+/// the inference window for that observation has no substeps (the particle
+/// does not propagate), yet the observation is still handed to the
+/// likelihood. In `sim`, `sim::time::interval_steps` checks for an inverted
+/// interval only with a `debug_assert!`, which release builds compile out.
 ///
-/// This is the load-bearing boundary check the time-helper docs defer to:
-/// caught once at config load, with a located message, before any method runs.
-/// Returns `Ok(())` when every observation is at or after the origin. An
-/// observation exactly AT the origin is allowed here; whether an incidence row
-/// there can be scored is judged from the period it covers, by
-/// `pfilter::stream_times_of_rows`.
+/// The check runs once at config load, with a located message, before any
+/// method runs. Returns `Ok(())` when every observation is at or after the
+/// origin. An observation exactly at the origin is allowed here; whether an
+/// incidence row there can be scored is judged from the period it covers, by
+/// `pfilter::stream_times_for`.
 ///
-/// "Strictly before" is judged with the same 1e-9 tolerance the loaders use
-/// for obs-time comparisons, so a time a float-ULP below the origin is treated
-/// as on-origin, not as an error.
+/// "Strictly before" is judged with a tolerance of `1e-9`, so a time a
+/// float-ULP below the origin is treated as on-origin, not as an error.
 ///
-/// The times are quoted the way the file states them (gh#842): on a file whose
-/// time column is ISO dates, a bare `-3` is a conversion the reader has to do
-/// by hand on a model where every other time is a calendar date. `dated` says
-/// whether it is one ([`crate::fit::observed_rows::rows_were_dated`]).
+/// The times are quoted the way the file states them: on a file whose time
+/// column is ISO dates, a bare `-3` is a conversion the reader would have to
+/// do by hand on a model where every other time is a calendar date. `dated`
+/// says whether it is one (`fit::observed_rows::rows_were_dated`).
 pub fn check_obs_before_origin(
     stream_name: &str,
     t_start: f64,
@@ -1778,9 +1747,9 @@ pub fn check_obs_before_origin(
             // The dated form quotes the row and the run's start as dates, and
             // prescribes the two anchors that actually move the start.
             // "set `simulate.from` ≤ <date>" is not offered, because
-            // `simulate { from = <date> }` is not a form the compiler accepts
-            // (gh#844) — moving the model's `origin`, or lowering
-            // `simulate.from` on the internal scale, are both real actions.
+            // `simulate { from = <date> }` is not a form the compiler accepts;
+            // moving the model's `origin`, or lowering `simulate.from` on the
+            // internal scale, are both actions a modeller can take.
             let q = |t: f64| crate::caltime_load::quote_time(t, true, opts);
             return Err(format!(
                 "observation stream '{stream_name}': the observation dated {} \
@@ -1843,7 +1812,7 @@ mod obs_before_origin_tests {
 
     #[test]
     fn obs_strictly_before_origin_errors_and_locates_it() {
-        // Model origin t_start = 21, obs at 0/7/14 all precede it (F4).
+        // Model origin t_start = 21, obs at 0/7/14 all precede it.
         let e = check_obs_before_origin("cases", 21.0, &[0.0, 7.0, 14.0], false, &numeric_opts())
             .unwrap_err();
         assert!(e.contains("cases"), "error must name the stream: {e}");
@@ -1934,7 +1903,7 @@ mod obs_before_origin_tests {
 
     #[test]
     fn only_the_first_offender_need_be_within_tolerance() {
-        // A time a hair below the origin (within float tolerance) is NOT an
+        // A time a hair below the origin (within float tolerance) is not an
         // error — it's treated as on-origin. Strictly-before means by more
         // than the obs-time comparison tolerance used elsewhere.
         assert!(check_obs_before_origin("cases", 21.0, &[21.0 - 1e-12, 28.0], false, &numeric_opts()).is_ok());
@@ -1965,14 +1934,14 @@ mod ir_cache_key_tests {
         // Flipping CAMDL_NO_CONSTANT_FOLD changes the emitted IR → different key
         // (must not serve the folded IR when the user asked for unfolded).
         assert_ne!(a, ir_cache_key(b"model A", "m", "git1", "0.7", true, false, true));
-        // gh#272: LICM on vs off (default-on; `--no-licm` / `CAMDL_NO_LICM` forces
+        // LICM on vs off (default-on; `--no-licm` / `CAMDL_NO_LICM` forces
         // off) changes the emitted IR (hoisted vs inlined) → different key, so the
-        // toggle recompiles rather than serving the stale variant through fit.
+        // toggle recompiles rather than serving the other variant.
         assert_ne!(a, ir_cache_key(b"model A", "m", "git1", "0.7", false, true, true));
-        // gh#439 A2: state-Jacobian emitted (full, nuts+ode) vs skipped (lean,
-        // `--no-state-grad`) changes the emitted IR bytes → different key, so a
-        // lean simulate/mh entry is never served to a nuts+ode fit that needs the
-        // Jacobian (and vice-versa).
+        // State Jacobian emitted vs skipped (`--no-state-grad`) changes the
+        // emitted IR bytes → different key, so an entry without it is never
+        // served to an nl-lbfgs fit on the ode backend, which reads it (and
+        // vice-versa).
         assert_ne!(a, ir_cache_key(b"model A", "m", "git1", "0.7", false, false, false));
         // The three switches are independent — none masks the others.
         assert_ne!(
@@ -2223,8 +2192,8 @@ mod gh90_warning_tests {
 
     #[test]
     fn warning_when_multi_block_but_one_bound() {
-        // gh#90 primary trap: cases + deaths declared, only deaths
-        // bound. Previously silent — now must surface.
+        // gh#90: cases + deaths declared, only deaths bound. The run must
+        // warn.
         let all = vec!["cases".to_string(), "deaths".to_string()];
         let bound = vec!["deaths".to_string()];
         let w = format_unbound_streams_warning("profile", &all, &bound)
@@ -2234,8 +2203,8 @@ mod gh90_warning_tests {
         assert!(w.contains("deaths"), "warning should name bound stream: {}", w);
         assert!(w.contains("silently zero"),
             "warning should describe the silent failure mode: {}", w);
-        // gh#90: primary surface is `--data NAME=PATH`; --fit remains
-        // mentioned as a fallback.
+        // The warning suggests `--data NAME=PATH` first and `--fit` as
+        // the alternative.
         assert!(w.contains("--data NAME=PATH"),
             "warning should suggest --data NAME=PATH: {}", w);
         assert!(w.contains("--fit"),
@@ -2356,11 +2325,11 @@ pub fn load_params_toml(path: &str) -> Result<HashMap<String, f64>, String> {
 /// [`load_params_toml`] reads the file at `path`; `path` chooses the format
 /// by its extension and names the file in errors.
 pub fn parse_params_text(path: &str, content: &str) -> Result<HashMap<String, f64>, String> {
-    // gh#637 (ebola item 9): a `.tsv` params file is the column-per-parameter
-    // format `simulate --draws FILE` reads and `--draws-out` writes — accept
-    // it here (ONE data row; a multi-row cloud is ambiguous as a fixed-θ) so
-    // the same θ round-trips into every `--params` consumer without
-    // reformatting. Extension-sniffed: `.toml` behaviour is untouched.
+    // A `.tsv` params file is the column-per-parameter format
+    // `simulate --draws FILE` reads and `--draws-out` writes, accepted here
+    // with one data row (several rows do not name one fixed θ), so the same
+    // θ round-trips into every `--params` consumer without reformatting. The
+    // format is chosen by extension.
     if std::path::Path::new(path).extension()
         .map(|e| e.eq_ignore_ascii_case("tsv")).unwrap_or(false)
     {
@@ -2371,10 +2340,8 @@ pub fn parse_params_text(path: &str, content: &str) -> Result<HashMap<String, f6
     let mut out = HashMap::new();
     for (key, val) in &table {
         // The `[provenance]` table in mle_params.toml files carries
-        // fit metadata (backend, dt, fit_hash, etc.) — not model
-        // parameters. Skip it here so provenance fields don't get
-        // splatted into the parameter namespace. See
-        // docs/dev/proposals/2026-04-19-backend-provenance-guardrail.md.
+        // fit metadata (backend, dt, content_hash, etc.), not model
+        // parameters, so its fields are kept out of the parameter namespace.
         if key == "provenance" { continue; }
         match val {
             toml::Value::Float(f)   => { out.insert(key.clone(), *f); }
@@ -2399,7 +2366,7 @@ pub fn parse_params_text(path: &str, content: &str) -> Result<HashMap<String, f6
     Ok(out)
 }
 
-/// One-row column-per-parameter TSV → parameter map (gh#637). Bookkeeping
+/// One-row column-per-parameter TSV → parameter map. Bookkeeping
 /// columns (`chain`, `draw`, `replicate`, `seed`, `scenario`) are skipped so
 /// a row cut from `draws.tsv` or written by `--draws-out` reads back as-is.
 fn parse_params_single_row_tsv(path: &str, content: &str) -> Result<HashMap<String, f64>, String> {
@@ -2467,7 +2434,7 @@ pub fn validate_parameter_values(model: &ir::Model) -> Result<(), String> {
         }
         // The declared `in [lo, hi]`, else the support the declared kind
         // carries — the same interval `params_resolver` and the fit's
-        // transform use (gh#763).
+        // transform use.
         if let Some((lo, hi)) = crate::params_resolver::resolved_bounds(p) {
             if v < lo || v > hi {
                 errs.push(format!(
@@ -2689,10 +2656,9 @@ pub fn print_observations_summary(out: &crate::out::Out, model: &ir::Model) {
 pub struct SimRun {
     pub ir_path: String,
     pub params_files: Vec<String>,
-    /// Genuine `--param NAME=VALUE` CLI overrides + inline-scenario set
-    /// folded in via the scenario tier — the highest M-layer tier
-    /// (`fixed_cli`, spec §1.3). NOT draw/sweep points: those carry
-    /// separately on `point_overrides` so a scenario can win over them.
+    /// The `--param NAME=VALUE` values: the resolver's highest tier
+    /// (`fixed_cli`, run spec §1.3). Draw and sweep points are not here: they
+    /// are carried on `point_overrides` so a scenario can win over them.
     pub overrides: HashMap<String, f64>,
     /// Where `overrides` came from when it is not `--param`: a notice that one
     /// of them replaced a value names this source (`[synthetic] true_params
@@ -2701,21 +2667,20 @@ pub struct SimRun {
     pub overrides_label: Option<String>,
     /// A draw row / sweep point's per-parameter overrides (automated
     /// M-layer variation). Routed into the resolver's draw/sweep tier,
-    /// which sits BELOW scenario (spec §1.3) — so a scenario `set`/`scale`
-    /// overrides a draw/sweep value, while genuine `--param` still wins.
+    /// which is below the scenario's (run spec §1.3).
     pub point_overrides: HashMap<String, f64>,
     /// A fit config's `[fixed]` block, when `simulate --draws prior --fit
-    /// FIT.toml` samples from that config's priors (gh#949), or `--draws FILE
+    /// FIT.toml` samples from that config's priors, or `--draws FILE
     /// --fit FIT` supplies the parameters the file's columns lack. Routed into the
-    /// resolver's `fit.toml [fixed]` tier (tier 2, spec §1.3) — below
-    /// `--params`, the scenario and `--param` — rather than written into each
-    /// draw row, where the draw/sweep tier would let it override `--params`.
+    /// resolver's `fit.toml [fixed]` tier (run spec §1.3) rather than written
+    /// into each draw row, where the draw/sweep tier would let it override
+    /// `--params`.
     /// Empty everywhere else.
     pub fit_fixed: indexmap::IndexMap<String, f64>,
     pub set_vec_entries: Vec<(String, String)>,
     pub table_files: HashMap<String, String>,
     pub scenario_name: Option<String>,
-    /// gh#626: resolved `--to` override, applied to `simulation.t_end` right
+    /// The resolved `--to` override, applied to `simulation.t_end` right
     /// after `apply_scenario_horizon`. The conflict rule (a scenario horizon
     /// differing from both the model's and this value is refused up front in
     /// `run_simulate`) keeps the baked-end guard's `old_end` meaningful.
@@ -2724,8 +2689,7 @@ pub struct SimRun {
     /// by [`load_run_model`] to the one load both the run and its identity take.
     pub t_start_override: Option<f64>,
     /// Times that must be recorded trajectory snapshots for this run, on top of
-    /// whatever `output { trajectories { … } }` enumerates
-    /// (2026-09-08-workflow-first-fit-config §1.5, §3.5).
+    /// whatever `output { trajectories { … } }` enumerates.
     ///
     /// `camdl predict` puts its forecast rows' closing boundaries here. A row's
     /// value is the difference of the recorded cumulative flow at its two
@@ -2736,26 +2700,25 @@ pub struct SimRun {
     /// and records a snapshot at each. Empty for every other caller, and then it
     /// is a no-op.
     pub required_output_times: Vec<f64>,
-    /// gh#641: the one particle row this cell restores instead of building its
+    /// The one particle row this cell restores instead of building its
     /// initial state from `init {}`. Applied at two seams — `resolve_run_model`
     /// moves `simulation.t_start` to the origin, and `simulate_compiled` hands
     /// the counts to the chain-binomial resume seam.
     pub init_state: Option<CellInitState>,
-    /// gh#616: the run's RESOLVED observation window, when the model declares
-    /// any observation anchor. Threaded (rather than resolved at each load)
-    /// because the CAS `base_model` and the model actually run are two separate
-    /// loads of the same IR: giving both the same window makes them agree by
-    /// construction, so the digest cannot describe a different horizon or a
-    /// different forcing fork from the one that ran. `None` for an unanchored
+    /// The run's resolved observation window, when the model declares any
+    /// observation anchor. Carried here rather than resolved at each load
+    /// because the model the run identity hashes (`base_model` in
+    /// `main.rs`) and the model actually run are two separate loads of the
+    /// same IR: giving both the same window means the digest cannot describe
+    /// a different horizon or forcing fork from the one that ran. `None` for an unanchored
     /// model, and then the substitution is a no-op.
     pub obs_anchors: Option<ir::anchor::ObsAnchorTimes>,
     pub adhoc_enable: Vec<String>,
     pub adhoc_disable: Vec<String>,
-    /// An INLINE ad-hoc scenario's display name + `set`/`scale`. Distinct
-    /// from `scenario_name` (a NAMED preset looked up in the model). An
-    /// inline scenario resolves at the scenario tier (tier 4) just like a
-    /// preset — `set`/`scale` win over a draw/sweep point but lose to
-    /// `--param` — so inline and named scenarios are identical (spec §1.3).
+    /// An inline ad-hoc scenario's display name and `set`/`scale`. Distinct
+    /// from `scenario_name` (a named preset looked up in the model). An
+    /// inline scenario resolves at the same tier as a named preset, so the two
+    /// give the same values (run spec §1.3).
     /// `None` for the named-preset path and the bare baseline.
     pub scenario_inline_name: Option<String>,
     pub scenario_inline_set: Vec<(String, f64)>,
@@ -2778,8 +2741,8 @@ pub struct SimRun {
 
 /// The forecast origin one cell starts from: one row of a `--init-state`
 /// ensemble, resolved against the model's compartments. The ensemble is either
-/// a `pfilter --save-final-state` particle swarm at one θ (gh#641) or a fit's
-/// paired `(θ_i, X_i(T))` posterior (gh#697).
+/// a `pfilter --save-final-state` particle swarm at one θ or a fit's paired
+/// `(θ_i, X_i(T))` posterior.
 ///
 /// ## What this restores, and what it does not
 ///
@@ -2793,7 +2756,7 @@ pub struct SimRun {
 /// cadence, which a new window cannot inherit.
 ///
 /// **Refused rather than defaulted** (checked before the run, in `run_simulate`,
-/// and again at the seam): a state FILE for a model with real-valued
+/// and again at the seam): a state file for a model with real-valued
 /// compartments (the filter saves no reservoir value, so `init {}` would
 /// silently supply one while the counts came from the filter), a model with
 /// reactive interventions (the agenda's observation history, once/cooldown
@@ -2814,9 +2777,6 @@ pub struct CellInitState {
     pub ensemble_digest: store::Key,
 }
 
-/// Apply a CLI integrator-method override (gh#166) to the model in place.
-/// Method-only: forcing rk45 PRESERVES the model's tolerances if it declared
-/// them (else runtime defaults); forcing rk4 drops them. No-op when `method` is
 /// The parameter a `--param-vec PREFIX=FILE` row names: `PREFIX_key`, the
 /// underscore-joined spelling every CLI surface uses for an indexed parameter.
 pub fn param_vec_name(prefix: &str, key: &str) -> String {
@@ -2871,7 +2831,8 @@ pub fn resolve_param_vec_entries(
 }
 
 /// The integrator `--integrator method` selects over a model declaring
-/// `declared`: the method, keeping the model's rk45 tolerances.
+/// `declared`. Forcing rk45 keeps the model's tolerances when it declared
+/// rk45 (else the runtime defaults); forcing rk4 drops them.
 pub fn overridden_integrator(
     declared: &ir::model::Integrator,
     method: crate::args::types::IntegratorArg,
@@ -2889,30 +2850,29 @@ pub fn overridden_integrator(
     }
 }
 
-/// Apply a named scenario's own simulation horizon (gh#561) to the model in
+/// Apply a named scenario's own simulation horizon to the model in
 /// place: `scenarios { endemic { simulate { to = 3650 'days } } }` makes 3650
 /// this cell's `simulation.t_end`.
 ///
-/// The single application point, reading the single authority
-/// ([`crate::params_resolver::effective_horizon`]). Output times, boundary
-/// times and observation emission times all follow `simulation.t_end`
-/// downstream.
+/// The horizon is read from [`crate::params_resolver::effective_horizon`].
+/// Output times, boundary times and observation emission times all follow
+/// `simulation.t_end` downstream.
 ///
-/// **The exception — and why an EXTENDING horizon is refused on some models.**
-/// `simulation.t_end` is not quite the sole horizon authority: the compiler
+/// **Why an extending horizon is refused on some models.**
+/// `simulation.t_end` is not the only copy of the horizon: the compiler
 /// bakes a copy of the model horizon into a recurring intervention's
-/// `Recurring.end` when the author omits `until` (`expander.ml:7258`), and
-/// unconditionally for the `every P at_day D` form (`expander.ml:7290`); the
-/// steppers fire `while t <= rs.end` (`intervention.rs:93`). So extending the
-/// window past the model horizon would run the dynamics to the new end while
-/// every such campaign silently stops firing at the old one — a decade-long
-/// projection whose routine immunisation switches off after year one, with no
-/// diagnostic. Until the baked copies are collapsed onto `simulation.t_end` in
-/// the IR (gh#605 — the gh#143 move, applied to this axis), that combination is
-/// refused by [`check_baked_recurring_ends`], which runs AFTER the resolver's
-/// scenario filter so it only sees campaigns the scenario actually fires.
-/// A SHORTER horizon is safe unconditionally: the simulation stops before the
-/// baked end, so nothing fires late. (Reactive policies also carry a baked
+/// `Recurring.end` when the author omits `until`, and always for the
+/// `every P at_day D` form (`sim_t_end_baked` in
+/// `ocaml/lib/compiler/expander.ml`); the steppers fire while
+/// `t <= rs.end` (`sim/src/intervention.rs`). So extending the window past
+/// the model horizon would run the dynamics to the new end while every such
+/// campaign stops firing at the old one — a decade-long projection whose
+/// routine immunisation switches off after year one, with no diagnostic.
+/// While the IR carries these copies, that combination is refused by
+/// [`check_baked_recurring_ends`], which runs after the resolver's scenario
+/// filter so it sees only campaigns the scenario fires. A shorter horizon
+/// is safe: the simulation stops before the baked end, so nothing fires
+/// late. (Reactive policies also carry a baked
 /// emit window, but a scenario cannot enable one — `enable` resolves against
 /// `interventions {}` only — so they are unreachable here.)
 ///
@@ -2930,8 +2890,7 @@ pub fn apply_scenario_horizon(
 }
 
 /// Make every time in `required` a recorded trajectory snapshot, integrating
-/// past the resolved horizon when one lies beyond it
-/// (2026-09-08-workflow-first-fit-config §1.5, §3.5).
+/// past the resolved horizon when one lies beyond it.
 ///
 /// A no-op on the empty slice, which is every caller but `camdl predict`.
 ///
@@ -2962,9 +2921,9 @@ pub fn apply_scenario_horizon(
 /// refuse a horizon a *user* declared — `--to`, a scenario's
 /// `simulate { to }` — that would outrun a recurring campaign's compiler-baked
 /// end. This is not a declared horizon, and routing it through those guards
-/// would restore exactly the refusal it exists to remove. The consequence is
-/// worth stating: a recurring campaign whose end was baked from the model
-/// horizon does not fire over the extension, so the last forecast row's final
+/// would refuse the extension this function exists to make. In consequence, a
+/// recurring campaign whose end was baked from the model horizon does not fire
+/// over the extension, so the last forecast row's final
 /// sub-interval runs without it.
 ///
 /// Before compile, so the schedule every backend builds through carries the
@@ -3067,14 +3026,14 @@ mod required_output_times_tests {
     }
 }
 
-/// Refuse an EXTENDED horizon that would outrun a baked recurring end (gh#561;
-/// see the [`apply_scenario_horizon`] doc comment for the full mechanism).
+/// Refuse an extended horizon that would outrun a baked recurring end (see
+/// the [`apply_scenario_horizon`] doc comment for the mechanism).
 ///
-/// Called with the RESOLVED model — after `apply_scenario_filter` has removed
+/// Called with the resolved model — after `apply_scenario_filter` has removed
 /// every intervention the scenario does not fire — so the scan sees exactly the
-/// campaigns that would actually run. Checking before the filter over-refused:
-/// a horizon-menu scenario in a model carrying an intervention library for its
-/// OTHER scenarios was rejected over a campaign that could never fire. Events
+/// campaigns that would run. A check before the filter would refuse a
+/// horizon-only scenario in a model carrying interventions for its other
+/// scenarios, over a campaign this run never fires. Events
 /// (`events {}`) survive the filter unless explicitly disabled, so an
 /// always-active recurring event is still caught.
 ///
@@ -3118,9 +3077,9 @@ pub fn check_baked_recurring_ends(
     if !events.is_empty() {
         what.push(format!("recurring event(s) [{}]", events.join(", ")));
     }
-    // gh#626: name the actual horizon source. With `--to` and no scenario,
-    // "scenario '?'" misattributed the extension and the fix advice pointed
-    // at retyping the literal model horizon `--to` exists to avoid.
+    // Name the horizon's actual source: under `--to` with no scenario,
+    // "scenario '?'" would misattribute the extension, and the scenario fix
+    // would tell the user to retype the model horizon `--to` exists to avoid.
     let source = if via_to_flag {
         "--to".to_string()
     } else {
@@ -3144,15 +3103,14 @@ pub fn check_baked_recurring_ends(
 }
 
 /// Refuse an extending `--to` on a model with reactive policies whose
-/// monitored emit window is baked at the old horizon (gh#626, review
-/// blocker). The reactive agenda walks a Regular emit schedule to the
-/// schedule's OWN baked `end` (`sim/src/reactive.rs::schedule_emit_times`),
-/// unlike the forward obs emitters, which take the run horizon (gh#561). So
-/// under an extended horizon the dynamics run to the new end while the
-/// policy silently stops monitoring at the old one — the silent-drop class.
-/// Scenarios cannot reach this (a scenario cannot enable a reactive policy);
-/// only `--to` can. The lift that removes this refusal — the reactive walk
-/// taking the run `t_end`, the same gh#143 move — is the gh#626 follow-up.
+/// monitored emit window is baked at the old horizon. The reactive agenda
+/// walks a Regular emit schedule to the schedule's own baked `end`
+/// (`sim/src/reactive.rs::schedule_emit_times`), unlike the forward obs
+/// emitters, which take the run horizon. So under an extended horizon the
+/// dynamics run to the new end while the policy stops monitoring at the old
+/// one, with no diagnostic. A scenario cannot reach this (it cannot enable a
+/// reactive policy); only `--to` can. The refusal stands while the reactive
+/// walk reads the baked end rather than the run's `t_end`.
 pub fn check_reactive_baked_emit_end(
     model: &ir::Model,
     old_end: f64,
@@ -3277,7 +3235,7 @@ pub fn combine_fit_scenario(
 ///
 /// Only the intervention lists are carried. A fit's named scenario can also
 /// `set`/`scale` parameters, but `fit run` refuses one that moves a `[fixed]`
-/// value or touches an `[estimate]` parameter (spec §1.3), and every parameter
+/// value or touches an `[estimate]` parameter (run spec §1.3), and every parameter
 /// is one or the other — so in a fit that ran, the scenario's parameter effect
 /// is already the `[fixed]` value the draws carry. Re-applying it would be a
 /// no-op at best and a double scale at worst.
@@ -3362,7 +3320,7 @@ impl FitBase {
 
     /// Filter `model`'s interventions to the fitted model's: what runs with no
     /// overlay at all. Applied even for an empty base, because the filter is
-    /// what turns every toggleable intervention off (spec §14.4).
+    /// what turns every toggleable intervention off (language spec §13.4).
     pub fn filter(&self, model: &mut ir::Model) -> Result<(), String> {
         let (enable, disable) = self.lists(model).map_err(|e| e.to_string())?;
         apply_scenario_filter(model, &enable, &disable)
@@ -3374,10 +3332,10 @@ impl FitBase {
     /// so the arm can switch on an intervention the fit did not run and
     /// switch off one it did (an explicit disable wins). A named arm's
     /// `set`/`scale` resolve at the same scenario tier through the inline
-    /// route (identical to the preset route, spec §1.3), under its own name.
+    /// route (identical to the preset route, run spec §1.3), under its own name.
     ///
     /// An empty base returns the arm unchanged, so a fit that selected
-    /// nothing replays exactly as before.
+    /// nothing replays with the arm's selection alone.
     pub fn overlay(
         &self,
         model: &ir::Model,
@@ -3410,19 +3368,18 @@ impl FitBase {
     }
 }
 
-/// Refuse a scenario whose declared horizon this command structurally cannot
-/// honour (gh#561).
+/// Refuse a scenario whose declared horizon this command cannot honour.
 ///
-/// The commands whose window comes from the DATA — `pfilter`, `profile`,
+/// The commands whose window comes from the data — `pfilter`, `profile`,
 /// `camdl predict` — score or emit at the observation times, so
-/// `scenarios { x { simulate { to = … } } }` moves nothing for them. Ignoring it
-/// is exactly the silent drop gh#561 exists to remove, so each refuses instead,
-/// naming `why` and pointing at the command that does run the scenario's own
-/// window.
+/// `scenarios { x { simulate { to = … } } }` moves nothing for them. Ignoring
+/// it would run without the horizon the scenario declares and say nothing, so
+/// each refuses instead, naming `why` and pointing at the command that does
+/// run the scenario's own window.
 ///
-/// Only a genuine difference from the model horizon is refused: a preset that
-/// restates the run horizon is a no-op and keeps working. Reads the single
-/// horizon authority, so it cannot drift from what `simulate` would run.
+/// Only a difference from the model horizon is refused: a preset that
+/// restates the run horizon is a no-op and runs. The horizon is read from
+/// [`crate::params_resolver::effective_horizon`], as `simulate` reads it.
 pub fn refuse_scenario_horizon(
     model: &ir::Model,
     scenario: Option<&str>,
@@ -3483,12 +3440,12 @@ impl SimRun {
 /// run's observation anchors substituted and its simulator's integrator
 /// written in.
 ///
-/// The one load both sides of a run take: [`resolve_run_model`] builds the
-/// model that RUNS from it, and `build_simulate_cas_sink` builds the model the
-/// run identity HASHES from it. They were two independent loads, each applying
-/// its own list of overrides, and every override one of them forgot was a
-/// `run_id` that described a different computation from the one stored under
-/// it (`--integrator`, `--param-vec`, the gh#616 anchors — gh#583 item C).
+/// The one load both sides of a run take: the engine builds the model that
+/// runs from it, and `main::resolve_sim_config` builds the model the run
+/// identity hashes from it. With two separate loads, an override applied in
+/// one and not the other (`--integrator`, the observation anchors) would give
+/// a `run_id` describing a different computation from the one stored under
+/// it.
 pub fn load_run_model(run: &SimRun) -> Result<ir::Model, String> {
     // `run.ir_path` is compiled IR: every command that builds a `SimRun`
     // compiles its model once, under its own compile settings, before any run.
@@ -3498,7 +3455,7 @@ pub fn load_run_model(run: &SimRun) -> Result<ir::Model, String> {
     // ([`parse_model`]): the IR's integrity battery, and the refusal of the
     // unreleased `smooth(...)` bspline form.
     let (mut model, _) = parse_model(ir_path_resolved, ir_text(ir_path_resolved, None)?)?;
-    // gh#616: substitute the run's observation anchors FIRST — before the
+    // Substitute the run's observation anchors first — before the
     // scenario horizon (which reads a preset's `t_end`, NaN until substituted),
     // before the `--to` override, and before validate/compile.
     // The run's start override goes first: it clears a start anchor the model
@@ -3515,9 +3472,9 @@ pub fn load_run_model(run: &SimRun) -> Result<ir::Model, String> {
     Ok(model)
 }
 
-/// Resolve one cell's parameter values through the resolver's tier chain
-/// (model default < `--params` < draw/sweep point < scenario < `--param` /
-/// `--param-vec`, spec §1.3), over `model` as [`load_run_model`] returns it.
+/// Resolve one cell's parameter values through the resolver's tiers
+/// (`docs/camdl-run-spec.md` §1.3), over `model` as [`load_run_model`]
+/// returns it. `--param-vec` values resolve at the tier of `--param`.
 ///
 /// The one resolution of a cell's values, through [`resolve_loaded_run`]: the
 /// engine runs the model it returns, and the cell's identity reads its
@@ -3550,7 +3507,7 @@ impl std::fmt::Display for RunParamError {
 
 /// [`resolve_run_parameters`] with a typed error, for a caller that must tell
 /// an unset parameter apart from every other refusal (the generated-draws
-/// pre-flight, gh#949).
+/// pre-flight).
 pub fn resolve_run_parameters_typed(
     model: &ir::Model,
     run: &SimRun,
@@ -3559,12 +3516,13 @@ pub fn resolve_run_parameters_typed(
     //
     // `--param-vec` is a vector-stratification convenience for `--param`:
     // `--param-vec beta=params.tsv` reads `(key, val)` rows and sets
-    // `beta_<key> = val`. The resolver doesn't know about `--param-vec`
-    // directly; instead, we expand it into the equivalent fixed-cli pairs
-    // and append BEFORE `run.overrides`, so that explicit `--param NAME=VAL`
+    // `beta_<key> = val`. The resolver does not take `--param-vec`
+    // directly: it is expanded into the equivalent fixed-cli pairs
+    // and placed before `run.overrides`, so that explicit `--param NAME=VAL`
     // still wins under the resolver's last-wins semantics for tier 5
     // (`fixed_cli`). `--param-vec` is the bulk-set sibling of `--param` and
-    // shares its precedence, so a scenario cannot override it.
+    // shares its precedence; a collision with a scenario is refused before
+    // resolution (`params_resolver::scenario_param_flag_collision`).
     let mut fixed_cli: Vec<(String, f64)> =
         resolve_param_vec_entries(model, &run.set_vec_entries)
             .map_err(RunParamError::ParamVec)?;
@@ -3578,20 +3536,18 @@ pub fn resolve_run_parameters_typed(
     fixed_cli.extend(override_vec);
 
     // Draw row / sweep point overrides feed the resolver's draw/sweep tier
-    // (below scenario, spec §1.3) — kept SEPARATE from `fixed_cli` so a
-    // scenario `set`/`scale` wins over them while genuine `--param` does
-    // not. Sorted for reproducible provenance.
+    // (below the scenario's, run spec §1.3), kept separate from `fixed_cli`
+    // so a scenario `set`/`scale` wins over them. Sorted for reproducible
+    // provenance.
     let mut point_overrides: Vec<(String, f64)> = run.point_overrides.iter()
         .map(|(k, &v)| (k.clone(), v))
         .collect();
     point_overrides.sort_by(|a, b| a.0.cmp(&b.0));
 
-    // `simulate` and `lineage` are non-inference subcommands.
-    // `fit_toml_estimate` is empty, so the resolver's [estimate] kick-out
-    // logic is a no-op; `fit_toml_fixed` carries a `--draws prior --fit`
-    // config's `[fixed]` block (empty otherwise). All value precedence flows through
-    // params_resolver, which is the sole writer of
-    // `model.parameters[i].value` on the simulate/lineage path.
+    // A simulate cell does no inference: `fit_toml_estimate` is empty, so the
+    // resolver removes nothing from an estimated set; `fit_toml_fixed`
+    // carries a `--draws prior --fit` config's `[fixed]` block (empty
+    // otherwise).
     let fixed_files: Vec<std::path::PathBuf> = run.params_files.iter()
         .map(std::path::PathBuf::from).collect();
     let external = crate::external_inputs::ExternalBindings::from_cli(
@@ -3599,7 +3555,7 @@ pub fn resolve_run_parameters_typed(
     let fte: indexmap::IndexSet<String> = indexmap::IndexSet::new();
 
     // The cell's scenario on top of the replayed fit's selection (a no-op
-    // when the run replays no fit). The horizon is NOT read from here: it
+    // when the run replays no fit). The horizon is not read from here: it
     // stays on `run.scenario_name` (`resolve_run_model`), which this leaves
     // alone.
     let arm = run.fit_base.overlay(model, ArmSelection {
@@ -3634,7 +3590,7 @@ pub fn resolve_run_parameters_typed(
         resolved
     })
     .map_err(|e| RunParamError::Resolve(
-        // `simulate` and `lineage` take `--params` / `--param`.
+        // `simulate` takes `--params` / `--param`.
         e.with_flags(crate::params_resolver::FlagStyle::Params)))
 }
 
@@ -3664,12 +3620,9 @@ pub fn resolved_parameter_values(model: &ir::Model) -> std::collections::BTreeMa
         .collect()
 }
 
-/// Resolve a `SimRun` to a compiled model + parameter vector, applying the
-/// full scenario / --params / --param-vec / --param / --table precedence
-/// pipeline (docs/camdl-run-spec.md §1.3). Shared by the count-trajectory
-/// path ([`run_simulation`]) and the lineage path
-/// ([`run_simulation_lineage`]) so both see byte-identical parameter
-/// resolution.
+/// Resolve a `SimRun` to its compiled model and the `ir::Model` it was
+/// compiled from, through `sim_config::ResolvedCell::resolve`
+/// (parameter precedence: `docs/camdl-run-spec.md` §1.3).
 pub fn resolve_run_model(run: &SimRun) -> Result<(CompiledModel, ir::Model), String> {
     let cell = crate::sim_config::ResolvedCell::resolve(load_run_model(run)?, run)?;
     let compiled = cell.compile()?;
@@ -3679,8 +3632,8 @@ pub fn resolve_run_model(run: &SimRun) -> Result<(CompiledModel, ir::Model), Str
 /// The `ir::Model` a cell runs — scenario horizon, `--to`, `--init-state`
 /// origin, every parameter tier and the required snapshots applied — before
 /// it is compiled, over `model` as [`load_run_model`] returned it (the shared
-/// load of anchors and `--integrator`, so the model level and the model that
-/// runs are one load by construction, gh#583 item C). The returned `model` is
+/// load of anchors and `--integrator`, so the model the identity hashes and
+/// the model that runs come from one load). The returned `model` is
 /// the model the run executes; `params` / `context` say where each value came
 /// from. The one resolution of a cell ([`crate::sim_config::ResolvedCell`]),
 /// which both the cell's identity and its engine run are built from.
@@ -3688,20 +3641,19 @@ pub fn resolve_loaded_run(
     mut model: ir::Model,
     run: &SimRun,
 ) -> Result<crate::params_resolver::ResolvedParameters, String> {
-    // gh#561: a named scenario may declare its own horizon (`scenarios { x {
-    // simulate { to = … } } }`). Applying it HERE — onto `simulation.t_end`,
-    // before validate/compile — is the whole of the runtime change: `t_end` is
-    // the sole horizon authority (gh#143) and `sim::output::output_times`
-    // is the single seam every backend builds its schedule through, so the
-    // output times, the boundary times and the integrator loop all follow with
-    // no further threading.
+    // A named scenario may declare its own horizon (`scenarios { x {
+    // simulate { to = … } } }`). It is applied to `simulation.t_end` before
+    // validate/compile: `sim::output::output_times` is the function every
+    // backend builds its schedule through, so the output times, the boundary
+    // times and the integrator loop all follow from `t_end` (the baked
+    // recurring ends are the exception, refused below).
     //
-    // Only a NAMED preset can carry one; an inline ad-hoc scenario has no
+    // Only a named preset can carry one; an inline ad-hoc scenario has no
     // horizon (there is no CLI spelling for one), which is why this reads
     // `scenario_name` rather than the inline fields.
     let pre_scenario_end = model.simulation.t_end;
     apply_scenario_horizon(&mut model, run.scenario_name.as_deref())?;
-    // gh#626: the resolved `--to` override wins over both the model horizon
+    // The resolved `--to` override wins over both the model horizon
     // and a scenario's (the up-front conflict rule refuses a scenario horizon
     // differing from both, so this cannot silently discard one). The baked-end
     // guard below still checks against `pre_scenario_end` — under `--to` that
@@ -3710,9 +3662,9 @@ pub fn resolve_loaded_run(
     if let Some(t_end) = run.t_end_override {
         model.simulation.t_end = t_end;
     }
-    // gh#641: a run seeded from a filtered state starts at the origin the state
+    // A run seeded from a filtered state starts at the origin the state
     // file records, not at the model's own `t_start` — the restored counts are
-    // the state AT that time, so replaying the model's pre-origin window from
+    // the state at that time, so replaying the model's pre-origin window from
     // them would be dynamics the data already explained. Applied here, before
     // validate/compile, for the same reason the horizon override is: `t_start`
     // feeds the schedule every backend builds through, so the substep clock,
@@ -3729,7 +3681,8 @@ pub fn resolve_loaded_run(
             ));
         }
     }
-    // RC1 in 2026-04-19 engine review.
+    // The horizon and start changed above, so the structural checks run
+    // again on the model this cell runs.
     ir::validate::validate(&model).map_err(|errs| {
         let mut msg = format!("IR validation failed ({} error(s)):\n", errs.len());
         for e in &errs { msg.push_str(&format!("  - {}\n", e)); }
@@ -3742,11 +3695,9 @@ pub fn resolve_loaded_run(
     let mut resolved = resolve_run_parameters(&model, run)?;
 
     let model = &mut resolved.model;
-    // The baked-end refusal runs HERE — after the resolver's scenario filter
-    // has removed every intervention this scenario does not fire — so it sees
-    // exactly the campaigns that would actually run (gh#561; the pre-filter
-    // version over-refused a horizon menu over an unrelated intervention
-    // library).
+    // The baked-end refusal runs here, after the resolver's scenario filter
+    // has removed every intervention this scenario does not fire, so it sees
+    // exactly the campaigns that would run.
     check_baked_recurring_ends(
         model,
         run.scenario_name.as_deref(),
@@ -3771,7 +3722,7 @@ pub fn run_simulation(run: &SimRun) -> Result<(Trajectory, ir::Model), String> {
 ///
 /// `progress = None` reproduces [`run_simulation`] byte-for-byte (it dispatches
 /// through the same backend functions, just with a `None` tick — see
-/// `tests/progress_tick_invariance.rs` for the byte-identity proof). When
+/// `sim/tests/progress_tick_invariance.rs`). When
 /// `Some(pb)` is passed, the bar's position is advanced to the current
 /// simulation time `t` once per timestep via an RNG-free tick closure, giving
 /// the `t/t_end` + ETA display for single `camdl simulate` runs. Only the
@@ -3802,15 +3753,15 @@ pub fn run_cell(
 /// Run an **already-resolved** model, optionally driving a per-timestep
 /// progress bar.
 ///
-/// Split out from [`run_simulation_with_progress`] to fix a rendering bug: the
-/// compile step (`camdlc`, reached via [`resolve_run_model`]) shows its own
-/// indicatif spinner, and the simulate bar is a second indicatif object. Two
-/// draw targets active on stderr at once stomp each other's lines — a garbled
-/// bar, and a compile-spinner line left orphaned on screen (the reported
-/// Ctrl-C residue). The single-cell caller resolves FIRST (spinner draws and
-/// clears), then constructs the bar, then calls this — so only one indicatif
-/// target is ever live. `progress = None` is byte-identical to the bar-less
-/// path (the tick is RNG-free; see `tests/progress_tick_invariance.rs`).
+/// Separate from resolution because of the terminal: the compile step
+/// (`camdlc`) shows its own indicatif spinner, and the simulate bar is a
+/// second indicatif object. Two draw targets active on stderr at once
+/// overwrite each other's lines, garbling the bar and leaving a spinner line
+/// on screen. The single-cell caller resolves and compiles first (the spinner
+/// draws and clears), then constructs the bar, then calls this, so only one
+/// indicatif target is live at a time. `progress = None` is byte-identical to
+/// the bar-less path (the tick is RNG-free; see
+/// `sim/tests/progress_tick_invariance.rs`).
 pub fn simulate_compiled(
     compiled: &CompiledModel,
     cell: &crate::sim_config::ResolvedCell,
@@ -3835,8 +3786,7 @@ pub fn simulate_compiled(
 
     use crate::args::types::ForwardBackend;
 
-    // Check backend compatibility before running (same gate as the
-    // trait-dispatch path; kept so the error wording is unchanged).
+    // Check backend compatibility before running.
     let simulator: &dyn Simulate = match backend {
         ForwardBackend::Gillespie     => &GillespieSim,
         ForwardBackend::ChainBinomial => &ChainBinomialSim,
@@ -3859,14 +3809,14 @@ pub fn simulate_compiled(
             features.join("\n  - "),
         ));
     }
-    // gh#166 B2: warn (once) if a `dt`-in-rate model runs on ODE with first-order
+    // Warn (once) if a `dt`-in-rate model runs on ODE with first-order
     // Euler incidence — every other model gets high-order augmented flow.
     if matches!(backend, ForwardBackend::Ode) {
         crate::fit::methods::warn_if_ode_euler_flow(compiled);
     }
-    // gh#125 review: an `at = [...]` output list entirely beyond the horizon is
-    // confined out (`<= t_end`), leaving a header-only trajectory. Warn rather
-    // than silently emit nothing.
+    // An `at = [...]` output list entirely beyond the horizon is confined out
+    // (`<= t_end`), leaving a header-only trajectory. Warn rather than emit
+    // nothing without a word.
     if let ir::model::OutputSchedule::AtTimes(ts) = &compiled.model.output.times {
         let t_end = compiled.model.simulation.t_end;
         if !ts.is_empty() && ts.iter().all(|&t| t > t_end) {
@@ -3894,11 +3844,11 @@ pub fn simulate_compiled(
     let mut tick_opt: Option<&mut dyn FnMut(f64)> =
         if progress.is_some() { Some(&mut tick) } else { None };
 
-    // gh#641: the forecast-origin state, in the shape the resume seam takes.
-    // A state FILE carries no reals (the filter saves none, and the reader
+    // The forecast-origin state, in the shape the resume seam takes.
+    // A state file carries no reals (the filter saves none, and the reader
     // refuses such a model), so `reals` is empty there — which is exactly what
     // a model with no real compartments builds anyway. A fit-sourced origin
-    // (gh#697) carries whatever the saved latent path recorded.
+    // carries whatever the saved latent path recorded.
     let start_state = init_state.as_ref().map(|init| sim::chain_binomial::StartState {
         int_s: sim::IntState::from_vec(init.state.counts.clone()),
         real_s: sim::RealState::from_vec(init.state.reals.clone()),
@@ -3946,27 +3896,6 @@ pub fn simulate_compiled(
 
     Ok(traj)
 }
-/// The refusal for `--init-state` on a backend with no start-from-state seam
-/// (gh#641). Gillespie (`gillespie.rs`) and ODE (`ode.rs`) build the initial
-/// state from the model unconditionally (`initial_state_draw` and
-/// `initial_state_mean` respectively); there is no injection point, so the
-/// alternative to this error is silently starting from `init {}` — a forecast
-/// that looks like a forecast and is the model's epidemic from t=0.
-///
-/// Also the honest answer scientifically: the states come from the bootstrap
-/// particle filter, whose process model is chain-binomial. Propagating them
-/// under a different dynamical model is the mismatch the backend-provenance
-/// guardrail already warns about, here with no filter of its own to warn from.
-///
-/// Reached both from the up-front CLI guard (which is what a user normally
-/// sees) and from `simulate_compiled` itself.
-///
-/// **That covers `simulate_compiled`'s callers and no others.** `run_simulate`
-/// has a second consumer of the cell spec — the `--event-log` branch, which goes
-/// through [`run_simulation_event_log`] and never reaches `simulate_compiled`.
-/// That path carries its own refusal; see the note there. Any third consumer
-/// added later needs one too, because `resolve_run_model` moving `t_start` is
-/// only half of honouring `--init-state`.
 /// The message `simulate` prints for a backend error. A `Validation` error is a
 /// refusal written for the user — it names the construct and the fix — so it is
 /// printed as written. Every other error is printed by [`sim_error_text`].
@@ -3982,7 +3911,7 @@ pub fn simulation_error_message(e: sim::SimError) -> String {
 /// the compartment, its value, whether the `init {}` entry is θ-only or drawn
 /// from a random initial law, and the fix; an ODE step refused for driving a
 /// compartment negative by its message, which names the compartment, the step
-/// and the fix (gh#1263); every other error by its structured `Debug` form.
+/// and the fix; every other error by its structured `Debug` form.
 pub fn sim_error_text(e: &sim::SimError) -> String {
     use sim::NegativeCountCause::{InitialState, InitialStateDrawn};
     match e {
@@ -3992,6 +3921,27 @@ pub fn sim_error_text(e: &sim::SimError) -> String {
     }
 }
 
+/// The refusal for `--init-state` on a backend with no start-from-state seam.
+/// Gillespie (`gillespie.rs`) and ODE (`ode.rs`) build the initial state from
+/// the model unconditionally (`initial_state_draw` and `initial_state_mean`
+/// respectively); there is no injection point, so without this error the run
+/// would start from `init {}` — a trajectory presented as a forecast that is
+/// the model's epidemic from its start.
+///
+/// The states come from the bootstrap particle filter, whose process model is
+/// chain-binomial. Propagating them under a different dynamical model is the
+/// mismatch the backend-provenance guardrail warns about, here with no filter
+/// of its own to warn from.
+///
+/// Reached both from the up-front CLI guard (which is what a user normally
+/// sees) and from `simulate_compiled` itself.
+///
+/// That covers `simulate_compiled`'s callers and no others. `run_simulate`
+/// has a second consumer of the cell spec — the `--event-log` branch, which
+/// goes through [`run_simulation_event_log`] and never reaches
+/// `simulate_compiled`. That path carries its own refusal
+/// ([`event_log_refusal`]). Any other consumer needs one too, because
+/// moving `t_start` to the origin is only half of honouring `--init-state`.
 pub fn unseamed_backend_msg(backend: &str) -> String {
     format!(
         "--init-state is not supported on the {backend} backend: it has no \
@@ -4007,21 +3957,20 @@ pub fn unseamed_backend_msg(backend: &str) -> String {
 /// model with no `#[lineage]` transition. These depend on what was asked
 /// for, not on the cell, so `simulate` refuses them before any cell runs.
 pub fn event_log_refusal(run: &SimRun, model: &ir::Model) -> Option<String> {
-    // gh#641. This function shares the cell resolution (`ResolvedCell::resolve`)
-    // with the ordinary simulate path, so an `--init-state` run arrives here with
-    // `simulation.t_start` ALREADY moved to the forecast origin — but it builds
-    // its state from the model below (`initial_state_mean`) and passes
-    // `Resume::default()`, so the state itself is never restored. Unguarded
-    // that is the worst outcome available: the trajectory starts from
-    // `init {}` while its leaf commits under the run_id that says the state WAS
-    // restored, so two different trajectories share one content address and
-    // whichever ran first wins the cache.
+    // The event-log path shares the cell resolution (`ResolvedCell::resolve`)
+    // with the ordinary simulate path, so an `--init-state` run reaches it with
+    // `simulation.t_start` already moved to the forecast origin — but it draws
+    // its state from the model (`initial_state_draw`) and passes
+    // `Resume::default()`, so the state itself is never restored. Unguarded,
+    // the trajectory would start from `init {}` while its leaf commits under
+    // the run_id that says the state was restored, so two different
+    // trajectories would share one content address and whichever ran first
+    // would be served from the store.
     //
-    // The refusal is not a gap to close later — it is the engine's own answer.
-    // `chain_binomial`'s resume seam rejects a resume with an attached observer
-    // (the recorder is one): an observer carries mid-run state that an injected
-    // `(state)` cannot reconstruct. This surfaces that at the CLI rather than
-    // letting the event-log path walk around it.
+    // `chain_binomial`'s resume seam itself rejects a resume with an attached
+    // observer (the recorder is one): an observer carries mid-run state that
+    // an injected `(state)` cannot reconstruct. This refusal states that at
+    // the CLI, before the event-log path is reached.
     if run.init_state.is_some() {
         return Some(
             "--event-log cannot be combined with --init-state. The lineage \
@@ -4068,8 +4017,7 @@ pub fn event_log_refusal(run: &SimRun, model: &ir::Model) -> Option<String> {
 /// ODE is incompatible (no individuals).
 ///
 /// The count trajectory is byte-identical to the same run without
-/// `--event-log` at the same seed (validation Tier 2a): the recorder consumes
-/// no randomness, so the simulation is literally unchanged.
+/// `--event-log` at the same seed: the recorder consumes no randomness.
 pub fn run_simulation_event_log(
     run: &SimRun,
 ) -> Result<(Trajectory, crate::sim_config::ResolvedCell, sim::lineage::EventLog, bool), String> {
@@ -4108,19 +4056,19 @@ pub fn run_simulation_event_log(
     let t_start = model.simulation.t_start;
     let t_end = model.simulation.t_end;
 
-    // Seed the recorder's initial-pool table from the state the RUN starts in.
+    // Seed the recorder's initial-pool table from the state the run starts in.
     //
     // The recorder must exist before the backend does, so this reproduces the
     // backend's own draw rather than reading it back: both backends below
     // construct `StatefulRng::new(seed)` and immediately call
     // `initial_state_draw`, so an independently constructed generator at the
     // same seed yields the same x₀ and consumes nothing from theirs. Taking the
-    // MEAN instead would seed the recorder from a state the run never occupied
+    // mean instead would seed the recorder from a state the run never occupied
     // for any model whose `init {}` declares a law.
     //
-    // The duplication of that seeding convention is checked, not assumed: the
-    // assertion after the run compares this x₀ against the trajectory's own
-    // t_start snapshot and fails loudly if the two ever diverge.
+    // The duplication of that seeding convention is checked after the run:
+    // this x₀ is compared against the trajectory's own t_start snapshot, and
+    // a difference is returned as an internal error.
     // Chain-binomial draws it with the run's binomial sampler; Gillespie with
     // the default one.
     let init_binomial = match cell.simulator.backend() {
@@ -4264,7 +4212,7 @@ impl TrajColumns {
 
 /// The resolved trajectory column filter (`--no-flows` / `--columns`), shared
 /// by the writers and folded into `SimConfig` identity. `--output-every` is
-/// NOT here — it is lowered into the model's output schedule upstream.
+/// not here: it is lowered into the model's output schedule upstream.
 #[derive(Clone, Debug, Default)]
 pub struct OutputColumns {
     pub no_flows: bool,
@@ -4305,8 +4253,8 @@ impl OutputColumns {
 
 /// Override a model's trajectory output cadence (`--output-every`), preserving
 /// the existing schedule start. The upper bound of the window is
-/// `simulation.t_end` (the sole horizon authority, gh#143), derived at
-/// emission — not stored on the schedule. Caller validates `step > 0`.
+/// `simulation.t_end`, read at emission and not stored on the schedule.
+/// Caller validates `step > 0`.
 fn apply_output_every(model: &mut ir::Model, step: f64) {
     let start = match &model.output.times {
         ir::model::OutputSchedule::Regular(r) => r.start,
@@ -4469,21 +4417,21 @@ pub fn fmt_relative_time(from: std::time::SystemTime, now: std::time::SystemTime
 
 #[cfg(test)]
 mod anchored_horizon_guard_tests {
-    //! gh#616: the horizon guards, driven with the NaN an UNRESOLVED anchored
+    //! gh#616: the horizon guards, driven with the NaN an unresolved anchored
     //! horizon bakes.
     //!
-    //! The whole argument for replacing the first draft's placeholder `t_end`
-    //! with NaN rests on these two functions failing CLOSED — a placeholder
-    //! NUMBER would compare equal to another placeholder and quietly satisfy
-    //! them. That is an argument about `==` on NaN, so it is asserted here
-    //! rather than reasoned about.
+    //! An unresolved anchored `t_end` is NaN, not a placeholder number,
+    //! because these two functions must fail closed on it: a placeholder
+    //! number would compare equal to another placeholder and satisfy them.
+    //! That is an argument about `==` on NaN, so it is asserted here.
     //!
-    //! Note what this does NOT claim: on a path that actually runs, no guard
-    //! ever sees NaN, because the resolver substitutes before `resolve_run_model`
-    //! captures `pre_scenario_end`, and any path that reaches a compile without
-    //! resolving is refused at `CompiledModel::new`. These tests pin the
-    //! second line of defence, so a future reordering that lets a NaN through
-    //! degrades to a refusal rather than to a wrong window.
+    //! What this does not claim: on a path that actually runs, no guard
+    //! ever sees NaN, because the anchors are substituted (`load_run_model`)
+    //! before `resolve_loaded_run` captures `pre_scenario_end`, and any path
+    //! that reaches a compile without resolving is refused at
+    //! `CompiledModel::new`. These tests pin the second line of defence, so a
+    //! reordering that lets a NaN through degrades to a refusal rather than to
+    //! a wrong window.
 
     use super::{check_baked_recurring_ends, refuse_scenario_horizon};
 
@@ -4499,12 +4447,12 @@ mod anchored_horizon_guard_tests {
         m
     }
 
-    /// A scenario horizon that the command cannot honour must be REFUSED. With
+    /// A scenario horizon that the command cannot honour must be refused. With
     /// an unresolved anchor on either side the comparison is against NaN, and
     /// `NaN == NaN` is false — so the "equal, therefore a harmless no-op" arm is
     /// unreachable and the guard refuses. The dangerous case is both sides
-    /// anchored: a placeholder number would have made them compare EQUAL and the
-    /// scenario's window would have been silently dropped.
+    /// anchored: a placeholder number would make them compare equal and the
+    /// scenario's window would be dropped without a word.
     #[test]
     fn refuse_scenario_horizon_fails_closed_on_nan() {
         let name = {
@@ -4527,7 +4475,7 @@ mod anchored_horizon_guard_tests {
         let m = sir_with_scenario_horizon(80.0, Some(f64::NAN));
         assert!(refuse_scenario_horizon(&m, Some(&name), "predict", "why").is_err());
 
-        // Negative control: the same guard still ACCEPTS a scenario that
+        // Negative control: the same guard still accepts a scenario that
         // restates the model horizon, so the tests above are not passing merely
         // because the guard refuses everything.
         let m = sir_with_scenario_horizon(80.0, Some(80.0));
@@ -4539,8 +4487,8 @@ mod anchored_horizon_guard_tests {
 
     /// The baked-end guard asks "did this recurring schedule's end come from the
     /// model horizon?" via `rs.end == old_end`. With an unresolved horizon both
-    /// are NaN and the answer is "no" — which is the SAFE answer here, because
-    /// the guard exists to refuse an EXTENSION and an unresolved horizon cannot
+    /// are NaN and the answer is "no" — which is the safe answer here, because
+    /// the guard exists to refuse an extension and an unresolved horizon cannot
     /// be extended past. What must not happen is the opposite: a placeholder
     /// number matching a baked end and reporting a spurious extension.
     #[test]
@@ -4724,13 +4672,13 @@ mod tests {
         use ir::model::Integrator;
         use crate::args::types::IntegratorArg;
 
-        // rk4 model + force rk45 → rk45 with DEFAULT (None) tolerances.
+        // rk4 model + force rk45 → rk45 with default (None) tolerances.
         assert_eq!(
             overridden_integrator(&Integrator::Rk4, IntegratorArg::Rk45),
             Integrator::Rk45 { atol: None, rtol: None }
         );
 
-        // rk45 model with tolerances + force rk45 → tolerances PRESERVED.
+        // rk45 model with tolerances + force rk45 → tolerances kept.
         assert_eq!(
             overridden_integrator(&Integrator::Rk45 { atol: Some(1e-9), rtol: Some(1e-7) }, IntegratorArg::Rk45),
             Integrator::Rk45 { atol: Some(1e-9), rtol: Some(1e-7) }
@@ -4770,10 +4718,8 @@ mod tests {
         // When the toml is just "fit.toml" (no directory component),
         // `Path::parent()` returns Some("") — empty anchor — and
         // joining it with the relative path is a no-op. The returned
-        // string is "data/cases.tsv" (CWD-relative), which resolves
-        // the same way as the user's input would have pre-fix. This
-        // is the trivial case where toml-dir-relative and CWD-relative
-        // coincide; the fix is a no-op there.
+        // string is "data/cases.tsv" (CWD-relative): the case where
+        // toml-dir-relative and CWD-relative coincide.
         let toml = std::path::Path::new("fit.toml");
         assert_eq!(
             resolve_relative_to_toml(toml, "data/cases.tsv"),
@@ -5172,9 +5118,8 @@ mod tests {
 
     #[test]
     fn scenario_filter_default_preserves_events_drops_interventions() {
-        // The critical spec default: with NO enable/disable, events stay
-        // and toggleable interventions are cleared. This also guards the
-        // util.rs:448 latent bug where `.clear()` was nuking events.
+        // The default: with no enable/disable, events stay and toggleable
+        // interventions are removed.
         let mut m = mk_model(vec![
             tok_iv("cohort_entry", None, true),           // event
             tok_iv("births",       None, true),           // event
@@ -5289,7 +5234,7 @@ mod tests {
     /// short-circuit overhead.
     ///
     /// Run with `cargo test bench_camdlc_version -- --nocapture` to see timing.
-    /// If the subprocess is consistently >50ms, prefer the versioned-binary
+    /// If the subprocess is consistently slow, prefer the versioned-binary
     /// fast path (`make install` installs `camdlc-<hash>` alongside `camdlc`).
     #[test]
     fn bench_camdlc_version() {
@@ -5440,7 +5385,7 @@ mod tests {
         assert!(err.contains("'x'"), "param name absent: {err}");
         assert!(err.contains("not finite"),
             "should report finiteness, not bounds: {err}");
-        // Bounds-violation hint must NOT appear: the underlying
+        // Bounds-violation hint must not appear: the underlying
         // problem is finiteness, and surfacing the wrong category
         // wastes the user's first fix attempt.
         assert!(!err.contains("outside declared bounds"),
@@ -5466,8 +5411,8 @@ mod tests {
     #[test]
     fn validate_accepts_unset_value() {
         // value = None: subcommands resolve from priors / scenarios
-        // later; the validator must NOT pre-empt that with a "missing
-        // value" error. The brief is explicit on this.
+        // later; the validator must not pre-empt that with a "missing
+        // value" error.
         let m = model_with_one_param(None, Some((0.0, 1.0)));
         assert!(validate_parameter_values(&m).is_ok());
     }
