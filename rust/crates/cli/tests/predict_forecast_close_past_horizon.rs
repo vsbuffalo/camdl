@@ -101,7 +101,7 @@ fn q50_by_time(tsv: &str, horizon: Option<&str>) -> Vec<(f64, f64)> {
             .unwrap_or_else(|| panic!("column {name} in header {header:?}"))
     };
     let (c_time, c_q50) = (ix("time"), ix("q50"));
-    let c_hor = horizon.map(|_| ix("mode"));
+    let c_hor = horizon.map(|_| ix("condition"));
     let mut out = Vec::new();
     for l in lines {
         let c: Vec<&str> = l.split('\t').collect();
@@ -305,7 +305,7 @@ fn a_week_closing_past_the_horizon_is_not_written_and_nothing_is_refused() {
         find_artifact(&tmp.join("store"), "predictive", "cases").expect("predictive/cases.tsv"),
     )
     .unwrap();
-    let ff = q50_by_time(&cases_txt, Some("free_forward"));
+    let ff = q50_by_time(&cases_txt, Some("none"));
     let past: Vec<f64> = ff.iter().map(|(t, _)| *t).filter(|t| *t > 161.0).collect();
     assert_eq!(
         past,
@@ -349,7 +349,7 @@ fn a_windowed_stream_continues_on_its_schedule_to_the_horizon() {
         find_artifact(&tmp.join("store"), "predictive", "cases").expect("predictive/cases.tsv"),
     )
     .unwrap();
-    let ff = q50_by_time(&cases_txt, Some("free_forward"));
+    let ff = q50_by_time(&cases_txt, Some("none"));
     let past: Vec<f64> = ff.iter().map(|(t, _)| *t).filter(|t| *t > 161.0).collect();
     assert_eq!(
         past,
@@ -393,7 +393,7 @@ fn a_windowed_stream_off_its_schedule_stops_at_its_data_and_says_so() {
         find_artifact(&tmp.join("store"), "predictive", "cases").expect("predictive/cases.tsv"),
     )
     .unwrap();
-    let ff = q50_by_time(&cases_txt, Some("free_forward"));
+    let ff = q50_by_time(&cases_txt, Some("none"));
     let last = ff.iter().map(|(t, _)| *t).fold(f64::NEG_INFINITY, f64::max);
     assert_eq!(last, 162.0, "no row past the data; rows: {ff:?}");
 
@@ -492,7 +492,7 @@ fn fit_predict_on_the_real_shaped_record_continues_only_the_declared_stream() {
                 .unwrap_or_else(|| panic!("predictive/{stream}.tsv")),
         )
         .unwrap();
-        q50_by_time(&tsv, Some("free_forward"))
+        q50_by_time(&tsv, Some("none"))
     };
 
     let in_care = ff("in_care");

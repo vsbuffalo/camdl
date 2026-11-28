@@ -207,11 +207,11 @@ fn a_refused_tail_still_writes_the_one_step_artifact_and_records_the_failure() {
         .filter_map(|l| l.split('\t').nth(2))
         .collect();
     assert!(
-        horizons.contains(&"one_step"),
+        horizons.contains(&"filter"),
         "the written rows are the one-step band:\n{text}"
     );
     assert!(
-        !horizons.contains(&"free_forward"),
+        !horizons.contains(&"none"),
         "no free-forward row may be written when the tail refused — a partial \
          tail reads as a complete one:\n{text}"
     );

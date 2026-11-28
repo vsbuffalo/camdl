@@ -150,7 +150,7 @@ fn an_ode_free_forward_score_is_predicted_once_and_is_its_stored_sum() {
         let header: Vec<&str> = lines.next().unwrap().split('\t').collect();
         let col = |n: &str| header.iter().position(|h| *h == n).unwrap();
         lines.map(|l| l.split('\t').collect::<Vec<_>>())
-            .filter(|c| c[col("mode")] == "free_forward" && c[col("role")] == "trained")
+            .filter(|c| c[col("condition")] == "none" && c[col("role")] == "trained")
             .map(|c| c[col("log_score")].parse::<f64>().unwrap())
             .sum()
     }).collect();

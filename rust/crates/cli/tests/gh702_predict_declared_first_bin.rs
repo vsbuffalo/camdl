@@ -110,7 +110,7 @@ fn q50_by_time(tsv: &str, horizon: &str) -> Vec<(f64, f64)> {
             .position(|h| *h == name)
             .unwrap_or_else(|| panic!("column {name} in header {header:?}"))
     };
-    let (c_time, c_hor, c_q50) = (ix("time"), ix("mode"), ix("q50"));
+    let (c_time, c_hor, c_q50) = (ix("time"), ix("condition"), ix("q50"));
     let mut out = Vec::new();
     for l in lines {
         let c: Vec<&str> = l.split('\t').collect();
@@ -308,7 +308,7 @@ fn free_forward_first_bin_opens_where_the_declaration_opens_it() {
         find_artifact(&results, "predictive", "cases").expect("predictive/cases.tsv"),
     )
     .unwrap();
-    let cases = q50_by_time(&cases_txt, "free_forward");
+    let cases = q50_by_time(&cases_txt, "none");
     let (first, second) = (at(&cases, 150.0), at(&cases, 200.0));
 
     // The two declared bins are [100, 150) and [150, 200) — equal width, and
@@ -342,7 +342,7 @@ fn free_forward_first_bin_opens_where_the_declaration_opens_it() {
         find_artifact(&results, "predictive", "stock").expect("predictive/stock.tsv"),
     )
     .unwrap();
-    let stock = q50_by_time(&stock_txt, "free_forward");
+    let stock = q50_by_time(&stock_txt, "none");
     let stock_150 = at(&stock, 150.0);
     assert!(
         (12000.0..18000.0).contains(&stock_150),
@@ -378,7 +378,7 @@ fn free_forward_first_bin_is_backend_independent() {
         find_artifact(&tmp.join("results"), "predictive", "cases").expect("predictive/cases.tsv"),
     )
     .unwrap();
-    let cases = q50_by_time(&cases_txt, "free_forward");
+    let cases = q50_by_time(&cases_txt, "none");
     let ratio = at(&cases, 150.0) / at(&cases, 200.0);
     assert!(
         (0.85..1.15).contains(&ratio),
@@ -416,7 +416,7 @@ fn a_period_boundary_off_the_output_grid_is_recorded_not_snapped() {
         find_artifact(&tmp.join("results"), "predictive", "cases").expect("predictive/cases.tsv"),
     )
     .unwrap();
-    let v = at(&q50_by_time(&cases_txt, "free_forward"), 150.0);
+    let v = at(&q50_by_time(&cases_txt, "none"), 150.0);
     assert!(
         (1700.0..3300.0).contains(&v),
         "the row labelled 150 covers [125, 150): one 25-day bin of flow (~2470), \
@@ -445,7 +445,7 @@ fn one_step_first_bin_opens_where_the_declaration_opens_it() {
         find_artifact(&tmp.join("results"), "predictive", "cases").expect("predictive/cases.tsv"),
     )
     .unwrap();
-    let cases = q50_by_time(&cases_txt, "one_step");
+    let cases = q50_by_time(&cases_txt, "filter");
     assert!(!cases.is_empty(), "a chain-binomial fit emits one_step rows:\n{cases_txt}");
     // The filter resets the bin where the declaration opens it (100), so the
     // one-step predictive at 150 is a 50-day bin, like the one at 200.

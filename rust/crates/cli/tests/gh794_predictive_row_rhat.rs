@@ -113,7 +113,7 @@ fn col(header: &[&str], name: &str) -> usize {
 fn rows_of<'a>(tsv: &'a str, horizon: &str) -> (Vec<&'a str>, Vec<Vec<&'a str>>) {
     let mut lines = tsv.lines();
     let header: Vec<&str> = lines.next().expect("header").split('\t').collect();
-    let c_hor = col(&header, "mode");
+    let c_hor = col(&header, "condition");
     let rows: Vec<Vec<&str>> = lines
         .map(|l| l.split('\t').collect::<Vec<&str>>())
         .filter(|c| c[c_hor] == horizon)
@@ -256,7 +256,7 @@ fn per_row_convergence_columns_are_written_and_vary_down_the_file() {
     let pred = find_artifact(&tmp.join("results"), "predictive", "weekly_cases")
         .expect("predictive/weekly_cases.tsv must be written");
     let txt = std::fs::read_to_string(&pred).unwrap();
-    let (header, rows) = rows_of(&txt, "free_forward");
+    let (header, rows) = rows_of(&txt, "none");
     assert!(!rows.is_empty(), "free-forward rows must exist:\n{txt}");
 
     // The documented layout: the method stamp, then the two per-row pairs, then
@@ -358,7 +358,7 @@ fn one_step_rows_leave_both_per_row_pairs_empty() {
     let pred = find_artifact(&tmp.join("results"), "predictive", "weekly_cases")
         .expect("predictive/weekly_cases.tsv must be written");
     let txt = std::fs::read_to_string(&pred).unwrap();
-    let (header, rows) = rows_of(&txt, "one_step");
+    let (header, rows) = rows_of(&txt, "filter");
     assert!(!rows.is_empty(), "a chain-binomial fit emits one_step rows too:\n{txt}");
     for name in ["rhat_mean", "ess_mean", "rhat_pred", "ess_pred"] {
         let i = col(&header, name);
@@ -371,7 +371,7 @@ fn one_step_rows_leave_both_per_row_pairs_empty() {
     // The method stamp still rides on the one-step rows: it is provenance, so it
     // is horizon-independent and carries the SAME value the free-forward rows do.
     let i = col(&header, "fit_rhat_max");
-    let (_, ff) = rows_of(&txt, "free_forward");
+    let (_, ff) = rows_of(&txt, "none");
     let ff_stamp = ff[0][i];
     assert!(
         rows.iter().all(|c| c[i] == ff_stamp),
@@ -456,12 +456,12 @@ fn by_chain_adds_a_chain_column_and_leaves_the_pooled_rows_byte_identical() {
     // A per-chain row is a band over one chain, so it carries no between-chain
     // statistic — and its n_draws is its own chain's, not the pooled count.
     let ix = |name: &str| header.iter().position(|h| *h == name).unwrap();
-    let (c_n, c_hor) = (ix("n_draws"), ix("mode"));
+    let (c_n, c_hor) = (ix("n_draws"), ix("condition"));
     let mut pooled_n = String::new();
     let mut per_chain_n: Vec<String> = Vec::new();
     for l in with_chain.lines().skip(1) {
         let c: Vec<&str> = l.split('\t').collect();
-        if c[c_hor] != "free_forward" {
+        if c[c_hor] != "none" {
             continue;
         }
         if c[0] == "all" {
@@ -495,7 +495,7 @@ fn by_chain_adds_a_chain_column_and_leaves_the_pooled_rows_byte_identical() {
         .lines()
         .skip(1)
         .map(|l| l.split('\t').collect::<Vec<&str>>())
-        .filter(|c| c[c_hor] == "one_step")
+        .filter(|c| c[c_hor] == "filter")
         .map(|c| c[0])
         .collect();
     assert_eq!(
@@ -573,11 +573,11 @@ fn by_chain_composes_with_exclude_chains_without_renumbering_or_a_second_address
     // than computed over a single chain. The consequence of excluding down to
     // one chain, made visible rather than papered over with a number.
     let ix = |name: &str| col(&header, name);
-    let c_hor = ix("mode");
+    let c_hor = ix("condition");
     let mut saw_free_forward = false;
     for l in txt.lines().skip(1) {
         let c: Vec<&str> = l.split('\t').collect();
-        if c[c_hor] != "free_forward" {
+        if c[c_hor] != "none" {
             continue;
         }
         saw_free_forward = true;
@@ -697,13 +697,13 @@ fn by_chain_decomposes_the_one_step_horizon_too() {
     let with_chain = std::fs::read_to_string(&pred).unwrap();
     let header: Vec<&str> = with_chain.lines().next().unwrap().split('\t').collect();
     let ix = |name: &str| col(&header, name);
-    let (c_hor, c_n, c_time) = (ix("mode"), ix("n_draws"), ix("time"));
+    let (c_hor, c_n, c_time) = (ix("condition"), ix("n_draws"), ix("time"));
 
     let one_step: Vec<Vec<&str>> = with_chain
         .lines()
         .skip(1)
         .map(|l| l.split('\t').collect::<Vec<&str>>())
-        .filter(|c| c[c_hor] == "one_step")
+        .filter(|c| c[c_hor] == "filter")
         .collect();
     assert!(!one_step.is_empty(), "a chain-binomial fit emits one_step rows:\n{with_chain}");
 
@@ -784,11 +784,11 @@ fn by_chain_decomposes_the_one_step_horizon_too() {
             .filter(|l| {
                 let c: Vec<&str> = l.split('\t').collect();
                 if keep_all {
-                    c[0] == "chain" || (c[0] == "all" && c[c_hor] == "one_step")
+                    c[0] == "chain" || (c[0] == "all" && c[c_hor] == "filter")
                 } else {
                     // The no-flag file has no `chain` column; its horizon
                     // column sits one to the left.
-                    l.starts_with("scenario\t") || c[c_hor - 1] == "one_step"
+                    l.starts_with("scenario\t") || c[c_hor - 1] == "filter"
                 }
             })
             .map(|l| {

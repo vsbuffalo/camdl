@@ -837,7 +837,24 @@ end of the training rows, because `new` takes the partition and no origin. Two
 commands cannot disagree about a stream's targets, because `stream_targets` is
 the only function that makes them (§1.5). A period under way at the origin
 cannot be dropped, because the first target of a tiled stream is the first
-period that ends after the origin, whenever it began.
+period that ends after the origin. A target that begins before the origin must
+begin where some row of some bound stream ends, or at the start of the run;
+otherwise its stream is refused a forecast
+([`StreamRefusal::TargetStartsBetweenBoundaries`](rust:cli::fit::forecast_plan::StreamRefusal)),
+because the filter stops where a target begins, and a stop between the rows'
+ends can change how it steps through the rows before the origin. The rule does
+not depend on `dt`. Giving the stream `NA` rows up to the origin would make its
+periods begin where its rows end, but each added row is another filter stop,
+which can change the chain-binomial stepping of the run and so its results.
+
+A stream refused a forecast, for this or any other reason, is left out of the
+forecast with a warning and recorded in `report.json` as skipped with the reason
+`forecast_refused`; its rows still condition the filter, and the driver refuses,
+as an internal error, a forecast that is not handed every stream the fit bound.
+When `--stream` names a refused stream, or `--design` gave it a design file, the
+request is refused with the refusal's message and nothing is written, and when
+no stream is left to forecast, the forecast is an error naming each stream's
+refusal.
 
 `new` is the only constructor and the fields are private. After building the
 targets it asserts, in every build, that each target ends after the origin and
@@ -1057,11 +1074,14 @@ its stream's training prefix. A forecast target's role is `future`. A score of a
 forecast is written in its own files (`scored_targets.tsv` and
 `summary_targets.tsv`), apart from a score of free-forward or one-step rows
 (`scored_rows.tsv` and `summary_rows.tsv`). Neither summary pools rows of
-different roles or streams; the data-row summary keeps the two modes apart and
-the target summary keeps leads apart, so a held-out mean score is a mean over
-`held_out` rows of one stream in one mode, or at one lead. A one-step row has no
-lead: it records `assimilated_through`, the end of the newest row the filter had
-assimilated before predicting it.
+different roles or streams; the data-row summary keeps the two requests apart by
+their `condition` and the target summary keeps leads apart, so a held-out mean
+score is a mean over `held_out` rows of one stream under one condition, or at
+one lead. A one-step row records the `origin` it was predicted from, the latest
+time before its end at which some row of some stream ends, its `lead`, and
+`assimilated_through`, the end of the newest row with a value the filter had
+assimilated before predicting it. Its lead depends on every stream's row ends,
+so the data-row summary is not keyed by it.
 
 The score as a whole carries a `conditioning` label
 ([`Conditioning`](rust:score::trace::Conditioning)), which says what the

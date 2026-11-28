@@ -148,10 +148,10 @@ impl std::fmt::Display for FilterCollapse {
 /// are uniform (reset to 0 at the end of the previous step), so the
 /// caller can compute log-score = logsumexp(log_liks) − log N.
 ///
-/// Under [`PrequentialStops::only`], `log_liks[i]`, `per_stream_log_liks[i]`
-/// and `per_stream_samples[i]` are empty at an unselected stop `i` (length 0,
-/// not `n_streams` empty vectors), so indexing a stream there panics;
-/// `obs_times` keeps every stop.
+/// Under [`PrequentialStops::only`], `log_liks[i]`, `per_stream_log_liks[i]`,
+/// `per_stream_samples[i]` and `dead[i]` are empty at an unselected stop `i`
+/// (length 0, not `n_streams` empty vectors), so indexing a stream there
+/// panics; `obs_times` keeps every stop.
 pub struct PrequentialRecorded {
     /// Observation time for each recorded step, length = n_obs.
     pub obs_times: Vec<f64>,
@@ -178,6 +178,14 @@ pub struct PrequentialRecorded {
     /// the stop; it enters no weight. Empty (length 0) at a stop that holds no
     /// held-out value or whose record is not kept.
     pub per_stream_held_out_log_liks: Vec<Vec<Vec<f64>>>,
+    /// `[obs_idx][particle]` = whether the filter held the particle dead when
+    /// the stop's record was taken, after the stop's weights were set and
+    /// before it resampled: a step of the particle failed with a recoverable
+    /// error since the last resample, so its log weight is −∞, and its state,
+    /// draws and per-stream log-likelihoods are read off a state the process
+    /// did not reach and are no part of the predictive. Empty at a stop whose
+    /// record is not kept.
+    pub dead: Vec<Vec<bool>>,
 }
 
 /// The stops of the observation axis at which the bootstrap filter keeps its
@@ -489,6 +497,9 @@ pub fn bootstrap_filter_recording_at<P: ProcessModel<State = ParticleState>>(
     let mut preq_per_stream_held_out: Vec<Vec<Vec<f64>>> = if config.record_prequential {
         Vec::with_capacity(n_obs)
     } else { Vec::new() };
+    let mut preq_dead: Vec<Vec<bool>> = if config.record_prequential {
+        Vec::with_capacity(n_obs)
+    } else { Vec::new() };
 
     // gh#audit-C5 / C6. Particles that hit a per-particle-recoverable
     // SimError (NumericalCollapse, NegativeCount{BinomialOvershoot})
@@ -753,11 +764,13 @@ pub fn bootstrap_filter_recording_at<P: ProcessModel<State = ParticleState>>(
                 preq_per_stream_samples.push(ps_samples);
                 preq_per_stream_log_liks.push(ps_log_liks);
                 preq_per_stream_held_out.push(ps_held_out);
+                preq_dead.push(deaths.as_slice().to_vec());
             } else {
                 preq_log_liks.push(Vec::new());
                 preq_per_stream_samples.push(Vec::new());
                 preq_per_stream_log_liks.push(Vec::new());
                 preq_per_stream_held_out.push(Vec::new());
+                preq_dead.push(Vec::new());
             }
         }
 
@@ -957,6 +970,7 @@ pub fn bootstrap_filter_recording_at<P: ProcessModel<State = ParticleState>>(
             per_stream_log_liks: preq_per_stream_log_liks,
             per_stream_samples: preq_per_stream_samples,
             per_stream_held_out_log_liks: preq_per_stream_held_out,
+            dead: preq_dead,
         })
     } else {
         None
