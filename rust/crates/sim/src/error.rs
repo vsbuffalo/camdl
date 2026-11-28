@@ -27,12 +27,6 @@ pub enum SimError {
     #[error("negative propensity {value} for transition '{transition}' at t={t}")]
     NegativePropensity { transition: String, value: f64, t: f64 },
 
-    #[error("op '{op}' requires {expected} args but got {got}")]
-    WrongArgCount { op: String, expected: usize, got: usize },
-
-    #[error("unknown op '{0}'")]
-    UnknownOp(String),
-
     #[error("model validation error: {0}")]
     Validation(String),
 
@@ -589,8 +583,6 @@ impl SimError {
             | SimError::UnknownConstant(_)
             | SimError::UnknownTimeFunction(_)
             | SimError::UnknownTable(_)
-            | SimError::UnknownOp(_)
-            | SimError::WrongArgCount { .. }
             | SimError::Validation(_)
             // A simulator bug: no parameter value avoids it, and it must
             // never be absorbed as a rejected θ or a dead particle.
