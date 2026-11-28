@@ -77,6 +77,51 @@ observations {
 }
 "#;
 
+/// A model whose initial prevalence is `scale * a * a`, observed as a
+/// binomial count out of the prevalence. A value of `a` whose prevalence is
+/// below an observed count scores -inf at any particle count, and both the
+/// prevalence and the infection rate are symmetric in `a`.
+const PREVALENCE: &str = r#"time_unit = 'days
+compartments { S, I, R }
+parameters {
+  a     : real  in [-3.0, 3.0]
+  gamma : rate  in [0.01, 1.0]
+  scale : count in [1.0, 1000.0]
+}
+transitions {
+  infection : S --> I @ a * a * 1 'per_day * S * I / (S + I + R)
+  recovery  : I --> R @ gamma * I
+}
+observations {
+  cases {
+    columns       { time : time, cases : count }
+    projected     = I
+    emit_schedule = every 1 'days
+    cases ~ binomial(n = projected, p = 0.5)
+  }
+}
+init { S = 900  I = scale * a * a }
+simulate { from = 0 'days  to = 30 'days }
+"#;
+
+/// [`PREVALENCE`]'s counts at days 0 to 30, simulated at `a = 0.9`,
+/// `gamma = 0.3` and `scale = 100`.
+const PREVALENCE_CASES: [u32; 31] = [
+    42, 51, 100, 124, 140, 168, 158, 166, 168, 136, 121, 92, 77, 86, 51, 56, 39, 34, 30, 22, 17, 11, 7, 7, 5, 2, 1,
+    1, 2, 1, 1,
+];
+
+/// A fit config over `model`, which is [`PREVALENCE`] or the model made from
+/// it, estimating `a` from `start` with the IF2 step `step`.
+fn prevalence_fit(model: &str, start: f64, step: f64) -> String {
+    format!(
+        "[model]\ncamdl = \"{model}\"\n[data.observations]\ncases = \"prevalence_cases.tsv\"\n\
+         [estimate]\na = {{ start = {start} }}\ngamma = {{ start = 0.3 }}\n[fixed]\nscale = 100\n\
+         [method]\nalgorithm = \"if2\"\nbackend = \"chain_binomial\"\nchains = 1\nparticles = 200\n\
+         iterations = 10\ncooling = 0.9\nstarts = \"single\"\n[method.perturbation]\na = {step}\n",
+    )
+}
+
 /// A model with an external table, for `--table`.
 const PATCH: &str = r#"
 time_unit = 'days
@@ -192,6 +237,15 @@ fn fixture_files() -> Vec<(&'static str, String)> {
              [fixed]\ngamma = 0.2\n"
                 .into(),
         ),
+        ("prevalence.camdl", PREVALENCE.to_string()),
+        // The infection rate is `a`, so a negative `a` is a negative rate.
+        ("signed_rate.camdl", PREVALENCE.replace("a * a * 1 'per_day", "a * 1 'per_day")),
+        (
+            "prevalence_cases.tsv",
+            PREVALENCE_CASES.iter().enumerate().fold("time\tcases\n".to_string(), |s, (t, c)| s + &format!("{t}\t{c}\n")),
+        ),
+        ("prevalence_fit.toml", prevalence_fit("prevalence.ir.json", 0.9, 2.0 / 3.0)),
+        ("signed_rate_fit.toml", prevalence_fit("signed_rate.ir.json", -0.5, 0.02)),
         ("fixed2.toml", "gamma = 0.25\n".into()),
         ("pstart.toml", "rho = 0.5\n".into()),
         ("draws.tsv", "chain\trho\n0\t0.4\n0\t0.5\n1\t0.6\n".into()),
@@ -279,7 +333,7 @@ fn fixture() -> &'static Fixture {
         for (name, text) in fixture_files() {
             std::fs::write(dir.join(name), text).unwrap();
         }
-        for name in ["sir.camdl", "sir_other.camdl", "patch.camdl"] {
+        for name in ["sir.camdl", "sir_other.camdl", "patch.camdl", "prevalence.camdl", "signed_rate.camdl"] {
             let out = Command::new(&camdlc).env_clear().arg(dir.join(name)).output().unwrap();
             assert!(out.status.success(), "camdlc {name}: {}", String::from_utf8_lossy(&out.stderr));
             std::fs::write(dir.join(name).with_extension("ir.json"), out.stdout).unwrap();
@@ -649,6 +703,10 @@ impl InputHarness for Harness {
             ("args.output", _) => a.output = Some("table.tsv".into()),
             ("args.manifest", _) => a.manifest = Some("m.json".into()),
             ("args.link_root", _) => a.link_root = Some("links".into()),
+            // A budget the cells stay under. One they exceed fails every
+            // point (`a_point_the_budget_stops_is_failed_with_the_budget_error`),
+            // so it stores nothing to compare.
+            ("args.inference.pf_max_substeps", _) => a.inference.pf_max_substeps = Some(1_000_000),
             (name, Class::Identity | Class::Render) => return self.base.varied(name),
             (name, class) => panic!("no second value for {name} ({class:?})"),
         }
@@ -1046,19 +1104,98 @@ fn a_fits_estimate_is_a_fixed_file() {
     assert_ne!(beta_a["source"], "fixed_file", "{beta_a}");
 }
 
-/// A profile point that scores no finite log-likelihood is a completed
-/// point holding `final_loglik = -inf`: here every filter evaluation trips a
-/// budget of one particle-substep. A rerun finds it stored.
+/// The provenance record of every point in `store`.
+fn provenance_records(store: &Path) -> Vec<serde_json::Value> {
+    walk_files(store, crate::profile_store::PROVENANCE_FILE).values()
+        .map(|bytes| serde_json::from_slice(bytes).unwrap())
+        .collect()
+}
+
+/// A one-cell IF2 profile command line over the prevalence fixtures.
+fn prevalence_profile(model: &str, fit: &str, particles: &str, rest: &[&str]) -> Vec<String> {
+    ["profile", model, "--fit", fit, "--sweep", "gamma=0.3", "--particles", particles, "--iterations", "10",
+        "--n-starts", "1", "--progress", "none"]
+        .iter().chain(rest).map(|s| s.to_string()).collect()
+}
+
+/// gh#1374. A point whose IF2 run the compute budget stops is failed with
+/// that error: the filter did not score the point, so there is no
+/// log-likelihood to store, and no table is written. Here every filter
+/// evaluation trips a budget of one particle-substep. A rerun computes the
+/// point again.
 #[test]
-fn a_point_with_no_finite_loglik_is_stored_completed() {
+fn a_point_the_budget_stops_is_failed_with_the_budget_error() {
     let cwd = workdir();
     let store = cwd.path().join("camdl-store");
     let args = argv(&profile_from(&["sir.ir.json", "--fit", "fit.toml", "--sweep", "beta_a=0.3",
         "--particles", "20", "--iterations", "2", "--n-starts", "1", "--pf-max-substeps", "1"]));
     let out = camdl(cwd.path(), &store, &args, &[]);
     let stderr = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{stderr}");
+    assert!(stderr.contains("error: profile grid point 0 (start 0): the IF2 run: particle filter compute budget exceeded"),
+        "{stderr}");
+    assert!(stderr.contains("1 of 1 point(s) were not stored; no table was written"), "{stderr}");
+    assert!(!stderr.contains("non-finite") && !stderr.contains("--particles`"), "{stderr}");
+    assert!(out.stdout.is_empty(), "no table: {}", String::from_utf8_lossy(&out.stdout));
+    assert!(walk_files(&store, "mle.toml").is_empty(), "no point is stored");
+    let again = camdl(cwd.path(), &store, &args, &[]);
+    let stderr = String::from_utf8_lossy(&again.stderr);
+    assert_eq!(again.status.code(), Some(1), "{stderr}");
+    assert!(!stderr.contains("already stored"), "{stderr}");
+}
+
+/// gh#1374. The evaluation of a point's IF2 estimate can stop where the IF2
+/// run did not. The prevalence is symmetric in `a`, so a swarm that holds
+/// both signs of `a` has an estimate near zero, whose prevalence is below the
+/// first count. That point is `-inf` with the filter's refusal stored as its
+/// cause, without the wall-clock time the refusal's message carries. A
+/// finite point stores no cause.
+#[test]
+fn a_point_whose_estimate_the_filter_refuses_stores_the_refusal() {
+    let cwd = workdir();
+    let store = cwd.path().join("camdl-store");
+    let args = prevalence_profile("prevalence.ir.json", "prevalence_fit.toml", "200", &["--seeds", "1,2,3,4,5,6"]);
+    let out = camdl(cwd.path(), &store, &args, &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "{stderr}");
-    assert!(stderr.contains("non-finite"), "{stderr}");
+    let records = provenance_records(&store);
+    assert_eq!(records.len(), 6, "six points");
+    let mut refused = 0;
+    for record in &records {
+        let cause = &record["non_finite_cause"];
+        if record["best_loglik"].is_null() {
+            assert_eq!(cause["stage"], "evaluation of the IF2 estimate", "{record}");
+            let error = cause["error"].as_str().unwrap_or_else(|| panic!("an error: {record}"));
+            assert!(error.starts_with("particle filter degeneracy") && !error.contains("elapsed"), "{error}");
+            refused += 1;
+        } else {
+            assert!(cause.is_null(), "{record}");
+        }
+    }
+    assert!(refused > 0, "no seed's estimate was refused, so the evaluation's error arm did not run:\n{stderr}");
+    assert_eq!(stderr.matches("Its evaluation of the IF2 estimate stopped with: particle filter degeneracy").count(),
+        refused, "{stderr}");
+}
+
+/// gh#1374. A point whose IF2 run stops with an error that depends on the
+/// parameter values is a completed point holding `final_loglik = -inf`, and
+/// the error is stored with it and shown in the warning. Here the start has a
+/// negative infection rate, which no particle count repairs, so the warning
+/// does not advise more particles. A rerun finds the point stored.
+#[test]
+fn a_point_with_no_finite_loglik_is_stored_completed_with_the_error_that_stopped_it() {
+    let cwd = workdir();
+    let store = cwd.path().join("camdl-store");
+    let args = prevalence_profile("signed_rate.ir.json", "signed_rate_fit.toml", "20", &[]);
+    let out = camdl(cwd.path(), &store, &args, &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let warning = stderr.lines().find(|l| l.contains("non-finite")).unwrap_or_else(|| panic!("a warning: {stderr}"));
+    assert!(warning.contains("Its IF2 run stopped with: NegativePropensity"), "{warning}");
+    assert!(!warning.contains("--particles"), "{warning}");
+    let cause = &provenance_records(&store)[0]["non_finite_cause"];
+    assert_eq!(cause["stage"], "IF2 run", "{cause}");
+    assert!(cause["error"].as_str().is_some_and(|e| e.starts_with("NegativePropensity")), "{cause}");
     let mle = walk_files(&store, "mle.toml");
     assert_eq!(mle.len(), 1, "one point: {mle:?}");
     let text = String::from_utf8_lossy(mle.values().next().unwrap()).into_owned();
