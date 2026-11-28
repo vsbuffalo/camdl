@@ -1,21 +1,25 @@
 //! D76: which of the model's observation streams `camdl predict` covers, and
 //! what its exit status says about them, in every mode.
 //!
-//! | situation                                                    | exit |
-//! | ------------------------------------------------------------ | ---- |
-//! | every eligible stream produced                               | 0    |
-//! | every eligible stream produced, streams with no data skipped | 0    |
-//! | a stream with no bound data asked for by `--stream`          | 1    |
-//! | several streams asked for and any one cannot be produced     | 1    |
-//! | no stream eligible                                           | 1    |
-//! | an eligible stream fails while it is produced                | 1    |
+//! | situation                                                         | exit |
+//! | ----------------------------------------------------------------- | ---- |
+//! | 1. every eligible stream produced                                 | 0    |
+//! | 2. every eligible stream produced, streams with no data skipped   | 0    |
+//! | 3. a stream with no bound data asked for by `--stream`            | 1    |
+//! | 4. that, beside a stream that could be produced: nothing written  | 1    |
+//! | 5. no stream eligible                                             | 1    |
+//! | 6. an eligible stream a forecast refuses, not asked for           | 0    |
+//! |    asked for by `--stream`: nothing written                       | 1    |
+//! | 7. a stream with no target within a forecast's reach, not asked   | 0    |
+//! |    for; asked for by `--stream`: nothing written                  | 1    |
 //!
-//! A forecast also refuses a stream it cannot forecast (no declared rhythm,
-//! a target that begins between observation boundaries, …). Not asked for,
-//! the stream is left out with a warning and skipped with the reason
-//! `forecast_refused`, exit 0; asked for by `--stream`, the request is
-//! refused and nothing is written, exit 1; with no forecastable stream left,
-//! the forecast is an error naming each refusal, exit 1.
+//! A stream asked for that will produce nothing, for a reason known before
+//! anything is computed, refuses the whole request in every mode. A refused
+//! stream not asked for is left out with a warning and skipped with the reason
+//! `forecast_refused`; with no forecastable stream left, the forecast is an
+//! error naming each refusal. An eligible stream that fails while it is
+//! produced (a non-finite value, say) fails the run with exit 1, and the other
+//! streams are still written.
 //!
 //! A stream is eligible when the fit bound data to it. The "no stream
 //! eligible" row is `predict_streams::tests::d76_row5_no_eligible_stream_is_refused`:
@@ -183,23 +187,62 @@ fn d76_row3_an_unbound_stream_asked_for_makes_the_exit_status_1() {
     assert!(err.contains("weekly_cases") && err.contains("bound no data"), "{err}");
 }
 
+/// No forecast was written under the store in `dir`.
+fn no_forecast_written(dir: &Path) {
+    let written: Vec<PathBuf> = fit_store_support::predictions(&dir.join("store")).into_iter()
+        .filter(|d| d.join("forecast.json").is_file()).collect();
+    assert!(written.is_empty(), "a refused request writes no forecast: {written:?}");
+}
+
+/// No free-forward or one-step predictive was written under the store in
+/// `dir`.
+fn no_predictive_written(dir: &Path) {
+    let written: Vec<PathBuf> = fit_store_support::predictions(&dir.join("store")).into_iter()
+        .filter(|d| d.join("predictive.json").is_file()).collect();
+    assert!(written.is_empty(), "a refused request writes no predictive: {written:?}");
+}
+
 /// Row 4: both streams asked for, the weekly one with no bound data. The
-/// daily forecast is still written; `forecast.json` lists the weekly stream
-/// under `failed`, and the exit status is 1.
+/// request is refused before anything is computed, naming the stream, and
+/// nothing is written.
 #[test]
-fn d76_row4_several_streams_asked_for_and_one_cannot_be_produced_makes_the_exit_status_1() {
+fn d76_row4_a_stream_asked_for_with_no_bound_data_refuses_the_request() {
     let tmp = tempfile::tempdir().unwrap();
     fit(tmp.path(), DAILY_ONLY);
     let out = forecast(tmp.path(), &["--stream", "daily_cases", "--stream", "weekly_cases"]);
-    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    let fdir = predict_dir(tmp.path(), "forecast.json");
-    assert!(fdir.join("forecast/daily_cases.tsv").is_file(), "the stream that could be produced is written");
-    let m = json(&fdir.join("forecast.json"));
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("--stream asked for stream `weekly_cases`") && err.contains("bound no data")
+        && err.contains("Nothing was written"), "{err}");
+    no_forecast_written(tmp.path());
+}
+
+/// Row 7: a stream asked for whose next period ends after the reach. With
+/// `holdout_after = 24` the weekly stream's next week ends at day 28, past a
+/// two-day reach. Asked for, it refuses the request and nothing is written;
+/// not asked for, it is skipped with `no_target_within_horizon` and the
+/// daily forecast is written, exit 0.
+#[test]
+fn d76_row7_a_stream_asked_for_with_no_target_within_the_reach_refuses_the_request() {
+    let tmp = tempfile::tempdir().unwrap();
+    fit(tmp.path(), BOTH);
+    let short = |extra: &[&str]| {
+        let mut args = vec!["predict", "@fit", "--horizon", "2 days", "--n-draws", "2"];
+        args.extend_from_slice(extra);
+        run(tmp.path(), &args)
+    };
+    let out = short(&["--stream", "daily_cases", "--stream", "weekly_cases"]);
+    let err = stderr(&out);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("--stream asked for stream `weekly_cases`, which cannot be forecast")
+        && err.contains("lengthen --horizon") && err.contains("No forecast was written"), "{err}");
+    no_forecast_written(tmp.path());
+
+    let out = short(&[]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let m = json(&predict_dir(tmp.path(), "forecast.json").join("forecast.json"));
     assert_eq!(names(&m["produced"]), ["daily_cases"]);
-    assert_eq!(m["skipped"], serde_json::json!([]), "a stream asked for is never skipped");
-    assert_eq!(names(&m["failed"]), ["weekly_cases"]);
-    let report = json(&fdir.join("report.json"));
-    assert_eq!(report["failures"][0]["at"]["forecast_stream"], "weekly_cases", "{report}");
+    assert_eq!(m["skipped"], serde_json::json!([{ "stream": "weekly_cases", "reason": "no_target_within_horizon" }]));
 }
 
 /// The fixture with its weekly stream made a state read with no
@@ -256,9 +299,7 @@ fn d76_row6_a_stream_asked_for_and_refused_a_forecast_refuses_the_request() {
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("--stream asked for stream `weekly_cases`")
         && err.contains("stream 'weekly_cases' is refused a forecast") && err.contains("emit_schedule"), "{err}");
-    let written: Vec<PathBuf> = fit_store_support::predictions(&tmp.path().join("store")).into_iter()
-        .filter(|d| d.join("forecast.json").is_file()).collect();
-    assert!(written.is_empty(), "a refused request writes no forecast: {written:?}");
+    no_forecast_written(tmp.path());
 }
 
 /// Row 6 with no forecastable stream left: the refused weekly stream alone
@@ -318,20 +359,34 @@ fn d76_row3_free_forward_an_unbound_stream_asked_for_makes_the_exit_status_1() {
         "{}", stderr(&out));
 }
 
-/// Row 4 under `--condition none`: the daily predictive is written, the
-/// weekly stream is under `failed`, and the exit status is 1.
+/// Row 4 under `--condition none` and `--condition filter`: the weekly
+/// stream asked for with no bound data refuses the request, naming it, and
+/// nothing is written.
 #[test]
-fn d76_row4_free_forward_writes_the_streams_it_can_and_fails_the_one_it_cannot() {
+fn d76_row4_free_forward_and_one_step_refuse_a_request_for_an_unbound_stream() {
     let tmp = tempfile::tempdir().unwrap();
     fit(tmp.path(), DAILY_ONLY);
+    for condition in ["none", "filter"] {
+        let out = run(tmp.path(), &["predict", "@fit", "--condition", condition, "--n-draws", "2",
+            "--stream", "weekly_cases", "--stream", "daily_cases"]);
+        let err = stderr(&out);
+        assert_eq!(out.status.code(), Some(1), "--condition {condition}: {err}");
+        assert!(err.contains("--stream asked for stream `weekly_cases`") && err.contains("bound no data")
+            && err.contains("Nothing was written"), "--condition {condition}: {err}");
+        no_predictive_written(tmp.path());
+    }
+}
+
+/// Several streams asked for, each bound: both are produced, and the
+/// selection is recorded as a set.
+#[test]
+fn several_streams_asked_for_are_recorded_as_a_set() {
+    let tmp = tempfile::tempdir().unwrap();
+    fit(tmp.path(), BOTH);
     let out = free_forward(tmp.path(), &["--stream", "weekly_cases", "--stream", "daily_cases"]);
-    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    let pdir = predict_dir(tmp.path(), "predictive.json");
-    assert!(pdir.join("predictive/daily_cases.tsv").is_file());
-    let m = json(&pdir.join("predictive.json"));
-    assert_eq!(names(&m["produced"]), ["daily_cases"]);
-    assert_eq!(names(&m["failed"]), ["weekly_cases"]);
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    let m = json(&predict_dir(tmp.path(), "predictive.json").join("predictive.json"));
+    assert_eq!(names(&m["produced"]), ["daily_cases", "weekly_cases"]);
     assert_eq!(m["options"]["stream"], serde_json::json!(["daily_cases", "weekly_cases"]),
         "several streams are recorded as a set");
-    assert_eq!(json(&pdir.join("report.json"))["failures"][0]["at"]["stream"], "weekly_cases");
 }

@@ -3118,18 +3118,14 @@ fn run_predict(
 
     // D76: the streams this predict covers. A stream the fit bound data to is
     // eligible; one with no data is skipped and named unless `--stream` asked
-    // for it, in which case it is a failure. One rule for every mode.
+    // for it, in which case the request is refused. One rule for every mode.
     let streams_in: StreamSelection = {
         let data = config.data_spec()
             .map_err(|e| format!("this fit has no [data] block to read the observed series from: {e}"))?;
         let bindings = crate::fit::stream_bindings::StreamBindings::resolve(&model, data)
             .map_err(|e| format!("resolving [data]: {e}"))?;
         let bound = bindings.training_by_source();
-        let site = match forecast_reach {
-            Some(_) => Site::ForecastStream,
-            None => Site::Stream,
-        };
-        select_streams(&model.observations, |o| bound.contains_key(&o.source), &args.flags.stream, site)?
+        select_streams(&model.observations, |o| bound.contains_key(&o.source), &args.flags.stream)?
     };
 
     // The forecast request: the fixed-origin forecast and nothing else.
@@ -3253,8 +3249,7 @@ fn run_predict(
     // What refused. Non-empty ⇒ the artifact this run writes is incomplete, the
     // failures are named in `report.json`, and the exit status is 1 — but every
     // object that DID compute is still written (proposal §3.5, §8 item 15).
-    // A stream `--stream` asked for that cannot be produced is the first entry.
-    let mut failures: Vec<DeterministicFailure> = streams_in.failures.clone();
+    let mut failures: Vec<DeterministicFailure> = Vec::new();
 
     // The rendered quantity sidecars (per logical quantity, all design cells
     // stacked) + the merged manifest, filled after the free-forward pass.
@@ -6341,7 +6336,7 @@ mod tests {
             &model, config.data_spec().unwrap()).unwrap();
         let bound = bindings.training_by_source();
         let streams = select_streams(
-            &model.observations, |o| bound.contains_key(&o.source), &[], Site::Stream).unwrap();
+            &model.observations, |o| bound.contains_key(&o.source), &[]).unwrap();
         assert!(streams.skipped.is_empty(), "{:?}", streams.skipped);
         let leaves = load_leaf_obs(&model, &compiled, &config, 1.0, &streams).unwrap();
         let read: Vec<(String, Vec<f64>)> = leaves.iter()

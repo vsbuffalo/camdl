@@ -1271,32 +1271,36 @@ declares but the fit bound no data to, and that `--stream` did not name, is
 _skipped_ with the reason `no_bound_data`: it was never eligible, so it is named
 on stderr, in `report.json` and in the manifest, and does not change the exit
 status. `--stream` (repeatable; a logical name selects all of its leaves)
-narrows the run to the named streams, and a named stream that cannot be produced
-is a failure. The exit status follows:
+narrows the run to the named streams. A named stream that will produce nothing,
+for a reason known before anything is computed, refuses the whole request: the
+command names the stream and why, writes nothing, and exits 1. The exit status
+follows:
 
-| situation                                                    | exit |
-| ------------------------------------------------------------ | ---- |
-| every eligible stream produced                               | 0    |
-| every eligible stream produced; streams with no data skipped | 0    |
-| a stream with no bound data named by `--stream`              | 1    |
-| several streams named by `--stream` and any one not produced | 1    |
-| no stream eligible (nothing is written)                      | 1    |
-| an eligible stream fails while it is produced                | 1    |
+| situation                                                         | exit |
+| ----------------------------------------------------------------- | ---- |
+| every eligible stream produced                                    | 0    |
+| every eligible stream produced; streams with no data skipped      | 0    |
+| a stream with no bound data named by `--stream` (nothing written) | 1    |
+| no stream eligible (nothing written)                              | 1    |
+| an eligible stream fails while it is produced                     | 1    |
 
 The manifest — `predictive.json` for the free-forward and one-step modes,
 `forecast.json` (`camdl.forecast/v8`) for a forecast — lists `produced` (leaf
 names), `skipped` (`{"stream", "reason"}`) and `failed`
 (`{"stream", "reason"}`), so a consumer reads completeness off the artifact
 rather than the exit status. A forecast also skips an eligible stream none of
-whose periods ends within the reach, with the reason `no_target_within_horizon`,
-and fails it instead when `--stream` named it. A stream a forecast refuses (no
-declared rhythm, a design column with no value, a target that begins between
-observation boundaries, or any other reason) is skipped with the reason
-`{"forecast_refused": {"refusal": "<message>"}}` and a warning on stderr, and
-does not change the exit status; its rows still condition the filter. A refused
-stream named by `--stream` refuses the request with the refusal's message, exit
-1, and nothing is written. A forecast with no stream left to forecast is an
-error naming each refusal.
+whose periods ends within the reach, with the reason `no_target_within_horizon`;
+when `--stream` named it, the request is refused and nothing is written. A
+stream a forecast refuses (no declared rhythm, a design column with no value, a
+target that begins between observation boundaries, or any other reason) is
+skipped with the reason `{"forecast_refused": {"refusal": "<message>"}}` and a
+warning on stderr, and does not change the exit status; its rows still condition
+the filter. A refused stream named by `--stream`, or given a design file by
+`--design`, refuses the request with the refusal's message, exit 1, and nothing
+is written; `--design
+SOURCE=FILE` gives the file to every block of the source,
+and each of them counts as asked for. A forecast with no stream left to forecast
+is an error naming each refusal.
 
 A forecast's tables are:
 

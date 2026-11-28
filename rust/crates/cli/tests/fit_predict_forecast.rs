@@ -929,15 +929,18 @@ fn a_design_reading_stream_needs_a_design_and_a_prospective_one_is_its_own_addre
     assert!(out.status.success(), "predict: {}", stderr(&out));
     assert_eq!(forecast_dirs(dir).len(), before + 1, "the same design file is the stored prediction");
 
-    // A design row missing for a target refuses the stream, never filled in:
-    // left out with a warning by default, and refusing the request when
-    // --stream asks for the stream.
+    // A design row missing for a target refuses the stream, never filled in.
+    // `--design` gave the stream a design, which asks for it as `--stream`
+    // does, so the request is refused and nothing new is written.
     std::fs::write(dir.join("design.tsv"), "time\ttested\n28\t60\n").unwrap();
+    let before = forecast_dirs(dir).len();
     let out = run(dir, &["predict", "@fit", "--horizon", "2 weeks", "--n-draws", "2",
                          "--design", "survey=design.tsv"]);
-    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
-    assert!(stderr(&out).contains("warning: predict: stream `survey` is left out of the forecast")
-        && stderr(&out).contains("has no value of the design column 'tested'"), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("--design gave stream `survey` a design")
+        && stderr(&out).contains("has no value of the design column 'tested'")
+        && stderr(&out).contains("No forecast was written"), "{}", stderr(&out));
+    assert_eq!(forecast_dirs(dir).len(), before, "a refused request writes no forecast");
     let out = run(dir, &["predict", "@fit", "--horizon", "2 weeks", "--n-draws", "2",
                          "--design", "survey=design.tsv", "--stream", "survey", "--stream", "weekly_cases"]);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));

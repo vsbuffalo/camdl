@@ -1629,16 +1629,21 @@ fn output_exports_the_result_files_for_both_sources() {
 
 /// A stored prediction whose report records a deterministic failure fails
 /// a rerun that reuses it as it failed the run that computed it: exit 1,
-/// with the failure named, for both sources.
+/// with the failure named, for both sources. The failure is a quantity that
+/// is +inf on every draw (`ratio`, a peak over `never`, a count that is 0),
+/// which the prediction drops and records while writing everything else.
 #[test]
 fn a_reused_prediction_with_failures_exits_1_for_both_sources() {
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
-    // A posterior fit of the daily cases alone, so a stream the fit did not
-    // bind can be asked for, as the fixed point's data binds the daily cases
-    // alone.
+    let with_ratio = model().replace("  peak_I = max(I)\n", "  peak_I = max(I)\n  never = count_above(I, 1.0e9)\n  ratio = peak_I / never\n");
+    assert_ne!(with_ratio, model(), "the fixture's quantities block moved");
+    std::fs::write(cwd.path().join("ratio.camdl"), with_ratio).unwrap();
+    // A posterior fit of the daily cases alone, as the fixed point's data
+    // binds the daily cases alone.
     let daily_only = FIT
+        .replace("camdl = \"model.camdl\"", "camdl = \"ratio.camdl\"")
         .replace("weekly_cases = \"weekly_cases.tsv\"\n", "")
         .replace("survey = \"survey.tsv\"\n", "");
     std::fs::write(cwd.path().join("fit_daily.toml"), daily_only).unwrap();
@@ -1650,19 +1655,17 @@ fn a_reused_prediction_with_failures_exits_1_for_both_sources() {
     );
     assert!(fitted.status.success(), "{}", String::from_utf8_lossy(&fitted.stderr));
     let posterior: Vec<&str> = vec!["predict", "@daily", "--condition", "none", "--n-draws", "4"];
-    for (what, line) in [("posterior", posterior), ("fixed point", FIXED.to_vec())] {
-        // `--stream weekly_cases` asks for a stream with no bound data: a
-        // deterministic failure, recorded, with the daily cases still written.
-        let line = [line.as_slice(), &["--stream", "daily_cases", "--stream", "weekly_cases"]].concat();
+    let fixed: Vec<&str> = FIXED.iter().map(|a| if *a == "model.camdl" { "ratio.camdl" } else { a }).collect();
+    for (what, line) in [("posterior", posterior), ("fixed point", fixed)] {
         let first = predict_in(cwd.path(), &root, &line);
         let err = String::from_utf8_lossy(&first.stderr);
         assert_eq!(first.status.code(), Some(1), "{what}: the computing run fails:\n{err}");
-        assert!(err.contains("weekly_cases"), "{what}: {err}");
+        assert!(err.contains("quantity `ratio`"), "{what}: {err}");
         let second = predict_in(cwd.path(), &root, &line);
         let err = String::from_utf8_lossy(&second.stderr);
         assert!(err.contains("reused the stored prediction"), "{what}: {err}");
         assert_eq!(second.status.code(), Some(1), "{what}: the reusing run fails too:\n{err}");
-        assert!(err.contains("✗") && err.contains("weekly_cases"), "{what}: the failure is named:\n{err}");
+        assert!(err.contains("✗") && err.contains("quantity `ratio`"), "{what}: the failure is named:\n{err}");
     }
 }
 

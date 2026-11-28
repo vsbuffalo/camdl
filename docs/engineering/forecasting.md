@@ -849,10 +849,12 @@ which can change the chain-binomial stepping of the run and so its results.
 
 A stream refused a forecast, for this or any other reason, is left out of the
 forecast with a warning and recorded in `report.json` as skipped with the reason
-`forecast_refused`; its rows still condition the filter. When `--stream` names a
-refused stream, the request is refused with the refusal's message and nothing is
-written, and when no stream is left to forecast, the forecast is an error naming
-each stream's refusal.
+`forecast_refused`; its rows still condition the filter, and the driver refuses,
+as an internal error, a forecast that is not handed every stream the fit bound.
+When `--stream` names a refused stream, or `--design` gave it a design file, the
+request is refused with the refusal's message and nothing is written, and when
+no stream is left to forecast, the forecast is an error naming each stream's
+refusal.
 
 `new` is the only constructor and the fields are private. After building the
 targets it asserts, in every build, that each target ends after the origin and

@@ -287,8 +287,9 @@ Every mode predicts each stream the fit bound data to. A stream the model
 declares but the fit bound no data to is _skipped_: it is named on stderr and in
 `report.json` with the reason `no_bound_data`, and the exit status stays 0.
 `--stream NAME` (repeatable) restricts the run to the named streams; a named
-stream that cannot be produced — no bound data, or refused — makes the exit
-status 1, and the streams that could be produced are still written. The manifest
+stream that would produce nothing — no bound data, a forecast that refuses it,
+or no period within a forecast's reach — refuses the whole request, naming the
+stream and why, and nothing is written (exit status 1). The manifest
 (`predictive.json`, or `forecast.json` for a forecast) lists the streams
 `produced`, `skipped` (each with its reason) and `failed`, so a reader can tell
 what the artifact covers without the exit status. Every mode draws with the
@@ -323,10 +324,13 @@ in order, distinct and disjoint, and must not overlap its training rows; their
 targets by `lead`. A stream whose rows and `emit_schedule` give different
 periods over the same reporting interval is refused, with both periods and where
 each comes from. A stream with no declared rhythm and no held-out rows is
-refused. A refused stream is listed under `failed`, named in `report.json`, and
-the exit status is 1. A stream none of whose periods ends within the reach is
-skipped with the reason `no_target_within_horizon` (a failure if `--stream`
-named it).
+refused. A refused stream is left out of the forecast with a warning, recorded
+in `report.json` as skipped with the reason `forecast_refused`, and the exit
+status stays 0; its rows still condition the filter. A stream none of whose
+periods ends within the reach is skipped with the reason
+`no_target_within_horizon`. A stream named by `--stream`, or given a design file
+by `--design`, that is refused or has no target within the reach refuses the
+request instead, and nothing is written.
 
 A stream whose likelihood reads a design column, such as a binomial's
 `n = tested`, needs that column's value at every target. `--design SOURCE=FILE`
