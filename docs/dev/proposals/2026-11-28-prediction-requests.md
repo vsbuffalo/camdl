@@ -412,7 +412,9 @@ pub(crate) enum ParameterSource { Posterior(DrawSelection), Point(PointSource) }
 
 /// The draws' weights at one origin.
 pub(crate) enum WeightsAt {
-    /// No conditioning row after the training rows: the posterior's equal weights.
+    /// No conditioning row after the training rows has a value (there is none,
+    /// or every one is `NA`), so no parameter update occurred: the posterior's
+    /// equal weights.
     Equal,
     /// Conditioning rows after the training rows, under `--parameter-update
     /// fixed`: equal weights by request, not because nothing was learned.
@@ -440,6 +442,8 @@ pub(crate) struct WeightDiagnostics {
     reliability: Reliability,
 }
 
+/// `Reliable`: k̂ was estimated and is at or below the threshold. A diagnostic
+/// that could not be computed is `Unreliable`, with the reason.
 pub(crate) enum Reliability { Reliable, Unreliable(Vec<WhyUnreliable>) }
 pub(crate) enum WhyUnreliable { KhatAboveThreshold, KhatNotEstimable, FewerThanTenDraws }
 ```
@@ -563,8 +567,11 @@ origin's log ratios (`do_psis_i`, `R/psis.R`):
    and each smoothed log ratio is log(fitted quantile + exp(cutoff)).
 6. Truncate every log weight above 0 to 0 (the largest raw ratio, after step 1),
    and add back the largest log ratio.
-7. Normalise (loo's `weights()` method; read from the pinned release, which the
-   description above did not cover).
+7. Normalise. loo's `weights()` computes exp(lw − log Σ exp(lw)), which rounds
+   at the scale of the log weights; camdl subtracts the largest log weight,
+   exponentiates and divides by the sum, so equal log weights give exactly 1/S
+   at any magnitude. The two agree with loo's output within 6.4e-14 relative on
+   the committed vectors.
 
 The threshold is min(1 − 1/log₁₀ S, 0.7) (Vehtari, Simpson, Gelman, Yao and
 Gabry 2024, _JMLR_ 25(72), Algorithm 1): 0.5 at S = 100, about 0.57 at the
@@ -850,13 +857,22 @@ from the rows' spacing and takes times from the output grid. Settled
 declared periods from `stream_targets`, from the end of the stream's last row to
 `simulate { to }`, with origin at the start of the run. A stream that declares
 no rhythm, an instant stream or a window-column stream without `emit_schedule`,
-writes no rows past its data, with a note saying to add an `emit_schedule`.
+writes no rows past its data, with a note saying to add an `emit_schedule`. Two
+consequences follow from using `stream_targets`. A stream whose `emit_schedule`
+does not agree with its rows, such as rows covering days [1, 8) under a schedule
+of [0, 7), is refused targets as a forecast refuses it, and writes no rows past
+its data, with a note naming the conflict. A declared period that ends after
+`simulate { to }` is not written, and the run is not extended to close it.
 `forecast_times` and its inferred rhythm are deleted. The latent trajectory and
 `quantities {}` still run to `simulate { to }` on the output grid. A row past
 the data takes one role in the prediction and in its score, the one
 `role_past_data` gives (`held_out` where the fit holds a held-out row at that
 time, `future` otherwise; `fit/predict.rs:192-195`), where today the score
-writes `held_out` unconditionally (`:4622-4628`).
+writes `held_out` unconditionally (`:4622-4628`). `role_past_data` reads the
+held-out rows of the training file and not a `[data.holdout]` file, so a row in
+a period only a holdout file covers is `future` in both; stage 4, which gives
+the prediction its held-out rows as data, makes such a row a data row with role
+`held_out`.
 
 ### `ForecastPlan`
 
