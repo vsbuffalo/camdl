@@ -1878,11 +1878,16 @@ equal earlier start takes no index. So `--n-starts 4` after `--n-starts 3`
 computes only the fourth start.
 
 A point whose log-likelihood is not finite is a completed point with
-`final_loglik = -inf`: the failure follows from its identity. The profile table
-(§10.12) is rendered from the points the invocation asked for, and is not
-stored. `--force` computes every point again, moving the stored ones to the
-quarantine. `--label L` names the invocation; `@L` is found again through its
-record.
+`final_loglik = -inf`: the failure follows from its identity. When an error that
+depends on the parameter values stopped the point, its `provenance.json` records
+the stage and the error as `non_finite_cause`. A point stopped by an error that
+is not a property of its parameter values, such as a model or configuration
+error or the compute budget of `--pf-max-substeps`, is failed and not stored;
+the run names each such point, writes no table and exits with status 1. The
+profile table (§10.12) is rendered from the points the invocation asked for, and
+is not stored. `--force` computes every point again, moving the stored ones to
+the quarantine. `--label L` names the invocation; `@L` is found again through
+its record.
 
 ### 2.9 The result-file contract
 
@@ -2235,8 +2240,12 @@ One point of a profile. Contract version 1.
 
 - `mle`: `mle.toml`, TOML (always). `final_loglik`, a `[focal]` table with the
   profiled parameter's value, and an `[mle]` table with the other estimates.
+  `final_loglik` is `-inf` for a point with no finite log-likelihood; a point a
+  structural error stopped is failed and stores no file.
 - `provenance`: `provenance.json`, JSON, provenance (always). The point's
-  settings and starts as resolved.
+  settings and starts as resolved. `non_finite_cause` is null, or for a point at
+  `-inf` that an error depending on the parameter values stopped, the `stage`
+  (`if2_run`, `estimate_evaluation` or `optimizer`) and the `error`.
 
 <!-- End of the generated result-file contract. -->
 

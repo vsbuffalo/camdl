@@ -245,6 +245,17 @@ fn fixture_files() -> Vec<(&'static str, String)> {
             PREVALENCE_CASES.iter().enumerate().fold("time\tcases\n".to_string(), |s, (t, c)| s + &format!("{t}\t{c}\n")),
         ),
         ("prevalence_fit.toml", prevalence_fit("prevalence.ir.json", 0.9, 2.0 / 3.0)),
+        // The last count is above the population, so no particle explains it.
+        (
+            "impossible_last_cases.tsv",
+            PREVALENCE_CASES.iter().enumerate().fold("time\tcases\n".to_string(), |s, (t, c)| {
+                s + &format!("{t}\t{}\n", if t == 30 { 2000 } else { *c })
+            }),
+        ),
+        (
+            "impossible_last_fit.toml",
+            prevalence_fit("prevalence.ir.json", 0.9, 0.02).replace("prevalence_cases.tsv", "impossible_last_cases.tsv"),
+        ),
         ("signed_rate_fit.toml", prevalence_fit("signed_rate.ir.json", -0.5, 0.02)),
         ("fixed2.toml", "gamma = 0.25\n".into()),
         ("pstart.toml", "rho = 0.5\n".into()),
@@ -1164,7 +1175,7 @@ fn a_point_whose_estimate_the_filter_refuses_stores_the_refusal() {
     for record in &records {
         let cause = &record["non_finite_cause"];
         if record["best_loglik"].is_null() {
-            assert_eq!(cause["stage"], "evaluation of the IF2 estimate", "{record}");
+            assert_eq!(cause["stage"], "estimate_evaluation", "{record}");
             let error = cause["error"].as_str().unwrap_or_else(|| panic!("an error: {record}"));
             assert!(error.starts_with("particle filter degeneracy") && !error.contains("elapsed"), "{error}");
             refused += 1;
@@ -1175,6 +1186,25 @@ fn a_point_whose_estimate_the_filter_refuses_stores_the_refusal() {
     assert!(refused > 0, "no seed's estimate was refused, so the evaluation's error arm did not run:\n{stderr}");
     assert_eq!(stderr.matches("Its evaluation of the IF2 estimate stopped with: particle filter degeneracy").count(),
         refused, "{stderr}");
+}
+
+/// gh#1374. The filter stops for degeneracy only after several observations
+/// in a row leave it no weight, so an observation no particle explains at
+/// the end of the series ends the pass with a log-likelihood of -inf and no
+/// error. The point is stored at -inf with no cause.
+#[test]
+fn a_point_the_filter_scores_at_minus_infinity_without_an_error_stores_no_cause() {
+    let cwd = workdir();
+    let store = cwd.path().join("camdl-store");
+    let args = prevalence_profile("prevalence.ir.json", "impossible_last_fit.toml", "200", &[]);
+    let out = camdl(cwd.path(), &store, &args, &[]);
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{stderr}");
+    let warning = stderr.lines().find(|l| l.contains("non-finite")).unwrap_or_else(|| panic!("a warning: {stderr}"));
+    assert!(warning.contains("The filter ran at the IF2 estimate and scored it -inf with no error."), "{warning}");
+    let records = provenance_records(&store);
+    assert_eq!(records.len(), 1, "one point");
+    assert!(records[0]["best_loglik"].is_null() && records[0]["non_finite_cause"].is_null(), "{}", records[0]);
 }
 
 /// gh#1374. A point whose IF2 run stops with an error that depends on the
@@ -1194,7 +1224,7 @@ fn a_point_with_no_finite_loglik_is_stored_completed_with_the_error_that_stopped
     assert!(warning.contains("Its IF2 run stopped with: NegativePropensity"), "{warning}");
     assert!(!warning.contains("--particles"), "{warning}");
     let cause = &provenance_records(&store)[0]["non_finite_cause"];
-    assert_eq!(cause["stage"], "IF2 run", "{cause}");
+    assert_eq!(cause["stage"], "if2_run", "{cause}");
     assert!(cause["error"].as_str().is_some_and(|e| e.starts_with("NegativePropensity")), "{cause}");
     let mle = walk_files(&store, "mle.toml");
     assert_eq!(mle.len(), 1, "one point: {mle:?}");

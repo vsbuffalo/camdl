@@ -1936,7 +1936,8 @@ no by-products. The profile table is the rendering `ProfileTableRendering`
 A point whose log-likelihood is not finite is a completed result whose
 `mle.toml` holds `final_loglik = -inf`. When an error that depends on the
 parameter values stopped the IF2 run, the evaluation of its estimate or the
-optimizer, the point's `provenance.json` holds the stage and the error's text as
+optimizer, the point's `provenance.json` holds the stage (`if2_run`,
+`estimate_evaluation` or `optimizer`) and the error's text as
 `non_finite_cause`. A point that cannot be computed at all is failed with the
 reason: a forcing would be evaluated outside its range, the model fails to
 compile for the point, or a stage stopped with an error
