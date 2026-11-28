@@ -1,21 +1,18 @@
-//! Chain-binomial process model implementing ProcessModel + DensityProcess.
-//!
-//! This is the only process backend that supports PGAS (via DensityProcess).
-//! PF, IF2, and PMMH work through ProcessModel alone.
+//! The chain-binomial process model: the `ProcessModel` the particle filter,
+//! IF2 and PMMH step. PGAS does not use it; it takes the `CompiledModel`.
 
 use std::sync::Arc;
 use crate::chain_binomial::{step_one, StepScratch};
 use crate::compiled_model::CompiledModel;
 use crate::error::SimError;
 use crate::rng::StatefulRng;
-use super::traits::{ProcessModel, DensityProcess};
+use super::traits::ProcessModel;
 use super::types::ParticleState;
 
 /// Chain-binomial process model.
 ///
 /// Wraps a `CompiledModel` and delegates to `step_one` for simulation.
-/// Implements `ProcessModel` (for PF, IF2, PMMH) and `DensityProcess`
-/// (for PGAS). The only process backend that supports PGAS.
+/// Implements `ProcessModel` (for PF, IF2, PMMH).
 ///
 /// Holds no `dt`: the integrator step arrives per call (`step`/`density` take
 /// `dt`), and effect firing is decided by the driver from the run's
@@ -143,23 +140,3 @@ impl ProcessModel for ChainBinomialProcess {
     }
 }
 
-impl DensityProcess for ChainBinomialProcess {
-    fn log_transition_density(
-        &self,
-        counts_before: &[i64],
-        flows: &[u64],
-        gammas: &[f64],
-        params: &[f64],
-        t: f64,
-        dt: f64,
-        per_eval: Option<&[f64]>,
-    ) -> Result<f64, SimError> {
-        super::pgas::log_transition_density_substep(
-            &self.compiled, counts_before, flows, gammas, params, t, dt, per_eval,
-        )
-    }
-
-    fn compiled_model(&self) -> &CompiledModel {
-        &self.compiled
-    }
-}

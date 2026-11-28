@@ -1,9 +1,9 @@
 //! Inference module: particle filter, IF2, PMMH, PGAS.
 //!
-//! All inference algorithms program against three core traits:
+//! The filter-based algorithms program against two core traits:
 //!   `ProcessModel`      — advance state one dt (any simulation backend)
-//!   `DensityProcess`    — extends ProcessModel with transition density (PGAS)
 //!   `ObservationModel`  — log p(y | state, θ) for particle weighting
+//! PGAS takes the `CompiledModel` itself.
 //!
 //! Algorithms:
 //!   bootstrap filter  — `bootstrap_filter`, using ProcessModel + ObservationModel
@@ -47,7 +47,7 @@ mod nuts_target_tests;  // the per-parameter NUTS target against analytic densit
 pub use types::{ParticleState, ParticleSwarm};
 pub use obs_loglik::{negbin_logpmf, normal_logpdf, discretized_normal_logpmf, normal_cdf, normal_quantile};
 pub use particle_filter::{bootstrap_filter, bootstrap_filter_recording_at, PrequentialStops};
-pub use traits::{ProcessModel, DensityProcess, ObservationModel, Resettable, SMCConfig, InferenceConfig};
+pub use traits::{ProcessModel, ObservationModel, Resettable, SMCConfig, InferenceConfig};
 pub use chain_binomial_process::ChainBinomialProcess;
 pub use multi_stream_obs::{
     dense_cells, BindReport, BoundObs, Finding, MultiStreamObsModel, NullObsModel,

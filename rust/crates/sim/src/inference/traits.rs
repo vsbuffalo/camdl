@@ -1,4 +1,4 @@
-//! Core inference traits: ProcessModel, DensityProcess, ObservationModel.
+//! Core inference traits: ProcessModel, ObservationModel.
 //!
 //! These traits define the interface between inference algorithms and
 //! model implementations. All algorithms (PF, IF2, PMMH, PGAS) program
@@ -6,10 +6,9 @@
 //!
 //! Design rationale:
 //! - `ProcessModel`: any stochastic process that can simulate forward.
-//!   PF, IF2, PMMH all need this.
-//! - `DensityProcess`: extends ProcessModel with transition density
-//!   evaluation. Only chain-binomial implements this. PGAS requires it
-//!   (compile-time enforcement via trait bound).
+//!   PF, IF2, PMMH all need this. PGAS does not go through it: it takes the
+//!   `CompiledModel` and evaluates chain-binomial transition densities
+//!   itself.
 //! - `ObservationModel`: maps latent state to data likelihood. Always
 //!   takes `params` — IF2 needs per-particle params, PGAS/PMMH need
 //!   updated params each sweep/step for obs-level parameter estimation.
@@ -115,9 +114,7 @@ pub trait ProcessModel: Send + Sync {
     /// no effects and no per-eval prologue. `ChainBinomialProcess` returns
     /// `Some`, which lets the generic PF/IF2 drivers reach the model to stage
     /// the per-eval prologue and to build the effect timeline, whose
-    /// construction runs the inference refusals. Named distinctly from
-    /// `DensityProcess::compiled_model` (PGAS-only, infallible `&CompiledModel`)
-    /// to avoid a two-trait method-name collision.
+    /// construction runs the inference refusals.
     fn try_compiled_model(&self) -> Option<&crate::compiled_model::CompiledModel> {
         None
     }
@@ -302,40 +299,6 @@ pub trait ObservationModel<S>: Send + Sync {
     /// toward its own next observation. Called after scoring + resampling, in
     /// lockstep with the blanket `reset_flows()` of `flow_accumulators`.
     fn reset_due_acc(&self, _union_idx: usize, _acc: &mut [u64]) {}
-}
-
-/// Extension of ProcessModel for algorithms that need transition density
-/// evaluation (PGAS, CSMC-AS).
-///
-/// Only chain-binomial processes implement this. If you try to use PGAS
-/// with a process model that doesn't implement `DensityProcess`, you get
-/// a compile-time error — not a runtime panic or silent wrong answer.
-///
-/// The `compiled_model()` escape hatch exposes the concrete `CompiledModel`.
-/// PGAS is coupled to chain-binomial by design (source groups, stoichiometry,
-/// balance constraints). Adding 10 accessor methods with one implementor
-/// each would be abstraction theater.
-pub trait DensityProcess: ProcessModel {
-    /// Log transition density for one substep.
-    ///
-    /// Evaluates log p(flows | state_before, params, gammas, t, dt).
-    /// Returns -inf for impossible transitions (flow > source count).
-    fn log_transition_density(
-        &self,
-        counts_before: &[i64],
-        flows: &[u64],
-        gammas: &[f64],
-        params: &[f64],
-        t: f64,
-        dt: f64,
-        // Per-eval prologue staged once at the PGAS sweep boundary (θ is
-        // fixed across the conditional filter) and lent into the rate eval.
-        // `None` ⇒ evaluated on demand, with identical results.
-        per_eval: Option<&[f64]>,
-    ) -> Result<f64, crate::error::SimError>;
-
-    /// Access to the underlying compiled model for PGAS internals.
-    fn compiled_model(&self) -> &crate::compiled_model::CompiledModel;
 }
 
 /// Configuration shared by all SMC-based algorithms.
