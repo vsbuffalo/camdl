@@ -4542,6 +4542,7 @@ fn free_forward_scored(
                 observed: *y,
                 samples: accum.samples[si][ti].clone(),
                 log_liks: accum.log_liks[si][ti].clone(),
+                weights: crate::fit::scoring::StateWeights::Equal,
             });
         }
     }
@@ -5728,9 +5729,10 @@ fn one_step_bands(
 }
 
 /// Every row the one-step pass predicted whose value is observed, as a scored
-/// cell over the draws the pool kept, and per stop the joint log density of
-/// every stream observed there, which is the log of the filter's incremental
-/// likelihood at that stop for each particle.
+/// cell over the live particles of the draws the pool kept, and per stop the
+/// joint log density of every stream observed there at each live particle.
+/// Each draw's live particles are grouped as its states of the row's
+/// predictive mixture ([`crate::fit::scoring::StateWeights::PerDraw`]).
 fn one_step_scored(
     obs_streams: &[crate::fit::runner::ObsStream],
     leaf_of_name: &std::collections::HashMap<&str, &ir::observation::ObservationModel>,
@@ -5739,7 +5741,7 @@ fn one_step_scored(
     records: &[Option<DrawRecord>],
     training_rows: &TrainingRows,
 ) -> Result<crate::fit::scoring::Scored, String> {
-    use crate::fit::scoring::{CellKind, DataRowMode, JointCell, JointKind, ScoredCell, Scored};
+    use crate::fit::scoring::{CellKind, DataRowMode, JointCell, JointKind, ScoredCell, Scored, StateWeights};
     let kept: Vec<&DrawRecord> = records.iter().flatten().collect();
     let mut scored = Scored::default();
     let contribution = draw_contribution;
@@ -5765,10 +5767,12 @@ fn one_step_scored(
             };
             let mut samples = Vec::new();
             let mut log_liks = Vec::new();
+            let mut live = Vec::with_capacity(kept.len());
             let mut fewer = false;
             for r in &kept {
                 let (ll, ys) = contribution(r, ti, Some(si));
-                fewer |= ys.is_empty();
+                fewer |= ys.len() < r.samples[ti][si].len();
+                live.push(ll.len());
                 log_liks.extend(ll);
                 samples.extend(ys);
             }
@@ -5789,6 +5793,7 @@ fn one_step_scored(
                 observed: y,
                 samples,
                 log_liks,
+                weights: StateWeights::PerDraw(live),
             });
         }
         if holes > 0 {
@@ -5811,6 +5816,8 @@ fn one_step_scored(
             ));
             continue;
         }
+        let joint: Vec<Vec<f64>> = kept.iter().map(|r| contribution(r, ti, None).0).collect();
+        let live = joint.iter().map(Vec::len).collect();
         scored.joints.push(JointCell {
             scenario: String::new(),
             sweep: Vec::new(),
@@ -5819,7 +5826,8 @@ fn one_step_scored(
             stop: obs_times[ti],
             role,
             streams: cells.iter().map(|&c| scored.cells[c].leaf.clone()).collect(),
-            log_liks: kept.iter().flat_map(|r| contribution(r, ti, None).0).collect(),
+            log_liks: joint.into_iter().flatten().collect(),
+            weights: StateWeights::PerDraw(live),
         });
     }
     Ok(scored)
@@ -5862,15 +5870,16 @@ fn assimilated_through(obs_streams: &[crate::fit::runner::ObsStream], stream_nam
 
 /// What one draw's one-step record contributes at stop `ti` to the row of
 /// stream `si` (`Some`) or to the joint (`None`): the log density of the
-/// outcome at each particle, and the predictive samples. A particle the
-/// filter killed has density zero and no sample.
+/// outcome at each live particle, and the live particles' predictive
+/// samples. A particle the filter killed is no state of the draw's
+/// predictive mixture, which is over its live particles alone.
 fn draw_contribution(r: &DrawRecord, ti: usize, si: Option<usize>) -> (Vec<f64>, Vec<f64>) {
     let dead = sim::inference::prequential::dead_particles(&r.joint[ti], &r.log_liks[ti]);
-    let ll: Vec<f64> = match si {
-        Some(si) => r.log_liks[ti][si].clone(),
-        None => r.joint[ti].clone(),
+    let ll: &[f64] = match si {
+        Some(si) => &r.log_liks[ti][si],
+        None => &r.joint[ti],
     };
-    let ll = ll.into_iter().zip(&dead).map(|(l, &x)| if x { f64::NEG_INFINITY } else { l }).collect();
+    let ll = ll.iter().zip(&dead).filter(|(_, &x)| !x).map(|(&l, _)| l).collect();
     let samples = match si {
         Some(si) => r.samples[ti][si].iter().zip(&dead).filter(|(_, &x)| !x).map(|(&y, _)| y).collect(),
         None => Vec::new(),
@@ -6044,18 +6053,20 @@ mod tests {
         }
     }
 
-    /// A particle the filter killed has density zero in its stream as in the
-    /// joint, so with one stream the stream's log score is the joint one, and
-    /// its draw is no sample.
+    /// A particle the filter killed is no state of the draw's predictive
+    /// mixture: it contributes neither a density nor a sample, in its stream
+    /// or in the joint, so with one stream the stream's log score is the
+    /// joint one. The draw's mixture is over its two live particles.
     #[test]
-    fn a_dead_particle_scores_as_the_joint_does() {
+    fn a_dead_particle_is_left_out_of_its_draws_mixture() {
         let r = record();
         let (stream, samples) = super::draw_contribution(&r, 0, Some(0));
         let (joint, _) = super::draw_contribution(&r, 0, None);
+        assert_eq!(stream, vec![-1.0, -2.0]);
         assert_eq!(stream, joint);
         assert_eq!(samples, vec![3.0, 4.0]);
-        let lme = crate::fit::scoring::log_mean_exp;
-        assert_eq!(lme(&stream).unwrap(), lme(&joint).unwrap());
+        let (all_live, _) = super::draw_contribution(&r, 1, Some(0));
+        assert_eq!(all_live, vec![-1.5, -1.5, -1.5]);
     }
 
     /// gh#896: a predict's address key is pinned. It names stored outputs, so a

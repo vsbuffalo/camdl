@@ -961,3 +961,47 @@ fn a_one_step_band_and_its_score_read_the_live_particles_alone() {
         }
     }
 }
+
+/// Where some particles die, a one-step row's log score is the log density
+/// of the mixture of the live particles, each of a draw's n live particles
+/// at weight 1/n. With one draw it exceeds the filter's likelihood increment
+/// there, the mean over all N particles with the dead ones at density zero,
+/// by log(N/n), so the per-row scores sum to more than `pfilter`'s
+/// log-likelihood at the same particles and seed; where none dies, they sum
+/// to it (`the_one_step_score_sums_to_the_pfilter_log_likelihood`). The
+/// joint rows, of the one stream, read the same mixture.
+#[test]
+fn a_one_step_log_score_is_normalised_over_the_live_particles() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    write_dying_model(cwd.path());
+    let data = ["--data", "daily_cases=daily_cases.tsv"];
+    ok(
+        &predict_in(cwd.path(), &root, &[
+            &["predict", "dying.camdl", "--params", "point.toml"][..], &data,
+            &["--condition", "filter", "--n-draws", "1", "--particles", "200", "--seed", "7", "--label", "os"],
+        ]
+        .concat()),
+        "predict",
+    );
+    ok(&score_in(cwd.path(), &root, &[&["@os"][..], &data].concat()), "score");
+    let folder = the_score(&root);
+    let manifest: serde_json::Value = serde_json::from_str(&read(&folder, "score.json")).unwrap();
+    let notes = manifest["notes"].to_string();
+    assert!(notes.contains("fewer than all particles"), "some particle died: {notes}");
+    let sum = |file: &str| -> f64 { tsv_rows(&read(&folder, file)).iter().map(|r| r["log_score"].parse::<f64>().unwrap()).sum() };
+    let (per_row, joint) = (sum("scored_rows.tsv"), sum("joint_rows.tsv"));
+    let seed = draw_zero_seed(7).to_string();
+    ok(
+        &predict_in(cwd.path(), &root, &[
+            &["pfilter", "dying.camdl", "--params", "point.toml"][..], &data, &["--particles", "200", "--seed", &seed],
+        ]
+        .concat()),
+        "pfilter",
+    );
+    let pf = folders(&root).into_iter().find(|(_, id, _)| id["kind"] == "pfilter").expect("a stored pfilter run").0;
+    let loglik: f64 = toml::from_str::<toml::Table>(&read(&pf, "loglik.toml")).unwrap()["loglik"].as_float().unwrap();
+    assert!(per_row > loglik + 1e-6, "per-row sum {per_row} vs pfilter {loglik}");
+    assert!((per_row - joint).abs() <= 1e-9 * per_row.abs(), "per-row sum {per_row} vs joint sum {joint}");
+}

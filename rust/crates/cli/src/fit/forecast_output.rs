@@ -752,6 +752,7 @@ fn scored_targets(arms: &[ArmForecast], values: &HeldOutValues, model: &ir::Mode
                 role: crate::fit::predict::RowRole::Future,
                 streams: ks.iter().map(|&k| fc.plan.targets()[k].stream.clone()).collect(),
                 log_liks: sum,
+                weights: crate::fit::scoring::StateWeights::Equal,
             }
         };
         let mut by_end: Vec<(f64, Vec<usize>)> = Vec::new();
@@ -771,6 +772,7 @@ fn scored_targets(arms: &[ArmForecast], values: &HeldOutValues, model: &ir::Mode
                 observed: y,
                 samples: fc.draws[k].clone(),
                 log_liks: ll.clone(),
+                weights: crate::fit::scoring::StateWeights::Equal,
             });
             match by_end.last_mut() {
                 Some((end, ks)) if (*end - t.measures.end()).abs() <= crate::fit::runner::TIME_TIE_EPS => ks.push(k),
