@@ -50,9 +50,9 @@ Subcommands, each run by a make target from the repository root:
 
 - `filter-runs` (make reweighting-measure-filter-runs): runs `camdl
   pfilter` once per draw, replicate and particle count on data/cases.tsv
-  and writes results/filter_increments.tsv. Needs `CAMDL`.
+  and writes measured/filter_increments.tsv. Needs `CAMDL`.
 - `score` (make reweighting-measure): everything else, offline, from the
-  oracle, ref/, data/ and results/filter_increments.tsv.
+  oracle, ref/, data/ and measured/filter_increments.tsv.
 
 Seeds are fixed (see `draw_rng`, `filter_seed`, `band_rng`), so both
 reproduce their files byte for byte.
@@ -80,7 +80,7 @@ sys.path.insert(0, str(Path(__file__).resolve().parent))
 import oracle  # noqa: E402
 
 ROOT = oracle.ROOT
-RESULTS = ROOT / "results"
+RESULTS = ROOT / "measured"
 MODEL = ROOT / "models" / "sir20.camdl"
 FIXED = ROOT / "params" / "fixed.toml"
 DATA = ROOT / "data" / "cases.tsv"
@@ -249,7 +249,7 @@ def write_table(path: Path, header: list[str], columns: list[str], rows: list[li
 def provenance(what: str, extra: list[str] | None = None) -> list[str]:
     return [
         what,
-        "Written by gen/measure.py score from the oracle (gen/oracle.py), data/, ref/ and results/filter_increments.tsv.",
+        "Written by gen/measure.py score from the oracle (gen/oracle.py), data/, ref/ and measured/filter_increments.tsv.",
         f"S = {S_DRAWS} draws of beta from the exact p(beta | y_1:6) per replicate; weights by camdl's score crate (examples/reweighting_bridge.rs).",
         "kl: KL(P*_week || P^_week) in nats over the 21 counts; log_score_loss: E_{y ~ P*_week}[-log P^_week(y)] in nats.",
         *(extra or []),
@@ -512,7 +512,7 @@ def score(bridge: Path) -> None:
         for n in PARTICLES:
             per_draw = incs[(n, rep)]
             if [d.beta_index - 1 for d in per_draw] != list(draws):
-                raise SystemExit(f"results/filter_increments.tsv: replicate {rep}, N = {n}: draws differ from draw_rng's")
+                raise SystemExit(f"measured/filter_increments.tsv: replicate {rep}, N = {n}: draws differ from draw_rng's")
             if any(d.collapse_week is not None and d.collapse_week <= oracle.TRAINING_WEEKS for d in per_draw):
                 continue  # a filter that collapsed on the training weeks defines no ratio
             inc = np.array([d.increments for d in per_draw])
@@ -737,9 +737,9 @@ def score(bridge: Path) -> None:
 def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     sub = ap.add_subparsers(dest="cmd", required=True)
-    f = sub.add_parser("filter-runs", help="run camdl pfilter for E3 and write results/filter_increments.tsv")
+    f = sub.add_parser("filter-runs", help="run camdl pfilter for E3 and write measured/filter_increments.tsv")
     f.add_argument("--jobs", type=int, default=int(os.environ.get("RW_JOBS", "6")), help="concurrent pfilter processes")
-    s = sub.add_parser("score", help="write every other file of results/")
+    s = sub.add_parser("score", help="write every other file of measured/")
     s.add_argument("--bridge", type=Path, required=True, help="the reweighting_bridge example binary")
     args = ap.parse_args(argv)
     if args.cmd == "filter-runs":

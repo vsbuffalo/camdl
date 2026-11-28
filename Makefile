@@ -855,8 +855,8 @@ reweighting-oracle-datasets:
 # (docs/dev/notes/2026-11-28-reweighting-measurement.md). The filter runs are
 # about 60 000 `camdl pfilter` processes, each about 0.25 s of wall time spent
 # mostly syncing its scratch store, so they take about 3 hours at
-# RW_JOBS=12; they write results/filter_increments.tsv. reweighting-measure
-# writes the rest of results/ offline (about 2 minutes), with camdl's PSIS and
+# RW_JOBS=12; they write measured/filter_increments.tsv. reweighting-measure
+# writes the rest of measured/ offline (about 2 minutes), with camdl's PSIS and
 # weighted quantiles through the score crate's reweighting_bridge example.
 RW_BRIDGE := rust/target/release/examples/reweighting_bridge
 RW_JOBS   ?= 12
