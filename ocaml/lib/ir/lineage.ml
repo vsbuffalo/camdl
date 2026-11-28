@@ -70,25 +70,24 @@ open Ir
     message. In [beta * S * (I + iota)^alpha / N] it is [I] inside
     [(I + iota)^alpha]. *)
 type nonlinear_use = {
-  comp:    string;       (* the compartment used nonlinearly *)
+  comp:    string;
       (** The compartment. *)
-  context: expr;         (* the enclosing nonlinear sub-expression *)
+  context: expr;
       (** The innermost nonlinear expression around the reference. *)
 }
 
 (** What {!classify_parents} found in a rate. *)
 type classification = {
-  parents:    string list;        (* numerator linear-parent compartments, in first-seen order *)
+  parents:    string list;
       (** The parent compartments, each once, in the order the rate first
           reads them. Complete only when [nonlinear] is [None]. *)
-  nonlinear:  nonlinear_use option;  (* Some _ ⇒ reject (E601) *)
+  nonlinear:  nonlinear_use option;
       (** The first nonlinear use found, if any; the transition is then
           refused. *)
 }
 
-(* Is this Pow a genuinely nonlinear power, i.e. exponent <> 1?
-   `x^1` is linear in x; the dim-checker / normalizer can leave a
-   literal `^ 1` and we should not reject it. *)
+(* Is this Pow a nonlinear power, i.e. is its exponent anything but the
+   literal 1? `x^1` is linear in x, so it is not a nonlinear use. *)
 let pow_is_nonlinear (exponent : expr) : bool =
   match exponent with
   | Const 1.0 -> false
@@ -102,8 +101,9 @@ let pow_is_nonlinear (exponent : expr) : bool =
                         normalizer). Denominator appearances are exempt
                         from the nonlinear-use check, even when they
                         are also inside a nonlinear construct.
-      - [in_nonlinear]: under a non-unit power, log/exp/sqrt/sin/cos/
-                        tanh/abs, min, max, mod, a comparison, the
+      - [in_nonlinear]: under a non-unit power or any exponent,
+                        log/exp/sqrt/sin/cos/tanh/abs/floor/ceil, min,
+                        max, mod, a comparison, a table index, the
                         predicate of a Cond, or either branch of a Cond
                         whose predicate reads a parent.
 
@@ -195,7 +195,7 @@ let classify_parents ~(sources : string list) (rate : expr) : classification =
       walk ~in_denom:true ~in_nonlinear ~enclosing right
     | BinOp { op = Mul; left; right } ->
       (* A product of two parent-reading operands is of degree two in the
-         parents: its derivative is not its coefficient (gh#1204). *)
+         parents: its derivative is not its coefficient. *)
       (if not in_denom && not in_nonlinear && first_parent left <> None then
          match first_parent right with
          | Some c -> flag_nonlinear c e

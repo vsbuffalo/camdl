@@ -78,9 +78,9 @@ let deps ~(bindings : Ir.binding list) (e : Ir.expr) : string list =
     | Ir.UnitLiteral _ -> ()
     | Ir.Reduce terms -> List.iter go terms
     | Ir.PerEvalRef _ ->
-      (* LICM (`licm.ml`) rewrites transition rates and observation arguments;
-         it never touches `initial_conditions`, and it runs after both
-         consumers of this module. A `PerEvalRef` here means the IR drifted. *)
+      (* LICM (`licm.ml`) rewrites transition rates, their gradients and ODE
+         equations; it never touches `initial_conditions`, and it runs after
+         both consumers of this module. *)
       failwith "PerEvalRef in an initial condition (gh#272 compiler invariant)"
     | Ir.BindingRef n ->
       if not (Hashtbl.mem seen_bindings n) then begin

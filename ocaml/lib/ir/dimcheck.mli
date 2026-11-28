@@ -74,7 +74,8 @@ type result = {
   diagnostics   : diagnostic list;
   (** The errors from the equations, at most one per subject, code and
       message; then the findings of the prior check (E316, I316); then one
-      I300 for each undetermined parameter that some model position reads. *)
+      I300 for each undetermined parameter or typed constant that some model
+      position reads. *)
   param_dims    : (string * dim_vec) list;
   (** Every parameter and typed constant whose dimension the model
       determines, by name. *)

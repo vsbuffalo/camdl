@@ -33,13 +33,13 @@
     two rates ([Has P·T⁻¹], code E300, literals as whole terms) and the two
     initial values ([Has P], code E313).
 
-    The list is complete by construction. {!sites} destructures every IR
-    record it visits with a closed pattern and matches every variant without
-    a catch-all, with warnings 4, 8 and 9 as errors, so an IR field or
-    constructor this module has no rule for is a build error until someone
-    writes its rule or an exemption. A field that holds an expression and is bound to [_] would
-    still slip through; the coverage test [ocaml/test/test_dim_sites.ml]
-    closes that gap by requiring every expression node of the serialized
+    The build and a test together keep the list complete. {!sites}
+    destructures every IR record it visits with a closed pattern and matches
+    every variant without a catch-all, with warnings 4, 8 and 9 as errors, so
+    an IR field or constructor this module has no rule for is a build error
+    until someone writes its rule or an exemption. A field that holds an
+    expression and is bound to [_] would still pass the build; the coverage
+    test [ocaml/test/test_dim_sites.ml] closes that gap by requiring every expression node of the serialized
     model to be the expression of some site, or to lie under an exempt key
     (the derivative maps autodiff writes, the lineage weights the expander
     derives from a checked rate, and the bindings loop-invariant code motion
@@ -120,7 +120,7 @@ type exemption =
 type obligation =
   | Has     of dim_vec   (** A fixed dimension: [P·T⁻¹] for a rate, P for a count, T for a time, a pure number for a probability. *)
   | Equals  of key       (** The dimension of [key], which other positions may also determine. *)
-  | Equals_t of key      (** The T exponent of [key]'s dimension, with P unconstrained. Every equation the expression generates holds on T alone, except those requiring a function's argument to be a pure number. Used for the [sd] of a Normal likelihood on a [count] column. *)
+  | Equals_t of key      (** The T exponent of [key]'s dimension, with P unconstrained. Every equation the expression generates holds on T alone, except those requiring a value to be a pure number (a function's argument, an exponent, a table index). Used for the [sd] of a Normal likelihood on a [count] column. *)
   | Defines of key       (** The expression gives [key] its dimension: a binding's body, a derived projection, a quantity. The checker treats it as [Equals]; the difference is one of reading. *)
   | Free                 (** Nothing beyond the operator rules inside the expression. *)
   | Exempt  of exemption (** The expression is not read at all. *)
@@ -518,9 +518,8 @@ let sites (m : model) : site list =
         observations; parameters; bindings; initial_conditions; balance;
         quantities; contrasts } = m in
   let acc = { out = [] } in
-  (* Bindings first: each defines a name other positions use, and the solver
-     blames the later of two disagreeing equations, so a definition must not
-     be the one blamed for a use's mistake. *)
+  (* The order of the sites is the one the module documentation gives and
+     explains. *)
   List.iter (binding_site acc) bindings;
   List.iter (transition_sites acc) transitions;
   List.iter (ode_site acc) ode_equations;

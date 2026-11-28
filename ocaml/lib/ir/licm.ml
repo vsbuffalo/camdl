@@ -56,8 +56,7 @@ open Ir
 (* An invariant subtree depends only on params/tables/constants — never on
    compartment state, time, dt, a forcing (`TimeFunc`), or a (state) `BindingRef`.
    These are exactly the nodes constant within a single trajectory once theta is
-   bound. It covers `Dt` explicitly, unlike `expr_is_time_dependent`, which
-   omits it.
+   bound. `Dt` counts as variant.
 
    `tbls` maps each table name to its definition so a `TableLookup` is judged on
    its cell bodies, not just its index: an inline cell that references state
@@ -80,8 +79,9 @@ let is_invariant (tbls : (string, table) Hashtbl.t) (e : expr) : bool =
     | Projected | ObsColumnRef _ -> false
     (* Not invariant. Its value comes from the run, not from theta, so
        hoisting it into a theta-stable per-eval binding would cache a value that
-       is not a function of theta. It also never reaches LICM: the resolver
-       substitutes a Const before compile. *)
+       is not a function of theta. It also never reaches this pass: it occurs
+       only in forcing knots, which LICM does not rewrite, and the runtime
+       replaces it with a number when a run binds its data. *)
     | ObsAnchor _ -> false
     | TableLookup (name, idxs) ->
       List.for_all (go visited) idxs && cells_invariant visited name
@@ -215,17 +215,17 @@ let rec rw ctx (e : expr) : expr =
     | Pop _ | PopSum _ | Time | Dt | TimeFunc _ | ForcingBasis _ | BindingRef _ | PerEvalRef _
     | Projected | ObsColumnRef _ | ObsAnchor _ | Const _ | UnitLiteral _ | Param _ | ConstRef _ -> e
 
-(* Hoist invariant subexpressions out of the dynamics surfaces. Folding a subset
-   is sound (each rewritten expr keeps its value). The per-eval bindings produced
-   here have no inter-binding references (cheap invariant nodes stay inline and
-   maximal subtrees are hoisted whole), so they are trivially topologically
-   ordered — insertion order. *)
 (* LICM a gradient entry: hoist invariant subtrees inside a real derivative
    expression; an [Unsupported] refusal carries no expression, so pass it
    through unchanged. *)
 let rw_deriv_entry ctx (de : deriv_entry) : deriv_entry =
   match de with DEGrad e -> DEGrad (rw ctx e) | DEUnsupported _ -> de
 
+(* Hoist invariant subexpressions out of the dynamics surfaces. Rewriting only
+   these fields keeps the model consistent, because each rewritten expr keeps
+   its value. The per-eval bindings produced here have no inter-binding
+   references (maximal subtrees are hoisted whole), so their insertion order is
+   a valid evaluation order. *)
 let licm_model (m : model) : model =
   let model_tables = Hashtbl.create (max 1 (List.length m.tables)) in
   List.iter (fun (t : table) -> Hashtbl.replace model_tables t.name t) m.tables;

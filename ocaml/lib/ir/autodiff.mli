@@ -18,7 +18,8 @@ val simplify_fixpoint : expr -> expr
     [param_names] order: a transition's [rate_grad]. A zero derivative is
     left out and a live coefficient whose derivative is not written becomes
     [DEUnsupported]. [Error msg] when a parameter reaches data fixed when the
-    model is built, which the caller reports as [E600]. *)
+    model is built or an operand of [mod], which the caller reports as
+    [E600]. *)
 val differentiate_rate :
   expr -> string list -> time_function list -> table list ->
   ((string * deriv_entry) list, string) result

@@ -14,9 +14,10 @@
       reads or writes, neither a transition (its stoichiometry, rate,
       overdispersion or lineage weights), an ODE equation, an intervention
       action, an observation's projection or likelihood, a shared binding,
-      an initial condition, the balance, the identity-tracked list nor a
-      forcing's arguments. Quantities and contrasts are not consulted, so a
-      compartment read only by a quantity is reported.
+      an initial condition, the balance, the identity-tracked list, a
+      forcing's coefficient arguments (not its [lag]) nor a generated
+      quantity's series or reduction. Contrasts are not consulted, since
+      their operands are quantities and observation streams of runs.
     - [L404], one measurement scored twice: two or more observation streams
       with the same projection, compared after expansion, and the same
       scored column name. The joint log-likelihood is a sum over streams, so
@@ -103,15 +104,13 @@ type result = {
 
 (* ── Expression walk: collect compartment references ────────────────────── *)
 
-(* Every compartment a single expression refers to. Pop and PopSum are the
-   only constructors that name compartments; the rest either name something
-   else (Param, BindingRef, TimeFunc, TableLookup-name) or carry sub-exprs
-   we must recurse into. The match is intentionally exhaustive over every
-   `Ir.expr` constructor — a non-exhaustive match is a compile error, which
-   forces this list to track the AST as new constructors are added.
-
-   Compartment names are accumulated onto [acc] (a fold avoids quadratic
-   list concatenation on deep Reduce sums). *)
+(* Every compartment a single expression refers to, prepended to [acc] (a
+   fold avoids quadratic list concatenation on deep Reduce sums). Pop and
+   PopSum are the only constructors that name compartments; the rest name
+   something else (Param, BindingRef, TimeFunc, a TableLookup's table) or
+   carry sub-expressions. The match names every `Ir.expr` constructor with no
+   wildcard, and the library builds with warning 8 as an error, so a new
+   constructor does not compile until it is placed here. *)
 let rec pops_in_expr (acc : string list) (e : expr) : string list =
   match e with
   | Pop name -> name :: acc
@@ -139,21 +138,17 @@ let rec pops_in_expr (acc : string list) (e : expr) : string list =
 
 (* ── Reference collection across the whole model ────────────────────────── *)
 
-(* Build the set of compartment names referenced anywhere in [m]. A
-   compartment is referenced if it appears in any of: transition
-   stoichiometry / metadata source-dest / rate, ODE equations, intervention
-   actions, observation projections + likelihoods, model-level bindings,
-   initial conditions, the balance constraint, the identity-tracked list,
-   time-function definitions, or generated quantities. Only a name in none of
-   them is dead. *)
+(* The set of compartment names referenced anywhere in [m] that L402
+   consults; the module documentation lists the places. A compartment in none
+   of them is dead. *)
 let referenced_compartments (m : model) : (string, unit) Hashtbl.t =
   let refs = Hashtbl.create 64 in
   let add name = Hashtbl.replace refs name () in
   let add_opt = function Some s -> add s | None -> () in
   let add_expr e = List.iter add (pops_in_expr [] e) in
 
-  (* Transitions: stoichiometry strings, metadata source/dest, rate expr,
-     overdispersion sigma², and (defensively) lineage parent-pool weights. *)
+  (* Transitions: stoichiometry, metadata source and destination, rate,
+     overdispersion σ², and the lineage parent-pool weights. *)
   List.iter (fun (tr : transition) ->
     List.iter (fun (comp, _delta) -> add comp) tr.stoichiometry;
     (match tr.metadata with
@@ -244,9 +239,8 @@ let referenced_compartments (m : model) : (string, unit) Hashtbl.t =
   (* Identity-tracked compartments (lineage subsystem). *)
   List.iter add m.identity_tracked_compartments;
 
-  (* Time-function definitions can reference compartments inside their
-     defining expressions — cheap safety to keep the false-positive rate at
-     zero. *)
+  (* A forcing's coefficient expressions, so a compartment read only there
+     is not reported. [forcing_coeff_exprs] omits the [lag]. *)
   List.iter (fun (tf : time_function) ->
     List.iter add_expr (Autodiff.forcing_coeff_exprs tf.kind)
   ) m.time_functions;
@@ -376,10 +370,9 @@ let stream_list (names : string list) : string =
 
 (* Group the streams by measurement identity and report every group of two or
    more, one diagnostic per group, naming all its streams, so three streams
-   on one measurement give one report rather than three pairs. Groups are keyed
-   by an association list rather than a hashtable because the key carries an
-   `expr`, and iteration follows declaration order, so the output is
-   deterministic. *)
+   on one measurement give one report rather than three pairs. The groups are
+   an association list in declaration order of each group's first stream, so
+   the output is deterministic. *)
 let check_shared_projections (m : model) : diagnostic list =
   let groups : (measurement_key * string list ref) list ref = ref [] in
   List.iter (fun (o : observation_model) ->

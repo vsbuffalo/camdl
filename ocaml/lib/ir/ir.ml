@@ -976,7 +976,8 @@ type prior_dist =
           it as a flat prior. *)
 
 (** The distribution family of a {!hierarchical_prior}: the families of
-    {!prior_dist} except [Fixed]. It serialises as the same names ("uniform",
+    {!prior_dist} except [Fixed], [LogUniform] and [TruncatedNormal]. It
+    serialises as the same names ("uniform",
     "normal", "log_normal", "half_normal", "beta", "gamma",
     "exponential"). *)
 type hierarchical_kind =

@@ -55,8 +55,8 @@
 
     Literals follow the position, not the neighbours. A literal [0] matches
     any dimension (the {!value} [Any]), and so do a product with a zero
-    factor and a quotient with a zero numerator. Any other literal is a pure number,
-    except that at a position whose {!Dim_sites.literals} is [Whole_terms]
+    factor and a quotient with a zero numerator. Any other literal is a pure
+    number, except that at a position whose {!Dim_sites.literals} is [Whole_terms]
     (a rate, an initial value, a count) a literal, or a constant expression
     of literals, that forms a whole additive term takes the position's
     dimension: [I = 10] is a count.
@@ -123,11 +123,14 @@
     column's T exponent, and its P exponent is free, because variance
     formulas for counts add a term in the count to one in its square. Its
     site has the obligation [Equals_t], and every equation generated inside
-    it, except those requiring a function's argument to be a pure number, is
-    marked as holding on T alone. When any such equation exists, the
-    system is solved twice, once per base: P without the marked equations,
-    T with all of them. Because the bases decouple, this gives the same
-    answer as one solve when nothing is marked.
+    it, except those requiring a value to be a pure number (a function's
+    argument, an exponent, a base under a non-constant exponent, a table
+    index), is marked as holding on T alone. When any such equation exists,
+    the system is solved twice, once per base: P without the marked
+    equations, T with all of them. Because the bases decouple, this gives
+    the same answer as one solve when nothing is marked and no equation is
+    refused. A refused equation differs: one solve drops it from both bases,
+    a per-base solve only from the base where it fails.
 
     {2 Entry point and guarantees}
 
@@ -371,8 +374,9 @@ let emit st stage ~site ~code kind (f : form) (rhs : dim_vec) =
   st.next_eq <- id + 1;
   Hashtbl.replace st.info id { site; code; kind };
   (* A count-noise sd frees the P exponent of its sums, powers and
-     roots; a function's argument stays dimensionless in every base, since
-     the count-noise reasoning says nothing about exp or log of a count. *)
+     roots; a [Function_arg] value (a function's argument, an exponent, a
+     table index) stays dimensionless in every base, since the count-noise
+     reasoning says nothing about exp or log of a count. *)
   let t_only = st.t_only && (match kind with Function_arg _ -> false | _ -> true) in
   if t_only then Hashtbl.replace st.t_only_eqs id ();
   let e = { Dim_solve.terms = f.vars; rhs = dim_div rhs f.k;
@@ -504,8 +508,8 @@ let binop st ~site ~code ~what (op : bin_op) ?exponent ?literals l r : value =
     F (const_form dimensionless)
   | Mul ->
     (* A factor is never a whole term, so an [Any] factor is a zero (the
-       literal, or [0 / x], ...) and the product is a zero of any dimension,
-       as [0 / x] is (gh#1212). *)
+       literal, [0 / x], another product with a zero factor) and the product
+       is a zero of any dimension, as [0 / x] is. *)
     (match l, r with Any, _ | _, Any -> Any | F a, F b -> F (form_add a b))
   | Div ->
     (match l, r with
@@ -1097,7 +1101,7 @@ let check_model_exn ?prior_args ~constant_dims ~table_dims ~typed_lets
   let errors =
     out.conflicts
     |> List.map (diagnostic_of_conflict ~sources st out)
-    (* one diagnostic per position and code *)
+    (* one diagnostic per subject, code and message *)
     |> List.fold_left (fun acc (d : diagnostic) ->
          if List.exists (fun (x : diagnostic) -> x.code = d.code && x.subject = d.subject
                                   && x.message = d.message) acc then acc else d :: acc) []

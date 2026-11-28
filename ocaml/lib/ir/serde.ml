@@ -43,9 +43,9 @@
     refused with [Invalid_argument]: the compiler does not produce one
     (E520), and writing it would give a file that is not JSON.
 
-    The reader is lenient: an absent optional member takes its default (an absent [time_unit] is ["days"]),
-    an integer is accepted where a float is expected, and an integral float
-    where an integer is. A malformed file raises the internal exception
+    The reader is lenient: an absent optional member takes its default (an
+    absent [time_unit] is ["days"]), an integer is accepted where a float or
+    a string is expected, and an integral float where an integer is. A malformed file raises the internal exception
     [DeserError], which {!model_of_envelope_json} returns as [Error].
     Reading back what {!model_to_string} writes gives a structurally equal
     model, which [test_ir_roundtrip.ml] checks for every frozen golden in
@@ -423,8 +423,8 @@ let grad_map_of_json = function
   | `Null -> []
   | _ -> []
 
-(* Append a grad_map field only when non-empty (mirrors the Rust
-   `skip_serializing_if`, so an un-computed gradient serialises byte-identically). *)
+(* Append a grad_map field only when non-empty, as the Rust
+   `skip_serializing_if` does: an empty gradient writes no member. *)
 let grad_field key (m : (string * deriv_entry) list) =
   match m with [] -> [] | _ -> [(key, grad_map_to_json m)]
 
@@ -445,16 +445,15 @@ let ic_grad_of_json = function
   | _ -> []
 
 (* A [diffable] serialises as the nested Rust `Diffable` shape:
-     {"expr": <expr>}                              (grad empty)
-     {"expr": <expr>, "grad": {param → deriv_entry}}   (grad non-empty)
-   `expr` first, `grad` omitted when empty (Rust `skip_serializing_if`). A
-   likelihood field `mean : diffable` therefore serialises as
-   {"mean": {"expr": …, "grad": …}}. *)
+     {"expr": <expr>, "grad": {param → deriv_entry}, "proj_grad": <deriv_entry>}
+   `expr` first; `grad` is omitted when empty and `proj_grad` when [None]
+   (Rust `skip_serializing_if`). A likelihood field `mean : diffable`
+   therefore serialises as {"mean": {"expr": …, "grad": …}}. *)
 let diffable_to_json (d : diffable) : Yojson.Safe.t =
   let proj_field =
     match d.proj_grad with
     | Some de -> [("proj_grad", deriv_entry_to_json de)]
-    | None -> []  (* absent = genuine zero (Rust `skip_serializing_if`) *)
+    | None -> []  (* [None]: the expression does not depend on [projected] *)
   in
   obj (("expr", expr_to_json d.expr) :: (grad_field "grad" d.grad @ proj_field))
 
@@ -471,8 +470,8 @@ let draw_method_to_json (dm : draw_method) : Yojson.Safe.t =
   match dm with
   | DrawPoisson       -> str "poisson"
   | DrawDeterministic -> str "deterministic"
-  (* Keep the σ² value as the bare expression (byte-stable golden); carry the
-     gradient as an adjacent sibling key present only when non-empty. *)
+  (* The σ² value is the bare expression under `overdispersed`; its gradient
+     is a sibling key, `overdispersed_grad`, present only when non-empty. *)
   | DrawOverdispersed { sigma_sq; sigma_sq_grad } ->
     obj ([("overdispersed", expr_to_json sigma_sq)]
          @ grad_field "overdispersed_grad" sigma_sq_grad)
@@ -557,8 +556,8 @@ let ode_equation_of_json j =
 
 (* ── Time functions ──────────────────────────────────────────────────────── *)
 
-(* `link` is omitted when identity, so a spline without `link = log`
-   serializes as it did before the field existed. *)
+(* `link` is omitted when identity, so only a spline with `link = log`
+   writes the member. *)
 let link_field = function
   | Link_identity -> []
   | Link_log -> [("link", str "log")]
@@ -938,11 +937,6 @@ let action_of_json j =
   )
   | _ -> fail "action must be a single-key object"
 
-(* Reactive fire source. Wire shapes mirror the Rust serde derives:
-   AgendaScope is a snake_case unit enum (a bare string); ReactiveTrigger is a
-   struct (cooldown skipped when absent); FireSource is externally tagged
-   ({"scheduled": ..} / {"reactive": ..}). *)
-
 (* Reactive trigger predicate. Wire shapes mirror the Rust serde:
    CmpOp/ObsReducer are snake_case unit enums; TriggerQuantity / TriggerThreshold
    / TriggerExpr are externally tagged; And/Or carry a 2-element array. *)
@@ -1020,6 +1014,9 @@ let rec trigger_expr_of_json j =
   | `Assoc [("not", a)]            -> TENot (trigger_expr_of_json a)
   | _ -> fail "unknown trigger_expr (expected one of cmp/and/or/not)"
 
+(* Reactive fire source. Wire shapes mirror the Rust serde derives:
+   ReactiveTrigger is a struct (cooldown omitted when absent); FireSource is
+   externally tagged ({"scheduled": ..} / {"reactive": ..}). *)
 let reactive_trigger_to_json (t : reactive_trigger) : Yojson.Safe.t =
   obj (
     [ ("when",  trigger_expr_to_json t.when_);
@@ -1056,9 +1053,8 @@ let intervention_to_json (iv : intervention) : Yojson.Safe.t =
     @ (match iv.base_name with None -> [] | Some s -> [("base_name", str s)])
     @ [ ("fire",    fire_source_to_json iv.fire);
         ("actions", arr (List.map action_to_json iv.actions)); ]
-    (* Skip-emit the default (Scenario), mirroring the former
-       always_active skip-false discipline: scenario interventions carry no
-       key, events carry `"kind": "event"`. *)
+    (* The default kind is not written: a scenario intervention carries no
+       `kind` member, an event carries `"kind": "event"`. *)
     @ (match iv.kind with Event -> [("kind", str "event")] | Scenario -> [])
   )
 
@@ -1180,7 +1176,8 @@ let obs_schedule_to_json (s : observation_schedule) : Yojson.Safe.t =
     obj [("at_times", arr (List.map flt ts))]
   | ObsRegular r ->
     obj [("regular", obj [
-      (* Baked from an anchored `simulate { from }`: NaN, emitted null. *)
+      (* A start baked from an anchored `simulate { from }`, or an end baked
+         from an anchored horizon, is NaN, emitted null. *)
       ("start", if Float.is_nan r.start then null else flt r.start);
       ("step",  flt r.step);
       ("end",   if Float.is_nan r.end_ then null else flt r.end_);
@@ -1268,17 +1265,14 @@ let observation_model_to_json (om : observation_model) : Yojson.Safe.t =
     | None   -> []
     | Some s -> [("emit_schedule", obs_schedule_to_json s)]
   in
-  (* Omit the `stratum` key when empty (unstratified stream) — mirrors the
-     Rust `skip_serializing_if = "Vec::is_empty"`, so existing goldens for
-     un-indexed observations are byte-identical. *)
+  (* Omit the `stratum` key when empty (an unstratified stream), as the Rust
+     `skip_serializing_if = "Vec::is_empty"` does. *)
   let stratum = match om.stratum with
     | [] -> []
     | ss -> [("stratum", arr (List.map stratum_key_to_json ss))]
   in
-  (* Omit `covers` when undeclared — mirrors the Rust
-     `skip_serializing_if = "Option::is_none"`, so a stream that has not
-     stated what its rows cover serialises byte-identically to before the
-     field existed. *)
+  (* Omit `covers` when the stream does not state what its rows cover, as the
+     Rust `skip_serializing_if = "Option::is_none"` does. *)
   let covers = match om.covers with
     | None   -> []
     | Some c -> [("covers", covers_to_json c)]
@@ -1900,11 +1894,11 @@ let simulation_config_to_json (s : simulation_config) : Yojson.Safe.t =
          reason as the horizon below. *)
       ("t_start",        if Float.is_nan s.t_start then null else flt s.t_start);
       (* An unresolved anchored horizon bakes NaN, and JSON has no NaN
-         literal — Yojson emits a bare `NaN` token that no conforming reader
-         accepts, so the IR could not be loaded at all. Emit `null` instead: the
-         anchor field beside it says what the horizon IS, and the reader restores
-         the NaN from that. Nothing on the wire can be mistaken for a real
-         horizon. *)
+         literal: Yojson would write a bare `NaN` token that no conforming
+         reader accepts, so the IR could not be loaded at all. Emit `null`
+         instead, which the reader turns back into NaN; `t_end_anchor` beside
+         it says what the horizon is. Nothing on the wire can be mistaken for
+         a real horizon. *)
       ("t_end",          if Float.is_nan s.t_end then null else flt s.t_end);
       ("dt",             match s.dt       with None -> null | Some v -> flt v);
       ("rng_seed",       match s.rng_seed with None -> null | Some n -> int n);
@@ -2133,10 +2127,11 @@ let model_of_json (j : Yojson.Safe.t) : model =
                           | Some (`List v) -> List.map contrast_of_json v | _ -> []);
   }
 
-(* IR schema version baked at build time from `ir/VERSION`
-   via the dune rule in this directory's `dune` file. Single source of
-   truth: bumping `ir/VERSION` updates both OCaml (this constant) and
-   Rust (envelope.rs's `include_str!`) on the next build. *)
+(* IR schema version, the contents of `ir/VERSION` at build time. The
+   Makefile writes it into the gitignored `ir_version_generated.ml` before
+   dune runs (dune's root, `ocaml/`, does not contain `ir/`); Rust reads the
+   same file with `include_str!` (`rust/crates/ir/src/envelope.rs`). Bumping
+   `ir/VERSION` changes both on the next `make build`. *)
 let ir_version = Ir_version_generated.value
 
 (* Producer marker emitted in the IR envelope. The Rust reader keeps it as
@@ -2145,7 +2140,7 @@ let validated_by = "ocaml-compiler-v" ^ ir_version
 
 (* Wrap the model in an envelope: { ir_version,
    validated_by, model: <existing> }. The Rust deserializer
-   (rust/crates/ir/src/lib.rs) requires the wrapper and rejects
+   (rust/crates/ir/src/envelope.rs) requires the wrapper and rejects a
    mismatched ir_version with IrError::VersionMismatch.
 
    [declared] is the declared-model section (`Declared.to_json`), already
@@ -2194,9 +2189,8 @@ let model_of_envelope_json (j : Yojson.Safe.t) : (model, string) result =
 (* ── IR JSON output ────────────────────────────────────────────────────────
    The canonical on-disk format is compact JSON with one element per line for
    the model's top-level arrays (compartments, transitions, parameters, …).
-   Pretty-printing the IR was ~97% of compile time and ~80% of IR bytes on
-   large models (docs/dev/notes/2026-05-30-compiler-profiling.md); compact
-   removes both costs, while the per-element newlines keep golden diffs
+   Indented output costs compile time and file size on large models; compact
+   output avoids both, while the per-element newlines keep golden diffs
    reviewable (a changed transition is a one-line diff). Both forms render the
    same `envelope_to_json m` value — they differ only in whitespace, which every
    JSON parser ignores — so they encode identical content. `~pretty:true`

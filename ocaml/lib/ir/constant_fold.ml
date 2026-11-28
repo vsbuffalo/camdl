@@ -129,8 +129,8 @@ and structurally_zero tbls (e : expr) : bool =
 and fold tbls (e : expr) : expr =
   match e with
   (* `ObsAnchor` is a leaf here and must stay one — its value is not
-     known until a run binds its data, so folding it to a number at compile time
-     is exactly the data-dependence this design exists to avoid. *)
+     known until a run binds its data, so it has no number to fold to at
+     compile time. *)
   (* A model constant stays a reference, not its literal: folding it would let
      `2 * omega` and `omega * beta` re-associate with neighbouring literals and
      move the arithmetic, and would drop the name every display shows. *)
@@ -164,7 +164,7 @@ and fold tbls (e : expr) : expr =
       match (op, l, r) with
       | _, Const a, Const b -> (
           match fold_bin_consts op a b with Some c -> c | None -> BinOp { op; left = l; right = r })
-      | Mul, c, _ when is_zero c -> Const 0.0 (* finite-x precondition; gated *)
+      | Mul, c, _ when is_zero c -> Const 0.0 (* exact only for a finite x; see the module doc *)
       | Mul, _, c when is_zero c -> Const 0.0
       | Mul, Const 1.0, x | Mul, x, Const 1.0 -> x
       | Add, c, x when is_zero c -> x
@@ -226,11 +226,9 @@ let fold_likelihood fe (lik : likelihood) : likelihood =
   | ZeroInflatedNegBinomial zi ->
     ZeroInflatedNegBinomial { mean = fd zi.mean; dispersion = fd zi.dispersion; pi = fd zi.pi }
 
-(* Fold the expr-bearing fields where a sparse coupling matrix actually
-   appears: transition rates + their gradients + σ² draw method, model-level
-   bindings, ODE derivatives, and observation projections/likelihood arguments +
-   their gradients. Folding a subset is sound (each folded expr keeps its value);
-   it just leaves any W-free exprs untouched. *)
+(* Fold the fields in which a lookup into a literal table can appear, listed in
+   the module doc. Folding only these fields leaves the model consistent,
+   because each rewrite keeps the value of a finite expression. *)
 let fold_model (m : model) : model =
   let tbls = inline_table_values m.tables in
   if Hashtbl.length tbls = 0 then m

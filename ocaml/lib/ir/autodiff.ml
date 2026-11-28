@@ -191,9 +191,8 @@ module SS = Set.Make (String)
 
 (* Name lookups. A model can carry thousands of forcings and hundreds of
    bindings, and differentiation looks a name up at every reference, once per
-   (rate, compartment) pair, so a linear [List.find_opt] dominated compile time
-   on large models (tb_india_baseline_flux: 87% of a 56 s compile). Each list is
-   indexed once and the index is reused while the same list (physically) is
+   (rate, compartment) pair, so a linear [List.find_opt] would cost the length
+   of the list at every reference. Each list is indexed once and the index is reused while the same list (physically) is
    passed again; every list here is immutable, so the index is exact. The first
    entry of a name wins, as with [List.find_opt]. *)
 let memo_on_list (build : 'a list -> 'b) : 'a list -> 'b =
@@ -391,9 +390,10 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
     | Some { source = Inline vals; _ } -> List.exists (mentions param) vals
     | _ -> false
   in
-  (* Does [param] drive the forcing's evaluation-time shift ([lag])?
-     The closed forms below differentiate against bare [Time], not [Time − lag],
-     so a param in the lag has a live derivative none of them emit. *)
+  (* Does [param] drive the forcing's evaluation-time shift ([lag])? The
+     derivative with respect to the lag is not written for any kind of forcing:
+     this check runs before every kind's rule and makes the derivative
+     [Omitted]. *)
   let lag_mentions param (tf : time_function) =
     match tf.lag with Some l -> mentions param l | None -> false
   in
@@ -482,8 +482,8 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
        state — zero for every target. *)
     | ConstRef _ -> Known (Const 0.0)
 
-    (* The projection output. The target leaf under [WrtProjected] (∂projected/∂projected
-       = 1, the source of the observation factor-2 chain); constant w.r.t. a
+    (* The projection output. The target leaf under [WrtProjected]
+       (∂projected/∂projected = 1, the seed of [proj_grad]); constant w.r.t. a
        parameter or a compartment (it is an independent input to the likelihood). *)
     | Projected ->
       (match target with
@@ -496,7 +496,8 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
     (* A unit literal is a known constant. *)
     | UnitLiteral _ -> Known (Const 0.0)
 
-    (* State. Constant in the θ|X step (WrtParam) and w.r.t. the projection output
+    (* State. Constant w.r.t. a parameter (WrtParam: the gradient is taken with
+       the trajectory X fixed) and w.r.t. the projection output
        (WrtProjected); a Kronecker delta w.r.t. the target compartment (WrtPop) —
        the source of the on-diagonal J_x, and via PopSum the off-diagonal coupling
        (force of infection). *)
@@ -523,8 +524,8 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
        - lag guard (any kind): if [param] drives the forcing's evaluation-time
          shift ([lag]), the derivative with respect to the lag is not
          written. Omitted — a live coefficient with an un-emitted gradient.
-         Checked first so a param that also drives a coefficient does not slip
-         through to a closed form that ignores the lag.
+         Checked first, so a param that drives both the lag and a coefficient
+         is reported as an omitted lag derivative under every kind.
        - Sinusoidal/Fourier: differentiate through the closed form (real grad).
        - Periodic: period + step values are live scalar coefficients (the Rust
          runtime evaluates them per-step via `resolve_coeff`). When [param]
@@ -546,7 +547,7 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
        - Piecewise/Interpolated: a parameter there drives structural data
          (interpolation knots and values, a piecewise step grid) — fixed when
          the model is built, so it cannot be a live coefficient at all. Hard
-         compile error (the Rust runtime also rejects it at IR-load via
+         compile error (the Rust runtime also refuses it, in
          `eval_structural`). *)
     | TimeFunc fname ->
       (match target with
@@ -640,7 +641,7 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
          let i = int_of_float (Float.floor fi) in
          (match List.nth_opt vals i with
           | Some v -> d v
-          | None -> Known (Const 0.0))  (* OOB — surfaced by validate/runtime *)
+          | None -> Known (Const 0.0))  (* out of range: the runtime's IR validation refuses it *)
        | _ -> Known (Const 0.0))  (* external table: values are runtime data *)
     | TableLookup (name, args) ->
       (match target with
@@ -745,8 +746,9 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
                         right = df };
                       right = BinOp { op = Mul; left = dg; right = f_pow_g_ln_f } })
       (* Min/Max: subgradient — differentiate the active branch (WrtParam). For
-         WrtPop, a min/max of state is nonsmooth at the crossover — refuse;
-         state-free min/max has ∂/∂compartment = 0. *)
+         WrtPop and WrtProjected, a min/max of the target is nonsmooth at the
+         crossover — refuse; a min/max that does not read the target has a zero
+         derivative. *)
       | Min ->
         (match target with
          | WrtParam _ ->
@@ -836,8 +838,8 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
                      right = BinOp { op = Mul; left = Const 2.0;
                                      right = UnOp { op = Sqrt; arg = u.arg } } })
       | Neg -> map1 (d u.arg) (fun da -> UnOp { op = Neg; arg = da })
-      (* d|f| = f' · sign(f), sign(0) := 0. For WrtPop, |state| is nonsmooth
-         at 0 — refuse. *)
+      (* d|f| = f' · sign(f), sign(0) := 0. For WrtPop and WrtProjected, |f| of
+         the target is nonsmooth at 0 — refuse. *)
       | Abs ->
         (match target with
          | WrtParam _ ->
@@ -862,8 +864,9 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
                  reason = "derivative of `abs` w.r.t. the projection output is not \
                            smooth (a kink at 0); a gradient method cannot use it" }
            else Known (Const 0.0))
-      (* Floor/Ceil: derivative 0 a.e. w.r.t. a parameter; but w.r.t. state it is
-         a step function (nonsmooth at each integer) — refuse for WrtPop. *)
+      (* Floor/Ceil: derivative 0 a.e. w.r.t. a parameter; w.r.t. state or the
+         projection output it is a step function (nonsmooth at each integer) —
+         refuse for WrtPop and WrtProjected. *)
       | Floor | Ceil ->
         (match target with
          | WrtParam _ -> Known (Const 0.0)
@@ -923,11 +926,10 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
     (* Hoisted bindings are param-free (state-only), so ∂/∂param = 0 (WrtParam).
        For WrtPop the premise inverts — a binding body is a function of state (a
        hoisted force-of-infection is exactly where the coupling lives), so we
-       resolve the reference and recurse into its body. The expander emits
-       bindings acyclic (it reports a `let` cycle, E201), but nothing after it
-       checks that (Validate checks only the init entries, E515), so a cycle is
-       caught here and named rather than recursed into without end; an
-       unresolved name (never emitted for a valid model) is a genuine zero. *)
+       resolve the reference and recurse into its body. As in [binding_reach],
+       nothing after the expander checks that bindings are acyclic, so a cycle
+       is caught here and named rather than recursed into without end; an
+       unresolved name is treated as a zero. *)
     | BindingRef name ->
       (match target with
        (* Bindings are dynamics surfaces: param-free under WrtParam, and never
@@ -1026,8 +1028,8 @@ let rec simplify (e : expr) : expr =
     (* [Reduce] is an n-ary sum, so [Const 0.0] is its additive identity and a
        zero summand drops exactly as under `Add, x, Const 0.0 -> x` above.
 
-       This arm is load-bearing for dense mean-field coupling, not a size nicety.
-       Differentiating `Σ_h N[h]` (a global denominator over hoisted, param-free
+       Dense mean-field coupling depends on this arm for a gradient of
+       tractable size. Differentiating `Σ_h N[h]` (a global denominator over hoisted, param-free
        bindings) yields [Reduce [Const 0.0; ...]] — one zero per term, not
        [Const 0.0]. Left unfolded, the quotient rule's `-f·g'` term never meets
        `Mul, _, Const 0.0`, so `Div, Const 0.0, _` cannot fire and the entire
@@ -1231,7 +1233,7 @@ let differentiate_coeff (e : expr) (param_names : string list)
 let differentiate_ic = differentiate_coeff
 
 (** Fill a scheduled action's ∂amount/∂θ ([*_grad]) — the event-jump sensitivity
-    source term the ODE gradient path applies when the effect fires (gh#275 §1g).
+    source term the ODE gradient path applies when the effect fires.
     [AddAction]/[Set]/[FractionTransfer] and a [GroupedTransfer] of a
     fraction carry a smooth jump map and are differentiated;
     [AbsoluteTransfer]'s [min(count, source)], and a [GroupedTransfer] of a

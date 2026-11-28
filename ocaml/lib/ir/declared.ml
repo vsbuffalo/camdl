@@ -792,9 +792,9 @@ type scenario_decl = { sn_name : string; sn_fields : scenario_field list;
 
 (** The [simulate] block: the run's time window, step and ODE integrator.
 
-    The parser fills a missing [from] with [0] and a missing [to] with
-    [100], so a block that leaves them out is recorded as if they were
-    written. *)
+    The parser fills a missing [from] with [0], so a block that leaves it
+    out is recorded as if [from = 0] were written. A block without [to] is
+    refused (E106). *)
 type simulation_decl = {
   sm_from       : declared_expr;
   sm_to         : declared_expr;

@@ -6,7 +6,7 @@
     found, in the order found; it changes nothing. It is the first check the
     compiler runs on the expanded model, and the compile stops after it if it
     reports anything. The compiler turns each error into a diagnostic with a
-    code from E500 to E519 and places it at the declaration of the named
+    code from E500 to E521 and places it at the declaration of the named
     construct or, for a reference to a name that does not exist, at the
     construct that contains the reference ({!site}).
 
@@ -34,6 +34,8 @@
       equation, and no other compartment has one (two equations for one
       compartment are not detected);
     - no transition changes a compartment by zero;
+    - a grouped transfer lists at least two pairs, names no source cell
+      twice, and moves between cells that are all integer or all real;
     - no shared binding reads a parameter (see {!first_param});
     - no sub-expression made only of literals has a value that is NaN or
       infinite ({!first_non_finite}), in any expression walked for
@@ -365,8 +367,8 @@ let validate (m : model) : (unit, error list) result =
        List.iter (fun tn ->
          if not (SS.mem tn tr_set) then errors := UnknownTransition (tn, here) :: !errors
        ) tns;
-       (* The expander checks this where it lowers a union; this covers an IR
-          from any other producer. *)
+       (* The expander checks this where it lowers a union (E342); this
+          repeats the check as a self-check. *)
        let seen = Hashtbl.create 8 in
        List.iter (fun tn ->
          if Hashtbl.mem seen tn then
@@ -425,11 +427,11 @@ let validate (m : model) : (unit, error list) result =
   ) m.initial_conditions;
 
   (* Initial-state law admissibility. The compartment's kind selects which laws
-     may seed it, and the `balance { }` target may be seeded by none of them —
+     may seed it, and the `balance { }` target may be seeded by none of them:
      the balance stage overwrites it after every substep, so a draw there is
-     discarded. The frontend reports both with a located E344/E345; these are
-     the contract-boundary nets, and they mirror `rust/crates/ir/src/validate.rs`
-     so the two sides agree by construction rather than by comment. *)
+     discarded. The expander reports both with a location (E344, E345). The
+     same two checks are in `rust/crates/ir/src/validate.rs`; nothing but
+     review keeps the two copies in agreement. *)
   List.iter (fun (comp, spec) ->
     let real = SS.mem comp real_comps in
     (match spec with
@@ -451,17 +453,17 @@ let validate (m : model) : (unit, error list) result =
   (* Initial-condition dependency cycle. An init entry may read another
      compartment's initial value, so the entries are evaluated in topological
      order; `A = B + 1` beside `B = A - 1` has no order to evaluate in and no
-     value to report. Rejecting it here is what lets both the runtime and the
-     IC-gradient inlining assume a DAG. *)
+     value to report. The IC-gradient inlining ({!Init_order}) assumes the
+     entries form a DAG and fails if they do not; the Rust validator makes the
+     same check for the runtime. *)
   (match Init_order.topo m.initial_conditions ~bindings:m.bindings with
    | Ok _ -> ()
    | Error cyc -> errors := InitDependencyCycle cyc :: !errors);
 
-  (* Intervention/event action targets. A dangling target is a silent
-     no-op at best. The expander enforces this at the frontend (E265); this is
-     the contract-boundary net, and it mirrors the Rust validator
-     (`rust/crates/ir/src/validate.rs`, `check_target`) so the two sides agree
-     by construction rather than by comment. *)
+  (* Intervention and event action targets. The expander reports an unknown
+     target with a location (E265). The same check is `check_target` in
+     `rust/crates/ir/src/validate.rs`; nothing but review keeps the two copies
+     in agreement. *)
   List.iter (fun (iv : intervention) ->
     let site = InIntervention iv.name in
     let check_target c =
