@@ -315,11 +315,20 @@ fn generalized_pareto_quantile(p: f64, sigma: f64, k: f64) -> f64 {
     }
 }
 
-/// Normalises log weights to weights that sum to 1, as loo's
-/// `weights(…, log = FALSE)` does: exp(lw − log Σ exp(lw)).
+/// Normalises log weights to weights that sum to 1: exp(lw) / Σ exp(lw),
+/// the quantity loo's `weights(…, log = FALSE)` returns.
+///
+/// loo computes it as exp(lw − log Σ exp(lw)), whose subtraction rounds
+/// to the precision of the log weights' magnitude: at log weights near 800
+/// it moves every weight by about 1e-14 of itself, so equal log weights do
+/// not give exactly 1/S. Here the largest log weight is subtracted first and
+/// the exponentials are divided by their sum, so equal log weights give
+/// exactly 1/S and the result differs from loo's only by that rounding.
 pub fn normalised_weights(log_weights: &[f64]) -> Vec<f64> {
-    let log_norm = numerics::log_sum_exp(log_weights);
-    log_weights.iter().map(|lw| (lw - log_norm).exp()).collect()
+    let max = log_weights.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    let scaled: Vec<f64> = log_weights.iter().map(|lw| (lw - max).exp()).collect();
+    let total: f64 = scaled.iter().sum();
+    scaled.iter().map(|x| x / total).collect()
 }
 
 /// The effective sample size for estimating the mean of a quantity from
@@ -524,6 +533,17 @@ mod tests {
             (0..4).map(|c| (0..3).map(|i| (c * 3 + i) as f64 * 0.37 + 1.0).collect()).collect();
         let refs: Vec<&[f64]> = chains.iter().map(Vec::as_slice).collect();
         assert_eq!(ess_mean(&refs), None);
+    }
+
+    /// Equal log weights normalise to exactly 1/S, whatever their magnitude.
+    #[test]
+    fn equal_log_weights_normalise_to_exactly_one_over_s() {
+        for n in [1, 3, 10, 25, 1000] {
+            for value in [0.0, -7.5, 812.25, -1.0e4, 3.0e5] {
+                let w = normalised_weights(&vec![value; n]);
+                assert!(w.iter().all(|x| *x == 1.0 / n as f64), "n = {n}, {value}: {:?}", &w[..1]);
+            }
+        }
     }
 
     #[test]
