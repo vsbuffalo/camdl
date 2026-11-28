@@ -838,6 +838,19 @@ reweighting-oracle-data: build-ocaml build-rust
 	  status=$$?; rm -rf $$tmp; exit $$status
 reweighting-oracle:
 	$(RW_PY) $(RW_DIR)/gen/oracle.py
+# The scan of 192 data sets the committed one was chosen from, and the exact
+# answers for those of them with at least 3 training and 5 conditioning
+# cases (about 1 minute).
+.PHONY: reweighting-oracle-scan-data reweighting-oracle-datasets
+reweighting-oracle-scan-data: build-ocaml build-rust
+	@tmp=$$(mktemp -d) && \
+	  $(RW_ENV) $(CAMDL) simulate $(RW_DIR)/models/sir20.camdl \
+	    --params $(RW_DIR)/params/fixed.toml --params $(RW_DIR)/params/truth.toml \
+	    --seeds 1:192 --store $$tmp/store --obs-only-dir $$tmp/obs --progress none && \
+	  $(RW_PY) $(RW_DIR)/gen/oracle.py --scan-data-from $$tmp/obs/cases.tsv; \
+	  status=$$?; rm -rf $$tmp; exit $$status
+reweighting-oracle-datasets:
+	$(RW_PY) $(RW_DIR)/gen/oracle.py --datasets
 check-reweighting-oracle: build-ocaml build-rust
 	$(RW_ENV) $(RW_PY) $(RW_DIR)/gen/check.py
 

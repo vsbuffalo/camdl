@@ -420,6 +420,107 @@ def scan(path: Path, fx: Fixed) -> None:
         print(f"{seed}\t{sum(y[:TRAINING_WEEKS])}\t{sum(y[TRAINING_WEEKS:])}\t{kish12:.3f}\t{mean_kl:.5f}\t{','.join(map(str, y))}", flush=True)
 
 
+#: A scanned data set is used by the measurement across data sets when its
+#: training weeks report at least this many cases in total...
+USABLE_MIN_TRAINING_CASES = 3
+#: ...and its conditioning weeks at least this many.
+USABLE_MIN_CONDITIONING_CASES = 5
+
+SCAN_DATA = ROOT / "data" / "scan_cases.tsv"
+
+
+def read_scan(path: Path = SCAN_DATA) -> dict[int, list[int]]:
+    """The weekly reports of every seed of data/scan_cases.tsv, by seed."""
+    with path.open() as f:
+        rows = list(csv.DictReader((ln for ln in f if not ln.startswith("#")), delimiter="\t"))
+    by_seed: dict[int, list[tuple[int, int]]] = {}
+    for r in rows:
+        by_seed.setdefault(int(r["seed"]), []).append((int(r["time"]), int(r["cases"])))
+    out = {}
+    for seed, tc in sorted(by_seed.items()):
+        times = [t for t, _ in sorted(tc)]
+        if times != [STEPS_PER_WEEK * w for w in range(1, WEEKS + 1)]:
+            raise ValueError(f"{path}: seed {seed}: expected times 7, 14, ..., 84, found {times}")
+        out[seed] = [c for _, c in sorted(tc)]
+    return out
+
+
+def is_usable(y: list[int]) -> bool:
+    return sum(y[:TRAINING_WEEKS]) >= USABLE_MIN_TRAINING_CASES and sum(y[TRAINING_WEEKS:]) >= USABLE_MIN_CONDITIONING_CASES
+
+
+def usable_seeds(scan: dict[int, list[int]]) -> list[int]:
+    return [s for s, y in scan.items() if is_usable(y)]
+
+
+def write_scan_data(src: Path, dst: Path = SCAN_DATA) -> None:
+    """Write the `seed`, `time` and `cases` columns of a multi-seed
+    `camdl simulate --seeds 1:192 --obs-only-dir` cases.tsv as
+    data/scan_cases.tsv."""
+    with src.open() as f:
+        rows = list(csv.DictReader(f, delimiter="\t"))
+    rows.sort(key=lambda r: (int(r["seed"]), float(r["time"])))
+    seeds = sorted({int(r["seed"]) for r in rows})
+    header = [
+        f"# The weekly reports of {len(seeds)} data sets simulated at params/truth.toml, seeds {seeds[0]}..{seeds[-1]}.",
+        "# Written by gen/oracle.py --scan-data-from from `camdl simulate --seeds`; weeks 1-6 train, 7-12 condition.",
+        "# Regenerate: make reweighting-oracle-scan-data (from the repository root).",
+    ]
+    body = "".join(f"{int(r['seed'])}\t{int(float(r['time']))}\t{int(r['cases'])}\n" for r in rows)
+    dst.write_text("\n".join(header) + "\nseed\ttime\tcases\n" + body)
+
+
+def write_datasets(fx: Fixed, out: Path) -> None:
+    """The exact answers for every usable data set of data/scan_cases.tsv,
+    in long format with a `seed` column, and the scan's summary."""
+    scan = read_scan()
+    usable = usable_seeds(scan)
+    summary, info_rows, pred_rows = [], [], []
+    for seed, y in scan.items():
+        tr, co = sum(y[:TRAINING_WEEKS]), sum(y[TRAINING_WEEKS:])
+        if seed not in usable:
+            summary.append([seed, tr, co, "false", "NA", "NA", "NA", ",".join(map(str, y))])
+            continue
+        o = compute(fx, y)
+        info = informativeness_rows(o)
+        info_rows.extend([seed, *r] for r in info)
+        p_train = o.posterior(TRAINING_WEEKS)
+        for w in range(TRAINING_WEEKS + 1, WEEKS + 1):
+            upd = o.mixture(o.posterior(w - 1), w)
+            frz = o.mixture(p_train, w)
+            pred_rows.extend([seed, w, w - 1 - TRAINING_WEEKS, yy, upd[yy], frz[yy]] for yy in range(fx.n0 + 1))
+        kish12 = kish_fraction(o.posterior(WEEKS), p_train)
+        mean_kl_all = float(np.mean([r[6] for r in info]))
+        mean_kl_after_first = float(np.mean([r[6] for r in info[1:]]))
+        summary.append([seed, tr, co, "true", kish12, mean_kl_all, mean_kl_after_first, ",".join(map(str, y))])
+
+    def prov(what: str) -> list[str]:
+        p = provenance(what, fx)
+        p[1] = "Written by gen/oracle.py --datasets from data/scan_cases.tsv and params/fixed.toml; exact, not estimated."
+        p[-1] = "Regenerate: make reweighting-oracle-datasets (from the repository root)."
+        return p
+
+    rule = f"Usable: at least {USABLE_MIN_TRAINING_CASES} cases in weeks 1-6 and at least {USABLE_MIN_CONDITIONING_CASES} in weeks 7-12; {len(usable)} of {len(scan)} seeds."
+    write_tsv(
+        out / "datasets_summary.tsv",
+        [*prov("Every scanned data set: its case counts, whether it is usable, and how far its conditioning weeks move the prediction."), rule],
+        ["seed", "training_cases", "conditioning_cases", "usable", "kish_fraction_week12", "mean_kl_updated_frozen", "mean_kl_updated_frozen_after_first", "cases"],
+        summary,
+    )
+    write_tsv(
+        out / "datasets_informativeness.tsv",
+        [*prov("How far the conditioning weeks move the posterior of beta at each origin, for each usable data set."), rule],
+        ["seed", "week", "conditioning_weeks", "posterior_mean", "posterior_sd", "training_mean", "kish_fraction", "kl_updated_frozen", "cases", "log_score_updated", "log_score_frozen"],
+        info_rows,
+    )
+    write_tsv(
+        out / "datasets_updated_predictive.tsv",
+        [*prov("Exact updated predictive P*_week and the frozen predictive at each origin, for each usable data set."), rule],
+        ["seed", "week", "conditioning_weeks", "cases", "updated", "frozen"],
+        pred_rows,
+    )
+
+
 def write_data(src: Path, dst: Path = ROOT / "data" / "cases.tsv") -> None:
     """Write the `time` and `cases` columns of a single-seed
     `camdl simulate --obs-only-dir` cases.tsv as the data file."""
@@ -435,6 +536,8 @@ def main(argv: list[str]) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n")[0])
     ap.add_argument("--scan", type=Path, help="a multi-seed cases.tsv to summarise instead of writing ref/")
     ap.add_argument("--data-from", type=Path, help="a single-seed cases.tsv to write as data/cases.tsv instead of writing ref/")
+    ap.add_argument("--scan-data-from", type=Path, help="a multi-seed cases.tsv to write as data/scan_cases.tsv instead of writing ref/")
+    ap.add_argument("--datasets", action="store_true", help="write ref/datasets_*.tsv for the usable data sets of data/scan_cases.tsv instead of ref/")
     args = ap.parse_args(argv)
     fx = read_fixed()
     if args.scan:
@@ -442,6 +545,12 @@ def main(argv: list[str]) -> int:
         return 0
     if args.data_from:
         write_data(args.data_from)
+        return 0
+    if args.scan_data_from:
+        write_scan_data(args.scan_data_from)
+        return 0
+    if args.datasets:
+        write_datasets(fx, ROOT / "ref")
         return 0
     write_all(compute(fx, read_cases()), ROOT / "ref")
     return 0
