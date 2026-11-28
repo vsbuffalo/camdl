@@ -192,7 +192,7 @@ fn rows_past_the_training_prefix_are_held_out_and_the_manifest_names_both_sets()
     assert_eq!(at("role"), at("treatment") + 1, "{h:?}");
 
     let m = read_json(&out.join("predictive.json"));
-    assert_eq!(m["schema"], "camdl.predictive/v8");
+    assert_eq!(m["schema"], "camdl.predictive/v9");
     for s in m["streams"].as_array().unwrap() {
         let coords: Vec<&str> = s["coordinates"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
         assert_eq!(&coords[coords.len() - 4..], ["condition", "treatment", "role", "quantity"], "{s}");

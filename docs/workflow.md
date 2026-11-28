@@ -446,10 +446,11 @@ the run directory:
   [Which R̂, and which ESS](#which-r-and-which-ess)); `fit_ess_min` is left empty
   when any assessed parameter has no pooled ESS, rather than minimizing over the
   ones that do. The sibling `predictive.json` tags this contract
-  `camdl.predictive/v8`. Earlier tags are not join-compatible with it and **must
-  not be joined without keying on the tag**: `/v7` named the `condition` column
-  `mode` (`free_forward`, `one_step`) and had no `origin` or `lead`, `/v6` had
-  an always-empty `periods_ahead` column after `mode`, `/v5` named the
+  `camdl.predictive/v9`. Earlier tags are not join-compatible with it and **must
+  not be joined without keying on the tag**: `/v8` listed a `failed` key of
+  streams that could not be produced, `/v7` named the `condition` column `mode`
+  (`free_forward`, `one_step`) and had no `origin` or `lead`, `/v6` had an
+  always-empty `periods_ahead` column after `mode`, `/v5` named the
   `periods_ahead` column `horizon` and called the manifest's `training_rows`
   `parameter_set` and its `conditioning_rows` `state_sets`, `/v4` held the mode
   in a column named `horizon` and had no `quantity` column, `/v3` had no `role`

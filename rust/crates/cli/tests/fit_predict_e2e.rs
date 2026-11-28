@@ -408,7 +408,7 @@ thin = 1
     // one store hold different quantities. v3 renames them `fit_rhat_max` /
     // `fit_ess_min` and adds the per-row channels (gh#794). v4 adds the `role`
     // coordinate and the two information sets (gh#1079).
-    assert_eq!(pjson["schema"], "camdl.predictive/v8", "predictive manifest schema tag");
+    assert_eq!(pjson["schema"], "camdl.predictive/v9", "predictive manifest schema tag");
     let streams = pjson["streams"].as_array().expect("streams array");
     let wc = streams
         .iter()

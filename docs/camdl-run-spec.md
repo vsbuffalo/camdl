@@ -1212,7 +1212,7 @@ tidy keys. A hole — a scheduled but unobserved cell — renders as an empty
 per stratum, using `index_dims` from the `fit.meta.json` schema and no
 run-store, DSL, or likelihood knowledge.
 
-`predictive.json` (schema tag `camdl.predictive/v8`) records the `run_id` whose
+`predictive.json` (schema tag `camdl.predictive/v9`) records the `run_id` whose
 draws it replays and declares, per stream, which columns are join coordinates
 versus band versus per-cell diagnostics, the `value_kind`, and the band's
 quantile levels; it also carries a `chain_selection` block when
@@ -1220,9 +1220,9 @@ quantile levels; it also carries a `chain_selection` block when
 never mistakable for a full-cloud one. The block is `excluded`, `kept`,
 `n_total` and `summary`, a sentence naming the chains left out and the bias
 toward the retained chains' mode; `forecast.json` carries the same block, from
-the same function. Its `produced`, `skipped` and `failed` lists name the model's
-observation streams (by leaf name) this artifact holds, leaves out and could not
-produce; they follow the stream contract below.
+the same function. Its `produced` and `skipped` lists name the model's
+observation streams (by leaf name) this artifact holds and leaves out; they
+follow the stream contract below.
 
 **The tag is load-bearing, and a stored artifact must be read under its own.**
 The versions do not carry the same numbers under the same column names:
@@ -1247,13 +1247,13 @@ in the column name itself. `observed.json` (`camdl.observed/v1`) is its sibling
 for the observed series.
 
 **`report.json` says what the run computed and what refused.** Schema tag
-`camdl.predict-report/v3`, written on every `camdl predict`, with a `failures`
+`camdl.predict-report/v4`, written on every `camdl predict`, with a `failures`
 list that is empty when nothing refused and a `skipped` list that is empty when
 every declared stream was covered:
 
 ```json
 {
-  "schema": "camdl.predict-report/v3",
+  "schema": "camdl.predict-report/v4",
   "failures": [
     {
       "kind": "evaluation_failed",
@@ -1285,22 +1285,22 @@ follows:
 | an eligible stream fails while it is produced                     | 1    |
 
 The manifest — `predictive.json` for the free-forward and one-step modes,
-`forecast.json` (`camdl.forecast/v8`) for a forecast — lists `produced` (leaf
-names), `skipped` (`{"stream", "reason"}`) and `failed`
-(`{"stream", "reason"}`), so a consumer reads completeness off the artifact
-rather than the exit status. A forecast also skips an eligible stream none of
-whose periods ends within the reach, with the reason `no_target_within_horizon`;
-when `--stream` named it, the request is refused and nothing is written. A
-stream a forecast refuses (no declared rhythm, a design column with no value, a
-target that begins between observation boundaries, or any other reason) is
-skipped with the reason `{"forecast_refused": {"refusal": "<message>"}}` and a
-warning on stderr, and does not change the exit status; its rows still condition
-the filter. A refused stream named by `--stream`, or given a design file by
-`--design`, refuses the request with the refusal's message, exit 1, and nothing
-is written; `--design
-SOURCE=FILE` gives the file to every block of the source,
-and each of them counts as asked for. A forecast with no stream left to forecast
-is an error naming each refusal.
+`forecast.json` (`camdl.forecast/v9`) for a forecast — lists `produced` (leaf
+names) and `skipped` (`{"stream", "reason"}`), so a consumer reads completeness
+off the artifact rather than the exit status. A stream asked for that cannot be
+produced refuses the request, so no written artifact lists one. A forecast also
+skips an eligible stream none of whose periods ends within the reach, with the
+reason `no_target_within_horizon`; when `--stream` named it, the request is
+refused and nothing is written. A stream a forecast refuses (no declared rhythm,
+a design column with no value, a target that begins between observation
+boundaries, or any other reason) is skipped with the reason
+`{"forecast_refused": {"refusal": "<message>"}}` and a warning on stderr, and
+does not change the exit status; its rows still condition the filter. A refused
+stream named by `--stream`, or given a design file by `--design`, refuses the
+request with the refusal's message, exit 1, and nothing is written. A design
+file given for a source goes to every block of that source, and each of them
+counts as asked for. A forecast with no stream left to forecast is an error
+naming each refusal.
 
 A forecast's tables are:
 
@@ -1440,10 +1440,6 @@ each at the site it refused:
   written, and the run exits 1. An entry that refused in one design cell is
   dropped from all of them, since the cells share one file and a partial file
   reads as a table over every cell.
-- `evaluation_failed`, at `{"stream": "<leaf>"}` (free-forward and one-step) or
-  `{"forecast_stream": "<leaf>"}` (forecast) — one stream could not be produced:
-  `--stream` named it and the fit bound it no data, or the forecast refused it.
-  Every other stream is written, and the run exits 1.
 
 `simulate` renders the same quantity tables but has no report to write into, so
 a non-finite quantity is an error there, named, with nothing written.

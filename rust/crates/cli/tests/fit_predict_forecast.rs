@@ -125,7 +125,7 @@ fn a_forecast_starts_at_the_training_extent_and_counts_each_streams_own_periods(
 
     let manifest: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(fdir.join("forecast.json")).unwrap()).unwrap();
-    assert_eq!(manifest["schema"], "camdl.forecast/v8");
+    assert_eq!(manifest["schema"], "camdl.forecast/v9");
     let fit_run = fit_store_support::the_run(&dir.join("results"));
     let identity = fit_store_support::json(&fit_run.join("identity.json"));
     // The engine stamp is spelled as the run's `identity.json` spells it: the
@@ -888,7 +888,7 @@ fn a_design_reading_stream_needs_a_design_and_a_prospective_one_is_its_own_addre
     // a warning and recorded as skipped; the other streams are forecast.
     assert_eq!(out.status.code(), Some(0), "predict: {}", stderr(&out));
     let m = read_json(&forecast_dirs(dir)[0].join("forecast.json"));
-    assert_eq!(m["failed"], serde_json::json!([]));
+    assert!(m.get("failed").is_none(), "the manifest lists no failed streams: {m}");
     let skipped = m["skipped"].to_string();
     assert!(skipped.contains("survey") && skipped.contains("forecast_refused"), "{skipped}");
     assert!(stderr(&out).contains("warning: predict: stream `survey` is left out of the forecast")

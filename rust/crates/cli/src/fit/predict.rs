@@ -3131,7 +3131,7 @@ fn run_predict(
     // The forecast request: the fixed-origin forecast and nothing else.
     if let Some(reach) = forecast_reach {
         let crate::fit::forecast_output::ForecastRun {
-            out_dir, mut written, failures, skipped, options: forecast_options, scored,
+            out_dir, mut written, skipped, options: forecast_options, scored,
         } = crate::fit::forecast_output::run_forecast(
             out,
             crate::fit::forecast_output::ForecastJob {
@@ -3166,11 +3166,11 @@ fn run_predict(
             // D86: the directory is keyed by the chain selection; the name
             // carries none.
             "report",
-            &failures,
+            &[],
             &skipped,
         )?);
         return Ok(Outcome::Computed(PredictOutcome {
-            written, failures, skipped,
+            written, failures: Vec::new(), skipped,
             stored: ToStore { source: source.clone(), dir: scratch, options: forecast_options, design: args.flags.design.clone() },
             scored: crate::fit::scoring::Scored { plug_in: treatment_kind == TreatmentKind::PlugIn, ..scored },
         }));
@@ -4298,15 +4298,14 @@ fn run_predict(
                 "read": false, "sources": &training_rows.holdout_sources,
             })),
             "streams": predictive_manifest_entries,
-            // D76: which declared streams (leaves) this artifact holds, which it
-            // left out and why, and which failed, so a reader need not infer
+            // D76: which declared streams (leaves) this artifact holds and
+            // which it left out and why, so a reader need not infer
             // completeness from the exit status.
             "produced": model.observations.iter()
                 .filter(|o| streams_in.includes(&o.name) && sources.contains(&o.source))
                 .map(|o| o.name.as_str())
                 .collect::<Vec<_>>(),
             "skipped": &streams_in.skipped,
-            "failed": crate::fit::failures::failed_streams(&failures),
         });
         // Provenance: a chain-subset predictive records the selection alongside
         // the streams, so a chain-subset artifact is never mistakable for a
@@ -4849,7 +4848,7 @@ fn band_row(
 pub(crate) const DEFAULT_PREDICT_DRAWS: usize = 200;
 
 /// The `schema` tag of `predictive.json`.
-pub(crate) const PREDICTIVE_SCHEMA: &str = "camdl.predictive/v8";
+pub(crate) const PREDICTIVE_SCHEMA: &str = "camdl.predictive/v9";
 
 /// Every input that changes what `camdl predict` writes, beyond the run it
 /// reads, resolved to the values the predict used. Together with the run and

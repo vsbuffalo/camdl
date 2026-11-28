@@ -291,9 +291,9 @@ stream that would produce nothing — no bound data, a forecast that refuses it,
 or no period within a forecast's reach — refuses the whole request, naming the
 stream and why, and nothing is written (exit status 1). The manifest
 (`predictive.json`, or `forecast.json` for a forecast) lists the streams
-`produced`, `skipped` (each with its reason) and `failed`, so a reader can tell
-what the artifact covers without the exit status. Every mode draws with the
-binomial sampler the fit ran (`btpe` or `btrs`, read from the fit run's
+`produced` and `skipped` (each with its reason), so a reader can tell what the
+artifact covers without the exit status. Every mode draws with the binomial
+sampler the fit ran (`btpe` or `btrs`, read from the fit run's
 `run_inputs.json`) and records it as `binomial` in the manifest.
 
 `camdl predict @label --model FILE` reports the run through the model file

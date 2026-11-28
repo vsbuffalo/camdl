@@ -148,10 +148,10 @@ fn d76_row1_every_eligible_stream_is_forecast_and_the_exit_status_is_0() {
     let out = forecast(tmp.path(), &[]);
     assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
     let m = json(&predict_dir(tmp.path(), "forecast.json").join("forecast.json"));
-    assert_eq!(m["schema"], "camdl.forecast/v8");
+    assert_eq!(m["schema"], "camdl.forecast/v9");
     assert_eq!(names(&m["produced"]), ["daily_cases", "weekly_cases"]);
     assert_eq!(m["skipped"], serde_json::json!([]));
-    assert_eq!(m["failed"], serde_json::json!([]));
+    assert!(m.get("failed").is_none(), "the manifest lists no failed streams: {m}");
 }
 
 /// Row 2: the weekly stream has no bound data and nobody asked for it. It is
@@ -170,7 +170,7 @@ fn d76_row2_an_unbound_stream_not_asked_for_is_skipped_and_the_exit_status_is_0(
     let m = json(&fdir.join("forecast.json"));
     assert_eq!(names(&m["produced"]), ["daily_cases"]);
     assert_eq!(m["skipped"], serde_json::json!([{ "stream": "weekly_cases", "reason": "no_bound_data" }]));
-    assert_eq!(m["failed"], serde_json::json!([]));
+    assert!(m.get("failed").is_none(), "the manifest lists no failed streams: {m}");
     let report = json(&fdir.join("report.json"));
     assert_eq!(report["failures"], serde_json::json!([]), "a skipped stream is not a failure");
     assert_eq!(report["skipped"], m["skipped"]);
@@ -274,7 +274,7 @@ fn d76_row6_an_eligible_stream_refused_a_forecast_is_left_out_with_a_warning() {
     assert!(!fdir.join("forecast/weekly_cases.tsv").exists());
     let m = json(&fdir.join("forecast.json"));
     assert_eq!(names(&m["produced"]), ["daily_cases"]);
-    assert_eq!(m["failed"], serde_json::json!([]));
+    assert!(m.get("failed").is_none(), "the manifest lists no failed streams: {m}");
     assert_eq!(names(&m["skipped"]), ["weekly_cases"]);
     let refusal = m["skipped"][0]["reason"]["forecast_refused"]["refusal"].as_str()
         .unwrap_or_else(|| panic!("no refusal recorded: {}", m["skipped"]));
@@ -328,7 +328,7 @@ fn d76_row1_the_default_mode_produces_every_eligible_stream_and_exits_0() {
     let m = json(&predict_dir(tmp.path(), "predictive.json").join("predictive.json"));
     assert_eq!(names(&m["produced"]), ["daily_cases", "weekly_cases"]);
     assert_eq!(m["skipped"], serde_json::json!([]));
-    assert_eq!(m["failed"], serde_json::json!([]));
+    assert!(m.get("failed").is_none(), "the manifest lists no failed streams: {m}");
 }
 
 /// Row 2 under `--condition none`: the unbound weekly stream is skipped by
@@ -344,7 +344,7 @@ fn d76_row2_free_forward_names_the_unbound_stream_it_skips_and_exits_0() {
     let m = json(&pdir.join("predictive.json"));
     assert_eq!(names(&m["produced"]), ["daily_cases"]);
     assert_eq!(m["skipped"], serde_json::json!([{ "stream": "weekly_cases", "reason": "no_bound_data" }]));
-    assert_eq!(m["failed"], serde_json::json!([]));
+    assert!(m.get("failed").is_none(), "the manifest lists no failed streams: {m}");
     assert_eq!(json(&pdir.join("report.json"))["skipped"], m["skipped"]);
 }
 

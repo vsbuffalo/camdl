@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::fit::failures::{DeterministicFailure, SkipReason, SkippedStream};
+use crate::fit::failures::{SkipReason, SkippedStream};
 use crate::fit::forecast_arms::{build_arms, ArmInputs, ArmLabel, Difference};
 use crate::fit::predict_streams::StreamSelection;
 use crate::fit::forecast_driver::{extend_run, fixed_origin_forecast, DriverConfig, Forecast, HeldOutValues};
@@ -54,7 +54,7 @@ impl DrawRef {
 }
 
 /// The `schema` tag of `forecast.json`.
-pub(crate) const FORECAST_SCHEMA: &str = "camdl.forecast/v8";
+pub(crate) const FORECAST_SCHEMA: &str = "camdl.forecast/v9";
 
 /// The file [`write_manifest`] writes in a forecast's directory.
 pub(crate) const FORECAST_MANIFEST: &str = "forecast.json";
@@ -280,12 +280,12 @@ pub(crate) struct ForecastJob<'a> {
 }
 
 /// What [`run_forecast`] computed: the directory and the files written, the
-/// streams that failed and were skipped, the options the forecast is keyed
-/// by, and, when outcomes were bound, the scored targets.
+/// streams that were skipped, the options the forecast is keyed by, and, when
+/// outcomes were bound, the scored targets. A forecast that fails anywhere
+/// is an error, so a computed one has no deterministic failure to record.
 pub(crate) struct ForecastRun {
     pub out_dir: PathBuf,
     pub written: Vec<PathBuf>,
-    pub failures: Vec<DeterministicFailure>,
     pub skipped: Vec<SkippedStream>,
     pub options: crate::fit::predict::PredictOptions,
     pub scored: crate::fit::scoring::Scored,
@@ -563,7 +563,6 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
     }
     // Every stream that produces nothing was settled above
     // (`streams_left_out`): skipped here, or the request was refused.
-    let failures: Vec<DeterministicFailure> = Vec::new();
     let mut skipped: Vec<SkippedStream> = selection.skipped.clone();
     skipped.extend(left_out);
 
@@ -661,7 +660,7 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
 
     let mut written = write_tables(&forecasts, model, job.schema, &out_dir, &draw_refs)?;
     written.push(write_manifest(&forecasts, &job, ManifestInputs {
-        record: &record, skipped: &skipped, failures: &failures,
+        record: &record, skipped: &skipped,
         draw_refs: &draw_refs, design_files: &design_digests, out_dir: &out_dir, address_key: &address_key,
         options: &options, covariates: &covariates,
     })?);
@@ -680,7 +679,7 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
         }
         None => crate::fit::scoring::Scored::default(),
     };
-    Ok(ForecastRun { out_dir, written, failures, skipped, options, scored })
+    Ok(ForecastRun { out_dir, written, skipped, options, scored })
 }
 
 /// How the user asked for a stream explicitly. A stream asked for that
@@ -1081,7 +1080,6 @@ fn write_contrasts(
 struct ManifestInputs<'a> {
     record: &'a crate::run_meta::TrainingPartitionRecord,
     skipped: &'a [SkippedStream],
-    failures: &'a [DeterministicFailure],
     draw_refs: &'a [DrawRef],
     /// The `--design` files, by content digest.
     design_files: &'a [DesignFile],
@@ -1097,7 +1095,7 @@ struct ManifestInputs<'a> {
 /// `forecast.json`: what the forecast predicted and what conditioned it.
 fn write_manifest(arms: &[ArmForecast], job: &ForecastJob, m: ManifestInputs) -> Result<PathBuf, String> {
     let ManifestInputs {
-        record, skipped, failures, draw_refs, design_files, out_dir, address_key, options,
+        record, skipped, draw_refs, design_files, out_dir, address_key, options,
         covariates,
     } = m;
     let fc = &arms[0].fc;
@@ -1157,14 +1155,13 @@ fn write_manifest(arms: &[ArmForecast], job: &ForecastJob, m: ManifestInputs) ->
             .map(|(s, src)| serde_json::json!({ "stream": s, "source": src.describe() }))
             .collect::<Vec<_>>(),
         // D76: every stream this forecast covers is in exactly one of these (all
-        // the declared streams, or those --stream names), so a reader
-        // need not infer completeness from the exit status. `produced` holds
-        // the streams with targets, `skipped` the ones left out without
-        // failing the forecast (each with its reason), `failed` the ones that
-        // make its exit status 1.
+        // the declared streams, or those --stream names), so a reader need
+        // not infer completeness from the exit status. `produced` holds the
+        // streams with targets, `skipped` the ones left out (each with its
+        // reason). A stream asked for that produces nothing refuses the
+        // request, so no forecast lists it.
         "produced": fc.plan.sources().iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(),
         "skipped": skipped,
-        "failed": crate::fit::failures::failed_streams(failures),
         "n_draws": fc.n_draws,
         // The posterior draws run, in the order of `forecast-samples.tsv`:
         // each one's row of draws.tsv and its (chain, draw) key there.
