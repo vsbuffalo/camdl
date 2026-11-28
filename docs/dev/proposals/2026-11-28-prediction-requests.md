@@ -295,12 +295,30 @@ history through the conditioning rows. This happens in today's forecast. This
 proposal refuses it: a target whose start lies before the origin must start at
 an observation boundary or at `t_start`, and is refused otherwise, naming the
 target and the boundaries on either side. The refusal adds no stepping rule; it
-can refuse a forecast that runs today, for a stream that stopped reporting while
-another continued (inferred to be rare; the implementation counts the fixtures
-it refuses). Stops after the origin, at target starts and ends, shift the
-substeps of the simulation after the origin, so forecasts of different reach can
-differ slightly on targets they share; that is today's behaviour and is
-unchanged (inferred).
+can refuse a stream a forecast that runs today, when the stream stopped
+reporting while another continued (one case among the repository's tests).
+
+The rule does not depend on the step grid. A stop between boundaries shifts the
+later substeps only when it falls off the grid; at a grid time the likelihood
+increments are the same with and without it (measured on a daily-step fixture).
+The rule refuses both, so that whether a target is admitted does not depend on
+`dt` or on where an earlier off-grid stop moved the grid; a grid-dependent rule
+waits for a general treatment of off-grid times. The refusal's message does not
+offer `NA` rows as a neutral remedy: giving the stream rows up to the origin
+adds observation boundaries, which are filter stops, and can change the stepping
+of the run and so its results.
+
+**What a stream-level refusal does** (d_kbvqs5eq6o). This refusal is one of the
+refusals of a single stream, with a stream that declares no rhythm and a stream
+whose schedule conflicts with its rows, and all of them follow one policy. When
+the forecast is of every applicable stream, a refused stream is left out, with a
+warning, and the refusal is recorded in `report.json`; its training rows still
+condition the filter. When the stream was named with `--stream`, the request is
+refused. When no stream can be forecast, the forecast is refused.
+
+Stops after the origin, at target starts and ends, shift the substeps of the
+simulation after the origin, so forecasts of different reach can differ slightly
+on targets they share; that is today's behaviour and is unchanged (inferred).
 
 ### Parameter treatment
 
