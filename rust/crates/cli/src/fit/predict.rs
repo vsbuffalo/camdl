@@ -6574,6 +6574,7 @@ mod tests {
                 per_stream_held_out_log_liks: Vec::new(),
                 per_stream_log_liks: vec![vec![vec![-5.0, -5.0]], vec![vec![-5.0, -5.0]]],
                 per_stream_samples: vec![per_time(base), per_time(base)],
+                dead: vec![vec![false; 2]; 2],
             }),
             collapse: None,
         }

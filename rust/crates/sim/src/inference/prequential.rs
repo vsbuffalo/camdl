@@ -229,6 +229,7 @@ mod tests {
             log_liks: vec![vec![-2.0, -2.0]; 3],
             stream_names: vec!["a".into(), "b".into()],
             per_stream_held_out_log_liks: Vec::new(),
+            dead: vec![vec![false; 2]; 3],
             per_stream_log_liks: vec![vec![vec![-1.0, -1.0], vec![-1.0, -1.0]]; 3],
             per_stream_samples: vec![
                 vec![vec![10.0, 12.0], vec![3.0, 3.0]]; 3
@@ -268,6 +269,7 @@ mod tests {
             log_liks: vec![vec![-1.0, f64::NEG_INFINITY, f64::NEG_INFINITY]],
             stream_names: vec!["a".into()],
             per_stream_held_out_log_liks: Vec::new(),
+            dead: vec![vec![false, true, false]],
             per_stream_log_liks: vec![vec![vec![-1.0, -0.5, f64::NEG_INFINITY]]],
             per_stream_samples: vec![vec![vec![3.0, 100.0, 4.0]]],
         };
@@ -304,6 +306,7 @@ mod tests {
             log_liks: vec![vec![-2.0, -2.0]; 2],
             stream_names: vec!["inc".into(), "prev".into()],
             per_stream_held_out_log_liks: Vec::new(),
+            dead: vec![vec![false; 2]; 2],
             per_stream_log_liks: vec![vec![vec![-1.0, -1.0], vec![-1.0, -1.0]]; 2],
             per_stream_samples: vec![vec![vec![10.0, 12.0], vec![3.0, 3.0]]; 2],
         };
@@ -423,6 +426,7 @@ mod tests {
             log_liks: vec![vec![-1.0; 4]],
             stream_names: vec!["s0".to_string()],
             per_stream_held_out_log_liks: Vec::new(),
+            dead: vec![vec![false; 4]],
             per_stream_log_liks: vec![vec![vec![-1.0; 4]]],
             per_stream_samples: vec![vec![vec![1.0, 2.0, 2.0, 3.0]]],
         };
@@ -458,6 +462,7 @@ mod tests {
             log_liks: vec![vec![-1.0; 4]; 3],
             stream_names: vec!["a".to_string(), "b".to_string()],
             per_stream_held_out_log_liks: Vec::new(),
+            dead: vec![vec![false; 4]; 3],
             per_stream_log_liks: vec![vec![vec![-1.0; 4]; 2]; 3],
             per_stream_samples: vec![
                 vec![vec![1.0, 2.0, 2.0, 3.0], vec![0.0, 4.0, 4.0, 8.0]],
@@ -540,6 +545,7 @@ mod tests {
             // the joint ones (one stream ⇒ joint = the stream).
             stream_names: vec!["s0".to_string()],
             per_stream_held_out_log_liks: Vec::new(),
+            dead: vec![vec![false; 4]; 2],
             per_stream_log_liks: vec![
                 vec![vec![-1.0, -2.0, -0.5, -3.0]],
                 vec![vec![-0.1, -0.2, -0.3, -0.4]],
@@ -594,6 +600,7 @@ mod tests {
             log_liks: vec![vec![-1.0; 4]; 2],
             stream_names: vec!["s0".to_string()],
             per_stream_held_out_log_liks: Vec::new(),
+            dead: vec![vec![false; 4]; 2],
             per_stream_log_liks: vec![vec![vec![-1.0; 4]]; 2],
             per_stream_samples: vec![vec![vec![0.5, 1.0, 1.5, 2.0]]; 2],
         };
@@ -627,6 +634,7 @@ mod tests {
             log_liks: vec![vec![-1.0; 4]; 2],
             stream_names: vec!["s0".to_string()],
             per_stream_held_out_log_liks: Vec::new(),
+            dead: vec![vec![false; 4]; 2],
             per_stream_log_liks: vec![vec![vec![-1.0; 4]]; 2],
             per_stream_samples: vec![vec![vec![0.5, 1.0, 1.5, 2.0]]; 2],
         };
@@ -661,6 +669,7 @@ mod tests {
             log_liks: vec![vec![-1.0; 4]; 3],
             stream_names: vec!["s0".to_string()],
             per_stream_held_out_log_liks: Vec::new(),
+            dead: vec![vec![false; 4]; 3],
             per_stream_log_liks: vec![vec![vec![-1.0; 4]]; 3],
             per_stream_samples: vec![vec![vec![0.5, 1.0, 1.5, 2.0]]; 3],
         };
