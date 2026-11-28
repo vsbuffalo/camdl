@@ -1,21 +1,20 @@
-//! The gradient-method capability gate (gh#275 §1h).
+//! Decides whether a model can be fit by a gradient method, before any
+//! gradient is taken, so that an unsupported model is refused with one
+//! message instead of failing, or returning a gradient with a term missing,
+//! partway through integration or scoring. Two layers:
 //!
-//! "Can this model be fit by a gradient method?" is answered in ONE place, so the
-//! refusals do not scatter across the integration, scoring, and preflight sites
-//! (the silent-gap class the dense-matrix rule warns about). Two layers:
-//!
-//! - [`scan_unsupported_gradients`] — the COMMON coverage scan every gradient
-//!   method shares: an estimated parameter whose gradient the compiler could not
-//!   emit for a rate, observation argument, or σ² term (a serialized
+//! - [`scan_unsupported_gradients`], the coverage scan every gradient method
+//!   shares: an estimated parameter whose gradient the compiler could not
+//!   emit for a rate, observation argument or σ² term (a serialized
 //!   [`DerivEntry::Unsupported`]), or that reaches a Binomial/BetaBinomial `n`.
-//!   The PGAS-NUTS preflight (`pgas.rs`) and the ODE gradient gate both call it, so
-//!   the two cannot drift.
-//! - [`preflight_gradient_ode`] — the ODE gradient gate (`nl-lbfgs`): the common scan PLUS the
-//!   checks specific to the deterministic forward-sensitivity path (a nonsmooth
-//!   `rate_state_grad`, an adaptive integrator, a `dt`-in-rate model, a scheduled
-//!   effect the sensitivity cannot cross, a parameterized initial condition, a
-//!   `DerivedExpr` prevalence projection, a `projected`-transforming likelihood
-//!   argument). One function, one list, run once before any gradient is taken.
+//!   The PGAS-NUTS preflight (`pgas.rs`) and the ODE gradient gate both call it.
+//! - [`preflight_gradient_ode`], the ODE gradient gate (`nl-lbfgs`): the
+//!   common scan plus the checks specific to the deterministic
+//!   forward-sensitivity path (a nonsmooth `rate_state_grad`, an adaptive
+//!   integrator, a `dt`-in-rate model, real compartments, a scheduled effect
+//!   the sensitivity cannot cross, a parameterized initial condition, a
+//!   `DerivedExpr` prevalence projection, a `projected`-transforming
+//!   likelihood argument).
 
 use std::collections::{BTreeMap, HashSet};
 
@@ -46,8 +45,8 @@ pub fn collect_param_refs(e: &Expr, out: &mut HashSet<String>) {
         }
         Expr::PopSum(_) | Expr::Pop(_) | Expr::Const(_) | Expr::UnitLiteral(_) | Expr::ConstRef(_) | Expr::Time(_)
         | Expr::Dt(_)
-        // gh#616: an anchor carries no parameter reference (its value comes from
-        // the data), so it contributes nothing to a gradient's param set.
+        // An anchor's value comes from the data, so it contributes nothing to
+        // a gradient's parameter set.
         | Expr::ObsAnchor(_)
         | Expr::TimeFunc(_) | Expr::ForcingBasis(_) | Expr::Projected(_) | Expr::ObsColumnRef(_) => {}
         Expr::TableLookup(w) => {
@@ -119,8 +118,8 @@ pub(crate) fn collect_n_param_refs(
     }
 }
 
-/// True if `e` references the observation projection anywhere. IR-level twin of
-/// `resolved_expr::references_projected` (used at preflight, before resolution).
+/// True if `e` references the observation projection anywhere. Works on the
+/// IR expression, so it can run at preflight.
 fn expr_references_projected(e: &Expr) -> bool {
     match e {
         Expr::Projected(_) => true,
@@ -143,8 +142,8 @@ fn expr_references_projected(e: &Expr) -> bool {
 /// True if `e` references a shared model-level binding. `collect_param_refs` does
 /// not descend into a `BindingRef`, so an initial-condition expression that hides
 /// a parameter behind a binding could slip an estimated param past the ic_grad
-/// completeness check — the gradient gate refuses such an IC rather than risk a
-/// silently-zero seed (gh#275 §1c).
+/// completeness check. The gradient gate refuses such an initial condition
+/// rather than risk a seed that is zero where it should not be.
 fn expr_has_binding_ref(e: &Expr) -> bool {
     match e {
         Expr::BindingRef(_) => true,
@@ -164,11 +163,12 @@ fn expr_has_binding_ref(e: &Expr) -> bool {
     }
 }
 
-/// The COMMON gradient-coverage scan (§1h): map each estimated parameter whose
-/// gradient the compiler could not emit — for a rate, an observation argument, or
-/// a σ² term — to the stable [`UnsupportedReason`] the fit-time message derives
-/// from. Deterministic order (a `BTreeMap`); the first reason wins for a parameter
-/// uncovered on more than one surface. Shared by PGAS-NUTS and the ODE gradient gate.
+/// The gradient-coverage scan every gradient method shares: maps each
+/// estimated parameter whose gradient the compiler could not emit (for a
+/// rate, an observation argument or a σ² term), or that reaches a
+/// Binomial/BetaBinomial `n`, to the [`UnsupportedReason`] the fit-time
+/// message is built from. Deterministic order (a `BTreeMap`); the first
+/// reason wins for a parameter uncovered on more than one surface.
 pub(crate) fn scan_unsupported_gradients(
     model: &ir::Model,
     estimated: &HashSet<&str>,
@@ -200,7 +200,7 @@ pub(crate) fn scan_unsupported_gradients(
             note(sigma_sq_grad, &mut refused);
         }
     }
-    // (c) D-n — an estimated param reaching a Binomial/BetaBinomial `n` (after
+    // (c) An estimated param reaching a Binomial/BetaBinomial `n` (after
     //     projection inlining). `n` carries no grad field, so scan it directly.
     for om in &model.observations {
         let n_expr = match &om.likelihood {
@@ -221,15 +221,16 @@ pub(crate) fn scan_unsupported_gradients(
     refused
 }
 
-/// The ODE gradient gate (§1h, `nl-lbfgs`): the common coverage scan PLUS the checks
-/// specific to the deterministic ODE forward-sensitivity path. Run once by
-/// `det_grad` (and any future ODE gradient-MLE) before a gradient is taken;
-/// refuses with the compiler's own reason string where one exists, so the user
-/// gets a single actionable message instead of a mid-integration failure.
+/// The ODE gradient gate (`nl-lbfgs`): the common coverage scan plus the checks
+/// specific to the deterministic ODE forward-sensitivity path. Run by
+/// `ode_grad::det_grad` before a gradient is taken, and by the fit and
+/// profile configuration checks before a search starts. Refuses with the
+/// compiler's own reason string where one exists.
 ///
-/// `estimated` is the set of estimated parameter NAMES. The nonnegativity-clamp
-/// refusal (§1c) stays a runtime check — an *active* clamp is only observable
-/// during integration — and lives in `rk4_step`.
+/// `estimated` is the set of estimated parameter names. The refusal of a
+/// step that clamps a compartment negative is a runtime check, because an
+/// active clamp is observable only during integration; it is in
+/// `ode::rk4_step`.
 pub fn preflight_gradient_ode(
     model: &CompiledModel,
     params: &[f64],
@@ -253,14 +254,13 @@ pub fn preflight_gradient_ode(
         )));
     }
 
-    // ── State-Jacobian present at all (gh#439) ──────────────────────────────────
+    // ── State-Jacobian present at all ───────────────────────────────────────────
     // The forward sensitivity chains ∂rate/∂state (`rate_state_grad`, J_x) into
-    // dS/dt. A model compiled with `camdlc --no-state-grad` carries it EMPTY on
-    // every transition, which would make the sensitivity silently drop the J_x·S
-    // coupling term and sample against a biased gradient. A genuine ODE fit has
-    // state-dependent dynamics, so at least one transition's rate_state_grad is
-    // non-empty; if every one is empty, refuse loudly rather than integrate a
-    // wrong sensitivity.
+    // dS/dt. A model compiled with `camdlc --no-state-grad` carries it empty on
+    // every transition, which would make the sensitivity drop the J_x·S
+    // coupling term and the optimizer follow a biased gradient. A model worth
+    // an ODE fit has state-dependent dynamics, so at least one transition's
+    // rate_state_grad is non-empty; if every one is empty, refuse.
     if !m.transitions.is_empty()
         && m.transitions.iter().all(|t| t.rate_state_grad.is_empty())
     {
@@ -274,11 +274,12 @@ pub fn preflight_gradient_ode(
         ));
     }
 
-    // ── ODE-sensitivity coverage: a nonsmooth ∂rate/∂state (§1a) ────────────────
+    // ── ODE-sensitivity coverage: a nonsmooth ∂rate/∂state ──────────────────────
     // A `floor`/`ceil`/`abs`/`min`/`max`/`mod` of a compartment (or a state-indexed
-    // table) has no smooth state derivative, so the WrtPop pass serializes a
-    // `DEUnsupported` in `rate_state_grad`. The forward sensitivity `J_x` is then
-    // undefined for EVERY parameter, not just one — a model-level refusal.
+    // table) has no smooth state derivative, so the compiler's derivative with
+    // respect to compartments serializes `Unsupported` in `rate_state_grad`. The
+    // forward sensitivity `J_x` is then undefined for every parameter, so the
+    // whole model is refused.
     for t in &m.transitions {
         for (_comp, entry) in t.rate_state_grad.iter() {
             if let DerivEntry::Unsupported { code, .. } = entry {
@@ -294,7 +295,7 @@ pub fn preflight_gradient_ode(
         }
     }
 
-    // ── Integrator: fixed-step RK4 only (§1c) ───────────────────────────────────
+    // ── Integrator: fixed-step RK4 only ─────────────────────────────────────────
     if !matches!(m.simulation.integrator, ir::model::Integrator::Rk4) {
         return Err(SimError::Validation(
             "ODE gradient (nl-lbfgs) requires integrator = rk4 (fixed step); an adaptive \
@@ -304,7 +305,7 @@ pub fn preflight_gradient_ode(
                 .to_string(),
         ));
     }
-    // ── `dt`-in-rate (RUNTIME_DT): no augmented flow sensitivity (§1c) ──────────
+    // ── `dt`-in-rate (RUNTIME_DT): no augmented flow sensitivity ────────────────
     if model.required_capabilities().contains(crate::Capabilities::RUNTIME_DT) {
         return Err(SimError::Validation(
             "ODE gradient (nl-lbfgs) cannot differentiate a model that references `dt` in a \
@@ -315,12 +316,10 @@ pub fn preflight_gradient_ode(
     }
     // ── Real-valued compartments: the forward sensitivity is integer-compartment
     //    only (`sensitivity_derivs`). A real ODE-equation compartment's ∂x/∂θ is
-    //    not tracked, so any rate or projection that reads it would get a
-    //    silently-incomplete gradient; worse, for a mixed int/real model the
+    //    not tracked, so any rate or projection that reads it would get an
+    //    incomplete gradient, and for a mixed int/real model the
     //    `rate_state_grad` keys (global compartment index) would mis-index the
-    //    int-local sensitivity buffer. Refuse until real-compartment forward
-    //    sensitivity is built (gh#275 §1c follow-up) — a hard error, never a
-    //    silent-wrong gradient.
+    //    int-local sensitivity buffer.
     if model.required_capabilities().contains(crate::Capabilities::REAL_COMPARTMENTS) {
         return Err(SimError::Validation(
             "ODE gradient (nl-lbfgs) does not support real-valued compartments (ODE-equation \
@@ -330,18 +329,18 @@ pub fn preflight_gradient_ode(
                 .to_string(),
         ));
     }
-    // ── Scheduled effects: the event-jump sensitivity (§1g) ─────────────────────
+    // ── Scheduled effects: the event-jump sensitivity ───────────────────────────
     preflight_scheduled_effects(model, params, estimated)?;
-    // ── Initial condition: the ∂init/∂θ seed (`ic_grad`, §1c C-seed) ────────────
+    // ── Initial condition: the ∂init/∂θ seed (`ic_grad`) ────────────────────────
     // A parameterized IC whose expression involves an estimated parameter needs the
     // forward sensitivity seeded at S(t_start) = ∂(initial_state)/∂θ. Admit it only
     // when the compiler emitted a smooth, int-compartment `ic_grad` entry for every
-    // (estimated param → IC compartment) pair — otherwise the seed would silently
-    // drop that parameter's contribution and the optimizer would search along a gradient
-    // that is zero exactly where the initial condition matters (Risk #1).
+    // (estimated param → IC compartment) pair. Otherwise the seed would drop that
+    // parameter's contribution and the optimizer would search along a gradient
+    // that is zero exactly where the initial condition matters.
     //
-    // The parameter set scanned per compartment is TRANSITIVE along the init
-    // dependency graph (gh#733): `init { I = I0   S = N0 - I }` makes `I0` reach
+    // The parameter set scanned per compartment is transitive along the init
+    // dependency graph: `init { I = I0   S = N0 - I }` makes `I0` reach
     // `S`'s initial value even though `S`'s own expression never names it, and
     // the compiler's `ic_grad` — which differentiates each entry with the
     // referenced entries substituted in — emits ∂S/∂I0 accordingly. Scanning
@@ -360,12 +359,12 @@ pub fn preflight_gradient_ode(
             let (comp, spec) = m.initial_conditions.0
                 .get_index(i)
                 .expect("init_order indexes initial_conditions");
-            // The MEAN expression: the ODE path starts every compartment at its
+            // The mean expression: the ODE path starts every compartment at its
             // law's mean, and `ic_grad` differentiates that same expression, so
             // it is the one whose parameter reach must be covered.
             let expr = &spec.mean_expr();
             // A binding could hide a param reference the scan below does not
-            // descend into — refuse rather than risk a silent-zero seed.
+            // descend into; refuse rather than risk a zero seed.
             if expr_has_binding_ref(expr) {
                 return Err(SimError::Validation(format!(
                     "ODE gradient (nl-lbfgs): the initial condition of `{comp}` references a \
@@ -384,7 +383,7 @@ pub fn preflight_gradient_ode(
                 }
             }
             for pname in refs.iter().filter(|p| estimated.contains(p.as_str())) {
-                // Real-compartment forward sensitivity is a separate follow-up.
+                // The forward sensitivity covers integer compartments only.
                 let global = model.comp_index.get(comp.as_str()).copied().ok_or_else(|| {
                     SimError::Validation(format!(
                         "ODE gradient (nl-lbfgs): initial condition names unknown compartment \
@@ -427,16 +426,17 @@ pub fn preflight_gradient_ode(
     }
     // ── Observation projections + likelihood arguments ──────────────────────────
     for om in &m.observations {
-        // A DerivedExpr (nonlinear) prevalence projection IS supported — the
-        // compiler emits `∂projection/∂compartment` (`projection_state_grad`, the
-        // factor-2 ingredient, §1h). What is refused is a NONSMOOTH function of
-        // state in the projection (`floor(I/N)`, a `Cond` on `Pop`, a state-indexed
-        // table), whose WrtPop gradient the pass serializes as `Unsupported` — the
-        // forward-sensitivity chain would otherwise silently drop a real term.
+        // A DerivedExpr (nonlinear) prevalence projection is supported: the
+        // compiler emits `∂projection/∂compartment` (`projection_state_grad`),
+        // which the chain rule through the projection needs. Refused is a
+        // nonsmooth function of state in the projection (`floor(I/N)`, a `Cond`
+        // on `Pop`, a state-indexed table), whose derivative with respect to
+        // compartments the compiler serializes as `Unsupported`; the
+        // forward-sensitivity chain would otherwise drop a real term.
         if matches!(om.projection, Projection::DerivedExpr(_)) {
             // A DerivedExpr is a nonlinear function of state, so its
-            // ∂projection/∂compartment must be emitted — an empty map means the
-            // factor-2 chain would silently drop the whole ∂projected/∂θ term.
+            // ∂projection/∂compartment must be emitted; an empty map would drop
+            // the whole ∂projected/∂θ term.
             if om.projection_state_grad.is_empty() {
                 return Err(SimError::Validation(format!(
                     "ODE gradient (nl-lbfgs): the DerivedExpr projection of observation stream `{}` \
@@ -461,10 +461,10 @@ pub fn preflight_gradient_ode(
             }
         }
         // A likelihood argument that transforms `projected` (a reporting rate
-        // `rho·projected`, the He mean-linked variance) IS supported — the compiler
-        // emits `∂arg/∂projected` (`proj_grad`). What is refused is a NONSMOOTH
-        // function of the projection output (`floor`/`min`/… of `projected`), whose
-        // `proj_grad` the WrtProjected pass classifies `Unsupported`.
+        // `rho·projected`, the He mean-linked variance) is supported: the compiler
+        // emits `∂arg/∂projected` (`proj_grad`). Refused is a nonsmooth function
+        // of the projection output (`floor`/`min`/… of `projected`), whose
+        // `proj_grad` the compiler serializes as `Unsupported`.
         for (arg, d) in om.likelihood.diffables() {
             if let Some(DerivEntry::Unsupported { code, .. }) = &d.proj_grad {
                 return Err(SimError::Validation(format!(
@@ -477,10 +477,9 @@ pub fn preflight_gradient_ode(
                 )));
             }
         }
-        // A Binomial/BetaBinomial `n` that reads the projection output (§1d): `n`
-        // carries no `proj_grad` (it is not a differentiable position — it is
-        // rounded to an integer), so its projection dependence would be silently
-        // dropped by the factor-2 chain. Refuse.
+        // A Binomial/BetaBinomial `n` that reads the projection output: `n` is
+        // rounded to an integer and carries no `proj_grad`, so its projection
+        // dependence would be dropped from the chain rule. Refuse.
         let n_expr = match &om.likelihood {
             Likelihood::Binomial(l) => Some(&l.n),
             Likelihood::BetaBinomial(l) => Some(&l.n),
@@ -502,34 +501,34 @@ pub fn preflight_gradient_ode(
     Ok(())
 }
 
-/// The scheduled-effect half of the gate (§1g). The ODE gradient path applies
+/// The scheduled-effect half of the gate. The ODE gradient path applies
 /// every effect the run fires together with its sensitivity jump
 /// `S⁺ = ∂Φ/∂x·S⁻ + ∂Φ/∂θ` (`effects::SensBlock`), which is well defined for a
 /// fixed-time effect whose actions are smooth in state and parameters. This
 /// refuses, by name, each effect it is not defined for:
 ///
-/// - a **reactive** intervention — its fire time depends on the observed data
+/// - a reactive intervention: its fire time depends on the observed data
 ///   and the trajectory, an implicit `t_e(x)` the fixed-grid sensitivity does
-///   not carry (gh#204);
-/// - a fire time that reads an **estimated parameter** (`at [t_seed]`) — a
+///   not carry;
+/// - a fire time that reads an estimated parameter (`at [t_seed]`): a
 ///   θ-dependent event time carries a boundary term `−(ẋ⁺ − ẋ⁻)·∂t_e/∂θ` the
-///   fixed-grid RK4 does not compute; emitting the jump alone would be a
-///   silently wrong gradient;
-/// - a `transfer(count = …)` — its jump `min(count, source)` is not
+///   fixed-grid RK4 does not compute, and the jump alone would be a wrong
+///   gradient;
+/// - a `transfer(count = …)`: its jump `min(count, source)` is not
 ///   differentiable in the source compartment;
-/// - an amount that **reads compartment state** — the compiler emits
+/// - an amount that reads compartment state: the compiler emits
 ///   `∂amount/∂θ` but not `∂amount/∂state`, so the jump's `∂Φ/∂x` would be
-///   silently incomplete (`set I = I + 10`; write `add(I, 10)` instead);
+///   incomplete (`set I = I + 10`; write `add(I, 10)` instead);
 /// - an amount whose `∂amount/∂θ` the compiler could not emit for an estimated
-///   parameter (a serialized `Unsupported`), or has no entry for one it reads —
-///   a nonsmooth function of it, a cancelled dependence, or an IR compiled
-///   before amount gradients existed (ir/VERSION 0.45); either way its
-///   contribution would be silently zero.
+///   parameter (a serialized `Unsupported`), or that has no entry for one it
+///   reads (a nonsmooth function of it, a cancelled dependence, or an IR
+///   compiled without amount gradients); either way its contribution would be
+///   zero.
 ///
-/// Only effects the run will fire are checked — the plan over
-/// `[t_start, ∞)`, both its origin batch and its later instants, so an effect
-/// at `t_start` counts and one after the run is checked too (the fit's last
-/// observation is not known here; the conservative side). A toggleable
+/// Only effects the run will fire are checked: the plan over `[t_start, ∞)`,
+/// both its origin batch and its later instants, so an effect at `t_start`
+/// counts and one after the run is checked too, since the fit's last
+/// observation is not known here. A toggleable
 /// `interventions {}` entry the fit leaves disabled is not in `model` at all
 /// (the scenario filter removes it first).
 fn preflight_scheduled_effects(
@@ -670,8 +669,8 @@ fn preflight_scheduled_effects(
 
 #[cfg(test)]
 mod tests {
-    //! §1f expected-refusal tests: one per gate bullet. Each starts from a model
-    //! that PASSES the gate (`base_model`) and mutates exactly one thing so the
+    //! Expected-refusal tests, one per gate check. Each starts from a model
+    //! that passes the gate (`base_model`) and mutates exactly one thing so the
     //! failure is attributable to that mutation.
     use super::*;
     use ir::deriv::DerivEntry;
@@ -684,7 +683,7 @@ mod tests {
         Expr::Projected(ProjectedExpr { projected: () })
     }
 
-    /// `seir_observations`, shaped to PASS the ODE gradient gate: explicit init,
+    /// `seir_observations`, shaped to pass the ODE gradient gate: explicit init,
     /// `weekly_cases: negbin(mean=projected, dispersion=k)`,
     /// `detection: poisson(rate=projected)`. The compiler-emitted rate_state_grad
     /// is smooth (linear/bilinear SEIR), so the gate admits it.
@@ -700,7 +699,7 @@ mod tests {
             ("I".to_string(), 10.0),
             ("R".to_string(), 0.0),
         ]);
-        // The golden now carries emitted `ic_grad` for its own parameterized IC;
+        // The golden carries emitted `ic_grad` for its own parameterized IC;
         // this base forces an Explicit IC, so its ∂init/∂θ must be empty. Each IC
         // test sets `ic_grad` explicitly to model the scenario it exercises.
         model.ic_grad = std::collections::HashMap::new();
@@ -777,10 +776,10 @@ mod tests {
 
     #[test]
     fn refuses_absent_state_jacobian_no_state_grad() {
-        // A model compiled with `camdlc --no-state-grad` carries an EMPTY
+        // A model compiled with `camdlc --no-state-grad` carries an empty
         // rate_state_grad on every transition (gh#439). The ODE gradient gate must
-        // refuse loudly rather than integrate a forward sensitivity that silently
-        // drops the J_x·S state-coupling term.
+        // refuse rather than integrate a forward sensitivity that drops the
+        // J_x·S state-coupling term.
         let mut m = base_model();
         for t in &mut m.transitions {
             t.rate_state_grad = Default::default();
@@ -809,16 +808,13 @@ mod tests {
 
     #[test]
     fn accepts_a_zero_inflated_stream_whose_args_are_differentiated() {
-        // The zero-inflated family used to be refused wholesale, because it
-        // carried no emitted gradient at all and a rate param reaching it only
-        // through the trajectory would otherwise hit the `unreachable!` grad
-        // backstop mid-integration. Its three arguments are now `Diffable`, so
-        // the ordinary coverage scan in (a) applies and the family needs no
-        // special case. `beta` reaches this stream only through the trajectory
-        // (`mean = projected`), which is exactly the case the old model-level
-        // refusal existed to catch — so its acceptance here is the assertion
-        // that the gradient really is carried, not merely that a check was
-        // deleted.
+        // The zero-inflated family's three arguments are `Diffable`, so the
+        // ordinary coverage scan in (a) applies and the family needs no
+        // special case. `beta` reaches this stream only through the
+        // trajectory (`mean = projected`), the case in which a family without
+        // emitted gradients would reach the `unreachable!` gradient backstop
+        // mid-integration. Its acceptance here therefore asserts that the
+        // gradient is carried, not only that a special-case refusal is absent.
         let mut m = base_model();
         for om in &mut m.observations {
             if om.name == "weekly_cases" {
@@ -859,8 +855,7 @@ mod tests {
     fn refuses_real_compartments() {
         // sir_reservoir has a real-valued reservoir compartment (ODE-equation
         // driven). The forward sensitivity is integer-compartment only, so its
-        // ∂x/∂θ is untracked (silent-wrong / mis-indexed). The gate must refuse —
-        // a hard error, not a silent gradient.
+        // ∂x/∂θ is untracked and its index would be wrong. The gate must refuse.
         let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
         let path = std::path::PathBuf::from(&manifest)
             .join("../../../ocaml/golden/sir_reservoir.ir.json");
@@ -870,7 +865,7 @@ mod tests {
         assert!(msg.contains("real-valued compartments"), "{msg}");
     }
 
-    // ── §1g: scheduled effects ──────────────────────────────────────────────────
+    // ── Scheduled effects ───────────────────────────────────────────────────────
 
     use ir::intervention::{Action, AddAction, FireSource, FractionTransfer, Intervention,
         InterventionKind, InterventionSchedule, SetAction};
@@ -1022,8 +1017,8 @@ mod tests {
     }
 
     /// An estimated parameter in an amount with no emitted ∂amount/∂θ (an IR
-    /// compiled before 0.45, or a nonsmooth dependence) would contribute a
-    /// silently-zero jump term: refused.
+    /// compiled without amount gradients, or a nonsmooth dependence) would
+    /// contribute a zero jump term: refused.
     #[test]
     fn refuses_an_estimated_amount_without_a_gradient_entry() {
         let mut m = base_model();
@@ -1120,7 +1115,7 @@ mod tests {
     }
 
     /// An initial condition drawn from a law (`R ~ binomial(n = N0, p = p_imm)`)
-    /// enters the ODE path through its MEAN `N0·p_imm`, which the compiler
+    /// enters the ODE path through its mean `N0·p_imm`, which the compiler
     /// differentiates into `ic_grad`; the gate admits it on that seed. (Both
     /// ODE paths start from the unrounded mean — see
     /// `CompiledModel::initial_state_continuous`.)
@@ -1154,9 +1149,8 @@ mod tests {
         assert!(msg.contains("rk4") && msg.contains("rk45"), "{msg}");
     }
 
-    /// A parameterized initial condition `I = I0`, with `I0` NOT estimated. The IC
-    /// contributes `∂init/∂θ = 0` for every estimated parameter, so the gate must
-    /// ADMIT it (no seed needed) — guards against the old blanket refusal.
+    /// A parameterized initial condition `I = I0`, used both with `I0` fixed
+    /// and with it estimated.
     fn parameterized_ic_i_from_i0(m: &mut ir::Model) {
         m.initial_conditions = ir::model::InitialConditions::exprs([
             ("S".to_string(), Expr::Const(ConstExpr { value: 9990.0 })),
@@ -1177,15 +1171,16 @@ mod tests {
             .iter()
             .map(|p| p.value.resolved_value().unwrap())
             .collect();
-        // I0 is NOT in the estimated set → the IC is θ-independent → admitted.
+        // I0 is not in the estimated set, so the IC contributes ∂init/∂θ = 0 for
+        // every estimated parameter and needs no seed: admitted.
         preflight_gradient_ode(&cm, &params, &est(&["beta", "gamma"]))
             .expect("a parameterized IC referencing only fixed params must be admitted");
     }
 
     #[test]
     fn refuses_parameterized_ic_estimated_param_without_ic_grad() {
-        // I = I0 with I0 ESTIMATED but no emitted ic_grad → the seed would silently
-        // drop I0's IC contribution (Risk #1). The gate must refuse, naming the
+        // I = I0 with I0 estimated but no emitted ic_grad: the seed would
+        // drop I0's IC contribution. The gate must refuse, naming the
         // parameter and the missing ic_grad.
         let mut m = base_model();
         parameterized_ic_i_from_i0(&mut m); // ic_grad stays empty
@@ -1253,7 +1248,7 @@ mod tests {
                 Expr::bin_op(ir::expr::BinOp::Sub, Expr::const_(1000.0), Expr::pop("I")),
             ),
         ]);
-        // Seed emitted for I but NOT for S — exactly the gap the scan must catch.
+        // Seed emitted for I but not for S: the gap the scan must catch.
         m.ic_grad = HashMap::from([(
             "I".to_string(),
             HashMap::from([(
@@ -1279,7 +1274,7 @@ mod tests {
     #[test]
     fn refuses_derivedexpr_projection_without_emitted_gradient() {
         // A DerivedExpr projection with no ∂proj/∂compartment emitted → the
-        // factor-2 chain would be silently zero. Refuse (Risk #3 silent-zero).
+        // chain rule through the projection would give zero. Refuse.
         let mut m = base_model();
         detection_derivedexpr(&mut m); // projection_state_grad left empty
         let msg = gate_err(m, &["beta"]);
@@ -1288,8 +1283,8 @@ mod tests {
 
     #[test]
     fn admits_derivedexpr_projection_with_emitted_gradient() {
-        // A DerivedExpr with a smooth emitted ∂proj/∂compartment is SUPPORTED now
-        // (guards against over-refusal — the whole point of this change).
+        // A DerivedExpr with a smooth emitted ∂proj/∂compartment is supported
+        // (guards against over-refusal).
         let mut m = base_model();
         detection_derivedexpr(&mut m);
         for om in &mut m.observations {
@@ -1309,7 +1304,7 @@ mod tests {
 
     #[test]
     fn refuses_nonsmooth_derivedexpr_projection() {
-        // A nonsmooth-of-state projection (e.g. floor(I/N)) → the WrtPop pass emits
+        // A nonsmooth-of-state projection (e.g. floor(I/N)): the compiler emits
         // an Unsupported ∂proj/∂compartment. Refuse (the chain is undefined).
         let mut m = base_model();
         detection_derivedexpr(&mut m);
@@ -1329,9 +1324,9 @@ mod tests {
 
     #[test]
     fn admits_transformed_projected_argument() {
-        // mean = -projected TRANSFORMS the projection output — now SUPPORTED (the
-        // compiler emits proj_grad = -1). The gate must ADMIT it (guards against
-        // the old over-refusal).
+        // mean = -projected transforms the projection output, and the compiler
+        // emits proj_grad = -1. The gate must admit it (guards against
+        // over-refusal).
         let mut m = base_model();
         for om in &mut m.observations {
             if om.name == "weekly_cases" {
@@ -1358,7 +1353,7 @@ mod tests {
     #[test]
     fn refuses_nonsmooth_projection_argument() {
         // mean = floor(projected): a nonsmooth function of the projection output.
-        // The WrtProjected pass emits proj_grad = Unsupported{NonsmoothState}, and
+        // The compiler emits proj_grad = Unsupported{NonsmoothState}, and
         // the gate refuses it (a genuine capability limit, unlike a smooth transform).
         let mut m = base_model();
         for om in &mut m.observations {
@@ -1384,7 +1379,7 @@ mod tests {
 
     #[test]
     fn admits_fixed_param_with_unsupported_grad() {
-        // The Unsupported grad is on a param that is NOT estimated → admitted
+        // The Unsupported grad is on a param that is not estimated: admitted
         // (its gradient is never taken). Guards against over-refusal.
         let mut m = base_model();
         m.transitions[0].rate_grad.insert(

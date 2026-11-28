@@ -14,10 +14,10 @@ use crate::{
     transition_diagnostics::TransitionDiagnostics,
 };
 
-/// The mutable boundary state gillespie threads through the shared
-/// [`Schedule::arrive`] seam (gh#233): `apply_effects` mutates the integer/real
-/// compartments, `record` reads them and resets the flow tally. A borrow-struct
-/// over the loop's loose locals so a single `&mut` can pass to both closures.
+/// The mutable state Gillespie hands to [`Schedule::arrive`] at a boundary:
+/// the effect closure mutates the integer and real compartments, the record
+/// closure reads them and resets the flow tally. Borrowing the loop's locals
+/// through one struct lets a single `&mut` pass to both closures.
 struct GillespieBoundary<'a> {
     int_s: &'a mut IntState,
     real_s: &'a mut RealState,
@@ -44,12 +44,9 @@ impl Simulate for GillespieSim {
                 got: config.variant_name(),
             }),
         };
-        // gh#272 LICM: `run_gillespie_with_observer` stages the per-eval prologue
-        // once for this θ-stable run and lends it into every rate eval.
         run_gillespie(model, params, seed, cfg)
     }
 
-    // capabilities() / name() below.
 
     fn capabilities(&self) -> crate::Capabilities {
         crate::Capabilities::REAL_COMPARTMENTS | crate::Capabilities::LINEAGES
@@ -60,13 +57,13 @@ impl Simulate for GillespieSim {
 
 /// Evaluate a single transition's propensity for an incremental (sparse) update.
 ///
-/// Rejects negative / NaN propensities with the SAME typed errors the full
-/// `eval_propensities` path raises, so the sparse and full paths cannot disagree
-/// (gh#208). A negative rate is a model bug, not drift: silently clamping it to 0
-/// turns the transition off and produces a wrong trajectory with no error. (FP
-/// drift in the running `lambda_total` SUM is a separate concern, still handled
-/// by the `lambda_total.max(0.0)` guards at the call sites and the periodic full
-/// recompute.)
+/// Rejects a negative or non-finite propensity with the same typed error the
+/// full `eval_propensities` path raises (both call `guard_propensity`). A
+/// negative rate is a model bug: clamping it to 0 would turn the transition
+/// off and produce a wrong trajectory with no error. Floating-point drift in
+/// the running sum `lambda_total` is a separate matter, handled by the
+/// `lambda_total.max(0.0)` guards at the call sites and the periodic full
+/// recompute.
 ///
 /// The result is the **effective** propensity: the user's rate where the
 /// transition is feasible, 0 where it is not (see
@@ -75,11 +72,9 @@ impl Simulate for GillespieSim {
 #[inline]
 fn eval_one(tr_idx: usize, ctx: &EvalCtx<'_>) -> Result<f64, SimError> {
     let p = eval_resolved(&ctx.model.resolved.rates[tr_idx], ctx);
-    // item 17: the shared rate guard keeps the sparse and full paths in lockstep
-    // (gh#208). Left on the old `is_nan()` guard, a +inf here (e.g. `exp` of a
-    // state-dependent argument that grows as the epidemic progresses) would set
-    // `lambda_total = +inf` and force a burst of spurious zero-time firings until
-    // the periodic full recompute finally errored.
+    // A +inf rate (`exp` of a state-dependent argument that grows as the
+    // epidemic progresses) let through here would set `lambda_total = +inf`
+    // and force a burst of zero-time firings until the next full recompute.
     let p = guard_propensity(p, tr_idx, ctx.model, ctx.t)?;
     Ok(if p != 0.0 && !ctx.model.transition_feasible(tr_idx, &ctx.int_s.counts) { 0.0 } else { p })
 }
@@ -130,13 +125,13 @@ pub fn run_gillespie(
 }
 
 /// Gillespie run with an optional [`TransitionObserver`] attached to the event
-/// loop (individual-sampling layer, 2026-05-19 proposal).
+/// loop, for sampling individual lineages.
 ///
-/// `observer = None` reproduces [`run_gillespie`] byte-for-byte: the observer
-/// is only consulted *after* the simulation RNG has selected the firing
-/// transition and is passed the pre-stoichiometry state, so it cannot reorder
-/// or add draws to the simulation's `StatefulRng`. This is the load-bearing
-/// trajectory-invariance invariant (validation Tier 2a).
+/// The count trajectory is the same with and without an observer: the
+/// observer is consulted only after the simulation RNG has selected the
+/// firing transition, is passed the pre-stoichiometry state, and draws from
+/// its own RNG, so it cannot reorder or add draws to the simulation's
+/// `StatefulRng`.
 ///
 /// A model that requires [`Capabilities::TIME_VARYING_RATES`](crate::Capabilities)
 /// is refused with [`SimError::Validation`]: the waiting time to the next event
@@ -169,7 +164,7 @@ pub fn run_gillespie_with_observer(
     // seed produces identical trajectories up to the first state divergence,
     // because the stateful PRNG's output only depends on its prior consumption
     // sequence. Any change that reorders or adds draws before that point also
-    // breaks the coupling — this is NOT event-keyed RNG.
+    // breaks the coupling: this is not event-keyed RNG.
     //
     // Constructed before the initial state because building the initial state
     // is itself a draw from this stream (`initial_state_draw`); construction
@@ -193,35 +188,34 @@ pub fn run_gillespie_with_observer(
     // declared dt stands in for one where an expression reads `dt` (effect
     // amounts); effects fire at their declared instants (the Exact plan below).
     let iv_resolution_dt = model.model.simulation.dt.unwrap_or(1.0);
-    // gh#126: reject a non-finite/non-positive intervention-resolution dt
-    // or a non-finite fire time at entry — a RELEASE-build check (the
-    // per-conversion guards in `time.rs` are debug_assert only).
+    // Refuse a non-finite or non-positive intervention-resolution dt, or a
+    // non-finite fire time, at entry. This check runs in release builds; the
+    // per-conversion guards in `time.rs` are `debug_assert!`s.
     model.validate_schedule(
         iv_resolution_dt, params, cfg.t_start, crate::effect_plan::FireClock::Exact,
     )?;
-    // The effect plan: Gillespie is continuous-time, so every effect fires at
-    // its declared instant (D2). `iv_resolution_dt` only evaluates amounts.
+    // Gillespie is continuous-time, so every effect fires at its declared
+    // instant. `iv_resolution_dt` only evaluates amounts.
     let plan = crate::effect_plan::EffectPlan::build(
         model, params, cfg.t_start, cfg.t_end,
         crate::effect_plan::FireClock::Exact, crate::effect_plan::Origin::Init,
     )?;
 
-    // gh#272 LICM: stage the per-eval prologue ONCE for this forward run. `params`
-    // is fixed for the whole run, so the param/table-only `per_eval_bindings` are
-    // evaluated here and lent into every rate eval of every event — not recomputed
-    // per event. The scratch is owned here and passed as data (no shared cache to
-    // alias). `None` for models without per-eval bindings, where `PerEvalRef` would
-    // fall through to on-demand eval anyway. `t`/`dt` are inert (a per-eval body
-    // reads no `Time`/`Dt`).
+    // `params` is fixed for the whole run, so the `per_eval_bindings`, which
+    // read only parameters and tables, are evaluated once here and lent into
+    // every rate evaluation of every event. The scratch is owned here and
+    // passed as data, so there is no shared cache to alias. `None` for a model
+    // without per-eval bindings. `t` and `dt` are inert: a per-eval body reads
+    // neither.
     let per_eval_scratch =
         crate::resolved_expr::stage_per_eval(model, params, cfg.t_start, iv_resolution_dt);
     let per_eval = per_eval_scratch.as_deref();
 
-    // Merged timeline spine. Gillespie is event-driven: it PROPOSES an
-    // exponential time and the schedule CLIPS it to the next boundary
-    // (Schedule::clip). The grid is iv_resolution_dt (no integrator dt of its
-    // own); StepPolicy is irrelevant to clip. The schedule owns the sorted
-    // output/effect times; `cursor` walks them. Firing stays inline.
+    // Gillespie is event-driven: it proposes an exponential time and the
+    // schedule clips it to the next boundary (`Schedule::clip`). The grid is
+    // `iv_resolution_dt`, since there is no integrator step; `StepPolicy` does
+    // not affect `clip`. The schedule owns the sorted output and effect
+    // times; `cursor` walks them.
     let schedule = Schedule::ssa_forward(
         iv_resolution_dt,
         cfg.t_end,
@@ -230,8 +224,9 @@ pub fn run_gillespie_with_observer(
     );
     let mut cursor = Cursor::default();
 
-    // D1: effects at t_start apply to the starting state before the t_start row
-    // is recorded (§13.10 without the transition stage). No-op when empty.
+    // Effects at t_start apply to the starting state before the t_start row
+    // is recorded (`docs/camdl-language-spec.md` §13.10, without the
+    // transition stage).
     crate::effects::apply_origin_batch_discrete(
         model, &plan, &mut int_s, &mut real_s, params, cfg.t_start, iv_resolution_dt, None,
     )?;
@@ -260,7 +255,7 @@ pub fn run_gillespie_with_observer(
 
     // Record initial state. Initial-row convention (see `Trajectory` docs):
     // the t_start snapshot carries zeroed flows so `Σ flow == −Δstate`
-    // reconciles over the whole path (gh#270).
+    // reconciles over the whole path.
     if schedule.output_due_at(&cursor, t) {
         traj.push(Snapshot {
             t,
@@ -292,24 +287,17 @@ pub fn run_gillespie_with_observer(
 
         if lambda_total <= 0.0 {
             // Absorbing state: no integer reaction will fire. Advance to the next
-            // timeline boundary via the single authority (`next_stop`) and dispatch
-            // through the shared `arrive` seam (gh#233) — the same seam every exact
-            // backend uses, so the effect→output order, the coincident batch, and
-            // the terminal output cannot diverge per-backend (gh#70).
+            // timeline boundary (`next_stop`) and dispatch through `arrive`, as
+            // every exact backend does, so the effect-then-output order, the
+            // coincident batch and the terminal output are the same in each.
             //
-            // RAW `next_stop` is safe here precisely because `arrive` couples
-            // apply-and-pass: a scheduled effect at `t` is applied AND its cursor
-            // advanced in one place, so the next iteration's `next_stop` sees the
-            // following boundary and the clock advances — no non-terminating loop
-            // (the reason the old hand-rolled flush needed `clip`'s `> t` filter).
-            // One boundary at a time keeps the output cursor in lockstep with `t`.
+            // `arrive` applies a scheduled effect at `t` and advances its cursor
+            // in one place, so the next iteration's `next_stop` returns the
+            // following boundary and the clock advances; the loop terminates.
+            // One boundary at a time keeps the output cursor in step with `t`.
             let Some(stop) = schedule.next_stop(&cursor, t) else { break };
             t = stop.t;
             {
-                // Canonical lifecycle (§13.10): events FIRST — inflows from the
-                // pre-boundary state, then drains and `set` on the post-inflow
-                // state (gillespie has no transition step at a boundary) — then
-                // interventions on the post-event state.
                 let mut bs = GillespieBoundary {
                     int_s: &mut int_s,
                     real_s: &mut real_s,
@@ -323,9 +311,10 @@ pub fn run_gillespie_with_observer(
                     |bs, bt, effect_idx| {
                         let mut batch = crate::schedule::EffectBatch::default();
                         crate::effects::split_due_batch(model, plan.batch(effect_idx), &mut batch);
-                        // §13.10 at a boundary: inflow events, then drains and
-                        // `set` on the post-inflow state (no transition stage
-                        // here), then interventions (gh#985).
+                        // §13.10 at a boundary: inflow events from the
+                        // pre-boundary state, then drains and `set` on the
+                        // post-inflow state (there is no transition stage),
+                        // then interventions on the post-event state.
                         let mut deltas = crate::effects::EffectDeltas::default();
                         crate::effects::apply_event_phases(
                             model, &batch.event_idx,
@@ -361,21 +350,22 @@ pub fn run_gillespie_with_observer(
             continue;
         }
 
-        // Draw time to next event (stateful for global clock, but keyed per transition)
-        // For Gillespie: draw total waiting time, then select transition
+        // The waiting time to the next event is exponential with rate
+        // `lambda_total`; the transition is selected after it.
         let u1: f64 = stateful_rng.uniform();
         let dt = -(1.0 / lambda_total) * u1.ln();
         let t_next = t + dt;
 
-        // `clip` is the SSA reaction-vs-boundary predicate: does the proposed
-        // reaction at `t_next` fire before the next boundary? On a boundary win we
-        // share the SAME `arrive` dispatch as the absorbing branch and ODE (gh#233).
+        // `clip` decides whether the proposed reaction at `t_next` fires before
+        // the next boundary. A boundary that comes first is dispatched through
+        // the same `arrive` as the absorbing branch.
         let clipped = schedule.clip(&cursor, t, t_next);
 
         if clipped.hit_boundary {
             let boundary = clipped.t;
-            // Advance real state to the boundary without firing an event.
-            // TODO(v0.2): replace with PDMP thinning for real compartments.
+            // Advance the real state to the boundary without firing an event.
+            // No rate reads a real compartment (refused at entry), so this
+            // leaves every propensity unchanged.
             if n_real > 0 && (boundary - t) > MIN_STEP_EPS {
                 rk4_step(model, &int_s, &mut real_s, params, t, boundary - t)?;
                 real_s.clamp_nonneg();
@@ -384,10 +374,7 @@ pub fn run_gillespie_with_observer(
 
             // `clip` and `next_stop` share the boundary min, and the cursor still
             // points at this boundary's unconsumed reasons, so `next_stop` reports
-            // them. Dispatch via the shared seam: events FIRST (§13.10: inflows,
-            // then drains and `set` on the post-inflow state — gillespie has no
-            // transition step here), then interventions on the post-event state,
-            // then output.
+            // them. `arrive` applies the due effects, then records output.
             let stop = schedule.next_stop(&cursor, t).expect("clip hit a boundary <= t_end");
             {
                 let mut bs = GillespieBoundary {
@@ -403,9 +390,10 @@ pub fn run_gillespie_with_observer(
                     |bs, bt, effect_idx| {
                         let mut batch = crate::schedule::EffectBatch::default();
                         crate::effects::split_due_batch(model, plan.batch(effect_idx), &mut batch);
-                        // §13.10 at a boundary: inflow events, then drains and
-                        // `set` on the post-inflow state (no transition stage
-                        // here), then interventions (gh#985).
+                        // §13.10 at a boundary: inflow events from the
+                        // pre-boundary state, then drains and `set` on the
+                        // post-inflow state (there is no transition stage),
+                        // then interventions on the post-event state.
                         let mut deltas = crate::effects::EffectDeltas::default();
                         crate::effects::apply_event_phases(
                             model, &batch.event_idx,
@@ -475,8 +463,7 @@ pub fn run_gillespie_with_observer(
             }
         };
 
-        // Advance real state to event time
-        // TODO(v0.2): replace with PDMP thinning
+        // Advance the real state to the event time; no rate reads it.
         if n_real > 0 && dt > MIN_STEP_EPS {
             rk4_step(model, &int_s, &mut real_s, params, t, dt)?;
             real_s.clamp_nonneg();
@@ -695,9 +682,9 @@ mod tests {
         CompiledModel::new(m).expect("overflow model compiles")
     }
 
-    /// item 17 / gh#208: the sparse-update evaluator `eval_one` must reject a
-    /// +inf propensity with the SAME typed error the full `eval_propensities`
-    /// path raises — NOT return `Ok(+inf)`, which would set `lambda_total = +inf`
+    /// gh#208: the sparse-update evaluator `eval_one` must reject a
+    /// +inf propensity with the same typed error the full `eval_propensities`
+    /// path raises, not return `Ok(+inf)`, which would set `lambda_total = +inf`
     /// and force a burst of spurious zero-time firings. Asserts strict-mode
     /// (the default) only: the allow-coerce arm is the same `guard_propensity`
     /// call `eval_propensities` makes, whose coercion is covered by the

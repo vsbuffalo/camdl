@@ -1,20 +1,20 @@
-//! Deterministic ODE gradient — `det_grad` (gh#275 Phase 1).
+//! The gradient of the deterministic ODE likelihood, `det_grad`.
 //!
 //! Returns `(log p(y | θ), ∇_θ log p(y | θ))` for the deterministic ODE
-//! likelihood, the object gradient-based Bayesian sampling (`nuts` on `ode`,
-//! Phase 2) and any future gradient-MLE consume. The prior term and the
-//! unconstrained-space change-of-variables term are added by the sampler target
-//! (reused verbatim from PGAS); `det_grad` is the data-likelihood factor only.
+//! likelihood, which the gradient maximum-likelihood method `nl-lbfgs`
+//! (`cli::fit::nlopt_method`) optimizes. It is the data-likelihood term only:
+//! no prior and no change-of-variables term.
 //!
-//! Structure (proposal `2026-06-26-ode-nuts-gradient-spine.md`): integrate the
-//! augmented `(x, flow, S, acc_sens)` system once
-//! ([`crate::ode::integrate_obs_sensitivity`]), then score value + gradient from
-//! the per-obs sensitivity records
-//! ([`MultiStreamObsModel::ode_loglik_and_grad`]). The gradient is the sum of two
-//! orthogonal factors: the θ-direct term (PGAS's obs-grad seam, `projected` fixed)
-//! and the trajectory chain `(∂logp/∂projected)·(∂projected/∂θ)` fed by the
-//! forward sensitivities. No finite differences (those live only in the §1f
-//! gradient-check oracle); no runtime autodiff.
+//! It integrates the augmented `(x, flow, S, acc_sens)` system once
+//! ([`crate::ode::integrate_obs_sensitivity`]), then scores value and gradient
+//! from the per-observation sensitivity records
+//! ([`MultiStreamObsModel::ode_loglik_and_grad`]). The gradient is the sum of
+//! two terms: the θ-direct term (the observation-gradient path PGAS uses, with
+//! `projected` held fixed) and the trajectory chain
+//! `(∂logp/∂projected)·(∂projected/∂θ)` fed by the forward sensitivities. The
+//! derivatives are compiler-emitted expressions: no finite differences
+//! (those appear only in this module's gradient-check tests) and no runtime
+//! autodiff.
 
 use crate::compiled_model::CompiledModel;
 use crate::config::OdeConfig;
@@ -27,23 +27,20 @@ use crate::inference::MultiStreamObsModel;
 ///
 /// `obs_times` must lie on the model's output grid (the recorder scores on the
 /// output grid, matching `compute_ode_loglik`). `dt` is the fixed RK4 step;
-/// `burnin_dt` is the coarse step for the unscored warm-up `[t_start, first_obs)`
-/// (gh#396 follow-on) — `burnin_dt <= dt` disables it (fine step throughout). The
+/// `burnin_dt` is the coarse step for the unscored warm-up `[t_start, first_obs)`;
+/// `burnin_dt <= dt` disables it (fine step throughout). The
 /// coarse region integrates state and sensitivity together, so the returned
 /// gradient stays consistent with the coarsely-computed value.
 ///
 /// Scheduled effects are integrated through: the RK4 step is split exactly at
 /// each effect instant and the state jump is applied together with its
-/// sensitivity jump `S⁺ = ∂Φ/∂x·S⁻ + ∂Φ/∂θ` (gh#275 §1g,
-/// [`crate::effects::SensBlock`]), using the compiler-emitted `∂amount/∂θ` of
-/// each action.
+/// sensitivity jump `S⁺ = ∂Φ/∂x·S⁻ + ∂Φ/∂θ` ([`crate::effects::SensBlock`]),
+/// using the compiler-emitted `∂amount/∂θ` of each action.
 ///
-/// Refuses (hard error) the cases that cannot be differentiated soundly, each
-/// with a reason: an adaptive integrator, a `dt`-in-rate model, an effect the
-/// sensitivity cannot cross (a reactive or θ-timed one, a `transfer(count = …)`,
-/// a state-dependent amount), an initial condition the `ic_grad` seed cannot
-/// express, a nonsmooth `DerivedExpr` prevalence projection or
-/// `projected`-transforming likelihood argument — all in
+/// Refuses, with a reason, the models this path cannot differentiate soundly
+/// (an adaptive integrator, a `dt`-in-rate model, an effect the sensitivity
+/// cannot cross, an initial condition the `ic_grad` seed cannot express, a
+/// nonsmooth projection or likelihood argument); the checks are
 /// [`crate::inference::gradient_capability::preflight_gradient_ode`].
 #[allow(clippy::too_many_arguments)]
 pub fn det_grad(
@@ -55,15 +52,8 @@ pub fn det_grad(
     params: &[f64],
     estimated_to_model: &[usize],
 ) -> Result<(f64, Vec<f64>), SimError> {
-    // §1h capability gate: the ONE place that answers "can this model be fit by the
-    // ODE gradient?" — refusing (with the compiler's own reason where one exists)
-    // an unsupported rate/obs/σ² gradient, a nonsmooth ∂rate/∂state, an adaptive
-    // integrator, a `dt`-in-rate model, a scheduled effect the sensitivity cannot
-    // cross, a nonsmooth or real-compartment initial condition, a DerivedExpr
-    // projection, and a
-    // `projected`-transforming likelihood argument. Run before any gradient is
-    // taken, so a refusal is a single actionable message, not a mid-integration
-    // failure.
+    // Run before any gradient is taken, so a refusal is one message rather
+    // than a failure partway through integration.
     let estimated: std::collections::HashSet<&str> = estimated_to_model
         .iter()
         .map(|&i| compiled.model.parameters[i].name.as_str())
@@ -72,7 +62,7 @@ pub fn det_grad(
 
     // Forward-sensitivity seed S(t_start) = ∂(initial_state)/∂θ (`ic_grad`): zero
     // for an explicit (constant) initial condition, nonzero for a parameterized
-    // one whose expression involves an estimated parameter (gh#275 §1c C-seed).
+    // one whose expression involves an estimated parameter.
     let state_sens_0 = compiled.ic_grad_seed(params, estimated_to_model)?;
 
     let cfg = OdeConfig {
@@ -110,23 +100,23 @@ mod tests {
         Expr::Projected(ProjectedExpr { projected: () })
     }
 
-    /// `seir_observations` made ODE-gradient-testable, using the compiler-EMITTED
-    /// gradients throughout — the full pipeline, not hand-installed derivatives:
+    /// `seir_observations` made ODE-gradient-testable, using the compiler-emitted
+    /// gradients throughout, not hand-installed derivatives:
     ///
     /// - `rate_state_grad` (J_x) is emitted: `infection = beta·S·I/N` with
     ///   `N = S+E+I+R` (a hoisted `PopSum` binding), so `∂rate/∂{S,E,I,R}` carries
     ///   the full product/quotient rule through the binding.
-    /// - `weekly_cases` is the NATIVE `negbin(mean = rho·incidence, dispersion = k)`
-    ///   — a reporting-rate model. Its emitted `mean_grad[rho] = incidence` (factor 1
-    ///   for the obs param `rho`) and its emitted `mean_proj = rho` (`∂mean/∂projected`,
-    ///   the WrtProjected factor-2 coefficient) are BOTH exercised. `k` is a second
-    ///   factor-1 obs param.
-    /// - `detection` is rewritten to `poisson(rate = I)` — a prevalence stream whose
-    ///   argument IS `projected`, exercising the `IntCompSum` factor-2 chain
+    /// - `weekly_cases` is the golden's own `negbin(mean = rho·incidence, dispersion = k)`,
+    ///   a reporting-rate model. Its emitted `mean_grad[rho] = incidence` (the θ-direct
+    ///   term for the obs param `rho`) and its emitted `mean_proj = rho`
+    ///   (`∂mean/∂projected`, the coefficient of the trajectory chain) are both
+    ///   exercised. `k` is a second obs param with only a θ-direct term.
+    /// - `detection` is rewritten to `poisson(rate = I)`, a prevalence stream whose
+    ///   argument is `projected`, exercising the `IntCompSum` trajectory chain
     ///   (`∂g/∂x·S`). Its `proj_grad` is `∂(projected)/∂projected = 1`, matching what
     ///   the compiler emits for a bare `Projected` argument.
     ///
-    /// The initial condition is made explicit (`S(t_start)=∂init/∂θ=0`, det_grad v1).
+    /// The initial condition is made explicit, so `S(t_start) = ∂init/∂θ = 0`.
     fn seir_ode_grad_fixture() -> ir::Model {
         let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
         let path = std::path::PathBuf::from(&manifest)
@@ -137,7 +127,7 @@ mod tests {
         .unwrap_or_else(|e| panic!("parse: {e}"));
 
         // The emitted J_x and the native weekly_cases mean-projection derivative must
-        // be present — this test validates them end-to-end.
+        // be present; this test checks them end to end.
         assert!(
             model.transitions.iter().any(|t| !t.rate_state_grad.0.is_empty()),
             "seir_observations must carry emitted rate_state_grad (run make update-golden)"
@@ -153,7 +143,7 @@ mod tests {
             panic!("weekly_cases must be the native NegBinomial");
         }
 
-        // Explicit (constant) initial condition: ∂init/∂θ = 0. The golden now
+        // Explicit (constant) initial condition: ∂init/∂θ = 0. The golden
         // carries emitted `ic_grad` for its own parameterized IC, so clear it to
         // stay consistent with this forced Explicit IC (the estimated-IC oracle
         // below sets its own IC + ic_grad).
@@ -166,7 +156,7 @@ mod tests {
         model.ic_grad = HashMap::new();
 
         // Keep the native weekly_cases (rho·incidence). Rewrite detection to a
-        // prevalence poisson whose argument IS `projected` (proj_grad = 1).
+        // prevalence poisson whose argument is `projected` (proj_grad = 1).
         for om in &mut model.observations {
             if om.name == "detection" {
                 om.likelihood = Likelihood::Poisson(PoissonLikelihood {
@@ -291,10 +281,11 @@ mod tests {
         (compiled, obs_model, params, est, obs_times, dt)
     }
 
-    /// The det_grad FD oracle (gh#275 §1f): `∇_symbolic` vs a central finite
+    /// The det_grad finite-difference oracle: `∇_symbolic` vs a central finite
     /// difference of the loglik, over an incidence stream and a prevalence stream,
-    /// exercising factor-1 (`k`) and factor-2 (`beta`, `gamma`, through both an
-    /// `inc_sens` incidence chain and a `state_sens` prevalence chain).
+    /// exercising the θ-direct term (`k`) and the trajectory chain (`beta`,
+    /// `gamma`, through both an `inc_sens` incidence chain and a `state_sens`
+    /// prevalence chain).
     #[test]
     fn det_grad_matches_finite_difference_seir_incidence_and_prevalence() {
         let (compiled, obs_model, params, est, obs_times, dt) = seir_det_grad_scenario();
@@ -327,7 +318,7 @@ mod tests {
                 rel
             );
         }
-        // Non-vacuity: beta (factor-2 through both chains) and k (factor-1) must
+        // Non-vacuity: beta (trajectory chain, both kinds) and k (θ-direct) must
         // carry materially nonzero gradients, or the test proves little.
         assert!(grad[0].abs() > 1e-6, "∂/∂beta should be materially nonzero");
         assert!(grad[2].abs() > 1e-6, "∂/∂k should be materially nonzero");
@@ -337,16 +328,14 @@ mod tests {
     /// [`det_grad_is_bit_identical_across_processes`].
     const GH682_CHILD: &str = "CAMDL_GH682_DET_GRAD_CHILD";
 
-    /// gh#682: `det_grad` must return the SAME BITS in every process.
+    /// gh#682: `det_grad` must return the same bits in every process.
     ///
     /// The compiler-emitted `∂rate/∂compartment` map is a `HashMap`, and Rust's
-    /// default `RandomState` is seeded per process, so the resolved entry order —
-    /// which is the summation order of `Σ_j ∂rate/∂x_j · S[j,p]` in
-    /// `ode::sensitivity_derivs` — used to vary from run to run. Floating-point
-    /// addition is not associative, so the returned gradient varied in its last
-    /// bits, and `nuts` on the `ode` backend and the gradient MLE did not
-    /// reproduce: four invocations of one identical `nl-lbfgs` config took 94, 95,
-    /// 96 and 106 objective evaluations.
+    /// default `RandomState` is seeded per process, so an unpinned resolved
+    /// entry order, which is the summation order of `Σ_j ∂rate/∂x_j · S[j,p]`
+    /// in `ode::sensitivity_derivs`, varies from run to run. Floating-point
+    /// addition is not associative, so the gradient would vary in its last
+    /// bits and the gradient MLE would not reproduce.
     ///
     /// A single process cannot observe this, so the test re-invokes its own test
     /// binary with `GH682_CHILD` set; each child scores the same scenario, prints
@@ -473,15 +462,14 @@ mod tests {
         assert!(widest_param >= 2, "no multi-entry ∂rate/∂θ map was checked");
     }
 
-    /// The COARSE-`burnin_dt` FD oracle (gh#396 follow-on) — the correctness gate
-    /// for the burn-in feature. Integrate the augmented `(x, S)` system with a
-    /// coarse RK4 step on the unscored warm-up `[t_start, first_obs)` and the exact
-    /// `dt` on the scored window, then check that the returned gradient is the exact
-    /// derivative of the *coarsely-computed* value: `det_grad(burnin_dt=K).grad` vs
-    /// a central finite difference of `det_grad(burnin_dt=K).value`. This proves the
-    /// central claim — the sensitivity flows through the coarse region so value and
-    /// gradient stay mutually consistent (unlike a frozen checkpoint, whose
-    /// `∂x*/∂θ ≡ 0` would make the gradient miss the warm-up entirely).
+    /// The finite-difference oracle under a coarse `burnin_dt`. Integrate the
+    /// augmented `(x, S)` system with a coarse RK4 step on the unscored warm-up
+    /// `[t_start, first_obs)` and the exact `dt` on the scored window, then check
+    /// that the returned gradient is the exact derivative of the coarsely computed
+    /// value: `det_grad(burnin_dt=K).grad` vs a central finite difference of
+    /// `det_grad(burnin_dt=K).value`. The sensitivity flows through the coarse
+    /// region, so value and gradient stay consistent; a frozen checkpoint, whose
+    /// `∂x*/∂θ ≡ 0`, would make the gradient miss the warm-up entirely.
     ///
     /// A slow epidemic (`beta = 0.15`, `R0 = 1.5`) keeps incidence/prevalence
     /// materially nonzero across the scored window and the coarse `dt = 5` steps
@@ -489,13 +477,12 @@ mod tests {
     /// clamp fires (the clamp refusal is a separate test). `first_obs = 50` gives a
     /// real `[0, 50)` warm-up = ten coarse steps that land exactly on 50.
     ///
-    /// The `ll_coarse != ll_fine` assertion is the non-vacuity guard: it proves the
-    /// coarse path actually integrated differently than the fine one, so the
-    /// gradient it matches is genuinely the coarse gradient (a bug that silently
-    /// ignored `burnin_dt` would leave `grad` = the fine gradient, which would then
-    /// NOT match the coarse FD). RED-CHECK (verified during development): resetting
-    /// `S` to zero at `cond_from` — the frozen-checkpoint failure mode — drops the
-    /// warm-up sensitivity and `∂/∂beta` lands far above the 1e-4 gate vs the FD.
+    /// The `ll_coarse != ll_fine` assertion is the non-vacuity guard: the coarse
+    /// path must integrate differently from the fine one, so the gradient it
+    /// matches is the coarse gradient (a bug that ignored `burnin_dt` would leave
+    /// `grad` = the fine gradient, which would then not match the coarse FD).
+    /// Resetting `S` to zero at `cond_from`, the frozen-checkpoint failure, drops
+    /// the warm-up sensitivity and fails the `∂/∂beta` comparison.
     #[test]
     fn det_grad_matches_finite_difference_under_coarse_burnin_dt() {
         let mut model = seir_ode_grad_fixture();
@@ -524,7 +511,7 @@ mod tests {
             compiled.param_index["rho"],
         ];
 
-        // Synthesize data with the SAME coarse integration at the true params, so the
+        // Synthesize data with the same coarse integration at the true params, so the
         // FD is well-conditioned (data near the coarse-likelihood mode).
         let cfg = OdeConfig { t_start: 0.0, t_end: 150.0, dt };
         let (int_s0, _) = compiled.initial_state_mean(&params).unwrap();
@@ -569,9 +556,9 @@ mod tests {
             det_grad(&compiled, &obs_model, &obs_times, dt, burnin_dt, &params, &est).unwrap();
         assert!(ll_coarse.is_finite(), "coarse det_grad loglik must be finite, got {ll_coarse}");
 
-        // Non-vacuity: the coarse path must integrate DIFFERENTLY than the fine one —
-        // otherwise `grad` is the fine gradient and matching the coarse FD proves
-        // nothing.
+        // Non-vacuity: the coarse path must integrate differently from the fine
+        // one; otherwise `grad` is the fine gradient and matching the coarse FD
+        // proves nothing.
         let (ll_fine, _) =
             det_grad(&compiled, &obs_model, &obs_times, dt, dt, &params, &est).unwrap();
         assert!(
@@ -608,34 +595,31 @@ mod tests {
         assert!(grad[2].abs() > 1e-6, "∂/∂k should be materially nonzero");
     }
 
-    /// The det_grad FD oracle for a **DerivedExpr (nonlinear) projection**
-    /// (gh#275 §1h). The detection stream projects `√I + √R` — a nonlinear function
-    /// of TWO compartments — so its observation factor-2 term is
-    /// `∂projected/∂θ = (0.5/√I)·S[I] + (0.5/√R)·S[R]`: the compiler-shaped
-    /// projection gradient `∂proj/∂x_j`, evaluated at the trajectory, weighting the
-    /// forward sensitivity `S` and SUMMED over the compartments. This is the whole
-    /// point — a linear `IntCompSum` uses weight `1`; a DerivedExpr uses the
-    /// state-dependent `∂proj/∂x`, and the multi-compartment case exercises the
-    /// `Σ_j` accumulation (catching an entry-ordering / stride bug). `∂(√x)/∂x =
-    /// 0.5/√x` is unambiguous, so the hand-installed `{I: 0.5/√I, R: 0.5/√R}` is
-    /// verified end-to-end here. (`√`, not `I²`: it keeps the projected value
-    /// O(100) so the central FD does not lose precision to cancellation.)
+    /// The det_grad finite-difference oracle for a DerivedExpr (nonlinear)
+    /// projection. The detection stream projects `√I + √R`, a nonlinear function
+    /// of two compartments, so its trajectory term is
+    /// `∂projected/∂θ = (0.5/√I)·S[I] + (0.5/√R)·S[R]`: the projection gradient
+    /// `∂proj/∂x_j`, evaluated at the trajectory, weighting the forward
+    /// sensitivity `S` and summed over the compartments. A linear `IntCompSum`
+    /// uses weight `1`; a DerivedExpr uses the state-dependent `∂proj/∂x`, and the
+    /// two-compartment case exercises the `Σ_j` accumulation (catching an
+    /// entry-ordering or stride bug). `∂(√x)/∂x = 0.5/√x` is unambiguous, so the
+    /// hand-installed `{I: 0.5/√I, R: 0.5/√R}` is checked end to end here. (`√`,
+    /// not `I²`: it keeps the projected value O(100) so the central FD does not
+    /// lose precision to cancellation.)
     ///
-    /// RED-CHECK (verified during development): zeroing the projection gradient
-    /// drops the stream's entire factor-2, and analytic `∂/∂beta` lands at rel err
-    /// ≈ 1e-2 vs the central FD — well above the 1e-4 gate. (Not larger because the
-    /// co-located incidence stream still contributes correctly, so beta's total is
-    /// only partly wrong; the `√I+√R` term is what closes the gap.)
+    /// Zeroing the projection gradient drops the stream's trajectory term and
+    /// fails the `∂/∂beta` comparison. The failure is not larger because the
+    /// incidence stream still contributes correctly to beta's total.
     #[test]
     fn det_grad_matches_finite_difference_derivedexpr_projection() {
         use ir::expr::UnOp;
         let mut model = seir_ode_grad_fixture();
         set_defaults(&mut model);
         model.simulation.t_end = 60.0;
-        // Rewrite `detection` to a MULTI-compartment DerivedExpr projection √I + √R,
-        // poisson(rate=projected). Two state-dependent terms exercise the factor-2
-        // `Σ_j (∂proj/∂x_j)·S[j]` accumulation over more than one compartment —
-        // catching an entry-ordering or stride bug the single-term case can't.
+        // Rewrite `detection` to a two-compartment DerivedExpr projection √I + √R,
+        // poisson(rate=projected), so the `Σ_j (∂proj/∂x_j)·S[j]` accumulation
+        // runs over more than one compartment.
         let sqrt = |c: &str| Expr::un_op(UnOp::Sqrt, Expr::pop(c));
         let half_over_sqrt = |c: &str| DerivEntry::Grad(Expr::bin_op(
             BinOp::Div, Expr::Const(ConstExpr { value: 0.5 }), sqrt(c)));
@@ -708,23 +692,21 @@ mod tests {
                 names[i], grad[i], fd, rel
             );
         }
-        // Non-vacuity: beta drives I, so the I² factor-2 must be materially nonzero.
+        // Non-vacuity: beta drives I, so the projection's trajectory term must be
+        // materially nonzero.
         assert!(grad[0].abs() > 1e-6, "∂/∂beta should be materially nonzero (the projection factor-2)");
     }
 
-    /// The det_grad FD oracle for an **estimated initial-condition parameter**
-    /// (gh#275 §1c C-seed, Risk #1). A parameterized IC `S = N0 − I0`, `I = I0`
-    /// makes the initial epidemic size a function of the estimated `I0`; its
-    /// forward sensitivity must be seeded at `S(t_start) = ∂init/∂I0`
-    /// (`ic_grad[S][I0] = −1`, `ic_grad[I][I0] = +1`) and propagate through `J_x`
-    /// into every downstream observation. Without the seed the whole `∂/∂I0` chain
-    /// is identically zero, silently collapsing the initial-size marginal.
+    /// The det_grad finite-difference oracle for an estimated initial-condition
+    /// parameter. A parameterized IC `S = N0 − I0`, `I = I0` makes the initial
+    /// epidemic size a function of the estimated `I0`; its forward sensitivity
+    /// must be seeded at `S(t_start) = ∂init/∂I0` (`ic_grad[S][I0] = −1`,
+    /// `ic_grad[I][I0] = +1`) and propagate through `J_x` into every downstream
+    /// observation. Without the seed the whole `∂/∂I0` chain is identically zero.
     ///
-    /// RED-CHECK (verified during development): forcing `ic_grad_seed` to return
-    /// zeros makes analytic `∂/∂I0 = 0` while the central FD is ≈ +0.39 (the value
-    /// path is smooth in `I0` because the ODE gradient path uses the *continuous*
-    /// initial state), so the assertion fails with 100% relative error — the seed
-    /// is exactly what closes the gap.
+    /// Forcing `ic_grad_seed` to return zeros makes the analytic `∂/∂I0 = 0`
+    /// while the central FD is not (the value is smooth in `I0` because the ODE
+    /// gradient path uses the continuous initial state), so the assertion fails.
     #[test]
     fn det_grad_matches_finite_difference_estimated_initial_condition() {
         let mut model = seir_ode_grad_fixture();
@@ -740,8 +722,8 @@ mod tests {
             ("I".to_string(), param("I0")),
             ("R".to_string(), Expr::Const(ConstExpr { value: 0.0 })),
         ]);
-        // Emitted ∂init/∂I0: −1 for S (= ∂(N0−I0)/∂I0), +1 for I. N0 is fixed → no
-        // column. (What the OCaml WrtParam-over-init pass will emit.)
+        // ∂init/∂I0: −1 for S (= ∂(N0−I0)/∂I0), +1 for I. N0 is fixed, so it has
+        // no column.
         let grad1 = |v: f64| DerivEntry::Grad(Expr::Const(ConstExpr { value: v }));
         model.ic_grad = HashMap::from([
             ("S".to_string(), HashMap::from([("I0".to_string(), grad1(-1.0))])),
@@ -822,8 +804,8 @@ mod tests {
                 rel
             );
         }
-        // Non-vacuity: the IC-parameter gradient must be materially nonzero — this
-        // is the whole point (a zero seed would make it identically zero).
+        // Non-vacuity: the IC-parameter gradient must be materially nonzero (a
+        // zero seed would make it identically zero).
         assert!(grad[1].abs() > 1e-3, "∂/∂I0 should be materially nonzero (the seed drives it)");
     }
 
@@ -832,28 +814,28 @@ mod tests {
     // The value path (`compute_ode_loglik`, used by `mh`) bins incidence in two
     // levels: a blanket per-transition `cum_flows` tally, plus a per-stream `acc`
     // that is folded before scoring and zeroed only for the streams scheduled at
-    // THAT union index. The gradient path must bin identically — value AND
-    // sensitivity — or a stream on a longer cadence is scored against a shorter
+    // that union index. The gradient path must bin identically, value and
+    // sensitivity, or a stream on a longer cadence is scored against a shorter
     // modelled window.
     //
     // `compute_ode_loglik` is the oracle: the two paths target the same posterior,
     // so their logliks must agree, and the analytic gradient must match a central
-    // finite difference OF THE VALUE PATH. An FD of `det_grad`'s own value cannot
-    // see this bug — a mis-binned value is still smooth in θ, and its own forward
+    // finite difference of the value path. An FD of `det_grad`'s own value cannot
+    // see this bug: a mis-binned value is still smooth in θ, and its own forward
     // sensitivity is its exact derivative.
 
-    /// Two `FlowSum` (incidence) streams over DISJOINT transition sets, each
-    /// `poisson(rate = projected)`, so the whole gradient is factor 2 — the
-    /// `inc_sens` chain the per-stream binning feeds. Explicit integer initial
+    /// Two `FlowSum` (incidence) streams over disjoint transition sets, each
+    /// `poisson(rate = projected)`, so the whole gradient is the trajectory
+    /// chain through `inc_sens`, which the per-stream binning feeds. Explicit integer initial
     /// condition so the value path (rounded `initial_state`) and the gradient path
     /// (`initial_state_continuous`) start from the same state and their flows are
     /// directly comparable.
     ///
     /// `flow_sets` names each stream's transitions. One name lowers to
     /// `Projection::CumulativeFlow` → a single-index `FlowSum`; two or more lower to
-    /// `Projection::CumulativeFlowSum` → a MULTI-index `FlowSum`, which is what an
+    /// `Projection::CumulativeFlowSum` → a multi-index `FlowSum`, which is what an
     /// un-indexed `incidence()` over a stratified transition family produces
-    /// (`StreamProjection::from_ir`, §25.4).
+    /// (`StreamProjection::from_ir`; `docs/camdl-language-spec.md` §25.4).
     fn two_incidence_stream_model(t_end: f64, flow_sets: [&[&str]; 2]) -> ir::Model {
         let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
         let path = std::path::PathBuf::from(&manifest)
@@ -885,7 +867,7 @@ mod tests {
                 rate: Diffable {
                     expr: projected(),
                     grad: HashMap::new(),
-                    // rate IS projected → ∂rate/∂projected = 1.
+                    // rate is projected, so ∂rate/∂projected = 1.
                     proj_grad: Some(DerivEntry::Grad(Expr::Const(ConstExpr { value: 1.0 }))),
                 },
             });
@@ -896,9 +878,9 @@ mod tests {
         model
     }
 
-    /// Synthetic counts for one stream under the VALUE path's binning: accumulate
-    /// the stream's real flow — summed over ALL the transitions its projection
-    /// selects — across snapshots, and close the bin at each of THIS stream's own
+    /// Synthetic counts for one stream under the value path's binning: accumulate
+    /// the stream's real flow, summed over all the transitions its projection
+    /// selects, across snapshots, and close the bin at each of this stream's own
     /// observation times (never at a sibling's).
     fn windowed_counts(traj: &crate::state::Trajectory, trs: &[usize], times: &[f64]) -> Vec<f64> {
         let mut out = Vec::with_capacity(times.len());
@@ -920,7 +902,7 @@ mod tests {
 
     /// Build the two-stream fixture at `(times_a, times_b)` and return everything
     /// both paths need. Data is generated at the default θ; the likelihood is then
-    /// evaluated at a DIFFERENT θ so the gradient is materially nonzero and the
+    /// evaluated at a different θ so the gradient is materially nonzero and the
     /// finite difference is well conditioned.
     #[allow(clippy::type_complexity)]
     fn two_stream_fixture(
@@ -969,7 +951,7 @@ mod tests {
             compiled.clone(),
         ).unwrap();
 
-        // The UNION axis both paths score on.
+        // The union axis both paths score on.
         let mut union: Vec<f64> = times_a.iter().chain(times_b.iter()).copied().collect();
         union.sort_by(|a, b| a.partial_cmp(b).unwrap());
         union.dedup();
@@ -983,8 +965,8 @@ mod tests {
         (compiled, obs_model, union, params, est)
     }
 
-    /// `det_grad` (the `nuts` path) against `compute_ode_loglik` (the `mh` path)
-    /// on a TWO-CADENCE model: the value must agree, and the analytic gradient must
+    /// `det_grad` (the `nl-lbfgs` path) against `compute_ode_loglik` (the `mh` path)
+    /// on a two-cadence model: the value must agree, and the analytic gradient must
     /// match a central finite difference of the value path. gh#680: the gradient
     /// path zeroed its incidence tally at every union observation time, so the
     /// 14-day stream was scored against a 7-day modelled window.
@@ -1034,14 +1016,14 @@ mod tests {
     }
 
     /// The multi-index case of the same binning: a stream whose `FlowSum` selects
-    /// TWO transitions, observed on a cadence four times longer than its sibling's.
+    /// two transitions, observed on a cadence four times longer than its sibling's.
     ///
     /// `Projection::CumulativeFlowSum` — an un-indexed `incidence()` over a
     /// stratified transition family — lowers to a multi-index `FlowSum`
     /// (`StreamProjection::from_ir`), and the models that reach for it are exactly
     /// the several-incidence-stream models this per-stream binning governs. Every
     /// other case here is single-index, so on its own none of them pins that the bin
-    /// sums the right SET of transitions over the right WINDOW: a fold that took only
+    /// sums the right set of transitions over the right window: a fold that took only
     /// `flow_indices[0]`, or a scorer that re-summed `rec.inc` over `idxs` after
     /// binning, would pass them all.
     ///
@@ -1063,7 +1045,7 @@ mod tests {
         );
         assert_eq!(union.len(), 8, "the union axis is the 7-day grid");
         assert_eq!(obs_model.n_interval_streams(), 2, "both streams are incidence bins");
-        // The slot map really is multi-index, and holds the two named transitions —
+        // The slot map is multi-index and holds the two named transitions;
         // `CumulativeFlowSum` resolving to one index, or to the wrong pair, would
         // make everything below agree about the wrong projection.
         let tr = |name: &str| {
@@ -1120,11 +1102,11 @@ mod tests {
         assert!(grad[1].abs() > 1.0, "∂/∂gamma should be materially nonzero, got {}", grad[1]);
     }
 
-    /// NEGATIVE CONTROL for gh#680: the same two-stream fixture with ONE cadence.
+    /// Negative control for gh#680: the same two-stream fixture with one cadence.
     /// Here the union index and every stream's schedule coincide, so per-stream
-    /// binning and a blanket reset are the same operation — the common path. The
-    /// printed full-precision value/gradient must be unchanged by the multi-cadence
-    /// fix (bit-identical), and the value/FD agreement must hold as before.
+    /// binning and a blanket reset are the same operation, the common case. The
+    /// two paths' values must agree and the gradient must match the value-path finite
+    /// difference; the full-precision value and gradient are printed to stderr.
     #[test]
     fn det_grad_single_cadence_is_unchanged() {
         let dt = 1.0;
@@ -1169,7 +1151,7 @@ mod tests {
         assert!(grad[1].abs() > 1.0, "∂/∂gamma should be materially nonzero, got {}", grad[1]);
     }
 
-    /// Proposal 2026-09-09: a `FlowRatio` stream on the ODE gradient path.
+    /// A `FlowRatio` stream on the ODE gradient path.
     ///
     /// `cases_a = incidence(infection) / (incidence(infection) + incidence(recovery))`
     /// at 7 d, scored `binomial(n = 200, p = projected)`, beside
@@ -1200,7 +1182,7 @@ mod tests {
                 p: Diffable {
                     expr: projected(),
                     grad: HashMap::new(),
-                    // p IS projected → ∂p/∂projected = 1.
+                    // p is projected, so ∂p/∂projected = 1.
                     proj_grad: Some(DerivEntry::Grad(Expr::Const(ConstExpr { value: 1.0 }))),
                 },
             });
@@ -1372,21 +1354,21 @@ mod tests {
         }
     }
 
-    // ── gh#275 §1g: scheduled effects — the event-jump sensitivity ─────────────
+    // ── Scheduled effects: the event-jump sensitivity ──────────────────────────
     //
     // The ODE gradient path applies every effect the run fires together with its
     // sensitivity jump `S⁺ = ∂Φ/∂x·S⁻ + ∂Φ/∂θ` (`effects::SensBlock`) and splits
     // the RK4 step exactly at each effect instant. The oracle has two halves:
     //
-    //  1. The gradient path integrates the SAME discrete computation as the value
+    //  1. The gradient path integrates the same discrete computation as the value
     //     path (`run_ode`, which `compute_ode_loglik` scores): the incidence it
     //     records over every observation interval is bit-identical to the sum of
     //     `run_ode`'s snapshot flows over that interval, and its continuous state
     //     rounds to the snapshot state. The two logliks then agree to 1e-9
-    //     relative — not bit for bit, because a stream on a longer cadence sums
-    //     its bins in a different association on the two paths (gh#680).
-    //  2. det_grad's GRADIENT matches a central finite difference OF THE VALUE
-    //     PATH for every estimated parameter, at a point where effects fall
+    //     relative, not bit for bit, because a stream on a longer cadence sums
+    //     its bins in a different association on the two paths.
+    //  2. det_grad's gradient matches a central finite difference of the value
+    //     path for every estimated parameter, at a point where effects fall
     //     mid-step (dt = 1, instants at .5) and at t_start (the origin batch).
     //
     // An FD of det_grad's own value could not see a mis-applied jump (a wrong
@@ -1426,12 +1408,6 @@ mod tests {
         })
     }
 
-    /// Two incidence streams (`infection` weekly, `recovery` fortnightly) over a
-    /// 56-day SEIR carrying `interventions` and `extra_params`. The data are
-    /// generated by the VALUE path (`run_ode`) at the default θ, so they carry the
-    /// effects; the likelihood is then evaluated at `theta` (name → value, the
-    /// rest at their defaults) so the gradient is materially nonzero, and
-    /// differentiated in `est_names`.
     /// Bind `(data, times)` per stream (in `model.observations` order) to
     /// `compiled` — so the same data can be scored under a second compiled model.
     fn bind_obs(compiled: &Arc<CompiledModel>, data: &[(Vec<f64>, Vec<f64>)]) -> MultiStreamObsModel {
@@ -1455,6 +1431,12 @@ mod tests {
         MultiStreamObsModel::new(BoundObs::bind(t_start, specs).unwrap().0, compiled.clone()).unwrap()
     }
 
+    /// Two incidence streams (`infection` weekly, `recovery` fortnightly) over a
+    /// 56-day SEIR carrying `interventions` and `extra_params`. The data are
+    /// generated by the value path (`run_ode`) at the default θ, so they carry the
+    /// effects; the likelihood is then evaluated at `theta` (name → value, the
+    /// rest at their defaults) so the gradient is materially nonzero, and
+    /// differentiated in `est_names`.
     #[allow(clippy::type_complexity)]
     fn event_fixture(
         interventions: Vec<Intervention>,
@@ -1591,8 +1573,8 @@ mod tests {
             assert!(got.abs() > 1.0, "∂/∂{name} should be materially nonzero, got {got}");
         }
 
-        // Non-vacuity: the events materially change the likelihood of the SAME
-        // data — otherwise the agreement above is about a model whose effects do
+        // Non-vacuity: the events materially change the likelihood of the same
+        // data; otherwise the agreement above is about a model whose effects do
         // nothing. The ageing-free model scores the event-generated data elsewhere.
         let (ll_with, _) = det_grad(&compiled, &obs_model, &union, 1.0, 1.0, &params, &est).unwrap();
         let (quiet, _, _, _, _, _) = event_fixture(vec![], vec![], &theta, &names);
@@ -1608,8 +1590,8 @@ mod tests {
     /// `add(I, seed)` import at t_start and mid-step, two same-instant transfers
     /// into `R` (one with the product fraction `cov·eff`, exercising a non-constant
     /// `∂f/∂θ` and the ascending-delta combination of a compartment two actions
-    /// touch), and a `set E = e_set`. Differentiated in the rate parameters AND
-    /// the four amount parameters — the `∂Φ/∂θ` half of the jump.
+    /// touch), and a `set E = e_set`. Differentiated in the rate parameters and
+    /// the four amount parameters, the `∂Φ/∂θ` half of the jump.
     #[test]
     fn det_grad_through_parameterised_amount_events_matches_the_value_path_and_its_fd() {
         let extra = vec![

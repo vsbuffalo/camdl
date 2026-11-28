@@ -1,13 +1,13 @@
-//! Deterministic-likelihood optimization (Phase 1 of the ODE-inference proposal).
+//! Maximization of a deterministic likelihood with a local NLopt algorithm.
 //!
-//! `optimize_det()` runs a local NLopt algorithm — Sbplx (default, robust to
-//! boundary non-smoothness), BOBYQA (faster on smooth interior objectives), or
-//! L-BFGS (quasi-Newton, needs a gradient) — on a user-supplied loglik closure
-//! with parameter bounds. Used by `cli::fit::nlopt_method::run_method` for
-//! ODE-backed MLE; see
-//! `docs/dev/proposals/2026-05-04-ode-inference-three-phase.md` §Phase 1.
+//! `optimize_det()` runs Sbplx (tolerates an objective that is not smooth at
+//! the parameter bounds), BOBYQA (faster on objectives smooth in the
+//! interior) or L-BFGS (quasi-Newton, needs a gradient) on a caller-supplied
+//! log-likelihood closure within parameter bounds. Used by
+//! `cli::fit::nlopt_method::run_method` for maximum-likelihood fits of
+//! ODE-backed models.
 //!
-//! This module is pure: it knows nothing about ODE solves, observation
+//! This module knows nothing about ODE solves, observation
 //! models, or fit.toml schemas. The caller wires those into the closure —
 //! including the gradient, which arrives through NLopt's own slot on the
 //! objective rather than through a second callback, so one objective type
@@ -15,17 +15,14 @@
 
 use nlopt::{Algorithm, Nlopt, Target};
 
-// Re-export so downstream crates (`cli::fit::nlopt_method`) can pattern-
-// match on the `OptStatus::Converged(SuccessState)` variant without
-// taking a direct dep on the nlopt crate. The variant already leaks
-// `SuccessState` as part of its public API; the re-export just makes
-// that fact callable.
+// Re-exported so downstream crates (`cli::fit::nlopt_method`) can match on
+// `OptStatus::Converged(SuccessState)` without depending on the nlopt crate.
 pub use nlopt::SuccessState;
 
-/// Which NLopt algorithm to run. `Sbplx` is the default for compartmental
-/// likelihoods (smooth interior, possibly non-smooth at parameter-bound
-/// boundaries); `Bobyqa` is faster on smooth objectives but fails at
-/// boundaries. Both are derivative-free. `Lbfgs` is the gradient method: it
+/// Which NLopt algorithm to run. `Sbplx` suits compartmental likelihoods,
+/// which are smooth in the interior and may be non-smooth at the parameter
+/// bounds; `Bobyqa` is faster on smooth objectives but fails at the bounds.
+/// Both are derivative-free. `Lbfgs` is the gradient method: it
 /// asks for `∇` at every point, which the caller supplies through the
 /// objective's gradient slot.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,11 +59,9 @@ impl NloptAlgorithm {
     }
 }
 
-/// Outcome classification for a single optimization run. The proposal calls
-/// out the distinction between a true convergence (parameter / function
-/// tolerance reached) and a soft failure (`MaxEvalReached`) so the per-method
-/// runner can surface them separately rather than lumping under a single
-/// "status" string.
+/// How a single optimization run ended. A convergence (a parameter or
+/// function tolerance reached) and a soft failure (`MaxEvalReached`) are
+/// distinct variants so the per-method runner can report them separately.
 #[derive(Debug, Clone, Copy)]
 pub enum OptStatus {
     /// `Success` / `XtolReached` / `FtolReached` / `StopValReached`.
@@ -75,8 +70,8 @@ pub enum OptStatus {
     /// returned params are the best seen so far but the optimizer wasn't
     /// done with them.
     MaxEvalReached,
-    /// Wall-clock budget exhausted. Phase 1 doesn't set `maxtime`, so this
-    /// shouldn't fire — kept for completeness.
+    /// Wall-clock budget exhausted. `optimize_det` sets no `maxtime`, so
+    /// this is not expected to occur.
     MaxTimeReached,
     /// NLopt returned a hard error (RoundoffLimited, ForcedStop, ...).
     /// `params` is the last evaluated point; `loglik` is its score.
@@ -85,8 +80,8 @@ pub enum OptStatus {
 
 impl PartialEq for OptStatus {
     fn eq(&self, other: &Self) -> bool {
-        // SuccessState has no PartialEq impl in nlopt 0.8 — match it via
-        // the variant discriminant by way of `as_str()`.
+        // nlopt 0.8's `SuccessState` does not implement `PartialEq`, so two
+        // are compared through `successstate_as_str`.
         std::mem::discriminant(self) == std::mem::discriminant(other)
             && match (self, other) {
                 (Self::Converged(a), Self::Converged(b)) => {
@@ -187,10 +182,10 @@ where
         }
     }
 
-    // NLopt's `ObjFn<T>` trait requires an `Fn`-callable objective. We
-    // smuggle our `FnMut` user closure through `user_data`: the framework
-    // passes it as `&mut UserData<F>` to the static callback, which in
-    // turn calls `(ud.f)(params, grad)` (legal because we have `&mut F`).
+    // NLopt's `ObjFn<T>` trait requires an `Fn`-callable objective, so the
+    // `FnMut` closure travels in `user_data`: NLopt passes it as
+    // `&mut UserData<F>` to the static callback, which can then call
+    // `(ud.f)(params, grad)`.
     struct UserData<F: FnMut(&[f64], Option<&mut [f64]>) -> f64> {
         f: F,
         n_evals: usize,
@@ -202,15 +197,14 @@ where
         ud: &mut UserData<F>,
     ) -> f64 {
         ud.n_evals += 1;
-        // The gradient slot goes through UNTOUCHED. It is tempting to sanitize
-        // a non-finite gradient to zeros the way the value is floored below,
-        // and it is wrong: measured against nlopt 0.8.1, `Lbfgs` answers a
-        // non-finite gradient with `NLOPT_FAILURE`, ending the optimization at
-        // the last point — which `optimize_det` reports as `OptStatus::Failed`,
-        // the loud outcome. Zeroing the slot instead turns that same point into
-        // a stationary one: the run returns `Ok((Success, …))` sitting exactly
-        // where the gradient could not be computed, i.e. a reported optimum
-        // whose only property is that the gradient failed there. A caller that
+        // The gradient slot goes through untouched. Zeroing a non-finite
+        // gradient, as the value is floored below, would be wrong: under nlopt
+        // 0.8.1 `Lbfgs` answers a non-finite gradient with `NLOPT_FAILURE`,
+        // ending the optimization at the last point, which `optimize_det`
+        // reports as `OptStatus::Failed`. A zeroed slot makes that point
+        // stationary instead, and the run returns `Ok((Success, …))` at the
+        // point where the gradient could not be computed, a reported optimum
+        // with nothing to recommend it. A caller that
         // wants a specific message latches its own reason (see
         // `cli::fit::nlopt_method::optimize_cell`); correctness does not rest on
         // NLopt's handling, only the promptness of the stop does.
@@ -274,8 +268,8 @@ where
     // The floor is NLopt's stand-in for "not scorable here", not a
     // log-likelihood. If it is the best value the search found, no point it
     // scored was finite, and the caller must see that as `-inf` — a finite
-    // `-1e100` passes `no_finite_anchor` and would be written out as a fitted
-    // value (gh#916). No real model reaches `-1e100` nats.
+    // floor passes `no_finite_anchor` and would be written out as a fitted
+    // value. No real model reaches the floor in nats.
     let loglik = if loglik <= NONFINITE_FLOOR { f64::NEG_INFINITY } else { loglik };
     Ok(OptResult {
         params: x,
@@ -299,13 +293,12 @@ mod tests {
     }
 
     /// [`quadratic_value`] in the objective shape `optimize_det` takes. The
-    /// derivative-free algorithms get `None` and this ignores it, which is
-    /// the whole point of the widened signature: one type, two consumers.
+    /// derivative-free algorithms get `None` and this ignores it.
     fn quadratic(p: &[f64], _grad: Option<&mut [f64]>) -> f64 {
         quadratic_value(p)
     }
 
-    /// The same quadratic WITH its analytic gradient
+    /// The same quadratic with its analytic gradient
     /// `∇ = (-2(x-3), -2(y+1))`, written into NLopt's slot when one is asked
     /// for.
     fn quadratic_with_grad(p: &[f64], grad: Option<&mut [f64]>) -> f64 {
@@ -350,7 +343,7 @@ mod tests {
         assert!((result.params[1] - (-1.0)).abs() < 1e-3);
     }
 
-    /// The widened objective, from the gradient side: NLopt hands `Some(slot)`
+    /// The objective from the gradient side: NLopt hands `Some(slot)`
     /// to an `LD_` algorithm, the closure writes `∇` into it, and the box
     /// bounds are honoured (the NLopt Algorithms reference: the local
     /// gradient-based family "support[s] bound-constrained or unconstrained

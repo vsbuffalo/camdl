@@ -10,8 +10,8 @@ use crate::{
     state::{Flows, IntState, RealState, Snapshot, Trajectory},
 };
 
-/// Relative threshold below which a compartment's post-step value counts as a
-/// *meaningful* negative excursion (a real RK4 overshoot), versus float roundoff
+/// Relative threshold beyond which a compartment's negative post-step value
+/// counts as a *meaningful* negative excursion (a real RK4 overshoot), versus float roundoff
 /// on a near-zero compartment. A meaningful excursion is refused as
 /// [`SimError::OdeStepNegative`] on every path; a roundoff undershoot
 /// (scale·~1e-15, far below this) is set to 0. Compared against
@@ -22,8 +22,7 @@ const NEG_STATE_CLAMP_EPS: f64 = 1e-9;
 /// Tolerance for treating two times as coincident on the ODE gradient recorder's
 /// obs grid: an integration boundary within this of an observation time counts as
 /// *at* that obs (record + reset), and the coarse-burn-in output filter keeps an
-/// output sitting within this of its coincident obs. One name for the one concept
-/// (was a bare `1e-9` at the record-match and overshoot-guard sites).
+/// output sitting within this of its coincident obs.
 const OBS_COINCIDENCE_EPS: f64 = 1e-9;
 
 pub struct OdeSim;
@@ -51,8 +50,8 @@ impl Simulate for OdeSim {
 
     fn capabilities(&self) -> crate::Capabilities {
         // RUNTIME_DT: the RK4 flow accumulation evaluates a `dt`-referencing
-        // rate at the REALIZED substep length (`dt_actual`), see
-        // `ode_dt_rate_flow.rs`. gh#54.
+        // rate at the realized substep length (`dt_actual`); see
+        // `tests/ode_dt_rate_flow.rs`.
         // TIME_VARYING_RATES: the integrator evaluates every rate at each
         // stage time.
         crate::Capabilities::REAL_COMPARTMENTS
@@ -68,8 +67,8 @@ impl Simulate for OdeSim {
 /// enforce on every accepted state (`rk4_step` and `dopri5_try_step` clamp both
 /// the integer and the real compartments to `≥ 0`), so it is exactly the set of
 /// states a trajectory can actually occupy. Only rates evaluated inside it are
-/// held to [`guard_propensity`] (gh#692); an overshooting RK stage outside it is
-/// integrator-internal. A NaN compartment is NOT negative, so it counts as in
+/// held to [`guard_propensity`]; an overshooting RK stage outside it is
+/// integrator-internal. A NaN compartment is not negative, so it counts as in
 /// support: a rate it poisons is refused as non-finite rather than waved through.
 fn stage_in_support(int_vals: &[f64], real_vals: &[f64]) -> bool {
     !int_vals.iter().chain(real_vals).any(|&x| x < 0.0)
@@ -105,20 +104,17 @@ fn refuse_negative_start(model: &CompiledModel, int_vals: &[f64], t: f64) -> Res
 
 /// Evaluate ODE derivatives at the current (int_vals, real_vals) state.
 ///
-/// RM8 in 2026-04-19 engine review: integer compartments are read at
-/// their full f64 value during substeps via
-/// `EvalCtx::int_float_override`. Previously this rounded to i64 at
-/// every substep, quantizing state and producing O(1/N) relative error
-/// that caused premature extinction at small N. Rounding now happens
-/// only when snapshotting to the output trajectory.
+/// Integer compartments are read at their full f64 value through
+/// `EvalCtx::int_float_override`. Rounding them to i64 at every stage would
+/// quantize the state, with O(1/N) relative error that causes premature
+/// extinction at small N; rounding happens only when snapshotting to the
+/// output trajectory.
+///
 /// `d_flow[i]` receives the augmented-flow derivative `dc_i/dt = propensity_i`
-/// (one per transition) — the SAME per-transition propensities computed for the
+/// (one per transition), the same per-transition propensities computed for the
 /// compartment derivatives, so carrying flows through the RK4 stages costs no
-/// extra rate evaluations (B1: the standalone Euler flow eval is dropped, 5→4
-/// evals/step). The propensities are evaluated at the UNROUNDED float state
-/// (`int_float_override`), unlike the old Euler flow which read the rounded
-/// integer state — so the augmented incidence is both higher-order AND
-/// evaluated at the same state the integrator sees.
+/// extra rate evaluation. The incidence is therefore integrated to the same
+/// order as the state, from the unrounded state the integrator sees.
 fn ode_derivs(
     model: &CompiledModel,
     int_vals: &[f64],
@@ -126,8 +122,9 @@ fn ode_derivs(
     params: &[f64],
     t: f64,
     dt: f64,
-    // gh#272: the per-eval prologue for this θ-span (computed once in `run_ode`),
-    // lent into every RK-stage eval. `None` ⇒ on-demand (byte-identical).
+    // The per-eval bindings for this θ (computed once in `run_ode`), lent
+    // into every RK-stage evaluation. `None` ⇒ evaluated on demand, with
+    // identical results.
     per_eval: Option<&[f64]>,
     d_int: &mut [f64],
     d_real: &mut [f64],
@@ -147,27 +144,26 @@ fn ode_derivs(
 
     // Activate the per-state binding cache for this stage: each model binding
     // (N_p, I_agg_p, spatial FOI, …) is evaluated at most once across all rates
-    // and ODE equations at THIS (state, t), instead of on every `BindingRef`.
-    // Byte-identical to the uncached path (value memoization — gate_binding_cache_ab),
-    // and the lever that makes coupled ODE models (cVDPV2) fast. Restored here
-    // because B1 dropped the standalone `eval_propensities` call that used to be
-    // the only cache-entering ODE eval; the RK4 stages now own it. Dropped at the
-    // end of this stage so the next stage (different state) recomputes.
+    // and ODE equations at this (state, t), instead of on every `BindingRef`.
+    // The cache memoizes values, so results are byte-identical to the uncached
+    // path (`tests/gate_binding_cache_ab.rs`); coupled ODE models depend on it
+    // for speed. Dropped at the end of this stage so the next stage (a
+    // different state) recomputes.
     let _cache = crate::resolved_expr::CacheScope::enter(model);
 
     // Integer compartment derivatives from transition stoichiometry × rate.
     //
-    // gh#692: a rate evaluated at a state inside the model's support passes the
+    // A rate evaluated at a state inside the model's support passes the
     // same guard chain-binomial and Gillespie apply (`guard_propensity`): a
     // negative or non-finite rate there is refused with the same typed error,
-    // never integrated as a negative / NaN flow. A Runge–Kutta STAGE state may
+    // never integrated as a negative / NaN flow. A Runge–Kutta stage state may
     // overshoot below zero even when the accepted step does not (RK4's stage 4 on
     // `dx/dt = −μx` is negative once μ·dt ≳ 1.6, while the step's stability
     // polynomial stays positive; DOPRI5 trial steps the controller would reject
     // do the same). A negative rate at such a stage is the analytic continuation
     // the integrator relies on, not a rate that left the model's support, so it is
-    // not guarded — see [`stage_in_support`]. This is the single rate-evaluation
-    // site for every ODE path — fixed RK4 (incl. coarse `burnin_dt`), the
+    // not guarded; see [`stage_in_support`]. This is the only rate-evaluation
+    // site of the ODE paths: fixed RK4 (incl. coarse `burnin_dt`), the
     // forward-sensitivity RK4 step (whose `sensitivity_derivs` runs only after
     // these value stages succeed, at the same stage states), and adaptive DOPRI5.
     // The table-OOB record is cleared before each rate so a NaN is attributed to
@@ -204,41 +200,41 @@ fn ode_derivs(
 }
 
 /// The forward-sensitivity blocks carried alongside `(x, flow)` as augmented
-/// state (gh#275 §1c). `d` is the number of estimated parameters.
+/// state. `d` is the number of estimated parameters.
 ///
 /// - `state[i*d + p] = ∂x_i/∂θ_p` — the compartment sensitivity `S`, chained
 ///   against `∂g/∂x` for `Prevalence` (`Instant`) observation streams.
 /// - `flow[r*d + p]  = ∂(cumulative flow_r)/∂θ_p` — the **raw per-transition
-///   incidence-flow derivative** `acc_sens`, carrying NO stoichiometry (each
+///   incidence-flow derivative** `acc_sens`, carrying no stoichiometry (each
 ///   transition owns its own flow slot `r`), which the `Incidence` (`Interval`)
-///   chain rule folds per stream. Structurally distinct from `state`'s
-///   stoich-weighted `Ṡ`: reusing `Ṡ` for the accumulator computes a
-///   net-compartment-change sensitivity, not an incidence-flow one — a
-///   silent-wrong gradient the two-`J` split exists to prevent (§1c).
+///   chain rule folds per stream. It is distinct from `state`'s
+///   stoich-weighted `Ṡ`: reusing `Ṡ` for the accumulator would compute a
+///   net-compartment-change sensitivity, not an incidence-flow one, and so a
+///   wrong gradient with no error.
 struct Sens {
     state: Vec<f64>, // n_int × d, row-major
     flow: Vec<f64>,  // n_transitions × d, row-major
 }
 
-/// Forward-sensitivity derivatives, assembled **sparse and transitionwise**
-/// (gh#275 §1c) rather than as a dense `n×n` matmul — at national scale `n` is in
-/// the hundreds–thousands and the dense form is the bottleneck the sparse-coupling
-/// work exists to avoid. For each transition `r`, its `total_dr_dθ[p]` chains the
+/// Forward-sensitivity derivatives, assembled sparse and transitionwise
+/// rather than as a dense `n×n` matrix product: at national scale `n` is in
+/// the hundreds to thousands and the dense form would dominate the cost. For each transition `r`, its `total_dr_dθ[p]` chains the
 /// param-gradient with the state-gradient through `S`, then feeds **both** blocks:
 ///
 /// ```text
 /// total_dr_dθ[p] = ∂rate_r/∂θ_p + Σ_j ∂rate_r/∂x_j · S[j,p]
-/// d_state[:, p] += stoich_r · total_dr_dθ[p]     # Ṡ — state Jacobian THROUGH stoich
-/// d_flow[r,  p]  = total_dr_dθ[p]                # ∂flow_r/∂θ — raw, NO stoich
+/// d_state[:, p] += stoich_r · total_dr_dθ[p]     # Ṡ — state Jacobian through stoich
+/// d_flow[r,  p]  = total_dr_dθ[p]                # ∂flow_r/∂θ — raw, no stoich
 /// ```
 ///
-/// `param_model_idx[p]` maps estimated param `p` to its MODEL parameter index (the
+/// `param_model_idx[p]` maps estimated param `p` to its model parameter index (the
 /// param-keyed `rate_grad` lookup). `s` is `S` at the current stage state
 /// (`n_int × d`); `d_state` (`n_int × d`) and `d_flow` (`n_tr × d`) receive the
-/// derivatives. The eval context is byte-identical to [`ode_derivs`] (propensities
-/// at the UNROUNDED float state via `int_float_override`), so `J_x`/`J_θ` are
-/// evaluated at exactly the state the integrator sees. Integer compartments only
-/// for now (transition-driven); real ODE-equation sensitivity is a follow-up.
+/// derivatives. The eval context is the one [`ode_derivs`] builds (propensities
+/// at the unrounded float state via `int_float_override`), so `J_x`/`J_θ` are
+/// evaluated at exactly the state the integrator sees. Integer compartments
+/// only (transition-driven): real ODE-equation compartments carry no
+/// sensitivity, and the gradient gate refuses models that have them.
 fn sensitivity_derivs(
     model: &CompiledModel,
     int_vals: &[f64],
@@ -265,24 +261,23 @@ fn sensitivity_derivs(
     let _cache = crate::resolved_expr::CacheScope::enter(model);
 
     for v in d_state.iter_mut() { *v = 0.0; }
-    // Scratch for a transition's state-Jacobian entries ∂rate_r/∂x_j (gh#400). Each
-    // entry is independent of the parameter column `p` — only the `S[j,p]` multiplier
-    // varies — so we evaluate it during the FIRST column (`p == 0`), stash it, and
-    // reuse it for columns `p > 0` instead of re-walking each derivative expression
+    // Scratch for a transition's state-Jacobian entries ∂rate_r/∂x_j. Each entry is
+    // independent of the parameter column `p` (only the `S[j,p]` multiplier
+    // varies), so it is evaluated during the first column (`p == 0`), stashed, and
+    // reused for columns `p > 0` instead of re-walking each derivative expression
     // `d` times. Reused across transitions (one amortized allocation).
     //
-    // Byte-identical to the pre-hoist loop. `ctx` is fixed for the whole call, so
-    // `eval_deriv_entry` is a pure function of its entry here: the value stashed in
-    // `jx[k]` during column 0 is exactly what columns p>0 would get by re-evaluating
-    // it. (The binding cache is a pure memo keyed on slot and generation, so it
-    // returns the same number whichever expression reaches a slot first — it is not
-    // order-sensitive; `tests/gate_binding_cache_ab.rs` pins that.)
+    // `ctx` is fixed for the whole call, so `eval_deriv_entry` is a pure function
+    // of its entry here: the value stashed in `jx[k]` during column 0 is exactly
+    // what columns p>0 would get by re-evaluating it. (The binding cache is a pure
+    // memo keyed on slot and generation, so it returns the same number whichever
+    // expression reaches a slot first; `tests/gate_binding_cache_ab.rs` pins that.)
     //
-    // What *is* order-sensitive is the accumulation into `total`: it starts at J_θ
-    // and adds the J_x·S terms left to right. Hoisting all of J_x ahead of J_θ would
-    // rebuild the sum as (Σ_j J_x·S) + J_θ, and floating-point addition is not
-    // associative, so the result moves by ~1 ULP (observed). Keep every column's sum
-    // in the original J_θ-first order.
+    // The accumulation into `total` is order-sensitive: it starts at J_θ and adds
+    // the J_x·S terms left to right. Evaluating all of J_x ahead of J_θ and summing
+    // as (Σ_j J_x·S) + J_θ can change the result in its last bits, because
+    // floating-point addition is not associative. Keep every column's sum in
+    // J_θ-first order.
     let mut jx: Vec<f64> = Vec::new();
     for (tr_idx, stoich) in model.transition_stoich.iter().enumerate() {
         let rate_grad = &model.resolved.rate_grads_indexed[tr_idx];            // param-keyed ∂rate/∂θ
@@ -303,10 +298,10 @@ fn sensitivity_derivs(
                 }
             }
             // ∂flow_r/∂θ_p = total_dr_dθ[p] — the raw per-transition flow
-            // derivative (dc_r/dt = rate_r, so d(∂c_r/∂θ)/dt = ∂rate_r/∂θ), NO
+            // derivative (dc_r/dt = rate_r, so d(∂c_r/∂θ)/dt = ∂rate_r/∂θ), no
             // stoichiometry: each transition owns flow slot `tr_idx`.
             d_flow[tr_idx * d + p] = total;
-            // Ṡ[:, p] += stoich_r · total_dr_dθ[p]  — the state Jacobian THROUGH
+            // Ṡ[:, p] += stoich_r · total_dr_dθ[p]  — the state Jacobian through
             // stoichiometry (distinct from the raw incidence-flow derivative).
             for &(local, delta) in stoich {
                 d_state[local * d + p] += delta as f64 * total;
@@ -319,11 +314,11 @@ fn sensitivity_derivs(
 /// carrying the augmented flow.
 ///
 /// When `flow` is `Some`, the per-transition cumulative flow integrals ride
-/// along as augmented state: `dc_i/dt = propensity_i` integrated by the SAME RK4
-/// stages as the compartments (Q1B). Because `dc/dt` depends only on (int, real,
-/// t) — never on `c` itself — the flow needs no stage-state perturbation; its
+/// along as augmented state: `dc_i/dt = propensity_i` integrated by the same RK4
+/// stages as the compartments. Because `dc/dt` depends only on (int, real,
+/// t), never on `c` itself, the flow needs no stage-state perturbation; its
 /// stage slopes are exactly the `d_flow` each `ode_derivs` already returns.
-/// Flow is NOT clamped (a monotone non-decreasing accumulator; propensities ≥ 0).
+/// Flow is not clamped (a monotone non-decreasing accumulator; propensities ≥ 0).
 ///
 /// When `flow` is `None` the compartment integration is identical and flow is
 /// left to the caller (the `Expr::Dt` / RUNTIME_DT Euler path).
@@ -336,12 +331,13 @@ fn rk4_step(
     t: f64,
     dt: f64,
     per_eval: Option<&[f64]>,
-    // gh#275: optional forward-sensitivity blocks `S = ∂x/∂θ` and `acc_sens =
-    // ∂flow/∂θ` ([`Sens`]), carried by the SAME four RK4 stages as the state so
+    // Optional forward-sensitivity blocks `S = ∂x/∂θ` and `acc_sens =
+    // ∂flow/∂θ` ([`Sens`]), carried by the same four RK4 stages as the state so
     // `J_x`, `J_θ`, `S`, and `acc_sens` advance in lockstep (the augmented
-    // `(x, flow, S, acc_sens)` system). `None` ⇒ the value-only path,
-    // byte-identical to before (every x-line below is untouched). `param_model_idx`
-    // maps each of the `d` sensitivity columns to its model parameter index.
+    // `(x, flow, S, acc_sens)` system). `None` ⇒ the value-only path; the
+    // sensitivity blocks never feed into the state arithmetic, so the value is
+    // the same either way. `param_model_idx` maps each of the `d` sensitivity
+    // columns to its model parameter index.
     sens: Option<&mut Sens>,
     param_model_idx: &[usize],
 ) -> Result<(), SimError> {
@@ -384,14 +380,14 @@ fn rk4_step(
     let k4r = &dr;
     let k4f = &df;
 
-    // Sensitivity stage slopes (gh#275): the augmented `(x, flow, S, acc_sens)`
-    // system evaluated at the SAME four stage states as x — the sensitivity at
-    // stage k uses the x-stage state (s{k}i, s{k}r) AND the S-stage state (S
-    // advanced by the previous slope). `acc_sens` (flow sensitivity) does not feed
-    // back — `d(∂flow/∂θ)/dt` depends on `S` and θ, never on `acc_sens` itself —
-    // so it needs no stage perturbation, exactly like the value `flow`; its stage
-    // slopes are the `d_flow` each `sensitivity_derivs` returns. Read `int_vals`
-    // here, BEFORE the compartment combine mutates it.
+    // Sensitivity stage slopes: the augmented `(x, flow, S, acc_sens)` system
+    // evaluated at the same four stage states as x. The sensitivity at stage k
+    // uses the x-stage state (s{k}i, s{k}r) and the S-stage state (S advanced by
+    // the previous slope). `acc_sens` (flow sensitivity) does not feed back,
+    // since `d(∂flow/∂θ)/dt` depends on `S` and θ and never on `acc_sens`
+    // itself, so it needs no stage perturbation, exactly like the value `flow`;
+    // its stage slopes are the `d_flow` each `sensitivity_derivs` returns. Read
+    // `int_vals` here, before the compartment combine mutates it.
     let stage_state = ni * d;
     let stage_flow = nf * d;
     let (ks_state, ks_flow) = if let Some(ref s) = sens {
@@ -425,7 +421,7 @@ fn rk4_step(
 
     // Combine compartments. A result below zero by no more than roundoff
     // (`NEG_STATE_CLAMP_EPS`, relative to the compartment's scale) is set to 0.
-    // A larger negative excursion is refused on every path (gh#1263): setting it
+    // A larger negative excursion is refused on every path: setting it
     // to 0 would keep the flow this step already credited downstream, so the
     // step would add people, and on the gradient path the sensitivity `S` would
     // stay on its unclamped slope, so `(value, gradient)` would disagree. The
@@ -469,17 +465,17 @@ fn rk4_step(
         real_vals[i] = new_real[i].max(0.0);
     }
 
-    // Combine augmented flow (NOT clamped).
+    // Combine augmented flow (not clamped).
     if let Some(flow) = flow {
         for i in 0..nf {
             flow[i] += dt / 6.0 * (k1f[i] + 2.0 * k2f[i] + 2.0 * k3f[i] + k4f[i]);
         }
     }
 
-    // Combine the sensitivity blocks (NOT clamped — S and acc_sens are signed).
+    // Combine the sensitivity blocks (not clamped: S and acc_sens are signed).
     // A step that would need more than a roundoff clamp on the state is refused
-    // above (returned before we reach here), so S never has to model a clamp
-    // (§1c clamp caveat). `acc_sens` mirrors the value `flow` combine.
+    // above, before this point, so S never has to model a clamp. `acc_sens`
+    // mirrors the value `flow` combine.
     if let Some(s) = sens {
         let [k1, k2, k3, k4] = &ks_state;
         for k in 0..stage_state {
@@ -508,14 +504,14 @@ struct OdeState {
     flow: Vec<f64>,
 }
 
-/// Advance the integrated state across ONE `[t, t + h_max]` boundary interval.
-/// `h_max` is the RAW distance to the next output / intervention / `t_end`
-/// boundary (`stop.t - t`, from [`Schedule::next_stop`]); the stepper MUST NOT
+/// Advance the integrated state across one `[t, t + h_max]` boundary interval.
+/// `h_max` is the raw distance to the next output / intervention / `t_end`
+/// boundary (`stop.t - t`, from [`Schedule::next_stop`]); the stepper must not
 /// cross it.
 /// Returns the step actually taken: `Rk4Fixed` takes `min(dt, h_max)` and the
-/// driver re-enters until the boundary is reached; an adaptive stepper (Phase C
-/// `Dopri5`) takes `≤ h_max` and is likewise re-entered. This seam is the single
-/// place "support both integrators" lives — `run_ode` stays integrator-agnostic.
+/// driver re-enters until the boundary is reached; the adaptive `Dopri5` takes
+/// `≤ h_max` and is likewise re-entered. The integrators differ only behind
+/// this trait, so `run_ode` does not depend on which one runs.
 trait OdeStepper {
     fn advance(
         &mut self,
@@ -528,13 +524,13 @@ trait OdeStepper {
     ) -> Result<f64, SimError>;
 }
 
-/// A coarse burn-in request (gh#396 follow-on): take big RK4 steps of `burnin_dt`
-/// on the unscored warm-up `[t_start, cond_from)`, exact `dt` on the scored window
+/// A coarse burn-in request: take big RK4 steps of `burnin_dt` on the unscored
+/// warm-up `[t_start, cond_from)`, exact `dt` on the scored window
 /// `[cond_from, t_end]`. `cond_from` is the warm-up/scored split (the first
-/// observation time). Threaded into the value-only [`run_ode`] — the deterministic
-/// ODE likelihood path shared by `mh` and `nlopt`/IF2; the augmented
-/// gradient path ([`integrate_obs_sensitivity`], `nuts`) carries the same split
-/// via the same [`CoarseBurnin::nominal`] step rule.
+/// observation time). Threaded into the value-only [`run_ode`], the
+/// deterministic ODE likelihood path (`compute_ode_loglik`); the augmented
+/// gradient path ([`integrate_obs_sensitivity`]) carries the same split via
+/// the same [`CoarseBurnin::nominal`] step rule.
 #[derive(Debug, Clone, Copy)]
 pub struct CoarseBurnin {
     pub burnin_dt: f64,
@@ -542,9 +538,9 @@ pub struct CoarseBurnin {
 }
 
 impl CoarseBurnin {
-    /// Coarse stepping is active only when the step is genuinely larger than `dt`
-    /// AND there is a warm-up window to coarsen (`cond_from > t_start`). Otherwise
-    /// the ordinary fine path runs — so `burnin_dt <= dt` is a silent no-op, not an
+    /// Coarse stepping is active only when the step is larger than `dt` and
+    /// there is a warm-up window to coarsen (`cond_from > t_start`). Otherwise
+    /// the ordinary fine path runs, so `burnin_dt <= dt` is a no-op, not an
     /// error (the config surface rejects `burnin_dt < dt` up front).
     fn active(&self, dt: f64, t_start: f64) -> bool {
         self.burnin_dt > dt + MIN_STEP_EPS && self.cond_from > t_start
@@ -557,19 +553,17 @@ impl CoarseBurnin {
     }
 }
 
-/// Fixed-step classic RK4 — today's integrator, the default and the golden
-/// reference. Carries `dt` (the nominal step) as the analogue of an adaptive
-/// stepper's carried step guess; one `advance` takes `min(dt, h_max)`. (The
-/// proposal sketches a unit struct; carrying `dt` makes the re-entry contract
-/// self-contained and parallels `Dopri5`'s carried `h`.)
+/// Fixed-step classic RK4, the default integrator and the golden reference.
+/// Carries `dt` (the nominal step) as the analogue of an adaptive stepper's
+/// carried step guess (`Dopri5`'s `h`); one `advance` takes `min(dt, h_max)`.
 ///
-/// `euler_flow` selects the flow-accounting scheme (B2): when the model
+/// `euler_flow` selects the flow-accounting scheme: when the model
 /// references the step size in a rate (`Expr::Dt` / RUNTIME_DT) the augmented
 /// flow has no single `dt` to thread through the stages, so those models keep
 /// the first-order Euler flow; every other model gets augmented (RK4) flow.
 ///
 /// `coarse`, when `Some` and active, makes the nominal step region-aware for
-/// coarse burn-in (gh#396). The `h_max` clip is unchanged, so a coarse step still
+/// coarse burn-in. The `h_max` clip is unchanged, so a coarse step still
 /// lands on the next boundary and never straddles one.
 struct Rk4Fixed {
     dt: f64,
@@ -588,9 +582,10 @@ impl OdeStepper for Rk4Fixed {
         per_eval: Option<&[f64]>,
     ) -> Result<f64, SimError> {
         // Clip the nominal step to land on the boundary: `nominal.min(h_max)`,
-        // bit-identical to the old `Schedule::substep` (= `dt.min(boundary - t)`)
-        // when `coarse` is absent. With coarse burn-in the nominal is region-aware
-        // (`burnin_dt` on the unscored warm-up, `dt` after `cond_from`).
+        // which without `coarse` is `dt.min(boundary - t)`, as
+        // `Schedule::substep` computes it. With coarse burn-in the nominal is
+        // region-aware (`burnin_dt` on the unscored warm-up, `dt` after
+        // `cond_from`).
         let nominal = match self.coarse {
             Some(c) => c.nominal(t, self.dt),
             None => self.dt,
@@ -598,13 +593,13 @@ impl OdeStepper for Rk4Fixed {
         let h = nominal.min(h_max);
 
         if self.euler_flow {
-            // RUNTIME_DT models (B2): keep the O(h) Euler flow (`c += rate(t)·h`,
-            // a left-rectangle rule) at the REALIZED substep `h` — augmented flow
-            // is undefined when the rate depends on the step size. gh#126 §#11:
-            // the `Expr::Dt` rate (gh#54) sees `h` (dt_actual), matching the RK4
-            // derivs and the StepClock rule. Evaluated at the start-of-step
-            // ROUNDED integer state (`int_float_override: None, per_eval: None`), as it was before
-            // this change. The user is warned once at load (see the CLI).
+            // RUNTIME_DT models: keep the O(h) Euler flow (`c += rate(t)·h`,
+            // a left-rectangle rule) at the realized substep `h`; augmented flow
+            // is undefined when the rate depends on the step size. The `Expr::Dt`
+            // rate sees `h` (dt_actual), matching the RK4 derivs and the
+            // StepClock rule. Evaluated at the start-of-step rounded integer
+            // state (`to_states`, so no `int_float_override`). The user is warned
+            // once at load (`cli::fit::methods::warn_if_ode_euler_flow`).
             let (is, rs) = to_states(&state.int, &state.real);
             let mut propensities = Vec::with_capacity(state.flow.len());
             eval_propensities(model, &is, &rs, params, t, h, per_eval, &mut propensities)?;
@@ -613,16 +608,16 @@ impl OdeStepper for Rk4Fixed {
             }
             rk4_step(model, &mut state.int, &mut state.real, None, params, t, h, per_eval, None, &[])?;
         } else {
-            // Augmented flow (Q1B): `dc_i/dt = propensity_i` carried through the
-            // SAME RK4 stages as the compartments — one mechanism, integrator-
-            // order incidence, and no standalone 5th propensity eval.
+            // Augmented flow: `dc_i/dt = propensity_i` carried through the
+            // same RK4 stages as the compartments, so incidence has the
+            // integrator's order and costs no fifth propensity evaluation.
             rk4_step(model, &mut state.int, &mut state.real, Some(&mut state.flow), params, t, h, per_eval, None, &[])?;
         }
         Ok(h)
     }
 }
 
-// ── Adaptive Dormand–Prince RK4(5) — gh#166 Phase C ────────────────────────────
+// ── Adaptive Dormand–Prince RK4(5) ─────────────────────────────────────────────
 //
 // Canonical DOPRI5: 7-stage explicit RK with an embedded 4th-order solution for
 // error estimation, and a PI step-size controller. Tableau transcribed from
@@ -630,7 +625,7 @@ impl OdeStepper for Rk4Fixed {
 // Wanner (1993) "Solving ODEs I", Table 5.2 — consistency-verified (every a-row
 // sums to its c; b and b̂ each sum to 1; FSAL a[6]=b[..6]). The error is taken as
 // y5−y4 directly (the b−b̂ weights are derived, not hand-transcribed). Flows ride
-// as augmented state through the same stages (Phase B), 5th-order, not
+// as augmented state through the same stages, 5th-order, not
 // error-controlled (a quadrature whose accuracy follows the state step).
 
 /// Stage abscissae c_i.
@@ -654,9 +649,9 @@ const DP_BH: [f64; 7] = [
     -92097.0 / 339200.0, 187.0 / 2100.0, 1.0 / 40.0,
 ];
 
-// PI step-size controller (Gustafsson) — standard DOPRI5 defaults (Hairer-Nørsett-
-// Wanner §II.4; confirmed for this implementation). These affect EFFICIENCY (the
-// step sequence), not correctness: the error control bounds accuracy regardless.
+// PI step-size controller (Gustafsson) with the standard DOPRI5 defaults
+// (Hairer, Nørsett & Wanner §II.4). These affect efficiency (the step
+// sequence), not correctness: the error control bounds accuracy regardless.
 const DP_SAFETY: f64 = 0.9;
 const DP_ALPHA: f64 = 0.7 / 5.0; // err exponent (k = embedded order + 1 = 5)
 const DP_BETA: f64 = 0.4 / 5.0;  // PI memory exponent on the previous error
@@ -664,12 +659,10 @@ const DP_FACMIN: f64 = 0.2;      // shrink no more than 5× per step
 const DP_FACMAX: f64 = 5.0;      // grow   no more than 5× per step
 const DP_MAX_REJECTIONS: u32 = 10;
 
-/// Default adaptive tolerances when the model/CLI specify none. These are the
-/// C8-calibrated values: the `rk45_tolerance_calibration` sweep found every
-/// candidate matched fine-`dt` RK4 to sub-nat loglik (by 4–9 orders of
-/// magnitude) on the SIR/SEIR/TB validation models, so the proposal's example
-/// values were kept rather than over-tuned to one model. Rationale + ecosystem
-/// comparison: `docs/dev/notes/2026-06-16-deterministic-ode-integration.md`.
+/// Default adaptive tolerances when the model and the CLI specify none. The
+/// calibration against fine-`dt` RK4 is `tests/rk45_tolerance_calibration.rs`;
+/// the rationale and a comparison with other ODE software are in
+/// `docs/dev/notes/2026-06-16-deterministic-ode-integration.md`.
 pub const DEFAULT_ATOL: f64 = 1e-8;
 pub const DEFAULT_RTOL: f64 = 1e-6;
 
@@ -723,10 +716,10 @@ fn dopri5_try_step(
     let mut df = vec![0.0f64; nf];
 
     for i in 0..7 {
-        // Stage state: x + h·Σ_{j<i} a[i][j]·k_j. Stages are NOT clamped (RK
+        // Stage state: x + h·Σ_{j<i} a[i][j]·k_j. Stages are not clamped (RK
         // stages may transiently dip <0); only the accepted result is clamped.
         // Unlike `rk4_step`, which refuses a step whose result is negative
-        // beyond roundoff, the clamp below is unconditional (gh#1263).
+        // beyond roundoff, the clamp below is unconditional.
         let mut si = state.int.clone();
         let mut sr = state.real.clone();
         for j in 0..i {
@@ -769,12 +762,11 @@ fn dopri5_try_step(
         y5_real[m] = y5.max(0.0);
     }
     // Flow increment: the 5th-order quadrature of `dc_i/dt = propensity_i ≥ 0`.
-    // Unlike RK4's (1,2,2,1)/6, `DP_B` has a NEGATIVE weight (b[4]=-2187/6784),
-    // so `flow_inc` is not non-negative by a positive-weights argument — its
-    // non-negativity/monotonicity rests on the error controller resolving the
+    // Unlike RK4's (1,2,2,1)/6, `DP_B` has a negative weight (b[4]=-2187/6784),
+    // so `flow_inc` is not non-negative by a positive-weights argument: its
+    // non-negativity and monotonicity rest on the error controller resolving the
     // (smooth, non-decreasing) integral accurately, not on a sign guarantee.
-    // We deliberately do NOT clamp it: clamping would bias the incidence integral
-    // (accuracy, not clamping, keeps the accumulator faithful).
+    // It is not clamped, because clamping would bias the incidence integral.
     for m in 0..nf {
         let mut s5 = 0.0;
         for i in 0..7 { s5 += DP_B[i] * kf[i][m]; }
@@ -859,21 +851,18 @@ pub fn run_ode(
     mut tick: Option<&mut dyn FnMut(f64)>,
     coarse: Option<CoarseBurnin>,
 ) -> Result<Trajectory, SimError> {
-    // gh#126: reject a non-finite/non-positive dt or a non-finite fire
-    // time at the entry point — a RELEASE-build check (the per-conversion
-    // guards in `time.rs` are debug_assert only). A non-positive dt would
-    // otherwise spin the RK4 substep loop forever (time never advances).
+    // Refuse a non-finite or non-positive dt, or a non-finite fire time, at
+    // entry. This check runs in release builds; the per-conversion guards in
+    // `time.rs` are `debug_assert!`s. A non-positive dt would otherwise spin
+    // the RK4 substep loop forever (time never advances).
     model.validate_schedule(cfg.dt, params, cfg.t_start, crate::effect_plan::FireClock::Exact)?;
 
-    // gh#272: stage the per-eval prologue ONCE for this θ-stable span. `params`
-    // is fixed for this whole `run_ode` call, so the param/table-only
-    // `per_eval_bindings` are evaluated here and lent (`per_eval.as_deref()`) into
-    // every RK stage of every step — NOT recomputed per stage. The scratch is
-    // owned by this call and passed as data, so it is structurally bound to this
-    // θ (no shared cache to alias). `None` for models without per-eval bindings,
-    // in which case `PerEvalRef` would fall through to on-demand eval anyway. This
-    // single site covers forward ODE simulate AND `compute_ode_loglik` (both route
-    // through `run_ode`).
+    // `params` is fixed for this whole `run_ode` call, so the `per_eval_bindings`,
+    // which read only parameters and tables, are evaluated once here and lent
+    // (`per_eval.as_deref()`) into every RK stage of every step. The scratch is
+    // owned by this call and passed as data, so it belongs to this θ and there
+    // is no shared cache to alias. `None` for models without per-eval bindings.
+    // Forward ODE simulation and `compute_ode_loglik` both run through here.
     let per_eval: Option<Vec<f64>> =
         crate::resolved_expr::stage_per_eval(model, params, cfg.t_start, cfg.dt);
 
@@ -891,8 +880,8 @@ pub fn run_ode(
     };
 
     // The effect plan: the ODE is continuous-time, so every effect fires at its
-    // declared instant (D2), and the effects at t_start apply to the starting
-    // state before the t_start row is recorded (D1): inflow events, drains and
+    // declared instant, and the effects at t_start apply to the starting
+    // state before the t_start row is recorded: inflow events, drains and
     // `set` on the post-inflow state, then the interventions sequentially — the
     // same two passes as every ODE boundary below.
     let plan = crate::effect_plan::EffectPlan::build(
@@ -909,21 +898,21 @@ pub fn run_ode(
     )?;
     refuse_negative_start(model, &state.int, cfg.t_start)?;
 
-    // Coarse burn-in (gh#396 follow-on): active only when the caller passed a
-    // genuinely larger `burnin_dt` AND there is an unscored warm-up window. When
-    // active, drop the dense unscored burn-in OUTPUT boundaries so a coarse step
-    // runs to `cond_from` instead of being clipped back to the fine output grid —
-    // neutral for scoring (no obs lies before `cond_from`). EFFECT boundaries are
-    // KEPT, so an intervention in the warm-up still clips the coarse step exactly
-    // onto it (per-substep `events`/`balance` are refused by the caller's gate).
+    // Coarse burn-in: active only when the caller passed a larger `burnin_dt`
+    // and there is an unscored warm-up window. When active, drop the dense
+    // unscored burn-in output boundaries so a coarse step runs to `cond_from`
+    // instead of being clipped back to the fine output grid; no observation lies
+    // before `cond_from`, so scoring is unaffected. Effect boundaries are kept,
+    // so an intervention in the warm-up still clips the coarse step exactly
+    // onto it (`events`/`balance` are refused just below).
     let use_coarse = coarse.is_some_and(|c| c.active(cfg.dt, cfg.t_start));
 
-    // Coarse burn-in is valid only for a forcing-only warm-up (Phase 0 scope). A
-    // per-substep construct — `balance {}` or an `events {}` intervention — fires
-    // EVERY substep, so coarsening the warm-up grid changes how often it applies:
+    // Coarse burn-in is valid only for a forcing-only warm-up. A per-substep
+    // construct (`balance {}` or an `events {}` intervention) fires every
+    // substep, so coarsening the warm-up grid changes how often it applies:
     // a semantic change, not a bounded discretization error. Refuse rather than
-    // silently mis-fire it. (Scheduled `interventions {}` are fine: they survive
-    // as effect boundaries, so a coarse step clips exactly onto them.)
+    // mis-fire it. (Scheduled `interventions {}` are fine: they survive as
+    // effect boundaries, so a coarse step clips exactly onto them.)
     if use_coarse {
         if model.model.balance.is_some() {
             return Err(SimError::Validation(
@@ -950,21 +939,20 @@ pub fn run_ode(
         _ => output_times,
     };
 
-    // Merged timeline spine. ODE is dt-independent, so EXACT and snap coincide;
-    // it uses the EXACT policy (land on each output/effect boundary). Firing stays
-    // inline; the schedule owns the sorted times and `cursor` walks them.
+    // The ODE lands on each output and effect boundary exactly (the exact
+    // step policy). The schedule owns the sorted times and `cursor` walks them.
     let schedule = Schedule::exact_forward(cfg.dt, cfg.t_end, output_times, plan.effect_times());
     let mut cursor = Cursor::default();
 
-    // gh#166: B2 — models that reference the step size in a rate (`Expr::Dt` /
-    // RUNTIME_DT) keep the first-order Euler flow on fixed RK4; all others use
-    // augmented (RK4-integrated) flow. Computed once per run.
+    // Models that reference the step size in a rate (`Expr::Dt` / RUNTIME_DT)
+    // keep the first-order Euler flow on fixed RK4; all others use augmented
+    // (RK4-integrated) flow.
     let euler_flow = model
         .required_capabilities()
         .contains(crate::Capabilities::RUNTIME_DT);
 
-    // Select the integrator from the model's declared config (CLI `--integrator`
-    // override is C4). The driver below is integrator-agnostic: it hands each
+    // Select the integrator from the model's declared config. The driver below
+    // does not depend on the integrator: it hands each
     // stepper the raw distance to the next boundary and re-enters until the
     // boundary is reached, so fixed RK4 and adaptive Dopri5 share one loop.
     let mut stepper: Box<dyn OdeStepper> = match &model.model.simulation.integrator {
@@ -975,8 +963,8 @@ pub fn run_ode(
         }),
         ir::model::Integrator::Rk45 { atol, rtol } => {
             // Coarse burn-in requires a fixed step to coarsen; an adaptive rk45
-            // step has none. Honest hard error, never a silent fine-step fallback
-            // that would drop the requested speedup on the floor.
+            // step has none. Refused, rather than falling back to the fine
+            // step and silently ignoring the request.
             if use_coarse {
                 return Err(SimError::Validation(
                     "coarse burn-in (burnin_dt) requires the fixed-step rk4 integrator: \
@@ -984,9 +972,9 @@ pub fn run_ode(
                      integrator = rk4.".to_string(),
                 ));
             }
-            // C3 capability gate: a `dt`-in-rate (RUNTIME_DT) model has no single
-            // fixed step — adaptive stepping is undefined. Honest hard error, never
-            // a silent rk4 fallback.
+            // A `dt`-in-rate (RUNTIME_DT) model has no single fixed step, so
+            // adaptive stepping is undefined for it. Refused, rather than
+            // falling back to rk4.
             if euler_flow {
                 return Err(SimError::Validation(
                     "integrator = rk45 cannot run a model that references `dt` in a \
@@ -1002,7 +990,7 @@ pub fn run_ode(
 
     let mut traj = Trajectory::new();
     traj.flow_origin = Some(cfg.t_start);
-    // The ODE flow is genuinely real-valued; recorded as `Flows::Real` WITHOUT
+    // The ODE flow is real-valued; recorded as `Flows::Real` without
     // rounding, so a sub-unit flow (a slow transition such as TB reactivation)
     // survives into the likelihood instead of quantizing to 0 → `-∞`.
     let snapshot_flows = |flow: &[f64]| Flows::Real(flow.to_vec());
@@ -1010,7 +998,7 @@ pub fn run_ode(
 
     // Record initial snapshot. Initial-row convention (see `Trajectory` docs):
     // the t_start snapshot carries zeroed flows so `Σ flow == −Δstate`
-    // reconciles over the whole path (gh#270).
+    // reconciles over the whole path.
     if schedule.output_due_at(&cursor, t) {
         let (is, rs) = to_states(&state.int, &state.real);
         traj.push(Snapshot {
@@ -1023,13 +1011,11 @@ pub fn run_ode(
         cursor.pass_output();
     }
 
-    // gh#233 Layer 7: drive the merged timeline through the single boundary
-    // authority. `next_stop` reports the next boundary + every reason it matters;
-    // the ODE dynamics (stepper.advance + the h_max re-entry) stay HERE, and the
-    // boundary dispatch (effects → output, in canonical order, with the
-    // coincident batch and terminal output) goes through the shared `arrive` seam
-    // — the logic that diverged per-backend in gh#70. Byte-identical to the old
-    // next_boundary + two-dispatch-block + final-flush form (gate_corner_case_baseline).
+    // `next_stop` reports the next boundary and every reason it matters. The
+    // ODE dynamics (stepper.advance and the h_max re-entry) stay here; the
+    // boundary dispatch (effects, then output, with the coincident batch and
+    // terminal output) goes through `Schedule::arrive`, which every exact
+    // backend shares, so the order is the same in each.
     while let Some(stop) = schedule.next_stop(&cursor, t) {
         // Progress tick: report current time. RNG-free (ODE has no RNG at all).
         if let Some(cb) = tick.as_deref_mut() { cb(t); }
@@ -1043,11 +1029,11 @@ pub fn run_ode(
             continue;
         }
 
-        // Arrived: dispatch effects-then-output via the shared seam. Effects apply
-        // EXACTLY to the f64 vectors (no to_states round-trip) so the fractional
-        // integrator state survives the boundary (the de-quantization the ODE
-        // backend exists to provide); the due batch is derived at the boundary `t`
-        // (grid = cfg.dt). Output records the post-effect state.
+        // Arrived: dispatch effects, then output. Effects apply directly to the
+        // f64 vectors (no to_states round-trip) so the fractional integrator
+        // state survives the boundary; rounding it there would re-quantize the
+        // state the ODE backend keeps continuous. The due batch is derived at
+        // the boundary `t` (grid = cfg.dt). Output records the post-effect state.
         schedule.arrive(
             &mut cursor,
             &stop,
@@ -1056,9 +1042,9 @@ pub fn run_ode(
             |st, bt, effect_idx| {
                 let mut batch = crate::schedule::EffectBatch::default();
                 crate::effects::split_due_batch(model, plan.batch(effect_idx), &mut batch);
-                // §13.10: inflow events, then drains and `set` on the
-                // post-inflow state (no transition stage at a boundary), then
-                // interventions in declaration order (gh#985).
+                // §13.10 of `docs/camdl-language-spec.md`: inflow events, then
+                // drains and `set` on the post-inflow state (no transition stage
+                // at a boundary), then interventions in declaration order.
                 let mut arena = crate::effects::ContinuousArena {
                     int: &mut st.int, real: &mut st.real, sens: None,
                 };
@@ -1084,8 +1070,7 @@ pub fn run_ode(
         if stop.is_end() { break; }
     }
 
-    // Flush any output times beyond t_end (none under the standard schedule;
-    // kept for parity with the old final drain — byte-identical).
+    // Flush any output times beyond t_end (none under the standard schedule).
     schedule.drain_outputs(&mut cursor, f64::INFINITY, |ot| {
         let (is, rs) = to_states(&state.int, &state.real);
         traj.push(Snapshot {
@@ -1101,14 +1086,14 @@ pub fn run_ode(
 }
 
 /// One observation time's continuous state and forward sensitivities, recorded
-/// by [`integrate_obs_sensitivity`] for the ODE-NUTS gradient scorer (gh#275).
+/// by [`integrate_obs_sensitivity`] for the ODE gradient scorer (`det_grad`).
 /// This is the sensitivity analogue of a `compute_ode_loglik` snapshot: it
-/// carries the UNROUNDED f64 state (§1d continuous prevalence) plus the two
+/// carries the unrounded f64 state (prevalence is scored continuous) plus the two
 /// sensitivity blocks the chain rule consumes — `state_sens` for `Prevalence`
 /// streams, `inc_sens` for `Incidence` streams.
 pub(crate) struct ObsSensitivity {
     pub t: f64,
-    /// Continuous int-compartment state `x(t)` (unrounded, §1d).
+    /// Continuous int-compartment state `x(t)` (unrounded).
     pub counts: Vec<f64>,
     /// Real-compartment state.
     pub real: Vec<f64>,
@@ -1124,10 +1109,9 @@ pub(crate) struct ObsSensitivity {
 
 /// The augmented state carried through the boundary walk: the value `OdeState`
 /// plus its forward sensitivities. Generic parameter `S` of [`Schedule::arrive`]
-/// is instantiated at this type, so the shared boundary authority
-/// (effects-then-output ordering, coincident batching, terminal drain) is reused
-/// verbatim while the closures add sensitivity behavior (gh#275 architecture: own
-/// thin driver over the shared `Schedule`/`rk4_step` seams, `run_ode` untouched).
+/// is instantiated at this type, so the shared boundary logic (effects-then-output
+/// ordering, coincident batching, terminal drain) is reused unchanged while the
+/// closures add the sensitivity behavior.
 struct AugState {
     ode: OdeState,
     sens: Sens,
@@ -1135,36 +1119,36 @@ struct AugState {
 
 /// Drive the fixed-step RK4 integration carrying the augmented `(x, flow, S,
 /// acc_sens)` system, recording the continuous state and forward sensitivities at
-/// each observation time (gh#275 §1c/§1d). The integration half of `det_grad`:
-/// the returned records feed the obs-score chain rule (a separate step).
+/// each observation time. The integration half of `det_grad`: the returned
+/// records feed the obs-score chain rule (a separate step).
 ///
-/// Routes every boundary decision through the shared `Schedule` authority
-/// (`next_stop` / `arrive` / `MIN_STEP_EPS`) exactly as `run_ode` does — only the
-/// per-step dynamics (`rk4_step` WITH sensitivity) and the per-boundary recording
-/// differ. Scores on the OUTPUT grid (obs times must coincide with output
+/// Routes every boundary decision through the shared `Schedule`
+/// (`next_stop` / `arrive` / `MIN_STEP_EPS`) exactly as `run_ode` does; only the
+/// per-step dynamics (`rk4_step` with sensitivity) and the per-boundary recording
+/// differ. Scores on the output grid (obs times must coincide with output
 /// snapshots), matching `compute_ode_loglik`, so the two remain reconcilable.
 ///
-/// `state_sens_0` is the `S(t_start) = ∂(initial_state)/∂θ` seed (`ic_grad`, §1c
-/// C-seed): zero for a parameter that does not enter an initial condition, nonzero
+/// `state_sens_0` is the `S(t_start) = ∂(initial_state)/∂θ` seed (`ic_grad`):
+/// zero for a parameter that does not enter an initial condition, nonzero
 /// for one that does. Passed in (not derived here) so the seed computation is
-/// a separate, independently-tested concern.
+/// a separate, independently tested concern.
 ///
-/// Refuses (hard error, §1c/§1h) an adaptive integrator and a `dt`-in-rate
-/// (RUNTIME_DT) model — neither has a defined fixed-step forward sensitivity.
-/// Scheduled effects are applied with their sensitivity jump (§1g); which
-/// effects the jump is defined for is the gradient capability gate's question,
-/// answered before this runs (`preflight_gradient_ode`), so an effect this
-/// function cannot carry is an internal error here, never a silent omission.
+/// Refuses an adaptive integrator and a `dt`-in-rate (RUNTIME_DT) model:
+/// neither has a defined fixed-step forward sensitivity. Scheduled effects
+/// are applied with their sensitivity jump; which effects the jump is defined
+/// for is the gradient capability gate's question, answered before this runs
+/// (`preflight_gradient_ode`), so an effect this function cannot carry is an
+/// internal error here, never a silent omission.
 ///
 /// `burnin_dt` is the coarse RK4 step for the *unscored* warm-up
-/// `[t_start, first_obs)` (gh#396 follow-on): when `burnin_dt > cfg.dt` the
-/// integrator takes big steps there (state AND sensitivity together, so the
+/// `[t_start, first_obs)`: when `burnin_dt > cfg.dt` the
+/// integrator takes big steps there (state and sensitivity together, so the
 /// gradient stays consistent with the coarsely-computed value) and clips onto
 /// `first_obs`, then integrates the scored window at the exact `cfg.dt`. The
 /// dense burn-in output boundaries are dropped from the schedule so a coarse step
-/// is not clipped back to the fine grid — sound because no obs lies before
-/// `first_obs`. `burnin_dt <= cfg.dt` (or no warm-up region) ⇒ exactly the
-/// fine-step path, byte-identical.
+/// is not clipped back to the fine grid, which is sound because no obs lies
+/// before `first_obs`. `burnin_dt <= cfg.dt` (or no warm-up region) ⇒ exactly
+/// the fine-step path.
 pub(crate) fn integrate_obs_sensitivity(
     model: &CompiledModel,
     params: &[f64],
@@ -1179,9 +1163,10 @@ pub(crate) fn integrate_obs_sensitivity(
 
     model.validate_schedule(cfg.dt, params, cfg.t_start, crate::effect_plan::FireClock::Exact)?;
 
-    // §1c: fixed-step RK4 only. An adaptive integrator sizes steps from the state
+    // Fixed-step RK4 only. An adaptive integrator sizes steps from the state
     // error alone (S under-resolved) and its step sequence is discontinuous in θ
-    // (loglik only piecewise-smooth) — a silent value/gradient mismatch.
+    // (loglik only piecewise-smooth), so value and gradient would disagree
+    // without any error.
     if !matches!(model.model.simulation.integrator, ir::model::Integrator::Rk4) {
         return Err(SimError::Validation(
             "ODE gradient (nl-lbfgs) requires integrator = rk4 (fixed step); an adaptive \
@@ -1191,8 +1176,8 @@ pub(crate) fn integrate_obs_sensitivity(
                 .to_string(),
         ));
     }
-    // §1c: a `dt`-in-rate model keeps the first-order Euler flow, which has no
-    // augmented sensitivity — refuse rather than emit an inconsistent gradient.
+    // A `dt`-in-rate model keeps the first-order Euler flow, which has no
+    // augmented sensitivity; refuse rather than emit an inconsistent gradient.
     if model.required_capabilities().contains(crate::Capabilities::RUNTIME_DT) {
         return Err(SimError::Validation(
             "ODE gradient (nl-lbfgs) cannot differentiate a model that references `dt` in a \
@@ -1206,7 +1191,7 @@ pub(crate) fn integrate_obs_sensitivity(
         crate::resolved_expr::stage_per_eval(model, params, cfg.t_start, cfg.dt);
     // Continuous (un-rounded) initial state: the ODE gradient path must start
     // from the smooth initial value so value and forward-sensitivity are
-    // consistent in θ (§1c; see `CompiledModel::initial_state_continuous`).
+    // consistent in θ (see `CompiledModel::initial_state_continuous`).
     let (int_s0, real_s0) = model.initial_state_continuous(params)?;
     let ni = int_s0.len();
     debug_assert_eq!(
@@ -1227,10 +1212,10 @@ pub(crate) fn integrate_obs_sensitivity(
         },
     };
 
-    // Coarse burn-in (gh#396 follow-on): the warm-up/scored split is the first
-    // observation. Active only when `burnin_dt > cfg.dt` AND there is a warm-up
-    // window (`cond_from > t_start`); otherwise this is the ordinary fine path.
-    // Same `CoarseBurnin` step rule the value path (`run_ode`) uses — one seam.
+    // Coarse burn-in: the warm-up/scored split is the first observation. Active
+    // only when `burnin_dt > cfg.dt` and there is a warm-up window
+    // (`cond_from > t_start`); otherwise this is the ordinary fine path. The
+    // step rule is the same `CoarseBurnin` the value path (`run_ode`) uses.
     let coarse = CoarseBurnin {
         burnin_dt,
         cond_from: obs_times.first().copied().unwrap_or(cfg.t_start),
@@ -1242,15 +1227,14 @@ pub(crate) fn integrate_obs_sensitivity(
         // Drop the dense unscored burn-in output boundaries so a coarse step runs
         // to `cond_from` instead of being clipped to the fine output grid. Neutral
         // for scoring (no obs before `cond_from`; the incidence those boundaries
-        // accumulate is additive). Phase 0 — the forcing-knot-aware, all-backends
-        // version is Phase 1 (`ForcingTimes` in the shared schedule spine).
+        // accumulate is additive).
         output_times.retained_from(coarse.cond_from - OBS_COINCIDENCE_EPS)
     } else {
         output_times
     };
-    // Scheduled effects (gh#275 §1g). The same plan `run_ode` builds, applied at
-    // the same instants through the same two passes (`apply_event_phases`, then
-    // the sequential interventions) on the same continuous arena — now carrying
+    // Scheduled effects. The same plan `run_ode` builds, applied at the same
+    // instants through the same two passes (`apply_event_phases`, then the
+    // sequential interventions) on the same continuous arena, here carrying
     // the sensitivities, so each state jump `x⁺ = Φ(x⁻, θ)` is applied together
     // with its derivative `S⁺ = ∂Φ/∂x·S⁻ + ∂Φ/∂θ` (`effects::SensBlock`). The
     // effect instants are boundaries of the `Schedule` below, so the RK4 step
@@ -1274,7 +1258,7 @@ pub(crate) fn integrate_obs_sensitivity(
         ));
     }
     // The effects at t_start apply to the starting state and its seed, before
-    // the t_start row is recorded (D1) — as in `run_ode`.
+    // the t_start row is recorded, as in `run_ode`.
     crate::effects::apply_origin_batch(
         model, &plan,
         &mut crate::effects::ContinuousArena {
@@ -1295,12 +1279,12 @@ pub(crate) fn integrate_obs_sensitivity(
     // since the previous obs time — reset per obs, exactly as `compute_ode_loglik`
     // bridges a fine output grid to a sparse obs grid.
     //
-    // This is the BLANKET per-transition tally over each UNION observation interval
-    // — the recorder's analogue of the value path's `cum_flows`. It is deliberately
-    // not per-stream: the integrator knows transitions, not observation streams, and
-    // per-stream binning needs the obs model's slot map and cadence. The consumer
-    // (`MultiStreamObsModel::ode_loglik_and_grad`) folds these into its per-stream
-    // `acc` / `acc_sens` and resets them on each stream's own schedule (gh#680).
+    // This is the blanket per-transition tally over each union observation
+    // interval, the recorder's analogue of the value path's `cum_flows`. It is
+    // not per-stream: the integrator knows transitions, not observation streams,
+    // and per-stream binning needs the obs model's slot map and cadence. The
+    // consumer (`MultiStreamObsModel::ode_loglik_and_grad`) folds these into its
+    // per-stream `acc` / `acc_sens` and resets them on each stream's own schedule.
     let mut cum_flow = vec![0.0; n_tr];
     let mut cum_flow_sens = vec![0.0; n_tr * d];
     let mut records = Vec::with_capacity(obs_times.len());
@@ -1312,10 +1296,10 @@ pub(crate) fn integrate_obs_sensitivity(
     // check). `t` is the boundary time; `st`/`cum_*` are read at their post-effect,
     // post-output-reset values.
     //
-    // The blanket zeroing here closes a UNION observation interval, so `rec.inc` is
+    // The blanket zeroing here closes a union observation interval, so `rec.inc` is
     // "flow since the previous union obs time" for every transition. Which of those
-    // intervals a given stream is scored against is the consumer's per-stream `acc`
-    // (gh#680) — do not make this reset stream-aware.
+    // intervals a given stream is scored against is the consumer's per-stream `acc`;
+    // do not make this reset stream-aware.
     let try_record = |t: f64,
                           st: &AugState,
                           cum_flow: &mut [f64],
@@ -1358,9 +1342,9 @@ pub(crate) fn integrate_obs_sensitivity(
             // `[t_start, cond_from)`, exact `cfg.dt` on the scored window. The
             // clip lands the last coarse step exactly on `cond_from` (a surviving
             // output boundary). `burnin_dt` is a fixed config scalar, so the whole
-            // step sequence is θ-independent — the augmented `(x, S)` system stays
-            // a smooth composition and `S` is its exact derivative (the same §1c
-            // reason fixed-RK4 is sound and adaptive rk45 is refused).
+            // step sequence is θ-independent: the augmented `(x, S)` system stays
+            // a smooth composition and `S` is its exact derivative (the same
+            // reason fixed-step RK4 is sound and adaptive rk45 is refused).
             let nominal = if use_coarse { coarse.nominal(t, cfg.dt) } else { cfg.dt };
             let h = nominal.min(h_max);
             rk4_step(
@@ -1379,7 +1363,7 @@ pub(crate) fn integrate_obs_sensitivity(
             continue;
         }
 
-        // Arrived: dispatch effects-then-output through the shared `arrive` seam.
+        // Arrived: dispatch effects, then output, through `Schedule::arrive`.
         // The output closure accumulates this interval's flow (and its sensitivity)
         // into the running cum, then resets — mirroring run_ode's per-output flow
         // reset, extended to `acc_sens`.
@@ -1468,9 +1452,8 @@ mod tests {
     /// `N`, one parameter `mu`, one transition `N →∅` at rate `mu·N`, so
     /// `dN/dt = -mu·N`, `N(t) = N0·e^{-mu·t}`, and `∂N/∂mu = -t·N(t)` in closed
     /// form — with the two Jacobians `∂rate/∂mu = N` and `∂rate/∂N = mu` equally
-    /// trivial. The compiler does not yet EMIT these (WrtPop emission is the last
-    /// step of unit 1), so the test hand-installs them — validating the Rust
-    /// sensitivity assembly independently of, and ahead of, the OCaml emission.
+    /// trivial. The test hand-installs them, so it checks the Rust sensitivity
+    /// assembly independently of the compiler's emission.
     fn compiled_pure_death() -> CompiledModel {
         let mut model = load_golden("pure_death");
         let death = &mut model.transitions[0];
@@ -1519,15 +1502,15 @@ mod tests {
         CompiledModel::new(model).expect("two_state with hand-set grads must compile")
     }
 
-    /// `pure_death` rewired to a CONSTANT-rate outflow: `rate = mu` (independent of
+    /// `pure_death` rewired to a constant-rate outflow: `rate = mu` (independent of
     /// its source compartment `N`), so `dN/dt = -mu` and `N(t) = N0 - mu·t` crosses
     /// zero at `t = N0/mu`. Unlike the self-limiting `mu·N` (whose RK4 stability
     /// polynomial `R(z)` is positive for every real `z`, so it never goes negative),
     /// a zeroth-order outflow overshoots below zero under a step larger than the
-    /// compartment can supply — the canonical trigger for the state clamp
-    /// (`int_vals.max(0)`). The value path clamps; the forward sensitivity `S`
-    /// does not model that clamp, so past the crossing `(value, gradient)` are
-    /// inconsistent — which the gradient path must refuse.
+    /// compartment can supply, the canonical trigger for the negative-excursion
+    /// refusal in `rk4_step`. Clamping the value to zero would not be modelled
+    /// by the forward sensitivity `S`, so past the crossing `(value, gradient)`
+    /// would be inconsistent.
     fn compiled_constant_drain() -> CompiledModel {
         let mut model = load_golden("pure_death");
         let death = &mut model.transitions[0];
@@ -1676,8 +1659,8 @@ mod tests {
     /// A negative starting count is refused on both ODE paths — the value path
     /// (`run_ode`, under simulate and `compute_ode_loglik`) and the
     /// forward-sensitivity path — with the stochastic backends' error, naming
-    /// the compartment and its value. Before, the start was integrated: the
-    /// first step ran a negative flow out of `N` and clamped it to zero.
+    /// the compartment and its value. Integrating such a start would run a
+    /// negative flow out of `N` in the first step and clamp it to zero.
     /// `N = 2 - k`, a function of the parameters alone, so the cause is
     /// `InitialState` and a fit rejects the θ rather than aborting.
     #[test]
@@ -1770,12 +1753,12 @@ mod tests {
         ir::from_str(&contents).unwrap_or_else(|e| panic!("parse {name}: {e}"))
     }
 
-    /// gh#396 coarse-burn-in gate: a model with a `balance {}` block is REFUSED
-    /// under coarse burn-in — balance is applied every substep, so coarsening the
+    /// Coarse-burn-in gate: a model with a `balance {}` block is refused
+    /// under coarse burn-in: balance is applied every substep, so coarsening the
     /// warm-up would change how often it fires (a semantic change, not a bounded
     /// discretization error). `seir_pop_balance` (ocaml/golden) is the only
     /// balance golden; load it directly (it lives outside `ir/golden`). The refusal
-    /// is coarse-SPECIFIC: without coarse the same model is not gated (control).
+    /// is specific to coarse burn-in: without it the same model is not gated (control).
     #[test]
     fn run_ode_coarse_burnin_refuses_balance_model() {
         let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
@@ -1811,8 +1794,9 @@ mod tests {
             other => panic!("expected a balance/burnin_dt Validation error, got {other:?}"),
         }
 
-        // Control: the refusal is coarse-SPECIFIC. Without coarse the balance gate
-        // must NOT fire (any other outcome — Ok or an unrelated error — is fine).
+        // Control: the refusal is specific to coarse burn-in. Without it the
+        // balance gate must not fire (any other outcome, Ok or an unrelated
+        // error, is fine).
         if let Err(SimError::Validation(m)) = run_ode(&compiled, &params, &cfg, None, None) {
             assert!(
                 !(m.contains("balance") && m.contains("burnin_dt")),
@@ -1864,13 +1848,13 @@ mod tests {
         (int, flow, if with_sens { Some(sens) } else { None })
     }
 
-    /// The forward-sensitivity spine, validated end-to-end against BOTH a
-    /// finite-difference of the integrated trajectory and the closed-form
-    /// `∂N/∂mu = -t·N(t)`. This is the gate for the Rust sensitivity assembly
+    /// The forward sensitivity, checked end to end against both a
+    /// finite difference of the integrated trajectory and the closed form
+    /// `∂N/∂mu = -t·N(t)`. It checks the Rust sensitivity assembly
     /// (`sensitivity_derivs` + the augmented `(x, S)` RK4 stages): it integrates
     /// `x(t)` and `S(t) = ∂x/∂mu` together, then checks `S(t_end)` against a
-    /// central finite difference of `x(t_end)` under a `mu`-perturbation — which
-    /// validates the derivative assembly AND the integration coupling, not just
+    /// central finite difference of `x(t_end)` under a `mu`-perturbation, which
+    /// covers the derivative assembly and the integration coupling, not just
     /// one rate evaluation.
     #[test]
     fn forward_sensitivity_matches_finite_difference_and_analytic() {
@@ -1886,7 +1870,7 @@ mod tests {
         let n_final = int[0];
         let s_final = sens.unwrap().state[0];
 
-        // Central finite difference of the SAME discrete integrator — S(t_end) is
+        // Central finite difference of the same discrete integrator: S(t_end) is
         // the exact derivative of the discrete N(t_end), so this matches to FD
         // truncation (O(eps²)), far tighter than the analytic comparison.
         let eps = 1e-5;
@@ -1912,7 +1896,7 @@ mod tests {
             ((s_final - s_fd) / s_fd).abs()
         );
 
-        // S vs analytic — the assembly integrates the RIGHT sensitivity, not just
+        // S vs analytic: the assembly integrates the right sensitivity, not just
         // a self-consistent wrong one.
         assert!(
             (s_final - s_analytic).abs() < 1e-3 * s_analytic.abs(),
@@ -1984,7 +1968,7 @@ mod tests {
         let s = &sens.state; // [∂A/∂α, ∂A/∂β, ∂B/∂α, ∂B/∂β]
         let fs = &sens.flow; // [∂flow_fwd/∂α, ∂flow_fwd/∂β, ∂flow_bwd/∂α, ∂flow_bwd/∂β]
 
-        // Central FD in each parameter independently, for BOTH the state and the
+        // Central FD in each parameter independently, for both the state and the
         // cumulative-flow trajectories (nf=2 transitions, d=2 params).
         let eps = 1e-5;
         let mut fd_state = [0.0f64; 4];
@@ -2039,8 +2023,8 @@ mod tests {
         );
     }
 
-    /// The schedule-driven recorder (`integrate_obs_sensitivity`) — the det_grad
-    /// integration half — validated over ≥2 obs reset intervals (the gh#187
+    /// The schedule-driven recorder (`integrate_obs_sensitivity`), the det_grad
+    /// integration half, checked over ≥2 obs reset intervals (the gh#187
     /// silent-gap gate: a prevalence-only or single-interval check passes with the
     /// incidence-reset bugged). On two_state (A⇌B) with obs at t=10,20,30:
     ///
@@ -2048,7 +2032,7 @@ mod tests {
     ///   finite differences of the recorder's own `counts`/`inc` — validating the
     ///   schedule-driven sensitivity carry + the `arrive` reuse.
     /// - a mass-balance identity `A(30) = A0 − Σinc_fwd + Σinc_bwd` checks the
-    ///   incidence RESET independently: a broken reset makes both `inc` and
+    ///   incidence reset independently: a broken reset makes both `inc` and
     ///   `inc_sens` consistently wrong (so FD alone can't see it), but over-counts
     ///   the summed incidence and fails the balance.
     #[test]
@@ -2121,7 +2105,7 @@ mod tests {
             a0 - sum_fwd + sum_bwd
         );
         // The reset is genuinely exercised: per-interval forward incidence must
-        // DECREASE across intervals (A relaxes toward equilibrium), which a
+        // decrease across intervals (A relaxes toward equilibrium), which a
         // never-reset cumulative accumulator would violate (it would increase).
         assert!(
             recs[2].inc[0] < recs[0].inc[0],
@@ -2132,8 +2116,8 @@ mod tests {
         );
     }
 
-    /// The value path (`S = None`) must be byte-identical after the augmented-RK4
-    /// change: integrating with `with_sens=false` reproduces the same `N(t_end)`
+    /// The value path (`S = None`) is byte-identical to the state of a
+    /// sensitivity run: integrating with `with_sens=false` reproduces the same `N(t_end)`
     /// the sensitivity run produces for `x`, so carrying `S` never perturbs the
     /// compartment trajectory (the augmented system is triangular — `dx/dt` does
     /// not depend on `S`).
@@ -2153,9 +2137,9 @@ mod tests {
     /// same typed error chain-binomial and Gillespie raise
     /// (`SimError::NegativePropensity`), instead of integrating it as a negative
     /// flow. `pure_death`'s rate is `mu·N`; at `mu = -0.1` it is negative from the
-    /// first stage (`N0 > 0`). Exercised at the stepper level — the value-only
-    /// RK4 step, the forward-sensitivity RK4 step (ODE NUTS), and the whole-run
-    /// drivers: fixed RK4, coarse burn-in RK4, and adaptive DOPRI5 (`rk45`) — so
+    /// first stage (`N0 > 0`). Exercised at the stepper level (the value-only
+    /// RK4 step, the forward-sensitivity RK4 step of the gradient path) and on the
+    /// whole-run drivers (fixed RK4, coarse burn-in RK4, adaptive DOPRI5 `rk45`), so
     /// no driver reaches a trajectory around the guard.
     #[test]
     fn every_ode_path_refuses_a_negative_propensity() {
@@ -2178,7 +2162,7 @@ mod tests {
             rk4_step(&cm, &mut int, &mut real, Some(&mut flow), &params, 0.0, 0.1, None, None, &[]);
         assert_negative_propensity(res, "rk4 value step");
 
-        // Forward-sensitivity RK4 step (ODE NUTS gradient path).
+        // Forward-sensitivity RK4 step (the ODE gradient path).
         let pmi = [0usize];
         let (mut int, mut real, mut flow) = (vec![1000.0], Vec::<f64>::new(), vec![0.0; nf]);
         let mut sens = Sens { state: vec![0.0; 1], flow: vec![0.0; nf] };

@@ -6,18 +6,16 @@ use crate::{
     state::{IntState, RealState},
 };
 
-/// Maximum RK4 step size before sub-stepping (RM7 in the 2026-04-19
-/// engine review). Gillespie's inter-event gaps are unbounded; without
-/// this cap, a single RK4 step over a long gap can accumulate
-/// significant error for stiff real-compartment ODEs.
+/// Largest RK4 step taken on the real compartments; a longer interval is
+/// split into equal sub-steps. Gillespie's inter-event gaps are unbounded,
+/// and a single RK4 step over a long gap can accumulate significant error
+/// for stiff real-compartment ODEs.
 const RK4_DT_MAX: f64 = 0.5;
 
-/// RK4 step for all real compartments.
-/// Integer state is held fixed throughout (PDMP semantics).
-///
-/// When `dt > RK4_DT_MAX`, sub-step to stay within the cap. Each
-/// sub-step uses the same integer state but updates real_s
-/// cumulatively.
+/// Advances every real compartment of a hybrid model by `dt` with classic
+/// RK4, holding the integer state fixed throughout (piecewise-deterministic
+/// Markov process semantics). An interval longer than `RK4_DT_MAX` is taken
+/// as equal sub-steps against the same integer state.
 pub fn rk4_step(
     model: &CompiledModel,
     int_s: &IntState,
@@ -91,7 +89,7 @@ fn eval_ode_derivs(
     dt: f64,
 ) -> Result<Vec<f64>, SimError> {
     let ctx = EvalCtx { model, int_s, real_s, params, t, dt, projected: None, aux: None, int_float_override: None, per_eval: None };
-    // Indexed by REAL-COMPARTMENT position, which is what `rk4_step_raw`
+    // Indexed by real-compartment position, which is what `rk4_step_raw`
     // applies them by. Equations are in `ode {}` block order, which need not be
     // compartment declaration order, so each goes through `ode_real_indices`
     // (equation → real local index), as in `ode::ode_derivs`. A real
