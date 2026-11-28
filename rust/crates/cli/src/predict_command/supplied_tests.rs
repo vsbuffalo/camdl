@@ -214,3 +214,99 @@ fn a_prediction_is_posed_again_with_its_supplied_rows() {
     let out = camdl(cwd.path(), &root, &args, &[]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
+
+/// Every result file of the prediction in `folder`, by its path there.
+fn result_files(folder: &Path) -> BTreeMap<String, Vec<u8>> {
+    let run: serde_json::Value = serde_json::from_slice(&std::fs::read(folder.join("run.json")).unwrap()).unwrap();
+    run["files"]
+        .as_object()
+        .unwrap()
+        .iter()
+        .filter(|(_, f)| f["role"] == "result")
+        .map(|(name, _)| (name.clone(), std::fs::read(folder.join(name)).unwrap()))
+        .collect()
+}
+
+/// The one-step rows of `weekly_cases` the prediction in `folder` wrote, by
+/// the end of the week each predicts: the band cells and the
+/// predicted-from columns.
+fn weekly_one_step(folder: &Path) -> BTreeMap<String, BTreeMap<String, String>> {
+    let text = std::fs::read_to_string(folder.join("predictive/weekly_cases.tsv")).unwrap();
+    tsv_rows(&text)
+        .into_iter()
+        .filter(|r| r["condition"] == "filter" && r["quantity"] == "observation")
+        .map(|r| (r["time"].clone(), r))
+        .collect()
+}
+
+/// The band cells of a row.
+fn band_of(row: &BTreeMap<String, String>) -> Vec<String> {
+    ["q05", "q25", "q50", "q75", "q95"].iter().map(|q| row[*q].clone()).collect()
+}
+
+/// With weeks 4 to 9 supplied to a one-step prediction, the filter
+/// assimilates weeks 4 to 8 and predicts week 9 without its value. Changing
+/// week 4's value leaves week 4's own band identical (it is drawn before
+/// week 4 is assimilated, from the same seed) and changes the bands of the
+/// weeks after it; changing week 9's value, computed again, changes no file
+/// at all. The supplied rows are written as one-step rows with role
+/// `held_out`, an origin at the latest row end before them (the end of the
+/// week before, or day 24, the last daily row, for week 4) and the lead from
+/// it; `observed/` shows the conditioning rows and not week 9.
+#[test]
+fn a_one_step_prediction_predicts_its_supplied_rows_from_the_rows_before_them() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let line = one_step(&["--data", "weekly_cases=weekly.tsv"]);
+    let (_, base_folder) = predicted(cwd.path(), &root, &line, &[("weekly.tsv", weekly_with(9, "0"))]);
+    let base = weekly_one_step(&base_folder);
+    for week in 4..=9 {
+        let row = &base[&(7 * week).to_string()];
+        assert_eq!(row["role"], "held_out", "week {week}: {row:?}");
+        // Week 4 is predicted from day 24, the end of the last daily row.
+        let (origin, lead) = if week == 4 { ("24".to_string(), "4") } else { ((7 * week - 7).to_string(), "7") };
+        assert_eq!((row["origin"].as_str(), row["lead"].as_str()), (origin.as_str(), lead), "week {week}");
+    }
+    assert_eq!(base["21"]["role"], "trained");
+    let observed = std::fs::read_to_string(base_folder.join("observed/weekly_cases.tsv")).unwrap();
+    let times: Vec<String> = tsv_rows(&observed).into_iter().map(|r| r["time"].clone()).collect();
+    assert_eq!(times, ["7", "14", "21", "28", "35", "42", "49", "56"], "the conditioning rows, and not week 9");
+    let files = result_files(&base_folder);
+
+    let (_, changed_folder) = predicted(cwd.path(), &root, &line, &[("weekly.tsv", weekly_with(9, "0").replace("\n28\t127\n", "\n28\t140\n"))]);
+    let changed = weekly_one_step(&changed_folder);
+    assert_eq!(band_of(&changed["28"]), band_of(&base["28"]), "week 4's own band is drawn before week 4 is assimilated");
+    assert!(
+        (5..=9).any(|w| band_of(&changed[&(7 * w).to_string()]) != band_of(&base[&(7 * w).to_string()])),
+        "a conditioning row's value moves the bands after it"
+    );
+
+    // The target's value is not read: computed again with week 9 changed,
+    // every file is the one stored.
+    std::fs::write(cwd.path().join("weekly.tsv"), weekly_with(9, "999")).unwrap();
+    let (_, again) = predicted(cwd.path(), &root, &[&line[..], &["--force"]].concat(), &[]);
+    assert_eq!(result_files(&again), files, "a target row's value changes no file");
+}
+
+/// The default prediction given supplied rows writes the rows of both its
+/// requests, told apart by `condition`: the supplied weeks are predicted
+/// free-forward and one-step, each with role `held_out`.
+#[test]
+fn the_default_prediction_predicts_supplied_rows_under_both_requests() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let line = ["predict", "@fit", "--n-draws", "4", "--particles", "20", "--data", "weekly_cases=weekly_cases.tsv"];
+    let (_, folder) = predicted(cwd.path(), &root, &line, &[]);
+    let text = std::fs::read_to_string(folder.join("predictive/weekly_cases.tsv")).unwrap();
+    let rows = tsv_rows(&text);
+    for condition in ["none", "filter"] {
+        let held: Vec<&str> = rows
+            .iter()
+            .filter(|r| r["condition"] == condition && r["quantity"] == "observation" && r["role"] == "held_out")
+            .map(|r| r["time"].as_str())
+            .collect();
+        assert_eq!(held, ["28", "35", "42", "49", "56", "63"], "condition {condition}");
+    }
+}

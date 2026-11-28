@@ -359,7 +359,6 @@ impl std::fmt::Display for PlanError {
 pub(crate) struct ForecastPlan {
     origin: f64,
     horizon: f64,
-    parameters: TrainingPartition,
     /// Sorted by (end, stream).
     targets: Vec<Target>,
     /// Each stream that has targets, and where they came from.
@@ -429,7 +428,7 @@ impl ForecastPlan {
             [m] => Some(m),
             _ => unreachable!("one forecast reads its design one way: the command takes one mode"),
         };
-        let plan = ForecastPlan { origin, horizon, parameters, targets, sources, refusals, design_mode };
+        let plan = ForecastPlan { origin, horizon, targets, sources, refusals, design_mode };
         plan.check();
         Ok(plan)
     }
@@ -462,10 +461,6 @@ impl ForecastPlan {
     /// The reach, a duration in model time units.
     pub(crate) fn horizon(&self) -> f64 {
         self.horizon
-    }
-
-    pub(crate) fn parameters(&self) -> &TrainingPartition {
-        &self.parameters
     }
 
     /// Every target, sorted by (end, stream).

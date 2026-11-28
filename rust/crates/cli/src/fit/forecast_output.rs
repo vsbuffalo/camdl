@@ -277,6 +277,10 @@ pub(crate) struct ForecastJob<'a> {
     /// held-out cell, which only the filter's scoring likelihood reads.
     /// `None` for `camdl predict`, which binds none.
     pub binding: Option<&'a crate::fit::scoring::OutcomeBinding>,
+    /// The conditioning rows the prediction holds, which the driver checks
+    /// the rows it filters against; `None` when no row was supplied, and
+    /// they are the training rows.
+    pub conditioning: Option<&'a crate::fit::conditioning_rows::ConditioningRows>,
 }
 
 /// What [`run_forecast`] computed: the directory and the files written, the
@@ -443,6 +447,13 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
     let rows: BTreeMap<String, Vec<ObservedRow>> =
         streams.iter().map(|s| (s.name.clone(), s.rows.clone())).collect();
     let (record, partition) = TrainingPartition::read(job.partition, &rows)?;
+    // The rows the filter conditions on: the prediction's conditioning rows.
+    // A forecast from the end of the training rows reads a supplied file
+    // only through them, so they are the training rows.
+    let conditioning_rows: Vec<crate::fit::training_partition::RowPrefix> = match job.conditioning {
+        Some(c) => c.prefixes()?,
+        None => partition.streams().to_vec(),
+    };
 
     // Each stream's held-out rows, from the stored problem's dates: they only
     // name a target's held-out row, and are never filtered. A stored fit
@@ -647,7 +658,7 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
             true => s,
             false => format!("{s} (forecast arm {})", arm.label.describe()),
         };
-        let fc = fixed_origin_forecast(plan.clone(), &streams, &held_out_values, arm.compiled.clone(), &arm.param_sets, config)
+        let fc = fixed_origin_forecast(plan.clone(), &streams, &conditioning_rows, &held_out_values, arm.compiled.clone(), &arm.param_sets, config)
             .map_err(|f| name_arm(f.describe(|d| match job.posterior.treatment() {
                 crate::fit::predict::TreatmentKind::PlugIn => format!("copy {} of the fixed point", draw_refs[d].cloud_row),
                 crate::fit::predict::TreatmentKind::Posterior => draw_refs[d].describe(),

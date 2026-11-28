@@ -2613,8 +2613,11 @@ struct LeafObs {
     /// rather than `binomial(0, …) = 0`.
     aux: Vec<Vec<(String, f64)>>,
     /// The leaf's rows as read, with what each measures; the free-forward
-    /// rows past the data continue from the last of them.
+    /// rows past the data continue from the last of them. The first
+    /// `n_conditioning` are conditioning rows; the rest are target rows
+    /// supplied to the prediction, which carry no value.
     rows: Vec<crate::fit::observed_rows::ObservedRow>,
+    n_conditioning: usize,
 }
 
 /// What `camdl predict` did: computed a prediction whose files wait to be
@@ -3200,38 +3203,58 @@ fn run_predict(
         select_streams(&model.observations, |o| bound.contains_key(&o.source), &args.flags.stream)?
     };
 
+    // The training rows: which rows the fit's parameters were fitted to,
+    // read from the fit's record and checked against the files. Every
+    // predictive row's `role` is read off it, and a fit that recorded none is
+    // refused here, before anything is computed.
+    let training_rows = TrainingRows::read(&model, &compiled, &config, dt, &partition, &held_out)?;
+    let training_files: BTreeMap<String, String> = {
+        let data = config
+            .data_spec()
+            .map_err(|e| format!("this fit has no [data] block to read its training rows from: {e}"))?;
+        crate::fit::stream_bindings::StreamBindings::resolve(&model, data)
+            .map_err(|e| format!("resolving [data]: {e}"))?
+            .training_by_source()
+            .iter()
+            .map(|(s, p)| (s.clone(), p.clone()))
+            .collect()
+    };
+    let predicted_streams: std::collections::BTreeSet<String> =
+        training_rows.rows.keys().filter(|s| streams_in.includes(s)).cloned().collect();
+    let fit_rows = crate::fit::supplied_rows::FitRows {
+        model: &model,
+        model_ir: Path::new(&compiled_ir),
+        config_dt: config.config.dt,
+        training_files: &training_files,
+        partition: &training_rows.partition,
+        training: &training_rows.rows,
+        predicted: &predicted_streams,
+    };
     // The rows `--data` and `--data-held-out` supply, divided by the
-    // requests into the rows they assimilate and the rows they only predict.
-    // No engine reads them yet: they enter the identity, the address and the
-    // `target_rows/` files.
+    // requests into the rows they assimilate and the rows they only predict,
+    // as the identity holds them.
     let supplied = match (restored, &source) {
         (Some(rows), _) => rows.clone(),
         (None, PredictSource::Posterior(_)) if !args.data.is_empty() || !args.posterior.data_held_out.is_empty() => {
-            let data = config
-                .data_spec()
-                .map_err(|e| format!("this fit has no [data] block to read its training rows from: {e}"))?;
-            let training_files: BTreeMap<String, String> = crate::fit::stream_bindings::StreamBindings::resolve(&model, data)
-                .map_err(|e| format!("resolving [data]: {e}"))?
-                .training_by_source()
-                .iter()
-                .map(|(s, p)| (s.clone(), p.clone()))
-                .collect();
-            let training = TrainingRows::read(&model, &compiled, &config, dt, &partition, &held_out)?;
-            let fit = crate::fit::supplied_rows::FitRows {
-                model: &model,
-                model_ir: Path::new(&compiled_ir),
-                config_dt: config.config.dt,
-                training_files: &training_files,
-                partition: &training.partition,
-                training: &training.rows,
-                predicted: &training.rows.keys().filter(|s| streams_in.includes(s)).cloned().collect(),
-            };
-            crate::fit::supplied_rows::bind(&fit, &args.data, &args.posterior.data_held_out, &options.requests)?
+            crate::fit::supplied_rows::bind(&fit_rows, &args.data, &args.posterior.data_held_out, &options.requests)?
         }
         _ => crate::fit::supplied_rows::SuppliedRows::default(),
     };
     let options = PredictOptions { supplied_rows: supplied.address(), ..options };
     let target_row_files = supplied.write_target_rows(scratch.path())?;
+    // Every engine reads the rows it predicts from here, per leaf stream:
+    // the conditioning rows the identity holds, then the target rows without
+    // their values, with how many are conditioning rows. A prediction given
+    // no rows reads each stream's training rows.
+    let split = if supplied.is_empty() { None } else { Some(supplied.split(&fit_rows)?) };
+    let prediction_rows: BTreeMap<String, (Vec<crate::fit::observed_rows::ObservedRow>, usize)> = training_rows
+        .rows
+        .iter()
+        .map(|(s, rows)| (s.clone(), match &split {
+            Some(sp) => sp.rows_of(s),
+            None => (rows.clone(), rows.len()),
+        }))
+        .collect();
 
     // The forecast request: the fixed-origin forecast and nothing else.
     if let Some(reach) = forecast_reach {
@@ -3264,6 +3287,7 @@ fn run_predict(
                 particles,
                 baseline: no_overlay,
                 binding,
+                conditioning: split.as_ref().map(|s| &s.conditioning),
             },
         )?;
         written.extend(target_row_files);
@@ -3307,12 +3331,7 @@ fn run_predict(
     // 5. Load the observed data per leaf (the cadence, the observed half, and
     // what each row covers — resolved against the compiled model's projections).
     // Every eligible leaf is bound, so none is empty here.
-    let leaves = load_leaf_obs(&model, &compiled, &config, dt, &streams_in)?;
-    // The training rows: which rows the fit's parameters were fitted to,
-    // read from the fit's record and checked against the files. Every
-    // predictive row's `role` is read off it, and a fit that recorded none is
-    // refused here, before anything is computed.
-    let training_rows = TrainingRows::read(&model, &compiled, &config, dt, &partition, &held_out)?;
+    let leaves = load_leaf_obs(&model, &compiled, &config, dt, &streams_in, &prediction_rows)?;
     let seed = args.flags.seed.unwrap_or(1);
 
     // Build the generated-quantities evaluator once (the IR is fixed across draws);
@@ -3638,14 +3657,25 @@ fn run_predict(
                     for (si, o) in model.observations.iter().enumerate() {
                         let n_obs = leaf_times[si].len();
                         let leaf = leaves.iter().find(|l| leaf_matches(o, l));
+                        // A target row's outcome is the outcome row at its
+                        // position, evaluated at the row's own design.
+                        let outcome_at = |ti: usize| -> Option<f64> {
+                            match b.rows.get(&o.name)?.get(ti)?.cell {
+                                Some(sim::inference::ObsCell::Scalar(y)) => Some(y),
+                                _ => None,
+                            }
+                        };
                         let mut cells: Vec<Option<(f64, Vec<(String, f64)>)>> = (0..ff_emit_times[si].len())
                             .map(|ti| match (ti < n_obs, leaf) {
-                                (true, Some(l)) => l.observed[ti].map(|y| (y, leaf_aux[si].get(ti).cloned().unwrap_or_default())),
+                                (true, Some(l)) if ti < l.n_conditioning => {
+                                    l.observed[ti].map(|y| (y, leaf_aux[si].get(ti).cloned().unwrap_or_default()))
+                                }
+                                (true, Some(_)) => outcome_at(ti).map(|y| (y, leaf_aux[si].get(ti).cloned().unwrap_or_default())),
                                 _ => None,
                             })
                             .collect();
                         let mut unmatched = 0usize;
-                        for r in b.after_conditioning(&o.name) {
+                        for r in b.after_conditioning(&o.name).iter().filter(|r| r.position >= n_obs) {
                             let Some(sim::inference::ObsCell::Scalar(y)) = r.cell else { continue };
                             let hit = (n_obs..ff_emit_times[si].len()).find(|&ti| match (leaf_coverages[si][ti].1, r.measures) {
                                 (score::trace::Coverage::Interval { start, stop }, crate::fit::observed_rows::Measures::Period(p)) => {
@@ -4109,10 +4139,7 @@ fn run_predict(
             // The fitted model — the fit's intervention selection applied —
             // not `compiled`, which carries every declared intervention so
             // the free-forward sink can read any arm's trajectory.
-            //
-            // A score's pass continues through the outcome rows past the
-            // conditioning ones, so its run reaches the last of them.
-            fitted_compiled(&extended_to(&model_for_one_step, binding), &fit_base, eval)?,
+            fitted_compiled(&model_for_one_step, &fit_base, eval)?,
             &model,
             &config,
             // gh#708: the step the fit's likelihood walked (the one dt rule).
@@ -4130,6 +4157,7 @@ fn run_predict(
             schema.as_ref(),
             args.posterior.by_chain,
             &training_rows,
+            &prediction_rows,
             binding,
         )?),
         None => None,
@@ -4681,6 +4709,7 @@ fn load_leaf_obs(
     config: &crate::fit::config_v2::Problem,
     dt: f64,
     selection: &StreamSelection,
+    prediction_rows: &BTreeMap<String, (Vec<crate::fit::observed_rows::ObservedRow>, usize)>,
 ) -> Result<Vec<LeafObs>, String> {
     let data = config
         .data_spec()
@@ -4702,10 +4731,10 @@ fn load_leaf_obs(
             continue; // not eligible: skipped or failed, and named by the caller (D76)
         }
         let data_path = bound_path(effective, obs_model)?;
-        let siblings: Vec<&ir::observation::ObservationModel> =
-            model.observations.iter().filter(|o| o.source == obs_model.source).collect();
-        let rows =
-            crate::fit::runner::load_observations(data_path, obs_model, &siblings, &time_opts)?;
+        let (rows, n_conditioning) = prediction_rows
+            .get(&obs_model.name)
+            .cloned()
+            .ok_or_else(|| format!("internal error: no rows of the bound stream '{}'", obs_model.name))?;
         // Resolved only to refuse a projection the compiled model cannot
         // resolve; the rows already carry what they measure.
         sim::inference::multi_stream_obs::StreamProjection::from_ir(
@@ -4726,7 +4755,7 @@ fn load_leaf_obs(
         let stratum: Vec<(String, String)> =
             obs_model.stratum.iter().map(|k| (k.dim.clone(), k.level.clone())).collect();
         out.push(LeafObs {
-            source: obs_model.source.clone(), stratum, times, stream_times, observed, aux, rows,
+            source: obs_model.source.clone(), stratum, times, stream_times, observed, aux, rows, n_conditioning,
         });
     }
     Ok(out)
@@ -5343,12 +5372,15 @@ struct OneStepBands {
 /// One draw's one-step record that a score reads, `[stop][stream][particle]`:
 /// the predictive draws, and the per-stream and joint log densities of the
 /// observed values at the particles they were drawn from; and `[stop][particle]`
-/// the particles the filter held dead there.
+/// the particles the filter held dead there. `joint` is the filter's log
+/// weight, which counts the assimilated values alone; `held_out` is each
+/// held-out value's log density, empty at a stop that holds none.
 struct DrawRecord {
     samples: Vec<Vec<Vec<f64>>>,
     log_liks: Vec<Vec<Vec<f64>>>,
     joint: Vec<Vec<f64>>,
     dead: Vec<Vec<bool>>,
+    held_out: Vec<Vec<Vec<f64>>>,
 }
 
 /// Filter every posterior draw and pool the per-(stream, time) one-step
@@ -5469,21 +5501,6 @@ fn pool_one_step_draws(
 /// rows carry no convergence cells for the same reason the free-forward ones do
 /// not -- a between-chain statistic has nothing to compare one chain against.)
 #[allow(clippy::too_many_arguments)]
-/// `model`, its run extent raised to the end of the last outcome row
-/// `binding` holds, so a score's one-step pass admits every row it predicts.
-/// Nothing else is extended; without a binding, or when the model already
-/// reaches the rows, `model` as it is.
-fn extended_to(model: &ir::Model, binding: Option<&crate::fit::scoring::OutcomeBinding>) -> ir::Model {
-    let mut m = model.clone();
-    let end = binding
-        .map(|b| b.rows.values().flatten().map(|r| r.measures.end()).fold(f64::NEG_INFINITY, f64::max))
-        .unwrap_or(f64::NEG_INFINITY);
-    if end > m.simulation.t_end {
-        m.simulation.t_end = end;
-    }
-    m
-}
-
 /// The fitted model compiled for the one-step filter: `model` (parameters
 /// already seeded) with the fit's intervention selection applied. The filter
 /// re-scores the observed series, so it must run the interventions the fit's
@@ -5518,6 +5535,7 @@ fn one_step_bands(
     schema: Option<&ObsSchema>,
     by_chain: bool,
     training_rows: &TrainingRows,
+    prediction_rows: &BTreeMap<String, (Vec<crate::fit::observed_rows::ObservedRow>, usize)>,
     binding: Option<&crate::fit::scoring::OutcomeBinding>,
 ) -> Result<OneStepBands, String> {
     use sim::inference::{
@@ -5551,33 +5569,58 @@ fn one_step_bands(
     // into the obs model's `stream_names()`) maps back to its IR leaf here.
     let mut bound_leaves: Vec<&ir::observation::ObservationModel> = Vec::new();
     let mut obs_streams: Vec<ObsStream> = Vec::new();
-    // Per leaf, how many of its rows the prediction conditions on: every row
-    // unless a score bound outcomes, whose rows past these the pass goes on
-    // to predict and assimilate.
+    // Per leaf, how many of its rows the prediction conditions on, and how
+    // many it predicts: its conditioning rows, then the target rows supplied
+    // after them. Every row it predicts is written as a band; rows a score
+    // binds past them are predicted by the score's pass alone.
     let mut n_conditioning: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
+    let mut n_predicted: std::collections::HashMap<String, usize> = std::collections::HashMap::new();
     for obs_model in &model.observations {
         if !selection.includes(&obs_model.name) {
             continue; // not eligible: skipped or failed, and named by the caller (D76)
         }
         let mut data_path = bound_path(effective, obs_model)?;
-        let siblings: Vec<&ir::observation::ObservationModel> =
-            model.observations.iter().filter(|o| o.source == obs_model.source).collect();
-        let mut rows =
-            crate::fit::runner::load_observations(data_path, obs_model, &siblings, &time_opts)?;
-        n_conditioning.insert(obs_model.name.clone(), rows.len());
+        let (mut rows, n_cond) = prediction_rows
+            .get(&obs_model.name)
+            .cloned()
+            .ok_or_else(|| format!("internal error: no rows of the bound stream '{}'", obs_model.name))?;
+        let n_rows = rows.len();
+        n_conditioning.insert(obs_model.name.clone(), n_cond);
+        n_predicted.insert(obs_model.name.clone(), n_rows);
         if let Some((all, file)) = binding.and_then(|b| Some((b.rows.get(&obs_model.name)?, b.files.get(&obs_model.source)?))) {
-            // The outcome file's first rows are these, by row digest: the
-            // score checked that before binding it.
-            let n = rows.len();
-            if all.len() < n
-                || crate::fit::training_partition::row_digest(&all[..n])? != crate::fit::training_partition::row_digest(&rows)?
+            // The outcome file's first rows are the conditioning rows, by
+            // row digest.
+            if all.len() < n_cond
+                || crate::fit::training_partition::row_digest(&all[..n_cond])?
+                    != crate::fit::training_partition::row_digest(&rows[..n_cond])?
             {
                 return Err(format!(
-                    "internal error: the outcome rows of '{}' do not begin with the {n} rows the prediction \
-                     conditions on", obs_model.name));
+                    "the outcome rows of '{}' do not begin with the {n_cond} rows the prediction conditions on; \
+                     score with the rows the prediction was given, extended by the rows after them",
+                    obs_model.name
+                ));
             }
-            rows = all.clone();
-            data_path = file;
+            // A target row's outcome is bound as a held-out cell: the
+            // filter's scoring likelihood evaluates it and nothing the
+            // filter does reads it, so the predictions do not change.
+            for (target, outcome) in rows[n_cond..].iter_mut().zip(&all[n_cond..]) {
+                if target.measures != outcome.measures {
+                    return Err(format!(
+                        "row {} of the outcome rows of '{}' measures {:?}, and the prediction predicted {:?} there",
+                        target.position + 1,
+                        obs_model.name,
+                        outcome.measures,
+                        target.measures
+                    ));
+                }
+                if let Some(sim::inference::ObsCell::Scalar(v)) = outcome.cell {
+                    target.cell = Some(sim::inference::ObsCell::HeldOut(v));
+                }
+            }
+            if all.len() > n_rows {
+                rows.extend_from_slice(&all[n_rows..]);
+                data_path = file;
+            }
         }
         let projection = StreamProjection::from_ir(&obs_model.projection, &compiled, &obs_model.name)?;
         let times = crate::pfilter::stream_times_of_rows(obs_model, &rows, data_path, &time_opts)?;
@@ -5706,14 +5749,15 @@ fn one_step_bands(
         })
         .collect();
 
-    // The latest end among the conditioning rows: a score's pass assimilates
-    // every row up to it exactly as the prediction did, and goes on past it.
+    // The latest end among the rows the prediction predicts: a score's pass
+    // reads every row up to it exactly as the prediction did, and goes on
+    // past it.
     let conditioning_end = obs_streams
         .iter()
-        .flat_map(|s| s.rows[..n_conditioning[&s.name]].iter().map(|r| r.measures.end()))
+        .flat_map(|s| s.rows[..n_predicted[&s.name]].iter().map(|r| r.measures.end()))
         .fold(f64::NEG_INFINITY, f64::max);
     if let Some(s) = obs_streams.iter().find(|s| {
-        s.rows[n_conditioning[&s.name]..].iter().any(|r| r.measures.end() <= conditioning_end + crate::OBS_SNAP_EPS)
+        s.rows[n_predicted[&s.name]..].iter().any(|r| r.measures.end() <= conditioning_end + crate::OBS_SNAP_EPS)
     }) {
         // A stored fit and `--holdout-after` cut a stream by a row's end, and
         // the loader refuses rows out of time order, so this is not reached
@@ -5741,6 +5785,7 @@ fn one_step_bands(
                     log_liks: p.per_stream_log_liks.clone(),
                     joint: p.log_liks.clone(),
                     dead: p.dead.clone(),
+                    held_out: p.per_stream_held_out_log_liks.clone(),
                 });
             }
         }
@@ -5818,9 +5863,9 @@ fn one_step_bands(
                          where none of its {} rows ends, so the row's role cannot be read; \
                          please report this with the stream name and the time",
                         stream_names[si], row_ends[stream_names[si].as_str()].len()))?;
-                // A row past the conditioning ones is predicted only by a
-                // score's pass, whose bands are the score's.
-                if position >= n_conditioning[stream_names[si].as_str()] {
+                // A row past the ones the prediction predicts is predicted
+                // only by a score's pass, whose bands are the score's.
+                if position >= n_predicted[stream_names[si].as_str()] {
                     continue;
                 }
                 let quantiles = band(&cell)
@@ -5914,9 +5959,10 @@ fn one_step_scored(
             let Some(ti) = obs_times.iter().position(|t| (t - end).abs() <= crate::OBS_SNAP_EPS) else {
                 return Err(format!("internal error: no stop of the one-step filter at the end of row {} of '{name}'", position + 1));
             };
-            let y = match row.cell {
-                Some(sim::inference::ObsCell::Scalar(v)) => v,
-                _ => {
+            let (y, density) = match row.cell {
+                Some(sim::inference::ObsCell::Scalar(v)) => (v, Density::Assimilated),
+                Some(sim::inference::ObsCell::HeldOut(v)) => (v, Density::Evaluated),
+                None => {
                     holes += 1;
                     continue;
                 }
@@ -5926,7 +5972,7 @@ fn one_step_scored(
             let mut live = Vec::with_capacity(kept.len());
             let mut fewer = false;
             for r in &kept {
-                let (ll, ys) = contribution(r, ti, Some(si));
+                let (ll, ys) = contribution(r, ti, Some((si, density)));
                 fewer |= ys.len() < r.samples[ti][si].len();
                 live.push(ll.len());
                 log_liks.extend(ll);
@@ -6042,20 +6088,39 @@ fn one_step_predicted_from(
         .collect()
 }
 
+/// Where a row's log density at each particle is recorded: the filter's
+/// assimilating likelihood for a value it assimilated, its scoring
+/// likelihood for a held-out value it only evaluated. Both evaluate the
+/// row's likelihood at the same particle state.
+#[derive(Clone, Copy)]
+enum Density {
+    Assimilated,
+    Evaluated,
+}
+
 /// What one draw's one-step record contributes at stop `ti` to the row of
-/// stream `si` (`Some`) or to the joint (`None`): the log density of the
-/// outcome at each live particle, and the live particles' predictive
-/// samples. A particle the filter killed is no state of the draw's
-/// predictive mixture, which is over its live particles alone.
-fn draw_contribution(r: &DrawRecord, ti: usize, si: Option<usize>) -> (Vec<f64>, Vec<f64>) {
+/// stream `si` (`Some`, with where its density is recorded) or to the joint
+/// (`None`): the log density of the outcome at each live particle, and the
+/// live particles' predictive samples. A particle the filter killed is no
+/// state of the draw's predictive mixture, which is over its live particles
+/// alone. The joint density at a particle is its log weight, the sum of the
+/// assimilated values' densities, plus the density of every held-out value at
+/// the stop.
+fn draw_contribution(r: &DrawRecord, ti: usize, si: Option<(usize, Density)>) -> (Vec<f64>, Vec<f64>) {
     let dead = &r.dead[ti];
-    let ll: &[f64] = match si {
-        Some(si) => &r.log_liks[ti][si],
-        None => &r.joint[ti],
+    let held = r.held_out.get(ti).map_or(&[][..], Vec::as_slice);
+    let ll: Vec<f64> = match si {
+        Some((si, Density::Assimilated)) => r.log_liks[ti][si].clone(),
+        Some((si, Density::Evaluated)) => held[si].clone(),
+        None => r.joint[ti]
+            .iter()
+            .enumerate()
+            .map(|(p, &w)| w + held.iter().map(|s| s[p]).filter(|v| !v.is_nan()).sum::<f64>())
+            .collect(),
     };
     let ll = ll.iter().zip(dead).filter(|(_, &x)| !x).map(|(&l, _)| l).collect();
     let samples = match si {
-        Some(si) => r.samples[ti][si].iter().zip(dead).filter(|(_, &x)| !x).map(|(&y, _)| y).collect(),
+        Some((si, _)) => r.samples[ti][si].iter().zip(dead).filter(|(_, &x)| !x).map(|(&y, _)| y).collect(),
         None => Vec::new(),
     };
     (ll, samples)
@@ -6077,7 +6142,8 @@ fn observed_by_stream(
             dims_of.insert(leaf.source.clone(), index_dims_for(schema, &leaf.source, &leaf_dims));
             Vec::new()
         });
-        for (ti, &time) in leaf.times.iter().enumerate() {
+        // A target row's value is not the prediction's to show.
+        for (ti, &time) in leaf.times.iter().enumerate().take(leaf.n_conditioning) {
             entry.push(ObservedRow {
                 time,
                 stratum: leaf.stratum.clone(),
@@ -6225,6 +6291,7 @@ mod tests {
             log_liks: vec![vec![vec![-1.0, -0.5, -2.0]], vec![vec![-1.5, -1.5, -1.5]]],
             joint: vec![vec![-1.0, f64::NEG_INFINITY, -2.0], vec![-1.5, -1.5, -1.5]],
             dead: vec![vec![false, true, false], vec![false; 3]],
+            held_out: vec![Vec::new(), Vec::new()],
         }
     }
 
@@ -6318,12 +6385,12 @@ mod tests {
     #[test]
     fn a_dead_particle_is_left_out_of_its_draws_mixture() {
         let r = record();
-        let (stream, samples) = super::draw_contribution(&r, 0, Some(0));
+        let (stream, samples) = super::draw_contribution(&r, 0, Some((0, super::Density::Assimilated)));
         let (joint, _) = super::draw_contribution(&r, 0, None);
         assert_eq!(stream, vec![-1.0, -2.0]);
         assert_eq!(stream, joint);
         assert_eq!(samples, vec![3.0, 4.0]);
-        let (all_live, _) = super::draw_contribution(&r, 1, Some(0));
+        let (all_live, _) = super::draw_contribution(&r, 1, Some((0, super::Density::Assimilated)));
         assert_eq!(all_live, vec![-1.5, -1.5, -1.5]);
     }
 
@@ -6477,7 +6544,23 @@ mod tests {
         let streams = select_streams(
             &model.observations, |o| bound.contains_key(&o.source), &[]).unwrap();
         assert!(streams.skipped.is_empty(), "{:?}", streams.skipped);
-        let leaves = load_leaf_obs(&model, &compiled, &config, 1.0, &streams).unwrap();
+        let time_opts = crate::caltime_load::TimeOpts {
+            origin: model.origin.as_deref(),
+            time_unit: &model.time_unit,
+            dt: 1.0,
+            t_start: model.simulation.t_start,
+            format: crate::caltime_load::TimeFormat::Auto,
+        };
+        let rows: BTreeMap<String, (Vec<crate::fit::observed_rows::ObservedRow>, usize)> =
+            crate::fit::runner::resolve_and_load_obs_streams(&model, &compiled, bound, &time_opts)
+                .unwrap()
+                .into_iter()
+                .map(|s| {
+                    let n = s.rows.len();
+                    (s.name, (s.rows, n))
+                })
+                .collect();
+        let leaves = load_leaf_obs(&model, &compiled, &config, 1.0, &streams, &rows).unwrap();
         let read: Vec<(String, Vec<f64>)> = leaves.iter()
             .map(|l| (l.stratum[0].1.clone(), l.times.clone())).collect();
         assert_eq!(read, vec![("urban".to_string(), vec![7.0, 14.0]),

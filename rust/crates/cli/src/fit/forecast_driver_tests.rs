@@ -86,6 +86,14 @@ struct Setup {
     rows: BTreeMap<String, Vec<ObservedRow>>,
 }
 
+impl Setup {
+    /// Every stream's training rows, the whole of each stream: the rows a
+    /// forecast from the end of them conditions on.
+    fn training(&self) -> Vec<crate::fit::training_partition::RowPrefix> {
+        TrainingPartition::whole(&self.rows, WholeFiles::NoHoldout).unwrap().streams().to_vec()
+    }
+}
+
 fn setup(model: ir::Model, daily: &str, weekly: &str, tag: &str) -> Result<Setup, String> {
     let compiled = Arc::new(sim::CompiledModel::new(model.clone()).map_err(|e| format!("{e:?}"))?);
     let dir = crate::test_support::unique_temp_dir(&format!("forecast_data_{tag}"));
@@ -166,7 +174,7 @@ impl Setup {
               n_particles: usize, seed: u64) -> Result<Forecast, ForecastFailure>
     {
         let params = vec![self.params(); n_draws];
-        fixed_origin_forecast(plan.clone(), &self.streams, &HeldOutValues::none(&plan), compiled, &params, DriverConfig {
+        fixed_origin_forecast(plan.clone(), &self.streams, &self.training(), &HeldOutValues::none(&plan), compiled, &params, DriverConfig {
             n_particles, dt: 1.0, base_seed: seed, record_expected: true, trace_pre_origin: true,
             binomial: sim::rng::BinomialAlgorithm::Btpe,
         })
@@ -597,7 +605,7 @@ fn a_forecast_handed_fewer_streams_than_the_fit_bound_is_refused() {
     let s = fixture_setup(24, "missing_stream");
     let plan = s.plan(7.0, &["daily_cases"]);
     let daily: Vec<ObsStream> = s.streams.iter().filter(|x| x.name == "daily_cases").cloned().collect();
-    let err = fixed_origin_forecast(plan.clone(), &daily, &HeldOutValues::none(&plan), s.extended(&plan),
+    let err = fixed_origin_forecast(plan.clone(), &daily, &s.training(), &HeldOutValues::none(&plan), s.extended(&plan),
         &[s.params()], DriverConfig {
             n_particles: 50, dt: 1.0, base_seed: 1, record_expected: false, trace_pre_origin: false,
             binomial: sim::rng::BinomialAlgorithm::Btpe,
@@ -619,7 +627,7 @@ fn the_forecast_draws_with_the_sampler_it_is_given() {
     let run = |binomial| {
         let plan = s.plan(7.0, &["weekly_cases"]);
         let compiled = s.extended(&plan);
-        fixed_origin_forecast(plan.clone(), &s.streams, &HeldOutValues::none(&plan), compiled, &[s.params(), s.params()], DriverConfig {
+        fixed_origin_forecast(plan.clone(), &s.streams, &s.training(), &HeldOutValues::none(&plan), compiled, &[s.params(), s.params()], DriverConfig {
             n_particles: 100, dt: 1.0, base_seed: 3, record_expected: false, trace_pre_origin: false, binomial,
         }).unwrap()
     };
@@ -697,7 +705,7 @@ fn a_single_arm_forecast_is_the_same_under_the_narrowed_stop_list() {
     let s = fixture_setup(24, "narrowed");
     let plan = s.plan(14.0, &["weekly_cases", "daily_cases"]);
     let run = |trace_pre_origin| {
-        fixed_origin_forecast(plan.clone(), &s.streams, &HeldOutValues::none(&plan), s.extended(&plan), &vec![s.params(); 3], DriverConfig {
+        fixed_origin_forecast(plan.clone(), &s.streams, &s.training(), &HeldOutValues::none(&plan), s.extended(&plan), &vec![s.params(); 3], DriverConfig {
             n_particles: 200, dt: 1.0, base_seed: 7, record_expected: true, trace_pre_origin,
             binomial: sim::rng::BinomialAlgorithm::Btpe,
         }).unwrap()
@@ -762,7 +770,7 @@ impl Setup {
     }
 
     fn run_held(&self, plan: &ForecastPlan, values: &HeldOutValues, seed: u64) -> Forecast {
-        fixed_origin_forecast(plan.clone(), &self.streams, values, self.extended(plan), &vec![self.params(); 3],
+        fixed_origin_forecast(plan.clone(), &self.streams, &self.training(), values, self.extended(plan), &vec![self.params(); 3],
             DriverConfig {
                 n_particles: 200, dt: 1.0, base_seed: seed, record_expected: true, trace_pre_origin: true,
                 binomial: sim::rng::BinomialAlgorithm::Btpe,
@@ -1078,7 +1086,7 @@ fn a_trailing_na_row_moves_a_forecasts_origin_and_not_its_conditioning_end() {
     let fc = s.run(plan, 2, 50, 4).unwrap();
     let from = crate::fit::forecast_output::forecast_predicted_from(&fc, crate::fit::predicted_from::WeightsAt::Point);
     assert_eq!((from.origin(), from.conditioning_end()), (21.0, Some(20.0)));
-    assert_eq!(from.conditioning(), fc.plan.parameters().streams());
+    assert_eq!(from.conditioning(), &s.training()[..]);
     assert_eq!(from.weights(), crate::fit::predicted_from::WeightsAt::Point);
     for t in fc.plan.targets() {
         assert_eq!(from.lead(t.measures.end()), t.measures.end() - 21.0);

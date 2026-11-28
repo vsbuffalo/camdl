@@ -23,7 +23,7 @@ use std::path::{Path, PathBuf};
 
 use store::{Content, ContentArtifact, Dep, Hashed};
 
-use super::conditioning_rows::{RowsByStream, TargetRowRecord};
+use super::conditioning_rows::{ConditioningRows, RowsByStream, SplitRows, TargetRowRecord, TargetRows};
 use super::observed_rows::ObservedRow;
 use super::prediction_request::ResolvedPredict;
 use super::training_partition::TrainingPartition;
@@ -61,7 +61,73 @@ pub(crate) struct FitRows<'a> {
     pub predicted: &'a std::collections::BTreeSet<String>,
 }
 
+impl FitRows<'_> {
+    /// The rows of the leaf stream `leaf` in the data file at `path`, read
+    /// under the fit's model and step as the fit read its data.
+    fn load(&self, path: &str, leaf: &str) -> Result<Vec<ObservedRow>, String> {
+        let model = self.model;
+        let opts = crate::caltime_load::TimeOpts {
+            origin: model.origin.as_deref(),
+            time_unit: &model.time_unit,
+            dt: crate::dt_rule::resolved_dt(model.simulation.dt, self.config_dt),
+            t_start: model.simulation.t_start,
+            format: crate::caltime_load::TimeFormat::Auto,
+        };
+        let obs = model.observations.iter().find(|o| o.name == leaf).ok_or_else(|| format!("internal error: no stream `{leaf}`"))?;
+        let siblings: Vec<&ir::observation::ObservationModel> = model.observations.iter().filter(|o| o.source == obs.source).collect();
+        crate::fit::runner::load_observations(path, obs, &siblings, &opts)
+    }
+
+    /// The leaf streams that read the stream source `source`.
+    fn leaves_of(&self, source: &str) -> Vec<String> {
+        self.model.observations.iter().filter(|o| o.source == source).map(|o| o.name.clone()).collect()
+    }
+}
+
 impl SuppliedRows {
+    /// The rows the prediction reads, from what its identity holds alone:
+    /// each stream's conditioning rows, read from its source's conditioning
+    /// table under the fit's model, or its training rows when the source has
+    /// no table, and its target rows from their records, without values. A
+    /// prediction being made and the same prediction posed again from its
+    /// identity read their rows here, so the rows a filter is handed are the
+    /// rows the identity holds.
+    ///
+    /// Refused as [`ConditioningRows::new`] refuses rows, and when a target
+    /// row does not follow its stream's conditioning rows
+    /// ([`TargetRows::following`]).
+    pub(crate) fn split(&self, fit: &FitRows) -> Result<SplitRows, String> {
+        let scratch = tempfile::Builder::new()
+            .prefix("camdl-predict-conditioning-")
+            .tempdir()
+            .map_err(|e| format!("cannot make a scratch directory: {e}"))?;
+        let mut conditioning: RowsByStream = fit.training.clone();
+        for (source, (table, _)) in &self.conditioning {
+            // The table holds lines of the source's data file, which the
+            // loader reads by the extension the fit stored that file under.
+            let ext = fit
+                .training_files
+                .get(source)
+                .and_then(|p| Path::new(p).extension().and_then(|e| e.to_str()))
+                .unwrap_or("tsv");
+            let path = scratch.path().join(format!("{source}.{ext}"));
+            std::fs::write(&path, table.get().to_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            let path = path.to_string_lossy().into_owned();
+            for leaf in fit.leaves_of(source) {
+                let rows = fit.load(&path, &leaf).map_err(|e| format!("the conditioning rows of `{source}`: {e}"))?;
+                conditioning.insert(leaf, rows);
+            }
+        }
+        let conditioning = ConditioningRows::new(fit.partition, fit.training, conditioning)?;
+        let targets = self
+            .targets
+            .iter()
+            .map(|(stream, record)| Ok((stream.clone(), record.get().rows()?)))
+            .collect::<Result<BTreeMap<_, _>, String>>()?;
+        let targets = TargetRows::following(&conditioning, targets)?;
+        Ok(SplitRows { conditioning, targets })
+    }
+
     /// Whether the prediction holds no supplied row.
     pub(crate) fn is_empty(&self) -> bool {
         self.conditioning.is_empty() && self.targets.is_empty()
@@ -199,22 +265,8 @@ pub(crate) fn bind(
     specs.extend(completed);
 
     let model = fit.model;
-    let dt = crate::dt_rule::resolved_dt(model.simulation.dt, fit.config_dt);
-    let opts = crate::caltime_load::TimeOpts {
-        origin: model.origin.as_deref(),
-        time_unit: &model.time_unit,
-        dt,
-        t_start: model.simulation.t_start,
-        format: crate::caltime_load::TimeFormat::Auto,
-    };
-    let load = |path: &str, leaf: &str| -> Result<Vec<ObservedRow>, String> {
-        let obs = model.observations.iter().find(|o| o.name == leaf).ok_or_else(|| format!("internal error: no stream `{leaf}`"))?;
-        let siblings: Vec<&ir::observation::ObservationModel> = model.observations.iter().filter(|o| o.source == obs.source).collect();
-        crate::fit::runner::load_observations(path, obs, &siblings, &opts)
-    };
-    let leaves_of = |source: &str| -> Vec<String> {
-        model.observations.iter().filter(|o| o.source == source).map(|o| o.name.clone()).collect()
-    };
+    let load = |path: &str, leaf: &str| fit.load(path, leaf);
+    let leaves_of = |source: &str| fit.leaves_of(source);
 
     let mut bound: RowsByStream = fit.training.clone();
     let mut files: BTreeMap<String, (String, String)> = BTreeMap::new();

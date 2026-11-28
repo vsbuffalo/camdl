@@ -360,13 +360,15 @@ impl HeldOutValues {
 }
 
 /// Run the forecast `plan` describes. `training` is every bound stream, each
-/// cut to its training prefix; `held_out` holds each target's held-out value
+/// cut to the rows it conditions on, which must be `conditioning`, the
+/// conditioning rows of the prediction, by row count and digest; `held_out` holds each target's held-out value
 /// ([`HeldOutValues::none`] for a forecast that is not scored); `compiled` is
 /// the fitted model with its run extent reaching the plan's latest target end
 /// (D49); `param_sets` holds one parameter vector per posterior draw.
 pub(crate) fn fixed_origin_forecast(
     plan: ForecastPlan,
     training: &[ObsStream],
+    conditioning_rows: &[RowPrefix],
     held_out: &HeldOutValues,
     compiled: Arc<sim::CompiledModel>,
     param_sets: &[Vec<f64>],
@@ -377,7 +379,7 @@ pub(crate) fn fixed_origin_forecast(
         return Err(setup(format!(
             "internal error: {} held-out values for {} targets", held_out.len(), plan.targets().len())));
     }
-    let state = conditioning(&plan, training)?;
+    let state = conditioning(&plan, training, conditioning_rows)?;
     let specs = specs_with_targets(&plan, training, held_out)?;
     let names: Vec<String> = training.iter().map(|s| s.name.clone()).collect();
     let t_start = compiled.model.simulation.t_start;
@@ -580,19 +582,20 @@ pub(crate) fn declared_read(
 }
 
 /// The conditioning rows: the rows of each stream handed to the filter, which
-/// must be the training prefix the training partition records, for every
-/// stream it records, and end at or before the origin.
-fn conditioning(plan: &ForecastPlan, training: &[ObsStream]) -> Result<StateConditioning, ForecastFailure> {
+/// must be the prefix `expected` records for the stream, the prediction's
+/// conditioning rows, for every stream it records, and end at or before the
+/// origin.
+fn conditioning(plan: &ForecastPlan, training: &[ObsStream], expected: &[RowPrefix]) -> Result<StateConditioning, ForecastFailure> {
     let mut rows = Vec::with_capacity(training.len());
     let mut through = f64::NEG_INFINITY;
     let mut valued_through: Option<f64> = None;
     for s in training {
         let digest = row_digest(&s.rows).map_err(setup)?;
-        let recorded = plan.parameters().streams().iter().find(|p| p.stream == s.name);
+        let recorded = expected.iter().find(|p| p.stream == s.name);
         if recorded.map(|p| (p.rows, p.digest)) != Some((s.rows.len(), digest)) {
             return Err(setup(format!(
                 "internal error: the rows of stream '{}' handed to the filter are not the \
-                 training rows the fit recorded", s.name)));
+                 prediction's conditioning rows", s.name)));
         }
         for r in &s.rows {
             through = through.max(r.measures.end());
@@ -604,7 +607,7 @@ fn conditioning(plan: &ForecastPlan, training: &[ObsStream]) -> Result<StateCond
     }
     // Every stream the fit bound conditions the state, whether or not the
     // plan gave it targets: one left out would leave its rows unassimilated.
-    if let Some(p) = plan.parameters().streams().iter().find(|p| !training.iter().any(|s| s.name == p.stream)) {
+    if let Some(p) = expected.iter().find(|p| !training.iter().any(|s| s.name == p.stream)) {
         return Err(setup(format!(
             "internal error: stream '{}', which the fit bound, was not handed to the filter; \
              every bound stream conditions the forecast", p.stream)));

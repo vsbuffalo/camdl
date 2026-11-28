@@ -119,6 +119,18 @@ pub(crate) struct SplitRows {
     pub targets: TargetRows,
 }
 
+impl SplitRows {
+    /// The rows of `stream` a prediction reads, in file order: its
+    /// conditioning rows, then its target rows, with how many of them are
+    /// conditioning rows.
+    pub(crate) fn rows_of(&self, stream: &str) -> (Vec<ObservedRow>, usize) {
+        let conditioning = self.conditioning.rows(stream);
+        let mut rows = conditioning.to_vec();
+        rows.extend_from_slice(self.targets.rows(stream));
+        (rows, conditioning.len())
+    }
+}
+
 /// Values a score evaluates predictions against: per stream, each outcome
 /// row's position, what it measures and its value. It holds no observation
 /// cell and no auxiliary column, so no filter can assimilate it, and nothing
@@ -403,7 +415,6 @@ fn refuse_after_run(
     Ok(())
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "`camdl predict --data` and `camdl score` do not bind rows through it yet"))]
 impl ConditioningRows {
     /// `rows`, per stream, as the conditioning rows of a prediction whose
     /// parameters were fitted to `partition`'s training rows. `training` holds
@@ -452,8 +463,39 @@ impl ConditioningRows {
     }
 }
 
-#[cfg_attr(not(test), expect(dead_code, reason = "`camdl predict --data` and `camdl score` do not bind rows through it yet"))]
 impl TargetRows {
+    /// `rows`, per stream, as the target rows of a prediction that
+    /// conditions on `conditioning`: each stream's rows follow its
+    /// conditioning rows, the first at the position after the last of them,
+    /// in order, and each ends after the last conditioning row of the
+    /// stream. Refused naming the first row that does not.
+    pub(crate) fn following(conditioning: &ConditioningRows, rows: BTreeMap<String, Vec<ObservedRow>>) -> Result<Self, String> {
+        for (stream, targets) in &rows {
+            let prefix = conditioning.rows(stream);
+            let last_end = prefix.last().map(|r| r.measures.end());
+            for (i, r) in targets.iter().enumerate() {
+                if r.position != prefix.len() + i {
+                    return Err(format!(
+                        "internal error: target row {} of '{stream}' is at position {}, and follows {} conditioning \
+                         row(s)",
+                        i + 1,
+                        r.position,
+                        prefix.len()
+                    ));
+                }
+                if last_end.is_some_and(|e| ends_at_or_before(r.measures.end(), e)) {
+                    return Err(format!(
+                        "internal error: target row {} of '{stream}' (time {}) ends at or before the last \
+                         conditioning row of the stream",
+                        i + 1,
+                        fmt_time(r.label)
+                    ));
+                }
+            }
+        }
+        Ok(TargetRows { streams: rows.into_iter().filter(|(_, r)| !r.is_empty()).collect() })
+    }
+
     /// The target rows of `stream`; empty for a stream with none.
     pub(crate) fn rows(&self, stream: &str) -> &[ObservedRow] {
         self.streams.get(stream).map_or(&[], Vec::as_slice)
@@ -492,6 +534,60 @@ impl TargetRowRecord {
             text.push('\n');
         }
         TargetRowRecord { bytes: text.into_bytes() }
+    }
+}
+
+impl TargetRowRecord {
+    /// The target rows the record describes, without their values: each
+    /// row's position, label and what it measures, no observed value, and
+    /// its design columns as both its design and its auxiliary columns, so a
+    /// filter can draw the row's prediction (`binomial(n = tested)` reads
+    /// `tested`) from a row whose value it is not given. The time cells are
+    /// the label alone.
+    pub(crate) fn rows(&self) -> Result<Vec<ObservedRow>, String> {
+        let text = std::str::from_utf8(&self.bytes).map_err(|e| format!("a target-row record is not text: {e}"))?;
+        let mut lines = text.lines();
+        let header: Vec<&str> = lines.next().ok_or("a target-row record has no header")?.split('\t').collect();
+        if header.len() < 5 || header[..5] != ["position", "label", "measures", "start", "end"] {
+            return Err(format!("a target-row record's header is `{}`", header.join("\t")));
+        }
+        let columns: Vec<&str> = header[5..]
+            .iter()
+            .map(|h| h.strip_prefix("aux.").ok_or_else(|| format!("a target-row record has the column `{h}`")))
+            .collect::<Result<_, _>>()?;
+        let number = |cell: &str| -> Result<f64, String> {
+            cell.parse::<f64>().map_err(|e| format!("a target-row record holds `{cell}`, not a number: {e}"))
+        };
+        let mut rows = Vec::new();
+        for line in lines {
+            let cells: Vec<&str> = line.split('\t').collect();
+            if cells.len() != header.len() {
+                return Err(format!("a target-row record's line `{line}` has {} cells, and its header {}", cells.len(), header.len()));
+            }
+            let (start, end) = (number(cells[3])?, number(cells[4])?);
+            let measures = match cells[2] {
+                "instant" => Measures::Instant(end),
+                "period" => Measures::Period(sim::inference::Period::new(start, end).map_err(|e| format!("{e:?}"))?),
+                other => return Err(format!("a target-row record measures `{other}`")),
+            };
+            let mut design = Vec::new();
+            for (name, cell) in columns.iter().zip(&cells[5..]) {
+                if *cell != "NA" {
+                    design.push((name.to_string(), number(cell)?));
+                }
+            }
+            let label = number(cells[1])?;
+            rows.push(ObservedRow {
+                position: cells[0].parse().map_err(|e| format!("a target-row record's position `{}`: {e}", cells[0]))?,
+                label,
+                measures,
+                temporal: vec![crate::caltime_load::TemporalCell::Number(label)],
+                cell: None,
+                aux: design.clone(),
+                design,
+            });
+        }
+        Ok(rows)
     }
 }
 
@@ -1010,6 +1106,15 @@ mod tests {
         tested[1].design[0].1 = 39.0;
         assert_ne!(TargetRowRecord::of(&tested).to_bytes(), bytes, "a design column is recorded");
         assert_eq!(TargetRowRecord::from_bytes(&bytes).unwrap().to_bytes(), bytes);
+        // Read back, the rows are the targets without values, their design
+        // columns as auxiliary columns, and record the same bytes again.
+        let back = TargetRowRecord::from_bytes(&bytes).unwrap().rows().unwrap();
+        assert_eq!(back.iter().map(|r| (r.position, r.label, r.measures)).collect::<Vec<_>>(),
+            rows.iter().map(|r| (r.position, r.label, r.measures)).collect::<Vec<_>>());
+        assert!(back.iter().all(|r| r.cell.is_none()));
+        assert_eq!(back[1].aux, vec![("offset".to_string(), 0.25), ("tested".to_string(), 38.0)]);
+        assert_eq!(back[2].aux, vec![("offset".to_string(), 1.0)], "a design cell the file wrote NA is absent");
+        assert_eq!(TargetRowRecord::of(&back).to_bytes(), bytes);
         let targets = TargetRows { streams: BTreeMap::from([("cases".to_string(), rows)]) };
         assert_eq!(targets.records()["cases"].to_bytes(), bytes);
     }
