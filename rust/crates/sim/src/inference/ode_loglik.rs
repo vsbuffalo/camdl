@@ -1,11 +1,14 @@
 //! Deterministic ODE marginal likelihood `p(y | θ, ODE_skeleton)`, and the
-//! per-observation record the ODE prequential is built from.
+//! per-observation record the ODE prequential is built from (gh#312).
 //!
-//! Both walk the trajectory through one function, [`walk_ode_observations`],
-//! which holds the snapshot walk, the per-stream bin fold and the bin reset
-//! that define what a deterministic trajectory predicts at each observation.
-//! A score the prequential reports is therefore the term the likelihood
-//! summed.
+//! Phase 1 of the ODE-inference proposal
+//! (`docs/dev/proposals/2026-05-04-ode-inference-three-phase.md`).
+//!
+//! Both consumers walk the trajectory through one function,
+//! [`walk_ode_observations`], so the snapshot walk, the per-stream bin fold
+//! and the bin reset that define what a deterministic trajectory predicts at
+//! each observation are written once: a score the prequential reports is the
+//! term the likelihood summed.
 
 use std::ops::ControlFlow;
 
@@ -22,17 +25,17 @@ pub const ODE_PREDICTIVE_RNG_STREAM: u64 = 1u64 << 50;
 
 /// Evaluate `p(y | θ, ODE_skeleton)` — the deterministic marginal likelihood.
 ///
-/// Integrates the ODE once and sums the observation log-likelihood over the
-/// observation times. Flows enter the likelihood real-valued; compartment
-/// counts are the snapshot's integer counts, rounded from the real state.
+/// Runs `OdeSim` once, then sums `MultiStreamObsModel::log_likelihood_*` over
+/// each obs time. Snapshot states are rounded to integer counts at snapshot
+/// time (per the ODE backend's standard `to_states` path) — at typhoid-class N
+/// the rounding-induced loglik change is sub-nat and well below NLopt's xtol.
 ///
-/// Callers build `obs_model` once and pass it in, so an evaluation costs one
-/// ODE solve and one scoring pass.
+/// Callers pre-build `obs_model` and pass it in so the per-eval cost is one ODE
+/// solve + one obs scoring pass, with no per-call obs-model reconstruction.
 ///
-/// Returns `f64::NEG_INFINITY` if any observation's log-likelihood is
-/// non-finite, and stops scoring there; callers handle that as "the model
-/// blew up at this θ" without crashing. An `Err` is the trajectory itself
-/// failing.
+/// Returns `f64::NEG_INFINITY` if any obs likelihood evaluates to non-finite
+/// (NaN, -inf): callers treat this as "model blew up at this θ" without
+/// crashing.
 pub fn compute_ode_loglik(
     compiled: &CompiledModel,
     obs_model: &MultiStreamObsModel,
@@ -63,12 +66,12 @@ pub fn compute_ode_loglik(
 /// The ODE skeleton's predictive at every observation, recorded in the shape
 /// the prequential trace builder reads (`prequential::build_trace`) — the
 /// deterministic counterpart of a particle filter's
-/// [`PrequentialRecorded`].
+/// [`PrequentialRecorded`] (gh#312).
 ///
 /// Given θ the trajectory `x_t(θ)` is a point, so the one-step-ahead
 /// predictive `p(y_t | y_{1:t-1}, θ)` is the observation density at that
 /// point, `p(y_t | x_t(θ), θ)`, and conditioning on earlier observations
-/// changes nothing. The record therefore carries one state support point per
+/// changes nothing. The record therefore carries ONE state support point per
 /// step: `log_liks[k] = [log p(y_t | x_t(θ))]`, the exact term
 /// [`compute_ode_loglik`] sums (and the per-stream terms it is the sum of),
 /// so the builder's `logsumexp − ln 1` is that term itself, not an estimate.
@@ -160,7 +163,7 @@ fn walk_ode_observations(
     use crate::config::OdeConfig;
 
     // `obs_times` must be the model's own union axis: the loop below scores
-    // `obs_model` by position along it.
+    // `obs_model` by position along it (gh#833).
     obs_model.check_axis(obs_times).map_err(crate::error::SimError::Validation)?;
 
     let model_sim = &compiled.model.simulation;
@@ -169,24 +172,29 @@ fn walk_ode_observations(
         t_end: model_sim.t_end,
         dt,
     };
-    // Coarse burn-in: larger steps on the unscored warm-up
+    // Coarse burn-in (gh#396 follow-on): coarsen the unscored warm-up
     // `[t_start, first_obs)`. `run_ode` treats `burnin_dt <= dt` as inactive
-    // and takes the fine path, so `Some` is passed unconditionally. The
+    // (fine path), so passing `Some` unconditionally is safe — the split is the
+    // first obs time. Value-path only (deterministic likelihood); the augmented
     // gradient path derives the same split from `obs_times` itself.
     let coarse = obs_times
         .first()
         .map(|&cond_from| crate::ode::CoarseBurnin { burnin_dt, cond_from });
     let traj = crate::ode::run_ode(compiled, params, &ode_cfg, None, coarse)?;
 
-    // Each snapshot's `flows` are accumulated since the previous snapshot,
-    // with a reset at every output time in `model.output.times`. On a fine
-    // output grid (a daily one, say) the per-snapshot flow covers one output
-    // interval, not the interval since the last observation.
+    // Snapshot semantics: each snapshot's `flows` are accumulated since the
+    // *previous* snapshot, with reset on every output time in
+    // `model.output.times`. For a model with a fine output grid (e.g.
+    // typhoid's daily `regular(0, 1, 18250)`) the per-snapshot flow is one
+    // step's worth — NOT cumulative-since-last-obs.
     //
-    // So, as the particle filters do, the walk sums flows over every snapshot
-    // into a running vector, hands it to the observation model at each
-    // observation time and resets it. `incidence(infect[s,a])` is then the
-    // flow since the last observation however fine the output schedule is.
+    // The chain_binomial PF avoids this by accumulating flows internally
+    // between obs times. We do the same here: walk every snapshot, sum
+    // flows into a running cumulative vector, and at each obs time hand
+    // the running cumulative to the obs likelihood (then reset for the
+    // next obs interval). This makes `incidence(infect[s,a])` =
+    // "cumulative flow since the last obs" regardless of how fine the
+    // model's output schedule is.
     let n_transitions = traj
         .snapshots
         .first()
@@ -197,9 +205,9 @@ fn walk_ode_observations(
     // transition such as TB reactivation) must survive into the likelihood
     // rather than quantize to 0 → `-∞`.
     let mut cum_flows: Vec<f64> = vec![0.0; n_transitions];
-    // One bin per Interval stream, folded once per observation interval and
-    // reset per stream, through the same `MultiStreamObsModel` fold and reset
-    // as the particle filters (their `_real` variants).
+    // Phase 2a: per-Interval-stream persistent bin, folded once per obs interval
+    // and reset per-stream — ODE-inference is the seventh reset site and scores
+    // through the SAME seam as the particle filters (the `_real` siblings).
     let mut acc: Vec<f64> = vec![0.0; obs_model.n_interval_streams()];
     let mut next_obs_idx = 0;
     let n_obs = obs_times.len();
@@ -213,26 +221,29 @@ fn walk_ode_observations(
             }
         }
 
-        // `while`, so that two observation times equal to within the
-        // tolerance are both scored at this snapshot.
+        // Drain any obs times that match this snapshot. (`while` rather
+        // than `if` so a degenerate model with two obs at identical t
+        // — they shouldn't, but defensively — doesn't drop one.)
         while next_obs_idx < n_obs
             && (snap.t - obs_times[next_obs_idx]).abs() < 1e-9
         {
-            // Fold this interval's per-transition `cum_flows` into the
-            // per-stream `acc` before scoring, which reads `acc`.
+            // FOLD (Phase 2a): close this interval's per-transition `cum_flows`
+            // into the per-stream `acc` BEFORE scoring; score reads `acc`.
             obs_model.fold_into_acc_real(&cum_flows, &mut acc);
             if visit(next_obs_idx, &acc, &snap.int_state.counts).is_break() {
                 return Ok(());
             }
-            // `cum_flows` is zeroed whole; of the `acc` bins, only those of
-            // Interval streams whose reset falls at this union index are.
+            // Reset for the next obs interval. `cum_flows` blanket-zeroed
+            // (unchanged); the per-stream `acc` bins per-stream — only Interval
+            // streams scheduled at THIS union index zero.
             cum_flows.fill(0.0);
             obs_model.reset_due_acc_real(next_obs_idx, &mut acc);
             next_obs_idx += 1;
         }
 
-        // A snapshot past the next observation time without a match means
-        // the model's output schedule does not include that time.
+        // If we've already overshot the next obs time without matching,
+        // the model's output schedule doesn't include it — bail with a
+        // clear diagnostic.
         if next_obs_idx < n_obs && snap.t > obs_times[next_obs_idx] + 1e-9 {
             return Err(crate::error::SimError::Validation(format!(
                 "ODE trajectory has no snapshot at obs time {} (snap.t = \

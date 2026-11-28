@@ -3,8 +3,8 @@
 //! (`docs/dev/proposals/2026-11-20-run-store-api.md`, "`camdl predict` from a
 //! fixed point").
 //!
-//! [`resolve`] poses the prediction as a fit problem with nothing estimated,
-//! and stores what its identity depends on before anything is
+//! [`resolve`] poses the prediction as a fit problem with nothing estimated
+//! would pose it, and stores what its identity depends on before anything is
 //! computed: the model compiled and rewritten from the data (its anchored
 //! times, its bound tables, `--integrator`), and each bound stream's
 //! conditioned lines, cut by the rule a fit problem's `inputs/` are
