@@ -908,3 +908,56 @@ fn an_outcome_row_past_a_forecasts_horizon_is_named_as_not_scored() {
         "{err}"
     );
 }
+
+/// The fixture model with a recovery rate that cannot be evaluated while R
+/// holds exactly 12, so a particle whose step starts there dies, and a daily
+/// likelihood with a floor of 0.5 on its rate, so a dead particle's density
+/// is never zero and the filter's record tells it apart from a live particle
+/// at density zero. Written to `dying.camdl` in `cwd`.
+fn write_dying_model(cwd: &Path) {
+    let model = std::fs::read_to_string(cwd.join("model.camdl")).unwrap();
+    let dying = model
+        .replace("recovery  : I --> R  @ gamma * I", "recovery  : I --> R  @ gamma * I * (R - 12 'count) / (R - 12 'count)")
+        .replace("daily_cases ~ poisson(rate = rho * projected)", "daily_cases ~ poisson(rate = rho * projected + 0.5)");
+    assert!(dying.contains("(R - 12 'count)") && dying.contains("projected + 0.5"), "the fixture model moved");
+    std::fs::write(cwd.join("dying.camdl"), dying).unwrap();
+}
+
+/// A one-step prediction and its score on [`write_dying_model`], three
+/// copies of the point at 200 particles each: the prediction's and the
+/// score's folders.
+fn dying_one_step(root: &Path, cwd: &Path) -> (PathBuf, PathBuf) {
+    write_dying_model(cwd);
+    let data = ["--data", "daily_cases=daily_cases.tsv"];
+    ok(
+        &predict_in(cwd, root, &[
+            &["predict", "dying.camdl", "--params", "point.toml"][..], &data,
+            &["--condition", "filter", "--n-draws", "3", "--particles", "200", "--label", "dying"],
+        ]
+        .concat()),
+        "predict",
+    );
+    ok(&score_in(cwd, root, &[&["@dying"][..], &data].concat()), "score");
+    let (prediction, _) = predictions(root).into_iter().next().unwrap();
+    (prediction, the_score(root))
+}
+
+/// Where some particles die, the one-step band of a row is drawn from the
+/// particles the score reads, the live ones: its quantiles are the scored
+/// row's.
+#[test]
+fn a_one_step_band_and_its_score_read_the_live_particles_alone() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let (prediction, score) = dying_one_step(&root, cwd.path());
+    let bands = tsv_rows(&read(&prediction, "predictive/daily_cases.tsv"));
+    let scored = tsv_rows(&read(&score, "scored_rows.tsv"));
+    assert_eq!(bands.len(), scored.len(), "one band per scored row");
+    for (b, s) in bands.iter().zip(&scored) {
+        assert_eq!(b["time"], s["t_stop"]);
+        for q in ["q05", "q25", "q50", "q75", "q95"] {
+            assert_eq!(b[q], s[q], "{q} of the row ending {}", s["t_stop"]);
+        }
+    }
+}

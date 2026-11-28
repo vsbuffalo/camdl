@@ -5269,11 +5269,15 @@ fn pool_one_step_draws(
         });
         pool.n_pooled += 1;
 
-        // `per_stream_samples[obs_idx][stream_idx][particle]`.
+        // `per_stream_samples[obs_idx][stream_idx][particle]`. A particle the
+        // filter killed holds a draw from its dead state, which is no sample
+        // of the predictive: the pool keeps the live particles' draws, the
+        // set a score reads ([`draw_contribution`]).
         for (obs_idx, per_stream) in preq.per_stream_samples.iter().enumerate() {
+            let dead = sim::inference::prequential::dead_particles(&preq.log_liks[obs_idx], &preq.per_stream_log_liks[obs_idx]);
             for (stream_idx, particles) in per_stream.iter().enumerate() {
-                for &y in particles {
-                    if y.is_finite() {
+                for (&y, &d) in particles.iter().zip(&dead) {
+                    if y.is_finite() && !d {
                         pool.pooled[stream_idx][obs_idx].push(y);
                     }
                 }
@@ -5578,16 +5582,18 @@ fn one_step_bands(
     // Each draw's record, kept for a score.
     let mut records: Vec<Option<DrawRecord>> = (0..param_sets.len()).map(|_| None).collect();
     let pool = pool_one_step_draws(&param_sets, &chain_of_draw, base_seed, |d, params, seed| {
-        let mut result = bootstrap_filter(&process, &obs_model, params, &smc_config, seed);
+        let result = bootstrap_filter(&process, &obs_model, params, &smc_config, seed);
         if binding.is_none() {
             return result;
         }
-        if let Ok(r) = &mut result {
-            if let Some(p) = r.prequential.as_mut() {
+        // The pool reads the same record to tell the dead particles apart,
+        // so the record is copied rather than taken.
+        if let Ok(r) = &result {
+            if let Some(p) = r.prequential.as_ref() {
                 records[d] = Some(DrawRecord {
                     samples: p.per_stream_samples.clone(),
-                    log_liks: std::mem::take(&mut p.per_stream_log_liks),
-                    joint: std::mem::take(&mut p.log_liks),
+                    log_liks: p.per_stream_log_liks.clone(),
+                    joint: p.log_liks.clone(),
                 });
             }
         }
@@ -6492,6 +6498,30 @@ mod tests {
         union.sort_by(|a, b| a.partial_cmp(b).unwrap());
         assert_eq!(pooled, union);
         assert_eq!(pooled.len(), 12);
+    }
+
+    /// A particle the filter killed has no sample of the one-step predictive:
+    /// its joint weight is −∞ while its per-stream term, read off its dead
+    /// state, is finite. The band pool holds the live particles' draws only,
+    /// the sample set the score reads (`draw_contribution`).
+    #[test]
+    fn the_one_step_pool_leaves_out_a_dead_particles_draw() {
+        let with_dead = || {
+            let mut r = fake_pf_result(10.0);
+            let p = r.prequential.as_mut().unwrap();
+            p.per_stream_samples[0][0] = vec![10.0, 1000.0, 11.0];
+            p.per_stream_log_liks[0] = vec![vec![-5.0, -4.0, -5.0]];
+            p.log_liks[0] = vec![-5.0, f64::NEG_INFINITY, -5.0];
+            p.per_stream_samples[1][0] = vec![10.0, 12.0, 11.0];
+            p.per_stream_log_liks[1] = vec![vec![-5.0, -5.0, -5.0]];
+            p.log_liks[1] = vec![-5.0, -5.0, -5.0];
+            r
+        };
+        let param_sets = vec![vec![0.0]];
+        let out = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), 42, |_, _, _| Ok(with_dead()))
+            .expect("one dead particle is no collapse");
+        assert_eq!(out.cell(0, 0), vec![10.0, 11.0], "the dead particle's draw 1000 is no sample");
+        assert_eq!(out.cell(0, 1), vec![10.0, 12.0, 11.0], "every particle is live at the second stop");
     }
 
     #[test]
