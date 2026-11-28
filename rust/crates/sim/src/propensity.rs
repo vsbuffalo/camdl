@@ -90,6 +90,22 @@ pub struct EvalCtx<'a> {
     pub per_eval: Option<&'a [f64]>,
 }
 
+/// What [`eval_expr`] gives a degenerate operation: one with no defined value,
+/// of kind `kind`. Under `--allow-degenerate-rates` the operation is coerced
+/// to `0.0` and `count`, its [`crate::eval_stats`] counter, is incremented.
+/// Otherwise it is the error that names the operation, and nothing is counted:
+/// the counters tally coerced operations. The infallible evaluators apply the
+/// same rule (`resolved_expr::degenerate`).
+#[cold]
+fn collapse(ctx: &EvalCtx<'_>, kind: CollapseKind, count: fn()) -> Result<f64, SimError> {
+    if ctx.model.eval.allow_degenerate_rates {
+        count();
+        Ok(0.0)
+    } else {
+        Err(SimError::NumericalCollapse { kind, t: ctx.t })
+    }
+}
+
 /// Evaluate a single expression. No allocations in steady state.
 pub fn eval_expr(expr: &Expr, ctx: &EvalCtx<'_>) -> Result<f64, SimError> {
     match expr {
@@ -150,39 +166,26 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalCtx<'_>) -> Result<f64, SimError> {
         Expr::BinOp(w) => {
             let a = eval_expr(&w.bin_op.left, ctx)?;
             let b = eval_expr(&w.bin_op.right, ctx)?;
-            // gh#audit-C6 / S1. Numerical-collapse paths used to wrap
-            // a sentinel 0.0 in Ok(_) — the signature looked like
-            // proper error handling but the bodies silently masked
-            // failures. Now: increment the EvalStats counter, then
-            // either return a typed error (default) or keep the
-            // legacy 0.0 if `--allow-degenerate-rates` was set.
+            // A degenerate operation is a typed error, or under
+            // `--allow-degenerate-rates` a counted 0 ([`collapse`]).
             match w.bin_op.op {
                 BinOp::Add => Ok(a + b),
                 BinOp::Sub => Ok(a - b),
                 BinOp::Mul => Ok(a * b),
                 BinOp::Div => {
                     if b == 0.0 {
-                        crate::eval_stats::inc_div_by_zero();
-                        if ctx.model.eval.allow_degenerate_rates { Ok(0.0) }
-                        else { Err(SimError::NumericalCollapse {
-                            kind: CollapseKind::DivByZero, t: ctx.t }) }
+                        collapse(ctx, CollapseKind::DivByZero, crate::eval_stats::inc_div_by_zero)
                     } else { Ok(a / b) }
                 }
                 BinOp::Pow => {
                     let r = a.powf(b);
                     if r.is_nan() || r.is_infinite() {
-                        crate::eval_stats::inc_pow_nan_inf();
-                        if ctx.model.eval.allow_degenerate_rates { Ok(0.0) }
-                        else { Err(SimError::NumericalCollapse {
-                            kind: CollapseKind::PowNanInf, t: ctx.t }) }
+                        collapse(ctx, CollapseKind::PowNanInf, crate::eval_stats::inc_pow_nan_inf)
                     } else { Ok(r) }
                 }
                 BinOp::Mod => {
                     if b == 0.0 {
-                        crate::eval_stats::inc_div_by_zero();
-                        if ctx.model.eval.allow_degenerate_rates { Ok(0.0) }
-                        else { Err(SimError::NumericalCollapse {
-                            kind: CollapseKind::ModByZero, t: ctx.t }) }
+                        collapse(ctx, CollapseKind::ModByZero, crate::eval_stats::inc_div_by_zero)
                     } else { Ok(a.rem_euclid(b)) }
                 }
                 BinOp::Min => Ok(a.min(b)),
@@ -204,16 +207,10 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalCtx<'_>) -> Result<f64, SimError> {
             // non-positive" instead of a value that silently poisons the rate
             // (a −inf log used to slip past the is_nan guard below entirely).
             if matches!(w.un_op.op, UnOp::Sqrt) && a < 0.0 {
-                crate::eval_stats::inc_unop_nan();
-                return if ctx.model.eval.allow_degenerate_rates { Ok(0.0) }
-                else { Err(SimError::NumericalCollapse {
-                    kind: CollapseKind::SqrtNegative, t: ctx.t }) };
+                return collapse(ctx, CollapseKind::SqrtNegative, crate::eval_stats::inc_unop_nan);
             }
             if matches!(w.un_op.op, UnOp::Log) && a <= 0.0 {
-                crate::eval_stats::inc_unop_nan();
-                return if ctx.model.eval.allow_degenerate_rates { Ok(0.0) }
-                else { Err(SimError::NumericalCollapse {
-                    kind: CollapseKind::LogNonPositive, t: ctx.t }) };
+                return collapse(ctx, CollapseKind::LogNonPositive, crate::eval_stats::inc_unop_nan);
             }
             let result = match w.un_op.op {
                 UnOp::Neg   => -a,
@@ -228,10 +225,7 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalCtx<'_>) -> Result<f64, SimError> {
                 UnOp::Tanh  => a.tanh(),
             };
             if result.is_nan() {
-                crate::eval_stats::inc_unop_nan();
-                if ctx.model.eval.allow_degenerate_rates { Ok(0.0) }
-                else { Err(SimError::NumericalCollapse {
-                    kind: CollapseKind::UnOpNan, t: ctx.t }) }
+                collapse(ctx, CollapseKind::UnOpNan, crate::eval_stats::inc_unop_nan)
             } else {
                 Ok(result)
             }
@@ -571,34 +565,31 @@ pub fn eval_forcing_basis(kind: &CompiledTimeFuncKind, t: f64, k: usize, space: 
 ///   named `SimError::TableLookup` (the caller clears the thread-local record
 ///   before evaluating, where attribution matters). ±inf is an overflow (e.g.
 ///   `exp`) that escaped the per-op guards. Under `--allow-degenerate-rates` it
-///   is coerced to a 0 rate; otherwise `SimError::NumericalCollapse`.
+///   is coerced to a 0 rate; otherwise `SimError::NumericalCollapse`, whose
+///   kind is that of the first degenerate operation in the rate, or
+///   `CollapseKind::NonFiniteRate` when no operation in it is degenerate.
 /// - A negative `p` means the rate expression has left the region the model
 ///   defines: `SimError::NegativePropensity`, naming the transition.
+///
+/// `ctx` is the context the rate was evaluated in: `p` is the rate of
+/// `ctx.model`'s transition `tr_idx` at `ctx.t`.
 ///
 /// The accept branch is a single comparison pair; the refusal work lives in the
 /// out-of-line [`refuse_propensity`] so the hot path stays small.
 #[inline]
-pub(crate) fn guard_propensity(
-    p: f64,
-    tr_idx: usize,
-    model: &CompiledModel,
-    t: f64,
-) -> Result<f64, SimError> {
+pub(crate) fn guard_propensity(p: f64, tr_idx: usize, ctx: &EvalCtx<'_>) -> Result<f64, SimError> {
     if p.is_finite() && p >= 0.0 {
         return Ok(p);
     }
-    refuse_propensity(p, tr_idx, model, t)
+    refuse_propensity(p, tr_idx, ctx)
 }
 
 #[cold]
 #[inline(never)]
-fn refuse_propensity(
-    p: f64,
-    tr_idx: usize,
-    model: &CompiledModel,
-    t: f64,
-) -> Result<f64, SimError> {
-    let name = &model.model.transitions[tr_idx].name;
+fn refuse_propensity(p: f64, tr_idx: usize, ctx: &EvalCtx<'_>) -> Result<f64, SimError> {
+    let (model, t) = (ctx.model, ctx.t);
+    let transition = &model.model.transitions[tr_idx];
+    let name = &transition.name;
     let p = if p.is_finite() {
         p
     } else {
@@ -614,9 +605,15 @@ fn refuse_propensity(
         if model.eval.allow_degenerate_rates {
             0.0
         } else {
-            return Err(SimError::NumericalCollapse {
-                kind: CollapseKind::DivByZero, // generic; eval_stats counter has the specific kind
-                t,
+            // The infallible evaluators return NaN for a degenerate operation
+            // without saying which one. `eval_expr` stops at the first
+            // degenerate operation with the error that names it, so the rate
+            // is evaluated once more through it, on this refusal path only. A
+            // rate it evaluates without error is non-finite with no degenerate
+            // operation in it.
+            return Err(match eval_expr(&transition.rate, ctx) {
+                Err(e) => e,
+                Ok(_) => SimError::NumericalCollapse { kind: CollapseKind::NonFiniteRate, t },
             });
         }
     };
@@ -685,7 +682,7 @@ pub fn eval_propensities(
             // non-degenerate case it returns the same value as the default
             // path, so the guard below and the trajectory are unchanged.
             let p = eval_expr(&tr.rate, &ctx)?;
-            out.push(guard_propensity(p, i, model, t)?);
+            out.push(guard_propensity(p, i, &ctx)?);
         }
         return Ok(());
     }
@@ -736,7 +733,7 @@ pub fn eval_propensities(
             // negative rate, to a typed error so the inference layer's
             // per-particle recovery can decide whether to kill the particle
             // (recoverable) or propagate (forward-sim CLI).
-            out.push(guard_propensity(p, i, model, t)?);
+            out.push(guard_propensity(p, i, &ctx)?);
         }
         Ok(())
     })

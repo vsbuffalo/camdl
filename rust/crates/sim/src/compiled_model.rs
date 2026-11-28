@@ -1133,8 +1133,10 @@ pub struct EvalSettings {
     /// allow_degenerate_rates`: a collapsed expression (a division or modulus
     /// by zero, a power, square root, logarithm or other operation that is not
     /// finite, a non-finite rate or overdispersion) evaluates to `0.0` instead
-    /// of failing the run with [`crate::SimError::NumericalCollapse`]. The
-    /// [`crate::eval_stats`] counters increment under either setting.
+    /// of failing the run with [`crate::SimError::NumericalCollapse`]. Each
+    /// operation coerced this way adds one to its [`crate::eval_stats`]
+    /// counter, on every evaluation path; without the setting nothing is
+    /// coerced and the counters of degenerate operations do not move.
     pub allow_degenerate_rates: bool,
     /// `CAMDL_EVAL_UNRESOLVED`: every propensity is evaluated through the
     /// string-keyed `eval_expr` instead of the flat evaluator. A bench and

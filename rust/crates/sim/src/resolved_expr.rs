@@ -493,6 +493,31 @@ pub fn take_table_oob() -> Option<(usize, i64, usize)> {
     LAST_TABLE_OOB.with(|c| c.take())
 }
 
+/// The value the infallible evaluators (`eval_resolved` and the flat bytecode)
+/// give a degenerate operation: one with no defined value, such as a division
+/// by zero or the logarithm of a non-positive.
+///
+/// Under `allow` (`EvalSettings::allow_degenerate_rates`) the operation is
+/// coerced to `0.0` and `count`, the operation's [`crate::eval_stats`]
+/// counter, is incremented: the counters tally coerced operations, one per
+/// evaluation that was coerced. Otherwise the value is NaN, which the rate
+/// guard (`propensity::guard_propensity`) turns into an error; nothing was
+/// coerced, so nothing is counted. `eval_expr` applies the same rule
+/// (`propensity::collapse`).
+///
+/// Out of line and cold: a caller's defined-value path carries only the branch
+/// to here.
+#[cold]
+#[inline(never)]
+pub(crate) fn degenerate(allow: bool, count: fn()) -> f64 {
+    if allow {
+        count();
+        0.0
+    } else {
+        f64::NAN
+    }
+}
+
 #[inline]
 fn record_table_oob(table_idx: usize, index: i64, len: usize) {
     LAST_TABLE_OOB.with(|c| c.set(Some((table_idx, index, len))));
@@ -637,23 +662,16 @@ pub fn eval_resolved(expr: &ResolvedExpr, ctx: &EvalCtx<'_>) -> f64 {
                 BinOp::Sub => a - b,
                 BinOp::Mul => a * b,
                 BinOp::Div => {
-                    if b == 0.0 {
-                        crate::eval_stats::inc_div_by_zero();
-                        if allow { 0.0 } else { f64::NAN }
-                    } else { a / b }
+                    if b == 0.0 { degenerate(allow, crate::eval_stats::inc_div_by_zero) } else { a / b }
                 }
                 BinOp::Pow => {
                     let r = a.powf(b);
                     if r.is_nan() || r.is_infinite() {
-                        crate::eval_stats::inc_pow_nan_inf();
-                        if allow { 0.0 } else { f64::NAN }
+                        degenerate(allow, crate::eval_stats::inc_pow_nan_inf)
                     } else { r }
                 }
                 BinOp::Mod => {
-                    if b == 0.0 {
-                        crate::eval_stats::inc_div_by_zero();
-                        if allow { 0.0 } else { f64::NAN }
-                    } else { a.rem_euclid(b) }
+                    if b == 0.0 { degenerate(allow, crate::eval_stats::inc_div_by_zero) } else { a.rem_euclid(b) }
                 }
                 BinOp::Min => a.min(b),
                 BinOp::Max => a.max(b),
@@ -672,8 +690,11 @@ pub fn eval_resolved(expr: &ResolvedExpr, ctx: &EvalCtx<'_>) -> f64 {
             let result = match op {
                 UnOp::Neg   => -a,
                 UnOp::Exp   => a.exp(),
-                UnOp::Log   => if a > 0.0 { a.ln() } else if allow { 0.0 } else { f64::NAN },
-                UnOp::Sqrt  => if a >= 0.0 { a.sqrt() } else if allow { 0.0 } else { f64::NAN },
+                // A logarithm of a non-positive and a square root of a
+                // negative have no real value: NaN here, so the check below
+                // coerces and counts them with every other undefined result.
+                UnOp::Log   => if a > 0.0 { a.ln() } else { f64::NAN },
+                UnOp::Sqrt  => if a >= 0.0 { a.sqrt() } else { f64::NAN },
                 UnOp::Abs   => a.abs(),
                 UnOp::Floor => a.floor(),
                 UnOp::Ceil  => a.ceil(),
@@ -681,10 +702,7 @@ pub fn eval_resolved(expr: &ResolvedExpr, ctx: &EvalCtx<'_>) -> f64 {
                 UnOp::Cos   => a.cos(),
                 UnOp::Tanh  => a.tanh(),
             };
-            if result.is_nan() {
-                crate::eval_stats::inc_unop_nan();
-                if allow { 0.0 } else { f64::NAN }
-            } else { result }
+            if result.is_nan() { degenerate(allow, crate::eval_stats::inc_unop_nan) } else { result }
         }
 
         ResolvedExpr::Cond { pred, then_, else_ } => {
