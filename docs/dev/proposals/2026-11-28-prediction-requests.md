@@ -1044,20 +1044,45 @@ beside it. A replicate's error is its mean over the 6 origins; the origins of
 one replicate share their draws and seeds, so the uncertainty is taken across
 replicates, which are independent. There are R = 50 replicates.
 
+**The data sets** (d_zj55nk5fqp). The committed data set (seed 33) was chosen
+from a scan of 192 simulated data sets as the first to pass four thresholds on
+how much the conditioning weeks move the prediction, and the thresholds were set
+after the scan was read: on it the exact update moves the predictive by 0.007 to
+0.04 nats at each origin. It is the worked example, and criteria 1 and 2 are
+measured on it. A typical data set moves the predictive far less: of the 51
+scanned data sets with at least 3 training cases and 5 conditioning cases, a set
+defined by case counts alone, most have a divergence between the updated and the
+frozen predictive of 1e-5 to 2e-3 nats. There reweighting has little to gain,
+and the risk of the default is that the filter's noise in the weights makes the
+prediction worse. So E4 and E4₀ are also run at N = 500 on each of those 51 data
+sets, with 10 replicates each; a data set's error is its mean over replicates
+and over the origins after the first (at the first origin no row has been
+assimilated and every estimator gives the frozen predictive), and the
+uncertainty is taken across the 51 data sets.
+
 **Acceptance**, fixed before the measurement is run:
 
 1. At N = 500, the mean error of E4 is below that of E4₀, and the 95% interval
    of the paired difference across replicates excludes 0.
 2. The excess of E3 over E2 decreases as N increases, within the replicates'
    standard errors.
+3. Across the 51 data sets at N = 500, the upper end of the 95% interval of the
+   mean paired difference, E4's error minus E4₀'s, is below 10% of the mean
+   error of E4₀: reweighting does not make a typical prediction worse by more
+   than that margin.
 
 The note reports, without a criterion: E1 against E0 (whether the exact update
 helps at S = 200); E2 against E1 (the smoothing); the distributions of k̂,
 `kish_ess` and `psis_ess` under E3 against E2; and a second configuration whose
 draws are a thinned PMMH chain rather than exact posterior draws, which
-exercises `r_eff`. If criterion 1 fails, the default of `ParameterUpdate` is put
-back to the maintainer with the note, before reweighting is on by default;
-stages 1–4, 6 and 7 do not depend on the outcome.
+exercises `r_eff`. It reports the 51 data sets' paired differences against each
+one's divergence between the updated and the frozen predictive. It uses the
+divergence from the exact predictive throughout and not a realised log score: on
+the committed data set the exact updated predictive scores the observed report
+lower than the frozen one at four of five origins, although it is the
+distribution every estimator is measured against. If criterion 1 or 3 fails, the
+default of `ParameterUpdate` is put back to the maintainer with the note, before
+reweighting is on by default; stages 1–4, 6 and 7 do not depend on the outcome.
 
 ## Implementation plan
 
