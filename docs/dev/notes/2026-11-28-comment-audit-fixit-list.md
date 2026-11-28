@@ -548,6 +548,55 @@ subagent-verified unless marked; none run.
     `config_v2.rs`, as does the duplicate-seed check; resume-state loading and
     the start-retry loop are near-identical in `pmmh.rs` and `pgas.rs`.
 
+The filters (`sim/src/inference/if2.rs`, `particle_filter.rs`, `types.rs`).
+`particle_filter.rs` was read and not edited, because the prediction branches
+change it.
+
+83. **(mechanism read; consequence not run) A swarm that the first observation
+    gives no weight is resampled uniformly and the filter continues.** When no
+    particle has a finite weight, `normalize_log_weights` (`types.rs`) returns
+    uniform weights, `log_weights_all_equal` returns false, and the resample
+    runs. At an observation that counts toward the log-likelihood this is
+    harmless: the increment is −∞ and so is the total. Under IC-free inference
+    the first observation is not counted (`skip_first_obs_from_loglik`), and the
+    collapse record is also skipped for it (`counted` in `particle_filter.rs`).
+    The filter then carries on from a swarm the first observation ruled out,
+    particles marked dead included (the mask is cleared after the resample), and
+    can return a finite log-likelihood for the later observations. The
+    degeneracy check does not catch it: an ESS collapse needs three consecutive
+    windows. IF2 has the same path and also leaves non-finite increments out of
+    its total. Needs a reproduction: an IC-free fit in which no particle is
+    compatible with the first observation. Likely category 1.
+
+84. **(suspected) A `+∞` or NaN log-weight gives a uniform resample.**
+    `normalize_log_weights` returns uniform weights when the largest log-weight
+    is not finite, so a `+∞` log-weight, which would be a density bug, is not
+    reported. Fix: treat it as a `SimulatorInvariant` error.
+
+85. **(read) IF2 ends the run on an error from the initial-state draw or the
+    effects at the start time, as well as from a step.** `if2.rs`: the
+    per-particle `initial_state_draw` and `apply_origin` calls propagate with
+    `?`. The bootstrap filter classifies an `apply_origin` error through the
+    death mask and propagates an `initial_state_draw` error unclassified. Part
+    of gh#1365.
+
+86. **Invariant held in another crate:** `run_if2` ends in
+    `.expect("n_iterations ≥ 1 enforced at FitConfigV2::validate")`. It is
+    public, `profile` also calls it, and the check lives only in the `cli`
+    fit-configuration validation.
+
+87. **Compatibility re-export:** `if2.rs` re-exports `Transform`,
+    `EstimatedParam` and others from `types.rs` so `cli` can import them through
+    `inference::if2`.
+
+88. **Stale comments in `particle_filter.rs`, to correct when the file is
+    free:** the compute-budget comment names a wall-clock check "below" that
+    does not exist; the death-mask comment lists a `NegativeCount` cause,
+    `BinomialOvershoot`, that does not exist; the substep-time comment says time
+    is accumulated, and it is computed from the window start; the post-resample
+    comment says a surviving particle had finite weight, which entry 83
+    contradicts.
+
 ## Architectural findings in `SimError`
 
 These are larger than a fix-it entry. Each is a place where a comment in
