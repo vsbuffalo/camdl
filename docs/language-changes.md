@@ -13,6 +13,31 @@ How to read an entry: **what changed**, the **migration** (old → new), and the
 
 ---
 
+## 2026-11-28 — a forcing's fixed value must be defined arithmetic
+
+**What.** Some values of a forcing are computed once, when the model is built: a
+`piecewise` breakpoint or value, an `interpolated` knot time or value, the
+period of a `periodic_spline`, and a `bspline` window bound, breakpoint or
+`per`. One written as arithmetic with no defined result (`1.0 / 0.0`,
+`mod(5, 0)`, `(0 - 8) ^ 0.5`, `sqrt(0 - 4)`, `log(0)`) or as `exp(1000)`, which
+overflows, used to be replaced by `0` with no message, so a rate multiplied by
+the forcing was zero for as long as that value applied. A sum, product or
+quotient that overflows (`1e308 * 10`) was kept as an infinity, and the rate was
+then refused as a numerical collapse when the model ran, or was `0` under
+`--allow-degenerate-rates`. The model is now refused when it is built, in every
+one of these cases, with or without `--allow-degenerate-rates`: that option
+covers rates evaluated while the model runs. The same check applies to the
+period of a `fourier` forcing at the parameters' default values.
+
+**Migration.** Correct the arithmetic, or write the finite value that was meant.
+A model that relied on the `0` writes `0`.
+
+**Diagnostic.** No error code: the compiler accepts the model, and the command
+that builds it reports "forcing 'lockdown': piecewise value `1 / 0` contains a
+division by zero, so it has no value."
+
+---
+
 ## 2026-11-23 — a forcing's `lag` must be zero or more
 
 **What.** A forcing with `lag = L` is read at t − L. A negative constant lag

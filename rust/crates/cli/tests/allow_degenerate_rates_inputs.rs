@@ -416,3 +416,47 @@ fn simulate_posterior_replays_the_fits_allow_degenerate_rates() {
     assert_eq!(run_ids(&tmp.0.join("out")), after,
         "the fit's setting and the flag are one computation, so the flagged replay is served from the store");
 }
+
+// ── a value fixed when the model is built ───────────────────────────────────
+
+/// `--allow-degenerate-rates` covers rates evaluated while a model runs. A
+/// forcing's structural value (here an `interpolated` knot value) is computed
+/// once, when the model is built, and one written as `1 / 0` has no value: the
+/// run is refused with or without the flag, naming the forcing and the value.
+/// Before the fix the knot was `0` under both, and the run succeeded with the
+/// forcing zeroed (gh#1359).
+///
+/// The model is a compiled golden with the knot rewritten, so the test reads
+/// what the runtime does with that IR whatever the compiler accepts.
+#[test]
+fn simulate_refuses_an_undefined_forcing_value_with_or_without_the_flag() {
+    let golden = Path::new(&std::env::var("CARGO_MANIFEST_DIR").unwrap())
+        .join("../../../ocaml/golden/flu_data_forcing.ir.json");
+    let mut ir: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&golden).unwrap()).unwrap();
+    let forcing = &mut ir["model"]["time_functions"][0];
+    assert_eq!(forcing["name"], "clim");
+    forcing["kind"]["interpolated"]["values"][0] = serde_json::json!({
+        "bin_op": { "op": "div", "left": { "const": 1.0 }, "right": { "const": 0.0 } }
+    });
+    let tmp = tempdir("structural_value");
+    std::fs::write(tmp.0.join("m.ir.json"), serde_json::to_string(&ir).unwrap()).unwrap();
+
+    let run = |extra: &[&str]| {
+        let mut args = vec![
+            "simulate", "m.ir.json", "--seed", "1",
+            "--param", "beta=0.5", "--param", "sigma=0.2", "--param", "gamma=0.2",
+            "--param", "rho=0.5", "--param", "k=10", "--param", "N0=1000", "--param", "I0=10",
+        ];
+        args.extend_from_slice(extra);
+        camdl(&tmp.0, &args)
+    };
+    for extra in [&[][..], &["--allow-degenerate-rates"][..]] {
+        let o = run(extra);
+        let all = text(&o);
+        assert!(!o.status.success(), "the run must be refused ({extra:?}):\n{all}");
+        assert!(all.contains("forcing 'clim'"), "must name the forcing ({extra:?}):\n{all}");
+        assert!(all.contains("interpolation knot value"), "must name the value ({extra:?}):\n{all}");
+        assert!(all.contains("division by zero"), "must name the operation ({extra:?}):\n{all}");
+    }
+}
