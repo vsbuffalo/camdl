@@ -876,48 +876,63 @@ pub fn run_pmmh(
 
 // ── MCMC diagnostics ───────────────────────────────────────────────
 
-/// Effective sample size via Geyer (1992) initial-positive-sequence
-/// estimator with **pair-sum** truncation — the canonical variant
-/// used by Stan, PyMC, and BDA3.
+/// Effective sample size of one chain: the number of independent draws that
+/// would estimate the chain's mean as precisely as its `n` correlated draws
+/// do, `n / τ̂`, where `τ̂` estimates the integrated autocorrelation time
+/// `τ = 1 + 2·Σ_{t≥1} ρ_t` and `ρ_t` is the lag-`t` autocorrelation.
 ///
-/// Truncating on the first negative single-lag autocorrelation instead
-/// overestimates ESS on chains with non-monotonic autocorrelation (NUTS
-/// during tuning, PMMH near a mode boundary).
+/// The value is the one the R package `posterior` (1.7.0) returns from
+/// `ess_basic(x, split = FALSE)` for a single chain, computed by the routine
+/// the bulk and tail effective sample sizes use (`ess` in
+/// `inference/convergence.rs`) on the raw draws, with no splitting and no
+/// rank normalization. `tests/mcmc_ess_oracle.rs` compares the two on
+/// committed draws. The steps, and where each comes from:
 ///
-/// Formula:
-///   ESS = n / (1 + 2 · Σ_{k=1}^{K} ρ_k)
-/// where K is the largest odd index such that every consecutive
-/// pair sum ρ_{2j} + ρ_{2j+1} for j = 1, …, (K-1)/2 is
-/// non-negative.
+/// * **Autocorrelation.** `ρ̂_t = γ̂_t / γ̂_0 − 1/(n − 1)`, with `γ̂_t` the
+///   autocovariance normalized by `n`, not `n − t`; `posterior` and Stan
+///   use that normalization and cite Geyer (1992) for it. The `1/(n − 1)`
+///   term is what their multi-chain formula `1 − (W − γ̂_t) / var⁺` reduces
+///   to for one chain.
+/// * **Pairing.** Geyer's pair sums are `Γ̂_m = ρ̂_{2m} + ρ̂_{2m+1}` for
+///   `m = 0, 1, …`, so the first pair is `ρ̂_0 + ρ̂_1` with `ρ̂_0 = 1`
+///   (Geyer 2011, _Handbook of Markov Chain Monte Carlo_ §1.10.2, eq. 1.18,
+///   citing Theorem 3.1 of Geyer 1992, "Practical Markov chain Monte
+///   Carlo", _Statistical Science_ 7(4):473-511). The sum stops at the
+///   first non-positive pair, or when the lag reaches `n − 5`: the initial
+///   positive sequence.
+/// * **Monotone correction.** A pair sum larger than the one before it is
+///   replaced by that earlier sum: Geyer's initial monotone sequence, the
+///   criterion the Stan Reference Manual (2.40, "Effective sample size",
+///   "Estimation of effective sample size") names.
+/// * **Estimate.** `τ̂ = −1 + 2·Σ_{m<k} Γ̂_m + ρ̂_{2k}`, where `Γ̂_k` is the
+///   pair at which the sum stopped and its even-lag term is added only when
+///   positive. `posterior` and Stan (`stan::analyze::ess`) add that term to
+///   reduce the estimator's variance for negatively autocorrelated chains.
+/// * **Upper bound.** `τ̂` is not allowed below `1 / log10(n)`, so the result
+///   is at most `n·log10(n)`. `posterior` and Stan apply the same bound. A
+///   negatively autocorrelated chain has `τ < 1` and an effective sample
+///   size above `n`, which is reported up to that bound.
+///
+/// Geyer's results assume a reversible chain. The estimate uses one chain's
+/// own variance, so it cannot show that chains disagree with one another;
+/// [`super::convergence::rank_convergence`] does that.
+///
+/// `posterior` returns `NA` for a constant chain and for fewer than three
+/// draws. Here a chain with no variance is 1 effective draw, fewer than three
+/// draws are worth their count, and the result is never below 1 for a
+/// non-empty chain.
 pub fn mcmc_ess(chain: &[f64]) -> f64 {
     let n = chain.len();
-    if n < 4 { return n as f64; }
+    if n < 3 { return n as f64; }
 
     let mean = chain.iter().sum::<f64>() / n as f64;
     let var = chain.iter().map(|&x| (x - mean).powi(2)).sum::<f64>() / n as f64;
     if var < 1e-30 { return 1.0; }
 
-    let rho_at = |lag: usize| -> f64 {
-        chain.iter().zip(chain.iter().skip(lag))
-            .map(|(&a, &b)| (a - mean) * (b - mean))
-            .sum::<f64>() / (n as f64 * var)
-    };
-
-    // Accumulate pair sums ρ_{2k−1} + ρ_{2k} for k = 1, 2, …
-    // Stop at the first non-positive pair sum. Include both lags
-    // that make up the positive pair in sum_rho.
-    let mut sum_rho = 0.0;
-    let mut k = 1;
-    while 2 * k < n {
-        let rho_a = rho_at(2 * k - 1);
-        let rho_b = rho_at(2 * k);
-        if rho_a + rho_b <= 0.0 {
-            break;
-        }
-        sum_rho += rho_a + rho_b;
-        k += 1;
-    }
-    (n as f64 / (1.0 + 2.0 * sum_rho)).max(1.0)
+    // `f64::max` returns the other operand for a `NaN`, which the shared
+    // routine gives for a chain it counts as constant or one with a
+    // non-finite draw.
+    super::convergence::ess(&[chain.to_vec()]).max(1.0)
 }
 
 #[cfg(test)]

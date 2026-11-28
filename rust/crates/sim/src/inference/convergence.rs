@@ -359,7 +359,7 @@ fn rhat_basic(chains: &[Vec<f64>]) -> f64 {
 /// *combined across chains* through `var_plus`, then made monotone.
 ///
 /// `NaN` for a constant input or fewer than three draws per chain.
-fn ess(chains: &[Vec<f64>]) -> f64 {
+pub(crate) fn ess(chains: &[Vec<f64>]) -> f64 {
     let m = chains.len();
     let n = chains[0].len();
     if n < 3 || is_constant(chains) {
