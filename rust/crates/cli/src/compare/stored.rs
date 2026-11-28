@@ -673,7 +673,15 @@ fn rows_of_mode(s: &store::Stored<Score>, mode: &str) -> Result<(Vec<Line>, Vec<
     if mode == "forecast" {
         return Ok((tsv_lines(s, &ScoreFile::ScoredTargets.stored())?, tsv_lines(s, &ScoreFile::JointTargets.stored())?));
     }
-    let rows: Vec<Line> = tsv_lines(s, &ScoreFile::ScoredRows.stored())?.into_iter().filter(|r| r["mode"] == mode).collect();
+    // A data-row score's rows name the request that made them by its
+    // `condition`; `score.json` names the same request by its engine.
+    let condition = [Engine::FreeForward, Engine::OneStep]
+        .into_iter()
+        .find(|e| e.label() == mode)
+        .and_then(Engine::condition)
+        .ok_or_else(|| format!("internal error: `{mode}` names no request that predicts the data's rows"))?;
+    let rows: Vec<Line> =
+        tsv_lines(s, &ScoreFile::ScoredRows.stored())?.into_iter().filter(|r| r["condition"] == condition.as_str()).collect();
     let joints = match mode {
         "one_step" => tsv_lines(s, &ScoreFile::JointRows.stored())?,
         _ => Vec::new(),

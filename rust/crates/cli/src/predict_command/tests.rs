@@ -1102,70 +1102,70 @@ const ARM64: Pins = &[
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive.json", "c0a316f11ffba5be"),
-        ("predictive/daily_cases.tsv", "80a9313a364f89cd"),
-        ("predictive/survey.tsv", "7fa921e3b54e4977"),
-        ("predictive/weekly_cases.tsv", "6c438ff18e08a103"),
+        ("predictive.json", "da5c3539dfbafac7"),
+        ("predictive/daily_cases.tsv", "797b6b6c77e959e3"),
+        ("predictive/survey.tsv", "b639d3cc4d39bf84"),
+        ("predictive/weekly_cases.tsv", "cac79119060c59b9"),
         ("quantities-model/peak_I.tsv", "1e14411cf72c645f"),
         ("quantities.json", "daf5039b8d4a73b3"),
-        ("report.json", "d47528701a6bf746"),
+        ("report.json", "3bff15b88041c3e1"),
     ]),
     ("by_chain", &[
         ("observed.json", "0f8e39813b8d0e96"),
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive-excl1.json", "9283e18d479f9150"),
-        ("predictive-excl1/daily_cases.tsv", "799b278d3d5256d9"),
-        ("predictive-excl1/survey.tsv", "d5f7640c05137381"),
-        ("predictive-excl1/weekly_cases.tsv", "34df604a8a40f47b"),
+        ("predictive-excl1.json", "9ebe8eca32862152"),
+        ("predictive-excl1/daily_cases.tsv", "2c065c48c33c940a"),
+        ("predictive-excl1/survey.tsv", "d2ae312bf3da13e4"),
+        ("predictive-excl1/weekly_cases.tsv", "68e347f1750cb014"),
         ("quantities-excl1.json", "daf5039b8d4a73b3"),
         ("quantities-model-excl1/peak_I.tsv", "291336833bcaf220"),
-        ("report-excl1.json", "d47528701a6bf746"),
+        ("report-excl1.json", "3bff15b88041c3e1"),
     ]),
     ("forecast", &[
         ("forecast-samples.tsv", "6a967b3d7a0da464"),
-        ("forecast.json", "a9d79ffac9eac65a"),
+        ("forecast.json", "be042ec9db095bb9"),
         ("forecast/daily_cases.tsv", "5341c4b2397f0319"),
         ("forecast/survey.tsv", "ec4ee1c0b309eac2"),
-        ("report.json", "d47528701a6bf746"),
+        ("report.json", "3bff15b88041c3e1"),
     ]),
     ("one_step", &[
         ("observed.json", "a9c8613c5411729f"),
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive.json", "947a7258df8d8830"),
-        ("predictive/daily_cases.tsv", "a75ffd481e3cb56b"),
-        ("predictive/survey.tsv", "d632d0ae360ad732"),
-        ("predictive/weekly_cases.tsv", "d4935def70c68ec3"),
-        ("report.json", "d47528701a6bf746"),
+        ("predictive.json", "5d80fb06e435a657"),
+        ("predictive/daily_cases.tsv", "5e9753071326ef1b"),
+        ("predictive/survey.tsv", "ba6fbabdf5bb3342"),
+        ("predictive/weekly_cases.tsv", "cd277b8c86d62b1c"),
+        ("report.json", "3bff15b88041c3e1"),
     ]),
     ("scenario", &[
         ("observed.json", "f4a7990612cc05e0"),
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive.json", "a60e71278a4bb7a7"),
-        ("predictive/daily_cases.tsv", "0536b131e3ff89e1"),
-        ("predictive/survey.tsv", "e0c7298e27377c2f"),
-        ("predictive/weekly_cases.tsv", "f00fbc3c1c804e4f"),
+        ("predictive.json", "0963006f3d2d960a"),
+        ("predictive/daily_cases.tsv", "c41200c1da480ff7"),
+        ("predictive/survey.tsv", "78337370e1444116"),
+        ("predictive/weekly_cases.tsv", "1c59b95dcae0d1c3"),
         ("quantities-model/peak_I.tsv", "052077fa3035b289"),
         ("quantities.json", "bf916eed6f943d43"),
-        ("report.json", "d47528701a6bf746"),
+        ("report.json", "3bff15b88041c3e1"),
     ]),
     ("sweep", &[
         ("observed.json", "fc515497bdaca855"),
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive.json", "8c0d9d3851d9a039"),
-        ("predictive/daily_cases.tsv", "48f7f9a27db69d1d"),
-        ("predictive/survey.tsv", "db9ff4ee5c4ddb65"),
-        ("predictive/weekly_cases.tsv", "d4e5219c6a49144e"),
+        ("predictive.json", "6088519b480e95b2"),
+        ("predictive/daily_cases.tsv", "cbd54e4e52465d39"),
+        ("predictive/survey.tsv", "48892737ebe90d9f"),
+        ("predictive/weekly_cases.tsv", "abe0be41dfc2f4b5"),
         ("quantities-model/peak_I.tsv", "7b0623e902b6352c"),
         ("quantities.json", "b22fead586ddd990"),
-        ("report.json", "d47528701a6bf746"),
+        ("report.json", "3bff15b88041c3e1"),
     ]),
 ];
 
@@ -1237,8 +1237,8 @@ fn a_fixed_point_prediction_is_stored_under_prediction_and_labelled_plug_in() {
             assert_eq!(r[c], "", "{c} is empty for a fixed point: {r:?}");
         }
     }
-    assert!(rows.iter().any(|r| r["mode"] == "one_step") && rows.iter().any(|r| r["mode"] == "free_forward"));
-    let ff: Vec<&BTreeMap<String, String>> = rows.iter().filter(|r| r["mode"] == "free_forward").collect();
+    assert!(rows.iter().any(|r| r["condition"] == "filter") && rows.iter().any(|r| r["condition"] == "none"));
+    let ff: Vec<&BTreeMap<String, String>> = rows.iter().filter(|r| r["condition"] == "none").collect();
     assert!(ff.iter().all(|r| r["n_draws"] == "4"), "the band pools the four copies");
     // Outside a forecast no row has a periods_ahead column, and every band is
     // of the observation.
@@ -1629,16 +1629,21 @@ fn output_exports_the_result_files_for_both_sources() {
 
 /// A stored prediction whose report records a deterministic failure fails
 /// a rerun that reuses it as it failed the run that computed it: exit 1,
-/// with the failure named, for both sources.
+/// with the failure named, for both sources. The failure is a quantity that
+/// is +inf on every draw (`ratio`, a peak over `never`, a count that is 0),
+/// which the prediction drops and records while writing everything else.
 #[test]
 fn a_reused_prediction_with_failures_exits_1_for_both_sources() {
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
-    // A posterior fit of the daily cases alone, so a stream the fit did not
-    // bind can be asked for, as the fixed point's data binds the daily cases
-    // alone.
+    let with_ratio = model().replace("  peak_I = max(I)\n", "  peak_I = max(I)\n  never = count_above(I, 1.0e9)\n  ratio = peak_I / never\n");
+    assert_ne!(with_ratio, model(), "the fixture's quantities block moved");
+    std::fs::write(cwd.path().join("ratio.camdl"), with_ratio).unwrap();
+    // A posterior fit of the daily cases alone, as the fixed point's data
+    // binds the daily cases alone.
     let daily_only = FIT
+        .replace("camdl = \"model.camdl\"", "camdl = \"ratio.camdl\"")
         .replace("weekly_cases = \"weekly_cases.tsv\"\n", "")
         .replace("survey = \"survey.tsv\"\n", "");
     std::fs::write(cwd.path().join("fit_daily.toml"), daily_only).unwrap();
@@ -1650,19 +1655,17 @@ fn a_reused_prediction_with_failures_exits_1_for_both_sources() {
     );
     assert!(fitted.status.success(), "{}", String::from_utf8_lossy(&fitted.stderr));
     let posterior: Vec<&str> = vec!["predict", "@daily", "--condition", "none", "--n-draws", "4"];
-    for (what, line) in [("posterior", posterior), ("fixed point", FIXED.to_vec())] {
-        // `--stream weekly_cases` asks for a stream with no bound data: a
-        // deterministic failure, recorded, with the daily cases still written.
-        let line = [line.as_slice(), &["--stream", "daily_cases", "--stream", "weekly_cases"]].concat();
+    let fixed: Vec<&str> = FIXED.iter().map(|a| if *a == "model.camdl" { "ratio.camdl" } else { a }).collect();
+    for (what, line) in [("posterior", posterior), ("fixed point", fixed)] {
         let first = predict_in(cwd.path(), &root, &line);
         let err = String::from_utf8_lossy(&first.stderr);
         assert_eq!(first.status.code(), Some(1), "{what}: the computing run fails:\n{err}");
-        assert!(err.contains("weekly_cases"), "{what}: {err}");
+        assert!(err.contains("quantity `ratio`"), "{what}: {err}");
         let second = predict_in(cwd.path(), &root, &line);
         let err = String::from_utf8_lossy(&second.stderr);
         assert!(err.contains("reused the stored prediction"), "{what}: {err}");
         assert_eq!(second.status.code(), Some(1), "{what}: the reusing run fails too:\n{err}");
-        assert!(err.contains("✗") && err.contains("weekly_cases"), "{what}: the failure is named:\n{err}");
+        assert!(err.contains("✗") && err.contains("quantity `ratio`"), "{what}: the failure is named:\n{err}");
     }
 }
 

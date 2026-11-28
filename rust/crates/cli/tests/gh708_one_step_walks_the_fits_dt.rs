@@ -116,10 +116,10 @@ fn one_step_rows(path: &Path) -> Vec<String> {
         .unwrap_or_else(|e| panic!("read {}: {e}", path.display()));
     let mut lines = text.lines();
     let header: Vec<&str> = lines.next().expect("header").split('\t').collect();
-    let mode = header.iter().position(|c| *c == "mode")
+    let mode = header.iter().position(|c| *c == "condition")
         .unwrap_or_else(|| panic!("no `mode` column in {header:?}"));
     lines
-        .filter(|l| l.split('\t').nth(mode) == Some("one_step"))
+        .filter(|l| l.split('\t').nth(mode) == Some("filter"))
         .map(|l| l.to_string())
         .collect()
 }
