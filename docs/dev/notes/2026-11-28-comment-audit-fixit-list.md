@@ -741,7 +741,112 @@ The fit-configuration specification (resolves entry 67):
      `nl-*` methods the step check is one deterministic evaluation per step size
      and ignores `n_particles`, `n_replicates` and `combine`; a configuration
      that sets one gets a different run id and recomputes. `docs/fit-toml.md`
-     says a `[method]` key with nothing to do is refused.
+     says a `[method]` key with nothing to do is refused. Filed as gh#1373.
+
+The rest of `cli/src` (engine, identity, parameter resolution, comparison,
+profiles). Subagent-verified unless marked.
+
+109. **(read; filed as gh#1375) The identity of a simulate cell does not
+     destructure `ResolvedCell`.** Its doc says both consumers destructure it
+     exhaustively, so a new field cannot compile until it is used. Only the run
+     side does; `sim_command::plan_cell` reads fields one at a time. A new field
+     could change the output without changing the run id. No field is missed
+     today.
+
+110. **Identity comments that disagree with the code, left as they are:**
+     `sim_config.rs` lists `table_files` as a field of the resolved cell, which
+     it is not; `external_inputs.rs` says a bound file's bytes are held "where
+     each command holds its inputs", and simulate and pfilter key them through
+     the stored compiled model; `emit_every.rs` omits two places where
+     `--emit-every` is keyed.
+
+111. **(suspected) Identity hashes without a finiteness gate or key sorting:**
+     `cas_sink::obs_subtree_hash` hashes `serde_json::to_string(observations)`
+     with neither `canonical_json::ensure_finite` nor `canonical`;
+     `chain_starts.rs` `start_values_part` and a site in `camdl_store.rs` call
+     `canonical` without the gate. A NaN and an infinite value would both
+     serialize as `null` and collide. Settled by a test: two observation models
+     that differ only in a NaN against an infinite parameter must give two keys.
+
+112. **Code and run specification §1.3 disagree on parameter resolution.** The
+     resolver has a tier for `--starts from_params` and `from_mle` that §1.3
+     does not list, and warns when a `from_mle` value is replaced, where §1.3
+     says a warning is only for a params file with provenance. §1.3 also calls
+     `resolve_parameters` the only writer of a parameter's value outside the IR
+     layer; eight other non-test sites write it (found by search, call sites not
+     read).
+
+113. **Code and language specification §13.5 disagree on disabling an event.**
+     §13.5 says a scenario's `enable` or `disable` naming an event is error
+     E267. `util::apply_scenario_filter` accepts `disable = [event]`, and
+     `disable = ["*"]` removes events; its doc calls that the only way an event
+     can be silenced. Needs a decision on which is intended.
+
+114. **`profile` scores every error as −∞.** `profile.rs`, `eval_job`: the
+     re-evaluation of an IF2 cell ends
+     `bootstrap_filter(..).unwrap_or(f64::NEG_INFINITY)`, and the IF2 run is
+     matched with `Err(_) =>`. A model or configuration error, a
+     simulator-invariant violation and the compute budget all become a completed
+     point at −∞, with a warning that suggests more particles. The same shape as
+     entries 47 and 68.
+
+115. **`compare` documents an iid standard error and computes a
+     heteroskedasticity- and autocorrelation-consistent one.** The `se_caveat`
+     doc says `se(Δ) = √(T·Var_t(Δ_t))`; `paired_delta` computes a Newey–West
+     standard error with the Harvey–Leybourne–Newbold correction
+     (`score/src/evidence.rs`). Three test comments repeat the iid arithmetic.
+     Also, the Jeffreys-scale note says "these are in-sample likelihood ratios"
+     and is printed for held-out and posterior comparisons too.
+
+116. **A fallback that runs a different model silently:** `engine.rs`,
+     `src.states.get(row)` turns an out-of-range initial-state row into a cell
+     that runs from the model's own `init {}`. A caller guards it today.
+
+117. **Unused:** `RunSink`'s `on_start`, `should_run`, `on_skip` and `on_finish`
+     hooks have no implementor that overrides them, so the cache-skip logic in
+     `run_job` never runs; the `[diagnostics]` table `profile` writes per start
+     is read by nothing; `FitSidecar::source_config`, `source_model` and
+     `store_layout` are never set or read in production;
+     `util::bench_camdlc_version` asserts nothing; `browse::parse_duration` is
+     used only by its tests.
+
+118. **Types that permit states never built:** `ResolvedProfileConfig::fit` is
+     an `Option` that is always `Some`, with dead `None` branches in
+     `run_profile`; `ParameterInputs::scenario` and the inline-scenario fields
+     are "mutually exclusive" by comment; `PinnedOverEstimate::by` is a
+     `ValueSource` documented as one of two variants; parameter provenance roles
+     and sources, and `compare`'s score mode and role, are strings.
+
+119. **Wildcard arms and string matches:** `env::engine_switches` matches on
+     field-name strings and ends in `unreachable!`, so a new engine variable
+     compiles and then panics; `roles::fixed_tier` ends in `_ => 0`;
+     `params_resolver` `severity` ends in `_ => Info` and one display arm prints
+     a variant's debug name to the user.
+
+120. **One fact in several places:** the range a parameter kind supports is
+     computed by five functions (two named `kind_support`, with different
+     answers for a rate); `util::validate_parameter_values` repeats the
+     resolver's finiteness and bounds checks without its kind-range check;
+     `profile.rs` binds the observation streams three times where the schedule
+     and the model must agree.
+
+121. **Compatibility shims:** `chain_index::refuse_one_based_layout`;
+     `roles::legacy_fields` and profile's `legacy_role_inputs`;
+     `params_resolver::load_fixed_file` setting aside entries old fits wrote;
+     `#[serde(default)]` on nearly every `FitSidecar` field, beside a reader
+     that refuses every schema version but one.
+
+122. **Messages:** issue numbers or work-stage names in user-facing text in
+     `util.rs`, `params_resolver.rs`, `mre.rs`, `pfilter_config.rs`,
+     `fit_command.rs`, `profile_config.rs` and `run_meta.rs`; wrong text in
+     `profile.rs` ("resolved from --data", which is refused; "scores through a
+     particle filter" for optimizer cells) and a garbled sentence in
+     `compare.rs`.
+
+123. **Structure:** `util.rs` does about a dozen unrelated jobs (seed mixing,
+     compiler discovery, the IR compile cache, model loading, data binding,
+     scenario filtering, simulation execution, trajectory writing); `cas/mod.rs`
+     holds only time formatting.
 
 ## Architectural findings in `SimError`
 
