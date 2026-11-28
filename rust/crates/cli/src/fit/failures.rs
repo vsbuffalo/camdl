@@ -24,7 +24,7 @@ use serde::{Deserialize, Serialize};
 /// The schema tag of `report.json`. Bumped by any change to the failure shape,
 /// since it is the only thing telling a consumer what contract the file was
 /// written under.
-pub const REPORT_SCHEMA: &str = "camdl.predict-report/v2";
+pub const REPORT_SCHEMA: &str = "camdl.predict-report/v4";
 
 /// Where a deterministic failure occurred.
 ///
@@ -40,15 +40,6 @@ pub enum Site {
     /// One `quantities {}` entry, by its declared name. The other entries and
     /// every stream artifact are unaffected by it and are still written.
     Quantity(String),
-    /// One stream's forecast, by its leaf name: the stream was refused a
-    /// forecast (no declared rhythm, a data column its likelihood reads), or
-    /// was asked for by `--stream` and cannot be forecast. The other streams'
-    /// forecasts are still written.
-    ForecastStream(String),
-    /// One stream's free-forward or one-step predictive, by its leaf name:
-    /// asked for by `--stream` and cannot be produced. The other streams are
-    /// still written.
-    Stream(String),
 }
 
 impl Site {
@@ -57,16 +48,6 @@ impl Site {
         match self {
             Site::FreeForward => "the free-forward tail".to_string(),
             Site::Quantity(name) => format!("quantity `{name}`"),
-            Site::ForecastStream(name) => format!("the forecast of stream `{name}`"),
-            Site::Stream(name) => format!("stream `{name}`"),
-        }
-    }
-
-    /// The stream this site names, when it is one stream.
-    pub fn stream(&self) -> Option<&str> {
-        match self {
-            Site::ForecastStream(s) | Site::Stream(s) => Some(s),
-            Site::FreeForward | Site::Quantity(_) => None,
         }
     }
 }
@@ -102,27 +83,15 @@ impl DeterministicFailure {
     }
 }
 
-impl DeterministicFailure {
-    fn site(&self) -> &Site {
-        match self {
-            DeterministicFailure::EvaluationFailed { at, .. }
-            | DeterministicFailure::NonFinite { at, .. } => at,
-        }
-    }
-
-    fn reason(&self) -> &str {
-        match self {
-            DeterministicFailure::EvaluationFailed { reason, .. }
-            | DeterministicFailure::NonFinite { reason, .. } => reason,
-        }
-    }
-}
-
 /// Why a stream the model declares was left out of a predictive without
-/// failing it (D76). A skipped stream was never eligible, so it is named and
-/// the exit status is unaffected. A stream that was eligible, or was asked for
-/// by `--stream`, and cannot be produced is a [`DeterministicFailure`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// failing it (D76). A skipped stream is named and the exit status is
+/// unaffected. A stream asked for by `--stream` that cannot be produced is a
+/// [`DeterministicFailure`], or, when a forecast refused it, an error of the
+/// whole request.
+///
+/// Serializes externally tagged: `"no_bound_data"` for a unit variant,
+/// `{"forecast_refused": {"refusal": "…"}}` for the refusal.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum SkipReason {
     /// The fit bound no data file to the stream's source, so the stream has
@@ -131,6 +100,12 @@ pub enum SkipReason {
     /// Forecast mode: no period of the stream ends within the forecast's
     /// reach, so it has no target.
     NoTargetWithinHorizon,
+    /// Forecast mode: the forecast refused the stream (no declared rhythm, a
+    /// data column its likelihood reads, a target that begins between
+    /// observation boundaries, …), and `--stream` did not ask for it. Its
+    /// rows still condition the filter; it has no targets. `refusal` is the
+    /// refusal's message.
+    ForecastRefused { refusal: String },
 }
 
 impl SkipReason {
@@ -139,6 +114,7 @@ impl SkipReason {
         match self {
             SkipReason::NoBoundData => "no_bound_data",
             SkipReason::NoTargetWithinHorizon => "no_target_within_horizon",
+            SkipReason::ForecastRefused { .. } => "forecast_refused",
         }
     }
 
@@ -147,6 +123,9 @@ impl SkipReason {
         match self {
             SkipReason::NoBoundData => "the fit bound no data to it",
             SkipReason::NoTargetWithinHorizon => "none of its periods ends within the forecast's reach",
+            SkipReason::ForecastRefused { .. } => {
+                "it was refused a forecast; the warning above and report.json give the reason"
+            }
         }
     }
 }
@@ -164,18 +143,6 @@ impl SkippedStream {
     pub fn describe(&self) -> String {
         format!("skipped stream `{}` ({}): {}", self.stream, self.reason.as_str(), self.reason.describe())
     }
-}
-
-/// The `failed` list of a predictive's manifest: each failure sited at one
-/// stream, as `{"stream", "reason"}`. A failure of the free-forward tail or of
-/// a quantity names no stream and is in `report.json` only.
-pub fn failed_streams(failures: &[DeterministicFailure]) -> Vec<serde_json::Value> {
-    failures
-        .iter()
-        .filter_map(|f| {
-            f.site().stream().map(|s| serde_json::json!({ "stream": s, "reason": f.reason() }))
-        })
-        .collect()
 }
 
 /// Write `report.json` beside the predictive artifacts and return its path.

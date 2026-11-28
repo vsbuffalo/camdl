@@ -148,7 +148,7 @@ fn rows(path: &Path) -> Vec<HashMap<String, String>> {
 /// `(time, role)` of the rows of `stream` on `horizon`, in file order.
 fn roles(dir: &Path, stream: &str, horizon: &str) -> Vec<(f64, String)> {
     rows(&dir.join(format!("predictive/{stream}.tsv"))).into_iter()
-        .filter(|r| r["mode"] == horizon)
+        .filter(|r| r["condition"] == horizon)
         .map(|r| (r["time"].parse().unwrap(), r.get("role").cloned().unwrap_or_else(|| "<no role column>".into())))
         .collect()
 }
@@ -180,11 +180,11 @@ fn rows_past_the_training_prefix_are_held_out_and_the_manifest_names_both_sets()
     // needs its value, which a stored fit does not keep, so the band stops
     // at the training prefix.
     let trained_only = |rows: Vec<(f64, String)>| -> Vec<(f64, String)> { rows.into_iter().filter(|(_, r)| r == "trained").collect() };
-    assert_eq!(roles(&out, "weekly_cases", "one_step"), trained_only(split_at((1..=9).map(|w| 7 * w), 24)));
-    assert_eq!(roles(&out, "daily_cases", "one_step"), trained_only(split_at(1..=63, 24)));
+    assert_eq!(roles(&out, "weekly_cases", "filter"), trained_only(split_at((1..=9).map(|w| 7 * w), 24)));
+    assert_eq!(roles(&out, "daily_cases", "filter"), trained_only(split_at(1..=63, 24)));
     // The free-forward rows sit at the same data rows and take the same roles.
-    assert_eq!(roles(&out, "weekly_cases", "free_forward"), split_at((1..=9).map(|w| 7 * w), 24));
-    assert_eq!(roles(&out, "daily_cases", "free_forward"), split_at(1..=63, 24));
+    assert_eq!(roles(&out, "weekly_cases", "none"), split_at((1..=9).map(|w| 7 * w), 24));
+    assert_eq!(roles(&out, "daily_cases", "none"), split_at(1..=63, 24));
 
     // `role` sits with the other coordinates, after `treatment`.
     let h = header(&out, "weekly_cases");
@@ -192,10 +192,10 @@ fn rows_past_the_training_prefix_are_held_out_and_the_manifest_names_both_sets()
     assert_eq!(at("role"), at("treatment") + 1, "{h:?}");
 
     let m = read_json(&out.join("predictive.json"));
-    assert_eq!(m["schema"], "camdl.predictive/v7");
+    assert_eq!(m["schema"], "camdl.predictive/v9");
     for s in m["streams"].as_array().unwrap() {
         let coords: Vec<&str> = s["coordinates"].as_array().unwrap().iter().map(|c| c.as_str().unwrap()).collect();
-        assert_eq!(&coords[coords.len() - 4..], ["mode", "treatment", "role", "quantity"], "{s}");
+        assert_eq!(&coords[coords.len() - 4..], ["condition", "treatment", "role", "quantity"], "{s}");
     }
     // The parameter set: the partition the fit recorded.
     let p = &m["training_rows"];
@@ -205,7 +205,7 @@ fn rows_past_the_training_prefix_are_held_out_and_the_manifest_names_both_sets()
         .map(|s| (s["stream"].as_str().unwrap(), s["rows"].as_u64().unwrap())).collect();
     assert_eq!(trained, [("daily_cases", 24), ("weekly_cases", 3)]);
     // The state sets, one per section written.
-    let os = &m["conditioning_rows"]["one_step"];
+    let os = &m["conditioning_rows"]["filter"];
     assert_eq!(os["conditioning"], "filtered");
     let filtered: Vec<(&str, u64, u64)> = os["streams"].as_array().unwrap().iter()
         .map(|s| (s["stream"].as_str().unwrap(), s["rows"].as_u64().unwrap(), s["held_out_rows"].as_u64().unwrap()))
@@ -214,7 +214,7 @@ fn rows_past_the_training_prefix_are_held_out_and_the_manifest_names_both_sets()
     // stored with their values.
     assert_eq!(filtered, [("daily_cases", 24, 0), ("weekly_cases", 3, 0)]);
     assert!(os.get("through").is_none(), "the counts say what was filtered through: {os}");
-    assert_eq!(m["conditioning_rows"]["free_forward"], json!({"conditioning": "none", "streams": []}));
+    assert_eq!(m["conditioning_rows"]["none"], json!({"conditioning": "none", "streams": []}));
     // Written, as `null`, without a `[data.holdout]`: the key is not missing.
     assert_eq!(m.as_object().unwrap().get("holdout_files"), Some(&serde_json::Value::Null));
 
@@ -225,10 +225,10 @@ fn rows_past_the_training_prefix_are_held_out_and_the_manifest_names_both_sets()
     let (text, out) = predict(dir, &["--condition", "filter", "--stream", "weekly_cases"]);
     assert!(!text.contains("held-out rows"), "{text}");
     let m = read_json(&out.join("predictive.json"));
-    let filtered: Vec<&str> = m["conditioning_rows"]["one_step"]["streams"].as_array().unwrap().iter()
+    let filtered: Vec<&str> = m["conditioning_rows"]["filter"]["streams"].as_array().unwrap().iter()
         .map(|s| s["stream"].as_str().unwrap()).collect();
     assert_eq!(filtered, ["weekly_cases"]);
-    assert_eq!(roles(&out, "weekly_cases", "one_step"), trained_only(split_at((1..=9).map(|w| 7 * w), 24)));
+    assert_eq!(roles(&out, "weekly_cases", "filter"), trained_only(split_at((1..=9).map(|w| 7 * w), 24)));
 }
 
 /// The control, and the rows past the data. No holdout, data through day 42
@@ -244,18 +244,18 @@ fn without_a_holdout_every_data_row_trained_and_the_rows_past_the_data_are_futur
     fit(dir, "", "");
     let (text, out) = predict(dir, &[]);
 
-    assert_eq!(roles(&out, "weekly_cases", "one_step"), split_at((1..=6).map(|w| 7 * w), 42));
-    assert_eq!(roles(&out, "daily_cases", "one_step"), split_at(1..=42, 42));
+    assert_eq!(roles(&out, "weekly_cases", "filter"), split_at((1..=6).map(|w| 7 * w), 42));
+    assert_eq!(roles(&out, "daily_cases", "filter"), split_at(1..=42, 42));
     let tail = |times: Vec<u32>| -> Vec<(f64, String)> {
         times.into_iter().map(|t| (t as f64, if t <= 42 { "trained" } else { "future" }.to_string())).collect()
     };
-    assert_eq!(roles(&out, "weekly_cases", "free_forward"), tail((1..=9).map(|w| 7 * w).collect()));
-    assert_eq!(roles(&out, "daily_cases", "free_forward"), tail((1..=63).collect()));
+    assert_eq!(roles(&out, "weekly_cases", "none"), tail((1..=9).map(|w| 7 * w).collect()));
+    assert_eq!(roles(&out, "daily_cases", "none"), tail((1..=63).collect()));
 
     let m = read_json(&out.join("predictive.json"));
     assert_eq!(m["training_rows"]["rule"], json!({"kind": "all"}));
     assert_eq!(m["training_rows"]["extent"], json!({"t": 42.0}));
-    let held: Vec<u64> = m["conditioning_rows"]["one_step"]["streams"].as_array().unwrap().iter()
+    let held: Vec<u64> = m["conditioning_rows"]["filter"]["streams"].as_array().unwrap().iter()
         .map(|s| s["held_out_rows"].as_u64().unwrap()).collect();
     assert_eq!(held, [0, 0]);
     assert!(!text.contains("held-out rows"), "{text}");
@@ -276,17 +276,17 @@ fn a_holdout_file_is_not_read_and_the_manifest_says_so() {
     fit(dir, "", "\n[data.holdout]\nweekly_cases = \"weekly_hold.tsv\"\n");
     let (text, out) = predict(dir, &["--condition", "filter"]);
 
-    assert_eq!(roles(&out, "weekly_cases", "one_step"), split_at((1..=3).map(|w| 7 * w), 24));
-    assert_eq!(roles(&out, "daily_cases", "one_step"), split_at(1..=24, 24));
+    assert_eq!(roles(&out, "weekly_cases", "filter"), split_at((1..=3).map(|w| 7 * w), 24));
+    assert_eq!(roles(&out, "daily_cases", "filter"), split_at(1..=24, 24));
     let m = read_json(&out.join("predictive.json"));
     assert_eq!(m["training_rows"]["rule"], json!({"kind": "separate_files"}));
     let not_read = json!({"read": false, "sources": ["weekly_cases"]});
     assert_eq!(m["holdout_files"], not_read);
-    let os = &m["conditioning_rows"]["one_step"];
+    let os = &m["conditioning_rows"]["filter"];
     let filtered: Vec<(u64, u64)> = os["streams"].as_array().unwrap().iter()
         .map(|s| (s["rows"].as_u64().unwrap(), s["held_out_rows"].as_u64().unwrap())).collect();
     assert_eq!(filtered, [(24, 0), (3, 0)]);
-    assert!(m["conditioning_rows"].get("free_forward").is_none(), "no free-forward section was written");
+    assert!(m["conditioning_rows"].get("none").is_none(), "no free-forward section was written");
     assert!(!text.contains("include held-out rows"), "{text}");
 
     // Free-forward alone: the training rows, then the periods no data row was
@@ -295,11 +295,11 @@ fn a_holdout_file_is_not_read_and_the_manifest_says_so() {
     let past = |times: Vec<u32>| -> Vec<(f64, String)> {
         times.into_iter().map(|t| (t as f64, if t <= 24 { "trained" } else { "future" }.to_string())).collect()
     };
-    assert_eq!(roles(&out, "weekly_cases", "free_forward"), past((1..=9).map(|w| 7 * w).collect()));
-    assert_eq!(roles(&out, "daily_cases", "free_forward"), past((1..=63).collect()));
+    assert_eq!(roles(&out, "weekly_cases", "none"), past((1..=9).map(|w| 7 * w).collect()));
+    assert_eq!(roles(&out, "daily_cases", "none"), past((1..=63).collect()));
     let m = read_json(&out.join("predictive.json"));
     assert_eq!(m["holdout_files"], not_read, "a free-forward manifest says so too");
-    assert!(m["conditioning_rows"].get("one_step").is_none());
+    assert!(m["conditioning_rows"].get("filter").is_none());
 }
 
 /// Position, not label against the cutoff. The weekly stream is labelled by
@@ -337,7 +337,7 @@ fn a_row_whose_label_precedes_the_cutoff_and_whose_period_ends_after_it_is_held_
 
     let (t, h) = ("trained", "held_out");
     // Free-forward rows carry the label. The data rows are the first nine.
-    let ff = roles(&out, "weekly_cases", "free_forward");
+    let ff = roles(&out, "weekly_cases", "none");
     let expect_ff = [(0.0, t), (7.0, t), (14.0, t), (21.0, h), (28.0, h), (35.0, h), (42.0, h), (49.0, h), (56.0, h)]
         .map(|(time, role)| (time, role.to_string()));
     assert_eq!(&ff[..9], &expect_ff[..], "the week labelled 21 ends on day 28, after the cutoff");
@@ -345,7 +345,7 @@ fn a_row_whose_label_precedes_the_cutoff_and_whose_period_ends_after_it_is_held_
     // are timed 7, 14, 21; the week labelled 21, timed 28, is held out, and
     // the band stops before it (its value is not stored).
     let expect_os = [(7.0, t), (14.0, t), (21.0, t)].map(|(time, role)| (time, role.to_string()));
-    assert_eq!(roles(&out, "weekly_cases", "one_step"), expect_os);
+    assert_eq!(roles(&out, "weekly_cases", "filter"), expect_os);
 }
 
 /// A stored run whose training partition has been removed from its

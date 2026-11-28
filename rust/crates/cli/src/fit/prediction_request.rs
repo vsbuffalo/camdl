@@ -29,6 +29,17 @@ pub enum Conditioning {
     Filter,
 }
 
+impl Conditioning {
+    /// The value of the `condition` column of the files that predict the
+    /// data's rows.
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Conditioning::None => "none",
+            Conditioning::Filter => "filter",
+        }
+    }
+}
+
 /// The origin each prediction is issued from: the time leads are measured
 /// from.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -78,8 +89,8 @@ pub(crate) enum Engine {
 }
 
 impl Engine {
-    /// The name the prediction's files and the score's rows give the engine
-    /// (their `mode` column, and a score's `modes`).
+    /// The name a score's `score.json` gives the engine (the keys of its
+    /// `modes`), which `camdl compare` reads a score's rows by.
     pub(crate) const fn label(self) -> &'static str {
         match self {
             Engine::FreeForward => "free_forward",
@@ -212,6 +223,10 @@ impl PredictionRequest {
 
     pub(crate) fn conditioning(&self) -> Conditioning {
         self.conditioning
+    }
+
+    pub(crate) fn origins(&self) -> Origins {
+        self.origins
     }
 
     /// The engine that computes this request. Every admitted combination has

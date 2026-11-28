@@ -18,7 +18,7 @@ use std::collections::BTreeMap;
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use crate::fit::failures::{DeterministicFailure, Site, SkipReason, SkippedStream};
+use crate::fit::failures::{SkipReason, SkippedStream};
 use crate::fit::forecast_arms::{build_arms, ArmInputs, ArmLabel, Difference};
 use crate::fit::predict_streams::StreamSelection;
 use crate::fit::forecast_driver::{extend_run, fixed_origin_forecast, DriverConfig, Forecast, HeldOutValues};
@@ -54,7 +54,7 @@ impl DrawRef {
 }
 
 /// The `schema` tag of `forecast.json`.
-pub(crate) const FORECAST_SCHEMA: &str = "camdl.forecast/v7";
+pub(crate) const FORECAST_SCHEMA: &str = "camdl.forecast/v9";
 
 /// The file [`write_manifest`] writes in a forecast's directory.
 pub(crate) const FORECAST_MANIFEST: &str = "forecast.json";
@@ -280,12 +280,12 @@ pub(crate) struct ForecastJob<'a> {
 }
 
 /// What [`run_forecast`] computed: the directory and the files written, the
-/// streams that failed and were skipped, the options the forecast is keyed
-/// by, and, when outcomes were bound, the scored targets.
+/// streams that were skipped, the options the forecast is keyed by, and, when
+/// outcomes were bound, the scored targets. A forecast that fails anywhere
+/// is an error, so a computed one has no deterministic failure to record.
 pub(crate) struct ForecastRun {
     pub out_dir: PathBuf,
     pub written: Vec<PathBuf>,
-    pub failures: Vec<DeterministicFailure>,
     pub skipped: Vec<SkippedStream>,
     pub options: crate::fit::predict::PredictOptions,
     pub scored: crate::fit::scoring::Scored,
@@ -495,7 +495,23 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
             "internal error: stream '{}' was selected as eligible but its rows were not loaded",
             o.name));
     }
-    let plan = ForecastPlan::new(partition, reach, &plan_streams).map_err(|e| e.to_string())?;
+    // The boundaries of every stream the filter binds, `--stream` or not:
+    // the driver filters all of `streams`, so a target may begin before the
+    // origin only where one of their rows ends.
+    let boundaries = crate::fit::observation_boundaries::ObservationBoundaries::new(
+        model.simulation.t_start, streams.iter().flat_map(|s| &s.rows));
+    let plan = ForecastPlan::new(partition, &boundaries, reach, &plan_streams).map_err(|e| e.to_string())?;
+    let requested = |name: &str| match (selection.was_requested(name), design_files.contains_key(name)) {
+        (true, _) => Some(Requested::ByStream),
+        (false, true) => Some(Requested::ByDesign),
+        (false, false) => None,
+    };
+    let names: Vec<&str> = plan_streams.iter().map(|p| p.obs.name.as_str()).collect();
+    let left_out = streams_left_out(&plan, &names, requested)?;
+    for r in plan.refusals() {
+        out.say(format_args!("{} predict: stream `{}` is left out of the forecast: {r}",
+            crate::out::paint::warning_tag(), r.stream()));
+    }
     for s in &streams {
         if let Some(note) = trailing_unobserved_note(&s.name, &s.rows, plan.origin(), job.calendar) {
             out.say(format_args!("{note}"));
@@ -545,32 +561,10 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
     for line in covariates.describe() {
         out.say(format_args!("predict: {line}"));
     }
-    // An eligible stream the plan refused is a failure; one with no target
-    // within the reach is skipped, unless `--stream` asked for it.
-    let mut failures: Vec<DeterministicFailure> = selection.failures.clone();
-    failures.extend(plan.refusals().iter().map(|r| DeterministicFailure::EvaluationFailed {
-        at: Site::ForecastStream(r.stream().to_string()),
-        reason: r.to_string(),
-    }));
+    // Every stream that produces nothing was settled above
+    // (`streams_left_out`): skipped here, or the request was refused.
     let mut skipped: Vec<SkippedStream> = selection.skipped.clone();
-    for p in &plan_streams {
-        let name = &p.obs.name;
-        let produced = plan.sources().iter().any(|(s, _)| s == name);
-        let refused = plan.refusals().iter().any(|r| r.stream() == name);
-        if produced || refused {
-            continue;
-        }
-        if selection.was_requested(name) {
-            failures.push(DeterministicFailure::EvaluationFailed {
-                at: Site::ForecastStream(name.clone()),
-                reason: format!(
-                    "--stream asked for it, but {}; lengthen --horizon to reach its next period",
-                    SkipReason::NoTargetWithinHorizon.describe()),
-            });
-        } else {
-            skipped.push(SkippedStream { stream: name.clone(), reason: SkipReason::NoTargetWithinHorizon });
-        }
-    }
+    skipped.extend(left_out);
 
     // The fitted model, its run extended to the latest target (D49).
     let mut fitted = job.seeded.clone();
@@ -666,7 +660,7 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
 
     let mut written = write_tables(&forecasts, model, job.schema, &out_dir, &draw_refs)?;
     written.push(write_manifest(&forecasts, &job, ManifestInputs {
-        record: &record, skipped: &skipped, failures: &failures,
+        record: &record, skipped: &skipped,
         draw_refs: &draw_refs, design_files: &design_digests, out_dir: &out_dir, address_key: &address_key,
         options: &options, covariates: &covariates,
     })?);
@@ -678,13 +672,83 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
         fc.plan.sources().len(), fc.n_draws, fc.n_particles, forecasts.len()));
     let scored = match job.binding {
         Some(b) => {
-            let mut scored = scored_targets(&forecasts, &held_out_values, model);
+            let weights = crate::fit::predicted_from::WeightsAt::of(job.posterior.treatment());
+            let mut scored = scored_targets(&forecasts, &held_out_values, model, weights);
             scored.notes.extend(unmatched_outcomes(&plan, b));
             scored
         }
         None => crate::fit::scoring::Scored::default(),
     };
-    Ok(ForecastRun { out_dir, written, failures, skipped, options, scored })
+    Ok(ForecastRun { out_dir, written, skipped, options, scored })
+}
+
+/// How the user asked for a stream explicitly. A stream asked for that
+/// produces nothing refuses the request; one the default selection covers is
+/// left out and recorded.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Requested {
+    /// `--stream` named it, or its logical stream.
+    ByStream,
+    /// `--design` gave it a design file: a design is supplied only for a
+    /// stream the user wants forecast. `--design SOURCE=FILE` gives the file
+    /// to every block of the source, so each counts.
+    ByDesign,
+}
+
+/// What a forecast does with each of `streams` (the eligible streams the plan
+/// was built over) that has no target: the one rule for every stream that
+/// produces nothing, whether the plan refused it
+/// ([`StreamRefusal`](crate::fit::forecast_plan::StreamRefusal)) or none
+/// of its periods ends within the reach. A stream `requested` says the user
+/// asked for refuses the whole request, with the reason, before anything is
+/// computed; every such stream is named. Any other is returned as skipped,
+/// with [`SkipReason::ForecastRefused`] or
+/// [`SkipReason::NoTargetWithinHorizon`], for the caller to record in
+/// `report.json` (and to warn of, for a refusal). A plan with no target at all
+/// has already failed
+/// ([`PlanError::NoTargets`](crate::fit::forecast_plan::PlanError::NoTargets)),
+/// naming each refusal. Either way the plan drops only the stream's targets;
+/// its rows still condition the filter.
+fn streams_left_out(
+    plan: &ForecastPlan,
+    streams: &[&str],
+    requested: impl Fn(&str) -> Option<Requested>,
+) -> Result<Vec<SkippedStream>, String> {
+    let mut asked = Vec::new();
+    let mut skipped = Vec::new();
+    for &name in streams {
+        if plan.sources().iter().any(|(s, _)| s == name) {
+            continue;
+        }
+        let refusal = plan.refusals().iter().find(|r| r.stream() == name);
+        match (requested(name), refusal) {
+            (Some(by), _) => {
+                let why = match refusal {
+                    Some(r) => r.to_string(),
+                    None => format!("{}; lengthen --horizon to reach its next period",
+                        SkipReason::NoTargetWithinHorizon.describe()),
+                };
+                asked.push(match by {
+                    Requested::ByStream => format!("--stream asked for stream `{name}`, which cannot be forecast: {why}"),
+                    Requested::ByDesign => format!(
+                        "--design gave stream `{name}` a design, which asks for its forecast, and it \
+                         cannot be forecast: {why}"),
+                });
+            }
+            (None, Some(r)) => skipped.push(SkippedStream {
+                stream: name.to_string(),
+                reason: SkipReason::ForecastRefused { refusal: r.to_string() },
+            }),
+            (None, None) => skipped.push(SkippedStream {
+                stream: name.to_string(),
+                reason: SkipReason::NoTargetWithinHorizon,
+            }),
+        }
+    }
+    if !asked.is_empty() {
+        return Err(format!("{}\nNo forecast was written.", asked.join("\n")));
+    }
+    Ok(skipped)
 }
 
 /// One note per stream with outcome rows after the conditioning rows that
@@ -713,8 +777,13 @@ fn unmatched_outcomes(plan: &ForecastPlan, outcomes: &crate::fit::scoring::Outco
 /// every scored target of the forecast together: one sample is one particle's
 /// trajectory across every target (D54), so each joint sums its log densities
 /// over the targets before the samples are averaged.
-fn scored_targets(arms: &[ArmForecast], values: &HeldOutValues, model: &ir::Model) -> crate::fit::scoring::Scored {
-    use crate::fit::scoring::{CellKind, JointCell, JointKind, ScoredCell, Scored};
+fn scored_targets(
+    arms: &[ArmForecast],
+    values: &HeldOutValues,
+    model: &ir::Model,
+    weights: crate::fit::predicted_from::WeightsAt,
+) -> crate::fit::scoring::Scored {
+    use crate::fit::scoring::{CellKind, JointCell, JointKind, ScoredCell, Scored, TargetJoint};
     let mut scored = Scored::default();
     let fc0 = &arms[0].fc;
     for (k, t) in fc0.plan.targets().iter().enumerate() {
@@ -727,11 +796,11 @@ fn scored_targets(arms: &[ArmForecast], values: &HeldOutValues, model: &ir::Mode
                 t.stream, fmt_time(t.measures.end()))),
         }
     }
-    let origin = fc0.plan.origin();
     for arm in arms {
         let fc = &arm.fc;
+        let predicted_from = forecast_predicted_from(fc, weights);
         let n = fc.n_draws * fc.n_particles;
-        let joint = |ks: &[usize], start: f64, stop: f64, lead: Option<f64>| {
+        let joint = |ks: &[usize], start: f64, stop: f64, targets: TargetJoint| {
             let mut sum = vec![0.0_f64; n];
             for &k in ks {
                 if let Some(ll) = &fc.held_out_log_liks[k] {
@@ -741,12 +810,13 @@ fn scored_targets(arms: &[ArmForecast], values: &HeldOutValues, model: &ir::Mode
             JointCell {
                 scenario: arm.label.scenario.clone(),
                 sweep: arm.label.sweep.clone(),
-                kind: JointKind::Target { origin, lead },
+                kind: JointKind::Target { predicted_from: predicted_from.clone(), targets },
                 start,
                 stop,
                 role: crate::fit::predict::RowRole::Future,
                 streams: ks.iter().map(|&k| fc.plan.targets()[k].stream.clone()).collect(),
                 log_liks: sum,
+                weights: crate::fit::scoring::StateWeights::Equal,
             }
         };
         let mut by_end: Vec<(f64, Vec<usize>)> = Vec::new();
@@ -761,11 +831,12 @@ fn scored_targets(arms: &[ArmForecast], values: &HeldOutValues, model: &ir::Mode
                 stratum: stratum_of(o),
                 start: t.measures.start(),
                 stop: t.measures.end(),
-                kind: CellKind::Target { origin, periods_ahead: t.periods_ahead, lead: t.lead },
+                kind: CellKind::Target { predicted_from: predicted_from.clone(), periods_ahead: t.periods_ahead },
                 role: crate::fit::predict::RowRole::Future,
                 observed: y,
                 samples: fc.draws[k].clone(),
                 log_liks: ll.clone(),
+                weights: crate::fit::scoring::StateWeights::Equal,
             });
             match by_end.last_mut() {
                 Some((end, ks)) if (*end - t.measures.end()).abs() <= crate::fit::runner::TIME_TIE_EPS => ks.push(k),
@@ -775,16 +846,30 @@ fn scored_targets(arms: &[ArmForecast], values: &HeldOutValues, model: &ir::Mode
         for (end, ks) in &by_end {
             // The targets ending at one time share their lead; `periods_ahead`
             // counts within one stream and is left out of the joint.
-            let lead = fc.plan.targets()[ks[0]].lead;
             let start = ks.iter().map(|&k| fc.plan.targets()[k].measures.start()).fold(f64::INFINITY, f64::min);
-            scored.joints.push(joint(ks, start, *end, Some(lead)));
+            scored.joints.push(joint(ks, start, *end, TargetJoint::EndingTogether));
         }
         let all: Vec<usize> = by_end.iter().flat_map(|(_, ks)| ks.iter().copied()).collect();
         if let Some((last, _)) = by_end.last() {
-            scored.joints.push(joint(&all, origin, *last, None));
+            scored.joints.push(joint(&all, fc.plan.origin(), *last, TargetJoint::Every));
         }
     }
     scored
+}
+
+/// What every target of the forecast `fc` was predicted from: its origin,
+/// the training rows its filter ran through, and the end of the latest of
+/// them with a value. The forecast engine builds the record here alone.
+pub(crate) fn forecast_predicted_from(
+    fc: &Forecast,
+    weights: crate::fit::predicted_from::WeightsAt,
+) -> crate::fit::predicted_from::PredictedFrom {
+    crate::fit::predicted_from::PredictedFrom::new(
+        fc.plan.origin(),
+        fc.state.rows().to_vec(),
+        fc.state.conditioning_end(),
+        weights,
+    )
 }
 
 /// One arm's forecast.
@@ -995,7 +1080,6 @@ fn write_contrasts(
 struct ManifestInputs<'a> {
     record: &'a crate::run_meta::TrainingPartitionRecord,
     skipped: &'a [SkippedStream],
-    failures: &'a [DeterministicFailure],
     draw_refs: &'a [DrawRef],
     /// The `--design` files, by content digest.
     design_files: &'a [DesignFile],
@@ -1011,7 +1095,7 @@ struct ManifestInputs<'a> {
 /// `forecast.json`: what the forecast predicted and what conditioned it.
 fn write_manifest(arms: &[ArmForecast], job: &ForecastJob, m: ManifestInputs) -> Result<PathBuf, String> {
     let ManifestInputs {
-        record, skipped, failures, draw_refs, design_files, out_dir, address_key, options,
+        record, skipped, draw_refs, design_files, out_dir, address_key, options,
         covariates,
     } = m;
     let fc = &arms[0].fc;
@@ -1071,14 +1155,13 @@ fn write_manifest(arms: &[ArmForecast], job: &ForecastJob, m: ManifestInputs) ->
             .map(|(s, src)| serde_json::json!({ "stream": s, "source": src.describe() }))
             .collect::<Vec<_>>(),
         // D76: every stream this forecast covers is in exactly one of these (all
-        // the declared streams, or those --stream names), so a reader
-        // need not infer completeness from the exit status. `produced` holds
-        // the streams with targets, `skipped` the ones left out without
-        // failing the forecast (each with its reason), `failed` the ones that
-        // make its exit status 1.
+        // the declared streams, or those --stream names), so a reader need
+        // not infer completeness from the exit status. `produced` holds the
+        // streams with targets, `skipped` the ones left out (each with its
+        // reason). A stream asked for that produces nothing refuses the
+        // request, so no forecast lists it.
         "produced": fc.plan.sources().iter().map(|(s, _)| s.as_str()).collect::<Vec<_>>(),
         "skipped": skipped,
-        "failed": crate::fit::failures::failed_streams(failures),
         "n_draws": fc.n_draws,
         // The posterior draws run, in the order of `forecast-samples.tsv`:
         // each one's row of draws.tsv and its (chain, draw) key there.

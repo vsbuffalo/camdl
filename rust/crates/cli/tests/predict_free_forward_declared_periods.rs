@@ -82,7 +82,7 @@ fn predictive(dir: &Path, stream: &str) -> Vec<HashMap<String, String>> {
     let manifest = the_file(dir, "predictive.json");
     rows(&manifest.parent().unwrap().join("predictive").join(format!("{stream}.tsv")))
         .into_iter()
-        .filter(|r| r["mode"] == "free_forward")
+        .filter(|r| r["condition"] == "none")
         .collect()
 }
 
