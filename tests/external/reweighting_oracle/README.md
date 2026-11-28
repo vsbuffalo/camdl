@@ -88,6 +88,29 @@ made. `week` is the week number 1–12, w below.
 - `cases`: y_w. `log_score_updated`, `log_score_frozen`: log of `updated` and
   `frozen` at y_w.
 
+### The scanned data sets
+
+`data/scan_cases.tsv` holds the 192 scanned data sets (`seed`, `time`, `cases`;
+seed 33's rows are `data/cases.tsv`). The usable ones are those with at least 3
+cases in weeks 1–6 and at least 5 in weeks 7–12: 50 of the 192. For them, keyed
+by a `seed` column:
+
+- `ref/datasets_summary.tsv`: every seed, its training and conditioning case
+  counts, `usable`, and for a usable one the week-12 Kish fraction and the mean
+  of `kl_updated_frozen` over all origins and over origins 8–12.
+- `ref/datasets_informativeness.tsv`: the columns of `ref/informativeness.tsv`.
+- `ref/datasets_updated_predictive.tsv`: the columns of
+  `ref/updated_predictive.tsv`.
+
+### The measurement
+
+`gen/measure.py` measures the draw-weight estimators E0–E3 of the proposal
+against these answers and writes `measured/`; every file there opens with `#`
+lines defining its columns. The method and the results are in
+`docs/dev/notes/2026-11-28-reweighting-measurement.md`.
+`measured/filter_increments.tsv` holds the raw `camdl pfilter` log-likelihood
+increments per draw; the other files are computed from it and the oracle.
+
 ## Regenerating
 
 From the repository root:
@@ -95,9 +118,13 @@ From the repository root:
 ```bash
 make reweighting-oracle-data    # camdl simulate --seed 33 → data/cases.tsv
 make reweighting-oracle         # data/cases.tsv → ref/ (numpy, about 2 s)
+make reweighting-oracle-scan-data     # camdl simulate --seeds 1:192 → data/scan_cases.tsv
+make reweighting-oracle-datasets      # → ref/datasets_*.tsv (about 1 minute)
+make reweighting-measure-filter-runs  # camdl pfilter → measured/filter_increments.tsv (about 3 hours)
+make reweighting-measure              # → the rest of measured/ (about 1 minute)
 ```
 
-Both reproduce their files byte for byte. The data depend on camdl's random
+Each reproduces its files byte for byte. The data depend on camdl's random
 number stream; a change to it changes the data, and `ref/` must then be
 regenerated.
 
