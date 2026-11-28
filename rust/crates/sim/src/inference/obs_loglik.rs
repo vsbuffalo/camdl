@@ -1,33 +1,28 @@
 //! Observation log-likelihood functions.
 //!
 //! These evaluate log p(y | projected, θ) for a single observation.
-//! No external dependencies — lgamma implemented inline for stability.
 
 use std::f64::consts::PI;
 
-// `lgamma` / `digamma` / `log_gamma_density` / `normal_cdf` / `normal_quantile`
-// now live in the shared `numerics` crate (deduplicated with the standalone
-// `external-harness`, whose probit copy had drifted). Re-exported here so
-// existing `sim::inference::obs_loglik::*` / `sim::inference::*` call sites are
-// unchanged.
+// The special functions live in the `numerics` crate, which `external-harness`
+// also uses, so the two compute them with one implementation.
 pub use numerics::{digamma, lgamma, log_gamma_density, normal_cdf, normal_quantile};
 
 /// Log-density of one overdispersion gamma multiplier `g ~ Γ(shape = dt/σ²,
 /// scale = σ²/dt)`, the form recorded per overdispersed transition in a PGAS
 /// trajectory.
 ///
-/// THE single source of truth for both the PGAS value path
-/// (`pgas::complete_data_loglik`) and the gradient-path energy
-/// (`pgas_grad::complete_data_loglik_grad`'s returned `log_p`). Routing both
-/// through one function makes `complete_data_loglik_grad(θ).0 ==
-/// complete_data_loglik(θ).total` hold f64-exactly for the gamma term — the
-/// gh#197 fix, pinned by the spine oracle in `gradient_check_overdisp.rs`.
+/// Both the PGAS value path (`pgas::complete_data_loglik`, through
+/// `pgas::fold_gamma_multiplier_log_density_substep`) and the gradient-path
+/// energy (`pgas_grad::complete_data_loglik_grad`'s returned `log_p`) compute
+/// this term by calling this function. That makes `complete_data_loglik_grad(θ).0
+/// == complete_data_loglik(θ).total` hold f64-exactly for the gamma term, which
+/// `gradient_check_overdisp.rs` asserts bit for bit.
 ///
-/// `g.max(LOG_PROB_FLOOR)` floors ONLY the `ln(g)` term: a gamma draw is
+/// `g.max(LOG_PROB_FLOOR)` floors only the `ln(g)` term: a gamma draw is
 /// strictly positive in practice, and the floor guards `ln(0)` for a degenerate
-/// draw without the `-∞` cliff that [`log_gamma_density`] takes (a deliberate
-/// difference — this is the overdispersion-multiplier convention, drift site #4
-/// in the value/grad density proposal, resolved to the value side's floor).
+/// draw without the `-∞` cliff that [`log_gamma_density`] takes. The difference
+/// is deliberate: the floor is the convention for the overdispersion multiplier.
 pub(crate) fn gamma_multiplier_log_density(shape: f64, scale: f64, g: f64) -> f64 {
     (shape - 1.0) * g.max(crate::inference::types::LOG_PROB_FLOOR).ln()
         - g / scale
@@ -87,10 +82,10 @@ pub fn beta_binomial_logpmf_grad(k: f64, n: f64, alpha: f64, beta: f64) -> (f64,
 /// Returns `(0.0, 0.0)` for any scale outside `(0, ∞)` — the gradient of the
 /// constant `NEG_INFINITY` floor the value function returns there, as in the
 /// other helpers. The NaN arm is written out rather than folded into `<=`: a
-/// NaN comparison is false, so a bare `sigma <= 0.0` let a NaN scale through
-/// (gh#645). Pinned by `gh645_normal_logpdf_rejects_a_non_finite_scale`.
+/// NaN comparison is false, so a bare `sigma <= 0.0` would let a NaN scale
+/// through. Pinned by `gh645_normal_logpdf_rejects_a_non_finite_scale`.
 pub fn normal_logpdf_grad(y: f64, mu: f64, sigma: f64) -> (f64, f64) {
-    // gh#645 guarded the SCALE. A NaN location is the same defect.
+    // A NaN location is rejected for the same reason as a NaN scale.
     if y.is_nan() || mu.is_nan() { return (0.0, 0.0); }
     if sigma.is_nan() || sigma <= 0.0 { return (0.0, 0.0); }
     let d_mu = (y - mu) / (sigma * sigma);
@@ -101,37 +96,35 @@ pub fn normal_logpdf_grad(y: f64, mu: f64, sigma: f64) -> (f64, f64) {
 
 /// Gradient of `discretized_normal_logpmf_tol` w.r.t. (mean, variance).
 ///
-/// gh#76 cleanup: this helper now uses the *same* erfc-stable `prob`
-/// expression as `discretized_normal_logpmf_tol`. The two functions are
-/// numerically symmetric: a NUTS Hamiltonian sees the same potential and
-/// gradient regardless of which routine evaluates which term. The prior
-/// asymmetry (value used erfc-difference, gradient used Φ-difference) was
-/// a classical recipe for energy non-conservation and spurious divergences
-/// in the tails.
+/// This helper uses the same erfc-stable `prob` expression as
+/// `discretized_normal_logpmf_tol`, so a NUTS Hamiltonian sees the same
+/// potential and gradient regardless of which routine evaluates which term.
+/// Computing `P` differently in the two (an erfc difference for the value, a
+/// Φ difference for the gradient) makes them disagree in the tails, a
+/// classical recipe for energy non-conservation and spurious divergences.
 ///
-/// Symbolically: d/dθ log P = (1/P) · dP/dθ. The numerator `dP/dθ` stays
-/// in the φ-difference form (φ is well-conditioned across the real line,
-/// and the gradient is *correctly* small when both φ values are tiny —
-/// no rewrite needed). The denominator P uses the corrected erfc-stable
-/// branches from `discretized_normal_logpmf_tol`.
+/// Symbolically: d/dθ log P = (1/P) · dP/dθ. The numerator `dP/dθ` is in
+/// the φ-difference form (φ is well-conditioned across the real line,
+/// and the gradient is *correctly* small when both φ values are tiny).
+/// The denominator P uses the erfc-stable branches from
+/// `discretized_normal_logpmf_tol`.
 ///
 /// Tol-floor behaviour: when `prob` clamps to `tol`, `log(prob) = log(tol)`
 /// is a constant in θ, so the gradient is 0. This matches what a clean
-/// FD against the value function would compute, restoring symmetry in the
-/// regime where the value is at the floor.
+/// FD against the value function would compute, keeping the two symmetric in
+/// the regime where the value is at the floor.
 ///
 /// Domain: `variance` outside `(0, ∞)` returns `(0.0, 0.0)`, the gradient of
 /// the constant `NEG_INFINITY` that [`discretized_normal_logpmf_tol`] returns
-/// there. Without the guard `variance.sqrt().max(1e-10)` swallowed a NaN the
-/// same way the value path's floor did, and the `2·variance` denominator below
-/// then produced a NaN `d_var` for a NaN or zero variance — a NaN entering a
-/// NUTS momentum update while the value path reported a perfect fit (gh#645).
+/// there. Without the guard `variance.sqrt().max(1e-10)` would swallow a NaN,
+/// and the `2·variance` denominator below would produce a NaN `d_var` for a
+/// NaN or zero variance: a NaN entering a NUTS momentum update.
 pub fn discretized_normal_logpmf_grad(
     y: f64, mu: f64, variance: f64, tol: f64,
 ) -> (f64, f64) {
-    // Pairs with the value sibling. Without this the value floors to a finite
-    // number while the gradient returns NaN — the gh#197/gh#200 divergence
-    // class, straight into a NUTS momentum update.
+    // Matches the value sibling's NaN rejection. Without it a NaN `mu` would
+    // return a NaN gradient, and a NaN `y` would be read as 0 by
+    // `round().max(0.0)` and return a finite one, both beside a value of -inf.
     if y.is_nan() || mu.is_nan() { return (0.0, 0.0); }
     if !variance.is_finite() || variance <= 0.0 {
         return (0.0, 0.0);
@@ -144,7 +137,7 @@ pub fn discretized_normal_logpmf_grad(
     let npdf = |z: f64| (-0.5 * z * z).exp() / (2.0 * PI).sqrt();
 
     // erfc-stable prob — matches `discretized_normal_logpmf_tol` (q.v.
-    // for the derivation of the corrected branches).
+    // for the derivation of the branches).
     let prob_raw = if y <= 0.5 {
         normal_cdf(z_hi)
     } else if z_lo + z_hi >= 0.0 {
@@ -198,11 +191,11 @@ pub fn poisson_logpmf_grad(k: f64, lambda: f64) -> f64 {
 /// log p(y | mu, k) = lgamma(y+k) - lgamma(y+1) - lgamma(k)
 ///                   + k·log(k/(k+mu)) + y·log(mu/(k+mu))
 pub fn negbin_logpmf(y: f64, mu: f64, k: f64) -> f64 {
-    // gh#645's rule, applied to this family: a NaN argument is FALSE for
-    // every `<=` / `<` comparison below, so without this it walks past the
-    // domain guard into lgamma/ln and returns NaN. A NaN poisons every
-    // downstream sum; the -inf floor kills one particle. Checked FIRST
-    // because a zero has its own meaning in the guards that follow.
+    // A NaN argument is false for every `<=` / `<` comparison below, so
+    // without this it walks past the domain guard into lgamma/ln and returns
+    // NaN. A NaN poisons every downstream sum; the -inf floor kills one
+    // particle. Checked first because a zero has its own meaning in the
+    // guards that follow.
     if y.is_nan() || mu.is_nan() || k.is_nan() { return f64::NEG_INFINITY; }
     if mu <= 0.0 {
         return if y.round() == 0.0 { 0.0 } else { f64::NEG_INFINITY };
@@ -234,16 +227,16 @@ fn log_add_exp(la: f64, lb: f64) -> f64 {
 /// where `f_NB(·; mu, k)` is [`negbin_logpmf`]'s distribution. `pi = 0` recovers
 /// the plain NegBinomial exactly. A `pi` outside `[0, 1]` (see
 /// [`is_probability`]) is not a mixture weight: it is a domain violation and
-/// returns `NEG_INFINITY` (gh#925), rather than being clamped to a boundary
-/// the model did not ask for.
+/// returns `NEG_INFINITY`, rather than being clamped to a boundary the model
+/// did not ask for.
 pub fn zi_negbin_logpmf(y: f64, mu: f64, k: f64, pi: f64) -> f64 {
     // The mixture cannot inherit the base's rejection: at `y = 0` it computes
     // `log_add_exp(ln pi, ln(1-pi) + base)`, and a `-inf` base leaves the
     // finite `ln pi` — a plausible score for an invalid parameter. So the
-    // domain check belongs HERE as well as in the base, not only in it.
+    // domain check belongs here as well as in the base, not only in it.
     if y.is_nan() || mu.is_nan() || k.is_nan() { return f64::NEG_INFINITY; }
-    // gh#925: `pi = 1.3` was clamped to 1 and scored an observed zero at
-    // log-probability 0; `pi = -0.3` scored as the plain NegBinomial. A NaN
+    // Clamping would score `pi = 1.3` with an observed zero at
+    // log-probability 0, and `pi = -0.3` as the plain NegBinomial. A NaN
     // `pi` is not a probability either, so this is also its rejection.
     if !is_probability(pi) { return f64::NEG_INFINITY; }
     let base = negbin_logpmf(y, mu, k); // log f_NB(y)
@@ -313,13 +306,12 @@ pub fn zi_negbin_logpmf_grad(y: f64, mu: f64, k: f64, pi: f64) -> (f64, f64, f64
         return (0.0, 0.0, 0.0);
     }
     // A `pi` outside `[0, 1]`, NaN included, is where the value function
-    // scores -inf, and the gradient of that constant floor is zero (gh#645,
-    // as in `normal_logpdf_grad`; gh#925). Past this guard `pi` is a
-    // probability. Without it a NaN fails every comparison below and sends a
-    // NaN d/d(pi) into the accumulator, and an out-of-range `pi` was clamped
-    // and differentiated at the boundary — `d/d(pi) = (1 - f0)` at `pi = 1.3`
-    // with an observed zero, a nonzero push at a point that is not a
-    // distribution.
+    // scores -inf, and the gradient of that constant floor is zero, as in
+    // `normal_logpdf_grad`. Past this guard `pi` is a probability. Without it
+    // a NaN fails every comparison below and sends a NaN d/d(pi) into the
+    // accumulator, and clamping an out-of-range `pi` and differentiating at
+    // the boundary would give `d/d(pi) = (1 - f0)` at `pi = 1.3` with an
+    // observed zero, a nonzero push at a point that is not a distribution.
     if !is_probability(pi) {
         return (0.0, 0.0, 0.0);
     }
@@ -363,16 +355,21 @@ pub fn zi_negbin_logpmf_grad(y: f64, mu: f64, k: f64, pi: f64) -> (f64, f64, f64
 /// A scale outside `(0, ∞)` is a domain violation and returns `NEG_INFINITY`,
 /// as every other domain violation in this module does. The NaN arm is written
 /// out rather than folded into `<=`: a NaN comparison is false, so a bare
-/// `sigma <= 0.0` let NaN fall through to the arithmetic and returned a NaN
-/// log-density — not a score at all, and one that compares false against every
-/// threshold downstream instead of being rejected (gh#645). Pinned by
+/// `sigma <= 0.0` would let NaN fall through to the arithmetic and return a
+/// NaN log-density — not a score at all, and one that compares false against
+/// every threshold downstream instead of being rejected. Pinned by
 /// `gh645_normal_logpdf_rejects_a_non_finite_scale`.
 pub fn normal_logpdf(y: f64, mu: f64, sigma: f64) -> f64 {
-    // gh#645 guarded the SCALE. A NaN location is the same defect.
+    // A NaN location is rejected for the same reason as a NaN scale.
     if y.is_nan() || mu.is_nan() { return f64::NEG_INFINITY; }
     if sigma.is_nan() || sigma <= 0.0 { return f64::NEG_INFINITY; }
     -0.5 * ((y - mu) / sigma).powi(2) - sigma.ln() - 0.5 * (2.0 * PI).ln()
 }
+
+/// Default likelihood tolerance — matches pomp's `tol` parameter. The
+/// observation model (`obs_model.rs`) passes this value at every call, and no
+/// option changes it.
+pub const DEFAULT_TOL: f64 = 1e-18;
 
 /// Discretized Normal log-PMF (He et al. 2010 observation model).
 ///
@@ -388,10 +385,6 @@ pub fn normal_logpdf(y: f64, mu: f64, sigma: f64) -> f64 {
 /// and ψ is the overdispersion coefficient. This gives tight observations
 /// during inter-epidemic troughs (binomial sampling dominates) and loose
 /// observations during peaks (correlated reporting noise dominates).
-/// Default likelihood tolerance — matches pomp's `tol` parameter.
-/// Exposed as `--tol` on the CLI for models where a different floor is needed.
-pub const DEFAULT_TOL: f64 = 1e-18;
-
 pub fn discretized_normal_logpmf(y: f64, mean: f64, variance: f64) -> f64 {
     discretized_normal_logpmf_tol(y, mean, variance, DEFAULT_TOL)
 }
@@ -415,20 +408,20 @@ pub fn discretized_normal_logpmf(y: f64, mean: f64, variance: f64) -> f64 {
 /// treats an out-of-domain parameter (`negbin_logpmf` on `k ≤ 0`,
 /// `beta_binomial_logpmf` on `α ≤ 0`, `beta_logpdf` outside `(0,1)`).
 ///
-/// gh#645: this guard replaces a `variance.max(1e-30)` floor that mapped
-/// every invalid variance *into* the domain. `f64::max` returns the
-/// non-NaN operand, so a NaN variance became `sd = 1e-15`, as did zero
-/// and negative ones — a point mass at the mean, scoring log-prob
-/// **exactly 0.0** whenever `|y − mean| < 0.5`. 0.0 is the supremum of a
-/// log-PMF, so the invalid region beat every valid variance and the
-/// likelihood surface rewarded driving the scale out of its domain. Both
-/// shipped heteroscedastic forms reach it: the He et al. variance
+/// Flooring the variance instead (`variance.max(1e-30)`) would map every
+/// invalid variance *into* the domain. `f64::max` returns the non-NaN
+/// operand, so a NaN variance would become `sd = 1e-15`, as would zero and
+/// negative ones — a point mass at the mean, scoring log-prob **exactly
+/// 0.0** whenever `|y − mean| < 0.5`. 0.0 is the supremum of a log-PMF, so
+/// the invalid region would beat every valid variance and the likelihood
+/// surface would reward driving the scale out of its domain. Both shipped
+/// heteroscedastic forms reach an invalid variance: the He et al. variance
 /// documented above is NaN for `rho > 1` (√negative), and an
 /// `sd = sigma_rel · projected` form (`ocaml/golden/surveillance_
 /// likelihoods.camdl`) is exactly zero at zero projected incidence.
 pub fn discretized_normal_logpmf_tol(y: f64, mean: f64, variance: f64, tol: f64) -> f64 {
-    // A NaN mean is LAUNDERED by the `p.max(tol)` floor below — `f64::max`
-    // returns the non-NaN operand, so an invalid mean scores a finite
+    // The `p.max(tol)` floor below would launder a NaN mean — `f64::max`
+    // returns the non-NaN operand, so an invalid mean would score a finite
     // `ln(tol)` rather than rejecting. That is worse than a NaN: it is a
     // plausible number. Reject here, before the floor can see it.
     if y.is_nan() || mean.is_nan() { return f64::NEG_INFINITY; }
@@ -436,13 +429,13 @@ pub fn discretized_normal_logpmf_tol(y: f64, mean: f64, variance: f64, tol: f64)
         return f64::NEG_INFINITY;
     }
     // Past the guard `variance` is finite and positive, so this floor only
-    // ever clamps a *valid* sub-1e-30 variance — it can no longer swallow a
-    // NaN, and the sd it produces is positive by construction.
+    // clamps a *valid* sub-1e-30 variance; it cannot swallow a NaN, and the
+    // sd it produces is positive by construction.
     let sd = variance.max(1e-30).sqrt();
     let y = y.round().max(0.0);
 
-    // gh#audit-H2 + gh#76 cleanup. erfc-based interval that subtracts
-    // two *small* values rather than two *near-1* values:
+    // An erfc-based interval that subtracts two *small* values rather than
+    // two *near-1* values:
     //
     //   For z ≥ 0:  Φ(z) = 1 − 0.5·erfc(z/√2),  Q(z) := 0.5·erfc(z/√2) is small.
     //   For z ≤ 0:  Φ(z) = 0.5·erfc(−z/√2),    P(z) := 0.5·erfc(−z/√2) is small.
@@ -454,15 +447,10 @@ pub fn discretized_normal_logpmf_tol(y: f64, mean: f64, variance: f64, tol: f64)
     //     = 0.5·(erfc(−z_hi/√2) − erfc(−z_lo/√2))
     //
     // Both forms feed erfc with *positive* arguments — erfc(large positive)
-    // is tiny, no cancellation against 2.0. Verified against an mpmath-
-    // precise reference: at z_lo=9.5, z_hi=10 the prior form returned 0
-    // (cancellation against 2.0); this form returns 1.04e-21 (correct).
-    //
-    // The prior audit-H2 (b981d60^) branches had the formulas swapped —
-    // both branches called erfc with negative args, which gives erfc ≈
-    // 2 − tiny → cancellation when subtracted, defeating the audit-H2
-    // intent. See docs/dev/notes/2026-05-25-pgas-obs-grad-derivation.md
-    // for the diagnostic that surfaced this during the gh#76 cleanup.
+    // is tiny, no cancellation against 2.0. Calling erfc with negative
+    // arguments instead gives erfc ≈ 2 − tiny, which cancels when
+    // subtracted: at z_lo = 9.5, z_hi = 10 that form returns 0, where this
+    // one returns 1.04e-21, the value an mpmath-precise reference gives.
     let prob = if y > 0.0 {
         let z_lo = (y - 0.5 - mean) / sd;
         let z_hi = (y + 0.5 - mean) / sd;
@@ -493,14 +481,15 @@ pub fn discretized_normal_logpmf_tol(y: f64, mean: f64, variance: f64, tol: f64)
 /// log p(k | n, p) = lgamma(n+1) - lgamma(k+1) - lgamma(n-k+1)
 ///                  + k·log(p) + (n-k)·log(1-p)
 ///
-/// Used by PGAS for transition density evaluation.
+/// Used by PGAS for transition density evaluation, by the Binomial
+/// observation family and by the Binomial initial-state law.
 pub fn binom_logpmf(k: u64, n: u64, p: f64) -> f64 {
     // See `beta_binomial_logpmf`: zero trials, one possible outcome, exactly 0.
     if n == 0 { return if k == 0 { 0.0 } else { f64::NEG_INFINITY }; }
-    // gh#645's rule: a NaN `p` is FALSE for the `<=` / `>=` comparisons
-    // below, so without this it walks past them into ln and returns NaN.
-    // Checked FIRST because `p == 0.0` and `p == 1.0` have their own
-    // meanings in the guards that follow. (`k > n` is u64 and unaffected.)
+    // A NaN `p` is false for the `<=` / `>=` comparisons below, so without
+    // this it walks past them into ln and returns NaN. Checked first because
+    // `p == 0.0` and `p == 1.0` have their own meanings in the guards that
+    // follow. (`k > n` is u64 and unaffected.)
     if p.is_nan() { return f64::NEG_INFINITY; }
     if k > n { return f64::NEG_INFINITY; }
     // Both endpoints are in-domain for a probability, so each returns its
@@ -517,13 +506,12 @@ pub fn binom_logpmf(k: u64, n: u64, p: f64) -> f64 {
 
 /// True iff `p` is a probability: in the closed interval `[0, 1]`, both
 /// endpoints included (Stan's `check_bounded(..., 0.0, 1.0)` is inclusive
-/// too). NaN is not. No tolerance: a `p` one ulp above 1 is out of the domain
-/// (gh#925).
+/// too). NaN is not. No tolerance: a `p` one ulp above 1 is out of the domain.
 ///
-/// The one domain test for a probability argument of an observation family —
-/// the value function, the `-inf` classifier and the sampler of the Bernoulli
-/// and zero-inflated NegBinomial families all ask it, so they cannot disagree
-/// about which `p` is impossible.
+/// The one domain test for a probability argument of an observation family:
+/// the value function, the `-inf` classifier and the sampler of the Bernoulli,
+/// zero-inflated NegBinomial and Binomial families all ask it, so they cannot
+/// disagree about which `p` is impossible.
 pub(crate) fn is_probability(p: f64) -> bool {
     (0.0..=1.0).contains(&p)
 }
@@ -544,12 +532,12 @@ pub(crate) fn is_trial_count(n: f64) -> bool {
 /// counts as a success.
 ///
 /// A `p` outside `[0, 1]` (see [`is_probability`]) is a domain violation and
-/// returns `NEG_INFINITY`, as every other domain violation in this module does
-/// (gh#925). It almost always means a mis-specified projection — a rate where
-/// a probability was meant, a missing `/ N` — and clamping it into `[0, 1]`
+/// returns `NEG_INFINITY`, as every other domain violation in this module does.
+/// It almost always means a mis-specified projection — a rate where a
+/// probability was meant, a missing `/ N` — and clamping it into `[0, 1]`
 /// would score `p = 1.3` exactly as `p = 1` and fit on. Rejecting it also
 /// rules out the positive log-probability an unguarded `ln(p)` would give an
-/// out-of-range `p` (`docs/dev/reviews/2026-04-30-correctness.md` C1).
+/// out-of-range `p`.
 ///
 /// Deliberately not `binom_logpmf(y, 1, p)`: inside the domain this family
 /// *floors* the probability at
@@ -557,11 +545,10 @@ pub(crate) fn is_trial_count(n: f64) -> bool {
 /// impossible corner of an in-domain `p` (`p = 0` with `y = 1`) scores a large
 /// finite penalty rather than `-inf`.
 pub fn bernoulli_logpmf(y: f64, p: f64) -> f64 {
-    // gh#874, gh#645's rule applied to this family: `f64::max` returns the
-    // non-NaN operand, so the floor below would launder a NaN into a finite
-    // `ln(1e-300) ≈ −690.8`. `is_probability` is false for a NaN `p`; a NaN
-    // `y` is checked here. Both before the floor, as the other families check
-    // before theirs.
+    // `f64::max` returns the non-NaN operand, so the floor below would
+    // launder a NaN into a finite `ln(LOG_PROB_FLOOR) ≈ −690.8`.
+    // `is_probability` is false for a NaN `p`; a NaN `y` is checked here.
+    // Both before the floor, as the other families check before theirs.
     if y.is_nan() || !is_probability(p) { return f64::NEG_INFINITY; }
     let floor = crate::inference::types::LOG_PROB_FLOOR;
     if y > 0.5 { p.max(floor).ln() } else { (1.0 - p).max(floor).ln() }
@@ -577,32 +564,27 @@ pub fn bernoulli_logpmf(y: f64, p: f64) -> f64 {
 /// Models overdispersed count observations when the per-trial
 /// success probability itself varies (e.g., household- or
 /// cluster-level variation in reporting probability).
-///
-/// IC1 in the 2026-04-19 inference review: previously this was
-/// a `log::warn!` + `-inf` stub that made every BetaBinomial
-/// observation corrupt the fit.
 pub fn beta_binomial_logpmf(k: u64, n: u64, alpha: f64, beta: f64) -> f64 {
     // Zero trials: exactly one possible outcome, so the pmf is exactly 1 and
-    // this is exactly 0 for EVERY parameter value -- `C(0,0) = 1` and the beta
+    // this is exactly 0 for every parameter value -- `C(0,0) = 1` and the beta
     // ratio `B(a,b)/B(a,b) = 1` cancel. Surveillance data carries `n = 0`
     // whenever no one was examined that day, which is routine, not malformed.
     //
-    // FIRST, before the shape parameters are read, for two reasons. The general
-    // formula below reaches 0 only to lgamma round-off (8.9e-16), where a hole
+    // First, before the shape parameters are read, for two reasons. The general
+    // formula below reaches 0 only to lgamma round-off, where a hole
     // contributes a literal 0.0 -- and a zero-effort row and a missing row must
     // be bit-identical, since they differ only in what they claim about the
     // world, not in what they contribute. And a model whose mean is written
-    // `k * projected / denom` has NaN shapes exactly here, which gh#810 now
-    // (correctly) scores -inf; reading them at all would turn a certain outcome
+    // `k * projected / denom` has NaN shapes exactly here, which the NaN guard
+    // below scores -inf; reading them at all would turn a certain outcome
     // into an impossible one. Stan agrees: `check_nonnegative` admits N = 0 and
     // `beta_binomial_lpmf(0 | N=0, ..)` measures 0 across the parameter range.
     if n == 0 { return if k == 0 { 0.0 } else { f64::NEG_INFINITY }; }
-    // gh#645's rule, applied to this family: a NaN argument is FALSE for
-    // every `<=` / `<` comparison below, so without this it walks past the
-    // domain guard into lgamma/ln and returns NaN. A NaN poisons every
-    // downstream sum; the -inf floor kills one particle. (No zero branch
-    // here, unlike negbin/poisson/binomial — a zero shape is out of domain,
-    // not a boundary value; see the guard below.)
+    // A NaN argument is false for every `<=` / `<` comparison below, so
+    // without this it walks past the domain guard into lgamma/ln and returns
+    // NaN. A NaN poisons every downstream sum; the -inf floor kills one
+    // particle. (No zero branch here, unlike negbin/poisson/binomial — a zero
+    // shape is out of domain, not a boundary value; see the guard below.)
     if alpha.is_nan() || beta.is_nan() { return f64::NEG_INFINITY; }
     if k > n { return f64::NEG_INFINITY; }
     // Why this refuses where `n == 0` above returns a value, which reads as an
@@ -625,10 +607,10 @@ pub fn beta_binomial_logpmf(k: u64, n: u64, alpha: f64, beta: f64) -> f64 {
     // `beta_ref` call exclude zero and raise a domain error. Its sibling
     // `binomial_lpmf.hpp` uses `check_bounded(..., theta_ref, 0.0, 1.0)`, which
     // is inclusive -- so `p == 1` is in-domain there, which is why
-    // `binom_logpmf` below returns the limit at that boundary and this function
+    // `binom_logpmf` above returns the limit at that boundary and this function
     // does not at its own. The `n == 0` branch above matches Stan on the first
-    // of these (gh#812, which measured it against CmdStan 2.39.0 rather than
-    // reading the source); this guard matches Stan on the second.
+    // of these (measured against CmdStan 2.39.0); this guard matches Stan on
+    // the second.
     //
     // We return -inf where Stan raises. In a particle filter that is the
     // gentler form: it kills one particle and lets resampling continue, where
@@ -651,11 +633,10 @@ pub fn beta_binomial_logpmf(k: u64, n: u64, alpha: f64, beta: f64) -> f64 {
 /// (not a `k`-of-`n` count — that is [`beta_binomial_logpmf`]). Returns
 /// `NEG_INFINITY` outside the open unit interval or for a non-positive shape.
 pub fn beta_logpdf(x: f64, mean: f64, concentration: f64) -> f64 {
-    // gh#645's rule, applied to this family: a NaN argument is FALSE for
-    // every `<=` / `<` comparison below, so without this it walks past the
-    // domain guard into lgamma/ln and returns NaN. A NaN poisons every
-    // downstream sum; the -inf floor kills one particle. (No zero branch
-    // here — a zero shape is simply -inf.)
+    // A NaN argument is false for every `<=` / `<` comparison below, so
+    // without this it walks past the domain guard into lgamma/ln and returns
+    // NaN. A NaN poisons every downstream sum; the -inf floor kills one
+    // particle. (No zero branch here — a zero shape is simply -inf.)
     if mean.is_nan() || concentration.is_nan() { return f64::NEG_INFINITY; }
     if !(x > 0.0 && x < 1.0) {
         return f64::NEG_INFINITY;
@@ -713,11 +694,11 @@ pub fn beta_logpdf_grad(x: f64, mean: f64, concentration: f64) -> (f64, f64) {
 ///
 /// log p(y | lambda) = y·log(lambda) - lambda - lgamma(y+1)
 pub fn poisson_logpmf(y: f64, lambda: f64) -> f64 {
-    // gh#645's rule, applied to this family: a NaN argument is FALSE for
-    // every `<=` / `<` comparison below, so without this it walks past the
-    // domain guard into lgamma/ln and returns NaN. A NaN poisons every
-    // downstream sum; the -inf floor kills one particle. Checked FIRST
-    // because a zero has its own meaning in the guards that follow.
+    // A NaN argument is false for every `<=` / `<` comparison below, so
+    // without this it walks past the domain guard into lgamma/ln and returns
+    // NaN. A NaN poisons every downstream sum; the -inf floor kills one
+    // particle. Checked first because a zero has its own meaning in the
+    // guards that follow.
     if y.is_nan() || lambda.is_nan() { return f64::NEG_INFINITY; }
     if lambda <= 0.0 {
         return if y.round() == 0.0 { 0.0 } else { f64::NEG_INFINITY };
@@ -840,8 +821,7 @@ mod tests {
 
     #[test]
     fn test_negbin_mu_zero_k_zero_y_zero() {
-        // In4 in 2026-04-19 inference review: NegBin(μ=0, k=0) is
-        // ill-defined (Gamma(0,·) is degenerate), but for y=0 the
+        // NegBin(μ=0, k=0) is ill-defined (Gamma(0,·) is degenerate), but for y=0 the
         // μ==0 branch short-circuits to 0. Document the contract so
         // callers know "no cases expected, none observed" is a
         // degeneracy-safe log-prob of 0 regardless of k.
@@ -887,7 +867,7 @@ mod tests {
 
     #[test]
     fn test_beta_binomial_known_values() {
-        // IC1 regression: BetaBinomial(k=5 | n=10, α=2, β=3).
+        // BetaBinomial(k=5 | n=10, α=2, β=3).
         //   log C(10,5) = log 252 ≈ 5.5294
         //   log B(7, 8) = lgamma(7)+lgamma(8)-lgamma(15) ≈ -10.087
         //   log B(2, 3) = lgamma(2)+lgamma(3)-lgamma(5)   ≈ -2.485
@@ -1159,12 +1139,10 @@ mod tests {
             "d_var: {} vs fd {}", d_var, fd_var);
     }
 
-    /// gh#76 cleanup: tail FD points exercise the regime where the prior
-    /// Φ-difference denominator collapsed to numerical noise (audit-H2 on
-    /// the value side; ported here on the gradient side). After the port,
-    /// the value and the gradient share the same erfc-stable `prob`, so
-    /// FD-vs-analytic must agree at the same 1e-4 bar that the near-mode
-    /// test holds at.
+    /// gh#76: tail FD points exercise the regime where a Φ-difference
+    /// denominator collapses to numerical noise. The value and the gradient
+    /// share the same erfc-stable `prob`, so FD-vs-analytic must agree to
+    /// 1e-4 relative in the tails.
     ///
     /// μ = 50, σ² = 4 (σ = 2). Tail points at 3σ, 5σ, 8σ on the upper
     /// side; the lower-tail mirror is exercised by `_lower_tail` below.

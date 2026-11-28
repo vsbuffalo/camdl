@@ -1,7 +1,11 @@
-//! Compile observation model likelihoods from the IR into dmeasure closures.
+//! Evaluates a model's observation likelihoods from the IR: the log-density
+//! (dmeasure), its gradients with respect to the estimated parameters and to
+//! the projected value, a sampler (rmeasure), the mean, and the explanation of
+//! a `−∞` term.
 //!
-//! Evaluates the Expr fields in the IR's Likelihood using the expression
-//! evaluator with `projected` set to the projected observation value.
+//! Each likelihood argument is an IR expression, resolved once against the
+//! compiled model and evaluated with `projected` set to the projected
+//! observation value.
 
 use std::sync::Arc;
 use crate::compiled_model::CompiledModel;
@@ -26,16 +30,15 @@ use rand_distr::{Gamma, Normal};
 
 /// Resolve a Likelihood using the compiled model's index maps.
 ///
-/// IM3 in 2026-04-19 inference review: previously used `.expect`,
-/// which panicked the whole process on construction-time resolve
-/// failures (unknown parameter / compartment / table name inside a
-/// likelihood expression). Now returns the underlying `SimError` so
-/// the CLI can surface a proper diagnostic.
+/// A resolve failure (an unknown parameter, compartment or table name inside
+/// a likelihood expression) returns the underlying `SimError`, so the CLI can
+/// report it as a diagnostic.
 ///
-/// gh#681: refuses an argument that reads a real (ODE) compartment. Every
-/// value-path evaluator (`MultiStreamObsModel`, `compile_obs_sample_pf`,
-/// `compile_obs_mean_pf`) passes a real state that is never written, so the
-/// compartment would read as zero. `obs_name` names the stream in the error.
+/// Refuses an argument that reads a real (ODE) compartment. Every value-path
+/// evaluator (`MultiStreamObsModel`, `compile_obs_sample_pf`,
+/// `compile_obs_mean_pf`, `compile_obs_loglik_pf`) passes a real state that is
+/// never written, so the compartment would read as zero. `obs_name` names the
+/// stream in the error.
 pub(crate) fn resolve_likelihood_from_model(
     likelihood: &ir::observation::Likelihood,
     compiled: &CompiledModel,
@@ -83,7 +86,7 @@ fn resolve_likelihood_unchecked(
 }
 
 /// The variance a Normal likelihood's `sd` argument implies: `sd²` for a
-/// positive sd, NaN otherwise (gh#651). Squaring a negative sd would make the
+/// positive sd, NaN otherwise. Squaring a negative sd would make the
 /// likelihood even in sd — `sd = -3` scoring as `sd = 3`, a mirror mode at the
 /// negative reflection — so a non-positive sd is out of the domain instead,
 /// and the NaN routes it to the discretized-Normal domain guard (`-inf`, and
@@ -107,7 +110,7 @@ pub(crate) fn eval_likelihood_resolved(
     observed: f64,
     // Per-observation auxiliary data (e.g. a binomial denominator `n = tested`),
     // keyed by declared column name. `Expr::ObsColumnRef` reads from this. Empty
-    // when the likelihood references no aux column. (§3.)
+    // when the likelihood references no aux column.
     aux: &[(String, f64)],
     params: &[f64],
     compiled: &CompiledModel,
@@ -126,8 +129,7 @@ pub(crate) fn eval_likelihood_resolved(
             negbin_logpmf(observed, m, k)
         }
         ResolvedLikelihood::Normal { mean, sd, .. } => {
-            // IC2 in the 2026-04-19 inference review: `Normal` is
-            // pomp/He-et-al.'s discretized-Normal *count* likelihood.
+            // `Normal` is pomp/He-et-al.'s discretized-Normal *count* likelihood.
             // A clearly-fractional observation probably means the user
             // intended a continuous Normal PDF; say so once so the
             // silent-coercion failure mode is visible. The flag keeps the
@@ -149,7 +151,7 @@ pub(crate) fn eval_likelihood_resolved(
             poisson_logpmf(observed, r)
         }
         ResolvedLikelihood::Binomial { n, p, .. } => {
-            // gh#877: `NaN.round()` is NaN, `NaN.max(0.0)` is `0.0` (`f64::max`
+            // `NaN.round()` is NaN, `NaN.max(0.0)` is `0.0` (`f64::max`
             // returns the non-NaN operand) and `0.0 as u64` is `0`, so without
             // this a NaN observation is scored as an observed zero — a
             // perfectly ordinary density for a datum that is not there. A hole
@@ -166,27 +168,26 @@ pub(crate) fn eval_likelihood_resolved(
             if !is_trial_count(n_val) { return f64::NEG_INFINITY; }
             let k = observed.round().max(0.0) as u64;
             let n_int = n_val.round().max(0.0) as u64;
-            // gh#925 sibling: `binom_logpmf` scores `p >= 1` as `p = 1` and
-            // `p <= 0` as `p = 0`, so `p = 1.3` with `k = n` scored 0. For the
+            // `binom_logpmf` scores `p >= 1` as `p = 1` and `p <= 0` as
+            // `p = 0`, so `p = 1.3` with `k = n` would score 0. For the
             // observation family an out-of-range `p` is out of the domain.
             // Checked here rather than in `binom_logpmf`, which the initial-
             // condition Binomial law also calls: refusing there is a separate
-            // decision (gh#934). After the zero-trials row, which scores
-            // exactly 0 whatever `p` is (gh#812) — `binom_logpmf` orders its
-            // own NaN check the same way, and a NaN `p` gets `-inf` from both.
+            // decision. After the zero-trials row, which scores exactly 0
+            // whatever `p` is — `binom_logpmf` orders its own NaN check the
+            // same way, and a NaN `p` gets `-inf` from both.
             if n_int != 0 && !is_probability(p_val) {
                 return f64::NEG_INFINITY;
             }
             crate::inference::obs_loglik::binom_logpmf(k, n_int, p_val)
         }
         ResolvedLikelihood::BetaBinomial { n, alpha, beta, .. } => {
-            // gh#893, the Binomial guard above for the same reason: a NaN
-            // rounds to `0.0` and casts to `k = 0`, so a datum that is not
-            // there scores as an observed zero. Its gradient helper
-            // (`beta_binomial_logpmf_grad`) already returns the zero gradient
-            // of `-inf` for a NaN `k`, so before this the value and the
-            // gradient disagreed about the same observation — the gh#874
-            // shape.
+            // The Binomial guard above, for the same reason: a NaN rounds to
+            // `0.0` and casts to `k = 0`, so a datum that is not there would
+            // score as an observed zero. The gradient helper
+            // (`beta_binomial_logpmf_grad`) returns the zero gradient of
+            // `-inf` for a NaN `k`, so this guard also keeps the value and the
+            // gradient in agreement about the same observation.
             if observed.is_nan() { return f64::NEG_INFINITY; }
             let n_val = eval_resolved(n, &ctx(projected));
             let alpha_val = eval_resolved(alpha, &ctx(projected));
@@ -215,8 +216,8 @@ pub(crate) fn eval_likelihood_resolved(
     }
 }
 
-/// Say WHICH `−∞` guard [`eval_likelihood_resolved`] took, for one particle at
-/// one stream.
+/// Says which `−∞` guard [`eval_likelihood_resolved`] took, for one particle
+/// at one stream.
 ///
 /// Call only when that function has already returned `−∞`: this is the
 /// explanation, not the decision. The value function stays the sole authority
@@ -227,8 +228,8 @@ pub(crate) fn eval_likelihood_resolved(
 /// likelihood argument through the same `EvalCtx` the value function builds, so
 /// the arguments it classifies are the ones that were scored.
 ///
-/// The guards are walked in each family's own order, because the order is
-/// load-bearing: `beta_binomial_logpmf` checks `n == 0` FIRST, before the shape
+/// The guards are walked in each family's own order, because the order decides
+/// the result: `beta_binomial_logpmf` checks `n == 0` first, before the shape
 /// parameters are read, so a zero-effort survey row is exactly `0.0` whatever
 /// the shapes are.
 // Signature deliberately mirrors `eval_likelihood_resolved` argument for
@@ -304,7 +305,7 @@ pub(crate) fn explain_likelihood_neg_inf(
                 // with the out-of-range `pi` below.
                 nan("pi")
             } else if !is_probability(p) {
-                // gh#925: not a mixture weight, whatever the observation.
+                // Not a mixture weight, whatever the observation.
                 domain("pi", p)
             } else if observed.round() != 0.0 && p >= 1.0 {
                 // All mass at zero: a positive count is impossible.
@@ -338,7 +339,7 @@ pub(crate) fn explain_likelihood_neg_inf(
             let k = k_of(observed);
             let n_int = k_of(n_val);
             if n_val.is_nan() {
-                // Checked BEFORE the zero-trials guard: `NaN.round().max(0.0)`
+                // Checked before the zero-trials guard: `NaN.round().max(0.0)`
                 // is `0.0` (`f64::max` returns the non-NaN operand), so a NaN
                 // denominator reaches the value function's `n == 0` branch and
                 // would otherwise be reported as a data-only zero-trials row.
@@ -350,7 +351,7 @@ pub(crate) fn explain_likelihood_neg_inf(
             } else if p_val.is_nan() {
                 nan("p")
             } else if n_int != 0 && !is_probability(p_val) {
-                // gh#925 sibling: the value arm's domain check, same position.
+                // The value arm's domain check, in the same position.
                 domain("p", p_val)
             } else if k > n_int {
                 NegInfCause::CountExceedsTrials
@@ -405,8 +406,8 @@ pub(crate) fn explain_likelihood_neg_inf(
             }
         }
         ResolvedLikelihood::Bernoulli { p, .. } => {
-            // The family's two `-inf` routes: a NaN `p` (gh#874) and a `p`
-            // outside `[0, 1]` (gh#925). Past them the probability is floored
+            // The family's two `-inf` routes: a NaN `p` and a `p` outside
+            // `[0, 1]`. Past them the probability is floored
             // at `LOG_PROB_FLOOR` before the log, so every in-domain `p`
             // scores finitely.
             let p_val = eval_resolved(p, &ctx(projected));
@@ -426,19 +427,18 @@ pub(crate) fn explain_likelihood_neg_inf(
 /// Accumulates into `grad[i] += d(log L)/d(θ_i)` for each estimated parameter,
 /// chain-ruling through every likelihood-argument expression that may depend
 /// on θ. Mirrors `eval_likelihood_resolved` exactly so the gradient and the
-/// scalar match. (gh#76, gh#180)
+/// scalar match.
 ///
-/// The `∂arg/∂θ` factor now comes from the compiler-emitted gradient map
-/// (`*_grad`, resolved into each arm's `*_grad` carrier), evaluated through the
-/// shared [`eval_emitted_grad`](crate::resolved_expr::eval_emitted_grad) seam —
-/// the same authority that feeds `rate_grad`. Because the OCaml autodiff inlines
-/// a `DerivedExpr` projection into the argument before differentiating, a
-/// parameter that reaches an observation THROUGH the projection
-/// (`projected = qgam · prevalence`) now contributes its chain-rule term
-/// `∂L/∂projected · ∂projected/∂θ` — the gh#180 term that was silently zero when
-/// this path ran a runtime forward-mode differentiator over the argument alone.
-/// The per-distribution `∂logpmf/∂arg` factors (`negbin_logpmf_grad`, …) are the
-/// irreducible runtime piece and are unchanged.
+/// The `∂arg/∂θ` factor comes from the compiler-emitted gradient map
+/// (`*_grad`, resolved into each arm's `*_grad` carrier), evaluated through
+/// [`eval_emitted_grad`](crate::resolved_expr::eval_emitted_grad), the same
+/// evaluator the ODE backend uses for `rate_grad`. Because the OCaml autodiff
+/// inlines a `DerivedExpr` projection into the argument before differentiating,
+/// a parameter that reaches an observation through the projection
+/// (`projected = qgam · prevalence`) contributes its chain-rule term
+/// `∂L/∂projected · ∂projected/∂θ`; differentiating the argument alone would
+/// make that term zero. The per-distribution `∂logpmf/∂arg` factors
+/// (`negbin_logpmf_grad`, …) are computed at runtime.
 pub(crate) fn eval_likelihood_resolved_grad(
     likelihood: &ResolvedLikelihood,
     t: f64,
@@ -479,7 +479,7 @@ pub(crate) fn eval_likelihood_resolved_grad(
             let (d_mu, d_var) = discretized_normal_logpmf_grad(observed, m, var, DEFAULT_TOL);
             // d(log L)/d(sd) = d(log L)/d(var) · d(var)/d(sd) = d_var · 2·sd.
             // The `2·sd` Jacobian stays in this runtime factor — the emitted
-            // `sd_grad` is ∂sd/∂θ, NOT ∂var/∂θ (proposal §4).
+            // `sd_grad` is ∂sd/∂θ, not ∂var/∂θ.
             let d_sd = d_var * 2.0 * s;
             for (i, &model_idx) in estimated_to_model.iter().enumerate() {
                 let dm = eval_emitted_grad(mean_grad, model_idx, &ctx);
@@ -497,14 +497,15 @@ pub(crate) fn eval_likelihood_resolved_grad(
         }
         ResolvedLikelihood::Binomial { n, p, p_grad, .. } => {
             // log p(k|n,p) = log C(n,k) + k·log(p) + (n-k)·log(1-p)
-            // n is integer-valued (rounded) and θ-independent (gated by P5);
-            // it carries no gradient. d/dp = k/p - (n-k)/(1-p)
-            // gh#877: the zero gradient of the value arm's `-inf`, as every
+            // n is integer-valued (rounded) and θ-independent (the gradient
+            // capability gate, `inference::gradient_capability`, refuses an
+            // estimated parameter that reaches `n`); it carries no gradient.
+            // d/dp = k/p - (n-k)/(1-p)
+            // The zero gradient of the value arm's `-inf`, as every
             // `*_logpmf_grad` in `obs_loglik.rs` returns for a NaN argument.
-            // Without it the NaN became `k = 0` and this accumulated a finite
-            // `-n/(1 - p)` at a point the value function rejects — a NaN-safe
-            // value paired with a nonzero gradient, the gh#197/gh#200
-            // divergence shape.
+            // Without it the NaN would become `k = 0` and this would
+            // accumulate a finite `-n/(1 - p)` at a point the value function
+            // rejects: a `-inf` value paired with a nonzero gradient.
             if observed.is_nan() { return; }
             let n_val = eval_resolved(n, &ctx);
             let p_val = eval_resolved(p, &ctx);
@@ -524,8 +525,9 @@ pub(crate) fn eval_likelihood_resolved_grad(
         ResolvedLikelihood::BetaBinomial { n, alpha, alpha_grad, beta, beta_grad, .. } => {
             // log L = log C(n,k) + lgamma(k+α) + lgamma(n−k+β) + lgamma(α+β)
             //         − lgamma(n+α+β) − lgamma(α) − lgamma(β)
-            // n is integer-valued (rounded) and θ-independent (gated by P5); it
-            // carries no gradient, exactly as the Binomial arm treats its `n`.
+            // n is integer-valued (rounded) and θ-independent (refused by the
+            // gradient capability gate otherwise); it carries no gradient,
+            // exactly as the Binomial arm treats its `n`.
             // The combinatorial log C(n,k) term carries no α/β dependence. The
             // remaining gradient w.r.t. (α, β) comes from
             // `beta_binomial_logpmf_grad`, then chain-rules to each estimated
@@ -565,9 +567,9 @@ pub(crate) fn eval_likelihood_resolved_grad(
             // At the endpoints the value is floored at `LOG_PROB_FLOOR`, so
             // the gradient below is exact only when 0 < p < 1.
             let p_val = eval_resolved(p, &ctx);
-            // gh#874, gh#925: the zero gradient of the value function's
-            // `-inf`, as every `*_logpmf_grad` in `obs_loglik.rs` returns for
-            // an invalid argument. A NaN `observed` is false for `> 0.5` and
+            // The zero gradient of the value function's `-inf`, as every
+            // `*_logpmf_grad` in `obs_loglik.rs` returns for an invalid
+            // argument. A NaN `observed` is false for `> 0.5` and
             // would otherwise take the `1 - p` branch and accumulate a finite
             // gradient at a point the value function rejects; a NaN or
             // out-of-range `p_val` already falls out of the range test below,
@@ -604,8 +606,9 @@ pub(crate) fn eval_likelihood_resolved_grad(
 
 /// Evaluate a resolved `∂arg/∂projected` ([`ResolvedProjGrad`]) to a number:
 /// `None` → 0 (the argument does not read the projection output), `Grad` → the
-/// value evaluator, `Unsupported` → **unreachable on a gated path** (the §1h gate
-/// refused any nonsmooth-of-projection argument before a gradient was taken), so a
+/// value evaluator, `Unsupported` → **unreachable on a gated path** (the
+/// gradient-method capability gate in `inference::gradient_capability` refuses
+/// any nonsmooth-of-projection argument before a gradient is taken), so a
 /// `debug_assert` surfaces a regression and release falls back to 0.
 #[inline]
 fn eval_proj_grad(proj: &ResolvedProjGrad, ctx: &EvalCtx<'_>) -> f64 {
@@ -624,17 +627,18 @@ fn eval_proj_grad(proj: &ResolvedProjGrad, ctx: &EvalCtx<'_>) -> f64 {
 }
 
 /// `∂ log p(y | ·)/∂projected` — the observation score with respect to the projected
-/// value, summed over every distribution argument that depends on `projected`
-/// (gh#275 §"chain rule"): `Σ_arg (∂logp/∂arg)·(∂arg/∂projected)`. The
-/// per-distribution `∂logp/∂arg` partials are the SAME irreducible runtime factors
-/// [`eval_likelihood_resolved_grad`] uses (`negbin_logpmf_grad`, …); the chained
-/// `∂arg/∂projected` factor is now the compiler-emitted `proj_grad` (via the
-/// `WrtProjected` autodiff), so a reporting rate `rho·projected` and the He
-/// mean-linked variance are supported — not just `arg = projected`.
+/// value, summed over every distribution argument that depends on `projected`:
+/// `Σ_arg (∂logp/∂arg)·(∂arg/∂projected)`. The per-distribution `∂logp/∂arg`
+/// partials are the same runtime factors [`eval_likelihood_resolved_grad`] uses
+/// (`negbin_logpmf_grad`, …); the chained `∂arg/∂projected` factor is the
+/// compiler-emitted `proj_grad` (from the `WrtProjected` autodiff), so a
+/// reporting rate `rho·projected` and the He mean-linked variance are
+/// supported, not only `arg = projected`.
 ///
-/// This is the ODE-gradient FACTOR 2 (the trajectory chain); FACTOR 1 (θ entering
-/// the distribution directly, `projected` held fixed) stays with
-/// `eval_likelihood_resolved_grad`. The two are orthogonal and summed by the caller.
+/// This is factor 2 of the ODE gradient (the trajectory chain); factor 1 (θ
+/// entering the distribution directly, `projected` held fixed) is
+/// `eval_likelihood_resolved_grad`. The two are orthogonal and summed by the
+/// caller.
 pub(crate) fn dlogp_dprojected(
     likelihood: &ResolvedLikelihood,
     t: f64,
@@ -670,10 +674,11 @@ pub(crate) fn dlogp_dprojected(
             poisson_logpmf_grad(observed, r) * eval_proj_grad(rate_proj, &ctx)
         }
         ResolvedLikelihood::Binomial { n, p, p_proj, .. } => {
-            // `n` is θ- AND projection-independent (the §1h gate refuses a `Projected`
-            // in `n`), so only `p`'s projection derivative contributes to factor 2.
-            // Same guard, same reason as the parameter-gradient arm
-            // (gh#877): the caller sums the two factors, so a NaN observation
+            // `n` is θ- and projection-independent (`inference::gradient_capability`
+            // refuses an `n` that reads the projection), so only `p`'s projection
+            // derivative contributes to factor 2.
+            // Same guard, same reason as the parameter-gradient arm: the caller
+            // sums the two factors, so a NaN observation
             // must contribute zero to both or the sum disagrees with the value
             // function that rejected it.
             if observed.is_nan() { return 0.0; }
@@ -709,7 +714,7 @@ pub(crate) fn dlogp_dprojected(
         ResolvedLikelihood::Bernoulli { p, p_proj, .. } => {
             let p_val = eval_resolved(p, &ctx);
             // Same guard, same reason as the parameter-gradient arm in
-            // `eval_likelihood_resolved_grad` (gh#874, gh#925): the caller sums
+            // `eval_likelihood_resolved_grad`: the caller sums
             // the two factors, so a rejected term must contribute zero to both
             // or the sum disagrees with the value function that rejected it.
             if observed.is_nan() || !is_probability(p_val) { return 0.0; }
@@ -747,7 +752,7 @@ pub type ObsSampleFn =
 pub type ObsMeanFn = Box<dyn Fn(f64, f64, &[i64], &[(String, f64)]) -> f64>;
 
 /// Build an rmeasure closure for pfilter (fixed params).
-/// Takes (projected, t, counts, rng) → observation draw.
+/// Takes (projected, t, counts, aux, rng) → observation draw.
 ///
 /// `t` is the observation time (threaded into likelihood arg
 /// expressions so time-varying reporting / observation processes
@@ -760,7 +765,7 @@ pub type ObsMeanFn = Box<dyn Fn(f64, f64, &[i64], &[(String, f64)]) -> f64>;
 /// `docs/dev/incidents/2026-04-22-observation-sampler-scratch-state.md`.
 ///
 /// Errors when a likelihood argument cannot be resolved, or reads a real
-/// compartment (gh#681, [`resolve_likelihood_from_model`]).
+/// compartment ([`resolve_likelihood_from_model`]).
 pub fn compile_obs_sample_pf(
     obs_model: &ObservationModel,
     compiled: Arc<CompiledModel>,
@@ -773,21 +778,20 @@ pub fn compile_obs_sample_pf(
     let n_int  = compiled.int_local_to_global.len();
 
     Ok(Box::new(move |projected: f64, t: f64, counts: &[i64], aux: &[(String, f64)], rng: &mut StatefulRng| {
-        // GH #6 fix: evaluate likelihood args against the real state,
-        // not a zero-filled scratch. Caller is responsible for passing
-        // the compartment snapshot at the obs time.
+        // Likelihood args are evaluated against the caller's compartment
+        // snapshot at the obs time, not a zero-filled scratch.
         assert_eq!(counts.len(), n_int,
             "compile_obs_sample_pf: counts length {} != expected {}", counts.len(), n_int);
         let int_s = IntState::from_vec(counts.to_vec());
         // Per-observation aux (e.g. a binomial denominator `n = tested`) is the
-        // CALLER's to supply. `camdl predict` forwards the OBSERVED aux at each obs
+        // caller's to supply. `camdl predict` forwards the observed aux at each obs
         // time, so the posterior-predictive draws `y_rep ~ binomial(n_observed,
         // p̂)` — the exogenous survey sample size carried forward. Data-free
         // emitters (`simulate --obs`, the store's `obs/` subtree, synthetic
         // generation) have no such column: a likelihood referencing a missing
         // aux column evaluates it to 0 and draws 0, which a caller must never
         // write as data. They refuse such a stream before sampling
-        // (`obs_emit::check_data_columns_supplied`, gh#829).
+        // (`obs_emit::check_data_columns_supplied`).
         sample_obs_resolved(&resolved, t, projected, aux, &params, &compiled, &int_s, &real_s, rng)
     }))
 }
@@ -801,12 +805,12 @@ pub fn compile_obs_sample_pf(
 /// is safe to call beside a sampler without perturbing a paired-seed replay.
 /// It is a sibling rather than an extra field on the sampler's closure because
 /// the two have different signatures (one needs an RNG, one must be provably
-/// unable to consume one) and eight call sites want only the sampler.
+/// unable to consume one) and most call sites want only the sampler.
 ///
 /// The reason it is public: a diagnostic that reduces the predictive over
 /// chains has to reduce the *mean*, not the draw. Observation noise lands in the
 /// within-chain variance and drags a draw-based R̂ toward 1 however much the
-/// chains disagree about the trajectory (gh#794).
+/// chains disagree about the trajectory.
 pub fn compile_obs_mean_pf(
     obs_model: &ObservationModel,
     compiled: Arc<CompiledModel>,
@@ -857,14 +861,13 @@ pub fn compile_obs_loglik_pf(
 }
 
 /// True iff any likelihood argument is NaN — typically `0/0` from a
-/// collapsed-compartment denominator in a degenerate prior draw (gh#619).
+/// collapsed-compartment denominator in a degenerate prior draw.
 /// Such a draw has no defined value; every arm of [`sample_obs_resolved`]
-/// emits 0 (the honest dead-epidemic value, consistent with the documented
+/// emits 0 (the dead-epidemic value, consistent with the documented
 /// missing-aux behaviour) and counts the event so the end-of-run eval-stats
-/// summary surfaces it. Counting here, not silently: a NaN that reached a
-/// sampler used to abort the whole run (neg_binomial), draw ~1e15
-/// (`rng.poisson`'s NaN.min(1e15) cap), or produce in-range garbage
-/// (Beta-family shapes floored to epsilon).
+/// summary surfaces it. A NaN passed on to a sampler would not be reported:
+/// `rng.poisson` caps its rate with `lambda.min(1e15)`, which turns a NaN rate
+/// into a draw near 1e15.
 #[inline]
 fn obs_args_nan(vals: &[f64]) -> bool {
     if vals.iter().any(|v| v.is_nan()) {
@@ -876,24 +879,22 @@ fn obs_args_nan(vals: &[f64]) -> bool {
 }
 
 /// Draw `NegBinomial(mean, dispersion)` via the Gamma–Poisson mixture:
-/// `g ~ Gamma(k, mean/k)`, `y ~ Poisson(g)`. Total over degenerate inputs
-/// (gh#619) — callers guard NaN via [`obs_args_nan`] first:
+/// `g ~ Gamma(k, mean/k)`, `y ~ Poisson(g)`. Total over degenerate inputs —
+/// callers guard NaN via [`obs_args_nan`] first:
 ///
 /// - `mean <= 0`: mass at zero → 0;
 /// - otherwise `dispersion <= 0`: out of the domain → 0, counted as an
 ///   undefined argument (`obs_sample_nan`);
 /// - `mean/k` under- or overflows even though both are positive (e.g. the
 ///   smallest subnormal mean over k = 500, or k = inf): the Gamma mixing
-///   density is degenerate and `Gamma::new` rejects the scale — previously
-///   an `unwrap()` that aborted the run mid-`--obs`-file. The exact
+///   density is degenerate and `Gamma::new` rejects the scale. The exact
 ///   `k → ∞` limit is `Poisson(mean)`, the same fallback `rng::neg_binomial`
 ///   documents for its degenerate-shape regime, counted the same way.
 fn draw_neg_binomial(mean: f64, dispersion: f64, rng: &mut StatefulRng) -> f64 {
     // In `negbin_logpmf`'s order: a non-positive mean is a point mass at zero
     // (a valid draw of 0) whatever the dispersion; past it, a non-positive
     // dispersion is out of the domain (`-inf`), so it has no defined draw and
-    // takes the NaN-argument contract — counted, not a silent zero (gh#925
-    // sibling).
+    // takes the NaN-argument contract — counted, not a silent zero.
     if mean <= 0.0 {
         return 0.0;
     }
@@ -941,7 +942,7 @@ pub(crate) fn sample_obs_resolved(
         }
         ResolvedLikelihood::Normal { mean, sd, .. } => {
             let m = eval_resolved(mean, &ctx(projected));
-            // gh#651: a non-positive sd is out of the domain — the value path
+            // A non-positive sd is out of the domain — the value path
             // scores it `-inf` via `normal_variance` — so it has no defined
             // draw either; route it through the NaN-argument contract (draw 0,
             // counted) rather than drawing a point mass at the mean.
@@ -958,7 +959,7 @@ pub(crate) fn sample_obs_resolved(
         }
         ResolvedLikelihood::Binomial { n, p, .. } => {
             let n_val = eval_resolved(n, &ctx(projected));
-            // gh#925 sibling: a `p` outside `[0, 1]` has no defined draw (the
+            // A `p` outside `[0, 1]` has no defined draw (the
             // value arm scores it `-inf`), so it takes the NaN-argument
             // contract rather than being clamped into all-`n` or none.
             let p_val = eval_resolved(p, &ctx(projected));
@@ -971,11 +972,12 @@ pub(crate) fn sample_obs_resolved(
             // then k ~ Binomial(n, p). Uses the inner RNG directly for
             // the Beta draw (Gamma(a,1)/(Gamma(a,1)+Gamma(b,1))).
             let n_val = eval_resolved(n, &ctx(projected));
-            // gh#925 sibling: a non-positive shape is outside the domain —
+            // A non-positive shape is outside the domain —
             // `beta_binomial_logpmf` scores `alpha <= 0` / `beta <= 0` as
             // `-inf` — so it takes the NaN-argument contract (draw 0, counted)
             // rather than being floored into a point mass at 0 or `n`. The
-            // floor below then only touches a valid sub-1e-300 shape.
+            // floor below then only touches a valid shape below
+            // `LOG_PROB_FLOOR`.
             let positive_or_nan = |v: f64| if v > 0.0 { v } else { f64::NAN };
             let alpha_raw = positive_or_nan(eval_resolved(alpha, &ctx(projected)));
             let beta_raw  = positive_or_nan(eval_resolved(beta,  &ctx(projected)));
@@ -996,12 +998,12 @@ pub(crate) fn sample_obs_resolved(
             // BetaBinomial p-draw) — the continuous proportion, not a count.
             let m = eval_resolved(mean, &ctx(projected));
             let c = eval_resolved(concentration, &ctx(projected));
-            // gh#925 sibling: the shapes `beta_logpdf` computes, with its
-            // domain test — a non-positive shape (a mean outside (0, 1), a
-            // non-positive concentration) scores `-inf` there, so it takes the
+            // The shapes `beta_logpdf` computes, with its domain test — a
+            // non-positive shape (a mean outside (0, 1), a non-positive
+            // concentration) scores `-inf` there, so it takes the
             // NaN-argument contract (draw 0, counted) rather than being
             // floored into a proportion pinned at 0 or 1. The floor below then
-            // only touches a valid sub-1e-300 shape.
+            // only touches a valid shape below `LOG_PROB_FLOOR`.
             let (a, b) = (m * c, (1.0 - m) * c);
             let (a, b) = if a > 0.0 && b > 0.0 { (a, b) } else { (f64::NAN, f64::NAN) };
             if obs_args_nan(&[m, c, a, b]) { return 0.0; }
@@ -1014,7 +1016,7 @@ pub(crate) fn sample_obs_resolved(
             ga / (ga + gb)
         }
         ResolvedLikelihood::Bernoulli { p, .. } => {
-            // gh#925: a `p` outside `[0, 1]` is out of the domain — the value
+            // A `p` outside `[0, 1]` is out of the domain — the value
             // path scores it `-inf` — so it has no defined draw either; route
             // it through the NaN-argument contract (draw 0, counted) rather
             // than clamping it into an always-1 or always-0 draw.
@@ -1026,7 +1028,7 @@ pub(crate) fn sample_obs_resolved(
         ResolvedLikelihood::ZeroInflatedNegBinomial { mean, dispersion, pi, .. } => {
             // With prob pi draw a structural zero; otherwise draw from the
             // NegBinomial base (Gamma-Poisson mixture, mirroring the NB arm).
-            // gh#925: a `pi` outside `[0, 1]` is out of the domain — the value
+            // A `pi` outside `[0, 1]` is out of the domain — the value
             // path scores it `-inf` — so it takes the NaN-argument contract
             // (draw 0, counted) rather than being clamped into "always a
             // structural zero" or "never zero-inflated".
@@ -1098,9 +1100,6 @@ pub(crate) fn eval_obs_mean_resolved(
     }
 }
 
-// NOTE: The old compile_joint_obs_loglik was replaced by
-// types::joint_obs_weight + types::ObsStreamSpec. The join now happens
-// in ONE shared function used by PF, PGAS, CSMC, and gradient evaluation.
 
 #[cfg(test)]
 mod tests {
