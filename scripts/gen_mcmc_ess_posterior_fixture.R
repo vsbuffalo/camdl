@@ -88,6 +88,14 @@ cases$odd_draws <- ar1(501, 0.4)
 cases$seven_draws <- ar1(7, 0.3)
 cases$four_draws <- ar1(4, 0.3)
 
+# Five and three draws, generated after the cases above so that their draws
+# stay as committed. With five or fewer draws the pairing loop takes no step,
+# the estimated autocorrelation time is 2 whatever the draws are, and the
+# value is n / 2; at three draws the upper bound 3 * log10(3) = 1.43 is below
+# 3 / 2 and applies. Three is the fewest draws posterior scores.
+cases$five_draws <- ar1(5, 0.3)
+cases$three_draws <- ar1(3, 0.3)
+
 # posterior's value, and whether it warned that the upper bound applied.
 score <- function(x) {
   capped <- FALSE

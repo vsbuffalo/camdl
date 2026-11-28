@@ -32,3 +32,9 @@ seven_draws	capped	1
 four_draws	n_draws	4
 four_draws	ess	2
 four_draws	capped	0
+five_draws	n_draws	5
+five_draws	ess	2.5
+five_draws	capped	0
+three_draws	n_draws	3
+three_draws	ess	1.4313637641589871
+three_draws	capped	1
