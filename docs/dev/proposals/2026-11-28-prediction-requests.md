@@ -782,12 +782,47 @@ columns. Equal quantile bands alone would not show that two distributions are
 equal; equal validated requests and effective inputs, run by one executor, do,
 and the file comparison checks that the run was that one.
 
+**How an outcome is evaluated** (d_hus2mjsh33). The filter has two kinds of
+observation cell: a value it assimilates, which changes the particles' weights
+and the resampling (`ObsCell::Scalar`), and a value it only evaluates, whose
+density under each particle it records and which changes nothing after it
+(`ObsCell::HeldOut`, `sim/src/inference/multi_stream_obs.rs:358-363`, verified;
+forecast scores use it today). The filter keeps no record of its particles at
+each stop, so a score evaluates densities inside the recomputation. A
+conditioning row enters the recomputation as an assimilated cell, from the
+prediction's own stored rows, and its density is recorded before it is
+assimilated, as now. An evaluation outcome of a target row enters only as an
+evaluated cell. No evaluation outcome is assimilated, and the filter's weights,
+resampling and likelihood increments are the same with and without the outcomes.
+Scoring without handing the filter any outcome value would need the filter to
+record its particles' states at every stop, a change to
+`sim/src/inference/particle_filter.rs` that this proposal does not make.
+
 **Conditioning data enters `predict`.** `camdl predict` accepts conditioning
 rows with `--data STREAM=FILE`, checked row by row against the stored training
 rows. This gives held-out one-step predictions (`--condition filter --data`) and
 forecasts from a later origin (`--horizon --origin --data`) the same input. A
 held-out one-step score of a prediction that holds no held-out rows is refused,
 with the `predict` command to run (d_nd5eho4czv, answered).
+
+A fit can keep its held-out rows in a file of their own (`[data.holdout]`), and
+then no one file begins with the training rows. `camdl predict` therefore also
+accepts `--data-held-out STREAM=FILE`, a file of a stream's rows after the
+training rows alone, with the meaning and the checks it has on `camdl score`:
+every row ends after the training rows, and the file has the columns of the
+stream's data file. The prediction stores the completed rows, so its identity is
+the one the whole file would give; a stream is given by `--data` or by
+`--data-held-out`, not both (d_6opyqxgwrg).
+
+Conditioning data is for predictions from a stored fit. A prediction at a fixed
+parameter point keeps its own `--data`, the observations the point is predicted
+against, of which the rows after `--holdout-after` are parsed to find the cut
+and then neither stored nor used (d_cistpnsify). A fixed point's free-forward
+and forecast scores of rows after the cut are unchanged, since they evaluate
+outcomes and assimilate none. Its held-out one-step score, which exists today
+only because `camdl score` assimilates the rows after the cut itself, is
+refused, with a message saying that one-step predictions past the training rows
+need a stored fit.
 
 **What enters the identity.** The effective conditioning inputs are the union,
 over every request in the resolved prediction and every prediction it makes, of
@@ -809,8 +844,18 @@ columns enter because a likelihood that reads one, such as
 `binomial(n = tested)`, uses it to draw the prediction
 (`fit/predict.rs:1455-1458`, verified). A row whose value is `NA` enters as what
 it is: a conditioning row with value `NA` (it makes a stop and is part of the
-row digest), or a target row. "Before" and "at" use the tie tolerance the joint
-rows group by (`TIME_TIE_EPS`).
+row digest), or a target row. "Before" and "at" use the tolerance within which
+the filter merges two stops into one, 1e-9, which the code names three times
+(`TIME_TIE_EPS`, `OBS_SNAP_EPS`, and `BOUNDARY_EPS` in the filter); the
+observation boundaries are computed once, by one type, with it.
+
+Three readings of this rule, as implemented. The training rows are always among
+a stream's conditioning rows, including those ending at the last stop of a
+one-step request with no supplied rows: the fit already holds them, so the
+identity is the same either way. Only supplied rows are recorded as target rows,
+since a training row's value is in the identity through the fit. And the refusal
+of a row that ends after `simulate { to }` applies to every row a request reads,
+which for a forecast is the rows through its origin.
 
 **The rows a one-step request predicts.** Every row of every bound stream, the
 training rows and the supplied rows after them, up to the end of the run;
@@ -919,6 +964,7 @@ chooses whether conditioning rows after the training rows reweight the draws
 | Free-forward only                                        | `camdl predict @fit --condition none`                                                      |
 | One-step only                                            | `camdl predict @fit --condition filter`                                                    |
 | One-step through the held-out rows                       | `camdl predict @fit --condition filter --data cases=outcomes.tsv`                          |
+| The same, for a fit with a `[data.holdout]` file         | `camdl predict @fit --condition filter --data-held-out cases=heldout.tsv`                  |
 | Forecast from the training end                           | `camdl predict @fit --horizon "4 weeks"`                                                   |
 | Forecast from a later origin                             | `camdl predict @fit --horizon "4 weeks" --origin 1962-01-06 --data cases=surveillance.tsv` |
 | One-step through the held-out rows, draws not reweighted | `camdl predict @fit --condition filter --data cases=outcomes.tsv --parameter-update fixed` |
@@ -939,6 +985,13 @@ conditioning row lies after the training rows it changes nothing, and the run's
 `settings` record it either way. A parameter point records `WeightsAt::Point`
 under either value. `--origin` after the last row of the bound data is refused.
 A date is accepted under a model `origin`, as other times are.
+
+`--data` and `--data-held-out` are accepted with every request on a stored fit.
+With `--condition none`, and on an ODE fit, every supplied row is a target row
+and is predicted free-forward. With `--horizon` and no `--origin`, the origin is
+the training end, the file's training rows are checked, and the rows after the
+origin are not read. With `--stream`, a one-step request filters only the
+selected streams, as now, so its observation boundaries are theirs.
 
 The identity's `settings` records the resolved request, not the flags, so
 `--horizon "4 weeks"` and any later spelling of the same request have one run
@@ -1010,8 +1063,12 @@ Each item below is an addition to the types above, not a change to them.
 - **The reweighting measurement.** It is described in its own section below.
 - **The invariant.** A score never writes a predictive row the prediction does
   not hold; a score whose recomputation differs in run id, or in any stored
-  file, `weights.tsv` and the `PredictedFrom` columns included, is refused; the
-  score's filter is handed no `EvaluationOutcomes`.
+  file, `weights.tsv` and the `PredictedFrom` columns included, is refused; no
+  evaluation outcome is assimilated, and the filter's weights, resampling and
+  likelihood increments are identical with and without the outcomes; the last
+  row of a one-step score has the same density by the evaluate-only path as by
+  the assimilating path; two predictions that differ only in their conditioning
+  rows have different address keys.
 
 ## The reweighting measurement
 
