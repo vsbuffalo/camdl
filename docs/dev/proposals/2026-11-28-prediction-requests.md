@@ -313,8 +313,19 @@ refusals of a single stream, with a stream that declares no rhythm and a stream
 whose schedule conflicts with its rows, and all of them follow one policy. When
 the forecast is of every applicable stream, a refused stream is left out, with a
 warning, and the refusal is recorded in `report.json`; its training rows still
-condition the filter. When the stream was named with `--stream`, the request is
-refused. When no stream can be forecast, the forecast is refused.
+condition the filter, and the forecast driver refuses to run unless it is handed
+every bound stream. When the stream was asked for, the request is refused and
+nothing is written. When no stream can be forecast, the forecast is refused.
+
+A stream is asked for when `--stream` names it or when `--design` gives it a
+design (d_bhz5fzwhn6): supplying a file for a stream is as deliberate as naming
+it. And a stream named with `--stream` that produces nothing, for a reason known
+before anything is computed, refuses the request in every kind of prediction,
+free-forward and one-step included (d_4i4h7v43ek): a named stream with no target
+within the reach, and a named stream the fit binds no data to. Before, such a
+stream was recorded as a failure, the other streams were written, and the exit
+status was 1. A failure that happens during the computation, after other streams
+are done, keeps that behaviour.
 
 Stops after the origin, at target starts and ends, shift the substeps of the
 simulation after the origin, so forecasts of different reach can differ slightly
