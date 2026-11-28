@@ -1,0 +1,2 @@
+# The transmission rate the committed data set was simulated at.
+beta = 0.1

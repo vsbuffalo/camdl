@@ -1,0 +1,80 @@
+# Base: none — root model
+# Adds: a population of 20 whose state space is small enough for an exact
+#   forward algorithm (the reweighting oracle)
+# Changes: nothing else
+#
+# What this model is
+# A closed SIR epidemic in a population of 20, simulated on the
+# chain-binomial backend in one-day steps. Susceptibles (S) become infected
+# (I) at rate beta * S * I / N, and infected individuals recover (R) at rate
+# gamma * I, so the mean infectious period is 1/gamma days. The epidemic
+# starts from one infected individual. S and I each take at most 21 values,
+# so the pair (S, I) has 231 possible values and the distribution of the
+# state can be computed exactly, which is what
+# ../gen/oracle.py does.
+#
+# What it is fitted to
+# - cases: each week's reported new infections, a binomial count whose
+#   trials are the week's infections (the flow through `infection` over the
+#   seven days that close at the row's time) and whose probability is the
+#   known reporting probability rho. The count is at most 20, so its
+#   support is finite.
+#
+# Only beta is unknown. gamma, rho, N0 and I0 are fixed by
+# ../params/fixed.toml; the data in ../data/cases.tsv were simulated at the
+# beta in ../params/truth.toml.
+
+#' Closed SIR in a population of 20 with binomially reported weekly
+#' infections; the exact oracle of the draw-weight measurement.
+#' Fitted to weekly reported cases.
+#' @base none
+#' @adds a population small enough for an exact forward algorithm
+#' @changes nothing
+
+time_unit = 'days
+
+compartments { S, I, R }
+
+#' total population, the force-of-infection denominator (constant: closed)
+let N = S + I + R
+
+parameters {
+  #' per-capita transmission rate; its prior is uniform on the bounds,
+  #' the interval the oracle's grid covers
+  beta  : rate        in [0.0015, 0.3] ~ uniform(lower = 0.0015, upper = 0.3)
+  #' recovery rate; the mean infectious period is 1/gamma days
+  gamma : rate
+  #' probability that an infection is reported
+  rho   : probability
+  #' population size
+  N0    : count
+  #' number infected at day 0
+  I0    : count
+}
+
+transitions {
+  infection : S --> I  @ beta * S * I / N
+  recovery  : I --> R  @ gamma * I
+}
+
+init {
+  S = N0 - I0
+  I = I0
+  R = 0
+}
+
+simulate {
+  from = 0 'days
+  to   = 84 'days
+  dt   = 1 'days
+}
+
+observations {
+  cases {
+    columns       { time : time, cases : count }
+    covers        = closing_at(time, 7 'days)
+    projected     = incidence(infection)
+    emit_schedule = every 7 'days
+    cases ~ binomial(n = projected, p = rho)
+  }
+}

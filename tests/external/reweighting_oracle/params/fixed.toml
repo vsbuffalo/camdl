@@ -1,0 +1,5 @@
+# The fixed parameters of models/sir20.camdl: every one but beta.
+gamma = 0.035
+rho   = 0.9
+N0    = 20
+I0    = 1
