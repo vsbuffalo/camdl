@@ -258,30 +258,30 @@ camdl predict @label --stream onset       # predicted-vs-observed artifact
 ```
 
 `camdl predict` resolves the fit's posterior draws and writes
-`predictive/<stream>.tsv` (the `q05…q95` ribbon, with typed `mode`/`treatment`
-columns, a `role` and a `quantity` column, the fit's
-`fit_rhat_max`/`fit_ess_min` stamp, and the per-row `rhat_mean`/`rhat_pred`
-convergence channels) and `observed/<stream>.tsv` under the run directory. Join
-the two on `(time, <dims>)` and plot, one facet per stratum. `role` is `trained`
-for a row of the fit's training prefix (an `NA` row included), `held_out` for a
-row of the bound file after that prefix (`[data] holdout_after`), and `future`
-for a free-forward row past the last row of the bound file: this prediction read
-no data row for this period (a `[data.holdout]` file is not read, so the periods
-it covers are `future` too, gh#1309). A fixed-point prediction given no
-`--holdout-after` labels its data rows `unknown`. `quantity` is `observation`:
-the band is of draws from the observation model. For a stream labelled by each
-period's start, `one_step` rows carry the period's end in `time` while
-`free_forward` rows and `observed/` carry the label (gh#1152); `role` is read by
-row position and is right on both. The `one_step` band covers the training rows
-only: a stored fit keeps its held-out rows' dates and not their values, and
-filtering through a row needs its value. A forecast from the end of the training
-rows is `--horizon`. `--condition none` predicts the data rows free-forward and
-`--condition filter` one-step; omit both for every prediction that applies
-(chain-binomial: `free_forward` and `one_step`; ODE: `free_forward` only, and
-`--condition filter` is refused, since its one-step prediction equals its
-free-forward one). `--condition none` with `--horizon` is refused: a forecast
-filters the training rows. An optimizer fit (IF2 / NLopt) is refused since it
-has no posterior cloud.
+`predictive/<stream>.tsv` (the `q05…q95` ribbon, with typed
+`condition`/`treatment` columns, each row's `origin` and `lead`, a `role` and a
+`quantity` column, the fit's `fit_rhat_max`/`fit_ess_min` stamp, and the per-row
+`rhat_mean`/`rhat_pred` convergence channels) and `observed/<stream>.tsv` under
+the run directory. Join the two on `(time, <dims>)` and plot, one facet per
+stratum. `role` is `trained` for a row of the fit's training prefix (an `NA` row
+included), `held_out` for a row of the bound file after that prefix
+(`[data] holdout_after`), and `future` for a free-forward row past the last row
+of the bound file: this prediction read no data row for this period (a
+`[data.holdout]` file is not read, so the periods it covers are `future` too,
+gh#1309). A fixed-point prediction given no `--holdout-after` labels its data
+rows `unknown`. `quantity` is `observation`: the band is of draws from the
+observation model. For a stream labelled by each period's start, `one_step` rows
+carry the period's end in `time` while `free_forward` rows and `observed/` carry
+the label (gh#1152); `role` is read by row position and is right on both. The
+`one_step` band covers the training rows only: a stored fit keeps its held-out
+rows' dates and not their values, and filtering through a row needs its value. A
+forecast from the end of the training rows is `--horizon`. `--condition none`
+predicts the data rows free-forward and `--condition filter` one-step; omit both
+for every prediction that applies (chain-binomial: `free_forward` and
+`one_step`; ODE: `free_forward` only, and `--condition filter` is refused, since
+its one-step prediction equals its free-forward one). `--condition none` with
+`--horizon` is refused: a forecast filters the training rows. An optimizer fit
+(IF2 / NLopt) is refused since it has no posterior cloud.
 
 Every mode predicts each stream the fit bound data to. A stream the model
 declares but the fit bound no data to is _skipped_: it is named on stderr and in
@@ -550,10 +550,11 @@ costs about what its prediction cost.
 
 The score is stored inside the prediction, at `scores/score-<12 hex>/`. A
 free-forward or one-step score writes `scored_rows.tsv` (one row per scored data
-row, with its `mode` and, for a one-step row, `assimilated_through`, the end of
-the newest row the filter had assimilated before predicting it),
-`summary_rows.tsv` (one row per stream, mode and role), `joint_rows.tsv` (the
-log score of every stream's row ending at one time, scored together) and
+row, with its `condition` (`none` or `filter`), the `origin` it was predicted
+from, its `lead`, and for a one-step row `assimilated_through`, the end of the
+newest row with a value the filter had assimilated before predicting it),
+`summary_rows.tsv` (one row per stream, condition and role), `joint_rows.tsv`
+(the log score of every stream's row ending at one time, scored together) and
 `joint_summary_rows.tsv`. A forecast score writes `scored_targets.tsv` (one row
 per target, with its `origin`, `periods_ahead` and `lead`),
 `summary_targets.tsv` (one row per stream, role and lead), `joint_targets.tsv`

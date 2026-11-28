@@ -1062,11 +1062,14 @@ its stream's training prefix. A forecast target's role is `future`. A score of a
 forecast is written in its own files (`scored_targets.tsv` and
 `summary_targets.tsv`), apart from a score of free-forward or one-step rows
 (`scored_rows.tsv` and `summary_rows.tsv`). Neither summary pools rows of
-different roles or streams; the data-row summary keeps the two modes apart and
-the target summary keeps leads apart, so a held-out mean score is a mean over
-`held_out` rows of one stream in one mode, or at one lead. A one-step row has no
-lead: it records `assimilated_through`, the end of the newest row the filter had
-assimilated before predicting it.
+different roles or streams; the data-row summary keeps the two requests apart by
+their `condition` and the target summary keeps leads apart, so a held-out mean
+score is a mean over `held_out` rows of one stream under one condition, or at
+one lead. A one-step row records the `origin` it was predicted from, the latest
+time before its end at which some row of some stream ends, its `lead`, and
+`assimilated_through`, the end of the newest row with a value the filter had
+assimilated before predicting it. Its lead depends on every stream's row ends,
+so the data-row summary is not keyed by it.
 
 The score as a whole carries a `conditioning` label
 ([`Conditioning`](rust:score::trace::Conditioning)), which says what the
