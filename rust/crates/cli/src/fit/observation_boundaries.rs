@@ -91,6 +91,23 @@ impl ObservationBoundaries {
         }
     }
 
+    /// The last observation boundary: the last stop at which some row ends,
+    /// where a one-step prediction makes its last predictions. `None` when
+    /// no row is bound.
+    pub(crate) fn last_row_end(&self) -> Option<f64> {
+        self.ends.last().copied()
+    }
+
+    /// The observation boundary a row ending at `end` stops the filter at:
+    /// the boundary of the group its end belongs to, which is at or before
+    /// `end`. Ends are grouped as the filter groups its stops, each to the
+    /// first time of its group, so a row ending within [`TIME_TIE_EPS`] of a
+    /// later boundary can still belong to an earlier one. `None` when `end`
+    /// is before every boundary.
+    pub(crate) fn stop_of(&self, end: f64) -> Option<f64> {
+        self.ends.iter().rev().copied().find(|&e| e <= end)
+    }
+
     /// The earliest observation boundary strictly after `t`, if any.
     pub(crate) fn earliest_after(&self, t: f64) -> Option<f64> {
         self.ends.iter().copied().find(|&e| e > t + TIME_TIE_EPS)
