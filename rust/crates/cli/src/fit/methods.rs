@@ -1,8 +1,6 @@
-//! Single source of truth for the `(algorithm, backend)` matrix.
+//! The supported `(algorithm, backend)` pairs, and the checks a fit's method
+//! and model must pass before it runs.
 //!
-//! The Phase-1 ODE-inference proposal
-//! (`docs/dev/proposals/2026-05-04-ode-inference-three-phase.md`) splits the
-//! old `method = "..."` field into explicit `algorithm` + `backend` fields.
 //! Each algorithm structurally requires a specific backend — PF-based
 //! algorithms (if2 / pgas / pmmh) need the stochastic process kernel
 //! (`chain_binomial`); deterministic-optimizer or exact-likelihood algorithms
@@ -46,7 +44,7 @@ pub enum MethodCategory {
 }
 
 /// Where a method can place the start and end of an observed period
-/// (`docs/camdl-run-spec.md` §6.5, decision D43). A capability of
+/// (`docs/camdl-run-spec.md` §6.5). A capability of
 /// the method, not a user setting: a period is never moved to a different
 /// period to fit a grid.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -158,7 +156,7 @@ pub const METHODS: &[InferenceMethod] = &[
         status_note: "",
         period_boundaries: PeriodBoundaries::Anywhere,
     },
-    // ─── ode backend (deterministic skeleton; new in Phase 1) ─────────────
+    // ─── ode backend (deterministic skeleton) ─────────────────────────────
     InferenceMethod {
         algorithm: FitAlgorithm::NlSbplx,
         backend: InferenceBackend::Ode,
@@ -306,9 +304,9 @@ fn parse_backend(s: &str) -> Option<InferenceBackend> {
 }
 
 /// The registry caveat for a `(algorithm, backend)` pair — its `status_note` if
-/// the pair is registered and carries a non-empty note, else `None`. Single
-/// source of truth for the runtime caveat banner (`emit_status_banner`); the
-/// same field drives `camdl fit methods`, so the two can never drift.
+/// the pair is registered and carries a non-empty note, else `None`. The
+/// runtime caveat banner (`emit_status_banner`) and `camdl fit methods` both
+/// print this field, so they show the same text.
 pub fn status_note(algorithm: FitAlgorithm, backend: InferenceBackend) -> Option<&'static str> {
     lookup(algorithm, backend)
         .map(|m| m.status_note)
@@ -333,9 +331,7 @@ pub(crate) fn status_note_for(method: &str, backend: &str) -> Option<&'static st
 /// Print the registry caveat banner to stderr when the chosen method carries
 /// a caveat (non-empty `status_note` — every Beta method, plus any Stable
 /// method with usage guidance). No-op for methods without a note and for
-/// unregistered pairs (those fail earlier in `validate_combo`). Driven entirely
-/// by the registry so the banner text and `camdl fit methods` stay in lockstep
-/// — this replaces the previously hand-coded, PMMH-only banner.
+/// unregistered pairs (those fail earlier in `validate_combo`).
 ///
 /// `series_len`, the number of observation times the likelihood sums over,
 /// is said after the caveat when the caller knows it ([`caveat_text`]).
@@ -347,9 +343,8 @@ pub fn emit_status_banner(out: &crate::out::Out, algorithm: FitAlgorithm, backen
     }
 }
 
-/// Per-pair structural reasons for known invalid combinations. Hand-crafted
-/// per the proposal's "error messages are a feature, not polish" principle —
-/// the message must point at the right alternative, not just say "no".
+/// Per-pair structural reasons for known invalid combinations. Each explains
+/// why the pair cannot work and names the method to use instead.
 fn rejection_reason(
     algorithm: FitAlgorithm,
     backend: InferenceBackend,
@@ -506,8 +501,8 @@ fn append_indented(out: &mut String, text: &str) {
 }
 
 /// The shared footer: the supported-pairs listing and the per-backend
-/// statistical-object note. Identical across the invalid-pair and unknown-name
-/// renderers so the two can never drift.
+/// statistical-object note, shared by the invalid-pair and unknown-name
+/// renderers.
 fn append_matrix_footer(out: &mut String) {
     out.push('\n');
     out.push_str("  Supported (algorithm, backend) pairs:\n");
@@ -532,25 +527,24 @@ fn append_matrix_footer(out: &mut String) {
     );
 }
 
-/// Does the model's `init { }` DRAW any compartment from a law
+/// Does the model's `init { }` draw any compartment from a law
 /// (`I ~ poisson(rate = I0)`), rather than computing every one of them from an
 /// expression?
 ///
-/// The one MODEL fact [`validate_ic_free`] needs, and the reason that check
+/// The one model fact [`validate_ic_free`] needs, and the reason that check
 /// cannot be settled from the algorithm alone. Carried as a named type rather
 /// than a bare `bool` so a call site says which fact it is asserting; the
 /// producer is `Model::initial_conditions` (`InitSpec::is_law`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InitLaw {
     /// Every `init { }` entry is an expression. Every particle of a bootstrap
-    /// swarm therefore starts at the SAME x₀.
+    /// swarm therefore starts at the same x₀.
     Absent,
     /// At least one entry is a law, so each particle draws its own x₀.
     Declared,
 }
 
-/// The `(algorithm × model × ic_free)` support check at the fit-dispatch seam
-/// (F1).
+/// The `(algorithm × model × ic_free)` support check at fit dispatch.
 ///
 /// `ic_free = true` requests IC-free / conditional-likelihood inference:
 /// weight-and-resample at the first observation (pinning the initial state on
@@ -558,25 +552,25 @@ pub enum InitLaw {
 /// **two** properties, and only the first is a property of the algorithm alone:
 ///
 /// 1. **The algorithm drops the first increment.** Otherwise it silently
-///    returns the UNCONDITIONAL likelihood while the startup banner claims
+///    returns the unconditional likelihood while the startup banner claims
 ///    conditioning.
 /// 2. **The particles differ in x₀.** The reweight at y₁ is what pins the
-///    initial state; with every particle carrying the SAME x₀ that reweight
+///    initial state; with every particle carrying the same x₀ that reweight
 ///    is a no-op — every particle scores identically — and `ic_free`
 ///    degenerates to *dropping* y₁ rather than conditioning on it.
 ///
 /// `if2` has both for any model: it perturbs θ per particle at t=0 and each
-/// particle then draws its own x₀ from its own θ (gh#364, pinned by
+/// particle then draws its own x₀ from its own θ (pinned by
 /// `sim/tests/gh364_if2_per_particle_initial_state.rs`) — which is what a
 /// `perturb_only_at_t0 = true` parameter buys, and it buys it under IF2 only.
 ///
 /// `pfilter` and `pmmh` have property 1 always and property 2 **only for
-/// a model that declares an `init { }` law** (gh#732). Both run the bootstrap
+/// a model that declares an `init { }` law**. Both run the bootstrap
 /// particle filter, which draws x₀ per particle from that particle's own RNG
 /// stream. Under a law those draws differ; under a deterministic `init { }`
 /// they are all the same state, the swarm has no spread at t=0, and admitting
 /// `ic_free` would do the exact thing this check exists to prevent. So the two
-/// cells split on the MODEL, not on the algorithm.
+/// cells split on the model, not on the algorithm.
 ///
 /// Property 1 is why the rest are refused for every model:
 ///
@@ -596,7 +590,7 @@ pub fn validate_ic_free(
         // Drops the first increment, and gives each particle its own x₀ drawn
         // from its own perturbed θ — for any model.
         A::If2 => Ok(()),
-        // gh#732. The bootstrap PF draws x₀ per particle, so a declared law
+        // The bootstrap PF draws x₀ per particle, so a declared law
         // gives these two the spread the first reweight needs.
         A::Pfilter | A::Pmmh if init_law == InitLaw::Declared => Ok(()),
         // …and a deterministic `init { }` gives them none, because every
@@ -652,11 +646,10 @@ pub fn validate_ic_free(
 /// `validate_combo` is structural-only — it knows the (algorithm,
 /// backend) registry but not the model. This helper closes the
 /// model-capability gap: a model with `overdispersed(rate, σ²)`
-/// transitions running on the deterministic ODE backend silently
-/// produces the deterministic-skeleton likelihood (ignoring σ²)
-/// and was the bug that motivated this check (see `camdl simulate
-/// --backend ode` which already enforces the same gate via
-/// `util::run_simulation`).
+/// transitions running on the deterministic ODE backend would silently
+/// produce the deterministic-skeleton likelihood (ignoring σ²).
+/// `camdl simulate` checks the forward backends' capabilities in
+/// `util::run_simulation`.
 ///
 /// Call from every dispatch site that resolves a (algorithm, backend,
 /// model) triple. For backends whose capability set covers everything
@@ -669,14 +662,12 @@ pub fn check_model_capabilities(
     let backend_caps = match backend {
         // chain_binomial-inference grants OVERDISPERSION (NegBinomial draws)
         // and BALANCE (`balance{}` is applied via step_one in the filter
-        // loops — gh#192; it was wrongly withheld, so `profile` falsely
-        // rejected balance{} models). It intentionally does NOT advertise
-        // REAL_COMPARTMENTS for INFERENCE: the filter loops carry no real
-        // state and never advance a reservoir, so a real-coupled model would
-        // be fit with its real compartments frozen at their init value —
-        // silently mis-fit (gh#191). Re-grant REAL_COMPARTMENTS here once
-        // inference advances real state.
-        // RUNTIME_DT (gh#54): both inference backends realize a substep `dt`
+        // loops). It does not grant REAL_COMPARTMENTS for inference: the
+        // filter loops carry no real state and never advance a reservoir, so
+        // a real-coupled model would be fit with its real compartments frozen
+        // at their init value — silently mis-fit. Grant REAL_COMPARTMENTS
+        // here once inference advances real state.
+        // RUNTIME_DT: both inference backends realize a substep `dt`
         // — chain_binomial via the PGAS StepClock substeps
         // (gate_dt_rate_exact_clip.rs) and ode via RK4 flow accumulation
         // (ode_dt_rate_flow.rs) — so a `dt`-in-rate model fits on either. The
@@ -696,21 +687,20 @@ pub fn check_model_capabilities(
                 | Capabilities::TIME_VARYING_RATES
         }
     };
-    // gh#122: a source that mixes a `deterministic(...)` exit with another exit
-    // is unsupported on the stochastic (chain_binomial) inference producer — the
-    // competing-risk draw would over-draw the source. This is a STRUCTURAL model
+    // A source that mixes a `deterministic(...)` exit with another exit is
+    // unsupported on the stochastic (chain_binomial) inference producer — the
+    // competing-risk draw would over-draw the source. This is a structural model
     // property (not a backend-feature bitflag), so it is checked here rather than
     // via `Capabilities`, which lets the error name the offending compartment and
     // transitions. ODE inference runs every transition as a deterministic flow
-    // and is exempt. This is the single inference chokepoint every stochastic
-    // fit method and profile routes through.
+    // and is exempt. `fit`, `profile`, `pfilter` and `predict` call this check.
     if matches!(backend, InferenceBackend::ChainBinomial) {
         compiled
             .validate_deterministic_source_exits()
             .map_err(|e| e.to_string())?;
-        // gh#121: a multi-source stochastic transition (`A + B --> C`) is bounded
+        // A multi-source stochastic transition (`A + B --> C`) would be bounded
         // by only its first source on the chain-binomial producer, driving the
-        // secondary source negative. Same structural-model rejection as gh#122
+        // secondary source negative. Same structural-model refusal as above
         // (not a Capabilities bitflag, so the error can name the transition and
         // its source compartments). ODE inference runs each transition as a
         // flow and is exempt.
@@ -730,11 +720,9 @@ pub fn check_model_capabilities(
     if unsupported.is_empty() {
         return Ok(());
     }
-    // Iterate the unsupported bitflags (bitflags 2.x `iter_names`) rather than
-    // a hand if-ladder, so EVERY flag renders a non-blank message — an
-    // unsupported flag with no hand-written branch previously produced a
-    // blank `  - ` line (gh#192). `capability_hint` carries the rich
-    // per-flag hint text.
+    // Iterate the unsupported bitflags (bitflags 2.x `iter_names`), so every
+    // flag renders a line; `capability_hint` carries the per-flag text and a
+    // named fallback for a flag with no bespoke hint.
     let features: Vec<String> = unsupported
         .iter_names()
         .map(|(name, flag)| capability_hint(name, flag))
@@ -746,14 +734,15 @@ pub fn check_model_capabilities(
     ))
 }
 
-/// gh#166 B2: a model that references the step size in a rate (`Expr::Dt` /
-/// RUNTIME_DT) keeps the FIRST-ORDER Euler incidence on the ODE backend — the
-/// high-order augmented flow (Q1B) is undefined when a rate depends on the step
-/// size. This is allowed and not a capability error, but it silently degrades
-/// incidence accuracy relative to every other model, so it is surfaced LOUDLY,
-/// once per invocation, by the ODE dispatch chokepoints (`util::run_simulation`
-/// for `simulate`, `gate_run_method_against_model` for `fit`). No-op unless the
-/// model is RUNTIME_DT (callers gate on the ODE backend).
+/// Warn that a model referencing the step size in a rate (`Expr::Dt` /
+/// RUNTIME_DT) keeps first-order Euler incidence on the ODE backend: the
+/// high-order augmented flow is undefined when a rate depends on the step
+/// size. This is allowed and not a capability error, but it degrades
+/// incidence accuracy relative to every other model, so the ODE dispatch
+/// points (`util::run_simulation` for `simulate`,
+/// `gate_run_method_against_model` for `fit`) print a warning once per
+/// invocation. No-op unless the model is RUNTIME_DT (callers gate on the ODE
+/// backend).
 pub fn warn_if_ode_euler_flow(compiled: &sim::CompiledModel) {
     if compiled
         .required_capabilities()
@@ -771,8 +760,8 @@ pub fn warn_if_ode_euler_flow(compiled: &sim::CompiledModel) {
 
 /// Per-capability hint text for the unsupported-capability error. Keyed on the
 /// `Capabilities` flag; `name` is the bitflags constant name (used as the
-/// non-blank fallback for any flag without bespoke guidance, so the message
-/// can never be empty — gh#192).
+/// non-blank fallback for any flag without bespoke guidance, so no line of
+/// the message is empty).
 pub(crate) fn capability_hint(name: &str, flag: sim::Capabilities) -> String {
     use sim::Capabilities;
     match flag {

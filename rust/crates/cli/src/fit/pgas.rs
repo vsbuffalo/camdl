@@ -23,11 +23,11 @@ use std::cell::RefCell;
 use std::path::{Path, PathBuf};
 
 /// One chain's representative `(θ, x)` draw for the cross-chain compatibility
-/// matrix (gh#785) — the chain's parameter vector and the latent path it
+/// matrix — the chain's parameter vector and the latent path it
 /// held at the end of the final sweep. `None` for a chain that never sampled.
 type ChainFinalDraw = Option<(Vec<f64>, PGASTrajectory)>;
 
-/// Trace column names for `CSMCDiagnostics::renewal_by_bin` (gh#688), one per
+/// Trace column names for `CSMCDiagnostics::renewal_by_bin`, one per
 /// tenth of the substep series. The array type is `[&str; RENEWAL_BINS]`, so a
 /// change to the bin count that this list does not follow is a compile error
 /// rather than a silently mislabelled column.
@@ -36,7 +36,7 @@ const RENEWAL_BIN_COLUMNS: [&str; RENEWAL_BINS] = [
     "renewal_b5", "renewal_b6", "renewal_b7", "renewal_b8", "renewal_b9",
 ];
 
-/// Trace column names for `CSMCDiagnostics::as_accept_by_bin` (gh#864) — the
+/// Trace column names for `CSMCDiagnostics::as_accept_by_bin` — the
 /// ancestor-sampling acceptance rate over the same ten tenths of the substep
 /// series as [`RENEWAL_BIN_COLUMNS`], so the two rows describe the same
 /// substeps and `as_accept_b0` is read directly against `renewal_b0`.
@@ -45,7 +45,7 @@ const AS_ACCEPT_BIN_COLUMNS: [&str; RENEWAL_BINS] = [
     "as_accept_b5", "as_accept_b6", "as_accept_b7", "as_accept_b8", "as_accept_b9",
 ];
 
-// ── Which sweeps write a latent path (gh#727) ────────────────────────────────
+// ── Which sweeps write a latent path ─────────────────────────────────────────
 //
 // A PGAS chain selects sweeps twice. A **posterior draw** is retained when
 // `(sweep - burn_in)` is a multiple of `thin` (`sim/inference/pgas.rs`, the
@@ -56,16 +56,16 @@ const AS_ACCEPT_BIN_COLUMNS: [&str; RENEWAL_BINS] = [
 // `(chain, sweep)` — forking a posterior state (`simulate --init-state fit`)
 // and reading a `last_obs`-anchored `quantities {}` entry both do. So a path
 // written on a sweep whose θ was not retained can never be used. The path-save
-// rule is therefore expressed in RETAINED DRAWS, not in sweeps: one path every
+// rule is therefore expressed in retained draws, not in sweeps: one path every
 // `draw_stride` retained draws. Every written path lands on a draw by
 // construction, and `n_trajectories` is monotone — asking for more paths never
 // yields fewer usable ones.
 
 /// Whether the sweep at post-burn-in offset `k` writes a latent path.
 ///
-/// The one rule. The per-chain write site calls this, and so does the replay
-/// test; neither carries its own copy, or the projected counts stop describing
-/// the run they precede.
+/// The per-chain write site calls this, and so does the replay test; neither
+/// carries its own copy, so the projected counts describe the run they
+/// precede.
 ///
 /// `draw_stride` is `None` when the method saves no path at all
 /// (`n_trajectories == 0`, or no post-burn-in sweep) — an explicit "never",
@@ -128,7 +128,7 @@ impl TrajectoryStridePlan {
             (_, 0) => 1,
             (n, t) => n.div_ceil(t),
         };
-        // The stride is over DRAWS, so `n_trajectories` is spread across the
+        // The stride is over draws, so `n_trajectories` is spread across the
         // draws the method keeps rather than across the sweeps it runs.
         let draw_stride = (n_trajectories > 0 && n_draws > 0)
             .then(|| (n_draws / n_trajectories).max(1));
@@ -143,7 +143,7 @@ impl TrajectoryStridePlan {
     }
 }
 
-/// Per-chain saved-vs-forkable counts, MEASURED from what each chain actually
+/// Per-chain saved-vs-forkable counts, measured from what each chain actually
 /// wrote — not the projection [`TrajectoryStridePlan`] makes from the config.
 ///
 /// The two differ when a chain resumes partway in, or when a draw's substep
@@ -155,8 +155,8 @@ pub(crate) struct SavedPathCounts {
     /// `chain_N/` directory (the convention
     /// [`CHAIN_NUMBERING`](super::cross_chain_compat::CHAIN_NUMBERING) states
     /// in the artifact). Recorded rather than left implicit in the row order: a
-    /// chain refused at its start (gh#607) never reaches this list, so the
-    /// rows are the SURVIVORS and their positions are not their ids.
+    /// chain refused at its start never reaches this list, so the rows are
+    /// the survivors and their positions are not their ids.
     pub chain_id: Vec<ChainIndex>,
     /// Written paths, one entry per chain in `results` order.
     pub n_saved: Vec<usize>,
@@ -168,8 +168,8 @@ impl SavedPathCounts {
     /// `retained` is `(chain_id, the sweep indices that chain kept as posterior
     /// draws)`, one entry per surviving chain in `results` order;
     /// `saved_sweeps[chain_id]` are the sweep indices that chain wrote a latent
-    /// path for. Both are recorded, never re-derived from `burn_in`/`thin` —
-    /// re-deriving is the class of bug that gh#727 is about.
+    /// path for. Both are recorded, never re-derived from `burn_in`/`thin`: a
+    /// re-derivation can disagree with what the sampler actually kept.
     pub fn measure(
         retained: &[(usize, Vec<usize>)],
         saved_sweeps: &[Vec<usize>],
@@ -209,7 +209,7 @@ pub struct PgasMethodOpts {
     /// `--no-ancestor-sampling` disables it — plain particle Gibbs, a
     /// diagnostic control). Identity-bearing; see the field on `Algorithm::PGAS`.
     pub ancestor_sampling: bool,
-    /// gh#747: the binomial sampler this method's draws use. Hashed into the
+    /// The binomial sampler this method's draws use. Hashed into the
     /// method identity by being a `Algorithm::PGAS` field.
     pub binomial: sim::rng::BinomialAlgorithm,
 }
@@ -292,7 +292,7 @@ pub fn run_method(
     resume_guard: &str,
     starts: &super::chain_starts::ResolvedStarts,
     // The method's liveness/progress heartbeat, owned by the runner so that
-    // every method has one and every exit leaves a terminal record (gh#900).
+    // every method has one and every exit leaves a terminal record.
     heartbeat: &io::HeartbeatGuard,
     // The command's output handle: the checks the run shows are recorded on
     // it, and its findings go to the collector it holds.
@@ -329,11 +329,11 @@ pub fn run_method(
 
     let dt = config.if2_config.dt;
 
-    // gh#342 P4: the rate/observation/σ² domains are refused inside `run_pgas`
+    // Unsupported rate/observation/σ² gradients are refused inside `run_pgas`
     // (the preflight scans the emitted `DerivEntry` maps for `Unsupported`). The
-    // residual the preflight cannot see is a parameter reaching a forcing/table
-    // coefficient ONLY through an initial condition: camdl emits no gradient for
-    // IC expressions (gh#275), so NUTS would sample against a flat surface. This
+    // case the preflight cannot see is a parameter reaching a forcing/table
+    // coefficient only through an initial condition: camdl emits no gradient
+    // for IC expressions, so NUTS would sample against a flat surface. This
     // source-level scan is the only place that classifies it — refuse it here.
     if use_nuts {
         let estimated: std::collections::HashSet<String> =
@@ -344,13 +344,11 @@ pub fn run_method(
         }
     }
 
-    // gh#audit-C4. PGAS produces Bayesian posteriors. Reporting a
-    // credible interval as "Bayesian" when the prior is silently
-    // improper-uniform (Prior::Flat) means we've reported a
-    // likelihood profile rescaled. For polio decision support, that
-    // is the worst-case communication failure (per the audit /
-    // proposal). Resolve priors with their source labels so we can
-    // refuse to run when any estimated parameter has no prior.
+    // PGAS produces Bayesian posteriors. A credible interval reported as
+    // "Bayesian" under a silently improper-uniform prior (Prior::Flat) is a
+    // rescaled likelihood profile, and a reader acting on it would take it
+    // for a posterior. Resolve priors with their source labels so the run can
+    // refuse when any estimated parameter has no prior.
     let resolved: Vec<(Prior, &'static str)> = config.estimated_params.iter()
         .map(|spec| super::runner::resolve_prior(&spec.name, estimate, &config.model))
         .collect();
@@ -510,9 +508,8 @@ pub fn run_method(
         .map(|s| s.as_ref().map_or(0, |s| s.completed_sweeps))
         .collect();
 
-    // Per-chain starting parameters, through the one seam every runner
-    // draws from (`chain_starts::draw_chain_starts`), under the resolved
-    // `starts` rule.
+    // Per-chain starting parameters under the resolved `starts` rule
+    // (`chain_starts::draw_chain_starts`).
     let drawn = super::runner::draw_chain_starts_for(&config, estimate, starts, n_chains, seed)
         .map_err(|e| format!("pgas: {e}"))?;
     super::runner::refuse_starts_on_an_end(&config, &drawn).map_err(|e| format!("pgas: {e}"))?;
@@ -532,9 +529,9 @@ pub fn run_method(
     out.say(format_args!("  estimated output: {} posterior samples per chain",
         (n_sweeps.saturating_sub(burn_in)) / thin));
 
-    // gh#727. Latent paths are spaced over the RETAINED DRAWS, not over the
-    // sweeps, so every written path lands on a draw a consumer can join it to.
-    // Resolved HERE — before a single sweep runs — so the counts reported at
+    // Latent paths are spaced over the retained draws, not over the sweeps,
+    // so every written path lands on a draw a consumer can join it to.
+    // Resolved here — before a single sweep runs — so the counts reported at
     // configuration time and the sweeps actually written come from one place.
     let traj_plan = TrajectoryStridePlan::resolve(n_sweeps, burn_in, n_trajectories, thin);
     out.say(format_args!("  saved latent paths: {} per chain, {} of them forkable \
@@ -545,7 +542,7 @@ pub fn run_method(
 
     // The audit sidecar, captured before any sweep runs so a watcher can read
     // the starts while the chains are still going, and rewritten from the
-    // final record once they finish (gh#887, gh#904). The pre-run write can
+    // final record once they finish. The pre-run write can
     // only say `accepted` — no chain has been refused yet — so the rewrite is
     // what makes the file true, and it is unconditional.
     super::runner::record_chain_starts(out, files, &config, &drawn);
@@ -558,7 +555,7 @@ pub fn run_method(
 
     let t0 = std::time::Instant::now();
 
-    // gh#audit-C7. Per-chain NUTS diagnostics surfaced from PGASResult.
+    // Per-chain NUTS diagnostics surfaced from PGASResult.
     // Indexed by chain_id, populated inside the parallel closure via Mutex
     // (only written once per chain). Consumed after the loop to wire
     // DiagnosticKind::DivergentTransitions / MaxTreeDepthHits.
@@ -570,17 +567,17 @@ pub fn run_method(
     let chain_nuts: std::sync::Mutex<Vec<ChainNutsDiag>> =
         std::sync::Mutex::new(vec![ChainNutsDiag::default(); n_chains]);
 
-    // gh#727. The sweep index of every latent path each chain actually wrote,
+    // The sweep index of every latent path each chain actually wrote,
     // indexed by chain_id and filled inside the parallel closure (the pattern
     // `chain_nuts` uses). Intersected with each chain's retained draws after
-    // the loop to get the MEASURED saved-vs-forkable counts for the summary —
+    // the loop to get the measured saved-vs-forkable counts for the summary —
     // a resumed chain, or one whose substep record was incoherent on some
     // sweep, writes fewer than `traj_plan` projects.
     let chain_saved_sweeps: std::sync::Mutex<Vec<Vec<usize>>> =
         std::sync::Mutex::new(vec![Vec::new(); n_chains]);
 
     // Each chain's saved posterior paths, flattened, retained past the chain's
-    // own `trajectories.tsv` write so the method can reduce them ACROSS chains
+    // own `trajectories.tsv` write so the method can reduce them across chains
     // (`latent_convergence`). Indexed by chain_id, filled inside the parallel
     // closure (the pattern `chain_nuts` uses); `None` for a chain that saved
     // no path. Chains run in parallel, so holding every chain's block at once
@@ -588,17 +585,17 @@ pub fn run_method(
     let chain_paths: std::sync::Mutex<Vec<Option<super::latent_convergence::ChainPaths>>> =
         std::sync::Mutex::new((0..n_chains).map(|_| None).collect());
 
-    // gh#785. Each chain's representative `(θ, x)` draw for the cross-chain
+    // Each chain's representative `(θ, x)` draw for the cross-chain
     // path/parameter compatibility matrix, indexed by chain_id and filled
     // inside the parallel closure (the pattern `chain_nuts` uses). `None` for a
-    // chain that never sampled — a start refused as `BadInit` (gh#607) has no
-    // path, so it is omitted from the matrix rather than given a null row.
+    // chain that never sampled — a start refused as `BadInit` has no path, so
+    // it is omitted from the matrix rather than given a null row.
     //
     // Both halves come from `PGASResult`'s end-of-run chain state, which is
-    // ONE instant: `final_trajectory` and `resume_state.params` are both
+    // one instant: `final_trajectory` and `resume_state.params` are both
     // `chain.*` cloned adjacently at the end of the final sweep
     // (`sim/inference/pgas.rs`). Taking θ from `sweeps.last()` instead would
-    // pair the last RETAINED sweep's parameters with the FINAL sweep's path —
+    // pair the last retained sweep's parameters with the final sweep's path —
     // the same sweep only when `thin` divides the post-burn-in count, and a
     // silent cross term otherwise, which is exactly the entry the diagonal must
     // not be.
@@ -617,15 +614,15 @@ pub fn run_method(
             .recording(out.events(), chain_id))
         .collect();
 
-    // gh#278: the run's liveness/progress heartbeat, built by the runner
+    // The run's liveness/progress heartbeat, built by the runner
     // (`fit::method_heartbeat`) and passed in. A background thread writes
     // `progress.json` into the method dir on a fixed wall-clock timer —
     // independent of sweep cadence, because one spatial PGAS sweep can take
     // minutes and a sweep-boundary heartbeat would be as stale as the trace.
     // Each chain only `bump`s a shared atomic (no I/O), so this cannot affect
     // any fit number.
-    // gh#751: the roster went in with it, so the artifact can say "1 of 24
-    // sampling" from the first write. A chain is refused at its START, so how
+    // The roster went in with it, so the artifact can say "1 of 24 sampling"
+    // from the first write. A chain is refused at its start, so how
     // many of the chains paid for are running is knowable in the first minutes;
     // `fit_state.toml` and `diagnostics.json` report the same thing only after
     // the method finishes, which on a multi-hour fit is hours too late to act
@@ -653,10 +650,10 @@ pub fn run_method(
 
     // Run chains in parallel (each chain is independent: own seed, own
     // trajectory, own RNG), at most one per worker so a started chain is never
-    // displaced by another (gh#821, `chain_fanout`). Same pattern as PMMH.
+    // displaced by another (`chain_fanout`). Same pattern as PMMH.
     //
     // Each chain yields `Ok(Some(result))`, or `Ok(None)` when `run_pgas`
-    // refuses its start with `NonFiniteChainStart` (gh#607) — skipped with a
+    // refuses its start with `NonFiniteChainStart` — skipped with a
     // `BadInit` diagnostic and omitted from every downstream number
     // (draws.tsv, R̂/ESS, the MAP `fit_state`), surviving chains continue. An
     // `Err` is a structural failure: the model/config cannot run, so the whole
@@ -670,14 +667,14 @@ pub fn run_method(
             let chain_seed = crate::util::derive_chain_seed(seed, chain_id);
             let chain_dir = chain.dir_in(files.folder());
             let task = &bars[chain_id];
-            // gh#751. HERE, at the top of the closure, is the moment a worker
+            // Here, at the top of the closure, is the moment a worker
             // picked this chain up — a chain still queued behind the pool has
             // not run this line and so has no row, which is what separates
             // "queued" from "refused" in the artifact.
             heartbeat.chain(chain_id, io::progress::ChainState::Running);
 
             let pgas_config = PGASConfig {
-                // gh#747: from the method field, so the sampler that runs is the
+                // From the method field, so the sampler that runs is the
                 // one the method's address names.
                 binomial: pgas_opts.binomial,
                 n_particles,
@@ -691,7 +688,7 @@ pub fn run_method(
                 trajectory_warmup: pgas_opts.trajectory_warmup,
                 csmc_sweeps_per_nuts: pgas_opts.csmc_sweeps_per_nuts,
                 // PGAS steps on its grid. `FitRunConfig::build` has refused any
-                // period boundary off it (`refuse_periods_off_the_grid`, D43),
+                // period boundary off it (`refuse_periods_off_the_grid`),
                 // so the snap grid scores every row on its own period.
                 step_policy: sim::schedule::StepPolicy::Snap,
                 ancestor_sampling: pgas_opts.ancestor_sampling,
@@ -713,7 +710,7 @@ pub fn run_method(
             let is_resuming = resume_states[chain_id].is_some();
             let param_names: Vec<String> = config.estimated_params.iter()
                 .map(|s| s.name.clone()).collect();
-            // gh#688: `renewal_b0 … renewal_b9` carry `trajectory_renewal`
+            // `renewal_b0 … renewal_b9` carry `trajectory_renewal`
             // resolved in time — bin `b` is renewal over the `b`-th tenth of
             // the substeps. Averaged down the column over post-burn-in sweeps
             // they are the update-rate-against-t plot that Lindsten, Jordan &
@@ -721,9 +718,9 @@ pub fn run_method(
             // Bernoulli 21:1855-1883) both recommend in place of a rule for
             // choosing the particle count. They sit between the aggregate and
             // the ancestor-sampling counters because the three are read
-            // together: the profile says WHERE the path is stuck, `as_accept`
+            // together: the profile says where the path is stuck, `as_accept`
             // and `as_proposed` say why.
-            // gh#742: `obs_ll` resolved by declared stream. Names come from the
+            // `obs_ll` resolved by declared stream. Names come from the
             // obs model itself, in the same order as `PGASSweep::obs_ll_per_stream`,
             // so a label and the value beneath it cannot come from two orderings.
             let obs_ll_stream_columns: Vec<String> = obs_model.stream_names().iter()
@@ -733,8 +730,8 @@ pub fn run_method(
                 Vec::with_capacity(2 * RENEWAL_BINS + 25 + obs_ll_stream_columns.len());
             trace_columns.push("trajectory_renewal");
             trace_columns.extend(RENEWAL_BIN_COLUMNS);
-            // gh#783: `collapsed_windows` is how many of the sweep's
-            // observation windows left EVERY particle at zero density, and
+            // `collapsed_windows` is how many of the sweep's
+            // observation windows left every particle at zero density, and
             // `min_alive` is the fewest particles any of those windows left
             // able to be drawn. A non-zero `collapsed_windows` is a sweep whose
             // filter found no trajectory explaining the data; `min_alive` is
@@ -744,17 +741,17 @@ pub fn run_method(
             // says whether the path moved, these say whether the selection had
             // anything to choose from.
             trace_columns.extend(["collapsed_windows", "min_alive"]);
-            // gh#685: `min_ess` is the smallest effective sample size the
+            // `min_ess` is the smallest effective sample size the
             // filter's weights had at any observation of the sweep, and
             // `min_ess_t` the observation time it happened at. `min_alive`
             // counts finite weights and a finite weight can be negligible;
             // this is the number the resample after that observation actually
             // drew from. `NA` when the sweep scored no observation.
             trace_columns.extend(["min_ess", "min_ess_t"]);
-            // gh#718: `as_opportunity` is how many substeps in the sweep drew
+            // `as_opportunity` is how many substeps in the sweep drew
             // an ancestry, which is the only place an ancestor move is legal.
-            // It is NOT the observation count: the weights an observation
-            // produces are consumed by the FOLLOWING substep, so a terminal
+            // It is not the observation count: the weights an observation
+            // produces are consumed by the following substep, so a terminal
             // observation contributes none. Read it as the denominator behind
             // `as_proposed` — a low renewal with `as_opportunity` near zero is
             // a schedule with nowhere to renew, not a sampler that will not.
@@ -771,20 +768,19 @@ pub fn run_method(
             // denominator), while a low acceptance at a healthy admissible
             // fraction blames the proposal/suffix ratio instead. Field docs on
             // `CSMCDiagnostics` carry the full reading.
-            // `as_ess_pre` / `as_ess_post` (gh#864): the effective sample size
+            // `as_ess_pre` / `as_ess_post`: the effective sample size
             // `(Σw)²/Σw²` of those same two weight vectors. These are particle
             // counts, not fractions like the two columns before them — read
             // `as_ess_post` against `as_admissible_frac × particles`, the
             // candidates it is an effective count of. A count of candidates is
-            // not a count of choices: at `as_admissible_frac` 0.24 on 4,800
-            // particles roughly 1,150 candidates carry a finite weight, and if
-            // one of them holds most of the mass the categorical has one real
-            // choice. Both sides are kept because the guard can lower the count
+            // not a count of choices: a quarter of several thousand particles
+            // may carry a finite weight, and if one of them holds most of the
+            // mass the categorical has one real choice. Both sides are kept because the guard can lower the count
             // and raise the ESS by removing a dominant infeasible candidate —
             // "the density concentrates the draw" and "the guard concentrates
             // it" have different remedies, and the post-mask number alone
             // cannot tell them apart.
-            // `as_accept_b0 … as_accept_b9` (gh#864): the acceptance rate
+            // `as_accept_b0 … as_accept_b9`: the acceptance rate
             // resolved by position in the trajectory, over the same tenths as
             // `renewal_b0 … renewal_b9`. The sweep-level `as_accept` averages
             // over exactly the gradient worth measuring — the claim under test
@@ -796,8 +792,8 @@ pub fn run_method(
             // acceptance rate of zero.
             trace_columns.extend(["as_opportunity", "as_accept", "as_proposed"]);
             trace_columns.extend(AS_ACCEPT_BIN_COLUMNS);
-            // `as_logalpha_median` / `as_logalpha_near` / `as_logalpha_n`
-            // (gh#864): the Eq.-(21) acceptance *ratio* behind those decisions,
+            // `as_logalpha_median` / `as_logalpha_near` / `as_logalpha_n`:
+            // the Eq.-(21) acceptance *ratio* behind those decisions,
             // which the accept test computes and discards. The ESS columns
             // below say how the proposal chooses; these say why the accept test
             // rejects. A median near −20 is a remaining history that is
@@ -831,22 +827,22 @@ pub fn run_method(
             let chain_start = std::time::Instant::now();
 
             // Trajectory save stride: evenly space n_trajectories across the
-            // RETAINED DRAWS (gh#727). Resolved once above so the count
+            // retained draws. Resolved once above so the count
             // reported at configuration time and the sweeps actually written
             // cannot disagree; `None` means no path is saved at all.
             let draw_stride = traj_plan.draw_stride;
 
-            // Shared posterior-trajectory output (latent-trajectory-output
-            // consolidation, 2026-06-09). The per-substep reference path of each
-            // saved sweep projects into the `simulate` `Trajectory` type via the
-            // `SubstepRecord → Snapshot` adapter; one tidy/long `trajectories.tsv`
-            // (all draws stacked, leading `chain draw time` id columns) plus a
-            // `trajectories.json` manifest replaces the per-draw wide files.
+            // Shared posterior-trajectory output. The per-substep reference
+            // path of each saved sweep projects into the `simulate`
+            // `Trajectory` type via the `SubstepRecord → Snapshot` adapter;
+            // one tidy/long `trajectories.tsv` (all draws stacked, leading
+            // `chain draw time` id columns) plus a `trajectories.json`
+            // manifest.
             //
             // `inc_<stream>` columns come from the observation model's `FlowSum`
-            // projection applied to the substep flows (gh#48 safe path) — never a
-            // finite-difference of compartment counts (unsafe under
-            // event/balance, gh#264).
+            // projection applied to the substep flows — never a
+            // finite-difference of compartment counts, which events and
+            // `balance` also change.
             let incidence_streams = obs_model.incidence_streams();
             let traj_columns = &traj_columns;
             // Accumulate saved draws; the callback runs once per sweep, in order,
@@ -866,18 +862,18 @@ pub fn run_method(
                 let param_vals: Vec<f64> = config.estimated_params.iter()
                     .map(|s| result.params[s.index]).collect();
                 let renewal = format!("{:.4}", result.csmc_diag.trajectory_renewal);
-                // gh#688: renewal per time bin. `NA` for a bin holding no
+                // Renewal per time bin. `NA` for a bin holding no
                 // substep — the same convention as `as_accept` below, and for
                 // the same reason: no data is not a renewal of zero.
                 let renewal_bins: Vec<String> = result.csmc_diag.renewal_by_bin.iter()
                     .map(|&r| if r.is_finite() { format!("{r:.4}") } else { "NA".to_string() })
                     .collect();
-                // gh#783: whether this sweep's filter weights ever left nothing
+                // Whether this sweep's filter weights ever left nothing
                 // to draw from, and how close they came.
                 let collapsed_windows_str =
                     result.csmc_diag.weight_collapse.n_windows.to_string();
                 let min_alive_str = result.csmc_diag.weight_collapse.min_alive.to_string();
-                // gh#685: the worst filter ESS of the sweep and the observation
+                // The worst filter ESS of the sweep and the observation
                 // it happened at, keyed back to a time through the same slice
                 // the sweep scored.
                 let (min_ess_str, min_ess_t_str) =
@@ -888,7 +884,7 @@ pub fn run_method(
                         ),
                         None => ("NA".to_string(), "NA".to_string()),
                     };
-                // gh#607 follow-up: the ancestor-sampling Metropolis acceptance
+                // The ancestor-sampling Metropolis acceptance
                 // rate, with its denominator alongside. `NA` means the step
                 // never ran (no alternative ancestor was admissible), which is
                 // a different diagnosis from an acceptance rate of 0.
@@ -900,13 +896,13 @@ pub fn run_method(
                 };
                 let as_proposed_str = result.csmc_diag.n_as_proposed.to_string();
                 let as_opportunity_str = result.csmc_diag.n_resampled.to_string();
-                // gh#864: the same acceptance resolved by position in the
+                // The same acceptance resolved by position in the
                 // series. `NA` for a bin where the Metropolis step never ran —
                 // the `renewal_b<n>` convention, and for the same reason.
                 let as_accept_bins: Vec<String> = result.csmc_diag.as_accept_by_bin.iter()
                     .map(|&r| if r.is_finite() { format!("{r:.4}") } else { "NA".to_string() })
                     .collect();
-                // gh#864: the acceptance ratio's own distribution. `NA` when
+                // The acceptance ratio's own distribution. `NA` when
                 // the sweep made no proposal with a finite ratio — which
                 // includes a sweep that proposed and had every proposal refused
                 // as zero-density, so `as_logalpha_n` travels beside them.
@@ -931,7 +927,7 @@ pub fn run_method(
                 };
                 let as_finite_frac_str = fmt_frac(result.csmc_diag.as_finite_frac);
                 let as_admissible_frac_str = fmt_frac(result.csmc_diag.as_admissible_frac);
-                // gh#864: effective particle counts, so two decimals rather
+                // Effective particle counts, so two decimals rather
                 // than the fractions' six. `NA` when no AS step this sweep had
                 // a selectable weight to measure — not 0, which would read as a
                 // measured collapse.
@@ -946,12 +942,12 @@ pub fn run_method(
                 let transition_ll_str = format!("{:.4}", result.transition_ll);
                 let obs_ll_str = format!("{:.4}", result.obs_ll);
                 let initial_state_ll_str = format!("{:.4}", result.initial_state_ll);
-                // gh#742: one value per declared stream, same order as the
+                // One value per declared stream, same order as the
                 // header block built from `obs_model.stream_names()`.
                 let obs_ll_stream_strs: Vec<String> = result.obs_ll_per_stream.iter()
                     .map(|v| format!("{v:.4}"))
                     .collect();
-                // Per-sweep cold-chain NUTS diagnostics (gh#294).
+                // Per-sweep cold-chain NUTS diagnostics.
                 let nd = &result.nuts;
                 let tree_depth_str = nd.tree_depth.to_string();
                 let n_leapfrog_str = nd.n_leapfrog.to_string();
@@ -991,7 +987,7 @@ pub fn run_method(
                 );
 
                 // Save posterior trajectory sample. The adapter takes
-                // `counts_after` (via `coherent_counts_after`, gh#264) + the
+                // `counts_after` (via `coherent_counts_after`) + the
                 // per-substep flows, stamps each snapshot at `t0 + dt_substep`,
                 // and projects `inc_<stream>` from the substep flows. Drops the
                 // density internals (`counts_before`, `gammas`, `dt_substep` as a
@@ -1020,7 +1016,7 @@ pub fn run_method(
                 // the cold-chain complete-data loglik the sampler already
                 // reports — fed as `CompleteData` so the live feed reads
                 // `ll(complete)=…`, not the bare `ll=…` that means a marginal
-                // for every other method (gh#280). `Task` handles Pretty
+                // for every other method. `Task` handles Pretty
                 // (redraw) / Plain (`chain N pos/len ll(complete)=…`) / None.
                 task.set(crate::out::progress::ll_kind(
                     result.log_complete_data_ll,
@@ -1028,14 +1024,14 @@ pub fn run_method(
                 ));
                 task.inc(1);
 
-                // gh#278: report progress to the shared heartbeat (monotonic
+                // Report progress to the shared heartbeat (monotonic
                 // fetch_max across the parallel chains; phase derived from
                 // burn_in). Cheap atomic — no I/O on the sweep path.
                 heartbeat.bump(sweep as u64);
                 super::stop_if_refused(out);
             };
 
-            // gh#887: a spread start the sampler refuses at its first sweep
+            // A spread start the sampler refuses at its first sweep
             // is redrawn, up to MAX_START_ATTEMPTS; every attempt is recorded.
             // A resumed chain's start is its resume state, not a draw.
             let mut start_vec = chain_starts[chain_id].clone();
@@ -1084,21 +1080,23 @@ pub fn run_method(
                     retry_accepted.lock().unwrap()[chain_id] = Some(cs);
                     continue;
                 }
-                // gh#607. The chain's start has zero posterior density and did
-                // not recover on its first trajectory update, so it could only
-                // have produced `-inf` draws for the whole run. Skip it with a
-                // loud `BadInit` diagnostic (collector + stderr) — never
-                // silently — and let the survivors finish.
+                // The chain's starting pair has non-finite complete-data
+                // log-posterior and did not recover on its first trajectory
+                // update. The policy (`SimError::NonFiniteChainStart`) is to
+                // refuse such a chain rather than record a chain that has not
+                // reached finite posterior density. Skip it with a loud
+                // `BadInit` diagnostic (collector + stderr) — never silently —
+                // and let the survivors finish.
                 Err(sim::error::SimError::NonFiniteChainStart {
                     log_posterior, transition, observation, ivp, log_prior, init,
                 }) => {
-                    // gh#904: unconditionally. A chain refused on its only
+                    // Unconditionally. A chain refused on its only
                     // attempt — the whole of the point rules, which do not
                     // redraw — is as refused as one refused after three, and
                     // this is the only channel by which `chain_starts.tsv`
                     // learns the chain never ran.
                     retry_refused.lock().unwrap().push(chain_id);
-                    // gh#784: the reason names WHERE X₀ came from, because a
+                    // The reason names where X₀ came from, because a
                     // refusal after a successful unconditional initialization
                     // and a refusal after a failed one are different findings —
                     // only the second is an initialization failure. Neither ever
@@ -1124,11 +1122,11 @@ pub fn run_method(
                         .fallback()
                         .map(|fb| fb.attempts().to_vec())
                         .unwrap_or_default();
-                    // gh#513: report the start THIS chain ran from, not the
-                    // configured one. `chain_starts[chain_id]` is the same
-                    // vector handed to `run_pgas` above and the same one
-                    // `write_chain_starts_tsv` recorded, so the diagnostic and
-                    // `chain_starts.tsv` name the same numbers.
+                    // Report the start this chain ran from, not the
+                    // configured one. `start_vec` is the vector handed to
+                    // `run_pgas` above (a redraw, after a refused attempt),
+                    // and the retry outcome rewrites `chain_starts.tsv` with
+                    // it, so the diagnostic and the file name the same numbers.
                     let params: std::collections::BTreeMap<String, f64> =
                         config.estimated_params.iter()
                             .map(|spec| (
@@ -1138,12 +1136,12 @@ pub fn run_method(
                             .collect();
                     collector.push(DiagnosticKind::BadInit {
                         // The chain's number, as the stderr line below and
-                        // every other artifact name it (gh#990).
+                        // every other artifact name it.
                         chain_id, params, reason: reason.clone(), attempts,
                     });
                     out.say(format_args!("  chain {}: {} — {}",
                         chain, crate::out::paint::stderr().paint("✗ BadInit", Style::Err), reason));
-                    // gh#751: and in `progress.json`, where a watcher sees it
+                    // And in `progress.json`, where a watcher sees it
                     // now rather than when the method ends. The short tag is the
                     // machine-readable half of the same finding the `BadInit`
                     // diagnostic carries in full.
@@ -1165,8 +1163,7 @@ pub fn run_method(
 
             // Write this chain's posterior latent trajectories: one tidy/long
             // `trajectories.tsv` (all saved draws stacked, leading `chain draw
-            // time [date]` id columns) + a `trajectories.json` manifest. Replaces
-            // the per-draw `trajectory_NNNNNN.tsv` wide files.
+            // time [date]` id columns) + a `trajectories.json` manifest.
             let draws = saved_draws.into_inner();
             let tsv_name = format!("{}/trajectories.tsv", chain.dir_name());
             let tsv_path = chain_dir.join("trajectories.tsv");
@@ -1179,7 +1176,7 @@ pub fn run_method(
             } else {
                 Vec::new()
             };
-            // gh#727: the sweeps a path was actually written for (the adapter
+            // The sweeps a path was actually written for (the adapter
             // skips an incoherent record, so this is not the stride re-derived).
             chain_saved_sweeps.lock().unwrap()[chain_id] = inherited_saved.iter().copied()
                 .chain(draws.iter().map(|d| d.draw)).collect();
@@ -1221,13 +1218,12 @@ pub fn run_method(
                     },
                     model_hash: traj_model_hash.clone(),
                     // PGAS draws are conditioned smoother paths X|θ,y; their
-                    // `inc_<stream>` is conditioned incidence, NOT the
+                    // `inc_<stream>` is conditioned incidence, not the
                     // free-forward posterior-predictive a `simulate --obs` run
                     // produces.
                     conditioned: true,
                     // PGAS ancestor sampling mitigates filter-smoother
-                    // degeneracy, so no early-time degeneracy caveat (unlike the
-                    // PF/PMMH paths a later step adds).
+                    // degeneracy, so no early-time degeneracy caveat.
                     degeneracy_caveat: false,
                     n_trajectories,
                     // Best-effort: a sibling forward posterior-predictive obs
@@ -1248,7 +1244,7 @@ pub fn run_method(
                     .map(|(p, &r)| format!("{}={:.0}%", p.name, r * 100.0))
                     .collect::<Vec<_>>().join(", ")));
 
-            // gh#audit-C7. Surface per-chain NUTS diagnostics so the post-loop
+            // Surface per-chain NUTS diagnostics so the post-loop
             // diagnostic-collector pass can construct DivergentTransitions /
             // MaxTreeDepthHits variants. Mutex contention is negligible
             // (n_chains writes total).
@@ -1260,7 +1256,7 @@ pub fn run_method(
                 };
             }
 
-            // gh#785. This chain's representative (θ, x) pair for the
+            // This chain's representative (θ, x) pair for the
             // cross-chain compatibility matrix. Both from the end-of-run chain
             // state, i.e. the same sweep — see the declaration.
             {
@@ -1271,8 +1267,8 @@ pub fn run_method(
                 ));
             }
 
-            // gh#751: this chain ran its sweeps. A structural error instead
-            // returns `Err` above and takes the whole fit down, so the chain is
+            // This chain ran its sweeps. Any other error instead returns
+            // `Err` above and takes the whole fit down, so the chain is
             // left saying `running` and the artifact goes stale with the run —
             // which is the honest report for a fit that died.
             heartbeat.chain(chain_id, io::progress::ChainState::Completed);
@@ -1286,7 +1282,7 @@ pub fn run_method(
     for t in bars { t.finish(); }
 
     // Unwrap results (propagate first error), dropping the chains that were
-    // refused at their start (gh#607). From here on `all_results` holds only
+    // refused at their start. From here on `all_results` holds only
     // chains that actually sampled, so every downstream number — draws.tsv,
     // R̂/ESS, the MAP `fit_state` — is over survivors alone.
     let all_results: Vec<(usize, Vec<PGASSweep>, Vec<f64>)> = all_results
@@ -1296,9 +1292,9 @@ pub fn run_method(
         .flatten()
         .collect();
 
-    // gh#887: the sidecar records every start a retry rejected, and the start
-    // each chain actually ran from. gh#904: always rewritten, not only when a
-    // retry rejected something — a chain refused at its only start leaves
+    // The sidecar records every start a retry rejected, and the start each
+    // chain actually ran from. Always rewritten, not only when a retry
+    // rejected something — a chain refused at its only start leaves
     // `rejected` empty, and the pre-run file would otherwise stand, saying
     // `accepted` for a chain that never ran.
     let drawn = drawn.with_retry_outcome(
@@ -1308,10 +1304,10 @@ pub fn run_method(
     );
     super::runner::record_chain_starts(out, files, &config, &drawn);
 
-    // gh#607. Skip + continue: surface "ran K of N chains" so the user knows
-    // the downstream R̂/ESS exclude the skipped chains. This line is the
-    // load-bearing user-facing signal that a bad start was tolerated rather
-    // than silently dropped. Mirrors PMMH (`pmmh.rs`).
+    // Skip + continue: surface "ran K of N chains" so the user knows the
+    // downstream R̂/ESS exclude the skipped chains. This line is what tells a
+    // user that a bad start was skipped rather than silently dropped. Mirrors
+    // PMMH (`pmmh.rs`).
     let n_good_chains = all_results.len();
     if n_good_chains < n_chains {
         out.say(format_args!("\n{} \
@@ -1320,19 +1316,18 @@ pub fn run_method(
             n_chains - n_good_chains));
     }
 
-    // gh#607. Every chain was refused at its start — there is no posterior to
-    // pool. Render and persist the per-chain `BadInit` diagnostics and bail,
-    // rather than falling through to an `.expect()` on an empty result set.
-    // `InitialLoglikInfinite` rides along because that is exactly the
-    // situation, and it is the signal the gh#226 whole-fit backstop (which
-    // this refusal now pre-empts for the all-bad-start case) taught consumers
-    // to look for.
+    // Every chain was refused at its start — there is no posterior to pool.
+    // Render and persist the per-chain `BadInit` diagnostics and bail, rather
+    // than falling through to an `.expect()` on an empty result set.
+    // `InitialLoglikInfinite` rides along because it is the finding the
+    // samplers' whole-fit backstop raises when no chain reached a finite
+    // value, and consumers look for it.
     if all_results.is_empty() {
         collector.push(DiagnosticKind::InitialLoglikInfinite);
-        // gh#885: the reason and the remedies come from the one string the
-        // other two all-chains-refused errors also carry (pmmh's init-eval
-        // refusal, IF2's watchdog bail), so they cannot drift apart again.
-        // This message keeps its own first sentence, because what was refused
+        // The reason and the remedies come from the one string the other two
+        // all-chains-refused errors also carry (pmmh's init-eval refusal,
+        // IF2's watchdog bail). This message keeps its own first sentence,
+        // because what was refused
         // here is specific: a complete-data log-posterior that stayed
         // non-finite through the trajectory update, not a filter degeneracy.
         let reason = format!(
@@ -1344,12 +1339,9 @@ pub fn run_method(
              name. {}",
             method_name, n_chains,
             super::chain_starts::UNSCOREABLE_START_ADVICE);
-        // gh#891/gh#900: the worst case a fit can have — nothing ran — was the
-        // one whose `progress.json` said the least, because returning here left
-        // the last periodic `Running` as the file's final word. Returning the
-        // reason is now enough: the heartbeat's owner records it as the method's
-        // terminal `failed` state, beside the per-chain block that already
-        // shows every chain refused.
+        // Returning the reason is enough: the heartbeat's owner records it as
+        // the method's terminal `failed` state in `progress.json`, beside the
+        // per-chain block that already shows every chain refused.
         return Err(reason);
     }
 
@@ -1375,17 +1367,16 @@ pub fn run_method(
     // Compute diagnostics
     let diagnostics = compute_diagnostics(&all_results, &inherited, &config.estimated_params);
 
-    // Report. The healthy band is KERNEL-specific (gh#631): NUTS targets
-    // ~0.8, so applying the random-walk band to it reported every well-tuned
-    // NUTS fit as unhealthy — one severity:error per parameter — burying real
-    // failures (the ebola F8 stuck chain hid in that noise). The band, the
-    // predicate and the message all come from `AcceptanceKernel` (gh#299), and
-    // the same `nuts_active` predicate the sampler used picks the kernel. A
-    // BLOCK update (identical rate on every parameter) is reported once per
-    // chain, not once per parameter.
+    // Report. The healthy band is kernel-specific: NUTS targets ~0.8, so the
+    // random-walk band would report every well-tuned NUTS fit as unhealthy —
+    // one severity:error per parameter — and bury real failures. The band,
+    // the predicate and the message all come from `AcceptanceKernel`, and the
+    // same `nuts_active` predicate the sampler used picks the kernel. A block
+    // update (identical rate on every parameter) is reported once per chain,
+    // not once per parameter.
     let kernel = theta_move_kernel(use_nuts, config.compiled.as_ref());
     let n_post_burn = n_sweeps.saturating_sub(burn_in);
-    // gh#1032. A chain whose retained draws are one parameter vector took no
+    // A chain whose retained draws are one parameter vector took no
     // step after burn-in. Said once, as its own finding, before the rates: its
     // acceptance rate counts the warm-up sweeps (a chain that moved on 7 of
     // its first 10 sweeps and never after reads 12%) and so is not raised for
@@ -1432,9 +1423,9 @@ pub fn run_method(
         }
     }
 
-    // gh#890: chains that began at one point agree by construction, so no
+    // Chains that began at one point agree by construction, so no
     // R̂ over them is a verdict — `fit summary` reports it as not assessed
-    // (proposal 2026-09-08 §3.4) and this block, printed at the end of the
+    // and this block, printed at the end of the
     // same run, has to say the same thing rather than a number and a glyph.
     // Same predicate as the read side (`method_result::point_start`): a
     // point rule, two chains or more.
@@ -1444,8 +1435,6 @@ pub fn run_method(
         }
     });
     if n_chains > 1 {
-        // RHAT_REPORT_THRESHOLD is unchanged from the value this method has
-        // always applied; only the STATISTIC it is applied to changed (gh#84).
         // The table is drawn at the end of the run, from the summary written
         // below (`report::render::rhat_run_table`).
         for kind in diagnostics.rhat_findings(score::convergence::RHAT_REPORT_THRESHOLD, withheld.as_ref()) {
@@ -1453,7 +1442,7 @@ pub fn run_method(
         }
     }
 
-    // gh#406, gh#1008. Each chain's mean `obs_ll` against the other chains',
+    // Each chain's mean `obs_ll` against the other chains',
     // computed once here from the traces the chains have closed, over each
     // chain's retained draws, and recorded in the summary for every reader. A
     // chain that differs beyond its Monte Carlo error is a finding.
@@ -1468,9 +1457,9 @@ pub fn run_method(
         out.finding(kind);
     }
 
-    // gh#791. Trajectory renewal resolved in time, pooled over the retained
+    // Trajectory renewal resolved in time, pooled over the retained
     // post-burn-in sweeps of every surviving chain. Printed unconditionally,
-    // and BESIDE the aggregate rather than instead of it: the aggregate's last
+    // and beside the aggregate rather than instead of it: the aggregate's last
     // term is structurally near 1, so a run whose early path is frozen still
     // averages a healthy-looking third. `as_accept` is on the same block
     // because the two are only legible together — the profile says where the
@@ -1486,7 +1475,7 @@ pub fn run_method(
     // Drawn at the end of the run from `pgas_summary.json`'s copy
     // (`report::render`), after the verdict and the tables.
 
-    // gh#685. The conditional filter's ESS at every observation, pooled over
+    // The conditional filter's ESS at every observation, pooled over
     // the same retained sweeps. Printed directly under the renewal profile:
     // renewal says whether the path moved, this says how many particles the
     // move had to choose from at each observation — and it is the reading
@@ -1535,9 +1524,8 @@ pub fn run_method(
         }
     };
 
-    // gh#audit-C7 + audit-H4. NUTS diagnostics surfaced from PGASResult
-    // fields. Thresholds:
-    //   - DivergentTransitions: ANY post-burn-in divergence (Stan
+    // NUTS diagnostics surfaced from PGASResult fields. Thresholds:
+    //   - DivergentTransitions: any post-burn-in divergence (Stan
     //     convention). Matters for posterior validity, not just
     //     adaptation.
     //   - MaxTreeDepthHits: > 5% of post-burn-in sweeps (Stan).
@@ -1565,9 +1553,8 @@ pub fn run_method(
     }
     drop(nuts_diag);
 
-    // gh#audit-H4. CSMC diagnostics from each chain's post-burn-in sweeps:
-    //   - DegenerateAncestorSampling: pct > 10% (matches the previous
-    //     log::warn! threshold at pgas.rs:970, S4 in the proposal).
+    // CSMC diagnostics from each chain's post-burn-in sweeps:
+    //   - DegenerateAncestorSampling: pct > 10%.
     //   - LowTrajectoryRenewal: < 10% mean post-burn-in (canonical PGAS
     //     "stuck reference trajectory" signal).
     // Aggregated across post-burn-in sweeps within a chain (per-sweep
@@ -1578,7 +1565,7 @@ pub fn run_method(
         let mut total_n_substeps:   usize = 0;
         let mut renewal_sum:        f64   = 0.0;
         let mut renewal_n:          usize = 0;
-        // gh#783: sweeps whose filter weights collapsed at some observation
+        // Sweeps whose filter weights collapsed at some observation
         // window, and the windows they collapsed at. Counted separately from
         // `n_degenerate` above because the two are different vectors and
         // different failures — that one is the ancestor weights (no particle
@@ -1627,7 +1614,7 @@ pub fn run_method(
         }
     }
 
-    // gh#791. The coalescence finding, keyed on the SHAPE of the renewal
+    // The coalescence finding, keyed on the shape of the renewal
     // profile rather than its level — pushed once for the method, over the same
     // pooled profile printed above and written into the summary, so the message
     // and the artifact cannot show a reader different numbers. It is a
@@ -1637,14 +1624,14 @@ pub fn run_method(
         collector.push(d);
     }
 
-    // gh#685. The starvation finding, once per method over the pooled profile
+    // The starvation finding, once per method over the pooled profile
     // printed above and written into the summary. A warning that gates
     // nothing: the profile is the diagnostic, this points at it.
     if let Some(d) = filter_ess.as_ref().and_then(|fe| fe.summary.starvation_finding()) {
         collector.push(d);
     }
 
-    // Write summary JSON. gh#727: the saved-vs-forkable counts go in with it,
+    // Write summary JSON. The saved-vs-forkable counts go in with it,
     // measured from the sweeps each chain wrote rather than re-derived from the
     // stride, so the artifact records what happened.
     let saved_sweeps = chain_saved_sweeps.into_inner()
@@ -1690,18 +1677,18 @@ pub fn run_method(
         .max_by(|a, b| a.log_complete_data_ll.total_cmp(&b.log_complete_data_ll))
         .expect("any_new_sweeps guard ensures non-empty");
 
-    // gh#226. Whole-fit backstop: the best complete-data log-likelihood
-    // across every SURVIVING chain's sweeps is non-finite → not one chain
-    // ever reached a finite anchor, so the run would otherwise write a
+    // Whole-fit backstop: the best complete-data log-likelihood across every
+    // surviving chain's retained sweeps is non-finite → not one chain
+    // recorded a finite anchor, so the run would otherwise write a
     // degenerate fit_state (best loglik `-inf`) and exit 0. `best_sweep`
-    // is the global maximum, so `no_finite_anchor(best)` is exactly
-    // "every chain has no finite anchor"; a single finite sweep anywhere
-    // makes it finite and the fit proceeds.
+    // is the maximum over this call's retained sweeps, so
+    // `no_finite_anchor(best)` holds exactly when none of them is finite;
+    // a single finite sweep anywhere makes it finite and the fit proceeds.
     //
-    // The chain-start refusal (gh#607) now catches the special case where the
-    // `-inf` region starts at sweep 0, and the `is_empty` guard above handles
-    // the all-refused run. This backstop still covers the rest: a chain that
-    // starts finite and walks into a `-inf` region it cannot leave.
+    // The chain-start refusal catches a chain whose start stays non-finite
+    // through its first sweep, and the `is_empty` guard above handles the
+    // all-refused run. This backstop covers the rest: a chain that starts
+    // finite and records only non-finite retained sweeps.
     if sim::inference::no_finite_anchor(best_sweep.log_complete_data_ll) {
         collector.push(DiagnosticKind::InitialLoglikInfinite);
         return Err(format!(
@@ -1756,8 +1743,8 @@ pub fn run_method(
         initial_loglik: f64::NEG_INFINITY,
         best_chain: ChainIndex(best_chain_id),
         n_chains,
-        // gh#607: `None` unless a chain was skipped, so a healthy fit's
-        // `fit_state.toml` is unchanged. Same convention as PMMH.
+        // `None` unless a chain was skipped, so a healthy fit's
+        // `fit_state.toml` carries no such key. Same convention as PMMH.
         n_good_chains: if n_good_chains < n_chains { Some(n_good_chains) } else { None },
         start_values,
         loglik_type: Some(LoglikType::CompleteData),
@@ -1774,14 +1761,13 @@ pub fn run_method(
         resolved_loglik_eval: None,
         // The rule that supplied the starts, as `chain_starts.tsv`'s header
         // spells it, and its kind — what `fit summary` reads to say whether R̂
-        // was assessable (gh#871, gh#873, proposal 2026-09-08 §3.4).
+        // was assessable.
         chain_init_source: Some(drawn.rule.spelled()),
         chain_starts_kind: Some(drawn.rule.kind()),
-        // gh#52: Richardson dt-check is wired only on IF2 methods in
-        // v1 (the inference math is shared but the dispatch site
-        // refactor across PGAS/PMMH/NLopt is out of scope here).
+        // PGAS runs no Richardson dt-check: the PF-based check is wired
+        // on the IF2 path, the ODE one on `mh` and the NLopt methods.
         dt_check: None,
-        // gh#764: PGAS conditions on a latent path rather than accepting on a
+        // PGAS conditions on a latent path rather than accepting on a
         // marginal likelihood estimate, so it runs no PF-variance preflight and
         // has no spread to record.
         pf_noise: None,
@@ -1806,11 +1792,10 @@ pub fn run_method(
             .map(|p| p.name.clone())
             .collect();
         all_names.extend(fixed_names.iter().cloned());
-        // gh#322: leading `chain` `draw` key columns so each posterior draw is
+        // Leading `chain` `draw` key columns so each posterior draw is
         // joinable to its smoothed `trajectories.tsv` path (which keys on the
         // same (chain, sweep)). The shared draws loader strips these back out, so
-        // every existing reader still sees param-only rows.
-        // (Foundation for the keyed-joint (θ, X) output; wired by the join.)
+        // readers see param-only rows.
         writeln!(f, "chain\tdraw\t{}", all_names.join("\t")).unwrap();
 
         // Fixed values (constant across all draws)
@@ -1832,16 +1817,14 @@ pub fn run_method(
                     n_draws += 1;
                 }
             }
-            // `sweeps` is ALREADY the post-burn-in, thinned set — the sim-side
+            // `sweeps` is already the post-burn-in, thinned set — the sim-side
             // recorder applies `burn_in` + `thin` when it builds it
             // (`sim/inference/pgas.rs`: `sweep >= burn_in && (sweep - burn_in) %
             // thin == 0`). Write every retained draw. Re-applying burn_in/thin
-            // here (indexing the already-retained list by position) double-
-            // filtered the posterior — it dropped the first `burn_in` retained
-            // draws (half the cloud at thin=1; ALL of it once thin ≥ the
-            // retained count), and desynced `draws.tsv` from the R̂/ESS computed
-            // over the full retained set. See
-            // docs/dev/incidents/2026-06-28-pgas-draws-double-thinning.md.
+            // here (indexing the already-retained list by position) would
+            // filter the posterior twice, dropping retained draws and
+            // desyncing `draws.tsv` from the R̂/ESS computed over the full
+            // retained set.
             //
             // Each row leads with `(chain, sweep)` — `sweep.sweep` is the draw's
             // true 0-based sweep index (recorded on the draw, not re-derived), so
@@ -1853,7 +1836,7 @@ pub fn run_method(
                 vals.extend(fixed_vals.iter().map(|v| format!("{:.17e}", v)));
                 // `chain` is the chain's number — the same key as
                 // `trajectories.tsv`'s `PosteriorDraw.chain` (the join key) and
-                // the `N` of its `chain_N/` directory (gh#990).
+                // the `N` of its `chain_N/` directory.
                 writeln!(f, "{}\t{}\t{}", chain_id, sweep.sweep, vals.join("\t")).unwrap();
                 n_draws += 1;
             }
@@ -1869,7 +1852,7 @@ pub fn run_method(
     // Persist the findings; the end of the run prints them once, merged.
     super::write_diagnostics(&collector, files)?;
 
-    // gh#785. `cross_chain_compat.json`, beside `diagnostics.json`: the
+    // `cross_chain_compat.json`, beside `diagnostics.json`: the
     // cross-chain path/parameter compatibility matrix `M[i][j] = log p(x_j |
     // θ_i)`, which separates augmentation locking (each chain pinned to its own
     // path) from the marginal posterior genuinely having several modes. Purely
@@ -1883,7 +1866,7 @@ pub fn run_method(
     // the end of the run from the execution record's `sampling_seconds` and
     // `fit_state.toml`'s `best_loglik` / `best_chain` (`report::render`).
 
-    // gh#278: clean terminal — all output (pgas_summary.json with R̂/ESS,
+    // Clean terminal — all output (pgas_summary.json with R̂/ESS,
     // diagnostics.json, draws.tsv) is written above, so the heartbeat's `Done`
     // is the consumer's cue that the final stats are ready to read.
     heartbeat.done();
@@ -1907,7 +1890,7 @@ fn chain_event_text(chain: ChainIndex, event: &PgasEvent) -> String {
                 n_substeps, initial_first, source, seconds));
         }
         PgasEvent::ReferenceDensity { components: sanity, params } => {
-            // gh#80: distinguish the failure modes. -inf in the *transition*
+            // Distinguish the failure modes. -inf in the *transition*
             // term is a step_one/density-evaluator disagreement (a real bug).
             // -inf in the *observation* term is "this starting point is
             // incompatible with the data". This block only explains; the
@@ -2070,7 +2053,7 @@ fn chain_event_text(chain: ChainIndex, event: &PgasEvent) -> String {
     text
 }
 
-// ── Cross-chain path/parameter compatibility (gh#785) ────────────
+// ── Cross-chain path/parameter compatibility ─────────────────────
 
 /// Compute and write `cross_chain_compat.json`; the end of the run shows its
 /// two derived numbers from the file (`report::render`).
@@ -2098,7 +2081,7 @@ fn write_cross_chain_compat(
     use super::cross_chain_compat::{ChainDraw, CrossChainCompat};
 
     // Only chains that sampled. `chain_final_draw[id]` is `None` exactly for a
-    // chain refused at its start (gh#607), which `all_results` has already
+    // chain refused at its start, which `all_results` has already
     // dropped — the `filter_map` keeps the two in agreement rather than
     // assuming it.
     let draws: Vec<ChainDraw<'_>> = all_results.iter()
@@ -2122,7 +2105,7 @@ fn write_cross_chain_compat(
             .collect();
     let obs_model = config.build_obs_model();
     // The method pins `StepPolicy::Snap` (see `pgas_config` above), under which
-    // `build_substep_grid`'s obs map IS `build_obs_at_substep` — the same map
+    // `build_substep_grid`'s obs map is `build_obs_at_substep` — the same map
     // `run_pgas` scored every recorded `transition_ll` against.
     let t_start = config.compiled.model.simulation.t_start;
     let obs_at_substep = match sim::inference::pgas::build_obs_at_substep(
@@ -2212,7 +2195,7 @@ fn compute_diagnostics(
 }
 
 /// The `trajectories` key of `pgas_summary.json` — the per-chain saved-vs-
-/// forkable block (gh#727), keyed the same way `acceptance_rates` is (one entry
+/// forkable block, keyed the same way `acceptance_rates` is (one entry
 /// per surviving chain, in `results` order).
 ///
 /// Written next to the producer so the reader
@@ -2224,7 +2207,7 @@ pub(crate) const TRAJECTORIES_KEY: &str = "trajectories";
 pub(crate) struct ChainSavedPaths {
     /// Which chain this row is, the number that names its `chain_N/` directory.
     /// Read from the artifact rather than inferred from the row's position:
-    /// the rows are the chains that survived their start (gh#607), so on a
+    /// the rows are the chains that survived their start, so on a
     /// method where any chain was refused the two differ.
     pub chain: u64,
     /// Latent paths this chain wrote.
@@ -2246,14 +2229,14 @@ pub(crate) struct SavedPathReport {
 }
 
 /// Read the `trajectories` block back out of a method summary JSON. `None` for
-/// a summary that carries no such block — a PMMH / NUTS method saves no latent
-/// paths at all, and neither does a PGAS method written before gh#727 — and for
-/// one whose per-chain arrays disagree in length, which is not a report.
+/// a summary that carries no such block — a PMMH or `mh` method saves no
+/// latent paths at all — and for one whose per-chain arrays disagree in
+/// length, which is not a report.
 ///
 /// `chain_id` is required, not defaulted. A block without it cannot say which
 /// chain each row is, and the row's position is not an answer: a method that
-/// refused a chain at its start has survivors whose ids are not `1..n`. A
-/// method predating `chain_id` is therefore read as no report at all rather
+/// refused a chain at its start has survivors whose ids are not `0..n`. A
+/// block without `chain_id` is therefore read as no report at all rather
 /// than rendered against a positional guess.
 pub(crate) fn read_saved_path_counts(
     summary: &serde_json::Value,
@@ -2309,9 +2292,9 @@ fn write_summary(
         .collect();
 
     let mut summary = serde_json::json!({
-        // gh#728: the tag a consumer keys on to know which statistics the
-        // `rhat` and `ess` keys below hold. `serde_json` writes a map in key
-        // order, so it lands where the sort puts it rather than first.
+        // The tag a consumer keys on to know which statistics the `rhat` and
+        // `ess` keys below hold. `serde_json` writes a map in key order, so
+        // it lands where the sort puts it rather than first.
         "schema": crate::run_meta::FIT_SUMMARY_SCHEMA,
         "method": "pgas",
         "n_chains": results.len(),
@@ -2323,7 +2306,7 @@ fn write_summary(
         // Thinning factor: `n_samples` (kept draws) × `thin` = raw sampling
         // iterations, the thinning-invariant denominator for ESS/iteration.
         "thin": thin,
-        // gh#727. `n_saved` is the latent paths a chain wrote; `n_forkable` is
+        // `n_saved` is the latent paths a chain wrote; `n_forkable` is
         // how many of those landed on a retained draw and are therefore usable
         // by `simulate --init-state fit` or a `last_obs`-anchored `quantities`
         // entry. A path is only written on a retained draw, so the two agree
@@ -2334,27 +2317,26 @@ fn write_summary(
             "draw_stride": traj_plan.draw_stride,
             "thin": thin,
             // Which chain each row is. The rows are the chains that survived
-            // their start, so a row's POSITION is not its chain id whenever
-            // one was refused (gh#607) — the id is recorded, never inferred.
+            // their start, so a row's position is not its chain id whenever
+            // one was refused — the id is recorded, never inferred.
             "chain_id": saved_paths.chain_id,
             "chain_numbering": super::cross_chain_compat::CHAIN_NUMBERING,
             "n_saved": saved_paths.n_saved,
             "n_forkable": saved_paths.n_forkable,
         },
     });
-    // gh#791. Trajectory renewal resolved in time, plus the two derived numbers
-    // and the ancestor-sampling acceptance rate. Purely ADDITIVE — no existing
-    // key is renamed or reinterpreted, and `trace.tsv` keeps `trajectory_renewal`
-    // and `renewal_b0 … renewal_b9` per sweep exactly as before. The block is
-    // OMITTED, not nulled, for a method that retained no sweep: a row of nulls
-    // would read as "measured, found nothing".
+    // Trajectory renewal resolved in time, plus the two derived numbers and
+    // the ancestor-sampling acceptance rate; `trace.tsv` carries
+    // `trajectory_renewal` and `renewal_b0 … renewal_b9` per sweep. The block
+    // is omitted, not nulled, for a method that retained no sweep: a row of
+    // nulls would read as "measured, found nothing".
     if let Some(pr) = path_renewal {
         let block = serde_json::to_value(pr)
             .map_err(|e| format!("cannot serialize the path-renewal profile: {e}"))?;
         summary.as_object_mut().expect("json! built an object")
             .insert(super::path_renewal::PATH_RENEWAL_KEY.to_string(), block);
     }
-    // gh#685. The filter's ESS at every observation, pooled: the summary
+    // The filter's ESS at every observation, pooled: the summary
     // scalars and the starved observations; the per-chain profile is
     // `filter_ess.tsv`. Omitted, not nulled, when no sweep scored anything.
     if let Some(fe) = filter_ess {
@@ -2369,7 +2351,7 @@ fn write_summary(
             .insert(super::latent_convergence::LATENT_CONVERGENCE_KEY.to_string(), lc.summary_block());
     }
     // Every convergence key comes from one producer, so a statistic cannot be
-    // live in this summary and silently absent from pmmh's or nuts's.
+    // live in this summary and silently absent from pmmh's.
     summary.as_object_mut().expect("json! built an object")
         .extend(diagnostics.summary_fields(withheld));
     super::chain_diagnostics::insert_agreement(&mut summary, chain_logliks)?;

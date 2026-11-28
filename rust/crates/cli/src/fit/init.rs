@@ -4,26 +4,26 @@
 //! transform-aware via the parameter's [`Transform`]:
 //!
 //! - **`uniform`** — chain 1 keeps the declared start; chains 2..N draw
-//!   uniformly within the natural-scale bounds. Legacy; equivalent to LHS for
-//!   linearly spaced parameters but clumps log-spaced ones in linear space at
-//!   low chain counts. Kept for reproducibility of pre-LHS results.
+//!   uniformly within the natural-scale bounds. Unstratified, and linear even
+//!   for a log-spaced parameter, so at low chain counts its starts clump
+//!   near the upper end of a range that spans orders of magnitude.
 //! - **`lhs`** — Latin-hypercube stratified sampling. For log-spaced
 //!   parameters (`Transform::log_spaced`: a positive kind boxed with 0 < lo)
 //!   LHS spans `[ln(lo), ln(hi)]` and exponentiates back, so one pass covers
 //!   orders of magnitude rather than concentrating mass near `hi`; every
-//!   other parameter spans `[lo, hi]` linearly. gh#42: a downstream typhoid fit found 30 LHS chains
-//!   reach a basin 80,542 nats better than 8 uniform-random chains, holding
-//!   everything else equal.
+//!   other parameter spans `[lo, hi]` linearly. Stratification places one
+//!   chain in each of `n_chains` equal slices of every parameter's range, so
+//!   the chains together cover the box more evenly than independent draws
+//!   and are more likely to start in each of several separated basins.
 //! - **`uniform_unconstrained`** — Stan's initialization: an i.i.d. draw
 //!   `z ~ Uniform(-2, 2)` on the unconstrained scale, squashed through the
 //!   logistic sigmoid and mapped to the natural scale by the same seam LHS
 //!   uses, so a start never sits on a bound and the radius is
-//!   bounds-independent. The default when a parameter lacks a prior.
+//!   bounds-independent.
 //!
-//! The dispatcher that chooses among them — and the sourced rules
-//! (`from_prior`, `from_posterior`, `from_mle`, `from_params`) — is
-//! [`crate::fit::chain_starts::draw_chain_starts`]. Every runner draws its
-//! starts through that one seam.
+//! The dispatcher that chooses among them, and the sourced rules
+//! (`from_prior`, `from_posterior`, `from_mle`, `from_params`), is
+//! [`crate::fit::chain_starts::draw_chain_starts`].
 
 use sim::inference::types::EstimatedParam;
 use sim::rng::StatefulRng;
@@ -33,8 +33,7 @@ use crate::util::derive_chain_seed;
 /// Convert per-chain `EstimatedParam` specs into per-chain full
 /// parameter vectors. Each chain starts from `base_params`; each
 /// `EstimatedParam`-listed index is overwritten with that chain's
-/// `initial` value. Shared by the PMMH / PGAS / NUTS / NLopt dispatch sites,
-/// which consume `Vec<Vec<f64>>`.
+/// `initial` value.
 pub fn chain_starts_to_param_vecs(
     chains: &[Vec<EstimatedParam>],
     base_params: &[f64],
@@ -81,9 +80,9 @@ pub(crate) fn build_uniform_chain_starts(
 ///    - Otherwise → linear `θ = lo + u · (hi - lo)`.
 ///
 /// Unbounded params (lower or upper non-finite) fall back to a
-/// `±50%` jitter around `spec.initial` — same fallback as
-/// `build_uniform_chain_starts` for parity. LHS without finite bounds
-/// is meaningless; flag with the validator if this matters in practice.
+/// `±50%` jitter around `spec.initial`, the same fallback as
+/// `build_uniform_chain_starts`; LHS has no strata to draw from without
+/// finite bounds.
 ///
 /// One RNG seeded from `seed` drives the permutations and the per-stratum
 /// jitters, so adding a chain reshuffles every stratum assignment — the
@@ -123,7 +122,7 @@ pub(crate) fn build_lhs_chain_starts(
 
 /// Stan's default initialization radius on the unconstrained scale: each
 /// chain draws `z ~ Uniform(-2, 2)` per parameter (Stan's `init_radius`,
-/// mc-stan.org Reference Manual, "Initialization"). Hardcoded for v1.
+/// mc-stan.org Reference Manual, "Initialization"). Not configurable.
 pub(crate) const STAN_INIT_RADIUS: f64 = 2.0;
 
 /// Stan-style starts: i.i.d. `z ~ Uniform(-R, R)` on the unconstrained
@@ -132,8 +131,8 @@ pub(crate) const STAN_INIT_RADIUS: f64 = 2.0;
 /// ([`lhs_map_to_natural`]).
 ///
 /// Boundary-avoiding (`σ(±2) ≈ (0.119, 0.881)` is a fixed interior band, so
-/// starts never sit on a bound — no degenerate `-inf` likelihoods or
-/// zero-gradient starts) and scale-invariant (the same radius works whether
+/// no start sits on a bound, where the likelihood or its gradient is often
+/// degenerate) and scale-invariant (the same radius works whether
 /// a parameter is `O(1)` or `O(1e6)`). For a linearly spaced parameter it
 /// is exactly Stan's `lo + (hi-lo)·σ(z)`; for a log-spaced rate it is the
 /// log-scale analog `lo·(hi/lo)^σ(z)`.
@@ -152,10 +151,8 @@ pub(crate) fn build_uniform_unconstrained_chain_starts(
     (0..n_chains).map(|chain_id| {
         let mut rng = StatefulRng::new(derive_chain_seed(seed, chain_id));
         base.iter().map(|spec| {
-            // z ~ U(-R, R) on the unconstrained scale; σ(z) lands in the
-            // open interior of [0, 1] (σ(±2) ≈ 0.119 / 0.881), so the
-            // mapped start never sits on a bound regardless of [lo, hi]
-            // width — boundary-avoiding and scale-invariant.
+            // σ(z) lands in the open interior of [0, 1], so the mapped start
+            // is off both bounds whatever the width of [lo, hi].
             let z = (rng.uniform() * 2.0 - 1.0) * STAN_INIT_RADIUS;
             let u = 1.0 / (1.0 + (-z).exp());
             let initial = lhs_map_to_natural(spec, u);
@@ -164,20 +161,14 @@ pub(crate) fn build_uniform_unconstrained_chain_starts(
     }).collect()
 }
 
-/// Draw a single Transform-aware value within `[lo, hi]`, suitable for
-/// the gh#34 start-fallback path: when an `[estimate]` entry has neither
-/// `start =` nor a model-declared parameter `value`, we still need a
-/// scalar to seed `model.parameters[i].value` with so that compile and the
-/// resolver's value checks succeed. Downstream chain init can then
-/// perturb from this base.
+/// Draw a single value within `[lo, hi]` to seed a parameter that has
+/// neither `start =` in its `[estimate]` entry nor a model-declared `value`,
+/// so that the resolver's value checks succeed. The chain-start rules can
+/// then perturb from this base.
 ///
-/// "Transform-aware" means: for a log-spaced domain (`Transform::log_spaced`)
-/// draw uniformly in *log space* and exponentiate; otherwise draw linearly in
-/// `[lo, hi]`. Replaces the legacy
-/// bounds-midpoint heuristic (`(lo*hi).sqrt()` or `(lo+hi)/2`), which
-/// was geometric-shape-aware via a positive-bounds proxy but ignored
-/// the parameter's declared transform and gave the same point at every
-/// seed.
+/// With `log_scale` (the caller passes `Transform::log_spaced` of the
+/// parameter's domain) and both bounds positive, the draw is uniform in
+/// *log space* and exponentiated; otherwise it is linear in `[lo, hi]`.
 ///
 /// Reproducibility: the per-parameter `u ∈ [0, 1]` is derived from
 /// `(seed, param_name)` via a 64-bit hash, so re-running with the same
@@ -213,8 +204,9 @@ pub fn draw_start_in_bounds(
 fn lhs_map_to_natural(spec: &EstimatedParam, u: f64) -> f64 {
     let (lo, hi) = spec.bounds();
     if !lo.is_finite() || !hi.is_finite() {
-        // Unreachable from the callers: `draw_chain_starts` refuses a parameter whose box has an infinite end before any
-        // builder runs. Kept total: ±50% jitter around the seeded start.
+        // Unreachable from the callers: `draw_chain_starts` refuses a
+        // parameter whose box has an infinite end before any builder runs.
+        // Kept total: ±50% jitter around the seeded start.
         return spec.initial * (0.5 + u);
     }
     if spec.transform.log_spaced() {
@@ -231,9 +223,9 @@ mod tests {
     use super::*;
     use sim::inference::types::Transform;
 
-    /// The fixtures' `(lower, upper, transform)` triple predates the transform
-    /// carrying its domain: an `Identity` with a box meant "linear in the
-    /// box", which is the interval map.
+    /// The fixtures name a parameter by `(lower, upper, transform)`, and an
+    /// `Identity` given with a box stands for "linear in the box", which is
+    /// the interval map.
     fn domain_of(transform: Transform, lower: f64, upper: f64) -> Transform {
         match transform {
             Transform::Identity => Transform::for_domain(lower, upper, false).expect("domain"),
@@ -400,7 +392,7 @@ mod tests {
         }
     }
 
-    // ── draw_start_in_bounds (gh#34 fallback) ────────────────────────
+    // ── draw_start_in_bounds ─────────────────────────────────────────
 
     #[test]
     fn draw_start_log_scale_lands_inside_positive_bounds() {
@@ -421,7 +413,7 @@ mod tests {
 
     #[test]
     fn draw_start_log_falls_back_to_linear_when_lo_nonpositive() {
-        // log_scale=true but lo=0 — helper must NOT call powf on zero
+        // log_scale=true but lo=0 — helper must not call powf on zero
         // (would yield 0 always or NaN); falls back to linear.
         let v = draw_start_in_bounds(0.0, 1.0, true, 42, "p");
         assert!(v > 0.0 && v < 1.0, "{} not in (0, 1)", v);
@@ -446,9 +438,8 @@ mod tests {
 
     #[test]
     fn draw_start_different_seeds_give_different_draws() {
-        // Reseeding the run shifts the fallback (so users get spread
-        // across seed sweeps, unlike the old midpoint heuristic which
-        // gave the same point at every seed).
+        // Reseeding the run shifts the fallback, so a seed sweep spreads
+        // the seeded starts rather than repeating one point.
         let a = draw_start_in_bounds(1e-3, 1.0, true, 1, "beta");
         let b = draw_start_in_bounds(1e-3, 1.0, true, 2, "beta");
         assert_ne!(a, b);
@@ -457,8 +448,8 @@ mod tests {
     #[test]
     fn draw_start_log_scale_spans_orders_of_magnitude() {
         // Across many seeds, log-scale draws on (1e-6, 1.0) should
-        // populate at least three different decade buckets — the prior
-        // midpoint would have given 1e-3 at every seed.
+        // populate at least three different decade buckets; a fixed point
+        // such as the geometric midpoint 1e-3 would fill one.
         use std::collections::HashSet;
         let mut decades: HashSet<i32> = HashSet::new();
         for seed in 0..64u64 {

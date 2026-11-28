@@ -3,14 +3,13 @@
 //! `camdl fit run FIT.toml [--seed N] [--starts SPEC] [--label "..."]
 //! [--force]` runs the file's one `[method]` on its problem and stores the
 //! result as a content-addressed leaf; `fit summary`, `camdl predict`, `fit
-//! table`, `fit diff` and `fit new` read and derive from those. See
-//! `docs/dev/proposals/2026-09-08-workflow-first-fit-config.md`.
+//! table`, `fit diff` and `fit new` read and derive from those.
 
-/// gh#616: resolve a model's observation anchors against this fit's `[data]`
+/// Resolve a model's observation anchors against this fit's `[data]`
 /// and re-emit the compiled IR with them substituted, returning the path every
 /// downstream loader should use.
 ///
-/// Returns `ir_path` UNCHANGED when the model declares no anchor — the common
+/// Returns `ir_path` unchanged when the model declares no anchor — the common
 /// case, and then not a byte is written or copied.
 ///
 /// The envelope is re-emitted whole (not just the model) so the `#'`
@@ -91,10 +90,10 @@ pub(crate) fn bind_tables_into_temp_ir(
     Ok((out.to_string_lossy().into_owned(), bound))
 }
 
-pub mod coeff_guard;  // gh#342 P4: NUTS guard — param reaching a coefficient only via an init
+pub mod coeff_guard;  // NUTS guard — param reaching a coefficient only via an init
 pub mod config_v2;
 pub(crate) mod run_config; // ResolvedFitConfig: fit run's one resolved configuration
-pub mod loglik;  // gh#280: LoglikType — the single typed source for loglik class
+pub mod loglik;  // LoglikType — which kind of log-likelihood a fit reports
 pub mod state;
 pub(crate) mod execution; // execution.json: one attempt's times, process and cost, outside the manifest
 pub(crate) mod stream_bindings; // which leaves a fit's [data] binds, by source, and to which files
@@ -107,13 +106,13 @@ pub(crate) mod observation_boundaries; // the times at which some row of some st
 pub(crate) mod forecast_covariates; // the table forcings a forecast reads after its origin, and their statements
 pub(crate) mod forecast_driver; // the fixed-origin forecast: one bootstrap filter per posterior draw
 pub(crate) mod forecast_arms; // the scenario and sweep arms of a forecast, each differing only after the origin
-pub(crate) mod forecast_contrast; // the difference of two arms' predictive means and its Monte Carlo error (D83)
+pub(crate) mod forecast_contrast; // the difference of two arms' predictive means and its Monte Carlo error
 pub(crate) mod forecast_output; // `camdl predict --horizon`: the plan, the driver, the artifact
 pub(crate) mod fixed_point; // `camdl predict MODEL`: the point, its data and its numerics, stored before the prediction
-pub(crate) mod forecast_score; // the marginal and joint log scores of a forecast against held-out values (D79)
+pub(crate) mod forecast_score; // the marginal and joint log scores of a forecast against held-out values
 pub(crate) mod scoring; // `camdl score`'s rows: the cells a recomputed prediction hands back, and the rules
 pub mod runner;
-pub mod priors_precedence;  // gh#75: shared prior-resolution chain for fit run + profile
+pub mod priors_precedence;  // shared prior-resolution chain for fit run + profile
 pub mod fit_tree;
 pub mod fit_view;
 pub mod method_result;
@@ -125,10 +124,10 @@ pub mod fit_summary;
 pub(crate) mod run_summary; // summary.json: a fit run's stored summary, without its rendered fields
 pub(crate) use fit_summary::cmd_fit_summary;
 pub mod pmmh;
-// The fit report: what a method run shows (proposal 2026-11-08).
+// The fit report: what a method run shows.
 pub mod report;
 // Likelihood-noise preflight shared by the pseudo-marginal methods: the
-// measured log L-hat spread and the acceptance ceiling it implies (gh#764).
+// measured log L-hat spread and the acceptance ceiling it implies.
 pub mod pf_noise;
 pub mod pgas;
 pub(crate) mod output; // where a running method writes its files: the run's own, opened by name
@@ -136,19 +135,19 @@ pub mod trace_writer;
 pub(crate) mod resumed_chain; // a resumed sampler leaf holds the whole chain, and records its segments
 pub mod synthetic;
 pub mod gating;
-pub mod chain_diagnostics;  // gh#406, gh#1008: per-chain loglik comparison, recorded at run end
-pub mod cross_chain_compat; // gh#785: log p(x_j | θ_i) across the path-augmented chains
-pub mod path_renewal;       // gh#791: trajectory renewal resolved in time, and its two scalars
-pub mod latent_convergence; // gh#822: R̂/ESS of every latent state at every substep across chains
-pub mod filter_ess;         // gh#685: the conditional filter's ESS at every observation, pooled over sweeps
-pub mod row_convergence;    // gh#794: R̂/ESS of the value in one predictive/quantity row
+pub mod chain_diagnostics;  // per-chain loglik comparison, recorded at run end
+pub mod cross_chain_compat; // log p(x_j | θ_i) across the path-augmented chains
+pub mod path_renewal;       // trajectory renewal resolved in time, and its two scalars
+pub mod latent_convergence; // R̂/ESS of every latent state at every substep across chains
+pub mod filter_ess;         // the conditional filter's ESS at every observation, pooled over sweeps
+pub mod row_convergence;    // R̂/ESS of the value in one predictive/quantity row
 pub mod dt_check;
 pub mod init;
 pub mod starts;         // the `starts` rule: where a method's chains begin
 pub mod steps;          // each estimated parameter's step for the method that runs
 pub mod param_surfaces; // where each parameter enters the compiled model, and the checks a method makes of it
 pub mod chain_starts;
-pub mod chain_fanout;   // gh#821: run chains so each started chain keeps advancing
+pub mod chain_fanout;   // run chains so each started chain keeps advancing
 pub mod loglik_eval;
 pub mod methods;
 #[cfg(feature = "ode")]
@@ -156,7 +155,7 @@ pub mod nlopt_method;
 #[cfg(feature = "ode")]
 pub(crate) mod opt_trace; // opt_trace.tsv: each NLopt search's running best, written live
 pub mod fitted_model; // is the given model the one a fit ran on (the replay check)
-pub mod joint;    // gh#322: keyed-joint (θ, X) read — LatentPath classifier + join
+pub mod joint;    // keyed-joint (θ, X) read — LatentPath classifier + join
 pub mod failures; // the deterministic-failure record a predictive run writes as report.json
 pub mod predict;  // `camdl predict`: free-forward posterior predictive verb + types
 pub(crate) mod prediction_request; // what one `camdl predict` computes: its requests, resolved once
@@ -164,8 +163,8 @@ pub(crate) mod predicted_from; // what each predicted row was predicted from: or
 pub(crate) mod predict_streams; // which declared streams a predictive covers, skips or fails (D76)
 pub mod contrasts; // gh#322: counterfactual `contrasts {}` two-arm replay reducer (stage C)
 
-/// `camdl fit methods` — print the supported (algorithm, backend) pairs.
-/// Reads from `methods::METHODS`, the single source of truth.
+/// `camdl fit methods` — print the supported (algorithm, backend) pairs,
+/// from `methods::METHODS`.
 pub fn cmd_fit_methods() {
     let out = crate::out::Out::new(false);
     out.report_raw(format_args!("{}", methods::render_matrix()));
@@ -216,9 +215,10 @@ pub(crate) fn refuse_pfilter_point_source_missing(
     ))
 }
 
-/// gh#191: the model-capability gate must run on the fit-run path, against
-/// the method's declared simulation backend. Returns the offending message
-/// prefixed with the method's name so the user knows where to look.
+/// The model-capability gate on the fit-run path, against the method's
+/// declared simulation backend, and the recurring-fire collision check at
+/// the method's `dt`. Returns the offending message prefixed with the
+/// method's name so the user knows where to look.
 fn gate_run_method_against_model(
     algorithm: &config_v2::Algorithm,
     compiled: &sim::CompiledModel,
@@ -230,12 +230,12 @@ fn gate_run_method_against_model(
         if let Err(msg) = methods::check_model_capabilities(method.backend(), compiled) {
             return Err(format!("method '{}': {}", method_name, msg));
         }
-        // gh#449: the recurring-fire collision guard (gh#447) lived only at the
-        // three forward backends' entry points; check it here too, per method,
-        // so a coarse-`dt` fit fails loudly instead of quietly losing fires.
+        // The recurring-fire collision guard the forward backends run at
+        // entry, run here per method too, so a coarse-`dt` fit fails loudly
+        // instead of quietly losing fires.
         //
-        // Only a Grid clock can drop a fire (effect plan, proposal 2026-10-04):
-        // the particle-filter methods step chain-binomial, which fires one
+        // Only a Grid clock can drop a fire (the effect plan): the
+        // particle-filter methods step chain-binomial, which fires one
         // intervention once per step. An ODE-backed method fires every effect at
         // its own instant — at `dt` and at a coarse warm-up `burnin_dt` alike —
         // so for it the check does not apply.
@@ -249,7 +249,7 @@ fn gate_run_method_against_model(
             return Err(format!("method '{}' (dt = {}): {}", method_name, dt, e));
         }
     }
-    // gh#166 B2: warn if an ODE-backed method will fit a `dt`-in-rate model
+    // Warn if an ODE-backed method will fit a `dt`-in-rate model
     // with first-order Euler incidence (the high-order augmented flow is undefined
     // when a rate depends on the step size).
     if algorithm.backend() == crate::run_meta::InferenceBackend::Ode {
@@ -261,7 +261,7 @@ fn gate_run_method_against_model(
 /// How often the heartbeat thread rewrites a running method's `progress.json`.
 /// Wall-clock and fixed, deliberately independent of step cadence: one
 /// national-scale PGAS sweep can take minutes, so a step-boundary heartbeat
-/// would be as stale as the trace it is meant to substitute for (gh#278).
+/// would be as stale as the trace it is meant to substitute for.
 pub(crate) const HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::from_secs(5);
 
 /// The liveness/progress heartbeat one method of `algorithm` runs under: what
@@ -270,17 +270,15 @@ pub(crate) const HEARTBEAT_INTERVAL: std::time::Duration = std::time::Duration::
 /// configured to run.
 ///
 /// Built here, at the one point every method reaches the dispatch through,
-/// rather than inside a method's own runner. A heartbeat constructed per runner
-/// is the heartbeat some other method silently does not have: before gh#900
-/// only PGAS built one, so a five-hour PMMH fit and a dead one looked identical
-/// to any reader deciding liveness from the artifact's freshness (the gh#278
-/// contract).
+/// rather than inside a method's own runner, so no method runs without one.
+/// A reader decides liveness from the artifact's freshness, and a method
+/// with no heartbeat would look the same running as dead.
 ///
 /// The step unit, one line each:
 ///
 /// - PGAS — one sweep, split into warm-up and sampling at `burn_in`. The chain
 ///   roster rides along so the artifact can say "1 of 24 sampling" from its
-///   first write (gh#751).
+///   first write.
 /// - PMMH and `mh` — one MCMC iteration, split the same way.
 /// - IF2 — one cooling iteration; a search, so a single `optimizing` phase.
 /// - `nl-sbplx` / `nl-bobyqa` / `nl-lbfgs` — one objective evaluation against
@@ -306,9 +304,9 @@ pub(crate) fn method_heartbeat(
                 dir, o.burn_in as u64, o.n_sweeps as u64, HEARTBEAT_INTERVAL, o.n_chains)),
             Err(_) => io::HeartbeatGuard::inert(),
         },
-        // The roster is 0, so no `chains` block is written: gh#751 wired
-        // per-chain reporting into PGAS only, and a table of rows that never
-        // fill would say less than no table at all.
+        // The roster is 0, so no `chains` block is written: only PGAS
+        // reports per chain, and a table of rows that never fill would say
+        // less than no table at all.
         A::PMMH { .. } | A::Mh { .. } => match pmmh::PmmhMethodOpts::from_algorithm(algorithm) {
             Ok(o) => held(io::Heartbeat::mcmc(
                 dir, o.burn_in as u64, o.n_steps as u64, HEARTBEAT_INTERVAL, 0)),
@@ -357,18 +355,6 @@ pub(crate) fn write_diagnostics_then_fail(
     }
 }
 
-/// Abandon the running method, from the dispatch, the runners and the chain
-/// workers alike (`Out` is `Sync`): the findings it recorded go to its leaf's
-/// `diagnostics.json`, its report as far as it got is drawn and recorded as
-/// the event log's `failed` `method_report`, and the error is printed and
-/// recorded as the heartbeat's terminal `failed` state in `progress.json`
-/// (`Out::error`), then the process exits non-zero. The run's own error stays
-/// first; a record that could not be written is appended to it.
-///
-/// `std::process::exit` runs no destructor, so the heartbeat guard's `Drop`
-/// backstop cannot see these paths. Routing every fatal exit of a running
-/// method through this one function is what makes "a method always leaves a
-/// terminal record" true rather than nearly true.
 /// Stop a method whose run was refused for evaluating a forcing outside its
 /// range ([`crate::out::Out::forcing_refusal`]): its claim is failed with
 /// the refusal. Polled once per iteration by the samplers' progress
@@ -383,6 +369,17 @@ pub(crate) fn stop_if_refused(out: &crate::out::Out) {
     }
 }
 
+/// Abandon the running method, from the dispatch, the runners and the chain
+/// workers alike (`Out` is `Sync`): the findings it recorded go to its leaf's
+/// `diagnostics.json`, its report as far as it got is drawn and recorded as
+/// the event log's `failed` `method_report`, and the error is printed and
+/// recorded as the heartbeat's terminal `failed` state in `progress.json`
+/// (`Out::error`), then the process exits non-zero. The run's own error stays
+/// first; a record that could not be written is appended to it.
+///
+/// `std::process::exit` runs no destructor, so the heartbeat guard's `Drop`
+/// backstop cannot see these paths. A running method that exits through this
+/// function leaves a terminal record; one that exits any other way does not.
 pub(crate) fn abandon_method(out: &crate::out::Out, message: String) -> ! {
     let message = match out.method_files() {
         Some(files) => write_diagnostics_then_fail(&out.collector(), files.as_ref(), message),
@@ -455,12 +452,10 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
         Algorithm::IF2 { backend, chains, particles, iterations, cooling, cooling_target_iters, loglik_eval, gate, dt_check, .. } => {
             // clean_eval comes straight from the `[method]` table — it is part
             // of the run's identity (`If2Identity::loglik_eval`), so it has
-            // no CLI override
-            // (gh#189: a CLI override bypassed the run_id and silently
-            // re-scored under the same key). The gate's `--decibans-thresh`
-            // override is applied through `apply_cli_overrides` BEFORE the
-            // identity is taken, so `gate` here already carries it (gh#540
-            // seam).
+            // no CLI override: one that bypassed the run_id would re-score
+            // under the same key. The gate's `--decibans-thresh` override is
+            // applied through `apply_cli_overrides` before the identity is
+            // taken, so `gate` here already carries it.
             let effective_loglik_eval = loglik_eval.clone();
             let effective_gate = gate.clone();
 
@@ -469,8 +464,8 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
                 Some(&method.algorithm), steps,
                 *chains, *particles, *iterations,
                 *cooling, *cooling_target_iters,
-                // gh#506: per-chain dispersion is the starts rule's job;
-                // the base point carries `[estimate].start`.
+                // Per-chain dispersion is the starts rule's job; the base
+                // point carries `[estimate].start`.
                 seed, false,
             ).unwrap_or_else(|e| {
                 abandon_method(out, format!("error building run config: {e}"))
@@ -479,14 +474,13 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
             run_config.gate = effective_gate.clone();
 
             let t0 = std::time::Instant::now();
-            // Per-chain starting points, through the one seam every runner
-            // draws from, under the resolved `starts` rule.
+            // Per-chain starting points under the resolved `starts` rule.
             let drawn = runner::draw_chain_starts_for(
                 &run_config, &sweep_config.estimate, resolved_starts, *chains, seed,
             ).unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
             runner::refuse_starts_on_an_end(&run_config, &drawn)
                 .unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
-            // gh#887: a spread start the filter cannot score is redrawn,
+            // A spread start the filter cannot score is redrawn,
             // up to MAX_START_ATTEMPTS, before any chain runs; every
             // attempt is on the record below.
             let drawn = runner::preflight_spread_starts(
@@ -535,7 +529,7 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
                 .unwrap_or_else(|e| out.say(format_args!("warning: {}", e)));
 
             // Write fit_state.toml — the leaf's result record.
-            // Source params from the clean-eval winner θ̂ (GH #16) so
+            // Source params from the clean-eval winner θ̂ so
             // mle_params.toml and final_params.toml agree, and so a
             // `from_mle` start from this leaf lands in the basin clean-eval
             // actually picked.
@@ -545,20 +539,17 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
                 &run_config.base_params, &run_config.compiled,
             );
 
-            // Post-fit Richardson dt-convergence check at θ̂
-            // (gh#52). Auto-runs when `dt_check.enabled = true`
-            // (default); evaluates loglik(θ̂; dt) on a halving
-            // ladder and warns when the MLE is discretization-
-            // dependent. Catches the silent-wrong-answer mode
-            // where coarse dt creates a fake basin that synth-
-            // recovery can't detect (it shares the same dt).
-            // See docs/dev/proposals/2026-05-07-richardson-dt-check.md.
+            // Post-fit Richardson dt-convergence check at θ̂. Runs when
+            // `dt_check.enabled = true` (default); evaluates loglik(θ̂; dt)
+            // on a halving ladder and warns when the MLE is
+            // discretization-dependent, where a coarse dt creates a fake
+            // basin that synthetic recovery at the same dt cannot detect.
             // --no-dt-check / --dt-check-halvings are applied through
-            // `apply_cli_overrides` BEFORE the identity is taken, so
-            // `dt_check` here already carries them (gh#540 seam — the
-            // result is stored in fit_state.toml, so the knobs are
-            // identity-defining). --dt-check-strict is resolved into the
-            // stored threshold the same way (gh#730).
+            // `apply_cli_overrides` before the identity is taken, so
+            // `dt_check` here already carries them (the result is stored in
+            // fit_state.toml, so the knobs are identity-defining).
+            // --dt-check-strict is resolved into the stored threshold the
+            // same way.
             let effective_dt_check = dt_check.clone();
             // Grouped to spell its mnemonic, not in equal-width groups.
             #[allow(clippy::unusual_byte_groupings)]
@@ -606,7 +597,6 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
                 // `summary` reads these so its verdict line reports
                 // against the threshold the run was judged by, not
                 // whatever `fit.toml` says at summary-time.
-                // See proposal §Phase 3.
                 resolved_gate: Some(effective_gate.clone()),
                 resolved_loglik_eval: Some(effective_loglik_eval.clone()),
                 chain_init_source: Some(chain_init_source.clone()),
@@ -614,20 +604,20 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
                 dt_check: if matches!(dt_check_result.verdict,
                     dt_check::DtCheckVerdict::Skipped)
                 {
-                    None  // skipped → omit the block, mirroring legacy semantics
+                    None  // skipped → omit the block
                 } else {
                     Some(dt_check_result.clone())
                 },
-                // gh#764: IF2 maximises, it does not accept on a likelihood
+                // IF2 maximises, it does not accept on a likelihood
                 // ratio, so the acceptance ceiling does not apply to it.
                 pf_noise: None,
                 optimizer_convergence: None,
                 // The per-chain comparison of the clean evaluations, computed
                 // once here and read by the warm-start source check. Not
                 // raised as findings: the clean-eval standard error of a
-                // replicate mean is small enough that starts 0.07 nats apart
-                // differ "significantly" (the reporting fixture's IF2 fit),
-                // and whether such a spread matters is the decibans leg's
+                // replicate mean can be small enough that chains a small
+                // fraction of a nat apart differ "significantly", and
+                // whether such a spread matters is the decibans leg's
                 // question, which has a floor in log-likelihood units. The
                 // comparison names chains inside that refusal.
                 chain_loglik_agreement: chain_diagnostics::clean_eval_agreement(
@@ -640,7 +630,7 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
                 out.say(format_args!("warning: could not save fit_state: {}", e));
             });
 
-            // Write mle_params.toml — clean-eval winner θ̂ (GH #16).
+            // Write mle_params.toml — clean-eval winner θ̂.
             let all_params = runner::collect_all_params(
                 winner_theta, &run_config.estimated_params, &run_config.model,
                 &run_config.base_params, &run_config.compiled,
@@ -660,7 +650,7 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
                 seed,
                 method: method_name.to_string(),
                 best_chain: chain_results.best_chain,
-                // Record the backend the method actually fit on (gh#241):
+                // Record the backend the method actually fit on:
                 // the `simulate --params` guardrail replays θ̂ with this,
                 // so it must be the method's backend. `InferenceBackend`
                 // is a valid `ForwardBackend` (total `From`).
@@ -699,7 +689,7 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
         Algorithm::PGAS { .. } => {
             let pgas_opts = pgas::PgasMethodOpts::from_algorithm(&method.algorithm)
                 .unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
-            // gh#540: no CLI overrides here. Every flag that reaches this
+            // No CLI overrides here. Every flag that reaches this
             // method was written into it before its content address was
             // taken, so `from_algorithm` above already carries them.
             resume_boundary = pgas::run_method(
@@ -756,13 +746,13 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
             // no filter).
             let pmmh_opts = pmmh::PmmhMethodOpts::from_algorithm(&method.algorithm)
                 .unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
-            // Deterministic ODE dt-check at the MAP (gh#52, gh#227). On by
-            // default; honours the same CLI flags as the IF2 path
-            // (--no-dt-check / --dt-check-halvings / --dt-check-strict).
-            // gh#726: the method's dt_check field — CLI overrides were
-            // applied through `apply_cli_overrides` BEFORE the identity
-            // was taken, and the field is in `MhIdentity` (the
-            // result is stored in fit_state.toml.dt_check).
+            // Deterministic ODE dt-check at the MAP. On by default; honours
+            // the same CLI flags as the IF2 path (--no-dt-check /
+            // --dt-check-halvings / --dt-check-strict). CLI overrides were
+            // applied to the method's dt_check field through
+            // `apply_cli_overrides` before the identity was taken, and the
+            // field is in `MhIdentity` (the result is stored in
+            // fit_state.toml.dt_check).
             let mh_dt_check = dt_check.clone();
             (method_warmup, resume_boundary) = pmmh::run_method(
                 sweep_config,
@@ -800,12 +790,11 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
                     .unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
                 let model_identity_for_prov =
                     crate::resolve::model_identity_from_ir(&model_ir_json);
-                // Deterministic ODE dt-check at θ̂ (gh#52, gh#227). On by
-                // default. gh#726: the method's dt_check field — CLI
-                // overrides were applied through `apply_cli_overrides`
-                // BEFORE the identity was taken, and NloptConfig
-                // full-serializes into its identity (the result is
-                // stored in fit_state.toml.dt_check).
+                // Deterministic ODE dt-check at θ̂. On by default. CLI
+                // overrides were applied to the method's dt_check field
+                // through `apply_cli_overrides` before the identity was
+                // taken, and NloptConfig full-serializes into its identity
+                // (the result is stored in fit_state.toml.dt_check).
                 let nl_dt_check = nl_cfg.dt_check.clone();
 
                 nlopt_method::run_method(
@@ -850,8 +839,7 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
             let n_reps = replicates.unwrap_or(1);
             // record_ancestry: CLI flag is a one-way override to true
             // (TOML default false); no flag means use TOML.
-            // record_prequential: TOML default true (per the
-            // 2026-04-20 prequential proposal); explicit
+            // record_prequential: TOML default true; explicit
             // `record_prequential = false` in [method] opts out,
             // and the CLI flag can re-enable it on a per-invocation
             // basis without editing the TOML.
@@ -910,15 +898,15 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
                 });
                 if record_preq {
                     if let Some(ref recorded) = result.prequential {
-                        // gh#268/gh#648/gh#269: score each stream against
-                        // its real observed values, the same seam `camdl
-                        // pfilter --save-prequential` uses. NOT
+                        // Score each stream against its real observed
+                        // values, the same seam `camdl pfilter
+                        // --save-prequential` uses. Not
                         // `run_config.observations[i].value` — that is the
-                        // canonical union TIME axis, whose `value` is a
+                        // canonical union time axis, whose `value` is a
                         // never-scored 0.0 placeholder (`runner.rs`), so it
-                        // scored every forecast against a vector of zeros.
+                        // would score every forecast against zeros.
                         let per_stream_obs = obs_model.per_stream_observed();
-                        // gh#833: what each value was accumulated over,
+                        // What each value was accumulated over,
                         // for `compare`'s window gate.
                         let per_stream_cov = obs_model.per_stream_coverage();
                         let mut trace = sim::inference::prequential::build_trace(
@@ -987,7 +975,7 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
             // Scoring is a point-estimate property — rep 0 only.
             // Routed through the shared writer so the fit-method TSV
             // carries the same tidy/long schema as `camdl pfilter
-            // --save-prequential` (gh#650).
+            // --save-prequential`.
             if let Some(ref trace) = preq_trace {
                 let calendar = ir::caltime::CalendarAxis::from_model(&run_config.model)
                     .unwrap_or_else(|e| abandon_method(out, format!("error: {e}")));
@@ -1018,7 +1006,7 @@ pub(crate) fn run_method(out: &mut crate::out::Out, cx: MethodContext<'_>) -> Me
     }
 }
 
-/// gh#191: gate the model's required capabilities against the method's
+/// Gate the model's required capabilities against the method's
 /// declared backend, before any fitting work, and say when PGAS falls back
 /// from NUTS. Returns the kernel whose band the method's acceptance
 /// diagnostics apply.
@@ -1220,10 +1208,9 @@ pub(crate) fn completed_outcome(
 
 /// After a runner reported success, its `fit_state.toml` is the channel
 /// carrying the result back to this orchestrator (`best_loglik` /
-/// `best_chain` end up in the finalized run.json inputs). A missing or
-/// corrupt file at that point is a runner bug or a torn write; the previous
-/// `if let Ok` swallow left a silent `null` in run.json where the result
-/// belonged. Fail loudly instead.
+/// `best_chain` end up in the finalized run's inputs). A missing or corrupt
+/// file at that point is a runner bug or a torn write, and ignoring it would
+/// leave a `null` where the result belongs, so the method is abandoned.
 fn load_method_result_or_exit(
     out: &mut crate::out::Out,
     method_name: &str,
@@ -1262,10 +1249,6 @@ pub(crate) fn base_warmup(
     base.map(|b| report::read_warmup(&b.join(summary))).unwrap_or_default()
 }
 
-// gh#147 (M3.2): `archive_fit_toml` (the legacy `fit.toml.original` writer
-// under `fit_dir`) was removed — fits are content-addressed now and the
-// fit-level config archive for `fit table` config_diff is reworked in M3.3
-// alongside the fit-level outputs' CAS relocation.
 
 /// The digests of every file a fit's `[data]` binds, read once
 /// ([`stream_bindings::StreamBindings::digests`]). Every site that computes a
@@ -1305,8 +1288,8 @@ fn resolved_data_hashes(
         .unwrap_or_default()
 }
 
-/// The fit's partition (proposal `2026-10-26-parameter-roles.md`, Stage 1),
-/// from the fit config's `[estimate]` and `[fixed]`, the sweep's names and
+/// The fit's partition of parameters into estimated and fixed, from the fit
+/// config's `[estimate]` and `[fixed]`, the sweep's names and
 /// the scenario. `fixed_via` is read before the `from_scenario` expansion.
 ///
 /// `Err` says why the fit's roles form no partition, for an `unresolved`
@@ -1348,10 +1331,9 @@ pub(crate) fn resolve_fit_roles(
     .map_err(|e| e.to_string())
 }
 
-/// The `estimated` and `fixed` fields as `fit run` wrote them before the
-/// partition: the `[estimate]` names and the `[fixed]` values. Used only for a
-/// fit whose roles form no partition ([`resolve_fit_roles`]), which Stage 2 of
-/// the parameter-roles proposal refuses; it goes with that refusal.
+/// The `estimated` and `fixed` fields without a partition: the `[estimate]`
+/// names and the `[fixed]` values. Used only for a fit whose roles form no
+/// partition ([`resolve_fit_roles`]).
 fn unpartitioned_role_fields(
     problem: &config_v2::Problem,
 ) -> (Vec<String>, std::collections::BTreeMap<String, f64>) {
@@ -1383,19 +1365,17 @@ fn build_fit_sidecar(
     let model_src = problem.compiled_model()?;
     let model_identity = crate::resolve::model_identity_from_ir(&crate::util::load_ir(model_src)?.1);
     let fit_toml_hash = crate::hashing::sha256_hex(fit_toml);
-    // gh#771: the digests of the files the RESOLVED bindings name, by source
-    // (`StreamBindings`), the same ones the run identity folds. The one-file
-    // `[data] file = "..."` shorthand leaves `[data.observations]` empty and
-    // binds one wide TSV to every source the model declares; hashing
-    // `observations` directly wrote an empty `data_hashes` for exactly that
-    // config style, and the `camdl compare` data preflight (gh#713) then
-    // reported such a fit as unchecked.
-    // gh#75: resolve per-parameter prior provenance. This sidecar belongs to
-    // the fit segment, which every method run on the problem shares
-    // (`[method]` is not in the fit-level hash), so it records the problem's
-    // prior resolution whichever method is running. Gating it on the method
-    // made an if2 run after a pmmh run empty the record the pmmh leaf needs.
-    // A sampler's `validate_priors_present` refuses an implicit flat prior
+    // The data digests are those of the files the resolved bindings name, by
+    // source (`StreamBindings`), the same ones the run identity folds. The
+    // one-file `[data] file = "..."` shorthand leaves `[data.observations]`
+    // empty and binds one wide TSV to every source the model declares, so
+    // hashing `observations` directly would record nothing for that config
+    // style.
+    // Resolve per-parameter prior provenance. This sidecar belongs to the fit
+    // segment, which every method run on the problem shares (`[method]` is
+    // not in the fit-level hash), so it records the problem's prior
+    // resolution whichever method is running; recording it only for some
+    // methods would let a later run of another method empty it. A sampler's `validate_priors_present` refuses an implicit flat prior
     // before it starts, so `flat_fallback` appears only on a problem no
     // sampler could run on.
     let names: Vec<String> = problem.estimate.keys().cloned().collect();
@@ -1422,7 +1402,7 @@ fn build_fit_sidecar(
         // Stamped by `write_fit_sidecar_with_config`.
         store_layout: u32::from(store::STORE_FORMAT),
         table_hashes: data.tables_hex(),
-        // A fit's label is its run's, on the leaf (gh#896); the sidecar
+        // A fit's label is its run's, on the leaf; the sidecar
         // describes the problem.
         label: None,
         model_identity,
@@ -1431,9 +1411,9 @@ fn build_fit_sidecar(
         source_model: None,
         schema_version: crate::run_meta::FIT_META_SCHEMA_VERSION,
         fit_toml_hash,
-        // gh#542: the in-memory maps stay `HashMap`; the ARTIFACT is ordered.
-        // Same seam gh#519 used for `FitState` — the ordering requirement
-        // belongs to `fit.meta.json`, not to the computation that feeds it.
+        // The in-memory maps stay `HashMap`; the artifact is ordered, as in
+        // `FitState` — the ordering requirement belongs to `fit.meta.json`,
+        // not to the computation that feeds it.
         data_hashes: data.training_hex(),
         holdout_hashes: data.holdout_hex(),
         // Per segment, generated from the segment's partition record.
@@ -1448,7 +1428,7 @@ fn build_fit_sidecar(
         // expanded observation leaves; emitted for every fit (not gated on
         // Bayesian-ness — an IF2 fit's streams/dims are just as describable).
         schema: Some(crate::run_meta::ObsSchema::from_model(model)),
-        // gh#585: recorded post-load by `record_training_partition` (the proof
+        // Recorded post-load by `record_training_partition` (the proof
         // must come from the code path that applied the declaration); sticky
         // across cache-hit reruns in `write_fit_sidecar`.
         training_partition: None,
@@ -1504,7 +1484,7 @@ pub fn cmd_fit_diff(args: &crate::args::FitDiffArgs, compile: crate::util::Compi
     let a_cfg = load(&a_path);
     let b_cfg = load(&b_path);
 
-    // gh#595: the problem half is the typed `ConfigDiff` `fit table` uses, not
+    // The problem half is the typed `ConfigDiff` `fit table` uses, not
     // a comparison of its own. The model and data are resolved here the way a
     // run resolves them (`build_fit_sidecar`): the compiled model's identity
     // and each resolved stream's content hash.
@@ -1902,10 +1882,8 @@ mod tests {
         });
     }
 
-    // ── gh#771: the sidecar hashes the RESOLVED stream set ─────────
+    // ── gh#771: the sidecar hashes the resolved stream set ─────────
 
-    /// Deserialize a golden IR envelope into an `ir::Model` (no compile —
-    /// only the declared observation names are read here).
     /// A compiled model that cannot be loaded fails the sidecar rather than
     /// recording an empty model identity.
     #[test]
@@ -1930,6 +1908,8 @@ mod tests {
         format!("{}/../../../{}", env!("CARGO_MANIFEST_DIR"), rel)
     }
 
+    /// Deserialize a golden IR envelope into an `ir::Model` (no compile —
+    /// only the declared observation names are read here).
     fn golden_model(rel: &str) -> ir::Model {
         let path = format!("{}/../../../{}", env!("CARGO_MANIFEST_DIR"), rel);
         let json = std::fs::read_to_string(&path)

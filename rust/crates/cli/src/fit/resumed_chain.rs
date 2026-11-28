@@ -7,8 +7,8 @@
 //! reader of the leaf — `fit summary`, R̂/ESS, `draws.tsv`, `camdl predict`,
 //! `fit compare` — sees the whole chain without following the lineage back.
 //!
-//! The lineage itself is recorded, not inferred: run.json `inputs.resume`
-//! ([`ResumeLineage`]) names the parent and the index at which every segment
+//! The lineage itself is recorded, not inferred: the `resume` key of the
+//! run's `run_inputs.json` ([`ResumeLineage`]) names the parent and the index at which every segment
 //! of the chain begins. How long each segment took is the execution's, and is
 //! in the leaf's execution record (`fit::execution`).
 
@@ -156,8 +156,8 @@ pub(crate) fn inherited_saved_sweeps(trajectories: &Path, boundary: usize) -> Re
     Ok(sweeps)
 }
 
-/// run.json `inputs.resume` of a resumed leaf: where the chain it holds came
-/// from.
+/// Where the chain a resumed leaf holds came from, recorded under the
+/// `resume` key of the leaf's `run_inputs.json`.
 ///
 /// `segments` lists every run that contributed rows to the chain, oldest
 /// first, ending with this leaf's own run. A row of chain `c` with index `i`

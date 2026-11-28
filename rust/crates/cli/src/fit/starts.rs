@@ -42,7 +42,7 @@ use crate::chain_selection::{ChainSelection, Polarity};
 pub struct Handle(pub String);
 
 /// The CLI spelling of a `from_posterior` chain subset, `--starts-chains
-/// 0,1,2,4` (gh#1056): a [`ChainSelection`] that keeps the named chains.
+/// 0,1,2,4`: a [`ChainSelection`] that keeps the named chains.
 ///
 /// The reason to name chains is a source diagnosed as multimodal: some chains
 /// sit in a mode with negligible posterior weight, and the next run should
@@ -99,9 +99,11 @@ pub enum Spread {
     /// One draw per chain from each parameter's prior. The default when every
     /// estimated parameter declares one.
     FromPrior,
-    /// One row per chain, drawn uniformly with replacement from a posterior
-    /// cloud: a fit handle whose leaf wrote `draws.tsv`, or a draws TSV.
-    /// `chains` restricts the cloud to those source chains' rows (gh#1056).
+    /// One row per chain from a posterior cloud, a fit handle whose leaf
+    /// wrote `draws.tsv` or a draws TSV: the rows are put in a seeded random
+    /// order and drawn without replacement, reusing rows only when there are
+    /// fewer rows than chains.
+    /// `chains` restricts the cloud to those source chains' rows.
     FromPosterior { source: Handle, chains: Option<ChainSelection> },
 }
 
@@ -111,7 +113,6 @@ pub enum Point {
     /// `[estimate].start`, else the model's declared value. Wire `"single"`.
     Declared,
     /// The point estimate of a stored fit, read from its `fit_state.toml`.
-    /// The escape hatch that replaced in-file chaining.
     FromMle { source: Handle },
     /// A hand-written flat params TOML (top-level `name = value` lines).
     FromParams { path: PathBuf },
@@ -165,7 +166,7 @@ impl ChainStarts {
 
     /// The rule's tag: the bare spelling, or the sourced rule's key. One
     /// spelling per rule across `fit_state.toml`, `chain_starts.tsv` and
-    /// `run.json` (gh#873).
+    /// `run.json`.
     pub fn tag(&self) -> &'static str {
         match self {
             ChainStarts::Spread(Spread::UniformUnconstrained) => "uniform_unconstrained",
@@ -179,18 +180,20 @@ impl ChainStarts {
         }
     }
 
-    /// The rule as a run's identity hashes it (gh#896). A sourced rule is
-    /// its kind alone (`"from_mle"`): the source it read is identity through
-    /// the run's `deps` — the source run's id and the consumed file's digest —
-    /// so `@scout`, the scout's leaf directory and a prefix of its run id key
-    /// one run. The handle as typed is recorded, unhashed, in run.json
-    /// `inputs.starts_source`. A parameterless rule hashes as it serializes.
+    /// The rule as a run's identity hashes it. A sourced rule is its kind
+    /// alone (`"from_mle"`): the source it read is identity through the run's
+    /// `deps` — the source run's id and the consumed file's digest — so
+    /// `@scout`, the scout's leaf directory and a prefix of its run id key one
+    /// run. The handle as typed is recorded, unhashed, as `starts_source` in
+    /// the run's `run_inputs.json`. A parameterless rule hashes as it
+    /// serializes.
     ///
-    /// A chain subset is NOT carried by the deps — the dep is the whole
+    /// A chain subset is not carried by the deps — the dep is the whole
     /// `draws.tsv`'s digest — so it is hashed here: `from_posterior` with
     /// `chains` keys as `{"from_posterior": {"chains": [..]}}`, distinct from
-    /// the whole-cloud rule and from every other subset (gh#1056). Without
-    /// `chains` the value is the bare tag, byte-identical to before. The list
+    /// the whole-cloud rule and from every other subset. Without `chains` the
+    /// value is the bare tag, the same value as a rule that never had a
+    /// subset. The list
     /// is the kept chain ids as plain integers, built here rather than
     /// serialized from the selection, so a change to [`ChainSelection`]'s
     /// representation cannot re-key a run.
@@ -271,17 +274,17 @@ impl ChainStarts {
 
     /// Does this rule discard the base point — and with it `[estimate].start`?
     ///
-    /// gh#506: `start` is load-bearing under some rules and inert under
-    /// others. Declaring a start the rule then ignores is not an error (the
-    /// spread rules ignore it on purpose), but it is a silent no-op the user
-    /// who wrote the value deserves to hear about. `n_chains` matters because
+    /// `start` sets a chain's starting value under some rules and is unused
+    /// under others. Declaring a start the rule then ignores is not an error
+    /// (the spread rules ignore it on purpose), but a user who wrote the value
+    /// would otherwise not learn that it had no effect. `n_chains` matters because
     /// the spread rules that draw within the bounds fall back to the base
     /// point at one chain: there is nothing to spread.
     ///
     /// Per rule, not per parameter: a name missing from a `from_mle` /
     /// `from_params` source falls back to bounds-uniform (or to the base point
     /// when the model declares no range), so for *that* parameter the declared
-    /// `start` is still load-bearing. The note this drives is therefore
+    /// `start` is still used. The note this drives is therefore
     /// conservative — it can say "unused" about a start that one parameter out
     /// of several still used.
     pub fn ignores_base_point(&self, n_chains: usize) -> bool {
@@ -343,10 +346,9 @@ impl ChainStarts {
                  \"@handle\" }`, or use `from_prior`."
                     .to_string(),
             ),
-            // A bare number was `camdl profile --starts <N>` before gh#889
-            // gave that verb this same rule grammar. Say which flag now
-            // carries the count rather than listing rules at someone who
-            // meant a number.
+            // A bare number is most likely meant as a count of starts. Say
+            // which flag carries the count rather than listing rules at
+            // someone who meant a number.
             other if other.parse::<u32>().is_ok() => Err(format!(
                 "`starts` is the rule the chains begin from, not how many there are, \
                  and `{other}` is a number. On `camdl profile` the count of \
@@ -591,8 +593,7 @@ mod tests {
         assert_eq!(kept_ids(&parse_starts_chains("0, 2,1").unwrap()), vec![0, 1, 2]);
         assert!(parse_starts_chains("0,x").unwrap_err().contains("not a chain id"));
         assert!(parse_starts_chains("").unwrap_err().contains("names no chain"));
-        // An empty token was skipped before the selectors were one type; it is
-        // now refused, as `--exclude-chains` always refused it.
+        // An empty token is refused, as `--exclude-chains` refuses it.
         let e = parse_starts_chains("0,,1").unwrap_err();
         assert!(e.contains("--starts-chains") && e.contains("empty chain id"), "{e}");
         assert!(parse_starts_chains("1,1").unwrap_err().contains("chain 1 twice"));
@@ -608,7 +609,7 @@ mod tests {
     }
 
     /// The subset is identity (the dep is the whole `draws.tsv`, so nothing
-    /// else would key it); the whole-cloud rule keeps its old value.
+    /// else would key it); the whole-cloud rule's value is the bare tag.
     #[test]
     fn a_chain_subset_enters_the_identity_value_and_only_then() {
         let whole = "from_posterior=@b".parse::<ChainStarts>().unwrap();

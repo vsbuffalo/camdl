@@ -1,11 +1,9 @@
-//! Per-method runner for NLopt deterministic MLE — Phase 1 of the
-//! ODE-inference proposal
-//! (`docs/dev/proposals/2026-05-04-ode-inference-three-phase.md`).
+//! Per-method runner for NLopt deterministic MLE on the ODE skeleton.
 //!
 //! Mirrors the shape of `pgas::run_method` / `pmmh::run_method`: parses the
-//! NLopt-shaped `Method` variant, builds a `FitRunConfig`, draws LHS-spread
-//! per-chain starts, runs each chain's NLopt optimization in parallel via
-//! rayon, aggregates the winner, writes per-chain outputs +
+//! NLopt-shaped `Method` variant, builds a `FitRunConfig`, draws per-chain
+//! starts under the `starts` rule, runs each chain's NLopt optimization in
+//! parallel (`chain_fanout`), aggregates the winner, writes per-chain outputs +
 //! `fit_state.toml`, and emits a two-leg convergence diagnostic
 //! (chain-agreement + decibans-spread) as a stdout verdict line.
 //!
@@ -45,7 +43,7 @@ pub fn run_method(
     dt_check_cfg: &DtCheckConfig,
     // The method's liveness/progress heartbeat, owned by the runner
     // (`fit::method_heartbeat`). Its step is one objective evaluation, against
-    // the `max_evals` budget (gh#900).
+    // the `max_evals` budget.
     heartbeat: &io::HeartbeatGuard,
 ) -> Result<(), String> {
     let method_name = method.algorithm.method_name();
@@ -91,15 +89,14 @@ pub fn run_method(
         /* cooling */ 1.0,
         /* cooling_target_iters */ 1,
         seed,
-        // gh#506 / gh#528: the base point carries `[estimate].start`; the
-        // `starts` rule decides per chain what is drawn around it.
+        // The base point carries `[estimate].start`; the `starts` rule
+        // decides per chain what is drawn around it.
         /* random_starts */ false,
     )?;
 
     // Reject models the ODE backend can't represent (e.g. `overdispersed`
     // transitions whose σ² noise the deterministic skeleton ignores).
-    // Without this, NLopt happily fits the wrong likelihood — the same
-    // silent-fail `camdl simulate --backend ode` already gates against.
+    // Without this, NLopt would fit the wrong likelihood without saying so.
     check_model_capabilities(crate::run_meta::InferenceBackend::Ode, &run_config.compiled)?;
 
     let bounds: Vec<(f64, f64)> = run_config
@@ -153,11 +150,11 @@ pub fn run_method(
 
     // `chain_results.tsv` is kept current while the chains run: the header
     // now, and one row the moment each chain finishes. A multi-start search
-    // can run for an hour with its slowest start holding up every other; until
-    // this, nothing about a finished start reached disk before the last one
-    // did, and a run killed partway lost every result it had. The rows land
-    // in completion order; the file is rewritten in chain order once every
-    // chain is in (`write_per_chain_files`, below).
+    // can run for an hour with its slowest start holding up every other, so a
+    // finished start's result reaches disk without waiting for the last one,
+    // and a run killed partway keeps what it finished. The rows land in
+    // completion order; the file is rewritten in chain order once every chain
+    // is in (`write_per_chain_files`, below).
     let live_results = ChainResultsFile::create(files, &est_names)?;
     // `opt_trace.tsv`, the searches' running best, written while they run
     // (`super::opt_trace`). The header goes down now, before any search
@@ -165,7 +162,7 @@ pub fn run_method(
     let opt_trace = super::opt_trace::OptTraceFile::create(files, &est_names)?;
 
     let t0 = std::time::Instant::now();
-    // At most one chain per worker (gh#821, `chain_fanout`).
+    // At most one chain per worker (`chain_fanout`).
     let mut chain_outcomes: Vec<(usize, ChainOutcome)> = super::chain_fanout::run_chains(n_chains, |chain_idx| {
             let outcome = run_one_chain(out,
                 chain_idx,
@@ -199,8 +196,9 @@ pub fn run_method(
     chain_outcomes.sort_by_key(|(i, _)| *i);
     let elapsed = t0.elapsed();
 
-    // Pick winner. NEG_INFINITY logliks (model blew up) sort below
-    // anything finite; finite-loglik chains beat them automatically.
+    // Pick winner. NEG_INFINITY logliks (failed chains, or no finite point
+    // found) sort below anything finite. A NaN loglik compares as equal to
+    // everything, so whether a NaN chain wins depends on chain order.
     let (winner_idx, winner) = chain_outcomes
         .iter()
         .max_by(|a, b| {
@@ -217,7 +215,7 @@ pub fn run_method(
     // reached.
     write_per_chain_files(files, &chain_outcomes, &est_names)?;
 
-    // A chain that FAILED (the gradient could not be taken, or the cell was
+    // A chain that failed (the gradient could not be taken, or the cell was
     // mis-configured) reports `-inf` without having scored anything, so when
     // every chain failed the cause is the failure, not the starting values. Say
     // the chains' own reason — a refusal the gradient gate deferred to run time
@@ -239,7 +237,7 @@ pub fn run_method(
         ));
     }
 
-    // gh#226 / gh#916. Whole-fit backstop, as in the PGAS, PMMH and IF2
+    // Whole-fit backstop, as in the PGAS, PMMH and IF2
     // drivers: the winner is the maximum over every chain, so a non-finite
     // winner means not one chain scored a finite point. Without this the
     // method writes a `-inf` best log-likelihood and an `mle_params.toml` at
@@ -282,12 +280,12 @@ pub fn run_method(
         out.say(format_args!("{} {w}", crate::out::paint::warning_tag()));
     }
 
-    // Post-fit Richardson dt-convergence check at θ̂ (gh#52, gh#227). The
-    // deterministic ODE sibling of the IF2/PF dt-check: re-evaluate the same
-    // ODE marginal likelihood at the winner on a dt-halving ladder and warn
-    // when θ̂'s loglik is still drifting — i.e. the MLE is discretization-
-    // dependent. This is the silent-wrong-answer mode where a coarse dt
-    // creates a fake basin that synthetic recovery shares and can't detect.
+    // Post-fit Richardson dt-convergence check at θ̂. The deterministic ODE
+    // sibling of the IF2/PF dt-check: re-evaluate the same ODE marginal
+    // likelihood at the winner on a dt-halving ladder and warn when θ̂'s
+    // loglik is still drifting — i.e. the MLE is discretization-dependent. A
+    // coarse dt can create a fake basin that synthetic recovery at the same dt
+    // shares and cannot detect.
     // Reuses the obs_model / obs_times / dt already built for the chain evals.
     let mut winner_full = arc_config.base_params.clone();
     for (slot, &idx) in est_indices.iter().enumerate() {
@@ -342,14 +340,14 @@ pub fn run_method(
         resolved_loglik_eval: None,
         chain_init_source: Some(drawn.rule.spelled()),
         chain_starts_kind: Some(drawn.rule.kind()),
-        // gh#52, gh#227: deterministic ODE dt-check at θ̂ (above). Skipped →
-        // omit the block, mirroring the IF2 path's legacy semantics.
+        // The ODE dt-check at θ̂ (above). A skipped check writes no block,
+        // as on the IF2 path.
         dt_check: if matches!(dt_check_result.verdict, dt_check::DtCheckVerdict::Skipped) {
             None
         } else {
             Some(dt_check_result)
         },
-        // gh#764: a deterministic optimiser, not a pseudo-marginal sampler.
+        // A deterministic optimiser, not a pseudo-marginal sampler.
         pf_noise: None,
         optimizer_convergence: Some(crate::fit::state::OptimizerConvergence {
             n_converged: convergence.n_converged,
@@ -449,7 +447,7 @@ fn run_one_chain(
     full_start: &[f64],
     heartbeat: &io::HeartbeatGuard,
 ) -> ChainOutcome {
-    // gh#900: one objective evaluation is one step of the run's progress. It is
+    // One objective evaluation is one step of the run's progress. It is
     // the only thing that happens often enough to report on a search whose
     // single chain may run for minutes — a per-chain counter would sit at zero
     // for the whole of the usual one-chain Sbplx fit. A relaxed `fetch_max` on
@@ -506,8 +504,8 @@ fn run_one_chain(
         },
         Err(e) => {
             // Either the cell was mis-configured (dimension / bounds) or the
-            // gradient could not be taken somewhere along the search. Both are
-            // structural: this chain has no optimum to report, so it carries
+            // gradient could not be taken somewhere along the search. Either
+            // way this chain has no optimum to report, so it carries
             // `Failed` and a `-inf` loglik, which loses the winner comparison
             // to any chain that did converge.
             out.say(format_args!("{} {}: {e}", crate::out::paint::stderr().paint("✗", Style::Err), algorithm.as_str()));
@@ -545,10 +543,10 @@ pub struct Evaluation<'a> {
 /// parameter vector per evaluation and scores it:
 ///
 /// - **derivative-free** (`nl-sbplx`, `nl-bobyqa`) — NLopt passes no gradient
-///   slot, so one `compute_ode_loglik` call gives the loglik (or
-///   `f64::NEG_INFINITY` if the model blew up at this θ).
+///   slot, so one `compute_ode_loglik` call gives the loglik, or
+///   `f64::NEG_INFINITY` when it returns any error, structural or not.
 /// - **gradient** (`nl-lbfgs`) — NLopt passes a slot, so the same point is
-///   scored by `det_grad`, which returns the loglik AND `∇_θ` from one
+///   scored by `det_grad`, which returns the loglik and `∇_θ` from one
 ///   augmented forward-sensitivity solve. The gradient is written into the
 ///   slot; the value returned is the same ODE marginal likelihood the
 ///   derivative-free path computes, off the same trajectory.
@@ -560,7 +558,7 @@ pub struct Evaluation<'a> {
 ///
 /// `on_eval` is handed each [`Evaluation`] once the objective has scored it,
 /// before the value goes back to NLopt — the seam a caller uses to report
-/// search progress (gh#900) and to trace the search (`opt_trace.tsv`). It is
+/// search progress and to trace the search (`opt_trace.tsv`). It is
 /// the only per-evaluation hook there is: the objective closure is built here,
 /// so a caller cannot wrap it from outside. It sees the value and cannot
 /// change it. `camdl profile` passes `None`; its progress is a grid cell, not
@@ -579,10 +577,9 @@ pub struct Evaluation<'a> {
 /// computable. The latch is what makes this true; NLopt's own `NLOPT_FAILURE`
 /// on a non-finite gradient only makes it prompt.
 ///
-/// This function is the single source of truth for "deterministic-MLE
-/// optimization on the ODE skeleton given a focal pin." Both consumers
-/// pass an `Arc<MultiStreamObsModel>` and obs_times built once outside
-/// the loop, so per-eval cost is one ODE solve + one obs scoring pass.
+/// Both consumers pass an `Arc<MultiStreamObsModel>` and obs_times built
+/// once outside the loop, so per-eval cost is one ODE solve + one obs
+/// scoring pass.
 #[allow(clippy::too_many_arguments)]
 pub fn optimize_cell(
     algorithm: NloptAlgorithm,
@@ -839,14 +836,14 @@ fn write_per_chain_files(
 
 /// Two-leg convergence diagnostic for NLopt methods — generalises IF2's
 /// compound gate (chain-agreement + decibans-spread) to deterministic
-/// optimizers. See proposal §"Convergence diagnostics for NLopt chains".
+/// optimizers.
 struct ConvergenceVerdict {
-    /// Per-parameter relative range across converged chains.
-    /// `(name, rel_range, abs_range, bound_width)`. Used by the
-    /// chain-agreement leg of the gate.
+    /// Per-parameter relative range across converged chains: parameter name
+    /// → `(max − min) / bound_width`. Used by the chain-agreement leg of the
+    /// gate.
     chain_agreement: std::collections::HashMap<String, f64>,
-    /// `max(rel_range) / bound_width` over params — single scalar
-    /// summary for the verdict line.
+    /// The largest relative range over params — single scalar summary for
+    /// the verdict line.
     max_rel_range: f64,
     /// Maximum absolute range over params, in natural units. Used to
     /// distinguish "tight cluster, large bound" from "tight bound, big
@@ -856,22 +853,27 @@ struct ConvergenceVerdict {
     /// Decibans = nats × NATS_TO_DB; the threshold compare uses
     /// `delta_nats * NATS_TO_DB` against `gate.decibans_thresh`.
     delta_loglik: f64,
-    /// `true` iff the configured thresholds were both exceeded.
+    /// `true` iff some parameter exceeds both the relative-range and the
+    /// absolute-range threshold.
     chain_agreement_failed: bool,
+    /// `true` iff `delta_loglik` in decibans exceeds `gate.decibans_thresh`.
     decibans_failed: bool,
     /// Number of converged (Success / X/F-tol) chains.
     n_converged: usize,
     /// Number of soft-failed (MaxEvalReached) chains.
     n_maxeval: usize,
-    /// Number of hard-failed (Failed) chains.
+    /// Number of hard-failed chains (`Failed` or `MaxTimeReached`).
     n_failed: usize,
 }
 
+/// Nats to decibans: `10 / ln 10`.
 const NATS_TO_DB: f64 = 4.342944819032518;
-/// Per the proposal, threshold the chain-agreement leg fires only when
-/// BOTH relative range > 5% bound AND absolute range > 2 × `xtol_rel`-
-/// implied numerical floor are violated. The 0.05 placeholder is
-/// calibrated against the typhoid diagnostic experiment downstream.
+/// The chain-agreement leg fires for a parameter only when both its
+/// relative range exceeds `DET_REL_RANGE_THRESH` of the bound width and its
+/// absolute range exceeds `DET_ABS_RANGE_FACTOR × tolerance × max(|θ|, 1)`
+/// (θ of the first converged chain),
+/// the optimizer's numerical floor, so a tight cluster on a narrow bound
+/// does not fail. The 0.05 is a placeholder value.
 const DET_REL_RANGE_THRESH: f64 = 0.05;
 const DET_ABS_RANGE_FACTOR: f64 = 2.0;
 
@@ -926,8 +928,7 @@ fn check_convergence(
             if abs_range > max_abs {
                 max_abs = abs_range;
             }
-            // Per proposal: refuse only if BOTH legs exceed thresholds —
-            // a tight cluster on a wide bound is fine.
+            // Refuse only if both ranges exceed their thresholds.
             let abs_floor = DET_ABS_RANGE_FACTOR
                 * tolerance
                 * (vals[0].abs().max(1.0));

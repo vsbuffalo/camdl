@@ -1,23 +1,15 @@
-//! Post-fit Richardson dt-convergence check at θ̂ (gh#52).
+//! Post-fit Richardson dt-convergence check at θ̂.
 //!
-//! Detects when an MLE is discretization-dependent — synthetic-recovery
-//! fits at the same dt share the bias and pass spuriously, but PPC
-//! against real data exposes the trap. This module evaluates
-//! `loglik(θ̂; dt)` on a halving ladder and warns when the loglik is
-//! still drifting past `τ` nats.
+//! Detects when an MLE is discretization-dependent. A synthetic-recovery
+//! fit at the same dt as the simulation that generated its data shares the
+//! discretization bias and passes spuriously; a comparison against real
+//! data does not. This module evaluates `loglik(θ̂; dt)` on a halving ladder
+//! and warns when the loglik is still drifting past `τ` nats.
 //!
-//! See `docs/dev/proposals/2026-05-07-richardson-dt-check.md` for the
-//! full design rationale and the boarding-school SIR reproducer.
-//!
-//! This module ships in three layers:
-//!   1. **Verdict logic** (this commit) — pure functions over a ladder
-//!      vector; fully unit-testable without I/O or particle-filter
-//!      machinery.
-//!   2. **Richardson runner** (next commit) — runs `pfilter` at each
-//!      ladder rung by overriding `SMCConfig.dt`.
-//!   3. **fit-pipeline wiring** (subsequent commits) — auto-run after
-//!      compound gate; serialise to `fit_state.toml.dt_check`; `camdl
-//!      fit dt-check <fit_dir>` standalone.
+//! The verdict ([`compute_verdict`]) is a pure function of the ladder. The
+//! ladder is built by [`run_ladder`] from a per-rung evaluator:
+//! [`run_richardson_ladder`] for the particle-filter likelihood and
+//! [`run_richardson_ladder_ode`] for the deterministic ODE likelihood.
 
 use crate::out::paint::Style;
 use crate::fit::config_v2::{CombineMode, DtCheckConfig};
@@ -39,17 +31,18 @@ pub struct LadderEntry {
     pub se: f64,
 }
 
-/// Two-leg verdict states. See proposal §"Two-leg verdict".
+/// The two-leg verdict: leg 1 is halving stability (`dt_fit` against
+/// `dt_fit/2`), leg 2 the plateau width (`dt_fit` against the finest rung).
 #[derive(Debug, Clone, Copy, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum DtCheckVerdict {
-    /// Both legs pass (`|Δ_leg1| < τ` AND `|Δ_leg2| < τ`).
+    /// Both legs pass (`|Δ_leg1| < τ` and `|Δ_leg2| < τ`).
     Pass,
-    /// Halving stability passes but plateau width is in `[τ, 2τ]` —
+    /// Halving stability passes but plateau width is in `[τ, 2τ)` —
     /// fit is borderline; soft warning, not error.
     Marginal,
-    /// At least one leg exceeds `τ`. Hard warning; user should re-fit
-    /// at finer dt before interpreting θ̂.
+    /// Leg 1 is at or above `τ`, or leg 2 is at or above `2τ`. Hard
+    /// warning; user should re-fit at finer dt before interpreting θ̂.
     Fail,
     /// Check disabled (via `[method.dt_check]` `enabled = false`,
     /// or `--no-dt-check` on the CLI). No ladder is run.
@@ -68,17 +61,18 @@ impl std::fmt::Display for DtCheckVerdict {
 }
 
 /// Full result of the dt-check, serialisable into `fit_state.toml`'s
-/// `[dt_check]` block. Fields parallel the proposal's TOML schema.
+/// `[dt_check]` block.
 #[derive(Debug, Clone, Deserialize, Serialize, PartialEq)]
 pub struct DtCheckResult {
     pub verdict: DtCheckVerdict,
     /// `n_halvings + 1` rungs (the fit-dt rung plus halvings). Empty
     /// for `Skipped`.
     pub ladder: Vec<LadderEntry>,
-    /// `|ll(dt_fit) − ll(dt_fit/2)|`, the halving-stability leg. NaN
-    /// for skipped or single-rung ladders.
+    /// `ll(dt_fit) − ll(dt_fit/2)`, the halving-stability leg, signed; the
+    /// verdict compares its absolute value. NaN for skipped or single-rung
+    /// ladders.
     pub leg1_delta_nats: f64,
-    /// `|ll(dt_fit) − ll(dt_min)|`, the plateau-width leg. Equals
+    /// `ll(dt_fit) − ll(dt_min)`, the plateau-width leg, signed. Equals
     /// `leg1_delta_nats` when `n_halvings == 1`.
     pub leg2_delta_nats: f64,
     /// User-set `threshold_nats` floor.
@@ -94,25 +88,20 @@ pub struct DtCheckResult {
     pub notes: String,
 }
 
-/// InferenceBackend-specific default thresholds. See proposal §"InferenceBackend-specific
-/// τ defaults" for the convergence-order rationale.
+/// The default floor `τ` for each inference backend, by its convergence
+/// order in dt.
 ///
-/// All fit-method backends have a dt parameter — the fit-method `InferenceBackend`
-/// enum only carries `ChainBinomial` and `Ode` (Gillespie is a
-/// forward-sim backend, not a fit-method backend). The threshold differs
-/// by convergence order:
+/// Every inference backend has a dt parameter: `InferenceBackend` carries
+/// only `ChainBinomial` and `Ode` (Gillespie is a forward-simulation
+/// backend, not an inference backend).
 ///
 /// - **`ChainBinomial`** is O(dt) weak-convergent (Euler-multinomial /
-///   `reulermultinom` family); the boarding-school SIR reproducer's
-///   20.8-nat drift at dt=1.0 vs 1.5-nat at dt=0.1 calibrates the
-///   2.0-nat default.
-/// - **`Ode`** is O(dt⁴) when using RK4 (camdl's default); the finer
-///   convergence order earns a tighter 0.5-nat default. Calibration
-///   against He2010 measles at the published dt = 2/365 weeks is
-///   tracked in the L9 external-validation TODO.
+///   `reulermultinom` family), and gets the looser 2.0-nat floor.
+/// - **`Ode`** is O(dt⁴) under RK4 (camdl's default); the higher
+///   convergence order earns a tighter 0.5-nat floor.
 ///
-/// `--strict` halves both defaults (chain-binomial → 0.5; ode → 0.1)
-/// for research-quality fits where sub-nat differences matter.
+/// `strict` (`--dt-check-strict`) lowers the floors to 0.5 (chain-binomial)
+/// and 0.1 (ODE), for fits where sub-nat differences matter.
 pub fn default_threshold_for_backend(backend: InferenceBackend, strict: bool) -> f64 {
     match backend {
         InferenceBackend::ChainBinomial => if strict { 0.5 } else { 2.0 },
@@ -131,11 +120,11 @@ pub fn se_aware_threshold(threshold_nats: f64, sigma_max: f64) -> f64 {
 }
 
 /// True iff the ladder shows `σ(dt_fine) > 2 · σ(dt_fit)` at any
-/// point as dt halves. Auxiliary "PF-SE inflation" signal — a
-/// dt-misconfigured fit's particle filter is structurally degenerate
-/// at finer dt because the trajectories the coarse-dt MLE was tuned
-/// to explain become low-probability under finer-grained dynamics
-/// (see proposal §"Auxiliary: PF-SE inflation signal").
+/// point as dt halves. Auxiliary "PF-SE inflation" signal: a θ̂ tuned to
+/// the coarse-dt dynamics can explain the data through trajectories that
+/// are improbable under the finer-dt dynamics, and the particle filter
+/// at the finer dt then degenerates, which shows as a growing standard
+/// error.
 ///
 /// Non-monotonic dips back below 2× don't cancel an earlier rise —
 /// once SE has more than doubled at *some* finer dt, the signal
@@ -238,7 +227,7 @@ fn skipped_result(threshold_nats: f64, notes: &str) -> DtCheckResult {
 /// deterministic ODE path passes one that calls `compute_ode_loglik` once
 /// (`se = 0`). Everything downstream of the ladder — the two-leg verdict,
 /// threshold, SE-aware floor, rendering, serialization — is shared and lives in
-/// [`compute_verdict`] (gh#52, gh#227).
+/// [`compute_verdict`].
 ///
 /// `eval_rung(dt, rung_i) -> Result<(loglik, se), String>`: an `Err` aborts the
 /// whole ladder (a structural error must not be hidden as a quietly poisoned
@@ -275,8 +264,8 @@ pub fn run_ladder(
 /// the ladder evaluates `pfilter(loglik | θ̂; dt)` at
 /// `dt ∈ {dt_fit, dt_fit/2, ..., dt_fit/2^n_halvings}`. Each rung
 /// runs `n_replicates` independent PF replicates and combines them
-/// via `combine` to a single `(loglik, se)` pair (matches the
-/// loglik_eval/clean-eval shape used by the compound gate).
+/// via `combine` to a single `(loglik, se)` pair, with the combiner the
+/// reported likelihood evaluation uses ([`combine_with_se`]).
 ///
 /// `seed` is mixed with the rung index and replicate index to derive
 /// per-(rung, replicate) PF seeds; the same `seed` reproduces the
@@ -293,8 +282,8 @@ pub fn run_richardson_ladder(
     inherits: &DtCheckInherits,
     seed: u64,
 ) -> Result<DtCheckResult, String> {
-    // `--dt-check-strict` is resolved INTO `config.threshold_nats` before the
-    // method identity is taken (gh#730), so the fallback here is the routine
+    // `--dt-check-strict` is resolved into `config.threshold_nats` before the
+    // method identity is taken, so the fallback here is the routine
     // default; there is no runtime strict flag to consult.
     let threshold_floor = config.threshold_nats
         .unwrap_or_else(|| default_threshold_for_backend(backend, false));
@@ -317,8 +306,9 @@ pub fn run_richardson_ladder(
             let pf_seed = seed
                 .wrapping_add((rung_i as u64).wrapping_mul(1_000_003))
                 .wrapping_add(k as u64);
-            // gh#224: a ruled-out θ scores −∞; a structural error aborts the
-            // dt-check rather than poisoning the ladder with a hidden failure.
+            // A failed evaluation that is not structural scores −∞; a
+            // structural error aborts the dt-check rather than entering the
+            // ladder as a number.
             let (ll, _stats) = ruled_out_or_surface(run_quick_pfilter_with_dt(
                 run_config, theta_hat, n_particles, Some(dt), pf_seed))
                 .map_err(|e| format!(
@@ -331,15 +321,15 @@ pub fn run_richardson_ladder(
 }
 
 /// Deterministic ODE dt-convergence check at θ̂ — the deterministic sibling of
-/// [`run_richardson_ladder`], for the `nl-sbplx` / `nl-bobyqa` (ODE-MLE) and
-/// `mh` (ODE marginal-likelihood MH) methods (gh#52, gh#227).
+/// [`run_richardson_ladder`], for the NLopt ODE-MLE methods and `mh` (ODE
+/// marginal-likelihood MH).
 ///
-/// Re-evaluates the SAME `compute_ode_loglik(θ̂; dt)` the method scored with, on
-/// a halving ladder `dt ∈ {dt_fit, dt_fit/2, …}`, and warns when the fitted
+/// Re-evaluates the same `compute_ode_loglik(θ̂; dt)` the method scored with,
+/// on a halving ladder `dt ∈ {dt_fit, dt_fit/2, …}`, and warns when the fitted
 /// θ̂'s likelihood is still drifting past τ nats — i.e. when the MLE/MAP is
-/// discretization-dependent. This is exactly the trap a coarse-dt
-/// synthetic-recovery fit passes spuriously: data-generation and fit share the
-/// same dt bias, so only an independent dt ladder exposes it.
+/// discretization-dependent. A coarse-dt synthetic-recovery fit passes
+/// spuriously in this case: data generation and fit share the same dt bias,
+/// so only an independent dt ladder exposes it.
 ///
 /// The ODE likelihood is deterministic, so each rung is a single eval with
 /// `se = 0` — there are no replicates and no particles, and the PF-only
@@ -348,10 +338,9 @@ pub fn run_richardson_ladder(
 /// the RK4 substep *between* outputs — the obs-time alignment inside
 /// `compute_ode_loglik` is preserved at every rung.
 ///
-/// Convergence-order note: since the augmented-flow unification (gh#166 Q1B),
-/// BOTH prevalence (RK4 state, O(dt⁴)) and incidence (augmented flow, `dc/dt =
-/// rate` through the same RK4 methods, also O(dt⁴)) converge at the same high
-/// order, so the `InferenceBackend::Ode` τ calibrated to the prevalence case applies to
+/// Convergence order: both prevalence (RK4 state, O(dt⁴)) and incidence
+/// (augmented flow, `dc/dt = rate` through the same RK4 methods, also O(dt⁴))
+/// converge at the same order, so the `InferenceBackend::Ode` τ applies to
 /// incidence too. The one exception is a model that references `dt` in a rate
 /// (`Expr::Dt` / RUNTIME_DT), which keeps the first-order Euler flow (O(dt), the
 /// augmented derivative is undefined when the rate depends on the step size) —
@@ -377,10 +366,10 @@ pub fn run_richardson_ladder_ode(
     run_ladder(dt_fit, config.n_halvings, threshold_floor, |dt, _rung_i| {
         match compute_ode_loglik(compiled, obs_model, obs_times, dt, theta_hat, dt) {
             Ok(ll) => Ok((ll, 0.0)),
-            // gh#224: a structural error (config bug, unknown compartment)
-            // aborts the dt-check rather than poisoning the ladder; a per-θ
-            // excursion at a finer dt scores −∞ (recorded faithfully), mirroring
-            // the PF path's `ruled_out_or_surface` contract.
+            // A structural error (config bug, unknown compartment) aborts the
+            // dt-check; any other failure at a finer dt scores −∞ and is
+            // recorded on the ladder, as the PF path's `ruled_out_or_surface`
+            // does.
             Err(e) if e.is_structural() => Err(format!(
                 "dt-check: structural error at dt={}: {}", dt, e)),
             Err(_) => Ok((f64::NEG_INFINITY, 0.0)),
@@ -388,8 +377,7 @@ pub fn run_richardson_ladder_ode(
     })
 }
 
-/// Render the dt-check verdict to stderr in the proposal's
-/// terminal-output format. Pass case is one line; fail/marginal is
+/// Render the dt-check verdict to stderr. Pass case is one line; fail/marginal is
 /// the ladder + verdict + the synth-recovery warning text.
 pub fn print_terminal_report(out: &crate::out::Out, result: &DtCheckResult) {
     out.say_raw(render_terminal_report(result, out.stderr_painter()));
@@ -441,7 +429,7 @@ fn render_terminal_report(result: &DtCheckResult, p: crate::out::paint::Painter)
             "    MLE is discretization-dependent. Re-fit at dt ≤ {:.3} \
              before interpreting θ̂.",
             result.ladder.last().map(|r| r.dt).unwrap_or(f64::NAN));
-        // gh#53: high-magnitude failures (≫ 100·τ) often indicate an
+        // A failure far beyond τ (over 100·τ) can indicate an
         // integrator-side bug rather than a too-coarse fit. Surface
         // this caveat so users don't immediately re-fit at finer dt
         // and trust the result without external cross-checking.
@@ -607,7 +595,7 @@ mod tests {
 
     #[test]
     fn pf_se_inflation_fires_even_if_later_rung_drops_back() {
-        // Vince's reproducer-shape: σ inflates at one mid-rung but
+        // σ inflates at one mid-rung but
         // drops back at the finest. Once any rung exceeds 2× σ_fit,
         // the signal fires (the drop-back is consistent with PF
         // re-stabilising under enough particles, but the inflation
@@ -689,7 +677,7 @@ mod tests {
 
     #[test]
     fn verdict_pass_when_both_legs_below_tau() {
-        // Vince's converged dt=0.1 fit: ll flat to within 1.5 nats.
+        // A converged dt=0.1 fit: ll flat to within 1.5 nats.
         let ladder = vec![
             rung(0.1,  -58.7, 0.07),
             rung(0.05, -59.3, 0.07),
@@ -703,7 +691,7 @@ mod tests {
 
     #[test]
     fn verdict_fail_on_leg1_drift() {
-        // Vince's misconfigured dt=1.0 fit, halving leg-1: -3.17 nats.
+        // A misconfigured dt=1.0 fit, halving leg-1: -3.1 nats.
         let ladder = vec![
             rung(1.0,  -62.6, 0.07),
             rung(0.5,  -65.7, 0.24),

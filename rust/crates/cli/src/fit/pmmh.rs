@@ -28,9 +28,8 @@ pub(crate) const THETA_MOVE_KERNEL: sim::inference::diagnostic::AcceptanceKernel
 
 /// Per-method knobs extracted from a `Algorithm::PMMH { ... }` variant by
 /// the `camdl fit run` dispatcher and passed verbatim into `run_method`.
-/// Mirrors every PMMH field. v1 calls iterations `steps`; v2 calls
-/// them `iterations` (we keep the internal `n_steps` name to match
-/// `sim::PMMHConfig.n_steps`).
+/// Mirrors every PMMH field. The config's `iterations` is `n_steps` here,
+/// the name `sim::PMMHConfig.n_steps` uses.
 pub struct PmmhMethodOpts {
     pub n_chains: usize,
     pub n_particles: usize,
@@ -112,23 +111,20 @@ pub fn run_method(
     // resumed chain adapts only over what warm-up its base had left, so its
     // record adds to the base's.
     base_warmup: &[ChainWarmup],
-    // Post-fit deterministic ODE dt-check config (gh#52, gh#227). `Some` only on
-    // the `mh` (ODE) dispatch; PMMH passes `None` (its dt-check is PF-based and
-    // wired on the IF2 path). `--dt-check-strict` is resolved into the config's
-    // `threshold_nats` before identity is taken (gh#730), so no flag rides here.
+    // Post-fit deterministic ODE dt-check config. `Some` only on the `mh` (ODE)
+    // dispatch; PMMH passes `None` (the PF-based dt-check is wired on the IF2
+    // path). `--dt-check-strict` is resolved into the config's
+    // `threshold_nats` before identity is taken, so no flag rides here.
     dt_check_opt: Option<super::config_v2::DtCheckConfig>,
     // The method's liveness/progress heartbeat, owned by the runner
-    // (`fit::method_heartbeat`). Its step is one MCMC iteration (gh#900).
+    // (`fit::method_heartbeat`). Its step is one MCMC iteration.
     heartbeat: &io::HeartbeatGuard,
     // The command's output handle: the checks the run shows are recorded on
     // it, and its findings go to the collector it holds.
     out: &mut crate::out::Out,
 ) -> Result<(Vec<ChainWarmup>, Vec<usize>), String> {
-    // The PMMH prefer-PGAS-for-long-series caveat banner is emitted by the
-    // dispatch chokepoint (`methods::emit_status_banner`), driven by the
-    // registry `status_note` so it can't drift from `camdl fit methods`.
-    // gh#909: this runner serves `pmmh` and `mh` + `ode`; every label it
-    // prints or records is the method that ran, never the runner's name.
+    // This runner serves `pmmh` and `mh` + `ode`; every label it prints or
+    // records is the method that ran, never the runner's name.
     let method_name = method.algorithm.method_name();
     let collector = out.collector();
     let resume = resume_base.is_some();
@@ -144,7 +140,7 @@ pub fn run_method(
 
     // Deterministic-ODE Metropolis-Hastings: the method is `Algorithm::Mh`. The MH
     // chain/adaptive-proposal/diagnostics machinery below is shared with PMMH;
-    // the ONLY difference is the per-step likelihood evaluation — the
+    // the only difference is the per-step likelihood evaluation — the
     // deterministic `compute_ode_loglik` instead of the bootstrap particle
     // filter. With no PF the PF-variance preflight is skipped entirely.
     let is_ode_mh = matches!(method.algorithm, super::config_v2::Algorithm::Mh { .. });
@@ -202,11 +198,11 @@ pub fn run_method(
     };
     // One step for both: `FitRunConfig` carries the resolved one (dt_rule).
     let ode_dt: f64 = dt;
-    // gh#396 follow-on: coarse warm-up step for the deterministic ODE-MH
-    // likelihood. Validated up front (same soundness rules as `nuts`: prevalence
-    // only, genuine warm-up window, step LARGER than dt) so a misconfigured fit
-    // fails before any chain runs; the per-substep `events`/`balance` refusal is
-    // enforced downstream in `run_ode`. `None` ⇒ `ode_dt` (off).
+    // Coarse warm-up step for the deterministic ODE-MH likelihood. Validated
+    // up front by `validate_burnin_dt` (prevalence only, a genuine warm-up
+    // window, a step larger than dt) so a misconfigured fit fails before any
+    // chain runs; the per-substep `events`/`balance` refusal is enforced
+    // downstream in `run_ode`. `None` ⇒ `ode_dt` (off).
     let ode_burnin_dt: f64 = if is_ode_mh {
         let burnin_opt = match &method.algorithm {
             super::config_v2::Algorithm::Mh { burnin_dt, .. } => *burnin_dt,
@@ -238,24 +234,23 @@ pub fn run_method(
     }
     let base = config.base_params.clone();
 
-    // Per-chain starting parameters, through the one seam every runner
-    // draws from (`chain_starts::draw_chain_starts`), under the resolved
-    // `starts` rule.
+    // Per-chain starting parameters under the resolved `starts` rule
+    // (`chain_starts::draw_chain_starts`).
     let drawn = super::runner::draw_chain_starts_for(&config, estimate, starts, n_chains, seed)
         .map_err(|e| format!("{method_name}: {e}"))?;
     super::runner::refuse_starts_on_an_end(&config, &drawn).map_err(|e| format!("{method_name}: {e}"))?;
     let chain_starts: Vec<Vec<f64>> = drawn.to_param_vecs(&config.estimated_params, &base);
 
     let ll_mean: f64;
-    // gh#764: the measured spread, carried to the method artifact instead of
-    // being printed and dropped. `None` on the ODE-MH path (no filter) and
+    // The measured spread, carried to the method artifact as well as
+    // printed. `None` on the ODE-MH path (no filter) and
     // when an evaluation is ruled out (no spread to report).
     let mut pf_noise_check: Option<pf_noise::PfNoiseCheck> = None;
     if is_ode_mh {
         // Deterministic ODE marginal likelihood: a single eval at base θ — no
         // replicates, no variance (the ODE skeleton is deterministic). A
-        // structural failure aborts (gh#224); a ruled-out θ (−∞) is reported as
-        // the initial loglik for the FitState, exactly as PMMH reports its mean.
+        // structural failure aborts; any other failure is recorded as −∞, the
+        // initial loglik for the FitState, as PMMH records its mean.
         let obs_model = ode_obs_model.as_ref()
             .expect("ode_obs_model built on the is_ode_mh path");
         ll_mean = match sim::inference::compute_ode_loglik(
@@ -328,7 +323,7 @@ pub fn run_method(
 
     // The audit sidecar, captured before any step runs so a watcher can read
     // the starts while the chains are still going, and rewritten from the
-    // final record once they finish (gh#887, gh#904). The pre-run write can
+    // final record once they finish. The pre-run write can
     // only say `accepted` — no chain has been refused yet — so the rewrite is
     // what makes the file true, and it is unconditional.
     super::runner::record_chain_starts(out, files, &config, &drawn);
@@ -436,23 +431,22 @@ pub fn run_method(
     let t0 = std::time::Instant::now();
 
     // Run chains in parallel. Each chain yields `Ok(Some(result))`, or
-    // `Ok(None)` when its init-eval surfaces a `PFDegenerate` bail (gh#110)
+    // `Ok(None)` when its init-eval surfaces a `PFDegenerate` bail
     // — skipped with a BadInit diagnostic and omitted from downstream
     // R̂/ESS/MAP aggregation, surviving chains continue ("skip + continue",
     // so a 6-chain run with one bound-pathological start still
-    // gives 5 chains of inference). A `Err` is a structural failure
-    // (gh#224): the model/config cannot run, so the whole fit aborts rather
+    // gives 5 chains of inference). An `Err` aborts the whole fit rather
     // than reporting a degenerate posterior — no further chain starts after
     // the first such error. At most one chain per worker, so a started chain
-    // is never displaced by another (gh#821, `chain_fanout`).
+    // is never displaced by another (`chain_fanout`).
     let results: Vec<(usize, PMMHResult)> =
         super::chain_fanout::try_run_chains(n_chains, |chain_id| -> Result<Option<(usize, PMMHResult)>, String> {
             let chain_seed = crate::util::derive_chain_seed(seed, chain_id);
-            // gh#887: the start this chain runs from — the draw, or a redraw
+            // The start this chain runs from — the draw, or a redraw
             // the init-eval guard below accepted after refusing earlier ones.
             let mut start_vec = chain_starts[chain_id].clone();
 
-            // gh#110 init-eval guard. Run a single PF at the chain's
+            // Init-eval guard. Run a single PF at the chain's
             // starting θ to verify it isn't in the PF-degenerate
             // region (R₀ ≈ 50, σ at the upper bound, etc.). On
             // Err(PFDegenerate) push a BadInit diagnostic and skip
@@ -468,7 +462,7 @@ pub fn run_method(
             // A start where some prior has zero density cannot be repaired by
             // the MH ratio when every proposal is also outside that prior's
             // support (`-inf - -inf` is NaN, never accepted), and the
-            // likelihood-only backstop below (gh#226) does not see it. Refuse
+            // likelihood-only backstop below does not see it. Refuse
             // it here, naming the parameter, as PGAS does
             // (`SimError::NonFiniteChainStart`).
             if resume_states[chain_id].is_none() {
@@ -480,9 +474,9 @@ pub fn run_method(
                 // ODE-MH init-eval guard: no PF, so the PFDegenerate skip arm
                 // does not apply. Evaluate the
                 // deterministic loglik once at the chain's start; a structural
-                // error aborts the whole fit (gh#224, same hard path as PMMH's
-                // structural arm), and any other outcome (Ok, including −∞)
-                // proceeds — MH's accept/reject handles an uninformative init.
+                // error aborts the whole fit (as PMMH's structural arm does),
+                // and any other outcome (Ok, including −∞, or a non-structural
+                // error) proceeds to sampling.
                 let obs_model = ode_obs_model.as_ref()
                     .expect("ode_obs_model built on the is_ode_mh path");
                 match sim::inference::compute_ode_loglik(
@@ -495,17 +489,19 @@ pub fn run_method(
                             ChainIndex(chain_id), e));
                     }
                     Ok(ll) if !ll.is_finite() => {
-                        // gh#334: a −∞ init means the start θ predicts a
-                        // trajectory that cannot explain the data (e.g. an
-                        // epidemic that goes extinct, zeroing the modelled
-                        // incidence where the data is positive). This is a bad
-                        // START in parameter space, not a bad seed — reseeding
-                        // would silently change the realized draws and hide the
-                        // seed→draws relationship, so we WARN and leave the fix
-                        // to the user. With the −∞-escape fix (mh_accept) the
-                        // chain CAN still recover if a finite-likelihood region
-                        // is within proposal reach; a persistent 0% acceptance
-                        // means the start itself is the problem.
+                        // A −∞ init means the start θ predicts a trajectory
+                        // that the observation model scores as impossible
+                        // (e.g. an epidemic that goes extinct, zeroing the
+                        // modelled incidence where the data is positive). The
+                        // ODE likelihood is deterministic, so this is a fact
+                        // about the start in parameter space, not a seed;
+                        // reseeding would change the realized draws and hide
+                        // the seed→draws relationship, so the run warns and
+                        // leaves the fix to the user. `mh_accept` accepts a
+                        // finite proposal from a −∞ state, so the chain can
+                        // still move if a finite-likelihood region is within
+                        // proposal reach; a persistent 0% acceptance means the
+                        // start itself is the problem.
                         out.say(format_args!(
                             "  {w}: chain {} starts at a θ with \
                              -inf log-likelihood — the start predicts a trajectory that \
@@ -561,7 +557,7 @@ pub fn run_method(
                         continue;
                     }
                     Err(e @ sim::error::SimError::PFDegenerate { .. }) => {
-                        // gh#904: unconditionally. A chain refused on its only
+                        // Unconditionally. A chain refused on its only
                         // attempt — the whole of the point rules, which do not
                         // redraw — is as refused as one refused after three,
                         // and this is the only channel by which
@@ -599,7 +595,7 @@ pub fn run_method(
                         // here, so there is no `StreamAttempt` to carry.
                         collector.push(DiagnosticKind::BadInit {
                             // The chain's number, as the stderr line below and
-                            // every other artifact name it (gh#990).
+                            // every other artifact name it.
                             chain_id, params, reason: reason.clone(),
                             attempts: Vec::new(),
                         });
@@ -615,17 +611,15 @@ pub fn run_method(
                         // a hard failure rather than a skip. These are
                         // config bugs (UnknownCompartment, etc.) that
                         // every chain would hit, so abort the whole fit
-                        // (gh#224: a structural error must not be hidden
-                        // as a ruled-out θ). `collect` short-circuits.
+                        // (a structural error must not be hidden as a
+                        // ruled-out θ). `try_run_chains` stops dispatching.
                         return Err(format!(
                             "chain {} init-eval failed with structural error: {}",
                             ChainIndex(chain_id), other));
                     }
                     Ok(_) => {
                         // Finite (or even -inf-but-not-degenerate)
-                        // initial loglik — PMMH can proceed. PMMH's
-                        // MH ratio handles uninformative inits via
-                        // the standard accept/reject path.
+                        // initial loglik — PMMH proceeds to sampling.
                         break;
                     }
                 } }
@@ -642,34 +636,32 @@ pub fn run_method(
                 // burn-in and the kernel is frozen for the draws the fit
                 // keeps. This is the Stan arrangement, and it is a policy of
                 // this driver rather than a fact about the sampler, which
-                // takes the boundary as its own `adapt_stop`. No new
-                // configuration key, so no new run-identity input — the
-                // boundary moves only when `burn_in` does, and `burn_in` is
-                // already part of a method's identity payload.
+                // takes the boundary as its own `adapt_stop`. There is no
+                // separate configuration key and so no separate run-identity
+                // input: the boundary moves only when `burn_in` does, and
+                // `burn_in` is part of a method's identity payload.
                 //
-                // How much of a run this actually freezes is therefore set by
-                // `burn_in`, whose default is `DEFAULT_BURN_IN` = 5000 while
-                // config validation requires `burn_in < iterations`. A method
-                // that leaves it unset and asks for 5,001 iterations adapts
-                // over 5,000 of them and freezes for one; the same default at
-                // 20,000 iterations freezes three quarters of the run. The
-                // freeze is only as useful as the warm-up budget is honest,
-                // and whether 5,000 is the right default is a separate
-                // question from whether adaptation should stop.
+                // How much of a run this freezes is therefore set by
+                // `burn_in`, whose default is `DEFAULT_BURN_IN` while config
+                // validation requires `burn_in < iterations`. A method that
+                // leaves it unset and asks for one iteration more than
+                // `DEFAULT_BURN_IN` adapts over all but one and freezes for
+                // one; at four times the default it freezes three quarters
+                // of the run. Whether the default is the right warm-up length
+                // is a separate question from whether adaptation should stop.
                 adapt_stop: burn_in,
                 thin,
                 burn_in,
             };
 
             // Build the loglik evaluator closure for this chain. Both branches
-            // return the inference convention (Ok(−∞) = θ ruled out, Err =
-            // structural — gh#224). For ODE-MH this is the deterministic
-            // `compute_ode_loglik` (the seed is unused — the ODE skeleton is
-            // deterministic); otherwise the bootstrap-PF `run_quick_pfilter`.
-            // Boxed (lifetime-bounded, `+ '_`) so the two closure types unify
-            // into one binding while still borrowing local state — the PF
-            // branch borrows `&config` exactly as the prior non-boxed closure
-            // did, so the PMMH path is unchanged.
+            // return the inference convention (Ok(−∞) for a failed evaluation
+            // the MH step rejects, Err for a structural error). For ODE-MH
+            // this is the deterministic `compute_ode_loglik` (the seed is
+            // unused — the ODE skeleton is deterministic); otherwise the
+            // bootstrap-PF `run_quick_pfilter`. Boxed (lifetime-bounded,
+            // `+ '_`) so the two closure types unify into one binding while
+            // still borrowing local state.
             let eval_loglik: Box<dyn Fn(&[f64], u64) -> Result<f64, sim::error::SimError> + '_> =
                 if is_ode_mh {
                     Box::new(|params: &[f64], _seed: u64| -> Result<f64, sim::error::SimError> {
@@ -709,8 +701,7 @@ pub fn run_method(
                 // Stream trace row to disk. Warm-up (step < burn_in) rows are
                 // emitted every step for live burn-in observability (a tailing
                 // watcher sees the chain moving during warm-up); the sampling
-                // phase keeps its exact burn-in/thin cadence, so the set of rows
-                // with `step >= burn_in` is byte-identical to before. The
+                // phase keeps its burn-in/thin cadence. The
                 // posterior filters warm-up back out: `draws.tsv` on `step >=
                 // burn_in` (below), and R̂/ESS/acceptance/MAP off the in-memory
                 // post-burn-in `steps` (never this raw trace).
@@ -745,7 +736,7 @@ pub fn run_method(
                 task.set(crate::out::progress::mcmc(loglik, loglik_kind, acc));
                 task.inc(1);
 
-                // gh#900: and to the run's heartbeat, whose step is one MCMC
+                // And to the run's heartbeat, whose step is one MCMC
                 // iteration and whose phase reads `burn_in` off the same
                 // boundary this callback does. A monotonic `fetch_max` across
                 // the parallel chains — a cheap atomic, no I/O on the step
@@ -754,9 +745,10 @@ pub fn run_method(
                 super::stop_if_refused(out);
             };
 
-            // gh#224: a structural error from the sampling PF aborts the fit
-            // (config/model can't run); a ruled-out θ is handled internally as
-            // a rejected −∞ proposal, so `run_pmmh` only `Err`s on structural.
+            // A structural error from the sampling likelihood aborts the fit
+            // (config/model can't run); any other failure reaches `run_pmmh`
+            // as `Ok(−∞)` and is a rejected proposal, so `run_pmmh` `Err`s
+            // only on a structural error.
             let result = run_pmmh(
                 &config.estimated_params, &priors, &start_vec,
                 &config.param_names,
@@ -794,9 +786,9 @@ pub fn run_method(
     // `acceptance rates:` report below carries the per-chain summary.
     for t in bars { t.finish(); }
 
-    // gh#887: the sidecar records every start a retry rejected, and the start
-    // each chain actually ran from. gh#904: always rewritten, not only when a
-    // retry rejected something — a chain refused at its only start leaves
+    // The sidecar records every start a retry rejected, and the start each
+    // chain actually ran from. Always rewritten, not only when a retry
+    // rejected something — a chain refused at its only start leaves
     // `rejected` empty, and the pre-run file would otherwise stand, saying
     // `accepted` for a chain that never ran.
     let drawn = drawn.with_retry_outcome(
@@ -806,10 +798,9 @@ pub fn run_method(
     );
     super::runner::record_chain_starts(out, files, &config, &drawn);
 
-    // gh#110. Skip + continue: surface "ran K of N chains" so the
-    // user knows downstream R̂/ESS exclude skipped chains. This
-    // line is the load-bearing user-facing signal that bad inits
-    // were tolerated rather than silently dropped.
+    // Skip + continue: surface "ran K of N chains" so the user knows
+    // downstream R̂/ESS exclude skipped chains. This line is what tells a
+    // user that bad inits were skipped rather than silently dropped.
     let n_good_chains = results.len();
     if n_good_chains < n_chains {
         out.say(format_args!("\n{} \
@@ -832,7 +823,7 @@ pub fn run_method(
             .collect(),
     };
     // The steps each chain that ran took in this call: a resumed chain starts
-    // where its base stopped, and a refused chain ran none (gh#1012).
+    // where its base stopped, and a refused chain ran none.
     let steps_run: Vec<usize> = results.iter()
         .map(|(chain_id, _)| {
             // `fit run` refuses a base already at or past `n_steps` before the claim.
@@ -868,9 +859,9 @@ pub fn run_method(
     // Report. PMMH's θ-move is random-walk MH, so its band is the random-walk
     // one — taken from `AcceptanceKernel` rather than spelled here, so the
     // coloring, the finding and the message a user reads cannot disagree about
-    // where the band starts (gh#299 item 3).
+    // where the band starts.
     let kernel = THETA_MOVE_KERNEL;
-    // gh#1032. A chain whose retained draws are one parameter vector accepted
+    // A chain whose retained draws are one parameter vector accepted
     // no proposal after burn-in. Said once, as its own finding, in place of
     // its acceptance finding: the frozen finding states the stronger fact.
     for ((chain_id, r), base) in results.iter().zip(&inherited) {
@@ -898,7 +889,7 @@ pub fn run_method(
         }
     }
 
-    // gh#890, as pgas: a point start makes the between-chain statistic
+    // As in pgas: a point start makes the between-chain statistic
     // uninformative, `fit summary` reports it as not assessed, and this
     // block says the same rather than a number the summary declines.
     let withheld = (n_chains > 1 && starts.rule.is_point()).then(|| {
@@ -907,8 +898,6 @@ pub fn run_method(
         }
     });
     if n_chains > 1 {
-        // RHAT_REPORT_THRESHOLD is unchanged from the value this method has
-        // always applied; only the STATISTIC it is applied to changed (gh#84).
         // The table is drawn at the end of the run, from the summary written
         // below (`report::render::rhat_run_table`).
         for kind in diagnostics.rhat_findings(score::convergence::RHAT_REPORT_THRESHOLD, withheld.as_ref()) {
@@ -916,7 +905,7 @@ pub fn run_method(
         }
     }
 
-    // gh#406, gh#1008. Each chain's mean log-likelihood against the other
+    // Each chain's mean log-likelihood against the other
     // chains', computed once here from the traces the chains have closed,
     // over each chain's retained draws, and recorded in the summary for every
     // reader. A chain that differs beyond its Monte Carlo error is a finding.
@@ -942,13 +931,11 @@ pub fn run_method(
         }
     }
 
-    // gh#110. All chains skipped via BadInit — no MAP to report.
-    // Render diagnostics, persist them, and bail with a clear error
-    // rather than panicking on .unwrap() of an empty results vec.
+    // All chains skipped via BadInit — no MAP to report. Bail with a
+    // clear error rather than panicking on .unwrap() of an empty results vec.
     if results.is_empty() {
-        // gh#880, gh#885. The reason and the remedies come from the one
-        // string the other two all-chains-refused errors also carry, so they
-        // cannot drift apart again.
+        // The reason and the remedies come from the one string the PGAS and
+        // IF2 all-chains-refused errors also carry.
         return Err(format!(
             "pmmh method `{}`: all {} chains failed init-eval with \
              PFDegenerate — the particle filter could not score any chain's \
@@ -959,15 +946,15 @@ pub fn run_method(
             crate::fit::chain_starts::UNSCOREABLE_START_ADVICE));
     }
 
-    // gh#226. Whole-fit backstop: every surviving (non-skipped) chain
-    // reached no finite log-likelihood anchor. Each individual `-inf` is
-    // a correct "θ ruled out" (so `is_structural` rightly left it alone),
-    // but with no finite anchor anywhere the MH chain cannot move
-    // (`-inf - (-inf) = NaN`, never accepted) and the run would otherwise
-    // write a degenerate posterior (acceptance 0, MAP loglik `-inf`) and
-    // exit 0. Init `-inf` is just the special case where the absorbing
-    // region starts at step 0, so this single check covers both halves of
-    // the issue. Fires ONLY when NOT ONE chain is finite: a mixed run
+    // Whole-fit backstop: every surviving (non-skipped) chain reached no
+    // finite log-likelihood anchor. Each individual `-inf` is a failed or
+    // ruled-out evaluation that the MH step rejects, which is not a
+    // structural error, but with no finite anchor anywhere the chain does
+    // not move (`-inf - (-inf) = NaN`, never accepted) and the run would
+    // otherwise write a degenerate posterior (acceptance 0, MAP loglik
+    // `-inf`) and exit 0. An init `-inf` is the special case where the
+    // chain is in that state from step 0, so this one check covers it too.
+    // Fires only when not one chain is finite: a mixed run
     // where some inits are ruled out but at least one chain reached a
     // finite loglik still succeeds (that chain sets a finite MAP → the
     // predicate is false → no fire).
@@ -994,7 +981,7 @@ pub fn run_method(
         .unwrap();
 
     // Write summary JSON. Deterministic mh-ODE shares this runner but writes its
-    // OWN `mh_summary.json`, not `pmmh_summary.json`.
+    // own `mh_summary.json`, not `pmmh_summary.json`.
     let algo = if is_ode_mh {
         crate::run_meta::FitAlgorithm::Mh
     } else {
@@ -1020,9 +1007,9 @@ pub fn run_method(
         }
     }
 
-    // Post-fit Richardson dt-convergence check at the MAP (gh#52, gh#227) — only
-    // on the deterministic ODE-MH path. Re-evaluates `compute_ode_loglik(θ̂; dt)`
-    // (the SAME likelihood the chain scored) on a dt-halving ladder and warns
+    // Post-fit Richardson dt-convergence check at the MAP — only on the
+    // deterministic ODE-MH path. Re-evaluates `compute_ode_loglik(θ̂; dt)`
+    // (the same likelihood the chain scored) on a dt-halving ladder and warns
     // when the MAP is discretization-dependent. PMMH passes `dt_check_opt = None`
     // (its dt-check is the PF-based one wired on the IF2 path). Reuses the
     // obs_model / obs_times / dt built once for the ODE-MH chain evals.
@@ -1057,7 +1044,7 @@ pub fn run_method(
         initial_loglik: ll_mean,
         best_chain: ChainIndex(*map_chain),
         n_chains,
-        // gh#110. Surface "ran K of N chains" through fit_state so
+        // Surface "ran K of N chains" through fit_state so
         // downstream consumers (fit_summary, the book chapters) can
         // print "ran K of N chains" without inferring it from
         // missing chain dirs.
@@ -1066,8 +1053,7 @@ pub fn run_method(
         // A filter's marginal for PMMH, the ODE skeleton's for `mh`.
         loglik_type: Some(loglik_kind),
         acceptance_rate: Some(map_result.acceptance_rate),
-        // Bayesian methods don't produce an IF2-style Â table; the
-        // refine-gates proposal only gates on scout→refine handoffs.
+        // Bayesian methods don't produce an IF2-style Â table.
         tail_chain_agreement: std::collections::BTreeMap::new(),
         initial_state_params: Vec::new(),
         chain_logliks: Vec::new(),
@@ -1079,13 +1065,13 @@ pub fn run_method(
         resolved_loglik_eval: None,
         // The rule that supplied the starts, as `chain_starts.tsv`'s header
         // spells it, and its kind — what `fit summary` reads to say whether R̂
-        // was assessable (gh#871, gh#873, proposal 2026-09-08 §3.4).
+        // was assessable.
         chain_init_source: Some(drawn.rule.spelled()),
         chain_starts_kind: Some(drawn.rule.kind()),
-        // gh#52, gh#227: deterministic ODE dt-check at the MAP (above); `None`
-        // on the PMMH path (PF dt-check is wired on the IF2 path).
+        // Deterministic ODE dt-check at the MAP (above); `None` on the PMMH
+        // path (the PF dt-check is wired on the IF2 path).
         dt_check: dt_check_result,
-        // gh#764: the preflight's measured spread, with the particle and pair
+        // The preflight's measured spread, with the particle and pair
         // counts it was measured at. Without this the one number that explains
         // a stuck pseudo-marginal chain exists only in the run's stderr.
         pf_noise: pf_noise_check,
@@ -1095,7 +1081,7 @@ pub fn run_method(
     state.save(files)?;
 
     // Write draws.tsv: complete-M posterior draws (all params, estimated + fixed)
-    // Reads the per-chain trace.tsv files (which now also carry warm-up rows),
+    // Reads the per-chain trace.tsv files (which also carry warm-up rows),
     // keeps only the post-burn-in tail (`step >= burn_in`), and adds fixed
     // parameter columns.
     {
@@ -1113,9 +1099,9 @@ pub fn run_method(
             .collect();
         let mut all_names = est_names.clone();
         all_names.extend(fixed_names.iter().cloned());
-        // gh#322: leading `chain` `draw` key columns (the shared draws loader
-        // strips them, so existing readers see param-only rows). PMMH/MH save no
-        // latent path, so their fits are `NotSaved` (not forkable) for now and
+        // Leading `chain` `draw` key columns (the shared draws loader strips
+        // them, so readers see param-only rows). PMMH/MH save no latent path,
+        // so their fits are `NotSaved` (not forkable) and
         // `draw` is just a within-chain row index — no trajectory to join.
         writeln!(f, "chain\tdraw\t{}", all_names.join("\t")).unwrap();
 
@@ -1137,7 +1123,7 @@ pub fn run_method(
                 let param_col_indices: Vec<usize> = est_names.iter().map(|name| {
                     cols.iter().position(|c| c == name).unwrap_or(usize::MAX)
                 }).collect();
-                // The trace now carries warm-up rows too (`step < burn_in`, for
+                // The trace carries warm-up rows too (`step < burn_in`, for
                 // live burn-in observability); the posterior is the post-burn-in
                 // tail, so filter on the `step` index here. R̂/ESS/MAP read the
                 // in-memory post-burn-in `steps`, not this file, so this is the
@@ -1232,8 +1218,6 @@ fn compute_diagnostics(
     }))
 }
 
-// write_chain_traces removed — streaming callback now handles trace output
-// with correct log_posterior and burn-in/thin filtering.
 
 /// Each chain's warm-up record, in chain order; empty when `adapt = false`.
 ///
@@ -1275,7 +1259,7 @@ fn chain_warmups(
 ///
 /// The cost is this call's, not the chain's since its first step: a resumed
 /// run counts the steps it added, since `wall_secs` is the time of this call
-/// alone and a per-evaluation time needs both from the same call (gh#1012).
+/// alone and a per-evaluation time needs both from the same call.
 /// The start check and the MAP re-evaluations are not counted.
 fn sampling_cost(wall_secs: f64, steps_run: &[usize]) -> SamplingCost {
     let evaluations: usize = steps_run.iter().sum();
@@ -1310,15 +1294,13 @@ fn write_summary(
         .collect();
 
     let mut summary = serde_json::json!({
-        // gh#728: the tag a consumer keys on to know which statistics the
-        // `rhat` and `ess` keys below hold. `serde_json` writes a map in key
-        // order, so it lands where the sort puts it rather than first.
+        // The tag a consumer keys on to know which statistics the `rhat` and
+        // `ess` keys below hold. `serde_json` writes a map in key order, so
+        // it lands where the sort puts it rather than first.
         "schema": crate::run_meta::FIT_SUMMARY_SCHEMA,
         // `algo`, not the literal `"pmmh"`: deterministic mh-ODE shares this
-        // runner and writes its own `mh_summary.json`, so a hardcoded label
-        // put `pmmh` inside a file named `mh`. The key now names the method
-        // (gh#901), which makes a wrong value a contradiction rather than a
-        // cosmetic one.
+        // runner and writes its own `mh_summary.json`, whose `method` must
+        // say `mh`.
         "method": algo.as_str(),
         "n_chains": results.len(),
         "steps_per_chain": results.first().map(|(_, r)| r.n_steps).unwrap_or(0),
@@ -1335,7 +1317,7 @@ fn write_summary(
         "plan": plan,
     });
     // Every convergence key comes from one producer, so a statistic cannot be
-    // live in this summary and silently absent from pgas's or nuts's.
+    // live in this summary and silently absent from pgas's.
     summary.as_object_mut().expect("json! built an object")
         .extend(diagnostics.summary_fields(withheld));
     super::chain_diagnostics::insert_agreement(&mut summary, chain_logliks)?;
@@ -1348,7 +1330,7 @@ fn write_summary(
 }
 
 /// The run's closing stderr line: which method ran, how long it took, and how
-/// many likelihood evaluations that was (gh#909). This runner serves both
+/// many likelihood evaluations that was. This runner serves both
 /// `pmmh` and `mh` + `ode`, so the method is `method_name`, never a literal,
 /// and the evaluations are named by what computed them: a particle filter's
 /// estimate for PMMH, the deterministic ODE marginal likelihood for `mh`.

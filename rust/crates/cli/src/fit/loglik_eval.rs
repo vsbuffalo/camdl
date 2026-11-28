@@ -15,8 +15,7 @@
 //! PF replicates rather than reusing the noisy in-run PF logliks
 //! that drove the IF2 perturbation.
 //!
-//! Why this is needed (and what it replaces). The IF2 algorithm
-//! uses few-particle in-run PFs (~500 particles) as its weighting
+//! The IF2 algorithm uses few-particle in-run PFs as its weighting
 //! target. Reporting the iteration-argmax of those noisy in-run
 //! logliks as "the MLE loglik" is selection-biased — argmax over a
 //! sample of noisy estimates is upward-biased relative to the
@@ -25,20 +24,10 @@
 //! IF2 algorithm's theoretical anchor (Ionides et al. 2015 prove
 //! convergence to the MLE in the final-iter mean).
 //!
-//! Module split (kept from earlier design):
-//! - `run_loglik_eval_with_scorer` is generic over the scorer
-//!   closure so tests can inject a deterministic synthetic scorer
-//!   without paying for real PF calls.
-//! - `run_loglik_eval` is the production entry point that wires in
-//!   `runner::run_quick_pfilter_full`.
-//!
-//! See `docs/dev/notes/2026-04-27-clean-eval-strip.md` for the
-//! rationale behind stripping the prior 3-candidate construction
-//! (uncited; introduced selection bias on top of the bias it was
-//! meant to fix). The earlier proposal at
-//! `docs/dev/proposals/2026-04-24-if2-scout-findings-remediation.md`
-//! is preserved as the original design record but no longer
-//! reflects the implementation.
+//! `run_loglik_eval_with_scorer` is generic over the scorer closure so
+//! tests can inject a deterministic synthetic scorer without real PF
+//! calls; `run_loglik_eval` is the entry point that wires in
+//! `runner::run_quick_pfilter_full`.
 
 use score::convergence::ChainIndex;
 use crate::fit::config_v2::{LoglikEvalConfig, CombineMode};
@@ -76,9 +65,10 @@ pub struct FilterStats {
 
 impl FilterStats {
     /// Sentinel value for failed PF runs. ESS fields are NaN, counts
-    /// are zero. Distinguishable from "successful PF with no
-    /// observations" because in that case `ess_min_step` is also `None`
-    /// — but the (NaN, NaN) ESS pair signals failure to a reader.
+    /// are zero. A successful PF over no observations
+    /// ([`Self::from_pfilter_result`] with an empty `ess_trace`) has the
+    /// same NaN ESS pair and `None` step, so the two are not told apart
+    /// by this value.
     pub fn failed() -> Self {
         Self {
             ess_mean: f64::NAN,
@@ -164,7 +154,7 @@ impl FilterStats {
 #[derive(Debug, Clone)]
 pub struct ChainScore {
     /// The chain this score belongs to — the number of its `chain_N/`
-    /// directory and of every artifact that names it (gh#990).
+    /// directory and of every artifact that names it.
     pub chain_id: ChainIndex,
     /// IF2 final-iteration parameter means — the chain's MLE estimate
     /// in the IF2 framework (Ionides et al. 2015).
@@ -210,9 +200,10 @@ pub fn run_loglik_eval(
         cfg,
         seed,
         |theta, n_particles, pf_seed| {
-            // gh#224: a ruled-out θ scores −∞; a structural error (model/config
-            // can't run) aborts the clean-eval rather than reporting a
-            // degenerate loglik at θ̂.
+            // A failed evaluation that is not structural scores −∞; a
+            // structural error (the model or its configuration cannot run)
+            // aborts the clean-eval rather than reporting a degenerate
+            // loglik at θ̂.
             runner::ruled_out_or_surface(
                 runner::run_quick_pfilter_full(run_config, theta, n_particles, pf_seed))
                 .map_err(|e| format!("loglik-eval: structural error at θ̂: {}", e))
@@ -223,11 +214,9 @@ pub fn run_loglik_eval(
 /// Test-friendly inner core. `scorer(theta, n_particles, seed) ->
 /// (ll, FilterStats)` is called `n_chains × n_replicates` times.
 ///
-/// Seed scheme: `pf_seed = seed + chain_id*10_000 + rep_k`. Replicate
-/// counts above ~10_000 would alias into the next chain's seed range;
-/// in practice `n_replicates` is a small constant (default M=8) and
-/// `chain_id` is single-digit, so collisions don't occur. If either
-/// scale changes, revisit the offsets.
+/// Seed scheme: `pf_seed = seed + chain_id*10_000 + rep_k`. A replicate
+/// count of 10_000 or more would alias into the next chain's seed range;
+/// nothing here refuses one.
 pub fn run_loglik_eval_with_scorer<F>(
     results: &[(usize, IF2Result)],
     cfg: &LoglikEvalConfig,
@@ -503,8 +492,7 @@ mod tests {
         assert!(result.unwrap_err().contains("NaN"));
     }
 
-    /// The empirical anchor the original module never had: across many
-    /// synthetic trials, does clean-eval produce a loglik estimate that
+    /// Across many synthetic trials, does clean-eval produce a loglik estimate that
     /// is more accurate (lower RMSE relative to the true loglik) than a
     /// single in-run-style PF call would be?
     ///
@@ -524,7 +512,7 @@ mod tests {
     /// Across N_TRIALS trials, we compare:
     ///
     ///   - Clean-eval (M=8 replicates of clean PF combined via
-    ///     `logmeanexp`): the post-strip workflow.
+    ///     `logmeanexp`).
     ///   - Single in-run PF call: what we'd report if we just used
     ///     `IF2Result.final_loglik` directly without re-evaluation.
     ///
@@ -534,10 +522,6 @@ mod tests {
     /// margins are intentionally loose so the test is robust to seed
     /// variation while still catching a regression that would let the
     /// in-run estimator beat clean-eval.
-    ///
-    /// This test validates the post-strip clean-eval system's central
-    /// claim. See `docs/dev/notes/2026-04-27-clean-eval-strip.md` for
-    /// the rationale.
     #[test]
     fn clean_eval_reduces_bias_and_variance_relative_to_single_in_run_pf() {
         use sim::rng::StatefulRng;

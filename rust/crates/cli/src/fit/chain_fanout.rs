@@ -1,29 +1,27 @@
 //! Running a fit's chains in parallel so that every started chain keeps
-//! advancing (gh#821).
+//! advancing.
 //!
 //! A fit nests parallelism: chains run side by side, and each chain's particle
 //! filter runs its own `par_iter` over particles on the same Rayon pool. Fanning
 //! the chains out as an ordinary parallel iterator (`(0..n).into_par_iter()`)
-//! makes each not-yet-started chain an ordinary, stealable Rayon job. A worker
-//! that is blocked inside one chain's particle `par_iter`, waiting for a half
-//! another worker stole, looks for work while it waits — and may steal a
+//! would make each not-yet-started chain an ordinary, stealable Rayon job. A
+//! worker that is blocked inside one chain's particle `par_iter`, waiting for a
+//! half another worker stole, looks for work while it waits, and may steal a
 //! pending chain and run it to completion *on top of* the chain it was already
 //! running. The first chain cannot resume until the stolen one finishes: it
 //! stops advancing for the whole length of a chain, while the scheduler shows
-//! two chains starting at the instant one finished. That is the gh#821 report
-//! (16 chains, `--parallel 5`: two chains frozen at 163 and 116 of 2000 sweeps
-//! for hours), reproduced by `nested_chains_never_share_a_worker` below.
+//! two chains starting at the instant one finished.
+//! `nested_chains_never_share_a_worker` below reproduces this.
 //!
-//! The fix keeps the pool and its size, and changes only how chains reach it:
-//! [`rayon::broadcast`] places one chain-worker loop on
-//! *each* pool thread, and each loop pulls the next chain index from a shared
-//! counter. A broadcast job sits in its own thread's private queue, which no
-//! other worker steals from, and chain bodies are never pushed as ordinary
-//! jobs — so the only work a blocked worker can pick up is a fragment of some
-//! chain's particle step. A chain can then be delayed by at most one particle
-//! step of another chain, never by a whole chain.
+//! [`rayon::broadcast`] therefore places one chain-worker loop on *each* pool
+//! thread, and each loop pulls the next chain index from a shared counter. A
+//! broadcast job sits in its own thread's private queue, which no other worker
+//! steals from, and chain bodies are never pushed as ordinary jobs, so the only
+//! work a blocked worker can pick up is a fragment of some chain's particle
+//! step. A chain can then be delayed by at most one particle step of another
+//! chain, not by a whole chain.
 //!
-//! What `--parallel N` means is unchanged: one pool of N threads, at most N
+//! `--parallel N` means one pool of N threads, at most N
 //! chains running at once, each chain started only when a worker has finished
 //! its previous chain, and never more than N busy threads. A worker whose loop
 //! finds no chain left returns to the pool and helps the remaining chains'
@@ -55,9 +53,8 @@ where
 
 /// [`run_chains`] for chains that can fail structurally: once a chain returns
 /// `Err`, no further chain is started (chains already running finish), and the
-/// error of the lowest-numbered failed chain is returned. This is the
-/// short-circuit `collect::<Result<Vec<_>, _>>()` gave over a parallel iterator
-/// — a config error surfaces without first running every remaining chain.
+/// error of the lowest-numbered failed chain is returned, so a configuration
+/// error surfaces without first running every remaining chain.
 pub fn try_run_chains<T, E, F>(n_chains: usize, f: F) -> Result<Vec<T>, E>
 where
     T: Send,
@@ -166,10 +163,9 @@ mod tests {
     /// (the displaced one would freeze until the other finished), and no more
     /// chains than threads may be running at once.
     ///
-    /// Green is structural under `run_chains`, not a timing outcome. The same
-    /// body fanned out with `(0..n).into_par_iter()` — the pre-gh#821 pattern —
-    /// reaches depth ≥ 2 in most rounds (9 of 10 at 5 threads × 16 chains in
-    /// the reproduction); `ROUNDS` repeats make that red reliable.
+    /// Under `run_chains` the test passes by construction, not by timing. The
+    /// same body fanned out with `(0..n).into_par_iter()` reaches depth ≥ 2 in
+    /// most rounds; the `ROUNDS` repeats make that failure reliable.
     #[test]
     fn nested_chains_never_share_a_worker() {
         const THREADS: usize = 4;

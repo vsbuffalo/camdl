@@ -1,10 +1,7 @@
 //! Likelihood-noise preflight for the pseudo-marginal samplers: what the
 //! particle filter's log-likelihood spread is, and what acceptance rate that
-//! spread allows the proposal adaptation to reach.
-//!
-//! Fix 3 of `docs/dev/proposals/2026-08-28-pmmh-proposal-adaptation.md`,
-//! together with gh#764 (the measured spread is persisted, not printed and
-//! dropped).
+//! spread allows the proposal adaptation to reach. The measurement is stored
+//! with the method's artifact ([`PfNoiseCheck`]) as well as printed.
 //!
 //! # The quantities
 //!
@@ -19,14 +16,12 @@
 //!   is measured.
 //! - `d` — the number of estimated parameters.
 //!
-//! `s` is generally *not* `sigma·sqrt(2)` even for plain PMMH, and the reason
-//! is worth stating because it looks like a defect. The two evaluations of a
-//! pair sit at different θ, and the filter's noise level varies across the
-//! parameter space: for independent evaluations
-//! `s = sqrt(sigma_θ² + sigma_θ'²)`. Measured on a two-parameter SIR with 20
-//! daily observations at 200 particles: `sigma` 4.07 at the base θ, `s` 9.40
-//! across the step, implying `sigma_θ'` of 8.5 — the initial proposal is a
-//! large move and the filter is about twice as noisy where it lands.
+//! `s` is generally not `sigma·sqrt(2)` even for plain PMMH, which can look
+//! like a defect. The two evaluations of a pair sit at different θ, and the
+//! filter's noise level varies across the parameter space: for independent
+//! evaluations `s = sqrt(sigma_θ² + sigma_θ'²)`. The initial proposal can be
+//! a large move, and the filter can be much noisier where it lands than at
+//! the base θ.
 //!
 //! It follows that what the preflight reports is a *bound* on the ceiling, not
 //! the ceiling. `2·Φ(−s/2)` is derived at `λ → 0`, where both evaluations sit
@@ -48,26 +43,24 @@
 //! an *exact* likelihood. When the ceiling sits below that target the
 //! recursion has no root, and `log λ` falls for as long as the chain stays
 //! where the filter is that noisy. The noise varies with θ, so a chain that
-//! moves somewhere quieter can find a root again (gh#1010).
+//! moves somewhere quieter can find a root again.
 //!
 //! So the preflight computes both numbers and says which side of the ceiling
 //! the run sits on. It does not compare `sigma` against a hand-tuned band.
 //!
 //! # Three constraints on the measurement
 //!
-//! Each came out of review of the proposal, and each is load-bearing.
-//!
 //! 1. **`s` is measured, never derived from `sigma`.** `s = sigma·sqrt(2)`
-//!    holds only where the filter is equally noisy at θ and θ', which the
-//!    measurement above shows it is not. [`measure`] therefore evaluates each
-//!    pair and takes `sd(difference)` directly.
+//!    holds only where the filter is equally noisy at θ and θ', which in
+//!    general it is not. [`measure`] therefore evaluates each pair and takes
+//!    `sd(difference)` directly.
 //! 2. **The ceiling assumes `log L̂` is approximately Gaussian, and the error
 //!    is one-sided.** Under skew the predicted ceiling is *optimistic*, which
 //!    is the wrong direction for a check whose job is to catch collapse. The
-//!    approximation is safe once the noise is a sum over many observation
-//!    times (measured relative error: 54% at 1 observation, 9% at 5, under 1%
-//!    at 20), so [`report`] states the assumption alongside the observation
-//!    count instead of presenting the ceiling as unconditional.
+//!    approximation tightens as the noise becomes a sum over more observation
+//!    times (`GAUSSIAN_OBS_FLOOR`), so [`report`] states the assumption
+//!    alongside the observation count instead of presenting the ceiling as
+//!    unconditional.
 //! 3. **A base-point measurement is a best case.** The filter's noise level
 //!    varies across the parameter space, so the second evaluation of each pair
 //!    is taken at a `θ'` drawn from the initial proposal rather than at `θ`
@@ -83,8 +76,7 @@ use super::runner::{self, FitRunConfig};
 /// Evaluation pairs the preflight measures.
 ///
 /// A spread of differences needs pairs, so this is `2 × NOISE_PAIRS` filter
-/// evaluations — double the single-θ replicate loop it replaces. Twenty is the
-/// proposal's recommendation: it puts the standard error of `s` at
+/// evaluations. Twenty puts the standard error of `s` at
 /// `1/sqrt(2·19) ≈ 16%`, and fewer pairs trades directly against that.
 pub const NOISE_PAIRS: usize = 20;
 
@@ -93,7 +85,7 @@ pub const NOISE_PAIRS: usize = 20;
 /// The estimator's log-likelihood is a sum of per-window increments, so it
 /// approaches normality in the number of observation times. Measured relative
 /// error of the ceiling under a realistic skewed estimator: 54% at 1
-/// observation, 9% at 5, under 1% at 20 (proposal, fix 3). Below this the
+/// observation, 9% at 5, under 1% at 20. Below this the
 /// ceiling is reported as an upper bound rather than an estimate.
 const GAUSSIAN_OBS_FLOOR: usize = 20;
 
@@ -102,7 +94,7 @@ const GAUSSIAN_OBS_FLOOR: usize = 20;
 const THETA_PRIME_STREAM: u64 = 0x9E37_79B9_7F4A_7C15;
 
 /// The measured likelihood noise for one pseudo-marginal method, persisted with
-/// the method artifact (gh#764).
+/// the method artifact.
 ///
 /// Everything here is needed to read `sigma` and `s`: the particle count
 /// because `sigma ∝ 1/sqrt(N)`, and the pair count because it sets the
@@ -146,9 +138,7 @@ impl PfNoiseCheck {
 ///
 /// Equivalently `2·Φ(−sigma/sqrt(2))` in that limit, where both evaluations see
 /// the same noise level; the `s` form is the one implemented against because it
-/// is scheme-agnostic. Verified by direct Monte Carlo of the noise-only chain
-/// (proposal, "Mechanism"): 0.4795 against 0.4805/0.4807 at `sigma = 1`,
-/// 0.1573 against 0.1561/0.1555 at `sigma = 2`.
+/// is scheme-agnostic.
 ///
 /// Exact in its argument. What makes the *reported* figure a bound rather than
 /// the limit is which `s` [`measure`] feeds it — one taken across a full
@@ -174,9 +164,8 @@ pub fn target_acceptance(d: usize) -> f64 {
 /// Robbins–Monro recursion has no root.
 ///
 /// Solved in closed form from [`acceptance_ceiling`]: `2·Φ(−s/2) = a*` gives
-/// `s = −2·Φ⁻¹(a*/2)`. Dividing by `sqrt(2)` recovers the `sigma` crossovers
-/// the proposal tabulates (1.565 at `d = 6`, 1.640 at `d = 17`, asymptotically
-/// 1.683).
+/// `s = −2·Φ⁻¹(a*/2)`. Dividing by `sqrt(2)` gives the `sigma` crossovers
+/// (1.565 at `d = 6`, 1.640 at `d = 17`, asymptotically 1.683).
 pub fn crossover_s(d: usize) -> f64 {
     -2.0 * sim::inference::normal_quantile(target_acceptance(d) / 2.0)
 }
@@ -184,8 +173,8 @@ pub fn crossover_s(d: usize) -> f64 {
 /// One standard error of a standard deviation estimated from `n` values:
 /// `s/sqrt(2(n−1))`.
 ///
-/// The large-sample normal result. At the 20 pairs this preflight takes that
-/// is 16% of `s` — one standard error, roughly 68% coverage, not a confidence
+/// The large-sample normal result. At the [`NOISE_PAIRS`] pairs this preflight
+/// takes that is 16% of `s` — one standard error, roughly 68% coverage, not a confidence
 /// interval.
 pub fn spread_standard_error(s: f64, n: usize) -> f64 {
     if n < 2 {
@@ -212,7 +201,7 @@ pub enum CeilingVerdict {
 /// standard error covers it.
 ///
 /// The band is one standard error rather than the wider 95% read that
-/// [`report`] also prints: at 20 pairs a two-standard-error band is ±32% of
+/// [`report`] also prints: at [`NOISE_PAIRS`] pairs a two-standard-error band is ±32% of
 /// `s`, which would return `Unresolved` for most realistic fits and say
 /// nothing. One standard error asserts a side only when the measurement is at
 /// least that far from the crossover, and the printed 95% half-width lets a
@@ -313,9 +302,8 @@ pub fn measure(
     pairs: usize,
     seed: u64,
 ) -> Result<(Vec<f64>, Vec<f64>), sim::error::SimError> {
-    // Base-θ seeds stay `seed + i`, the seeds this loop used when it
-    // measured σ alone, so `initial_loglik` is unchanged for every
-    // plain PMMH method. The θ' evaluations take the block above it.
+    // Base-θ seeds are `seed + i`, and the mean of these evaluations is the
+    // method's `initial_loglik`. The θ' evaluations take the block above.
     let base_lls = (0..pairs)
         .map(|i| runner::run_quick_pfilter(config, base, n_particles, seed + i as u64))
         .collect::<Result<Vec<f64>, _>>()?;
@@ -416,7 +404,7 @@ fn percent(p: f64) -> String {
 /// estimator, so more steps at the same noise level buy nothing. Particles are
 /// one remedy, not the only one: chains that start where the model fits badly
 /// see a noisier filter there, and are moved by their starts or the prior they
-/// are drawn from (gh#1010).
+/// are drawn from.
 const REMEDY: &str = "Raise particles (σ ∝ 1/√N) if acceptance stays low, which is one \
                       remedy;\n    at this noise a longer chain does not help. Chains \
                       started in a low-likelihood\n    region may need other starts or \
@@ -427,9 +415,8 @@ const REMEDY: &str = "Raise particles (σ ∝ 1/√N) if acceptance stays low, w
 /// Derived rather than banded: for independent evaluations `s = sigma·sqrt(2)`
 /// and `sigma ∝ 1/sqrt(N)`, so halving the particle count multiplies `s` by
 /// exactly `sqrt(2)`, and the hint fires only when the ceiling would still
-/// clear the target there. This replaces the old "sd < 0.5 → halve particles"
-/// band, whose threshold was a guess and whose advice was unconnected to the
-/// target it was implicitly about.
+/// clear the target there, so the advice follows from the target rather than
+/// from a fixed band on `sigma`.
 fn halving_hint(check: &PfNoiseCheck, se: f64, cross: f64) -> String {
     let s_halved = check.s * std::f64::consts::SQRT_2;
     if s_halved + se * std::f64::consts::SQRT_2 >= cross {

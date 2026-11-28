@@ -13,9 +13,7 @@
 //! free-forward tail; one `quantities {}` entry among twenty — and refusing to
 //! write the others because one refused loses work that was finished and
 //! correct. So: compute what is computable, write it, name what failed in
-//! `report.json`, and pass nothing
-//! (proposal `docs/dev/proposals/2026-09-08-workflow-first-fit-config.md` §3.5
-//! and §8 item 15).
+//! `report.json`, and exit with status 1.
 
 use std::path::{Path, PathBuf};
 
@@ -151,7 +149,7 @@ impl SkippedStream {
 /// statement that the run computed everything it set out to, and a consumer
 /// that has to distinguish "no failures" from "no report" by the file's
 /// absence cannot tell either from a run that crashed before writing.
-/// `skipped` names the streams left out without failing the run (D76), and is
+/// `skipped` names the streams left out without failing the run, and is
 /// written when empty for the same reason.
 pub fn write_report(
     segment: &Path,

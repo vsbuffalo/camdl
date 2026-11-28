@@ -1,4 +1,4 @@
-//! The one seam every runner draws its chain starts through.
+//! Drawing each chain's starting parameter vector under a starts rule.
 //!
 //! [`draw_chain_starts`] dispatches on a [`ChainStarts`] rule: the bare
 //! spread rules go to the transform-aware builders in [`crate::fit::init`],
@@ -7,14 +7,13 @@
 //! [`InitSource`] tag saying which draw produced it. A sourced rule's handle
 //! is resolved once, before the run's identity is taken, by
 //! [`resolve_starts`], which also folds the source's *content* into the
-//! run's lineage so rewriting a file in place re-keys the run (gh#541).
+//! run's lineage so rewriting a file in place re-keys the run.
 //!
 //! The seam between parameter resolution and chain initialization is the
 //! [`ChainStart::values`] map: it only contains parameters in
 //! `resolved.estimate_set`. Every loader builds the map by iterating that
 //! set — there is no way to ask "what's the starting value for `gamma`?"
-//! when `gamma` is fixed. This is what guarantees a fixed value always wins
-//! over the starts rule.
+//! when `gamma` is fixed, so the starts rule does not override a fixed value.
 //!
 //! The starts themselves are recorded by [`write_chain_starts_tsv`], the one
 //! writer of `chain_starts.tsv`; every multi-chain sampler calls it.
@@ -94,29 +93,23 @@ pub struct ChainStart {
     pub source:   InitSource,
 }
 
-/// How many starts a chain is drawn before it is refused (gh#887). A spread
-/// rule is a lottery over one draw; ten independent draws make the refusal
-/// a statement about the rule and the data rather than about luck. A point
-/// rule has nothing to redraw and gets one.
+/// How many starts a chain is drawn before it is refused. One draw under a
+/// spread rule can be unlucky; refusing only after this many independent
+/// draws have all failed makes it much less likely that a refusal reflects
+/// one unlucky draw. A point rule has nothing to redraw and gets one.
 pub const MAX_START_ATTEMPTS: usize = 10;
 
-/// What to say when no chain could be started — the reason and the remedies,
-/// written once (gh#880, gh#885).
+/// What to say when no chain could be started: the reason and the remedies.
+/// The aggregate errors of PGAS, PMMH and IF2 for this one failure all
+/// append it, so the three give the same explanation.
 ///
-/// Three aggregate errors describe this one failure: PGAS's "all N chains were
-/// refused at their starting point", PMMH's "all N chains failed init-eval
-/// with PFDegenerate", and IF2's "all N chains bailed via the PF degeneracy
-/// watchdog". Each used to carry its own advice, and two of them carried none
-/// of the reason; one of those two recommended tightening bounds, which is the
-/// half of the story that reads as if widening them would help.
-///
-/// The measurement behind the sentence is gh#876: a start whose projected mean
-/// sits several standard deviations from the observed counts leaves no
-/// particle with appreciable weight, and that standardised distance grows with
-/// the square root of the population — a relative error that is harmless at
-/// ten thousand people is fatal at a million. The remedies follow from it:
-/// start somewhere the filter can score, or give the filter more particles.
-/// Widening the bounds is named as the thing that does NOT help, because the
+/// A start whose projected mean sits several standard deviations from the
+/// observed counts leaves no particle with appreciable weight, and that
+/// standardised distance grows with the square root of the population: a
+/// relative error that is harmless at ten thousand people is fatal at a
+/// million. The remedies follow from it: start somewhere the filter can
+/// score, or give the filter more particles. Widening the bounds is named as
+/// the thing that does not help, because the
 /// drawing rules map their draws through the bounds, so a wider range makes an
 /// unscoreable start more likely, not less.
 pub const UNSCOREABLE_START_ADVICE: &str =
@@ -130,7 +123,7 @@ pub const UNSCOREABLE_START_ADVICE: &str =
      starts are drawn from, so it makes this refusal more likely, not less.";
 
 /// A start the filter could not score, kept so `chain_starts.tsv` says how
-/// many starts were tried and why each was dropped (gh#887).
+/// many starts were tried and why each was dropped.
 #[derive(Debug, Clone)]
 pub struct RejectedStart {
     pub chain_id: usize,
@@ -259,16 +252,12 @@ impl DrawnStarts {
     pub fn attempts_before(&self, chain_id: usize) -> usize {
         self.rejected.iter().filter(|r| r.chain_id == chain_id).count()
     }
-    /// Adapt to the IF2-shaped `Vec<Vec<EstimatedParam>>` view that
-    /// `runner::run_chains_with_per_chain_params` and the PMMH / PGAS /
-    /// NUTS / NLopt dispatch sites consume. Each chain's `EstimatedParam`s
-    /// start from `base_specs` and have `.initial` overwritten from
-    /// `ChainStart.values` for any name present in the map.
-    ///
-    /// Names in `estimate_set` that the map doesn't carry (e.g. when a
-    /// loader fell back to bounds-uniform for a missing column) take
-    /// `base_specs[i].initial`; the loader already emitted a startup
-    /// warning so the silent fall-through is auditable.
+    /// The starts as per-chain `EstimatedParam` lists, the shape
+    /// `runner::run_chains_with_per_chain_params` and `profile` consume
+    /// ([`Self::to_param_vecs`] flattens it for the other methods). Each
+    /// chain's `EstimatedParam`s start from `base_specs` and have `.initial`
+    /// overwritten from `ChainStart.values` for any name present in the map;
+    /// a name the map lacks keeps `base_specs[i].initial`.
     pub fn to_estimated_params(&self, base_specs: &[EstimatedParam]) -> Vec<Vec<EstimatedParam>> {
         self.starts.iter().map(|cs| {
             base_specs.iter().map(|spec| {
@@ -290,12 +279,11 @@ impl DrawnStarts {
 /// Errors specific to chain-start drawing. Returned by
 /// [`draw_chain_starts`] and the per-variant loaders.
 ///
-/// Missing parameters in a `from_mle` / `from_params` / `from_prior`
-/// source are handled by those loaders via bounds-uniform fall-back +
-/// a stderr warning, not by a distinct error variant. `from_posterior`
-/// is the exception: an explicit draws source that can't bind an
-/// estimated parameter (missing column or unparseable cell) is a hard
-/// [`InitError::SchemaMismatch`], not a silent fall-back (gh#274).
+/// A parameter missing from a `from_mle` or `from_params` source, or with no
+/// sampleable prior under `from_prior`, is drawn uniformly within its bounds
+/// by those loaders, with a warning, and is not an error. `from_posterior` is
+/// the exception: a draws source that cannot bind an estimated parameter
+/// (missing column or unparseable cell) is an [`InitError::SchemaMismatch`].
 #[derive(Debug)]
 pub enum InitError {
     /// A path argument doesn't point at a readable file or directory.
@@ -466,7 +454,7 @@ pub fn refuse_inert_allow_nonconverged(rule: &ChainStarts, run: &str) -> Result<
         rule.tag()))
 }
 
-/// Resolve a rule's handle (proposal §3.1): `from_params` names a flat
+/// Resolve a rule's handle: `from_params` names a flat
 /// params TOML directly; `from_posterior` names a draws TSV directly or a
 /// stored fit run that wrote one; `from_mle` names a stored fit run and reads
 /// the point estimate its `fit_state.toml` records. A fit handle (`@label`, a
@@ -476,8 +464,7 @@ pub fn refuse_inert_allow_nonconverged(rule: &ChainStarts, run: &str) -> Result<
 /// run store, and a fit handle is then refused.
 ///
 /// A fit source whose stored verdict is not converged is refused unless
-/// `allow_nonconverged` — the purpose of the old pre-refine gate, kept at the
-/// one seam where an upstream fit is consumed (proposal §8, item 11).
+/// `allow_nonconverged`.
 #[allow(clippy::result_large_err)] // the store's error carries the paths a person acts on, returned once
 pub fn resolve_starts(
     rule: &ChainStarts,
@@ -493,7 +480,7 @@ pub fn resolve_starts(
         _ => return Ok(ResolvedStarts::bare(rule.clone())),
     };
     // A draws TSV named directly. With a chain subset it is judged by the
-    // selected chains' own R̂ (gh#1056); a whole file carries no verdict.
+    // selected chains' own R̂; a whole file carries no verdict.
     if matches!(rule, ChainStarts::Spread(Spread::FromPosterior { .. }))
         && handle.ends_with(".tsv")
     {
@@ -517,8 +504,8 @@ pub fn resolve_starts(
             .map_err(|e| format!("starts = {spelled}: cannot read its fit_state.toml: {e}"))?;
         refuse_sampler_as_mle_source(&method, &handle)?;
     }
-    // gh#1056: a chain subset is judged by its own R̂, in place of the whole
-    // run's stored verdict (which a multimodal source fails by construction).
+    // A chain subset is judged by its own R̂, in place of the whole run's
+    // stored verdict (which a multimodal source fails by construction).
     match rule.chains() {
         Some(subset) => super::gating::check_subset_converged(
             &leaf.join("draws.tsv"), subset, &handle, allow_nonconverged)?,
@@ -585,12 +572,11 @@ pub struct StartContext<'a> {
 }
 
 /// Build a minimal `ResolvedParameters` view from a fit-runner-style
-/// triple of (model, base_params, estimated_specs). Used by the runners to
-/// thread the sourced rules through [`draw_chain_starts`] without forcing a
-/// full `ParameterInputs` reconstruction. Provenance from the original
-/// resolve is not preserved here (the fit runner already recorded it into
-/// run.json upstream); only the fields the draw reads — `model`,
-/// `estimate_set`, and per-name `params[i].value` — are populated.
+/// triple of (model, base_params, estimated_specs), so the runners can draw
+/// through [`draw_chain_starts`] without a full `ParameterInputs`
+/// reconstruction. Provenance from the original resolve is not carried
+/// (every value is tagged `ModelDefault`); only the fields the draw reads —
+/// `model`, `estimate_set`, and per-name `params[i].value` — are populated.
 pub fn build_resolved_view_for_init(
     model: &ir::Model,
     base_params: &[f64],
@@ -605,9 +591,8 @@ pub fn build_resolved_view_for_init(
     let mut params: Vec<ResolvedParameter> = Vec::with_capacity(model.parameters.len());
     for p in &model.parameters {
         // `base_params` is indexed by compiled-model param index; look
-        // up by name to find the value. Missing names fall back to
-        // p.value (the model default) — should not happen by
-        // construction, but kept defensive.
+        // up by name to find the value. A name found in neither falls back
+        // to p.value (the model default).
         let value = estimated_specs.iter()
             .find(|s| s.name == p.name)
             .map(|s| base_params[s.index])
@@ -672,7 +657,7 @@ const OFF_THE_ENDS_SALT: u64 = 0x5851_f42d_4c95_7f2d;
 ///
 /// A start the rule drew that lands within rounding of a bound, which has no
 /// finite transformed coordinate, is redrawn, up to [`MAX_START_ATTEMPTS`]
-/// times (proposal D3): the chain takes its slot of the rule re-run at a
+/// times: the chain takes its slot of the rule re-run at a
 /// derived seed. A start the user gave is left as given; the methods that
 /// move in the transformed coordinate refuse it if it is on a bound.
 pub fn draw_chain_starts(
@@ -838,7 +823,7 @@ fn draw_single(resolved: &ResolvedParameters, n_chains: usize) -> Vec<ChainStart
 /// outside it is not a draw from the target: under the scaled logit it is
 /// clamped to the edge of the box, where the chain starts stuck. A draw that
 /// lands outside is redrawn (up to [`MAX_PRIOR_BOX_REDRAWS`] times; a draw
-/// that lands inside first time consumes the stream exactly as before), and a
+/// that lands inside first time consumes one draw from the stream), and a
 /// prior with almost no mass in the box falls back to a uniform draw within
 /// it, with a warning.
 fn draw_from_prior(
@@ -961,14 +946,12 @@ fn kept_boxes(base_specs: &[EstimatedParam]) -> HashMap<&str, (f64, f64)> {
     base_specs.iter().map(|s| (s.name.as_str(), s.bounds())).collect()
 }
 
-/// Natural-scale prior sample. Implements the basics for each
-/// [`Prior`] variant via the rejection-free transforms exposed by
-/// [`StatefulRng`] (uniform, normal, gamma_multiplier).
+/// One natural-scale draw from `prior`, built from [`StatefulRng`]'s uniform
+/// and normal draws ([`sample_gamma_shape_rate`] for the gamma and beta
+/// densities).
 ///
-/// `base` carries the resolver-set base value, used as a fall-back
-/// when a draw would lie outside the support (e.g. log_normal on
-/// non-positive numbers — should not happen by construction, but
-/// kept defensive).
+/// `base` is the resolver-set base value, returned for the two priors that
+/// cannot be drawn from: a flat prior and a hierarchical one.
 pub(crate) fn sample_prior_natural(prior: &Prior, rng: &mut StatefulRng, base: Option<f64>) -> f64 {
     match prior {
         Prior::Fixed(Density::Flat) => base.unwrap_or(0.0),
@@ -1019,9 +1002,9 @@ pub(crate) fn sample_prior_natural(prior: &Prior, rng: &mut StatefulRng, base: O
     }
 }
 
-/// Marsaglia & Tsang's Gamma(shape, rate) sampler — accepts on a single
-/// Normal² rejection step in the shape ≥ 1 branch; uses a recursion
-/// `Gamma(s, r) = U^(1/s) · Gamma(s+1, r)` for shape < 1.
+/// Marsaglia & Tsang's Gamma(shape, rate) sampler (ACM TOMS 26(3), 2000): a
+/// squeeze-and-rejection loop on a normal draw for shape ≥ 1, and the
+/// boost `Gamma(s, r) = U^(1/s) · Gamma(s+1, r)` for shape < 1.
 fn sample_gamma_shape_rate(rng: &mut StatefulRng, shape: f64, rate: f64) -> f64 {
     if shape < 1.0 {
         // Recursive boost: Gamma(α, r) = U^(1/α) · Gamma(α+1, r).
@@ -1057,8 +1040,8 @@ fn sample_gamma_shape_rate(rng: &mut StatefulRng, shape: f64, rate: f64) -> f64 
 /// what a between-chain diagnostic such as R̂ assumes.
 ///
 /// An explicit source that cannot bind every estimated parameter — a missing
-/// column or an unparseable cell — is a hard error, never a silent
-/// bounds-uniform fallback (gh#274).
+/// column or an unparseable cell — is an error, not a silent bounds-uniform
+/// fallback.
 fn draw_from_posterior(
     resolved: &ResolvedParameters,
     path: &Path,
@@ -1076,7 +1059,7 @@ fn draw_from_posterior(
             msg: "file has a header but no data rows".into(),
         });
     }
-    // gh#1056: the rows a chain subset keeps, by their index in the file (so
+    // The rows a chain subset keeps, by their index in the file (so
     // a start's provenance still names the row it read). The whole cloud
     // when no subset is named.
     let eligible: Vec<usize> = match chains {
@@ -1087,12 +1070,10 @@ fn draw_from_posterior(
     let col_for: HashMap<String, usize> = header.iter().enumerate()
         .map(|(i, h)| (h.clone(), i))
         .collect();
-    // Every estimated parameter must have a matching column. An
-    // explicitly-requested from_posterior source that cannot bind the
-    // parameters we asked for is a HARD ERROR, never a silent
-    // bounds-uniform substitution — silently starting a stiff model at
-    // extreme uniform draws is the gh#274 failure mode (chains blow up
-    // at the first emit, with nothing logged).
+    // Every estimated parameter must have a matching column. A silent
+    // bounds-uniform substitution would start a stiff model at extreme
+    // uniform draws, where its chains can fail at the first output with
+    // nothing logged to say the starts did not come from the source.
     let missing: Vec<String> = resolved.estimate_set.iter()
         .filter(|n| !col_for.contains_key(n.as_str()))
         .cloned()
@@ -1112,9 +1093,7 @@ fn draw_from_posterior(
         });
     }
     // Parse the estimate-set columns for every row up front, so an
-    // unparseable cell in an explicitly-requested source is a
-    // deterministic hard error (independent of which rows get sampled)
-    // rather than a silent base-value substitution (gh#274). After this
+    // unparseable cell is an error whichever rows get sampled. After this
     // the sampling loop only indexes into already-parsed values.
     let names: Vec<&String> = resolved.estimate_set.iter().collect();
     let mut parsed: Vec<Vec<f64>> = Vec::with_capacity(rows.len());
@@ -1169,7 +1148,7 @@ fn draw_from_posterior(
     Ok(starts)
 }
 
-/// The indices of the rows a chain subset keeps (gh#1056), by the draws TSV's
+/// The indices of the rows a chain subset keeps, by the draws TSV's
 /// `chain` column. Refuses a file with no `chain` column, an unparseable
 /// chain cell, and a named chain the file holds no rows for — each would
 /// otherwise draw starts from rows the user did not choose.
@@ -1219,9 +1198,8 @@ pub(crate) fn select_chain_rows(
 }
 
 /// `from_mle`: every chain at the point estimate a stored fit's
-/// `fit_state.toml` records in `start_values` — the clean-eval winner for
-/// IF2, the MAP for a sampler, the best chain for an optimizer. The same
-/// file the old in-file chaining read, so the two agree exactly.
+/// `fit_state.toml` records in `start_values`. A sampler's leaf is refused
+/// before this runs ([`refuse_sampler_as_mle_source`]).
 fn draw_from_mle(
     resolved: &ResolvedParameters,
     path: &Path,
@@ -1345,9 +1323,8 @@ where F: Fn(PathBuf) -> InitSource,
 /// Bounds map restricted to `estimate_set`. Missing bounds → omitted.
 ///
 /// Reads the same search box the transform clamps to
-/// (`params_resolver::resolved_bounds`), so a `probability` that declared no `in
-/// [lo, hi]` gets random / LHS starts drawn from `[0, 1]` rather than being
-/// omitted from the map entirely (gh#763).
+/// (`params_resolver::resolved_bounds`), so a `probability` that declared no
+/// `in [lo, hi]` has `[0, 1]` here and is not omitted.
 fn bounds_map_for_estimate(resolved: &ResolvedParameters) -> HashMap<String, (f64, f64)> {
     resolved.model.parameters.iter()
         .filter(|p| resolved.estimate_set.contains(&p.name))
@@ -1364,10 +1341,6 @@ fn estimate_values_from_resolved(resolved: &ResolvedParameters) -> HashMap<Strin
         .collect()
 }
 
-/// Minimal TSV reader: header line + data rows. Returns (header,
-/// rows) where `header` is the column names and each row is a vec of
-/// the line's tab-separated cells (unparsed strings — caller parses
-/// per-column).
 /// A posterior draws TSV's header and rows, for the chain-subset gate
 /// ([`super::gating::check_subset_converged`]) — the same reader the starts
 /// draw from, so the gate and the draw see one file the same way.
@@ -1408,9 +1381,9 @@ fn parse_tsv(path: &Path, raw: &str) -> Result<(Vec<String>, Vec<Vec<String>>), 
 /// One row of `chain_starts.tsv`.
 #[derive(Debug, Clone)]
 pub struct ChainStartRecord {
-    /// The chain's number, as the file's `chain_id` column holds it (gh#990).
+    /// The chain's number, as the file's `chain_id` column holds it.
     pub chain_id: ChainIndex,
-    /// 0-based attempt index within the chain's bounded retry (gh#887).
+    /// 0-based attempt index within the chain's bounded retry.
     pub attempt: usize,
     /// `accepted` (the start the chain ran from), `rejected` (a draw the
     /// filter could not score; a redraw followed), `refused` (the last
@@ -1419,7 +1392,7 @@ pub struct ChainStartRecord {
     /// results do not include it).
     pub status: &'static str,
     /// The `source` column: the rule's tag, with `:chain-<id>` appended only
-    /// when that chain got a point of its own (gh#871).
+    /// when that chain got a point of its own.
     pub source: String,
     /// Values in `base_specs` order.
     pub values: Vec<f64>,
@@ -1475,11 +1448,11 @@ impl DrawnStarts {
 /// The `source` column for one chain: a rule that drew each chain its own
 /// point earns `:chain-<id>`; a rule that put every chain at one point does
 /// not, because that suffix reads as independent draws that happen to
-/// coincide (gh#871).
+/// coincide.
 ///
 /// The suffix is the chain's number — the `chain_id` column, the `chain_N/`
 /// directory and every stderr line use the same one — so the two columns of
-/// one row agree (gh#781, gh#990).
+/// one row agree.
 pub fn source_label(rule: &ChainStarts, chain: ChainIndex) -> String {
     if rule.is_point() {
         rule.tag().to_string()
@@ -1505,7 +1478,7 @@ pub fn source_label(rule: &ChainStarts, chain: ChainIndex) -> String {
 /// The `chain_id` column is the chain's number, counted from 0 — the number
 /// the `chain_N/` directories, the stderr refusals and `diagnostics.json` all
 /// use — so a refusal naming "chain 4" leads to the row describing chain 4's
-/// start with no arithmetic (gh#781, gh#990).
+/// start with no arithmetic.
 pub fn write_chain_starts_tsv(
     files: &dyn crate::fit::output::RunWriter,
     base: &[EstimatedParam],
@@ -1922,7 +1895,7 @@ mod tests {
 
     // ─── `from_posterior` ──────────────────────────────────────────────
 
-    // ─── gh#887: the bounded retry's seam ────────────────────────────────
+    // ─── The bounded retry ───────────────────────────────────────────────
 
     /// A point rule has nothing to redraw; the bounds-based spread rules fall
     /// back to the base point at one chain, so there is nothing new there
@@ -2052,8 +2025,8 @@ mod tests {
     }
 
     /// A file with exactly as many rows as chains: every row is used once.
-    /// Drawn with replacement, 8 chains over 8 rows reused rows and skipped
-    /// others (a real run started from rows 5,2,5,6,6,7,6,1).
+    /// Drawn with replacement, 8 chains over 8 rows would reuse some rows and
+    /// skip others.
     #[test]
     fn from_posterior_assigns_distinct_rows_when_the_file_has_enough() {
         let resolved = mk_resolved(
@@ -2146,7 +2119,7 @@ mod tests {
     fn from_posterior_missing_column_is_hard_error() {
         // gh#274: an explicitly-requested from_posterior source whose
         // draws TSV lacks a column for an estimated parameter must be a
-        // HARD ERROR — never a silent bounds-uniform fallback (which on a
+        // hard error — never a silent bounds-uniform fallback (which on a
         // stiff model starts the chains at extreme uniform draws and
         // crashes at the first emit). `gamma` is estimated but absent
         // from the file.
@@ -2253,7 +2226,7 @@ mod tests {
         }
     }
 
-    /// Proposal D3: a drawn start within rounding of a bound is redrawn.
+    /// A drawn start within rounding of a bound is redrawn.
     /// beta(0.05, 1) on [0, 1] puts (1e-10)^0.05 ≈ 32% of its draws below
     /// 1e-10, within rounding of 0 on the interval map; after the redraws
     /// none of 32 chains is left there (each has 0.32^11 ≈ 4e-6 of staying).
