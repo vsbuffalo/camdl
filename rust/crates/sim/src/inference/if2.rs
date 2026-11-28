@@ -21,19 +21,19 @@
 //!     resample (Θ, X) jointly
 //! ```
 //!
-//! The resample is skipped where every weight is exactly equal (D77): the
-//! swarm is then already uniformly weighted.
+//! The resample is skipped where every weight is exactly equal: the swarm is
+//! then already uniformly weighted.
 //!
-//! Three properties are load-bearing and were each once wrong. Θ^{m-1}_j
-//! is the j-th particle of iteration m-1's final swarm, carried forward
-//! whole — not the swarm mean broadcast to every particle, which discards
-//! the swarm's covariance (its memory of a likelihood ridge's direction)
-//! and any separation between modes (gh#646). The perturbation precedes the process step, so one Θ^P_n drives
-//! both the simulation and the measurement density (gh#365). And x₀ is
-//! drawn per particle from *that particle's* t=0-perturbed θ, not once
-//! from the swarm mean — without it a parameter reaching the model only
-//! through `initial_conditions` gets no initial-state spread, so the
-//! weights never select on it (gh#364).
+//! Three properties of Algorithm 1 are easy to lose in an implementation.
+//! Θ^{m-1}_j is the j-th particle of iteration m-1's final swarm, carried
+//! forward whole; broadcasting the swarm mean to every particle would discard
+//! the swarm's covariance (its memory of a likelihood ridge's direction) and
+//! any separation between modes. The perturbation precedes the process step,
+//! so one Θ^P_n drives both the simulation and the measurement density. And
+//! x₀ is drawn per particle from *that particle's* t=0-perturbed θ; drawn once
+//! from the swarm mean, a parameter reaching the model only through
+//! `initial_conditions` would get no initial-state spread, so the weights
+//! would never select on it.
 //!
 //! Key property: IF2 finds the MLE without computing the transition
 //! density — it only needs the simulator (process model) and the
@@ -53,9 +53,8 @@ use super::types::{ParticleState, normalize_log_weights, ess_from_log_weights, L
 use numerics::log_sum_exp;
 use super::resampling::{log_weights_all_equal, systematic_resample};
 
-// `Transform` and `EstimatedParam` are defined in `types.rs` (shared by all
-// inference algorithms). Re-exported here so existing import paths via
-// `inference::if2::EstimatedParam` continue to work.
+// Defined in `types.rs`, shared by all inference algorithms, and re-exported
+// here; `cli` imports them through `inference::if2`.
 pub use super::types::{Transform, EstimatedParam, ZSd, PerturbAt, Perturbation, If2Step};
 
 /// A group of parameters with a joint simplex constraint (sum to 1).
@@ -136,7 +135,7 @@ pub struct IF2Config {
     /// step's log-sum-exp into the returned log-likelihood. Requires
     /// per-particle spread at t=0, typically from a parameter perturbed at
     /// [`PerturbAt::TimeZeroOnly`]: the t=0 perturbation moves each particle's θ and each
-    /// particle then draws its own x₀ from that θ (gh#364), so the
+    /// particle then draws its own x₀ from that θ, so the
     /// first reweight has something to discriminate between. Without
     /// such a parameter the first reweight is a no-op and ic-free
     /// degenerates to silently dropping y₁ — the fit-config layer
@@ -144,13 +143,13 @@ pub struct IF2Config {
     /// See docs/dev/proposals/archive/pre-alpha/2026-04-18-ic-free-inference.md.
     pub skip_first_obs_from_loglik: bool,
 
-    /// gh#241. Deterministic per-call compute budget (max cumulative
+    /// Deterministic per-call compute budget (max cumulative
     /// particle-substeps before bailing with `PFIterationBudget`). Default
-    /// `degeneracy::ITER_BUDGET`. Reproducible across machines — it replaced
-    /// a machine-speed-dependent wall-clock timeout. Not part of run identity.
+    /// `degeneracy::ITER_BUDGET`. Counted in substeps rather than time, so it
+    /// trips at the same point on every machine. Not part of run identity.
     pub max_substeps: u64,
 
-    /// gh#747: the binomial sampler every particle's propagation draws use —
+    /// The binomial sampler every particle's propagation draws use —
     /// BTPE or BTRS. Required, not defaulted: the two are not bit-compatible,
     /// so each construction site names the one its run's identity records
     /// (the method's `binomial` field) rather than inheriting a silent BTPE.
@@ -172,9 +171,9 @@ impl super::traits::InferenceConfig for IF2Config {
 /// pomp 6.4 source: `pomp:::mif2_cooling` returns
 /// `alpha = cooling.fraction.50^(m/50)` at the end of iteration `m`, and
 /// `pomp:::mif2_pfilter` perturbs with `pmag = alpha · rw.sd` — so the exponent
-/// is **1**. pomp also returns `gamma = alpha²` but does NOT use it for the
-/// perturbation; taking the squared value was the origin of the earlier `2.0`
-/// (gh#363), which cooled twice as fast as pomp.
+/// is **1**. pomp also returns `gamma = alpha²` but does not use it for the
+/// perturbation; an exponent of 2, taken from `gamma`, would cool twice as
+/// fast as pomp.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct CoolingSchedule {
     /// The fraction of the initial perturbation SD left at `target_iters`.
@@ -190,16 +189,16 @@ impl CoolingSchedule {
 
     /// Per-filtering-step factor `c`: the SD at global step `s` is
     /// `initial · c^s`. Each iteration consumes `(1 + n_obs)` steps — one t=0
-    /// perturbation plus one per observation (gh#audit-M2) — so `c` is chosen
-    /// to reach `fraction` after `target_iters · (1 + n_obs)` steps. `n_obs`
-    /// counts assimilation events (union indices where some stream holds a
-    /// value, D72), not the filter's stops.
+    /// perturbation plus one per observation — so `c` is chosen to reach
+    /// `fraction` after `target_iters · (1 + n_obs)` steps. `n_obs` counts
+    /// assimilation events (union indices where some stream holds a value),
+    /// not the filter's stops.
     pub fn per_step_factor(&self, n_obs: usize) -> f64 {
         let total_target_steps = self.target_iters as f64 * (1 + n_obs) as f64;
         self.fraction.powf(1.0 / total_target_steps)
     }
 
-    /// The multiplier on the perturbation SD at the END of iteration `iter`
+    /// The multiplier on the perturbation SD at the end of iteration `iter`
     /// (1-based): `fraction^(iter / target_iters)`, matching pomp's `alpha`.
     /// The `(1 + n_obs)` step granularity cancels.
     pub fn multiplier_at_iter(&self, n_obs: usize, iter: usize) -> f64 {
@@ -218,7 +217,7 @@ pub struct IF2IterResult {
     /// IF2 perturbed-model log-likelihood (internal diagnostic only).
     /// Computed during IF2 with heterogeneous particle params. Peaks early
     /// due to perturbation smoothing, then declines as cooling progresses.
-    /// NOT useful for model assessment or convergence — use `loglik` instead.
+    /// Not useful for model assessment or convergence — use `loglik` instead.
     pub if2_perturbed_loglik: f64,
     /// Parameter means across particles at end of this iteration.
     pub param_means: Vec<f64>,
@@ -244,12 +243,12 @@ pub struct ParamIterDiag {
 /// Result of the full IF2 run.
 pub struct IF2Result {
     pub iterations: Vec<IF2IterResult>,
-    /// MLE estimate: param means from the best-loglik iteration.
+    /// The estimate: the parameter means of the last iteration's swarm.
     pub mle: Vec<f64>,
-    /// Best log-likelihood across all iterations.
-    /// Initially set to the perturbed loglik by the IF2 engine.
-    /// The caller should overwrite this with the true (PF-evaluated) loglik
-    /// after populating `IF2IterResult::loglik` on the iterations.
+    /// As `run_if2` returns it, the last iteration's perturbed
+    /// log-likelihood. The caller overwrites it with a log-likelihood from an
+    /// unperturbed particle filter after populating `IF2IterResult::loglik`
+    /// on the iterations.
     pub final_loglik: f64,
     /// Last iteration's perturbed log-likelihood (IF2 engine diagnostic).
     pub last_loglik: f64,
@@ -334,26 +333,25 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
     let n_int = process.n_compartments();
     let n_tr = process.n_transitions();
     let n_obs = obs_model.n_observations();
-    // Per-Interval-stream `acc` bins (multi-cadence Phase 2a), sized from the
-    // obs model (the process does not know `n_interval_streams`).
+    // Per-Interval-stream `acc` bins, sized from the obs model (the process
+    // does not know `n_interval_streams`).
     let n_acc = obs_model.n_interval_streams();
 
-    // Merged timeline spine: the EXACT policy clips each substep to the next
+    // Merged timeline spine: `StepPolicy::Exact` clips each substep to the next
     // observation boundary (same idiom as the bootstrap PF). Constant across IF2
     // iterations, so built once; reproduces dt.min(obs_time - t) exactly. Substep
-    // TIME stays accumulated (s*dt deferred, task #14).
+    // times are `Schedule::substep_time(window_start, s)`, not an accumulated sum.
     let obs_times: Vec<f64> = (0..n_obs).map(|i| obs_model.obs_time(i)).collect();
 
-    // The effect plan (proposal 2026-10-04): the process's own clock decides
-    // when each effect fires — chain-binomial is discrete-time, so every effect
-    // fires at the end of a step of the run's grid `t_start + k·dt` — and the
-    // schedule lands on each firing instant (gh#216). Built ONCE here and
-    // constant across IF2 iterations, from `base_params`: a plan cannot hold
-    // per-particle fire times, so `build` refuses an estimated parameter in any
-    // effect's schedule, events included (D3, gh#984 — before the refusal the
-    // fire time stayed at its starting value while the swarm's value for it
-    // drifted). Amounts stay per particle: `step` and `apply_origin` evaluate
-    // them with the particle's own θ.
+    // The effect plan: the process's own clock decides when each effect fires
+    // — chain-binomial is discrete-time, so every effect fires at the end of a
+    // step of the run's grid `t_start + k·dt` — and the schedule lands on each
+    // firing instant. Built once here and constant across IF2 iterations, from
+    // `base_params`: a plan cannot hold per-particle fire times, so `build`
+    // refuses an estimated parameter in any effect's schedule, events included;
+    // a plan built from `base_params` would keep that fire time at its starting
+    // value while the swarm's value for it drifted. Amounts stay per particle:
+    // `step` and `apply_origin` evaluate them with the particle's own θ.
     let per_particle: Vec<usize> = if2_params.iter().map(|p| p.index).collect();
     let timeline = crate::intervention::ExactInferenceTimeline::build(
         process.try_compiled_model(),
@@ -371,11 +369,9 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
     // estimated slot with that `EstimatedParam`'s `.initial`. For
     // single-start fits `.initial == base_params[idx]` so this is a no-op;
     // for scout with per-chain random starts (or any caller that supplies
-    // divergent `.initial` values per chain) this is what actually makes
-    // IF2 start from the declared point. Before 2026-04-18 this was a bug
-    // — chains supposedly starting from 64 random points all started from
-    // the same `base_params` and only diverged via their per-chain RNG on
-    // the first perturbation. See docs/dev/incidents/2026-04-18-if2-ignored-per-chain-initial.md.
+    // divergent `.initial` values per chain) this is what makes IF2 start
+    // from the declared point; without it every chain would start from
+    // `base_params` and differ only through its RNG stream.
     let mut start_params = base_params.to_vec();
     for spec in if2_params {
         if spec.index < start_params.len() {
@@ -383,7 +379,7 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
         }
     }
 
-    // D72: the filter assimilates only at a union index where some stream
+    // The filter assimilates only at a union index where some stream
     // holds an observed value. A stop with none (a row every stream holds as
     // `NA`, a declared period's start) folds and resets the accumulators and
     // does nothing else: no weight, no diagnostic, no collapse-check window, no
@@ -413,15 +409,14 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
     let mut iterations = Vec::with_capacity(config.n_iterations);
     let mut global_step: u64 = 0; // total filtering steps across all iterations
 
-    // gh#110. ESS history for the (deterministic) degeneracy watchdog. The
-    // watchdog spans the entire IF2 run, not a single iteration: a
-    // pathological init that walks the cooling trajectory through a
-    // degeneracy region produces an ESS history that crosses iteration
-    // boundaries. We push every obs window's ESS into one trace (across all
-    // iterations) so the K-window detector can fire as soon as the cumulative
-    // pattern is bad. `t0_if2` is a display-only diagnostic (how long a doomed
-    // run took); it never gates the bail — gh#241 removed the machine-dependent
-    // wall-clock watchdog in favor of the deterministic substep budget.
+    // ESS history for the (deterministic) degeneracy watchdog. The watchdog
+    // spans the entire IF2 run, not a single iteration: a pathological init
+    // that walks the cooling trajectory through a degeneracy region produces
+    // an ESS history that crosses iteration boundaries. Every assimilation
+    // event's ESS goes into one trace (across all iterations) so the K-window
+    // detector can fire as soon as the cumulative pattern is bad. `t0_if2` is
+    // a display-only diagnostic (how long a failed run took); it never gates
+    // the bail, which depends only on the ESS history and the substep budget.
     let t0_if2 = Instant::now();
     let mut ess_history: Vec<f64> = Vec::with_capacity(config.n_iterations * n_obs);
 
@@ -432,13 +427,13 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
         .map(|_| ParticleState::new(n_int, n_tr, n_acc))
         .collect();
     // Θ^0_j = the declared start for every particle j. From here on each
-    // particle carries its OWN θ across iterations: iteration m perturbs
+    // particle carries its own θ across iterations: iteration m perturbs
     // Θ^{m-1}_j, the j-th particle of iteration m-1's final (resampled) swarm —
     // Ionides et al. (2015) Algorithm 1, and pomp's `mif2`, which carries the
     // full `paramMatrix` between iterations and uses the swarm mean only for
     // `traces`/`coef`. The swarm's spread is its memory of a likelihood ridge's
     // direction and of separate modes; resetting every particle to the swarm
-    // mean each iteration destroys both (gh#646).
+    // mean each iteration would destroy both.
     let mut particle_params: Vec<Vec<f64>> = vec![start_params.clone(); n];
     let mut scratches: Vec<P::Scratch> = (0..n)
         .map(|_| process.new_scratch())
@@ -451,8 +446,7 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
 
     for iter in 0..config.n_iterations {
 
-        // IM1 fix (2026-04-19 inference review): per-particle RNG
-        // streams via ChaCha8's stream counter. iter in the top
+        // Per-particle RNG streams via ChaCha8's stream counter. iter in the top
         // 32 bits, particle i in the bottom 32 — fits 2^32
         // iterations × 2^32 particles with room to spare.
         let stream_base = (iter as u64) << 32;
@@ -494,52 +488,48 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
         }
 
         // X^F_{0,j} ~ f_{X_0}(·; Θ^F_{0,j}) — Ionides et al. (2015) Algorithm 1.
-        // Runs AFTER the t=0 perturbation, once per particle, from THAT
+        // Runs after the t=0 perturbation, once per particle, from that
         // particle's own θ. A parameter reaching the model only through
         // `initial_conditions` (a pure-IC `perturb_only_at_t0` param — `S0`,
         // `E0`, `I0`, or a simplex composition) has no other channel: it is
-        // absent from every
-        // rate and from the observation model, so unless it moves x₀ the
-        // weights are independent of it, the resampling is a blind subsample,
-        // and its filter mean drifts without ever being selected. Evaluating
-        // the initial state once from the swarm mean and copying it to every
-        // particle did exactly that (gh#364) — and silently, since
+        // absent from every rate and from the observation model, so unless it
+        // moves x₀ the weights are independent of it, the resampling is a blind
+        // subsample, and its filter mean drifts without ever being selected.
+        // Evaluating the initial state once from the swarm mean and copying it
+        // to every particle would do exactly that, and silently, since
         // `ic_free = true` validates that a `perturb_only_at_t0` param exists
-        // precisely to guarantee the t=0 spread this now delivers.
+        // precisely to guarantee this t=0 spread.
         //
-        // Seam: `ProcessModel::initial_state_draw` is the existing producer of
-        // x₀ and was already the one being called; the fix is to route each
-        // particle through it rather than the swarm mean. IF2 needs a DRAW, not
-        // a density — the initial-state density `log p(x₀ | θ)` belongs to
+        // IF2 needs a draw of x₀ (`ProcessModel::initial_state_draw`), not a
+        // density — the initial-state density `log p(x₀ | θ)` belongs to
         // PGAS's complete-data target and has no place in Algorithm 1. pomp
         // agrees: `mif2_pfilter` calls `rinit(object, params=tparams)` on the
         // per-particle perturbed parameter matrix.
         //
-        // Each particle draws from its OWN stream `rngs[j]`, which is the
+        // Each particle draws from its own stream `rngs[j]`, which is the
         // spread `ic_free` requires. For a deterministic `init {}`
         // `initial_state_draw` consumes nothing, so those streams are unchanged;
         // for a model whose `init {}` declares a law this is where IF2 gets its
-        // per-particle initial-state spread, with no further change.
+        // per-particle initial-state spread.
         for ((s, pp), rng) in states.iter_mut()
             .zip(particle_params.iter())
             .zip(rngs.iter_mut())
         {
             let init_state = process.initial_state_draw(pp, rng)?;
             s.counts.copy_from_slice(&init_state.counts);
-            // D1: the effects at t_start act on this particle's x₀, with its
+            // The effects at t_start act on this particle's x₀, with its
             // own θ, before the first step. A no-op when there are none.
             process.apply_origin(s, &plan, pp, config.t_start, config.dt)?;
             s.reset_flows();
-            // Per-ITERATION re-seed (NOT a per-observation reset): zero BOTH the
-            // per-transition tally and the per-stream `acc` bins blanket, so no
-            // stale incidence carries across IF2 iterations (Phase 2a).
+            // Per-iteration re-seed (not a per-observation reset): zero both the
+            // per-transition tally and every per-stream `acc` bin, so no
+            // stale incidence carries across IF2 iterations.
             for a in &mut s.acc { *a = 0; }
         }
 
         let mut log_weights = vec![0.0_f64; n];
         let mut total_loglik = 0.0;
-        // IM4 in 2026-04-19 inference review: count observations whose
-        // ll_inc came back non-finite (all N particles hit an
+        // Count observations whose ll_inc came back non-finite (all N particles hit an
         // impossible-state likelihood — NegBin on μ=0 with y>0, a
         // dimension failure, a zero-weight swarm during early
         // perturbation). Skip those from the total instead of
@@ -547,24 +537,24 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
         let mut n_skipped_obs: usize = 0;
         let mut t = config.t_start;
 
-        // gh#147 (M3.1). Cumulative particle-substep count for the
+        // Cumulative particle-substep count for the
         // deterministic compute-budget guard, scoped per IF2 iteration
         // (each iteration is one PF evaluation; `ITER_BUDGET` bounds a
         // single eval, independent of how many iterations the fit runs).
         let mut iters: u64 = 0;
 
         // The step IC-free inference leaves out of the log-likelihood: the
-        // first index that carries an observation, not necessarily 0 (gh#833).
+        // first index that carries an observation, not necessarily 0.
         let first_observation_idx = obs_model.first_observation_idx();
         // The SD the current interval's perturbation was drawn at; read by the
         // per-parameter diagnostics at the interval's assimilation event.
         let mut cooling_now = per_step_cooling.powf(global_step as f64);
         for obs_idx in 0..n_obs {
             let assimilates = assimilation[obs_idx];
-            // PERTURB — Ionides et al. (2015) Algorithm 1, first line of the
-            // inner loop. This runs BEFORE the process step so the SAME
-            // Θ^P_n drives the simulation of X_n AND the measurement density
-            // g(y_n | X_n; Θ^P_n) below (gh#365). Propagating at Θ^F_{n-1}
+            // Perturb — Ionides et al. (2015) Algorithm 1, first line of the
+            // inner loop. This runs before the process step so the same
+            // Θ^P_n drives the simulation of X_n and the measurement density
+            // g(y_n | X_n; Θ^P_n) below. Propagating at Θ^F_{n-1}
             // and scoring at Θ^P_n decouples the two: for a parameter living
             // in both the process and the observation model that is a genuine
             // error, not a phase offset that vanishes as σ → 0.
@@ -582,7 +572,7 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
             // after the weighting; the `global_step` accounting is one t=0
             // step plus one per assimilation event, so the SD applied for the
             // k-th assimilation event is `per_step_cooling^(k+1)`. Only the
-            // first segment of an assimilation interval perturbs (D72, above).
+            // first segment of an assimilation interval perturbs (see above).
             if opens_interval[obs_idx] {
                 cooling_now = per_step_cooling.powf(global_step as f64);
                 for i in 0..n {
@@ -609,7 +599,7 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
                 ..Default::default()
             };
 
-            // gh#147 (M3.1). Deterministic compute-budget guard, PRE-window
+            // Deterministic compute-budget guard, checked before the window
             // (same closed-form scalar cost + placement as bootstrap_filter):
             // a pathological dt aborts before the substep loop runs.
             let cost = window_substep_cost(n, t, obs_time, dt);
@@ -623,7 +613,7 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
                 .zip(rngs.par_iter_mut())
                 .zip(scratches.par_iter_mut())
                 .map(|(((state, pp), rng), scratch)| {
-                    // gh#272 LICM: stage the per-eval prologue from THIS particle's
+                    // Loop-invariant hoisting: stage the per-eval prologue from this particle's
                     // θ (`pp`), once before its substep walk — `pp` is fixed across
                     // the window (IF2 perturbs θ at observation boundaries, not
                     // within a window). Per-particle because each carries a distinct
@@ -648,7 +638,7 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
             for r in errors { r?; }
             t = schedule.window_end(cur, t);
 
-            // FOLD (multi-cadence Phase 2a): close this interval's flow into
+            // Fold: close this interval's flow into
             // each Interval stream's persistent `acc` bin, once per observation,
             // serial, BEFORE scoring. `flow_accumulators` left untouched
             // (blanket-zeroed only at the per-obs reset below).
@@ -656,13 +646,13 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
                 obs_model.fold_into_acc(&s.flow_accumulators, &mut s.acc);
             }
 
-            // Score, check and resample at an assimilation event only (D72).
+            // Score, check and resample at an assimilation event only.
             // The weights stay 0 at a stop that does not assimilate; the
             // resampling call is skipped, not left to equal weights, because
             // it would draw from the resampling stream either way.
             if assimilates {
-                // Weight by observation likelihood — at the SAME θ that drove the
-                // step above (gh#365).
+                // Weight by observation likelihood — at the same θ that drove the
+                // step above.
                 for i in 0..n {
                     log_weights[i] = obs_model.log_likelihood(&states[i], obs_idx, &particle_params[i]);
                 }
@@ -720,12 +710,12 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
                     }
                 }
 
-                // gh#110 degeneracy watchdog. ESS via the single-sourced
-                // `ess_from_log_weights` (IF2's per-iter PF loop holds a
-                // `Vec<f64>` of log-weights, not a `ParticleSwarm`). dead_count = 0
-                // because IF2 does NOT mark per-particle deaths — `process.step`
-                // errors propagate immediately, so AllParticlesDead is unreachable
-                // here; ESS collapse or wall-clock fires first.
+                // Degeneracy check. ESS from `ess_from_log_weights` (IF2's
+                // per-iteration loop holds a `Vec<f64>` of log-weights, not a
+                // `ParticleSwarm`). `dead_count` is 0 because IF2 does not mark
+                // per-particle deaths: a `process.step` error from any particle
+                // ends the run, so `AllParticlesDead` is unreachable here and
+                // only an ESS collapse can be reported.
                 let ess_now = ess_from_log_weights(&log_weights);
                 ess_history.push(ess_now);
                 if let Some(kind) = check_pf_degeneracy(&ess_history, 0, n) {
@@ -736,8 +726,8 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
                     ));
                 }
 
-                // Resample states AND parameters jointly via double-buffer (no
-                // allocation), unless every weight is exactly equal (D77): the
+                // Resample states and parameters jointly via double-buffer (no
+                // allocation), unless every weight is exactly equal: the
                 // swarm is then already uniformly weighted, and a resample
                 // would only add Monte Carlo variance and lose distinct
                 // parameter ancestors. Skipping it does not draw from the
@@ -750,7 +740,7 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
                         states_buf[i].counts.copy_from_slice(&states[src].counts);
                         states_buf[i].flow_accumulators.copy_from_slice(&states[src].flow_accumulators);
                         states_buf[i].noise.copy_from_slice(&states[src].noise);
-                        // Phase 2a: the per-stream `acc` bins travel with the particle.
+                        // The per-stream `acc` bins travel with the particle.
                         states_buf[i].acc.copy_from_slice(&states[src].acc);
                         params_buf[i].copy_from_slice(&particle_params[src]);
                     }
@@ -759,9 +749,9 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
                 }
             }
 
-            // Reset. `flow_accumulators` blanket (unchanged); the per-stream
-            // `acc` bins per-stream — only Interval streams scheduled at THIS
-            // union index zero (Phase 2a).
+            // Reset. `flow_accumulators` is zeroed in full; of the per-stream
+            // `acc` bins, only those of Interval streams scheduled at this
+            // union index are zeroed.
             for s in &mut states {
                 s.reset_flows();
                 obs_model.reset_due_acc(obs_idx, &mut s.acc);
@@ -819,17 +809,16 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
     let last_iter = iterations.last().expect("n_iterations ≥ 1 enforced at FitConfigV2::validate");
 
     // IF2 cooling drives the perturbed-particle swarm to a delta at the MLE
-    // asymptotically, so the LAST iteration's filter mean is the MLE by
+    // asymptotically, so the last iteration's filter mean is the MLE by
     // construction. Selecting an earlier iteration whose perturbed-loglik
-    // happened to score higher (audit C2) picks a wider, less-converged
-    // swarm — the perturbed-loglik field's own docstring (lines 125-129)
-    // says "NOT useful for model assessment or convergence."
+    // happened to score higher would pick a wider, less-converged swarm —
+    // `IF2IterResult::if2_perturbed_loglik` is not useful for model
+    // assessment or convergence.
     //
-    // The caller (cli/src/fit/runner.rs ~1183) re-scores per iteration with
-    // a clean PF and runs a separate loglik_eval pass; that pass is the
-    // authority on cross-chain winner selection (`select_winner_summary`).
-    // This struct's `mle` field is now just "the MLE per IF2 theory" rather
-    // than "argmax over a deliberately noisy diagnostic field."
+    // The caller (`run_chains_with_per_chain_params` in cli/src/fit/runner.rs)
+    // re-scores selected iterations with a clean PF and runs a separate
+    // loglik_eval pass; that pass decides cross-chain winner selection
+    // (`select_winner_summary`).
     Ok(IF2Result {
         mle: last_iter.param_means.clone(),
         final_loglik: last_iter.if2_perturbed_loglik,
