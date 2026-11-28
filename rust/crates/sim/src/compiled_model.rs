@@ -2,7 +2,7 @@ use std::collections::HashMap;
 use std::sync::Arc;
 use ir::{Model, model::CompartmentKind};
 use ir::expr::{BinOp, Expr, UnOp};
-use crate::error::SimError;
+use crate::error::{CollapseKind, SimError};
 use crate::resolved_expr::{ResolvedExpr, ResolveCtx, resolve_expr};
 use crate::state::{IntState, RealState};
 
@@ -786,66 +786,125 @@ fn expr_refs_param(expr: &Expr) -> bool {
     }
 }
 
-/// Evaluate a table value expression using only params (no compartment state).
+/// Why [`eval_table_expr`] could not give an expression a value.
+enum StructuralEvalError {
+    /// The expression holds an operation with no defined result.
+    Undefined(CollapseKind),
+    /// The expression holds an operation on finite numbers whose result is
+    /// `±inf`.
+    Overflow,
+    /// The expression holds a node other than a number, a model constant, a
+    /// parameter, or arithmetic over those.
+    Unsupported,
+    /// A model constant or parameter the expression names does not exist.
+    Lookup(SimError),
+}
+
+impl StructuralEvalError {
+    /// The error `CompiledModel::new` returns for `expr`, the value `what` of
+    /// the forcing named `forcing`.
+    fn at(self, forcing: &str, what: &str, expr: &Expr) -> SimError {
+        // `render_expr` spells out only `+ - * /`; an expression it cannot
+        // spell is named by its role alone.
+        let shown = render_expr(expr);
+        let value = if shown.contains('…') { what.to_string() } else { format!("{what} `{shown}`") };
+        match self {
+            StructuralEvalError::Undefined(kind) => {
+                let operation = match kind {
+                    CollapseKind::DivByZero => "a division by zero",
+                    CollapseKind::ModByZero => "a modulus by zero",
+                    CollapseKind::PowNanInf => "a power whose result is not finite",
+                    CollapseKind::SqrtNegative => "the square root of a negative number",
+                    CollapseKind::LogNonPositive => "the logarithm of a number that is not positive",
+                    CollapseKind::UnOpNan => "a function whose result is not a number",
+                };
+                SimError::Validation(format!(
+                    "forcing '{forcing}': {value} contains {operation}, so it has no \
+                     value. It is fixed when the model is built: correct the arithmetic, \
+                     or write the finite value you mean. \
+                     --allow-degenerate-rates does not apply here; it covers rates \
+                     evaluated while the model runs."
+                ))
+            }
+            StructuralEvalError::Overflow => SimError::Validation(format!(
+                "forcing '{forcing}': {value} contains arithmetic with a result too \
+                 large for a number, so it has no value. It is fixed when the model \
+                 is built: correct the arithmetic, or write the finite value you mean."
+            )),
+            StructuralEvalError::Unsupported => SimError::Validation(format!(
+                "forcing '{forcing}': {value} is not a value that can be computed \
+                 when the model is built. It may hold numbers, model constants, \
+                 parameters, and arithmetic over them; it cannot reference compartment \
+                 state, time, another forcing, a table, or a binding."
+            )),
+            StructuralEvalError::Lookup(e) => e,
+        }
+    }
+}
+
+/// Evaluate an expression that has a value when the model is built: numbers,
+/// model constants, parameters (read from `params`), and arithmetic over them.
 ///
-/// This is a construction-time evaluator used before `CompiledModel` is fully
-/// built — `eval_expr` cannot be used here because it requires an `EvalCtx`
-/// with a completed model. Table value expressions are guaranteed to contain
-/// only `Const`, `Param`, `BinOp`, and `UnOp` nodes (no `Pop`, `PopSum`,
-/// `Time`, `TimeFunc`, or `TableLookup`). The `BinOp`/`UnOp` arms MUST match
-/// the semantics in `eval_expr` — if a new operator is added there, it must
-/// be added here too.
+/// `eval_expr` cannot be used here because it requires an `EvalCtx` over a
+/// completed model. The `BinOp`/`UnOp` arms compute what `eval_expr` computes;
+/// an operator added there must be added here too. The two differ in what an
+/// operation with no defined result does. `eval_expr` raises
+/// `SimError::NumericalCollapse`, which `--allow-degenerate-rates` turns into a
+/// rate of `0`. Here it is [`StructuralEvalError::Undefined`] unconditionally:
+/// the value is fixed for the life of the model, and a `0` in its place would
+/// silence every rate that multiplies it (gh#1359). An operation that
+/// overflows to `±inf` is [`StructuralEvalError::Overflow`]: no forcing
+/// structure is defined at an infinite value, and a rate that multiplied one
+/// would itself collapse.
 fn eval_table_expr(
     expr: &Expr,
     param_index: &HashMap<String, usize>,
     consts: &HashMap<String, f64>,
     params: &[f64],
-) -> Result<f64, SimError> {
+) -> Result<f64, StructuralEvalError> {
+    use StructuralEvalError::{Lookup, Overflow, Undefined, Unsupported};
+    // The result of an operation on finite operands, refused if it overflowed.
+    let finite = |r: f64| if r.is_infinite() { Err(Overflow) } else { Ok(r) };
     match expr {
         Expr::Const(c) => Ok(c.value),
         Expr::ConstRef(c) => consts.get(c.const_ref.as_str()).copied()
-            .ok_or_else(|| SimError::UnknownConstant(c.const_ref.clone())),
+            .ok_or_else(|| Lookup(SimError::UnknownConstant(c.const_ref.clone()))),
         Expr::Param(p) => {
             let idx = param_index.get(p.param.as_str())
                 .copied()
-                .ok_or_else(|| SimError::UnknownParameter(p.param.clone()))?;
+                .ok_or_else(|| Lookup(SimError::UnknownParameter(p.param.clone())))?;
             Ok(params[idx])
         }
         Expr::BinOp(w) => {
             let a = eval_table_expr(&w.bin_op.left, param_index, consts, params)?;
             let b = eval_table_expr(&w.bin_op.right, param_index, consts, params)?;
-            Ok(match w.bin_op.op {
-                BinOp::Add => a + b,
-                BinOp::Sub => a - b,
-                BinOp::Mul => a * b,
-                BinOp::Div => if b == 0.0 { 0.0 } else { a / b },
+            match w.bin_op.op {
+                BinOp::Add => finite(a + b),
+                BinOp::Sub => finite(a - b),
+                BinOp::Mul => finite(a * b),
+                BinOp::Div => if b == 0.0 { Err(Undefined(CollapseKind::DivByZero)) } else { finite(a / b) },
                 BinOp::Pow => {
-                    // RM6 in 2026-04-19 engine review: align with
-                    // eval_expr / eval_resolved, which both guard
-                    // NaN/Inf Pow results. Inline tables with Pow
-                    // expressions previously could cache NaN values
-                    // that fed the hot path as silent wrong answers.
                     let r = a.powf(b);
-                    if r.is_nan() || r.is_infinite() { 0.0 } else { r }
+                    if r.is_nan() || r.is_infinite() { Err(Undefined(CollapseKind::PowNanInf)) } else { Ok(r) }
                 }
-                BinOp::Mod => if b == 0.0 { 0.0 } else { a.rem_euclid(b) },
-                BinOp::Min => a.min(b),
-                BinOp::Max => a.max(b),
-                BinOp::Eq  => if a == b { 1.0 } else { 0.0 },
-                BinOp::Neq => if a != b { 1.0 } else { 0.0 },
-                BinOp::Lt  => if a <  b { 1.0 } else { 0.0 },
-                BinOp::Gt  => if a >  b { 1.0 } else { 0.0 },
-                BinOp::Le  => if a <= b { 1.0 } else { 0.0 },
-                BinOp::Ge  => if a >= b { 1.0 } else { 0.0 },
-            })
+                BinOp::Mod => if b == 0.0 { Err(Undefined(CollapseKind::ModByZero)) } else { Ok(a.rem_euclid(b)) },
+                BinOp::Min => Ok(a.min(b)),
+                BinOp::Max => Ok(a.max(b)),
+                BinOp::Eq  => Ok(if a == b { 1.0 } else { 0.0 }),
+                BinOp::Neq => Ok(if a != b { 1.0 } else { 0.0 }),
+                BinOp::Lt  => Ok(if a <  b { 1.0 } else { 0.0 }),
+                BinOp::Gt  => Ok(if a >  b { 1.0 } else { 0.0 }),
+                BinOp::Le  => Ok(if a <= b { 1.0 } else { 0.0 }),
+                BinOp::Ge  => Ok(if a >= b { 1.0 } else { 0.0 }),
+            }
         }
         Expr::UnOp(w) => {
             let a = eval_table_expr(&w.un_op.arg, param_index, consts, params)?;
             let r = match w.un_op.op {
                 UnOp::Neg   => -a,
                 UnOp::Exp   => a.exp(),
-                UnOp::Log   => if a > 0.0 { a.ln() } else { f64::NEG_INFINITY },
-                UnOp::Sqrt  => if a >= 0.0 { a.sqrt() } else { 0.0 },
+                UnOp::Log   => if a > 0.0 { a.ln() } else { return Err(Undefined(CollapseKind::LogNonPositive)) },
+                UnOp::Sqrt  => if a >= 0.0 { a.sqrt() } else { return Err(Undefined(CollapseKind::SqrtNegative)) },
                 UnOp::Abs   => a.abs(),
                 UnOp::Floor => a.floor(),
                 UnOp::Ceil  => a.ceil(),
@@ -853,17 +912,11 @@ fn eval_table_expr(
                 UnOp::Cos   => a.cos(),
                 UnOp::Tanh  => a.tanh(),
             };
-            // Coerce any non-finite table value to 0: a NaN (sqrt of neg — the
-            // arm above), a −inf (log of non-positive), or a ±inf (overflow),
-            // matching the Pow arm's `is_infinite` guard. A non-finite constant
-            // table cell is never a valid coefficient.
-            Ok(if !r.is_finite() { 0.0 } else { r })
+            if r.is_nan() { Err(Undefined(CollapseKind::UnOpNan)) } else { finite(r) }
         }
         Expr::UncheckedDim(w) => eval_table_expr(&w.unchecked_dim.inner, param_index, consts, params),
         Expr::UnitLiteral(w) => Ok(w.unit_literal.value),
-        _ => Err(SimError::Validation(
-            "unsupported expression type in table values (only Const and Param are valid)".to_string()
-        )),
+        _ => Err(Unsupported),
     }
 }
 
@@ -1118,7 +1171,7 @@ fn eval_structural(
              parameter, or make this value constant."
         )));
     }
-    eval_table_expr(expr, param_index, consts, params)
+    eval_table_expr(expr, param_index, consts, params).map_err(|e| e.at(forcing, what, expr))
 }
 
 /// How the evaluators treat a numerically collapsed expression, and which
@@ -2321,7 +2374,8 @@ impl CompiledModel {
                 TimeFuncKind::Fourier(f) => {
                     // `period <= 0` early check at default params (the live path
                     // guards a non-positive runtime value by returning 0).
-                    let period_at_default = eval_table_expr(&f.period, &param_index, &const_values, &default_params)?;
+                    let period_at_default = eval_table_expr(&f.period, &param_index, &const_values, &default_params)
+                        .map_err(|e| e.at(&tf.name, "fourier period", &f.period))?;
                     if period_at_default <= 0.0 {
                         return Err(SimError::Validation(format!(
                             "fourier forcing period must be positive, got {}", period_at_default)));
