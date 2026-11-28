@@ -2122,15 +2122,18 @@ pub(crate) fn prediction_of_run(
     compile: crate::util::CompileSettings,
     info: &store::RunInfo,
 ) -> Result<store::Stored<crate::fit_store::Prediction>, String> {
-    prediction_of(out, args, PredictSource::Posterior(fit), compile, info)
+    prediction_of(out, args, PredictSource::Posterior(fit), None, compile, info)
 }
 
 /// The prediction `args` asks for from `source`, a fit run or a fixed point,
-/// as [`prediction_of_run`] makes it of a fit run.
+/// as [`prediction_of_run`] makes it of a fit run. `restored` is the
+/// supplied rows of a stored prediction posed again ([`Reposed::supplied`]);
+/// `None` binds the rows `args` supplies.
 pub(crate) fn prediction_of(
     out: &crate::out::Out,
     args: &crate::args::PredictArgs,
     source: PredictSource,
+    restored: Option<&crate::fit::supplied_rows::SuppliedRows>,
     compile: crate::util::CompileSettings,
     info: &store::RunInfo,
 ) -> Result<store::Stored<crate::fit_store::Prediction>, String> {
@@ -2142,7 +2145,7 @@ pub(crate) fn prediction_of(
     let _forcing_route = forcing.install();
     // The prediction records the model source it was made through, as
     // `camdl predict` records it, so a reader of it by run id finds it.
-    let stored = match run_predict(out, args, compile, source, info, store::Reuse::IfCompleted, None, None)? {
+    let stored = match run_predict(out, args, compile, source, info, store::Reuse::IfCompleted, None, restored)? {
         Outcome::Reused { stored, source } => {
             source.record_source(&source.store()?, info)?;
             stored
@@ -2556,8 +2559,6 @@ fn identity_from(
 ) -> Result<(crate::fit_store::PredictIdentity, crate::fit_store::PredictionAttributes), String> {
     use crate::fit_store::{PredictIdentity, PredictionAttributes};
     let mode = options.requests.store_mode();
-    let settings = serde_json::to_value(options).map_err(|e| e.to_string())?;
-    crate::canonical_json::ensure_finite(options)?;
     let (conditioning, target_rows) = supplied;
     let identity = PredictIdentity {
         source,
@@ -2567,12 +2568,20 @@ fn identity_from(
         quantities,
         options: crate::fit_store::PredictOptions {
             mode,
-            settings: serde_json::to_string(&crate::canonical_json::canonical(&settings)).map_err(|e| e.to_string())?,
+            settings: settings_text(options)?,
             design,
         },
     };
     let attributes = PredictionAttributes { mode: mode.label().to_string(), scenarios: options.scenarios.clone(), model };
     Ok((identity, attributes))
+}
+
+/// `options` as a prediction's identity holds them: the canonical JSON of
+/// their encoding, refused when a value is not finite.
+pub(crate) fn settings_text(options: &PredictOptions) -> Result<String, String> {
+    crate::canonical_json::ensure_finite(options)?;
+    let settings = serde_json::to_value(options).map_err(|e| e.to_string())?;
+    serde_json::to_string(&crate::canonical_json::canonical(&settings)).map_err(|e| e.to_string())
 }
 
 /// The stored prediction of the run `fit` names under `options`, if one is

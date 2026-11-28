@@ -248,7 +248,7 @@ pub(super) fn load(
     req: &Request,
     selection: Option<&ChainSelection>,
 ) -> Result<(Vec<Loaded>, Vec<store::Key>), String> {
-    let Prepared { text, store, root, input, mode, optimizer, .. } = prepared;
+    let Prepared { text, store, root, input, mode, optimizer, binds, .. } = prepared;
     let text = text.as_str();
     let request = crate::camdl_store::unlabelled_request(Some(root.clone()));
     let info = store::RunInfo::new(&store::Given::__from_fields(serde_json::Map::new()), &(), &request)
@@ -258,6 +258,13 @@ pub(super) fn load(
     // the prediction posed again at the next seed.
     let (first, again): (store::Stored<Score>, Box<dyn Fn(usize) -> Result<store::Stored<Prediction>, String> + '_>) =
         match input {
+            Input::Run(fit) if !req.outcome_files() && !req.in_sample && mode != Engine::Forecast && !fit.fit.held_out_rows().is_empty() => {
+                // Its held-out rows are scored only by a prediction that holds
+                // them, made with `--data`, which compare is not given here:
+                // the stored score of the one such prediction is read.
+                let (p, s) = stored_held_out_score(&store, &fit, mode, req, selection, optimizer, text)?;
+                (s, reposer(out, &store, p, &info, &request, req)?)
+            }
             Input::Run(fit) => {
                 let own = fit_settings(&fit)?;
                 if let Some(note) =
@@ -265,12 +272,13 @@ pub(super) fn load(
                 {
                     out.say(format_args!("{note}"));
                 }
-                let args = predict_args(text, mode, req, 0, selection, optimizer);
+                let args = predict_args(text, mode, req, 0, selection, optimizer, &binds);
                 let p = crate::fit::predict::prediction_of_run(out, &args, Arc::clone(&fit), req.compile, &info)?;
                 let first = score_of(out, &store, &p, mode, req, &info, &request, text)?;
                 let info = &info;
+                let binds = &binds;
                 let again = move |r: usize| {
-                    let args = predict_args(text, mode, req, r, selection, optimizer);
+                    let args = predict_args(text, mode, req, r, selection, optimizer, binds);
                     crate::fit::predict::prediction_of_run(out, &args, Arc::clone(&fit), req.compile, info)
                 };
                 (first, Box::new(again))
@@ -353,6 +361,75 @@ pub(super) fn load(
     Ok((loaded, read))
 }
 
+/// The one stored score, of a held-out row of `mode`, of a stored prediction
+/// of the fit run `fit` that holds rows after its training rows and was made
+/// with the options compare's own prediction of the run would have
+/// ([`predict_args`]), with the prediction it scores. Refused when there is
+/// none, naming the `camdl predict` and `camdl score` to run, or more than
+/// one. A chain selection is matched by no stored prediction here.
+fn stored_held_out_score(
+    store: &store::Store,
+    fit: &OpenedFit,
+    mode: Engine,
+    req: &Request,
+    selection: Option<&ChainSelection>,
+    optimizer: bool,
+    text: &str,
+) -> Result<(store::Stored<Prediction>, store::Stored<Score>), String> {
+    use crate::fit::prediction_request::PredictionRequest;
+    let run = fit.fit.run.as_ref().ok_or("a compared fit run names no run")?;
+    let request = match mode {
+        Engine::OneStep => PredictionRequest::one_step(),
+        _ => PredictionRequest::free_forward(),
+    };
+    let options = crate::fit::predict::PredictOptions {
+        requests: ResolvedPredict::new(vec![request])?,
+        n_draws: if optimizer { 1 } else { req.draws.unwrap_or(crate::fit::predict::DEFAULT_PREDICT_DRAWS) },
+        seed: req.seed.unwrap_or(1),
+        allow_forcing_extrapolation: req.allow_forcing_extrapolation,
+        particles: (mode != Engine::FreeForward).then(|| req.particles()),
+        ..crate::fit::predict::PredictOptions::defaults()
+    };
+    let settings = crate::fit::predict::settings_text(&options)?;
+    let mut found: Vec<(store::Stored<Prediction>, Vec<store::Stored<Score>>)> = Vec::new();
+    if selection.is_none() {
+        for p in store.children_of::<Prediction, crate::fit_store::FitRun>(run).map_err(|e| e.to_string())? {
+            let id = p.identity();
+            if id.options.settings != settings || (id.conditioning.is_empty() && id.target_rows.is_empty()) {
+                continue;
+            }
+            let scores: Vec<store::Stored<Score>> = stored_scores(store, &p)?
+                .into_iter()
+                .filter(|s| rows_of_mode(s, mode.label()).is_ok_and(|(rows, _)| rows.iter().any(|r| r["role"] != "trained")))
+                .collect();
+            if !scores.is_empty() {
+                found.push((p, scores));
+            }
+        }
+    }
+    let held: Vec<String> = fit.fit.held_out_rows().into_iter().map(|(s, n)| format!("{s}: {n}")).collect();
+    let n: usize = found.iter().map(|(_, s)| s.len()).sum();
+    match n {
+        1 => {
+            let (p, mut scores) = found.pop().expect("one");
+            Ok((p, scores.pop().expect("one")))
+        }
+        0 => Err(format!(
+            "'{text}': the held-out rows lie past the rows its training rows ({}), and a one-step or free-forward \
+             prediction of them holds them only when it is given them: pass --data STREAM=FILE with the files the \
+             fit was given, or --data-held-out STREAM=FILE with their held-out rows alone, or predict them with \
+             `camdl predict {text} --data STREAM=FILE` and score that prediction with `camdl score`, or pass \
+             --in-sample to compare the training rows",
+            held.join(", ")
+        )),
+        n => Err(format!(
+            "'{text}': {n} stored scores of its held-out rows, of predictions made with compare's options ({}); name \
+             the outcome files with --data STREAM=FILE, or compare the score you mean by its handle",
+            found.iter().flat_map(|(_, s)| s.iter().map(|s| s.folder().display().to_string())).collect::<Vec<_>>().join(", ")
+        )),
+    }
+}
+
 /// The predictions of the stored prediction `p` at the seeds after its own:
 /// replicate `r` is `p` posed again from its identity with its seed plus
 /// `r`, every other option its own, stored as `camdl predict` stores it.
@@ -368,7 +445,9 @@ fn reposer<'a>(
     Ok(Box::new(move |r: usize| {
         let mut posed = crate::fit::predict::repose(out, store, &p, info, request, &BTreeMap::new(), &|_, _, _| Ok(()))?;
         posed.args.flags.seed = Some(seed + r as u64);
-        crate::fit::predict::prediction_of(out, &posed.args, posed.source.clone(), req.compile, info)
+        // The seed alone differs: the prediction holds the rows the stored
+        // one was given.
+        crate::fit::predict::prediction_of(out, &posed.args, posed.source.clone(), Some(&posed.supplied), req.compile, info)
     }))
 }
 
@@ -531,6 +610,15 @@ fn settings_of(p: &store::Stored<Prediction>) -> Result<serde_json::Value, Strin
 /// The `camdl predict` compare runs for replicate `r` of the fit run `text`:
 /// `--draws` for a posterior (an optimizer run is predicted at its winner,
 /// once), and compare's particle count wherever a filter runs.
+///
+/// A free-forward or one-step prediction compared on its outcome files is
+/// given them, `--data` and `--data-held-out` as compare was, for the streams
+/// the fit binds (`binds`, the names an outcome file may give them): a
+/// one-step prediction of a held-out row conditions on the rows before it,
+/// so the prediction scored must hold the rows. A forecast conditions on the
+/// training rows alone and is given none, and an in-sample compare reads the
+/// training rows only.
+#[allow(clippy::too_many_arguments)]
 fn predict_args(
     text: &str,
     mode: Engine,
@@ -538,6 +626,7 @@ fn predict_args(
     r: usize,
     selection: Option<&ChainSelection>,
     optimizer: bool,
+    binds: &[String],
 ) -> crate::args::PredictArgs {
     let mut flags = crate::args::PredictFlags {
         condition: mode.condition(),
@@ -557,16 +646,31 @@ fn predict_args(
         Some(s) => (None, Some(s.ids_csv())),
         None => (None, None),
     };
+    let supplied = mode != Engine::Forecast && !req.in_sample;
+    let bound = |specs: &[String]| -> Vec<String> {
+        specs
+            .iter()
+            .filter(|spec| supplied && spec.split_once('=').is_some_and(|(name, _)| binds.iter().any(|b| b == name)))
+            .cloned()
+            .collect()
+    };
+    let data = bound(req.data)
+        .into_iter()
+        .filter_map(|spec| {
+            let (name, path) = spec.split_once('=')?;
+            Some(crate::args::types::DataSpec::Named { name: name.to_string(), path: PathBuf::from(path) })
+        })
+        .collect();
     crate::args::PredictArgs {
         source: Some(text.to_string()),
         from_manifest: None,
-        data: Vec::new(),
+        data,
         flags,
         posterior: crate::args::PosteriorFlags {
             by_chain: false,
             exclude_chains: exclude,
             chains: keep,
-            data_held_out: Vec::new(),
+            data_held_out: bound(req.data_held_out),
             realised_design: false,
             model: None,
         },

@@ -45,7 +45,8 @@ fn compared(out: &Output) -> BTreeMap<String, serde_json::Value> {
 }
 
 /// Two stored fits that held their rows after day 24 out, each predicted
-/// one-step and scored by `camdl score` against the files they were given:
+/// one-step given the files they were given (`camdl predict --data`) and
+/// scored by `camdl score` against them:
 /// `compare` finds the two stored scores, computes nothing, and reports each
 /// row's elpd as the sum of its score's joint log scores over the held-out
 /// rows, and Δelpd as their difference.
@@ -56,7 +57,7 @@ fn a_held_out_compare_of_two_stored_fits_differences_their_stored_scores() {
     let cwd = workdir(&root);
     let opts = ["--condition", "filter", "--n-draws", "4", "--particles", "30"];
     for (fit, label) in [("@fit", "p_fit"), ("@other", "p_other")] {
-        ok(&predict_in(cwd.path(), &root, &[&["predict", fit][..], &opts, &["--label", label]].concat()), "predict");
+        ok(&predict_in(cwd.path(), &root, &[&["predict", fit][..], &opts, DATA, &["--label", label]].concat()), "predict");
         ok(&run(cwd.path(), &root, &[&["score", &format!("@{label}")][..], DATA].concat()), "score");
     }
     let before = folders(&root).len();
@@ -203,7 +204,7 @@ fn a_one_step_score_and_a_forecast_score_are_refused_together() {
     let cwd = workdir(&root);
     for (fit, mode, label) in [("@fit", &["--condition", "filter"][..], "os"), ("@other", &["--horizon", "3 days", "--stream", "daily_cases"][..], "fc")] {
         ok(
-            &predict_in(cwd.path(), &root, &[&["predict", fit][..], mode, &["--n-draws", "3", "--particles", "20", "--label", label]].concat()),
+            &predict_in(cwd.path(), &root, &[&["predict", fit][..], mode, DATA, &["--n-draws", "3", "--particles", "20", "--label", label]].concat()),
             "predict",
         );
         ok(&run(cwd.path(), &root, &[&["score", &format!("@{label}")][..], DATA].concat()), "score");
@@ -246,8 +247,8 @@ fn held_out_rows_given_alone_are_the_outcome_the_whole_file_gives() {
     let cwd = workdir(&root);
     write_held_out_files(cwd.path());
     ok(&predict_in(cwd.path(), &root, &[
-        "predict", "@fit", "--condition", "filter", "--n-draws", "3", "--particles", "20", "--label", "p",
-    ]), "predict");
+        &["predict", "@fit", "--condition", "filter", "--n-draws", "3", "--particles", "20", "--label", "p"][..], DATA,
+    ].concat()), "predict");
     ok(&run(cwd.path(), &root, &[&["score", "@p"][..], DATA].concat()), "score of the whole files");
     assert_eq!(score_folders(&root).len(), 1);
     let err = ok(&run(cwd.path(), &root, &[&["score", "@p"][..], HELD].concat()), "score of the held-out files");
@@ -310,8 +311,8 @@ fn one_particle_count_for_every_prediction_and_a_stored_one_at_another_is_refuse
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
     ok(&predict_in(cwd.path(), &root, &[
-        "predict", "@fit", "--condition", "filter", "--n-draws", "3", "--particles", "20", "--label", "p20",
-    ]), "predict");
+        &["predict", "@fit", "--condition", "filter", "--n-draws", "3", "--particles", "20", "--label", "p20"][..], DATA,
+    ].concat()), "predict");
     ok(&run(cwd.path(), &root, &[&["score", "@p20"][..], DATA].concat()), "score");
     let before = folders(&root).len();
     let out = run(cwd.path(), &root, &[&["compare", "@p20", "@other", "--draws", "3"][..], DATA].concat());
@@ -340,8 +341,8 @@ fn a_fit_run_compares_against_a_stored_score_with_no_waiver() {
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
     ok(&predict_in(cwd.path(), &root, &[
-        "predict", "@fit", "--condition", "filter", "--n-draws", "3", "--particles", "1000", "--label", "p",
-    ]), "predict");
+        &["predict", "@fit", "--condition", "filter", "--n-draws", "3", "--particles", "1000", "--label", "p"][..], DATA,
+    ].concat()), "predict");
     ok(&run(cwd.path(), &root, &[&["score", "@p", "--label", "s"][..], DATA].concat()), "score");
     let out = run(cwd.path(), &root, &[&["compare", "@s", "@other", "--draws", "3", "--format", "json"][..], DATA].concat());
     ok(&out, "compare");
