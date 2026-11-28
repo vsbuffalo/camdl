@@ -711,9 +711,11 @@ the implementation. So that unweighted outputs do not change, a row whose
 weights are `Equal` or `Point` is summarised by today's unweighted functions,
 and only a row with `Reweighted` weights goes through the weighted ones.
 
-**Two existing inconsistencies this fixes.** Both were found by reading and have
-not been reproduced by a run; both occur only when a particle dies, which is
-rare.
+**Two existing inconsistencies this fixes.** Both occur only when a particle
+dies. Both were found by reading and are reproduced by a fixture whose recovery
+rate cannot be evaluated at one state: with 200 particles and a Poisson
+observation, three of 63 one-step rows had 194, 169 and 180 live particles, and
+their log scores rise by log(200/n), 0.03 to 0.17 nats.
 
 - **The one-step bands include dead particles.** `pool_one_step_draws` adds
   every finite predictive draw to the band pool without consulting the death
