@@ -1,4 +1,4 @@
-//! `score::psis` checked against loo 2.10.1 and
+//! `score::psis` and `score::importance` checked against loo 2.10.1 and
 //! posterior 1.8.1 on the committed vectors of
 //! `tests/fixtures/psis_loo_ref.tsv`, written by
 //! `scripts/gen_psis_loo_fixture.R` (which documents every column). An
@@ -22,6 +22,7 @@
 //! prior, moves k̂ in the second decimal place.
 
 use score::convergence::ChainIndex;
+use score::importance::{ImportanceWeights, Reliability, WhyUnreliable};
 use score::psis::{
     ess_mean, khat_threshold, normalised_weights, psis, relative_eff, tail_length, DrawChains,
 };
@@ -195,4 +196,52 @@ fn ess_mean_and_relative_eff_match_posterior_and_loo() {
         }
     }
     eprintln!("worst relative error: ess_mean {worst_ess:e}, r_eff {worst_reff:e}");
+}
+
+/// The public constructor on every case loo accepts and camdl does too (all
+/// ratios finite): the same weights, k̂ and PSIS ESS as loo with `r_eff`
+/// from `loo::relative_eff`, and a Kish ESS of 1/Σw̃².
+#[test]
+fn importance_weights_match_loo_on_finite_cases() {
+    let (mut worst_w, mut worst_ess) = (0.0_f64, 0.0_f64);
+    let mut n = 0;
+    for c in cases().into_iter().filter(|c| c.log_ratios.iter().all(|x| x.is_finite())) {
+        let iw = ImportanceWeights::from_log_ratios(c.log_ratios.clone(), &c.chain_id)
+            .unwrap_or_else(|e| panic!("{}: refused: {e:?}", c.name));
+        assert_eq!(iw.log_ratios(), c.log_ratios.as_slice(), "{}: log ratios kept", c.name);
+        worst_w = worst_w.max(check_vec(&c.name, "weights", iw.weights(), &c.weights));
+        let d = iw.diagnostics();
+        check(&c.name, "r_eff", d.r_eff(), c.r_eff_used);
+        worst_ess = worst_ess.max(check(&c.name, "psis_ess", d.psis_ess(), c.n_eff));
+        let kish: f64 = 1.0 / c.weights.iter().map(|w| w * w).sum::<f64>();
+        worst_ess = worst_ess.max(check(&c.name, "kish_ess", d.kish_ess(), kish));
+        assert_eq!(d.threshold(), c.khat_threshold, "{}: threshold", c.name);
+        let constant = c.log_ratios.iter().all(|x| *x == c.log_ratios[0]);
+        match d.khat() {
+            Some(k) => {
+                assert!(c.s >= 10 && !constant, "{}: k̂ reported where it should not be", c.name);
+                check(&c.name, "khat", k, c.pareto_k);
+                let above = k > c.khat_threshold;
+                assert_eq!(
+                    d.reliability(),
+                    &if above {
+                        Reliability::Unreliable(vec![WhyUnreliable::KhatAboveThreshold])
+                    } else {
+                        Reliability::Reliable
+                    },
+                    "{}",
+                    c.name
+                );
+            }
+            None => assert!(
+                constant || c.s < 10 || c.pareto_k.is_infinite(),
+                "{}: k̂ withheld though loo estimated {}",
+                c.name,
+                c.pareto_k
+            ),
+        }
+        n += 1;
+    }
+    assert!(n >= 20, "only {n} finite cases");
+    eprintln!("worst relative error: weights {worst_w:e}, ess {worst_ess:e}");
 }

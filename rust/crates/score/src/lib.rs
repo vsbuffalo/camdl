@@ -12,6 +12,7 @@
 pub mod combine;
 pub mod convergence;
 pub mod evidence;
+pub mod importance;
 pub mod interval;
 pub mod num;
 pub mod preflight;
