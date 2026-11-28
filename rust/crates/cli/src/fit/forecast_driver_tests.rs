@@ -488,14 +488,17 @@ fn conditioning_check(m: usize) -> String {
 ///   admitted, and the observed rows' log-likelihood increments are
 ///   bit-identical with and without its targets;
 /// - the start falls between two observation boundaries (daily rows only on
-///   days 23 and 24, weekly rows ending at 7 and 14, so no row ends at 21):
-///   the forecast is refused;
+///   days 23 and 24, weekly rows with values ending at 7 and 14, so no row
+///   ends at 21): the weekly stream is refused a forecast and the daily one
+///   is forecast. The weekly rows still reach the filter and are assimilated:
+///   the increments are those of the filter over both streams' rows, with no
+///   target, and they are nonzero at 7 and 14;
 /// - the start falls between boundaries and off the step grid (weekly rows
 ///   ending at 7.5 and 14.5, so the week under way is [21.5, 28.5), and daily
 ///   rows from day 17 to day 24, so the steps after 16 end on whole days):
-///   refused, and a plan admitted by boundaries that pretend a row ends at
-///   21.5 moves the increments of the daily rows after it, because the stop
-///   splits the step [21, 22).
+///   refused in the same way, and a plan admitted by boundaries that pretend
+///   a row ends at 21.5 moves the increments of the daily rows after it,
+///   because the stop splits the step [21, 22).
 #[test]
 fn a_target_beginning_before_the_origin_leaves_the_observed_likelihood_unchanged_or_is_refused() {
     let filter = |s: &Setup, plan: Option<&ForecastPlan>| {
@@ -524,9 +527,17 @@ fn a_target_beginning_before_the_origin_leaves_the_observed_likelihood_unchanged
     let observed = |v: &[(f64, f64)]| -> Vec<(f64, f64)> {
         v.iter().copied().filter(|(_, ll)| *ll != 0.0).collect()
     };
-    let refusal = |s: &Setup| match s.try_plan(7.0, &["weekly_cases"]) {
-        Ok(plan) => panic!("admitted: {:?}", plan.targets()),
-        Err(e) => e,
+    // A plan over both streams in which the weekly stream is refused for its
+    // target's start and the daily stream is forecast; the refusal's message.
+    let weekly_refused = |s: &Setup| -> (ForecastPlan, String) {
+        let plan = s.plan(7.0, &["weekly_cases", "daily_cases"]);
+        let refusal = match plan.refusals() {
+            [r @ crate::fit::forecast_plan::StreamRefusal::TargetStartsBetweenBoundaries { stream, .. }]
+                if stream == "weekly_cases" => r.to_string(),
+            other => panic!("expected the weekly stream's target-start refusal, got {other:?}"),
+        };
+        assert!(plan.targets().iter().all(|t| t.stream == "daily_cases"), "{:?}", plan.targets());
+        (plan, refusal)
     };
     let all = std::fs::read_to_string(fixture_dir().join("daily_cases.tsv")).unwrap();
     let days = |keep: &[&str]| -> String {
@@ -534,6 +545,7 @@ fn a_target_beginning_before_the_origin_leaves_the_observed_likelihood_unchanged
             .filter(|l| l.starts_with("time") || keep.iter().any(|d| l.starts_with(&format!("{d}\t"))))
             .map(|l| format!("{l}\n")).collect()
     };
+    let at = |v: &[(f64, f64)], t: f64| v.iter().find(|(x, _)| (*x - t).abs() < 1e-9).map(|&(_, ll)| ll);
 
     // A start at an observation boundary: admitted, and identical.
     let s = fixture_setup(24, "stop_on");
@@ -543,11 +555,20 @@ fn a_target_beginning_before_the_origin_leaves_the_observed_likelihood_unchanged
     assert!(observed(&without).len() >= 5, "a vacuous comparison: {without:?}");
     assert_eq!(without, with);
 
-    // A start between boundaries, on the grid: refused.
-    let weekly = "time\tweekly_cases\n7\tNA\n14\tNA\n".to_string();
+    // A start between boundaries, on the grid: the weekly stream is refused,
+    // its rows still condition the filter.
+    let weekly = "time\tweekly_cases\n7\t13\n14\t89\n".to_string();
     let s = setup(with_truth(compile(&fixture_source(), "stop_between")), &days(&["23", "24"]), &weekly, "stop_between").unwrap();
-    let err = refusal(&s).to_string();
+    let (plan, err) = weekly_refused(&s);
     assert!(err.contains("'weekly_cases'") && err.contains("[21, 28)") && err.contains("t = 14 and t = 23"), "{err}");
+    let specs = specs_with_targets(&plan, &s.streams, &HeldOutValues::none(&plan)).unwrap();
+    let weekly_spec = specs.iter().find(|x| x.ir_model.name == "weekly_cases").expect("the weekly stream is bound");
+    assert_eq!(weekly_spec.observations.len(), 2, "the weekly rows, and no target");
+    let (without, with) = (filter(&s, None), filter(&s, Some(&plan)));
+    assert_eq!(without, with, "the forecast filters both streams' rows as the filter with no target does");
+    for t in [7.0, 14.0] {
+        assert!(at(&with, t).is_some_and(|ll| ll != 0.0), "the weekly row ending at {t} was not assimilated: {with:?}");
+    }
 
     // A start between boundaries, off the grid: refused, and the stop it
     // would add moves the observed increments.
@@ -555,7 +576,7 @@ fn a_target_beginning_before_the_origin_leaves_the_observed_likelihood_unchanged
     assert_ne!(src, fixture_source());
     let weekly = "time\tweekly_cases\n7.5\tNA\n14.5\tNA\n".to_string();
     let s = setup(with_truth(compile(&src, "stop_off_grid")), &days(&["17", "18", "19", "20", "21", "22", "23", "24"]), &weekly, "stop_off_grid").unwrap();
-    let err = refusal(&s).to_string();
+    let (_, err) = weekly_refused(&s);
     assert!(err.contains("[21.5, 28.5)") && err.contains("t = 21 and t = 22"), "{err}");
     let mut pretend = s.rows["weekly_cases"][0].clone();
     pretend.measures = Measures::Period(Period::new(20.5, 21.5).unwrap());

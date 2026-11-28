@@ -202,6 +202,17 @@ pub(crate) enum StreamRefusal {
     MissingDesign { stream: String, column: String, start: f64, end: f64, mode: DesignMode, why: String },
     /// A row of a `--design` file within the reach names no target (D81).
     DesignOffTarget { stream: String, start: f64, end: f64, row: usize },
+    /// A target begins before the origin, after the start of the run, at a
+    /// time where no row of any bound stream ends
+    /// ([`no_target_starts_between_boundaries`]). `before` and `after` are
+    /// the observation boundaries on either side of its start.
+    TargetStartsBetweenBoundaries {
+        stream: String,
+        target: (f64, f64),
+        origin: f64,
+        before: BoundaryTime,
+        after: Option<f64>,
+    },
 }
 
 impl StreamRefusal {
@@ -215,7 +226,8 @@ impl StreamRefusal {
             | StreamRefusal::InvalidHeldOut { stream, .. }
             | StreamRefusal::ScheduleConflict { stream, .. }
             | StreamRefusal::MissingDesign { stream, .. }
-            | StreamRefusal::DesignOffTarget { stream, .. } => stream,
+            | StreamRefusal::DesignOffTarget { stream, .. }
+            | StreamRefusal::TargetStartsBetweenBoundaries { stream, .. } => stream,
         }
     }
 }
@@ -274,6 +286,26 @@ impl std::fmt::Display for StreamRefusal {
                 row.describe(), source.describe()),
             StreamRefusal::InvalidHeldOut { stream, row, why } => write!(f,
                 "stream '{stream}' is refused a forecast: its {} {why}.", row.describe()),
+            StreamRefusal::TargetStartsBetweenBoundaries { stream, target, origin, before, after } => {
+                let after = match after {
+                    Some(t) => format!("t = {t}"),
+                    None => "none".to_string(),
+                };
+                write!(f,
+                    "stream '{stream}' is refused a forecast: its target [{}, {}) begins at t = {}, \
+                     before the forecast origin t = {origin}, where no row of any bound stream ends; \
+                     the observation boundaries on either side are {before} and {after}. The \
+                     particle filter stops where a target begins, and a stop between observation \
+                     boundaries can change how it steps through the rows before the origin, so a \
+                     target that begins before the origin is forecast only when its period begins \
+                     where some row ends or at the start of the run. The stream can be left out of \
+                     the forecast: by default it is, with this warning; with --stream, do not name \
+                     it. Its rows still condition the forecast of the other streams. Adding NA rows \
+                     to the stream up to the origin would make its periods begin where its rows end, \
+                     but each added row is another filter stop, which can change the stepping of \
+                     the run and therefore its results.",
+                    target.0, target.1, target.0)
+            }
             StreamRefusal::ScheduleConflict { stream, data, data_source, schedule } => write!(f,
                 "stream '{stream}' is refused a forecast: its data imply the period [{}, {}) \
                  ({data_source}), but its emit_schedule gives [{}, {}) over the same \
@@ -299,17 +331,6 @@ pub(crate) enum PlanError {
     /// it is an internal error; the forecast fails rather than drop the
     /// stream.
     TargetOverlapsTraining { stream: String, target: (f64, f64), row: usize, row_measures: (f64, f64) },
-    /// A target begins before the origin, after the start of the run, at a
-    /// time where no row of any bound stream ends
-    /// ([`no_target_starts_between_boundaries`]). `before` and `after` are
-    /// the observation boundaries on either side of its start.
-    TargetStartsBetweenBoundaries {
-        stream: String,
-        target: (f64, f64),
-        origin: f64,
-        before: BoundaryTime,
-        after: Option<f64>,
-    },
 }
 
 impl std::fmt::Display for PlanError {
@@ -329,21 +350,6 @@ impl std::fmt::Display for PlanError {
                  training row {row}, which measures [{}, {}]; no forecast was made. Please \
                  report this.",
                 target.0, target.1, row_measures.0, row_measures.1),
-            PlanError::TargetStartsBetweenBoundaries { stream, target, origin, before, after } => {
-                let after = match after {
-                    Some(t) => format!("t = {t}"),
-                    None => "none".to_string(),
-                };
-                write!(f,
-                    "stream '{stream}' is refused a forecast: its target [{}, {}) begins at t = {}, \
-                     before the forecast origin t = {origin}, where no row of any stream ends; the \
-                     observation boundaries on either side are {before} and {after}. The particle \
-                     filter stops where a target begins, and a stop between observation boundaries \
-                     can change how it steps through the rows before the origin. Give the stream its \
-                     rows up to the origin, as NA where it did not report, so that its periods begin \
-                     where its rows end, or leave it out with --stream.",
-                    target.0, target.1, target.0)
-            }
         }
     }
 }
@@ -368,10 +374,11 @@ pub(crate) struct ForecastPlan {
 impl ForecastPlan {
     /// The plan for a forecast of reach `horizon` from the training extent of
     /// `parameters`, over `streams`. Each stream's targets come from its
-    /// declaration (§1.6); a stream that declares none is refused and recorded,
-    /// and the plan fails only when no stream has a target, or when a target
-    /// begins before the origin between two of `boundaries`, the observation
-    /// boundaries of every stream the forecast's filter binds.
+    /// declaration (§1.6). A stream that declares none, or one of whose
+    /// targets begins before the origin between two of `boundaries` (the
+    /// observation boundaries of every stream the forecast's filter binds), is
+    /// refused and recorded, and the plan fails only when no stream has a
+    /// target.
     pub(crate) fn new(
         parameters: TrainingPartition,
         boundaries: &ObservationBoundaries,
@@ -390,7 +397,10 @@ impl ForecastPlan {
             match stream_targets(s, origin, horizon) {
                 Ok((source, ts)) => {
                     no_target_overlaps_training(&s.obs.name, &ts, s.training)?;
-                    no_target_starts_between_boundaries(&s.obs.name, &ts, origin, boundaries)?;
+                    if let Err(r) = no_target_starts_between_boundaries(&s.obs.name, &ts, origin, boundaries) {
+                        refusals.push(r);
+                        continue;
+                    }
                     if !ts.is_empty() {
                         if ts.iter().any(|t| !t.design.is_empty()) {
                             design_modes.push(match s.design {
@@ -669,9 +679,10 @@ fn no_target_overlaps_training(stream: &str, targets: &[Target], training: &[Obs
     Ok(())
 }
 
-/// Refuses a target of `stream` among `targets` that begins before `origin`,
-/// after the start of the run, at a time that is not one of `boundaries`,
-/// naming the first.
+/// Refuses `stream` a forecast when one of its `targets` begins before
+/// `origin`, after the start of the run, at a time that is not one of
+/// `boundaries`, naming the first such target. The stream's rows still
+/// condition the filter; only its targets are dropped.
 ///
 /// The filter stops at every declared period start inside the run, so each
 /// target's start is a stop. A stop the rows before the origin do not already
@@ -680,8 +691,8 @@ fn no_target_overlaps_training(stream: &str, targets: &[Target], training: &[Obs
 /// start at an observation boundary is a stop already. A start at or before
 /// the start of the run adds none, because the filter adds no stop there. A
 /// start at or after the origin changes only the simulation after the
-/// origin. The refusal does not depend on the step grid: a start between
-/// boundaries is refused on the grid too, where it would change nothing.
+/// origin. The refusal depends neither on the step grid nor on `dt`: a start
+/// between boundaries is refused on the grid too.
 ///
 /// A target can begin before the origin in three ways: a declared tiling
 /// continued from a stream whose rows end more than one period before the
@@ -692,13 +703,13 @@ fn no_target_starts_between_boundaries(
     targets: &[Target],
     origin: f64,
     boundaries: &ObservationBoundaries,
-) -> Result<(), PlanError> {
+) -> Result<(), StreamRefusal> {
     for t in targets {
         let start = t.measures.start();
         let before_origin = start < origin - TIME_TIE_EPS;
         let after_run_start = start > boundaries.t_start() + TIME_TIE_EPS;
         if before_origin && after_run_start && !boundaries.is_boundary(start) {
-            return Err(PlanError::TargetStartsBetweenBoundaries {
+            return Err(StreamRefusal::TargetStartsBetweenBoundaries {
                 stream: stream.to_string(),
                 target: (start, t.measures.end()),
                 origin,
@@ -1515,9 +1526,9 @@ mod tests {
 
     /// Stream `a` stopped reporting at day 14 while `b` continued to the
     /// origin, day 24, on another weekday. `a`'s week under way is [21, 28),
-    /// and no row of either stream ends at 21: the forecast is refused,
-    /// naming the target and the boundaries on either side of its start.
-    /// Without `a`'s targets the same rows forecast `b`.
+    /// and no row of either stream ends at 21: `a` is refused a forecast,
+    /// naming the target and the boundaries on either side of its start, and
+    /// `b` is forecast. With `a` the only stream, no stream has a target.
     #[test]
     fn a_tiling_that_stopped_reporting_and_begins_between_boundaries_is_refused() {
         let a = vec![row(0, 0.0, 7.0), row(1, 7.0, 14.0)];
@@ -1526,18 +1537,22 @@ mod tests {
         let (ao, bo) = (weekly_named("a"), weekly_named("b"));
         let pa = PlanStream { obs: &ao, training: &a, held_out: &[], design: DesignInput::NotSupplied };
         let pb = PlanStream { obs: &bo, training: &b, held_out: &[], design: DesignInput::NotSupplied };
-        let err = ForecastPlan::new(partition(&rows), &boundaries(&rows), 7.0, &[pa, pb]).unwrap_err();
-        assert_eq!(err, PlanError::TargetStartsBetweenBoundaries {
+        let plan = ForecastPlan::new(partition(&rows), &boundaries(&rows), 7.0, &[pa, pb]).unwrap();
+        let refusal = StreamRefusal::TargetStartsBetweenBoundaries {
             stream: "a".into(), target: (21.0, 28.0), origin: 24.0,
             before: BoundaryTime::RowEnd(17.0), after: Some(24.0),
-        });
-        let msg = err.to_string();
+        };
+        assert_eq!(plan.refusals(), std::slice::from_ref(&refusal));
+        let spans: Vec<(&str, f64, f64)> = plan.targets().iter()
+            .map(|t| (t.stream.as_str(), t.measures.start(), t.measures.end())).collect();
+        assert_eq!(spans, vec![("b", 24.0, 31.0)]);
+        let msg = refusal.to_string();
         assert!(msg.contains("stream 'a'") && msg.contains("[21, 28)")
             && msg.contains("on either side are t = 17 and t = 24"), "{msg}");
-        let pb = PlanStream { obs: &bo, training: &b, held_out: &[], design: DesignInput::NotSupplied };
-        let plan = ForecastPlan::new(partition(&rows), &boundaries(&rows), 7.0, &[pb]).unwrap();
-        let spans: Vec<(f64, f64)> = plan.targets().iter().map(|t| (t.measures.start(), t.measures.end())).collect();
-        assert_eq!(spans, vec![(24.0, 31.0)]);
+
+        let pa = PlanStream { obs: &ao, training: &a, held_out: &[], design: DesignInput::NotSupplied };
+        let err = ForecastPlan::new(partition(&rows), &boundaries(&rows), 7.0, &[pa]).unwrap_err();
+        assert_eq!(err, PlanError::NoTargets { refusals: vec![refusal] });
     }
 
     /// The other two ways a target begins before the origin, each between
@@ -1555,20 +1570,22 @@ mod tests {
             }
             let pm = PlanStream { obs: o, training, held_out: held, design: DesignInput::NotSupplied };
             let pb = PlanStream { obs: &bo, training: &b, held_out: &[], design: DesignInput::NotSupplied };
-            ForecastPlan::new(partition(&rows), &boundaries(&rows), 20.0, &[pb, pm]).unwrap_err()
+            let plan = ForecastPlan::new(partition(&rows), &boundaries(&rows), 20.0, &[pb, pm]).unwrap();
+            assert!(plan.targets().iter().all(|t| t.stream == "b"), "{:?}", plan.targets());
+            plan.refusals().to_vec()
         };
         let scheduled = obs("m", Some(Covers::WindowColumns), Projection::CumulativeFlow("infection".into()),
             Some(ObservationSchedule::AtTimes(vec![0.0, 20.0, 40.0])));
-        assert_eq!(refused(&scheduled, &[], &[]), PlanError::TargetStartsBetweenBoundaries {
+        assert_eq!(refused(&scheduled, &[], &[]), vec![StreamRefusal::TargetStartsBetweenBoundaries {
             stream: "m".into(), target: (20.0, 40.0), origin: 24.0,
             before: BoundaryTime::RowEnd(17.0), after: Some(24.0),
-        });
+        }]);
         let held = vec![HeldOut { file: RowFile::Holdout, row: row(0, 12.0, 30.0) }];
         assert_eq!(refused(&monthly_windows_named("m"), &[row(0, 0.0, 10.0)], &held),
-            PlanError::TargetStartsBetweenBoundaries {
+            vec![StreamRefusal::TargetStartsBetweenBoundaries {
                 stream: "m".into(), target: (12.0, 30.0), origin: 24.0,
                 before: BoundaryTime::RowEnd(10.0), after: Some(17.0),
-            });
+            }]);
     }
 
     fn monthly_windows_named(name: &str) -> ObservationModel {
