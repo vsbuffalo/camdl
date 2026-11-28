@@ -25,8 +25,10 @@ use ir::observation::{ObservationModel, ObservationSchedule, RegularSchedule};
 
 /// A resolved `--emit-every` override.
 ///
-/// The two forms are mutually exclusive in one invocation, the same grammar
-/// `--data` uses ([`crate::util::resolve_data_specs`]). A per-stream override
+/// The two forms, [`EmitEvery::All`] (`--emit-every N`) and
+/// [`EmitEvery::PerStream`] (`--emit-every NAME=N`), are mutually exclusive in
+/// one invocation, the same grammar `--data` uses
+/// ([`crate::util::resolve_data_specs`]). A per-stream override
 /// is keyed by the stream's observation-block label (the IR `source`, what
 /// `--data NAME=PATH` binds to), so one flag covers every leaf of a
 /// stratified family.

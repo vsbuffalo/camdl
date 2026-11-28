@@ -630,7 +630,7 @@ fn refuse_propensity(
 /// By default each rate runs as its `flat_eval` tape; with
 /// `EvalSettings::eval_unresolved` it goes through `eval_expr` instead. The
 /// errors are a non-finite parameter (`SimError::NonFiniteParameter`, checked
-/// first) and whatever [`guard_propensity`] refuses: an out-of-range table
+/// first) and whatever `guard_propensity` refuses: an out-of-range table
 /// lookup, a numerical collapse, or a negative propensity.
 pub fn eval_propensities(
     model: &CompiledModel,

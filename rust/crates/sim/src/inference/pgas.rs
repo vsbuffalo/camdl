@@ -2281,7 +2281,7 @@ pub struct SpliceGuard {
 impl SpliceGuard {
     /// One backward pass over the reference trajectory. `plan` is the same
     /// effect plan the producers fire by, read through the same
-    /// [`fill_producer_batch`], so "does an effect fire at substep `t`" gets the
+    /// `fill_producer_batch`, so "does an effect fire at substep `t`" gets the
     /// answer the producers act on. The origin batch
     /// fires before substep 0, so every recorded state — and every offset a
     /// splice tests — is a post-origin state; `initial_counts` is never shifted.
