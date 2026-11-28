@@ -662,6 +662,87 @@ The chain-binomial step, the PGAS gradient and the observation densities
     there is nothing for that gradient to enter. The refusal stands; its message
     and comments need the real reason.
 
+`sim/src/inference/pgas.rs`:
+
+98. **(read; added to gh#1365) One free particle's recoverable error ends a PGAS
+    fit.** The conditional filter `csmc_as` propagates any free particle's
+    `step_one` error (`for r in prop_results { r?; }`) and has no death mask;
+    `fill_ancestor_log_weights`, `splice_log_ratio` and `reference_baseline` do
+    the same at candidate or shifted states. The driver's generic arm then fails
+    the fit. The unconditional initialization pass uses the death mask. Any
+    change must leave the particle Gibbs kernel invariant.
+
+99. **(subagent-verified) A source-less overdispersed transition is drawn
+    negative binomial and scored Poisson.** `step_one` draws it with
+    `rng.neg_binomial` and records its multiplier only in `noise_drawn`; the
+    value and gradient densities score it as Poisson, with a comment calling it
+    an approximation. The conditional filter's proposal and the complete-data
+    target then use different kernels for that transition. Whether validation
+    makes such a model unreachable under PGAS was not checked.
+
+100. **A discarded error held safe by call order:**
+     `fold_gamma_multiplier_log_density_substep` does
+     `let _ = eval_propensities(..)`, so a failure leaves zeroed rates. Every
+     caller has already evaluated the same state. It also re-evaluates every
+     propensity once per source group.
+
+101. **Smaller:** `complete_data_loglik` takes an `_observations` parameter it
+     never reads; the hierarchical-prior refusal message carries "(Gate 3b)";
+     `start_at_zero_density` and `init_source` are two `Option`s that are `None`
+     together, with an `unwrap_or` documented as unreachable; `restore_z_values`
+     falls back silently on an empty or mismatched name list.
+
+The scoring, io, numerics and tooling crates:
+
+102. **Unused:** `numerics::gammp`, `gammp_inv` and `gamma_pdf_unit` have no
+     caller outside their tests (also in the 9 November audit);
+     `score::trace::log_score_plug_in` has no production caller;
+     `io::Granularity::Observation` is never constructed; `io::read_trajectory`
+     has no caller outside tests, which makes two comparison tests compare a
+     function with itself; `external-harness` `CamdlSpec.output` is never read.
+
+103. **Uncited or doubtful claims about other software:** `newey_west_lag` calls
+     `floor(4·(T/100)^(2/9))` "the default of R's `sandwich`" (the subagent
+     recalls that rule as a pre-estimation lag inside a data-dependent default;
+     the oracle fixture pins the lag to this rule, so the code agrees with its
+     oracle); `logmeanexp_with_se` "matches pomp's `pfilter` output" (the
+     subagent recalls pomp using a jackknife); `external-harness/src/compare.rs`
+     still credits the quantile function to Beasley, Springer and Moro. The
+     `normal_quantile` doc now credits Acklam (2003), from the coefficients and
+     the break point 0.02425; that attribution was made from the subagent's and
+     the lead's knowledge of the published coefficients and should be checked
+     against the source.
+
+104. **Compatibility shims in stored traces and summaries:**
+     `score/src/trace.rs` reads schemas 1 to 6 through many `#[serde(default)]`
+     fields; `convergence.rs` and `preflight.rs` likewise. One decision is
+     needed on whether results stored under older schemas are still read.
+
+105. **Types:** `StreamScore.interval` defaults to an all-zero interval, so a
+     trace without intervals reads as a zero-width band; `Stat::Value(f64)` can
+     be built with a non-finite value; `preflight` findings and `diff` name
+     kinds are strings standing in for enums.
+
+106. **Messages:** `trace.rs` "See LFO (#295)"; `io` `no_saved_path` carries
+     "gh#727"; three `external-harness` messages carry "proposal #5" or "v1".
+
+The fit-configuration specification (resolves entry 67):
+
+107. **(verified by a subagent with the built binary) All eight disagreements
+     are the specification out of date; the code is intended.** Each was run
+     against a small configuration and traced to the commit, test or proposal
+     that introduced it. Filed as gh#1369, with the specification corrected in
+     pull request 1370 (documentation only). The one with a consequence for a
+     user: a file with both `[data]` and `[synthetic]` runs a real-data fit,
+     where the old text said the two are mutually exclusive.
+
+108. **(verified by a subagent with the built binary) `[method.dt_check]` keys
+     that the ODE methods ignore still change the run id.** Under `mh` and the
+     `nl-*` methods the step check is one deterministic evaluation per step size
+     and ignores `n_particles`, `n_replicates` and `combine`; a configuration
+     that sets one gets a different run id and recomputes. `docs/fit-toml.md`
+     says a `[method]` key with nothing to do is refused.
+
 ## Architectural findings in `SimError`
 
 These are larger than a fix-it entry. Each is a place where a comment in
