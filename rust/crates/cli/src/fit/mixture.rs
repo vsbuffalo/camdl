@@ -82,6 +82,58 @@ impl Survival {
     }
 }
 
+/// How many rows of a prediction or a score had a particle fail, and the
+/// smallest surviving mass among those rows. A manifest records it under
+/// `survival`, and `camdl predict` and `camdl score` warn when any row had
+/// a failure.
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(crate) struct Failures {
+    pub rows: usize,
+    /// `None` when no row had a failure.
+    pub min_surviving_mass: Option<f64>,
+}
+
+impl Failures {
+    /// Counts one row.
+    pub(crate) fn add(&mut self, s: &Survival) {
+        if s.failed() {
+            self.rows += 1;
+            let m = s.surviving_mass;
+            self.min_surviving_mass = Some(self.min_surviving_mass.map_or(m, |x| x.min(m)));
+        }
+    }
+
+    /// `rows_with_failure` and `min_surviving_mass`, as a manifest's
+    /// `survival` record holds them.
+    pub(crate) fn json_fields(&self) -> [(&'static str, serde_json::Value); 2] {
+        [
+            ("rows_with_failure", self.rows.into()),
+            ("min_surviving_mass", self.min_surviving_mass.map_or(serde_json::Value::Null, Into::into)),
+        ]
+    }
+
+    /// The counts a manifest's `survival` record holds; none when it has no
+    /// such record.
+    pub(crate) fn of_manifest(doc: &serde_json::Value) -> Result<Failures, String> {
+        let Some(s) = doc.get("survival") else { return Ok(Failures::default()) };
+        let rows = s["rows_with_failure"].as_u64().ok_or("the manifest's `survival` has no `rows_with_failure`")?;
+        Ok(Failures { rows: rows as usize, min_surviving_mass: s["min_surviving_mass"].as_f64() })
+    }
+
+    /// The clause a warning opens with: how many rows had a failure and the
+    /// smallest surviving mass. `None` when no row had one.
+    pub(crate) fn clause(&self, rows: &str) -> Option<String> {
+        let m = self.min_surviving_mass?;
+        Some(format!(
+            "{} {rows} had particles whose simulation step failed (smallest surviving mass {}). The failures are \
+             computational, a step the simulator could not evaluate, and not necessarily events of the scientific \
+             model",
+            self.rows,
+            crate::quantile::fmt_value(m)
+        ))
+    }
+}
+
 /// The two log scores of a row.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub(crate) struct LogScores {

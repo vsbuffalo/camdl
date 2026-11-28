@@ -1042,7 +1042,7 @@ fn a_one_step_log_score_is_the_joint_density_of_the_outcome_and_survival() {
     let folder = the_score(&root);
     let manifest: serde_json::Value = serde_json::from_str(&read(&folder, "score.json")).unwrap();
     let notes = manifest["notes"].to_string();
-    assert!(notes.contains("fewer than all particles"), "some particle died: {notes}");
+    assert!(notes.contains("had particles whose simulation step failed"), "some particle died: {notes}");
     let sum = |file: &str| -> f64 { tsv_rows(&read(&folder, file)).iter().map(|r| r["log_score"].parse::<f64>().unwrap()).sum() };
     let (per_row, joint) = (sum("scored_rows.tsv"), sum("joint_rows.tsv"));
     let seed = draw_zero_seed(7).to_string();
@@ -1081,7 +1081,7 @@ fn a_dead_particle_at_density_zero_is_no_state_of_a_one_step_row() {
     assert!(plain.contains("(R - 12 'count)") && plain.contains("daily_cases ~ poisson(rate = rho * projected)"), "the fixture model moved");
     std::fs::write(cwd.path().join("plain.camdl"), plain).unwrap();
     let data = ["--data", "daily_cases=daily_cases.tsv"];
-    ok(
+    let predicted = ok(
         &predict_in(cwd.path(), &root, &[
             &["predict", "plain.camdl", "--params", "point.toml"][..], &data,
             &["--condition", "filter", "--n-draws", "1", "--particles", "200", "--seed", "7", "--label", "plain"],
@@ -1089,11 +1089,13 @@ fn a_dead_particle_at_density_zero_is_no_state_of_a_one_step_row() {
         .concat()),
         "predict",
     );
-    ok(&score_in(cwd.path(), &root, &[&["@plain"][..], &data].concat()), "score");
+    let scored_err = ok(&score_in(cwd.path(), &root, &[&["@plain"][..], &data].concat()), "score");
     let folder = the_score(&root);
     let manifest: serde_json::Value = serde_json::from_str(&read(&folder, "score.json")).unwrap();
     let notes = manifest["notes"].to_string();
-    assert!(notes.contains("fewer than all particles"), "some particle died: {notes}");
+    assert!(notes.contains("had particles whose simulation step failed"), "some particle died: {notes}");
+    assert_eq!(manifest["survival"]["joint"], serde_json::json!(["log_score"]));
+    assert!(manifest["survival"]["given_survival"].as_array().unwrap().iter().any(|c| c == "crps"));
     let (prediction, _) = predictions(&root).into_iter().next().unwrap();
     let bands = tsv_rows(&read(&prediction, "predictive/daily_cases.tsv"));
     let scored = tsv_rows(&read(&folder, "scored_rows.tsv"));
@@ -1134,6 +1136,30 @@ fn a_dead_particle_at_density_zero_is_no_state_of_a_one_step_row() {
         }
     }
     assert!(!failed.is_empty(), "some row had a failure");
+    let smallest = failed.iter().copied().fold(1.0, f64::min);
+    assert_eq!(manifest["survival"]["rows_with_failure"], failed.len());
+    assert_eq!(manifest["survival"]["min_surviving_mass"].as_f64(), Some(smallest));
+    let (pred, _) = predictions(&root).into_iter().next().unwrap();
+    let pmanifest: serde_json::Value = serde_json::from_str(&read(&pred, "predictive.json")).unwrap();
+    assert_eq!(pmanifest["survival"]["rows_with_failure"], failed.len());
+    let shown = crate::quantile::fmt_value(smallest);
+    for (what, err) in [("predict", &predicted), ("score", &scored_err)] {
+        let line = err.lines().find(|l| l.contains("warning:")).unwrap_or_else(|| panic!("{what} warns:\n{err}"));
+        assert!(line.contains(&format!("{} ", failed.len())) && line.contains(&format!("smallest surviving mass {shown}")), "{what}: {line}");
+        assert!(line.contains("computational"), "{what}: {line}");
+    }
+    // A reused prediction and a reused score warn as well.
+    let again = ok(
+        &predict_in(cwd.path(), &root, &[
+            &["predict", "plain.camdl", "--params", "point.toml"][..], &data,
+            &["--condition", "filter", "--n-draws", "1", "--particles", "200", "--seed", "7", "--label", "plain"],
+        ]
+        .concat()),
+        "predict again",
+    );
+    assert!(again.contains("reused") && again.contains("warning:"), "{again}");
+    let again = ok(&score_in(cwd.path(), &root, &[&["@plain"][..], &data].concat()), "score again");
+    assert!(again.contains("reused") && again.contains("warning:"), "{again}");
     let summary = tsv_rows(&read(&folder, "summary_rows.tsv"));
     assert_eq!(summary.len(), 1);
     assert_eq!(summary[0]["n_rows_with_failure"], failed.len().to_string());

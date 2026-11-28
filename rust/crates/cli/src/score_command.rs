@@ -199,6 +199,7 @@ pub(crate) fn score_prediction(
     let run = match crate::camdl_store::begin::<Score>(store, &identity, &(), info, request.reuse(), files).map_err(|e| e.to_string())? {
         store::Begin::Reused(stored) => {
             out.say(format_args!("score: reused the stored score {}", stored.folder().display()));
+            survival_warning(out, &stored_failures(&stored)?);
             return Ok(stored);
         }
         store::Begin::Busy(owner) => return Err(store::Error::InProgress(owner).to_string()),
@@ -229,6 +230,7 @@ pub(crate) fn score_prediction(
     }
     let stored = run.finish().map_err(|e| e.to_string())?;
     out.say(format_args!("score: {} row(s) scored, stored at {}", rendered.n_rows, stored.folder().display()));
+    survival_warning(out, &stored_failures(&stored)?);
     for note in &recomputed.scored.notes {
         out.say(format_args!("score: {note}"));
     }
@@ -1228,7 +1230,11 @@ fn manifest(
         "particles": particles,
         "seed": s["seed"],
         "rules": {
-            "log_score": "logsumexp over every sample of the observation log density of the outcome, minus log(samples)",
+            "log_score": "the log of the predictive mixture's density of the outcome, each live particle of draw m at \
+                          weight w_m/N_m and a failed particle at 0: the density of the outcome and of no \
+                          computational failure together",
+            "log_score_given_survival": "log_score - ln(surviving_mass): the log density of the outcome given that \
+                                         the computation survived",
             "crps": "fair sample estimator (Ferro 2014)",
             "wis_levels": score::interval::HUB_LEVELS,
             "intervals": [rules.intervals.0, rules.intervals.1],
@@ -1237,6 +1243,7 @@ fn manifest(
         },
         "covariates": labels.covariates,
         "labels": labels_out,
+        "survival": survival_record(scored),
         "scored": digests.iter().map(|((stream, mode), (n, text))| serde_json::json!({
             "stream": stream, "mode": mode, "rows": n, "digest": crate::hashing::sha256_hex(text.as_bytes()),
         })).collect::<Vec<_>>(),
@@ -1248,6 +1255,51 @@ fn manifest(
     });
     crate::fit::predict::stamp_engine(&mut doc);
     serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())
+}
+
+/// `score.json`'s `survival` record: which summaries are the joint score
+/// and which are conditional on the survival of the particles, and how many
+/// scored rows had a failure.
+fn survival_record(scored: &Scored) -> serde_json::Value {
+    let mut failures = crate::fit::mixture::Failures::default();
+    for c in scored.cells.iter().filter(|c| !c.log_liks.is_empty()) {
+        failures.add(&c.mixture.survival());
+    }
+    let mut doc = serde_json::json!({
+        "joint": ["log_score"],
+        "given_survival": [
+            "mean", "q05", "q25", "q50", "q75", "q95", "crps", "wis", "wis_dispersion", "wis_over", "wis_under", "pit",
+            "in_50", "in_90", "log_score_given_survival",
+        ],
+        "about": "log_score is the density of the outcome and of no computational failure together, the quantity \
+                  the filter's likelihood estimates and the one summaries and camdl compare use; every other \
+                  summary of a row is of its predictive distribution given that the computation survived. On a \
+                  row with surviving_mass 1 the two coincide. A failure is computational and not necessarily an \
+                  event of the scientific model",
+    });
+    for (k, v) in failures.json_fields() {
+        doc[k] = v;
+    }
+    doc
+}
+
+/// The warning `camdl score` prints when some scored row had a particle
+/// fail.
+fn survival_warning(out: &crate::out::Out, failures: &crate::fit::mixture::Failures) {
+    if let Some(clause) = failures.clause("scored row(s)") {
+        out.say(format_args!(
+            "{} score: {clause}. Their log_score is the density of the outcome and of no failure together; their \
+             mean, quantiles, CRPS, WIS, PIT, coverage and log_score_given_survival are conditional on survival.",
+            crate::out::paint::warning_tag()
+        ));
+    }
+}
+
+/// The failures `stored`'s `score.json` records.
+fn stored_failures(stored: &store::Stored<crate::fit_store::Score>) -> Result<crate::fit::mixture::Failures, String> {
+    let bytes = crate::camdl_store::read_stored(stored, &ScoreFile::Score.stored())?;
+    let doc: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| format!("score.json: {e}"))?;
+    crate::fit::mixture::Failures::of_manifest(&doc).map_err(|e| format!("score.json: {e}"))
 }
 
 #[cfg(test)]

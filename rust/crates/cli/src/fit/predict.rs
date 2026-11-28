@@ -1844,6 +1844,7 @@ pub(crate) fn predict(
             source.record_source(&store, &info).unwrap_or_else(|e| out.fail(format!("error: {e}")));
             let invocation = info.finish(&store).unwrap_or_else(|e| out.fail(format!("error: {e}")));
             out.say(format_args!("predict: reused the stored prediction {}", stored.folder().display()));
+            survival_warning(&out, &stored);
             export(&out, &stored, output);
             // A stored prediction is as complete as when it was computed: the
             // failures its report records fail this command as they failed
@@ -1875,6 +1876,7 @@ pub(crate) fn predict(
             outcome.stored.source.record_source(&store, &info).unwrap_or_else(|e| out.fail(format!("error: {e}")));
             let invocation = info.finish(&store).unwrap_or_else(|e| out.fail(format!("error: {e}")));
             let folder = stored.folder().to_path_buf();
+            survival_warning(&out, &stored);
             export(&out, &stored, output);
             // What it wrote is the command's account of itself, not data:
             // stderr, like every other command's `wrote` lines.
@@ -1977,6 +1979,55 @@ fn stored_report(
         .find(|f| !f.contains('/') && f.starts_with("report") && f.ends_with(".json"))
         .ok_or_else(|| format!("the stored prediction {} holds no report", stored.folder().display()))?;
     crate::fit::failures::read_report(&crate::camdl_store::read_stored(stored, name)?)
+}
+
+/// `predictive.json`'s `survival` record: which columns are conditional on
+/// the survival of the particles, and how many band rows had a failure.
+/// The rows counted are the one-step pooled bands of every stream; a
+/// free-forward row has no failure, since a failure refuses the tail.
+fn predictive_survival(one_step_streams: &[StreamBands]) -> serde_json::Value {
+    let mut failures = crate::fit::mixture::Failures::default();
+    for row in one_step_streams.iter().flat_map(|s| &s.rows) {
+        failures.add(&row.survival);
+    }
+    let mut doc = serde_json::json!({
+        "given_survival": QUANTILE_LEVELS.iter().map(|(_, l)| *l).collect::<Vec<_>>(),
+        "about": "each band is the predictive distribution of its row given that the computation survived: the \
+                  live particles, at weights summing to one. surviving_mass is the share of the row's predictive \
+                  mass whose simulation did not fail, 1 when none failed; a failure is computational and not \
+                  necessarily an event of the scientific model",
+    });
+    for (k, v) in failures.json_fields() {
+        doc[k] = v;
+    }
+    doc
+}
+
+/// The warning `camdl predict` prints when some band row of `stored` had a
+/// particle fail, read off its predictive manifest's `survival` record.
+fn survival_warning(out: &crate::out::Out, stored: &store::Stored<crate::fit_store::Prediction>) {
+    use crate::result_files::fit::{PredictionFile, PredictionPart};
+    let mut failures = crate::fit::mixture::Failures::default();
+    for name in stored.result_files() {
+        if !matches!(PredictionFile::parse(name), Some(PredictionFile::Manifest { part: PredictionPart::Predictive, .. })) {
+            continue;
+        }
+        let read = crate::camdl_store::read_stored(stored, name).and_then(|bytes| {
+            let doc: serde_json::Value = serde_json::from_slice(&bytes).map_err(|e| e.to_string())?;
+            crate::fit::mixture::Failures::of_manifest(&doc)
+        });
+        match read {
+            Ok(f) => failures = f,
+            Err(e) => out.fail(format!("error: {name}: {e}")),
+        }
+    }
+    if let Some(clause) = failures.clause("one-step row(s)") {
+        out.say(format_args!(
+            "{} predict: {clause}. Their bands are conditional on the particles that survived; each row's \
+             surviving_mass says how much of its predictive mass that is.",
+            crate::out::paint::warning_tag()
+        ));
+    }
 }
 
 /// `-o DIR`: a copy of each of the stored prediction's result files at
@@ -4475,6 +4526,11 @@ fn run_predict(
                 "read": false, "sources": &training_rows.holdout_sources,
             })),
             "streams": predictive_manifest_entries,
+            // Which summaries are conditional on the survival of the
+            // particles, and how many band rows had a failure: a one-step
+            // row's pooled band, over every stream. A free-forward row has
+            // none, since a failure refuses the tail.
+            "survival": predictive_survival(one_step_streams),
             // D76: which declared streams (leaves) this artifact holds and
             // which it left out and why, so a reader need not infer
             // completeness from the exit status.
@@ -6082,8 +6138,9 @@ fn one_step_scored(
         }
         if fewer_rows > 0 {
             scored.notes.push(format!(
-                "{fewer_rows} one_step row(s) of '{name}' take their CRPS, WIS, PIT and coverage from the samples of \
-                 fewer than all particles: a particle the filter killed has none"
+                "{fewer_rows} one_step row(s) of '{name}' had particles whose simulation step failed: their \
+                 log_score is the density of the outcome and of no failure together, and their other rules are \
+                 conditional on survival"
             ));
         }
     }
