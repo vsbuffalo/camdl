@@ -53,6 +53,88 @@ and specification disagree and the comment was left alone).
    produce. Fix: delete the variant, or find the Gillespie condition it was
    meant for and raise it.
 
+Entries 7 to 22 were found by a subagent reading the named file. "Read" means
+the session lead also read the code that shows it; the rest were verified by the
+subagent only. None has been run.
+
+`compiled_model.rs`:
+
+7. **Mismatch (read): the construction-time evaluator turns undefined arithmetic
+   into 0.** `eval_table_expr` evaluates forcing knots, breakpoints and periods
+   when a model is built. Its doc says its operators "MUST match the semantics
+   in `eval_expr`". They do not: `eval_expr` returns
+   `SimError::NumericalCollapse` for a division or modulus by zero, a non-finite
+   power, a `sqrt` of a negative and a `log` of a non-positive value, and
+   `eval_table_expr` returns 0 for each. A knot time written as `1/0` is
+   therefore 0 with no error. The doc also still describes table values, which
+   are resolved elsewhere. The comment was left as it is, because the code may
+   be the side that is wrong. Fix: return the same typed errors, then rename the
+   function for what it evaluates.
+
+8. **Message (read): "only Const and Param are valid".** The fallback error of
+   `eval_table_expr` lists two accepted node kinds; the function accepts seven.
+
+9. **Message: a bad inline table value is reported as a forcing coefficient.**
+   `resolve_coeff` resolves forcing coefficients, lags and inline table values,
+   and its error says "forcing coefficient" for all three.
+
+10. **Message: issue numbers in error text**, at five sites in this file
+    (gh#122, gh#121, gh#272, gh#938, gh#275), and one error that cites language
+    spec §13.7 where the rule is §13.2.
+
+11. **Mismatch, undecided: the refusal of a state-dependent overdispersion.**
+    The comment and error say a PGAS site would evaluate σ² "against a zero
+    scratch". The two PGAS density functions the subagent read evaluate σ² at
+    the counts before the step. The refusal may be stricter than needed.
+    Deciding needs all three σ² evaluation sites read; the comment was left
+    alone.
+
+12. **Duplicated logic: the recurring fire-time loop exists twice**, in
+    `compiled_model.rs` and `intervention.rs`, with nothing keeping them equal.
+
+13. **Illegal state: a parametric schedule may reference `t` and `dt`.**
+    `intervention_fire_times` evaluates a schedule expression with `t = 0` and
+    `dt = 0`. Construction refuses state references in it and admits `Time` and
+    `Dt`, which no compiler output contains. Fix: refuse them at construction.
+
+14. **Wildcard arm in a dependency walk.** `collect_int_comp_deps` ends in
+    `_ => {}`, so a new expression variant that reads a compartment is left out
+    of Gillespie's sparse-update set and the propensity is not recomputed. Its
+    sibling walks match every variant. `expr_is_time_dependent_memo` ends in
+    `_ => false`. Fix: match every variant in both.
+
+15. **One fact stored twice (suspected):** `int_comp_indices` and
+    `int_local_to_global` hold the same values, as do the two real-compartment
+    vectors.
+
+`inference/multi_stream_obs.rs`:
+
+16. **Illegal state (read): an unreachable `Interval` arm in `bind`.** The reset
+    schedule matches on `periods()`, and in the `None` case matches the stream's
+    temporal kind with an `Interval` arm commented "an interval stream with no
+    declared periods". `periods()` is `None` only for instant streams. Fix: the
+    reset schedule becomes a method on `StreamTimes`.
+
+17. **Message: `gh#681` in three refusal messages**, which tests assert by that
+    substring.
+
+18. **Unused outside tests:** `StreamProjection::resets_after_observation`,
+    `BoundObs::stream_times`, and the `pub #[doc(hidden)]`
+    `log_likelihood_from_flows`.
+
+19. **A field that is a local:** `Stream.reset_at_union` is read only in `new`,
+    to clone it into each slot.
+
+20. **Name:** `n_interval_streams()` returns the number of accumulator bins, and
+    a flow-ratio stream owns two.
+
+21. **Bare tolerance:** `debug_assert!((rec.t - t).abs() < 1e-9)` in
+    `ode_loglik_and_grad`.
+
+22. **Stale scratch entries (suspected):** `with_scratch_int_from_counts` copies
+    the first `counts.len()` entries of a thread-local buffer, so entries past
+    that keep values from an earlier, longer call.
+
 ## Architectural findings in `SimError`
 
 These are larger than a fix-it entry. Each is a place where a comment in
