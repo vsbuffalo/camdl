@@ -42,7 +42,6 @@ pub(crate) enum BoundaryTime {
 
 impl BoundaryTime {
     /// The time, in model time units.
-    #[cfg_attr(not(test), allow(dead_code))]
     pub(crate) fn time(&self) -> f64 {
         match self {
             BoundaryTime::RunStart(t) | BoundaryTime::RowEnd(t) => *t,

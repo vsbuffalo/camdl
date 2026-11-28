@@ -33,6 +33,7 @@ use crate::fit::method_result::PosteriorDiagnostics;
 use score::convergence::MaxRhat;
 use crate::run_meta::{FitAlgorithm, ObsSchema};
 
+use crate::fit::observation_boundaries::ObservationBoundaries;
 use crate::fit::predicted_from::{PredictedFrom, WeightsAt};
 use crate::fit::prediction_request::Conditioning;
 
@@ -5868,8 +5869,10 @@ fn one_step_scored(
 ///
 /// At each stop the filter records the predictive draws of every row ending
 /// there before it assimilates any of them, so the rows of several streams
-/// ending at one stop share one record. The origin is
-/// [`one_step_origin`]. The conditioning rows are, per stream, the rows
+/// ending at one stop share one record. The origin is the latest observation
+/// boundary before the stop, or the start of the run
+/// ([`ObservationBoundaries::latest_before`] over every row of `streams`).
+/// The conditioning rows are, per stream, the rows
 /// ending before the stop, `NA` rows included: every row ending at an earlier
 /// stop has been through the filter, and a row with value `NA` was a stop at
 /// which nothing was assimilated. The conditioning end is the end of the
@@ -5884,7 +5887,7 @@ fn one_step_predicted_from(
 ) -> Result<Vec<PredictedFrom>, String> {
     use crate::fit::runner::TIME_TIE_EPS;
     use crate::fit::training_partition::{row_digest, RowDigest, RowPrefix};
-    let row_ends: Vec<f64> = streams.iter().flat_map(|(_, rows)| rows.iter().map(|r| r.measures.end())).collect();
+    let boundaries = ObservationBoundaries::new(t_start, streams.iter().flat_map(|(_, rows)| rows.iter()));
     // Per stream, the digest of each prefix length met, so a weekly stream's
     // prefix is hashed once across the daily stops that share it.
     let mut digests: Vec<BTreeMap<usize, RowDigest>> = vec![BTreeMap::new(); streams.len()];
@@ -5908,21 +5911,9 @@ fn one_step_predicted_from(
                     conditioning_end = Some(conditioning_end.map_or(r.measures.end(), |e| e.max(r.measures.end())));
                 }
             }
-            Ok(PredictedFrom::new(one_step_origin(&row_ends, t, t_start), conditioning, conditioning_end, weights))
+            Ok(PredictedFrom::new(boundaries.latest_before(t).time(), conditioning, conditioning_end, weights))
         })
         .collect()
-}
-
-/// The origin of a one-step prediction at stop `t`: the latest observation
-/// boundary before `t`, an observation boundary being the end of some row of
-/// some stream the filter binds (`row_ends`, an `NA` row's included), or
-/// `t_start`, the start of the run, when no row ends before `t`. "Before"
-/// is by more than [`crate::fit::runner::TIME_TIE_EPS`], the tolerance the
-/// joint rows group by. A stop at which a declared period only starts, where
-/// no row ends, is not an observation boundary: making it an origin would
-/// make one stream's leads depend on another stream's period starts.
-fn one_step_origin(row_ends: &[f64], t: f64, t_start: f64) -> f64 {
-    row_ends.iter().copied().filter(|&e| e < t - crate::fit::runner::TIME_TIE_EPS).fold(t_start, f64::max)
 }
 
 /// What one draw's one-step record contributes at stop `ti` to the row of
@@ -6189,7 +6180,8 @@ mod tests {
         let alone = one_step_predicted_from(&[("weekly", &weekly)], &[3.0, 10.0], 0.0, WeightsAt::Point).unwrap();
         assert_eq!(alone[1].origin(), 0.0);
         assert_eq!(alone[1].weights(), WeightsAt::Point);
-        assert_eq!(super::one_step_origin(&[4.0, 5.0], 5.0 + 1e-12, 0.0), 4.0, "a row ending within the tie tolerance ends at the stop");
+        let tied = one_step_predicted_from(&[("daily", &daily)], &[5.0 + 1e-12], 0.0, WeightsAt::Point).unwrap();
+        assert_eq!(tied[0].origin(), 4.0, "a row ending within the tie tolerance ends at the stop");
     }
 
     /// A particle the filter killed is no state of the draw's predictive
