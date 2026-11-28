@@ -22,6 +22,12 @@
 //!   ending at o included, since they are assimilated before the targets are
 //!   predicted. It reads no row after o, so those rows are in neither part.
 //!
+//! A request that predicts the data's rows (free-forward, one-step) reads only
+//! the streams it predicts, `--stream`'s selection when one is given: the
+//! one-step filter binds those streams alone, so its stops are their row ends
+//! and it assimilates no row of another stream. A forecast filters every
+//! bound stream.
+//!
 //! A prediction's conditioning rows are the union over its requests: a row
 //! assimilated before any one of its predictions changes that prediction.
 //! Every stream's conditioning rows begin with all its training rows, whatever
@@ -47,7 +53,7 @@
 //! The stops at which rows end are the bound rows' [`ObservationBoundaries`],
 //! grouped as the filter groups them.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use sim::inference::ObsCell;
 
@@ -361,10 +367,15 @@ fn refuse_at_or_before_extent(partition: &TrainingPartition, bound: &RowsByStrea
 }
 
 /// Refuse a row of `bound` that one of `readings` reads and that ends after
-/// `run_end`. A request that predicts the data's rows reads every row; a
-/// forecast reads the rows through its origin.
-fn refuse_after_run(bound: &RowsByStream, readings: &[Reading], run_end: f64) -> Result<(), String> {
-    let reads_every_row = readings.iter().any(|r| r.predicts_rows());
+/// `run_end`. A request that predicts the data's rows reads every row of the
+/// streams in `predicted`; a forecast reads the rows through its origin.
+fn refuse_after_run(
+    bound: &RowsByStream,
+    readings: &[Reading],
+    predicted: &BTreeSet<String>,
+    run_end: f64,
+) -> Result<(), String> {
+    let predicts_rows = readings.iter().any(|r| r.predicts_rows());
     let latest_origin = readings
         .iter()
         .filter_map(|r| match r {
@@ -373,6 +384,7 @@ fn refuse_after_run(bound: &RowsByStream, readings: &[Reading], run_end: f64) ->
         })
         .reduce(f64::max);
     for (stream, rows) in bound {
+        let reads_every_row = predicts_rows && predicted.contains(stream);
         for (i, r) in rows.iter().enumerate() {
             let end = r.measures.end();
             let read = reads_every_row || latest_origin.is_some_and(|o| ends_at_or_before(end, o));
@@ -496,8 +508,10 @@ impl store::Content for TargetRowRecord {
 /// `bound`, every row bound to the prediction per stream, divided into the
 /// conditioning rows and target rows of `predict`'s requests. Every stream of
 /// `partition` must be bound, and only those; `training` holds each stream's
-/// training rows as read again ([`ConditioningRows::new`]). `run_start` and
-/// `run_end` are `simulate { from }` and `simulate { to }`.
+/// training rows as read again ([`ConditioningRows::new`]). `predicted` is
+/// the streams the requests that predict data rows read: every bound stream,
+/// or `--stream`'s selection. `run_start` and `run_end` are `simulate { from
+/// }` and `simulate { to }`.
 ///
 /// Refused, in this order: a stream whose rows do not begin with its training
 /// rows; a row after the training rows, of any stream, that ends at or before
@@ -508,6 +522,7 @@ pub(crate) fn split(
     partition: &TrainingPartition,
     training: &RowsByStream,
     bound: RowsByStream,
+    predicted: &BTreeSet<String>,
     run_start: f64,
     run_end: f64,
 ) -> Result<SplitRows, String> {
@@ -516,7 +531,7 @@ pub(crate) fn split(
         .iter()
         .map(|r| Reading::of(r, partition.extent()))
         .collect::<Result<Vec<_>, String>>()?;
-    split_readings(&readings, partition, training, bound, run_start, run_end)
+    split_readings(&readings, partition, training, bound, predicted, run_start, run_end)
 }
 
 /// [`split`] for the readings of a prediction's requests.
@@ -525,6 +540,7 @@ fn split_readings(
     partition: &TrainingPartition,
     training: &RowsByStream,
     bound: RowsByStream,
+    predicted: &BTreeSet<String>,
     run_start: f64,
     run_end: f64,
 ) -> Result<SplitRows, String> {
@@ -533,20 +549,26 @@ fn split_readings(
         check_training_prefix(partition, training, stream, rows)?;
     }
     refuse_at_or_before_extent(partition, &bound)?;
-    refuse_after_run(&bound, readings, run_end)?;
-    let boundaries = ObservationBoundaries::new(run_start, bound.values().flatten());
+    refuse_after_run(&bound, readings, predicted, run_end)?;
+    // The one-step filter's stops: the row ends of the streams it binds.
+    let boundaries = ObservationBoundaries::new(
+        run_start,
+        bound.iter().filter(|(s, _)| predicted.contains(*s)).flat_map(|(_, rows)| rows),
+    );
     let predicts_rows = readings.iter().any(|r| r.predicts_rows());
     let mut conditioning = RowsByStream::new();
     let mut targets = BTreeMap::new();
     for (stream, mut rows) in bound {
+        let read_as_data = predicted.contains(&stream);
         let mut n = partition.rows(&stream);
-        for reading in readings {
+        for reading in readings.iter().filter(|r| read_as_data || !r.predicts_rows()) {
             n = n.max(reading.assimilated(&stream, &rows, &boundaries)?);
         }
         // A forecast alone predicts no row, so its rows after the origin are
-        // read by no request.
+        // read by no request; nor are the rows of a stream no data-row
+        // request predicts.
         let rest = rows.split_off(n);
-        if predicts_rows && !rest.is_empty() {
+        if predicts_rows && read_as_data && !rest.is_empty() {
             targets.insert(stream.clone(), rest);
         }
         conditioning.insert(stream, rows);
@@ -653,6 +675,11 @@ mod tests {
     }
 
     const RUN_START: f64 = 0.0;
+
+    /// Every stream of `training`: no `--stream` selection.
+    fn every(training: &RowsByStream) -> BTreeSet<String> {
+        training.keys().cloned().collect()
+    }
     const RUN_END: f64 = 140.0;
 
     fn positions(rows: &[ObservedRow]) -> Vec<usize> {
@@ -667,7 +694,7 @@ mod tests {
         let training = by_stream(&[("cases", weeks(1, 6))]);
         let partition = partition_of(&training);
         let one_step = ResolvedPredict::new(vec![PredictionRequest::one_step()]).unwrap();
-        let s = split(&one_step, &partition, &training, by_stream(&[("cases", weeks(1, 10))]), RUN_START, RUN_END).unwrap();
+        let s = split(&one_step, &partition, &training, by_stream(&[("cases", weeks(1, 10))]), &every(&training), RUN_START, RUN_END).unwrap();
         assert_eq!(positions(s.conditioning.rows("cases")), (0..9).collect::<Vec<_>>());
         assert_eq!(positions(s.conditioning.after_training("cases")), vec![6, 7, 8], "weeks 7, 8 and 9");
         assert_eq!(positions(s.targets.rows("cases")), vec![9], "week 10");
@@ -680,7 +707,7 @@ mod tests {
         let training = by_stream(&[("cases", weeks(1, 6))]);
         let partition = partition_of(&training);
         let both = ResolvedPredict::default_filtered();
-        let s = split(&both, &partition, &training, by_stream(&[("cases", weeks(1, 10))]), RUN_START, RUN_END).unwrap();
+        let s = split(&both, &partition, &training, by_stream(&[("cases", weeks(1, 10))]), &every(&training), RUN_START, RUN_END).unwrap();
         assert_eq!(positions(s.conditioning.after_training("cases")), vec![6, 7, 8]);
         assert_eq!(positions(s.targets.rows("cases")), vec![9]);
     }
@@ -691,7 +718,7 @@ mod tests {
     fn free_forward_conditions_on_no_supplied_row() {
         let training = by_stream(&[("cases", weeks(1, 6))]);
         let partition = partition_of(&training);
-        let s = split(&ResolvedPredict::free_forward(), &partition, &training, by_stream(&[("cases", weeks(1, 10))]), RUN_START, RUN_END)
+        let s = split(&ResolvedPredict::free_forward(), &partition, &training, by_stream(&[("cases", weeks(1, 10))]), &every(&training), RUN_START, RUN_END)
             .unwrap();
         assert_eq!(positions(s.conditioning.rows("cases")), (0..6).collect::<Vec<_>>());
         assert_eq!(positions(s.targets.rows("cases")), vec![6, 7, 8, 9]);
@@ -708,6 +735,7 @@ mod tests {
             &partition,
             &training,
             by_stream(&[("cases", weeks(1, 10))]),
+            &every(&training),
             RUN_START,
             RUN_END,
         )
@@ -718,7 +746,7 @@ mod tests {
         // not refuse it.
         let mut late = weeks(1, 10);
         late.push(week(10, 30, Some(1.0)));
-        assert!(split_readings(&[Reading::Forecast { origin: 56.0 }], &partition, &training, by_stream(&[("cases", late)]), RUN_START, RUN_END)
+        assert!(split_readings(&[Reading::Forecast { origin: 56.0 }], &partition, &training, by_stream(&[("cases", late)]), &every(&training), RUN_START, RUN_END)
             .is_ok());
     }
 
@@ -729,7 +757,7 @@ mod tests {
         let training = by_stream(&[("cases", weeks(1, 6))]);
         let partition = partition_of(&training);
         let forecast = ResolvedPredict::new(vec![PredictionRequest::forecast(28.0)]).unwrap();
-        let s = split(&forecast, &partition, &training, by_stream(&[("cases", weeks(1, 10))]), RUN_START, RUN_END).unwrap();
+        let s = split(&forecast, &partition, &training, by_stream(&[("cases", weeks(1, 10))]), &every(&training), RUN_START, RUN_END).unwrap();
         assert_eq!(positions(s.conditioning.rows("cases")), (0..6).collect::<Vec<_>>());
         assert!(s.targets.rows("cases").is_empty());
     }
@@ -742,19 +770,19 @@ mod tests {
         let training = by_stream(&[("cases", weeks(1, 6)), ("hosp", weeks(1, 4))]);
         let partition = partition_of(&training);
         let bound = by_stream(&[("cases", weeks(1, 8)), ("hosp", weeks(1, 6))]);
-        let err = split(&ResolvedPredict::default_filtered(), &partition, &training, bound, RUN_START, RUN_END).unwrap_err();
+        let err = split(&ResolvedPredict::default_filtered(), &partition, &training, bound, &every(&training), RUN_START, RUN_END).unwrap_err();
         assert!(err.contains("row 5 of 'hosp' (time 35) ends at t = 35"), "{err}");
         assert!(err.contains("training extent, t = 42"), "{err}");
         assert!(err.contains("'cases'"), "names the stream whose training reaches it: {err}");
         // Every request refuses it, a forecast included.
         let forecast = ResolvedPredict::new(vec![PredictionRequest::forecast(28.0)]).unwrap();
         let bound = by_stream(&[("cases", weeks(1, 8)), ("hosp", weeks(1, 6))]);
-        assert!(split(&forecast, &partition, &training, bound, RUN_START, RUN_END).is_err());
+        assert!(split(&forecast, &partition, &training, bound, &every(&training), RUN_START, RUN_END).is_err());
         // A row ending a tie's width after the extent is still at it.
         let mut tied = weeks(1, 4);
         tied.push(row(4, 35.0, 42.0 + 1e-10, Some(5.0)));
         let bound = by_stream(&[("cases", weeks(1, 8)), ("hosp", tied)]);
-        let err = split(&ResolvedPredict::default_filtered(), &partition, &training, bound, RUN_START, RUN_END).unwrap_err();
+        let err = split(&ResolvedPredict::default_filtered(), &partition, &training, bound, &every(&training), RUN_START, RUN_END).unwrap_err();
         assert!(err.contains("row 5 of 'hosp'"), "{err}");
         // ConditioningRows::new refuses it by itself.
         let err = ConditioningRows::new(&partition, &training, by_stream(&[("cases", weeks(1, 8)), ("hosp", weeks(1, 5))]))
@@ -772,27 +800,27 @@ mod tests {
 
         let mut edited = weeks(1, 10);
         edited[2].cell = Some(ObsCell::Scalar(30.0));
-        let err = split(&one_step, &partition, &training, by_stream(&[("cases", edited)]), RUN_START, RUN_END).unwrap_err();
+        let err = split(&one_step, &partition, &training, by_stream(&[("cases", edited)]), &every(&training), RUN_START, RUN_END).unwrap_err();
         assert!(err.contains("row 3 of 'cases' (time 21)"), "{err}");
         assert!(err.contains("value 30") && err.contains("value 3"), "{err}");
 
         let mut aux = weeks(1, 10);
         aux[1].aux = vec![("tested".into(), 40.0)];
-        let err = split(&one_step, &partition, &training, by_stream(&[("cases", aux)]), RUN_START, RUN_END).unwrap_err();
+        let err = split(&one_step, &partition, &training, by_stream(&[("cases", aux)]), &every(&training), RUN_START, RUN_END).unwrap_err();
         assert!(err.contains("row 2 of 'cases'") && err.contains("tested"), "{err}");
 
         let mut na = weeks(1, 10);
         na[0].cell = None;
-        let err = split(&one_step, &partition, &training, by_stream(&[("cases", na)]), RUN_START, RUN_END).unwrap_err();
+        let err = split(&one_step, &partition, &training, by_stream(&[("cases", na)]), &every(&training), RUN_START, RUN_END).unwrap_err();
         assert!(err.contains("row 1 of 'cases'") && err.contains("NA"), "{err}");
 
-        let err = split(&one_step, &partition, &training, by_stream(&[("cases", weeks(1, 4))]), RUN_START, RUN_END).unwrap_err();
+        let err = split(&one_step, &partition, &training, by_stream(&[("cases", weeks(1, 4))]), &every(&training), RUN_START, RUN_END).unwrap_err();
         assert!(err.contains("row 5 of 'cases' (time 35) is missing"), "{err}");
 
-        let err = split(&one_step, &partition, &training, by_stream(&[("cases", weeks(2, 10))]), RUN_START, RUN_END).unwrap_err();
+        let err = split(&one_step, &partition, &training, by_stream(&[("cases", weeks(2, 10))]), &every(&training), RUN_START, RUN_END).unwrap_err();
         assert!(err.contains("row 1 of 'cases'"), "{err}");
 
-        let err = split(&one_step, &partition, &training, by_stream(&[("deaths", weeks(1, 10))]), RUN_START, RUN_END).unwrap_err();
+        let err = split(&one_step, &partition, &training, by_stream(&[("deaths", weeks(1, 10))]), &every(&training), RUN_START, RUN_END).unwrap_err();
         assert!(err.contains("'deaths'"), "{err}");
     }
 
@@ -816,7 +844,7 @@ mod tests {
         weekly[6] = row(6, 42.0, 49.0 + 3e-10, Some(7.0));
         let bound = by_stream(&[("daily", daily(1, 49, 49.0 - 3e-10)), ("weekly", weekly)]);
         let one_step = ResolvedPredict::new(vec![PredictionRequest::one_step()]).unwrap();
-        let s = split(&one_step, &partition, &training, bound, RUN_START, RUN_END).unwrap();
+        let s = split(&one_step, &partition, &training, bound, &every(&training), RUN_START, RUN_END).unwrap();
         assert_eq!(positions(s.targets.rows("daily")), vec![48], "the daily row ending at day 49");
         assert_eq!(positions(s.targets.rows("weekly")), vec![6], "the weekly row ending at day 49");
         assert_eq!(s.conditioning.rows("daily").len(), 48);
@@ -840,10 +868,33 @@ mod tests {
         let partition = partition_of(&training);
         let bound = by_stream(&[("a", ending(70.0 - 1.5e-9)), ("b", ending(70.0 - 0.7e-9)), ("c", ending(70.0))]);
         let one_step = ResolvedPredict::new(vec![PredictionRequest::one_step()]).unwrap();
-        let s = split(&one_step, &partition, &training, bound, RUN_START, RUN_END).unwrap();
+        let s = split(&one_step, &partition, &training, bound, &every(&training), RUN_START, RUN_END).unwrap();
         assert!(s.targets.rows("a").is_empty() && s.targets.rows("b").is_empty(), "a and b end at the earlier stop");
         assert_eq!(positions(s.targets.rows("c")), vec![9], "c ends at the last stop");
         assert_eq!(s.conditioning.rows("b").len(), 10);
+    }
+
+    /// Under `--stream cases` the one-step filter binds cases alone: its last
+    /// stop is cases' last row end, and hosp's supplied rows are neither
+    /// assimilated nor predicted, though a row of hosp ending after the run
+    /// would be refused had hosp been predicted.
+    #[test]
+    fn a_stream_the_data_row_requests_do_not_predict_contributes_no_row() {
+        let training = by_stream(&[("cases", weeks(1, 6)), ("hosp", weeks(1, 6))]);
+        let partition = partition_of(&training);
+        let bound = || by_stream(&[("cases", weeks(1, 9)), ("hosp", weeks(1, 21))]);
+        let cases = BTreeSet::from(["cases".to_string()]);
+        let one_step = ResolvedPredict::new(vec![PredictionRequest::one_step()]).unwrap();
+        let s = split(&one_step, &partition, &training, bound(), &cases, RUN_START, RUN_END).unwrap();
+        assert_eq!(positions(s.targets.rows("cases")), vec![8], "cases week 9 ends at the last stop of cases");
+        assert_eq!(positions(s.conditioning.after_training("cases")), vec![6, 7]);
+        assert!(s.conditioning.after_training("hosp").is_empty() && s.targets.rows("hosp").is_empty());
+        assert!(split(&one_step, &partition, &training, bound(), &every(&training), RUN_START, RUN_END).is_err(),
+            "hosp week 21 ends after the run, and is read when hosp is predicted");
+        // A forecast filters every bound stream.
+        let forecast = split_readings(&[Reading::Forecast { origin: 56.0 }], &partition, &training,
+            by_stream(&[("cases", weeks(1, 9)), ("hosp", weeks(1, 9))]), &cases, RUN_START, RUN_END).unwrap();
+        assert_eq!(positions(forecast.conditioning.after_training("hosp")), vec![6, 7]);
     }
 
     /// Two streams whose last rows end at different times: only the rows
@@ -854,7 +905,7 @@ mod tests {
         let partition = partition_of(&training);
         let bound = by_stream(&[("cases", weeks(1, 10)), ("hosp", weeks(1, 9))]);
         let one_step = ResolvedPredict::new(vec![PredictionRequest::one_step()]).unwrap();
-        let s = split(&one_step, &partition, &training, bound, RUN_START, RUN_END).unwrap();
+        let s = split(&one_step, &partition, &training, bound, &every(&training), RUN_START, RUN_END).unwrap();
         assert_eq!(positions(s.targets.rows("cases")), vec![9], "cases week 10");
         assert!(s.targets.rows("hosp").is_empty(), "hosp week 9 ends before week 10");
         assert_eq!(positions(s.conditioning.after_training("hosp")), vec![6, 7, 8]);
@@ -871,7 +922,7 @@ mod tests {
         let mut rows = weeks(1, 11);
         rows[7].cell = None; // week 8, interior
         rows[10].cell = None; // week 11, trailing
-        let s = split(&one_step, &partition, &training, by_stream(&[("cases", rows)]), RUN_START, RUN_END).unwrap();
+        let s = split(&one_step, &partition, &training, by_stream(&[("cases", rows)]), &every(&training), RUN_START, RUN_END).unwrap();
         assert_eq!(positions(s.conditioning.after_training("cases")), vec![6, 7, 8, 9], "weeks 7 to 10");
         assert!(s.conditioning.rows("cases")[7].cell.is_none(), "week 8 conditions with no value");
         assert_eq!(positions(s.targets.rows("cases")), vec![10], "week 11, NA, is predicted");
@@ -882,10 +933,10 @@ mod tests {
     fn a_row_ending_after_the_run_is_refused() {
         let training = by_stream(&[("cases", weeks(1, 6))]);
         let partition = partition_of(&training);
-        let err = split(&ResolvedPredict::default_filtered(), &partition, &training, by_stream(&[("cases", weeks(1, 21))]), RUN_START, RUN_END)
+        let err = split(&ResolvedPredict::default_filtered(), &partition, &training, by_stream(&[("cases", weeks(1, 21))]), &every(&training), RUN_START, RUN_END)
             .unwrap_err();
         assert!(err.contains("row 21 of 'cases' (time 147) ends at t = 147") && err.contains("t = 140"), "{err}");
-        assert!(split(&ResolvedPredict::default_filtered(), &partition, &training, by_stream(&[("cases", weeks(1, 20))]), RUN_START, RUN_END)
+        assert!(split(&ResolvedPredict::default_filtered(), &partition, &training, by_stream(&[("cases", weeks(1, 20))]), &every(&training), RUN_START, RUN_END)
             .is_ok());
     }
 

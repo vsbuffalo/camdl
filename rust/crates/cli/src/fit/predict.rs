@@ -3224,6 +3224,7 @@ fn run_predict(
                 training_files: &training_files,
                 partition: &training.partition,
                 training: &training.rows,
+                predicted: &training.rows.keys().filter(|s| streams_in.includes(s)).cloned().collect(),
             };
             crate::fit::supplied_rows::bind(&fit, &args.data, &args.posterior.data_held_out, &options.requests)?
         }

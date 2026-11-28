@@ -56,6 +56,9 @@ pub(crate) struct FitRows<'a> {
     pub partition: &'a TrainingPartition,
     /// Each stream's training rows, as read from `training_files`.
     pub training: &'a RowsByStream,
+    /// The streams the requests that predict data rows read: every bound
+    /// stream, or `--stream`'s selection.
+    pub predicted: &'a std::collections::BTreeSet<String>,
 }
 
 impl SuppliedRows {
@@ -242,6 +245,7 @@ pub(crate) fn bind(
         fit.partition,
         fit.training,
         bound,
+        fit.predicted,
         model.simulation.t_start,
         model.simulation.t_end,
     )?;
