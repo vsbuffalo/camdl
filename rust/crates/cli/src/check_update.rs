@@ -5,22 +5,22 @@
 //! No cache, no detached child, no per-command hook, no on-by-default call.
 //! See `docs/dev/proposals/2026-06-25-update-availability-check.md`.
 //!
-//! Design seam: [`decide`] / [`newest_release`] are pure (no I/O) and are the
-//! exhaustively unit-tested core; [`fetch_release_tags`] is the only function
-//! that touches the network and is never exercised by the test suite.
+//! [`decide`] and [`newest_release`] do no I/O and are what the unit tests
+//! cover; [`fetch_release_tags`] is the only function that touches the
+//! network, and no test calls it.
 
 use std::time::Duration;
 
-/// GitHub REST endpoint for the releases list. Uses `/releases` (NOT
-/// `/releases/latest`, which 404s while every tag is a pre-release) so an
-/// alpha-tagged project still nudges. Includes pre-releases by design.
+/// GitHub REST endpoint for the releases list, pre-releases included.
+/// `/releases/latest` returns 404 while every tag is a pre-release, so it
+/// would report nothing for a project whose releases are all alpha tags.
 const RELEASES_API_URL: &str = "https://api.github.com/repos/vsbuffalo/camdl/releases";
 
 /// Human-facing releases page printed in the "an update is available" line.
 const RELEASES_PAGE_URL: &str = "https://github.com/vsbuffalo/camdl/releases";
 
-/// Outcome of the version comparison — derived purely from the current binary
-/// version and the available release tags.
+/// The outcome of comparing this binary's version with the published release
+/// tags.
 #[derive(Debug, PartialEq)]
 pub enum UpdateStatus {
     /// A newer release exists.
@@ -34,17 +34,17 @@ pub enum UpdateStatus {
     NoReleases,
 }
 
-/// Newest release tag that parses as semver (stripping a leading `v`); `None`
-/// if the list is empty or nothing parses. Pure — no I/O. Tags that don't parse
-/// are skipped rather than failing the whole check.
+/// The newest release tag that parses as semver after a leading `v` is
+/// stripped; `None` if the list is empty or nothing parses. A tag that does not
+/// parse is skipped, so one stray tag does not fail the check.
 fn newest_release(tags: &[String]) -> Option<semver::Version> {
     tags.iter()
         .filter_map(|t| semver::Version::parse(t.strip_prefix('v').unwrap_or(t)).ok())
         .max()
 }
 
-/// Pure decision. `current` is this binary's `CARGO_PKG_VERSION`, pre-parsed.
-/// Available iff the newest release strictly exceeds `current`; equal-or-lower
+/// Whether an update is available. `current` is this binary's
+/// `CARGO_PKG_VERSION`, parsed. Available iff the newest release strictly exceeds `current`; equal-or-lower
 /// (including a dev build ahead of the newest release) reads as up to date.
 /// Pre-release ordering is the semver crate's (SemVer §11).
 fn decide(current: &semver::Version, tags: &[String]) -> UpdateStatus {
@@ -60,9 +60,9 @@ fn decide(current: &semver::Version, tags: &[String]) -> UpdateStatus {
     }
 }
 
-/// Thin network layer: GET the releases list and pull out the `tag_name`s.
-/// `ureq` + rustls (no system OpenSSL), 3 s connect/read timeouts. GitHub
-/// rejects requests without a `User-Agent`. NOT called by any test.
+/// The `tag_name` of every release in the GitHub releases list, fetched with
+/// `ureq` under 3 s connect and read timeouts. GitHub rejects requests without
+/// a `User-Agent`, so one is set.
 fn fetch_release_tags() -> Result<Vec<String>, Box<dyn std::error::Error>> {
     #[derive(serde::Deserialize)]
     struct GhRelease {
@@ -86,16 +86,16 @@ fn fetch_release_tags() -> Result<Vec<String>, Box<dyn std::error::Error>> {
     Ok(releases.into_iter().map(|r| r.tag_name).collect())
 }
 
-/// `camdl check-update` entry point. Prints one informational line and exits 0
-/// in every reachable case (an unreachable network is not an error — the user
-/// asked and we simply couldn't answer).
+/// `camdl check-update`. Prints one line and exits 0, an unreachable network
+/// included: the check could not be answered, which is not an error in the
+/// user's request. Only a malformed version of camdl's own fails.
 pub fn cmd_check_update() {
     let out = crate::out::Out::new(false);
     let current = match semver::Version::parse(env!("CARGO_PKG_VERSION")) {
         Ok(v) => v,
         Err(e) => {
-            // camdl's own version string is malformed — a build-time bug, not a
-            // user error; surface it loudly rather than printing a wrong answer.
+            // A malformed version of camdl's own is a build defect; failing
+            // keeps the command from printing a wrong answer.
             out.fail(format!(
                 "error: camdl's own version ({}) is not valid semver: {e}",
                 env!("CARGO_PKG_VERSION")

@@ -57,7 +57,7 @@ pub(crate) struct ResolvedPfilterConfig {
     pub data: Vec<DataSpec>,
     /// `--obs`: the stream a single `--data PATH` binds.
     pub obs: Option<String>,
-    /// `--dt`, checked against the model's declared step by the one dt rule.
+    /// `--dt`, checked against the model's declared step by `crate::dt_rule`.
     pub dt: Option<f64>,
     pub particles: usize,
     pub replicates: usize,

@@ -17,30 +17,28 @@ use sim::{
 };
 use ir::expr::Expr;
 
-/// Resolve a named expression from the compiled model's IR.
-/// Checks: forcing functions, then let bindings (already inlined into
-/// transition rates — we look for them in the original Model's IR).
-/// Returns the Expr and whether it references compartment state.
+/// The expression `dev eval` evaluates for `name`: a reference to the forcing
+/// function or, failing that, the parameter of that name.
+///
+/// Refused, with a message naming what to do instead: a `let` binding (from
+/// `lets`, the declared section's record, since the compiled model has none),
+/// a compartment, a table, and an unknown name.
 fn resolve_named_expr(
     model: &ir::Model,
     compiled: &CompiledModel,
     lets: &[DeclaredLet],
     name: &str,
 ) -> Result<Expr, String> {
-    // 1. Forcing function?
     if compiled.time_func_index.contains_key(name) {
         return Ok(Expr::TimeFunc(ir::expr::TimeFuncWrap {
             time_func: ir::expr::TimeFuncRef { name: name.into() },
         }));
     }
 
-    // 2. Parameter?
     if compiled.param_index.contains_key(name) {
         return Ok(Expr::Param(ir::expr::ParamExpr { param: name.into() }));
     }
 
-    // 3. A `let` binding: inlined by the compiler, so there is no IR
-    // expression to evaluate. Say so, and name what it reads.
     if let Some(l) = lets.iter().find(|l| l.name == name) {
         return Err(format!(
             "'{name}' is a `let` binding, which `dev eval` cannot evaluate: the compiler \
@@ -51,7 +49,6 @@ fn resolve_named_expr(
         ));
     }
 
-    // 4. Check if it's a compartment (error with helpful message)
     if compiled.comp_index.contains_key(name) {
         return Err(format!(
             "expression '{}' references compartment state.\n  \
@@ -61,7 +58,6 @@ fn resolve_named_expr(
         ));
     }
 
-    // Not found — check if it matches a table
     if compiled.table_index.contains_key(name) {
         return Err(format!(
             "'{}' is a table, not a scalar expression. Tables require index arguments.", name
@@ -99,7 +95,8 @@ fn declared_lets(ir_json: &str) -> Vec<DeclaredLet> {
         .collect()
 }
 
-/// Check if an Expr references compartment state (Pop or PopSum nodes).
+/// The first compartment, or hoisted state-derived binding, that `expr`
+/// reads, if any.
 fn references_compartments(expr: &Expr) -> Option<String> {
     match expr {
         Expr::Pop(w) => Some(w.pop.clone()),
@@ -111,7 +108,7 @@ fn references_compartments(expr: &Expr) -> Option<String> {
             .or_else(|| references_compartments(&w.cond.then))
             .or_else(|| references_compartments(&w.cond.else_)),
         Expr::Reduce(w) => w.reduce.iter().find_map(references_compartments),
-        // Hoisted bindings are state-derived → effectively reference compartments.
+        // A hoisted binding is a state-derived quantity, so it reads compartments.
         Expr::BindingRef(w) => Some(w.binding_ref.clone()),
         _ => None,
     }
@@ -132,11 +129,9 @@ pub fn cmd_eval(a: &crate::args::EvalArgs, compile: crate::util::CompileSettings
     let (model_in, model_json) = crate::util::load_model(&ir_path, compile)
         .unwrap_or_else(|e| { out.fail(format!("error: {}", e)); });
 
-    // Unified parameter resolver (2026-05-25 CLI UX rev 2). Maps the
-    // legacy `--params FILE` (repeatable) → `fixed_files`, and
-    // `--param NAME=VALUE` → `fixed_cli`. `eval` has no scenario, no
-    // [estimate] set, and no external tables (the eval pipeline
-    // doesn't compile tables independently).
+    // `--params FILE` (repeatable) supplies `fixed_files`, `--param
+    // NAME=VALUE` supplies `fixed_cli`, and `--table` the external tables.
+    // `eval` has no scenario and no [estimate] set.
     use crate::params_resolver::{ParameterInputs, resolve_parameters, emit_notices};
     use indexmap::{IndexMap, IndexSet};
 
@@ -177,9 +172,7 @@ pub fn cmd_eval(a: &crate::args::EvalArgs, compile: crate::util::CompileSettings
             resolved.estimate_set.iter().collect::<Vec<_>>());
     }
     let model = resolved.model.clone();
-    // Touch role so the variant set is exhaustive — every consumer
-    // must handle Fixed/Estimated. For eval (non-inference) every
-    // param is `Fixed`; the assertion encodes that invariant.
+    // With an empty [estimate] set every parameter resolves as `Fixed`.
     for p in &resolved.params {
         debug_assert!(matches!(p.role,
             crate::params_resolver::ParameterRole::Fixed { .. }),

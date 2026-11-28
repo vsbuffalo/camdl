@@ -1,7 +1,8 @@
 //! `camdl list`, `camdl show`, `camdl cat`, `camdl path`: browse the run
 //! store's results. Each reads one store root: `--store`, else
-//! `CAMDL_STORE`, else `./camdl-store`; `show`, `cat` and `path` given a
-//! result's folder read the store that folder lies in. `show`, `cat` and
+//! `CAMDL_STORE`, else `crate::camdl_store::DEFAULT_ROOT` in the working
+//! directory; `show`, `cat` and `path` given a result's folder read the store
+//! that folder lies in. `show`, `cat` and
 //! `path` find a result and its files through [`crate::resolve_file`].
 
 use std::path::{Path, PathBuf};
@@ -576,8 +577,8 @@ fn print_stored_sim_table(out: &crate::out::Out, rows: &[StoredSimRow], now: Sys
 
 // ── cmd_list ─────────────────────────────────────────────────────────────────
 
-/// `--kind` filter: which of sims / fits / profiles / pfilters to surface.
-/// `All` is the default and includes every kind.
+/// The `--kind` filter: which of simulations, fits, profiles and filter runs
+/// `list` shows. `All` is the default.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum KindFilter { Sim, Fit, Profile, Pfilter, All }
 
@@ -1148,14 +1149,15 @@ fn print_pfilter_table(out: &crate::out::Out, rows: &[PfilterRow], now: SystemTi
 }
 
 
-/// 8-char hash prefix cell — what `camdl show <hash>` accepts.
+/// A cell holding the first 8 characters of a hash, a prefix `camdl show`
+/// accepts as a handle.
 fn short_hash_cell(hash: &str) -> comfy_table::Cell {
     let n = hash.len().min(8);
     comfy_table::Cell::new(&hash[..n]).add_attribute(comfy_table::Attribute::Dim)
 }
 
-/// Render the LABEL cell uniformly across kinds: the trimmed label or
-/// a dim "<unlabelled>" placeholder.
+/// The label cell of every kind's table: the label, or a dim
+/// `<unlabelled>` placeholder.
 fn label_cell(label: &Option<String>) -> comfy_table::Cell {
     match label {
         Some(l) => comfy_table::Cell::new(l),
@@ -1164,10 +1166,10 @@ fn label_cell(label: &Option<String>) -> comfy_table::Cell {
     }
 }
 
-// ── Parsers (stdlib only) ────────────────────────────────────────────────────
+// ── Parsers ──────────────────────────────────────────────────────────────────
 
-/// Parse a duration like "1h", "30m", "2d", "1w". Returns Err on unknown
-/// suffix or parse failure.
+/// Parses a duration such as "1h", "30m", "2d" or "1w". An error on an
+/// unknown suffix or a number that does not parse.
 #[cfg(test)]
 fn parse_duration(s: &str) -> Result<std::time::Duration, String> {
     let s = s.trim();
@@ -1186,8 +1188,8 @@ fn parse_duration(s: &str) -> Result<std::time::Duration, String> {
     Ok(std::time::Duration::from_secs(secs))
 }
 
-/// Produce a path relative to `base` (usually CWD), falling back to the
-/// absolute string if the strip fails.
+/// `path` relative to `base` (usually the working directory), or `path` as
+/// given when it does not lie under `base`.
 fn pathdiff_str(path: &Path, base: &Path) -> String {
     match path.strip_prefix(base) {
         Ok(rel) => rel.to_string_lossy().into_owned(),
@@ -1242,10 +1244,8 @@ mod tests {
     fn parse_duration_bad() {
         assert!(parse_duration("").is_err());
         assert!(parse_duration("abc").is_err());
-        assert!(parse_duration("5y").is_err()); // y not supported; use weeks for alpha
+        assert!(parse_duration("5y").is_err()); // years are not a unit
         assert!(parse_duration("1.5h").is_err());
     }
-
-    // ── Transitional reader: new-format (RunRecord) sim resolution ──────────
 
 }

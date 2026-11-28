@@ -118,8 +118,8 @@ impl ResolvedSimConfig {
 /// values, window and interventions the identity reads or checks.
 pub(crate) struct ResolvedCell {
     /// The parameter resolution of the cell; `run.model` is the model the cell
-    /// executes — the base model with its horizon, start, scenario, parameter
-    /// values and required snapshots applied — and `run.params` / `run.context`
+    /// executes (the base model with its horizon, start, scenario, parameter
+    /// values and required snapshots applied), and `run.params` / `run.context`
     /// say where each value came from.
     pub run: crate::params_resolver::ResolvedParameters,
     /// The process seed the trajectory RNG starts from.
@@ -127,8 +127,8 @@ pub(crate) struct ResolvedCell {
     /// The forecast-origin state the cell restores (`--init-state`).
     pub init_state: Option<crate::util::CellInitState>,
     /// The restart as the observation emitters take it: the origin, with the
-    /// model's own start as it stood before the restart moved `run.model`'s
-    /// (gh#1081). `None` for a cell that does not restart.
+    /// model's own start as it stood before the restart moved `run.model`'s.
+    /// `None` for a cell that does not restart.
     pub restart: Option<crate::obs_emit::Restart>,
     pub simulator: crate::simulator::Simulator,
     /// The evaluator settings the compiled model carries ([`ResolvedCell::compile`]).

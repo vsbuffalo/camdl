@@ -1,23 +1,22 @@
-//! Dated-data loader support — the runtime half of the calendar-time
-//! boundary translator (2026-05-22 proposal, phase 2).
+//! Reads the time column of a `--data` file into internal `f64` model time.
+//! The calendar conversion itself is `ir::caltime`; this module adds what a
+//! data file needs on top of it:
 //!
-//! This is the *only* place a `--data` time column becomes internal `f64`
-//! time. It sits on top of `ir::caltime` (the shared conversion) and adds:
+//!   * whole-column type detection: a column whose cells are all numbers is
+//!     read as numbers and needs no `origin`; a column whose cells are all
+//!     ISO dates is converted through the model's `origin` and `time_unit`;
+//!     a mixed column is an error naming a row of each kind.
+//!   * a `--time-format` override, which replaces detection.
+//!   * the distinct-substep check: after conversion, distinct observation
+//!     times must map to distinct integrator substeps under the run's `dt`,
+//!     and a collision is an error naming both rows.
+//!   * an off-grid warning when converted dates do not land on the `dt` grid,
+//!     which the integrator snaps to within `dt`. This is the usual case
+//!     under `months` and `years`, whose average lengths are not whole
+//!     numbers of days.
 //!
-//!   * **whole-column type detection**: every cell numeric → numeric column
-//!     (today's behaviour, no `origin` needed); every cell an ISO date →
-//!     dated column (converted via `caltime` using the model's `origin` +
-//!     `time_unit`); mixed → hard error naming the offending row.
-//!   * a `--time-format numeric|date` override, honoured *before* detection.
-//!   * the **distinct-substep check** (proposal §5.4): after conversion,
-//!     distinct observation times must map to distinct integrator substeps
-//!     under the run's `dt`; a collision is a hard error naming both rows.
-//!   * an **off-grid warning** when converted times don't land on the `dt`
-//!     grid (snapped within `dt` by the integrator — most common under
-//!     `'months`/`'years`, which are never integer-aligned).
-//!
-//! Numeric/indexed data takes the all-numeric branch and is byte-identical
-//! to the pre-date behaviour — the §9.0 backward-compatibility wall.
+//! A numeric column is parsed as the numbers it contains, with no calendar
+//! involved.
 
 use sim::time::interval_steps;
 
@@ -42,12 +41,10 @@ impl std::str::FromStr for TimeFormat {
             "auto" => Ok(TimeFormat::Auto),
             "numeric" => Ok(TimeFormat::Numeric),
             "date" => Ok(TimeFormat::Date),
-            // `internal-days` is the proposal-named opt-in for the
-            // legitimate "numeric time column under an anchored model,
-            // values are day-offsets from origin" pattern (proposal
-            // §3.6). Behaviourally identical to `numeric` but signals
-            // intent and suppresses the W326 warning. See
-            // docs/dev/proposals/2026-05-22-typed-time-and-dsl-ergonomics.md.
+            // `internal-days` names the intent of a numeric time column
+            // under a model with an `origin`: the values are offsets from
+            // the origin in model time units. It parses to `Numeric`, so it
+            // behaves as `numeric` does, which includes not raising W326.
             "internal-days" => Ok(TimeFormat::Numeric),
             other => Err(format!(
                 "unknown --time-format '{other}' \
@@ -57,20 +54,21 @@ impl std::str::FromStr for TimeFormat {
     }
 }
 
-/// Calendar context + integrator step needed to interpret a time column.
-/// Threaded from the compiled model (`origin`, `time_unit`) and the run (`dt`).
+/// The calendar context and integrator step needed to interpret a time
+/// column: `origin` and `time_unit` from the compiled model, `dt` and
+/// `t_start` from the run.
 #[derive(Debug, Clone)]
 pub struct TimeOpts<'a> {
-    /// I/O calendar anchor (the date mapped to internal `t = 0`). `None`
-    /// when the model declares no origin — dated columns then hard-error.
+    /// The date mapped to internal `t = 0`. `None` when the model declares no
+    /// origin, in which case a dated column is an error.
     pub origin: Option<&'a str>,
     /// The model's `time_unit` (`days`/`weeks`/`months`/`years`).
     pub time_unit: &'a str,
-    /// Integrator step, for the distinct-substep + off-grid checks. The
-    /// fit window starts at `t_start`.
+    /// Integrator step, for the distinct-substep and off-grid checks.
     pub dt: f64,
-    /// Integration start time, for the distinct-substep check
-    /// (`interval_steps(t_start, obs, dt)` must be injective).
+    /// Integration start time, for the distinct-substep check: distinct
+    /// observation times at or after it must have distinct
+    /// `interval_steps(t_start, t, dt)`.
     pub t_start: f64,
     /// Explicit format override; `Auto` runs detection.
     pub format: TimeFormat,
@@ -82,9 +80,9 @@ fn is_numeric_cell(cell: &str) -> bool {
 }
 
 /// Whether a cell is a calendar instant: an ISO civil date, or one with camdl's
-/// fractional-day suffix (`2020-01-01+0.25d`, gh#839). A cell carrying a
-/// timezone offset is *not* a date cell (gh#846) — it fails detection and is
-/// reported by `detect_kind` with its own diagnostic.
+/// fractional-day suffix (`2020-01-01+0.25d`). A cell carrying a timezone
+/// offset is not a date cell; `detect_kind` reports it with its own
+/// diagnostic.
 fn is_date_cell(cell: &str) -> bool {
     ir::caltime::check_instant(cell).is_ok()
 }
@@ -105,8 +103,8 @@ enum ColKind {
 /// Two callers share this one predicate: the off-grid warning, which only
 /// applies to a column the model's `origin` translated, and the
 /// design-preserving emitter, which writes a stream's temporal columns back in
-/// the representation they came in as (gh#882). They must agree on what
-/// "dated" means, so the test is defined once here rather than at each site.
+/// the representation they came in as. They must agree on what "dated"
+/// means, so the test is defined once here.
 pub fn cells_are_dated(cells: &[&str], opts: &TimeOpts) -> bool {
     opts.format != TimeFormat::Numeric
         && cells.iter().any(|c| {
@@ -154,7 +152,7 @@ pub fn cells_as_written(cells: &[&str], times: &[f64], opts: &TimeOpts) -> Vec<T
 ///
 /// An error that names a time is only useful if the modeller can find the row
 /// it means. On a dated file every other time is a calendar date, so a bare
-/// `-3` is a conversion the reader has to do by hand (gh#842). Rendering goes
+/// `-3` is a conversion the reader has to do by hand. Rendering goes
 /// through `internal_to_date_hires`, which stays one-to-one with the timepoint,
 /// so a quoted sub-day boundary never reads as the whole day it falls in. A
 /// time the calendar cannot render falls back to the number rather than
@@ -167,11 +165,10 @@ pub fn quote_time(t: f64, dated: bool, opts: &TimeOpts) -> String {
     }
 }
 
-/// Detect the column kind over *all* cells (proposal §6.3). A cell that is
-/// both numeric and date-shaped cannot occur (a date has dashes; a bare
-/// number never parses as a date), so the two predicates partition the
-/// non-degenerate cells. `row_offset` is the TSV line number of `cells[0]`
-/// (typically 2: line 1 is the header), used for error messages.
+/// Detects the column kind over all non-empty cells. Numeric cells are tested
+/// first, so a cell that passed both predicates would count as numeric.
+/// `row_offset` is the TSV line number of `cells[0]` (typically 2: line 1 is
+/// the header), used in error messages.
 fn detect_kind(cells: &[&str], row_offset: usize) -> Result<ColKind, String> {
     let mut first_numeric: Option<usize> = None;
     let mut first_date: Option<usize> = None;
@@ -191,11 +188,11 @@ fn detect_kind(cells: &[&str], row_offset: usize) -> Result<ColKind, String> {
             // A timezone offset is a well-formed date carrying a component
             // camdl does not model, so "neither a number nor an ISO date"
             // would misdescribe it. Its own message already names the cell,
-            // the offset and the remedy — locate it and pass it through, so
-            // detection and the `--time-format date` path (which reaches the
-            // same error via `parse_instant`) read identically (gh#846). A
-            // malformed fractional-day suffix is likewise camdl's own form, and
-            // its message names that form (gh#839).
+            // the offset and the remedy, so it is passed through with only the
+            // line added; detection and the `--time-format date` path (which
+            // reaches the same error via `parse_instant`) then read
+            // identically. A malformed fractional-day suffix is likewise
+            // camdl's own form, and its message names that form.
             if let Err(e @ (ir::caltime::CalError::ZoneUnsupported { .. }
                 | ir::caltime::CalError::BadSubDay(_))) = why {
                 return Err(format!("line {}: {}", row_offset + i, e));
@@ -229,8 +226,8 @@ fn detect_kind(cells: &[&str], row_offset: usize) -> Result<ColKind, String> {
     }
 }
 
-/// Convert a column of raw time cells to internal `f64` time, applying
-/// detection / the `--time-format` override / date conversion.
+/// Converts a column of raw time cells to internal `f64` time, by detection
+/// or the `--time-format` override, then by parsing or date conversion.
 ///
 /// `row_offset` is the TSV line of `cells[0]` (for error messages).
 /// On success returns one `f64` per cell, in order.
@@ -246,18 +243,15 @@ pub fn convert_time_column(
     };
     log::debug!("time column read under --time-format {:?} as {kind:?}", opts.format);
 
-    // W326 (proposal §3.6, Rule 6): warn when an Auto-detected
-    // numeric time column is loaded under an anchored model. The
-    // legitimate idiom (seed-timing fits with `time` column carrying
-    // day-offsets from origin — `covid_wa_daily.tsv`,
-    // `covid_wa_growth.tsv`) opts in with `--time-format
-    // internal-days` (which maps to `TimeFormat::Numeric` and
-    // therefore doesn't take the `Auto` branch). The load proceeds
-    // normally; this is informational, not blocking.
+    // W326: a detected numeric time column under a model with an `origin` is
+    // read as offsets from the origin in model time units, which is easy to
+    // get wrong when the model is otherwise dated. A file whose numbers are
+    // meant that way says so with `--time-format internal-days`, which parses
+    // to `Numeric` and so skips this branch. The warning does not stop the
+    // load.
     if opts.format == TimeFormat::Auto && kind == ColKind::Numeric && opts.origin.is_some()
     {
-        // Only fire if there's actually at least one non-empty cell —
-        // an empty file shouldn't warn.
+        // A column with no non-empty cell has no times to misread.
         let any_cell = cells.iter().any(|c| !c.trim().is_empty());
         if any_cell {
             crate::out::detached().say(format_args!(
@@ -288,9 +282,10 @@ pub fn convert_time_column(
                         }
                     )
                 })?;
-                // Rust's f64 parser accepts "NaN"/"inf"/"-inf" — reject them:
-                // a non-finite time is not a valid observation instant (and
-                // would later panic the union-axis sort in `bind`).
+                // Rust's f64 parser accepts "NaN", "inf" and "-inf". A
+                // non-finite time is not an observation instant, and refusing
+                // it here gives the line number, which the later check in
+                // `MultiStreamObsModel::bind` cannot.
                 if !v.is_finite() {
                     return Err(format!(
                         "line {}: time '{}' is not a finite number — NaN and \
@@ -323,14 +318,15 @@ pub fn convert_time_column(
     }
 }
 
-/// After conversion, enforce the distinct-substep invariant (proposal §5.4)
-/// and emit the off-grid warning. `times` is the converted internal-time
-/// vector; `rows` the corresponding TSV line numbers (for error messages).
+/// Checks converted times for the distinct-substep invariant and emits the
+/// off-grid warnings. `times` is the converted internal-time vector; `rows`
+/// the corresponding TSV line numbers, for error messages; `was_dated`
+/// whether the column was read as dates.
 ///
-/// The distinct-substep check protects every unit: two *distinct* observation
-/// times that collapse onto the same integrator substep would silently merge
-/// observations. Identical times (multi-stream obs at the same point) are
-/// allowed and skipped.
+/// Two distinct observation times that fall on the same integrator substep
+/// would silently merge two observations, so that is an error under every
+/// time unit. Identical times
+/// (several streams observed at one point) are allowed.
 pub fn check_substeps_and_grid(
     times: &[f64],
     rows: &[usize],
@@ -340,13 +336,11 @@ pub fn check_substeps_and_grid(
     if opts.dt <= 0.0 || !opts.dt.is_finite() {
         return Ok(()); // dt validity is the integrator's contract, not ours.
     }
-    // Distinct-substep check: map each obs to its substep relative to
-    // t_start, then assert distinct times → distinct substeps.
-    // `t_start = -inf` (numeric_only) disables it (no fit window).
+    // A non-finite `t_start` gives no substep grid to check against.
     if opts.t_start.is_finite() {
-        // step index per row (only for obs ≥ t_start; an earlier obs is the
-        // §5.5 underflow landmine, handled by the integration-window spec,
-        // not here).
+        // Only observations at or after `t_start` have a substep index. One
+        // before it is the concern of `util::check_obs_before_origin`, not of
+        // this check.
         use std::collections::HashMap;
         let mut step_of: HashMap<i64, (usize, f64)> = HashMap::new();
         for (k, &t) in times.iter().enumerate() {
@@ -370,10 +364,9 @@ pub fn check_substeps_and_grid(
         }
     }
 
-    // Off-grid warning: a converted time not on the dt grid is snapped
-    // within dt by the integrator. Warn (most useful under months/years,
-    // which are never integer-aligned). Only emitted for dated columns —
-    // numeric off-grid times are the user's own choice, unchanged behaviour.
+    // A converted time off the dt grid is snapped within dt by the
+    // integrator. Only dated columns are warned about: the numbers in a
+    // numeric column are the times the modeller wrote.
     if was_dated {
         let off_grid = times.iter().any(|&t| {
             let r = (t / opts.dt).round() * opts.dt;
@@ -554,8 +547,8 @@ mod tests {
 
     #[test]
     fn dated_byte_identical_to_hand_converted() {
-        // The core promise: a dated TSV column yields the same internal-time
-        // vector as the user's old fetch-script day-numbers.
+        // A dated TSV column yields the same internal-time vector as day
+        // numbers computed by hand from the origin.
         let origin = "2020-02-28";
         let dates = ["2020-02-28", "2020-03-06", "2020-03-13", "2020-01-21"];
         let o = opts_days(Some(origin));
@@ -600,21 +593,19 @@ mod tests {
     #[test]
     fn identical_times_allowed() {
         // Multi-stream obs at the same point: identical times collide on a
-        // substep but are NOT an error.
+        // substep but are not an error.
         let times = [7.0, 7.0, 14.0];
         let rows = [2, 3, 4];
         let o = opts_days(None);
         assert!(check_substeps_and_grid(&times, &rows, &o, false).is_ok());
     }
 
-    // ── W326 + --time-format internal-days (Phase 1 of typed-time
-    //    proposal 2026-05-22, Rule 6) ──────────────────────────────
+    // ── W326 and --time-format internal-days ────────────────────────
 
     #[test]
     fn time_format_internal_days_is_an_alias_for_numeric() {
-        // The proposal-named opt-in `--time-format internal-days`
-        // must parse and map to `TimeFormat::Numeric`. This is the
-        // documented suppress-W326 path.
+        // `--time-format internal-days` parses to `TimeFormat::Numeric`,
+        // which is how it suppresses W326.
         let tf: TimeFormat = "internal-days".parse().unwrap();
         assert_eq!(tf, TimeFormat::Numeric);
     }
@@ -622,9 +613,9 @@ mod tests {
     #[test]
     fn time_format_internal_days_loads_numeric_column() {
         // With --time-format internal-days, a numeric time column under
-        // an anchored model loads and DOES NOT emit W326. We can't
-        // directly assert on stderr in this test harness, but we can
-        // assert the load succeeds and gives the expected numeric values.
+        // a model with an origin loads and does not emit W326. The test
+        // cannot read stderr, so it checks only that the load succeeds with
+        // the expected values.
         let cells = ["0", "1", "7", "14"];
         let mut o = opts_days(Some("2020-01-01"));
         o.format = TimeFormat::Numeric;
@@ -634,9 +625,7 @@ mod tests {
 
     #[test]
     fn numeric_with_origin_under_auto_still_loads() {
-        // The W326 warning is informational only; the load still
-        // succeeds. This is the proposal's "no hard breakage; one
-        // warning at the data boundary" contract.
+        // W326 is a warning only; the load still succeeds.
         let cells = ["-34", "-33", "0", "5"];
         let o = opts_days(Some("2020-02-28"));
         let t = convert_time_column(&cells, &o, 2).unwrap();
@@ -648,7 +637,7 @@ mod tests {
         let r: Result<TimeFormat, _> = "ymd".parse();
         assert!(r.is_err());
         let e = r.unwrap_err();
-        // Updated error message mentions internal-days in the alternatives.
+        // The message lists internal-days among the alternatives.
         assert!(e.contains("internal-days"), "got: {e}");
     }
 }

@@ -44,28 +44,24 @@ impl FromStr for TableSpec {
 
 /// `--data PATH`  or  `--data NAME=PATH` (repeatable).
 ///
-/// gh#90: the primary multi-stream surface for `camdl profile` /
-/// `camdl pfilter`. Polymorphic — same flag accepts both forms, mirroring
-/// the existing `TableSpec` precedent (`--table NAME=FILE`). The two
-/// forms are mutually exclusive within a single invocation (the
-/// dispatch-side resolver enforces this).
+/// The data files a command such as `camdl profile` or `camdl pfilter` scores
+/// against, one per observation stream. The two forms cannot be mixed in one
+/// invocation; the resolver that binds them to streams refuses the mixture.
 ///
-/// - `--data PATH` — single-stream. Binds to the model's single obs
-///   block (or the one named by `--obs`).
-/// - `--data NAME=PATH` — multi-stream. Each pair binds one obs block
-///   by name. Repeat the flag for every stream.
+/// - `--data PATH`: single-stream. Binds to the model's single obs block
+///   (or the one named by `--obs`).
+/// - `--data NAME=PATH`: multi-stream. Each pair binds one obs block by
+///   name. Repeat the flag for every stream.
 ///
-/// Empty `NAME` (`--data =foo.tsv`) is treated as a single PATH whose
-/// filename literally starts with `=`, not as a malformed NAME=PATH.
-/// The guard (`!name.is_empty()`) intentionally lets such a path
-/// through rather than rejecting it — single-PATH form swallows the
-/// whole argument, and the file-existence check downstream catches
-/// the (unlikely) typo.
+/// An empty `NAME` (`--data =foo.tsv`) is read as a single PATH whose file
+/// name starts with `=`, not as a malformed NAME=PATH: the single-PATH form
+/// takes the whole argument, and the file-existence check downstream reports
+/// a typo.
 #[derive(Clone, Debug, serde::Serialize)]
 pub enum DataSpec {
-    /// `--data PATH` — no `=`, or `=` at position 0.
+    /// `--data PATH`: no `=`, or `=` at position 0.
     Single(PathBuf),
-    /// `--data NAME=PATH` — explicit stream-name binding.
+    /// `--data NAME=PATH`: the stream named `NAME`.
     Named { name: String, path: PathBuf },
 }
 
@@ -85,18 +81,14 @@ impl FromStr for DataSpec {
 
 // ─── Backend ──────────────────────────────────────────────────────────────────
 
-/// Simulation backend.  Used as a clap `ValueEnum` so `--help` lists variants.
+/// The forward simulator a run uses: exact stochastic (Gillespie),
+/// fixed-step chain-binomial, or ODE. A clap `ValueEnum`, so `--help` lists
+/// the variants.
 ///
-/// Canonical names use snake_case on the CLI (`--backend chain-binomial`)
-/// to match the IR JSON and run.json `backend` field. Clap 4's default
-/// ValueEnum rendering is kebab-case, which would diverge from
-/// everywhere else in the tool — hence the explicit `#[value(name=...)]`.
-/// The kebab form is kept as an alias so old scripts don't break.
-///
-/// Serde derives use the same canonical names so this enum can
-/// substitute for `String` in `run.json` (`SimulateMeta.backend`),
-/// `fit.toml` (`[config].backend`), and `SimRun.backend` without
-/// changing the wire format.
+/// `chain-binomial` is spelled with a dash on the command line and an
+/// underscore in files (`fit.toml`, `run.json`), and each place accepts both.
+/// [`ForwardBackend::as_str`] and the serialized form are the underscore
+/// spelling.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum,
          serde::Serialize, serde::Deserialize)]
 pub enum ForwardBackend {
@@ -178,10 +170,10 @@ impl FromStr for CovariateSpec {
     }
 }
 
-/// CLI override for the ODE integrator METHOD (gh#166). Method-only by design:
-/// the tolerances are a model property (the `simulate { integrator = rk45 { … } }`
-/// block, where the type forbids orphan tolerances), so there is no `--atol`/
-/// `--rtol` flag to orphan. Forcing rk45 preserves the model's tolerances when it
+/// `--integrator`: the ODE integrator's method, overriding the model's. The
+/// tolerances are a property of the model (its `simulate { integrator = rk45
+/// { … } }` block, whose type admits tolerances only on rk45), so there is no
+/// `--atol` or `--rtol`. Forcing rk45 keeps the model's tolerances when it
 /// declared them, else uses the runtime defaults; forcing rk4 drops them.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -200,16 +192,15 @@ impl std::fmt::Display for ForwardBackend {
 
 // ─── ProgressMode ─────────────────────────────────────────────────────────────
 
-/// Controls how long-running subcommands (`fit run`, `simulate`, `pfilter`,
-/// ...) report progress. Rationale and semantics: see GH #14.
+/// How long-running subcommands (`fit run`, `simulate`, `pfilter`, ...)
+/// report progress.
 ///
-/// - `auto` — pretty indicatif bars if stderr is a TTY, otherwise plain
-///   timestamped log lines. The default.
-/// - `pretty` — force indicatif bars regardless of TTY detection.
-/// - `plain` — force plain text lines (no `\r`, no ANSI). The mode to use
-///   under `tee`, `&> log`, `ssh`, CI, or any non-interactive driver that
-///   wants to tail/grep progress.
-/// - `none` — suppress progress output entirely.
+/// - `auto`: indicatif bars if stderr is a TTY, otherwise plain timestamped
+///   log lines. The default.
+/// - `pretty`: indicatif bars regardless of TTY detection.
+/// - `plain`: plain text lines (no `\r`, no ANSI), for `tee`, `&> log`,
+///   `ssh`, CI, or any non-interactive driver that tails or greps progress.
+/// - `none`: no progress output.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Default, clap::ValueEnum)]
 pub enum ProgressMode {
     #[default]
@@ -291,12 +282,9 @@ impl FromStr for SeedSpec {
 ///   - `lin(min,max,n)`    n linearly-spaced values, endpoints inclusive
 ///   - `log10(min,max,n)`  n log10-spaced values, endpoints inclusive
 ///
-/// Naming note: function names are pinned to the base (`log10`, no
-/// generic `log`) to avoid colliding with the camdl DSL's `log(...)`,
-/// which means natural log inside rate expressions
-/// (`ocaml/lib/compiler/expander.ml` and `rust/crates/sim/src/propensity.rs`
-/// both implement it as `ln`). Rebinding `log` here would make
-/// `log(0.1, 10, 5)` mean two different things in two contexts.
+/// The log-spaced form is named `log10`, not `log`, because `log(...)` in the
+/// camdl DSL is the natural logarithm; a `log` here would give the name two
+/// meanings in two contexts.
 #[derive(Clone, Debug, serde::Serialize)]
 pub struct SweepSpec {
     pub name: String,
@@ -350,8 +338,8 @@ impl FromStr for SweepSpec {
     }
 }
 
-/// Parse the value-side of `--sweep NAME=SPEC`. Tries shorthand first
-/// (`lin(...)`, `log10(...)`); falls back to comma-list.
+/// The value side of `--sweep NAME=SPEC`: `lin(...)` or `log10(...)`, else a
+/// comma-separated list.
 fn parse_grid(spec: &str, name: &str) -> Result<Grid, String> {
     if let Some(args) = strip_call(spec, "lin") {
         let (min, max, n) = parse_min_max_n(args, "lin", name)?;
@@ -378,17 +366,14 @@ fn parse_grid(spec: &str, name: &str) -> Result<Grid, String> {
         }
         return Ok(Grid::Log10 { min, max, n });
     }
-    // Helpful nudge: someone wrote `log(...)` thinking it would mean
-    // log10. Disambiguate before silently parsing it as a list (it
-    // wouldn't even succeed — `log(...)` doesn't parse as floats — so
-    // this catch is mostly for clarity of the error.)
+    // `log(...)` would fail as a list too; this names `log10` instead of a
+    // float-parse error.
     if strip_call(spec, "log").is_some() {
         return Err(format!(
             "--sweep {}: `log(...)` is not a sweep function; use `log10(min, max, n)` \
              (the camdl DSL reserves `log` for natural log, so the CLI doesn't bind \
              that name to log10 spacing)", name));
     }
-    // Fallback: explicit comma list.
     let values = spec.split(',')
         .map(|v| v.trim().parse::<f64>()
             .map_err(|_| format!("'{}' is not a valid float in --sweep {}", v.trim(), name)))
@@ -560,8 +545,8 @@ mod sweep_tests {
 
     #[test]
     fn log10_value_form_not_exponent_form() {
-        // The whole point of value form: log10(0.05, 5.0, ...) means
-        // "from 0.05 to 5.0", NOT "from 10^0.05 to 10^5.0".
+        // log10(0.05, 5.0, ...) runs from 0.05 to 5.0, not from 10^0.05 to
+        // 10^5.0.
         let g = parse("beta=log10(0.05,5.0,3)").grid.expand();
         assert!((g[0] - 0.05).abs() < 1e-12, "g[0] = {}", g[0]);
         assert!((g[2] - 5.0).abs() < 1e-12,  "g[2] = {}", g[2]);
@@ -643,9 +628,8 @@ mod data_spec_tests {
 
     #[test]
     fn data_spec_named_empty_name_treated_as_path() {
-        // `--data =foo.tsv` has empty NAME; we fall through to Single
-        // with the literal `=foo.tsv` path. This is the documented
-        // behaviour — empty-NAME pairs are not a NAME=PATH binding.
+        // `--data =foo.tsv` has an empty NAME, so it is the Single form with
+        // the literal path `=foo.tsv`.
         let d: DataSpec = "=foo.tsv".parse().unwrap();
         match d {
             DataSpec::Single(p) => assert_eq!(p, PathBuf::from("=foo.tsv")),
@@ -657,9 +641,7 @@ mod data_spec_tests {
     #[test]
     fn data_spec_path_with_equals_in_filename_is_named_if_lhs_nonempty() {
         // `cases=2026=foo.tsv` parses as Named { name: "cases", path:
-        // "2026=foo.tsv" }. `split_once` takes the *first* `=`.
-        // Documented; users with `=` in filenames must rename or use
-        // the Single form with NAME-free paths.
+        // "2026=foo.tsv" }: `split_once` takes the first `=`.
         let d: DataSpec = "cases=2026=foo.tsv".parse().unwrap();
         match d {
             DataSpec::Named { name, path } => {

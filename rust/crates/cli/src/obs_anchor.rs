@@ -1,44 +1,41 @@
-//! Runtime resolution of a model's observation anchors (gh#616).
+//! Runtime resolution of a model's observation anchors.
 //!
-//! The compiler emits three anchored constructs — `simulate { to }`, a preset's
-//! `simulate { to }`, and a `piecewise` forcing's `breakpoints` — and leaves
-//! each SYMBOLIC, because their value is a property of the run, not of the
-//! model. This module is where they become numbers.
+//! The compiler emits the anchored constructs (`simulate { from }`,
+//! `simulate { to }`, a preset's `simulate { to }`, and a forcing's knots or
+//! breakpoints) and leaves each symbolic, because their value is a property of
+//! the run's observation data, not of the model. This module is where they
+//! become numbers.
 //!
 //! # Why substitution happens on the model, and where
 //!
 //! [`substitute`] rewrites the model in place: it writes the resolved time into
-//! `simulation.t_end` / a preset's `t_end` and CLEARS the anchor field, and
+//! `simulation.t_end` / a preset's `t_end` and clears the anchor field, and
 //! replaces each `Expr::ObsAnchor` knot with a `Const`. That is what makes the
-//! resolution visible to run identity — `Model::hash_into` walks `simulation`,
-//! `presets` and `time_functions`, so two data vintages that move `last_obs`
-//! produce different model digests and cannot share a `run_id`.
+//! resolution visible to run identity: a stored result keys on the digest of
+//! its stored compiled model (`camdl_store::model_part_digest`), whose bytes
+//! include `simulation`, `presets` and `time_functions`, so two data vintages
+//! that move `last_obs` produce different model digests and cannot share a
+//! `run_id`.
 //!
-//! It follows that the substitution must happen on the model that is **hashed**,
-//! not only on the one that is run. On the simulate path those are two separate
-//! loads of the same IR file (`build_simulate_cas_sink`'s `base_model` and
-//! `resolve_run_model`'s), so both call this function with the same
-//! [`ObsAnchorTimes`] — same input, same output, agreement by construction
-//! rather than by convention. `profile` keys its runs by the IR
-//! **text** instead (`resolve::model_identity_from_ir`), so there the caller
-//! re-emits that text after substituting — the `bool` [`resolve_from_bindings`]
-//! returns is exactly that cue.
+//! It follows that the substitution must happen on the model that is stored
+//! and keyed, not only on the one that is run. A `simulate` cell takes both
+//! from one load, `util::load_run_model`, which substitutes the run's anchors.
 //!
-//! The same rule applies within a single command: EVERY consumer that reads a
-//! horizon must read the substituted model. A second fresh load of the compiled
-//! IR re-introduces the unresolved marker and every horizon read off it is NaN,
-//! which compares equal to nothing — `simulate --obs` shipped exactly that bug
-//! and refused with `baseline -> t = NaN` (fixed in 7af5c9fa).
+//! The same rule applies within a single command: every consumer that reads a
+//! horizon must read the substituted model. A second fresh load of the
+//! compiled IR re-introduces the unresolved marker, and every horizon read off
+//! it is NaN, which compares equal to nothing.
 //!
-//! # The landmine for `value_at` (F23)
+//! # Quantity anchors are not in the model's stored part
 //!
-//! `Model::hash_into` deliberately EXCLUDES `quantities` (and `contrasts`) —
-//! they are reporting-only and must never re-key a run. So the argument above
-//! does **not** extend to `value_at(…, last_obs)`: resolving a quantity anchor
-//! changes no hashed field, and two data vintages would share a `run_id` while
-//! reporting different numbers. Quantity anchors therefore still refuse under
-//! `simulate` (F23), and whoever lifts that restriction MUST key the resolved
-//! anchor explicitly — there is no model field that will do it for them.
+//! The stored model part excludes `quantities` (and `contrasts`): they are
+//! reporting-only and do not re-key a run. So the argument above does not
+//! extend to `value_at(…, last_obs)`: resolving a quantity anchor changes no
+//! keyed field, and two data vintages would share a `run_id` while reporting
+//! different numbers. Under `simulate` a quantity read at an observation
+//! anchor has no observed data to anchor to, and its by-product fails.
+//! Whoever lifts that restriction must key the resolved anchor explicitly; no
+//! model field does it.
 
 use ir::anchor::ObsAnchorTimes;
 use ir::expr::Expr;
@@ -68,25 +65,25 @@ pub fn model_is_anchored(model: &ir::Model) -> bool {
 }
 
 /// Resolve every observation anchor in `model` against `bound` — the
-/// observation streams the calling command has ALREADY resolved from its
+/// observation streams the calling command has already resolved from its
 /// `--data` flags or its `--fit` toml — substituting in place and announcing
 /// each resolved time on stderr.
 ///
 /// This is the seam for the fixed-θ commands (`pfilter`, `profile`). Each of
-/// them binds observation data before it scores anything, so
-/// the window it anchors to is by construction the window it scores; folding
-/// from a second, separately-resolved source is how the two would drift apart.
+/// them binds observation data before it scores anything, so the window it
+/// anchors to is by construction the window it scores; folding from a second,
+/// separately resolved source would let the two drift apart.
 ///
 /// A model with no anchor is left byte-identical, nothing is printed, and
-/// `false` comes back — so a caller may run this unconditionally. `true` means
-/// the model MOVED, which is the caller's cue to re-emit any serialized copy it
-/// keys the run by. When the model IS anchored and the bindings yield no
+/// `false` comes back, so a caller may run this unconditionally. `true` means
+/// the model moved, which is the caller's cue to re-emit any serialized copy it
+/// keys the run by. When the model is anchored and the bindings yield no
 /// observation times, the error names each anchored construct — "resolve it" is
 /// not actionable without knowing which construct needs the data.
 ///
 /// `holdout_after` is the fit config's cutoff when the command fits that
 /// config's training rows (`profile --fit`): the anchors are then the
-/// observed window of the training rows (D40). `None` reads every row.
+/// observed window of the training rows. `None` reads every row.
 ///
 /// `start` is the run's start override (a fit config's `[simulate] from`),
 /// applied before the anchors through [`apply_start`].
@@ -114,7 +111,7 @@ pub fn resolve_from_config(
     resolve_with(out, model, start.as_ref(), |m| crate::obs_anchors_from_config(m, config, dt))
 }
 
-/// The observed window a FIT anchors `model` to: the fold over the fit
+/// The observed window a fit anchors `model` to: the fold over the fit
 /// config's `[data.observations]`, loaded at the step the fit integrates at
 /// (the anchor reader refuses times that are not multiples of it), by the one
 /// dt rule.
@@ -122,9 +119,9 @@ pub fn resolve_from_config(
 /// `fit run` resolves the model it fits — and archives — through this, and
 /// every later command that has to reproduce that resolution for a stored fit
 /// (`camdl predict`, the replay model check) calls it with the fit's config, so
-/// the window is computed one way rather than re-derived at each site. It reads
-/// the data as it is NOW: a stored fit records the substituted model, not the
-/// window, so data changed since the fit yields a different window.
+/// the window is computed one way at every site. It reads the data as it is at
+/// the call: a stored fit records the substituted model, not the window, so
+/// data changed since the fit yields a different window.
 pub fn fit_window(
     model: &ir::Model,
     config: &crate::fit::config_v2::Problem,
@@ -163,14 +160,14 @@ fn resolve_with(
     Ok(true)
 }
 
-/// The refusal an ANCHORED model earns from a data-binding command that was
+/// The refusal an anchored model earns from a data-binding command that was
 /// given nothing to bind. `None` for an unanchored model, whose command is then
-/// free to report its own missing-data error wherever it always did.
+/// free to report its own missing-data error where it does.
 ///
-/// The distinction is not cosmetic. A command that binds no data usually still
-/// has something better to say first — `pfilter`'s capability gates report
-/// "this model has real compartments the filter cannot advance" (gh#191) rather
-/// than "--data is required", and that ordering is pinned by test. But an
+/// A command that binds no data usually still has something better to say
+/// first: `pfilter`'s capability gates report "this model has real
+/// compartments the filter cannot advance" before "--data is required", and
+/// that ordering is pinned by test. But an
 /// anchored model has no horizon until a stream resolves one, so it cannot
 /// reach those gates at all: `CompiledModel::new` refuses it. Hence a refusal
 /// here, naming the constructs that need the data and what to supply.
@@ -248,16 +245,16 @@ pub fn substitute(
         }
     }
 
-    // The horizon is also BAKED into the schedules the compiler derived from it,
-    // and those bakes carry the same NaN. Rewrite them to the resolved horizon
-    // so a resolved model is indistinguishable from one written with that
-    // horizon as a literal — otherwise every guard that compares a baked end to
+    // The horizon is also baked into the schedules the compiler derived from
+    // it, and those bakes carry the same NaN. Rewrite them to the resolved
+    // horizon so a resolved model is indistinguishable from one written with
+    // that horizon as a literal. Otherwise every guard that compares a baked end to
     // the model horizon (`check_baked_recurring_ends`, the reactive monitoring
     // window) would face a NaN that compares equal to nothing, and would answer
     // "this end did not come from the horizon" when it did.
     //
-    // The recurring case is unreachable from a compiling model — E336/E337
-    // refuse an anchored horizon that a schedule would bake — but it is
+    // The recurring case is unreachable from a compiling model (E336/E337
+    // refuse an anchored horizon that a schedule would bake), but it is
     // rewritten anyway so the invariant does not depend on those two guards
     // staying exhaustive.
     let t_end = model.simulation.t_end;
@@ -327,17 +324,17 @@ fn substitute_expr(
     }
 }
 
-/// The checks that only become possible — and only become NECESSARY — once the
+/// The checks that only become possible, and only become necessary, once the
 /// anchors carry values.
 ///
 /// A piecewise forcing's knots are read by `piecewise_value`, an order-dependent
 /// scan: it walks the knots and returns the value for the first one the query
-/// time is below. Nothing validated that the knots were sorted, because with
-/// literal knots a model author could see the order. An anchored fork can
-/// INVERT under one data vintage and not another (`[last_obs, 60]` is ordered
-/// while `last_obs < 60` and inverted after), so the check has to run here, per
-/// run, against the resolved values — and the failure it prevents is silent: an
-/// unsorted knot list returns a wrong step, not an error.
+/// time is below. With literal knots a model author can see the order. An
+/// anchored fork can invert under one data vintage and not another
+/// (`[last_obs, 60]` is ordered while `last_obs < 60` and inverted after), so
+/// the check has to run here, per run, against the resolved values. The
+/// failure it prevents is silent: an unsorted knot list returns a wrong step,
+/// not an error.
 fn validate_after_substitution(model: &ir::Model) -> Result<(), String> {
     let t_start = model.simulation.t_start;
     let t_end = model.simulation.t_end;
@@ -386,7 +383,7 @@ fn validate_after_substitution(model: &ir::Model) -> Result<(), String> {
     for tf in &model.time_functions {
         let ir::time_func::TimeFuncKind::Piecewise(p) = &tf.kind else { continue };
         // Only constant knots can be checked; a param-valued knot is not known
-        // here and is the pre-existing (unanchored) behaviour.
+        // here and is left unchecked, as in an unanchored model.
         let knots: Vec<f64> = p.breakpoints.iter().filter_map(const_value).collect();
         if knots.len() != p.breakpoints.len() {
             continue;
@@ -750,7 +747,7 @@ pub fn fit_resolves(model: &ir::Model, problem: &crate::fit::config_v2::Problem)
 }
 
 /// The stderr line every resolving command prints, so a reader of the log can
-/// see which number a run actually used — the same posture `--to` already has.
+/// see which number a run used, as `--to` reports its value.
 /// The calendar date is appended when the model is anchored to an origin,
 /// because "t = 91" is not something a modeller can check against a data file.
 pub fn report(out: &crate::out::Out, resolved: &[ResolvedAnchor], model: &ir::Model) {
@@ -794,7 +791,7 @@ mod tests {
 
     const W: ObsAnchorTimes = ObsAnchorTimes { first: 7.0, last: 28.0 };
 
-    /// An unanchored model comes out BYTE-IDENTICAL, so a caller may run the
+    /// An unanchored model comes out byte-identical, so a caller may run the
     /// resolver unconditionally without re-keying anything.
     #[test]
     fn an_unanchored_model_is_untouched() {
@@ -806,7 +803,7 @@ mod tests {
         assert!(!model_is_anchored(&before));
     }
 
-    /// The horizon lands in `simulation.t_end` and the anchor field is CLEARED —
+    /// The horizon lands in `simulation.t_end` and the anchor field is cleared:
     /// the field is the unresolved marker, so leaving it set would keep
     /// `CompiledModel::new` refusing a model that is in fact resolved.
     #[test]
@@ -862,8 +859,8 @@ mod tests {
     #[test]
     fn non_monotone_resolved_knots_are_refused() {
         let mut m = model();
-        // Literal 60 sits AFTER last_obs(28) + 0 in the list but before it in
-        // time — ordered for a later data vintage, inverted for this one.
+        // Literal 60 sits after last_obs(28) + 0 in the list but before it in
+        // time: ordered for a later data vintage, inverted for this one.
         m.time_functions.push(ramp(
             vec![
                 Expr::const_(60.0),
@@ -874,7 +871,7 @@ mod tests {
         let err = substitute(&mut m, W).expect_err("inverted knots must be refused");
         assert!(err.contains("non-monotone") && err.contains("ramp"), "{err}");
 
-        // Negative control: the SAME model under a later data vintage, where the
+        // Negative control: the same model under a later data vintage, where the
         // knots come out ordered, must resolve cleanly. Without this the test
         // would pass for a resolver that refused every anchored forcing.
         let mut m2 = model();
@@ -910,7 +907,7 @@ mod tests {
         assert!(err.contains("t_start"), "{err}");
     }
 
-    /// A horizon that resolves backwards is refused HERE, with a message about
+    /// A horizon that resolves backwards is refused here, with a message about
     /// the anchor, rather than falling through to `ir::validate`'s generic one.
     #[test]
     fn a_backwards_resolved_horizon_is_refused() {

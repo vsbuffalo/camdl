@@ -1,5 +1,4 @@
-//! The environment: every environment variable camdl reads, read once, here
-//! (`docs/dev/proposals/2026-11-17-honest-input-addressed-store.md`, part E).
+//! The environment: every environment variable camdl reads, read once, here.
 //!
 //! Each variable is a field of [`Env`], listed in [`VARS`] with its name, its
 //! class by effect on results (as a command-line flag is classified,
@@ -15,8 +14,7 @@
 //! **Stability.** Each [`Env`] field's doc says how settled its variable is;
 //! one that says nothing is stable. `stable` is a supported setting; `debug` is
 //! a diagnostic or an alternative evaluation path meant to agree with the
-//! default one;
-//! `experimental` is an unreleased feature, enabled by a variable named
+//! default one; `experimental` is an unreleased feature, enabled by a variable named
 //! `CAMDL_EXPERIMENTAL_<NAME>`. Every such variable that is set is an
 //! experimental input of the run, whether or not a feature reads it yet: it is
 //! keyed through the ambient identity of every result on the run store
@@ -25,18 +23,16 @@
 //!
 //! **Identity.** A variable that can change a result is keyed. The alternative
 //! evaluation paths (`CAMDL_EVAL_UNRESOLVED`, `CAMDL_NO_BINDING_CACHE`) are meant
-//! to be equivalent to the default path and pass the current differential tests,
-//! but finite tests do not establish equivalence on every model, so they are
-//! keyed until stronger justification exists. They and the experimental inputs
-//! are the engine switches ([`Environment::engine_switches`]), held by the
-//! store's ambient identity beside the build
-//! ([`crate::camdl_store::CamdlEnvIdentity`]): a run made with one set never
-//! shares an address with a default run, and
-//! `run.json` names the switches in `engine_switches` while its
-//! `engine_version` stays the build. `CAMDL_NO_CONSTANT_FOLD` and
-//! `CAMDL_NO_LICM` change the IR the compiler emits and are keyed through the
-//! compiled model. The commands on the run store key the switches through
-//! the ambient identity of every result.
+//! to be equivalent to the default path, and differential tests compare them
+//! with it, but finite tests do not establish equivalence on every model, so
+//! they are keyed. They and the experimental inputs are the engine switches
+//! ([`Environment::engine_switches`]), held by the store's ambient identity
+//! beside the build ([`crate::camdl_store::CamdlEnvIdentity`]), so a result
+//! made with one set never shares an address with a default result. A
+//! result's `identity.json` records that ambient identity, and a prediction's
+//! manifest names the switches in `engine_switches` beside `engine_version`,
+//! which stays the build. `CAMDL_NO_CONSTANT_FOLD` and `CAMDL_NO_LICM` change
+//! the IR the compiler emits and are keyed through the compiled model.
 //! `compare` scores a chain-binomial fit through a `camdl pfilter` child,
 //! which keys them; its in-process ODE scoring and `dev eval` store nothing
 //! under an address, so they key no switch.
@@ -125,7 +121,7 @@ pub(crate) struct Env {
     /// and one line per effect action (`sim::trace`). Writes nothing kept.
     pub trace_steps: bool,
     /// `CAMDL_EVAL_UNRESOLVED` (any value; debug): propensities through the
-    /// slow string-keyed evaluator, an alternative path meant to agree with the
+    /// string-keyed evaluator, an alternative path meant to agree with the
     /// default.
     pub eval_unresolved: bool,
     /// `CAMDL_NO_BINDING_CACHE` (any value; debug): bindings recomputed on
@@ -136,8 +132,8 @@ pub(crate) struct Env {
     /// feature), by full name, with its value.
     pub experimental: BTreeMap<String, String>,
     /// `CAMDL_NO_CONSTANT_FOLD` (any value; debug): camdlc skips constant
-    /// folding. It
-    /// reads the variable itself; camdl reads it to key the IR cache.
+    /// folding. It reads the variable itself; camdl reads it to key the IR
+    /// cache.
     pub no_constant_fold: bool,
     /// `CAMDL_NO_LICM` (any value; debug): the equivalent of `--no-licm`.
     pub no_licm: bool,

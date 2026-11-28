@@ -1,17 +1,17 @@
 //! The design axis of `camdl simulate`: `--sweep PARAM=GRID` and
 //! `--sweep-file FILE` expanded into design points, the resolved design that
 //! is recorded with the run, and the checks the flags share with
-//! `camdl predict --sweep` (proposal 2026-10-24-batch-to-simulate §3).
+//! `camdl predict --sweep`.
 //!
 //! One expansion serves both verbs, so `simulate --sweep` and
 //! `camdl predict --sweep` produce the same `point_id` for the same flags: the
-//! Cartesian product of the swept parameters **sorted by name**, the first
-//! name varying slowest, `point_id` being a point's 0-based position in it.
-//! A design coordinate is a *user-authored* parameter value (the
-//! `ParamSource::Sweep` variant), never a draw: it labels its leaf, it never
-//! enters the process seed (decision D-B of the coordinate-kind proposal), and
-//! a scenario or a `--param` that touches a swept parameter is refused rather
-//! than silently winning over every point.
+//! Cartesian product of the swept parameters sorted by name, the first name
+//! varying slowest, `point_id` being a point's 0-based position in it.
+//! A design coordinate is a parameter value the user chose (the
+//! `ParamSource::Sweep` variant), not a draw: it labels its leaf, it does not
+//! enter the process seed, so every design point sees the same random
+//! numbers, and a scenario or a `--param` that touches a swept parameter is
+//! refused, since it would override the sweep at every point.
 
 use std::collections::{BTreeSet, HashSet};
 use std::path::Path;
@@ -22,7 +22,7 @@ use crate::args::types::SweepSpec;
 /// sorted by parameter name.
 pub type DesignPoint = Vec<(String, f64)>;
 
-/// Expand `--sweep` specs into design points: the Cartesian product of the
+/// Expands `--sweep` specs into design points: the Cartesian product of the
 /// specs sorted by parameter name, the first name varying slowest, each point
 /// a sorted-by-name `(param, value)` list. No specs give a single empty point,
 /// so a caller with no sweep runs exactly once.
@@ -48,9 +48,9 @@ pub fn expand_sweep_specs(specs: &[SweepSpec]) -> Vec<DesignPoint> {
     cells
 }
 
-/// Refuse a sweep that names a parameter twice or one the model does not
+/// Refuses a sweep that names a parameter twice or one the model does not
 /// declare. Either would vary a `sweep:<param>` column while the dynamics
-/// never move (a silent no-op), so both are errors before anything runs.
+/// stay the same, so both are errors before anything runs.
 pub fn check_swept_names(specs: &[SweepSpec], model: &ir::Model) -> Result<(), String> {
     let distinct: BTreeSet<&str> = specs.iter().map(|s| s.name.as_str()).collect();
     if distinct.len() != specs.len() {
@@ -87,8 +87,8 @@ pub fn design_from_specs(specs: &[SweepSpec]) -> ResolvedDesign {
 }
 
 /// The `--sweep-file` header column that names the design points instead of
-/// a parameter (decision D-C of the coordinate-kind proposal): its value on a
-/// row is the `point_id` the row is written under.
+/// a parameter: its value on a row is the `point_id` the row is written
+/// under.
 pub const POINT_ID_COLUMN: &str = "point_id";
 
 /// A `--sweep-file` read and checked: its design points in file order, each
@@ -98,19 +98,18 @@ pub const POINT_ID_COLUMN: &str = "point_id";
 pub struct SweepFile {
     /// `(point_id, point)` per row, in file order. The id is the row's own
     /// `point_id` cell when the file has that column, else its 0-based row;
-    /// the row position stays the engine's index either way (the design never
-    /// enters the seed, decision D-B). The point is the row's name-sorted
-    /// values.
+    /// the row position stays the engine's index either way, and neither
+    /// enters the seed. The point is the row's name-sorted values.
     pub points: Vec<(usize, DesignPoint)>,
     pub design: ResolvedDesign,
 }
 
-/// Read a `--sweep-file`: a TSV whose header names model parameters and whose
+/// Reads a `--sweep-file`: a TSV whose header names model parameters and whose
 /// rows are design points. An optional `point_id` column gives each row the
 /// id it is written under (in the combined and observation tables and in the
 /// ensemble record); without it the id is the 0-based row. Refused: a column
 /// that names no model parameter (with the parameter list), a file with zero
-/// rows, a duplicate row (both line numbers named, decision D-E), a cell that
+/// rows, a duplicate row (both line numbers named), a cell that
 /// is not a number, and a `point_id` that is not a non-negative integer or
 /// repeats an earlier row's. The file enters the design by its content
 /// digest, never its path.
@@ -383,7 +382,7 @@ mod tests {
         }
     }
 
-    /// Decision D-C: a `point_id` column names the points instead of a
+    /// A `point_id` column names the points instead of a
     /// parameter. Its values become the written ids, in the points and in the
     /// recorded design; the row position is unchanged.
     #[test]
@@ -407,7 +406,7 @@ mod tests {
             }
             other => panic!("expected a file design, got {other:?}"),
         }
-        // Without the column the id is the 0-based row, as before.
+        // Without the column the id is the 0-based row.
         let p = write(dir.path(), "rows.tsv", "beta\n0.2\n0.3\n");
         let f = read_sweep_file(&p, &m).unwrap();
         assert_eq!(f.points.iter().map(|(id, _)| *id).collect::<Vec<_>>(), vec![0, 1]);

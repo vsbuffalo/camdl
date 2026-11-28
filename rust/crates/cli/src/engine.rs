@@ -1,17 +1,18 @@
-//! `run_job` — the single simulation engine over [`SimulateJob`].
+//! The simulation engine over a [`SimulateJob`] (`docs/camdl-run-spec.md`
+//! §3.1): it expands the job into cells, derives each cell's seeds and builds
+//! each cell's [`SimRun`] ([`plan_grid`]), and [`run_job`] simulates the
+//! cells and hands each to a [`RunSink`].
 //!
-//! `camdl simulate` (`main::run_simulate`) and `camdl predict`'s free-forward
-//! replay build a [`SimulateJob`] and hand it here. This
-//! is the run-spec §3.1 convergence: the multi-run logic — cell
-//! expansion, the determinism-critical seed arithmetic, per-cell
-//! [`SimRun`] construction, and simulation — lives in exactly one place.
-//! Each entry point supplies a [`RunSink`] for its output shape, so the
-//! *orchestration* is shared while the *writer* is pluggable.
+//! `camdl simulate` plans its grid with [`plan_grid`] and runs each cell
+//! under its store claim in `crate::sim_command`. `camdl predict`'s
+//! free-forward replay calls [`run_job`] with its own sink.
 //!
-//! ## Determinism contract (CLAUDE.md §"RNG and paired-seed coupling")
+//! ## Seeds and determinism
 //!
-//! The reroute MUST NOT reorder RNG draws. [`process_seed_for`] reproduces
-//! the historical `main.rs` arithmetic verbatim:
+//! Paired scenarios stay coupled only while the RNG is consumed in the same
+//! order on both sides (`.claude/rules/sim-and-inference.md`, "RNG and
+//! paired-seed coupling"); a change to this arithmetic changes every
+//! simulation's random stream. [`process_seed_for`] computes:
 //!
 //! ```text
 //! process_seed = if explicit --seeds { seeds[rep] }
@@ -19,17 +20,17 @@
 //!                else { base_seed ^ (point_idx * SEED_MIX_DRAW)
 //!                                 ^ (rep       * SEED_MIX_REP) }
 //! obs_seed     = process_seed ^ SEED_MIX_OBS
-//! // scenario is DELIBERATELY ABSENT from the seed mix → CRN coupling.
+//! // the scenario is absent from the seed mix: scenarios share random numbers.
 //! ```
 //!
-//! Per-cell `process_seed` depends only on `(explicit_seeds, base_seed,
-//! point_idx, rep, total_runs)` — never on the scenario or on iteration
-//! order — so a parallel grid and a sequential one
-//! produce identical per-cell trajectories. The grid is built first; cells
-//! run in `scenario → point → rep` index order (sequential) or via Rayon
-//! (parallel), and the sink merges results in that canonical order. The
-//! PIN suite (`tests/determinism_pin.rs`) locks seed derivation, seed
-//! coherence, and determinism.
+//! For a sweep the `point_idx` that enters the mix is 0 (see [`plan_grid`]).
+//! A cell's `process_seed` depends only on `(explicit_seeds, base_seed,
+//! point_idx, rep, total_runs)`, never on the scenario or on the order cells
+//! run in, so a parallel grid and a sequential one produce identical per-cell
+//! trajectories. The grid is built first; cells run in `scenario → point →
+//! rep` index order (sequential) or under Rayon (parallel), and the sink
+//! merges results in that canonical order. `tests/determinism_pin.rs` pins
+//! the seed derivation and determinism.
 
 use std::collections::HashMap;
 
@@ -39,16 +40,16 @@ use rayon::prelude::*;
 use crate::sim_job::{ScenarioRef, SimulateJob};
 use crate::util::{self, SimRun, SEED_MIX_OBS};
 
-/// Derive the process seed for one cell, reproducing `main.rs:833-841`.
+/// The process seed of one cell.
 ///
 /// * `explicit_seeds` — `Some(&[..])` when `--seeds` listed seeds
 ///   explicitly. Then the `rep` index selects directly.
 /// * `total_runs == 1` — a lone run uses `base_seed` untouched.
 /// * otherwise — XOR-mix `point_idx` and `rep` into `base_seed`.
 ///
-/// Scenario index is never folded in: that is what makes paired scenarios
-/// (e.g. `--enable`) share the baseline RNG byte-for-byte until the
-/// intervention fires (CRN coupling).
+/// The scenario index is not an input, so paired scenarios (`--enable`, for
+/// example) share the baseline's random stream byte for byte until the
+/// intervention fires (common random numbers).
 pub fn process_seed_for(
     explicit_seeds: Option<&[u64]>,
     base_seed: u64,
@@ -122,18 +123,17 @@ pub struct Grid {
 ///
 /// The engine plans the grid, runs every cell (sequentially or via Rayon),
 /// then calls [`RunSink::merge_cell`] for each in canonical
-/// `scenario → point → rep` order. A sink that writes independent per-cell
-/// artifacts (the content-addressed store) does its filesystem work inside
-/// `merge_cell`; a sink that builds combined output (simulate's
-/// wide-format TSV) accumulates and flushes in `on_finish`.
+/// `scenario → point → rep` order. A sink that writes per-cell output does
+/// its work in `merge_cell`; one that builds combined output can accumulate
+/// there and flush in `on_finish`.
 pub trait RunSink {
     /// Called once before any cell runs.
     fn on_start(&mut self, _grid: &Grid) {}
-    /// Whether a planned cell should be simulated. Default `true`. A
-    /// content-addressed sink returns `false` for a
-    /// cache hit so the engine skips the (expensive) simulation; `on_skip`
-    /// then records the cached cell. Called in canonical order, before the
-    /// simulation phase, so per-cell seed indices are unaffected.
+    /// Whether a planned cell should be simulated. Default `true`. A sink
+    /// that already holds a cell's result can return `false`, and the engine
+    /// skips its simulation and calls `on_skip`. Called in canonical order,
+    /// before the simulation phase, after every seed is fixed, so skipping a
+    /// cell changes no other cell's seed.
     fn should_run(&mut self, _spec: &CellSpec) -> bool {
         true
     }
@@ -150,9 +150,8 @@ pub trait RunSink {
 }
 
 /// Plan the cell grid for `job`: the full ordered list of [`CellSpec`]s,
-/// plus the [`Grid`] shape. Pure — no simulation. Iteration order is
-/// `scenario → point → rep`, matching the pre-unification `run_simulate`
-/// loop.
+/// plus the [`Grid`] shape. Pure; it simulates nothing. Iteration order is
+/// `scenario → point → rep`.
 pub fn plan_grid(job: &SimulateJob) -> (Vec<CellSpec>, Grid) {
     let param_points = job.source.param_points();
     let replicates = effective_replicates(job);
@@ -169,12 +168,11 @@ pub fn plan_grid(job: &SimulateJob) -> (Vec<CellSpec>, Grid) {
     let table_files: HashMap<String, String> =
         job.table_files.iter().cloned().collect();
 
-    // Decision D-B (proposal 2026-09-27-coordinate-kind-design-vs-sample,
-    // applied by 2026-10-24-batch-to-simulate §3 "Seeds"): a DESIGN coordinate
-    // never enters the process seed. A sweep point is a value the user chose,
-    // not a sample, so every design point at a given replicate shares one
-    // random stream — paired differences across points are low-variance and
-    // inserting a point leaves the others' trajectories unchanged. A draw row
+    // A design coordinate does not enter the process seed. A sweep point is a
+    // value the user chose, not a sample, so every design point at a given
+    // replicate shares one random stream: paired differences across points
+    // have low variance, and inserting a point leaves the others'
+    // trajectories unchanged. A draw row
     // is a sample and keeps its index in the mix. `CellSpec.point_idx` keeps
     // the design index either way, for labelling.
     let seed_point_idx = |point_idx: usize| match job.source {
@@ -213,8 +211,7 @@ pub fn plan_grid(job: &SimulateJob) -> (Vec<CellSpec>, Grid) {
 }
 
 /// Drive the full `scenario × param-point × replicate` grid for `job`,
-/// merging each completed cell into `sink` in canonical order. The single
-/// engine behind `simulate`.
+/// merging each completed cell into `sink` in canonical order.
 ///
 /// When `job.parallel > 1` the simulation phase runs cells via Rayon; the
 /// merge phase is always in-order. Per-cell seeds are order-independent
@@ -225,9 +222,9 @@ pub fn run_job(job: &SimulateJob, sink: &mut dyn RunSink) -> Result<(), String> 
     util::emit_run_notices(&crate::out::detached(), &specs.iter().map(|s| &s.sim_run).collect::<Vec<_>>());
     sink.on_start(&grid);
 
-    // Cache classification — in canonical order, before any simulation, so
-    // a content-addressed sink can skip cache hits deterministically
-    // without perturbing per-cell seed indices.
+    // Cache classification, in canonical order and before any simulation.
+    // Seeds were fixed by `plan_grid`, so skipping a cache hit moves no other
+    // cell's seed.
     let to_run: Vec<CellSpec> = specs
         .into_iter()
         .filter(|spec| {
@@ -243,13 +240,12 @@ pub fn run_job(job: &SimulateJob, sink: &mut dyn RunSink) -> Result<(), String> 
     // Simulation phase. Each cell is independent; run sequentially or via
     // Rayon. Results carry their spec so the merge can stay ordered.
     //
-    // Single-cell special case: a lone `camdl simulate` run (one scenario ×
-    // one param-point × one replicate) shows a per-timestep `t/t_end` + ETA
-    // progress bar so the user isn't staring at a silent terminal for ~45s.
-    // The bar is driven by an RNG-free tick threaded into the backend loop
-    // (see `util::run_simulation_with_progress`); the multi-cell path passes
-    // `None` and is byte-identical. Ensembles keep the existing behaviour
-    // (no inner bar in this commit — the sink owns any per-cell bar).
+    // A lone run (one scenario × one parameter point × one replicate) shows a
+    // per-timestep `t/t_end` and ETA progress bar, since a long simulation
+    // otherwise prints nothing until it ends. The bar is driven by an RNG-free
+    // tick threaded into the backend loop (`util::simulate_compiled`); the
+    // multi-cell path passes no bar and produces the same trajectories. Any
+    // per-cell progress in an ensemble belongs to the sink.
     let results: Vec<Result<CellResult, String>> = if grid.total_runs == 1 && to_run.len() == 1 {
         let spec = to_run.into_iter().next().expect("len checked == 1");
         vec![run_one_cell_with_progress(spec)]
@@ -262,7 +258,7 @@ pub fn run_job(job: &SimulateJob, sink: &mut dyn RunSink) -> Result<(), String> 
         to_run.into_iter().map(run_one_cell).collect()
     };
 
-    // Merge phase — strictly in canonical order.
+    // Merge phase, in canonical order.
     for r in results {
         let cell = r?;
         sink.merge_cell(&cell)?;
@@ -279,15 +275,15 @@ fn run_one_cell(spec: CellSpec) -> Result<CellResult, String> {
 
 /// Run a lone cell with a per-timestep `t/t_end` + ETA progress bar on stderr.
 ///
-/// Respects the `--progress` mode via `crate::out::progress`:
-///   - Pretty (TTY): a live steady-tick bar
+/// Follows the `--progress` mode (`crate::out::progress`):
+///   - Pretty (a terminal): a live steady-tick bar
 ///     `simulate · <backend>  ████░░ ETA 11s`, positioned by an RNG-free tick
 ///     (so the trajectory is byte-identical to the bar-less path), cleared on
 ///     completion.
-///   - Plain (off-TTY): the bar's draw target is hidden; we emit a single
-///     status line instead so logs/CI show motion without carriage returns.
-///   - None: nothing — falls straight through to the byte-identical
-///     `run_one_cell` (no bar, no line).
+///   - Plain (not a terminal): the bar's draw target is hidden, and a single
+///     status line is printed instead, so a log shows the run started
+///     without carriage returns.
+///   - None: calls `run_one_cell`, with no bar and no line.
 fn run_one_cell_with_progress(spec: CellSpec) -> Result<CellResult, String> {
     use crate::args::types::ForwardBackend;
 
@@ -295,14 +291,14 @@ fn run_one_cell_with_progress(spec: CellSpec) -> Result<CellResult, String> {
         return run_one_cell(spec);
     }
 
-    // Resolve/compile the model BEFORE the simulate bar exists. The compile
-    // step (camdlc, via resolve_run_model) shows its own spinner; if the
-    // simulate bar were already steady-ticking, the two indicatif draw targets
-    // would stomp each other on stderr (garbled bar; an orphaned compile-
-    // spinner line left on screen, the reported Ctrl-C residue). Serializing
-    // them is the fix: the compile spinner finishes and clears here, then the
-    // simulate bar starts. This is the resolution and compile run_one_cell
-    // makes via util::run_simulation, so this does not double-compile.
+    // Resolve and compile the model before the simulate bar exists. The
+    // compile step (`camdlc`, through `util::load_run_model`) shows its own
+    // spinner; if the simulate bar were already ticking, the two indicatif
+    // draw targets would overwrite each other on stderr and leave an orphaned
+    // spinner line on screen. Here the compile spinner finishes and clears
+    // before the simulate bar starts. This is the resolution and compile
+    // `run_one_cell` makes through `util::run_cell`, so the model is compiled
+    // once.
     let cell = crate::sim_config::ResolvedCell::resolve(util::load_run_model(&spec.sim_run)?, &spec.sim_run)?;
     let compiled = cell.compile()?;
 
@@ -318,9 +314,9 @@ fn run_one_cell_with_progress(spec: CellSpec) -> Result<CellResult, String> {
         Some(1000),
         crate::out::progress::draw_target(),
     );
-    // indicatif 0.17's `{bar}` element already renders a trailing percentage,
-    // so the template deliberately omits a separate `{percent}` (a `{percent}`
-    // produced a duplicated "61%  61%" in testing). Bar + ETA is the display.
+    // indicatif's `{bar}` element already renders a trailing percentage, so
+    // the template has no `{percent}`, which would print it twice
+    // ("61%  61%").
     pb.set_style(
         indicatif::ProgressStyle::with_template(
             "simulate \u{b7} {prefix}  {bar:24.cyan/blue} ETA {eta}",
@@ -373,8 +369,7 @@ pub(crate) fn effective_scenarios(job: &SimulateJob) -> Vec<ScenarioRef> {
 
 /// Refuse a job whose scenario touches a parameter that a user-authored
 /// coordinate varies — a `[sweep]` / design point set (`ParamSource::Sweep`)
-/// or a `--draws <file.tsv>` — before any cell runs (proposal 2026-06-27 §4,
-/// gh#572).
+/// or a `--draws <file.tsv>`, before any cell runs.
 ///
 /// Precedence would let the scenario win: its `set` overrides, and its
 /// `scale` rescales, the swept or file value in every cell. That order is
@@ -388,14 +383,14 @@ pub(crate) fn effective_scenarios(job: &SimulateJob) -> Vec<ScenarioRef> {
 /// The same guard refuses a `--param` (`job.cli_overrides`) or a
 /// `--param-vec` row (`job.set_vec_entries`), both tier 5, on a parameter a
 /// selected scenario sets or scales
-/// ([`crate::params_resolver::scenario_param_flag_collision`], gh#571): the
+/// ([`crate::params_resolver::scenario_param_flag_collision`]): the
 /// value would override the scenario in every cell, so differently labelled
 /// arms would run the same value. `simulate` is the only command that fills
 /// either, so the flags are named as `simulate` spells them.
 ///
-/// Called by [`run_job`], the one execution entry point, and by `simulate`
-/// once its job is built, before any branch (`--dry-run`, `--event-log`)
-/// that does not reach [`run_job`], so every path refuses the same grid.
+/// Called by [`run_job`], and by `simulate` once its job is built and before
+/// any branch (`--dry-run`, `--event-log`), so every path refuses the same
+/// grid. `simulate` does not run through [`run_job`].
 pub fn check_scenario_coordinate_collision(job: &SimulateJob) -> Result<(), String> {
     use crate::params_resolver::{
         coordinate_values, scenario_coordinate_collision, scenario_param_flag_collision,
@@ -457,20 +452,18 @@ pub fn check_scenario_coordinate_collision(job: &SimulateJob) -> Result<(), Stri
     if refusals.is_empty() { Ok(()) } else { Err(refusals.join("\n\nerror: ")) }
 }
 
-/// Build the per-cell [`SimRun`], routing each M-layer input to the tier
-/// it belongs to (spec §1.3, last wins): genuine `--param` CLI overrides
-/// and an inline scenario's `set` go to `overrides` (the resolver's
-/// `fixed_cli` tier 5); a draw row / sweep point goes to `point_overrides`
-/// (the draw/sweep tier, below scenario), so a scenario `set`/`scale`
-/// wins over a draw/sweep value while `--param` still wins over both.
+/// The [`SimRun`] of one cell, with each parameter input routed to the tier
+/// it belongs to (`docs/camdl-run-spec.md` §1.3, last wins): `--param`
+/// overrides go to `overrides` (the resolver's `fixed_cli`, tier 5); a draw
+/// row or sweep point goes to `point_overrides` (the draw/sweep tier, below
+/// the scenario), so a scenario's `set` or `scale` wins over a draw or sweep
+/// value and `--param` wins over both.
 ///
-/// The scenario is routed through either the named-preset path
-/// (`scenario_name = Some`) — the resolver applies the preset's
-/// enable/disable/set/scale/compose at tier 4 — or the ad-hoc inline path
-/// (`scenario_name = None`, inline `set` overlaid via `overrides`). An
-/// inline scenario's `set` is applied at the same logical scenario tier as
-/// a preset by virtue of overriding the draw/sweep tier; `--param` (also
-/// in `overrides`) still wins over both.
+/// A named scenario (`scenario_name = Some`) is applied by the resolver at
+/// tier 4: the preset's enable/disable/set/scale/compose. An inline scenario
+/// (`scenario_name = None`) passes its enable and disable lists as
+/// `adhoc_enable` / `adhoc_disable` and its `set` as `scenario_inline_set`,
+/// which resolves at the same scenario tier as a preset.
 pub fn build_cell_sim_run(
     job: &SimulateJob,
     scenario: &ScenarioRef,
@@ -480,27 +473,27 @@ pub fn build_cell_sim_run(
     point_idx: usize,
     rep: usize,
 ) -> SimRun {
-    // Draw row / sweep point → the draw/sweep tier (below scenario).
+    // Draw row or sweep point: the draw/sweep tier, below the scenario.
     let point_overrides_map: HashMap<String, f64> =
         point_overrides.iter().map(|(k, v)| (k.clone(), *v)).collect();
 
-    // `--param` CLI overrides → the highest M tier (`fixed_cli`).
+    // `--param` overrides: the highest tier (`fixed_cli`).
     let overrides: HashMap<String, f64> =
         job.cli_overrides.iter().cloned().collect();
 
     let (scenario_name, adhoc_enable, adhoc_disable,
          scenario_inline_name, scenario_inline_set) = match scenario {
-        // Named preset → params_resolver applies the preset's
+        // Named preset: params_resolver applies the preset's
         // enable/disable/set/scale/compose at the scenario tier (tier 4).
         ScenarioRef::Named(name) => {
             (Some(name.clone()), Vec::new(), Vec::new(), None, Vec::new())
         }
-        // Inline ad-hoc patch → no preset; the inline enable/disable drive
-        // the intervention filter and the inline `set` params resolve at
-        // the SAME scenario tier as a preset (above the draw/sweep tier,
-        // below `--param`) — NOT folded into `overrides`/`fixed_cli`, so an
-        // inline scenario is identical to the equivalent named preset
-        // (spec §1.3). (Inline scenarios carry only `set`, never `scale`.)
+        // Inline patch, no preset: the inline enable/disable drive the
+        // intervention filter, and the inline `set` resolves at the same
+        // scenario tier as a preset (above the draw/sweep tier, below
+        // `--param`). It is kept out of `overrides` (`fixed_cli`), so an
+        // inline scenario resolves as the equivalent named preset does
+        // (spec §1.3). Inline scenarios carry `set` only, never `scale`.
         ScenarioRef::Inline { name, enable, disable, params } => (
             None,
             enable.clone(),
@@ -511,12 +504,12 @@ pub fn build_cell_sim_run(
     };
 
     // Which grid axis picks this cell's origin state (`InitStateRowAxis`):
-    // a state FILE is one θ's swarm, so replicate `rep` restores row `rep`
-    // (gh#641); a fit's paired ensemble is one state per posterior draw, so
-    // draw `point_idx` restores row `point_idx` — its own state under its own θ
-    // (gh#697). `run_simulate` has already refused a job whose index can run
-    // past the ensemble, so this is in range; a defensive `get` keeps a future
-    // caller that skips those guards from panicking mid-grid.
+    // a state file is one θ's swarm, so replicate `rep` restores row `rep`;
+    // a fit's paired ensemble is one state per posterior draw, so draw
+    // `point_idx` restores row `point_idx`, its own state under its own θ.
+    // `run_simulate` refuses a job whose index can run past the ensemble.
+    // For a caller that skips that check, `get` makes an out-of-range row a
+    // cell with no restored state rather than a panic.
     let init_state = job.init_state.as_ref().and_then(|src| {
         let row = match src.axis {
             crate::sim_job::InitStateRowAxis::Replicate => rep,
@@ -546,8 +539,8 @@ pub fn build_cell_sim_run(
         // the whole job, like the observed window below.
         required_output_times: job.required_output_times.clone(),
         init_state,
-        // Copied verbatim onto every cell, so a sweep/draw grid resolves
-        // ONE observed window, not one per cell.
+        // Copied verbatim onto every cell, so a sweep or draw grid resolves
+        // one observed window, not one per cell.
         obs_anchors: job.obs_anchors,
         adhoc_enable,
         adhoc_disable,
@@ -565,9 +558,8 @@ pub fn build_cell_sim_run(
 mod tests {
     use super::*;
 
-    /// PIN the seed arithmetic at the unit level (the CLI-level PIN in
-    /// `tests/determinism_pin.rs` is the integration guard; this catches a
-    /// regression without spawning the binary).
+    /// Pins the seed arithmetic without spawning the binary;
+    /// `tests/determinism_pin.rs` pins it through the command line.
     #[test]
     fn process_seed_explicit_indexes_directly() {
         let seeds = [7u64, 8, 9];

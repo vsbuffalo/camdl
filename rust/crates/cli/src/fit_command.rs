@@ -56,7 +56,7 @@ const CARRIED: [&str; 3] = crate::fit::resumed_chain::CARRIED_CHAIN_FILES;
 /// run store.
 pub(crate) fn cmd_fit_run(inv: crate::args::FitRunInvocation) {
     let out = Out::new(false);
-    let _eval_stats_guard = crate::util::EvalStatsReportGuard::start(); // gh#audit-H5
+    let _eval_stats_guard = crate::util::EvalStatsReportGuard::start();
     let (declared, execution, exports, request, given) = store::Inputs::split(inv).into_parts();
     let (exports,) = exports.into_parts();
     let (_problem_exports, (), (), manifest, link_root) = exports.into_parts();
@@ -130,8 +130,8 @@ pub(crate) fn cmd_fit_run(inv: crate::args::FitRunInvocation) {
     let link_root = crate::link_tree::link_root(link_root.as_deref());
     let bindings = crate::bindings::claim(&out, manifest.as_deref(), link_root, label.as_deref());
 
-    // gh#162: a fit nests Rayon parallelism (chains × particle filter) on the
-    // global pool; `--parallel` / CAMDL_PARALLEL caps it (0 = all cores).
+    // A fit nests Rayon parallelism (chains × particle filter) on the global
+    // pool; `--parallel` / CAMDL_PARALLEL caps it (0 = all cores).
     if a.parallel > 0 {
         let _ = rayon::ThreadPoolBuilder::new().num_threads(a.parallel).build_global();
     }
@@ -190,11 +190,9 @@ struct ProblemCell {
     dataset: Option<usize>,
 }
 
-/// Run the fit `cx.resolved` describes: each problem stored once, each run on
-/// it computed or reused. Returns one line per problem or run that did not
-/// complete.
 /// Refuses, before the store is opened, what the fit file and the flags ask
-/// that cannot run: a sweep over an estimated or undeclared parameter, and a
+/// that cannot run: a sweep over a parameter in `[estimate]` or not in
+/// `[fixed]`, and a
 /// scenario that sets a parameter `[estimate]`, `[fixed]` or the sweep also
 /// sets. A refused run leaves nothing behind.
 fn refuse_before_storing(out: &Out, resolved: &crate::fit::run_config::ResolvedFitConfig, fit_path: &str) {
@@ -217,8 +215,8 @@ fn refuse_before_storing(out: &Out, resolved: &crate::fit::run_config::ResolvedF
 
     // ── Refuse a scenario that disagrees with [estimate], [fixed] or the sweep
     // The resolver puts the scenario above both [fixed] and a sweep point
-    // (spec §1.3); on the same parameter that would silently discard what
-    // the user wrote (gh#572).
+    // (`docs/camdl-run-spec.md` §1.3); on the same parameter that would
+    // silently discard what the user wrote.
     if let Some(scenario) = config.problem.scenario.as_deref() {
         let mut refusals: Vec<String> = Vec::new();
         let estimated: Vec<&str> = config.problem.estimate.keys().map(|k| k.as_str()).collect();
@@ -246,6 +244,9 @@ fn refuse_before_storing(out: &Out, resolved: &crate::fit::run_config::ResolvedF
 
 }
 
+/// Runs the fit `cx.resolved` describes: each problem stored once, each run on
+/// it computed or reused. Returns one line per problem or run that did not
+/// complete.
 #[expect(clippy::disallowed_methods, reason = "reads the model file the fit config's `[model]` names, kept as provenance, and the IR camdlc compiled from it, stored as the `CompiledModel` the problem depends on; the fit config is `config`, declared `#[input(identity)]` on `FitRunArgs`")]
 fn run_fit(mut out: Out, cx: FitCommand<'_>) -> Vec<String> {
     let FitCommand { fit_path, source, resolved, store, info, reuse } = cx;
@@ -295,13 +296,13 @@ fn run_fit(mut out: Out, cx: FitCommand<'_>) -> Vec<String> {
         out.say(format_args!("sweep: {} points", sweep_points.len()));
     }
 
-    // gh#191: gate the model's required capabilities against the method's
-    // declared backend, before any fitting work, and decide which kernel's
-    // band the method's acceptance diagnostics apply.
+    // The model's required capabilities are checked against the method's
+    // declared backend before any fitting work, and the check decides which
+    // kernel's band the method's acceptance diagnostics apply.
     let acceptance_kernel = crate::fit::capability_gate(&out, &method, &model, &config, &config_text,
         &nuts_tuning_flags, &fit_path);
 
-    // gh#604: every key under `[data.observations]` / `[data.holdout]` must
+    // Every key under `[data.observations]` / `[data.holdout]` must
     // name a declared observation source, checked before any file is read.
     if let Ok(ds) = config.problem.data_spec() {
         if let Err(e) = crate::fit::stream_bindings::StreamBindings::resolve(&model, ds) {
@@ -507,8 +508,8 @@ fn run_fit(mut out: Out, cx: FitCommand<'_>) -> Vec<String> {
                 cell.dataset.map(|i| format!(": ds_{i:02}")).unwrap_or_default(),
                 if slug.is_empty() { String::new() } else { format!(" {slug}") }));
         }
-        // IC4 (2026-04-19 inference review): a prior × transform combination
-        // that silently produces a different prior than the user wrote.
+        // Refuses a prior and transform whose combination would put a
+        // different prior on the parameter than the one written.
         if let Err(e) = crate::fit::runner::validate_prior_transform_compat(&cell.problem.estimate, &model) {
             out.fail(format!("error: {e}"));
         }
@@ -897,7 +898,7 @@ fn compute_run(out: &mut Out, rc: RunCompute<'_>) -> Result<(), String> {
     }
     let _refusal_deferred = forcing.defer_while_claimed();
 
-    // The declared `start` values a spread rule discards (gh#506, gh#881).
+    // The declared `start` values a spread rule discards.
     let unused_starts: Vec<String> = if record.starts_rule.ignores_base_point(method.algorithm.chains()) {
         problem.estimate.iter().filter(|(_, s)| s.start.is_some()).map(|(n, _)| n.clone()).collect()
     } else {

@@ -1,23 +1,21 @@
-//! Byte-digest and path-label helpers shared across the CLI.
+//! Byte digests and directory-name labels shared across the CLI.
 //!
-//! # Not run identity (gh#241)
+//! Nothing in this module takes part in a run id. A result's identity is
+//! built by the store's `Identity` types and the model hash
+//! (`ir::model_hash`). The functions here are of two kinds:
 //!
-//! A result's identity is built by the store's `Identity` types and the model
-//! hash (`ir::model_hash`). Nothing in this module participates in a run id,
-//! and it holds no "semantic digest" helper. The functions here are one of two
-//! kinds:
-//!
-//! - **byte digests**: [`sha256_hex`] — hash some bytes. A fit's data files
+//! - **byte digests**: [`sha256_hex`] hashes some bytes. A fit's data files
 //!   are hashed once per run by
-//!   [`crate::fit::stream_bindings::StreamBindings::digests`], which the run
-//!   identity, `fit.meta.json` and the method provenance all read.
-//! - **path labels**: [`path_stem_slug`], [`slug`] — make a directory name
-//!   human-readable; the content hash that follows is the authoritative key.
+//!   [`crate::fit::stream_bindings::StreamBindings::digests`], and every site
+//!   that computes a fit-level or method-level identity takes its data
+//!   digests from there (`crate::fit::read_data_digests`).
+//! - **path labels**: [`path_stem_slug`] and [`slug`] make a directory name
+//!   readable; the content hash that follows the label is the key.
 //!
-//! **DO NOT** reintroduce a run-identity or "model / fit digest" construction
-//! here. A field that changes stored bytes is identity and must re-key through
-//! the store's identity; a re-encoding of the same values is presentation. The guard test
-//! below fails if `model_hash(` / `fit_content_hash(` reappears as a call in
+//! A run-identity or model or fit digest does not belong here. A field that
+//! changes stored bytes is identity and must re-key through the store's
+//! identity; a re-encoding of the same values is presentation. The guard test
+//! below fails if `model_hash(` or `fit_content_hash(` appears as a call in
 //! the crate's production source.
 
 use sha2::{Sha256, Digest};
@@ -52,22 +50,19 @@ pub fn slug(name: &str) -> String {
 mod tests {
     use super::*;
 
-    // There is no `model_hash` / `fit_content_hash` / `sim_hash` /
-    // `scen_hash` / `canonical_params` here. A result's identity is its store
-    // `Identity`, and the model identity is
+    // A result's identity is its store `Identity`, and the model identity is
     // `crate::resolve::model_identity_from_ir`.
 
-    // ── legacy-identity guard (gh#241) ────────────────────────────────────────
+    // ── identity-helper guard ────────────────────────────────────────────────
 
-    /// gh#241 — the legacy semantic digests are retired. Scan every `.rs` under
-    /// the cli crate's `src/` (except this module and `args/`) and assert NO
-    /// production call to any retired identity helper (`model_hash(`,
-    /// `fit_content_hash(`, `sim_hash(`, `scen_hash(`, `canonical_params(`)
-    /// reappears. Deleting
-    /// the functions means the compiler already rejects a stray *call*; this
-    /// guard additionally catches a re-`fn`-definition or a method of the same
-    /// name sneaking back in as a run-identity consumer. Test code
-    /// (`#[cfg(test)]` / `#[test]`) and comment lines are excluded.
+    /// No production source under the cli crate's `src/` (except this module
+    /// and `args/`) contains a call named `model_hash(`, `fit_content_hash(`,
+    /// `sim_hash(`, `scen_hash(` or `canonical_params(`. With no such function
+    /// defined the compiler rejects a stray call; this test also catches a new
+    /// function or method of one of those names becoming a run-identity
+    /// consumer. Test code (from the first `#[cfg(test)]`, `#[test]` or
+    /// `mod tests` line to the end of the file) and comment lines are
+    /// excluded.
     #[test]
     fn legacy_identity_helpers_are_gone() {
         let src_root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("src");

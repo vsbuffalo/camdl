@@ -86,10 +86,10 @@ fn scratch_tree(commit: bool) -> tempfile::TempDir {
     dir
 }
 
-/// The regression the fingerprint exists for: two builds that differ only by
-/// an uncommitted edit to the engine's source must not share an identity.
-/// Under the commit-only engine version they did, so the second build was
-/// served the first's stored runs.
+/// Two builds that differ only by an uncommitted edit to the engine's source
+/// do not share an identity. An engine id built from the commit alone would
+/// give them one, and the second build would be served the first's stored
+/// runs.
 #[test]
 fn an_uncommitted_edit_to_a_dependency_crate_changes_the_engine_id() {
     let tree = scratch_tree(true);
@@ -319,8 +319,8 @@ fn every_tests_rs_under_a_src_dir_is_declared_cfg_test() {
         out
     };
     assert!(!files.is_empty(), "the walk found the repository's src dirs");
-    // Nothing under src sits in a `tests` directory today; the exclusion
-    // would need the same check as `tests.rs` if something did.
+    // A `tests` directory under `src/` is refused outright: excluding one
+    // soundly would need the `#[cfg(test)]` check made below for `tests.rs`.
     for f in &files {
         let rel = f.strip_prefix(&root).unwrap().to_string_lossy().replace('\\', "/");
         let in_src = rel.split_once("/src/").map(|(_, t)| t).unwrap_or("");

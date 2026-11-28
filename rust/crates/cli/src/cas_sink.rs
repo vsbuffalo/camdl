@@ -29,13 +29,14 @@ pub(crate) fn obs_subtree_hash(
     Ok(crate::hashing::sha256_hex(buf.as_bytes()))
 }
 
-/// The format the observation files are written in — bumped whenever the
-/// bytes written for an unchanged model would change (the count-in-the-key
-/// rule).
+/// The format the observation files are written in. It changes whenever the
+/// bytes written for an unchanged model would change, so a stored file is
+/// never served for a request whose bytes now differ.
 ///
-/// 3 (D59): a row's value is drawn from the state, and with the time, where
-/// the row is scored (its instant, or its period's stop), not at its label.
-/// For a stream whose label is not its scoring time (`day`, `starting_on`,
-/// `ending_on`) whose likelihood reads the state or `t`, the stored draws
-/// change, so files written before must not answer for files written now.
+/// In format 3 a row's value is drawn from the state, and with the time,
+/// where the row is scored (its instant, or its period's stop), not at its
+/// label. For a stream whose label is not its scoring time (`day`,
+/// `starting_on`, `ending_on`) and whose likelihood reads the state or `t`,
+/// the draws differ from format 2's, so files of an earlier format do not
+/// answer for this one.
 const OBS_FILE_FORMAT: &str = "\nobs-file-format:3";

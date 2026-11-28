@@ -12,8 +12,9 @@
 //! so a reader sees no manifest or a whole one.
 //!
 //! The manifest's bytes are a function of the invocation's ordered results,
-//! their attributes and sources, their result files' names, digests and sizes, the `--label`
-//! and the build. It holds no time, outcome or path, the store root and the
+//! their attributes and sources, their result files' names, digests and
+//! sizes, the `--label` and the build. It holds no time, outcome or path, the
+//! store root and the
 //! results' folders included, so a cache hit writes the bytes the computation
 //! wrote and one command against two store roots writes one manifest.
 

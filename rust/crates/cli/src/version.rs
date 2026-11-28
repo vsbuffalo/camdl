@@ -29,8 +29,7 @@ pub const GIT_HASH: &str = env!("CAMDL_GIT_HASH");
 /// uncommitted changes), `Cargo.lock`, the binary's resolved features, the
 /// profile, `rustc -vV`, `RUSTFLAGS` and the target
 /// (`engine_fingerprint.rs`). It is the build of the engine a run's
-/// identity records (`camdl_store::Engine::build`), and what
-/// `run.json`'s `engine_version` holds, for every run. The engine switches a
+/// identity records (`camdl_store::Engine::build`). The engine switches a
 /// run was keyed with are a field of their own beside it
 /// (`camdl_store::Engine::env`), so a run made with one by this build is this
 /// build's run.

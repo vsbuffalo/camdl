@@ -23,7 +23,7 @@ use sim::inference::diagnostic::DiagnosticCollector;
 pub struct ExitCode(pub i32);
 
 impl ExitCode {
-    /// The command failed: 1, as every error site has always exited.
+    /// The command failed: status 1.
     pub const FAILURE: ExitCode = ExitCode(1);
 
     /// End the process with this status.
@@ -43,10 +43,10 @@ static ERROR_REPORT: std::sync::Mutex<()> = std::sync::Mutex::new(());
 
 /// An error a command reports and exits on.
 ///
-/// `message` is the whole first line, as the command has always printed it
-/// (`error: …`, `error running pmmh: …`): the sites word their lead
-/// differently, and this type moves them without rewording them. `hint`, when
-/// present, is printed indented on the lines below.
+/// `message` is the whole first line, lead included (`error: …`,
+/// `error running pmmh: …`): the sites word their lead differently, so this
+/// type adds none. `hint`, when present, is printed indented on the lines
+/// below.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct CommandError {
     pub code: ExitCode,
@@ -162,7 +162,7 @@ impl Out {
         }
     }
 
-    /// The stderr painter, for call sites that still build their own strings.
+    /// The stderr painter, for call sites that build their own strings.
     pub fn stderr_painter(&self) -> Painter {
         self.stderr
     }
@@ -191,9 +191,9 @@ impl Out {
     /// (`pfilter: 14 observation boundaries × 1 streams, …`). `text` may hold
     /// several lines; a newline is added after the last.
     ///
-    /// The lines a command narrates as it goes are not yet typed values; this
-    /// is where they reach stderr, so that the command writes through `Out`
-    /// and through nothing else.
+    /// The lines a command narrates as it goes are untyped text; this is
+    /// where they reach stderr, so that the command writes through `Out` and
+    /// through nothing else.
     pub fn say(&self, text: impl std::fmt::Display) {
         self.say_raw(format_args!("{text}\n"));
     }
@@ -268,7 +268,7 @@ impl Out {
 
     /// The refusal the held claim's command kept for it
     /// ([`ForcingPolicy::refused`](crate::forcing_extrapolation::ForcingPolicy::refused)).
-    /// Read from the policy held since [`hold_claim`](Self::hold_claim), not
+    /// Read from the policy held since [`hold_failure`](Self::hold_failure), not
     /// from the claim, so it is still seen after an error has taken the
     /// claim to fail it.
     pub fn forcing_refusal(&self) -> ForcingRefusal {
@@ -361,8 +361,8 @@ impl Out {
         }
     }
 
-    /// The method's leaf is committed `completed`: the `done` in
-    /// `progress.json` is final: no later error rewrites it, so it never says
+    /// The method's leaf is committed `completed`, so the `done` in
+    /// `progress.json` is final. No later error rewrites it, so it never says
     /// `failed` beside a committed `completed` record.
     pub fn method_committed(&self) {
         if let Some(m) = &self.method {
@@ -404,10 +404,10 @@ impl Out {
         }
     }
 
-    /// A notice (`info: …`, `warning: …`), on stderr. The run's record of
-    /// its notices is `run.json`'s display inputs, which the store's sink
-    /// builds from the same resolution (`params_resolver::notices`,
-    /// `obs_anchor::spline_hold_notices`), so `Out` writes them and does not
+    /// A notice (`info: …`, `warning: …`), on stderr. A run that records its
+    /// notices (the `notices` field of a simulation cell's provenance file)
+    /// builds that record from the same resolution
+    /// (`params_resolver::notices`), so `Out` writes notices and does not
     /// keep them.
     pub fn notice(&self, n: &notice::Notice) {
         self.say(n.render());
@@ -459,9 +459,7 @@ impl Out {
         e.code
     }
 
-    /// Report `message` as an error exiting 1, and exit: the
-    /// `eprintln!(…); process::exit(1)` pair every command's error sites
-    /// were written as.
+    /// Report `message` as an error exiting 1, and exit.
     pub fn fail(&self, message: impl Into<String>) -> ! {
         self.error(CommandError::new(message)).exit()
     }
@@ -567,7 +565,7 @@ fn stdout_written(r: std::io::Result<()>) {
 ///
 /// The chain workers and the progress tasks reach the terminal only through
 /// this handle, so their lines never interleave mid-line and never pass
-/// through the `log` crate's filter, timestamp and module path (GH #14).
+/// through the `log` crate's filter, timestamp and module path.
 #[derive(Clone, Copy)]
 pub struct LiveHandle {
     lock: &'static std::sync::Mutex<()>,
@@ -619,9 +617,8 @@ mod tests {
     }
 
     /// `progress.json` says `done` before the leaf is finalized, so a
-    /// finalize that then fails must
-    /// turn it into `failed`, with the reason, to agree with the leaf's
-    /// `run.json`. Once the leaf is committed `completed`, a later error
+    /// finalize that then fails must turn it into `failed`, with the reason,
+    /// to agree with the leaf's `run.json`. Once the leaf is committed `completed`, a later error
     /// leaves the file alone.
     #[test]
     fn a_failure_after_done_but_before_commit_makes_progress_json_say_failed() {

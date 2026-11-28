@@ -1,7 +1,7 @@
 //! `camdl fit run` on the run store, checked by running the release binary:
 //! every declared input against its class (`store::check_input_classes`), the
-//! directory tree a run makes, and the files each method computes against the
-//! bytes the old store held.
+//! directory tree a run makes, and the files each method computes against
+//! digests pinned per platform.
 //!
 //! The binary is `rust/target/release/camdl` and the compiler
 //! `ocaml/_build/default/bin/camdlc.exe`, both built by `make build` from the
@@ -748,11 +748,9 @@ fn fit_run_summary_is_a_function_of_the_run() {
 ///
 /// The pins are a regression pin per platform, keyed by `target_os` and
 /// `target_arch`, because the digests depend on the platform's libm (`ln`,
-/// `exp` and `lgamma` differ in their last bits between macOS and glibc). That
-/// the move onto the run store left these bytes unchanged was checked on macOS
-/// arm64 and on linux arm64, each against the code from before the move; linux
-/// x86-64 computes the linux arm64 bytes. On a platform with no pins the test
-/// fails and prints the table to add.
+/// `exp` and `lgamma` differ in their last bits between macOS and glibc).
+/// Linux x86-64 computes the linux arm64 bytes. On a platform with no pins the
+/// test fails and prints the table to add.
 #[test]
 fn each_method_computes_what_it_computed_before_the_move() {
     use sha2::{Digest, Sha256};
@@ -881,7 +879,7 @@ const PINS: &[((&str, &str), Pins)] = &[
     (("linux", "x86_64"), LINUX),
 ];
 
-/// macOS arm64: taken from the old store's runs of the same fixtures.
+/// macOS arm64.
 const MACOS_AARCH64: Pins = &[
     ("if2", &[
         ("chain_0/final_params.toml", "b97b9ff5f353bf92"),
@@ -963,8 +961,7 @@ const MACOS_AARCH64: Pins = &[
     ]),
 ];
 
-/// linux (glibc), arm64 and x86-64 alike: computed on camdl-cloud (arm64),
-/// identical before and after the move, and on GitHub CI (x86-64) after it.
+/// Linux (glibc), arm64 and x86-64 alike.
 const LINUX: Pins = &[
     ("if2", &[
         ("chain_0/final_params.toml", "b97b9ff5f353bf92"),
@@ -1229,7 +1226,7 @@ fn predict_reports_a_stored_fit_through_the_model_file_it_is_given() {
 /// runs: the stored problem keeps its training lines only, so filtering it
 /// would score fewer rows than the same problem named by its fit file, and
 /// two names for one problem would give two numbers. The fit file scores
-/// every row; a stored fit with no held-out rows is read as before.
+/// every row, and so does a stored fit with no held-out rows.
 #[test]
 fn pfilter_refuses_a_stored_fit_that_held_rows_out() {
     let cwd = workdir();

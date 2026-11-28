@@ -4,8 +4,8 @@
 //! This file only gathers the inputs and prints. Each side is compiled (a
 //! `.camdl`) or read (a compiled `.ir.json`); its declared section and the
 //! hash of its compiled model go to `diff::diff`, which decides every row and
-//! the outcome. The hash is `ir::model_hash::model_ir_hash`, the one model
-//! identity.
+//! the outcome. The hash is `ir::model_hash::model_ir_hash`, the structural
+//! hash camdl prints and compares models by; no stored result keys on it.
 //!
 //! Exit status: 0 when the two are identical in every layer present, 1 when
 //! they differ, 2 when no report could be made (an input that does not load,

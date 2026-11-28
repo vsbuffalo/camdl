@@ -1,16 +1,15 @@
-//! `camdl docs [TOPIC]` — embedded, version-locked usage documentation.
+//! `camdl docs [TOPIC]`: the user documentation, embedded in the binary.
 //!
-//! Bodies are baked into the binary via `include_str!`, so a `camdl docs`
-//! result always matches THIS build of camdl and works with no network and
-//! no checkout — the discoverability gap a downstream agent hits when
-//! `AGENTS.md`/`docs/` aren't on its filesystem.
+//! Bodies are compiled in with `include_str!`, so what `camdl docs` prints
+//! matches this build of camdl and needs no network and no checkout of the
+//! repository; an agent using an installed camdl can read the guides without
+//! `AGENTS.md` or `docs/` on its filesystem.
 //!
-//! The `TOPICS` table is the curation boundary: only user-facing docs get a
-//! slug, so dev-internal specs never surface here.
+//! Only the docs listed in `TOPICS` are served, and the list holds
+//! user-facing docs only, so developer documents are not printed here.
 //!
-//! v1 emits raw markdown to stdout (pipe/agent friendly). TTY rendering +
-//! tree-sitter syntax highlighting are a planned v2 layer; see
-//! `docs/dev/proposals/2026-06-01-camdl-docs-subcommand.md`.
+//! Output is markdown on stdout, with the website's figure markers and boxes
+//! rewritten for a terminal ([`terminal_text`]).
 
 /// A servable documentation topic. `body` is embedded at compile time.
 struct Topic {
@@ -29,8 +28,8 @@ struct Topic {
 const SITE_URL: &str = "https://camdl.dev/";
 
 // Paths are four levels up from this file (`rust/crates/cli/src/docs.rs`) to
-// the repo root — the same `include_str!` convention as
-// `rust/crates/ir/src/envelope.rs` (`../../../../ir/VERSION`).
+// the repository root, as in `rust/crates/ir/src/envelope.rs`
+// (`../../../../ir/VERSION`).
 const TOPICS: &[Topic] = &[
     Topic {
         slug: "agents",
@@ -160,14 +159,13 @@ fn resolve(name: &str) -> Option<&'static Topic> {
         .find(|t| t.slug == n || t.aliases.contains(&n.as_str()))
 }
 
-/// The body of one topic, by slug or alias — the same text `camdl docs <slug>`
+/// The body of one topic, by slug or alias: the same text `camdl docs <slug>`
 /// prints.
 ///
-/// The seam another command uses to serve a guide from its own surface
-/// (`camdl compare --explain`). It exists so there is exactly one
-/// `include_str!` per doc: a second one would put a second copy of the file in
-/// the binary, and the two would drift the first time a topic is renamed or
-/// re-pathed.
+/// Another command serves a guide from its own surface through this function
+/// (`camdl compare --explain`), so each doc has one `include_str!`. A second
+/// one would put a second copy of the file in the binary, and the two would
+/// drift the first time a topic is renamed or moved.
 pub(crate) fn topic_body(name: &str) -> Option<String> {
     resolve(name).map(terminal_text)
 }
@@ -417,10 +415,11 @@ fn print_all(out: &crate::out::Out) {
     }
 }
 
-/// Linear scan, no index (the corpus is a few hundred KB). Default match is
-/// case-insensitive, multi-term AND, line-oriented: a line matches if it
-/// contains every whitespace-separated term. Output is `slug:lineno: line`,
-/// grouped by topic ordered by hit count — greppable, agent-friendly.
+/// Searches every topic's printed text by a linear scan, with no index. The
+/// match is case-insensitive and line by line: a line matches if it contains
+/// every whitespace-separated term of `query`. Output is `slug:lineno: line`,
+/// grouped by topic, topics with the most matching lines first, so it can be
+/// read with `grep`-style tools.
 fn search(out: &crate::out::Out, query: &str) {
     let terms: Vec<String> = query.to_lowercase().split_whitespace().map(String::from).collect();
     if terms.is_empty() {
@@ -478,7 +477,7 @@ pub fn cmd_docs(a: &crate::args::DocsArgs) {
     match &a.topic {
         None => print_index(&out),
         // The result-file contract of this binary, rendered from its file
-        // enums: the run spec's Â§2.9 as this build stores files.
+        // enums: `docs/camdl-run-spec.md` §2.9 as this build stores files.
         Some(name) if name == RESULT_FILES_TOPIC => {
             out.report_raw(format_args!("# The result-file contract\n\n{}", crate::result_files::contract::render()))
         }

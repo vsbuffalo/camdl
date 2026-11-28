@@ -2,14 +2,14 @@
 
 use std::path::PathBuf;
 
-/// Absolutize an output path for DISPLAY, without requiring it to exist.
+/// An output path made absolute for display, without requiring it to exist.
 ///
-/// gh#507: a run announces where it will write before it has written
-/// anything, so `canonicalize` is unavailable (the directory is not there
-/// yet) — and echoing the path as-written is what let a fit report
-/// `output: ../data/build/camdl/runs/...` while actually writing to a
-/// sibling of the repository. A relative string is consistent with more
-/// than one base, so it cannot disambiguate; an absolute one can.
+/// A run announces where it will write before it has written anything, so
+/// `canonicalize` is unavailable (the directory is not there yet). Echoing
+/// the path as written can mislead: a fit could report
+/// `output: ../data/build/camdl/runs/...` while writing to a sibling of the
+/// repository, because a relative string is consistent with more than one
+/// base. An absolute one is not.
 ///
 /// This is `std::path::absolute`: purely lexical, no symlink resolution and
 /// no `..` collapsing, so the printed path is exactly the path that will be

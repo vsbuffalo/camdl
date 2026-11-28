@@ -1,18 +1,16 @@
 //! Finds a stored file from a handle or an output manifest and a file's name:
 //! the one lookup `camdl path`, `camdl cat` and `camdl show` share. The
 //! commands differ only in what they print. The rules are
-//! `docs/camdl-run-spec.md` §4.5, and the design
-//! `docs/dev/proposals/2026-11-23-workflow-bindings.md`, "Looking up a stored
-//! file".
+//! `docs/camdl-run-spec.md` §4.5.
 //!
 //! A [`Source`] names the candidate results ([`candidates`]): for an output
 //! manifest, each entry in the manifest's order; for a label, each completed
 //! result its invocation listed, in that order; for a run id, a prefix or a
 //! folder, the one result and then the by-products stored for it, and, for a
 //! name qualified by `model_source`, the model source of the model the result
-//! ran ([`with_source`]). [`Narrow`]
-//! keeps those of one kind or whose run id begins with a prefix. A name is
-//! looked up among them by rules tried in order: a name qualified by a kind
+//! ran ([`with_source`]). [`Narrow`] keeps those of one kind or whose run id
+//! begins with a prefix. A name is looked up among them by rules tried in
+//! order: a name qualified by a kind
 //! (`fit_run:draws`) among that kind's results, a logical name (run spec
 //! §2.9), a stored name (`draws.tsv`, or a record, `identity.json` or
 //! `run.json`), and, for a handle, a path through a result nested in a
@@ -435,9 +433,9 @@ fn narrow_or_source(narrow: &Narrow) -> String {
 /// The result a run id, a prefix or a folder names, then the by-products
 /// stored for it, in the order the invocation records first list them; each
 /// with the attributes the invocation that answers for it gives it
-/// ([`store::Store::listings`]). An entry's
-/// upstream is read from its identity record before the entry is located,
-/// so a sweep's other cells are never checked.
+/// ([`store::Store::listings`]). An entry's upstream is read from its
+/// identity record before the entry is located, so a sweep's other cells are
+/// never checked.
 fn one_with_by_products(store: &Store, handle: &Handle, narrow: &Narrow) -> Result<Candidates, FileRefusal> {
     let main = store.locate_handle(handle).map_err(|e| match e {
         store::Error::NotFound { .. } | store::Error::NoRecord { .. } => FileRefusal::NoMatch,

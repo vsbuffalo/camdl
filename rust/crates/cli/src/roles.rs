@@ -15,17 +15,19 @@
 //! message carries the hint that makes it settable.
 //!
 //! The partition holds no values. The stored record ([`PartitionRecord`])
-//! pairs it with the values the run resolved, and the legacy `estimated` and
-//! `fixed` fields of a run's sidecar are generated from that record by
-//! [`PartitionRecord::legacy_fields`] and nowhere else.
+//! pairs it with the values the run resolved. When the roles resolve, the
+//! top-level `estimated` and `fixed` fields of a run's sidecar are generated
+//! from that record by [`PartitionRecord::legacy_fields`]; [`RoleRecord`]
+//! says what they hold when the roles do not resolve.
 //!
 //! This module reads role declarations, never a command's algorithm flags:
-//! `profile`'s legacy `--rw-sd` selection is translated into [`RoleInputs`]
-//! by `profile::legacy_role_inputs`, so no rule here depends on it.
+//! `profile`'s own selection of the estimated set (which `--rw-sd` can name)
+//! is translated into [`RoleInputs`] by `profile::legacy_role_inputs`, so no
+//! rule here depends on it.
 //!
-//! The sampled role (a measure's varying set, `simulate --draws`) is not here
-//! yet: no command that resolves roles takes a sample axis until `simulate`
-//! and `camdl predict` move onto the partition.
+//! There is no sampled role (a measure's varying set, `simulate --draws`):
+//! the commands that resolve roles here, `fit run` and `profile`
+//! ([`FIT_RUN`], [`PROFILE`]), take no sample axis.
 //!
 //! Proposal: `docs/dev/proposals/2026-10-26-parameter-roles.md` §6.
 
@@ -407,9 +409,9 @@ fn transform_tag(t: &Transform) -> &'static str {
 
 // ─── The stored record ───────────────────────────────────────────────────────
 
-/// A run's `partition` field: the resolved partition, or — for a run today's
-/// rules accept and [`resolve_roles`] refuses — the refusal, so no record
-/// claims a partition that was not resolved.
+/// A run's `partition` field: the resolved partition, or, for a run the
+/// command's own selection accepts and [`resolve_roles`] refuses, the refusal,
+/// so no record claims a partition that was not resolved.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum PartitionField {
@@ -417,13 +419,12 @@ pub enum PartitionField {
     Unresolved { reason: String },
 }
 
-/// A run's `partition` field and the legacy `estimated` / `fixed` fields,
-/// generated from the record. For roles that form no partition — a run
-/// today's rules accept and [`resolve_roles`] refuses, or one whose values
-/// did not resolve — the field is `unresolved` and the legacy fields
-/// are the caller's `unpartitioned` ones, as the command wrote them before the
-/// partition existed. That fall-back goes when the command refuses such runs
-/// (Stages 2 and 3 of the proposal).
+/// A run's `partition` field and the sidecar's `estimated` / `fixed` fields,
+/// generated from the record. For roles that form no partition (a run the
+/// command's own selection accepts and [`resolve_roles`] refuses, or one
+/// whose values did not resolve) the field is `unresolved` and the
+/// `estimated` / `fixed` fields are the ones the caller's `unpartitioned`
+/// computes from that selection.
 pub struct RoleRecord {
     pub partition: PartitionField,
     pub estimated: Vec<String>,
@@ -453,9 +454,9 @@ impl RoleRecord {
 pub struct PartitionRecord {
     pub parameters: IndexMap<String, ParamRecord>,
     /// The estimated names in declaration order, for [`Self::legacy_fields`]:
-    /// the legacy `estimated` list has always followed the columns. Not
-    /// stored — the order is that of `[estimate]` / `--estimate` — so a
-    /// record read back carries none, and its legacy list falls back to
+    /// the sidecar's `estimated` list follows the method's parameter columns.
+    /// Not stored (the order is that of `[estimate]` / `--estimate`), so a
+    /// record read back carries none, and its `estimated` list falls back to
     /// model order.
     #[serde(skip)]
     pub estimate_order: Vec<String>,
@@ -465,8 +466,8 @@ pub struct PartitionRecord {
 }
 
 impl PartitionRecord {
-    /// The legacy `estimated` and `fixed` sidecar fields, generated here and
-    /// nowhere else: the estimated names in declaration order, and every held
+    /// The sidecar's `estimated` and `fixed` fields for a resolved partition:
+    /// the estimated names in declaration order, and every held
     /// parameter's value — fixed parameters and design parameters at their
     /// cell value.
     pub fn legacy_fields(&self) -> (Vec<String>, BTreeMap<String, f64>) {
@@ -699,7 +700,8 @@ pub struct RoleInputs<'a> {
     pub design: &'a [(String, DesignOrigin)],
     /// The run is a likelihood slice: nothing estimated, said explicitly.
     pub slice: bool,
-    /// Each scenario arm's footprint, checked against the roles (§4.3).
+    /// Each scenario arm's footprint, checked against the roles (proposal
+    /// §4.3).
     pub scenarios: &'a [ScenarioFootprint],
 }
 
@@ -777,7 +779,7 @@ impl std::fmt::Display for RoleError {
 struct Decl<'a> {
     name: &'a str,
     by: Declaration,
-    /// An entry of a fit artifact passed as `--fixed-file` (D10).
+    /// An entry of a fit artifact passed as `--fixed-file`.
     fit_artifact: bool,
     /// `--estimate NAME=LO:HI`'s bounds.
     cli_bounds: Option<(f64, f64)>,
@@ -894,7 +896,7 @@ pub fn resolve_roles<'a>(inputs: &'a RoleInputs<'a>, command: &CommandRoles)
             }
             (None, None) => {
                 // Held: by its highest-tier fixed declaration (a fit
-                // artifact's entry is one here), else by nothing (D3).
+                // artifact's entry is one here), else by nothing.
                 let by = mine.iter()
                     .max_by_key(|d| d.by.fixed_tier())
                     .map(|d| d.by.clone())
@@ -920,7 +922,7 @@ pub fn resolve_roles<'a>(inputs: &'a RoleInputs<'a>, command: &CommandRoles)
         }
     }
 
-    // A scenario gives values to fixed parameters only (§4.3).
+    // A scenario gives values to fixed parameters only (proposal §4.3).
     for arm in inputs.scenarios {
         for name in &arm.params {
             if let Some(e) = entries.get(name) {
@@ -996,7 +998,7 @@ pub fn support(p: &ir::parameter::Parameter, kind: ir::parameter::ParamKind) -> 
 /// ([`crate::fit::runner::resolve_search_box`]), so the intersection is the
 /// search box; it is still taken, so a record never names a domain wider than
 /// the support. The kind enters only to split a finite box with 0 < lo
-/// between `LogInterval` (positive kinds) and `Interval` (proposal D11).
+/// between `LogInterval` (positive kinds) and `Interval`.
 pub fn effective_domain(
     support: &Support,
     search: &SearchBox,
@@ -1054,9 +1056,9 @@ fn estimated(
 #[cfg(test)]
 mod tests {
     //! One test per row of the proposal's §4.2 and §4.3 tables that a command
-    //! resolving roles can reach (the `--draws` rows need the sampled role,
-    //! which arrives with `simulate`), plus §4.4's accepted roles, §4.5's
-    //! scalar names, D3, the simplex rule and the record.
+    //! resolving roles can reach (the `--draws` rows need a sampled role,
+    //! which no command here has), plus §4.4's accepted roles, §4.5's scalar
+    //! names, the default fixed role, the simplex rule and the record.
     use super::*;
     use ir::parameter::{ParamKind, ParamValue, Parameter, PriorDist, PriorSpec};
 
@@ -1360,7 +1362,7 @@ mod tests {
         }
     }
 
-    /// D2/D9: a model constant is not a parameter, so naming one in any
+    /// A model constant is not a parameter, so naming one in any
     /// declaration is the unknown-name refusal, and its message says how to
     /// make it configurable.
     #[test]
@@ -1389,7 +1391,7 @@ mod tests {
         assert!(matches!(err, RoleError::UnknownName { constant_hint: None, .. }), "{err:?}");
     }
 
-    // ── D3, the support and the simplex rule ────────────────────────────────
+    // ── The default role, the support and the simplex rule ──────────────────
 
     #[test]
     fn an_undeclared_parameter_is_fixed_by_default() {
@@ -1469,7 +1471,8 @@ mod tests {
     }
 
     /// Roles that form no partition are recorded as `unresolved` with the
-    /// refusal, and the legacy fields are the ones the command supplies.
+    /// refusal, and the `estimated` / `fixed` fields are the ones the command
+    /// supplies.
     #[test]
     fn roles_that_form_no_partition_are_recorded_as_unresolved() {
         let reason = "a simplex group is partly held";

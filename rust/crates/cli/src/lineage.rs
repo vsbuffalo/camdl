@@ -1,17 +1,19 @@
-//! CLI glue for the three-layer lineage architecture (Layers 1–2).
+//! The command-line side of camdl's lineages, which `sim::lineage` computes
+//! in three layers: an event log, a line list realized from it, and
+//! projections of the line list. The user guide is `docs/lineages.md`.
 //!
 //! Entry points:
 //!   - [`finish_event_log`]: the `camdl simulate --event-log` follow-up
-//!     (Layer 1). The recorder runs in the engine and the run store keeps the
+//!     (layer 1). The recorder runs in the engine and the run store keeps the
 //!     [`sim::lineage::EventLog`] as the cell's `event_log` by-product; this
 //!     writes the `--event-log PATH` export and prints the `lineage realize`
 //!     hint. No identities are drawn.
 //!   - [`cmd_lineage_realize`]: the offline `camdl lineage realize` path
-//!     (Layer 2). Replays an event log at `--identity-seed`, sampling identity
+//!     (layer 2). Replays an event log at `--identity-seed`, sampling identity
 //!     attributions from the recorded weights, and writes a line list with the
-//!     §4a attribution log-probability.
+//!     attribution log-probability.
 //!   - [`cmd_lineage_tree`] / [`cmd_lineage_sojourn`] / [`cmd_lineage_cohort`]:
-//!     offline projections over a realized line list (unchanged).
+//!     offline projections over a realized line list (layer 3).
 
 use std::io::Write;
 use std::path::{Path, PathBuf};
@@ -27,8 +29,8 @@ use crate::args::{
     LineageCohortArgs, LineageRealizeArgs, LineageSojournArgs, LineageTreeArgs,
 };
 
-/// Resolve the requested artifact format from `--format` / `--tsv`.
-/// Default is Parquet (production), per the proposal.
+/// The requested artifact format from `--format` / `--tsv`; Parquet when
+/// neither is given.
 fn resolve_format(tsv: bool, format: &Option<String>) -> Result<LineListFormat, String> {
     if tsv {
         return Ok(LineListFormat::Tsv);
@@ -40,10 +42,10 @@ fn resolve_format(tsv: bool, format: &Option<String>) -> Result<LineListFormat, 
     }
 }
 
-/// Resolve the artifact format honoring the output path: explicit `--tsv` /
-/// `--format` wins, else infer from the explicit output path's extension
-/// (so `--event-log foo.tsv` writes TSV, mirroring how the read side
-/// auto-detects), else Parquet (production default).
+/// The artifact format, given the output path: an explicit `--tsv` or
+/// `--format`, else the explicit output path's extension (so
+/// `--event-log foo.tsv` writes TSV, as the read side detects it), else
+/// Parquet.
 fn resolve_format_with_path(
     tsv: bool,
     format: &Option<String>,
@@ -62,12 +64,13 @@ fn resolve_format_with_path(
     Ok(LineListFormat::Parquet)
 }
 
-/// Write the `--output` file of a `lineage` projection (`tree`/`sojourn`/
-/// `cohort`): create it, let `body` write it, and flush. The projections are
-/// not content-addressed, so `--output PATH` is the only sink; with no path,
-/// exit with a clear error rather than dumping a TSV/Newick stream to stdout. Every create, write and flush error ends the command naming
-/// the file, so a write that fails part-way never exits 0 beside a truncated
-/// table that reads as the whole result.
+/// Writes the `--output` file of a `lineage` projection (`tree`/`sojourn`/
+/// `cohort`): creates it, lets `body` write it, and flushes. The projections
+/// are not stored on the run store, so `--output PATH` is their only
+/// destination, and a command given no path fails instead of writing a
+/// TSV or Newick stream to stdout. Every create, write and flush error ends
+/// the command naming the file, so a write that fails part-way never exits 0
+/// beside a truncated table that reads as the whole result.
 fn write_required_output(
     out: &crate::out::Out,
     sub: &str,
@@ -95,9 +98,9 @@ fn default_out(stem: &str, format: LineListFormat) -> PathBuf {
     }
 }
 
-/// Build the streamed writer for the chosen format. Parquet is behind the
-/// `lineage-parquet` cargo feature; without it, Parquet requests fail with a
-/// clear message rather than silently falling back to TSV.
+/// Builds the streamed writer for the chosen format. Parquet is behind the
+/// `lineage-parquet` cargo feature; without it, a Parquet request is an error,
+/// and the output is not written as TSV instead.
 fn build_writer(
     format: LineListFormat,
     path: &Path,
@@ -184,8 +187,8 @@ pub fn finish_event_log(
     }
 }
 
-/// `camdl lineage realize EVENT_LOG --identity-seed N -o LINE_LIST` — Layer 2:
-/// replay the event log into a line list, drawing identity attributions from
+/// `camdl lineage realize EVENT_LOG --identity-seed N -o LINE_LIST` (layer 2):
+/// replays the event log into a line list, drawing identity attributions from
 /// the recorded per-pool weights. Different `--identity-seed`s give i.i.d.
 /// draws from `P(identities | event log)`.
 pub fn cmd_lineage_realize(a: &LineageRealizeArgs) {
@@ -445,7 +448,7 @@ pub fn cmd_lineage_cohort(a: &LineageCohortArgs) {
     let bins = sim::lineage::project::cohort(&entries, event, a.window, !a.align_first_event);
 
     // Half-open windows `[window_start, window_stop)`, named as every other
-    // table camdl writes names a window's boundaries (gh#833).
+    // table camdl writes names a window's boundaries.
     write_required_output(&out, "cohort", a.output.as_deref(), |w| {
         writeln!(w, "window_start\twindow_stop\tincidence\tcumulative")?;
         for b in &bins {

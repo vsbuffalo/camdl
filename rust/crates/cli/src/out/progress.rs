@@ -1,19 +1,20 @@
 //! Progress-output policy for long-running subcommands.
 //!
-//! Resolves the `--progress {auto,pretty,plain,none}` CLI flag (GH #14) into
+//! Resolves the `--progress {auto,pretty,plain,none}` CLI flag into
 //! an effective mode stored in a process-wide `OnceLock`. Call sites consult
 //! `draw_target()` when constructing indicatif bars and `is_plain()` when
 //! deciding whether to emit plain-text progress lines alongside (or instead
 //! of) the bar updates.
 //!
-//! The `auto` mode resolves to `Pretty` when stderr is a TTY and `Plain`
-//! otherwise — matching the pattern documented by `cargo --color auto`,
-//! `docker build --progress auto`, and `tqdm`'s auto-fallback.
+//! The `auto` mode resolves to `Pretty` when stderr is a terminal and `Plain`
+//! otherwise, the convention of `cargo --color auto`,
+//! `docker build --progress auto` and `tqdm`'s fallback.
 //!
 //! Plain mode emits one line per significant event without carriage returns
-//! or ANSI escapes, throttled per (chain, event-type) pair. Designed to be
-//! safe under `tee`, `&> log`, `ssh host 'camdl ...'`, and CI pipelines,
-//! where a terminal-only progress display would write escapes into a log.
+//! or ANSI escapes, throttled per (chain, event-type) pair, so its output
+//! reads correctly under `tee`, `&> log`, `ssh host 'camdl ...'` and CI
+//! pipelines, where a terminal-only progress display would write escapes
+//! into a log.
 
 use std::io::IsTerminal;
 use std::sync::OnceLock;
@@ -70,6 +71,12 @@ pub fn is_plain() -> bool { resolved() == Resolved::Plain }
 /// True when no progress output of any kind should happen.
 pub fn is_none() -> bool { resolved() == Resolved::None }
 
+/// Default cadence for plain-mode per-chain progress lines and for a fit
+/// chain's recorded progress events: often enough for `tail -f` to show
+/// motion, rare enough that a run of many chains does not flood the log.
+/// Callers use `Throttle::default()` rather than naming this value.
+pub const DEFAULT_THROTTLE: Duration = Duration::from_secs(30);
+
 /// Time-throttled emitter for plain-mode progress lines. One instance per
 /// (chain, event-type) avoids flooding the log when callbacks fire every
 /// few milliseconds at the end of a run.
@@ -80,27 +87,17 @@ pub fn is_none() -> bool { resolved() == Resolved::None }
 /// for iter in 0..n {
 ///     // ... work ...
 ///     if throttle.ready() {
-///         log::info!("chain {} iter {}/{} ll={:.1}", chain_id, iter, n, ll);
+///         crate::out::live().progress(&format!("chain {chain_id} {iter}/{n}"));
 ///     }
 /// }
 /// ```
-/// Default cadence for plain-mode per-chain progress lines. Chosen to
-/// produce a handful of lines for a typical 2-hour scout (36 chains ×
-/// one line per 30s = ~240 lines total) — enough for `tail -f` to show
-/// motion without overwhelming the log. Consumers should prefer
-/// `Throttle::default()` over hard-coding this value.
-///
-/// If/when `--progress-interval` lands (GH #14 stretch), this becomes
-/// the default the flag overrides.
-pub const DEFAULT_THROTTLE: Duration = Duration::from_secs(30);
-
 pub struct Throttle {
     min_interval: Duration,
     last: Option<Instant>,
 }
 
 impl Default for Throttle {
-    /// 30-second cadence — see `DEFAULT_THROTTLE`.
+    /// The cadence [`DEFAULT_THROTTLE`].
     fn default() -> Self { Self::new(DEFAULT_THROTTLE) }
 }
 
@@ -126,19 +123,17 @@ impl Throttle {
 
 // ─── Rendering layer (Reporter / Task) ──────────────────────────────────────
 //
-// The shared rendering API every subcommand uses, so the per-subcommand
-// hand-rolled `MultiProgress` + `ProgressStyle` blocks collapse to one place
-// and all bars look identical. `Reporter` is a factory; the `Task`s it hands
-// out are self-sufficient (each holds a clone of the `MultiProgress`, which is
+// The rendering API every subcommand's progress bars go through, so all bars
+// share one style. `Reporter` is a factory; the `Task`s it hands out are
+// self-sufficient (each holds a clone of the `MultiProgress`, which is
 // `Arc`-backed, so the `Reporter` may be dropped while bars keep rendering).
-// See docs/dev/proposals/2026-06-03-progress-system.md.
 
 /// The shared count-bar style: `<prefix> <bar> pos/len  <rate>  ETA  <metric>`.
 /// One definition so every subcommand's bars are visually identical. The rate
 /// is a custom `{rate}` key that labels the per-second figure with the work
-/// `unit` (`6.0 cells/s`, `0.40 it/s`) — indicatif's built-in `{per_sec}` is
-/// the unitless `0.4/s` that the user found uninformative. Precision adapts to
-/// the magnitude. `ETA` comes free; `{msg}` carries the optional metric.
+/// `unit` (`6.0 cells/s`, `0.40 it/s`), where indicatif's built-in
+/// `{per_sec}` is unitless (`0.4/s`). Precision adapts to the magnitude.
+/// `{msg}` carries the optional metric.
 fn count_style(unit: &str) -> ProgressStyle {
     let unit = unit.to_string();
     ProgressStyle::with_template(
@@ -169,7 +164,7 @@ fn fmt_rate(per_sec: f64, unit: &str) -> String {
 
 /// A group of progress bars for one subcommand invocation. Honors the
 /// resolved mode: `Pretty` renders bars on stderr, `Plain` emits throttled log
-/// lines, `None` is silent. Replaces the hand-rolled `MultiProgress` blocks.
+/// lines, `None` is silent.
 pub struct Reporter {
     mp: MultiProgress,
     mode: Resolved,
@@ -322,8 +317,8 @@ impl Task {
 
     /// Attach a researcher-facing metric (e.g. [`best_ll`]). `Pretty` shows it
     /// on the bar as `{msg}`; `Plain` folds it into the next throttled line;
-    /// `None` is a no-op. The metric is a value, rendered here (standard forms
-    /// documented in the progress-system proposal).
+    /// `None` is a no-op. The metric is a value, rendered by [`Metric`]'s
+    /// `Display`.
     pub fn set(&self, metric: Metric) {
         if self.mode == Resolved::Pretty {
             self.pb.set_message(metric.to_string());
@@ -347,7 +342,8 @@ impl Task {
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum Metric {
     /// A current log-likelihood of class `kind`: `ll=…` for a marginal,
-    /// `ll(complete)=…` for PGAS's complete-data value (gh#280).
+    /// `ll(complete)=…` for PGAS's complete-data value. The two are not
+    /// comparable, so the prefix keeps one from being read as the other.
     Loglik { value: f64, kind: crate::fit::loglik::LoglikType },
     /// The best log-likelihood so far, for search-style work: `best ll=…`.
     BestLoglik(f64),
@@ -382,7 +378,7 @@ pub fn best_ll(x: f64) -> Metric {
 
 /// Current log-likelihood metric, prefixed by the loglik *class*:
 /// `ll(complete)=` for PGAS's complete-data value, `ll=` for a marginal
-/// `log p(y | θ)` (gh#280). This is the live-feed analogue of the
+/// `log p(y | θ)`. This is the live-feed analogue of the
 /// `log_complete_data_ll` trace column — it stops a complete-data value being
 /// read as a marginal on the bar a human or agent watches mid-run. Mirrors
 /// [`best_ll`]'s finite / -inf handling.
@@ -390,16 +386,16 @@ pub fn ll_kind(x: f64, kind: crate::fit::loglik::LoglikType) -> Metric {
     Metric::Loglik { value: x, kind }
 }
 
-/// Standard "current log-likelihood" metric for marginal-reporting
-/// iterative fitters (`fit` IF2, `pfilter`). A thin [`ll_kind`] wrapper
-/// fixing the class to marginal (`ll=`); PGAS passes `CompleteData` to
-/// [`ll_kind`] directly so its feed reads `ll(complete)=`.
+/// Standard "current log-likelihood" metric for marginal log-likelihood
+/// estimates (`pfilter`). A thin [`ll_kind`] wrapper fixing the class to
+/// marginal (`ll=`); PGAS passes `CompleteData` to [`ll_kind`] directly so
+/// its feed reads `ll(complete)=`.
 pub fn ll(x: f64) -> Metric {
     ll_kind(x, crate::fit::loglik::LoglikType::Marginal)
 }
 
 /// Standard MCMC metric carrying the current log-likelihood and the
-/// acceptance fraction (PMMH / PGAS-MCMC), e.g. `"ll=-12.3  acc=24%"`. The
+/// acceptance fraction (PMMH, `mh`), e.g. `"ll=-12.3  acc=24%"`. The
 /// `accept` argument is a fraction in `[0, 1]`, and `kind` the class of
 /// `loglik`. Renders the log-likelihood term as [`ll_kind`] does, -inf
 /// handling included.
@@ -451,7 +447,7 @@ mod tests {
     fn fmt_rate_labels_units_with_adaptive_precision() {
         assert_eq!(fmt_rate(44.0, "cells"), "44 cells/s");   // ≥10 → 0 dp
         assert_eq!(fmt_rate(4.4, "it"), "4.4 it/s");          // ≥1  → 1 dp
-        assert_eq!(fmt_rate(0.4, "cells"), "0.40 cells/s");   // <1  → 2 dp (the user's case, now labelled)
+        assert_eq!(fmt_rate(0.4, "cells"), "0.40 cells/s");   // <1  → 2 dp
         assert_eq!(fmt_rate(0.0, "reps"), "-- reps/s");       // not yet known
         assert_eq!(fmt_rate(f64::INFINITY, "pts"), "-- pts/s");
     }

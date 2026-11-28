@@ -97,8 +97,8 @@ fn gradient_maps_are_inert() {
          the same model share one identity (proposal 2026-07-16)"
     );
 
-    // Negative control: the rate EXPRESSION itself is identity — changing it
-    // (still gradient-free) must re-key.
+    // Negative control: the rate expression itself is in the hash, so
+    // changing it (still gradient-free) changes the hash.
     let mut changed = tiny_model();
     let mut t = tx(false);
     t.rate = Expr::param("beta");

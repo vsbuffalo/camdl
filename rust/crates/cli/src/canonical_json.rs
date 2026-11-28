@@ -24,14 +24,13 @@ pub(crate) fn canonical(v: &serde_json::Value) -> serde_json::Value {
 
 // ── Non-finite finiteness gate ───────────────────────────────────────────────
 //
-// serde_json 1.0.150 serializes a non-finite f64/f32 (NaN / ±Inf) as `null`
-// in BOTH `to_value` (→ `Value::Null`) and the text serializer (→ writes
-// `null`) — neither errors. `inf`/`nan` are valid TOML floats, so two configs
-// or methods differing only in a non-finite value would both collapse to the
-// same `null` and hash equal: a silent collision. This generic gate rejects
-// any non-finite float anywhere in a `Serialize` value *before* it reaches the
-// nulling serializer, field-agnostically (a future float field is covered
-// automatically) — the include-by-default posture applied to finiteness.
+// serde_json serializes a non-finite f64 or f32 (NaN, ±Inf) as `null` in both
+// `to_value` (`Value::Null`) and the text serializer, and neither errors.
+// `inf` and `nan` are valid TOML floats, so two configs or methods differing
+// only in a non-finite value would both become `null` and hash equal. This
+// gate walks any `Serialize` value and rejects a non-finite float wherever it
+// sits, before the value reaches serde_json, so a float field added later is
+// checked without being named here.
 
 #[derive(Debug)]
 struct NonFinite(String);
@@ -152,8 +151,8 @@ impl serde::ser::SerializeStructVariant for FiniteCheck {
     fn end(self) -> Result<(), NonFinite> { Ok(()) }
 }
 
-/// Reject any non-finite float anywhere in `v` — call before hashing, since
-/// the JSON serializer would otherwise silently collapse it to `null`.
+/// Refuses `v` if it holds a non-finite float anywhere. Call before hashing:
+/// the JSON serializer would otherwise write it as `null`.
 pub(crate) fn ensure_finite<T: serde::Serialize>(v: &T) -> Result<(), String> {
     v.serialize(FiniteCheck)
         .map_err(|e| format!("cannot hash fit input: {e}"))

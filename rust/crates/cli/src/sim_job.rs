@@ -1,14 +1,13 @@
-//! The resolved engine input behind `camdl simulate` — run-spec §3
-//! (`SimulateJob`, `ParamSource`, `Seeds`, `ScenarioRef`) — and
+//! The resolved engine input behind `camdl simulate` (`docs/camdl-run-spec.md`
+//! §3: `SimulateJob`, `ParamSource`, `Seeds`, `ScenarioRef`), and
 //! scenario-reference resolution.
 //!
 //! `simulate` lowers its flags into one `SimulateJob`, and `camdl predict`
-//! builds one for its free-forward replay; a single `crate::engine::run_job`
-//! drives the `param-point × scenario × seed-slot` cell loop for both. The
-//! per-cell seed arithmetic, iteration order and `SimRun` construction are the
-//! engine's (the determinism PIN in `tests/determinism_pin.rs` is the
-//! tripwire), and each entry point supplies a `crate::engine::RunSink` for its
-//! output shape.
+//! builds one for its free-forward replay. Both expand it into the
+//! `scenario × param-point × seed-slot` cell grid through
+//! `crate::engine::plan_grid`, which owns the per-cell seed arithmetic,
+//! iteration order and `SimRun` construction (`tests/determinism_pin.rs` pins
+//! them).
 
 use std::path::PathBuf;
 
@@ -18,10 +17,10 @@ use serde::{Deserialize, Serialize};
 
 // ─── SimulateJob (run-spec §3.1) ──────────────────────────────────────────────
 
-/// Everything needed to run one or more simulations — run-spec §3.1.
-/// `camdl simulate` builds one from CLI args (`main.rs`) and `camdl predict`
-/// builds one for its free-forward replay; both hand it to
-/// [`crate::engine::run_job`].
+/// Everything needed to run one or more simulations (run-spec §3.1).
+/// `camdl simulate` builds one from its arguments (`main.rs`) and runs its
+/// cells through `crate::sim_command`; `camdl predict` builds one for its
+/// free-forward replay and hands it to [`crate::engine::run_job`].
 ///
 /// This is the *resolved* engine input: the front end does its own arg
 /// parsing and populates the concrete fields, and the struct carries no
@@ -41,10 +40,10 @@ pub struct SimulateJob {
     pub eval: sim::EvalSettings,
     /// Where parameter vectors come from (the central dispatch).
     pub source: ParamSource,
-    /// σ layer — which scenarios to run. Empty ⇒ the single implicit arm,
+    /// σ layer: which scenarios to run. Empty means the single implicit arm,
     /// [`IMPLICIT_ARM_LABEL`] (run-spec §3.6).
     pub scenarios: Vec<ScenarioRef>,
-    /// gh#626: the resolved `--to` horizon override (model time), applied to
+    /// The resolved `--to` horizon override (model time), applied to
     /// every cell after the scenario horizon in `util::resolve_loaded_run`, and
     /// keyed into run identity from the model each cell runs. `None` = no override.
     pub t_end_override: Option<f64>,
@@ -54,19 +53,20 @@ pub struct SimulateJob {
     /// model level. `None` = the model's own start.
     pub t_start_override: Option<f64>,
     /// Times every cell must record a trajectory snapshot at, beyond the
-    /// model's own `output { trajectories { … } }` schedule — copied verbatim
+    /// model's own `output { trajectories { … } }` schedule, copied verbatim
     /// onto each cell's [`crate::util::SimRun`], where
     /// `apply_required_output_times` folds them into the schedule and raises
     /// the integration end to reach them. `camdl predict` supplies its forecast
     /// rows' closing boundaries here; empty everywhere else.
     pub required_output_times: Vec<f64>,
-    /// gh#641: the loaded `--init-state` file. Shared by every cell (it is one
-    /// ensemble of states); the replicate index selects the row. `None` = the
-    /// model's own `init {}`.
+    /// The loaded `--init-state` ensemble (a state file, or a fit's paired
+    /// posterior states). Shared by every cell; its [`InitStateRowAxis`] says
+    /// whether the replicate or the draw index selects a cell's row. `None` =
+    /// the model's own `init {}`.
     pub init_state: Option<std::sync::Arc<InitStateSource>>,
-    /// gh#616: the run's resolved observation window, folded ONCE for the
-    /// whole job and copied to every cell, so a sweep cannot resolve a
-    /// different `last_obs` per cell.
+    /// The run's resolved observation window, resolved once for the whole job
+    /// and copied to every cell, so a sweep cannot resolve a different
+    /// `last_obs` per cell.
     pub obs_anchors: Option<ir::anchor::ObsAnchorTimes>,
     /// S layer.
     pub seeds: Seeds,
@@ -75,7 +75,7 @@ pub struct SimulateJob {
     pub cli_overrides: Vec<(String, f64)>,
     /// A `--draws prior --fit FIT.toml` config's `[fixed]` block, copied to
     /// every cell's `SimRun::fit_fixed` and resolved at the `fit.toml [fixed]`
-    /// tier (gh#949). Empty for every other source.
+    /// tier. Empty for every other source.
     pub fit_fixed: IndexMap<String, f64>,
     /// The intervention selection of the fit this job replays (`camdl predict`,
     /// `simulate --draws posterior --fit`), copied to every cell's
@@ -98,7 +98,7 @@ pub struct OriginState {
     /// (i.e. indexed like `sim::IntState::counts`).
     pub counts: Vec<i64>,
     /// Real compartment values, in the model's real-compartment order. Always
-    /// empty for a `--save-final-state` file — the particle filter's
+    /// empty for a `--save-final-state` file: the particle filter's
     /// `ParticleState` carries counts only, and the reader refuses a model with
     /// a real compartment rather than defaulting the reservoir to zero.
     pub reals: Vec<f64>,
@@ -106,17 +106,18 @@ pub struct OriginState {
 
 /// Which grid axis picks a cell's row out of an [`InitStateSource`].
 ///
-/// The two sources index different things, and getting this wrong is a silent
-/// mis-pairing rather than a crash — so it is a type the row lookup matches on,
-/// not a convention a comment asserts.
+/// The two sources index different things, and a wrong choice pairs states
+/// with the wrong cells without failing, so the row lookup matches on this
+/// type.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum InitStateRowAxis {
-    /// `--init-state FILE` (gh#641): one θ's particle swarm, so **replicate**
-    /// `i` restores row `i`. Deliberately not "the first N rows of a larger
-    /// file" — a post-resampling swarm is ancestor-ordered, so a prefix is not
-    /// an exchangeable subsample of the filtering distribution.
+    /// `--init-state FILE`: one θ's particle swarm, so **replicate** `i`
+    /// restores row `i`, and the replicate count must equal the row count. A
+    /// larger file is not cut to its first N rows: a post-resampling swarm is
+    /// ancestor-ordered, so a prefix is not an exchangeable subsample of the
+    /// filtering distribution.
     Replicate,
-    /// `--init-state fit` (gh#697): the paired `(θ_i, X_i(T))` posterior, so
+    /// `--init-state fit`: the paired `(θ_i, X_i(T))` posterior, so
     /// **draw** `i` restores row `i` — its own inferred state, under its own θ.
     Draw,
 }
@@ -141,7 +142,7 @@ pub struct InitStateSource {
     pub ensemble_digest: store::Key,
 }
 
-/// Where parameter vectors come from — run-spec §3.2. Exactly one variant
+/// Where parameter vectors come from (run-spec §3.2). Exactly one variant
 /// is active per job. The engine expands this into an ordered list of
 /// per-cell parameter-override maps (draws, or design points).
 #[derive(Debug, Clone)]
@@ -162,13 +163,13 @@ pub enum ParamSource {
         rows: Vec<IndexMap<String, f64>>,
         /// Stochastic replicates per draw (different seeds, same params).
         replicates: usize,
-        /// `Some(path)` iff the draws came from a USER-AUTHORED FILE
+        /// `Some(path)` iff the draws came from a file the user wrote
         /// (`--draws <file.tsv>`); `None` for generated draws
         /// (`--draws posterior/prior/uniform`). A scenario that sets or
         /// scales a parameter the file's columns also provide is refused
-        /// (`engine::check_scenario_coordinate_collision`, gh#572): it would
+        /// (`engine::check_scenario_coordinate_collision`): it would
         /// override that column in every draw. Generated draws are not
-        /// checked — a scenario over them is the intended counterfactual, and
+        /// checked: a scenario over them is the intended counterfactual, and
         /// the scenario tier applies (spec §1.3). The path is carried so the
         /// diagnostic can name the file.
         explicit_file: Option<PathBuf>,
@@ -227,23 +228,22 @@ impl ParamSource {
     }
 }
 
-/// S layer — run-spec §3.5. The seed values, plus whether they were given
-/// *explicitly* (the load-bearing distinction for the determinism
-/// contract: explicit seeds index directly, derived replicates XOR-mix).
+/// S layer (run-spec §3.5): the seed values, and whether they were given
+/// explicitly. The distinction changes every seed: explicit seeds are used
+/// as given, and derived replicates XOR-mix the base seed.
 #[derive(Debug, Clone)]
 pub enum Seeds {
-    /// A single base seed; replicates derive seeds via XOR-mixing
-    /// (`main.rs` historical `seed ^ draw*MIX ^ rep*MIX`).
+    /// A single base seed; replicates derive seeds by XOR-mixing
+    /// (`util::mix_cell_seed`).
     Single(u64),
-    /// An explicit list (`--seeds`). Each seed is a
-    /// seed-slot used verbatim — "seed N means the same trajectory."
+    /// An explicit list (`--seeds`). Each seed is a seed-slot used verbatim,
+    /// so seed N gives the same trajectory in any run.
     Explicit(Vec<u64>),
 }
 
 impl Seeds {
     /// `Some(&[..])` when the seeds were given explicitly, `None` for a
-    /// single base seed with derived replicates. Mirrors `main.rs`'s
-    /// `seeds_spec_given` flag.
+    /// single base seed with derived replicates.
     pub fn explicit(&self) -> Option<&[u64]> {
         match self {
             Seeds::Single(_) => None,
@@ -263,7 +263,7 @@ impl Seeds {
 // ─── ScenarioRef (run-spec §3.6) ──────────────────────────────────────────────
 
 /// A scenario reference in a simulation job. Either a name pointing at a
-/// model `scenarios{}` preset, or an inline ad-hoc patch — never both
+/// model `scenarios{}` preset, or an inline ad-hoc patch, never both
 /// (run-spec §3.6; the exclusivity mirrors `simulate`'s `--scenario` vs
 /// `--enable`/`--disable` rule). Untagged so TOML `name = "x"` and a
 /// `[[scenario]]` table with `enable`/`params` both deserialize.
@@ -343,20 +343,17 @@ impl ScenarioRef {
 
 /// The result of resolving a [`ScenarioRef`] against a model.
 ///
-/// Exactly one of the two routes is taken (the locked design decision in
-/// the 2026-05-28 proposal):
-///   - `Preset` — a `Named` ref to a declared `scenarios{}` preset; the
-///     `params_resolver` preset path supplies the enable/disable/set/scale.
-///   - `Adhoc` — an `Inline` arm built from flags; its patch (possibly
-///     empty) is applied, no preset.
+/// Exactly one of the two routes is taken: a preset or an ad-hoc patch.
 #[derive(Debug, Clone, PartialEq)]
 pub enum ResolvedScenario {
-    /// Route through the named-preset branch of `params_resolver`
-    /// (`scenario_name = Some(name)`). The model preset is the source of
-    /// truth for enable/disable/params/scale/compose.
+    /// A `Named` reference to a declared `scenarios{}` preset, routed through
+    /// the named-preset branch of `params_resolver`
+    /// (`scenario_name = Some(name)`). Enable/disable/params/scale/compose
+    /// all come from the model's preset.
     Preset { name: String },
-    /// Route through the ad-hoc branch (`scenario_name = None`) with the
-    /// inline enable/disable/params applied.
+    /// An `Inline` arm built from flags, routed through the ad-hoc branch
+    /// (`scenario_name = None`) with its inline enable/disable/params
+    /// (possibly empty) applied and no preset.
     Adhoc {
         name: String,
         enable: Vec<String>,
@@ -369,14 +366,14 @@ pub enum ResolvedScenario {
 /// will run it (`engine::build_cell_sim_run` routes `Named` through the preset
 /// path and `Inline` through the ad-hoc path, never the reverse):
 ///
-/// 1. `Named` that the model declares → resolve via the preset path.
-/// 2. `Named` that the model does not declare → hard error listing the
-///    declared scenarios. No name is special: a model may declare a scenario
-///    called `baseline`, and `--scenario baseline` then means that scenario.
-/// 3. `Inline` (an arm built from flags — the implicit `(none)` arm of
-///    `simulate`, or `camdl predict`'s `fitted` arm) → the ad-hoc patch it
+/// 1. `Named` that the model declares: the preset path.
+/// 2. `Named` that the model does not declare: an error listing the declared
+///    scenarios. No name is special: a model may declare a scenario called
+///    `baseline`, and `--scenario baseline` then means that scenario.
+/// 3. `Inline` (an arm built from flags: the implicit `(none)` arm of
+///    `simulate`, or `camdl predict`'s `fitted` arm): the ad-hoc patch it
 ///    carries, empty for the model as written.
-/// 4. `Inline` whose name is a declared scenario → hard error: the engine
+/// 4. `Inline` whose name is a declared scenario: an error, because the engine
 ///    would run the inline patch, not the scenario of that name, so the row
 ///    label would claim a scenario that was never applied.
 pub fn resolve_scenario_ref(
@@ -526,9 +523,9 @@ mod tests {
     fn resolve_undeclared_baseline_is_refused_like_any_other_name() {
         // `baseline` is an ordinary scenario name: a model that does not
         // declare it gets the same refusal, listing the declared scenarios,
-        // as any other undeclared name. It used to resolve to the unmodified
-        // model, so `camdl predict --scenario baseline` passed its up-front
-        // check and then failed late, after writing partial output.
+        // as any other undeclared name. Resolving it to the unmodified model
+        // would let `camdl predict --scenario baseline` pass its up-front
+        // check and then fail late, after writing partial output.
         let err = resolve_scenario_ref(&ScenarioRef::Named("baseline".into()), &names(&["other"]))
             .unwrap_err();
         assert!(err.contains("'baseline' is not declared"), "{err}");
@@ -541,8 +538,8 @@ mod tests {
 
     #[test]
     fn resolve_implicit_arm_is_the_empty_adhoc_patch() {
-        // The implicit arms are `Inline` refs built by the CLI — `(none)` for
-        // `simulate`, `fitted` for `camdl predict` — and resolve to the patch
+        // The implicit arms are `Inline` refs built by the CLI (`(none)` for
+        // `simulate`, `fitted` for `camdl predict`) and resolve to the patch
         // they carry, on a model with or without a `scenarios {}` block.
         for (label, presets) in [
             (IMPLICIT_ARM_LABEL, names(&[])),

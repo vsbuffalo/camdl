@@ -1,13 +1,12 @@
 //! A user-facing notice: one line telling the user something the command did
 //! that they did not spell out, at a stated severity.
 //!
-//! A command collects its notices into a [`Notices`] and emits them once,
-//! rather than printing ad hoc `eprintln!("warning: …")` lines from wherever
-//! the condition is noticed. Collecting first is what lets a multi-cell run
-//! report a condition once instead of once per cell, and lets the same lines
-//! be recorded beside the run (`run.json`'s display inputs) as well as shown.
+//! A command collects its notices into a [`Notices`] and emits them once.
+//! Collecting first lets a multi-cell run report a condition once over all
+//! its cells, and lets the same lines be recorded beside the run (in a
+//! simulation cell's `provenance.json`, for example) as well as shown.
 //!
-//! Notices are presentation: recorded, never hashed into a run's identity.
+//! Notices are presentation: recorded, and not part of a run's identity.
 
 use serde::Serialize;
 

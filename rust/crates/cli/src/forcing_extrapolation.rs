@@ -1,6 +1,6 @@
 //! What a command does when a run evaluates a forcing outside the range on
-//! which it is defined (`docs/engineering/forecasting.md` §1.7, D44 and
-//! D48): a data-table forcing before its first or after its last data point,
+//! which it is defined (`docs/engineering/forecasting.md` §1.7): a
+//! data-table forcing before its first or after its last data point,
 //! or a `bspline` outside its window.
 //!
 //! The engine holds the end value and records, once per forcing and side,

@@ -28,8 +28,9 @@ use crate::out::paint::{stdout, Painter, Style};
 
 // ─── Help-block colorizer ─────────────────────────────────────────────────────
 
-/// Apply the four-rule colorization to a multi-line help block.
-/// Returns `raw.to_string()` unchanged when color is disabled.
+/// Applies the four rules above to a multi-line help block. When stdout's
+/// painter has colour disabled, the result is `raw` with its backticks
+/// stripped and no styling.
 pub fn colorize_after_help(raw: &str) -> String {
     // clap writes help to stdout, so stdout's painter decides.
     let painter = stdout();

@@ -3,8 +3,8 @@
 //! [`Painter`] is the one place an escape code is written. Text that may be
 //! coloured is built as [`Line`]s of [`Span`]s, each carrying an optional
 //! semantic [`Style`], and the painter for the stream it goes to applies the
-//! codes when it writes them ([`Painter::for_stream`]). Call sites that still
-//! build strings use [`Painter::paint`], or [`stderr`] for the stderr painter.
+//! codes when it writes them ([`Painter::for_stream`]). Call sites that build
+//! strings use [`Painter::paint`], or [`stderr`] for the stderr painter.
 
 use std::io::{IsTerminal, Write};
 use std::sync::OnceLock;
@@ -164,7 +164,6 @@ pub fn stdout() -> Painter {
     *CACHED.get_or_init(|| Painter::for_stream(Stream::Stdout, false))
 }
 
-/// `warning:` as a stderr message's leading tag.
 /// `s` past any SGR escapes (`ESC [ … m`) it opens with: where the text a
 /// painter, or camdlc's own policy, coloured begins.
 pub fn without_leading_sgr(s: &str) -> &str {
@@ -178,6 +177,7 @@ pub fn without_leading_sgr(s: &str) -> &str {
     rest
 }
 
+/// `warning:` as a stderr message's leading tag.
 pub fn warning_tag() -> String { stderr().paint("warning:", Style::Warn) }
 
 /// `note:` as a stderr message's leading tag.

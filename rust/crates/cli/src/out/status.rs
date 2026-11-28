@@ -1,17 +1,15 @@
-//! Tidy, colored one-shot status lines for the CLI — milestones, NOT logs.
+//! The text of the CLI's one-shot status lines: milestones a command reaches,
+//! as distinct from log records.
 //!
-//! A small shared vocabulary so every subcommand's user-facing milestones
-//! (`compiled`, `storing`, `stored`, …) read identically: a right-aligned
-//! bold-green verb + plain detail, cargo-style (`   compiled  …`), with a
-//! dimmed indented continuation for hints/next-steps. All to **stderr** so
-//! stdout stays data-only.
+//! Every subcommand's milestones (`compiled`, `storing`, `stored`, …) share
+//! one form: a right-aligned bold green verb and a plain detail, in the style
+//! of cargo (`   compiled  …`), with a dimmed indented continuation line for
+//! a hint or next step. `Out::milestone` and `Out::hint` write them to
+//! stderr, so stdout carries only data.
 //!
-//! These are distinct from `progress` bars: low-volume, one-shot, and always
-//! shown (they're results, not per-iteration chatter) — `--progress none`
-//! silences the *bars*, not these milestone lines.
-//!
-//! Use these instead of ad-hoc `eprintln!("✓ …")` so the look stays unified;
-//! when you add a new milestone, reach for `Out::milestone`/`Out::hint` first.
+//! Milestones are distinct from progress bars: they are few, one-shot and
+//! shown under every `--progress` mode, because they report results;
+//! `--progress none` silences the bars only.
 
 use crate::out::paint::{self as style, Style};
 

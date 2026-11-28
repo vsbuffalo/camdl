@@ -101,8 +101,8 @@ pub(crate) struct WrittenSimulator {
 /// Which of run spec §1.3.1's three rules applies.
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum Basis<'a> {
-    /// `fit run`, `predict` from a model, `profile`, `pfilter`: a written step
-    /// must agree with the model's. `backend` is the command's backend when no
+    /// `fit run`, `predict` from a model, `profile`, `pfilter`, `design` and
+    /// synthetic data: a written step must agree with the model's. `backend` is the command's backend when no
     /// `--backend` is written; `run` names the run in a refusal ("this
     /// prediction"), and `file` the fit file in a step error
     /// (`dt_rule::effective_dt_for_command`).

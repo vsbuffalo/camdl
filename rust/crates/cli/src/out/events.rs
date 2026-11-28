@@ -3,9 +3,8 @@
 //!
 //! The terminal shows a run's checks, progress, findings and end-of-run
 //! report as text; this records the same values for a reader that is not the
-//! terminal — camdl-scope, a terminal UI — so it never parses the text
-//! (proposal `docs/dev/proposals/2026-11-08-cli-reporting.md`, "Live
-//! consumers"). The layout is specified in `docs/camdl-run-spec.md` §10.11.
+//! terminal (camdl-scope, a terminal UI), so that reader never parses the
+//! text. The layout is specified in `docs/camdl-run-spec.md` §10.11.
 //!
 //! [`Out`](super::Out) opens the log when a method begins and owns it; the
 //! chain workers write to it through the handle's collector and progress
@@ -85,7 +84,7 @@ pub struct Progress {
     pub chain: usize,
     /// The chain's step, of `of`, counting a resumed chain's base steps
     /// too. One step is what `progress.json`'s step counts for the method
-    /// (§10.10).
+    /// (`docs/camdl-run-spec.md` §10.10).
     pub step: u64,
     pub of: u64,
     /// The chain's current log-likelihood and its class; absent until the
@@ -97,7 +96,7 @@ pub struct Progress {
 }
 
 /// A log-likelihood and its class: a marginal `log p(y | θ)` or PGAS's
-/// complete-data value, which are not comparable (gh#280).
+/// complete-data value `log p(y, X | θ)`, which are not comparable.
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
 pub struct Loglik {
     pub value: f64,

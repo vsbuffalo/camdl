@@ -3,11 +3,11 @@
 //!
 //! A variable's class says what it may do to a stored result:
 //!
-//! | Class          | Meaning                                                      |
-//! | -------------- | ------------------------------------------------------------ |
-//! | `keyed(level)` | can change the result; part of the resolved configuration    |
-//! | `execution`    | changes how the result is computed, not what (`--parallel`)  |
-//! | `presentation` | how output is written outside the store (`-o`)               |
+//! | Class          | Meaning                                                             |
+//! | -------------- | ------------------------------------------------------------------- |
+//! | `keyed(level)` | can change the result; part of the resolved configuration           |
+//! | `execution`    | changes how the result is computed, not what (`CAMDL_IR_CACHE_DIR`) |
+//! | `presentation` | how output is written outside the store (`NO_COLOR`)                |
 //!
 //! The commands on the run store declare their command-line inputs' classes
 //! in their argument types instead (`#[derive(store::Inputs)]`), and check

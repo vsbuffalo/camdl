@@ -3,12 +3,14 @@
 //!
 //! A model declares an external input by name only; the file is chosen when
 //! the model is run, with `--table NAME=FILE` on the command line or
-//! `[data.tables] NAME = "FILE"` in a fit config. [`bind`] is the one place a
-//! bound file is read into the model: it replaces each
+//! `[data.tables] NAME = "FILE"` in a fit config. [`bind`] is the only
+//! function that reads a bound file into the model: it replaces each
 //! [`TableSource::External`] with the file's values and each
 //! [`InterpSource::External`] with the knots read from it, so the model that
-//! reaches `sim::CompiledModel::new` carries no external source. Every command
-//! reaches it through `params_resolver::resolve_parameters`.
+//! reaches `sim::CompiledModel::new` carries no external source. It is called
+//! from `params_resolver::resolve_parameters`, and directly by `simulate`,
+//! `pfilter` and the fit paths, which bind the compiled model before keying
+//! it.
 //!
 //! The file's bytes are a run input, held where each command holds its
 //! inputs (a simulation cell's parameters, a fit problem's
@@ -242,7 +244,7 @@ pub fn declares_any(model: &ir::Model) -> bool {
     !declared(model).is_empty()
 }
 
-/// Bind every external input of `model` from `bindings`, in place.
+/// Binds every external input of `model` from `bindings`, in place.
 ///
 /// Refuses, naming the input: a declared input with no binding; a binding for
 /// a name the model does not declare (a misspelt override would otherwise be

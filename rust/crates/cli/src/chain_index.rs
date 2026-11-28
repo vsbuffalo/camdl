@@ -1,15 +1,13 @@
-//! The chain number — counted from 0, the one index base camdl uses for
-//! every index a user sees (gh#990).
+//! The chain number, counted from 0, the index base camdl uses for every
+//! index a user sees.
 //!
 //! A fit's chains are named to the user in many places: the `chain_N/`
 //! directories, the progress and error lines, `chain_starts.tsv`,
 //! `fit_state.toml`'s `best_chain` and `chain_eval_ids`, the per-chain tables
 //! of `fit summary`, `--exclude-chains`, the `chain` column of `draws.tsv` and
 //! of a `camdl predict --by-chain` table. They all carry the same number: the
-//! runner's own 0-based index, printed as it is. There is no second base and
-//! therefore no conversion — the class of off-by-one that gh#781, gh#823,
-//! gh#910 and gh#972 each fixed at one site had two bases as its cause, not a
-//! missing `+ 1`.
+//! runner's own 0-based index, printed as it is. With one base there is no
+//! conversion between bases to get wrong at any one of those sites.
 //!
 //! [`ChainIndex`] is that number as a type. Every struct field that names a
 //! chain to a user holds one, so a bare `usize` cannot be written into an
@@ -22,20 +20,19 @@ use std::path::Path;
 
 use score::convergence::ChainIndex;
 
-/// Refuse a method leaf whose chain directories were written by a camdl that
-/// counted them from 1.
+/// Refuses a method leaf whose chain directories are numbered from 1
+/// (`chain_1/ … chain_N/`, beside a `draws.tsv` whose `chain` key runs
+/// `0 … N-1`).
 ///
-/// Before gh#990 the directories were `chain_1/ … chain_N/` while
-/// `draws.tsv`'s `chain` key ran `0 … N-1`; now both count from 0. A reader
-/// that addressed such a leaf by name under the new rule — `--resume` opening
-/// `chain_N/resume_state.bin`, `camdl predict` following a draw's `chain` key
-/// into `chain_<key>/trajectories.tsv`, `fit summary` labelling
-/// `chain_N/trace.tsv` — would read chain `k` where it wanted chain `k - 1`
-/// and miss the last chain, with nothing erroring. So the old shape is
-/// refused outright, and the shape is unambiguous: every sampler creates a
-/// directory for every chain it is asked to run, so a leaf of the new form
-/// with any chain directory at all has `chain_0/`, and a leaf with `chain_1/`
-/// and no `chain_0/` can only have been written under the old numbering.
+/// A reader that addressed such a leaf by name, counting from 0 (`--resume`
+/// opening `chain_N/resume_state.bin`, `camdl predict` following a draw's
+/// `chain` key into `chain_<key>/trajectories.tsv`, `fit summary` labelling
+/// `chain_N/trace.tsv`), would read chain `k` where it wanted chain `k - 1`
+/// and miss the last chain, with nothing erroring. So the shape is refused
+/// outright, and it is unambiguous: every sampler creates a directory for
+/// every chain it is asked to run, so a leaf numbered from 0 with any chain
+/// directory at all has `chain_0/`, and a leaf with `chain_1/` and no
+/// `chain_0/` was numbered from 1.
 pub fn refuse_one_based_layout(method_dir: &Path) -> Result<(), String> {
     let has = |c: usize| ChainIndex(c).dir_in(method_dir).is_dir();
     if has(1) && !has(0) {

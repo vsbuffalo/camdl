@@ -2,13 +2,12 @@
 
 // ─── ISO-8601 timestamp helper ───────────────────────────────────────────────
 
-/// Format a SystemTime as ISO 8601 UTC (e.g. "2026-04-16T14:23:11Z").
-/// Pure stdlib, no external crate — keeps supply-chain surface zero for
-/// this shared module.
+/// A `SystemTime` as ISO 8601 UTC (e.g. "2026-04-16T14:23:11Z"), computed
+/// without a date-time crate. A time before the Unix epoch is written as the
+/// epoch.
 pub fn iso8601_utc(t: std::time::SystemTime) -> String {
     let d = t.duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
     let secs = d.as_secs() as i64;
-    // Days since 1970-01-01 (epoch day 0).
     let (year, month, day, hour, minute, second) = civil_from_secs(secs);
     format!("{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z", year, month, day, hour, minute, second)
 }

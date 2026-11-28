@@ -18,8 +18,8 @@
 //! a per-build nonce so it never coincides with another build's.
 //!
 //! It is a build fingerprint under one machine image, not a complete identity
-//! of the binary. Stated assumptions — what a build script cannot see, and so
-//! is not in it:
+//! of the binary. What a build script cannot see is not in it, and is assumed
+//! fixed:
 //!
 //! - **The system toolchain and libraries**: the C compiler that builds native
 //!   code (`nlopt`) and the dynamically linked libraries (the operating
@@ -34,7 +34,7 @@
 //!   the profile component. The pinned toolchain (1.94.1) sets
 //!   `CARGO_CFG_DEBUG_ASSERTIONS` and `CARGO_CFG_PANIC`, but no cfg for
 //!   overflow checks, and `CARGO_CFG_PANIC` stays `unwind` under a profile's
-//!   `panic = "abort"` (measured with a probe build script).
+//!   `panic = "abort"`.
 //! - **The resolved features of third-party crates.** Only the workspace
 //!   crates' features are in the id (`cli` and `sim`, the only ones with
 //!   features). A third-party crate's features follow from those and from
@@ -77,7 +77,8 @@ pub struct BuildInputs {
     /// has any, as `crate:feature`, sorted.
     pub features: Option<Vec<String>>,
     /// The build profile: its directory name, `PROFILE`, `OPT_LEVEL`,
-    /// `DEBUG` and whether debug assertions are on.
+    /// `DEBUG`, and every `CARGO_CFG_*` and `CARGO_PROFILE_*` variable the
+    /// build script sees (debug assertions and the panic strategy among them).
     pub profile: Option<String>,
     /// `rustc -vV`, verbatim.
     pub rustc: Option<String>,
@@ -200,7 +201,8 @@ pub fn is_build_input(rel: &str) -> bool {
 
 /// The directories and files whose change must re-run the build script so
 /// the fingerprint stays fresh: every crate's `src/`, `Cargo.toml` and
-/// `build.rs`, the workspace's, `rust/Cargo.lock` and `ir/VERSION`. Only
+/// `build.rs`, the workspace's, `rust/.cargo/config.toml`, `rust/Cargo.lock`
+/// and `ir/VERSION`. Only
 /// paths that exist are returned: cargo re-runs a script on every build when
 /// a watched path is absent.
 pub fn watched_source_paths(repo_root: &Path) -> Vec<PathBuf> {

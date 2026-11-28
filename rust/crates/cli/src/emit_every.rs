@@ -1,18 +1,17 @@
-//! `--emit-every`: a per-stream override of a model's `emit_schedule` cadence
-//! (gh#656).
+//! `--emit-every`: a per-stream override of a model's `emit_schedule` cadence.
 //!
-//! `emit_schedule` decides at what times a FORWARD simulation emits synthetic
-//! observations. It does **not** enter the likelihood — a fit against real data
+//! `emit_schedule` decides at what times a forward simulation emits synthetic
+//! observations. It does not enter the likelihood: a fit against real data
 //! scores at the data file's own times and never consults it. So one model can
 //! serve a daily and a weekly emission without editing its source, which is what
 //! this override is for: the prior-predictive band and the projections follow the
 //! cadence, and because `incidence()` accumulates over the emit interval, a
 //! weekly emit against daily observations puts the band roughly sevenfold off.
 //!
-//! **Identity.** The override is applied at the CONSUMPTION sites (see
+//! **Identity.** The override is applied at the consumption sites (see
 //! [`apply_override`]), never by rematerializing the compiled IR the way
-//! `--output-every` does. That distinction is the whole point: rewriting the IR
-//! moves the model hash, so a `fit` against REAL data — where `emit_schedule` is
+//! `--output-every` does. Rewriting the IR moves the model hash, so a `fit`
+//! against real data, where `emit_schedule` is
 //! never read — would re-key and orphan a completed fit over a cosmetic emission
 //! change. Instead each path keys what the override actually determines: the
 //! emitted obs artifact ([`crate::cas_sink::obs_subtree_hash`]) and, on the
@@ -26,34 +25,32 @@ use ir::observation::{ObservationModel, ObservationSchedule, RegularSchedule};
 
 /// A resolved `--emit-every` override.
 ///
-/// Two surface forms, mutually exclusive in one invocation — the same grammar
-/// `--data` uses ([`crate::util::resolve_data_specs`]):
-///
-/// - [`EmitEvery::All`] — `--emit-every N`, one cadence for every stream.
-/// - [`EmitEvery::PerStream`] — `--emit-every NAME=N` (repeatable), keyed by the
-///   stream's observation-block label (the IR `source`, what `--data NAME=PATH`
-///   binds to), so one flag covers every leaf of a stratified family.
+/// The two forms are mutually exclusive in one invocation, the same grammar
+/// `--data` uses ([`crate::util::resolve_data_specs`]). A per-stream override
+/// is keyed by the stream's observation-block label (the IR `source`, what
+/// `--data NAME=PATH` binds to), so one flag covers every leaf of a
+/// stratified family.
 ///
 /// `N` is a plain number in the model's own time unit, never the DSL tick
-/// spelling: `8 'weeks` is a shell-quoting hazard, and gh#626 already rejects
-/// ticks on the CLI for that reason.
+/// spelling, because a leading `'` is a shell-quoting hazard (`8 'weeks`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum EmitEvery {
-    /// `--emit-every N` — every schedule-bearing stream.
+    /// `--emit-every N`: every stream that declares an `emit_schedule`.
     All(f64),
-    /// `--emit-every NAME=N` — the named streams only. `BTreeMap` so the
-    /// identity rendering is deterministic.
+    /// `--emit-every NAME=N` (repeatable): the named streams only. A
+    /// `BTreeMap`, so the identity rendering does not depend on flag order.
     PerStream(BTreeMap<String, f64>),
 }
 
 const FLAG: &str = "--emit-every";
 
 impl EmitEvery {
-    /// Resolve repeatable `--emit-every` values. `Ok(None)` for an empty list
-    /// (no flag given), so callers can keep their historical behaviour exactly.
+    /// Resolves the repeatable `--emit-every` values. `Ok(None)` for an empty
+    /// list (no flag given), and callers then use each stream's declared
+    /// schedule.
     ///
     /// Bare and labelled forms do not compose: `--emit-every 7 --emit-every
-    /// cases=1` is a hard error rather than a silent precedence rule.
+    /// cases=1` is an error, so no precedence rule decides between them.
     pub fn from_cli_specs(specs: &[String]) -> Result<Option<EmitEvery>, String> {
         if specs.is_empty() {
             return Ok(None);
@@ -109,8 +106,8 @@ impl EmitEvery {
         }
     }
 
-    /// Validate the override against the model's declared observation streams,
-    /// BEFORE anything runs. Three hard errors, each naming the stream:
+    /// Validates the override against the model's declared observation
+    /// streams, before anything runs. Three errors, each naming the stream:
     ///
     /// 1. a label that names no observation block — listing the valid labels;
     /// 2. a named stream that is fit-only (no `emit_schedule` at all), where the
@@ -175,16 +172,16 @@ impl EmitEvery {
     /// content address.
     ///
     /// Distinct overrides must render distinctly, so the per-stream map is
-    /// written out in its `BTreeMap` order with `\n` and `=` delimiters — neither
-    /// can occur inside a stream label, which is a DSL identifier. `{:?}` on the
+    /// written out in its `BTreeMap` order with `\n` and `=` delimiters, neither
+    /// of which can occur inside a stream label, a DSL identifier. `{:?}` on the
     /// step is the round-trippable float form, so two cadences that differ in the
     /// last bit render differently.
     ///
     /// Note `All(7)` and `PerStream({only_stream: 7})` render differently even on
     /// a one-stream model, where they emit identical bytes. That is
-    /// over-invalidation (two addresses for one content), which costs a re-run;
-    /// the alternative — normalizing against the model here — would make the
-    /// address depend on which model it was computed against.
+    /// over-invalidation (two addresses for one content), which costs a re-run.
+    /// Normalizing against the model here would make the address depend on
+    /// which model it was computed against.
     pub fn identity_repr(&self) -> String {
         match self {
             EmitEvery::All(step) => format!("\nemit_every:all={step:?}"),
@@ -199,7 +196,7 @@ impl EmitEvery {
     }
 }
 
-/// The schedule `obs` emits on once `emit` is applied — the model's own schedule
+/// The schedule `obs` emits on once `emit` is applied: the model's own schedule
 /// when the override does not name the stream.
 ///
 /// **An `at [...]` list is refused, not converted.** Silently replacing a fixed
@@ -215,8 +212,9 @@ pub fn apply_override<'a>(
         return Ok(Cow::Borrowed(sched));
     };
     match sched {
-        // `end` rides along unchanged: since gh#143/gh#561 the runtime derives
-        // emission from the RUN horizon and ignores this field.
+        // `end` is copied unchanged: emission times are bounded by the run's
+        // horizon, and this field is not read (`obs_emit_schedule_times` in
+        // `main.rs`).
         ObservationSchedule::Regular(reg) => {
             Ok(Cow::Owned(ObservationSchedule::Regular(RegularSchedule {
                 start: reg.start,
@@ -240,9 +238,9 @@ pub fn apply_override<'a>(
 /// Parse one cadence value: a plain, positive, finite number in the model's own
 /// time unit.
 ///
-/// The DSL tick spelling (`8 'weeks`) is rejected with a hint rather than
-/// accepted, following gh#626's `--to`: a leading `'` is a shell-quoting hazard,
-/// so the CLI grammar and the DSL grammar are deliberately not the same here.
+/// The DSL tick spelling (`8 'weeks`) is refused with a hint: a leading `'` is
+/// a shell-quoting hazard, so the command-line grammar and the DSL grammar
+/// differ here.
 fn parse_step(raw: &str) -> Result<f64, String> {
     let s = raw.trim();
     if let Ok(v) = s.parse::<f64>() {
@@ -443,8 +441,8 @@ mod tests {
 
     #[test]
     fn the_override_keeps_the_schedule_start() {
-        // The cadence is re-anchored to the DECLARED start, never to t_start —
-        // a stream that begins emitting at t = 3 still begins at t = 3.
+        // The cadence is anchored at the declared start, not at t_start: a
+        // stream that begins emitting at t = 3 still begins at t = 3.
         let o = obs("cases", "cases", Some(regular(3.0, 1.0)));
         let s = o.emit_schedule.clone().unwrap();
         let e = EmitEvery::All(7.0);

@@ -1,17 +1,19 @@
-//! `camdl mre` — minimal-reproducible-example bundles (gh#212).
+//! `camdl mre`: minimal-reproducible-example bundles.
 //!
-//! Packages the full input closure of a fit (the model, the model's
-//! compile-time `read()` files, observed data, fixed params) into a single
-//! `.tar.gz` so a bug report reproduces from one file. See
-//! `docs/dev/proposals/2026-06-09-mre-bundle.md`.
+//! Packages the input closure of a fit or a simulation (the model, the
+//! model's compile-time `read()` files, observed data, parameter files) into
+//! one `.tar.gz`, so a bug report reproduces from one file. The user guide is
+//! `docs/mre.md`.
 //!
-//! v1 scope: the pack side for `mre fit`, common closure. Self-containment is
-//! enforced by a "contained relative layout" rule — every input must live under
-//! the fit.toml's directory, so copying preserves each file's relative path and
-//! the bundled fit.toml needs no rewriting. Absolute / `../`-escaping paths are
-//! a portability smell (gh#211) and hard-error. Upstream-artifact seeds
-//! (`from_mle` / `from_posterior` / `from_params`) are
-//! not yet bundled and hard-error with guidance.
+//! The bundle is self-contained by a contained-relative-layout rule: every
+//! input must live under one root directory (the fit.toml's directory for
+//! `mre fit`, the working directory for `mre simulate`), so copying preserves
+//! each file's relative path and neither the bundled fit.toml nor the
+//! reproduce command needs rewriting. An absolute path or one that escapes
+//! the root with `../` would not resolve after unpacking, so it is an error.
+//! Chain starts read from an upstream artifact (`from_mle`, `from_posterior`,
+//! `from_params`) are not bundled, and a fit that uses them is refused with
+//! guidance.
 
 use std::fmt::Write;
 use std::fs;
@@ -62,8 +64,8 @@ struct BundledInput {
 
 // ── a file to bundle, before it is copied ────────────────────────────────────
 
-/// What a bundled file is. Drives the manifest label and the consent banner;
-/// `is_data` is derived so there is one source of truth.
+/// What a bundled file is: its manifest label, and whether it is observed
+/// data, which the consent banner lists ([`InputRole::is_data`]).
 #[derive(Clone, Copy)]
 enum InputRole {
     Model,
@@ -110,7 +112,8 @@ struct InputRef {
 }
 
 /// A resolved bundle plan: the file closure, the manifest `kind`, and the exact
-/// reproduce command. Everything `write_bundle` needs — command-agnostic.
+/// reproduce command. It holds everything `write_bundle` needs, whichever
+/// command built it.
 struct BundlePlan {
     inputs: Vec<InputRef>,
     kind: &'static str,
@@ -155,10 +158,10 @@ fn default_bundle_path(from: &Path) -> PathBuf {
 
 // ── fit collector ──────────────────────────────────────────────────────────────
 
-/// Enumerate a fit's input closure → a [`BundlePlan`]. Config-driven: every path
-/// comes from the resolved `FitConfig` plus the model's compile-time `read()`
-/// closure. The fit.toml's directory is the root, so the config's own dest is
-/// its bare name and the reproduce command points at that.
+/// Enumerates a fit's input closure as a [`BundlePlan`]. Every path comes from
+/// the parsed `FitConfig` and the model's compile-time `read()` closure. The
+/// fit.toml's directory is the root, so the config's own destination is its
+/// bare name and the reproduce command points at that.
 #[expect(clippy::disallowed_methods, reason = "reads the fit config `camdl mre fit` bundles; `mre` writes a tarball and stores no result")]
 fn collect_fit(args: &MreFitArgs, compile: crate::util::CompileSettings) -> Result<BundlePlan, String> {
     let config = args.config.as_path();
@@ -223,8 +226,8 @@ fn collect_fit(args: &MreFitArgs, compile: crate::util::CompileSettings) -> Resu
 
 // ── simulate collector ──────────────────────────────────────────────────────────
 
-/// Enumerate a forward sim's input closure → a [`BundlePlan`]. Flag-driven: the
-/// model + its compile-time `read()` closure, plus the file-bearing flags
+/// Enumerates a forward simulation's input closure as a [`BundlePlan`]: the
+/// model and its compile-time `read()` closure, plus the file-bearing flags
 /// (`--table`, `--params`, `--param-vec`, `--draws PATH`, `--fit`). The root is
 /// the cwd (a simulate command has no config to anchor on); every input must be
 /// relative-and-contained under it, enforced by `rel_to_root`. A forward sim has
@@ -275,14 +278,13 @@ fn collect_simulate(args: &MreSimulateArgs, argv: &[String], compile: crate::uti
     Ok(BundlePlan { inputs, kind: "simulate", reproduce: simulate_reproduce(argv, compile)? })
 }
 
-/// Flags whose VALUE is a write-destination path, dropped from the reproduce
-/// command. The run always writes its content-addressed store leaf, so output
-/// mirrors are the maintainer's choice — and an absolute mirror path would break
-/// the bundle's relocatability (the same reason inputs must be contained). The
-/// mre-only `-b`/`--bundle` is dropped on the same footing. Input flags can't be
-/// absolute (`rel_to_root` hard-errors), so stripping these leaves a reproduce
-/// command whose every remaining path is contained-relative. A new output flag
-/// belongs here; the round-trip test (run the unpacked bundle) is the backstop.
+/// Flags whose value is a write-destination path, dropped from the reproduce
+/// command. Where the reproduced run writes its outputs is the maintainer's
+/// choice, and an absolute output path would not resolve on another machine
+/// (the reason inputs must be contained). The mre-only `-b`/`--bundle` is
+/// dropped for the same reason. Input paths cannot be absolute (`rel_to_root`
+/// refuses them), so after these are removed every path left in the reproduce
+/// command is contained and relative. A new output flag must be added here.
 const SIM_DROP_WITH_VALUE: &[&str] = &[
     "-b", "--bundle",
     "-o", "--output",
@@ -308,7 +310,7 @@ fn reproduce_head(compile: crate::util::CompileSettings, subcommand: &[&str]) ->
         .collect()
 }
 
-/// Reconstruct the `camdl simulate …` reproduce command from the captured argv,
+/// Reconstructs the `camdl simulate …` reproduce command from the captured argv,
 /// dropping the write-destination flags above. A `--no-licm` among the
 /// simulate tokens is said once, as a global flag ([`global_flags`]). Because
 /// `mre simulate` flattens the real `SimulateArgs`, every other token after
@@ -358,10 +360,11 @@ fn shell_join(tokens: &[String]) -> String {
 
 // ── shared bundle writer ────────────────────────────────────────────────────────
 
-/// Method the closure into a temp dir preserving each file's contained-relative
-/// layout, write `manifest.toml` + `README.md`, tar+gzip to `out`, and print the
-/// report (+ a consent banner if observed data is included). Command-agnostic:
-/// it consumes a [`BundlePlan`] and never inspects how the closure was found.
+/// Copies the closure into a temporary directory, preserving each file's
+/// relative path, writes `manifest.toml` and `README.md`, packs the directory
+/// as a gzipped tar at `bundle`, and prints the report, with a consent banner
+/// when observed data is included. It reads only the [`BundlePlan`], not how
+/// the closure was found.
 fn write_bundle(out: &crate::out::Out, plan: &BundlePlan, bundle: &Path) -> Result<(), String> {
     let staging = tempfile::tempdir()
         .map_err(|e| format!("cannot create staging dir: {e}"))?;
@@ -426,7 +429,8 @@ fn write_bundle(out: &crate::out::Out, plan: &BundlePlan, bundle: &Path) -> Resu
 
 // ── helpers ──────────────────────────────────────────────────────────────────
 
-/// Compile the model and parse its read-closure depfile → resolved paths.
+/// Compiles the model and returns the resolved paths its depfile lists, the
+/// files the model's `read()` calls load.
 #[expect(clippy::disallowed_methods, reason = "reads the depfile camdlc wrote to a temporary file; `mre` writes a tarball and stores no result")]
 fn read_closure(model_path: &Path, compile: crate::util::CompileSettings) -> Result<Vec<String>, String> {
     let tmp = tempfile::Builder::new()
@@ -445,7 +449,8 @@ fn read_closure(model_path: &Path, compile: crate::util::CompileSettings) -> Res
     Ok(df.reads.into_iter().map(|e| e.resolved).collect())
 }
 
-/// Refuse fits whose starts read an upstream artifact mre cannot yet bundle.
+/// Refuses a fit whose chain starts read an upstream artifact, which `mre`
+/// does not bundle.
 fn check_supported(cfg: &FitConfig) -> Result<(), String> {
     let Some(method) = &cfg.inference.method else { return Ok(()) };
     if let Some(starts) = &method.starts {
@@ -488,9 +493,9 @@ fn input_ref(role: InputRole, file: &Path, root: &Path) -> Result<InputRef, Stri
     Ok(InputRef { role, src: file.to_path_buf(), dest: rel_to_root(root, file)? })
 }
 
-/// A bundled input's destination = its path relative to the project root.
-/// Errors if the file is absolute or escapes the root (`../`) — a portability
-/// smell (gh#211) that breaks relocation.
+/// A bundled input's destination: its path relative to the project root.
+/// An error if the file does not resolve under the root, since its path would
+/// not resolve after the bundle is unpacked elsewhere.
 fn rel_to_root(root: &Path, file: &Path) -> Result<String, String> {
     let rc = root
         .canonicalize()

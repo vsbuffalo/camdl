@@ -1,9 +1,9 @@
-//! The one integration-step rule, for every backend and every command that
+//! The integration-step rule, for every backend and every command that
 //! scores data against a model (`fit run`, `camdl predict`, `camdl profile`,
 //! `camdl pfilter`).
 //!
 //! The model's declared step (`simulate { dt = … }`) is the integration step.
-//! A step written by the caller — a fit-config `[config] dt`, a `--dt` flag —
+//! A step written by the caller (a fit-config `[config] dt`, a `--dt` flag)
 //! must agree with it, or it is refused: a written value that disagrees would
 //! otherwise be silently replaced, and the run would not be the one asked for.
 //! When the model declares no step, the written value is the step, and
@@ -48,8 +48,8 @@ pub fn effective_dt(model_dt: Option<f64>, written: Option<f64>) -> Result<f64, 
 
 /// The step for a command that takes both a `--dt` and a fit file
 /// (`fit run`, `camdl profile`, `camdl pfilter`): the model's declared step; a
-/// written one — `--dt`, or the fit file's `[config] dt` — must agree with it
-/// and with each other; 1.0 when nothing declares one. The error names the
+/// written one (`--dt`, or the fit file's `[config] dt`) must agree with it
+/// and with each other; [`DEFAULT_DT`] when nothing declares one. The error names the
 /// source.
 ///
 /// `file` says how the error names the fit file whose `[config] dt` it
