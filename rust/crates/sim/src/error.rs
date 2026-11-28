@@ -113,11 +113,15 @@ pub enum SimError {
     /// this count trips identically at any machine speed or thread count.
     ///
     /// The count depends only on `n_particles`, `dt` and the observation
-    /// schedule, none of which vary across the chains or iterations of a
-    /// fit, so a fit that trips the limit trips it in every chain. The error
-    /// is therefore handled as fatal: the remedy is a larger `dt`, a shorter
-    /// horizon or fewer particles, and moving on to another chain would not
-    /// help.
+    /// schedule. A sampler passes the same three to every likelihood
+    /// evaluation of every chain, so within a sampling run a limit that
+    /// trips once trips at every evaluation. The error is therefore handled
+    /// as fatal there: the remedy is a larger `dt`, a shorter horizon or
+    /// fewer particles, and moving on to another chain would not help. Other
+    /// evaluations in the same fit have a different count and can exceed the
+    /// budget when sampling did not: the step-convergence check halves `dt`
+    /// at each rung, and the likelihood evaluations a fit reports have their
+    /// own particle count.
     #[error("particle filter compute budget exceeded at obs_window {obs_window}: \
              propagating this window needs {attempted_substeps} cumulative particle-substeps, \
              over the engine budget of {budget_substeps} (gh#147 M3.1: a deterministic \
@@ -152,9 +156,13 @@ pub enum SimError {
     /// sweep could still find a finite trajectory: each later sweep is an
     /// independent retry of the move that has just failed, at the same `θ₀`.
     /// Refusing after one sweep is therefore a policy and not a proof that
-    /// the chain could never recover. Its reason is that a chain left to
-    /// retry contributes one repeated parameter vector to the pooled
-    /// posterior and to R̂ for as long as the retries fail.
+    /// the chain could never recover. The reason is not that the chain
+    /// repeats a value: a Metropolis–Hastings chain repeats its state at
+    /// every rejection, and those repeats are valid draws. It is that this
+    /// chain has not reached a state of finite posterior density, so what it
+    /// records is its starting point and not a draw from a chain that
+    /// targets the posterior. Pooled with the other chains, those records
+    /// would enter the posterior summaries and R̂ as if they were draws.
     ///
     /// Handling: not `is_structural`. Like `PFDegenerate` this concerns one
     /// chain's start and not the model, and the fit's other chains run
@@ -502,10 +510,16 @@ impl SimError {
     /// other error ends the filter call, and [`Self::is_structural`] says
     /// what the caller of the filter then does.
     ///
-    /// Without this class one particle's failure would end the call, the
-    /// caller would score the whole proposal −∞, and a sampler would be
-    /// biased against regions near a boundary, where an occasional particle
-    /// failure is expected.
+    /// Absorbing the failure is a policy, and it is not neutral. Giving a
+    /// failed particle weight zero treats a state at which the model's rates
+    /// could not be evaluated as a state the data rule out, so the filter
+    /// estimates a likelihood in which such states carry no mass. Whether
+    /// that equals the likelihood of the model as written depends on why the
+    /// evaluation failed, and nothing here establishes that the estimate
+    /// remains unbiased. The alternative is to fail the whole call on any one
+    /// particle's failure, which has the caller reject the proposal outright
+    /// and so penalizes regions near a boundary, where an occasional
+    /// particle failure is expected.
     ///
     /// Admitted: a collapsed rate expression (`NumericalCollapse`), a
     /// non-finite parameter (`NonFiniteParameter`), a table lookup out of

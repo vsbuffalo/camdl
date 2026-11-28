@@ -100,8 +100,11 @@ pub const ITER_BUDGET: u64 = 10_000_000_000; // 1e10 particle-substeps
 /// the whole evaluation, which the PMMH evaluator maps to a `−∞`
 /// log-likelihood for that θ (`ruled_out_or_surface` in
 /// `cli/src/fit/runner.rs`). One particle's recoverable excursion would then
-/// reject the entire proposal, silently biasing PMMH against boundary regions
-/// where occasional particle failure is expected. Both filters that apply the
+/// reject the entire proposal, which penalizes boundary regions where
+/// occasional particle failure is expected. Killing the particle is a policy
+/// with its own cost, since the filter then estimates a likelihood in which
+/// the failed states carry no mass
+/// ([`SimError::is_per_particle_recoverable`]). Both filters that apply the
 /// policy call this type, so neither carries its own copy.
 pub struct DeathMask {
     dead: Vec<bool>,
