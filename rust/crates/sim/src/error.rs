@@ -21,9 +21,6 @@ pub enum SimError {
     #[error("table lookup error: {0}")]
     TableLookup(String),
 
-    #[error("division by zero in expression at t={0}")]
-    DivisionByZero(f64),
-
     #[error("negative propensity {value} for transition '{transition}' at t={t}")]
     NegativePropensity { transition: String, value: f64, t: f64 },
 
@@ -607,7 +604,6 @@ impl SimError {
             // Per-θ excursions, θ-dependent runtime conditions, and the
             // whole-call PF degeneracy bail — reject this θ as −∞.
             SimError::TableLookup(_)
-            | SimError::DivisionByZero(_)
             | SimError::NegativePropensity { .. }
             | SimError::NumericalCollapse { .. }
             | SimError::NonFiniteParameter { .. }

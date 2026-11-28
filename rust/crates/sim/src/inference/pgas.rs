@@ -2005,8 +2005,8 @@ pub fn complete_data_loglik(
 /// gh#82 proposes `is_per_particle_recoverable()` here. That answers the
 /// *per-particle* question — can a death mask absorb this inside one filter
 /// call ([`super::degeneracy::DeathMask`]) — and is strictly narrower: it would
-/// leave `NegativePropensity` and `DivisionByZero` killing the chain at a
-/// proposed θ, contradicting their own documented classification ("θ-dependent
+/// leave `NegativePropensity` killing the chain at a
+/// proposed θ, contradicting its own documented classification ("θ-dependent
 /// runtime conditions … reject this θ as −∞") and making PGAS disagree with
 /// PMMH about the very same θ. Every per-particle-recoverable variant is
 /// non-structural (pinned by `recoverable_errors_are_never_structural` in
@@ -5009,7 +5009,6 @@ mod theta_proposal_score_tests {
             SimError::NumericalCollapse { kind: CollapseKind::SqrtNegative, t: 3.0 },
             SimError::TableLookup("table 'k': index 5 out of bounds [0, 2)".into()),
             SimError::NegativePropensity { transition: "foi".into(), value: -0.5, t: 2.0 },
-            SimError::DivisionByZero(7.0),
         ];
         for err in rejected {
             let shown = err.to_string();
