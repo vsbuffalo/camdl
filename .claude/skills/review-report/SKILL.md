@@ -42,6 +42,28 @@ list.
   findings are actionable now and others need a design call, split the list so
   the actionable ones can proceed while the decision is pending.
 
+## Architectural review
+
+In addition to correctness, assess whether the change makes the system easier or
+harder to understand and maintain. The principles are `CLAUDE.md`,
+"Architectural discipline"; these are the questions that test a change against
+them.
+
+- What newly representable states are invalid?
+- Which invariants are enforced by types versus convention?
+- Is any scientific or computational fact now represented in multiple places?
+- Does the change increase coupling or expose unnecessary internal state?
+- Is there a simpler implementation with fewer concepts?
+- Has superseded code been removed?
+- Do the comments explain the current design, or narrate the implementation
+  process?
+- Could a future maintainer correctly modify this subsystem without
+  understanding unrelated subsystems?
+
+Treat structural problems as substantive review findings, not stylistic
+suggestions: each gets an entry in the numbered list with a severity, and one
+that needs a design choice goes in the Design calls block.
+
 ## Design calls: say what you need, and how sure you are
 
 When work is blocked on the maintainer's judgment, end with a **Design calls**

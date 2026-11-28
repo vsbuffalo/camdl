@@ -10,6 +10,8 @@ description: Rust code conventions — crate layout, dead code, existing seams, 
 
 # Rust conventions
 
+These are the Rust form of `CLAUDE.md`, "Architectural discipline".
+
 ## Crate layout
 
 Intra-workspace dependencies. The `Cargo.toml` files are the authority; check
@@ -49,11 +51,12 @@ placate; `git log -S '<symbol>'` recovers anything that comes back.
 
 ## Reach for the existing seam before adding a parallel one
 
-Before adding a primitive, helper, method or constant, `rg` the type for one
-that already answers the question, read it, and call or extend it. A second
-function that answers the same question slightly differently is a fork that the
-two sides drift across: "where does the integrator stop next" was at one time
-answered by four accessors on `Schedule` that disagreed.
+This is "Understand before extending" for Rust. Before adding a primitive,
+helper, method or constant, `rg` the type for one that already answers the
+question, read it, and call or extend it. A second function that answers the
+same question slightly differently is a fork that the two sides drift across:
+"where does the integrator stop next" was at one time answered by four accessors
+on `Schedule` that disagreed.
 
 If a new one is needed, the commit says _why the existing seam could not serve_.
 That sentence is the review bar.

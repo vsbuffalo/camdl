@@ -13,9 +13,10 @@ decisions. See
 [_On AI-assisted scientific software_](https://vincebuffalo.com/blog/introducing-camdl/#on-ai-assisted-scientific-software)
 for the full argument. In practice, for contributors:
 
-- **The compiler and tests are ground truth.** A change that's wrong should
-  surface as a compile error or a failing test, never as a silent change that
-  merely looks plausible.
+- **Distinguish specification, implementation, and evidence.** Derivations and
+  specifications establish what the software should compute; the compiler
+  establishes what the language does; tests are evidence of correctness. When
+  they disagree, investigate rather than assuming any one is correct.
 - **Never lower the bar to make something pass.** No `--no-verify`, no weakened
   assertions, no skipped gates, no tolerance-widening to get green. If something
   fails, find the cause.
@@ -33,8 +34,8 @@ for the full argument. In practice, for contributors:
   design doc needed.
 - **Bigger lift** (IR/schema change, new inference method, anything
   cross-cutting) → write a proposal in `docs/dev/proposals/` and get alignment
-  _before_ implementing. Implement against the proposal; document any deviation
-  inline.
+  _before_ implementing. Implement against the proposal; record and justify any
+  deviation in the proposal itself.
 
 The `docs/dev/` layout: `notes/` (design sketches, investigation logs),
 `incidents/` (serious-bug writeups), `reviews/` (audits), `proposals/` (RFCs).

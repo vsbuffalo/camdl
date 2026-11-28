@@ -39,9 +39,10 @@ Drafting with open questions is fine. _Shipping_ with them is not.
 
 ## Implementation
 
-Implementation commits cite the proposal via a `Proposal:` footer. Following it
-exactly unless a deviation is documented inline is a rule of `CLAUDE.md`,
-"Stakes".
+Implementation commits cite the proposal via a `Proposal:` footer. A necessary
+deviation is recorded and justified in the proposal itself, not in a code
+comment, and a substantive one goes to the maintainer first (`CLAUDE.md`,
+"Stakes").
 
 ## Archived proposals are not pending work
 

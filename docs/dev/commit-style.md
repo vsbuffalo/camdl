@@ -5,8 +5,8 @@ project's own history (977 commits as of 2026-05-18), not generic
 conventional-commits boilerplate. When in doubt, `git log` a neighbouring change
 to the same subsystem and match it.
 
-This is the detailed spec. The load-bearing rules are summarized in the root
-`CLAUDE.md`; this document is the full reference.
+This is the full reference. The root `CLAUDE.md` states the two rules that are
+enforced everywhere: no AI trailers, and one commit is one thing.
 
 ## Hard rules
 
@@ -166,7 +166,7 @@ IR schema changes:
 
 ## Code style
 
-Code style (Rust/OCaml idioms, type-first design, no dead code, error-message
-quality) is governed by the "Design Principles" and "Implementation standard"
-sections of the root `CLAUDE.md`, plus `rustfmt` / `dune fmt`. This document
-does not duplicate that — it covers commit and merge hygiene only.
+Code style is governed by `CLAUDE.md` ("Architectural discipline"), the
+path-scoped rules in `.claude/rules/` (`rust-conventions.md`, `dsl-surface.md`,
+`code-comments.md`), and `rustfmt` / `dune fmt`. This document covers commit and
+merge hygiene only.

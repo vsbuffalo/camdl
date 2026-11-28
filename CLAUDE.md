@@ -16,23 +16,83 @@ answer is the worst outcome available; a red test is cheap by comparison.**
 - **Correct before clean.** Verify logic against the derivation or spec before
   refactoring for style. Don't batch multiple semantic changes into one commit
   without an intermediate green run.
-- When implementing from a `docs/dev/proposals/` doc, follow it exactly unless a
-  concrete reason to deviate is documented inline. Don't improvise design
-  mid-implementation.
+- When implementing from a `docs/dev/proposals/` document, follow the accepted
+  design. Document and justify necessary deviations in the proposal or
+  accompanying development record. Seek maintainer review for substantive design
+  deviations. Do not improvise architecture mid-implementation.
 - **Surface uncertainty.** If a change touches inference math or numerics and
   you are not certain it is correct, say so explicitly and propose the test that
   would settle it. "Plausible" is not "verified."
 - The maintainer welcomes scrutiny over speed: a found bug or a flagged dubious
   design is more valuable than a fast green diff.
-- **The compiler and tests are ground truth.** When unsure what a construct
-  means, check the compiler, don't guess. A wrong guess must surface as a
-  compile error or failing test — never as a silent change that looks plausible.
+- **Distinguish specification, implementation, and evidence.** Mathematical
+  derivations and specifications establish intended semantics; the compiler
+  establishes implemented language behavior; tests provide evidence of
+  correctness. When these disagree, investigate rather than assuming any one is
+  correct. Prefer executable invariants and regression tests over assumptions
+  about behavior.
 - **High-risk surfaces.** In `rust/crates/sim/src/`: `inference/pgas.rs`,
   `inference/pgas_grad.rs`, `inference/obs_loglik.rs`, `inference/obs_model.rs`,
   `inference/if2.rs`, `inference/particle_filter.rs` and `chain_binomial.rs`. A
   change to any of them is high-risk **regardless of how mechanical it looks**.
   Read the full function before editing any part of it. This is the only copy of
   the list; `scripts/hooks/high-risk-edit-guard.sh` enforces it for batch work.
+
+## Architectural discipline
+
+Code quality is a correctness property. The system must remain understandable
+and maintainable as it grows, particularly under concurrent agentic development.
+
+- **Make illegal states unrepresentable.** Prefer algebraic data types, opaque
+  types, validated constructors, and exhaustive pattern matching over
+  combinations of flags, optional fields, and documented invariants.
+- **Types should pay for themselves.** Introduce a type or abstraction when it
+  eliminates a meaningful class of errors, simplifies an interface, or reduces
+  reasoning burden. Prefer straightforward algebraic data types and concrete
+  implementations over elaborate generic machinery. Stronger typing should
+  simplify the system, not merely relocate its complexity.
+- **One fact, one authoritative representation.** Derive secondary views rather
+  than maintaining synchronized representations. Do not duplicate domain logic,
+  defaults, validation, or classification.
+- **Validate at boundaries.** Distinguish unvalidated external inputs from
+  validated internal values. Downstream code should consume established
+  guarantees rather than repeatedly check them.
+- **Understand before extending.** Before introducing a new abstraction, trace
+  the existing implementation and its consumers. Identify whether the
+  responsibility already belongs to an existing type or module. Prefer
+  strengthening the existing abstraction over introducing a parallel one. Do not
+  confuse adding a capability with adding a new architectural concept.
+- **Prefer simplicity and deletion.** Do not introduce abstractions for
+  hypothetical future requirements. Remove superseded implementations rather
+  than wrapping them in compatibility layers.
+- **Respect abstraction boundaries.** Expose the smallest necessary interface.
+  Callers should not need to understand or maintain another module's internal
+  invariants.
+- **Reduce non-local reasoning.** A correct local change should require
+  understanding as little unrelated code as possible.
+- **Comments describe the present system.** Explain contracts, mathematical
+  reasoning, invariants, and non-obvious design choices. Do not narrate
+  implementation history, migration phases, PR chronology, or previous
+  architectures. That history belongs in Git and development documents.
+- **Do not perpetuate a poor design for the sake of a small diff.** When a task
+  exposes a structural problem, identify it and propose the appropriate fix
+  rather than adding another workaround. Do not silently expand the scope of the
+  task.
+- **Optimize for lifetime complexity, not immediate diff size.** Migration cost
+  is a legitimate engineering consideration, but it does not make an inferior
+  architecture preferable by itself. Evaluate recurring maintenance costs
+  against one-time implementation costs. Where approval is required, seek it
+  rather than engineering around it.
+
+For substantial changes, explain what complexity is introduced, what complexity
+is removed, and which invariants are enforced by construction. A passing test
+suite is necessary but not sufficient evidence of a good design.
+
+The same properties hold for documentation and for these instructions. Their
+Rust form (the existing seam, a primitive wired to a consumer, parsing at the
+boundary, named tolerances) is `.claude/rules/rust-conventions.md`; the comment
+guide is `docs/_code-comments.md`; the questions a review asks of a change's
+structure are in the `review-report` skill, "Architectural review".
 
 ## The gate
 
@@ -108,6 +168,12 @@ session URL. Rewrite a PR's message that carries one before merging. The
 **One commit is one thing.** Dead code found while doing other work gets deleted
 in its own commit first. Message conventions: `docs/dev/commit-style.md`.
 
+**Respect concurrent work.** Before undertaking a cross-cutting change, inspect
+active proposals, branches, and PRs for overlapping responsibilities. Establish
+ownership of shared interfaces before modifying them. Keep opportunistic cleanup
+separate from feature work. Do not treat another agent's unfinished migration as
+established architecture or accidental dead code.
+
 Small, well-scoped work → a GitHub issue, referenced `gh#NN` in the commit
 subject. Bigger lifts (schema/IR changes, new inference methods, anything
 cross-cutting) → a `docs/dev/proposals/` doc first. The `docs/dev/` layout is in
@@ -137,7 +203,7 @@ without having opened a file in it, read its rule first.
 | `code-comments.md`     | Rust and OCaml source: doc and implementation comments                                     |
 | `spec-style.md`        | `docs/*-spec.md`                                                                           |
 | `markdown.md`          | any `.md`: formatting with `dprint`, and the one file never formatted                      |
-| `prose-style.md`       | always loaded: prose in docs, comments, commits and replies                                |
+| `prose-style.md`       | always loaded: explaining technical problems; prose in docs, comments, commits and replies |
 
 Skills: `review-report` (the numbered issue list and design calls),
 `incident-report` (the reproduction bar), `burn-down` (fixing issues: sibling
