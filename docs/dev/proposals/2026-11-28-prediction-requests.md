@@ -356,10 +356,12 @@ chain rule the scores sum to
 Σ_t log p(y_t | y_{1:t−1}) = log p(y_{T+1:K} | y_{1:T}),
 
 the probability of all the held-out rows given the training rows: the
-prequential score of Dawid (1984, _J. R. Stat. Soc. A_ 147(2)), and the quantity
-leave-future-out cross-validation estimates (Bürkner, Gabry and Vehtari 2020).
-With equal weights the sum is not this quantity, because each row's prediction
-ignores what the earlier held-out rows say about θ.
+prequential likelihood of Dawid (1984, _J. R. Stat. Soc. A_ 147(2):278–292, §7),
+on the log scale, and the quantity leave-future-out cross-validation estimates
+when it starts from the first held-out row (Bürkner, Gabry and Vehtari 2020, Eq.
+3, whose sum starts after a chosen minimum number of observations). With equal
+weights the sum is not this quantity, because each row's prediction ignores what
+the earlier held-out rows say about θ.
 
 **When it fails.** If the new rows are very informative, a few draws carry
 nearly all the weight: the stored draws do not cover the region the updated
@@ -482,7 +484,11 @@ T. Conditional on the particle system at T, that product is an unbiased estimate
 of ∫ p(y_C | x_T, θ) π̂ᴺ_T(dx_T), the likelihood of the conditioning rows under
 the filter's particle approximation π̂ᴺ_T of the state at T, because a bootstrap
 filter started from any initial measure estimates its likelihood without bias
-(Del Moral 2004, _Feynman–Kac Formulae_, §7.4.2; to be checked). Its error
+(Del Moral 2004, _Feynman–Kac Formulae_, Springer, Proposition 7.4.1; Andrieu,
+Doucet and Holenstein 2010, _JRSS-B_ 72(3), §5.1, give the same statement). The
+step from that proposition to the conditional statement is this document's: the
+particles after T are drawn from the particle system at T, so the rest of the
+run is a particle filter started from that random initial measure. Its error
 relative to p(y_C | y_train, θ) has two parts:
 
 - **The approximation of the state at T.** π̂ᴺ_T differs from the filtering
@@ -491,11 +497,14 @@ relative to p(y_C | y_train, θ) has two parts:
 - **Monte Carlo variance.** Given θ and the particles at T, the estimate varies
   from run to run. Self-normalised importance sampling with weights that are
   unbiased given θ still targets the right distribution as the number of draws
-  grows (random-weight importance sampling, the argument behind pseudo-marginal
-  methods; Andrieu and Roberts 2009, _Ann. Statist._ 37(2); to be checked). The
-  variance therefore widens the weights, lowering their effective sample size
-  and raising k̂, without biasing the target in the limit; at a finite number of
-  draws it lets draws with a high estimate by chance carry too much weight.
+  grows (random-weight importance sampling; Tran, Scharth, Pitt and Kohn,
+  "Importance sampling squared for Bayesian inference in latent variable
+  models", arXiv:1309.3339, Theorem 1(i), which assumes independent draws of θ;
+  camdl's draws are a subsample of MCMC chains, so the theorem covers them only
+  with an ergodic-average extension this document does not prove). The variance
+  therefore widens the weights, lowering their effective sample size and raising
+  k̂, without biasing the target in the limit; at a finite number of draws it
+  lets draws with a high estimate by chance carry too much weight.
 
 camdl does not average log weights, so the downward bias of a log estimate,
 stated in the previous draft, does not bear on the weights and is removed.
@@ -506,9 +515,16 @@ default (Tests, "the reweighting measurement").
 The filter is the prediction's own, run from `t_start` for each draw with the
 prediction's particle count (`--particles`, else the PMMH fit's count, else 500;
 `fit/predict.rs:5276`, `:5305-5314`, verified), not the fit's filter state,
-which PMMH does not store; the extended-space guarantee of SMC² (Chopin, Jacob
-and Papaspiliopoulos 2013, _JRSS-B_ 75(3)) does not apply. PGAS draws are
-weighted the same way.
+which PMMH does not store. The extended-space guarantee of SMC² (Chopin, Jacob
+and Papaspiliopoulos 2013, _JRSS-B_ 75(3):397–426) covers a fresh filter run
+from the start (its exchange step, §3.6.1), and is exact for any particle count,
+when the weight's denominator is the likelihood estimate the draw was accepted
+with in the fit. camdl's ratio divides by the same fresh run's own estimate of
+the training rows' likelihood, so the guarantee does not cover it: camdl takes
+the same-run ratio for its lower variance, at the cost of the 1/N bias above.
+The exchange weight exists only for a PMMH fit that keeps each draw's accepted
+log-likelihood; the measurement reports it beside camdl's ratio (estimator E4x,
+d_xzyub2qnno). PGAS draws are weighted the same way as PMMH draws.
 
 The rows that update the weights are the conditioning rows, the same rows the
 filter assimilates. A later parameter-update policy that is not tied to state
@@ -542,20 +558,24 @@ origin's log ratios (`do_psis_i`, `R/psis.R`):
    Stephens (2009, _Technometrics_ 51(3)) with a weakly informative Gaussian
    prior on k centred on 0.5 (`wip = TRUE`) and `min_grid_pts + ⌊√M⌋` grid
    points (`min_grid_pts = 30`). A fit that returns no k gives k̂ = ∞.
-5. With a finite k̂, replace the tail by the fitted quantiles at (i − 0.5)/M plus
-   the cutoff.
+5. With a finite k̂, replace the tail by the fitted quantiles at (i − 0.5)/M. The
+   fit is on the ratio scale: the exceedances are exp(log ratio) − exp(cutoff),
+   and each smoothed log ratio is log(fitted quantile + exp(cutoff)).
 6. Truncate every log weight above 0 to 0 (the largest raw ratio, after step 1),
    and add back the largest log ratio.
 7. Normalise (loo's `weights()` method; read from the pinned release, which the
    description above did not cover).
 
 The threshold is min(1 − 1/log₁₀ S, 0.7) (Vehtari, Simpson, Gelman, Yao and
-Gabry 2024, _JMLR_ 25(72), Algorithm 1): 0.5 at S = 100, about 0.62 at the
+Gabry 2024, _JMLR_ 25(72), Algorithm 1): 0.5 at S = 100, about 0.57 at the
 default 200 draws, 0.7 from S = 2000. Where loo defines its own threshold
 function, the pinned release's function is the reference. An infinite k̂ is
-`KhatNotEstimable`. The port is tested against `loo::psis()` on committed
-vectors, pathological ones included: constant ratios, one dominant ratio, ratios
-of `−∞`, very large spreads, and S of 5, 10, 100 and 1000.
+`KhatNotEstimable`. With 25 or fewer draws loo never fits a tail (the tail is
+shorter than 5 up to S = 20, and a tail of exactly 5 fails inside `gpdfit`), so
+k̂ is never estimable there. The pinned releases are loo 2.10.1 and posterior
+1.8.1. The port is tested against `loo::psis()` on committed vectors,
+pathological ones included: constant ratios, one dominant ratio, ratios of `−∞`,
+very large spreads, and S of 5, 10, 100 and 1000.
 
 **Dependence between draws.** The draws are a subsample of MCMC chains
 (`--n-draws`, default 200), and successive draws are correlated. loo's
@@ -564,33 +584,36 @@ importance ratios, `1/exp(log_ratios)`, not of the ratios, and `relative_eff`
 computes it as `posterior::ess_mean` divided by the number of draws
 (`R/effective_sample_sizes.R`): the effective sample size for estimating a mean,
 not the rank-normalised bulk ESS. camdl follows both: `r_eff` =
-`ess_mean`(exp(−log_ratios)) / S, computed over the selected draws arranged by
-chain, as loo's `chain_id` arranges them, with `ess_mean` ported from the pinned
-posterior release and tested against it; camdl's rank-normalised `ess_bulk`
-(`score/src/convergence.rs:429`) is not used. `r_eff` enters the tail length and
-the reported `psis_ess`. Two effective sample sizes are reported, with names and
-documentation that keep them apart from each other and from the fit's MCMC ESS
-of a parameter: `kish_ess` = 1/Σ w̃², the concentration of the normalised
-smoothed weights (Eq. 8), which does not see the dependence between draws; and
-`psis_ess` = `kish_ess` × `r_eff`, as `psis_n_eff` computes it. Using one
-`r_eff` for every summary is an approximation, as it is in loo, and the
-specification will say so.
+`ess_mean`(exp(−(log_ratios − min log_ratios))) / S (the shift leaves the
+effective sample size unchanged and keeps log ratios near −800, which sums of
+log-likelihood increments reach, from overflowing), computed over the selected
+draws arranged by chain, as loo's `chain_id` arranges them, with `ess_mean`
+ported from the pinned posterior release and tested against it; camdl's
+rank-normalised `ess_bulk` (`score/src/convergence.rs:429`) is not used. `r_eff`
+enters the tail length and the reported `psis_ess`. Two effective sample sizes
+are reported, with names and documentation that keep them apart from each other
+and from the fit's MCMC ESS of a parameter: `kish_ess` = 1/Σ w̃², the
+concentration of the normalised smoothed weights (Eq. 8), which does not see the
+dependence between draws; and `psis_ess` = `kish_ess` × `r_eff`, as `psis_n_eff`
+computes it. Using one `r_eff` for every summary is an approximation, as it is
+in loo, and the specification will say so.
 
-**Unreliable and degenerate weights** (d_3upkutfrd2, answered). A prediction
-with finite, normalisable weights is kept, and marked unreliable where its
-diagnostics say so; a prediction whose weights cannot be normalised is refused;
-nothing falls back to equal weights.
+**Unreliable and degenerate weights** (d_3upkutfrd2, d_bucqarwh7l, answered). A
+prediction with finite, normalisable weights is kept, and marked unreliable
+where its diagnostics say so; a prediction whose weights cannot be normalised is
+refused; nothing falls back to equal weights. `Reliable` means a diagnostic was
+computed and passed: a diagnostic that could not be computed marks the weights
+unreliable. The rows below apply in order.
 
-| Case                                                           | What happens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| No conditioning row after the training rows                    | `Equal`, recorded as such                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                               |
-| A parameter point                                              | `Point`, recorded as such; the conditioning rows update the state only                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| A draw's filter collapses (its estimate is 0 at some stop)     | the prediction fails, as d_ouxfbolt5b decided. A zero estimate is a possible value of an unbiased estimator, so weight 0 would not by itself bias the reweighting. The prediction fails for two other reasons: after a collapse the draw's filter has no particle with positive weight, so it defines no prediction at any later origin, and dropping such draws conditions every later prediction on the filter having succeeded, which depends on θ; and a collapse marks a filter whose estimate at that draw has very high variance |
-| A non-finite or NaN log ratio by any other route               | refused as an internal error naming the draw                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| Every log ratio equal                                          | `Reweighted`, with equal weights and `Reliable`; k̂ is not estimable and not needed                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| The tail cannot be fitted (too short, too few distinct values) | `Reweighted`, unsmoothed, `Unreliable(KhatNotEstimable)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                |
-| Fewer than 10 draws                                            | `Reweighted`, k̂ not estimated, `Unreliable(FewerThanTenDraws)`                                                                                                                                                                                                                                                                                                                                                                                                                                                                          |
-| k̂ above the threshold                                          | `Reweighted`, `Unreliable(KhatAboveThreshold)`; above 1 the message adds that the mean may not exist                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Case                                                                                                                                                                      | What happens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No conditioning row after the training rows, or none of them has a value (every one is `NA`, so no row carries likelihood information and camdl knows no update occurred) | `Equal`, recorded as such; `weights_reliable` is empty                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| A parameter point                                                                                                                                                         | `Point`, recorded as such; the conditioning rows update the state only                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| A draw's filter collapses (its estimate is 0 at some stop)                                                                                                                | the prediction fails, as d_ouxfbolt5b decided. A zero estimate is a possible value of an unbiased estimator, so weight 0 would not by itself bias the reweighting. The prediction fails for two other reasons: after a collapse the draw's filter has no particle with positive weight, so it defines no prediction at any later origin, and dropping such draws conditions every later prediction on the filter having succeeded, which depends on θ; and a collapse marks a filter whose estimate at that draw has very high variance |
+| A non-finite or NaN log ratio by any other route                                                                                                                          | refused as an internal error naming the draw                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| Fewer than 10 draws                                                                                                                                                       | `Reweighted`, k̂ not estimated, `Unreliable(FewerThanTenDraws)`, whether or not the realised ratios are equal: with one draw they are equal trivially                                                                                                                                                                                                                                                                                                                                                                                    |
+| The tail cannot be fitted (too short, too few distinct values, every realised ratio equal)                                                                                | `Reweighted`, unsmoothed, `Unreliable(KhatNotEstimable)`. Equal realised ratios in a finite sample do not show that the ratio is constant in θ                                                                                                                                                                                                                                                                                                                                                                                          |
+| k̂ above the threshold                                                                                                                                                     | `Reweighted`, `Unreliable(KhatAboveThreshold)`; above 1 the message adds that the mean may not exist                                                                                                                                                                                                                                                                                                                                                                                                                                    |
 
 Since a collapse fails the prediction, no draw's weight is exactly zero and the
 weights are always normalisable once the ratios are finite. Every predictive and
@@ -630,8 +653,13 @@ within its draw. What π is was verified in the filter, not inferred:
 The same normalised mixture defines every summary, weighted or not:
 
 - the log score, log Σ_{m,i} v_{mi} p(y | x_{mi}, θ_m);
-- the quantiles, by a weighted interpolation rule that reduces exactly to
-  today's type-7 rule at equal weights;
+- the quantiles, by the weighted type-7 estimator of Akinshin ("Weighted
+  quantile estimators", arXiv:2304.07265, §6), which averages the weighted
+  empirical quantile function over a window of width 1/n*, n* = 1/Σv², and
+  equals today's type-7 rule at equal weights (d_kmftquwhaf). Its result does
+  not depend on the order of tied values; it pulls extreme quantiles toward the
+  centre as n* falls, and the measurement note reports band widths under it and
+  under a plotting-position rule;
 - CRPS (below);
 - the randomized PIT, from the weighted distribution function just below and at
   y;
@@ -640,6 +668,12 @@ The same normalised mixture defines every summary, weighted or not:
 - the joint samples: `forecast-samples.tsv` keeps its `chain` and `draw` columns
   and gains `weight` (v for that sample), and its header says the rows are
   weighted; it is not resampled.
+
+The weighted rules equal today's rules at equal weights in exact arithmetic and
+differ from them in floating point, by a relative 1e-16 to 4e-12 as measured on
+the implementation. So that unweighted outputs do not change, a row whose
+weights are `Equal` or `Point` is summarised by today's unweighted functions,
+and only a row with `Reweighted` weights goes through the weighted ones.
 
 **Two existing inconsistencies this fixes.** Both were found by reading and have
 not been reproduced by a run; both occur only when a particle dies, which is
@@ -665,10 +699,13 @@ stored mixture F̂ = Σ v δ_x is
 
 CRPS(F̂, y) = Σ_i v_i |x_i − y| − ½ Σ_{i,j} v_i v_j |x_i − x_j|.
 
-The fair estimator of Ferro (2014, _Q. J. R. Meteorol. Soc._ 140(683)) instead
-estimates CRPS(F, y) of the distribution the ensemble is drawn from, and is
-unbiased for it when the S members are independent draws from F. camdl's
-unweighted estimator is that fair estimator (`crps_sample_fair`,
+The fair estimator of Ferro (2014, _Q. J. R. Meteorol. Soc._ 140(683):1917–1923)
+instead estimates CRPS(F, y) of the distribution the ensemble is drawn from, and
+is unbiased for it when the S members are independent draws from F: the
+correction term is unbiased for ½ E|X − X′| only when two distinct members are
+independent. (That condition is derived here; Ferro's text was not available to
+check whether he states independence or exchangeability.) camdl's unweighted
+estimator is that fair estimator (`crps_sample_fair`,
 `score/src/trace.rs:846-876`, verified), and its doc says it "is unbiased for
 the underlying predictive's CRPS at finite ensemble size". That claim does not
 hold for camdl's ensemble: particles within a draw share their parameter vector
@@ -683,22 +720,25 @@ a weighted prediction it uses
 Σ_i v_i |x_i − y| − ½ Σ_{i≠j} v_i v_j |x_i − x_j| / (1 − Σ_i v_i²),
 
 which equals the fair estimator at equal weights and converges to CRPS(F, y) as
-the ensemble grows. Its stated guarantees are only these two: reduction to the
-unweighted estimator, and consistency. It is not unbiased: with importance
-weights the members are not draws from F, and the correction 1 − Σ v² counts
-members as if they were independent. At camdl's ensemble sizes the correction is
-small. In a one-step or forecast score every draw contributes all its live
-particles, so S = 200 draws × 500 particles gives Σ v² ≈ 1/(`kish_ess` × 500),
-and the two estimands differ in the spread term by a relative amount of order
-10⁻⁴ (inferred from the sample counts, `fit/predict.rs:5947-5953`,
+the largest weight goes to 0. Its stated guarantees are only these two:
+reduction to the unweighted estimator, and consistency. It is not unbiased: with
+importance weights the members are not draws from F, and the correction 1 − Σ v²
+counts members as if they were independent. At camdl's ensemble sizes the
+correction is small. In a one-step or forecast score every draw contributes all
+its live particles, so S = 200 draws × 500 particles gives Σ v² ≈ 1/(`kish_ess`
+× 500), and the two estimands differ in the spread term by a relative amount of
+order 10⁻⁴ (inferred from the sample counts, `fit/predict.rs:5947-5953`,
 `fit/forecast_output.rs:764-765`). Stage 5 corrects the doc of
 `crps_sample_fair` to state its independence assumption, and the specification
 names the estimand of each.
 
 The PSIS details above were checked against the paper (arXiv:1507.02646v9, the
-version published in _JMLR_). Del Moral (2004), Andrieu and Roberts (2009) and
-Chopin et al. (2013) and Ferro (2014) are to be checked before the proposal is
-accepted.
+version published in _JMLR_) and against the source of the pinned loo and
+posterior releases. Tran et al., Chopin et al. (2013), Dawid (1984), Bürkner et
+al. (2020) and Andrieu, Doucet and Holenstein (2010) were read; Del Moral's
+proposition number is taken from three papers that cite it, not from the book;
+Ferro (2014) and Zhang and Stephens (2009) were checked for their bibliographic
+details only.
 
 ### The boundary between prediction and scoring
 
@@ -984,14 +1024,15 @@ posterior p(β | y_{1:6}), which keeps MCMC error out of the comparison, and use
 fresh filter seeds. Each estimator gives a predictive distribution P̂_t at each
 of the 6 origins:
 
-| Estimator | Draw weights                   | Each draw's predictive | What it isolates                                                            |
-| --------- | ------------------------------ | ---------------------- | --------------------------------------------------------------------------- |
-| E0        | equal                          | exact                  | the frozen posterior with S draws: today's behaviour without particle error |
-| E1        | exact ratios, not smoothed     | exact                  | the finite number of draws                                                  |
-| E2        | exact ratios, Pareto-smoothed  | exact                  | E2 − E1: the smoothing                                                      |
-| E3        | filter ratios, Pareto-smoothed | exact                  | E3 − E2: the filter's estimation of the ratios                              |
-| E4        | filter ratios, Pareto-smoothed | the filter's particles | camdl as built                                                              |
-| E4₀       | equal                          | the filter's particles | camdl today                                                                 |
+| Estimator | Draw weights                     | Each draw's predictive | What it isolates                                                                                                                  |
+| --------- | -------------------------------- | ---------------------- | --------------------------------------------------------------------------------------------------------------------------------- |
+| E0        | equal                            | exact                  | the frozen posterior with S draws: today's behaviour without particle error                                                       |
+| E1        | exact ratios, not smoothed       | exact                  | the finite number of draws                                                                                                        |
+| E2        | exact ratios, Pareto-smoothed    | exact                  | E2 − E1: the smoothing                                                                                                            |
+| E3        | filter ratios, Pareto-smoothed   | exact                  | E3 − E2: the filter's estimation of the ratios                                                                                    |
+| E4        | filter ratios, Pareto-smoothed   | the filter's particles | camdl as built                                                                                                                    |
+| E4₀       | equal                            | the filter's particles | camdl today                                                                                                                       |
+| E4x       | exchange ratios, Pareto-smoothed | the filter's particles | E4x − E4: the 1/N bias against the variance of a quotient of two estimates; PMMH configuration only, reported without a criterion |
 
 E3, E4 and E4₀ are run at particle counts N of 50, 200, 500 (the default), 2000
 and 5000.
