@@ -15,7 +15,7 @@ use crate::{
 
 pub struct ChainBinomialSim;
 
-/// Injected mid-run state for the start-from-state seam (gh#322). The resume
+/// Injected mid-run state for a run that starts from a saved state. The resume
 /// time is `cfg.t_start` (the caller sets it to T*); this carries the compartment
 /// state to seed there.
 pub struct StartState {
@@ -24,26 +24,28 @@ pub struct StartState {
     /// `Some` → restore this RNG: the splice-invariant test feeds the head run's
     /// final RNG here, so the resumed tail is byte-identical to the continuous
     /// tail. `None` → seed fresh from `seed`: a contrast arm re-rolls its own
-    /// forward noise from the fork (CRN desyncs by design — see the contrasts
-    /// doc). The RNG-restore path is test-only.
+    /// forward noise from the fork, so its common random numbers with the
+    /// continuous run end at the fork by design. The RNG-restore path is
+    /// test-only.
     pub rng: Option<StatefulRng>,
 }
 
 /// Resume controls for [`run_chain_binomial_with_observer`]. `Resume::default()`
-/// is "no resume" — every existing path passes it and is byte-identical to today.
+/// is "no resume": a normal run from the model's initial state.
 #[derive(Default)]
 pub struct Resume<'a> {
     /// The injected fork state, or `None` for a normal run from `initial_state`.
     pub start: Option<&'a StartState>,
-    /// Splice-invariant test capture: if set, the run writes its FINAL RNG here
+    /// Splice-invariant test capture: if set, the run writes its final RNG here
     /// (so a head run can hand its RNG to the resumed tail).
     pub capture_final_rng: Option<&'a mut StatefulRng>,
 }
 
 /// Minimum rate threshold: transitions with rate ≤ this are treated as
-/// zero-rate (no draws, zero flow required). Used by both `step_one` and
-/// `log_transition_density_substep` — must be identical to avoid simulation/
-/// density mismatch.
+/// zero-rate (no draws, zero flow required). `step_one`, the PGAS transition
+/// density (`pgas::log_transition_density_substep`) and its gradient
+/// (`pgas_grad::log_transition_density_grad`) all gate on this one constant, so
+/// the simulator and the density agree on which transitions draw.
 pub const RATE_EPSILON: f64 = 1e-15;
 
 /// The largest `dt × (per-capita exit rate)` a forward chain-binomial run
@@ -55,10 +57,10 @@ pub const RATE_EPSILON: f64 = 1e-15;
 /// number of steps with mean `dt / p` instead of `1/h`: longer by the factor
 /// `x / (1 − e^{−x})`, `x = h·dt`, which is about `1 + x/2`. At `x = 0.1` the
 /// mean stay is 5% too long. That is a per-stage bias; a forced system can
-/// amplify it into a much larger change in the trajectory (the seasonal SEIR
-/// in `tests/step_size_deterministic_limit.rs` has a relative L2 error of 0.15
-/// in weekly incidence against the ODE at `x = 0.06`), so passing this check
-/// is not evidence that `dt` is small enough.
+/// amplify it into a much larger change in the trajectory at `x` below the
+/// threshold (the seasonal SEIR in `tests/step_size_deterministic_limit.rs`
+/// compares weekly incidence against the ODE across `dt`), so passing this
+/// check is not evidence that `dt` is small enough.
 pub const COARSE_STEP_THRESHOLD: f64 = 0.1;
 
 /// A forward chain-binomial run whose step was coarse for one or more
@@ -178,12 +180,12 @@ pub struct StepScratch {
     /// ([`crate::effects::apply_event_phases`]). Cleared per phase.
     event_deltas: crate::effects::EffectDeltas,
     /// Reusable due-batch for this substep — the interventions/events firing at
-    /// `t + dt`. The CALLER populates it before each `step_one`, from the run's
+    /// `t + dt`. The caller populates it before each `step_one`, from the run's
     /// effect plan (`effect_plan::EffectPlan`): the forward driver and the PGAS
     /// producers by substep index, the inference filters at each landing.
-    /// `step_one` consumes it at the PROPOSE (event_idx) and INTERVENE
-    /// (intervention_idx) stages. Reused across substeps (one batch per particle)
-    /// — no per-step allocation on the inference hot path.
+    /// `step_one` consumes `event_idx` at the event phases and
+    /// `intervention_idx` at the intervention stage. Reused across substeps (one
+    /// batch per particle), so the inference hot path allocates nothing per step.
     pub effect_batch: crate::schedule::EffectBatch,
     /// The largest `dt × (per-capita exit rate)` over the steps taken with
     /// this scratch, per entry of `model.source_groups` ([`CoarseStep`]). Read
@@ -261,25 +263,23 @@ impl Simulate for ChainBinomialSim {
                 got: config.variant_name(),
             }),
         };
-        // gh#272 LICM: `run_chain_binomial_with_observer` stages the per-eval
-        // prologue once for this θ-stable run and lends it into every `step_one`.
         run_chain_binomial(model, params, seed, cfg)
     }
 
     fn capabilities(&self) -> crate::Capabilities {
         crate::Capabilities::OVERDISPERSION
             | crate::Capabilities::REAL_COMPARTMENTS
-            | crate::Capabilities::BALANCE  // gh#audit-C3
+            | crate::Capabilities::BALANCE
             | crate::Capabilities::LINEAGES
             // RUNTIME_DT: StepClock substeps feed the realized `dt` into
             // `EvalCtx.dt`, so a `dt`-referencing rate is meaningful here
-            // (see `gate_dt_rate_exact_clip.rs`). gh#54.
+            // (see `gate_dt_rate_exact_clip.rs`).
             | crate::Capabilities::RUNTIME_DT
-            // gh#204 PR2: forward chain-binomial runs the reactive agenda (the
-            // realized-obs trigger + due-batch firing). FORWARD only — the
-            // inference table in `fit/methods.rs::check_model_capabilities` still
-            // withholds it (no reactive-aware filter yet), and gillespie/ode
-            // forward still reject (PR3).
+            // Forward chain-binomial runs the reactive agenda (the
+            // realized-observation trigger and due-batch firing). This grant is
+            // for forward simulation only: the inference table in
+            // `fit/methods.rs::check_model_capabilities` does not grant it, and
+            // the Gillespie and ODE backends do not declare it.
             | crate::Capabilities::REACTIVE_INTERVENTIONS
             // Every rate is evaluated at the start of each step.
             | crate::Capabilities::TIME_VARYING_RATES
@@ -297,13 +297,12 @@ pub fn run_chain_binomial(
     run_chain_binomial_with_observer(model, params, seed, cfg, None, None, Resume::default())
 }
 
-/// Chain-binomial run with an optional [`TransitionObserver`] (individual-
-/// sampling layer, Phase 3). `observer = None` reproduces
-/// [`run_chain_binomial`] byte-for-byte: the observer reads its own RNG stream
-/// and is fed each transition's per-step flow count *after* `step_one` has
-/// drawn it, against the **start-of-step** state captured before `step_one`
-/// mutated the counts. This is the trajectory-invariance invariant (Tier 2a).
-/// Chain-binomial fires `k` events per transition per step
+/// Chain-binomial run with an optional [`TransitionObserver`] (the
+/// individual-sampling layer). The observer cannot change the trajectory, so
+/// `observer = None` reproduces [`run_chain_binomial`] byte-for-byte: the
+/// observer reads its own RNG stream and is fed each transition's per-step flow
+/// count *after* `step_one` has drawn it, against the **start-of-step** state
+/// captured before `step_one` mutated the counts. Chain-binomial fires `k` events per transition per step
 /// against frozen start-of-step rates, so the observer samples parents from a
 /// frozen pool snapshot — the `dt`-bias the diagnostic measures.
 pub fn run_chain_binomial_with_observer(
@@ -313,36 +312,35 @@ pub fn run_chain_binomial_with_observer(
     cfg: &ChainBinomialConfig,
     mut observer: Option<&mut dyn TransitionObserver>,
     // Per-timestep progress tick: called once at the top of each step with the
-    // current time `t`, BEFORE any RNG is drawn. Read-only and RNG-free, so
+    // current time `t`, before any RNG is drawn. Read-only and RNG-free, so
     // `None` and `Some(..)` produce byte-identical trajectories. See
     // tests/progress_tick_invariance.rs.
     mut tick: Option<&mut dyn FnMut(f64)>,
-    // gh#322 start-from-state seam: when `resume.start` is `Some`, resume from an
-    // injected `(state)` at `cfg.t_start` (= T*) instead of building the initial
-    // state from the model. `Resume::default()` (every existing path) is
-    // byte-identical to today.
+    // When `resume.start` is `Some`, resume from an injected state at
+    // `cfg.t_start` (= T*) instead of building the initial state from the
+    // model. `Resume::default()` is a normal run.
     resume: Resume<'_>,
 ) -> Result<Trajectory, SimError> {
-    // gh#126: reject a non-finite/non-positive dt or a non-finite fire
-    // time at the entry point — a RELEASE-build check (the per-conversion
-    // guards in `time.rs` are debug_assert only). A bad dt would otherwise
-    // freeze the substep loop at the initial state (`dt <= 1e-15` break
-    // fires immediately) or feed NaN/±∞ straight into the kernel.
+    // Reject a non-finite or non-positive dt, or a non-finite fire time, at the
+    // entry point. This check runs in release builds; the per-conversion guards
+    // in `time.rs` are `debug_assert` only. A bad dt would otherwise freeze the
+    // substep loop at the initial state (the `MIN_STEP_EPS` break fires
+    // immediately) or feed NaN/±∞ straight into the kernel.
     model.validate_schedule(cfg.dt, params, cfg.t_start, crate::effect_plan::FireClock::Grid { dt: cfg.dt })?;
 
-    // gh#122: reject a source that mixes a deterministic exit with another exit
-    // BEFORE any stepping — the chain-binomial competing-risk draw would
-    // over-draw the source (deterministic + stochastic flows are capped
-    // independently). Forward chain-binomial chokepoint; the inference producer
-    // is gated separately (fit::methods::check_model_capabilities + pfilter).
+    // Reject a source that mixes a deterministic exit with another exit before
+    // any stepping: the chain-binomial competing-risk draw would over-draw the
+    // source (deterministic and stochastic flows are capped independently).
+    // This is the forward chain-binomial check; the inference producer is gated
+    // separately (fit::methods::check_model_capabilities and pfilter).
     model.validate_deterministic_source_exits()?;
 
-    // gh#121: reject a multi-source stochastic transition (`A + B --> C`) BEFORE
-    // any stepping — chain-binomial bounds the drawn flow by only the FIRST
-    // source, so a secondary source can be driven negative (silently in mild
-    // regimes; as a cryptic NegativeCount otherwise). gillespie/ode apply the
-    // multi-source firing correctly. Same chokepoint pattern as gh#122; the
-    // inference producer is gated in check_model_capabilities + pfilter.
+    // Reject a multi-source stochastic transition (`A + B --> C`) before any
+    // stepping: chain-binomial bounds the drawn flow by only the first source,
+    // so a secondary source can be driven negative (silently in mild regimes;
+    // as a cryptic NegativeCount otherwise). gillespie/ode apply the
+    // multi-source firing correctly. The inference producer is gated in
+    // check_model_capabilities and pfilter.
     model.validate_single_source_transitions()?;
 
     // Refuse a transition that removes more than one member of its source per
@@ -351,16 +349,16 @@ pub fn run_chain_binomial_with_observer(
     // meaning. Gillespie and the ODE run such a transition.
     model.validate_unit_source_consumption()?;
 
-    // gh#125: chain_binomial is the SNAP policy — it steps a full `dt` per
-    // substep and records outputs at grid times (`t_start + k*dt`); it never
-    // lands on a sub-`dt` output time. An off-grid output time would therefore
-    // be stamped with the POST-step state under an earlier label (silent-wrong:
-    // the snapshot for `t=0.5` at `dt=1` would carry the state at `t=1.0`).
-    // Reject a misaligned output time with a located error. ODE/Gillespie use
-    // the EXACT policy — they clip exactly to each output time and record the
-    // true state — so this guard is deliberately chain_binomial-only.
+    // chain_binomial is the Snap policy: it steps a full `dt` per substep and
+    // records outputs at grid times (`t_start + k*dt`); it never lands on a
+    // sub-`dt` output time. An off-grid output time would therefore be stamped
+    // with the post-step state under an earlier label (silent-wrong: the
+    // snapshot for `t=0.5` at `dt=1` would carry the state at `t=1.0`). Reject a
+    // misaligned output time with a located error. ODE/Gillespie use the Exact
+    // policy — they clip exactly to each output time and record the true state
+    // — so this guard is chain_binomial-only.
     //
-    // Only the fresh forward path checks this: a resume (gh#322 start-from-state)
+    // Only the fresh forward path checks this: a resume from a saved state
     // reuses a model that already passed this guard on its forward run — a model
     // with sub-dt output cannot forward-simulate on chain_binomial, so it cannot
     // be resumed either — and an off-grid resume time `T*` is rejected separately
@@ -371,10 +369,10 @@ pub fn run_chain_binomial_with_observer(
         {
             let k = ((ot - cfg.t_start) / cfg.dt).round();
             let grid = cfg.t_start + k * cfg.dt;
-            // gh#125 review: scale the tolerance by the time magnitude. `output_times`
+            // Scale the tolerance by the time magnitude. `output_times`
             // enumerates by accumulation (`t += step`), so for a `dt` not exactly
             // representable in binary (0.1, 0.2, …) the accumulated `ot` drifts from
-            // this freshly-computed `grid` by an amount that GROWS with `t` — an
+            // this freshly-computed `grid` by an amount that grows with `t` — an
             // absolute epsilon false-rejects a perfectly on-grid model at a long
             // horizon (output-every == dt: the drift crosses 1e-12 near t≈93 at
             // dt=0.1). The drift is O(t·ε); a genuine sub-dt misalignment is O(dt) ≫
@@ -393,11 +391,10 @@ pub fn run_chain_binomial_with_observer(
         }
     }
 
-    // gh#322 start-from-state seam: restore the injected RNG when one is supplied
-    // (splice-invariant test → byte-identical tail); otherwise seed fresh from
-    // `seed` (a normal run, or a contrast arm re-rolling its forward noise from
-    // the fork). `resume.start = None` falls through to the fresh seed unchanged.
-    // Constructed BEFORE the initial state because building the initial state is
+    // Restore the injected RNG when one is supplied (splice-invariant test →
+    // byte-identical tail); otherwise seed fresh from `seed` (a normal run, or a
+    // contrast arm re-rolling its forward noise from the fork).
+    // Constructed before the initial state because building the initial state is
     // itself a draw from this stream (`initial_state_draw`); construction
     // consumes no randomness, so the stream the loop below sees is unchanged.
     let mut rng = match resume.start.and_then(|ss| ss.rng.as_ref()) {
@@ -405,9 +402,8 @@ pub fn run_chain_binomial_with_observer(
         None => StatefulRng::new(seed).with_binomial(cfg.binomial),
     };
 
-    // gh#322 start-from-state seam: seed the compartment state from the injected
-    // fork state when resuming; otherwise draw it from the model. `None` (every
-    // existing path) is byte-identical.
+    // Seed the compartment state from the injected fork state when resuming;
+    // otherwise draw it from the model.
     let (mut int_s, mut real_s) = match resume.start {
         Some(ss) => (ss.int_s.clone(), ss.real_s.clone()),
         None => model.initial_state_draw(params, &mut rng)?,
@@ -418,8 +414,8 @@ pub fn run_chain_binomial_with_observer(
     // The effect plan: chain-binomial is discrete-time, so every effect fires at
     // the end of a step of the run's own grid `t_start + k·dt` (`fire_step`),
     // built once per run at `params` (parametric `at [...]` schedules resolve
-    // here, gh#69). A resumed run (gh#322) starts from a saved, already
-    // post-effect state, so its origin batch is empty.
+    // here). A resumed run starts from a saved, already post-effect state, so
+    // its origin batch is empty.
     let origin = if resume.start.is_some() {
         crate::effect_plan::Origin::Resumed
     } else {
@@ -433,7 +429,7 @@ pub fn run_chain_binomial_with_observer(
     let mut scratch = StepScratch::new(model);
     let mut flows = vec![0u64; n_transitions];
 
-    // gh#272 LICM: stage the per-eval prologue ONCE for this θ-stable run. `params`
+    // Stage the per-eval prologue once for this θ-stable run. `params`
     // is fixed for the whole run, so the param/table-only `per_eval_bindings` are
     // evaluated here and lent into every `step_one` rate eval — not recomputed per
     // step. Owned here and passed as data (no shared cache to alias). `None` for
@@ -443,7 +439,7 @@ pub fn run_chain_binomial_with_observer(
         crate::resolved_expr::stage_per_eval(model, params, cfg.t_start, cfg.dt);
     let per_eval = per_eval_scratch.as_deref();
 
-    // Merged timeline spine. chain_binomial is the SNAP policy: it steps a full
+    // Merged timeline spine. chain_binomial is the Snap policy: it steps a full
     // dt every substep (never clipped to a boundary) and emits outputs at grid
     // times; effects fire inside step_one from the plan's batch for the substep,
     // so nothing here reads the schedule's effect cursor.
@@ -455,15 +451,15 @@ pub fn run_chain_binomial_with_observer(
     );
     let mut cursor = Cursor::default();
 
-    // gh#322 start-from-state seam: re-seat the OUTPUT cursor to the T* boundary
-    // and validate that T* lands on the output grid.
+    // On a resume, re-seat the output cursor to the T* boundary and validate
+    // that T* lands on the output grid.
     if resume.start.is_some() {
-        // Advance the output cursor past every output time STRICTLY before T*
-        // via the gh#233 boundary authority — no hand-rolled loop, no parallel
-        // accessor. `until = T* - 2·output_tol(T*)` drains outputs `<= T* - output_tol(T*)`,
-        // leaving the cursor pointing AT the T* output boundary, so the initial-row
+        // Advance the output cursor past every output time strictly before T*
+        // with `Schedule::drain_outputs`.
+        // `until = T* - 2·output_tol(T*)` drains outputs `<= T* - output_tol(T*)`,
+        // leaving the cursor pointing at the T* output boundary, so the initial-row
         // emit below fires for T* with zeroed flows (post-fork incidence starts at
-        // 0 — no extra flow-zeroing needed). The effect/obs cursors are NOT
+        // 0 — no extra flow-zeroing needed). The effect/obs cursors are not
         // re-seated: the Snap path reads neither (the effect plan is built on
         // this run's own window from T* = cfg.t_start; obs is inference-only).
         schedule.drain_outputs(
@@ -471,7 +467,7 @@ pub fn run_chain_binomial_with_observer(
             cfg.t_start - 2.0 * crate::schedule::output_tol(cfg.t_start),
             |_| {},
         );
-        // T* MUST coincide with an output-emit time: flow accumulators reset only
+        // T* must coincide with an output-emit time: flow accumulators reset only
         // at output emits, so the spliced tail matches the continuous tail only
         // when T* is itself an emit. Reject an off-grid T* with a located error —
         // never a silent snap to a neighbour.
@@ -492,8 +488,9 @@ pub fn run_chain_binomial_with_observer(
         }
     }
 
-    // D1: effects at t_start apply to the starting state before the t_start row
-    // is recorded (§13.10 without the transition stage: inflow events, drains
+    // Effects at t_start apply to the starting state before the t_start row is
+    // recorded (`docs/camdl-language-spec.md` §13.10 without the transition
+    // stage: inflow events, drains
     // and `set`, interventions, balance, the non-negativity check). A no-op
     // when the plan has no origin batch, so a `balance {}` model's t_start row
     // is untouched.
@@ -505,17 +502,17 @@ pub fn run_chain_binomial_with_observer(
     traj.flow_origin = Some(cfg.t_start);
     let mut current_flows = FlowVec::new(n_transitions);
     let mut t = cfg.t_start;
-    // Robust substep clock: rate/forcing is evaluated at t_start + s*dt (s*dt,
-    // bit-exact) rather than the accumulated `t`, which drifts at fractional dt.
-    // `t` still drives the loop/output bookkeeping unchanged, so time-homogeneous
-    // and integer-dt models stay byte-identical; only time-inhomogeneous models
-    // at fractional dt shift — and then agree with PGAS, which already uses
-    // t_start + s*dt. See docs/dev/proposals/2026-06-05-substep-time-sdt-convention.md.
+    // Substep clock: rates and forcings are evaluated at t_start + s*dt
+    // (`Schedule::substep_time`), not at the accumulated `t`, which drifts at a
+    // fractional dt. `t` drives the loop and output bookkeeping. Evaluating at
+    // t_start + s*dt makes a time-inhomogeneous model at a fractional dt agree
+    // with PGAS, which uses the same substep times. See
+    // docs/dev/proposals/2026-06-05-substep-time-sdt-convention.md.
     let mut s: u64 = 0;
 
     // Initial-row convention (see `Trajectory` docs): emit the t_start
     // snapshot with zeroed flows before the loop, so `Σ flow == −Δstate`
-    // reconciles over the whole path (gh#270).
+    // reconciles over the whole path.
     if schedule.output_due_at(&cursor, t) {
         traj.push(Snapshot {
             t, int_state: int_s.clone(), real_state: real_s.clone(), flows: Flows::Int(current_flows.counts.clone()),
@@ -524,23 +521,21 @@ pub fn run_chain_binomial_with_observer(
         cursor.pass_output();
     }
 
-    // gh#204 PR2: reactive agenda. `None` unless the (post-scenario-filter) model
-    // carries an active reactive policy, so non-reactive sims are byte-identical.
-    // The realized-obs draws run on a DEDICATED RNG stream (distinct salt off the
+    // Reactive agenda: `None` unless the (post-scenario-filter) model carries an
+    // active reactive policy, so a run without one does nothing here.
+    // The realized-obs draws run on a dedicated RNG stream (distinct salt off the
     // run seed), so the surveillance trigger never perturbs the dynamics `rng`
-    // (paired-seed / CRN preserved; the equivalence oracle stays byte-identical).
+    // and paired-seed coupling is preserved.
     const REACTIVE_OBS_SEED_SALT: u64 = 0x52454143_54564f42; // "REACTVOB"
     let mut agenda =
         crate::reactive::ReactiveAgenda::from_model(model).map_err(SimError::Validation)?;
     let mut obs_rng = StatefulRng::new(seed ^ REACTIVE_OBS_SEED_SALT);
 
-    // gh#322 start-from-state seam: reactive interventions (and attached
-    // observers) carry mid-run state — the `ReactiveAgenda`'s `obs_history`,
-    // `once`/`cooldown` gating, the `pending` effect heap, partial interval
-    // flows, and a second `obs_rng` stream — that an injected `(int_s, real_s,
-    // rng)` cannot reconstruct. Reject such a resume at the seam with a located
-    // error rather than forking it silently wrong (gh#187-class matrix gap). The
-    // `agenda` value is reused here (built once above), not re-derived.
+    // Reactive interventions (and attached observers) carry mid-run state — the
+    // `ReactiveAgenda`'s `obs_history`, `once`/`cooldown` gating, the `pending`
+    // effect heap, partial interval flows, and a second `obs_rng` stream — that
+    // an injected `(int_s, real_s, rng)` cannot reconstruct. Reject such a
+    // resume with a located error rather than forking it silently wrong.
     if resume.start.is_some() && (agenda.is_some() || observer.is_some()) {
         return Err(SimError::Validation(
             "start-from-state resume does not support reactive interventions / \
@@ -557,7 +552,7 @@ pub fn run_chain_binomial_with_observer(
         // Progress tick: report current time before drawing this step. RNG-free.
         if let Some(cb) = tick.as_deref_mut() { cb(t); }
 
-        // Snap step: dt = cfg.dt.min(t_end - t), the original formula (bit-exact).
+        // Snap step: dt = cfg.dt.min(t_end - t).
         let dt = schedule.substep(&cursor, t).expect("t < t_end inside loop");
         if dt <= MIN_STEP_EPS { break; }
         // Robust grid time for rate/forcing evaluation (drift-free vs `t`).
@@ -567,7 +562,7 @@ pub fn run_chain_binomial_with_observer(
         // step_one mutate it). Only when an observer is attached — zero cost
         // otherwise. The observer is fed this frozen state plus the per-step
         // transition flows that step_one draws, so it cannot perturb the count
-        // trajectory (Tier 2a).
+        // trajectory.
         let pre_step: Option<(IntState, RealState)> = observer
             .as_ref()
             .map(|_| (int_s.clone(), real_s.clone()));
@@ -579,19 +574,15 @@ pub fn run_chain_binomial_with_observer(
         }
 
         // All Euler-multinomial draws, events, interventions, clamping,
-        // and balance are done inside step_one. A prior version of this
-        // function also called apply_interventions_at here after t += dt,
-        // which caused interventions to fire TWICE per scheduled time
-        // (once at t_end inside step_one, once at the new t here).
-        // See docs/dev/incidents/2026-04-17-chain-binomial-double-fire.md.
+        // and balance are done inside step_one. Applying interventions here
+        // as well, after t += dt, would fire each one twice per scheduled time.
         flows.fill(0);
         // The plan's batch for this substep: the effects whose grid key is
         // k = s + 1, the step ending at t_grid + dt.
         crate::effects::split_due_batch(model, plan.batch_ending_substep(s), &mut scratch.effect_batch);
-        // gh#204 hook A: merge reactive effects due at this boundary into the
-        // SAME due-batch as scheduled interventions, so they fire through the
-        // identical apply_intervention_effects + post-advance + balance +
-        // negative-count lifecycle (no fork).
+        // Reactive hook A: merge reactive effects due at this boundary into the
+        // same due-batch as scheduled interventions, so they fire through the
+        // same intervention, balance and negative-count stages of `step_one`.
         if let Some(a) = agenda.as_mut() {
             for iv_idx in a.due_iv_idxs(t_grid + dt) {
                 scratch.effect_batch.intervention_idx.push(iv_idx);
@@ -616,7 +607,7 @@ pub fn run_chain_binomial_with_observer(
         for (i, &f) in flows.iter().enumerate() {
             current_flows.add(i, f);
         }
-        // gh#204 hook B: accumulate this substep's flows into each reactive obs
+        // Reactive hook B: accumulate this substep's flows into each reactive obs
         // stream's interval (for incidence triggers).
         if let Some(a) = agenda.as_mut() {
             a.accumulate(&flows);
@@ -625,9 +616,9 @@ pub fn run_chain_binomial_with_observer(
         t += dt;
         s += 1;
 
-        // No effect-cursor advance here (gh#233 task 4): chain is Snap and fires
-        // effects INSIDE step_one from the plan's per-substep batch above;
-        // nothing on the Snap path reads the schedule's effect cursor.
+        // No effect-cursor advance here: chain is Snap and fires effects inside
+        // step_one from the plan's per-substep batch above; nothing on the Snap
+        // path reads the schedule's effect cursor.
 
         // Output
         schedule.drain_outputs(&mut cursor, t, |ot| {
@@ -640,7 +631,7 @@ pub fn run_chain_binomial_with_observer(
             current_flows.reset();
         });
 
-        // gh#204 hook C: at an observation emit boundary (post-output, per the
+        // Reactive hook C: at an observation emit boundary (post-output, per the
         // lifecycle) draw the realized obs, evaluate the reactive triggers, and
         // enqueue their effects for a later boundary. No-op unless a stream emits
         // at `t`. The enqueued effect (lag ≥ 0) cannot affect this `t` — it is
@@ -660,7 +651,7 @@ pub fn run_chain_binomial_with_observer(
         current_flows.reset();
     });
 
-    // gh#204: carry the reactive firings out for `reactive_log.tsv`. `Some`
+    // Carry the reactive firings out for `reactive_log.tsv`. `Some`
     // (possibly empty) exactly when this run had an active reactive agenda, so
     // the log is a declared artifact whenever reactive is active.
     if let Some(a) = agenda {
@@ -673,7 +664,7 @@ pub fn run_chain_binomial_with_observer(
         crate::run_notes::record(crate::run_notes::RunNote::CoarseStep(coarse));
     }
 
-    // gh#322 start-from-state seam: hand this run's FINAL RNG to the caller. The
+    // Hand this run's final RNG to the caller. The
     // splice-invariant test feeds the head run's final RNG into the resumed
     // tail, which is what makes the spliced continuation byte-identical.
     if let Some(out) = resume.capture_final_rng {
@@ -722,10 +713,10 @@ fn first_negative(
 /// rate evaluation, the transition probability `1 − exp(−rate·dt)`, the
 /// overdispersion `shape = dt/σ²`, and the event-amount evaluation all use it.
 ///
-/// `step_one` no longer DECIDES which effects fire — it APPLIES the batch the
-/// CALLER has pre-populated in `scratch.effect_batch` (`event_idx` at PROPOSE,
-/// `intervention_idx` at INTERVENE). This lifts the firing decision out of the
-/// shared step (gh#216): every caller fills the batch from the run's
+/// `step_one` applies the effects in the batch the caller has filled in
+/// `scratch.effect_batch` (`event_idx` at the event phases, `intervention_idx`
+/// at the intervention stage); it does not decide which effects are due. Every
+/// caller fills the batch from the run's
 /// [`EffectPlan`](crate::effect_plan::EffectPlan), split by kind via
 /// [`crate::effects::split_due_batch`] — the forward driver and the PGAS
 /// producers by substep index, the inference filters at each landing.
@@ -741,11 +732,11 @@ pub fn step_one(
     params: &[f64],
     t: f64,
     dt: f64,
-    // gh#272 LICM: the per-eval prologue for this θ-span (param/table-only
-    // invariants), staged once by the caller and lent into the rate eval below.
-    // Forward chain-binomial stages it once before its step loop; inference
-    // producer steps pass `None` (on-demand, byte-identical; per-particle θ means
-    // staging here is a Phase 2 wiring, not a correctness requirement).
+    // The per-eval prologue for this θ-span (param/table-only invariants),
+    // staged once by the caller and lent into the rate eval below. Forward
+    // chain-binomial stages it once before its step loop; the inference callers
+    // pass what they staged at their own θ-stable boundary. `None` evaluates
+    // the bindings on demand, with byte-identical results.
     per_eval: Option<&[f64]>,
     rng: &mut StatefulRng,
     scratch: &mut StepScratch,
@@ -778,13 +769,12 @@ pub fn step_one(
     // evaluates that real value as 0 — silently wrong. The caller advances
     // `real` (RK4) before this call; `step_one` reads it here and writes back
     // any real-compartment intervention mutations (apply_post_advance) below.
-    // See docs/dev/incidents/2026-06-07-chain-binomial-stale-real-state.md.
     scratch.real_s.values.copy_from_slice(&real.values);
 
     // Reset per-step output buffer. Without this, overdispersed() models
     // accumulate one f64 per source-group per substep per particle for the
     // entire life of the scratch — an unbounded leak in IF2/PF/PMMH which
-    // reuse a single scratch across iterations. See issue #10.
+    // reuse a single scratch across iterations.
     scratch.gamma_used.clear();
     scratch.noise_drawn.clear();
 
@@ -802,19 +792,21 @@ pub fn step_one(
                 ir::transition::DrawMethod::Overdispersed { .. } => {
                     let mut sigma_sq =
                         eval_resolved(model.resolved.overdispersion[i].as_ref().unwrap(), &ctx);
-                    // gh#517: the RATE is guaranteed finite — `eval_propensities`
+                    // The rate is guaranteed finite — `eval_propensities`
                     // above guards every transition's propensity and errors by
                     // default. The overdispersion is not: it is resolved here by
                     // a bare `eval_resolved`, which has no error channel.
                     //
                     // A non-finite sigma^2 does not fail loudly downstream, it
                     // fails silently and in the wrong direction. Both consumers
-                    // treat `sigma_sq <= 0.0` as a legitimate, COUNTED "no
-                    // overdispersion" — but `NaN <= 0.0` is false, so a NaN
-                    // slips past that arm into `Gamma::new`'s `Err(_) => 1.0`
-                    // fallback (`rng.rs`), which is uncounted. The run then
-                    // continues with the noise model switched off and reports a
-                    // posterior for a model the user did not specify.
+                    // (`gamma_multiplier`, `neg_binomial`) treat
+                    // `sigma_sq <= 0.0` as a legitimate "no overdispersion",
+                    // which `neg_binomial` counts — but `NaN <= 0.0` is false,
+                    // so a NaN slips past that arm into `Gamma::new`'s
+                    // `Err(_) => 1.0` fallback (`rng.rs`), which is uncounted.
+                    // The run then continues with the noise model switched off
+                    // and reports a posterior for a model the user did not
+                    // specify.
                     //
                     // Same policy as the rate, so the two cannot disagree about
                     // the same NaN: coerce under `--allow-degenerate-rates`,
@@ -837,7 +829,9 @@ pub fn step_one(
         }
     }
 
-    // ── Deferred state update (see run_chain_binomial for full explanation) ──
+    // Deferred state update: every transition draw below reads the start-of-step
+    // counts and records its deltas in `pending_deltas`; they are applied
+    // together in the advance hook of the event phases.
     scratch.pending_deltas.clear();
     scratch.handled.fill(false);
 
@@ -845,14 +839,14 @@ pub fn step_one(
     //
     // Matches pomp's reulermultinom exactly:
     //   1. Compute effective per-capita rates (with gamma noise if overdispersed)
-    //   2. Draw TOTAL exits from Binom(n_src, 1-exp(-sum_rates * dt))
+    //   2. Draw total exits from Binom(n_src, 1-exp(-sum_rates * dt))
     //   3. Split total exits across transitions proportional to their rates
     //
-    // This is NOT equivalent to sequential conditional binomials with
+    // This is not equivalent to sequential conditional binomials with
     // individual probabilities p_i = 1-exp(-r_i*dt), because
     // Σ(1-exp(-r_i*dt)) > 1-exp(-Σr_i*dt) (subadditivity of 1-exp).
-    // The old algorithm systematically over-counted total exits, causing
-    // particle trajectories to drift and ESS to degrade over long runs.
+    // Sequential binomials would systematically over-count total exits,
+    // and particle trajectories would drift over long runs.
     for (g_idx, &(src_local, ref group)) in model.source_groups.iter().enumerate() {
         let n_src = counts[src_local].max(0);
         if n_src == 0 {
@@ -872,18 +866,17 @@ pub fn step_one(
             let per_capita = rate / n_src as f64;
             exit_rate += per_capita;
             if let ResolvedDraw::Deterministic = &scratch.draws[tr_idx] {
-                // gh#122: a sole-exit deterministic source transition FIRES
+                // A sole-exit deterministic source transition fires
                 // `round(rate*dt)`, capped by source availability for
                 // conservation — the same `round(rate*dt)` convention as the
-                // source-LESS deterministic path below. A source that MIXES a
+                // source-less deterministic path below. A source that mixes a
                 // deterministic exit with another exit is rejected upstream
                 // (`validate_deterministic_source_exits`), so a deterministic
                 // member here is always the group's only exit; it is therefore
-                // NOT pushed to `probs`/`total_rate` and the group's
+                // not pushed to `probs`/`total_rate` and the group's
                 // competing-risk draw (Step 2/3) does not run. This branch
-                // consumes NO rng, so a source group with no deterministic
-                // member is byte-identical to before it existed (CRN preserved:
-                // every draw is untouched here).
+                // consumes no RNG, so it shifts no later draw in the stream and
+                // paired-seed coupling is preserved.
                 let count = ((rate * dt).round() as i64).clamp(0, n_src) as u64;
                 for &(local, delta) in &model.transition_stoich[tr_idx] {
                     scratch.pending_deltas.push((local, delta * count as i64));
@@ -923,8 +916,8 @@ pub fn step_one(
             continue;
         }
 
-        // Step 2: draw total exits (pomp's first rbinom)
-        // gh#audit-H3: stable (p, q) primitive (q discarded here).
+        // Step 2: draw total exits (pomp's first rbinom). `prob_q_from_rate_dt`
+        // computes p and q = 1 − p without cancellation; q is not needed here.
         let (p_total, _q) = crate::inference::numerics::prob_q_from_rate_dt(total_rate, dt);
         let p_total = p_total.clamp(0.0, 1.0);
         let mut n_events = rng.binomial(n_src as u64, p_total);
@@ -978,23 +971,24 @@ pub fn step_one(
     }
 
     // The due batch for this substep was pre-populated in `scratch.effect_batch`
-    // by the caller from the run's effect plan. Consumed by PROPOSE (event_idx)
-    // here and INTERVENE (intervention_idx) below — `step_one` never re-derives
+    // by the caller from the run's effect plan. Consumed by the event phases
+    // (event_idx) here and the intervention stage (intervention_idx) below —
+    // `step_one` never re-derives
     // due-ness.
 
-    // §13.10 stages 1-3 through the shared seam (gh#985): the INFLOW phase
-    // (`add`) resolves against the start-of-step snapshot; the advance hook adds
-    // the transition deltas drawn above from that same snapshot; the DRAIN-AND-
-    // `set` phase resolves against the resulting post-transition state (gh#217:
-    // a draining event on a transition's source moves a share of what survived
-    // the interval, and cannot overdraw).
+    // Stages 1-3 of `docs/camdl-language-spec.md` §13.10, through
+    // `effects::apply_event_phases`: the inflow phase (`add`) resolves against
+    // the start-of-step snapshot; the advance hook adds the transition deltas
+    // drawn above from that same snapshot; the drain-and-`set` phase resolves
+    // against the resulting post-transition state (a draining event on a
+    // transition's source moves a share of what survived the interval, and
+    // cannot overdraw).
     //
     // The arena is `scratch.int_s` / `scratch.real_s`, which hold the
     // start-of-step snapshot on entry (copied at the top of this function;
     // `counts` is untouched since). The inflow and transition deltas are both
     // computed from the snapshot and summed into the state before the drain
-    // phase reads it, as when the inflow deltas rode in `pending_deltas`;
-    // integer addition makes the two orders of that sum identical.
+    // phase reads it; integer addition makes the order of that sum irrelevant.
     //
     // A compartment negative after the transition draws is reported here,
     // before the drain phase can touch it; a compartment the effect stages
@@ -1054,10 +1048,10 @@ pub fn step_one(
     // (constraint-expression-yielded-negative) handled by the balance stage.
     first_negative(model, counts, bal_idx, t + dt, NegativeCountCause::InterventionNegative)?;
 
-    // INTERVENE (stage 3) then BALANCE (stage 4) on the current post-advance
-    // state, in fixed canonical order. `scratch.int_s` starts == `counts`, so
-    // the intervention reads the post-advance state and the balance reads the
-    // post-intervention state — byte-identical to the prior inline blocks.
+    // Interventions (stage 4 of §13.10) then balance (stage 5) on the current
+    // post-advance state, in that fixed order. `scratch.int_s` starts ==
+    // `counts`, so the intervention reads the post-advance state and the
+    // balance reads the post-intervention state.
     scratch.int_s.counts.copy_from_slice(counts);
     crate::lifecycle::apply_post_advance(
         model, &scratch.effect_batch.intervention_idx, &mut scratch.int_s,
@@ -1067,10 +1061,9 @@ pub fn step_one(
 
     // Write back real-compartment mutations from apply_post_advance (e.g.
     // `set()`/`transfer()`/`add()` interventions targeting a real reservoir).
-    // Previously these landed in scratch.real_s and were dropped — the run's
-    // `real` never saw them, so real-compartment interventions were silently
-    // ignored on the chain-binomial backend. Same incident as the rate-read
-    // bug above: scratch.real_s was disconnected from the run's real state.
+    // Without this copy they would stay in scratch.real_s and the run's `real`
+    // would never see them, so real-compartment interventions would be
+    // silently ignored on the chain-binomial backend.
     real.values.copy_from_slice(&scratch.real_s.values);
 
     Ok(())

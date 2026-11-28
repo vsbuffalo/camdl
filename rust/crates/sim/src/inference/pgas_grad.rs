@@ -46,7 +46,7 @@ pub fn resolve_rate_grad_for_run(
         .collect()
 }
 
-/// Evaluate log transition density AND its gradient w.r.t. estimated parameters
+/// Evaluate log transition density and its gradient w.r.t. estimated parameters
 /// for a single substep.
 ///
 /// Returns (log_p, grad) where grad[i] = ∂log_p/∂θ_i for i in 0..d.
@@ -62,7 +62,7 @@ pub fn log_transition_density_grad(
     params: &[f64],
     t: f64,
     dt: f64,
-    // gh#272 LICM: per-eval prologue staged at the PGAS-grad θ-stable boundary
+    // Per-eval prologue staged at the PGAS-grad θ-stable boundary
     // (`complete_data_loglik_grad`) and threaded in. `None` ⇒ on-demand.
     per_eval: Option<&[f64]>,
     d: usize,
@@ -79,8 +79,8 @@ pub fn log_transition_density_grad(
     eval_propensities(model, &int_s, &real_s, params, t, dt, per_eval, &mut propensities)?;
 
     // Evaluates the resolved `rate_grad` expressions below (which carry
-    // `PerEvalRef` after LICM), so it threads the staged scratch — the
-    // gradient-path half of the gh#272 hoist.
+    // `PerEvalRef` after loop-invariant hoisting), so it threads the staged
+    // scratch.
     let ctx = EvalCtx {
         model, int_s: &int_s, real_s: &real_s, params, t, dt, projected: None, aux: None, int_float_override: None, per_eval,
     };
@@ -101,31 +101,27 @@ pub fn log_transition_density_grad(
             continue;
         }
 
-        // Compute effective per-capita rates AND their gradients.
+        // Compute effective per-capita rates and their gradients.
         //
-        // IM7+IM9 (2026-04-19 inference review): previously this loop
-        // (a) skipped transitions with `rate <= 0.0` rather than
-        // `rate <= RATE_EPSILON` — diverging from chain_binomial's
-        // step_one and pgas.rs's density, and (b) advanced
-        // `gamma_idx` once per source group rather than once per
-        // overdispersed transition with rate above the threshold.
-        // Either drift made the gradient disagree with the density
-        // for any model with multiple overdispersed transitions in
-        // one source group (spatial polio, multi-strain, competing
-        // overdispersed reporting streams). Now mirrors pgas.rs
-        // exactly.
+        // This loop skips a transition on `rate <= RATE_EPSILON` and advances
+        // `gamma_idx` once per overdispersed transition above that threshold,
+        // as `step_one` draws and `pgas.rs`'s density consumes the
+        // multipliers. A different skip threshold, or one gamma per source
+        // group, would pair recorded multipliers with the wrong transitions
+        // and make the gradient disagree with the density for any model with
+        // several overdispersed transitions in one source group.
         let mut probs: Vec<(usize, f64, Vec<f64>)> = Vec::new(); // (tr_idx, eff_rate, d_eff_rate/dθ)
         let mut total_rate = 0.0_f64;
         let mut total_rate_grad = vec![0.0; d];
 
         for &tr_idx in group {
             let rate = propensities[tr_idx];
-            // gh#122: a sole-exit deterministic source member is a POINT MASS.
+            // A sole-exit deterministic source member is a point mass.
             // `step_one` records `count = clamp(round(rate*dt), 0, n_src)`; the
             // density is a point mass (no term) and its gradient is 0 (`round`
             // is piecewise-constant → d/dθ = 0 a.e.). A flow disagreeing with the
             // recorded count is an impossible trajectory (density 0 → -inf), and
-            // that guard MUST match the value fn (`log_transition_density_substep`)
+            // that guard must match the value fn (`log_transition_density_substep`)
             // so the NUTS (energy, gradient) pair stays consistent. (Mixed sources
             // are rejected upstream, so a deterministic member is the sole exit.)
             if matches!(model.model.transitions[tr_idx].draw_method,
@@ -153,10 +149,9 @@ pub fn log_transition_density_grad(
             let (effective, d_effective) = if let ir::transition::DrawMethod::Overdispersed { .. } =
                 &model.model.transitions[tr_idx].draw_method
             {
-                // Consume one gamma per overdispersed transition —
-                // matches step_one's gamma_used.push(...) and
-                // pgas.rs's gamma_idx += 1 inside the per-transition
-                // Overdispersed arm.
+                // Consume one gamma per overdispersed transition, in the
+                // order step_one pushes them to `gamma_used` and the value
+                // fn's `compute_source_group_probs` consumes them.
                 let g = if gamma_idx < gammas.len() { gammas[gamma_idx] } else { 1.0 };
                 gamma_idx += 1;
                 let eff = per_capita * g;
@@ -175,33 +170,30 @@ pub fn log_transition_density_grad(
 
         // Total exits: Binom(n_exit; n_src, p_total).
         //
-        // Im17 in 2026-04-19 inference review: the clamp to
-        // [BINOM_PROB_EPS, 1-BINOM_PROB_EPS] keeps `dbinom_dp` finite (otherwise
-        // 1/0 → NaN) at the cost of accuracy right at the
+        // The clamp to [BINOM_PROB_EPS, 1-BINOM_PROB_EPS] keeps `dbinom_dp`
+        // finite (otherwise 1/0 → NaN) at the cost of accuracy right at the
         // boundary — the gradient becomes ~±1e15 and NUTS
         // divergences are expected there. Without the clamp the
         // sampler would hit NaN and ICE; with it the sampler sees
         // a huge-but-finite number, rejects the leapfrog step,
         // and adapts step size down. Tolerated behavior.
-        // gh#audit-H3: stable (p, q) primitive (clamped for the
-        // gradient form; q would be the right partner for the future
-        // (n-k)/q gradient term but the current code computes
-        // (n-k)/(1-p), which we keep — the clamp at least avoids the
-        // worst cancellation).
+        // `prob_q_from_rate_dt_clamped` returns the clamped (p, q); q would be
+        // the right partner for an (n-k)/q gradient term, but the code below
+        // computes (n-k)/(1-p), and the clamp avoids the worst cancellation.
         let (p_total, _q) = super::numerics::prob_q_from_rate_dt_clamped(total_rate, dt, BINOM_PROB_EPS);
-        // gh#811: the value and the gradient must agree about the rejected
-        // region. `binom_logpmf` scores a non-finite `p` as -inf (gh#810); the
-        // hand-rolled `dbinom_dp` below would evaluate `k/NaN - (n-k)/(1-NaN)`
-        // to NaN. That pair is the gh#197/gh#200 divergence class: the -inf
-        // kills one particle, the NaN poisons the NUTS momentum update.
+        // The value and the gradient must agree about the rejected region.
+        // `binom_logpmf` scores a NaN `p` as -inf; the hand-rolled `dbinom_dp`
+        // below would evaluate `k/NaN - (n-k)/(1-NaN)` to NaN. With that pair
+        // the -inf kills one particle while the NaN poisons the NUTS momentum
+        // update.
         //
-        // Reachable, though not by the route first suspected. Parameters are
-        // guarded at `propensity.rs:532` and computed propensities at `:651`,
-        // so a NaN cannot arrive through the rate expression. It arrives
-        // through the GAMMA multipliers, which `:160` above multiplies into the
-        // rate with no finiteness check and which are REPLAYED from a stored
-        // trajectory (`--resume`, `--init-state`) rather than freshly drawn.
-        // Only `overdispersed()` transitions carry them.
+        // A NaN cannot arrive through the rate expression: `eval_propensities`
+        // refuses a non-finite parameter (`SimError::NonFiniteParameter`) and
+        // a non-finite propensity (`guard_propensity`). It can arrive through
+        // the gamma multipliers, which the overdispersed arm above multiplies
+        // into the rate with no finiteness check and which are replayed from a
+        // stored trajectory (`--resume`, `--init-state`) rather than freshly
+        // drawn. Only `overdispersed()` transitions carry them.
         //
         // Same floor the branch below already returns for an impossible flow.
         if !p_total.is_finite() {
@@ -237,7 +229,7 @@ pub fn log_transition_density_grad(
                 // Last category: no density contribution (remainder)
             } else if remaining > 0 && rate_remaining > 0.0 {
                 let p_split = (eff_rate / rate_remaining).clamp(BINOM_PROB_EPS, 1.0 - BINOM_PROB_EPS);
-                // gh#811, the split-draw sibling: same divergence, same floor.
+                // The split draw: same NaN hazard as `p_total`, same floor.
                 if !p_split.is_finite() {
                     return Ok((f64::NEG_INFINITY, vec![0.0; d]));
                 }
@@ -267,8 +259,8 @@ pub fn log_transition_density_grad(
     // Ungrouped / inflow transitions: Poisson density (or deterministic
     // exact-count check). Mirrors the value fn's ungrouped loop in
     // `pgas::log_transition_density_substep` so the grad-path energy matches
-    // `complete_data_loglik` (gh#200: a deterministic source-less inflow must
-    // NOT be Poisson-scored; gh#3-ungrouped: skip on RATE_EPSILON, not 0.0).
+    // `complete_data_loglik`: a deterministic source-less inflow is not
+    // Poisson-scored, and the skip is on RATE_EPSILON, as in `step_one`.
     for (tr_idx, &rate) in propensities.iter().enumerate() {
         if handled[tr_idx] || rate <= crate::chain_binomial::RATE_EPSILON { continue; }
         let mean = rate * dt;
@@ -277,7 +269,7 @@ pub fn log_transition_density_grad(
         if matches!(model.model.transitions[tr_idx].draw_method,
                     ir::transition::DrawMethod::Deterministic) {
             // Deterministic: the flow is a fixed function of the rate, not a
-            // Poisson draw. Exact-count guard, NO density term and NO gradient
+            // Poisson draw. Exact-count guard, no density term and no gradient
             // (same as the value fn). A mismatch is an impossible trajectory.
             if flows[tr_idx] != mean.round() as u64 {
                 return Ok((f64::NEG_INFINITY, vec![0.0; d]));
@@ -302,15 +294,14 @@ pub fn log_transition_density_grad(
     Ok((log_p, grad))
 }
 
-/// Adds the gamma-multiplier density VALUE to `log_p` and returns its GRADIENT.
+/// Adds the gamma-multiplier density value to `log_p` and returns its gradient.
 ///
 /// For each of the substep's overdispersed transitions it adds
-/// `log Γ(g; dt/σ², σ²/dt)` directly into `*log_p` (gh#197 — the term was
-/// previously absent from the grad-path energy) and accumulates its derivative
-/// into the returned `grad`. The value goes through the shared
-/// [`gamma_multiplier_log_density`] helper the value fn also uses, AND is added
+/// `log Γ(g; dt/σ², σ²/dt)` directly into `*log_p` and accumulates its
+/// derivative into the returned `grad`. The value goes through the shared
+/// [`gamma_multiplier_log_density`] helper the value fn also uses, and is added
 /// in the same left-fold order (directly, not pre-summed), so the grad-path
-/// energy matches `complete_data_loglik` BIT-EXACTLY for any number of gammas
+/// energy matches `complete_data_loglik` bit-exactly for any number of gammas
 /// per substep (a pre-summed `(g1+g2)` would differ by a ULP — f64 add is
 /// non-associative).
 ///
@@ -330,14 +321,14 @@ pub fn log_transition_density_grad(
 ///                     + d(log Γ)/d(scale)·d(scale)/d(σ²)
 ///   d(log Γ)/d(θ_k)   = d(log Γ)/d(σ²) · d(σ²)/d(θ_k)
 ///
-/// Mirrors the gamma-density loop in `pgas::complete_data_loglik` exactly
-/// (`pgas.rs:565-617`): same source_group iteration order, same gamma_idx
-/// accounting (advance on rate > RATE_EPSILON ∧ not Deterministic ∧
-/// Some(overdispersion)).
+/// Mirrors the gamma-density loop the value fn `pgas::complete_data_loglik`
+/// runs (`pgas::fold_gamma_multiplier_log_density_substep`): same source_group iteration order,
+/// same gamma_idx accounting (advance on n_src > 0 ∧ rate > RATE_EPSILON ∧ not
+/// Deterministic ∧ Some(overdispersion)).
 ///
 /// `estimated_to_model[i]` is the model-param index of the i-th estimated
 /// parameter — used to look up `∂σ²/∂θ` in the compiler-emitted σ² gradient map
-/// via the shared `eval_emitted_grad` seam (gh#180).
+/// via the shared `eval_emitted_grad` seam.
 fn gamma_density_value_and_grad_substep(
     model: &CompiledModel,
     counts_before: &[i64],
@@ -345,7 +336,7 @@ fn gamma_density_value_and_grad_substep(
     params: &[f64],
     t: f64,
     dt: f64,
-    // gh#272 LICM: per-eval prologue staged at `complete_data_loglik_grad`.
+    // Per-eval prologue staged at `complete_data_loglik_grad`.
     per_eval: Option<&[f64]>,
     estimated_to_model: &[usize],
     log_p: &mut f64,
@@ -394,9 +385,8 @@ fn gamma_density_value_and_grad_substep(
                     let shape = dt / sigma_sq;
                     let scale = sigma_sq / dt;
 
-                    // VALUE (gh#197): the gamma-multiplier log-density — the term
-                    // whose gradient is added below but which was previously
-                    // absent from the grad-path energy. Added DIRECTLY to `log_p`
+                    // Value: the gamma-multiplier log-density, the energy term
+                    // whose gradient is added below. Added directly to `log_p`
                     // (not pre-summed) so the fold order matches
                     // complete_data_loglik's left-fold `((td)+g1)+g2` exactly —
                     // f64 addition is non-associative, so a pre-summed
@@ -406,7 +396,7 @@ fn gamma_density_value_and_grad_substep(
                     // bit-exact for any number of gammas per substep.
                     *log_p += gamma_multiplier_log_density(shape, scale, g);
 
-                    // GRADIENT: d/dθ log Γ(g; shape, scale).
+                    // Gradient: d/dθ log Γ(g; shape, scale).
                     if g > 0.0 {
                         let dlg_dshape = g.ln() - scale.ln() - digamma(shape);
                         let dlg_dscale = g / (scale * scale) - shape / scale;
@@ -429,14 +419,14 @@ fn gamma_density_value_and_grad_substep(
 
 /// Gradient of the complete-data log-likelihood over all substeps.
 ///
-/// Returns (log_p, grad) summed over four terms (all wired as of gh#76):
+/// Returns (log_p, grad) summed over four terms:
 /// 1. Initial-state density and its gradient, from the laws the model
-///    DECLARES (`init { I ~ poisson(rate = I0) }`), through the shared seam.
+///    declares (`init { I ~ poisson(rate = I0) }`), through the shared seam.
 /// 2. Transition rate-density gradient (via compiler-emitted `rate_grad` and
 ///    the binomial-chain-rule machinery in `log_transition_density_grad`).
-/// 3. Gamma-multiplier-density gradient w.r.t. σ² (gh#20) — chain rule through
+/// 3. Gamma-multiplier-density gradient w.r.t. σ² — chain rule through
 ///    the compiler-emitted `∂σ²/∂θ` map via the shared `eval_emitted_grad` seam.
-/// 4. Observation-density gradient w.r.t. obs-model params (gh#76, gh#180) —
+/// 4. Observation-density gradient w.r.t. obs-model params —
 ///    per-distribution `∂logpmf/∂arg` helpers in `obs_loglik.rs` times the
 ///    compiler-emitted `∂arg/∂θ` (with a `DerivedExpr` projection inlined, so a
 ///    param reaching the observation through the projection is captured).
@@ -462,7 +452,7 @@ pub fn complete_data_loglik_grad(
     let t_start = model.model.simulation.t_start;
     let n_substeps = trajectory.substeps.len();
     let n_tr = model.model.transitions.len();
-    // gh#272 LICM: stage the per-eval prologue ONCE for this θ (`params` fixed for
+    // Stage the per-eval prologue once for this θ (`params` fixed for
     // the whole gradient evaluation) and thread it into every per-substep grad
     // eval. `None` ⇒ on-demand.
     let per_eval_scratch = crate::resolved_expr::stage_per_eval(model, params, t_start, dt);
@@ -470,13 +460,13 @@ pub fn complete_data_loglik_grad(
     let mut log_p = 0.0;
     let mut grad = vec![0.0; d];
 
-    // Initial-state density AND its gradient, from the SAME seam the value path
+    // Initial-state density and its gradient, from the same seam the value path
     // (`complete_data_loglik`) and the sampler (`csmc_as`) use. A law is a
     // sampler and a density and a gradient; taking two of the three from one
     // place and the third from another is how NUTS ends up with a gradient
     // identically zero on a coordinate the energy does depend on.
     //
-    // `initial_state_logpdf_grad` is indexed by MODEL parameter; the NUTS
+    // `initial_state_logpdf_grad` is indexed by model parameter; the NUTS
     // basis is the estimated set, so map it through `estimated_to_model` here
     // (the same projection the observation and σ² terms use below).
     {
@@ -489,15 +479,16 @@ pub fn complete_data_loglik_grad(
     }
 
     let mut cum_flows = vec![0u64; n_tr];
-    // Phase 2a: the gradient path mirrors the value path's per-stream `acc` bin
-    // EXACTLY. If value bins per-stream while grad stays blanket, NUTS would
-    // differentiate a different binning than the value objective accepts — a
-    // silent bias. They MUST match (fold + reset_due in lockstep).
+    // The gradient path mirrors the value path's per-stream `acc` binning
+    // exactly. If the value binned per stream while the gradient binned all
+    // streams together, NUTS would differentiate a different binning than the
+    // value objective accepts — a silent bias. They must match (fold and
+    // reset_due in lockstep).
     let mut acc = vec![0u64; obs_model.n_interval_streams()];
-    // Exact-tiling invariant (debug): records partition the run contiguously,
-    // each duration in (0, dt]. Replaces the 2b snap invariant (rec.t0 ==
-    // t_start+s·dt) a shortened exact substep violates. Value and gradient must
-    // reconstruct the SAME (t0, dt_substep) — both now read rec, never s·dt.
+    // Tiling invariant (debug): records partition the run contiguously, each
+    // duration in (0, dt]. A substep shortened to land on an off-grid time
+    // has `rec.t0 != t_start + s·dt`, so value and gradient both reconstruct
+    // (t0, dt_substep) from `rec`, never from s·dt.
     let mut prev_end = t_start;
 
     // An observation at t_start: its density and gradient on the post-origin
@@ -538,16 +529,16 @@ pub fn complete_data_loglik_grad(
         log_p += td;
         for i in 0..d { grad[i] += td_grad[i]; }
 
-        // gh#20: Gamma-multiplier density gradient.
+        // Gamma-multiplier density gradient.
         //
         // Adds d/dθ_k log Gamma(g; dt/σ², σ²/dt) for each gamma multiplier
         // recorded at this substep. Non-zero whenever σ² is — or depends on —
         // an estimated parameter (typical case: a parameter like `sigma_se`
         // appears directly as the σ² of an overdispersed transition).
-        // gh#197: the gamma-multiplier density contributes to BOTH the energy
-        // (`log_p`) and the gradient. Previously only the gradient was added, so
-        // the NUTS energy was low by Σ log Γ — biasing the σ² posterior and
-        // diverging from the value fn / MH / swap. The helper adds the value
+        // The gamma-multiplier density contributes to both the energy
+        // (`log_p`) and the gradient. Without the value term the NUTS energy
+        // would be low by Σ log Γ, biasing the σ² posterior and disagreeing
+        // with the value fn, MH and the swap. The helper adds the value
         // straight into `log_p` (in the value fn's fold order) and returns grad.
         let gamma_grad = gamma_density_value_and_grad_substep(
             model, counts_before, &rec.gammas, params, t, dt_s, per_eval, estimated_to_model,
@@ -560,12 +551,12 @@ pub fn complete_data_loglik_grad(
             cum_flows[i] += f;
         }
 
-        // gh#76: observation density + its gradient.
+        // Observation density and its gradient.
         // Snapshot projections read post-step state from the trajectory record.
         if let Some(&obs_idx) = obs_at_substep.get(&s) {
-            // FOLD (Phase 2a): close this interval's per-transition `cum_flows`
-            // into the per-stream `acc` BEFORE scoring — EXACTLY mirroring the
-            // value path. Both the loglik and its gradient read `acc`.
+            // Fold this interval's per-transition `cum_flows` into the
+            // per-stream `acc` before scoring, as the value path does. Both the
+            // loglik and its gradient read `acc`.
             obs_model.fold_into_acc(&cum_flows, &mut acc);
             log_p += obs_model.log_likelihood_from_flows_and_counts(
                 &acc, &rec.counts_after, obs_idx, params);
@@ -579,8 +570,9 @@ pub fn complete_data_loglik_grad(
             );
             for i in 0..d { grad[i] += obs_grad[i]; }
 
-            // `cum_flows` blanket-zeroed (unchanged); the per-stream `acc` bins
-            // per-stream (mirrors value path's reset_due_acc).
+            // `cum_flows` is zeroed for every transition; `acc` is reset only
+            // in the bins whose reset schedule fires here (`reset_due_acc`, as
+            // in the value path).
             cum_flows.fill(0);
             obs_model.reset_due_acc(obs_idx, &mut acc);
         }
