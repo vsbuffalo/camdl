@@ -39,23 +39,20 @@ pub enum SimError {
     #[error("absorbing state: total propensity is zero at t={0}")]
     AbsorbingState(f64),
 
-    /// gh#audit-C6 / S1. Expression evaluation hit a numerically
-    /// degenerate path. Previously `eval_expr` silently returned 0.0
-    /// (wrapped in Ok(_)), masking malformed rate expressions: a small
-    /// patch that empties at runtime would produce silent zero
-    /// force-of-infection rather than an error. The CLI surfaces this
-    /// via `--allow-degenerate-rates` if the user has a defensible
-    /// reason (e.g. force-of-infection legitimately undefined when
-    /// N=0); default is hard error.
+    /// A rate expression has no defined value at this state: a division or
+    /// modulus by zero, a `log` or `sqrt` outside its domain, or a NaN result
+    /// ([`CollapseKind`]). Evaluating it as zero would turn a patch whose
+    /// population empties into a silent zero force of infection, so it is an
+    /// error unless the run sets `allow_degenerate_rates`
+    /// ([`crate::compiled_model::EvalSettings`]), which evaluates the
+    /// expression as 0.
     #[error("numerical collapse ({kind:?}) in rate expression at t={t}")]
     NumericalCollapse { kind: CollapseKind, t: f64 },
 
-    /// gh#audit-C5. A compartment count is below zero, for a reason in the
-    /// model or its configuration: an initial state that evaluates negative
-    /// at these parameters (`InitialState`) or that a random initial law made
-    /// negative (`InitialStateDrawn`), or an effect that adds a negative amount or
-    /// leaves a compartment negative (`InterventionAddNegative`,
-    /// `InterventionNegative`); see [`NegativeCountCause`]. A *transition*
+    /// A compartment count is below zero, for a reason in the model or its
+    /// configuration: an initial state that is negative, or an effect that
+    /// adds or transfers a negative amount or leaves a compartment negative.
+    /// [`NegativeCountCause`] says which. A *transition*
     /// never produces one — a negative left by the transition stage is a
     /// simulator bug and is reported as [`SimError::SimulatorInvariant`].
     ///
@@ -70,25 +67,20 @@ pub enum SimError {
         cause: NegativeCountCause,
     },
 
-    /// gh#110. Particle filter degeneracy: the filter cannot return a
-    /// finite log-likelihood in bounded time at the supplied parameters.
-    /// Three triggers, all detected at observation-window boundaries:
+    /// The particle filter cannot return a finite log-likelihood at these
+    /// parameters. Detected at an observation-window boundary, in one of two
+    /// ways ([`PFDegenerateKind`]): the effective sample size has stayed at or
+    /// below `inference::degeneracy::ESS_FLOOR` for `ESS_COLLAPSE_WINDOWS`
+    /// consecutive windows, which a single-window dip at an epidemic peak
+    /// does not satisfy, or every particle has hit a per-particle-recoverable
+    /// error.
     ///
-    /// - `EssCollapsed`: effective sample size has been at or below
-    ///   `ESS_FLOOR` (= 2.0) for `ESS_COLLAPSE_WINDOWS` (= 3)
-    ///   consecutive observation windows. Sustained collapse — not a
-    ///   single-window dip during epidemic peaks.
-    /// - `AllParticlesDead`: every particle hit a per-particle-recoverable
-    ///   error (NumericalCollapse / NegativeCount{InitialState}) —
-    ///   the limit case of ESS collapse, but cheap to detect and
-    ///   diagnostically distinct.
-    ///
-    /// Not per-particle-recoverable — this is a whole-call bail. It is
-    /// also not `is_structural` (gh#224): at a *proposed* θ a degenerate
-    /// filter means "this θ is uninformative," so the PMMH / PF eval
-    /// closures report −∞ and the MH step rejects the proposal cleanly.
-    /// Init-eval callers detect the bail explicitly to surface a
-    /// `BadInit` diagnostic and skip the chain.
+    /// The whole filter call fails, so this is not per-particle recoverable.
+    /// It is not `is_structural` either: at a *proposed* θ a degenerate filter
+    /// means the θ is uninformative, so the likelihood evaluator reports −∞
+    /// and the Metropolis–Hastings step rejects the proposal. At a chain's
+    /// initial θ the caller reports a `BadInit` diagnostic and skips the
+    /// chain.
     #[error("particle filter degeneracy ({kind:?}) at obs_window {obs_window}, elapsed {elapsed_s:.2}s")]
     PFDegenerate {
         kind: PFDegenerateKind,
@@ -96,22 +88,18 @@ pub enum SimError {
         elapsed_s: f64,
     },
 
-    /// gh#147 (M3.1). The particle filter's *deterministic* compute budget
-    /// was exceeded: propagating an observation window would push the
-    /// cumulative particle-substep count past the fixed engine budget
-    /// `ITER_BUDGET`. This is the content-addressing-safe replacement for
-    /// the wall-clock watchdog's compute-blowup role — the bound is a
-    /// closed-form scalar (`n_particles · ceil((obs_time − t)/dt)` summed
-    /// over windows), so it fires identically regardless of machine speed
-    /// or thread count and never makes a fit's log-likelihood depend on
-    /// wall-clock.
+    /// Propagating an observation window would push the particle filter's
+    /// cumulative particle-substep count past the fixed budget
+    /// `inference::degeneracy::ITER_BUDGET`. The count is
+    /// `n_particles · ceil((obs_time − t)/dt)` summed over windows, so the
+    /// limit trips identically on every machine and thread count, and a
+    /// fit's log-likelihood never depends on wall-clock time.
     ///
-    /// This is a *configuration*-level limit: the per-window cost depends only on
-    /// `n_particles`, `dt`, and the observation schedule — none of which
-    /// vary across chains or iterations of a fit — so if it trips, it trips
-    /// identically for every chain. It therefore propagates as a fatal
-    /// error (no skip-and-continue): the remedy is a larger `dt`, a shorter
-    /// horizon, or fewer particles, not retrying another chain.
+    /// The count depends only on `n_particles`, `dt` and the observation
+    /// schedule, none of which vary across the chains or iterations of a
+    /// fit, so every chain trips it alike. It is therefore fatal: the remedy
+    /// is a larger `dt`, a shorter horizon or fewer particles, not another
+    /// chain.
     #[error("particle filter compute budget exceeded at obs_window {obs_window}: \
              propagating this window needs {attempted_substeps} cumulative particle-substeps, \
              over the engine budget of {budget_substeps} (gh#147 M3.1: a deterministic \
@@ -124,35 +112,31 @@ pub enum SimError {
         budget_substeps: u64,
     },
 
-    /// gh#607. A PGAS chain's START has zero posterior density and did not
-    /// recover: the complete-data log-posterior at `(θ₀, X₀)` —
-    /// `log p(y, X₀ | θ₀) + log p(θ₀)` — is non-finite, and is STILL non-finite
-    /// after the sampler's first complete Gibbs sweep.
+    /// A PGAS (particle Gibbs with ancestor sampling) chain's start has zero
+    /// posterior density and did not recover: the complete-data log-posterior
+    /// at `(θ₀, X₀)`, `log p(y, X₀ | θ₀) + log p(θ₀)`, is non-finite, and is
+    /// still non-finite after the sampler's first complete Gibbs sweep.
     ///
-    /// The two-part test is load-bearing. A `−∞` at `(θ₀, X₀)` is usually the
-    /// observation term, which is a property of the PAIR: `X₀` is one
+    /// Both halves of the test are needed. A `−∞` at `(θ₀, X₀)` is usually
+    /// the observation term, which is a property of the pair: `X₀` is one
     /// stochastic reference draw, and the `X|θ,y` move routinely replaces it
-    /// with a trajectory that explains the data at the same `θ₀` (measured on
-    /// three of this repository's own PGAS fixtures, all of which start a chain
-    /// at `−∞` and are finite by the first recorded sweep). Refusing on the
-    /// initial value alone would kill those chains.
+    /// with a trajectory that explains the data at the same `θ₀`. Refusing on
+    /// the initial value alone would refuse chains that recover.
     ///
-    /// Once a full sweep has failed, though, the chain is frozen: the `θ|X`
-    /// step scores each proposal against the current `X`, so with both at `−∞`
-    /// the MH ratio is NaN and rejects, and NUTS is worse — `log p = −∞` gives
-    /// `h0 = +∞`, so `(h_new − h0).abs() > delta_max` flags every doubling
-    /// divergent and the tree stops at depth 0. Every later sweep is an
-    /// independent retry of the same failed `X`-move at the same `θ₀`. Measured
-    /// on the 40 000-sweep, 8-chain production fit that motivated this: 40 000
-    /// consecutive failures — acceptance 0.000 and `n_divergent` 1.000 on every
-    /// sweep, ONE distinct parameter vector across 7 600 retained draws, an
-    /// eighth of a 2 h 29 m run pooled into the posterior and R̂.
+    /// Once a full sweep has failed, the chain cannot move: the `θ|X` step
+    /// scores each proposal against the current `X`, so with both at `−∞` the
+    /// Metropolis–Hastings ratio is NaN and rejects. Under NUTS,
+    /// `log p = −∞` gives `h0 = +∞`, so `(h_new − h0).abs() > delta_max`
+    /// flags every doubling divergent and the tree stops at depth 0. Every
+    /// later sweep retries the same failed `X`-move at the same `θ₀`, and an
+    /// unrefused chain of this kind contributes one repeated parameter vector
+    /// to the pooled posterior and to R̂.
     ///
     /// Not `is_structural`: like `PFDegenerate` this is a property of the
-    /// chain's START, not of the model — sibling chains of the same fit run
+    /// chain's start, not of the model, and the fit's other chains run
     /// normally. The driver (`cli/src/fit/pgas.rs`) turns it into a `BadInit`
-    /// diagnostic and skips the chain, erroring only when EVERY chain is
-    /// refused.
+    /// diagnostic and skips the chain, and fails the fit only when every
+    /// chain is refused.
     #[error("chain start has zero posterior density and did not recover on its \
              first trajectory update: the initial complete-data log-posterior is \
              {log_posterior} (log-likelihood terms: transition {transition}, \
@@ -163,7 +147,7 @@ pub enum SimError {
         log_posterior: f64,
         /// Complete-data transition term. Non-finite here means a
         /// `step_one` / `log_transition_density_substep` disagreement — a
-        /// bug, not a bad start (gh#80).
+        /// bug, not a bad start.
         transition: f64,
         /// Observation term `log p(y | X₀)`. The common cause: the reference
         /// trajectory predicts zero where the data is positive.
@@ -173,31 +157,25 @@ pub enum SimError {
         /// `Σ log p(θ₀)` over the estimated parameters. Non-finite here means
         /// the start is outside its own prior's support.
         log_prior: f64,
-        /// gh#784. How `X₀` was obtained. `ForwardDraw(..)` means the
-        /// unconditional SMC pass could not produce a valid path and the chain
-        /// fell back to a forward draw — an INITIALIZATION failure, and the
-        /// count that decides whether gh#784's step 3b is needed.
+        /// How `X₀` was obtained. `ForwardDraw(..)` means the unconditional
+        /// SMC pass could not produce a valid path and the chain fell back to
+        /// a forward draw, which is an initialization failure.
         /// `UnconditionalFilter` means initialization succeeded and the chain
         /// was still refused, which is a different finding.
         init: InitSource,
     },
 
-    /// gh#81 Phase 2. A model parameter reached the rate evaluator
-    /// already non-finite (NaN / ±Inf). The rate expression itself is
-    /// innocent — propagating NaN through `beta * S * I / N` produces
-    /// NaN downstream, which the legacy NaN-propagation guard at
-    /// `eval_propensities` then surfaced as a generic
-    /// `NumericalCollapse { kind: DivByZero }`. That diagnostic blamed
-    /// the rate expression and the simulation time, hiding the actual
-    /// upstream fault: a NUTS leapfrog step or PMMH random-walk proposal
-    /// produced a non-finite parameter (typically from step-size
-    /// adaptation going pathological, or a transform-vs-bounds violation
-    /// at the edge of f64 range).
+    /// A model parameter reached the rate evaluator already non-finite (NaN
+    /// or ±Inf). The parameters are checked before any rate is evaluated, so
+    /// the error names the parameter: a NaN carried through
+    /// `beta * S * I / N` would otherwise be reported as a
+    /// [`SimError::NumericalCollapse`] that blames the rate expression. The
+    /// fault is upstream, in a NUTS leapfrog step or a PMMH random-walk
+    /// proposal that produced the value.
     ///
-    /// Classified as per-particle recoverable: inference proposal
-    /// mechanisms must reject the offending proposal and continue,
-    /// not tear down the chain. Forward-sim CLI propagates as a
-    /// user-facing error with the parameter name.
+    /// Per-particle recoverable: an inference method rejects the proposal
+    /// and continues. Forward simulation reports it to the user with the
+    /// parameter's name.
     #[error("parameter `{name}` is non-finite (value: {value}) at t = {t}.\n\
              This is upstream of rate evaluation — a NUTS leapfrog step or PMMH proposal\n\
              produced a NaN/Inf parameter, which would then propagate into every rate\n\
@@ -217,7 +195,7 @@ pub enum SimError {
     /// A guarantee the simulator itself makes was broken. The one raised today:
     /// the transition stage left a compartment negative. Chain-binomial bounds
     /// each source's exits by its count (and refuses the transitions it cannot
-    /// bound: several sources, gh#121, or several units of one source), and
+    /// bound: several sources, or several units of one source), and
     /// Gillespie fires only feasible transitions, so no transition consumes
     /// more than its source holds. Reaching this is a camdl bug, never a
     /// property of the model or of a parameter value, so it is structural (the
@@ -226,7 +204,7 @@ pub enum SimError {
              not a problem with the model or its parameters — please report it")]
     SimulatorInvariant { what: String, t: f64 },
 
-    /// gh#1263. A fixed-step RK4 step of the ODE backend drove a compartment
+    /// A fixed-step RK4 step of the ODE backend drove a compartment
     /// below zero by more than float roundoff. Setting it back to zero would
     /// keep the flow already credited to the downstream compartments and so
     /// add people; on the gradient path it would also leave the forward
@@ -252,30 +230,27 @@ pub enum SimError {
     OdeStepNegative { compartment: String, value: f64, t: f64, dt: f64 },
 }
 
-/// gh#audit-C6 / S1. Specific numerical-degeneracy mode that
-/// produced a NumericalCollapse. Lets the caller distinguish
-/// "div by zero" (often a population-zero edge case) from
-/// "Pow NaN" (often a domain bug — negative base to fractional
-/// power) for actionable error messages.
+/// Which operation in a rate expression had no defined value
+/// ([`SimError::NumericalCollapse`]). A division by zero is often an empty
+/// population; a non-finite power is often a negative base raised to a
+/// fractional exponent, which is a mistake in the model.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum CollapseKind {
     DivByZero,
     PowNanInf,
     UnOpNan,
     SqrtNegative,
-    /// `log(x)` for `x ≤ 0` — a domain error (no real result), the log
-    /// analogue of `SqrtNegative`. Routed through the same typed collapse
-    /// so `log` is not silently `−inf` while `sqrt` errors.
+    /// `log(x)` for `x ≤ 0`, which has no real result. An error like
+    /// `SqrtNegative`, so that `log` does not evaluate to `−inf` while
+    /// `sqrt` fails.
     LogNonPositive,
     ModByZero,
 }
 
-/// gh#audit-C5. Cause discriminator for NegativeCount.
-/// `InitialState` depends on θ alone, and the inference layer kills the
-/// offending particle — every particle, since they all start the same — which
-/// rejects θ. `InitialStateDrawn`, `InterventionAddNegative`,
-/// `InterventionTransferNegative` and `InterventionNegative` are modelling or configuration errors and propagate
-/// regardless of caller.
+/// Why a compartment count is below zero ([`SimError::NegativeCount`]).
+/// `InitialState` depends on θ alone, so under inference it rejects that θ.
+/// Every other cause is a modelling or configuration error and stops the
+/// run whoever the caller is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum NegativeCountCause {
     /// A compartment was already negative when a chain-binomial step began, or
@@ -353,33 +328,28 @@ fn negative_count_message(
     }
 }
 
-/// gh#110. Specific degeneracy mode that triggered the bail.
-/// Each variant carries the data needed for downstream diagnostics:
-/// the K-window ESS history for `EssCollapsed`, nothing extra for
-/// the wall-clock and all-dead cases (the elapsed time and obs
-/// window live on the outer `SimError::PFDegenerate`).
+/// Why the particle filter stopped at an observation-window boundary. The
+/// window index is carried by the error the kind is reported in
+/// (`inference::degeneracy::pf_bail_error`).
 #[derive(Debug, Clone, PartialEq)]
 pub enum PFDegenerateKind {
     /// ESS has been at or below the floor for K consecutive obs
     /// windows. `last_ess` carries the K-window history (most
     /// recent last) so the diagnostic message can show the trend.
     EssCollapsed { last_ess: Vec<f64> },
-    /// gh#147 (M3.1). The deterministic cumulative-substep budget would
-    /// be exceeded by propagating the next observation window. Carries
-    /// the projected cumulative substep count and the budget so the
-    /// diagnostic can report both. Maps to `SimError::PFIterationBudget`
-    /// (a resource limit), not a statistical pathology.
+    /// Propagating the next observation window would exceed the cumulative
+    /// particle-substep budget. Reported as [`SimError::PFIterationBudget`],
+    /// a resource limit, and never inside [`SimError::PFDegenerate`].
     IterationBudgetExceeded {
         attempted_substeps: u64,
         budget_substeps: u64,
     },
-    /// Every particle hit a per-particle-recoverable error and is
-    /// marked dead. Resampling on the next step would have zero
-    /// weight everywhere; bail before the divide-by-zero.
+    /// Every particle hit a per-particle-recoverable error and is marked
+    /// dead, so resampling would normalize by a total weight of zero.
     AllParticlesDead,
 }
 
-/// gh#784. Where a PGAS chain's initial reference trajectory `X₀` came from.
+/// Where a PGAS chain's initial reference trajectory `X₀` came from.
 ///
 /// Carried on the chain-start refusal so "we could not build a starting latent
 /// path" is never read as "this `θ₀` is impossible". Produced by
@@ -392,8 +362,8 @@ pub enum InitSource {
     /// draws at `θ₀` can.
     UnconditionalFilter,
     /// The unconditional pass did not yield a usable path, so `X₀` is the
-    /// forward `simulate_reference` draw — the pre-gh#784 behaviour, kept as the
-    /// fallback so no chain is worse off than before.
+    /// forward `simulate_reference` draw, which does not condition on the
+    /// data.
     ForwardDraw(InitFallback),
 }
 
@@ -422,26 +392,25 @@ impl std::fmt::Display for InitSource {
     }
 }
 
-/// gh#784. Why the unconditional initialization pass did not produce `X₀`.
+/// Why the unconditional initialization pass did not produce `X₀`.
 ///
 /// Every variant is a fact about that pass over that swarm. **None of them
-/// asserts `p(y | θ) = 0`** — gh#784's `STRUCTURALLY_INFEASIBLE` status is
-/// reserved for support logic that can prove infeasibility, which this is not.
-/// `PartialEq` is derived and is NOT reflexive over the `f64::NAN` a projection
+/// asserts `p(y | θ) = 0`**: a finite swarm losing support does not prove
+/// that the data are impossible at θ.
+///
+/// The derived `PartialEq` is not reflexive over the `f64::NAN` a projection
 /// or a density component can carry (`NonFiniteDensity`'s terms,
-/// `StreamAttempt::projected_max`). Nothing compares a whole `InitFallback` —
-/// every use is a `matches!` or a destructure — so the derive is kept for
-/// `InitSource`'s sake with the caveat stated here rather than dropped.
+/// `StreamAttempt::projected_max`), so two equal-looking fallbacks holding a
+/// NaN compare unequal.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub enum InitFallback {
     /// At observation index `obs_index` (substep `substep`) every particle
     /// scored `−∞`, so no lineage carries non-zero weight past that point.
     ///
-    /// `attempts` says WHAT the swarm managed there, one record per declared
-    /// stream, keyed by stream name and observation time rather than by the
-    /// union-axis position `obs_index` names. The index is not a stable
-    /// identifier — unbinding a stream renumbers it — so it is kept for the
-    /// runtime's own bookkeeping while `attempts` is what a modeller reads.
+    /// `attempts` says what the swarm managed there, one record per declared
+    /// stream, keyed by stream name and observation time. `obs_index` is a
+    /// position on the union of the streams' observation times, which
+    /// unbinding a stream renumbers, so a modeller reads `attempts`.
     SwarmCollapsed {
         obs_index: usize,
         substep: usize,
@@ -474,11 +443,8 @@ impl InitFallback {
 impl std::fmt::Display for InitFallback {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            // The prose is RENDERED FROM `attempts`, not written beside it, so
-            // the line a modeller reads first and the fields a tool parses
-            // cannot drift. Streams that scored `-inf` are named first because
-            // they are what refused; the rest are listed so "this stream was
-            // not even scheduled here" is visible rather than inferred.
+            // The sentence is rendered from `attempts`, so it cannot disagree
+            // with the fields a tool parses.
             InitFallback::SwarmCollapsed { obs_index, substep, attempts } => {
                 write!(
                     f,
@@ -501,37 +467,23 @@ impl std::fmt::Display for InitFallback {
 }
 
 impl SimError {
-    /// gh#audit-C5 / C6. True when the error represents a
-    /// per-particle numerical degeneracy that the inference layer
-    /// should catch and convert to a −Inf log-likelihood (killing the
-    /// offending particle in resampling) rather than tearing down the
-    /// whole filter run.
+    /// True when the inference layer absorbs this error for one particle:
+    /// the particle's log-likelihood becomes −∞, resampling removes it, and
+    /// the filter call continues.
     ///
-    /// Recoverable: NumericalCollapse (DivByZero, PowNanInf, UnOpNan,
-    /// SqrtNegative, LogNonPositive, ModByZero), NegativeCount with cause
-    /// InitialState (θ-only; not InitialStateDrawn), NonFiniteParameter (gh#81 Phase 2 — a
-    /// NUTS/PMMH proposal produced a NaN/Inf parameter), and TableLookup
-    /// (gh#127 #12 — a state/parameter-dependent table index that went
-    /// out of range at runtime) — these all arise from particles or
-    /// proposals exploring extreme parameter regions and should
-    /// reject-and-continue rather than die.
+    /// The errors admitted are the ones a particle or a proposal reaches in
+    /// an extreme parameter region: a collapsed rate expression, a start
+    /// that is negative as a function of θ alone, a non-finite parameter,
+    /// and a table lookup out of range.
     ///
-    /// On `TableLookup`: a runtime out-of-range lookup is reached only by a
-    /// NON-constant (state/parameter-dependent) index — a constant OOB index is
-    /// rejected statically by `validate` (gh#127). An inference proposal can
-    /// sweep such an index out of range for one particle; per the issue, that
-    /// "one bad particle should not panic the entire process," so it is a
-    /// controlled per-particle failure, not a whole-run bail. The structural
-    /// `TableLookup` (wrong arity) surfaces at `CompiledModel::new`, before any
-    /// particle runs, so it never reaches this discriminator.
+    /// A `TableLookup` raised for a running particle has an index that
+    /// depends on the state or the parameters, which a proposal can move out
+    /// of range for one particle. A constant index out of range and a lookup
+    /// with other than one index are refused by `ir::validate` when the
+    /// model is loaded.
     ///
-    /// Not recoverable: structural errors (UnknownCompartment,
-    /// UnknownParameter, ConfigMismatch, …), AbsorbingState (model-
-    /// level absorbing condition, not particle-specific),
-    /// NegativeCount{InitialStateDrawn} (a random initial law drew a negative
-    /// start — a modelling error, and killing only those particles would
-    /// condition the fit on the draw), and
-    /// NegativeCount{InterventionAddNegative} (config bug).
+    /// Every other error fails the whole call, and [`Self::is_structural`]
+    /// says whether a fit then rejects θ or stops.
     pub fn is_per_particle_recoverable(&self) -> bool {
         matches!(
             self,
@@ -542,39 +494,24 @@ impl SimError {
         )
     }
 
-    /// gh#224. Inference-eval discriminator: does this error mean the
-    /// **model or its configuration cannot run** (→ surface as a hard
-    /// failure), as opposed to a per-θ excursion or a degenerate /
-    /// over-budget particle filter (→ the likelihood evaluator reports
-    /// −∞ and the MH step rejects that θ)?
+    /// True when the model or its configuration cannot run at any θ, so a
+    /// fit must stop. False when the error belongs to one θ or one chain:
+    /// the likelihood evaluator then reports −∞ and the Metropolis–Hastings
+    /// step rejects that θ.
     ///
-    /// The PMMH / PF parameter-eval closures use this to separate a
-    /// legitimate "θ ruled out" (−∞, seen routinely and rejected) from a
-    /// structural failure that must NOT be mistaken for one — otherwise a
-    /// model that cannot run returns a degenerate posterior with a
-    /// successful (exit-0) status. This is a *different* question from
-    /// `is_per_particle_recoverable` (which asks whether the per-particle
-    /// dead-mask can absorb the error inside one filter call): a
-    /// `PFDegenerate` bail is `false` for both — not dead-mask-absorbable,
-    /// but also not structural — because at a *proposed* θ it means "this
-    /// filter run is uninformative," which the MH ratio rejects.
+    /// A structural failure reported as −∞ would let a model that cannot run
+    /// return a degenerate posterior with exit status 0.
     ///
-    /// The match is exhaustive on purpose: a new `SimError` variant must
-    /// be classified here (it will not compile otherwise), so the
-    /// surface-vs-reject decision can never be silently defaulted.
+    /// [`Self::is_per_particle_recoverable`] asks a different question,
+    /// whether one filter call can absorb the error by killing a particle.
+    /// `PFDegenerate` is false for both: the call fails, and at a *proposed*
+    /// θ that means the filter run is uninformative. At a chain's initial θ,
+    /// `PFDegenerate` and `NonFiniteChainStart` become a `BadInit` skip, in
+    /// the CLI's init guard and the PGAS driver respectively.
     ///
-    /// `true` (surface): model/config errors that fire regardless of θ —
-    /// every proposal would hit them, so the fit is meaningless — plus
-    /// `PFIterationBudget`, the *deterministic* compute-budget bail that,
-    /// per its own contract (gh#147 M3.1), trips identically for every
-    /// chain and is meant to be fatal rather than retried.
-    ///
-    /// `false` (reject as −∞): per-particle excursions, θ-dependent
-    /// runtime conditions (`DivisionByZero`, `NegativePropensity`,
-    /// `AbsorbingState`), the whole-call PF bail (`PFDegenerate`), and the
-    /// PGAS chain-start refusal (`NonFiniteChainStart`). Init-eval callers
-    /// treat the last two specially — a `BadInit` skip — via the CLI init
-    /// guard and the PGAS driver respectively.
+    /// The match has no wildcard arm, so a new variant does not compile
+    /// until it is classified here. The reason for each group is beside its
+    /// arms.
     pub fn is_structural(&self) -> bool {
         use NegativeCountCause::*;
         match self {
@@ -616,13 +553,11 @@ impl SimError {
             | SimError::AbsorbingState(_)
             | SimError::NumericalCollapse { .. }
             | SimError::NonFiniteParameter { .. }
-            // A coarse ODE step overshooting below zero depends on θ (gh#1263).
+            // A coarse ODE step overshooting below zero depends on θ.
             | SimError::OdeStepNegative { .. }
             | SimError::PFDegenerate { .. }
-            // A start with zero posterior density is a property of THIS
-            // chain's starting point, not of the model — the fit's other
-            // chains are unaffected, so the driver skips this one rather
-            // than aborting the run.
+            // A start with zero posterior density is a property of one
+            // chain's starting point, so the driver skips that chain.
             | SimError::NonFiniteChainStart { .. } => false,
         }
     }
