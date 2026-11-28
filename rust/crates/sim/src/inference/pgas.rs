@@ -26,7 +26,7 @@ use crate::inference::pmmh::Prior;
 use crate::inference::types::{EstimatedParam, RESAMPLE_RNG_STREAM, init_particle_rngs, restore_z_values};
 
 /// Process-noise variance floor below which an overdispersed transition is
-/// treated as carrying no gamma multiplier. MUST match between the PGAS
+/// treated as carrying no gamma multiplier. Must match between the PGAS
 /// log-density (`density`) and its gradient (`pgas_grad`): a divergence
 /// desyncs the value path's gamma index from the gradient's, corrupting the
 /// trajectory's energy.
@@ -43,9 +43,9 @@ use crate::state::{IntState, RealState};
 
 /// PGAS configuration.
 pub struct PGASConfig {
-    /// gh#747: which binomial sampler the chain-binomial draws use. Selecting
-    /// `Btrs` CHANGES DRAWS, so it arrives from `Algorithm::PGAS.binomial`, a typed
-    /// field that enters the run address -- never an environment variable.
+    /// Which binomial sampler the chain-binomial draws use. Selecting `Btrs`
+    /// changes the draws, so it arrives from `Algorithm::PGAS.binomial`, a typed
+    /// field that enters the run address, and not from an environment variable.
     pub binomial: crate::rng::BinomialAlgorithm,
     pub n_particles: usize,
     pub n_sweeps: usize,
@@ -98,29 +98,29 @@ impl super::traits::InferenceConfig for PGASConfig {
 /// evaluation and trajectory reconstruction.
 #[derive(Clone, Serialize, Deserialize)]
 pub struct SubstepRecord {
-    /// Compartment counts BEFORE this substep — the exact snapshot that
-    /// step_one evaluated propensities from. The density MUST use this
+    /// Compartment counts before this substep — the exact snapshot that
+    /// step_one evaluated propensities from. The density must use this
     /// (not the previous substep's post-clamp counts) to avoid the
     /// clamping mismatch where n_exit > n_src_clamped.
     pub counts_before: Vec<i64>,
-    /// Compartment counts AFTER this substep (post-clamp, post-intervention).
-    /// Used as input to the NEXT substep's step_one.
+    /// Compartment counts after this substep (post-clamp, post-intervention).
+    /// Used as input to the next substep's step_one.
     pub counts_after: Vec<i64>,
-    /// Per-transition flow counts FOR THIS SUBSTEP ONLY.
+    /// Per-transition flow counts for this substep only.
     pub flows: Vec<u64>,
     /// Gamma multipliers used at this substep (one per overdispersed
     /// source group, in source_groups order). Empty if no overdispersion.
     pub gammas: Vec<f64>,
     /// Realized start-time of this substep — the time `step_one` froze
-    /// propensities at. The single source of truth for the density's time
-    /// argument; consumers read this instead of recomputing `t_start + s*dt`.
-    /// Under `snap` alignment it equals `t_start + s*dt`; under `exact`
-    /// (Stage 3) it is the window-tiled realized time.
+    /// propensities at. Every density consumer reads its time argument from
+    /// here instead of recomputing `t_start + s*dt`. Under `snap` alignment it
+    /// equals `t_start + s*dt`; under `exact` it is the window-tiled realized
+    /// time.
     pub t0: f64,
     /// Realized duration of this substep — the magnitude that enters every
     /// density/gradient term (`p = 1 - exp(-rate*dt_substep)`,
     /// `shape = dt_substep/σ²`, …). Under `snap` it equals the run `dt`;
-    /// under `exact` (Stage 3) it is the (possibly shortened) tiled step.
+    /// under `exact` it is the (possibly shortened) tiled step.
     pub dt_substep: f64,
 }
 
@@ -135,20 +135,20 @@ pub struct PGASTrajectory {
 
 impl PGASTrajectory {
     /// A directionally-coherent per-substep state path: the compartment counts
-    /// at the END of each substep, reconstructed so the path is a single
-    /// continuous lineage (gh#264).
+    /// at the end of each substep, reconstructed so the path is a single
+    /// continuous lineage.
     ///
     /// **What this defends against.** A `SubstepRecord` sequence in which
     /// `counts_after[s] != counts_before[s+1]` — the raw `counts_after` sequence
     /// jumps (apparent backflow — e.g. `S` *increasing* in an SEIRD), and the
-    /// jump compounds as a fixed offset over the suffix. The CSMC-AS traceback
-    /// used to produce exactly that at an ancestor-sampling join, because the
-    /// reference slot recorded its OWN pre-state rather than the pre-state of
-    /// the ancestor it had been assigned. That is fixed at source (gh#607): the
-    /// reference slot is re-anchored on its sampled ancestor, so `csmc_as`
-    /// returns a continuous path and this method is an identity on it (pinned by
-    /// `tests/csmc_splice_continuity.rs`). It stays as the guard on a corrupt
-    /// record from any other producer, and for its negative-count check.
+    /// jump compounds as a fixed offset over the suffix. A CSMC-AS traceback
+    /// produces that at an ancestor-sampling join if the reference slot records
+    /// its own pre-state rather than the pre-state of the ancestor it has been
+    /// assigned. `csmc_as` re-anchors the reference slot on its sampled
+    /// ancestor, so it returns a continuous path and this method is an identity
+    /// on it (pinned by `tests/csmc_splice_continuity.rs`). The method guards
+    /// against a corrupt record from any other producer, and carries the
+    /// negative-count check.
     ///
     /// **Why the net delta is the fix.** The per-substep net delta
     /// `counts_after[s] - counts_before[s]` is exactly the realized state change
@@ -177,8 +177,8 @@ impl PGASTrajectory {
             }
             for i in 0..n_comp {
                 state[i] += rec.counts_after[i] - rec.counts_before[i];
-                // Directionality guard (gh#264): a coherent compartment count can
-                // never go negative. If chaining the realized deltas produces one,
+                // Directionality guard: a coherent compartment count cannot go
+                // negative. If chaining the realized deltas produces one,
                 // the record is corrupt — surface it (the writer logs + skips the
                 // file) rather than emitting a physically-impossible trajectory.
                 if state[i] < 0 {
@@ -203,7 +203,7 @@ impl PGASTrajectory {
     /// path from [`coherent_counts_after`](Self::coherent_counts_after) (the
     /// net-delta-chained counts, not the raw per-substep `counts_after` — see
     /// that method for why the CSMC-AS join can leave the raw sequence
-    /// incoherent, gh#264). The density internals (`counts_before`, `gammas`,
+    /// incoherent). The density internals (`counts_before`, `gammas`,
     /// `dt_substep` as a stored field) are dropped: an output trajectory carries
     /// state + flows, not the likelihood machinery.
     ///
@@ -213,7 +213,7 @@ impl PGASTrajectory {
     /// realized END time `t0 + dt_substep` — read from the record, never
     /// recomputed as `t_start + s·dt`, so an off-grid / exact tiling can't
     /// misstamp. Emitting the `t_start` row is what makes the aggregate
-    /// `Σ flow_infection == S₀ − S_final` hold in a seeded stratum (gh#270): the
+    /// `Σ flow_infection == S₀ − S_final` hold in a seeded stratum: the
     /// first substep's flow gets its S decrement recorded against the true `S₀`,
     /// not a post-first-substep value.
     ///
@@ -224,9 +224,9 @@ impl PGASTrajectory {
     /// `(name, flow_indices)` pairs from
     /// [`MultiStreamObsModel::incidence_streams`]), the column value at substep
     /// `s` is `Σ_{i ∈ flow_indices} flows[s][i]` — the model's declared
-    /// `FlowSum` projection applied to that substep's flows. This is the gh#48
-    /// safe path: it never finite-differences compartment counts (`−ΔS`,
-    /// `diff(flow)`), which is unsafe under event/balance interactions (#264).
+    /// `FlowSum` projection applied to that substep's flows. It never
+    /// finite-differences compartment counts (`−ΔS`, `diff(flow)`), which is
+    /// unsafe under event/balance interactions.
     /// `incidence` is empty (and the writer emits no `inc_*` columns) when the
     /// model has no incidence streams.
     pub fn to_trajectory(
@@ -239,8 +239,8 @@ impl PGASTrajectory {
         let mut traj = Trajectory::new();
         let mut incidence: Vec<Vec<f64>> = Vec::with_capacity(self.substeps.len() + 1);
 
-        // gh#270: emit the initial-condition row at `t_start` FIRST, so the saved
-        // path carries its own starting point. Without it the first written row is
+        // Emit the initial-condition row at `t_start` first, so the saved path
+        // carries its own starting point. Without it the first written row is
         // the END of substep 0, so that substep's infection flow has no S decrement
         // recorded before it — and the aggregate `Σ flow_infection == S₀ − S_final`
         // then fails by *exactly* `flow_infection[0]` in any stratum seeded with
@@ -294,7 +294,7 @@ impl PGASTrajectory {
 /// renewal into.
 ///
 /// Ten, so that the one number worth quoting on its own — renewal over the
-/// early window, where path degeneracy bites first — IS bin 0. It needs no
+/// early window, where path degeneracy bites first — is bin 0. It needs no
 /// separate accumulator and therefore cannot disagree with the profile.
 ///
 /// Fixed, not proportional to the series length, so the profile is comparable
@@ -385,7 +385,7 @@ impl PositionBins {
 /// What the sweep's **filter** weight vector did at the observation substeps:
 /// the record that separates a sweep which searched from one that could not.
 ///
-/// # The condition (gh#783)
+/// # The condition
 ///
 /// At an observation substep every particle is scored by the observation model,
 /// the reference slot included. When every one of those scores is `-inf` the
@@ -413,13 +413,11 @@ impl PositionBins {
 ///   of that kernel: it is the output whenever no free particle beats the
 ///   conditional path. The returned value is not wrong. Its silence is.
 ///
-/// Refusing here would also be a strict regression on runs that work today. A
-/// collapsed sweep is recoverable, and three of this repository's own fixtures
-/// (`fit_predict_e2e`, `contrasts_e2e`, `pgas_resume`) start a chain at `-inf`
-/// and are finite by the first recorded sweep — the measurement written up at
-/// `start_at_zero_density`. So the sweep completes, `csmc_as` warns, and the
-/// counts travel to the caller, which is the layer that can decide what a run
-/// does about them.
+/// Refusing here would also refuse runs that recover. A collapsed sweep is
+/// recoverable: the next `X|θ,y` move can replace a reference that explains
+/// no observation, which is why `run_pgas` gives a chain that starts at `-inf`
+/// one sweep (`start_at_zero_density`). So the sweep completes and the counts travel to
+/// the caller, which is the layer that can decide what a run does about them.
 ///
 /// # What a non-zero count does and does not say
 ///
@@ -452,7 +450,7 @@ pub struct WeightCollapse {
     /// (`min_alive == 1`) is indistinguishable from a healthy one on every
     /// other field, and that near miss is what the boolean discards.
     pub min_alive: usize,
-    /// gh#685. The filter's effective sample size at every observation of this
+    /// The filter's effective sample size at every observation of this
     /// sweep — `(Σw)²/Σw²` over the normalised weights, as
     /// [`ess_from_log_weights`] computes it — indexed like the observation
     /// slice `csmc_as` was given, so `ess_by_obs[i]` is the ESS of the weight
@@ -802,7 +800,7 @@ pub struct CSMCDiagnostics {
     /// open. Both recommend instead plotting the update rate of the state xₜ
     /// against t — LJS Figure 1 (PG vs PGAS, N ∈ {5, 20, 100, 1000}, T = 400).
     ///
-    /// Averaged over sweeps, this vector IS that plot. The shape is what the
+    /// Averaged over sweeps, this vector is that plot. The shape is what the
     /// aggregate throws away: under path degeneracy the update rate is ≈0 early
     /// and rises to 1 near the end of the series, because every lineage has
     /// coalesced onto the reference by the time the traceback reaches the early
@@ -816,18 +814,19 @@ pub struct CSMCDiagnostics {
     /// Substeps where a resampling actually drew a new ancestry — i.e. where
     /// the incoming weights were not all equal. Between observations they are,
     /// so this counts the observation boundaries the sweep consumed, which is
-    /// NOT the number of observations: the weights an observation produces are
-    /// consumed by the FOLLOWING substep, so a terminal observation sets
-    /// weights that only ever feed the final trajectory draw (gh#718).
+    /// not the number of observations: the weights an observation produces are
+    /// consumed by the following substep, so a terminal observation sets
+    /// weights that only ever feed the final trajectory draw.
     pub n_resampled: usize,
     /// Substeps where ancestor sampling was skipped because no resampling drew
-    /// an ancestry there. The mixing cost of the gh#718 defect-2 fix: this plus
-    /// `n_resampled` is the total substep count, and only the latter offers the
-    /// reference a chance to renew.
+    /// an ancestry there (the move is valid only where one was drawn; see the
+    /// `did_resample` gate in `csmc_as`). This is the mixing cost of that rule:
+    /// this plus `n_resampled` is the total substep count, and only the latter
+    /// offers the reference a chance to renew.
     pub n_as_skipped_no_resample: usize,
     /// Total substeps.
     pub n_substeps: usize,
-    /// Substeps where the Eq.-(17) proposal named an ancestor OTHER than the
+    /// Substeps where the Eq.-(17) proposal named an ancestor other than the
     /// reference's current one, so the LJS Eq.-(21) Metropolis step actually
     /// ran. The denominator of the ancestor-sampling acceptance rate.
     ///
@@ -839,7 +838,7 @@ pub struct CSMCDiagnostics {
     /// Of `n_as_proposed`, how many the Metropolis step accepted. Numerator of
     /// the ancestor-sampling acceptance rate.
     pub n_as_accepted: usize,
-    /// gh#864. [`Self::as_accept_rate`] resolved by position in the
+    /// [`Self::as_accept_rate`] resolved by position in the
     /// trajectory: bin `b` is the fraction of the Eq.-(21) Metropolis steps
     /// that ran in the `b`-th tenth of the substep series and accepted. `NaN`
     /// for a bin where the step never ran — no proposal there is no data, not
@@ -864,7 +863,7 @@ pub struct CSMCDiagnostics {
     /// cannot separate those, and they have different remedies
     /// (`docs/diagnosing-fits.md`).
     pub as_accept_by_bin: [f64; RENEWAL_BINS],
-    /// gh#864. Median of `log α = log s_prop − log s_ref` over this sweep's
+    /// Median of `log α = log s_prop − log s_ref` over this sweep's
     /// ancestor-sampling proposals — the Eq.-(21) acceptance ratio itself,
     /// rather than the accept/reject outcome it produced. `NaN` when the sweep
     /// made no proposal with a finite ratio.
@@ -887,7 +886,7 @@ pub struct CSMCDiagnostics {
     /// [`AcceptRatioTally`] for the two branches that have no ratio to record,
     /// and [`Self::n_as_logalpha`] for the sample size.
     pub as_logalpha_median: f64,
-    /// gh#864. Fraction of the same proposals with `log α` above
+    /// Fraction of the same proposals with `log α` above
     /// [`LOG_ALPHA_NEAR`] — how much of the distribution sits close enough to
     /// parity that the Metropolis coin accepts it better than a third of the
     /// time. `NaN` when the sweep made no proposal with a finite ratio.
@@ -897,7 +896,7 @@ pub struct CSMCDiagnostics {
     /// is finding winners and failing to prefer them, which the median alone
     /// reads as uniformly hopeless.
     pub as_logalpha_near: f64,
-    /// gh#864. Proposals this sweep whose acceptance ratio was a finite number —
+    /// Proposals this sweep whose acceptance ratio was a finite number —
     /// the denominator of [`Self::as_logalpha_median`] and
     /// [`Self::as_logalpha_near`], and never larger than [`Self::n_as_proposed`].
     ///
@@ -906,26 +905,27 @@ pub struct CSMCDiagnostics {
     /// fraction of 0.6 cannot be told from one measured over 5% of the sweep's
     /// proposals.
     pub n_as_logalpha: usize,
-    /// Of `n_as_proposed`, how many were rejected because the EXACT suffix
+    /// Of `n_as_proposed`, how many were rejected because the exact suffix
     /// ratio was zero-density — a candidate the cheap screened weight admitted
     /// but the full ratio refused.
     ///
     /// Separated from the coin-flip rejections because the two say different
     /// things: an inadmissible rejection is the target's support asserting
-    /// itself (correct, and the whole point of gh#607), whereas a large
+    /// itself (a correct rejection), whereas a large
     /// coin-flip rejection rate at finite ratios means the proposal is simply
     /// badly matched to the target and mixing is paying for it.
     pub n_as_refused_inadmissible: usize,
-    /// gh#783. Whether the sweep's observation weights ever collapsed to
+    /// Whether the sweep's observation weights ever collapsed to
     /// nothing, and how close they came. [`WeightCollapse`] carries the
     /// condition, the argument for reporting it rather than refusing the
     /// sweep, and what a non-zero count does not claim.
     pub weight_collapse: WeightCollapse,
     /// Mean, over this sweep's ancestor-sampling steps, of the fraction of the
-    /// ensemble with a FINITE Eq.-(17) ancestor weight before the
+    /// ensemble with a finite Eq.-(17) ancestor weight before the
     /// [`SpliceGuard`] mask — particles that are both alive at the preceding
     /// observation and able to host the reference's recorded flows and noise
-    /// (the gh#607 −inf rules). `NaN` when no AS step ran.
+    /// (the −inf cases of [`log_transition_density_substep`]). `NaN` when no AS
+    /// step ran.
     ///
     /// This is the "starvation" instrument for the ancestor move: the
     /// categorical can only ever choose among these particles, so a fraction
@@ -941,7 +941,7 @@ pub struct CSMCDiagnostics {
     /// two is what the guard's backward-feasibility screen removes on top of
     /// the density's own support.
     pub as_admissible_frac: f64,
-    /// gh#864. Mean, over this sweep's ancestor-sampling steps, of the
+    /// Mean, over this sweep's ancestor-sampling steps, of the
     /// effective sample size `(Σw)²/Σw²` of the Eq.-(17) ancestor weights
     /// *before* the [`SpliceGuard`] mask. `NaN` when no step this sweep had a
     /// selectable weight to measure (`ancestor_sampling = false`, or no
@@ -962,7 +962,7 @@ pub struct CSMCDiagnostics {
     /// draws it nearly every time and cannot renew the reference's prefix
     /// however many candidates are nominally admissible.
     pub as_ess_pre: f64,
-    /// gh#864. As [`Self::as_ess_pre`], after the [`SpliceGuard`] mask — the
+    /// As [`Self::as_ess_pre`], after the [`SpliceGuard`] mask — the
     /// effective number of ancestors the categorical actually draws from. Also
     /// a particle count, read against `as_admissible_frac × n_particles`.
     ///
@@ -974,10 +974,11 @@ pub struct CSMCDiagnostics {
     /// 1.23; masking the 0.90 reads 5 admissible at ESS 3.85 — the count fell
     /// and the ESS rose four-fold. A post-mask number on its own cannot
     /// separate "the density concentrates the draw" (the proposal needs
-    /// improving) from "the guard concentrates it" (the gh#607 screen is the
-    /// bottleneck), and those have different remedies.
+    /// improving) from "the guard concentrates it" (the guard's
+    /// backward-feasibility screen is the bottleneck), and those have different
+    /// remedies.
     pub as_ess_post: f64,
-    /// Ancestor-sampling steps where at most ONE ancestor weight survived the
+    /// Ancestor-sampling steps where at most one ancestor weight survived the
     /// mask — the reference itself, or nothing — so no alternative ancestor
     /// existed and the move could not have fired regardless of the ratio.
     /// Denominator: `n_resampled`.
@@ -1020,24 +1021,21 @@ pub struct LogLikComponents {
     ///
     /// The two are the same numbers added in a different order — `observation`
     /// sums time-major, this sums stream-major — so they agree only to
-    /// floating-point reassociation, not bitwise. `observation` remains the
-    /// authority and is accumulated exactly as it was before this
-    /// decomposition existed (gh#742).
+    /// floating-point reassociation, not bitwise. `observation` is the value
+    /// that enters `total`.
     ///
     /// Reported per stream in the sweep trace (`obs_ll_<stream>`) because the
-    /// collapsed scalar cannot answer WHICH stream a fit is straining against —
-    /// a four-stream national fit had to be re-run under a pinned seed to find
-    /// out.
+    /// collapsed scalar cannot answer which stream a fit is straining against.
     pub observation_per_stream: Vec<f64>,
     /// `log p(x₀ | θ)` — the density of the trajectory's own initial state
-    /// under the laws the model DECLARES (`init { I ~ poisson(rate = I0) }`).
+    /// under the laws the model declares (`init { I ~ poisson(rate = I0) }`).
     /// Zero for a model whose `init {}` is entirely deterministic, and zero
     /// there because there is no law, not because the term was dropped.
     ///
     /// Reported on its own in the sweep trace (`initial_state_ll`), not left to
     /// be recovered by subtracting `transition_ll` and `obs_ll` from the total:
-    /// a constant component of the target that is only visible by subtraction
-    /// is what made gh#719 need trace forensics to find.
+    /// a component of the target that is visible only by subtraction is one a
+    /// reader of the trace does not see.
     pub initial_state: f64,
 }
 
@@ -1049,7 +1047,6 @@ pub struct PGASSweep {
     /// the smoothed `trajectories.tsv` (which keys on the same sweep number) —
     /// the `(θ, X)` pairing. Recorded, not re-derived from burn-in/thin, so the
     /// key can't drift from the retention rule.
-    /// (gh#322: foundation for the keyed-joint (θ, X) output; wired by the join.)
     pub sweep: usize,
     pub params: Vec<f64>,
     pub log_complete_data_ll: f64,
@@ -1062,7 +1059,7 @@ pub struct PGASSweep {
     pub obs_ll: f64,
     /// [`Self::obs_ll`] resolved by declared stream, in the observation model's
     /// stream order — one entry per stream, each the sum over that stream's own
-    /// observation times and strata (gh#742). Written to the sweep trace as
+    /// observation times and strata. Written to the sweep trace as
     /// `obs_ll_<stream>`.
     ///
     /// Populated on every sweep: the sweep evaluates the whole likelihood, so a
@@ -1076,17 +1073,17 @@ pub struct PGASSweep {
     ///
     /// Recorded as its own field for the same reason it gets its own trace
     /// column: a term recoverable only by subtracting the other two from the
-    /// total is one nobody looks at until a fit is already wrong (gh#719).
+    /// total is one nobody looks at until a fit is already wrong.
     pub initial_state_ll: f64,
-    /// Per-sweep NUTS diagnostics for the cold chain's `θ|X` update (gh#294).
+    /// Per-sweep NUTS diagnostics for the cold chain's `θ|X` update.
     /// Zero on the non-gradient (random-walk MH) proposal path, which takes no
     /// NUTS step.
     pub nuts: NutsSweepDiag,
 }
 
 /// Cold-chain NUTS telemetry recorded once per Gibbs sweep — the standard HMC
-/// diagnostic set, surfaced so PGAS geometry/leapfrog cost is observable
-/// (gh#294). All from the chain's single `nuts_step` per sweep.
+/// diagnostic set, surfaced so PGAS geometry/leapfrog cost is observable.
+/// All from the chain's single `nuts_step` per sweep.
 #[derive(Clone, Copy, Default, Serialize, Deserialize)]
 pub struct NutsSweepDiag {
     /// Doublings of the NUTS tree this sweep.
@@ -1110,25 +1107,24 @@ pub struct PGASResult {
     pub acceptance_rates: Vec<f64>,
     /// Resume state for chain continuation. Populated at end of every run.
     pub resume_state: ChainResumeState,
-    /// gh#audit-C7. NUTS divergent transitions across the full run
-    /// (burn-in + sampling). Stan-style diagnostic: any post-burn-in
-    /// divergence is a correctness signal worth gating on. On a resumed
-    /// chain this and the three counts below cover the whole chain, the
-    /// base's sweeps included ([`NutsCounts`] rides in the resume state).
+    /// NUTS divergent transitions across the full run (burn-in + sampling).
+    /// Stan-style diagnostic: any post-burn-in divergence is a correctness
+    /// signal worth gating on. On a resumed chain this and the three counts
+    /// below cover the whole chain, the base's sweeps included
+    /// ([`NutsCounts`] rides in the resume state).
     pub n_divergent_total: usize,
-    /// gh#audit-C7. NUTS divergent transitions accumulated only over
-    /// post-burn-in sweeps. The Stan-canonical surface — burn-in
-    /// divergences are expected during step-size adaptation.
+    /// NUTS divergent transitions accumulated only over post-burn-in sweeps,
+    /// the count Stan reports — burn-in divergences are expected during
+    /// step-size adaptation.
     pub n_divergent_post_burn: usize,
-    /// gh#audit-C7. Sweeps that hit max_treedepth across the full run.
+    /// Sweeps that hit max_treedepth across the full run.
     pub n_max_treedepth_total: usize,
-    /// gh#audit-C7. Sweeps that hit max_treedepth post-burn-in.
+    /// Sweeps that hit max_treedepth post-burn-in.
     pub n_max_treedepth_post_burn: usize,
-    /// gh#784. Where this chain's initial reference trajectory `X₀` came from,
-    /// on a fresh start; `None` when the chain resumed (the restored trajectory
-    /// was produced by an earlier call). `ForwardDraw(..)` means the
-    /// unconditional SMC pass could not produce a valid path — the count that
-    /// decides whether gh#784's step 3b is needed.
+    /// Where this chain's initial reference trajectory `X₀` came from, on a
+    /// fresh start; `None` when the chain resumed (the restored trajectory was
+    /// produced by an earlier call). `ForwardDraw(..)` means the unconditional
+    /// SMC pass could not produce a valid path.
     pub init_source: Option<InitSource>,
 }
 
@@ -1163,7 +1159,7 @@ pub struct ChainResumeState {
     /// Estimated parameter names in the same order as `transformed`.
     /// Used to match z-values to the correct parameters on resume,
     /// since HashMap iteration order is non-deterministic.
-    /// Empty for legacy states (before this field was added).
+    /// When it is empty, `restore_z_values` recomputes every z from `params`.
     pub param_names: Vec<String>,
 }
 
@@ -1179,7 +1175,7 @@ pub struct NutsCounts {
 
 /// Where each observation is scored on the PGAS substep grid: the substep whose
 /// end coincides with its time, or — for an observation at `t_start` — the
-/// origin, after the origin batch and before substep 0 (D1), as the bootstrap
+/// origin, after the origin batch and before substep 0, as the bootstrap
 /// filter scores it.
 ///
 /// Built once from observation times and dt, then passed to
@@ -1233,7 +1229,7 @@ impl ObsAtSubstep {
 
 /// Build the substep→observation index mapping (Snap policy).
 ///
-/// Rejects sub-`dt` observation collisions (M2). Two distinct, strictly-
+/// Rejects sub-`dt` observation collisions. Two distinct, strictly-
 /// increasing observation times closer together than `dt` round to the same
 /// substep index (`interval_steps` is round-to-nearest), so they would collide
 /// on the same `ObsAtSubstep` key — and the last-wins `map.insert` would
@@ -1248,13 +1244,13 @@ pub fn build_obs_at_substep(
 ) -> Result<ObsAtSubstep, crate::error::SimError> {
     let mut map = ObsAtSubstep::new();
     // Track which observation last claimed each substep so a collision can
-    // name BOTH offending times in the diagnostic.
+    // name both offending times in the diagnostic.
     let mut claimant: std::collections::HashMap<usize, f64> =
         std::collections::HashMap::new();
     for (obs_idx, obs) in observations.iter().enumerate() {
         let s = crate::time::interval_steps(t_start, obs.time, dt);
         if s == 0 {
-            // Scored at the origin, after the effects at t_start (D1).
+            // Scored at the origin, after the effects at t_start.
             if let Some(prev) = map.at_origin() {
                 return Err(crate::error::SimError::Validation(format!(
                     "observation times {} and {} are closer than dt = {} to t_start = {}; \
@@ -1302,23 +1298,20 @@ pub struct SubstepGrid {
 }
 
 /// Build the substep grid over `[t_start, last_obs]` under the alignment policy.
-/// The Exact arm materializes the shared [`Schedule::substeps`] walk — the SAME
-/// drift-free inner walk the bootstrap PF / IF2 iterate (gh#233: one walk, two
-/// consumers) — instead of hand-rolling a second tiling. The
-/// `Schedule` is the single source of truth for where boundaries fall; the
-/// negligible-step floor is the shared `schedule::MIN_STEP_EPS` (was PGAS's own
-/// `GRID_STEP_EPS = 1e-12`, unified down).
+/// The Exact arm materializes the [`Schedule::substeps`] walk, the drift-free
+/// inner walk the bootstrap PF and IF2 iterate, so PGAS places substep
+/// boundaries where `Schedule` does; the negligible-step floor is
+/// `schedule::MIN_STEP_EPS`.
 ///
 /// * `Snap`: the uniform grid (`t_start + s·dt`, full `dt`) with the obs map from
-///   [`build_obs_at_substep`] (obs rounded onto the grid) — the historical PGAS
-///   behavior, byte-identical.
+///   [`build_obs_at_substep`] (obs rounded onto the grid).
 /// * `Exact`: loop obs windows over `Schedule::substeps`. Each window yields
 ///   drift-free `t0 = substep_time(window_start, s)` substeps clipped to its obs;
-///   the obs is scored on the window's final clipped substep. At dt=1.0 (and any window that is an integer
-///   multiple of `dt`) this is bit-identical to `Snap`; at non-power-of-2 `dt` the
-///   final step of an on-grid window differs from `Snap` by ≤1 ULP — the
-///   sanctioned EXACT-stepper drift, bounded to one window (substep-time
-///   proposal), in exchange for landing *exactly* on every observation.
+///   the obs is scored on the window's final clipped substep. At dt=1.0 (and any
+///   window that is an integer multiple of `dt`) this is bit-identical to `Snap`;
+///   at non-power-of-2 `dt` the final step of an on-grid window differs from
+///   `Snap` by ≤1 ULP, a drift bounded to one window, in exchange for landing
+///   *exactly* on every observation.
 pub fn build_substep_grid(
     t_start: f64,
     dt: f64,
@@ -1340,11 +1333,8 @@ pub fn build_substep_grid(
             // effect-bearing model on a grid this walk has re-tiled.
             let schedule = Schedule::new(dt, last_obs, StepPolicy::Exact, Vec::new(), Vec::new())
                 .with_obs(obs_times);
-            // PGAS materializes the SAME inner walk the bootstrap PF / IF2
-            // iterate (`Schedule::substeps`), instead of hand-rolling a second
-            // copy (gh#233 — one walk, two consumers). We loop obs windows
-            // and collect each window's drift-free substeps into the flat grid; the
-            // obs lands on the window's last substep.
+            // Loop obs windows and collect each window's drift-free substeps
+            // into the flat grid; the obs lands on the window's last substep.
             let mut steps: Vec<(f64, f64)> = Vec::new();
             let mut obs_at_substep = ObsAtSubstep::new();
             let mut cur = Cursor::default();
@@ -1361,9 +1351,7 @@ pub fn build_substep_grid(
                 match last_idx {
                     // The obs is scored on the window's last (boundary-clipped)
                     // substep. Coincident obs are rejected upstream, so the key is
-                    // fresh; a coincident effect+obs lands on the same substep
-                    // (`fired` already recorded it there) — matching the old
-                    // single-loop walk.
+                    // fresh.
                     Some(li) => {
                         let prev = obs_at_substep.insert(li, cur.obs_idx);
                         debug_assert!(
@@ -1374,7 +1362,7 @@ pub fn build_substep_grid(
                     // A window that yields no substep is an observation at the
                     // window's start. Strictly increasing observation times
                     // (validated upstream) leave only obs(0) == t_start: scored
-                    // at the origin, after the effects at t_start (D1), and the
+                    // at the origin, after the effects at t_start, and the
                     // walk goes on to the next observation.
                     None if idx == 0 && obs_at_substep.at_origin().is_none() => {
                         obs_at_substep.set_at_origin(cur.obs_idx);
@@ -1388,7 +1376,7 @@ pub fn build_substep_grid(
                         )));
                     }
                 }
-                window_start = obs_t; // re-anchor at the EXACT obs time
+                window_start = obs_t; // re-anchor at the exact obs time
                 cur.pass_obs();
             }
             Ok(SubstepGrid { steps, obs_at_substep })
@@ -1428,18 +1416,16 @@ fn compute_source_group_probs(
         let rate = propensities[tr_idx];
         if rate <= RATE_EPSILON {
             if flows[tr_idx] > 0 && rate <= 0.0 {
-                // gh#80: this branch fires *correctly* during CSMC ancestor
-                // sampling whenever a free particle's pre-step state has
-                // n_src=0 (or otherwise zero rate) for a transition that
-                // fired in the reference's flow record. The conditional
-                // density IS mathematically zero and the particle is
-                // legitimately excluded from the ancestor categorical.
-                // log::warn! was misleading here — the previous text
-                // suggested adding an `iota` term, which is correct only
-                // when the *trajectory's own* (counts_before, flows) pair
-                // disagrees, not for ancestor-sampling state/flow pairings
-                // across particles. Demoted to debug! to keep production
-                // logs clean; the math is unchanged.
+                // This branch is reached during CSMC ancestor sampling
+                // whenever a free particle's pre-step state has n_src=0 (or
+                // otherwise zero rate) for a transition that fired in the
+                // reference's flow record. The conditional density is zero
+                // and the particle is excluded from the ancestor categorical,
+                // which is an expected outcome, so it logs at debug level. An
+                // `iota` term in the rate would be the remedy only when the
+                // *trajectory's own* (counts_before, flows) pair disagrees,
+                // not for ancestor-sampling state/flow pairings across
+                // particles.
                 log::debug!(
                     "log_transition_density_substep: transition {} has rate=0 \
                      against this counts_before but flow={} in the scored record \
@@ -1493,9 +1479,8 @@ fn exit_and_split_log_density(
     flows: &[u64],
     src_local: usize,
 ) -> f64 {
-    // gh#audit-H3: stable (p, q) primitive with the clamped variant
-    // (PGAS hot path needs strict-interior p for the binomial density
-    // / NUTS gradient).
+    // Stable (p, q) primitive, clamped variant: the binomial density and the
+    // NUTS gradient need p strictly inside (0, 1).
     let (p_total, _q) = super::numerics::prob_q_from_rate_dt_clamped(total_rate, dt, BINOM_PROB_EPS);
     let binom_total = binom_logpmf(n_exit, n_src as u64, p_total);
 
@@ -1526,12 +1511,12 @@ fn exit_and_split_log_density(
     log_p
 }
 
-/// Log transition density for ONE substep, mirroring step_one's
+/// Log transition density for one substep, mirroring step_one's
 /// Euler-multinomial decomposition exactly.
 ///
 /// Evaluates log p(flows | counts_before, params, gammas, t, dt).
 ///
-/// CRITICAL: This must use the SAME rate computation, source grouping,
+/// This must use the same rate computation, source grouping,
 /// and split ordering as step_one. If this function computes p_split
 /// differently from how step_one drew the split, ancestor weights will
 /// be wrong and the sampler will degenerate silently.
@@ -1543,9 +1528,9 @@ pub fn log_transition_density_substep(
     params: &[f64],
     t: f64,
     dt: f64,
-    // gh#272 LICM: per-eval prologue staged at the PGAS sweep boundary (θ fixed
-    // across the conditional filter), threaded in. `None` ⇒ on-demand. MUST match
-    // the `params` it was staged from, mirroring step_one's identical use.
+    // Per-evaluation prologue staged at the PGAS sweep boundary (θ fixed across
+    // the conditional filter). `None` ⇒ on-demand. Must have been staged from
+    // these `params`, as in step_one.
     per_eval: Option<&[f64]>,
 ) -> Result<f64, SimError> {
     let n_int = model.int_local_to_global.len();
@@ -1593,16 +1578,17 @@ pub fn log_transition_density_substep(
             continue;
         }
 
-        // gh#122: a sole-exit deterministic source member is a POINT MASS.
+        // A sole-exit deterministic source member is a point mass.
         // `step_one` records `count = clamp(round(rate*dt), 0, n_src)`, so its
         // density is 0 (log 1) iff the recorded flow matches, else -inf. Mark it
-        // handled here (so it is NOT re-scored by the ungrouped Poisson loop
+        // handled here (so it is not re-scored by the ungrouped Poisson loop
         // below, which lacks the n_src cap) and validate the exact count.
-        // `compute_source_group_probs` still skips deterministic members (they
-        // never enter the competing-risk split); because a source that mixes a
-        // deterministic exit with another exit is rejected upstream, a
+        // `compute_source_group_probs` skips deterministic members (they never
+        // enter the competing-risk split); because a source that mixes a
+        // deterministic exit with another exit is rejected upstream
+        // (`CompiledModel::validate_deterministic_source_exits`), a
         // deterministic member here is always the group's only exit. No-op for
-        // deterministic-free groups (byte-identical density).
+        // deterministic-free groups.
         for &tr_idx in group {
             if is_determ[tr_idx] {
                 let expected = ((propensities[tr_idx] * dt).round() as i64).clamp(0, n_src) as u64;
@@ -1635,10 +1621,10 @@ pub fn log_transition_density_substep(
         for &tr_idx in group { handled[tr_idx] = true; }
     }
 
-    // gh#607: the recorded gamma multipliers are bound POSITIONALLY, in
-    // `step_one`'s push order, and the walk above skips a whole source group
-    // when `counts_before` has emptied it and skips a member whose rate has
-    // fallen to zero — WITHOUT advancing `gamma_idx`. Evaluating this record
+    // The recorded gamma multipliers are bound positionally, in `step_one`'s
+    // push order, and the walk above skips a whole source group when
+    // `counts_before` has emptied it and skips a member whose rate has fallen
+    // to zero, without advancing `gamma_idx`. Evaluating this record
     // against a state that skips differently (an ancestor-sampling candidate,
     // or the constant offset of a splice) silently pairs every later
     // overdispersed group with the wrong multiplier, because the read above
@@ -1675,7 +1661,7 @@ pub fn log_transition_density_substep(
     Ok(log_p)
 }
 
-/// Log-density of the gamma multipliers recorded at ONE substep, plus how many
+/// Log-density of the gamma multipliers recorded at one substep, plus how many
 /// of them this state consumes.
 ///
 /// `log Gamma(g; dt/σ², σ²/dt)` for each recorded multiplier. Mean
@@ -1687,24 +1673,24 @@ pub fn log_transition_density_substep(
 /// `n_src > 0` whose member has `rate > RATE_EPSILON` and is a non-deterministic
 /// `overdispersed(...)` draw — every gate evaluated at `counts_before`. σ² itself
 /// may not reference compartment state (a compile-time guard in
-/// `compiled_model.rs` rejects that), so the σ² VALUE is state-independent — but
-/// the SET of terms is not. A state offset that empties a source compartment, or
+/// `compiled_model.rs` rejects that), so the σ² value is state-independent — but
+/// the set of terms is not. A state offset that empties a source compartment, or
 /// drives a rate to zero through a frequency-dependent force of infection, adds
 /// or removes a real term of the target. Any consumer comparing two states must
-/// therefore evaluate this at both, never assume it cancels (gh#607).
+/// therefore evaluate this at both, never assume it cancels.
 ///
 /// The return value is the caller's desync check: `gammas` is bound
-/// POSITIONALLY in `step_one`'s push order, so a state that consumes a different
+/// positionally in `step_one`'s push order, so a state that consumes a different
 /// number has not reproduced the walk that recorded them.
 ///
 /// σ² is evaluated at `counts_before`, mirroring the three sibling sites —
 /// `step_one` (chain_binomial.rs), [`log_transition_density_substep`], and
 /// `gamma_density_value_and_grad_substep` (pgas_grad.rs).
 ///
-/// Each term is LEFT-FOLDED into `acc` rather than pre-summed and added once.
-/// That is load-bearing, not style: the gradient path folds them into its
-/// running energy the same way, and `gh#197`'s spine oracle asserts the two
-/// agree BIT-exactly — pre-summing opens a ~6e-13 nat gap and trips it.
+/// Each term is added to `acc` in turn rather than pre-summed and added once.
+/// The gradient path folds them into its running energy the same way, and the
+/// energy test in `tests/gradient_check_overdisp.rs` asserts the two agree
+/// bit-exactly; pre-summing reassociates the additions and breaks that.
 pub fn fold_gamma_multiplier_log_density_substep(
     model: &CompiledModel,
     counts_before: &[i64],
@@ -1745,7 +1731,7 @@ pub fn fold_gamma_multiplier_log_density_substep(
                 let sigma_sq = eval_resolved(resolved_od, &ctx);
                 if consumed < gammas.len() && sigma_sq > OVERDISP_SIGMA_SQ_FLOOR {
                     // Shared with the gradient path's energy via one helper so
-                    // the two agree f64-exactly (gh#197 / the spine oracle).
+                    // the two agree f64-exactly.
                     *acc += crate::inference::obs_loglik::gamma_multiplier_log_density(
                         dt / sigma_sq, sigma_sq / dt, gammas[consumed]);
                 }
@@ -1764,12 +1750,10 @@ pub fn fold_gamma_multiplier_log_density_substep(
 ///                 + Σ_k log p(y_k | project(x_{obs_k}), θ)
 ///
 /// The initial-state density `log p(x₀ | θ)` comes from the laws the model
-/// DECLARES (`init { I ~ poisson(rate = I0) }`), through the shared seam
+/// declares (`init { I ~ poisson(rate = I0) }`), through the shared seam
 /// `CompiledModel::initial_state_logpdf`. It is zero for a deterministic
-/// `init {}`. Nothing is inferred: before the laws landed this term was a
-/// Binomial the runtime attached to whichever compartment a finite-difference
-/// probe found moving, so two chains of one fit could carry different targets
-/// (gh#719).
+/// `init {}`. The term depends only on the declared laws, nothing inferred at
+/// run time, so every chain of a fit carries the same target.
 pub fn complete_data_loglik(
     model: &CompiledModel,
     trajectory: &PGASTrajectory,
@@ -1781,32 +1765,33 @@ pub fn complete_data_loglik(
 ) -> Result<LogLikComponents, SimError> {
     let n_substeps = trajectory.substeps.len();
     let n_tr = model.model.transitions.len();
-    // gh#272 LICM: stage the per-eval prologue ONCE for this θ (`params` fixed for
-    // the whole complete-data evaluation) and thread it into every per-substep
-    // density/rate eval below. `None` ⇒ on-demand (LICM off / nothing hoistable).
+    // Stage the per-eval prologue once for this θ (`params` fixed for the whole
+    // complete-data evaluation) and thread it into every per-substep
+    // density/rate eval below. `None` ⇒ on-demand (LICM off / nothing
+    // hoistable).
     let per_eval_scratch =
         crate::resolved_expr::stage_per_eval(model, params, model.model.simulation.t_start, dt);
     let per_eval = per_eval_scratch.as_deref();
     let mut transition_ll = 0.0;
     let mut observation_ll = 0.0;
-    // gh#742: the same observation terms, kept resolved by stream. Accumulated
-    // ALONGSIDE `observation_ll`, never in place of it — `observation_ll` stays
-    // the sum of the per-observation joint scores it always was, so no reported
-    // number moves.
+    // The same observation terms, kept resolved by stream. Accumulated
+    // alongside `observation_ll`, never in place of it: `observation_ll` is the
+    // sum of the per-observation joint scores, and it is the value in `total`.
     let mut observation_per_stream = vec![0.0; obs_model.n_streams()];
 
-    // `log p(x₀ | θ)` from the DECLARED initial-state laws, through the same
+    // `log p(x₀ | θ)` from the declared initial-state laws, through the same
     // seam the sampler and the gradient use, so the three cannot disagree about
     // which entries are random. CSMC free particles carry integer counts only
     // (the real reservoir is not advanced), so the real half is empty — a real
     // compartment already fails the chain-binomial inference capability check
-    // (gh#191) before reaching here.
+    // before reaching here.
     let initial_state_ll =
         model.initial_state_logpdf(&trajectory.initial_counts, &[], params)?;
 
-    // D1 invariant: `initial_counts` is x₀ and `substeps[0].counts_before` is
+    // Invariant: `initial_counts` is x₀ and `substeps[0].counts_before` is
     // its image under the origin batch — a deterministic map, so it adds no
-    // density term (D3 refuses an estimated parameter inside it). A producer
+    // density term (`refuse_unscored_parameters` refuses an estimated
+    // parameter inside it). A producer
     // that conflated the two (scored x₀ but stepped from x₀ itself, or the
     // reverse) would score transitions from a state it never used.
     if cfg!(debug_assertions) {
@@ -1837,23 +1822,23 @@ pub fn complete_data_loglik(
         });
     }
 
-    // Cumulative flows since last observation (per-transition tally; UNCHANGED
-    // lifecycle). Phase 2a adds the per-Interval-stream persistent `acc` bin,
-    // folded once per observation interval and reset per-stream.
+    // Cumulative flows since last observation (per-transition tally), and the
+    // per-Interval-stream persistent `acc` bin, folded once per observation
+    // interval and reset per-stream.
     let mut cum_flows = vec![0u64; n_tr];
     let mut acc = vec![0u64; obs_model.n_interval_streams()];
     let t_start = model.model.simulation.t_start;
-    // Exact-tiling invariant (debug): the realized (t0, dt_substep) records
-    // partition the run contiguously, each duration in (0, dt]. This is the
-    // single source of truth the consumers read; it replaces the 2b snap
-    // invariant (rec.t0 == t_start+s·dt, rec.dt_substep == dt), which a shortened
-    // exact substep violates by design. `dt` is the nominal step (the upper
-    // bound). Contiguity catches a producer that mispopulates a record.
+    // Tiling invariant (debug): the realized (t0, dt_substep) records partition
+    // the run contiguously, each duration in (0, dt]. The consumers read time
+    // from these records. It is a range and not `rec.dt_substep == dt` because
+    // a shortened exact substep is shorter than `dt` by design. `dt` is the
+    // nominal step (the upper bound). Contiguity catches a producer that
+    // mispopulates a record.
     let mut prev_end = t_start;
 
     // An observation at t_start is scored on the post-origin state — the
     // substep-0 pre-state — over an empty interval, before any transition,
-    // exactly as the bootstrap filter scores it (D1).
+    // exactly as the bootstrap filter scores it.
     if let Some(obs_idx) = obs_at_substep.at_origin() {
         let counts = post_origin_counts(model, trajectory, params, dt)?;
         obs_model.fold_into_acc(&cum_flows, &mut acc);
@@ -1916,7 +1901,7 @@ pub fn complete_data_loglik(
             &mut transition_ll,
         );
         if !rec.gammas.is_empty() && gamma_consumed != rec.gammas.len() {
-            // Unreachable via `td` above, which now refuses a state that cannot
+            // Unreachable via `td` above, which refuses a state that cannot
             // consume the record. Kept as the divergence detector between that
             // walk and this one.
             crate::run_notes::record(crate::run_notes::RunNote::GammaIndexMismatch {
@@ -1933,12 +1918,12 @@ pub fn complete_data_loglik(
         // projections read post-step state (after step_one fired any
         // scheduled intervention at t+dt).
         if let Some(&obs_idx) = obs_at_substep.get(&s) {
-            // FOLD (Phase 2a): close this interval's per-transition `cum_flows`
-            // into each Interval stream's persistent `acc` bin BEFORE scoring;
-            // score reads the per-stream `acc`.
+            // Fold: close this interval's per-transition `cum_flows` into each
+            // Interval stream's persistent `acc` bin before scoring; score reads
+            // the per-stream `acc`.
             obs_model.fold_into_acc(&cum_flows, &mut acc);
-            // gh#742: score once, per stream, and sum. `log_likelihood_from_flows_and_counts`
-            // IS `log_likelihood_per_stream_from_flows_and_counts(..).iter().sum()`
+            // Score once, per stream, and sum. `log_likelihood_from_flows_and_counts`
+            // is `log_likelihood_per_stream_from_flows_and_counts(..).iter().sum()`
             // (`multi_stream_obs.rs`) — same `score_streams` walk, same order — so
             // taking the vector and summing it here is the identical fold over the
             // identical values, not a second evaluation.
@@ -1963,8 +1948,8 @@ pub fn complete_data_loglik(
                     initial_state: initial_state_ll,
                 });
             }
-            // `cum_flows` blanket-zeroed (unchanged); the per-stream `acc` bins
-            // per-stream — only Interval streams scheduled at THIS union index.
+            // `cum_flows` blanket-zeroed; the `acc` bins reset per stream, only
+            // for the Interval streams scheduled at this union index.
             cum_flows.fill(0);
             obs_model.reset_due_acc(obs_idx, &mut acc);
         }
@@ -1979,38 +1964,41 @@ pub fn complete_data_loglik(
     })
 }
 
-/// gh#82. Turn a **candidate** θ's complete-data likelihood outcome into the
-/// score the MH ratio consumes.
+/// Turn a **candidate** θ's complete-data likelihood outcome into the score the
+/// MH ratio consumes.
 ///
 /// [`complete_data_loglik`] already returns `Ok(−∞)` for the ordinary "this θ
-/// cannot explain this trajectory / these data" outcomes. It returns `Err` only
-/// when the *rate evaluation itself* is unusable at that θ — its single
-/// fallible call is `log_transition_density_substep`, whose single fallible
-/// call is `eval_propensities`, so the whole reachable error surface here is
+/// cannot explain this trajectory / these data" outcomes. It returns `Err` when
+/// an evaluation it makes fails at that θ: the rate evaluation in
+/// `log_transition_density_substep` (`eval_propensities`, which raises
 /// `NonFiniteParameter`, `NumericalCollapse`, `TableLookup` and
-/// `NegativePropensity`. Every one of those is θ-dependent: the same
-/// expressions evaluated cleanly at the chain's *current* θ, which is why the
-/// sweep is running at all. Propagating one out of `run_pgas` turned a single
-/// bad proposal into a dead chain — and, via the CLI's `collect::<Result<…>>()?`
-/// over the per-chain rayon loop (`cli/src/fit/pgas.rs`), a dead fit.
+/// `NegativePropensity`), the initial-state law's arguments
+/// (`CompiledModel::initial_state_logpdf`), or, for an observation at
+/// `t_start`, the origin batch (`post_origin_counts`). The rate-evaluation
+/// errors are θ-dependent: the same expressions evaluated cleanly at the
+/// chain's *current* θ, which is why the sweep is running at all. Propagating
+/// one out of `run_pgas` would turn a single bad proposal into a dead chain —
+/// and, via the CLI's `collect::<Result<…>>()?` over the per-chain rayon loop
+/// (`cli/src/fit/pgas.rs`), a dead fit.
 ///
-/// The discriminator is [`SimError::is_structural`] (gh#224) — the same one
-/// every other whole-θ evaluation boundary uses (`fit/pmmh.rs`,
-/// `fit/runner.rs`, `fit/dt_check.rs`, `profile.rs`), and the same verdict the
-/// sibling NUTS branch in [`run_pgas`] already applies to a failed gradient
-/// evaluation. A structural failure (`Validation`, `Unknown*`,
-/// `ConfigMismatch`, …) fires for *every* θ, so it must surface rather than be
-/// laundered into a rejection that leaves a meaningless fit looking successful.
+/// The discriminator is [`SimError::is_structural`] — the same one every other
+/// whole-θ evaluation boundary in `cli` uses (`fit/pmmh.rs`, `fit/runner.rs`,
+/// `fit/dt_check.rs`), and the same verdict the sibling NUTS
+/// branch in [`run_pgas`] applies to a failed gradient evaluation. A structural
+/// failure (`Validation`, `Unknown*`, `ConfigMismatch`, …) is one the caller
+/// must stop on: laundered into a rejection, it would leave a meaningless fit
+/// looking successful.
 ///
-/// gh#82 proposes `is_per_particle_recoverable()` here. That answers the
-/// *per-particle* question — can a death mask absorb this inside one filter
-/// call ([`super::degeneracy::DeathMask`]) — and is strictly narrower: it would
-/// leave `NegativePropensity` killing the chain at a
+/// `is_per_particle_recoverable()` would be the wrong discriminator here. It
+/// answers the *per-particle* question — can a death mask absorb this inside
+/// one filter call ([`super::degeneracy::DeathMask`]) — and is strictly
+/// narrower: it would leave `NegativePropensity` killing the chain at a
 /// proposed θ, contradicting its own documented classification ("θ-dependent
 /// runtime conditions … reject this θ as −∞") and making PGAS disagree with
 /// PMMH about the very same θ. Every per-particle-recoverable variant is
 /// non-structural (pinned by `recoverable_errors_are_never_structural` in
-/// `error.rs`), so the issue's acceptance criteria hold a fortiori.
+/// `error.rs`), so every error that discriminator would reject is rejected
+/// here too.
 fn theta_proposal_score(outcome: Result<LogLikComponents, SimError>) -> Result<f64, SimError> {
     match outcome {
         Ok(components) => Ok(components.total),
@@ -2047,11 +2035,11 @@ pub(crate) fn fill_producer_batch(
 }
 
 /// The effect plan a PGAS run fires by: chain-binomial is discrete-time, so the
-/// plan is on the Grid clock (D2), over the model's declared window
+/// plan is on the Grid clock, over the model's declared window
 /// `[t_start, simulation.t_end]` — the plan `simulate` builds, so the data never
-/// move an effect. Built once per run: the D3 refusal at
-/// [`run_pgas`] rules out an estimated parameter in any schedule, so the fire
-/// steps do not move with θ.
+/// move an effect. Built once per run: [`refuse_unscored_parameters`], called
+/// by [`run_pgas`], rules out an estimated parameter in any schedule, so the
+/// fire steps do not move with θ.
 ///
 /// The producers fire the plan's step `k = s + 1` at the end of substep `s`
 /// ([`fill_producer_batch`]), which is right only when substep `s` is the grid's
@@ -2111,7 +2099,7 @@ pub(crate) fn post_origin_counts(
     Ok(counts)
 }
 
-/// Apply the plan's origin batch (D1) to one particle's starting counts `x0`,
+/// Apply the plan's origin batch to one particle's starting counts `x0`,
 /// returning the substep-0 pre-state. The deterministic map between the state
 /// the `init {}` law scores (`initial_counts`) and `substeps[0].counts_before`;
 /// identity when the batch is empty.
@@ -2138,8 +2126,8 @@ pub(crate) fn apply_origin_to_counts(
 /// Simulate a forward trajectory recording per-substep detail, on the uniform
 /// `dt` grid over `[t_start, t_end]`. Used to initialize the reference trajectory
 /// for snap-aligned PGAS and by the gradient/density gates. Thin wrapper over
-/// [`simulate_reference_on_grid`] with the uniform grid — byte-identical to the
-/// pre-2c loop (`t0 = t_start + s·dt`, `dt_substep = dt`).
+/// [`simulate_reference_on_grid`] with the uniform grid (`t0 = t_start + s·dt`,
+/// `dt_substep = dt`).
 pub fn simulate_reference(
     model: &CompiledModel,
     params: &[f64],
@@ -2159,12 +2147,10 @@ pub fn simulate_reference(
 /// freezes propensities at `t0` and advances by `dt_substep`; the realized times
 /// are recorded so the density consumers (and CSMC free particles, via the
 /// reference) tile against the same grid. `dt` is the nominal step (amount
-/// evaluation at the origin); `plan` is the run's [`pgas_effect_plan`]. The
-/// substep loop and RNG draw order are identical to the legacy uniform loop, so
-/// a uniform grid produces a byte-identical trajectory.
+/// evaluation at the origin); `plan` is the run's [`pgas_effect_plan`].
 ///
 /// `initial_counts` is x₀, the state the `init {}` law scores; the plan's
-/// origin batch maps it to `substeps[0].counts_before` (D1). The two are
+/// origin batch maps it to `substeps[0].counts_before`. The two are
 /// distinct whenever an effect fires at t_start.
 pub fn simulate_reference_on_grid(
     model: &CompiledModel,
@@ -2175,29 +2161,27 @@ pub fn simulate_reference_on_grid(
     rng: &mut StatefulRng,
 ) -> Result<PGASTrajectory, SimError> {
     // A reference trajectory is one realization of the process, so its x₀ is a
-    // DRAW from the same stream the substep loop below consumes — not the mean.
-    // (For a deterministic `init {}` nothing is consumed, so the walk's draw
-    // sequence is unchanged from before the laws landed.)
+    // draw from the same stream the substep loop below consumes — not the mean.
+    // For a deterministic `init {}` nothing is consumed.
     let (init_int, _) = model.initial_state_draw(params, rng)?;
     let n_tr = model.model.transitions.len();
 
-    // gh#272 LICM: stage the per-eval prologue ONCE for this θ (`params` fixed for
-    // the whole reference walk) and thread it into every substep's rate eval.
+    // Stage the per-eval prologue once for this θ (`params` fixed for the whole
+    // reference walk) and thread it into every substep's rate eval.
     let per_eval_scratch =
         crate::resolved_expr::stage_per_eval(model, params, model.model.simulation.t_start, dt);
     let per_eval = per_eval_scratch.as_deref();
 
-    // D1: the effects at t_start act on x₀ before the first substep.
+    // The effects at t_start act on x₀ before the first substep.
     let mut counts = init_int.counts.clone();
     apply_origin_to_counts(model, plan, &mut counts, params, dt)?;
     let mut scratch = StepScratch::new(model);
     let mut substeps = Vec::with_capacity(grid.len());
-    // KNOWN LIMITATION (docs/dev/incidents/2026-06-07-chain-binomial-stale-
+    // Known limitation (docs/dev/incidents/2026-06-07-chain-binomial-stale-
     // real-state.md, §inference scope): PGAS tracks integer counts only — it
     // does not advance the real reservoir (no RK4 step here). We pass a zeroed
     // RealState so rates that couple to a real compartment see 0. For real-free
-    // models (n_real == 0) this is empty and byte-identical to before. Fitting
-    // real-coupled models on PGAS is part of the separate, larger inference fix.
+    // models (n_real == 0) this is empty.
     let mut real = crate::state::RealState::new(model.real_local_to_global.len());
 
     for (s, &(t0, dt_s)) in grid.iter().enumerate() {
@@ -2243,16 +2227,16 @@ pub fn simulate_reference_on_grid(
 // Conditional SMC with Ancestor Sampling (CSMC-AS)
 // ═══════════════════════════════════════════════════════════════════
 
-/// Whether the reference trajectory's remaining substeps survive a CONSTANT
-/// compartment offset — the shape every ancestor-sampling splice takes (gh#607).
+/// Whether the reference trajectory's remaining substeps survive a constant
+/// compartment offset — the shape every ancestor-sampling splice takes.
 ///
 /// **Why a splice is an offset.** Ancestor sampling replaces the reference
-/// particle's PREFIX with candidate `j`'s while keeping the reference's own
+/// particle's prefix with candidate `j`'s while keeping the reference's own
 /// noise — its recorded per-transition `flows` and `gammas` — for substeps
 /// `s..T`. camdl's chain-binomial step is `counts_after = counts_before + A·u`
 /// (`A` the stoichiometry, `u` the realized flows), so holding `u` fixed and
 /// starting from `x_{s-1}^j` instead of the reference's own `x'_{s-1}` shifts
-/// EVERY subsequent recorded state by the single constant vector
+/// every subsequent recorded state by the single constant vector
 ///
 /// ```text
 ///   Δ_j = x_{s-1}^j − x'_{s-1}.
@@ -2262,7 +2246,7 @@ pub fn simulate_reference_on_grid(
 /// verbatim, and `Δ_j` rides through it unchanged.
 ///
 /// **Why the offset needs screening.** The recorded flows were drawn from the
-/// reference's own states, so at `x'_{t-1} + Δ_j` they can be IMPOSSIBLE — a
+/// reference's own states, so at `x'_{t-1} + Δ_j` they can be impossible — a
 /// source group whose exits now exceed its (shrunken) occupancy is a
 /// `Binom(k; n, p)` with `k > n`, density exactly zero. Selecting such an
 /// ancestor would return a trajectory outside the target's support. This guard
@@ -2270,7 +2254,7 @@ pub fn simulate_reference_on_grid(
 /// after one backward pass over the reference, so every candidate can be
 /// screened at every substep.
 ///
-/// **What it does NOT certify.** The offset argument assumes the substep's net
+/// **What it does not certify.** The offset argument assumes the substep's net
 /// state change is independent of the state it starts from. That holds for the
 /// transition draws (the flows are given) but not for `events {}`, scheduled
 /// compartment interventions, or a `balance {}` constraint, all of which
@@ -2281,7 +2265,7 @@ pub fn simulate_reference_on_grid(
 pub struct SpliceGuard {
     n_comp: usize,
     /// Flat `[s * n_comp + i]`: the minimum over substeps `t ≥ s` of how far
-    /// compartment `i` may be shifted DOWN before some recorded flow becomes
+    /// compartment `i` may be shifted down before some recorded flow becomes
     /// impossible or some recorded count goes negative. A splice at `s` with
     /// offset `Δ` clears this test iff `Δ[i] + headroom[s][i] ≥ 0` for all `i`.
     headroom: Vec<i64>,
@@ -2296,8 +2280,9 @@ pub struct SpliceGuard {
 
 impl SpliceGuard {
     /// One backward pass over the reference trajectory. `plan` is the same
-    /// effect plan the producers fire by, so "does an effect fire at substep
-    /// `t`" is answered by the one authority that fires them. The origin batch
+    /// effect plan the producers fire by, read through the same
+    /// [`fill_producer_batch`], so "does an effect fire at substep `t`" gets the
+    /// answer the producers act on. The origin batch
     /// fires before substep 0, so every recorded state — and every offset a
     /// splice tests — is a post-origin state; `initial_counts` is never shifted.
     pub fn from_reference(
@@ -2365,14 +2350,14 @@ impl SpliceGuard {
 
     /// Give every candidate whose splice is inadmissible a `−∞` weight, so the
     /// categorical draw cannot select a trajectory outside the target's
-    /// support. `ref_recorded_before` is the reference trajectory's OWN
+    /// support. `ref_recorded_before` is the reference trajectory's own
     /// recorded pre-state at this substep — the anchor the offset is measured
-    /// against, NOT the reference slot's realized state (which already carries
+    /// against, not the reference slot's realized state (which already carries
     /// the offset of an earlier accepted splice).
     ///
     /// `j_ref` is skipped: keeping the current ancestry is the identity move,
     /// and its offset was screened when it was accepted — over a suffix that
-    /// starts EARLIER, so its headroom bound is the tighter one.
+    /// starts earlier, so its headroom bound is the tighter one.
     pub fn mask_inadmissible(
         &self,
         ancestor_log_w: &mut [f64],
@@ -2396,8 +2381,8 @@ impl SpliceGuard {
     }
 }
 
-/// The reference trajectory's OWN per-substep log-densities — the baseline the
-/// ancestor-sampling accept/reject ratio is centred on (gh#607).
+/// The reference trajectory's own per-substep log-densities — the baseline the
+/// ancestor-sampling accept/reject ratio is centred on.
 ///
 /// Centring matters numerically, not mathematically: the ratio subtracts two
 /// suffix sums of `T − s` terms each, and differencing them term-by-term
@@ -2408,21 +2393,21 @@ impl SpliceGuard {
 /// evaluate to zero without any arithmetic at all.
 ///
 /// `pub` alongside [`splice_log_ratio`] so the accept/reject ratio — the
-/// quantity the kernel's invariance now hinges on — is testable against
+/// quantity the kernel's invariance hinges on — is testable against
 /// [`complete_data_loglik`] in isolation, the same reason
 /// [`fill_ancestor_log_weights`] is public.
 pub struct ReferenceBaseline {
     /// `log f_θ(u'_t | x'_{t-1})` at each substep `t`.
     td: Vec<f64>,
-    /// The gamma-multiplier log-density at each substep. Scored EXPLICITLY, not
+    /// The gamma-multiplier log-density at each substep. Scored explicitly, not
     /// cancelled: σ² is state-independent but the set of multipliers a state
-    /// consumes is not, so a splice's offset can add or remove a term (gh#607).
+    /// consumes is not, so a splice's offset can add or remove a term.
     gamma: Vec<f64>,
     /// `log g_θ(y_t | ·)` at each substep an observation is due, `0.0`
     /// elsewhere. Accumulated over the reference's own flow bins, exactly as
     /// [`complete_data_loglik`] does.
     obs_ll: Vec<f64>,
-    /// Per-transition flow accumulation ENTERING each substep — the prefix of
+    /// Per-transition flow accumulation entering each substep — the prefix of
     /// the interval bin that is still open at that point.
     ///
     /// [`splice_log_ratio`]'s zero-offset short-circuit is valid only if the
@@ -2431,7 +2416,7 @@ pub struct ReferenceBaseline {
     /// observation closing a straddled bin does not: it scores
     /// `acc_seed + flows`, so a candidate carrying a different partial bin
     /// gets a different total. These are what the seeds must match for the
-    /// short-circuit to be sound (gh#720).
+    /// short-circuit to be sound.
     cum_at: Vec<Vec<u64>>,
     /// Per-interval-stream accumulator entering each substep. Companion to
     /// [`Self::cum_at`]; see there.
@@ -2452,7 +2437,7 @@ impl ReferenceBaseline {
 /// the spliced walk are the same computation on different states.
 ///
 /// The gamma-multiplier density is scored here rather than cancelled. σ² may not
-/// reference compartment state, but the SET of multipliers a state consumes is
+/// reference compartment state, but the set of multipliers a state consumes is
 /// gated on that state (`n_src > 0`, `rate > RATE_EPSILON`), so an offset can add
 /// or remove a term — see [`fold_gamma_multiplier_log_density_substep`].
 pub fn reference_baseline(
@@ -2502,28 +2487,28 @@ pub fn reference_baseline(
 }
 
 /// `log S_j − log S_ref` for a candidate ancestor whose splice shifts the
-/// reference's remaining trajectory by the constant `offset` (gh#607).
+/// reference's remaining trajectory by the constant `offset`.
 ///
 /// # The ratio this feeds, and what cancels
 ///
-/// Lindsten, Jordan & Schön (2014), JMLR 15:2145–2184. The EXACT
+/// Lindsten, Jordan & Schön (2014), JMLR 15:2145–2184. The exact
 /// ancestor-sampling weight for a non-Markovian model is their Eq. (3),
 ///
 /// ```text
 ///   w̃^j_{s-1|T} = w^j_{s-1} · γ_T((x^j_{1:s-1}, x'_{s:T})) / γ_{s-1}(x^j_{1:s-1}),
 /// ```
 ///
-/// whose ratio expands (their Eq. 22) to the FULL remaining path,
+/// whose ratio expands (their Eq. 22) to the full remaining path,
 ///
 /// ```text
 ///   γ_T/γ_{s-1} = Π_{t=s}^{T} g_θ(y_t | x_{1:t}) f_θ(x_t | x_{1:t-1}).
 /// ```
 ///
 /// camdl is non-Markovian in exactly this sense. The reference's suffix is a
-/// sequence of realized integer FLOWS, not of states; grafting it onto
+/// sequence of realized integer flows, not of states; grafting it onto
 /// candidate `j` shifts every subsequent state by `Δ_j`, and the chain-binomial
 /// flow density `f_θ(u'_t | x_{t-1})` depends on the state it was drawn from.
-/// So the suffix does NOT cancel across candidates, and Eq. (17) — the
+/// So the suffix does not cancel across candidates, and Eq. (17) — the
 /// Markovian collapse to `w^j_{s-1} f_θ(x'_s | x^j_{s-1})` that `csmc_as` draws
 /// from — is a proposal, not the target. (Contrast a model whose innovations
 /// are state-independent: there the suffix factors are common to all `j` and
@@ -2562,8 +2547,8 @@ pub fn reference_baseline(
 ///   survives, as does every observation term from `s` on (the proposal carries
 ///   no `g` factor at all), and the observation at `s` is exactly where a
 ///   spliced interval bin's hybrid accumulation is charged.
-/// - **The gamma-multiplier density does NOT cancel, at any `t ≥ s` including
-///   `t = s`.** σ² is state-independent, but the SET of multipliers a state
+/// - **The gamma-multiplier density does not cancel, at any `t ≥ s` including
+///   `t = s`.** σ² is state-independent, but the set of multipliers a state
 ///   consumes is gated on that state, so an offset can add or remove a term;
 ///   and the proposal weight carries no multiplier density at all, so the
 ///   substep-`s` term has nothing to cancel against. See
@@ -2594,7 +2579,7 @@ pub fn splice_log_ratio(
     // Keeping the current ancestry is the identity move: every term is its own
     // baseline. Short-circuit it exactly, without arithmetic.
     //
-    // gh#720: a zero compartment offset is NOT sufficient. Two particles can
+    // A zero compartment offset is not sufficient. Two particles can
     // agree on compartment counts and disagree on the partly-filled interval
     // bin they carry into `substep` — routine immediately after a resample
     // duplicates particles — and the observation closing that bin then scores
@@ -2634,7 +2619,7 @@ pub fn splice_log_ratio(
             total += td - baseline.td[t];
         }
 
-        // The gamma multipliers, at EVERY t from `substep` on — including
+        // The gamma multipliers, at every t from `substep` on — including
         // `t == substep`, unlike the transition factor. The proposal weight is
         // `log_weights[j] + log_transition_density_substep(..)`, and that
         // function does not carry the multiplier density, so there is nothing
@@ -2699,24 +2684,25 @@ pub fn splice_log_ratio(
 ///   log w̃_j = log w_{s-1}^j  +  log f_θ(x'_s | x_{s-1}^j).
 /// ```
 ///
-/// BOTH factors are load-bearing. `log_weights[j] = log w_{s-1}^j` is the prior
+/// Both factors are required. `log_weights[j] = log w_{s-1}^j` is the prior
 /// probability of ancestor path `j` (the previous substep's importance weight);
 /// `td = log f_θ(x'_s | x_{s-1}^j)` is the likelihood of the reference's move
 /// from that ancestor's state to its substep-`s` state `x'_s`. The common future
 /// factor `p_θ(x'_{s+1:T}, y_{s:T} | x'_s)` is independent of `j` and cancels in
 /// the softmax, so it is omitted.
 ///
-/// The candidate states are the PRE-RESAMPLE ensemble
-/// (`prev_counts_for_ancestor[j]`, captured before the step-1 resample), so the
+/// The candidate states are the pre-resample ensemble
+/// (`prev_counts_for_ancestor[j]`, captured before the step-1 resample in
+/// [`csmc_as`]), so the
 /// paired prior weight is `log_weights[j]` — the pre-resample importance weight
 /// of the *same* original slot `j` (the resample never reshuffles `log_weights`).
 /// Dropping it biases the draw whenever the incoming weights are non-uniform
 /// (every substep following an observation) and forfeits the Theorem-1 invariance
 /// of the PGAS kernel.
 ///
-/// # Every slot, including the reference's, is scored at its OWN state
+/// # Every slot, including the reference's, is scored at its own state
 ///
-/// `prev_counts_for_ancestor[j_ref]` is the reference SLOT's realized
+/// `prev_counts_for_ancestor[j_ref]` is the reference slot's realized
 /// end-of-`s−1` state, which is **not** `reference.substeps[s].counts_before`
 /// once an earlier splice this sweep has re-anchored the slot: it is that value
 /// plus the accumulated constant offset `Δ`, and `Δ` persists for the rest of
@@ -2725,8 +2711,7 @@ pub fn splice_log_ratio(
 /// [`splice_log_ratio`] starts its transition sum at `s+1` *because* the
 /// substep-`s` factor `f_θ(u'_s | x^j_{s-1})` is already in this weight for the
 /// same `j`. Evaluate the two at different states and `α` acquires a spurious
-/// `f_θ(u'_s | x_ref + Δ) / f_θ(u'_s | x_ref)`, which is not π-invariant
-/// (gh#718).
+/// `f_θ(u'_s | x_ref + Δ) / f_θ(u'_s | x_ref)`, which is not π-invariant.
 ///
 /// Extracted from [`csmc_as`] and made `pub` so this weight — the quantity the
 /// invariance proof hinges on — is unit-testable in isolation.
@@ -2743,14 +2728,14 @@ pub fn fill_ancestor_log_weights(
     step_dt: f64,
     per_eval: Option<&[f64]>,
 ) -> Result<(), SimError> {
-    // Parallel (gh#209): each slot is an independent transition-density eval over
+    // Parallel: each slot is an independent transition-density eval over
     // a read-only state; the categorical draw in `csmc_as` reads the buffer only
     // after this barrier, so concurrency is byte-identical to a serial loop.
     let results: Vec<Result<(), SimError>> = ancestor_log_w
         .par_iter_mut()
         .enumerate()
         .map(|(j, slot)| {
-            // gh#audit-H8: ancestor states are the pre-resample ensemble.
+            // Ancestor states are the pre-resample ensemble.
             let td = log_transition_density_substep(
                 model, &prev_counts_for_ancestor[j], ref_flows, ref_gammas, params, t, step_dt,
                 per_eval,
@@ -2769,16 +2754,14 @@ pub fn fill_ancestor_log_weights(
 /// One free particle's initial state `x₀`: a draw from the model's declared
 /// `init {}` law, with the declared `balance {}` constraint re-applied.
 ///
-/// The ONE definition of "a free particle's starting state" — the CSMC sweep's
-/// free particles and the unconditional initialization pass
+/// The CSMC sweep's free particles and the unconditional initialization pass
 /// ([`super::pgas_init`]) both call it, so the two cannot drift on what a free
 /// draw is. For a deterministic `init {}` the seam consumes nothing from `rng`
 /// and every particle gets the same state.
 ///
-/// The balance constraint is the DECLARED expression, evaluated exactly as
-/// `lifecycle.rs` evaluates it every substep — not the hardcoded
-/// `total_pop − Σothers` an earlier version assumed. Any model whose balance
-/// expression is not that got two different initial states from the two paths.
+/// The balance constraint is the declared expression, evaluated as
+/// `lifecycle.rs` evaluates it every substep, whatever its form (not only
+/// `total_pop − Σothers`).
 pub(crate) fn draw_free_particle_initial_state(
     model: &CompiledModel,
     params: &[f64],
@@ -2807,8 +2790,8 @@ pub(crate) fn draw_free_particle_initial_state(
 pub fn csmc_as(
     model: &CompiledModel,
     params: &[f64],
-    // Read only for its length, which sizes the per-observation ESS profile
-    // (gh#685); the values are scored through `obs_model`.
+    // Read only for its length, which sizes the per-observation ESS profile;
+    // the values are scored through `obs_model`.
     observations: &[Observation],
     reference: &PGASTrajectory,
     n_particles: usize,
@@ -2819,7 +2802,7 @@ pub fn csmc_as(
     // The run's effect plan ([`pgas_effect_plan`]), the same one the reference
     // producer fired by.
     plan: &crate::effect_plan::EffectPlan,
-    // gh#747: stamped onto every particle RNG below, so the choice rides on the
+    // Stamped onto every particle RNG below, so the choice rides on the
     // particle rather than on whichever rayon worker happens to steal it.
     binomial: crate::rng::BinomialAlgorithm,
     // Run the ancestor-sampling move at all (`ancestor_sampling = false` on
@@ -2836,8 +2819,8 @@ pub fn csmc_as(
 ) -> Result<(PGASTrajectory, CSMCDiagnostics), SimError> {
     let t_start = model.model.simulation.t_start;
     let n_substeps = reference.substeps.len();
-    // gh#272 LICM: stage the per-eval prologue ONCE for this sweep (θ = `params`
-    // fixed across the conditional filter; NUTS perturbs θ only between sweeps)
+    // Stage the per-eval prologue once for this sweep (θ = `params` fixed
+    // across the conditional filter; NUTS perturbs θ only between sweeps)
     // and thread it into every producer/density eval below. `None` ⇒ on-demand.
     let per_eval_scratch =
         crate::resolved_expr::stage_per_eval(model, params, t_start, dt);
@@ -2845,19 +2828,19 @@ pub fn csmc_as(
     let n_tr = model.model.transitions.len();
     let j_ref = n_particles - 1; // reference particle is the last slot
 
-    // gh#607: one backward pass over the reference, so each ancestor-sampling
+    // One backward pass over the reference, so each ancestor-sampling
     // draw below can refuse — in O(n_compartments) — a splice whose constant
     // state offset would make one of the reference's own recorded flows
     // impossible further down the trajectory.
     let splice_guard = SpliceGuard::from_reference(model, reference, plan);
 
-    // gh#607: the reference's own per-substep densities, so the ancestor
+    // The reference's own per-substep densities, so the ancestor
     // accept/reject ratio below is accumulated as a difference against a common
     // baseline rather than as two large cancelling sums.
     let baseline =
         reference_baseline(model, reference, params, obs_model, obs_at_substep, per_eval)?;
 
-    // Per-particle RNGs via ChaCha8 stream counter (IM1 fix 2026-04-19).
+    // Per-particle RNGs via ChaCha8 stream counter.
     let mut rngs = init_particle_rngs(seed, n_particles, 0, binomial);
 
     // Each free particle draws its own initial state, through the same seam
@@ -2865,7 +2848,7 @@ pub fn csmc_as(
     // is a genuine per-particle draw — the spread CSMC selects among, and what
     // makes an initial-state parameter estimable at all. For a deterministic
     // `init {}` the seam consumes nothing from the RNG and every free particle
-    // gets the same state, exactly as before.
+    // gets the same state.
     let mut counts: Vec<Vec<i64>> = (0..n_particles)
         .map(|j| -> Result<Vec<i64>, SimError> {
             if j == j_ref {
@@ -2883,21 +2866,20 @@ pub fn csmc_as(
         .map(|_| Vec::new())
         .collect();
 
-    // KNOWN LIMITATION (docs/dev/incidents/2026-06-07-chain-binomial-stale-
+    // Known limitation (docs/dev/incidents/2026-06-07-chain-binomial-stale-
     // real-state.md, §inference scope): CSMC free particles track integer
     // counts only — no real reservoir is advanced (no RK4 step in the loop
     // below). Per-particle zeroed RealStates make rates coupling to a real
-    // compartment read 0. For real-free models (n_real == 0) these are empty
-    // and byte-identical to before. Real-coupled fits need the larger fix.
+    // compartment read 0. For real-free models (n_real == 0) these are empty.
     let n_real = model.real_local_to_global.len();
     let mut particle_reals: Vec<crate::state::RealState> = (0..n_particles)
         .map(|_| crate::state::RealState::new(n_real))
         .collect();
 
-    // Cumulative flows since last observation (per-transition tally; UNCHANGED
-    // lifecycle). Phase 2a adds the per-particle per-Interval-stream persistent
-    // `acc` bin, folded once per observation interval and reset per-stream. It
-    // travels with the particle at resampling exactly like `cum_flows`.
+    // Cumulative flows since last observation (per-transition tally), and the
+    // per-particle per-Interval-stream persistent `acc` bin, folded once per
+    // observation interval and reset per-stream. It travels with the particle
+    // at resampling exactly like `cum_flows`.
     let mut cum_flows: Vec<Vec<u64>> = (0..n_particles)
         .map(|_| vec![0u64; n_tr])
         .collect();
@@ -2906,16 +2888,15 @@ pub fn csmc_as(
         .map(|_| vec![0u64; n_acc])
         .collect();
 
-    // Store initial counts per particle BEFORE propagation (for traceback).
-    // Needed because free particles have stochastic initial states (Binom draw)
-    // that differ from the deterministic initial_state_mean(params). These are
-    // x₀ — the state the `init {}` law scores — so they are taken BEFORE the
-    // origin batch below.
+    // Store initial counts per particle before propagation (for traceback).
+    // Needed because under a random `init {}` law each free particle draws its
+    // own initial state. These are x₀ — the state the `init {}` law scores —
+    // so they are taken before the origin batch below.
     let initial_counts_per_particle: Vec<Vec<i64>> = counts.to_vec();
 
-    // D1: the effects at t_start map each x₀ to its substep-0 pre-state. Free
+    // The effects at t_start map each x₀ to its substep-0 pre-state. Free
     // particles apply the origin batch to their own draw. The reference slot's
-    // pre-state is READ from the record it is conditioned on, not recomputed:
+    // pre-state is read from the record it is conditioned on, not recomputed:
     // the reference walk applied the same map to the same x₀, and reading it
     // keeps the `prev_counts` bookkeeping below on the post-origin state the
     // reference had. Both are no-ops when the batch is empty.
@@ -2951,29 +2932,29 @@ pub fn csmc_as(
     // Diagnostic: count substeps where ancestor sampling is degenerate
     // (no particle can reach the reference state → reference stays self-connected)
     let mut n_degenerate: usize = 0;
-    // gh#718: how often an ancestry was actually drawn, and how often ancestor
+    // How often an ancestry was actually drawn, and how often ancestor
     // sampling was consequently skipped. Counters only — no RNG.
     let mut n_resampled: usize = 0;
     let mut n_as_skipped_no_resample: usize = 0;
-    // gh#607 follow-up: ancestor-sampling acceptance accounting. Counters only
-    // — they consume no RNG, so trajectories stay bit-identical.
+    // Ancestor-sampling acceptance accounting. Counters only — they consume
+    // no RNG, so trajectories stay bit-identical.
     let mut n_as_proposed: usize = 0;
     let mut n_as_accepted: usize = 0;
     let mut n_as_refused_inadmissible: usize = 0;
-    // gh#864: the same acceptance, kept resolved by position in the series. The
+    // The same acceptance, kept resolved by position in the series. The
     // sweep-level rate averages over the gradient the ancestor move is expected
     // to have — grafting is harder the further back it happens — so the scalar
     // cannot test the claim it is quoted for. Same bins as `renewal_bins`
     // below, through the same type, so the two profiles line up substep for
     // substep. Counters only, no RNG.
     let mut as_accept_bins = PositionBins::new(n_substeps);
-    // gh#864: and the ratio behind each of those decisions, which the accept
+    // And the ratio behind each of those decisions, which the accept
     // test computes and discards. The outcome counters say how often the move
     // landed; this says how far from landing the ones that did not were.
     // Counters only, no RNG.
     let mut as_logalpha = AcceptRatioTally::new();
 
-    // gh#783: the FILTER weights' own degeneracy — a different vector from
+    // The filter weights' own degeneracy — a different vector from
     // `ancestor_log_w` below, and a different failure. `n_degenerate` counts
     // substeps where no ancestor could reach the reference; this counts
     // observation substeps where no particle could explain the data. Counters
@@ -2986,7 +2967,7 @@ pub fn csmc_as(
     let mut as_finite_frac_sum: f64 = 0.0;
     let mut as_admissible_frac_sum: f64 = 0.0;
     let mut n_as_starved: usize = 0;
-    // gh#864: how far the categorical's mass spreads over those candidates,
+    // How far the categorical's mass spreads over those candidates,
     // on the same two sides of the mask. The fractions count candidates; these
     // count the choices the draw actually has among them. Counters only — no
     // RNG. Their own denominator (steps with something to measure) lives in
@@ -3025,30 +3006,25 @@ pub fn csmc_as(
         // Tile against the grid carried by the reference trajectory (built once
         // in run_pgas); every particle shares it, so free particles and the
         // reference advance over identical (t0, dt_substep). Under snap these are
-        // (t_start + s·dt, dt) — byte-identical to the pre-2c loop.
+        // (t_start + s·dt, dt).
         let t = reference.substeps[s].t0;
         let step_dt = reference.substeps[s].dt_substep;
 
-        // gh#audit-H8. Cache the pre-resample particle state for
-        // ancestor sampling. The previous code saved prev_counts AFTER
-        // the resampling shuffle (line 868-871), which categoricalised
-        // the ancestor weight over a post-resample-relabelled ensemble
-        // rather than the canonical pre-step ensemble. On observation-
-        // tight steps with heterogeneous pre-step states (spatial
-        // models with very different patch prevalences), the wrong
-        // ancestor index could be selected. The IM6 fix at line 925
-        // dropped log_weights from the sum to mask part of the issue,
-        // but the state mismatch persisted. Capturing the pre-resample
-        // counts here closes that loop.
+        // Cache the pre-resample particle state for ancestor sampling. The
+        // ancestor weight pairs candidate state `j` with `log_weights[j]`, the
+        // pre-resample weight of slot `j`, so the states must be the
+        // pre-resample ensemble too. States saved after the resample are
+        // relabelled by it, and on observation-tight steps with heterogeneous
+        // pre-step states (spatial models with very different patch
+        // prevalences) the draw would then select the wrong ancestor index.
         // With ancestor sampling disabled these snapshots have no consumer, so
         // they are skipped along with the density pass; empty vectors are never
-        // read (the AS branch below is unreachable). With it enabled the clones
-        // run unconditionally, exactly as before — byte-identical.
+        // read (the AS branch below is unreachable).
         let (prev_counts_for_ancestor, prev_cum_flows_for_ancestor, prev_acc_for_ancestor):
             (Vec<Vec<i64>>, Vec<Vec<u64>>, Vec<Vec<u64>>) = if ancestor_sampling {
-            // gh#607: the interval accumulators must be snapshotted HERE, in the
+            // The interval accumulators must be snapshotted here, in the
             // same index space as `prev_counts_for_ancestor`. `ref_ancestor` indexes
-            // the PRE-resample ensemble, while `cum_flows`/`acc` are permuted BY the
+            // the pre-resample ensemble, while `cum_flows`/`acc` are permuted by the
             // resample below — reading `cum_flows[ref_ancestor]` after it would be
             // an index-space bug that silently pairs one particle's state with
             // another's accumulated flows.
@@ -3061,17 +3037,17 @@ pub fn csmc_as(
         // Between observations there is no new information, so every weight is
         // equal and resampling would only duplicate particles for nothing. Skip
         // it — and record that we skipped, because ancestor sampling below is
-        // only a legal move where an ancestry was actually drawn (gh#718). The
-        // test is the one the unconditional filters use (D77): normalised log
-        // weights exactly equal, so weights that differ at all are resampled
-        // and the weight they carry is never dropped.
+        // only a legal move where an ancestry was actually drawn. The test is
+        // the one the unconditional filters use: normalised log weights exactly
+        // equal, so weights that differ at all are resampled and the weight
+        // they carry is never dropped.
         let did_resample = !log_weights_all_equal(&log_weights);
 
         let substep_ancestors: Vec<usize> = if !did_resample {
             // Identity: each particle is its own ancestor.
             (0..n_particles).collect()
         } else {
-            // gh#718: the CONDITIONAL resample. The reference keeps itself and
+            // The conditional resample. The reference keeps itself and
             // the other `n-1` slots draw independently from `categorical(W)`
             // over the whole ensemble — including the reference, so its history
             // is inherited as often as its weight warrants. See
@@ -3081,14 +3057,12 @@ pub fn csmc_as(
                 conditional_multinomial_resample(&log_weights, j_ref, &mut resample_rng);
             let mut new_counts = Vec::with_capacity(n_particles);
             let mut new_cum_flows = Vec::with_capacity(n_particles);
-            // Phase 2a: the per-stream `acc` bins travel with the particle,
-            // following EXACTLY the `cum_flows` resampling (reference kept,
-            // free particles take their ancestor's bins).
+            // The per-stream `acc` bins travel with the particle, following
+            // exactly the `cum_flows` resampling (reference kept, free particles
+            // take their ancestor's bins).
             let mut new_acc = Vec::with_capacity(n_particles);
             // No `j == j_ref` arm: `indices[j_ref] == j_ref` by construction, so
-            // the reference keeps itself through the ordinary path. The special
-            // case used to be load-bearing precisely because the index it
-            // overwrote was garbage — which is what hid gh#718.
+            // the reference keeps itself through the ordinary path.
             for j in 0..n_particles {
                 new_counts.push(counts[indices[j]].clone());
                 new_cum_flows.push(cum_flows[indices[j]].clone());
@@ -3106,7 +3080,7 @@ pub fn csmc_as(
             prev_counts[j].copy_from_slice(&counts[j]);
         }
 
-        // ── 2. Propagate free particles (parallel; gh#209) ──
+        // ── 2. Propagate free particles (parallel) ──
         // Each particle writes only its own slot and draws from its own RNG
         // stream (`rngs[j]`), so concurrent execution is byte-identical to the
         // serial loop — the same Common-Random-Numbers property PF/IF2/PMMH
@@ -3133,7 +3107,7 @@ pub fn csmc_as(
                 step_one(
                     model, cnt, flows, real,
                     // `step_dt` is the realized substep (clipped under Exact).
-                    // gh#272 LICM: scratch staged once for this sweep, threaded in.
+                    // `per_eval`: staged once for this sweep, threaded in.
                     params, t, step_dt, per_eval, rng, scratch,
                 )?;
 
@@ -3143,12 +3117,13 @@ pub fn csmc_as(
             .collect();
         for r in prop_results { r?; }
 
-        // ── 3. Clamp the reference particle's NOISE ──
+        // ── 3. Clamp the reference particle's noise ──
         // The reference contributes its recorded flows and gamma multipliers;
-        // the STATE they act on is settled in step 4, because ancestor sampling
+        // the state they act on is settled in step 4, because ancestor sampling
         // may re-anchor this slot on a different prefix. `prev_counts[j_ref]`
         // currently holds the reference slot's own realized end-of-(s−1) state
-        // (saved at step 2 — the resample never reshuffles the reference slot).
+        // (saved before step 2 — the resample never reshuffles the reference
+        // slot).
         let ref_rec = &reference.substeps[s];
         substep_flows[j_ref].copy_from_slice(&ref_rec.flows);
         substep_gammas[j_ref].clear();
@@ -3161,13 +3136,13 @@ pub fn csmc_as(
         // reaching x'_s from ancestor j?). `fill_ancestor_log_weights` owns the
         // weight formula; the categorical draw + lineage bookkeeping stay here.
         //
-        // gh#718 defect 2: this move is legal ONLY where step 1 actually drew an
+        // This move is legal only where step 1 actually drew an
         // ancestry. Where it did not, every particle kept its own history, so
         // the ancestry is the identity and moving the reference onto another
         // particle's prefix produces a configuration the resampling step gave
-        // probability ZERO — outside the support of the distribution this kernel
+        // probability zero — outside the support of the distribution this kernel
         // is supposed to leave invariant. The gate is `did_resample`, a fact
-        // about what step 1 DID, deliberately not "does this substep carry an
+        // about what step 1 did, deliberately not "does this substep carry an
         // observation": weights can come out equal even at an observation (every
         // particle scoring it identically), and then the resample is skipped and
         // an ancestor move here would be exactly the invalid one. LJS §6 permit
@@ -3202,16 +3177,16 @@ pub fn csmc_as(
                 per_eval,
             )?;
 
-            // Starvation instrument, half 1: how many particles are alive AND
+            // Starvation instrument, half 1: how many particles are alive and
             // can host the reference's recorded step (finite Eq.-17 weight).
             let n_finite = ancestor_log_w.iter().filter(|w| w.is_finite()).count();
-            // gh#864: and how much of the categorical those finite weights
+            // And how much of the categorical those finite weights
             // spread over. Taken here, on the unmasked vector, because the mask
             // overwrites it in place and leaves no way to recover what the
             // density alone had concentrated.
             as_ess_pre.record(&ancestor_log_w);
 
-            // gh#607: refuse a candidate whose splice would shift the reference's
+            // Refuse a candidate whose splice would shift the reference's
             // remaining recorded flows onto states that cannot produce them.
             splice_guard.mask_inadmissible(
                 &mut ancestor_log_w,
@@ -3225,7 +3200,7 @@ pub fn csmc_as(
             // one survivor (the reference, or nothing) means no alternative
             // ancestor existed — the move was starved before any ratio ran.
             let n_admissible = ancestor_log_w.iter().filter(|w| w.is_finite()).count();
-            // gh#864: the vector the categorical below actually draws from.
+            // The vector the categorical below actually draws from.
             as_ess_post.record(&ancestor_log_w);
             n_as_eval_steps += 1;
             as_finite_frac_sum += n_finite as f64 / n_particles as f64;
@@ -3234,7 +3209,7 @@ pub fn csmc_as(
                 n_as_starved += 1;
             }
 
-            // PROPOSE from categorical(softmax(ancestor_log_w)) — the screened
+            // Propose from categorical(softmax(ancestor_log_w)) — the screened
             // Eq.-(17) weights, used as LJS §6.1's independence proposal `ρ̂`.
             // Degenerate case (all -inf): keep the reference's own history to
             // maintain internal consistency — the reference's flows at
@@ -3244,9 +3219,9 @@ pub fn csmc_as(
                 None => { n_degenerate += 1; j_ref }
             };
 
-            // ACCEPT/REJECT (LJS Eq. 21). Eq. (17) omits the spliced suffix's
+            // Accept/reject (LJS Eq. 21). Eq. (17) omits the spliced suffix's
             // dependence on the ancestor, which for camdl's state-dependent flow
-            // densities does NOT cancel; the MH step compensates. Everything but
+            // densities does not cancel; the MH step compensates. Everything but
             // the suffix ratio cancels — see `splice_log_ratio`.
             let ref_ancestor = if proposed == j_ref {
                 j_ref
@@ -3281,7 +3256,7 @@ pub fn csmc_as(
                     true
                 } else {
                     let log_alpha = log_s_prop - log_s_ref;
-                    // gh#864: the ratio itself, before the coin consumes it.
+                    // The ratio itself, before the coin consumes it.
                     // Only this branch: the two above have no ratio — one
                     // refuses a zero-density proposal (counted by
                     // `n_as_refused_inadmissible`), the other escapes a
@@ -3291,7 +3266,7 @@ pub fn csmc_as(
                     as_logalpha.record(log_alpha);
                     log_alpha >= 0.0 || resample_rng.uniform().ln() < log_alpha
                 };
-                // gh#864: which tenth of the series this decision fell in.
+                // Which tenth of the series this decision fell in.
                 // Recorded for every proposal, including the ones the exact
                 // suffix ratio refused outright — those are rejections of the
                 // move, and dropping them would report an acceptance rate over
@@ -3305,26 +3280,26 @@ pub fn csmc_as(
                 }
             };
 
-            // gh#607: RE-ANCHOR. The reference slot descends from `ref_ancestor`
-            // now, so its pre-state is that ancestor's end-state — otherwise the
-            // traceback stitches a record whose `counts_before` is the
-            // reference's own and the returned trajectory JUMPS in state at the
-            // splice, a jump `complete_data_loglik` never charges. Applying the
-            // reference's recorded NET DELTA to the new pre-state carries the
+            // Re-anchor. The reference slot descends from `ref_ancestor`, so its
+            // pre-state is that ancestor's end-state — otherwise the traceback
+            // stitches a record whose `counts_before` is the reference's own and
+            // the returned trajectory jumps in state at the splice, a jump
+            // `complete_data_loglik` never charges. Applying the
+            // reference's recorded net delta to the new pre-state carries the
             // substep's realized change (transitions, and — where
             // `SpliceGuard` admitted the splice — nothing else) onto the new
             // lineage, which is exactly the constant-offset shift.
             if ref_ancestor != j_ref {
                 prev_counts[j_ref].copy_from_slice(&prev_counts_for_ancestor[ref_ancestor]);
-                // gh#607: the flow accumulators are part of the extended state
+                // The flow accumulators are part of the extended state
                 // for an Interval (incidence) stream — the observation closing a
                 // bin scores flows summed since the bin opened. The reference
-                // slot now descends from `ref_ancestor`, so the bin it is
+                // slot descends from `ref_ancestor`, so the bin it is
                 // halfway through is that ancestor's, not its own. Without this
                 // re-sync the filter weight the slot receives at the next
                 // observation scores a bin no trajectory in the ensemble ever
                 // walked, and the traceback returns a hybrid interval no weight
-                // ever saw. Both snapshots are in the PRE-resample index space
+                // ever saw. Both snapshots are in the pre-resample index space
                 // `ref_ancestor` lives in.
                 cum_flows[j_ref].copy_from_slice(&prev_cum_flows_for_ancestor[ref_ancestor]);
                 acc[j_ref].copy_from_slice(&prev_acc_for_ancestor[ref_ancestor]);
@@ -3347,7 +3322,7 @@ pub fn csmc_as(
             }
         }
 
-        // ── 5. Compute weights — joint across all streams (parallel; gh#209) ──
+        // ── 5. Compute weights — joint across all streams (parallel) ──
         // Each particle's obs-likelihood is independent; we fold the per-particle
         // cum_flows reset into the same pass. `counts` is read-only here.
         if let Some(&obs_idx) = obs_at_substep.get(&s) {
@@ -3356,21 +3331,21 @@ pub fn csmc_as(
                 .zip(acc.par_iter_mut())
                 .zip(counts.par_iter())
                 .for_each(|(((lw, cflows), a), cnt)| {
-                    // FOLD (Phase 2a): close this interval's per-transition
-                    // `cum_flows` into the per-stream `acc` BEFORE scoring; each
-                    // slot is particle-local, so the parallel fold/score/reset is
-                    // byte-identical to the serial loop (gh#209 CRN property).
+                    // Fold: close this interval's per-transition `cum_flows`
+                    // into the per-stream `acc` before scoring; each slot is
+                    // particle-local, so the parallel fold/score/reset is
+                    // byte-identical to the serial loop.
                     obs_model.fold_into_acc(cflows, a);
                     *lw = obs_model.log_likelihood_from_flows_and_counts(
                         a, cnt, obs_idx, params);
-                    // `cum_flows` blanket-zeroed; the per-stream `acc` bins
-                    // per-stream — only Interval streams scheduled at THIS union
-                    // index zero.
+                    // `cum_flows` blanket-zeroed; the `acc` bins zeroed per
+                    // stream, only for the Interval streams scheduled at this
+                    // union index.
                     for f in cflows.iter_mut() { *f = 0; }
                     obs_model.reset_due_acc(obs_idx, a);
                 });
-            // gh#783: how many particles this observation left able to be
-            // drawn. Recorded HERE, where the weight vector is produced, and
+            // How many particles this observation left able to be
+            // drawn. Recorded here, where the weight vector is produced, and
             // not at the final draw: a vector that collapses anywhere but the
             // last weight-setting substep is consumed by the next resample,
             // which replaces it with a uniform distribution and leaves no
@@ -3390,12 +3365,13 @@ pub fn csmc_as(
     }
 
     // ── Select final trajectory ──
-    // gh#783: this draw fails when the last weight-setting substep left every
+    // This draw fails when the last weight-setting substep left every
     // particle at zero density, and its fallback is the reference slot's index
     // — which is also what a successful draw returns whenever the reference
-    // wins. Under `unwrap_or(j_ref)` those were the same event to every
-    // caller. Take the branch explicitly and record which one ran; the
-    // argument for reporting rather than refusing is at [`WeightCollapse`].
+    // wins. Written as `unwrap_or(j_ref)`, those would be the same event to
+    // every caller, so the branch is taken explicitly and records which one
+    // ran; the argument for reporting rather than refusing is at
+    // [`WeightCollapse`].
     let (k, final_draw_fell_back) =
         match sample_categorical_log(&log_weights, &mut resample_rng) {
             Some(j) => (j, false),
@@ -3409,7 +3385,7 @@ pub fn csmc_as(
     let mut trajectory_substeps = Vec::with_capacity(n_substeps);
     let mut particle = k;
     let mut n_from_ref = 0usize;
-    // gh#688: the same decision, kept resolved in time. Counters only — no RNG,
+    // The same decision, kept resolved in time. Counters only — no RNG,
     // no effect on the path — and the arrays are stack-allocated, so the loop
     // gains one integer divide and one increment per substep.
     let mut renewal_bins = PositionBins::new(n_substeps);
@@ -3433,8 +3409,8 @@ pub fn csmc_as(
     trajectory_substeps.reverse();
 
     // Verify: each traceback record tiles contiguously (durations in (0, dt])
-    // and its density is finite. The exact-tiling invariant — replaces the 2b
-    // snap invariant (rec.t0 == t_start+s·dt) a shortened substep would violate.
+    // and its density is finite. A range rather than `rec.t0 == t_start+s·dt`,
+    // which a shortened exact substep would violate.
     if cfg!(debug_assertions) {
         let mut prev_end = t_start;
         for (s, rec) in trajectory_substeps.iter().enumerate() {
@@ -3459,7 +3435,7 @@ pub fn csmc_as(
     let trajectory_renewal = 1.0 - n_from_ref as f64 / n_substeps as f64;
 
     // Initial counts: use the stored per-particle initial state (which
-    // includes stochastic Binom draws for IVP compartments).
+    // includes each free particle's own draw from a random `init {}` law).
     let initial_counts = initial_counts_per_particle[particle].clone();
 
     let diag = CSMCDiagnostics {
@@ -3471,10 +3447,10 @@ pub fn csmc_as(
         n_substeps,
         n_as_proposed,
         n_as_accepted,
-        // gh#864. `NaN` in every bin the Metropolis step never ran in, by the
+        // `NaN` in every bin the Metropolis step never ran in, by the
         // same rule the renewal profile uses for a bin holding no substep.
         as_accept_by_bin: as_accept_bins.finish(),
-        // gh#864. Both `NaN` when the sweep made no proposal with a finite
+        // Both `NaN` when the sweep made no proposal with a finite
         // ratio — including a sweep whose every proposal was refused as
         // zero-density, which measured no ratio even though it proposed. The
         // count says which of those happened.
@@ -3496,7 +3472,7 @@ pub fn csmc_as(
         } else {
             f64::NAN
         },
-        // gh#864. Same "no data is not zero" convention, one step finer: these
+        // Same "no data is not zero" convention, one step finer: these
         // average over the steps that had a selectable weight, so a step the
         // mask emptied is absent from the mean rather than entered as an ESS of
         // zero. `n_as_starved` is where those steps are counted.
@@ -3564,19 +3540,19 @@ struct ChainState {
 // ═══════════════════════════════════════════════════════════════════
 
 /// Whether the θ|X move runs NUTS (vs the MH-within-Gibbs fallback): NUTS is
-/// requested AND the compiler emitted gradient expressions. ONE predicate for
+/// requested and the compiler emitted gradient expressions. One predicate for
 /// the sampler and for every diagnostic that keys a healthy band on the
-/// kernel (gh#631) — the two must never disagree about which kernel ran.
+/// kernel, so the two cannot disagree about which kernel ran.
 pub fn nuts_active(use_nuts: bool, model: &CompiledModel) -> bool {
     use_nuts && model.model.transitions.iter().any(|t| !t.rate_grad.is_empty())
 }
 
-/// D3 (proposal 2026-10-04 §5, gh#986): refuse an estimated parameter that
-/// reaches the state only through a deterministic map the PGAS θ-move cannot
-/// score. `complete_data_loglik` scores `log p(x₀ | θ)` and each substep's flows
-/// given the RECORDED pre-state; the effect map between substeps (and, after
-/// D1, between x₀ and `substeps[0].counts_before`) and a deterministic `init {}`
-/// entry appear in no term. A proposed value there changes no term, the move
+/// Refuse an estimated parameter that reaches the state only through a
+/// deterministic map the PGAS θ-move cannot score. `complete_data_loglik`
+/// scores `log p(x₀ | θ)` and each substep's flows given the recorded
+/// pre-state; the effect map between substeps (and between x₀ and
+/// `substeps[0].counts_before`) and a deterministic `init {}` entry appear in
+/// no term. A proposed value there changes no term, the move
 /// accepts on the prior ratio alone, and the reported posterior is the prior,
 /// with no warning. Refused, with the parameter and the effect named:
 ///
@@ -3586,8 +3562,8 @@ pub fn nuts_active(use_nuts: bool, model: &CompiledModel) -> bool {
 /// - a plain `init {}` assignment (`init { I = I0 }`), pointing at the law
 ///   spelling `I ~ poisson(rate = I0)`, whose density does score it.
 ///
-/// The replay θ-move of gh#986 is the real fix. PMMH is correct for all three
-/// today: its likelihood re-simulates the path at the proposed θ.
+/// PMMH scores all three: its likelihood re-simulates the path at the
+/// proposed θ.
 pub fn refuse_unscored_parameters(
     model: &CompiledModel,
     if2_params: &[EstimatedParam],
@@ -3640,8 +3616,8 @@ pub fn refuse_unscored_parameters(
 ///
 /// `run_pgas` prints none of these: it hands each to the caller's `on_event`
 /// as it happens, and the caller decides how it is shown and labels it with
-/// its chain (proposal `docs/dev/proposals/2026-11-08-cli-reporting.md`: the
-/// library returns values and records findings). They arrive in the order the
+/// its chain: the library returns values and records findings, and does not
+/// print. They arrive in the order the
 /// chain reaches them, on the chain's own thread, and carry no number the
 /// sampler does not already hold — emitting one consumes no randomness.
 #[derive(Debug, Clone)]
@@ -3762,18 +3738,25 @@ pub struct NutsBurnIn {
 /// 2. X | θ, y — CSMC-AS to refresh the latent trajectory
 ///
 /// Step 1 evaluates the exact log p(y,X|θ) — no PF, no estimation noise.
-/// The surface is sharp (46K transition terms), so proposals are small, but
-/// the CSMC-AS in Step 2 shifts the mode by renewing the trajectory X. The
-/// Gibbs alternation provides mixing: small θ steps track the shifting mode.
+/// The surface is sharp (the complete-data density has a transition term at
+/// every substep), so proposals are small, but the CSMC-AS in Step 2 shifts the mode by renewing
+/// the trajectory X. The Gibbs alternation provides mixing: small θ steps
+/// track the shifting mode.
 ///
 /// # Errors
 ///
-/// `SimError::NonFiniteChainStart` (gh#607) when the chain's starting
-/// (θ₀, X₀) has zero posterior density AND is still at zero density after the
-/// first Gibbs sweep — a chain that cannot move, refused instead of sampled.
-/// Callers running several chains should treat it as skip-this-chain, not as a
-/// failed fit; `cli/src/fit/pgas.rs` is the reference handling. Everything else
-/// is structural or a `Validation` refusal from the preflights above.
+/// `SimError::NonFiniteChainStart` when the complete-data log-posterior at the
+/// chain's starting pair (θ₀, X₀) is non-finite and is still non-finite after
+/// the first Gibbs sweep. The chain is refused instead of sampled; the policy
+/// and its reason are on that variant. Callers running several chains should
+/// treat it as skip-this-chain, not as a failed fit; `cli/src/fit/pgas.rs` is
+/// the reference handling.
+///
+/// Every other error ends the chain: a `Validation` refusal from the
+/// preflights above, an error [`SimError::is_structural`] classes as
+/// structural from a likelihood evaluation at a proposed θ, and any error
+/// from a particle's step inside the conditional filter (`csmc_as`), which
+/// propagates without being classified.
 pub fn run_pgas(
     model: &CompiledModel,
     if2_params: &[EstimatedParam],
@@ -3792,15 +3775,15 @@ pub fn run_pgas(
     let d = if2_params.len();
     assert_eq!(d, priors.len(), "priors must match if2_params length");
 
-    // gh#175: PGAS does not support hierarchical priors. The NUTS gradient
-    // for a hierarchical leaf is stubbed to -inf (Gate 3b — see
+    // PGAS does not support hierarchical priors. The NUTS gradient for a
+    // hierarchical leaf is stubbed to -inf (see
     // `Prior::log_density_and_grad_z`), and the MH fallback's non-env
     // `log_density` is likewise -inf. A hierarchical prior therefore makes
     // the log-posterior -inf everywhere, silently freezing the chain at its
-    // starting point (100% divergent, 0% acceptance) rather than erroring —
-    // a frozen, warm-started posterior that looks well-mixed. Refuse loudly
-    // until Gate 3b lands; PMMH (`algorithm = pmmh`) supports hierarchical
-    // priors today.
+    // starting point (every NUTS step divergent, no MH proposal accepted)
+    // rather than erroring — a frozen, warm-started posterior that looks
+    // well-mixed. So it is refused; PMMH (`algorithm = pmmh`) supports
+    // hierarchical priors.
     if let Some(i) = priors.iter().position(|p| matches!(p, Prior::Hierarchical(_))) {
         let pname = if2_params.get(i).map(|p| p.name.as_str()).unwrap_or("<unknown>");
         return Err(SimError::Validation(format!(
@@ -3812,35 +3795,36 @@ pub fn run_pgas(
         )));
     }
 
-    // D3 (gh#986): a parameter the θ-move cannot score is refused, not sampled
-    // at its prior. See `refuse_unscored_parameters`.
+    // A parameter the θ-move cannot score is refused, not sampled at its
+    // prior. See `refuse_unscored_parameters`.
     refuse_unscored_parameters(model, if2_params)?;
     if let Some(last) = observations.last() {
         crate::effect_plan::refuse_data_past_end(model, last.time)?;
     }
 
-    // gh#747: the reference trajectory and the initial-state draw run on THIS
-    // rng, sequentially on the chain thread, while the particle swarm runs on
+    // The reference trajectory and the initial-state draw run on this rng,
+    // sequentially on the chain thread, while the particle swarm runs on
     // rayon workers. Both must use the selected sampler or one sweep mixes two.
     let mut rng = StatefulRng::new(seed).with_binomial(config.binomial);
     let mut current_params = base_params.to_vec();
     let t_start = model.model.simulation.t_start;
 
     // The realized substep grid (uniform under Snap; window-tiled with shortened
-    // remainders under Exact) and its obs→substep map — the single grid every
+    // remainders under Exact) and its obs→substep map — the one grid every
     // producer and density consumer tiles against.
     let grid = build_substep_grid(t_start, config.dt, observations, config.step_policy)?;
     let obs_at_substep = grid.obs_at_substep;
-    // The effect plan every producer fires by (D2: Grid, the substep grid's own
-    // step). Built once: D3 above refuses an estimated parameter in a schedule.
-    // Refuses an effect-bearing model on a re-tiled (exact, off-grid) grid.
+    // The effect plan every producer fires by (on the Grid clock, the substep
+    // grid's own step). Built once: `refuse_unscored_parameters` above refuses
+    // an estimated parameter in a schedule. Refuses an effect-bearing model on
+    // a re-tiled (exact, off-grid) grid.
     let plan = pgas_effect_plan(model, &current_params, config.dt, &grid.steps)?;
 
     // Resume or fresh start
     let start_sweep;
     let trajectory;
     let current_transformed: Vec<f64>;
-    // gh#784. Where X₀ came from, on a fresh start; `None` on resume (the
+    // Where X₀ came from, on a fresh start; `None` on resume (the
     // restored trajectory was produced by an earlier call, which recorded its
     // own source). Reported on the result and carried into the chain-start
     // refusal so an initialization failure is never read as a claim about θ₀.
@@ -3876,25 +3860,22 @@ pub fn run_pgas(
             current_params[spec.index] = clamped;
         }
     } else {
-        // gh#784. X₀ comes from an ORDINARY UNCONDITIONAL SMC pass at θ₀ — the
+        // X₀ comes from an ordinary unconditional SMC pass at θ₀ — the
         // standard particle-Gibbs seeding (Andrieu, Doucet & Holenstein 2010
         // §4.5; Lindsten, Jordan & Schön 2014 §2.3) — not from a single forward
         // draw. A forward draw puts no weight on the observations, so on an
         // informative model it routinely lands where the observation model
         // scores −∞, and the conditional sweep is then asked to repair a
-        // reference it has been conditioned on. gh#780 measured that repair
-        // failing: the reference takes essentially the whole normalised weight
-        // in an early window and the swarm becomes its own descendants.
+        // reference it has been conditioned on. That repair can fail: the
+        // reference takes essentially the whole normalised weight in an early
+        // window and the swarm becomes its own descendants.
         //
-        // BEHAVIOUR CHANGE, stated plainly: every fresh PGAS chain whose
-        // unconditional pass succeeds now starts from a different X₀ than
-        // before, so its whole sweep sequence differs. A chain whose pass FAILS
-        // falls back to exactly the old forward draw off this same `rng`, which
-        // the pass never touches, and is therefore bit-identical to a pre-gh#784
-        // run.
+        // A chain whose pass fails falls back to the forward draw off this
+        // same `rng`, which the pass does not consume, so the fallback is the
+        // draw the chain would have made had the pass not run.
         //
         // A start exactly on a bound has no finite z; the fit refuses one
-        // before it gets here (support-keyed transforms proposal D3).
+        // before it gets here.
         debug_assert!(!if2_params.iter().any(|p| p.transform.on_an_end(current_params[p.index])),
             "a PGAS chain started exactly on a bound");
         say(PgasEvent::ReferenceStarting { n_particles: config.n_particles });
@@ -3917,21 +3898,16 @@ pub fn run_pgas(
             .collect();
         start_sweep = 0;
 
-        // Sanity check: the trajectory must have finite density at its own params
-        // (before IVP mapping, which adds initial state density).
+        // Sanity check: the trajectory's density at its own params, reported by
+        // component because the failure modes differ. -inf in the *transition*
+        // term is a step_one/density-evaluator disagreement (a real bug). -inf
+        // in the *observation* term is "this starting point is incompatible
+        // with the data" — common when a chain initialises with a `tau` (or
+        // any hard model parameter) outside a feasible region.
         //
-        // gh#80: distinguish the failure modes. -inf in the *transition* term
-        // is a step_one/density-evaluator disagreement (a real bug). -inf in
-        // the *observation* term is "this starting point is incompatible with
-        // the data" — common when a chain initialises with a `tau` (or any
-        // hard model parameter) outside a feasible region. The original
-        // single-line "BUG: simulate_reference trajectory has -inf density at
-        // own params" message lumped both together and accused step_one even
-        // when the obs term was the cause.
-        //
-        // This block only EXPLAINS; it does not decide. A non-finite total
+        // This block only explains; it does not decide. A non-finite total
         // here reappears in `current_ll` below (same trajectory, same params),
-        // where the gh#607 chain-start refusal turns it into a skipped chain.
+        // where the chain-start refusal turns it into a skipped chain.
         let sanity = complete_data_loglik(
             model, &trajectory, &current_params, observations,
             config.dt, obs_model, &obs_at_substep,
@@ -3951,10 +3927,6 @@ pub fn run_pgas(
     // Initial scale: `PGAS_MWG_DEFAULT_STEP` in z for every parameter. It
     // reads no per-parameter setting; `rw_sd` is IF2's, PMMH's and MH's.
     // Robbins-Monro adaptation tunes it during burn-in whatever it starts at.
-    // (This replaced one tenth of the forward map's spread between
-    // `lower.max(1e-10)` and `upper.min(1e10)`, which read a box the
-    // transform did not always keep, gave ~1e9 for an unbounded `real`, and
-    // the floor 0.01 for a box lying below 1e-10.)
     const TARGET_ACCEPTANCE: f64 = 0.44;
     const ADAPT_C: f64 = 2.0; // adaptation speed (higher = faster convergence)
     let adapt_end = config.burn_in; // stop adapting at end of burn-in
@@ -3963,9 +3935,9 @@ pub fn run_pgas(
         vec![crate::inference::types::PGAS_MWG_DEFAULT_STEP.ln(); if2_params.len()];
 
     // Initial complete-data log-likelihood (includes the initial-state density
-    // of any DECLARED `init {}` law)
+    // of any declared `init {}` law)
     //
-    // gh#80: same split-by-component diagnostic as the sanity check above —
+    // Same split-by-component diagnostic as the sanity check above —
     // distinguish a step_one/density mismatch (transition term) from a
     // data-vs-model incompatibility (observation term).
     let current_components = complete_data_loglik(
@@ -3979,10 +3951,9 @@ pub fn run_pgas(
         n_source_groups: model.source_groups.len(),
     });
 
-    // gh#607. A start with zero posterior density is put ON PROBATION here and
+    // A start with zero posterior density is put on probation here and
     // refused at the end of the first sweep (`start_at_zero_density` below) if
-    // it is still there. Seeding the chain with `−∞` and sampling 40 000
-    // sweeps anyway is what this replaces.
+    // it is still there.
     //
     // The quantity is the one the chain is actually sampled on: the
     // complete-data log-likelihood plus the log prior at θ₀ — the same
@@ -3992,40 +3963,38 @@ pub fn run_pgas(
     // `to_transformed` clamps into the declared support, so a start inside its
     // bounds cannot make the Jacobian the non-finite term.
     //
-    // WHY PROBATION AND NOT AN IMMEDIATE REFUSAL. `−∞` at (θ₀, X₀) is usually
-    // the OBSERVATION term, and that term is a property of the pair, not of θ₀
+    // Why probation and not an immediate refusal. `−∞` at (θ₀, X₀) is usually
+    // the observation term, and that term is a property of the pair, not of θ₀
     // alone: X₀ is one stochastic reference draw, and the X|θ,y move can — and
     // routinely does — replace it with a trajectory that explains the data at
-    // the SAME θ₀. Measured on three of this repository's own PGAS fixtures
-    // (`fit_predict_e2e`, `contrasts_e2e`, `pgas_resume`): every one starts a
-    // chain at `−∞` and every one is finite by the first recorded sweep. An
-    // immediate refusal would have killed all three.
+    // the same θ₀. An immediate refusal would refuse chains that recover.
     //
-    // WHY ONE SWEEP IS THE LINE. After a complete Gibbs sweep the chain has had
-    // every move the sampler offers. If it is still at `−∞`, θ can no longer
-    // move: the θ|X step scores each proposal against the current X, so with
-    // both current and proposed at `−∞` the MH ratio is NaN and rejects, and
-    // NUTS is worse — `log p = −∞` gives `h0 = +∞`, so every doubling trips
-    // `(h_new − h0).abs() > delta_max` and the tree stops at depth 0
-    // (`nuts.rs`). Each later sweep is then an independent retry of the SAME
-    // failed X-move at the SAME θ₀. That retry is not impossible, only
-    // vanishingly unlikely in practice: the production run that motivated this
-    // measured 40 000 consecutive failures, acceptance 0.000 and `n_divergent`
-    // 1.000 throughout, with ONE distinct parameter vector across 7 600
-    // retained draws.
+    // Why one sweep is the line. After a complete Gibbs sweep the chain has had
+    // every move the sampler offers. If it is still at `−∞`, θ makes no
+    // progress while X stays where it is: the θ|X step scores each proposal
+    // against the current X, so with both current and proposed at `−∞` the MH
+    // ratio is NaN and rejects, and NUTS is worse — `log p = −∞` gives
+    // `h0 = +∞`, so every doubling trips `(h_new − h0).abs() > delta_max` and
+    // the tree stops at depth 0 (`nuts.rs`). Each later sweep is then an
+    // independent retry of the same failed X-move at the same θ₀. That retry
+    // is not impossible, so refusing after one sweep is a policy and not a
+    // proof that the chain could never recover. What it guards against is a
+    // chain that has not reached a state of finite posterior density: what
+    // such a chain records is its starting point, not draws from a chain that
+    // targets the posterior.
     //
     // Contrast with PMMH/ODE-MH, which keep their warn-and-continue: their
-    // likelihood is MARGINAL in X (the filter re-integrates it at every
+    // likelihood is marginal in X (the filter re-integrates it at every
     // proposal), so a different θ genuinely re-rolls the observation term and
-    // the `+∞` escape is reachable (gh#334, gh#471).
+    // the `+∞` escape is reachable.
     //
-    // Deliberately NOT auto-resampled. A start drawn from the prior that lands
+    // Deliberately not auto-resampled. A start drawn from the prior that lands
     // on an impossible region is information about the prior; silently
-    // redrawing it would hide that (gh#419 rejected auto-quarantine as policy).
+    // redrawing it would hide that.
     //
-    // `Some(..)` carries the START's component breakdown — which term was
+    // `Some(..)` carries the start's component breakdown — which term was
     // non-finite is the diagnosis (`observation` = a bad start; `transition` =
-    // a step_one/density disagreement, i.e. a bug, gh#80) — so the refusal can
+    // a step_one/density disagreement, i.e. a bug) — so the refusal can
     // report it after the probation sweep.
     let start_at_zero_density: Option<(f64, f64, f64, f64, f64)> = if is_fresh_start {
         let initial_log_prior: f64 = if2_params.iter().zip(priors.iter())
@@ -4085,42 +4054,42 @@ pub fn run_pgas(
 
     let mut sweeps = Vec::new();
 
-    // gh#audit-C7. `nuts_counts` (above) also counts post-burn-in sweeps
-    // alone, the Stan-canonical surface: burn-in counts are expected during
-    // step-size adaptation.
+    // `nuts_counts` (above) also counts post-burn-in sweeps alone, the counts
+    // Stan reports: burn-in divergences are expected during step-size
+    // adaptation.
 
-    // gh#180 P5 — the `DerivEntry::Unsupported` preflight (proposal §4.4).
+    // The `DerivEntry::Unsupported` preflight.
     //
-    // The obs/σ² gradients now ride the compiler-emitted `*_grad` / `sigma_sq_grad`
+    // The obs/σ² gradients ride the compiler-emitted `*_grad` / `sigma_sq_grad`
     // maps, each entry classified `Grad | Unsupported{code}` by the autodiff pass
     // (the projection is inlined before differentiation, so a param reaching an
-    // observation THROUGH a parametric `DerivedExpr` projection is already
-    // classified in the argument's grad map — a tier-1 case, e.g. `qgam·prevalence`,
-    // carries a `Grad` and is ADMITTED here, retiring the old C1 fence).
+    // observation through a parametric `DerivedExpr` projection is already
+    // classified in the argument's grad map — e.g. `qgam·prevalence` carries a
+    // `Grad` and is admitted here).
     //
     // The invariant: a NUTS fit runs only if every estimated parameter reaching an
     // observation — through a projection or any likelihood argument, after
     // projection inlining — is covered by a `Grad`. An `Unsupported{code}` keyed by
-    // an estimated param in ANY obs `*_grad` or `sigma_sq_grad` map is refused here,
+    // an estimated param in any obs `*_grad` or `sigma_sq_grad` map is refused here,
     // at the `run_pgas` boundary (protecting every caller, not just the CLI
     // `if use_nuts` site), with the human message derived from `code`. This makes
     // `eval_emitted_grad`'s `Unsupported` branch unreachable-by-construction.
     //
     // NUTS is the only θ|X step that consumes the gradient (`has_gradients` gates
-    // `complete_data_loglik_grad`, l.~2177); an MH-within-Gibbs (`--no-nuts`) sweep
-    // never differentiates, so an Unsupported obs grad cannot bias it — gate on
-    // `use_nuts`, matching the CLI `coeff_guard` site.
+    // `complete_data_loglik_grad` in the sweep loop below); an MH-within-Gibbs
+    // (`--no-nuts`) sweep never differentiates, so an Unsupported obs grad cannot
+    // bias it — gate on `use_nuts`, matching the CLI `coeff_guard` site.
     if config.use_nuts {
         use std::collections::HashSet;
 
         let estimated: HashSet<&str> = if2_params.iter().map(|s| s.name.as_str()).collect();
 
-        // The COMMON gradient-coverage scan, shared with the ODE-NUTS gate (§1h):
+        // The common gradient-coverage scan, shared with the ODE-NUTS gate:
         // every estimated parameter whose gradient the compiler could not emit for
         // a rate, obs argument, or σ² term, or that reaches a Binomial/BetaBinomial
-        // `n`. Lifting it into `gradient_capability` retires the old CLI-only
-        // `coeff_guard` for the rate domain, protects every direct `run_pgas` caller
-        // (tests, API), and keeps this and the ODE gate from drifting.
+        // `n`. It lives in `gradient_capability` so it protects every direct
+        // `run_pgas` caller (tests, API), and so this and the ODE gate cannot
+        // drift.
         let refused = crate::inference::gradient_capability::scan_unsupported_gradients(
             &model.model,
             &estimated,
@@ -4157,10 +4126,9 @@ pub fn run_pgas(
         )
     };
 
-    // Inverse map: estimated_to_model[est_idx] = model_param_idx. Used by
-    // gh#20 (gamma-density gradient) and gh#76/gh#180 (obs-density gradient) to
-    // look up the compiler-emitted `∂σ²/∂θ` and `∂arg/∂θ` maps (via the shared
-    // `eval_emitted_grad` seam).
+    // Inverse map: estimated_to_model[est_idx] = model_param_idx. Used by the
+    // gamma-density and obs-density gradients to look up the compiler-emitted
+    // `∂σ²/∂θ` and `∂arg/∂θ` maps (via the shared `eval_emitted_grad` seam).
     let estimated_to_model: Vec<usize> = if2_params.iter().map(|spec| spec.index).collect();
 
     // ── Trajectory warm-up: CSMC-only sweeps before parameter updates ──
@@ -4205,13 +4173,14 @@ pub fn run_pgas(
         if has_gradients {
             let chain_traj = &chain.trajectory;
 
-            // gh#475: `nuts_step` takes a plain `(f64, Vec<f64>)` target, so a
-            // failed gradient evaluation can only be scored inside the closure.
-            // A θ-dependent failure is a −∞ point the sampler rejects (the
-            // gh#82 verdict, via `SimError::is_structural`). A structural one
-            // fires at every θ: scoring it −∞ would leave NUTS on a flat −∞
-            // surface and the chain exiting 0 with a frozen posterior. It is
-            // recorded here and propagated out of `run_pgas` below.
+            // `nuts_step` takes a plain `(f64, Vec<f64>)` target, so a failed
+            // gradient evaluation can only be scored inside the closure. A
+            // θ-dependent failure is a −∞ point the sampler rejects (the verdict
+            // of `theta_proposal_score`, via `SimError::is_structural`). A
+            // structural one is an error the caller must stop on: scored −∞, it
+            // would be rejected one proposal at a time and the chain would exit
+            // 0 with a frozen posterior. It is recorded here and propagated out
+            // of `run_pgas` below.
             let structural_failure: std::cell::RefCell<Option<SimError>> =
                 std::cell::RefCell::new(None);
 
@@ -4292,7 +4261,7 @@ pub fn run_pgas(
                 accepted.fill(true);
                 for t in &mut chain.total_accepted { *t += 1; }
             }
-            // Per-sweep NUTS telemetry for the trace (gh#294).
+            // Per-sweep NUTS telemetry for the trace.
             // `nuts_config.step_size` is the step actually used this
             // sweep (the dual-averaging update below mutates the chain's
             // step_size only afterwards).
@@ -4393,10 +4362,10 @@ pub fn run_pgas(
                 let mut proposed_params = chain.params.clone();
                 proposed_params[spec.index] = theta_new;
 
-                // gh#82: a failed evaluation at a PROPOSED θ is a rejected
-                // proposal (−∞ ⇒ non-finite log α ⇒ the guard below
-                // rejects), not a dead chain. Only a structural failure
-                // still propagates — see `theta_proposal_score`.
+                // A failed evaluation at a proposed θ is a rejected proposal
+                // (−∞ ⇒ log α = −∞ or NaN ⇒ `mh_accept` below rejects), not a
+                // dead chain. Only a structural failure propagates — see
+                // `theta_proposal_score`.
                 let proposed = theta_proposal_score(complete_data_loglik(
                     model, &chain.trajectory, &proposed_params, observations,
                     config.dt, obs_model, &obs_at_substep,
@@ -4414,17 +4383,15 @@ pub fn run_pgas(
                               + (proposed_log_prior_i - current_log_prior_i)
                               + (proposed_log_jac_i - current_log_jac_i);
 
-                // gh#471: `mh_accept`, not an inline `is_finite()` guard.
-                // gh#334 removed that guard from PMMH and never reached
-                // here — `9f99405d` touched only `pmmh.rs`. The guard
+                // `mh_accept`, not an inline `is_finite()` guard. Such a guard
                 // uniquely mis-rejects `log_alpha = +∞`, which is the
                 // acceptance ratio of the one move that matters when a
                 // chain sits at `ll = −∞`: a proposal to a finite θ, whose
-                // true Metropolis probability is 1. Rejecting it freezes
+                // true Metropolis probability is 1. Rejecting it would freeze
                 // the parameter block for the rest of the run.
                 //
-                // That state is still reachable mid-run. The chain-start
-                // refusal above (gh#607) rules out only sweep 0: a chain
+                // That state is reachable mid-run. The chain-start
+                // refusal above rules out only sweep 0: a chain
                 // that starts finite can still walk into a `−∞` region
                 // later — a CSMC refresh can hand it a trajectory whose
                 // observation term is `−∞` at the current θ — and from
@@ -4486,11 +4453,11 @@ pub fn run_pgas(
         )?;
         chain.log_lik = ll_components.total;
 
-        // gh#607. END OF PROBATION. The chain started at zero posterior density
-        // and has now had one complete Gibbs sweep — a θ|X move and the X|θ,y
-        // move that is the only one able to rescue such a start. If it has not
-        // reached finite density, refuse the chain here: the reasoning and the
-        // measured evidence are at `start_at_zero_density`'s definition.
+        // End of probation. The chain started at zero posterior density and
+        // has had one complete Gibbs sweep — a θ|X move and the X|θ,y move
+        // that is the only one able to rescue such a start. If it has not
+        // reached finite density, refuse the chain here: the reasoning is at
+        // `start_at_zero_density`'s definition.
         //
         // Placed before the callback and the draw recorder, so a refused chain
         // leaves no trace row, no retained draw, and no saved trajectory —
@@ -4512,8 +4479,8 @@ pub fn run_pgas(
                 if !(chain.log_lik + chain_log_prior).is_finite() {
                     return Err(SimError::NonFiniteChainStart {
                         log_posterior, transition, observation, ivp, log_prior,
-                        // gh#784. A refusal on a chain whose unconditional pass
-                        // SUCCEEDED is a different finding from one whose pass
+                        // A refusal on a chain whose unconditional pass
+                        // succeeded is a different finding from one whose pass
                         // failed, and only the latter is an initialization
                         // failure. `is_fresh_start` is the guard on
                         // `start_at_zero_density`, so this arm is unreachable on
@@ -4609,8 +4576,8 @@ pub fn run_pgas(
 
 #[cfg(test)]
 mod grid_tests {
-    //! Keystone unit tests for [`build_substep_grid`] — the realized-grid + obs-map
-    //! contract every exact-PGAS producer tiles against (Stage 3, 2c).
+    //! Unit tests for [`build_substep_grid`] — the realized-grid + obs-map
+    //! contract every exact-PGAS producer tiles against.
     use super::*;
 
     /// gh#264: an ancestor-sampling join leaves the raw `counts_after` sequence
