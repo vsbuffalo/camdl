@@ -271,7 +271,7 @@ fn fit_diff() {
 fn fit_predict_with_a_model_file() {
     assert_every_compile_follows_the_flag(
         "predict --model",
-        &["predict", &leaf_arg(), "--mode", "free_forward", "--model", "model.camdl", "--n-draws", "2"],
+        &["predict", &leaf_arg(), "--condition", "none", "--model", "model.camdl", "--n-draws", "2"],
     );
 }
 

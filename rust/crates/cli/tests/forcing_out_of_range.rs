@@ -413,7 +413,7 @@ fn a_fit_made_under_the_flag_stores_the_override_in_its_config() {
         leaf.parent().unwrap().parent().unwrap().parent().unwrap().join("problem.toml")).unwrap();
     assert!(resolved.starts_with("# problem.toml:"), "the resolved config says what it is:\n{resolved}");
     let parsed: toml::Table = resolved.parse().unwrap_or_else(|e| panic!("the resolved config parses: {e}\n{resolved}"));
-    let o = camdl(tmp.path(), &["predict", leaf.to_str().unwrap(), "--mode", "free_forward"]);
+    let o = camdl(tmp.path(), &["predict", leaf.to_str().unwrap(), "--condition", "none"]);
     let err = stderr(&o);
     assert!(!err.contains("forcing `mult` was evaluated"), "predict reads the stored override:\n{err}");
     assert!(o.status.success(), "{err}");
@@ -445,7 +445,7 @@ fn a_fit_toml_handle_does_not_stand_for_a_flag_made_fit() {
         .expect("the fit run");
     let leaf_name = leaf.file_name().unwrap().to_string_lossy().into_owned();
     for args in [
-        vec!["predict", toml, "--mode", "free_forward"],
+        vec!["predict", toml, "--condition", "none"],
         vec!["compare", toml, leaf.to_str().unwrap()],
     ] {
         let o = camdl(tmp.path(), &args);
@@ -671,7 +671,7 @@ fn a_score_records_the_same_holds_inside_compare_and_in_camdl_score() {
     assert!(!in_compare.is_empty(), "the fit's prediction holds `mult` past day 50");
 
     let leaf2 = leaf.replacen(&tmp.path().to_string_lossy().into_owned(), &copy.path().to_string_lossy(), 1);
-    let o = camdl(copy.path(), &["predict", &leaf2, "--mode", "one_step", "--particles", "1000", "--label", "p"]);
+    let o = camdl(copy.path(), &["predict", &leaf2, "--condition", "filter", "--particles", "1000", "--label", "p"]);
     assert!(o.status.success(), "{}", stderr(&o));
     let data = tmp.path().join("cases.tsv");
     let o = camdl(copy.path(), &["score", "@p", "--data", &format!("cases={}", data.display())]);

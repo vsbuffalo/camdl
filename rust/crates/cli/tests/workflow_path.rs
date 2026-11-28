@@ -249,7 +249,7 @@ fn every_kind(p: &Project) -> Vec<&'static str> {
     p.ok(&["fit", "run", "fit.toml", "--seed", "1", "--label", "f", "--manifest", "build/fit.json"]);
     let fit = p.manifest("build/fit.json");
     let run = results(&fit).iter().find(|r| r["kind"] == "fit_run").unwrap()["run_id"].as_str().unwrap().to_string();
-    p.ok(&["predict", &run, "--mode", "free_forward", "--n-draws", "2", "--label", "pred", "--manifest", "build/pred.json"]);
+    p.ok(&["predict", &run, "--condition", "none", "--n-draws", "2", "--label", "pred", "--manifest", "build/pred.json"]);
     let pred = p.manifest("build/pred.json");
     let pred_id = results(&pred)[0]["run_id"].as_str().unwrap().to_string();
     p.ok(&["score", &pred_id, "--data", "cases=cases.tsv", "--label", "sc", "--manifest", "build/score.json"]);
@@ -528,7 +528,7 @@ fn cat_prints_the_file_path_names() {
     let run = results(&fit).iter().find(|r| r["kind"] == "fit_run").unwrap()["run_id"].as_str().unwrap().to_string();
     same("@f", &["fit_state"], &[]);
     same("@f", &["draws"], &["draws"]);
-    p.ok(&["predict", &run, "--mode", "free_forward", "--n-draws", "2", "--manifest", "build/pred.json"]);
+    p.ok(&["predict", &run, "--condition", "none", "--n-draws", "2", "--manifest", "build/pred.json"]);
     let pred = p.manifest("build/pred.json");
     let folders = p.folders();
     let pred_folder = &folders[results(&pred)[0]["run_id"].as_str().unwrap()];
@@ -676,7 +676,7 @@ fn a_nested_path_reaches_only_a_descendant() {
     p.ok(&["fit", "run", "fit.toml", "--seed", "1", "--manifest", "build/fit.json"]);
     let fit = p.manifest("build/fit.json");
     let run = results(&fit).iter().find(|r| r["kind"] == "fit_run").unwrap()["run_id"].as_str().unwrap().to_string();
-    p.ok(&["predict", &run, "--mode", "free_forward", "--n-draws", "2", "--manifest", "build/pred.json"]);
+    p.ok(&["predict", &run, "--condition", "none", "--n-draws", "2", "--manifest", "build/pred.json"]);
     let pred = p.manifest("build/pred.json");
     let folders = p.folders();
     let pred_folder = &folders[results(&pred)[0]["run_id"].as_str().unwrap()];
@@ -781,7 +781,7 @@ fn refusals_say_what_to_write() {
     p.ok(&["fit", "run", "fit.toml", "--seed", "1", "--manifest", "build/fit.json"]);
     let fit = p.manifest("build/fit.json");
     let run = results(&fit).iter().find(|r| r["kind"] == "fit_run").unwrap()["run_id"].as_str().unwrap().to_string();
-    p.ok(&["predict", &run, "--mode", "free_forward", "--n-draws", "2", "--label", "pred"]);
+    p.ok(&["predict", &run, "--condition", "none", "--n-draws", "2", "--label", "pred"]);
     let out = p.run(&["path", "@pred", "report"]);
     assert!(String::from_utf8_lossy(&out.stderr).contains("@pred → prediction "), "{}", String::from_utf8_lossy(&out.stderr));
 }

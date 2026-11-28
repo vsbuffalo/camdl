@@ -234,7 +234,7 @@ fn the_posterior_mean_is_the_mean_of_the_draws_and_replays_on_the_fit_simulator(
 
     // `predict MODEL --params` predicts at the point, labelled plug_in.
     let out = run(dir, &["predict", "model.camdl", "--params", "mean.toml", "--data", "weekly_cases=weekly_cases.tsv",
-        "--mode", "free_forward", "--n-draws", "8"]);
+        "--condition", "none", "--n-draws", "8"]);
     ok(&out, "predict MODEL --params mean.toml");
     let pred = fit_store_support::predictions(&dir.join("results"))
         .into_iter()

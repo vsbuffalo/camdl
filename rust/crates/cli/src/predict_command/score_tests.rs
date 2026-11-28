@@ -54,8 +54,8 @@ fn the_one_step_score_sums_to_the_pfilter_log_likelihood() {
     let cwd = workdir(&root);
     ok(
         &predict_in(cwd.path(), &root, &[
-            "predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--mode",
-            "one_step", "--n-draws", "1", "--particles", "200", "--seed", "7", "--label", "os",
+            "predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--condition",
+            "filter", "--n-draws", "1", "--particles", "200", "--seed", "7", "--label", "os",
         ]),
         "predict",
     );
@@ -139,8 +139,8 @@ fn a_held_out_outcome_changes_the_score_and_never_the_prediction() {
     let cwd = workdir(&root);
     ok(
         &predict_in(cwd.path(), &root, &[
-            "predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--mode",
-            "one_step", "--n-draws", "2", "--particles", "40", "--holdout-after", "20", "--label", "held",
+            "predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--condition",
+            "filter", "--n-draws", "2", "--particles", "40", "--holdout-after", "20", "--label", "held",
         ]),
         "predict",
     );
@@ -194,8 +194,8 @@ fn an_outcome_file_that_disagrees_with_the_prediction_is_refused() {
     let cwd = workdir(&root);
     ok(
         &predict_in(cwd.path(), &root, &[
-            "predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--mode",
-            "free_forward", "--n-draws", "2", "--holdout-after", "20", "--label", "ff",
+            "predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--condition",
+            "none", "--n-draws", "2", "--holdout-after", "20", "--label", "ff",
         ]),
         "predict",
     );
@@ -291,7 +291,7 @@ fn a_fixed_points_held_out_rows_are_labelled_as_declared() {
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
-    let base = ["predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--mode", "one_step", "--n-draws", "2", "--particles", "30"];
+    let base = ["predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--condition", "filter", "--n-draws", "2", "--particles", "30"];
     ok(&predict_in(cwd.path(), &root, &[base.as_slice(), &["--holdout-after", "20", "--label", "declared"]].concat()), "predict");
     ok(&score_in(cwd.path(), &root, &["@declared", "--data", "daily_cases=daily_cases.tsv"]), "score");
     let folder = the_score(&root);
@@ -415,7 +415,7 @@ fn two_streams_reading_one_source_are_scored_apart() {
     ok(
         &predict_in(cwd.path(), &root, &[
             "predict", "shared.camdl", "--params", "shared.toml", "--data", "weekly=surv.tsv", "--data", "recovered=surv.tsv",
-            "--mode", "one_step", "--n-draws", "2", "--particles", "30", "--holdout-after", "28", "--label", "shared",
+            "--condition", "filter", "--n-draws", "2", "--particles", "30", "--holdout-after", "28", "--label", "shared",
         ]),
         "predict",
     );
@@ -456,7 +456,7 @@ fn a_fit_with_no_holdout_is_labelled_held_out_past_its_data() {
     std::fs::write(cwd.path().join("fit_all.toml"), fit).unwrap();
     ok(&predict_in(cwd.path(), &root, &["fit", "run", "fit_all.toml", "--label", "all"]), "fit");
     ok(
-        &predict_in(cwd.path(), &root, &["predict", "@all", "--mode", "one_step", "--n-draws", "3", "--particles", "20", "--label", "os_all"]),
+        &predict_in(cwd.path(), &root, &["predict", "@all", "--condition", "filter", "--n-draws", "3", "--particles", "20", "--label", "os_all"]),
         "predict",
     );
     ok(&score_in(cwd.path(), &root, &["@os_all", "--data", "daily_cases=daily24.tsv"]), "score on its own rows");
@@ -483,8 +483,8 @@ fn the_onward_pass_ties_with_the_pfilter_on_the_whole_file() {
     let cwd = workdir(&root);
     ok(
         &predict_in(cwd.path(), &root, &[
-            "predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--mode",
-            "one_step", "--n-draws", "1", "--particles", "200", "--seed", "7", "--holdout-after", "20", "--label", "held",
+            "predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--condition",
+            "filter", "--n-draws", "1", "--particles", "200", "--seed", "7", "--holdout-after", "20", "--label", "held",
         ]),
         "predict",
     );
@@ -515,8 +515,8 @@ fn degenerating(seed: &str) -> (tempfile::TempDir, PathBuf, tempfile::TempDir, O
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
     let out = predict_in(cwd.path(), &root, &[
-        "predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--mode",
-        "one_step", "--n-draws", "2", "--particles", "3", "--seed", seed, "--holdout-after", "20", "--label", "deg",
+        "predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--condition",
+        "filter", "--n-draws", "2", "--particles", "3", "--seed", seed, "--holdout-after", "20", "--label", "deg",
     ]);
     (fresh, root, cwd, out)
 }
@@ -642,8 +642,8 @@ fn an_outcome_row_before_the_last_conditioning_row_is_refused() {
     let cwd = workdir(&root);
     ok(
         &predict_in(cwd.path(), &root, &[
-            "predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--mode",
-            "one_step", "--n-draws", "2", "--particles", "10", "--holdout-after", "20", "--label", "os",
+            "predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--condition",
+            "filter", "--n-draws", "2", "--particles", "10", "--holdout-after", "20", "--label", "os",
         ]),
         "predict",
     );
@@ -688,8 +688,8 @@ fn a_one_step_score_of_a_monthly_stream_has_one_summary_row_per_role() {
     monthly(cwd.path());
     ok(
         &predict_in(cwd.path(), &root, &[
-            "predict", "monthly.camdl", "--params", "point.toml", "--data", "daily_cases=months.tsv", "--mode",
-            "one_step", "--n-draws", "2", "--particles", "100", "--holdout-after", "59", "--label", "months",
+            "predict", "monthly.camdl", "--params", "point.toml", "--data", "daily_cases=months.tsv", "--condition",
+            "filter", "--n-draws", "2", "--particles", "100", "--holdout-after", "59", "--label", "months",
         ]),
         "predict",
     );
@@ -712,7 +712,7 @@ fn two_stream_one_step(root: &Path, cwd: &Path) -> PathBuf {
     ok(
         &predict_in(cwd, root, &[
             &["predict", "model.camdl", "--params", "point.toml"][..], &data,
-            &["--mode", "one_step", "--n-draws", "2", "--particles", "40", "--holdout-after", "24", "--label", "two"],
+            &["--condition", "filter", "--n-draws", "2", "--particles", "40", "--holdout-after", "24", "--label", "two"],
         ]
         .concat()),
         "predict",
@@ -796,7 +796,7 @@ fn the_two_layouts_share_a_core_and_carry_their_own_columns() {
     };
     assert_eq!(core(&rows, "scored_rows.tsv"), core(&targets, "scored_targets.tsv"), "one shared core");
     let manifest: serde_json::Value = serde_json::from_str(&read(&targets, "score.json")).unwrap();
-    assert_eq!(manifest["schema"], "camdl.score/v2");
+    assert_eq!(manifest["schema"], "camdl.score/v3");
     assert!(manifest["modes"]["forecast"].is_object(), "score.json records the mode: {manifest:#}");
 }
 
@@ -850,7 +850,7 @@ fn assimilated_through_skips_an_na_row_and_counts_a_held_out_one() {
     std::fs::write(cwd.path().join("weekly_na.tsv"), with_na).unwrap();
     let data = ["--data", "weekly_cases=weekly_na.tsv"];
     let base = ["predict", "model.camdl", "--params", "point.toml", "--n-draws", "2", "--holdout-after", "24"];
-    let one_step = ["--mode", "one_step", "--particles", "40", "--label", "os"];
+    let one_step = ["--condition", "filter", "--particles", "40", "--label", "os"];
     ok(&predict_in(cwd.path(), &root, &[&base[..], &data, &one_step].concat()), "predict");
     ok(&score_in(cwd.path(), &root, &[&["@os"][..], &data].concat()), "score");
     let folder = the_score(&root);
@@ -872,7 +872,7 @@ fn assimilated_through_skips_an_na_row_and_counts_a_held_out_one() {
         "the NA row of day 14 is not scored and not assimilated; the held-out row of day 28 counts for day 35"
     );
 
-    ok(&predict_in(cwd.path(), &root, &[&base[..], &data, &["--mode", "free_forward", "--label", "ff"]].concat()), "predict");
+    ok(&predict_in(cwd.path(), &root, &[&base[..], &data, &["--condition", "none", "--label", "ff"]].concat()), "predict");
     ok(&score_in(cwd.path(), &root, &[&["@ff"][..], &data].concat()), "score");
     let ff = scores(&root).into_iter().map(|(p, _)| p).find(|p| *p != folder).unwrap();
     let rows = tsv_rows(&read(&ff, "scored_rows.tsv"));

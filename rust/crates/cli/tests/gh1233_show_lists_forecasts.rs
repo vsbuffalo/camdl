@@ -1,5 +1,5 @@
 //! gh#1233: `camdl show` lists the fixed-origin forecasts that
-//! `camdl predict --mode forecast` stores under its run's
+//! `camdl predict --horizon` stores under its run's
 //! `predict/forecast-<id12>/`, and states each one's origin, horizon, chain
 //! selection and particle count.
 //!
@@ -119,8 +119,8 @@ fn show_lists_each_forecast_with_its_origin_horizon_chains_and_particles() {
     let dir = tmp.path();
     let run = fit(dir);
     let seg = run.to_string_lossy().into_owned();
-    ok(dir, &["predict", &seg, "--mode", "forecast", "--horizon", "4 weeks"]);
-    ok(dir, &["predict", &seg, "--mode", "forecast", "--horizon", "2 weeks",
+    ok(dir, &["predict", &seg, "--horizon", "4 weeks"]);
+    ok(dir, &["predict", &seg, "--horizon", "2 weeks",
               "--exclude-chains", "1", "--particles", "50"]);
     let (full, subset) = forecast_dirs(&run);
 
@@ -141,14 +141,14 @@ fn show_lists_each_forecast_with_its_origin_horizon_chains_and_particles() {
     let e = forecast_entry(&forecasts, &full);
     assert_eq!(e, vec![
         "    origin     t = 24",
-        "    horizon    4 weeks (28 days)",
+        "    horizon    28 days",
         "    chains     all (80 posterior draws)",
         "    particles  100 per draw",
     ], "{shown}");
     let e = forecast_entry(&forecasts, &subset);
     assert_eq!(e, vec![
         "    origin     t = 24",
-        "    horizon    2 weeks (14 days)",
+        "    horizon    14 days",
         "    chains     kept 0, left out 1, of 2 (40 posterior draws)",
         "    particles  50 per draw",
     ], "{shown}");

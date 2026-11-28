@@ -1135,7 +1135,7 @@ fn a_prediction_evaluates_the_quantities_of_the_invocation_it_names() {
     assert_eq!(run_folders(&store).len(), 1, "one run");
 
     let quantities_of = |handle: &str| -> Vec<String> {
-        ok(run(&["predict", handle, "--mode", "free_forward", "--n-draws", "2"]));
+        ok(run(&["predict", handle, "--condition", "none", "--n-draws", "2"]));
         let mut names: Vec<String> = folders(&store)
             .into_iter()
             .filter(|(_, id, _)| id["kind"] == "prediction")
@@ -1150,7 +1150,7 @@ fn a_prediction_evaluates_the_quantities_of_the_invocation_it_names() {
     assert_eq!(quantities_of("@first"), ["peak_I.tsv", "peak_R.tsv"], "the original block, beside it");
 
     let id = run_folders(&store)[0].file_name().unwrap().to_string_lossy().rsplit_once('-').unwrap().1.to_string();
-    let refused = run(&["predict", &id, "--mode", "free_forward", "--n-draws", "2"]);
+    let refused = run(&["predict", &id, "--condition", "none", "--n-draws", "2"]);
     let err = String::from_utf8_lossy(&refused.stderr);
     assert!(!refused.status.success(), "an id two invocations compiled differently is refused:\n{err}");
     assert!(err.contains("different quantities blocks") && err.contains("@first") && err.contains("@label"), "{err}");
@@ -1181,7 +1181,7 @@ fn predict_reports_a_stored_fit_through_the_model_file_it_is_given() {
     };
     ok(run(&["fit", "run", "fit_q.toml", "--label", "first", "--progress", "none"]));
 
-    let said = ok(run(&["predict", "@first", "--model", "edited.camdl", "--mode", "free_forward", "--n-draws", "2"]));
+    let said = ok(run(&["predict", "@first", "--model", "edited.camdl", "--condition", "none", "--n-draws", "2"]));
     assert!(said.contains("apart from its quantities"), "the command says only the quantities differ:\n{said}");
     let quantities: Vec<String> = folders(&store)
         .into_iter()
@@ -1219,7 +1219,7 @@ fn predict_reports_a_stored_fit_through_the_model_file_it_is_given() {
         .expect("the model source is stored");
     assert_eq!(source, with_quantities("peak_R = max(R)"), "the model source is of edited.camdl");
 
-    let refused = run(&["predict", "@first", "--model", "other.camdl", "--mode", "free_forward", "--n-draws", "2"]);
+    let refused = run(&["predict", "@first", "--model", "other.camdl", "--condition", "none", "--n-draws", "2"]);
     let err = String::from_utf8_lossy(&refused.stderr);
     assert!(!refused.status.success(), "a file whose dynamics differ is refused:\n{err}");
     assert!(err.contains("is not the model this fit ran on"), "{err}");

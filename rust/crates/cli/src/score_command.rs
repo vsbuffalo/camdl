@@ -40,7 +40,7 @@ use crate::quantile::{fmt_time, fmt_value};
 const INTERVALS: (f64, f64) = (0.5, 0.9);
 
 /// The `schema` tag of `score.json`.
-pub(crate) const SCORE_SCHEMA: &str = "camdl.score/v2";
+pub(crate) const SCORE_SCHEMA: &str = "camdl.score/v3";
 
 /// `camdl score PREDICTION`.
 pub(crate) fn cmd_score(inv: crate::args::ScoreInvocation) {
@@ -191,7 +191,7 @@ pub(crate) fn score_prediction(
         outcomes,
         settings: ScoreSettings { intervals: (finite(INTERVALS.0)?, finite(INTERVALS.1)?), pit_seed },
     };
-    let files = if is_forecast(&settings) { ScoreFile::TARGETS } else { ScoreFile::DATA_ROWS };
+    let files = if is_forecast(&settings)? { ScoreFile::TARGETS } else { ScoreFile::DATA_ROWS };
     let run = match crate::camdl_store::begin::<Score>(store, &identity, &(), info, request.reuse(), files).map_err(|e| e.to_string())? {
         store::Begin::Reused(stored) => {
             out.say(format_args!("score: reused the stored score {}", stored.folder().display()));
@@ -752,10 +752,11 @@ struct JointLine<'a> {
     unscored: bool,
 }
 
-/// What a score's rows are predictions of, read off the prediction's mode:
-/// forecast targets for a forecast, data rows otherwise.
-fn is_forecast(settings: &serde_json::Value) -> bool {
-    settings["mode"].as_str() == Some("forecast")
+/// What a score's rows are predictions of, read off the prediction's
+/// requests: forecast targets for a forecast, data rows otherwise.
+fn is_forecast(settings: &serde_json::Value) -> Result<bool, String> {
+    let requests = crate::fit::prediction_request::ResolvedPredict::from_settings(settings)?;
+    Ok(requests.has(crate::fit::prediction_request::Engine::Forecast))
 }
 
 #[derive(Default)]
@@ -1046,7 +1047,7 @@ fn render(
     calendar: &ir::caltime::CalendarAxis,
     forcings_held: &[score::trace::PrequentialWarning],
 ) -> Result<Rendered, String> {
-    let forecast = is_forecast(&labels.settings);
+    let forecast = is_forecast(&labels.settings)?;
     let (lines, joints) = lines_of(scored, rules, forecast)?;
     let cores: Vec<&CoreLine> = match &lines {
         ScoredLines::DataRows(v) => v.iter().map(|l| &l.core).collect(),
@@ -1207,6 +1208,7 @@ fn manifest(
     forcings_held: &[score::trace::PrequentialWarning],
 ) -> Result<String, String> {
     let s = &labels.settings;
+    let reach = crate::fit::prediction_request::ResolvedPredict::from_settings(s)?.forecast_reach();
     let particles = s["particles"].as_u64().map(|n| n as usize);
     let posterior = labels.parameters == "posterior";
     let mut modes: BTreeMap<&'static str, serde_json::Value> = BTreeMap::new();
@@ -1278,7 +1280,7 @@ fn manifest(
         "parameters": labels.parameters,
         "conditioning": labels.conditioning,
         "modes": modes,
-        "reach": s["reach"],
+        "reach": reach,
         "particles": particles,
         "seed": s["seed"],
         "rules": {

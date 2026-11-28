@@ -121,35 +121,6 @@ impl ForwardBackend {
     }
 }
 
-/// Which predictive `camdl predict` emits (`--mode`). ABSENT on the
-/// command line = "all applicable" (the default): a chain-binomial fit emits
-/// both `free_forward` and `one_step`; an ODE fit emits `free_forward` only
-/// (its one-step is identical, so it is simply not applicable — no error). An
-/// explicit `--mode one-step` on an ODE fit is a hard error with a redirect.
-/// `forecast` is the fixed-origin forecast and needs `--horizon`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, clap::ValueEnum, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub enum PredictModeArg {
-    #[value(name = "free-forward", alias = "free_forward")]
-    FreeForward,
-    #[value(name = "one-step", alias = "one_step")]
-    OneStep,
-    #[value(name = "forecast")]
-    Forecast,
-}
-
-impl PredictModeArg {
-    /// The mode as `--mode` spells it. Files spell it with an underscore
-    /// (`free_forward`, `one_step`); the command line accepts both.
-    pub fn flag_value(self) -> &'static str {
-        match self {
-            Self::FreeForward => "free-forward",
-            Self::OneStep => "one-step",
-            Self::Forecast => "forecast",
-        }
-    }
-}
-
 /// What a forecast states the values of a data-table forcing after its
 /// origin are (`--covariate FORCING=STATEMENT`). The words follow the design
 /// values a forecast states: `prospective` as in a prospective design

@@ -319,7 +319,7 @@ fn a_config_start_is_one_fit_with_the_literal_and_replays() {
 
     let predict = |p: &Project, seg: &Path| -> String {
         ok(&camdl_in(p, &["predict", seg.to_str().unwrap(), "--n-draws", "3", "--seed", "1",
-                                   "--mode", "free_forward"], None),
+                                   "--condition", "none"], None),
            "predict");
         let dir = fit_store_support::predictions(seg).pop().expect("the prediction");
         std::fs::read_to_string(dir.join("predictive/cases.tsv")).unwrap()

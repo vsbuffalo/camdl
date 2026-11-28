@@ -1875,59 +1875,50 @@ pub(crate) fn predict(
 }
 
 /// The refusals of a fixed-point prediction that its flags alone decide, made
-/// before anything is compiled or stored: a mode the backend cannot run,
+/// before anything is compiled or stored: a request the backend cannot run,
 /// `--particles` where no filter runs and `--design` outside a forecast. The
-/// predictor makes the same checks again on the cloud, for both sources.
-/// `--binomial` and `--integrator` on a backend that has no use for them are
-/// refused by the simulator's resolution (`crate::simulator`).
+/// predictor makes the same checks again once the request is resolved, for
+/// both sources. `--binomial` and `--integrator` on a backend that has no use
+/// for them are refused by the simulator's resolution (`crate::simulator`).
 fn refuse_fixed_point_flags(args: &crate::args::PredictArgs) -> Result<(), String> {
-    use crate::args::types::{ForwardBackend, PredictModeArg};
-    let mode = predict_mode(args)?;
+    use crate::args::types::ForwardBackend;
+    use crate::fit::prediction_request::{Engine, FitKind};
     let backend = args.fixed_point.backend.unwrap_or(ForwardBackend::ChainBinomial);
-    let filterable = backend == ForwardBackend::ChainBinomial;
-    match (mode, backend) {
-        (Some(PredictModeArg::OneStep), ForwardBackend::Ode) => {
-            return Err(fixed_point_one_step_refusal(NotFilterable::Deterministic))
-        }
-        (Some(PredictModeArg::OneStep), ForwardBackend::Gillespie) => {
-            return Err(fixed_point_one_step_refusal(NotFilterable::NotAnInferenceBackend))
-        }
-        (Some(PredictModeArg::Forecast), _) => {
-            if let Some(why) = crate::fit::forecast_output::fixed_point_forecast_refusal(backend) {
-                return Err(why);
-            }
-        }
-        _ => {}
-    }
-    let runs_filter = matches!(mode, Some(PredictModeArg::OneStep | PredictModeArg::Forecast)) || (mode.is_none() && filterable);
+    let engines = args.flags.request_flags().engines(&FitKind::fixed_point(backend))?;
+    let forecast = engines.contains(&Engine::Forecast);
+    let runs_filter = engines.iter().any(|e| matches!(e, Engine::OneStep | Engine::Forecast));
     if args.flags.particles.is_some() && !runs_filter {
-        return Err(format!(
-            "--particles sets the particle count of the one-step band's and the forecast's \
-             filters, and this predict runs neither ({}).",
-            match mode {
-                Some(PredictModeArg::FreeForward) => "--mode free-forward".to_string(),
-                _ => format!("the {backend} backend has no one-step band"),
-            }
-        ));
+        return Err(particles_without_filter(backend, &format!("the {backend} backend has no one-step band")));
     }
-    if !args.flags.design.is_empty() && mode != Some(PredictModeArg::Forecast) {
+    if !args.flags.design.is_empty() && !forecast {
         return Err("--design supplies the design values of a forecast's targets, and this predict is not a \
-                    forecast; pass --horizon DURATION (--mode forecast)."
+                    forecast; pass --horizon DURATION."
             .to_string());
     }
-    refuse_covariate_outside_forecast(args, mode)
+    refuse_covariate_outside_forecast(args, forecast)
+}
+
+/// The refusal of `--particles` on a prediction that runs no filter. On the
+/// chain-binomial backend that is a prediction asked for with `--condition
+/// none`; on another backend, `backend_reason` says why no filter runs.
+fn particles_without_filter(backend: crate::args::types::ForwardBackend, backend_reason: &str) -> String {
+    format!(
+        "--particles sets the particle count of the one-step band's and the forecast's \
+         filters, and this predict runs neither ({}).",
+        match backend {
+            crate::args::types::ForwardBackend::ChainBinomial => "--condition none",
+            _ => backend_reason,
+        }
+    )
 }
 
 /// Refuse `--covariate` on a prediction that is not a forecast: only a
 /// forecast has an origin after which a forcing's values can be stated.
-fn refuse_covariate_outside_forecast(
-    args: &crate::args::PredictArgs,
-    mode: Option<crate::args::types::PredictModeArg>,
-) -> Result<(), String> {
+fn refuse_covariate_outside_forecast(args: &crate::args::PredictArgs, forecast: bool) -> Result<(), String> {
     match args.flags.covariate.first() {
-        Some(c) if mode != Some(crate::args::types::PredictModeArg::Forecast) => Err(format!(
+        Some(c) if !forecast => Err(format!(
             "--covariate {}={} states what a forcing's values after a forecast's origin are, and this \
-             predict is not a forecast; pass --horizon DURATION (--mode forecast).",
+             predict is not a forecast; pass --horizon DURATION.",
             c.forcing,
             c.statement.as_str()
         )),
@@ -1975,7 +1966,7 @@ fn resolve_source(
     info: &store::RunInfo,
     request: &store::StoreRequest,
 ) -> Result<PredictSource, String> {
-    predict_mode(args)?;
+    args.flags.request_flags().check()?;
     let text = args.source.as_deref().ok_or(
         "a stored fit run or a model file is required: a run's @label, a run-id prefix or its folder, or a \
          .camdl or .ir.json model",
@@ -2216,7 +2207,7 @@ pub(crate) fn repose(
     outcomes: &BTreeMap<String, String>,
     check: &dyn Fn(&Path, f64, &BTreeMap<String, String>) -> Result<(), String>,
 ) -> Result<Reposed, String> {
-    use crate::args::types::{CovariateSpec, ForwardBackend, Grid, PredictModeArg, SweepSpec};
+    use crate::args::types::{CovariateSpec, ForwardBackend, Grid, SweepSpec};
     let mut conditioned: BTreeMap<String, String> = BTreeMap::new();
     let id = stored.identity();
     let settings: serde_json::Value =
@@ -2247,15 +2238,12 @@ pub(crate) fn repose(
         crate::camdl_store::read_stored(&t, <crate::camdl_store::DataTable as store::ContentArtifact>::FILE)
     };
 
+    // The requests the prediction recorded, as the options that ask for them
+    // again of the same fit; the recomputation's run id checks that they did.
+    let (condition, horizon) = crate::fit::prediction_request::ResolvedPredict::from_settings(&settings)?.flags();
     let mut flags = crate::args::PredictFlags {
-        mode: match settings["mode"].as_str() {
-            Some("all") => None,
-            Some("free_forward") => Some(PredictModeArg::FreeForward),
-            Some("one_step") => Some(PredictModeArg::OneStep),
-            Some("forecast") => Some(PredictModeArg::Forecast),
-            _ => return Err(bad("mode")),
-        },
-        horizon: settings["reach"].as_str().map(str::to_string),
+        condition,
+        horizon,
         n_draws: Some(settings["n_draws"].as_u64().ok_or_else(|| bad("n_draws"))? as usize),
         seed: Some(settings["seed"].as_u64().ok_or_else(|| bad("seed"))?),
         stream: strings(&settings["stream"]),
@@ -2513,13 +2501,8 @@ fn identity_from(
     design: std::collections::BTreeMap<String, store::Dep<crate::camdl_store::DataTable>>,
     model: String,
 ) -> Result<(crate::fit_store::PredictIdentity, crate::fit_store::PredictionAttributes), String> {
-    use crate::fit_store::{PredictIdentity, PredictMode, PredictionAttributes};
-    let mode = match options.mode {
-        "free_forward" => PredictMode::FreeForward,
-        "one_step" => PredictMode::OneStep,
-        "forecast" => PredictMode::Forecast,
-        _ => PredictMode::All,
-    };
+    use crate::fit_store::{PredictIdentity, PredictionAttributes};
+    let mode = options.requests.store_mode();
     let settings = serde_json::to_value(options).map_err(|e| e.to_string())?;
     crate::canonical_json::ensure_finite(options)?;
     let identity = PredictIdentity {
@@ -2569,36 +2552,6 @@ struct LeafObs {
     /// (`binomial(n = n_examined, …)`) draws `y_rep ~ binomial(n_examined, p̂)`
     /// rather than `binomial(0, …) = 0`.
     aux: Vec<Vec<(String, f64)>>,
-}
-
-/// The predictive `--mode` and `--horizon` ask for: `None` is every
-/// applicable one. `--horizon` alone means the forecast; the forecast needs a
-/// reach; and a reach means nothing to another mode.
-fn predict_mode(args: &crate::args::PredictArgs)
-    -> Result<Option<crate::args::types::PredictModeArg>, String>
-{
-    use crate::args::types::PredictModeArg;
-    // `--horizon` once named the mode; answer that spelling with the flag
-    // that does it now, rather than with a malformed-duration error.
-    if let Some(h) = args.flags.horizon.as_deref() {
-        let mode = h.trim().replace('_', "-");
-        if matches!(mode.as_str(), "free-forward" | "one-step" | "forecast") {
-            return Err(format!(
-                "--horizon sets a forecast's reach (a duration such as \"4 weeks\"); the \
-                 predictive mode is chosen with --mode {mode}."));
-        }
-    }
-    match (args.flags.mode, args.flags.horizon.as_deref()) {
-        (None, Some(_)) => Ok(Some(PredictModeArg::Forecast)),
-        (Some(PredictModeArg::Forecast), None) => Err(
-            "--mode forecast needs --horizon DURATION, the reach of the forecast from the \
-             end of the fit's training rows (e.g. --horizon \"4 weeks\").".into()),
-        (Some(m @ (PredictModeArg::FreeForward | PredictModeArg::OneStep)), Some(h)) => Err(format!(
-            "--horizon {h:?} sets the reach of a forecast, but --mode {} is not one; use \
-             --mode forecast (or omit --mode).",
-            m.flag_value())),
-        (m, _) => Ok(m),
-    }
 }
 
 /// What `camdl predict` did: computed a prediction whose files wait to be
@@ -2845,75 +2798,59 @@ fn run_predict(
     // fit's draws, `plug_in` for a fixed point's copies.
     let treatment_kind = posterior.treatment();
 
-    // 2b. Resolve which predictive(s) to emit. The one-step horizon is gated by a
-    // backend witness ([`FilterableFit`]); an explicit `--mode one-step` on a
-    // non-filterable fit is a hard error, while the default ("all applicable")
-    // silently skips it for those backends. `one_step_fit` is `Some` exactly when
-    // the one-step producer will run. The forecast mode runs neither.
-    use crate::args::types::PredictModeArg;
-    let mode = predict_mode(args)?;
-    let want_free_forward = matches!(mode, None | Some(PredictModeArg::FreeForward));
-    let one_step_fit: Option<FilterableFit> = match mode {
-        Some(PredictModeArg::FreeForward | PredictModeArg::Forecast) => None,
-        Some(PredictModeArg::OneStep) => {
-            // EXPLICIT request: a non-filterable fit is a hard error with a redirect.
-            Some(FilterableFit::from_posterior(posterior.clone()).map_err(|why| match treatment_kind {
-                TreatmentKind::Posterior => one_step_refusal(why, posterior.method, &posterior.name),
-                TreatmentKind::PlugIn => fixed_point_one_step_refusal(why),
-            })?)
-        }
-        None => {
-            // DEFAULT "all applicable": run one-step where the backend supports
-            // it; for ODE / Gillespie it is simply not applicable (no error).
-            FilterableFit::from_posterior(posterior.clone()).ok()
-        }
-    };
-    if mode == Some(PredictModeArg::Forecast) {
-        crate::fit::forecast_output::refuse_unsupported(args, &posterior)?;
-    }
-    // D85: a filter runs for the one-step band and for the forecast (whose
-    // backend the line above has checked). Its particle count is in the
-    // address whenever one runs; where none runs, `--particles` would be
-    // silently ignored, so it is refused.
-    let runs_filter = one_step_fit.is_some() || mode == Some(PredictModeArg::Forecast);
-    if args.flags.particles.is_some() && !runs_filter {
-        return Err(format!(
-            "--particles sets the particle count of the one-step band's and the forecast's \
-             filters, and this predict runs neither ({}).",
-            match (mode, treatment_kind) {
-                (Some(PredictModeArg::FreeForward), _) => "--mode free-forward".to_string(),
-                (_, TreatmentKind::PlugIn) => format!("the {} backend has no one-step band", posterior.backend),
-                _ => format!("the '{}' leaf ran on a backend with no one-step band", posterior.name),
-            }));
-    }
-
     let (mut model, _) = crate::util::load_ir(&compiled_ir)?;
     // Every engine below runs the model at `compiled_ir`, so it must be the
     // stored compile the prediction's identity names.
     crate::camdl_store::require_stored_model(&model, stored_model, "prediction", &compiled_ir)?;
 
+    // 2b. The requests this predict computes, resolved once against the fit:
+    // nothing below reads `--condition` or `--horizon`. The one-step engine is
+    // gated by a backend witness ([`FilterableFit`]), which resolution has
+    // already checked: `one_step_fit` is `Some` exactly when it runs.
+    use crate::fit::prediction_request::{Engine, FitKind, ResolvedPredict};
+    let requests = ResolvedPredict::from_command(args.flags.request_flags(), &FitKind::of(&posterior), |h| {
+        crate::fit::forecast_plan::parse_reach(h, &model.time_unit, model.origin.as_deref())
+    })?;
+    let want_free_forward = requests.has(Engine::FreeForward);
+    let forecast_reach = requests.forecast_reach();
+    let one_step_fit: Option<FilterableFit> = requests
+        .has(Engine::OneStep)
+        .then(|| {
+            FilterableFit::from_posterior(posterior.clone()).map_err(|why| match treatment_kind {
+                TreatmentKind::Posterior => one_step_refusal(why, posterior.method, &posterior.name),
+                TreatmentKind::PlugIn => fixed_point_one_step_refusal(why),
+            })
+        })
+        .transpose()?;
+    if forecast_reach.is_some() {
+        crate::fit::forecast_output::refuse_unsupported(args)?;
+    }
+    // D85: a filter runs for the one-step band and for the forecast. Its
+    // particle count is in the address whenever one runs; where none runs,
+    // `--particles` would be silently ignored, so it is refused.
+    let runs_filter = requests.runs_filter();
+    if args.flags.particles.is_some() && !runs_filter {
+        return Err(particles_without_filter(posterior.backend, &match treatment_kind {
+            TreatmentKind::PlugIn => format!("the {} backend has no one-step band", posterior.backend),
+            TreatmentKind::Posterior => format!("the '{}' leaf ran on a backend with no one-step band", posterior.name),
+        }));
+    }
+
     // The options that key the output directory. A forecast's gain its design
     // inputs (D81) once its plan is built, so the forecast addresses its own
-    // directory (`run_forecast`); every other mode's is addressed below,
+    // directory (`run_forecast`); every other request's is addressed below,
     // after the forecast branch.
-    let mut options = PredictOptions {
+    let options = PredictOptions {
         particles: runs_filter.then_some(particles.n),
-        ..PredictOptions::of(args, posterior.selection())
+        ..PredictOptions::of(args, requests, posterior.selection())
     };
-    // With no --mode, the modes that apply to the fit's backend, resolved
-    // before the options are keyed: where the one-step band does not apply,
-    // the default computes the free-forward band alone, and is keyed as
-    // `--mode free-forward` is.
-    if mode.is_none() && one_step_fit.is_none() {
-        options.mode = "free_forward";
-    }
-    if (!args.flags.design.is_empty() || args.posterior.realised_design) && mode != Some(PredictModeArg::Forecast) {
+    if (!args.flags.design.is_empty() || args.posterior.realised_design) && forecast_reach.is_none() {
         return Err(format!(
             "{} supplies the design values of a forecast's targets, and this predict is not a \
-             forecast; pass --horizon DURATION (--mode forecast).",
+             forecast; pass --horizon DURATION.",
             if args.posterior.realised_design { "--realised-design" } else { "--design" }));
     }
-    refuse_covariate_outside_forecast(args, mode)?;
+    refuse_covariate_outside_forecast(args, forecast_reach.is_some())?;
     // gh#616: `camdl predict` HAS the fit's data, so it resolves the model's
     // observation anchors rather than refusing them — and it must do so HERE,
     // before the horizon guard below and before any compile. Inheriting an
@@ -3032,7 +2969,7 @@ fn run_predict(
     // filters the OBSERVED data through the fitted model and carries no overlay
     // at all. When the tail is being built, this is a deterministic failure of
     // the tail, recorded below and reported in `report.json`; when it is not
-    // (`--mode one-step`), the scenario could never have been honoured by
+    // (`--condition filter`), the scenario could never have been honoured by
     // anything this run produces, so it is a plain usage error with no artifact
     // to salvage.
     let scenario_horizon_refusal: Option<String> = scenario_refs.iter().find_map(|sref| {
@@ -3178,15 +3115,15 @@ fn run_predict(
         let bindings = crate::fit::stream_bindings::StreamBindings::resolve(&model, data)
             .map_err(|e| format!("resolving [data]: {e}"))?;
         let bound = bindings.training_by_source();
-        let site = match mode {
-            Some(PredictModeArg::Forecast) => Site::ForecastStream,
-            _ => Site::Stream,
+        let site = match forecast_reach {
+            Some(_) => Site::ForecastStream,
+            None => Site::Stream,
         };
         select_streams(&model.observations, |o| bound.contains_key(&o.source), &args.flags.stream, site)?
     };
 
-    // The forecast mode: the fixed-origin forecast and nothing else.
-    if mode == Some(PredictModeArg::Forecast) {
+    // The forecast request: the fixed-origin forecast and nothing else.
+    if let Some(reach) = forecast_reach {
         let crate::fit::forecast_output::ForecastRun {
             out_dir, mut written, failures, skipped, options: forecast_options, scored,
         } = crate::fit::forecast_output::run_forecast(
@@ -3204,6 +3141,7 @@ fn run_predict(
                 held_out: &held_out,
                 run_id: &run_id,
                 options: &options,
+                reach,
                 calendar: &calendar,
                 schema: schema.as_ref(),
                 dt,
@@ -5028,8 +4966,11 @@ pub(crate) const PREDICTIVE_SCHEMA: &str = "camdl.predictive/v7";
 ///
 /// - the run handle (`RUN`): the run it resolves to, keyed by its
 ///   full run id in [`Self::address_key`] (the spelling of the handle is not).
-/// - `--mode`, `--horizon` (as `reach`), `--n-draws`, `--seed`, `--stream`,
-///   `--scenario`, `--enable`, `--disable`, `--sweep`, `--by-chain`: fields.
+/// - `--condition` and `--horizon`: `requests`, the requests they resolve to
+///   against the fit, a forecast's reach in model time units, so two
+///   spellings of one reach are one key.
+/// - `--n-draws`, `--seed`, `--stream`, `--scenario`, `--enable`,
+///   `--disable`, `--sweep`, `--by-chain`: fields.
 /// - `--exclude-chains` / `--chains`: `excluded_chains`, the chains dropped
 ///   from the fit's cloud, so the two spellings of one selection are one key.
 /// - `--allow-forcing-extrapolation`: `allow_forcing_extrapolation`, as given;
@@ -5039,10 +4980,7 @@ pub(crate) const PREDICTIVE_SCHEMA: &str = "camdl.predictive/v7";
 /// `allow_degenerate_rates`) are read from the run, so its run id covers them.
 #[derive(Debug, Clone, PartialEq, serde::Serialize)]
 pub(crate) struct PredictOptions {
-    pub mode: &'static str,
-    /// The forecast's `--horizon` as written; absent outside forecast mode.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub reach: Option<String>,
+    pub requests: crate::fit::prediction_request::ResolvedPredict,
     pub n_draws: usize,
     pub seed: u64,
     /// `--stream`, as a set: `null` when absent, the bare name when there is
@@ -5103,11 +5041,11 @@ struct PredictAddress<'a> {
 pub(crate) const PREDICT_KEY_HEX: usize = 32;
 
 impl PredictOptions {
-    /// What `camdl predict <run>` with no options uses.
+    /// What `camdl predict <run>` with no options uses on a chain-binomial
+    /// fit.
     pub(crate) fn defaults() -> Self {
         PredictOptions {
-            mode: "all",
-            reach: None,
+            requests: crate::fit::prediction_request::ResolvedPredict::default_filtered(),
             n_draws: DEFAULT_PREDICT_DRAWS,
             seed: 1,
             stream: Vec::new(),
@@ -5127,29 +5065,21 @@ impl PredictOptions {
     /// other option at its default — what `fit table --quantity` derives with.
     pub(crate) fn free_forward(excluded: Option<&crate::chain_selection::SubsetInfo>) -> Self {
         PredictOptions {
-            mode: "free_forward",
+            requests: crate::fit::prediction_request::ResolvedPredict::free_forward(),
             excluded_chains: excluded_chain_ids(excluded),
             ..Self::defaults()
         }
     }
 
-    /// The options of `args`, with the chain selection as resolved against the
-    /// fit (`excluded`).
+    /// The options of `args`, with the requests and the chain selection as
+    /// resolved against the fit (`requests`, `excluded`).
     pub(crate) fn of(
         args: &crate::args::PredictArgs,
+        requests: crate::fit::prediction_request::ResolvedPredict,
         excluded: Option<&crate::chain_selection::SubsetInfo>,
     ) -> Self {
-        use crate::args::types::PredictModeArg;
         PredictOptions {
-            // An invalid combination is refused by [`predict_mode`] before
-            // any output is addressed; this reads the same flags.
-            mode: match (args.flags.mode, args.flags.horizon.is_some()) {
-                (None, false) => "all",
-                (Some(PredictModeArg::FreeForward), _) => "free_forward",
-                (Some(PredictModeArg::OneStep), _) => "one_step",
-                (Some(PredictModeArg::Forecast), _) | (None, true) => "forecast",
-            },
-            reach: args.flags.horizon.clone(),
+            requests,
             n_draws: args.flags.n_draws.unwrap_or(DEFAULT_PREDICT_DRAWS),
             seed: args.flags.seed.unwrap_or(1),
             stream: args.flags.stream.clone(),
@@ -6109,11 +6039,11 @@ fn leaf_name(leaf: &str, method: Option<FitAlgorithm>) -> String {
     method.map(|m| m.as_str()).unwrap_or("posterior").to_string()
 }
 
-/// The actionable refusal for an explicit `--mode one-step` on a fit whose
+/// The actionable refusal for an explicit `--condition filter` on a fit whose
 /// backend cannot drive a particle filter. ODE's one-step predictive is
 /// identical to free-forward (deterministic given θ), so the redirect points the
 /// user there rather than emit a relabelled-identical band.
-fn one_step_refusal(why: NotFilterable, method: Option<FitAlgorithm>, leaf: &str) -> String {
+pub(crate) fn one_step_refusal(why: NotFilterable, method: Option<FitAlgorithm>, leaf: &str) -> String {
     // A leaf's label IS its method's name, so naming both would read
     // `'pgas' (pgas)`. Name it once, falling back to the typed method when a
     // directory was passed whose `run.json` did not say.
@@ -6125,7 +6055,7 @@ fn one_step_refusal(why: NotFilterable, method: Option<FitAlgorithm>, leaf: &str
              reduces to the observation model at the deterministic state, identical to \
              the free-forward band. There is no separate one-step object to emit.\n  \
              Use the free-forward horizon instead:\n    \
-             camdl predict <run> --mode free-forward"
+             camdl predict <run> --condition none"
         ),
         NotFilterable::NotAnInferenceBackend => format!(
             "the '{leaf}' method leaf ran on the Gillespie backend, which is not an \
@@ -6136,18 +6066,18 @@ fn one_step_refusal(why: NotFilterable, method: Option<FitAlgorithm>, leaf: &str
     }
 }
 
-/// The refusal of `--mode one-step` from a fixed point on a backend that runs
+/// The refusal of `--condition filter` from a fixed point on a backend that runs
 /// no particle filter, for the reason [`one_step_refusal`] gives a fit.
-fn fixed_point_one_step_refusal(why: NotFilterable) -> String {
+pub(crate) fn fixed_point_one_step_refusal(why: NotFilterable) -> String {
     match why {
         NotFilterable::Deterministic => "the ODE backend is deterministic given the parameters, so its \
              one-step-ahead predictive p(y_t | y_{1:t-1}) reduces to the observation model at the \
              deterministic state, identical to the free-forward band. There is no separate one-step \
-             object to emit; use --mode free-forward."
+             object to emit; use --condition none."
             .to_string(),
         NotFilterable::NotAnInferenceBackend => "the Gillespie backend runs no particle filter, so a \
              one-step-ahead predictive is not computed on it; use --backend chain-binomial, or \
-             --mode free-forward."
+             --condition none."
             .to_string(),
     }
 }
@@ -6200,10 +6130,10 @@ mod tests {
     const RUN: &str = "1fde5903ef4cf3f8ce25eb0661a8c042e9b6baaaa126997b2ab721793e515481";
     const OTHER_RUN: &str = "2fde5903ef4cf3f8ce25eb0661a8c042e9b6baaaa126997b2ab721793e515481";
     const ENGINE: &str = "0.0.0+test";
-    const DEFAULTS_KEY: &str = "7840bfbd0dc6f1b96657e6cf30954059";
-    const FREE_FORWARD_KEY: &str = "c3d82086913c29f5a729e920a61aff64";
-    const SCENARIOS_AB_KEY: &str = "efe665fc26e51684ba9ac7f8f2e5a688";
-    const STREAM_ONSET_KEY: &str = "0fd2a1e70cb0f7a22152c0f284e4d821";
+    const DEFAULTS_KEY: &str = "e3787c1a63f338d04df0177951e55428";
+    const FREE_FORWARD_KEY: &str = "24cb946c6e96e88fd0c67d15374163ed";
+    const SCENARIOS_AB_KEY: &str = "58b85a45b1d3d3404f311b9c1ff93a6d";
+    const STREAM_ONSET_KEY: &str = "7053602ca1a43db520ee77d296a1be55";
 
     /// A prediction from a stored fit stores in, and records through, the
     /// store the fit was opened in, so the command reads the invocation
@@ -6283,9 +6213,12 @@ mod tests {
         let k = base.address_key_by(RUN, ENGINE);
         assert_ne!(base.address_key_by(OTHER_RUN, ENGINE), k, "the run");
         assert_ne!(base.address_key_by(RUN, "0.0.1+test"), k, "the engine");
+        use crate::fit::prediction_request::{PredictionRequest, ResolvedPredict};
+        let requests = |r: PredictionRequest| ResolvedPredict::new(vec![r]).unwrap();
         let varied = [
-            ("mode", PredictOptions { mode: "one_step", ..base.clone() }),
-            ("reach", PredictOptions { reach: Some("2 weeks".into()), ..base.clone() }),
+            ("requests", PredictOptions { requests: requests(PredictionRequest::one_step()), ..base.clone() }),
+            ("requests", PredictOptions { requests: ResolvedPredict::default_filtered(), ..base.clone() }),
+            ("reach", PredictOptions { requests: requests(PredictionRequest::forecast(14.0)), ..base.clone() }),
             ("n_draws", PredictOptions { n_draws: 7, ..base.clone() }),
             ("seed", PredictOptions { seed: 2, ..base.clone() }),
             ("stream", PredictOptions { stream: vec!["a".into()], ..base.clone() }),
@@ -6886,7 +6819,7 @@ mod tests {
     fn one_step_refusal_for_ode_redirects_to_free_forward() {
         let msg = one_step_refusal(NotFilterable::Deterministic, Some(FitAlgorithm::Mh), "posterior");
         assert!(msg.contains("ODE"), "names the backend: {msg}");
-        assert!(msg.contains("--mode free-forward"), "redirects to free-forward: {msg}");
+        assert!(msg.contains("--condition none"), "redirects to free-forward: {msg}");
     }
 
     #[test]

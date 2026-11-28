@@ -130,7 +130,7 @@ fn a_stored_prediction_whose_manifest_lacks_its_training_rows_is_refused() {
     }
     std::fs::write(dir.join("cases.tsv"), tsv).unwrap();
     succeeds(camdl_in(dir, &["fit", "run", "model.toml", "--seed", "1", "--label", "a", "--progress", "none"]), "fit run");
-    succeeds(camdl_in(dir, &["predict", "@a", "--label", "p", "--mode", "free_forward", "--progress", "none"]), "predict");
+    succeeds(camdl_in(dir, &["predict", "@a", "--label", "p", "--condition", "none", "--progress", "none"]), "predict");
     let folder = prediction_folder(dir);
     let original = std::fs::read(folder.join("predictive.json")).unwrap();
     let manifest: serde_json::Value = serde_json::from_slice(&original).unwrap();

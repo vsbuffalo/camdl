@@ -184,7 +184,7 @@ fn fit_predict_applies_a_declared_baseline_scenario() {
     let dir = tmp.path();
     fit(&bin, dir);
     let out = run(&bin, dir, &[
-        "predict", "@fit", "--mode", "free_forward",
+        "predict", "@fit", "--condition", "none",
         "--scenario", "baseline", "--seed", "1",
     ]);
     ok(&out, "predict --scenario baseline");
@@ -252,7 +252,7 @@ fn an_undeclared_baseline_is_refused_by_every_verb() {
     // written — not partway through, with partial output on disk.
     fit(&bin, dir);
     let stderr = refused(&run(&bin, dir, &[
-        "predict", "@fit", "--mode", "free_forward",
+        "predict", "@fit", "--condition", "none",
         "--scenario", "baseline", "--seed", "1",
     ]), "predict");
     assert!(stderr.contains("is not declared in the model"),

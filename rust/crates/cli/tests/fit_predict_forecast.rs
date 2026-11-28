@@ -1,4 +1,4 @@
-//! `camdl predict --horizon DURATION` (`--mode forecast`): the
+//! `camdl predict --horizon DURATION`: the
 //! fixed-origin forecast from the end of a fit's training rows (migration
 //! plan, Stage 5; `docs/engineering/forecasting.md` §1.2, §1.5, §3.5).
 //!
@@ -125,7 +125,7 @@ fn a_forecast_starts_at_the_training_extent_and_counts_each_streams_own_periods(
 
     let manifest: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(fdir.join("forecast.json")).unwrap()).unwrap();
-    assert_eq!(manifest["schema"], "camdl.forecast/v6");
+    assert_eq!(manifest["schema"], "camdl.forecast/v7");
     let fit_run = fit_store_support::the_run(&dir.join("results"));
     let identity = fit_store_support::json(&fit_run.join("identity.json"));
     // The engine stamp is spelled as the run's `identity.json` spells it: the
@@ -207,19 +207,21 @@ fn a_forecast_starts_at_the_training_extent_and_counts_each_streams_own_periods(
     assert_eq!(last["cloud_row"].parse::<u64>().unwrap(), named[7].0);
 }
 
-/// Flag rules (D41): `--horizon` alone is the forecast, `--mode forecast`
-/// needs a reach, and a reach means nothing to another mode.
+/// Flag rules, checked before the source is read: a forecast is made from
+/// the state the training rows condition, so `--condition none` with
+/// `--horizon` is refused, and a prediction's name given as a reach is
+/// answered with the flag that chooses it.
 #[test]
-fn the_mode_and_horizon_flags_are_checked() {
+fn the_condition_and_horizon_flags_are_checked() {
     let tmp = tempfile::tempdir().unwrap();
-    let out = run(tmp.path(), &["predict", "x", "--mode", "forecast"]);
+    let out = run(tmp.path(), &["predict", "x", "--condition", "none", "--horizon", "4 weeks"]);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
-    assert!(stderr(&out).contains("--mode forecast needs --horizon"), "{}", stderr(&out));
-    let out = run(tmp.path(), &["predict", "x", "--mode", "one_step", "--horizon", "4 weeks"]);
-    assert!(stderr(&out).contains("sets the reach of a forecast"), "{}", stderr(&out));
-    // The old spelling of the mode flag is answered with the new one.
+    assert!(stderr(&out).contains("--condition none with --horizon \"4 weeks\""), "{}", stderr(&out));
     let out = run(tmp.path(), &["predict", "x", "--horizon", "one_step"]);
-    assert!(stderr(&out).contains("--mode one-step"), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("--condition filter"), "{}", stderr(&out));
+    let out = run(tmp.path(), &["predict", "x", "--mode", "forecast"]);
+    assert_eq!(out.status.code(), Some(2), "there is no --mode: {}", stderr(&out));
 }
 
 /// An optimizer (IF2) forecasts from its one winning point, labelled
@@ -247,7 +249,7 @@ cooling = 0.7"#, "");
     let out = run(dir, &["predict", "@fit", "--horizon", "2 weeks",
                          "--by-chain"]);
     assert!(!out.status.success());
-    assert!(stderr(&out).contains("cannot be combined with --mode forecast"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("cannot be combined with --horizon"), "{}", stderr(&out));
 }
 
 /// Held-out rows in the training file under `holdout_after = 24`, or in a
@@ -674,16 +676,16 @@ fn the_particle_count_defaults_to_the_fits_and_is_recorded_and_addressed() {
     let weekly = rows(&other.join("forecast/weekly_cases.tsv"));
     assert_eq!(weekly[0]["n_samples"], (3 * 40).to_string());
 
-    let out = run(dir, &["predict", "@fit", "--mode", "one_step", "--n-draws", "3",
+    let out = run(dir, &["predict", "@fit", "--condition", "filter", "--n-draws", "3",
                          "--particles", "40"]);
     assert!(out.status.success(), "predict: {}", stderr(&out));
     let p = walk(&dir.join("results")).into_iter().find(|p| p.file_name().is_some_and(|n| n == "predictive.json"))
         .expect("the one-step predictive.json");
     let pj: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
     assert_eq!(pj["particles"], serde_json::json!({"n": 40}), "where the count came from is not recorded");
-    let out = run(dir, &["predict", "@fit", "--mode", "free_forward", "--particles", "40"]);
+    let out = run(dir, &["predict", "@fit", "--condition", "none", "--particles", "40"]);
     assert!(!out.status.success(), "{}", stderr(&out));
-    assert!(stderr(&out).contains("this predict runs neither (--mode free-forward)"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("this predict runs neither (--condition none)"), "{}", stderr(&out));
 }
 
 /// Forecast artifacts record nothing about held-out rows: removing the
@@ -930,6 +932,6 @@ fn a_design_reading_stream_needs_a_design_and_a_prospective_one_is_its_own_addre
     assert_eq!(out.status.code(), Some(1));
     assert!(stderr(&out).contains("has no value of the design column 'tested'"), "{}", stderr(&out));
     // Outside forecast mode the flags are refused.
-    let out = run(dir, &["predict", "@fit", "--mode", "free_forward", "--realised-design"]);
+    let out = run(dir, &["predict", "@fit", "--condition", "none", "--realised-design"]);
     assert!(!out.status.success() && stderr(&out).contains("not a forecast"), "{}", stderr(&out));
 }

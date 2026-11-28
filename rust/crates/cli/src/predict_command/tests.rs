@@ -308,7 +308,7 @@ fn argv(inv: &PredictInvocation) -> Vec<String> {
                 enable,
                 disable,
                 sweep,
-                mode,
+                condition,
                 horizon,
                 design,
                 covariate,
@@ -364,7 +364,7 @@ fn argv(inv: &PredictInvocation) -> Vec<String> {
         let values: Vec<String> = s.grid.expand().iter().map(f64::to_string).collect();
         opt("--sweep", Some(format!("{}={}", s.name, values.join(","))));
     }
-    opt("--mode", mode.map(|m| serde_json::to_value(m).unwrap().as_str().unwrap().to_string()));
+    opt("--condition", condition.map(|c| serde_json::to_value(c).unwrap().as_str().unwrap().to_string()));
     opt("--horizon", horizon.clone());
     for d in design {
         opt("--design", Some(d.clone()));
@@ -510,8 +510,8 @@ impl Harness {
     fn for_field(name: &str) -> Harness {
         let field = name.rsplit('.').next().unwrap();
         let base = match field {
-            "particles" => predict_from(&["@fit", "--mode", "one_step", "--n-draws", "4"]),
-            "from_manifest" => predict_from(&["--from-manifest", "fit.json", "--mode", "free_forward", "--n-draws", "4"]),
+            "particles" => predict_from(&["@fit", "--condition", "filter", "--n-draws", "4"]),
+            "from_manifest" => predict_from(&["--from-manifest", "fit.json", "--condition", "none", "--n-draws", "4"]),
             "horizon" => predict_from(&["@fit", "--horizon", "2 weeks", "--stream", "daily_cases", "--n-draws", "4", "--particles", "20"]),
             "design" => predict_from(&[
                 "@fit", "--horizon", "2 weeks", "--stream", "survey", "--design", "survey=design.tsv", "--n-draws", "4",
@@ -521,22 +521,22 @@ impl Harness {
             _ if name.starts_with("args.fixed_point.") => match field {
                 "table" => predict_from(&[
                     "patch.camdl", "--params", "patch.toml", "--table", "w=w1.tsv", "--data", "cases=patch_cases.tsv",
-                    "--mode", "free_forward", "--n-draws", "4",
+                    "--condition", "none", "--n-draws", "4",
                 ]),
                 // `--integrator` runs only on the ODE backend.
                 "integrator" => predict_from(&[
-                    "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--mode",
-                    "free_forward", "--n-draws", "4", "--backend", "ode",
+                    "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--condition",
+                    "none", "--n-draws", "4", "--backend", "ode",
                 ]),
                 "obs" => predict_from(&[
-                    "model.camdl", "--params", "point.toml", "--data", "mixed.tsv", "--obs", "daily_cases", "--mode",
-                    "free_forward", "--n-draws", "4",
+                    "model.camdl", "--params", "point.toml", "--data", "mixed.tsv", "--obs", "daily_cases", "--condition",
+                    "none", "--n-draws", "4",
                 ]),
                 _ => predict_fixed_base(),
             },
             // A model file's compile is the fixed point's model.
             "no_licm" => predict_from(&[
-                "hoisted.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--mode", "free_forward",
+                "hoisted.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--condition", "none",
                 "--n-draws", "4",
             ]),
             _ => predict_base(),
@@ -748,7 +748,7 @@ fn a_forecast_reading_a_table_forcing_after_its_origin_needs_a_statement() {
     };
     refused(&forced_forecast(&[]), &[
         "forcing `pop` is read after the forecast origin and nothing says how.",
-        "origin t = 24, reach 2 weeks (to t = 38); its table has rows to t = 63.",
+        "origin t = 24, reach 14 days (to t = 38); its table has rows to t = 63.",
         "--covariate pop=prospective",
         "--covariate pop=realised",
         "--covariate pop=hold",
@@ -757,7 +757,7 @@ fn a_forecast_reading_a_table_forcing_after_its_origin_needs_a_statement() {
         "forcing `week` needs no statement",
     ]);
     refused(
-        &["forced.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--mode", "free_forward",
+        &["forced.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--condition", "none",
           "--n-draws", "4", "--covariate", "pop=hold"],
         &["--covariate pop=hold", "not a forecast"],
     );
@@ -924,11 +924,11 @@ fn a_lag_parameter_that_can_be_negative_is_refused_at_compile_time() {
         "the refusal is E425 naming `tau`:\n{err}");
 }
 
-/// With no `--mode` the prediction is every mode that applies to the fit's
-/// backend, resolved before its identity: on an ODE fit that is the
-/// free-forward band alone, so the default and `--mode free-forward` are one
+/// With no `--condition` the prediction makes every request that applies to
+/// the fit's backend, resolved before its identity: on an ODE fit that is the
+/// free-forward band alone, so the default and `--condition none` are one
 /// prediction. On a chain-binomial fit the default is both bands, which no
-/// single `--mode` asks for.
+/// single `--condition` asks for.
 #[test]
 fn the_default_mode_is_the_mode_it_resolves_to() {
     let fresh = tempfile::tempdir().unwrap();
@@ -941,14 +941,14 @@ fn the_default_mode_is_the_mode_it_resolves_to() {
             .map(|(p, _, _)| p)
             .collect()
     };
-    for line in [&["@ode", "--n-draws", "4"][..], &["@ode", "--mode", "free_forward", "--n-draws", "4"]] {
+    for line in [&["@ode", "--n-draws", "4"][..], &["@ode", "--condition", "none", "--n-draws", "4"]] {
         let out = camdl(cwd.path(), &root, &argv(&predict_from(line)), &[]);
         assert!(out.status.success(), "{line:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
     let ode = predictions();
-    assert_eq!(ode.len(), 1, "the default and --mode free-forward are one prediction on an ODE fit: {ode:?}");
+    assert_eq!(ode.len(), 1, "the default and --condition none are one prediction on an ODE fit: {ode:?}");
     assert!(ode[0].file_name().unwrap().to_string_lossy().starts_with("free_forward-"), "{ode:?}");
-    for line in [&["@fit", "--n-draws", "4"][..], &["@fit", "--mode", "free_forward", "--n-draws", "4"]] {
+    for line in [&["@fit", "--n-draws", "4"][..], &["@fit", "--condition", "none", "--n-draws", "4"]] {
         let out = camdl(cwd.path(), &root, &argv(&predict_from(line)), &[]);
         assert!(out.status.success(), "{line:?}: {}", String::from_utf8_lossy(&out.stderr));
     }
@@ -969,7 +969,7 @@ fn a_folder_handle_predicts_into_the_store_holding_it() {
         .map(|(p, _, _)| p)
         .expect("a fit run");
     let elsewhere = fresh.path().join("elsewhere");
-    let args: Vec<String> = ["predict", &run.to_string_lossy(), "--mode", "free_forward", "--n-draws", "2", "--progress", "none"]
+    let args: Vec<String> = ["predict", &run.to_string_lossy(), "--condition", "none", "--n-draws", "2", "--progress", "none"]
         .map(String::from)
         .into();
     let out = camdl(cwd.path(), &elsewhere, &args, &[]);
@@ -997,12 +997,12 @@ fn an_optimizer_run_is_predicted_at_its_winner_with_verified_conditioning() {
     let run = |args: &[&str]| camdl(cwd.path(), &root, &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &[]);
     let fitted = run(&["fit", "run", "fit_if2.toml", "--label", "scout", "--progress", "none"]);
     assert!(fitted.status.success(), "{}", String::from_utf8_lossy(&fitted.stderr));
-    let out = run(&["predict", "@scout", "--mode", "one_step", "--n-draws", "2"]);
+    let out = run(&["predict", "@scout", "--condition", "filter", "--n-draws", "2"]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("--n-draws 2") && err.contains("optimizer fit"), "{err}");
 
-    let out = run(&["predict", "@scout", "--mode", "one_step", "--particles", "20", "--label", "point"]);
+    let out = run(&["predict", "@scout", "--condition", "filter", "--particles", "20", "--label", "point"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let (folder, _) = predictions(&root).into_iter().next().expect("a prediction");
     let band = tsv_rows(&std::fs::read_to_string(folder.join("predictive/daily_cases.tsv")).unwrap());
@@ -1063,10 +1063,10 @@ fn each_prediction_computes_its_pinned_bytes() {
             "@fit", "--horizon", "2 weeks", "--design", "survey=design.tsv", "--n-draws", "4", "--particles", "20",
             "--stream", "survey", "--stream", "daily_cases",
         ]),
-        ("by_chain", &["@fit", "--mode", "free_forward", "--by-chain", "--exclude-chains", "1", "--n-draws", "8"]),
-        ("sweep", &["@fit", "--mode", "free_forward", "--sweep", "gamma=0.2,0.3", "--n-draws", "4"]),
-        ("scenario", &["@fit", "--mode", "free_forward", "--scenario", "vax", "--n-draws", "8", "--seed", "3"]),
-        ("one_step", &["@fit", "--mode", "one_step", "--n-draws", "4", "--particles", "20"]),
+        ("by_chain", &["@fit", "--condition", "none", "--by-chain", "--exclude-chains", "1", "--n-draws", "8"]),
+        ("sweep", &["@fit", "--condition", "none", "--sweep", "gamma=0.2,0.3", "--n-draws", "4"]),
+        ("scenario", &["@fit", "--condition", "none", "--scenario", "vax", "--n-draws", "8", "--seed", "3"]),
+        ("one_step", &["@fit", "--condition", "filter", "--n-draws", "4", "--particles", "20"]),
     ];
     let mut got = BTreeMap::new();
     for (name, line) in cases {
@@ -1097,11 +1097,11 @@ const PINS: &[((&str, &str), Pins)] = &[(("macos", "aarch64"), ARM64), (("linux"
 
 const ARM64: Pins = &[
     ("all", &[
-        ("observed.json", "3e32bfb6e055c935"),
+        ("observed.json", "6a62562bde426776"),
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive.json", "17db590e7e2d2972"),
+        ("predictive.json", "c0a316f11ffba5be"),
         ("predictive/daily_cases.tsv", "80a9313a364f89cd"),
         ("predictive/survey.tsv", "7fa921e3b54e4977"),
         ("predictive/weekly_cases.tsv", "6c438ff18e08a103"),
@@ -1110,11 +1110,11 @@ const ARM64: Pins = &[
         ("report.json", "d47528701a6bf746"),
     ]),
     ("by_chain", &[
-        ("observed.json", "6aa2e125b201fcc3"),
+        ("observed.json", "0f8e39813b8d0e96"),
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive-excl1.json", "3fa3963cd5f18384"),
+        ("predictive-excl1.json", "9283e18d479f9150"),
         ("predictive-excl1/daily_cases.tsv", "799b278d3d5256d9"),
         ("predictive-excl1/survey.tsv", "d5f7640c05137381"),
         ("predictive-excl1/weekly_cases.tsv", "34df604a8a40f47b"),
@@ -1124,28 +1124,28 @@ const ARM64: Pins = &[
     ]),
     ("forecast", &[
         ("forecast-samples.tsv", "6a967b3d7a0da464"),
-        ("forecast.json", "c29fb0ae029dface"),
+        ("forecast.json", "a9d79ffac9eac65a"),
         ("forecast/daily_cases.tsv", "5341c4b2397f0319"),
         ("forecast/survey.tsv", "ec4ee1c0b309eac2"),
         ("report.json", "d47528701a6bf746"),
     ]),
     ("one_step", &[
-        ("observed.json", "5d45d37e3a179a2b"),
+        ("observed.json", "a9c8613c5411729f"),
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive.json", "401ae8724b42f26d"),
+        ("predictive.json", "947a7258df8d8830"),
         ("predictive/daily_cases.tsv", "a75ffd481e3cb56b"),
         ("predictive/survey.tsv", "d632d0ae360ad732"),
         ("predictive/weekly_cases.tsv", "d4935def70c68ec3"),
         ("report.json", "d47528701a6bf746"),
     ]),
     ("scenario", &[
-        ("observed.json", "8c43589857002a12"),
+        ("observed.json", "f4a7990612cc05e0"),
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive.json", "64ca89f5cf9d821c"),
+        ("predictive.json", "a60e71278a4bb7a7"),
         ("predictive/daily_cases.tsv", "0536b131e3ff89e1"),
         ("predictive/survey.tsv", "e0c7298e27377c2f"),
         ("predictive/weekly_cases.tsv", "f00fbc3c1c804e4f"),
@@ -1154,11 +1154,11 @@ const ARM64: Pins = &[
         ("report.json", "d47528701a6bf746"),
     ]),
     ("sweep", &[
-        ("observed.json", "d3764863a400a0da"),
+        ("observed.json", "fc515497bdaca855"),
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive.json", "eba6f9324354683a"),
+        ("predictive.json", "8c0d9d3851d9a039"),
         ("predictive/daily_cases.tsv", "48f7f9a27db69d1d"),
         ("predictive/survey.tsv", "db9ff4ee5c4ddb65"),
         ("predictive/weekly_cases.tsv", "d4e5219c6a49144e"),
@@ -1189,7 +1189,7 @@ fn predictions(root: &Path) -> Vec<(PathBuf, serde_json::Value)> {
 /// The fixed-point base line: four copies of `point.toml`, free-forward,
 /// conditioned on the daily cases.
 const FIXED: &[&str] = &[
-    "predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--mode", "free_forward",
+    "predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--condition", "none",
     "--n-draws", "4",
 ];
 
@@ -1315,7 +1315,7 @@ fn the_identity_follows_point_data_and_numerics_and_not_held_out_rows() {
             .collect()
     };
     let cut = [
-        "predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=edited.tsv", "--mode", "free_forward",
+        "predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=edited.tsv", "--condition", "none",
         "--n-draws", "4", "--holdout-after", "20",
     ];
     let (held, held_id) = fixed_point_id(&cut, &[("edited.tsv", daily.clone())]);
@@ -1410,7 +1410,7 @@ fn a_fixed_point_free_forward_band_replays_what_simulate_simulates() {
     std::fs::write(cwd.path().join("draws4.tsv"), rows).unwrap();
 
     let out = predict_in(cwd.path(), &root, &[
-        "predict", "model.camdl", "--params", "mean.toml", "--data", "daily_cases=daily_cases.tsv", "--mode", "free_forward",
+        "predict", "model.camdl", "--params", "mean.toml", "--data", "daily_cases=daily_cases.tsv", "--condition", "none",
         "--n-draws", "4", "--seed", "7",
     ]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
@@ -1454,10 +1454,10 @@ fn the_fixed_point_refusals() {
     let cases: &[(&str, Vec<&str>, &[&str])] = &[
         ("a posterior flag with a model file", [FIXED, &["--by-chain"]].concat(), &["--by-chain", "model file"]),
         ("--exclude-chains with a model file", [FIXED, &["--exclude-chains", "1"]].concat(), &["--exclude-chains"]),
-        ("a fixed-point flag with a handle", vec!["predict", "@fit", "--params", "point.toml", "--mode", "free_forward"], &["--params", "stored fit run"]),
+        ("a fixed-point flag with a handle", vec!["predict", "@fit", "--params", "point.toml", "--condition", "none"], &["--params", "stored fit run"]),
         ("no --data", vec!["predict", "model.camdl", "--params", "point.toml"], &["--data"]),
-        ("one-step on ODE", [FIXED, &["--backend", "ode"]].concat().into_iter().map(|s| if s == "free_forward" { "one_step" } else { s }).collect(), &["ODE", "--mode free-forward"]),
-        ("one-step on Gillespie", [FIXED, &["--backend", "gillespie"]].concat().into_iter().map(|s| if s == "free_forward" { "one_step" } else { s }).collect(), &["Gillespie"]),
+        ("one-step on ODE", [FIXED, &["--backend", "ode"]].concat().into_iter().map(|s| if s == "none" { "filter" } else { s }).collect(), &["ODE", "--condition none"]),
+        ("one-step on Gillespie", [FIXED, &["--backend", "gillespie"]].concat().into_iter().map(|s| if s == "none" { "filter" } else { s }).collect(), &["Gillespie"]),
         ("a forecast on Gillespie", vec!["predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--horizon", "2 weeks", "--backend", "gillespie"], &["Gillespie", "forecast"]),
         ("--particles without a filter", [FIXED, &["--particles", "20"]].concat(), &["--particles"]),
         ("--design without a forecast", [FIXED, &["--design", "survey=design.tsv"]].concat(), &["--design"]),
@@ -1526,7 +1526,7 @@ fn a_windowed_stream_with_no_rhythm_is_refused_for_a_forecast() {
 
 /// A posterior prediction and a fixed-point one, each as a command line.
 fn both_sources() -> [(&'static str, Vec<&'static str>); 2] {
-    [("posterior", vec!["predict", "@fit", "--mode", "free_forward", "--n-draws", "4"]), ("fixed point", FIXED.to_vec())]
+    [("posterior", vec!["predict", "@fit", "--condition", "none", "--n-draws", "4"]), ("fixed point", FIXED.to_vec())]
 }
 
 /// Every file under `dir`, by its path there, with its bytes.
@@ -1648,7 +1648,7 @@ fn a_reused_prediction_with_failures_exits_1_for_both_sources() {
         &[],
     );
     assert!(fitted.status.success(), "{}", String::from_utf8_lossy(&fitted.stderr));
-    let posterior: Vec<&str> = vec!["predict", "@daily", "--mode", "free_forward", "--n-draws", "4"];
+    let posterior: Vec<&str> = vec!["predict", "@daily", "--condition", "none", "--n-draws", "4"];
     for (what, line) in [("posterior", posterior), ("fixed point", FIXED.to_vec())] {
         // `--stream weekly_cases` asks for a stream with no bound data: a
         // deterministic failure, recorded, with the daily cases still written.

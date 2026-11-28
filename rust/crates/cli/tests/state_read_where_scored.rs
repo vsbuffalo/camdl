@@ -182,7 +182,7 @@ fn fit_predict_evaluates_each_row_where_it_is_scored() {
          [method]\nalgorithm = \"mh\"\nbackend = \"ode\"\nchains = 2\niterations = 40\nburn_in = 10\n")
         .unwrap();
     ok(camdl(dir, &["fit", "run", "fit.toml", "--label", "fit"]), "fit run");
-    ok(camdl(dir, &["predict", "@fit", "--mode", "free_forward",
+    ok(camdl(dir, &["predict", "@fit", "--condition", "none",
         "--n-draws", "4"]), "predict");
 
     let find = |root: &Path, tail: &str| -> PathBuf {

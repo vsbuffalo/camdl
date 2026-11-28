@@ -94,16 +94,16 @@ fn walk(root: &Path) -> Vec<PathBuf> {
     out
 }
 
-/// `camdl predict <leaf> --mode <mode>`; returns `predictive.json` and the
+/// `camdl predict <leaf> --condition <condition>`; returns `predictive.json` and the
 /// daily stream's predictive table.
-fn predict(dir: &Path, leaf: &Path, mode: &str) -> (serde_json::Value, String) {
-    let out = run(dir, &["predict", leaf.to_str().unwrap(), "--mode", mode, "--n-draws", "4"]);
-    assert!(out.status.success(), "predict --mode {mode}: {}", stderr(&out));
+fn predict(dir: &Path, leaf: &Path, condition: &str) -> (serde_json::Value, String) {
+    let out = run(dir, &["predict", leaf.to_str().unwrap(), "--condition", condition, "--n-draws", "4"]);
+    assert!(out.status.success(), "predict --condition {condition}: {}", stderr(&out));
     let manifests: Vec<PathBuf> = walk(&dir.join("store")).into_iter()
         .filter(|p| p.file_name().is_some_and(|n| n == "predictive.json"))
         .filter(|p| {
             let m: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(p).unwrap()).unwrap();
-            m["options"]["mode"] == mode
+            m["options"]["requests"][0]["conditioning"] == condition
         })
         .collect();
     assert_eq!(manifests.len(), 1, "{manifests:?}");
@@ -119,9 +119,9 @@ fn d78_a_btrs_fits_one_step_and_free_forward_record_btrs() {
     let tmp = tempfile::tempdir().unwrap();
     let leaf = fit(tmp.path(), &["--binomial", "btrs"]);
     assert_eq!(fit_store_support::run_inputs(&leaf)["binomial"], "btrs");
-    for mode in ["one_step", "free_forward"] {
-        let (m, _) = predict(tmp.path(), &leaf, mode);
-        assert_eq!(m["binomial"], "btrs", "--mode {mode}");
+    for condition in ["filter", "none"] {
+        let (m, _) = predict(tmp.path(), &leaf, condition);
+        assert_eq!(m["binomial"], "btrs", "--condition {condition}");
     }
 }
 
@@ -137,13 +137,13 @@ fn d78_one_step_and_free_forward_draw_with_the_fits_recorded_sampler() {
     let mut record: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&run_json).unwrap()).unwrap();
     assert_eq!(record["binomial"], "btpe");
-    for mode in ["one_step", "free_forward"] {
-        let (m, _) = predict(tmp.path(), &leaf, mode);
-        assert_eq!(m["binomial"], "btpe", "--mode {mode} records the run's sampler");
+    for condition in ["filter", "none"] {
+        let (m, _) = predict(tmp.path(), &leaf, condition);
+        assert_eq!(m["binomial"], "btpe", "--condition {condition} records the run's sampler");
     }
 
     record["binomial"] = serde_json::json!("btrs");
     std::fs::write(&run_json, serde_json::to_string_pretty(&record).unwrap()).unwrap();
-    let out = run(tmp.path(), &["predict", leaf.to_str().unwrap(), "--mode", "one_step", "--n-draws", "4"]);
+    let out = run(tmp.path(), &["predict", leaf.to_str().unwrap(), "--condition", "filter", "--n-draws", "4"]);
     assert!(!out.status.success(), "a rewritten run_inputs.json must not be read: {}", stderr(&out));
 }

@@ -219,7 +219,7 @@ fn predict_fitted_arm_and_scenario_arms_carry_the_fits_selection() {
     ok(run(tmp.path(), &["fit", "run", &fit.to_string_lossy()]), "fit run");
     let leaf = draws_leaf(tmp.path(), "f");
     ok(run(tmp.path(), &["predict", &leaf.to_string_lossy(),
-        "--mode", "free_forward", "--scenario", "vax,same,novax"]), "predict");
+        "--condition", "none", "--scenario", "vax,same,novax"]), "predict");
 
     let fitted = predict_rows(&leaf, "fitted", "free_forward");
     // `vax` restates the fit's own selection, and the paired seeds are shared
@@ -255,7 +255,7 @@ fn predict_one_step_filters_through_the_fitted_model() {
         "precondition: the two fits are one fitted model and must share a posterior");
     for l in [&l_both, &l_one] {
         ok(run(tmp.path(), &["predict", &l.to_string_lossy(),
-            "--mode", "one_step"]), "predict one_step");
+            "--condition", "filter"]), "predict one_step");
     }
     assert_eq!(predict_rows(&l_both, "fitted", "one_step"),
                predict_rows(&l_one, "fitted", "one_step"),
@@ -477,7 +477,7 @@ fn contrast_arms_carry_the_fits_selection() {
     ok(run(tmp.path(), &["fit", "run", &fit.to_string_lossy()]), "fit run");
     let leaf = draws_leaf(tmp.path(), "f");
     let out = ok(run(tmp.path(), &["predict", &leaf.to_string_lossy(),
-        "--mode", "free_forward"]), "predict");
+        "--condition", "none"]), "predict");
     let stderr = String::from_utf8_lossy(&out.stderr);
     let pdir = fit_store_support::predictions(&leaf).into_iter().next().expect("the prediction");
     assert!(!pdir.join("contrasts/restated.tsv").exists(),

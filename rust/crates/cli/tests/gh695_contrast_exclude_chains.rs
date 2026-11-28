@@ -261,7 +261,7 @@ fn manifest_chain_selection(seg: &Path, excl: Option<&str>) -> Option<serde_json
 }
 
 fn predict(bin: &Path, tmp: &Path, extra: &[&str]) -> std::process::Output {
-    let mut args = vec!["predict", "@fit", "--mode", "free_forward"];
+    let mut args = vec!["predict", "@fit", "--condition", "none"];
     args.extend_from_slice(extra);
     run(bin, tmp, &args)
 }

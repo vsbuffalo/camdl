@@ -289,10 +289,10 @@ pub(crate) fn fit_no_ir_cache() -> (FitRunInvocation, FitRunInvocation) {
 
 /// The prediction every check starts from: the free-forward band of a few
 /// draws of the PMMH run the harness stores as `@fit`.
-/// `predict @fit --mode free-forward --n-draws 4`.
+/// `predict @fit --condition none --n-draws 4`.
 #[cfg(test)]
 pub(crate) fn predict_base() -> PredictInvocation {
-    predict_from(&["@fit", "--mode", "free_forward", "--n-draws", "4"])
+    predict_from(&["@fit", "--condition", "none", "--n-draws", "4"])
 }
 
 /// A prediction from its command line, without the program and subcommand
@@ -352,8 +352,8 @@ pub(crate) fn predict_sweep() -> Vec<crate::args::types::SweepSpec> {
     vec!["gamma=0.2,0.3".parse().expect("a sweep")]
 }
 
-pub(crate) fn predict_mode() -> Option<crate::args::types::PredictModeArg> {
-    Some(crate::args::types::PredictModeArg::OneStep)
+pub(crate) fn predict_condition() -> Option<crate::fit::prediction_request::Conditioning> {
+    Some(crate::fit::prediction_request::Conditioning::Filter)
 }
 
 pub(crate) fn predict_horizon() -> Option<String> {
@@ -393,11 +393,11 @@ pub(crate) fn predict_chain_ids() -> Option<String> {
 /// The fixed-point prediction the checks of the fixed-point flags start
 /// from: the free-forward band of four copies of `point.toml` on the
 /// fixture model, conditioned on its daily cases.
-/// `predict model.camdl --params point.toml --data daily_cases=daily_cases.tsv --mode free-forward --n-draws 4`.
+/// `predict model.camdl --params point.toml --data daily_cases=daily_cases.tsv --condition none --n-draws 4`.
 #[cfg(test)]
 pub(crate) fn predict_fixed_base() -> PredictInvocation {
     predict_from(&[
-        "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--mode", "free_forward",
+        "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--condition", "none",
         "--n-draws", "4",
     ])
 }
@@ -452,14 +452,14 @@ pub(crate) fn predict_time_format() -> (crate::args::FixedPointFlags, crate::arg
 /// posterior prediction given no `--model` compiles nothing.
 #[cfg(test)]
 pub(crate) fn predict_no_licm() -> (PredictInvocation, PredictInvocation) {
-    let base = predict_from(&["@hoisted", "--mode", "free_forward", "--n-draws", "4"]);
+    let base = predict_from(&["@hoisted", "--condition", "none", "--n-draws", "4"]);
     (PredictInvocation { no_licm: false, ..base.clone() }, PredictInvocation { no_licm: true, ..base })
 }
 
 /// A fixed point's model file compiled with and without the IR cache.
 pub(crate) fn predict_no_ir_cache() -> (PredictInvocation, PredictInvocation) {
     let base = predict_from(&[
-        "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--mode", "free_forward",
+        "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--condition", "none",
         "--n-draws", "4",
     ]);
     (PredictInvocation { no_ir_cache: false, ..base.clone() }, PredictInvocation { no_ir_cache: true, ..base })

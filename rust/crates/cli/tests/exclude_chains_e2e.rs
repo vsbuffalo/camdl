@@ -218,7 +218,7 @@ fn nonexistent_chain_id_hard_errors() {
     let out = run(
         &bin,
         &tmp,
-        &["predict", &seg_str, "--mode", "free_forward", "--exclude-chains", "9"],
+        &["predict", &seg_str, "--condition", "none", "--exclude-chains", "9"],
     );
     assert!(!out.status.success(), "a chain id not in the fit must be a hard error");
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -238,7 +238,7 @@ fn excluding_every_chain_hard_errors() {
     let out = run(
         &bin,
         &tmp,
-        &["predict", &seg_str, "--mode", "free_forward", "--exclude-chains", "0,1,2,3"],
+        &["predict", &seg_str, "--condition", "none", "--exclude-chains", "0,1,2,3"],
     );
     assert!(!out.status.success(), "excluding every chain must be a hard error");
     let stderr = String::from_utf8_lossy(&out.stderr);
@@ -344,7 +344,7 @@ fn predict_subset_recomputes_convergence_agreeing_with_summary() {
 
     // Full cloud (no selection): the band carries the stored full-cloud summary.
     // That is CORRECT for the full cloud and must stay put — the regression guard.
-    let out = run(&bin, &tmp, &["predict", &seg_str, "--mode", "free_forward"]);
+    let out = run(&bin, &tmp, &["predict", &seg_str, "--condition", "none"]);
     assert!(out.status.success(), "full predict failed:\n{}", String::from_utf8_lossy(&out.stderr));
     let (full_rhat_s, full_ess_s) = free_forward_convergence_cells(
         &std::fs::read_to_string(predict_out(&seg).join("predictive").join("weekly_cases.tsv")).unwrap(),
@@ -365,7 +365,7 @@ fn predict_subset_recomputes_convergence_agreeing_with_summary() {
     let out = run(
         &bin,
         &tmp,
-        &["predict", &seg_str, "--mode", "free_forward", "--exclude-chains", "3"],
+        &["predict", &seg_str, "--condition", "none", "--exclude-chains", "3"],
     );
     assert!(out.status.success(), "excluded predict failed:\n{}", String::from_utf8_lossy(&out.stderr));
     let (excl_rhat_s, excl_ess_s) = free_forward_convergence_cells(

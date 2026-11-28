@@ -1635,21 +1635,22 @@ pub struct PredictFlags {
     #[input(identity, vary = crate::input_fixtures::predict_sweep)]
     pub sweep: Vec<crate::args::types::SweepSpec>,
 
-    /// Which predictive to emit. Omitted = all applicable for the fit's
-    /// backend (chain-binomial → `free-forward` + `one-step`; ODE →
-    /// `free-forward` only), or `forecast` when `--horizon` is given.
-    /// `--mode one-step` on an ODE fit is a hard error. `forecast` is the
-    /// fixed-origin forecast from the end of the fit's training rows, out to
-    /// `--horizon`.
-    #[arg(long, value_name = "MODE")]
-    #[input(identity, vary = crate::input_fixtures::predict_mode)]
-    pub mode: Option<crate::args::types::PredictModeArg>,
+    /// Whether the data's rows are predicted with no conditioning (`none`:
+    /// each draw runs forward from the start of the run, the free-forward
+    /// prediction) or through a particle filter (`filter`: each row is
+    /// predicted from the rows before it, the one-step prediction). Omitted,
+    /// both where the fit's backend runs a filter (chain-binomial) and `none`
+    /// alone otherwise. `filter` on an ODE fit is refused: its one-step
+    /// prediction equals its free-forward one.
+    #[arg(long, value_name = "CONDITIONING")]
+    #[input(identity, vary = crate::input_fixtures::predict_condition)]
+    pub condition: Option<crate::fit::prediction_request::Conditioning>,
 
-    /// The forecast's reach, a duration from the end of the fit's training
-    /// rows: `4 weeks`, `28 days`, or a bare number in the model's time unit.
-    /// Every stream's periods ending within it are forecast; a target's
-    /// horizon counts that stream's own periods from the one under way.
-    /// Implies `--mode forecast`.
+    /// Forecast each stream's declared periods ending within DURATION of the
+    /// end of the fit's training rows, after filtering the training rows:
+    /// `4 weeks`, `28 days`, or a bare number in the model's time unit. A
+    /// target's horizon counts that stream's own periods from the one under
+    /// way. Refused with `--condition none`.
     #[arg(long, value_name = "DURATION")]
     #[input(identity, vary = crate::input_fixtures::predict_horizon)]
     pub horizon: Option<String>,
@@ -2015,11 +2016,11 @@ joint_rows.tsv (every stream's row ending at one time, scored together) and
 joint_summary_rows.tsv; a forecast score writes scored_targets.tsv,
 summary_targets.tsv (one row per stream, role and lead), joint_targets.tsv
 and joint_summary_targets.tsv. Both write score.json. Everything about the prediction
-(its parameter source, mode, reach, particles, seed and scenarios) is in its
-identity, so `score` takes no flag for it. The outcome files must hold every
-row the prediction conditioned on, unchanged.
+(its parameter source, requests, reach, particles, seed and scenarios) is in
+its identity, so `score` takes no flag for it. The outcome files must hold
+every row the prediction conditioned on, unchanged.
 
-  camdl predict @sir --mode forecast --horizon \"8 weeks\" --label sir_fc
+  camdl predict @sir --horizon \"8 weeks\" --label sir_fc
   camdl score @sir_fc --data cases=london.tsv")]
 pub struct ScoreArgs {
     /// The stored prediction: the @label of the `camdl predict` that made it,
@@ -2343,7 +2344,7 @@ pub struct FitTableArgs {
     /// q50 of the no-overlay `fitted` row). Repeatable for several
     /// quantities. Unlike the default read-only table, `--quantity`
     /// may DERIVE the value on demand: for a fit that has not been
-    /// predicted yet it runs `camdl predict --mode free-forward`,
+    /// predicted yet it runs `camdl predict --condition none`,
     /// populating that run's `quantities-model/` outputs. Optimizer fits
     /// (IF2 / NLopt) have no posterior cloud, so their cell renders `—`.
     #[arg(long = "quantity", value_name = "NAME")]
@@ -3556,7 +3557,7 @@ Examples:
   camdl compare @sir_score @seir_score
 
   # Forecasts from the end of each fit's training rows, one table per lead
-  camdl compare @sir @seir --mode forecast --horizon \"4 weeks\" --data cases=london.tsv
+  camdl compare @sir @seir --horizon \"4 weeks\" --data cases=london.tsv
 
   # Two prequential.json files, read as they are
   camdl compare fits/a/pf fits/b/pf --format md
@@ -3569,21 +3570,22 @@ pub struct CompareArgs {
     /// stored score (the @label of a `camdl score`, a run-id prefix or its
     /// folder), a stored prediction, or a stored fit run, or a
     /// prequential.json (or a directory holding one), read as it is. A
-    /// prediction is scored, and a fit run predicted and scored, in the
-    /// mode `--mode` asks for; each is reused when stored and stored when
-    /// computed.
+    /// prediction is scored, and a fit run predicted and scored, as
+    /// `--condition` or `--horizon` asks; each is reused when stored and
+    /// stored when computed.
     pub paths: Vec<String>,
 
-    /// The mode of prediction whose scores are compared: `one-step`,
-    /// `free-forward` or `forecast` (which needs --horizon). Default: one-step
-    /// on a backend that runs a particle filter, free-forward otherwise; for a
-    /// stored score or prediction, the first of those it holds, else forecast.
-    #[arg(long, value_enum)]
-    pub mode: Option<crate::args::types::PredictModeArg>,
+    /// The prediction whose scores are compared, as `camdl predict
+    /// --condition` names it: `filter` (one-step) or `none` (free-forward).
+    /// Default: one-step on a backend that runs a particle filter,
+    /// free-forward otherwise; for a stored score or prediction, the first of
+    /// those it holds, else its forecast.
+    #[arg(long, value_name = "CONDITIONING")]
+    pub condition: Option<crate::fit::prediction_request::Conditioning>,
 
-    /// A forecast's reach past its origin, the end of each fit's training
-    /// rows (e.g. "4 weeks"): the `--horizon` of the `camdl predict` it
-    /// stands for. Needs --mode forecast, or sets it.
+    /// Compare forecasts reaching DURATION past their origin, the end of
+    /// each fit's training rows (e.g. "4 weeks"): the `--horizon` of the
+    /// `camdl predict` it stands for. Refused with `--condition none`.
     #[arg(long, value_name = "DURATION")]
     pub horizon: Option<String>,
 
@@ -3724,8 +3726,8 @@ pub struct CompareArgs {
     /// compare runs (default 1000). A stored prediction or score read in a
     /// filtered mode must have run its filters at this count when it is given
     /// or compare predicts a fit run, and stored inputs alone at one count;
-    /// otherwise they are refused before anything is computed. Not used under --mode
-    /// free-forward, which runs no filter.
+    /// otherwise they are refused before anything is computed. Not used under
+    /// --condition none, which runs no filter.
     #[arg(long)]
     pub particles: Option<usize>,
 
@@ -4082,18 +4084,11 @@ mod tests {
     #[test]
     fn multi_word_values_show_a_dash_and_accept_both_spellings() {
         use clap::ValueEnum;
-        use crate::args::types::{ForwardBackend, PredictModeArg};
+        use crate::args::types::ForwardBackend;
         let name = |v: Option<clap::builder::PossibleValue>| v.expect("a named value").get_name().to_string();
         assert_eq!(name(ForwardBackend::ChainBinomial.to_possible_value()), "chain-binomial");
-        assert_eq!(name(PredictModeArg::FreeForward.to_possible_value()), "free-forward");
-        assert_eq!(name(PredictModeArg::OneStep.to_possible_value()), "one-step");
         for s in ["chain-binomial", "chain_binomial"] {
             assert_eq!(ForwardBackend::from_str(s, false), Ok(ForwardBackend::ChainBinomial), "{s}");
-        }
-        for (s, m) in [("free-forward", PredictModeArg::FreeForward), ("free_forward", PredictModeArg::FreeForward),
-                       ("one-step", PredictModeArg::OneStep), ("one_step", PredictModeArg::OneStep)] {
-            assert_eq!(PredictModeArg::from_str(s, false), Ok(m), "{s}");
-            assert_eq!(PredictModeArg::from_str(m.flag_value(), false), Ok(m), "flag_value parses back");
         }
     }
 

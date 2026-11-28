@@ -37,7 +37,7 @@ pub(crate) enum ScoreMode {
 }
 
 impl ScoreMode {
-    /// The mode's name, as `score.json` and `camdl predict --mode` spell it.
+    /// The name `score.json` gives the prediction's engine.
     pub(crate) fn as_str(self) -> &'static str {
         match self {
             ScoreMode::FreeForward => "free_forward",

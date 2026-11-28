@@ -48,8 +48,8 @@ use score::trace::{
     Provenance, StreamScore, ThetaSource, TraceOverride,
 };
 
-use crate::args::types::PredictModeArg;
 use crate::chain_selection::ChainSelection;
+use crate::fit::prediction_request::{Engine, RequestFlags, ResolvedPredict};
 use crate::fit::stream_bindings::StreamBindings;
 use crate::fit_store::{OpenedFit, ParameterSourceRecord, Prediction, Score};
 
@@ -71,8 +71,8 @@ pub(crate) const DEFAULT_DERIVE_PARTICLES: usize = 1000;
 /// What compare asks of every stored input: the options of the predictions
 /// it makes and the rows it compares.
 pub(super) struct Request<'a> {
-    /// `--mode`; `None` is the default of each input.
-    pub mode: Option<PredictModeArg>,
+    /// `--condition`; with no `--horizon` either, the default of each input.
+    pub condition: Option<crate::fit::prediction_request::Conditioning>,
     /// `--horizon`, a forecast's reach.
     pub horizon: Option<&'a str>,
     /// `--draws`, for a fit run with a posterior.
@@ -95,6 +95,19 @@ pub(super) struct Request<'a> {
 }
 
 impl Request<'_> {
+    /// The engine `--condition` and `--horizon` ask for; `None` when neither
+    /// is given, and each input's default applies.
+    fn asked(&self) -> Result<Option<Engine>, String> {
+        use crate::fit::prediction_request::Conditioning as C;
+        RequestFlags { condition: self.condition, horizon: self.horizon }.check()?;
+        Ok(match (self.condition, self.horizon) {
+            (_, Some(_)) => Some(Engine::Forecast),
+            (Some(C::None), None) => Some(Engine::FreeForward),
+            (Some(C::Filter), None) => Some(Engine::OneStep),
+            (None, None) => None,
+        })
+    }
+
     /// The particle count of every filter compare runs.
     fn particles(&self) -> usize {
         self.particles.unwrap_or(DEFAULT_DERIVE_PARTICLES)
@@ -119,7 +132,7 @@ pub(super) struct Prepared {
     root: PathBuf,
     input: Input,
     /// The mode its rows are read in.
-    mode: PredictModeArg,
+    mode: Engine,
     /// The names an outcome file's `STREAM` may give for it: each stream
     /// source its prediction conditions on, and each observation block that
     /// reads one.
@@ -187,7 +200,7 @@ pub(super) fn preflight(inputs: &[(&str, &Prepared)], req: &Request) -> Result<(
         return Ok(());
     }
     let filtered: Vec<(&str, &Prepared)> =
-        inputs.iter().copied().filter(|(_, p)| p.mode != PredictModeArg::FreeForward).collect();
+        inputs.iter().copied().filter(|(_, p)| p.mode != Engine::FreeForward).collect();
     // The count every filter must run at: `--particles`, or compare's default
     // when it predicts a fit run; with neither, the stored inputs' own count,
     // which they must share.
@@ -361,10 +374,10 @@ fn reposer<'a>(
 
 /// Whether `s`'s rows of `mode` are an ODE free-forward score, which is the
 /// same at every seed.
-fn deterministic(s: &store::Stored<Score>, mode: PredictModeArg) -> Result<bool, String> {
+fn deterministic(s: &store::Stored<Score>, mode: Engine) -> Result<bool, String> {
     let manifest: serde_json::Value = serde_json::from_slice(&crate::camdl_store::read_stored(s, "score.json")?)
         .map_err(|e| format!("{}: score.json: {e}", s.folder().display()))?;
-    let basis = &manifest["modes"][mode_name(mode)]["basis"];
+    let basis = &manifest["modes"][mode.label()]["basis"];
     Ok(basis == "ode_free_forward" || basis.get("ode_free_forward").is_some())
 }
 
@@ -471,71 +484,44 @@ fn binds_of_prediction(store: &store::Store, p: &store::Stored<Prediction>) -> R
 
 /// The particle count of the filters of the stored prediction `p`, when the
 /// mode it is read in runs one.
-fn particles_of(p: &store::Stored<Prediction>, mode: PredictModeArg) -> Result<Option<usize>, String> {
-    if mode == PredictModeArg::FreeForward {
+fn particles_of(p: &store::Stored<Prediction>, mode: Engine) -> Result<Option<usize>, String> {
+    if mode == Engine::FreeForward {
         return Ok(None);
     }
     Ok(settings_of(p)?["particles"].as_u64().map(|n| n as usize))
 }
 
-/// The mode a fit run is predicted in: `--mode`, or a forecast when
-/// `--horizon` is given, or one-step on a backend that runs a particle
+/// The engine a fit run is predicted by: the one `--condition` or
+/// `--horizon` asks for, else one-step on a backend that runs a particle
 /// filter and free-forward on the others.
-fn mode_of_run(fit: &OpenedFit, req: &Request) -> Result<PredictModeArg, String> {
-    let mode = match (req.mode, req.horizon) {
-        (Some(m), _) => m,
-        (None, Some(_)) => PredictModeArg::Forecast,
-        (None, None) => {
-            let backend = match &fit.leaf {
-                Some(leaf) => crate::fit::fit_view::FitView::read(leaf).and_then(|v| v.methods.first().map(|s| s.backend)),
-                None => fit.config.inference.method.as_ref().map(|m| m.algorithm.backend()),
-            };
-            match backend {
-                Some(crate::run_meta::InferenceBackend::ChainBinomial) | None => PredictModeArg::OneStep,
-                Some(_) => PredictModeArg::FreeForward,
-            }
-        }
-    };
-    match (mode, req.horizon) {
-        (PredictModeArg::Forecast, None) => Err(
-            "--mode forecast needs --horizon DURATION, the reach of each forecast from the end of its fit's \
-             training rows (e.g. --horizon \"4 weeks\")"
-                .into(),
-        ),
-        (PredictModeArg::FreeForward | PredictModeArg::OneStep, Some(h)) => {
-            Err(format!("--horizon {h:?} sets a forecast's reach, and --mode {} is not a forecast", mode.flag_value()))
-        }
-        _ => Ok(mode),
+fn mode_of_run(fit: &OpenedFit, req: &Request) -> Result<Engine, String> {
+    if let Some(asked) = req.asked()? {
+        return Ok(asked);
     }
-}
-
-/// The mode a stored prediction's score is read in: `--mode`, else the
-/// prediction's own when it made one, else one-step when it holds one and
-/// free-forward otherwise.
-fn mode_of_prediction(p: &store::Stored<Prediction>, req: &Request) -> Result<PredictModeArg, String> {
-    let settings = settings_of(p)?;
-    let own = match settings["mode"].as_str() {
-        Some("free_forward") => Some(PredictModeArg::FreeForward),
-        Some("one_step") => Some(PredictModeArg::OneStep),
-        Some("forecast") => Some(PredictModeArg::Forecast),
-        _ => None,
+    let backend = match &fit.leaf {
+        Some(leaf) => crate::fit::fit_view::FitView::read(leaf).and_then(|v| v.methods.first().map(|s| s.backend)),
+        None => fit.config.inference.method.as_ref().map(|m| m.algorithm.backend()),
     };
-    Ok(match (req.mode, own) {
-        (Some(m), _) => m,
-        (None, Some(m)) => m,
-        (None, None) => match settings["particles"].is_null() {
-            true => PredictModeArg::FreeForward,
-            false => PredictModeArg::OneStep,
-        },
+    Ok(match backend {
+        Some(crate::run_meta::InferenceBackend::ChainBinomial) | None => Engine::OneStep,
+        Some(_) => Engine::FreeForward,
     })
 }
 
-fn mode_name(m: PredictModeArg) -> &'static str {
-    match m {
-        PredictModeArg::FreeForward => "free_forward",
-        PredictModeArg::OneStep => "one_step",
-        PredictModeArg::Forecast => "forecast",
+/// The engine whose rows of a stored prediction's score are read: the one
+/// `--condition` or `--horizon` asks for, else the prediction's own when it
+/// made one request, else one-step when it holds one and free-forward
+/// otherwise.
+fn mode_of_prediction(p: &store::Stored<Prediction>, req: &Request) -> Result<Engine, String> {
+    if let Some(asked) = req.asked()? {
+        return Ok(asked);
     }
+    let requests = ResolvedPredict::from_settings(&settings_of(p)?)?;
+    Ok(match requests.requests() {
+        [one] => one.engine(),
+        _ if requests.has(Engine::OneStep) => Engine::OneStep,
+        _ => Engine::FreeForward,
+    })
 }
 
 fn settings_of(p: &store::Stored<Prediction>) -> Result<serde_json::Value, String> {
@@ -547,22 +533,22 @@ fn settings_of(p: &store::Stored<Prediction>) -> Result<serde_json::Value, Strin
 /// once), and compare's particle count wherever a filter runs.
 fn predict_args(
     text: &str,
-    mode: PredictModeArg,
+    mode: Engine,
     req: &Request,
     r: usize,
     selection: Option<&ChainSelection>,
     optimizer: bool,
 ) -> crate::args::PredictArgs {
     let mut flags = crate::args::PredictFlags {
-        mode: Some(mode),
-        horizon: (mode == PredictModeArg::Forecast).then(|| req.horizon.map(str::to_string)).flatten(),
+        condition: mode.condition(),
+        horizon: (mode == Engine::Forecast).then(|| req.horizon.map(str::to_string)).flatten(),
         n_draws: if optimizer { None } else { req.draws },
         // Replicate 0 is the prediction `camdl predict` makes at `--seed`.
         seed: match r {
             0 => req.seed,
             _ => Some(req.seed.unwrap_or(1) + r as u64),
         },
-        particles: (mode != PredictModeArg::FreeForward).then(|| req.particles()),
+        particles: (mode != Engine::FreeForward).then(|| req.particles()),
         ..Default::default()
     };
     flags.forcing_extrapolation.allow_forcing_extrapolation = req.allow_forcing_extrapolation;
@@ -588,7 +574,7 @@ fn score_of(
     out: &crate::out::Out,
     store: &store::Store,
     p: &store::Stored<Prediction>,
-    mode: PredictModeArg,
+    mode: Engine,
     req: &Request,
     info: &store::RunInfo,
     request: &store::StoreRequest,
@@ -601,13 +587,13 @@ fn score_of(
         return score_prediction(out, store, p, outcomes, info, request);
     }
     let held = held_out_rows(store, p)?;
-    let past_conditioning = mode == PredictModeArg::Forecast || (!req.in_sample && !held.is_empty());
+    let past_conditioning = mode == Engine::Forecast || (!req.in_sample && !held.is_empty());
     if !past_conditioning {
         return score_prediction(out, store, p, Outcomes::Conditioned, info, request);
     }
     let found: Vec<store::Stored<Score>> = stored_scores(store, p)?
         .into_iter()
-        .filter(|s| rows_of_mode(s, mode_name(mode)).is_ok_and(|(rows, _)| rows.iter().any(|r| r["role"] != "trained")))
+        .filter(|s| rows_of_mode(s, mode.label()).is_ok_and(|(rows, _)| rows.iter().any(|r| r["role"] != "trained")))
         .collect();
     match found.len() {
         1 => Ok(found.into_iter().next().expect("one")),
@@ -615,10 +601,10 @@ fn score_of(
             "'{text}': {} past the rows its prediction conditioned on ({}), and a stored fit keeps those rows' \
              dates, not their values, so compare needs their outcomes: pass --data STREAM=FILE with the files the \
              fit was given, or --data-held-out STREAM=FILE with their held-out rows alone, or score the prediction {} with `camdl score`{}",
-            if mode == PredictModeArg::Forecast { "a forecast's targets lie" } else { "the held-out rows lie" },
+            if mode == Engine::Forecast { "a forecast's targets lie" } else { "the held-out rows lie" },
             if held.is_empty() { "none held out".to_string() } else { held.join(", ") },
             p.folder().display(),
-            if mode == PredictModeArg::Forecast { "" } else { ", or pass --in-sample to compare the training rows" },
+            if mode == Engine::Forecast { "" } else { ", or pass --in-sample to compare the training rows" },
         )),
         n => Err(format!(
             "'{text}': its prediction {} has {n} stored scores against different outcomes ({}); name the outcome \
@@ -855,9 +841,8 @@ fn groups_of(
 ) -> Result<Vec<Group>, String> {
     let manifest = score_manifest(s)?;
     let modes: Vec<&str> = manifest["modes"].as_object().map(|m| m.keys().map(String::as_str).collect()).unwrap_or_default();
-    let mode = match req.mode {
-        Some(m) => mode_name(m),
-        None if req.horizon.is_some() => "forecast",
+    let mode = match req.asked()? {
+        Some(m) => m.label(),
         None => ["one_step", "free_forward", "forecast"].into_iter().find(|m| modes.contains(m)).unwrap_or("one_step"),
     };
     let (all, all_joints) = rows_of_mode(s, mode)?;
@@ -987,7 +972,7 @@ fn groups_of(
         None => Vec::new(),
     };
     let realised = manifest["labels"].as_array().is_some_and(|l| l.iter().any(|x| x == REALISED_LABEL));
-    let reach = manifest["reach"].as_str().map(str::to_string);
+    let reach = manifest["reach"].as_f64().map(crate::quantile::fmt_time);
     let mut notes: Vec<String> =
         manifest["notes"].as_array().map(|n| n.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();
     notes.dedup();

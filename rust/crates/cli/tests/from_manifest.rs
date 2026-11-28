@@ -186,7 +186,7 @@ fn from_manifest_names_the_result_its_handle_names() {
     let mle = p.fit_run_id("build/mle.json");
 
     // predict: in place of the run handle.
-    let predict = ["--mode", "free_forward", "--n-draws", "4"];
+    let predict = ["--condition", "none", "--n-draws", "4"];
     p.ok(&with(&["predict", "@post"], &with(&predict, &["--manifest", "build/a.json"])));
     p.ok(&with(&["predict", "--from-manifest", "build/post.json"], &with(&predict, &["--manifest", "build/b.json"])));
     let a = ids_of(&p, "build/a.json", "prediction");
@@ -231,14 +231,14 @@ fn from_manifest_reads_the_one_fit_run() {
     let mut none = p.manifest("build/post.json");
     none["results"].as_array_mut().unwrap().retain(|r| r["kind"] != "fit_run");
     p.write_manifest("build/none.json", &none);
-    let err = p.refused(&["predict", "--from-manifest", "build/none.json", "--mode", "free_forward"]);
+    let err = p.refused(&["predict", "--from-manifest", "build/none.json", "--condition", "none"]);
     assert!(err.contains("--from-manifest build/none.json lists no fit_run result, where one is needed"), "{err}");
 
     let mut two = p.manifest("build/post.json");
     let mle = p.manifest("build/mle.json");
     two["results"].as_array_mut().unwrap().extend(results(&mle).iter().filter(|r| r["kind"] == "fit_run").cloned());
     p.write_manifest("build/two.json", &two);
-    let err = p.refused(&["predict", "--from-manifest", "build/two.json", "--mode", "free_forward"]);
+    let err = p.refused(&["predict", "--from-manifest", "build/two.json", "--condition", "none"]);
     assert!(err.contains("--from-manifest build/two.json lists 2 fit_run results, where one is needed"), "{err}");
 
     for (schema, says) in [
@@ -249,7 +249,7 @@ fn from_manifest_reads_the_one_fit_run() {
         let mut m = p.manifest("build/post.json");
         m["schema"] = schema.into();
         p.write_manifest("build/schema.json", &m);
-        let err = p.refused(&["predict", "--from-manifest", "build/schema.json", "--mode", "free_forward"]);
+        let err = p.refused(&["predict", "--from-manifest", "build/schema.json", "--condition", "none"]);
         assert!(err.contains(&format!("--from-manifest build/schema.json: {says}")), "{schema}: {err}");
     }
 }
@@ -260,7 +260,7 @@ fn from_manifest_reads_the_one_fit_run() {
 fn from_manifest_checks_the_store_against_the_manifest() {
     let p = Project::new();
     let post = p.fit_run_id("build/post.json");
-    let out = p.run_in("other-store", &["predict", "--from-manifest", "build/post.json", "--mode", "free_forward"]);
+    let out = p.run_in("other-store", &["predict", "--from-manifest", "build/post.json", "--condition", "none"]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("--from-manifest build/post.json") && err.contains(&post[..12]), "names the run id: {err}");
@@ -271,7 +271,7 @@ fn from_manifest_checks_the_store_against_the_manifest() {
     let other = "0".repeat(64);
     run["files"]["draws"]["sha256"] = other.clone().into();
     p.write_manifest("build/damaged.json", &m);
-    let err = p.refused(&["predict", "--from-manifest", "build/damaged.json", "--mode", "free_forward"]);
+    let err = p.refused(&["predict", "--from-manifest", "build/damaged.json", "--condition", "none"]);
     assert!(err.contains("does not describe the stored file `draws`"), "names the file: {err}");
     assert!(err.contains(&stored) && err.contains(&other), "names both digests: {err}");
 
@@ -280,7 +280,7 @@ fn from_manifest_checks_the_store_against_the_manifest() {
     let run = m["results"].as_array_mut().unwrap().iter_mut().find(|r| r["kind"] == "fit_run").unwrap();
     run["files"].as_object_mut().unwrap().remove("draws");
     p.write_manifest("build/short.json", &m);
-    let err = p.refused(&["predict", "--from-manifest", "build/short.json", "--mode", "free_forward"]);
+    let err = p.refused(&["predict", "--from-manifest", "build/short.json", "--condition", "none"]);
     assert!(err.contains("does not describe the stored file `draws.tsv`") && err.contains("does not list it"), "{err}");
 }
 

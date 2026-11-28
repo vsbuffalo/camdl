@@ -250,7 +250,7 @@ fn predict_of_a_leaf_reads_that_run() {
 
     // 2 chains × (sweeps − burn_in) retained draws.
     for (leaf, draws) in [(&short[0], 6), (&long[0], 12)] {
-        let all = p.ok(&["predict", &leaf.to_string_lossy(), "--mode", "free_forward"]);
+        let all = p.ok(&["predict", &leaf.to_string_lossy(), "--condition", "none"]);
         assert!(all.contains(&format!("{draws} draws from")),
             "{} holds {draws} draws:\n{all}", leaf.display());
     }
@@ -384,7 +384,7 @@ fn every_resolving_verb_prints_the_resolution_line() {
     let want = format!("@post → run {}", &id[..6]);
     for args in [
         vec!["fit", "summary", "@post"],
-        vec!["predict", "@post", "--mode", "free_forward", "--n-draws", "2"],
+        vec!["predict", "@post", "--condition", "none", "--n-draws", "2"],
         vec!["show", "@post", "--store", &root],
         vec!["cat", "@post", "draws.tsv", "--store", &root],
     ] {
@@ -464,7 +464,7 @@ fn two_pgas_runs(p: &Project) -> (PathBuf, PathBuf, PathBuf) {
 fn predict_of_a_folder_with_two_runs_lists_them() {
     let p = Project::new();
     let (segment, short, long) = two_pgas_runs(&p);
-    let out = p.run(&["predict", &segment.to_string_lossy(), "--mode", "free_forward"]);
+    let out = p.run(&["predict", &segment.to_string_lossy(), "--condition", "none"]);
     let all = text(&out);
     assert!(!out.status.success(), "a choice between two runs is the user's:\n{all}");
     assert!(all.contains("names a fit problem"), "{all}");
@@ -481,7 +481,7 @@ fn predict_writes_under_the_run_it_read() {
     let p = Project::new();
     let (segment, short, long) = two_pgas_runs(&p);
     for leaf in [&short, &long] {
-        p.ok(&["predict", &leaf.to_string_lossy(), "--mode", "free_forward"]);
+        p.ok(&["predict", &leaf.to_string_lossy(), "--condition", "none"]);
     }
     assert!(!segment.join("predictive").exists() && !segment.join("predictive.json").exists()
         && !segment.join("predict").exists(),
@@ -682,8 +682,8 @@ fn predict_options_key_their_own_output() {
     p.ok(&["fit", "run", "post.toml", "--seed", "1"]);
     let leaf = p.leaves().remove(0);
     let l = leaf.to_string_lossy().into_owned();
-    p.ok(&["predict", &l, "--mode", "free_forward"]);
-    p.ok(&["predict", &l, "--mode", "free_forward", "--n-draws", "3"]);
+    p.ok(&["predict", &l, "--condition", "none"]);
+    p.ok(&["predict", &l, "--condition", "none", "--n-draws", "3"]);
     let dirs = fit_store_support::predictions(&leaf);
     assert_eq!(dirs.len(), 2, "two option sets, two addresses: {dirs:?}");
     let mut n_draws: Vec<u64> = dirs.iter().map(|d| {
@@ -728,7 +728,7 @@ fn a_prediction_is_read_through_its_own_folder() {
     let p = Project::new();
     p.config("post.toml", &pgas(7));
     p.ok(&["fit", "run", "post.toml", "--seed", "1", "--label", "post"]);
-    p.ok(&["predict", "@post", "--mode", "free_forward", "--n-draws", "3"]);
+    p.ok(&["predict", "@post", "--condition", "none", "--n-draws", "3"]);
     let root = p.store().to_string_lossy().into_owned();
 
     let out = p.run(&["cat", "@post", "predictive/weekly_cases.tsv", "--store", &root]);

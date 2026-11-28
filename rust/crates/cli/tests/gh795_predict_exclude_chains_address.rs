@@ -204,7 +204,7 @@ impl Fixture {
     /// the one-step horizon is not what this test is about and it is slower.
     fn predict(&self, bin: &Path, exclude: Option<&str>) -> std::process::Output {
         let seg = self.seg.to_string_lossy().into_owned();
-        let mut args: Vec<&str> = vec!["predict", &seg, "--mode", "free_forward"];
+        let mut args: Vec<&str> = vec!["predict", &seg, "--condition", "none"];
         if let Some(ids) = exclude {
             args.push("--exclude-chains");
             args.push(ids);
@@ -521,7 +521,7 @@ fn chains_and_its_complementary_exclusion_are_one_prediction() {
     let f = setup(&bin, "keep");
     let seg = f.seg.to_string_lossy().into_owned();
     let predict = |flag: &str, ids: &str| {
-        run(&bin, &f.tmp, &["predict", &seg, "--mode", "free_forward", flag, ids])
+        run(&bin, &f.tmp, &["predict", &seg, "--condition", "none", flag, ids])
     };
 
     let kept = predict("--chains", "0,1,2");
@@ -542,7 +542,7 @@ fn chains_and_its_complementary_exclusion_are_one_prediction() {
     assert_eq!(f.read("predictive-excl3/weekly_cases.tsv"), via_keep,
         "the two spellings band the same cloud");
 
-    let both = run(&bin, &f.tmp, &["predict", &seg, "--mode", "free_forward",
+    let both = run(&bin, &f.tmp, &["predict", &seg, "--condition", "none",
         "--chains", "0", "--exclude-chains", "3"]);
     assert!(!both.status.success(), "both flags together are refused");
 

@@ -120,7 +120,7 @@ fn predict(dir: &Path, extra: &[&str]) -> (String, PathBuf) {
     }
     let mut args = vec!["predict", "@fit", "--n-draws", "3"];
     // `--particles` is refused when no filter runs.
-    if !extra.contains(&"free_forward") {
+    if !extra.contains(&"none") {
         args.extend_from_slice(&["--particles", "40"]);
     }
     args.extend_from_slice(extra);
@@ -222,7 +222,7 @@ fn rows_past_the_training_prefix_are_held_out_and_the_manifest_names_both_sets()
     assert!(!text.contains("the one_step rows include held-out rows"), "{text}");
 
     // Under `--stream`, the state set names what was filtered.
-    let (text, out) = predict(dir, &["--mode", "one_step", "--stream", "weekly_cases"]);
+    let (text, out) = predict(dir, &["--condition", "filter", "--stream", "weekly_cases"]);
     assert!(!text.contains("held-out rows"), "{text}");
     let m = read_json(&out.join("predictive.json"));
     let filtered: Vec<&str> = m["conditioning_rows"]["one_step"]["streams"].as_array().unwrap().iter()
@@ -274,7 +274,7 @@ fn a_holdout_file_is_not_read_and_the_manifest_says_so() {
     copy_rows(dir, "weekly_cases.tsv", "weekly_cases.tsv", &|t| t <= 24.0);
     copy_rows(dir, "weekly_cases.tsv", "weekly_hold.tsv", &|t| t > 24.0);
     fit(dir, "", "\n[data.holdout]\nweekly_cases = \"weekly_hold.tsv\"\n");
-    let (text, out) = predict(dir, &["--mode", "one_step"]);
+    let (text, out) = predict(dir, &["--condition", "filter"]);
 
     assert_eq!(roles(&out, "weekly_cases", "one_step"), split_at((1..=3).map(|w| 7 * w), 24));
     assert_eq!(roles(&out, "daily_cases", "one_step"), split_at(1..=24, 24));
@@ -291,7 +291,7 @@ fn a_holdout_file_is_not_read_and_the_manifest_says_so() {
 
     // Free-forward alone: the training rows, then the periods no data row was
     // read for, the weeks the holdout file covers among them.
-    let (_, out) = predict(dir, &["--mode", "free_forward"]);
+    let (_, out) = predict(dir, &["--condition", "none"]);
     let past = |times: Vec<u32>| -> Vec<(f64, String)> {
         times.into_iter().map(|t| (t as f64, if t <= 24 { "trained" } else { "future" }.to_string())).collect()
     };
@@ -366,11 +366,11 @@ fn a_run_whose_recorded_partition_was_removed_is_refused_in_both_modes() {
     assert!(sidecar.as_object_mut().unwrap().remove("training_partition").is_some(), "{sidecar}");
     std::fs::write(&meta, serde_json::to_string_pretty(&sidecar).unwrap()).unwrap();
 
-    for mode in ["free_forward", "one_step"] {
-        let out = run(dir, &["predict", "@fit", "--mode", mode, "--n-draws", "3"]);
-        assert_eq!(out.status.code(), Some(1), "--mode {mode}: {}", said(&out));
-        assert!(said(&out).contains("@fit"), "--mode {mode}: the refusal names the run: {}", said(&out));
+    for condition in ["none", "filter"] {
+        let out = run(dir, &["predict", "@fit", "--condition", condition, "--n-draws", "3"]);
+        assert_eq!(out.status.code(), Some(1), "--condition {condition}: {}", said(&out));
+        assert!(said(&out).contains("@fit"), "--condition {condition}: the refusal names the run: {}", said(&out));
         assert!(!walk(&dir.join("results")).iter().any(|p| p.file_name().is_some_and(|n| n == "predictive.json")),
-            "--mode {mode}: nothing is written");
+            "--condition {condition}: nothing is written");
     }
 }

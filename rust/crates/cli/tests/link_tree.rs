@@ -322,7 +322,7 @@ fn links_are_written_for_every_kind_and_resolve_to_the_stored_files() {
         "--manifest", "build/pf.json", "--link-root", "results",
     ]);
     p.ok(&["fit", "run", "fit.toml", "--seed", "1", "--label", "f", "--manifest", "build/fit.json", "--link-root", "results"]);
-    p.ok(&["predict", "@f", "--mode", "free_forward", "--n-draws", "2", "--label", "pred", "--manifest", "build/pred.json", "--link-root", "results"]);
+    p.ok(&["predict", "@f", "--condition", "none", "--n-draws", "2", "--label", "pred", "--manifest", "build/pred.json", "--link-root", "results"]);
     let pred = p.manifest("build/pred.json");
     let pred_id = results(&pred)[0]["run_id"].as_str().unwrap().to_string();
     p.ok(&["score", &pred_id, "--data", "cases=cases.tsv", "--label", "sc", "--manifest", "build/score.json", "--link-root", "results"]);

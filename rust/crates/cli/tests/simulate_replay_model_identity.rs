@@ -236,7 +236,7 @@ fn an_anchored_fit_replays_through_its_own_source() {
 
     // `camdl predict --model` compiles the same source and compares it with
     // the archived model the same way.
-    let out = run(&f.dir, &["predict", seg, "--mode", "free_forward", "--model", "model.camdl"]);
+    let out = run(&f.dir, &["predict", seg, "--condition", "none", "--model", "model.camdl"]);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(out.status.success(), "predict --model on an anchored fit:\n{err}");
 

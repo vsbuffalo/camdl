@@ -173,8 +173,8 @@ struct ScoreFacts {
     /// A forecast's lead, as `scored_targets.tsv` writes it; `None` outside
     /// a forecast.
     lead: Option<String>,
-    /// A forecast's reach as written (`--horizon`); `None` outside a
-    /// forecast.
+    /// A forecast's reach in model time units, as `score.json` records it;
+    /// `None` outside a forecast.
     reach: Option<String>,
     /// Whether a forecast read a covariate stated `realised`, observed after
     /// its origin.
@@ -430,7 +430,7 @@ pub(crate) fn cmd_compare(a: &crate::args::CompareArgs, compile: crate::util::Co
     let baseline: Option<String> = a.baseline.clone();
     let positional: Vec<String> = a.paths.clone();
     let request = stored::Request {
-        mode: a.mode,
+        condition: a.condition,
         horizon: a.horizon.as_deref(),
         draws: a.draws,
         particles: a.particles,
@@ -1803,7 +1803,7 @@ fn refusal_message(r: &Refusal, rows: &[Row]) -> String {
                    --allow-mismatched-filter-settings to render anyway.",
             finding_note(&r.finding, Waiver::MismatchedFilterSettings)),
         Finding::ModeDiffers { .. } => format!("error: {}.\n       A free-forward, a one-step and a \
-                   forecast score answer different questions; compare scores of one mode (--mode).",
+                   forecast score answer different questions; compare scores of one prediction (--condition, or --horizon).",
             finding_text(&r.finding)),
         Finding::RoleDiffers { .. } => format!("error: {}.\n       Scores of rows the parameters were \
                    fitted to and of rows they were not are never differenced; compare the same rows of \

@@ -840,7 +840,7 @@ fn fit_predict_scenario_set_and_one_point_sweep_give_one_band() {
     let dir = tmp.path();
     let fit = posterior_fit(dir);
     let predict = |extra: &[&str]| -> (String, Vec<String>) {
-        let mut argv = vec!["predict", "@post", "--mode", "free_forward",
+        let mut argv = vec!["predict", "@post", "--condition", "none",
             "--seed", "3"];
         argv.extend_from_slice(extra);
         let stderr = ok(&camdl_fit(dir, &argv), &format!("predict {extra:?}"));
@@ -871,7 +871,7 @@ fn fit_predict_sweep_reports_the_replaced_draws_once_as_a_range() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     posterior_fit(dir);
-    let out = camdl_fit(dir, &["predict", "@post", "--mode", "free_forward",
+    let out = camdl_fit(dir, &["predict", "@post", "--condition", "none",
         "--seed", "3", "--sweep", "beta=0.3,0.4"]);
     let lines = override_lines(&ok(&out, "predict --sweep"));
     assert_eq!(lines.len(), 1, "{lines:?}");
@@ -1024,7 +1024,7 @@ thin = 1
 "#).unwrap();
     ok(&camdl_fit(dir, &["fit", "run", "fit.toml", "--seed", "1", "--label", "contrast"]), "fit run");
     let stderr = ok(&camdl_fit(dir, &["predict", "@contrast",
-        "--mode", "free_forward", "--seed", "3"]), "predict");
+        "--condition", "none", "--seed", "3"]), "predict");
     assert!(stderr.contains("contrast 'averted' — fork at"), "the contrast ran: {stderr}");
     assert_eq!(override_lines(&stderr),
         vec!["info: scenario `with_sia` replaced k = 10 (from the draw or sweep point) with 12"]);

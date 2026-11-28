@@ -54,14 +54,14 @@ fn a_held_out_compare_of_two_stored_fits_differences_their_stored_scores() {
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
-    let opts = ["--mode", "one_step", "--n-draws", "4", "--particles", "30"];
+    let opts = ["--condition", "filter", "--n-draws", "4", "--particles", "30"];
     for (fit, label) in [("@fit", "p_fit"), ("@other", "p_other")] {
         ok(&predict_in(cwd.path(), &root, &[&["predict", fit][..], &opts, &["--label", label]].concat()), "predict");
         ok(&run(cwd.path(), &root, &[&["score", &format!("@{label}")][..], DATA].concat()), "score");
     }
     let before = folders(&root).len();
     let out = run(cwd.path(), &root, &[
-        "compare", "@fit", "@other", "--mode", "one_step", "--draws", "4", "--particles", "30", "--replicates", "1",
+        "compare", "@fit", "@other", "--condition", "filter", "--draws", "4", "--particles", "30", "--replicates", "1",
         "--format", "json",
     ]);
     ok(&out, "compare");
@@ -150,15 +150,17 @@ fn held_out_rows_need_their_outcomes_and_in_sample_rows_do_not() {
 }
 
 /// Forecast scores are compared lead by lead, one table each, and two
-/// forecasts that reach to different leads, or whose reach is written
-/// differently, are refused, naming the field.
+/// forecasts that reach to different leads are refused, naming the field.
+/// One reach written two ways is one forecast.
 #[test]
 fn forecasts_are_compared_per_lead_and_refused_at_different_leads_or_reaches() {
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
-    let fc = |fit: &str, horizon: &str, label: &str| {
-        ok(
+    // Each forecast's folder, `predict/forecast-<id12>`, read off what predict
+    // says it wrote.
+    let fc = |fit: &str, horizon: &str, label: &str| -> String {
+        let said = ok(
             &predict_in(cwd.path(), &root, &[
                 "predict", fit, "--horizon", horizon, "--stream", "daily_cases", "--n-draws", "3", "--particles", "20",
                 "--label", label,
@@ -166,9 +168,11 @@ fn forecasts_are_compared_per_lead_and_refused_at_different_leads_or_reaches() {
             "predict",
         );
         ok(&run(cwd.path(), &root, &[&["score", &format!("@{label}")][..], DATA].concat()), "score");
+        let at = said.find("predict/forecast-").unwrap_or_else(|| panic!("no forecast folder in:\n{said}"));
+        said[at..at + "predict/forecast-".len() + 12].to_string()
     };
     fc("@fit", "3 days", "a3");
-    fc("@other", "3 days", "b3");
+    let b3 = fc("@other", "3 days", "b3");
     fc("@other", "5 days", "b5");
     let out = run(cwd.path(), &root, &["compare", "@a3", "@b3"]);
     let table = ok(&out, "compare per lead");
@@ -182,12 +186,11 @@ fn forecasts_are_compared_per_lead_and_refused_at_different_leads_or_reaches() {
     assert_eq!(out.status.code(), Some(2), "{err}");
     assert!(err.contains("different leads"), "{err}");
 
-    // The same reach in model time, written as a bare number.
-    fc("@other", "3", "b3n");
-    let out = run(cwd.path(), &root, &["compare", "@a3", "@b3n"]);
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(2), "{err}");
-    assert!(err.contains("(reach)") && err.contains("\"3 days\"") && err.contains("\"3\""), "{err}");
+    // The same reach in model time, written as a bare number, is the
+    // prediction `3 days` made, stored in the same folder and compared as it
+    // is.
+    assert_eq!(fc("@other", "3", "b3n"), b3, "one reach written two ways is one prediction");
+    ok(&run(cwd.path(), &root, &["compare", "@a3", "@b3n"]), "compare one reach written two ways");
 }
 
 /// A one-step score and a forecast score, of the data-row and the target
@@ -198,7 +201,7 @@ fn a_one_step_score_and_a_forecast_score_are_refused_together() {
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
-    for (fit, mode, label) in [("@fit", &["--mode", "one_step"][..], "os"), ("@other", &["--horizon", "3 days", "--stream", "daily_cases"][..], "fc")] {
+    for (fit, mode, label) in [("@fit", &["--condition", "filter"][..], "os"), ("@other", &["--horizon", "3 days", "--stream", "daily_cases"][..], "fc")] {
         ok(
             &predict_in(cwd.path(), &root, &[&["predict", fit][..], mode, &["--n-draws", "3", "--particles", "20", "--label", label]].concat()),
             "predict",
@@ -243,7 +246,7 @@ fn held_out_rows_given_alone_are_the_outcome_the_whole_file_gives() {
     let cwd = workdir(&root);
     write_held_out_files(cwd.path());
     ok(&predict_in(cwd.path(), &root, &[
-        "predict", "@fit", "--mode", "one_step", "--n-draws", "3", "--particles", "20", "--label", "p",
+        "predict", "@fit", "--condition", "filter", "--n-draws", "3", "--particles", "20", "--label", "p",
     ]), "predict");
     ok(&run(cwd.path(), &root, &[&["score", "@p"][..], DATA].concat()), "score of the whole files");
     assert_eq!(score_folders(&root).len(), 1);
@@ -307,7 +310,7 @@ fn one_particle_count_for_every_prediction_and_a_stored_one_at_another_is_refuse
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
     ok(&predict_in(cwd.path(), &root, &[
-        "predict", "@fit", "--mode", "one_step", "--n-draws", "3", "--particles", "20", "--label", "p20",
+        "predict", "@fit", "--condition", "filter", "--n-draws", "3", "--particles", "20", "--label", "p20",
     ]), "predict");
     ok(&run(cwd.path(), &root, &[&["score", "@p20"][..], DATA].concat()), "score");
     let before = folders(&root).len();
@@ -337,7 +340,7 @@ fn a_fit_run_compares_against_a_stored_score_with_no_waiver() {
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
     ok(&predict_in(cwd.path(), &root, &[
-        "predict", "@fit", "--mode", "one_step", "--n-draws", "3", "--particles", "1000", "--label", "p",
+        "predict", "@fit", "--condition", "filter", "--n-draws", "3", "--particles", "1000", "--label", "p",
     ]), "predict");
     ok(&run(cwd.path(), &root, &[&["score", "@p", "--label", "s"][..], DATA].concat()), "score");
     let out = run(cwd.path(), &root, &[&["compare", "@s", "@other", "--draws", "3", "--format", "json"][..], DATA].concat());

@@ -417,7 +417,7 @@ fn parse_iso_to_unix(s: &str) -> Option<i64> {
 ///      return the `fitted` row's `q50`.
 ///   2. **Derive on demand**: else, if the fit carries a posterior
 ///      cloud (`has_cloud`, from `resolve_posterior_draws`), spawn `camdl predict
-///      <the row's leaf> --mode free-forward` (the single source of truth
+///      <the row's leaf> --condition none` (the single source of truth
 ///      for the simulate-per-draw + quantity-evaluation loop) and
 ///      re-read the file.
 ///   3. **Not derivable** (optimizer fit, no draws): `None`.
@@ -492,8 +492,8 @@ fn resolve_quantity_median(
     let mut cmd = std::process::Command::new(&exe);
     cmd.arg("predict")
         .arg(run_id)
-        .arg("--mode")
-        .arg("free_forward")
+        .arg("--condition")
+        .arg("none")
         .env("CAMDL_STORE", root)
         .env("CAMDL_SKIP_VERSION_CHECK", "1");
     // Forward the chain selection so the derived quantity is banded over the

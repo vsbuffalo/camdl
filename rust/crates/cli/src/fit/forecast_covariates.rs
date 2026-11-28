@@ -371,8 +371,6 @@ pub(crate) struct ReachContext<'a> {
     pub origin: f64,
     /// `origin + horizon`.
     pub reach_end: f64,
-    /// `--horizon` as written.
-    pub as_written: &'a str,
     pub calendar: &'a ir::caltime::CalendarAxis,
 }
 
@@ -601,7 +599,7 @@ fn refusal(forcing: &str, t: &TableRead, ctx: &ReachContext) -> String {
         "forcing `{forcing}` is read after the forecast origin and nothing says how.\n  \
          origin {}, reach {} (to {}); its table{source} has rows to {}.\n",
         ctx.at(ctx.origin),
-        ctx.as_written,
+        ctx.span(ctx.reach_end - ctx.origin),
         ctx.at(ctx.reach_end),
         ctx.at(t.end),
     );
@@ -731,8 +729,8 @@ mod tests {
         &r.iter().find(|r| r.forcing == name).unwrap().kind
     }
 
-    fn ctx<'a>(calendar: &'a ir::caltime::CalendarAxis, as_written: &'a str, origin: f64, h: f64) -> ReachContext<'a> {
-        ReachContext { origin, reach_end: origin + h, as_written, calendar }
+    fn ctx(calendar: &ir::caltime::CalendarAxis, origin: f64, h: f64) -> ReachContext<'_> {
+        ReachContext { origin, reach_end: origin + h, calendar }
     }
 
     fn spec(s: &str) -> CovariateSpec {
@@ -749,10 +747,10 @@ mod tests {
         let r = readings(vec![forcing("pop", table(InterpMethod::Linear), None)], 24.0, 38.0);
         assert!(matches!(kind_of(&r, "pop"), ReadKind::Table(_)));
         let dated = ir::caltime::CalendarAxis::parse("days", Some("2020-01-01")).unwrap();
-        let err = Covariates::resolve(&r, &[], &ctx(&dated, "2 weeks", 24.0, 14.0)).unwrap_err();
+        let err = Covariates::resolve(&r, &[], &ctx(&dated, 24.0, 14.0)).unwrap_err();
         for want in [
             "forcing `pop` is read after the forecast origin and nothing says how.",
-            "origin 2020-01-25, reach 2 weeks (to 2020-02-08); its table has rows to 2020-04-10.",
+            "origin 2020-01-25, reach 14 days (to 2020-02-08); its table has rows to 2020-04-10.",
             "--covariate pop=prospective   the values after the origin were fixed or assumed at the origin",
             "--covariate pop=realised      they were observed after the origin",
             "--covariate pop=hold          carry the value at the origin forward",
@@ -760,8 +758,8 @@ mod tests {
             assert!(err.contains(want), "missing {want:?} in:\n{err}");
         }
         let undated = ir::caltime::CalendarAxis::parse("days", None).unwrap();
-        let err = Covariates::resolve(&r, &[], &ctx(&undated, "14", 24.0, 14.0)).unwrap_err();
-        assert!(err.contains("origin t = 24, reach 14 (to t = 38); its table has rows to t = 100."), "{err}");
+        let err = Covariates::resolve(&r, &[], &ctx(&undated, 24.0, 14.0)).unwrap_err();
+        assert!(err.contains("origin t = 24, reach 14 days (to t = 38); its table has rows to t = 100."), "{err}");
     }
 
     /// Each statement resolves; the key holds it, and `realised` alone makes
@@ -777,7 +775,7 @@ mod tests {
             ("pop=realised", CovariateStatement::Realised),
             ("pop=hold", CovariateStatement::Hold),
         ] {
-            let c = Covariates::resolve(&r, &[spec(s)], &ctx(&cal, "14", 24.0, 14.0)).unwrap();
+            let c = Covariates::resolve(&r, &[spec(s)], &ctx(&cal, 24.0, 14.0)).unwrap();
             assert_eq!(c.key(), BTreeMap::from([("pop".to_string(), statement)]));
             let block = c.manifest(24.0, point).unwrap();
             assert_eq!(block["forcings"][0]["statement"], statement.as_str());
@@ -800,12 +798,12 @@ mod tests {
         let ReadKind::Table(t) = kind_of(&long, "pop") else { panic!("a reach past the lag reads the table") };
         assert_eq!(t.lag, Lag::Constant(10.0));
         let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
-        let err = Covariates::resolve(&long, &[], &ctx(&cal, "14", 24.0, 14.0)).unwrap_err();
+        let err = Covariates::resolve(&long, &[], &ctx(&cal, 24.0, 14.0)).unwrap_err();
         assert!(
             err.contains("It has a lag of 10 days, so the forecast reads its table at t − lag, after the origin up to t = 28."),
             "{err}"
         );
-        let refused = Covariates::resolve(&short, &[spec("pop=hold")], &ctx(&cal, "7", 24.0, 7.0)).unwrap_err();
+        let refused = Covariates::resolve(&short, &[spec("pop=hold")], &ctx(&cal, 24.0, 7.0)).unwrap_err();
         assert!(refused.contains("needs no statement") && refused.contains("lag"), "{refused}");
     }
 
@@ -833,7 +831,7 @@ mod tests {
             38.0,
         );
         let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
-        let resolved = Covariates::resolve(&r, &[], &ctx(&cal, "14", 24.0, 14.0)).unwrap();
+        let resolved = Covariates::resolve(&r, &[], &ctx(&cal, 24.0, 14.0)).unwrap();
         assert!(resolved.key().is_empty(), "nothing needs a statement");
         assert_eq!(resolved.notes.len(), 1, "{:?}", resolved.notes);
         assert!(
@@ -843,7 +841,7 @@ mod tests {
         );
         for name in ["season", "week", "lockdown"] {
             let err =
-                Covariates::resolve(&r, &[spec(&format!("{name}=realised"))], &ctx(&cal, "14", 24.0, 14.0)).unwrap_err();
+                Covariates::resolve(&r, &[spec(&format!("{name}=realised"))], &ctx(&cal, 24.0, 14.0)).unwrap_err();
             assert!(err.contains(&format!("forcing `{name}` needs no statement")), "{err}");
         }
     }
@@ -875,7 +873,7 @@ mod tests {
     fn hold_is_refused_for_a_spline_table_and_a_statement_names_one_forcing_once() {
         let r = readings(vec![forcing("pop", table(InterpMethod::Spline), None)], 24.0, 38.0);
         let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
-        let c = ctx(&cal, "14", 24.0, 14.0);
+        let c = ctx(&cal, 24.0, 14.0);
         let err = Covariates::resolve(&r, &[spec("pop=hold")], &c).unwrap_err();
         assert!(err.contains("--covariate pop=hold") && err.contains("cubic spline"), "{err}");
         let missing = Covariates::resolve(&r, &[], &c).unwrap_err();
@@ -897,7 +895,7 @@ mod tests {
         let ReadKind::Table(t) = kind_of(&r, "pop") else { panic!("a spline with rows after the origin is read after it") };
         assert_eq!(t.lag, Lag::Constant(20.0));
         let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
-        let c = ctx(&cal, "14", 24.0, 14.0);
+        let c = ctx(&cal, 24.0, 14.0);
         let err = Covariates::resolve(&r, &[], &c).unwrap_err();
         assert!(err.contains("forcing `pop` is read after the forecast origin") && err.contains("`hold` is not offered"), "{err}");
         assert!(Covariates::resolve(&r, &[spec("pop=hold")], &c).unwrap_err().contains("cubic spline"));
@@ -928,7 +926,7 @@ mod tests {
             38.0,
         );
         let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
-        let c = ctx(&cal, "14", 24.0, 14.0);
+        let c = ctx(&cal, 24.0, 14.0);
         for (what, r, lag) in [("negative", &negative, Lag::Constant(-5.0)), ("parameter", &parameter, Lag::Parameter)] {
             let ReadKind::Table(t) = kind_of(r, "pop") else { panic!("{what}: the day-40 row is read") };
             assert_eq!(t.lag, lag);
@@ -949,7 +947,7 @@ mod tests {
     fn the_refusals_statements_line_up() {
         let r = readings(vec![forcing("a_long_forcing_name_p0", table(InterpMethod::Linear), None)], 24.0, 38.0);
         let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
-        let err = Covariates::resolve(&r, &[], &ctx(&cal, "14", 24.0, 14.0)).unwrap_err();
+        let err = Covariates::resolve(&r, &[], &ctx(&cal, 24.0, 14.0)).unwrap_err();
         let columns: Vec<usize> = err
             .lines()
             .filter(|l| l.trim_start().starts_with("--covariate"))
@@ -1018,7 +1016,7 @@ mod tests {
             || vec![forcing("pop", table(InterpMethod::Linear), None), forcing("births", table(InterpMethod::Constant), None)];
         let r = readings(forcings(), 30.0, 50.0);
         let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
-        let c = Covariates::resolve(&r, &[spec("pop=hold"), spec("births=prospective")], &ctx(&cal, "20", 30.0, 20.0)).unwrap();
+        let c = Covariates::resolve(&r, &[spec("pop=hold"), spec("births=prospective")], &ctx(&cal, 30.0, 20.0)).unwrap();
         let (_, mut compiled) = model(forcings());
         c.apply_holds(&mut compiled, 30.0).unwrap();
         let held = |n: &str| compiled.time_func_cache[compiled.time_func_index[n]].held;

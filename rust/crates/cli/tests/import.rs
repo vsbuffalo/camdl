@@ -123,7 +123,7 @@ dt = 1.0
     /// A fit run labelled `m4w`, and a prediction from it, in `remote/`.
     fn make_remote(&self, env: &[(&str, &str)]) {
         self.ok(&self.remote(), env, &["fit", "run", "fit.toml", "--seed", "1", "--label", "m4w"]);
-        self.ok(&self.remote(), env, &["predict", "@m4w", "--mode", "free_forward", "--label", "m4w_pred"]);
+        self.ok(&self.remote(), env, &["predict", "@m4w", "--condition", "none", "--label", "m4w_pred"]);
     }
 
     /// What `pull` hands over: the remote store's `store.json`, invocation
@@ -192,7 +192,7 @@ fn import_places_and_records_a_pulled_fit() {
 
     // This build predicts from the imported run: its prediction sits beside
     // the imported one, inside the run.
-    p.ok(&p.local(), &[], &["predict", "@m4w_cloud", "--mode", "free_forward", "--n-draws", "2"]);
+    p.ok(&p.local(), &[], &["predict", "@m4w_cloud", "--condition", "none", "--n-draws", "2"]);
     let preds = fit_store_support::predictions(&p.local());
     assert_eq!(preds.len(), 2, "{preds:?}");
     assert!(preds.iter().all(|d| d.starts_with(&run)));
@@ -449,7 +449,7 @@ fn import_keeps_each_source_so_an_ambiguous_run_stays_ambiguous() {
     let with_q = format!("{SIR}\nquantities {{\n  total_inf = final(R)\n}}\n");
     let p = sir_remote(&[("plain", SIR.to_string()), ("withq", with_q)]);
     let id = fit_store_support::run_id(&fit_store_support::the_run(&p.remote()));
-    let predict = |store: &Path, handle: &str| p.run(store, &[], &["predict", handle, "--mode", "free_forward", "--progress", "none"]);
+    let predict = |store: &Path, handle: &str| p.run(store, &[], &["predict", handle, "--condition", "none", "--progress", "none"]);
     let out = predict(&p.remote(), &id);
     assert!(!out.status.success(), "premise: ambiguous in the store it was made in: {}", text(&out));
 

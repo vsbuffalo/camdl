@@ -106,7 +106,7 @@ pub(crate) mod forecast_covariates; // the table forcings a forecast reads after
 pub(crate) mod forecast_driver; // the fixed-origin forecast: one bootstrap filter per posterior draw
 pub(crate) mod forecast_arms; // the scenario and sweep arms of a forecast, each differing only after the origin
 pub(crate) mod forecast_contrast; // the difference of two arms' predictive means and its Monte Carlo error (D83)
-pub(crate) mod forecast_output; // `camdl predict --mode forecast`: the plan, the driver, the artifact
+pub(crate) mod forecast_output; // `camdl predict --horizon`: the plan, the driver, the artifact
 pub(crate) mod fixed_point; // `camdl predict MODEL`: the point, its data and its numerics, stored before the prediction
 pub(crate) mod forecast_score; // the marginal and joint log scores of a forecast against held-out values (D79)
 pub(crate) mod scoring; // `camdl score`'s rows: the cells a recomputed prediction hands back, and the rules
@@ -157,6 +157,7 @@ pub mod fitted_model; // is the given model the one a fit ran on (the replay che
 pub mod joint;    // gh#322: keyed-joint (θ, X) read — LatentPath classifier + join
 pub mod failures; // the deterministic-failure record a predictive run writes as report.json
 pub mod predict;  // `camdl predict`: free-forward posterior predictive verb + types
+pub(crate) mod prediction_request; // what one `camdl predict` computes: its requests, resolved once
 pub(crate) mod predict_streams; // which declared streams a predictive covers, skips or fails (D76)
 pub mod contrasts; // gh#322: counterfactual `contrasts {}` two-arm replay reducer (stage C)
 

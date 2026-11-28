@@ -225,10 +225,10 @@ fn fit_predict_emits_deaths_averted_contrast_with_positive_median() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // `--mode free-forward`: the contrast is a forward counterfactual object;
+    // `--condition none`: the contrast is a forward counterfactual object;
     // this also sidesteps the one-step exact-filter's unrelated limitation with the
     // parametric `at [origin + 4 'weeks]` schedule. Contrasts are horizon-independent.
-    let out = run(&bin, &tmp, &["predict", "@fit", "--mode", "free_forward"]);
+    let out = run(&bin, &tmp, &["predict", "@fit", "--condition", "none"]);
     assert!(
         out.status.success(),
         "predict failed:\nstdout={}\nstderr={}",
@@ -389,7 +389,7 @@ fn series_minus_scalar_contrast_is_a_located_shape_error() {
 
     // The shape mismatch is a Rust reducer check (the OCaml dim check passes: both
     // operands are counts). `camdl predict` fails with a located message.
-    let out = run(&bin, &tmp, &["predict", "@fit", "--mode", "free_forward"]);
+    let out = run(&bin, &tmp, &["predict", "@fit", "--condition", "none"]);
     assert!(!out.status.success(), "a series−scalar contrast must fail predict");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
@@ -460,7 +460,7 @@ fn parameter_only_contrast_skips_with_a_located_note_and_no_file() {
 
     // A param-only contrast has no toggled intervention → the reducer skips it with
     // a note (gh#327) and `camdl predict` still succeeds. No contrast file is written.
-    let out = run(&bin, &tmp, &["predict", "@fit", "--mode", "free_forward"]);
+    let out = run(&bin, &tmp, &["predict", "@fit", "--condition", "none"]);
     assert!(
         out.status.success(),
         "predict must succeed (the contrast is skipped, not a hard error):\nstderr={}",
@@ -573,7 +573,7 @@ I0 = 10
     // ODE is forkable (Deterministic), so the reducer passes the latent gate but
     // hits the ODE-backend deferral: skip-with-note (gh#325), predict succeeds,
     // no file is written.
-    let out = run(&bin, &tmp, &["predict", "@fit", "--mode", "free_forward"]);
+    let out = run(&bin, &tmp, &["predict", "@fit", "--condition", "none"]);
     assert!(
         out.status.success(),
         "predict must succeed (the contrast is skipped, not a hard error):\nstderr={}",
@@ -657,7 +657,7 @@ fn obs_sourced_contrast_skips_with_gh326_state_sourced_emits() {
     let out = run(&bin, &tmp, &["fit", "run", "fit.toml", "--seed", "1", "--label", "fit"]);
     assert!(out.status.success(), "fit run failed:\nstderr={}", String::from_utf8_lossy(&out.stderr));
 
-    let out = run(&bin, &tmp, &["predict", "@fit", "--mode", "free_forward"]);
+    let out = run(&bin, &tmp, &["predict", "@fit", "--condition", "none"]);
     assert!(
         out.status.success(),
         "predict must succeed (the obs-sourced contrast is skipped, not fatal):\nstderr={}",
@@ -771,7 +771,7 @@ k   = 10.0
     let out = run(&bin, &tmp, &["fit", "run", "fit.toml", "--seed", "1", "--label", "fit"]);
     assert!(out.status.success(), "fit run failed:\nstderr={}", String::from_utf8_lossy(&out.stderr));
 
-    let out = run(&bin, &tmp, &["predict", "@fit", "--mode", "free_forward"]);
+    let out = run(&bin, &tmp, &["predict", "@fit", "--condition", "none"]);
     assert!(
         out.status.success(),
         "predict failed:\nstderr={}",
@@ -935,7 +935,7 @@ fn contrast_arms_agreeing_on_a_non_model_horizon_are_refused() {
     );
 
     let out =
-        run(&bin, &tmp, &["predict", "@fit", "--mode", "free_forward"]);
+        run(&bin, &tmp, &["predict", "@fit", "--condition", "none"]);
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
         !out.status.success(),
@@ -974,7 +974,7 @@ fn contrast_arms_with_different_horizons_are_refused() {
     );
 
     let out =
-        run(&bin, &tmp, &["predict", "@fit", "--mode", "free_forward"]);
+        run(&bin, &tmp, &["predict", "@fit", "--condition", "none"]);
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
         !out.status.success(),
@@ -1075,7 +1075,7 @@ fn fit_predict_scenario_with_its_own_horizon_is_refused() {
         &bin,
         &tmp,
         &[
-            "predict", "@fit", "--mode", "free_forward", "--scenario",
+            "predict", "@fit", "--condition", "none", "--scenario",
             "with_sia",
         ],
     );
@@ -1102,7 +1102,7 @@ fn fit_predict_scenario_with_its_own_horizon_is_refused() {
         &bin,
         &tmp,
         &[
-            "predict", "@fit", "--mode", "free_forward", "--scenario",
+            "predict", "@fit", "--condition", "none", "--scenario",
             "no_sia",
         ],
     );
@@ -1203,7 +1203,7 @@ fn anchored_quantity_no_contrast_references_still_predicts() {
     let out = run(&bin, &tmp, &["fit", "run", "fit.toml", "--seed", "1", "--label", "fit"]);
     assert!(out.status.success(), "fit run failed:\nstderr={}", String::from_utf8_lossy(&out.stderr));
 
-    let out = run(&bin, &tmp, &["predict", "@fit", "--mode", "free_forward"]);
+    let out = run(&bin, &tmp, &["predict", "@fit", "--condition", "none"]);
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
         out.status.success(),
@@ -1334,7 +1334,7 @@ fn contrast_over_an_anchored_quantity_resolves_in_both_arms() {
     let out = run(&bin, &tmp, &["fit", "run", "fit.toml", "--seed", "1", "--label", "fit"]);
     assert!(out.status.success(), "fit run failed:\nstderr={}", String::from_utf8_lossy(&out.stderr));
 
-    let out = run(&bin, &tmp, &["predict", "@fit", "--mode", "free_forward"]);
+    let out = run(&bin, &tmp, &["predict", "@fit", "--condition", "none"]);
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
         out.status.success(),
@@ -1447,7 +1447,7 @@ fn an_anchor_before_the_fork_censors_with_a_located_note() {
     let out = run(&bin, &tmp, &["fit", "run", "fit.toml", "--seed", "1", "--label", "fit"]);
     assert!(out.status.success(), "fit run failed:\nstderr={}", String::from_utf8_lossy(&out.stderr));
 
-    let out = run(&bin, &tmp, &["predict", "@fit", "--mode", "free_forward"]);
+    let out = run(&bin, &tmp, &["predict", "@fit", "--condition", "none"]);
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
         out.status.success(),
@@ -1504,7 +1504,7 @@ fn ratio_contrast_with_a_zero_denominator_censors_those_draws() {
     let out = run(&bin, &tmp, &["fit", "run", "fit.toml", "--seed", "1", "--label", "fit"]);
     assert!(out.status.success(), "fit run failed:\nstderr={}", String::from_utf8_lossy(&out.stderr));
 
-    let out = run(&bin, &tmp, &["predict", "@fit", "--mode", "free_forward"]);
+    let out = run(&bin, &tmp, &["predict", "@fit", "--condition", "none"]);
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
     assert!(
         out.status.success(),

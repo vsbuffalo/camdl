@@ -349,7 +349,7 @@ thin = 1
 #[test]
 fn fit_predict_replays_the_fits_allow_degenerate_rates() {
     let (tmp, leaf) = degenerate_fit("predict");
-    let o = camdl(&tmp.0, &["predict", &leaf, "--mode", "free_forward"]);
+    let o = camdl(&tmp.0, &["predict", &leaf, "--condition", "none"]);
     let all = text(&o);
     assert!(!all.contains("NumericalCollapse"), "the replay must not collapse:\n{all}");
     assert!(o.status.success(), "{all}");

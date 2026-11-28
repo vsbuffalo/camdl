@@ -126,7 +126,7 @@ fn run_id(dir: &Path) -> String {
     found[0].to_string_lossy().rsplit('-').next().unwrap().to_string()
 }
 
-const PREDICT: &[&str] = &["--mode", "free_forward", "--progress", "none"];
+const PREDICT: &[&str] = &["--condition", "none", "--progress", "none"];
 
 /// A prediction made through `--model FILE` holds FILE's quantities, and is
 /// scored with them: the score poses the prediction again with its own

@@ -1,4 +1,4 @@
-//! `camdl predict --mode forecast`: the fixed-origin forecast of a fit,
+//! `camdl predict --horizon`: the fixed-origin forecast of a fit,
 //! from the end of its training rows out to `--horizon`
 //! (`docs/engineering/forecasting.md` §1.2, §3.5; migration plan, Stage 5).
 //!
@@ -23,7 +23,7 @@ use crate::fit::forecast_arms::{build_arms, ArmInputs, ArmLabel, Difference};
 use crate::fit::predict_streams::StreamSelection;
 use crate::fit::forecast_driver::{extend_run, fixed_origin_forecast, DriverConfig, Forecast, HeldOutValues};
 use crate::fit::forecast_covariates::{classify, Covariates, ReachContext};
-use crate::fit::forecast_plan::{parse_reach, DesignInput, ForecastPlan, HeldOut, PlanStream, RowFile};
+use crate::fit::forecast_plan::{DesignInput, ForecastPlan, HeldOut, PlanStream, RowFile};
 use crate::fit::observed_rows::{Measures, ObservedRow};
 use crate::fit::predict::PosteriorDraws;
 use crate::fit::training_partition::TrainingPartition;
@@ -54,7 +54,7 @@ impl DrawRef {
 }
 
 /// The `schema` tag of `forecast.json`.
-pub(crate) const FORECAST_SCHEMA: &str = "camdl.forecast/v6";
+pub(crate) const FORECAST_SCHEMA: &str = "camdl.forecast/v7";
 
 /// The file [`write_manifest`] writes in a forecast's directory.
 pub(crate) const FORECAST_MANIFEST: &str = "forecast.json";
@@ -82,11 +82,11 @@ pub(crate) struct SummaryPoint {
     pub date: Option<String>,
 }
 
-/// `forecast.json`'s `horizon`: `--horizon` as written, and its length in
-/// model time units.
+/// `forecast.json`'s `horizon`: the reach, in model time units. One reach
+/// written two ways (`--horizon "4 weeks"`, `--horizon "28 days"`) is one
+/// forecast, so the file holds the reach and not its spelling.
 #[derive(Debug, Clone, PartialEq, serde::Deserialize)]
 pub(crate) struct SummaryHorizon {
-    pub as_written: String,
     pub duration: f64,
 }
 
@@ -118,8 +118,7 @@ impl ForecastSummary {
             Some(d) => format!("t = {} ({d})", fmt_time(self.origin.t)),
             None => format!("t = {}", fmt_time(self.origin.t)),
         };
-        let horizon = format!("{} ({} {})",
-            self.horizon.as_written, fmt_time(self.horizon.duration), self.calendar.time_unit.as_str());
+        let horizon = format!("{} {}", fmt_time(self.horizon.duration), self.calendar.time_unit.as_str());
         let ids = |v: &[usize]| v.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(",");
         let chains = match &self.chain_selection {
             None => format!("all ({} posterior draws)", self.n_draws),
@@ -147,41 +146,45 @@ pub(crate) fn fixed_point_forecast_refusal(backend: crate::args::types::ForwardB
         ForwardBackend::Ode => Some(
             "a fixed-origin forecast on the ODE backend (the cumulative-flow difference on the \
              trajectory) is unsupported; forecast on --backend chain-binomial, or use \
-             --mode free-forward."
+             --condition none."
                 .to_string(),
         ),
         ForwardBackend::Gillespie => Some(
             "a forecast filters the conditioned rows, and the Gillespie backend runs no particle \
-             filter; forecast on --backend chain-binomial, or use --mode free-forward."
+             filter; forecast on --backend chain-binomial, or use --condition none."
                 .to_string(),
         ),
     }
 }
 
-/// Refuse what forecast mode does not support, before any work: the backends
-/// and options of the Stage 5 capability matrix that have no forecast yet.
-pub(crate) fn refuse_unsupported(
-    args: &crate::args::PredictArgs,
-    posterior: &PosteriorDraws,
-) -> Result<(), String> {
+/// Why the parameters of a fit of kind `fit` cannot be forecast; `None` for
+/// draws on the chain-binomial backend, the one backend whose forecast
+/// exists.
+pub(crate) fn forecast_backend_refusal(fit: &crate::fit::prediction_request::FitKind) -> Option<String> {
     use crate::args::types::ForwardBackend;
-    let leaf = &posterior.name;
-    if posterior.treatment() == crate::fit::predict::TreatmentKind::PlugIn {
-        if let Some(why) = fixed_point_forecast_refusal(posterior.backend) {
-            return Err(why);
+    if fit.treatment == crate::fit::predict::TreatmentKind::PlugIn {
+        if let Some(why) = fixed_point_forecast_refusal(fit.backend) {
+            return Some(why);
         }
     }
-    match posterior.backend {
-        ForwardBackend::ChainBinomial => {}
-        ForwardBackend::Ode => return Err(format!(
+    let leaf = fit.leaf;
+    match fit.backend {
+        ForwardBackend::ChainBinomial => None,
+        ForwardBackend::Ode => Some(format!(
             "the '{leaf}' method leaf ran on the ODE backend; a fixed-origin forecast of an \
              ODE posterior (the cumulative-flow difference on each draw's trajectory) is not \
              available yet. A chain-binomial posterior (PMMH, PGAS) can be forecast; for an \
-             ODE fit use --mode free-forward.")),
-        ForwardBackend::Gillespie => return Err(format!(
+             ODE fit use --condition none.")),
+        ForwardBackend::Gillespie => Some(format!(
             "the '{leaf}' method leaf ran on the Gillespie backend, which is not a fitting \
              backend, so there is nothing to forecast.")),
     }
+}
+
+/// Refuse the options a forecast does not support, before any work. The
+/// backend is checked when the request is resolved
+/// ([`forecast_backend_refusal`]).
+pub(crate) fn refuse_unsupported(args: &crate::args::PredictArgs) -> Result<(), String> {
     // A stored fit holds its held-out rows' dates and never their values,
     // which enter only a score; `--realised-design` reads the held-out rows'
     // design values.
@@ -198,10 +201,10 @@ pub(crate) fn refuse_unsupported(
     if args.posterior.model.is_some() { asked.push("--model"); }
     if !asked.is_empty() {
         return Err(format!(
-            "{} cannot be combined with --mode forecast yet: a forecast writes no quantities \
+            "{} cannot be combined with --horizon yet: a forecast writes no quantities \
              table and no per-chain band, and its arms are the fitted model and the named \
              scenarios. To forecast with interventions switched on or off, declare a \
-             scenario that does it and pass --scenario; or run --mode free-forward.",
+             scenario that does it and pass --scenario; or run --condition none.",
             asked.join(", ")));
     }
     Ok(())
@@ -251,6 +254,8 @@ pub(crate) struct ForecastJob<'a> {
     /// The options as resolved before the plan: the forecast adds its design
     /// inputs (D81) and addresses its directory from the result.
     pub options: &'a crate::fit::predict::PredictOptions,
+    /// The forecast request's reach, in model time units.
+    pub reach: f64,
     pub calendar: &'a ir::caltime::CalendarAxis,
     pub schema: Option<&'a crate::run_meta::ObsSchema>,
     pub dt: f64,
@@ -419,8 +424,7 @@ pub(crate) fn forecast_options(
 /// `report.json`.
 pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<ForecastRun, String> {
     let model = job.model;
-    let raw = job.args.flags.horizon.as_deref().expect("forecast mode carries --horizon");
-    let reach = parse_reach(raw, &model.time_unit, model.origin.as_deref())?;
+    let reach = job.reach;
     let data = job.config.data_spec()
         .map_err(|e| format!("this fit has no [data] block to read its training rows from: {e}"))?;
     let bindings = crate::fit::stream_bindings::StreamBindings::resolve(model, data)
@@ -505,7 +509,6 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
         &ReachContext {
             origin: plan.origin(),
             reach_end: plan.origin() + plan.horizon(),
-            as_written: raw,
             calendar: job.calendar,
         },
     )?;
@@ -663,7 +666,7 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
 
     let mut written = write_tables(&forecasts, model, job.schema, &out_dir, &draw_refs)?;
     written.push(write_manifest(&forecasts, &job, ManifestInputs {
-        record: &record, reach_as_written: raw, skipped: &skipped, failures: &failures,
+        record: &record, skipped: &skipped, failures: &failures,
         draw_refs: &draw_refs, design_files: &design_digests, out_dir: &out_dir, address_key: &address_key,
         options: &options, covariates: &covariates,
     })?);
@@ -991,7 +994,6 @@ fn write_contrasts(
 /// What `forecast.json` is written from, beside the forecast itself.
 struct ManifestInputs<'a> {
     record: &'a crate::run_meta::TrainingPartitionRecord,
-    reach_as_written: &'a str,
     skipped: &'a [SkippedStream],
     failures: &'a [DeterministicFailure],
     draw_refs: &'a [DrawRef],
@@ -1009,7 +1011,7 @@ struct ManifestInputs<'a> {
 /// `forecast.json`: what the forecast predicted and what conditioned it.
 fn write_manifest(arms: &[ArmForecast], job: &ForecastJob, m: ManifestInputs) -> Result<PathBuf, String> {
     let ManifestInputs {
-        record, reach_as_written, skipped, failures, draw_refs, design_files, out_dir, address_key, options,
+        record, skipped, failures, draw_refs, design_files, out_dir, address_key, options,
         covariates,
     } = m;
     let fc = &arms[0].fc;
@@ -1048,7 +1050,7 @@ fn write_manifest(arms: &[ArmForecast], job: &ForecastJob, m: ManifestInputs) ->
         "treatment": job.posterior.treatment().label(),
         "method": job.posterior.method.map(|m| m.as_str()),
         "origin": point(fc.plan.origin()),
-        "horizon": { "as_written": reach_as_written, "duration": fc.plan.horizon() },
+        "horizon": { "duration": fc.plan.horizon() },
         // D49: the run goes to the latest target end, past the model's
         // `simulate { to }` when that is earlier, with interventions planned
         // to that end; nothing else is extended.

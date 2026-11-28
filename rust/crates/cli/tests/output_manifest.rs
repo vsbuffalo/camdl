@@ -248,7 +248,7 @@ fn a_compiled_models_entry_names_its_source_entry() {
     p.ok(&simulate(&["--seed", "1", "--label", "one", "--manifest", "build/one.json"]));
     names_its_source(&p.manifest("build/one.json"));
     p.ok(&["fit", "run", "fit.toml", "--seed", "1", "--label", "f"]);
-    p.ok(&["predict", "@f", "--mode", "free_forward", "--label", "pred", "--manifest", "build/pred.json"]);
+    p.ok(&["predict", "@f", "--condition", "none", "--label", "pred", "--manifest", "build/pred.json"]);
     names_its_source(&p.manifest("build/pred.json"));
 
     let list = p.ok(&["list", "--format", "json"]);
@@ -512,7 +512,7 @@ fn fit_predict_and_score_manifests() {
     assert_eq!(std::fs::read(p.path("build/fit.json")).unwrap(), first, "a reused fit run writes the computed manifest");
 
     let fit_run_id = run["run_id"].as_str().unwrap().to_string();
-    p.ok(&["predict", &fit_run_id, "--mode", "free_forward", "--label", "pred", "--manifest", "build/pred.json"]);
+    p.ok(&["predict", &fit_run_id, "--condition", "none", "--label", "pred", "--manifest", "build/pred.json"]);
     let m = p.manifest("build/pred.json");
     assert_eq!(kinds(&m), ["prediction", "model_source", "compiled_model"], "the fit run predicted from is a dependency, not a member");
     let pred = &results(&m)[0];
@@ -559,7 +559,7 @@ fn a_compare_manifest_lists_its_predictions_and_scores() {
     let p = Project::new();
     p.ok(&["fit", "run", "fit.toml", "--seed", "1", "--label", "a"]);
     p.ok(&["fit", "run", "fit.toml", "--seed", "2", "--label", "b"]);
-    let compare = ["compare", "@a", "@b", "--mode", "free_forward", "--in-sample", "--replicates", "2", "--manifest", "build/cmp.json"];
+    let compare = ["compare", "@a", "@b", "--condition", "none", "--in-sample", "--replicates", "2", "--manifest", "build/cmp.json"];
     p.ok(&compare);
     let m = p.manifest("build/cmp.json");
     assert_eq!(kinds(&m), ["prediction", "score"].repeat(4), "two replicates of each input, each prediction before its score");
@@ -574,7 +574,7 @@ fn a_compare_manifest_lists_its_predictions_and_scores() {
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let other = folder_of(&p.path("other-store"), "fit_run");
     let other = other.to_string_lossy().into_owned();
-    let out = p.run(&["compare", "@a", &other, "--mode", "free_forward", "--in-sample", "--manifest", "build/two.json"]);
+    let out = p.run(&["compare", "@a", &other, "--condition", "none", "--in-sample", "--manifest", "build/two.json"]);
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{stderr}");
     assert!(stderr.contains("sit in 2 run stores") && stderr.contains("other-store"), "{stderr}");
