@@ -238,17 +238,17 @@ troughs) indicates model misspecification.
 
 The mechanics above are the internal filter view. The user-facing way to get the
 one-step-ahead band that carries full posterior parameter uncertainty is
-`camdl predict @fit --mode one-step`: it re-runs the bootstrap filter once per
-posterior draw, samples `ỹ` from the propagated (pre-reweight) particles at each
-observation time, and pools over (particles × draws) into the `q05…q95` columns
-of `predictive/<stream>.tsv` — `mode=one_step,
-treatment=posterior`. If the
-filter of any draw collapses, the prediction fails rather than pooling the draws
-that survived, which would leave out the draws that fit the data worst; rerun
-with more `--particles`. This is chain-binomial only (an ODE fit's one-step
-reduces to its free-forward band). Under `[data] holdout_after` the band covers
-the training rows only, since a stored fit keeps its held-out rows' dates and
-not their values; the `free_forward` rows at those dates carry `role`
+`camdl predict @fit --condition filter`: it re-runs the bootstrap filter once
+per posterior draw, samples `ỹ` from the propagated (pre-reweight) particles at
+each observation time, and pools over (particles × draws) into the `q05…q95`
+columns of `predictive/<stream>.tsv` — `mode=one_step,
+treatment=posterior`. If
+the filter of any draw collapses, the prediction fails rather than pooling the
+draws that survived, which would leave out the draws that fit the data worst;
+rerun with more `--particles`. This is chain-binomial only (an ODE fit's
+one-step reduces to its free-forward band). Under `[data] holdout_after` the
+band covers the training rows only, since a stored fit keeps its held-out rows'
+dates and not their values; the `free_forward` rows at those dates carry `role`
 `held_out`. See [`camdl docs workflow`](workflow.md) §7.
 
 ### Forecasts from the end of the training rows
@@ -567,8 +567,8 @@ A fitted stochastic compartmental model gives you three distinct views of the
 data:
 
 1. **Unconditional posterior predictive.**
-   `camdl predict @fit --mode free-forward`. "What does the fitted model predict
-   a priori?" — sampled `y_rep` per posterior draw, pooled into the
+   `camdl predict @fit --condition none`. "What does the fitted model predict a
+   priori?" — sampled `y_rep` per posterior draw, pooled into the
    `predictive/<stream>.tsv` ribbon (averaged over the cloud, not run at a
    single plug-in point).
 2. **Smoothing over latent.** `camdl pfilter --save-paths N` at the MLE. "What
@@ -2015,7 +2015,7 @@ The last row is about where the origin falls. A weekly stream declared
 other observation outputs are refused, naming the stream and the period
 `[21, 28)`. A restart at day 21 or day 28 is not. Trajectory output (`-o`) is
 unaffected. To predict a week that is under way, use
-`camdl predict --mode forecast`, which reads it from the filter's own running
+`camdl predict --horizon DURATION`, which reads it from the filter's own running
 count.
 
 The origin must coincide with an output-emit time — a time between snapshots is

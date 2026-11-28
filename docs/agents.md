@@ -70,8 +70,8 @@ observation noise cannot dilute) and `observed/<stream>.tsv` under the run
 directory. Join the two on `(time, <dims>)` and plot — do not glob the run store
 for `trace.tsv`, re-inject fixed params, shell `simulate --draws`, and
 pivot/quantile by hand; that reconstruction is exactly what this verb owns. Omit
-`--mode` for all applicable modes (chain-binomial → `free_forward` + `one_step`;
-ODE → `free_forward`).
+`--condition` for every prediction that applies: `free_forward` and `one_step`
+on chain-binomial, `free_forward` alone on ODE.
 
 Two reflexes it drills (and you should not import elsewhere): a failing
 convergence gate is _information_, not a thing to tune away; and `Â` (IF2

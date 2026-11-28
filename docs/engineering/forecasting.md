@@ -241,20 +241,23 @@ prediction, and each is recorded under its own name in the artifacts:
 - the treatment of the parameters: a posterior, or a single point;
 - the simulation backend, which limits which modes exist.
 
-**Mode.** The mode is the value of `camdl predict --mode`
-([`PredictModeArg`](rust:cli::args::types::PredictModeArg)).
+**Mode.** The mode is the engine of a request `camdl predict` resolves from
+`--condition` and `--horizon`
+([`ResolvedPredict`](rust:cli::fit::prediction_request::ResolvedPredict)).
 
-- `free-forward` conditions on no rows. The model runs from the start of the
-  run, and the data reach the prediction only through the parameters.
-- `one-step` predicts each data row from a state filtered through every earlier
-  row of every stream. Under `camdl predict` the filter walks the fit's stored
-  training rows. Under `camdl score` it carries on through the outcome rows,
-  predicting each one and then assimilating it.
-- `forecast` conditions on the training rows up to the forecast origin and on no
-  row after it. Passing `--horizon` without `--mode` selects it.
+- `free_forward` (`--condition none`) conditions on no rows. The model runs from
+  the start of the run, and the data reach the prediction only through the
+  parameters.
+- `one_step` (`--condition filter`) predicts each data row from a state filtered
+  through every earlier row of every stream. Under `camdl predict` the filter
+  walks the fit's stored training rows. Under `camdl score` it carries on
+  through the outcome rows, predicting each one and then assimilating it.
+- `forecast` (`--horizon`) conditions on the training rows up to the forecast
+  origin and on no row after it. `--condition none` with `--horizon` is refused.
 
-The command line also accepts `free_forward` and `one_step`, and the files a
-prediction writes record the mode in that underscore form.
+With neither option, a chain-binomial fit is predicted `free_forward` and
+`one_step`, and any other fit `free_forward` alone. The files a prediction
+writes record the mode in its underscore form.
 
 A `forecast`, and a `one-step` prediction of a held-out row, are forecasts in
 the sense of §1.1. A `one-step` prediction of a training row is what Hyndman and
@@ -289,9 +292,9 @@ parameters do not already determine. A forecast of an ODE fit is still well
 defined: past the origin it is the trajectory each draw determines, read over
 the targets, with observation noise added. camdl does not implement it yet. A
 fixed-origin forecast of an ODE fit is refused by
-[`refuse_unsupported`](rust:cli::fit::forecast_output::refuse_unsupported), and
-the refusal points to `--mode free-forward`. The Gillespie backend simulates but
-does not fit, and a forecast on it is refused as well.
+[`forecast_backend_refusal`](rust:cli::fit::forecast_output::forecast_backend_refusal),
+and the refusal points to `--condition none`. The Gillespie backend simulates
+but does not fit, and a forecast on it is refused as well.
 
 The inference method matters only through what it produced. PMMH and PGAS
 produce posterior draws on the chain-binomial backend, and IF2 produces one
@@ -366,8 +369,8 @@ not shift the periods ahead of the weeks after it. A held-out row within the
 reach whose period is not one of the stream's targets is refused. Skipping it
 would leave a period out of the score without saying so.
 
-`camdl predict --mode free-forward` builds no plan. Past a stream's data its
-rows continue at the most common gap between the stream's observation times
+`camdl predict --condition none` builds no plan. Past a stream's data its rows
+continue at the most common gap between the stream's observation times
 ([`forecast_times`](rust:cli::fit::predict::forecast_times)). That rule is a
 plotting grid for an unconditioned projection, and it is never a source of
 forecast targets.
@@ -1111,7 +1114,7 @@ Each of these is refused or absent.
 - A fixed-origin forecast on the ODE backend. The value of a flow target would
   be the difference of the cumulative flow at the target's two ends on each
   draw's trajectory, plus observation noise. It is refused, and an ODE fit is
-  predicted with `--mode free-forward`.
+  predicted with `--condition none`.
 - A calendar period as a uniform `covers` form. A stream of calendar months or
   epidemiological weeks uses window columns, and needs an `emit_schedule` or
   held-out rows to have targets (§1.5).
@@ -1124,18 +1127,18 @@ Each of these is refused or absent.
 
 ## 6. Where to read the code
 
-| File, under `rust/crates/cli/src/` | Holds                                                                                |
-| ---------------------------------- | ------------------------------------------------------------------------------------ |
-| `fit/observed_rows.rs`             | the row reader, `ObservedRow` and `Measures`                                         |
-| `fit/training_partition.rs`        | `TrainingPartition`, the cutoff rule, the row digest, `observed_window`              |
-| `fit/forecast_plan.rs`             | `ForecastPlan`, `Target`, the three target sources and the refusals                  |
-| `fit/forecast_driver.rs`           | `fixed_origin_forecast`, `StateConditioning`, `HeldOutValues`                        |
-| `fit/forecast_covariates.rs`       | which forcings a forecast reads after its origin, and the `--covariate` statements   |
-| `fit/forecast_output.rs`           | `camdl predict --mode forecast`: the refusals, the plan, the tables, `forecast.json` |
-| `fit/forecast_score.rs`            | the marginal and joint log scores                                                    |
-| `fit/scoring.rs`                   | the rules applied to each scored row, and `OutcomeBinding`                           |
-| `score_command.rs`                 | `camdl score`: the outcome files, the agreement check, the recomputation             |
-| `fit/predict.rs`                   | the free-forward and one-step modes, `RowRole`, the prediction's options             |
+| File, under `rust/crates/cli/src/` | Holds                                                                              |
+| ---------------------------------- | ---------------------------------------------------------------------------------- |
+| `fit/observed_rows.rs`             | the row reader, `ObservedRow` and `Measures`                                       |
+| `fit/training_partition.rs`        | `TrainingPartition`, the cutoff rule, the row digest, `observed_window`            |
+| `fit/forecast_plan.rs`             | `ForecastPlan`, `Target`, the three target sources and the refusals                |
+| `fit/forecast_driver.rs`           | `fixed_origin_forecast`, `StateConditioning`, `HeldOutValues`                      |
+| `fit/forecast_covariates.rs`       | which forcings a forecast reads after its origin, and the `--covariate` statements |
+| `fit/forecast_output.rs`           | `camdl predict --horizon`: the refusals, the plan, the tables, `forecast.json`     |
+| `fit/forecast_score.rs`            | the marginal and joint log scores                                                  |
+| `fit/scoring.rs`                   | the rules applied to each scored row, and `OutcomeBinding`                         |
+| `score_command.rs`                 | `camdl score`: the outcome files, the agreement check, the recomputation           |
+| `fit/predict.rs`                   | the free-forward and one-step modes, `RowRole`, the prediction's options           |
 
 The types that label a score (`Conditioning`, `Provenance`, `PredictiveBasis`)
 are in `rust/crates/score/src/trace.rs`. `ObsCell` and the filter's treatment of

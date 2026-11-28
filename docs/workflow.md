@@ -518,13 +518,13 @@ obs  = pl.read_csv(".../observed/onset.tsv",   separator="\t")
 ```
 
 **Two modes answer two questions** (see
-[`camdl docs diagnosing-fits`](diagnosing-fits.md) §5). Omit `--mode` to emit
-all applicable for the fit's backend:
+[`camdl docs diagnosing-fits`](diagnosing-fits.md) §5). Omit `--condition` to
+emit every one that applies to the fit's backend:
 
-- `--mode free-forward` — the generative check: replay the fitted model from the
+- `--condition none` — the generative check: replay the fitted model from the
   start, never re-anchored to data. The harshest test, and what exposes
   generative misspecification. Available on any backend.
-- `--mode one-step` — the honest short-horizon forecast `p(y_t | y_{1:t-1})`:
+- `--condition filter` — the honest short-horizon forecast `p(y_t | y_{1:t-1})`:
   re-condition on the data each step. Chain-binomial only (an ODE fit's one-step
   is identical to its free-forward and is refused with a redirect). Pools over a
   posterior subsample (`--n-draws`, default 200); both modes stack in the same
