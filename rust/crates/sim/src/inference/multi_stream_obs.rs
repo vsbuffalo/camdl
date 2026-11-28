@@ -1,21 +1,17 @@
-//! Multi-stream observation model implementing ObservationModel<ParticleState>.
+//! The observation model of a fit: every observation stream of a model, bound
+//! to its data, scored against simulator state.
 //!
-//! Constructed once from IR observation blocks + data. Stores resolved
-//! likelihood expressions and evaluates them with params at call time —
-//! no baked-in params. This means IF2, PGAS, and PMMH all correctly
-//! respond to observation-level parameter changes (e.g., sigma_se).
+//! [`BoundObs::bind`] validates the streams and their data and merges their
+//! schedules onto one union axis of boundaries; [`MultiStreamObsModel::new`]
+//! resolves each stream's likelihood against the compiled model. The
+//! likelihood expressions are resolved once and evaluated with the parameter
+//! vector of each call, so every inference method scores with the current
+//! value of an observation-level parameter (a dispersion, a reporting rate).
 //!
-//! A stream's `projection` is one of:
-//! - `FlowSum(flow_indices)` — incidence projections
-//!   (`Projection::CumulativeFlow`)
-//! - `IntCompSum(comp_indices)` — prevalence projections
-//!   (`Projection::CurrentPop` / `Projection::CurrentPopSum`)
-//! - `Expr(resolved)` — arbitrary state expressions
-//!   (`Projection::DerivedExpr`)
-//!
-//! Incidence streams read and reset a per-stream counter; prevalence and
-//! expression streams read current compartment counts and do not reset.
-//! See docs/dev/proposals/2026-04-17-state-snapshot-projections.md.
+//! A stream's [`StreamProjection`] says what it reads. An incidence stream
+//! accumulates flows into its own bins between its reset boundaries; a
+//! prevalence or expression stream reads the compartment counts at the
+//! observation instant and has no bin.
 
 use std::cell::RefCell;
 use std::sync::Arc;
@@ -25,26 +21,20 @@ use crate::propensity::EvalCtx;
 use crate::resolved_expr::{ResolvedExpr, ResolvedLikelihood, eval_resolved};
 use crate::state::{IntState, RealState};
 
-// IM2 fix (2026-04-19 inference review): per-thread scratch IntState
-// to eliminate per-particle, per-stream, per-observation heap
-// allocation in the PF/IF2/PGAS hot path. Rayon workers each get
-// their own IntState that's grown to the needed size once and reused.
+// Per-thread scratch `IntState`, so that scoring a particle allocates nothing
+// per stream and per observation. Each rayon worker grows its own once and
+// reuses it.
 thread_local! {
     static SCRATCH_INT: RefCell<IntState> = RefCell::new(IntState::from_vec(Vec::new()));
 }
 
-// The zero-scratch helper `with_scratch_int` was deleted as part of
-// the GH #6 fix series. It was the footgun at the centre of four
-// independent bug sites — each caller had a real `counts` slice in
-// hand but was using this helper to get a zero-filled IntState, then
-// evaluating likelihood expressions against that empty state. The
-// fix in all four sites was to swap to `with_scratch_int_from_counts`,
-// which populates the scratch from the caller's real counts. Keeping
-// only the populating variant makes "forget to populate" impossible
-// because the API doesn't offer it. See incident 2026-04-22.
+// There is deliberately no zero-filled variant of the helper below. A
+// likelihood argument can read compartment state (`p = projected / N` with
+// `N = S + I + R`), and evaluating it against an empty state turns such a
+// denominator into zero.
 
-/// Run `f` with a mutable IntState whose first `n` entries mirror
-/// the given `counts` slice. Same reuse pattern as `with_scratch_int`.
+/// Run `f` with the thread's scratch `IntState`, its first `counts.len()`
+/// entries copied from `counts`.
 fn with_scratch_int_from_counts<R>(counts: &[i64], f: impl FnOnce(&IntState) -> R) -> R {
     SCRATCH_INT.with(|cell| {
         let mut borrow = cell.borrow_mut();
@@ -69,7 +59,7 @@ use super::obs_model::{
 
 /// Collect every aux column name referenced (by `Expr::ObsColumnRef`) anywhere
 /// in a likelihood's argument expressions. These are the per-observation aux
-/// columns the stream must bind present-together-or-hole (§3, §6.1).
+/// columns that must be present at every row whose value is present.
 fn aux_refs_in_likelihood(lik: &ir::observation::Likelihood) -> Vec<String> {
     use ir::observation::Likelihood as L;
     let mut out: Vec<String> = Vec::new();
@@ -123,14 +113,14 @@ fn collect_obs_column_refs(e: &ir::expr::Expr, out: &mut Vec<String>) {
         }
         Expr::Const(_) | Expr::UnitLiteral(_) | Expr::ConstRef(_) | Expr::Param(_) | Expr::Pop(_) | Expr::PopSum(_)
         | Expr::Time(_) | Expr::Dt(_) | Expr::TimeFunc(_) | Expr::ForcingBasis(_) | Expr::Projected(_)
-        // gh#616: a forcing knot, never an aux data column.
+        // A forcing breakpoint, never an aux data column.
         | Expr::ObsAnchor(_)
         | Expr::BindingRef(_) | Expr::PerEvalRef(_) => {}
     }
 }
 
 /// The trial count `n` of a binomial / beta-binomial likelihood, if the
-/// family has one (§3.2). Everything else has no capping `n` to check at bind.
+/// family has one. Every other family has no capping `n` to check at bind.
 fn trials_expr(lik: &ir::observation::Likelihood) -> Option<&ir::expr::Expr> {
     use ir::observation::Likelihood as L;
     match lik {
@@ -195,9 +185,9 @@ fn trials_label(e: &ir::expr::Expr) -> String {
     }
 }
 
-/// The binder's checks of one scored value against the row's design columns
-/// (§3, §6.1, gh#812): every column the likelihood reads is present, and a
-/// trial count is a non-negative whole number no smaller than the value.
+/// The binder's checks of one scored value against the row's design columns:
+/// every column the likelihood reads is present, and a trial count is a
+/// non-negative whole number no smaller than the value.
 /// `who` names the row in a finding ("row 3", "held-out value") and
 /// `at_time` is its closing time. Returns the findings and whether the row
 /// has zero trials (a non-identifying row, not an invalid one).
@@ -230,21 +220,19 @@ fn scored_row_findings(
                 });
             }
         }
-        // `n >= 0` and `value <= n` for a binomial denominator (§3.2).
+        // `n >= 0` and `value <= n` for a binomial denominator.
         //
-        // gh#812: `n == 0` is NOT an error. Zero trials has exactly one
-        // possible outcome, so the term is exactly 0 for every parameter
-        // value -- non-identifying, not invalid -- and refusing it
-        // rejects a likelihood the kernel already computes correctly
+        // `n == 0` is not an error. Zero trials has exactly one possible
+        // outcome, so the term is exactly 0 for every parameter value
+        // (non-identifying, not invalid), and the kernel computes it
         // (`obs_loglik::beta_binomial_logpmf`). Stan admits it too
         // (`check_nonnegative` on the population size). Surveillance data
         // carries a zero denominator on any day nobody was examined, and
-        // the alternative -- writing those rows NA -- destroys real
-        // information wherever the same column is also bound as a count.
+        // writing those rows NA instead would destroy real information
+        // wherever the same column is also bound as a count.
         //
-        // The `value <= n` half of this check is the load-bearing one and
-        // still applies at n = 0, where it rejects a positive count
-        // against zero trials. Only the `n > 0` half is relaxed.
+        // `value <= n` still applies at n = 0, where it rejects a positive
+        // count against zero trials.
         if let Some(n_expr) = trials {
             if let Some(n) = static_trials(n_expr, aux_row) {
                 let dn = trials_label(n_expr);
@@ -311,7 +299,7 @@ fn scored_row_findings(
 /// by the checks the binder applies to an observed value
 /// ([`scored_row_findings`]); `None` when it can. A forecast binds a
 /// held-out value only when this is `None`, so a held-out row the binder
-/// would refuse refuses its own score, never the prediction (D79).
+/// would refuse refuses its own score, never the prediction.
 pub fn held_out_value_refusal(
     ir_model: &ir::observation::ObservationModel,
     at_time: f64,
@@ -333,16 +321,15 @@ pub fn held_out_value_refusal(
 /// One observation cell on a stream's grid.
 ///
 /// A stream's per-observation data is `Vec<Option<ObsCell>>`: `None` is a
-/// HOLE (a grid time that is present — so incidence accumulators still reset
-/// on schedule — but carries no observed value, so it contributes NO term to
-/// the joint log-likelihood, i.e. the unobserved value is marginalized,
-/// log-contribution 0). `Some(ObsCell::Scalar(v))` is an observed scalar
-/// value `v`, scored exactly as a dense observation.
+/// hole, a scheduled time with no observed value. It contributes no term to
+/// the joint log-likelihood (the unobserved value is marginalized), and the
+/// incidence accumulators still reset on schedule. `Some(ObsCell::Scalar(v))`
+/// is an observed scalar value `v`.
 ///
-/// A hole is NOT an observed zero: `None` ≠ `Some(Scalar(0.0))`. The former
-/// omits the likelihood factor; the latter scores the density at `y = 0`.
+/// A hole is not an observed zero: `None` omits the likelihood factor, and
+/// `Some(Scalar(0.0))` scores the density at `y = 0`.
 ///
-/// `Some(ObsCell::HeldOut(v))` is a held-out value `v` (D79): a row the
+/// `Some(ObsCell::HeldOut(v))` is a held-out value `v`: a row the
 /// filter must not learn from, kept so a forecast can be scored against it. It
 /// contributes to nothing the filter does (no assimilation event, no term in
 /// the weights, no resampling, no state conditioning), so for every filtering
@@ -351,9 +338,8 @@ pub fn held_out_value_refusal(
 /// evaluates it. It is a separate variant rather than a flag so that every
 /// match on a cell says whether it assimilates or only evaluates.
 ///
-/// A per-observation denominator/offset is NOT a cell variant: it is a
-/// declared aux column bound from `columns { }` and read by the likelihood by
-/// name (observation data-entry proposal, Stage 2).
+/// A per-observation denominator or offset is a declared aux column bound
+/// from `columns { }` and read by the likelihood by name, not a cell variant.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum ObsCell {
     /// A single observed scalar value, assimilated by the filter.
@@ -362,7 +348,7 @@ pub enum ObsCell {
     HeldOut(f64),
 }
 
-/// Which cells a likelihood evaluation reads (D79): the filter's joint
+/// Which cells a likelihood evaluation reads: the filter's joint
 /// assimilation likelihood reads the observed values and ignores held-out
 /// ones; the scoring likelihood reads the held-out values only.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -371,11 +357,9 @@ enum LikelihoodUse {
     ScoreHeldOut,
 }
 
-/// Dense-convenience: wrap a dense `Vec<f64>` of observed values into the
-/// `Vec<Option<ObsCell>>` cell representation, with every entry observed
-/// (`Some(ObsCell::Scalar(_))`) and no holes. This is the no-hole path every
-/// existing call site uses; only the CLI data loader (which can read an `NA`
-/// token) ever produces `None` entries.
+/// Wrap a dense `Vec<f64>` of observed values into the
+/// `Vec<Option<ObsCell>>` cell representation, every entry observed
+/// (`Some(ObsCell::Scalar(_))`) and none a hole.
 pub fn dense_cells(values: Vec<f64>) -> Vec<Option<ObsCell>> {
     values.into_iter().map(|v| Some(ObsCell::Scalar(v))).collect()
 }
@@ -388,8 +372,8 @@ pub enum StreamProjection {
     /// Used for incidence data (`CumulativeFlow`).
     FlowSum(Vec<usize>),
     /// Two flow sums over the same window; the value is their quotient, read
-    /// when the window closes (`FlowRatio`, proposal 2026-09-09). NaN when the
-    /// denominator flow is zero — see [`flow_ratio`].
+    /// when the window closes (`FlowRatio`). NaN when the denominator flow is
+    /// zero; see [`flow_ratio`].
     FlowRatio { numerator: Vec<usize>, denominator: Vec<usize> },
     /// Sum of integer compartment counts read at the observation instant.
     /// Used for prevalence data (`CurrentPop`, `CurrentPopSum`). No reset.
@@ -400,12 +384,10 @@ pub enum StreamProjection {
 }
 
 impl StreamProjection {
-    /// Classify as incidence ([`TemporalKind::Interval`]) or prevalence
-    /// ([`TemporalKind::Instant`]). Agrees by construction with the IR
-    /// [`ir::observation::Projection::temporal_kind`] this was built from:
-    /// `FlowSum` ⇐ `CumulativeFlow*` and `FlowRatio` ⇐ `FlowRatio`
-    /// (incidence — taken over the row's window); `IntCompSum`/`Expr` ⇐
-    /// `CurrentPop*`/`DerivedExpr` (prevalence).
+    /// Classify as incidence (`TemporalKind::Interval`, taken over the row's
+    /// window) or prevalence (`TemporalKind::Instant`). [`Self::from_ir`]
+    /// maps each IR projection to a variant of the same kind as
+    /// [`ir::observation::Projection::temporal_kind`] gives it.
     pub fn temporal_kind(&self) -> ir::observation::TemporalKind {
         use ir::observation::TemporalKind;
         match self {
@@ -417,19 +399,18 @@ impl StreamProjection {
     }
 
     /// True for projections that accumulate between observations and must be
-    /// reset after the likelihood is scored — exactly the `Interval`
-    /// (incidence) kind. `FlowSum` and `FlowRatio` do.
+    /// reset: exactly the `Interval` (incidence) kind.
     pub fn resets_after_observation(&self) -> bool {
         self.temporal_kind() == ir::observation::TemporalKind::Interval
     }
 
-    /// Build a projection from the IR projection + compiled model. Handles:
-    /// `CumulativeFlow` (by flow-name family match), `CurrentPop` /
-    /// `CurrentPopSum` (by local int index lookup), and `DerivedExpr` (via
-    /// the shared expression resolver).
+    /// Resolve an IR projection against the compiled model: flow names to
+    /// transition indices, compartment names to integer-compartment indices,
+    /// and a `DerivedExpr` through the shared expression resolver.
     ///
-    /// Errors carry the observation stream name for a readable message
-    /// (caller passes it in `obs_name`).
+    /// Errors name the observation stream `obs_name`. A name that does not
+    /// resolve is an error, and so is a `DerivedExpr` that reads a real-valued
+    /// compartment.
     pub fn from_ir(
         projection: &ir::observation::Projection,
         compiled: &CompiledModel,
@@ -448,8 +429,9 @@ impl StreamProjection {
             }
             P::CumulativeFlowSum(flow_names) => {
                 // Un-indexed `incidence()` over a stratified transition family:
-                // the OCaml compiler resolved the family to explicit per-stratum
-                // transition names (§25.4). Sum their cumulative flows.
+                // the compiler resolved the family to explicit per-stratum
+                // transition names (`docs/camdl-language-spec.md` §25.4). Sum
+                // their cumulative flows.
                 let mut idxs = Vec::with_capacity(flow_names.len());
                 for fname in flow_names {
                     let idx = compiled.model.transitions.iter()
@@ -504,10 +486,9 @@ impl StreamProjection {
                 let resolved = resolve_expr(expr, &ctx).map_err(|e| format!(
                     "observation '{}': cannot resolve state-snapshot expression: {:?}",
                     obs_name, e))?;
-                // gh#681: the value path (`MultiStreamObsModel`, the ODE
-                // scorer, `simulate --obs`) evaluates this against a real
-                // state that is never written, so a real compartment would
-                // read as zero. Refuse until real state is threaded through.
+                // The value path (`MultiStreamObsModel`, the ODE scorer,
+                // `simulate --obs`) evaluates this against a real state that
+                // is never written, so a real compartment would read as zero.
                 if let Some(local) = crate::resolved_expr::first_real_state_read(
                     &resolved, &compiled.resolved.bindings,
                 ) {
@@ -524,7 +505,7 @@ impl StreamProjection {
             }
             P::FlowRatio { numerator, denominator } => {
                 // Each side resolves exactly as a `CumulativeFlowSum` does; the
-                // two lists become two bins (proposal 2026-09-09).
+                // two lists become two bins.
                 let resolve = |names: &[String], side: &str| -> Result<Vec<usize>, String> {
                     names.iter().map(|fname| {
                         compiled.model.transitions.iter()
@@ -545,33 +526,30 @@ impl StreamProjection {
 }
 
 /// `num / den` over one window: the fraction of the window's events that were
-/// of the numerator's kind (proposal 2026-09-09). A zero denominator is not a
-/// number — the stream measures a fraction of events that did not occur — and
-/// `NaN` is a defined input to every likelihood family (gh#645): under
-/// `binomial` / `beta_binomial` a row with `n = 0` scores exactly 0 (gh#812)
-/// and a row with `n > 0` is refused with the argument named; under `beta` and
-/// `bernoulli` the row is refused. It is deliberately not 0: a particle that
-/// produced no deaths must not pass a row that recorded some.
+/// of the numerator's kind. With a zero denominator the stream measures a
+/// fraction of events that did not occur, so the value is `NaN`, which every
+/// likelihood family handles: under `binomial` / `beta_binomial` a row with
+/// `n = 0` scores exactly 0 and a row with `n > 0` is refused with the
+/// argument named; under `beta` and `bernoulli` the row is refused. The value
+/// is deliberately not 0: a particle that produced no deaths must not pass a
+/// row that recorded some.
 pub fn flow_ratio(num: f64, den: f64) -> f64 {
     if den == 0.0 { f64::NAN } else { num / den }
 }
 
 /// Evaluate a pre-resolved [`StreamProjection`] at a single snapshot
-/// of (flows, counts, params). Shared between the in-sim scoring path
-/// (`MultiStreamObsModel::project_stream_from_acc`) and the CLI's
-/// synthetic-obs emission path (`main.rs::project_all_obs_times`).
+/// of (flows, counts, params). Shared by the scoring path for instant streams
+/// (`MultiStreamObsModel::project_stream_from_acc`), the CLI's projection of
+/// a recorded trajectory (`cli/src/main.rs`, `project_coverages`) and the
+/// reactive-trigger evaluator (`reactive.rs`).
 ///
-/// For `FlowSum`, `flows` holds per-transition cumulative counters
-/// since the last observation (the caller is responsible for computing
-/// the interval delta if the semantics demand it — scoring already
-/// does so via per-stream flow accumulators, and the CLI emission path
-/// uses the "delta between consecutive obs times" convention).
+/// For `FlowSum` and `FlowRatio`, `flows` holds per-transition counts over
+/// the window being read; the caller computes that interval delta. Scoring
+/// does not come through here for these: it reads the per-stream bins.
 ///
 /// For `IntCompSum` and `Expr`, `counts` is the integer-compartment
-/// state at the observation instant; `flows` is unread.
-///
-/// `t` is currently unused by any projection kind but threaded for
-/// forward compatibility with time-dependent projections.
+/// state at the observation instant; `flows` is unread. `t` is the time an
+/// `Expr` is evaluated at.
 pub fn eval_stream_projection(
     projection: &StreamProjection,
     flows: &[u64],
@@ -611,13 +589,13 @@ fn resolve_int_comp(compiled: &CompiledModel, name: &str) -> Option<usize> {
     compiled.global_to_int[global]
 }
 
-/// Resolve a `DerivedExpr` projection's `∂proj/∂compartment` (IR [`CompGradMap`],
-/// compartment-name → derivative) into the int-local-indexed, eval-ready form the
-/// ODE observation gradient's factor-2 chain consumes (gh#275 §1h): a list of
-/// `(int_local_comp, ∂proj/∂comp)` — the compartment index matches `state_sens`.
-/// A nonsmooth (`DerivEntry::Unsupported`) entry is dropped: the gradient gate
-/// refuses such a model before scoring, so the dropped term is never reached.
-/// Empty in ⇒ empty out (a linear projection carries no state gradient).
+/// Resolve a `DerivedExpr` projection's `∂proj/∂compartment` (IR `CompGradMap`,
+/// compartment name → derivative) into the form the ODE observation gradient
+/// chains through the trajectory, `∂projected/∂θ = Σ_j (∂proj/∂x_j)·∂x_j/∂θ`:
+/// a list of `(int_local_comp, ∂proj/∂comp)`, whose compartment index is the
+/// one `state_sens` uses. A nonsmooth (`DerivEntry::Unsupported`) entry is
+/// dropped: the gradient gate refuses such a model before scoring, so the
+/// dropped term is never reached. An empty map gives an empty list.
 fn resolve_projection_state_grad(
     grad: &ir::deriv::CompGradMap,
     compiled: &CompiledModel,
@@ -649,10 +627,10 @@ fn resolve_projection_state_grad(
             ir::deriv::DerivEntry::Grad(expr) => {
                 // A ∂proj/∂(real compartment) entry is dropped, not an error: real
                 // compartments carry no int-local forward sensitivity, and the
-                // gradient gate refuses any REAL_COMPARTMENTS model for ODE-NUTS,
-                // so this entry is never consumed on the gradient path. Erroring
+                // gradient gate refuses any model with real compartments, so
+                // this entry is never consumed on the gradient path. Erroring
                 // here would break the shared obs-model constructor for the
-                // gradient-FREE methods (`mh`/`pgas`/…), which never read it.
+                // gradient-free methods (`mh`/`pgas`/…), which never read it.
                 let Some(local) = resolve_int_comp(compiled, comp_name) else {
                     continue;
                 };
@@ -664,13 +642,13 @@ fn resolve_projection_state_grad(
             ir::deriv::DerivEntry::Unsupported { .. } => {}
         }
     }
-    // gh#682: this list's order IS the summation order of
+    // This list's order is the summation order of
     // `dp[k] += g * state_sens[j*d + k]` in `ode_loglik_and_grad`'s
     // `StreamProjection::Expr` arm, and floating-point addition is not
     // associative. `CompGradMap` iteration is `HashMap` iteration, whose order
     // Rust seeds per process, so without this sort a `DerivedExpr` stream's
-    // observation gradient differed in its last bits from run to run — the same
-    // defect as the `rate_state_grad` sibling in `resolve_comp_grad_map`.
+    // observation gradient would differ in its last bits from run to run.
+    // `resolve_comp_grad_map` sorts `rate_state_grad` for the same reason.
     out.sort_by_key(|(local, _)| *local);
     Ok(out)
 }
@@ -840,11 +818,11 @@ mod projection_state_grad_tests {
     use ir::model::CompartmentKind;
     use std::collections::HashMap;
 
-    /// A `∂proj/∂(real compartment)` entry is DROPPED, not an error (gh#275 §1h
-    /// review): real compartments carry no int-local forward sensitivity, and the
-    /// gradient gate refuses any REAL_COMPARTMENTS model for ODE-NUTS, so the entry
-    /// is never scored. Erroring here would break the shared obs-model constructor
-    /// for the gradient-FREE methods (`mh`/`pgas`/…), which never read it.
+    /// A `∂proj/∂(real compartment)` entry is dropped, not an error: real
+    /// compartments carry no int-local forward sensitivity, and the gradient
+    /// gate refuses any model with real compartments, so the entry is never
+    /// scored. Erroring here would break the shared obs-model constructor for
+    /// the gradient-free methods (`mh`/`pgas`/…), which never read it.
     /// `sir_reservoir` has a real reservoir compartment.
     #[test]
     fn resolve_drops_real_compartment_entries_without_error() {
@@ -942,9 +920,8 @@ pub enum Severity {
 }
 
 /// A single diagnostic produced while validating observation streams. The
-/// `message` is the located, actionable text (names the stream, the offending
-/// times, and the fix) — same quality bar as the `SimError::Validation`
-/// messages these were factored out of.
+/// `message` is the located, actionable text: it names the stream, the
+/// offending rows or times, and the fix.
 #[derive(Debug, Clone)]
 pub struct Finding {
     pub severity: Severity,
@@ -952,8 +929,7 @@ pub struct Finding {
 }
 
 /// Outcome of validating a set of observation streams. Carries the findings;
-/// the verdict is *derived* from them, not stored, so it cannot drift from the
-/// findings it summarizes.
+/// the verdict is computed from them, not stored.
 #[derive(Debug, Clone)]
 pub struct BindReport {
     findings: Vec<Finding>,
@@ -968,9 +944,7 @@ impl BindReport {
         &self.findings
     }
 
-    /// Derived from the maximum finding severity: `Error` if any finding is an
-    /// `Error`, else `Warn` if any is a `Warn`, else `Info`. Not a stored
-    /// field — recomputed from `findings` on each call.
+    /// The most severe finding's severity, `Info` when there are none.
     pub fn verdict(&self) -> Severity {
         if self.findings.iter().any(|f| f.severity == Severity::Error) {
             Severity::Error
@@ -1006,94 +980,95 @@ impl BindReport {
 /// One validated stream inside a [`BoundObs`]. Private — the only way to
 /// obtain a `BoundStream` is through [`BoundObs::bind`].
 ///
-/// Multi-cadence (Phase 1): each stream keeps **its own** schedule
-/// authoritative (`obs_times`) and derives membership against the shared
-/// **union** axis (`at_union`). `cells`/`aux` are per-stream-local, indexed by
-/// this stream's own observation index — NOT the union index.
+/// Each stream keeps its own schedule (`times`) and records its membership in
+/// the shared union axis (`at_union`). `cells` and `aux` are indexed by this
+/// stream's own observation index, not the union index.
 struct BoundStream {
     ir_model: ir::observation::ObservationModel,
     projection: StreamProjection,
-    /// Per-observation cells, indexed by THIS stream's own observation index
-    /// (`cells.len() == obs_times.len()`). `None` is a **hole** — a scheduled
+    /// Per-observation cells, indexed by this stream's own observation index
+    /// (`cells.len() == times.len()`). `None` is a hole: a scheduled
     /// observation whose value is missing (no likelihood term; the incidence
-    /// bin still resets, because the stream IS scheduled here). Distinct from
-    /// "not scheduled" (a sibling's union-time), which is `at_union == None`.
+    /// bin still resets, because the stream is scheduled here). Distinct from
+    /// "not scheduled" (a sibling's union time), which is `at_union == None`.
     cells: Vec<Option<ObsCell>>,
-    /// Membership of this stream in the union axis: for each union-index,
+    /// Membership of this stream in the union axis: for each union index,
     /// `Some(local)` if this stream is scheduled at that time (`local` indexes
-    /// `cells`/`obs_times`/`aux`), `None` if not scheduled (a sibling's time —
-    /// no term, and in Phase 2 no reset). INVARIANT (`bind`):
-    /// `at_union.len() == BoundObs.times.len()`.
+    /// `cells`/`times`/`aux`), `None` if not (a sibling's time, or a reset-only
+    /// boundary). Invariant (`bind`): `at_union.len() == BoundObs.times.len()`.
     at_union: Vec<Option<usize>>,
-    /// Where this stream's accumulator RESETS, per union index — a schedule
-    /// independent of where it SCORES (gh#833). For an interval stream it is
-    /// the set of period starts strictly inside the run, which includes a
-    /// leading boundary no observation closes whenever the first period opens
-    /// after the run's start; for an instant stream it is empty, there being no
-    /// accumulator. INVARIANT (`bind`):
+    /// Where this stream's accumulator resets, per union index, a schedule
+    /// independent of where it scores. For an interval stream it is the set of
+    /// period starts strictly inside the run, which includes a leading
+    /// boundary no observation closes whenever the first period opens after
+    /// the run's start; for an instant stream it is empty, there being no
+    /// accumulator. Invariant (`bind`):
     /// `reset_at_union.len() == BoundObs.times.len()`.
     reset_at_union: Vec<bool>,
-    /// What this stream's observations are — instants or periods. Carried past
-    /// validation so a window survives into the model rather than being
-    /// checked and dropped: the output columns and the `t`-in-likelihood
-    /// refusal read it (gh#833).
+    /// What this stream's observations are, instants or periods. Carried into
+    /// the model so that it can report what each scored value covered
+    /// ([`MultiStreamObsModel::per_stream_coverage`]).
     times: StreamTimes,
     /// Per-observation auxiliary data (a binomial denominator `n = tested`, a
-    /// person-time offset), indexed by THIS stream's own observation index,
-    /// each a name→value list the likelihood reads by `Expr::ObsColumnRef`
-    /// (§3, §6.1). An entry is empty when the stream references no aux column
-    /// OR the cell is a hole. INVARIANT (`bind`): `aux.len() == cells.len()`,
-    /// and at a non-hole cell every referenced aux column is present
-    /// (present-together-or-hole).
+    /// person-time offset), indexed by this stream's own observation index,
+    /// each a name→value list the likelihood reads by `Expr::ObsColumnRef`.
+    /// An entry is empty when the stream references no aux column or the
+    /// cell is a hole. Invariant (`bind`): `aux.len() == cells.len()`, and at
+    /// a non-hole cell every referenced aux column is present.
     aux: Vec<Vec<(String, f64)>>,
 }
 
-/// A validated, model-shaped observation set. The ONLY way to obtain one is
-/// [`BoundObs::bind`], whose constructor enforces every construction-time
-/// invariant — so [`MultiStreamObsModel::new`] consumes it without re-checking.
+/// A validated, model-shaped observation set. The only way to obtain one is
+/// [`BoundObs::bind`], which checks every construction-time invariant, so
+/// [`MultiStreamObsModel::new`] consumes it without re-checking.
 ///
-/// `times` is the **union** of every stream's schedule (sorted-unique). Each
-/// stream carries its own schedule + a `at_union` membership map; a homogeneous
-/// model is the special case where every stream is scheduled at every union
-/// time. Holes (scheduled-but-missing) live in each stream's `cells`;
-/// not-scheduled (a sibling's cadence) is `at_union == None`.
+/// `times` is the union axis: every stream's scoring times and every declared
+/// period start inside the run, sorted, with boundaries within
+/// [`BOUNDARY_EPS`] merged. Each stream carries its own schedule and an
+/// `at_union` membership map; a homogeneous model is the special case where
+/// every stream is scheduled at every union time. Holes (scheduled but
+/// missing) live in each stream's `cells`; not scheduled (a sibling's
+/// cadence) is `at_union == None`.
 pub struct BoundObs {
-    /// The union observation axis: `sorted_unique(⋃ streams.obs_times)`.
+    /// The union observation axis.
     times: Vec<f64>,
     streams: Vec<BoundStream>,
 }
 
 impl BoundObs {
-    /// Validate + construct from per-stream raw [`StreamSpec`]s. Enforces the
-    /// construction-time invariants that previously lived in
-    /// `MultiStreamObsModel::new`:
+    /// Validate and construct from per-stream raw [`StreamSpec`]s. The checks,
+    /// each a fatal finding naming the stream:
     ///
-    /// - at least one stream,
-    /// - each stream has at least one observation time,
-    /// - each stream's own times are strictly increasing (gh#188),
-    /// - per-observation auxiliary data is present-together-or-hole and any
-    ///   binomial denominator is well-formed (§3, §6.1).
+    /// - at least one stream;
+    /// - each stream has at least one observation, its scoring times are
+    ///   finite and strictly increasing, and it has one cell per time;
+    /// - the stream's `times` variant (instants or periods) is the kind its
+    ///   projection reads, and declared periods do not overlap;
+    /// - every aux column the likelihood reads is present at each row with a
+    ///   value, and a trial count is a non-negative whole number no smaller
+    ///   than the value.
     ///
-    /// Streams may sit on different cadences (multi-cadence Phase 1): there is
-    /// no requirement that one stream's `obs_times` equal another's.
+    /// Streams may sit on different cadences: there is no requirement that
+    /// one stream's times equal another's.
     ///
-    /// On any `Error` finding the result is `Err(report)` and NO `BoundObs`
-    /// escapes. Otherwise it merges every stream's schedule — and every
-    /// declared period's start — to the sorted-unique union axis and returns
+    /// On any `Error` finding the result is `Err(report)` and no `BoundObs`
+    /// escapes. Otherwise it merges every stream's schedule, and every
+    /// declared period's start, to the union axis and returns
     /// `Ok((bound, report))`. Each stream carries two maps over that axis:
-    /// `at_union`, its own local cell index where it SCORES (`None` where it
-    /// does not), and `reset_at_union`, where its accumulator RESETS. The two
+    /// `at_union`, its own local cell index where it scores (`None` where it
+    /// does not), and `reset_at_union`, where its accumulator resets. The two
     /// coincide when every period opens at the previous one's stop and the
     /// first at the run's start; a first period opening later puts a boundary
-    /// on the axis where nothing scores and one bin resets (gh#833). A
-    /// homogeneous model is the special case where every stream is scheduled
-    /// at every union time.
+    /// on the axis where nothing scores and one bin resets.
     ///
-    /// `run_start` is the simulation's `t_start`. A period that opens AT the
+    /// A row with no trials and a zero count is turned into a hole here, so
+    /// the filters treat it as they treat an `NA` row.
+    ///
+    /// `run_start` is the simulation's `t_start`. A period that opens at the
     /// run's start contributes no boundary: every accumulator is empty there by
-    /// construction, so a reset would be a no-op — one that costs a zero-length
+    /// construction, so a reset would be a no-op, one that costs a zero-length
     /// filter step and a resampling draw, moving every Monte Carlo estimate off
-    /// its path. A period opening BEFORE the run is the loader's error to
+    /// its path. A period opening before the run is the loader's error to
     /// raise, not this function's; one opening after it keeps its boundary,
     /// which is the leading-edge reset the declaration exists to state.
     pub fn bind(
@@ -1111,15 +1086,13 @@ impl BoundObs {
             return Err(BindReport::new(findings));
         }
 
-        // (2,3) Per-stream schedule validity. Multi-cadence: each stream keeps
-        // its OWN schedule (no longer pinned to stream 0), so the non-empty and
-        // strictly-increasing (gh#188) checks run per stream. Findings
-        // accumulate; the union is built only from validated schedules below.
+        // (2,3) Per-stream schedule validity. Each stream has its own
+        // schedule, so the checks run per stream. Findings accumulate; the
+        // union is built only from validated schedules below.
         for spec in &streams {
-            // The stream's schedule — the boundary each observation is SCORED
-            // at. Derived from `spec.times` (a declared period closes at its
-            // own stop, not at the row's label), so every check below is
-            // against the one authority rather than a parallel time vector.
+            // The stream's schedule: the boundary each observation is scored
+            // at, derived from `spec.times` (a declared period closes at its
+            // own stop, not at the row's label).
             let closes = spec.times.closes();
             // (2) Empty observation series — a header row but no data rows.
             // Left unchecked this panics downstream (`closes[0]` on a
@@ -1138,9 +1111,9 @@ impl BoundObs {
             }
             // Non-finite times (NaN / ±inf) must be rejected here: the union
             // merge sorts the times, and `NaN.partial_cmp` is `None`, which
-            // would panic the sort. (The CLI time-column parser also guards
-            // this at the source with a located message; this is the
-            // defense-in-depth so `bind` never panics on garbage input.)
+            // would panic the sort. The CLI time-column parser also refuses a
+            // non-finite time with a located message; this check keeps `bind`
+            // from panicking on any input.
             if let Some(bad) = closes.iter().find(|t| !t.is_finite()) {
                 findings.push(Finding {
                     severity: Severity::Error,
@@ -1152,7 +1125,7 @@ impl BoundObs {
                     ),
                 });
             }
-            // (3) gh#188: each stream's own observation times must be strictly
+            // (3) Each stream's own observation times must be strictly
             // increasing.
             if let Some(w) = closes.windows(2).find(|w| w[1] <= w[0]) {
                 findings.push(Finding {
@@ -1165,9 +1138,9 @@ impl BoundObs {
                     ),
                 });
             }
-            // cells are per-stream-local, indexed by this stream's own
-            // schedule: `cells.len() == obs_times.len()` (the at_union walk
-            // indexes `cells[local]` for each scheduled union time).
+            // Cells are indexed by this stream's own schedule:
+            // `cells.len() == closes.len()` (the `at_union` walk indexes
+            // `cells[local]` for each scheduled union time).
             if spec.observations.len() != closes.len() {
                 findings.push(Finding {
                     severity: Severity::Error,
@@ -1179,12 +1152,10 @@ impl BoundObs {
                     ),
                 });
             }
-            // (3b) gh#833: the `times` variant must agree with what the
-            // projection reads. The variant is not independent information —
-            // an accumulating projection reads an interval and a state read
-            // reads an instant, so a disagreement is an illegal state rather
-            // than a choice (the proposal's rule 6, enforced here as
-            // defense-in-depth ahead of the DSL-level diagnostic).
+            // (3b) The `times` variant must agree with what the projection
+            // reads. An accumulating projection reads an interval and a state
+            // read reads an instant, so a disagreement is an illegal state
+            // rather than a choice.
             if spec.times.temporal_kind() != spec.projection.temporal_kind() {
                 use ir::observation::TemporalKind;
                 let (carries, reads) = match spec.projection.temporal_kind() {
@@ -1207,23 +1178,22 @@ impl BoundObs {
                     ),
                 });
             }
-            // Declared periods must be ORDERED and must not OVERLAP: an overlap
-            // would score the shared span twice. A GAP is legal here — the
+            // Declared periods must be ordered and must not overlap: an overlap
+            // would score the shared span twice. A gap is legal here. The
             // flow between two periods belongs to no bin, and the
             // start-anchored reset schedule discards it without a special
             // case: the bin scores at the earlier stop, keeps accumulating
             // through the gap with nothing reading it, and is zeroed when the
-            // next period OPENS. Whether a gap is *intended* is a question
-            // about the FORM (a missing row under `covers = day(t)` is a
-            // mistake; a stated gap under `window_start`/`window_stop` is
-            // the point), and this binder cannot see the form — the loader,
-            // which can, enforces that rule (gh#833).
+            // next period opens. Whether a gap is *intended* is a question
+            // about the `covers` form (a missing row under `covers = day(t)`
+            // is a mistake; a stated gap under `window_start`/`window_stop`
+            // is the point), and this binder cannot see the form; the loader,
+            // which can, enforces that rule.
             //
-            // Note this deliberately does NOT require a period to end at the
-            // row's own label: `covers = day(D)` closes at `D + 1`, which is
-            // exactly the one-bucket correction gh#833 exists to make. The
-            // schedule is DERIVED from the stops (`StreamTimes::closes`), so
-            // there is no second time vector for a window to disagree with.
+            // A period need not end at the row's own label: `covers = day(D)`
+            // closes at `D + 1`. The schedule is derived from the stops
+            // (`StreamTimes::closes`), so there is no second time vector for
+            // a window to disagree with.
             //
             // A start within `BOUNDARY_EPS` of the previous stop is the same
             // boundary computed two ways (a label plus a span against the
@@ -1247,33 +1217,29 @@ impl BoundObs {
                 }
             }
         }
-        // (4) Heterogeneous schedules are now SUPPORTED: streams on different
-        // cadences merge to the union axis below (multi-cadence Phase 1). The
-        // former "must equal stream 0" rejection is gone.
 
-        // An EMPTY aux vector means "this stream declares no aux columns" — the
-        // common scalar-outcome case (and every `StreamSpec::dense` site already
+        // An empty aux vector means "this stream declares no aux columns", the
+        // common scalar-outcome case (every `StreamSpec::dense` site already
         // fills it length-matched). Normalize it to per-observation empties so
         // the downstream `aux.len() == cells.len()` invariant holds. A non-empty
-        // but wrong-length aux is still a hard error below (a real binder bug).
+        // but wrong-length aux is a hard error below (a binder bug).
         for spec in &mut streams {
             if spec.aux.is_empty() && !spec.observations.is_empty() {
                 spec.aux = vec![Vec::new(); spec.observations.len()];
             }
         }
 
-        // (5) Per-observation auxiliary data (§3, §6.1): present-together-or-hole
-        // and the binomial-`n` row check (`value ≤ n`, `n > 0`). The aux vector
-        // must be length-matched to the cells, every referenced aux present at a
-        // non-hole cell (else a hole), and a capping denominator well-formed.
+        // (5) Per-observation auxiliary data: the aux vector must be
+        // length-matched to the cells, every referenced aux column present at
+        // a non-hole cell, and a trial count a non-negative whole number no
+        // smaller than the value (`scored_row_findings`).
         for spec in &streams {
             let stream_name = &spec.ir_model.name;
             let required = aux_refs_in_likelihood(&spec.ir_model.likelihood);
             let trials = trials_expr(&spec.ir_model.likelihood);
             let close_times = spec.times.closes();
-            // gh#812: reported ONCE per stream with the row list, not per row.
-            // A file full of zero denominators is still worth shouting about;
-            // 5 of 49 is a fact about the testing programme.
+            // Zero-trial rows are reported once per stream with the row list,
+            // not once per row.
             let mut zero_denom_rows: Vec<usize> = Vec::new();
 
             if spec.aux.len() != spec.observations.len() {
@@ -1314,11 +1280,11 @@ impl BoundObs {
                 }
             }
 
-            // gh#812: one warning per stream, naming the rows, so a zero-effort
-            // row is not silently indistinguishable from a missing one. `NA`
-            // means "we do not know what happened"; `n = 0` means "we know
-            // nobody was examined". The filters treat them as one row (D77,
-            // below), and they are different claims about the world.
+            // One warning per stream, naming the rows, so a zero-effort row is
+            // not silently indistinguishable from a missing one. `NA` means
+            // "we do not know what happened"; `n = 0` means "we know nobody
+            // was examined". The filters treat them as one row (below), and
+            // they are different claims about the world.
             if !zero_denom_rows.is_empty() {
                 let shown: Vec<String> =
                     zero_denom_rows.iter().take(8).map(|r| r.to_string()).collect();
@@ -1351,7 +1317,7 @@ impl BoundObs {
             return Err(report);
         }
 
-        // D77: a row whose likelihood is the same for every particle and every
+        // A row whose likelihood is the same for every particle and every
         // parameter vector, by its structure alone, is missing to the filters.
         // It becomes a hole here, so that it and an `NA` row are one row to
         // everything downstream: no assimilation event, no likelihood term, no
@@ -1377,14 +1343,14 @@ impl BoundObs {
         }
 
         // Union axis: the sorted-unique merge of every boundary the integrator
-        // must stop at — every stream's schedule (where it SCORES), plus every
-        // declared period's start (where its bin RESETS) that lies inside the
+        // must stop at: every stream's schedule (where it scores), plus every
+        // declared period's start (where its bin resets) that lies inside the
         // run. For contiguous periods each start after the first coincides
-        // with the previous stop and dedups away; the FIRST start is the one
+        // with the previous stop and dedups away; the first start is the one
         // new boundary, the one that lets the first bin open where the
-        // declaration says instead of at `t_start` (gh#833) — unless it IS
-        // `t_start`, where the bin is already empty and a boundary would only
-        // cost a resampling draw (see the doc comment). Two boundaries within
+        // declaration says instead of at `t_start`, unless it is `t_start`,
+        // where the bin is already empty and a boundary would only cost a
+        // resampling draw (see the doc comment). Two boundaries within
         // [`BOUNDARY_EPS`] are one instant: a stop is a label plus a span and
         // the next start is the next label, and off a whole-unit axis
         // (`day(time)` on `'weeks`, span 1/7) the two arithmetics land a few
@@ -1429,15 +1395,15 @@ impl BoundObs {
                     local, closes.len(),
                     "every stream observation time must appear in the union",
                 );
-                // Where this stream's bin RESETS — its own schedule, distinct
+                // Where this stream's bin resets: its own schedule, distinct
                 // from where it scores.
                 let reset_at_union: Vec<bool> = match spec.times.periods() {
-                    // Declared: the bin opens at each period's START. Starts are
+                    // Declared: the bin opens at each period's start. Starts are
                     // strictly increasing (ordering checked above) and every
                     // one inside the run was merged into the union, so the same
-                    // two-pointer walk that built `at_union` applies. Notably
-                    // NOT at the final stop: no period opens there. A start at
-                    // the run's own start has no boundary and needs no reset.
+                    // two-pointer walk that built `at_union` applies. There is
+                    // no reset at the final stop: no period opens there. A start
+                    // at the run's own start has no boundary and needs no reset.
                     Some(periods) => {
                         let starts: Vec<f64> = periods
                             .iter()
@@ -1461,12 +1427,12 @@ impl BoundObs {
                         out
                     }
                     None => match spec.times.temporal_kind() {
-                        // Undeclared interval: today's schedule exactly — reset
+                        // An interval stream with no declared periods: reset
                         // right after scoring, at every stop.
                         ir::observation::TemporalKind::Interval =>
                             at_union.iter().map(|o| o.is_some()).collect(),
-                        // Instant: no accumulator, so nothing ever resets. Kept
-                        // honest rather than borrowing the score map.
+                        // Instant: no accumulator, so nothing ever resets,
+                        // stated here rather than borrowed from the score map.
                         ir::observation::TemporalKind::Instant => vec![false; times.len()],
                     },
                 };
@@ -1485,23 +1451,24 @@ impl BoundObs {
         Ok((BoundObs { times, streams: bound_streams }, report))
     }
 
-    /// The union observation axis (sorted-unique over all streams' schedules).
+    /// The union observation axis: every stream's scoring times and every
+    /// declared period start inside the run, sorted and merged.
     pub fn times(&self) -> &[f64] {
         &self.times
     }
 
-    /// Whether union index `union_idx` is an assimilation event (D72): some
-    /// stream scheduled there holds a value (not a hole). A reset-only
-    /// boundary (a declared period's start) schedules no stream; a row every
-    /// stream holds as `NA` schedules them all and observes none. The one
-    /// definition: [`MultiStreamObsModel`] records it at construction and
+    /// Whether union index `union_idx` is an assimilation event: some stream
+    /// scheduled there holds an observed value (not a hole or a held-out
+    /// value). A reset-only boundary (a declared period's start) schedules no
+    /// stream; a row every stream holds as `NA` schedules them all and
+    /// observes none. [`MultiStreamObsModel`] records this at construction and
     /// answers [`ObservationModel::assimilates_at`](super::traits::ObservationModel::assimilates_at)
-    /// from it.
+    /// from the record.
     pub fn assimilates_at(&self, union_idx: usize) -> bool {
         self.streams.iter().any(|s| match s.at_union[union_idx] {
             Some(local) => match s.cells[local] {
                 Some(ObsCell::Scalar(_)) => true,
-                // D79: a held-out value is never assimilated.
+                // A held-out value is never assimilated.
                 Some(ObsCell::HeldOut(_)) | None => false,
             },
             None => false,
@@ -1509,7 +1476,7 @@ impl BoundObs {
     }
 
     /// Whether some stream scheduled at union index `union_idx` holds a
-    /// held-out value (D79), which the scoring likelihood evaluates there.
+    /// held-out value, which the scoring likelihood evaluates there.
     pub fn holds_held_out_at(&self, union_idx: usize) -> bool {
         self.streams.iter().any(|s| match s.at_union[union_idx] {
             Some(local) => match s.cells[local] {
@@ -1526,10 +1493,8 @@ impl BoundObs {
         (0..self.times.len()).filter(|&u| self.assimilates_at(u)).count()
     }
 
-    /// What stream `stream_idx`'s observations are — the declared periods, if
-    /// it declared any. The scoring window a consumer needs to label a flow
-    /// column, decide a reset schedule, or refuse a `t`-referencing likelihood
-    /// on a multi-step window (gh#833).
+    /// What stream `stream_idx`'s observations are: its instants, or the
+    /// periods its rows cover.
     pub fn stream_times(&self, stream_idx: usize) -> &StreamTimes {
         &self.streams[stream_idx].times
     }
@@ -1552,22 +1517,18 @@ impl BoundObs {
 /// label; off a whole-unit axis (`covers = day(time)` on a `'weeks` model, span
 /// `1/7`) the two arithmetics land a few ulps apart on one boundary, and an
 /// exact comparison would read that as a gap or an overlap. Well below any
-/// `dt` in use (the smallest is sub-hour, ~4e-2 on a days axis) and far above
-/// f64 rounding at any plausible time value.
+/// `dt` in use and far above f64 rounding at any plausible time value.
 pub const BOUNDARY_EPS: f64 = 1e-9;
 
 /// A half-open observation period, `[start, stop)`, on the model's internal
-/// time axis. Constructed only through [`Period::new`], which is the single
-/// place the invariants (`stop > start`, both finite) hold — so a `Period` in
-/// hand is proof of a non-empty, correctly-ordered window.
+/// time axis. Constructed only through [`Period::new`], which refuses a
+/// non-finite endpoint and `stop <= start`, so a `Period` in hand is a
+/// non-empty, correctly ordered window.
 ///
-/// Part of the observation-time-as-a-sum-type arc (gh#833,
-/// `docs/dev/proposals/2026-09-05-observation-time-as-a-sum-type.md`). A
-/// stream's `Instant` vs `Interval` kind is already load-bearing via
-/// [`StreamProjection::temporal_kind`]; `Period` is what an `Interval` stream
-/// carries per observation once it declares what its rows cover
-/// (`StreamSpec::covers`), rather than the runtime inferring a window from
-/// row spacing.
+/// An interval stream ([`StreamProjection::temporal_kind`] is `Interval`)
+/// carries one `Period` per observation ([`StreamTimes::Intervals`]), built
+/// from the stream's `covers` declaration rather than inferred from row
+/// spacing.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Period {
     start: f64,
@@ -1583,8 +1544,8 @@ impl Period {
                 "a period's endpoints must be finite (got start={start}, stop={stop})"
             ));
         }
-        // No NaN arm here, and that is deliberate: the finiteness check above
-        // has already returned on a NaN endpoint, so `stop <= start` is exact.
+        // No NaN arm is needed: the finiteness check above has already
+        // returned on a NaN endpoint.
         if stop <= start {
             return Err(format!(
                 "a period must have positive width (stop > start); got \
@@ -1626,7 +1587,7 @@ impl Period {
     }
 }
 
-/// When a stream's observations happen (gh#833). The variant is fixed by the
+/// When a stream's observations happen. The variant is fixed by the
 /// stream's projection: an accumulating projection (`incidence(...)`,
 /// `FlowSum`) reads an interval, a state read (`projected = I`) reads an
 /// instant. `bind` rejects a variant that disagrees with the projection.
@@ -1635,26 +1596,23 @@ impl Period {
 /// cover: the compiler requires the declaration (E350), the loader builds the
 /// periods from it, and a fixture states them with [`Self::contiguous_for`].
 ///
-/// The point of the type is that the **closing boundaries are derived, never
-/// stored alongside** the periods: [`Self::closes`] is the single source of
-/// truth for a stream's schedule, so a declared window and the time it is
-/// scored at cannot disagree.
+/// The closing boundaries are derived from the periods, never stored beside
+/// them: [`Self::closes`] is the only source of a stream's schedule, so a
+/// declared window and the time it is scored at cannot disagree.
 #[derive(Clone, Debug, PartialEq)]
 pub enum StreamTimes {
     /// Read the state at each instant. One boundary per observation.
     Instants(Vec<f64>),
-    /// Accumulate over each declared half-open period. The row's own label is
-    /// no longer its scoring time: `covers = day(D)` puts row `D` in the
-    /// bucket closing at `D + 1`, which is the one-bucket correction gh#833
-    /// exists to make.
+    /// Accumulate over each declared half-open period. The row's own label
+    /// need not be its scoring time: `covers = day(D)` puts row `D` in the
+    /// bucket closing at `D + 1`.
     Intervals(Vec<Period>),
 }
 
 impl StreamTimes {
     /// The stream's schedule: the boundary each observation is scored at. For
     /// an instant reading that is the instant itself; for a period it is the
-    /// period's **stop** (the proposal's "the fit time source for a windowed
-    /// stream is `window_stop`").
+    /// period's stop.
     pub fn closes(&self) -> Vec<f64> {
         match self {
             StreamTimes::Instants(ts) => ts.clone(),
@@ -1726,62 +1684,63 @@ impl StreamTimes {
 struct Stream {
     /// IR-level observation block name. Used by `stream_names()` for
     /// output schemas (`paths.tsv` columns, posterior-predictive
-    /// labels). Persisted from `StreamSpec.ir_model.name`.
+    /// labels).
     name: String,
     projection: StreamProjection,
     /// ∂projection/∂compartment for a `DerivedExpr` (nonlinear) projection,
     /// resolved and keyed by int-local compartment index (matching `state_sens`).
-    /// The ODE observation gradient's factor-2 chain (`∂proj/∂θ = Σ_j ∂proj/∂x_j
-    /// · S[j]`, gh#275 §1h) evaluates each at the trajectory state and dots it
-    /// with the forward sensitivity. Empty for linear projections (a trivial
-    /// selection the factor-2 chain handles directly) and gradient-free builds.
+    /// The ODE observation gradient evaluates each at the trajectory state and
+    /// sums its products with the forward sensitivity,
+    /// `∂projected/∂θ = Σ_j (∂proj/∂x_j)·∂x_j/∂θ`. Empty for the other
+    /// projections, whose gradient `ode_loglik_and_grad` reads directly.
     projection_state_grad: Vec<(usize, ResolvedExpr)>,
-    /// Resolved likelihood expression tree (pre-resolved at construction,
-    /// but evaluates with params at call time — no baked-in values).
+    /// Resolved likelihood expression tree, evaluated with the parameters of
+    /// each call.
     resolved: ResolvedLikelihood,
     /// Membership over the model's union observation axis: for each union
     /// index, `Some(local)` if this stream is scheduled there (`local` indexes
-    /// `observations`/`aux`), `None` if not scheduled (a sibling's cadence —
+    /// `observations`/`aux`), `None` if not scheduled (a sibling's cadence,
     /// no term). For a homogeneous model `at_union[i] == Some(i)`.
     at_union: Vec<Option<usize>>,
-    /// Where this stream's accumulator resets, per union index — its own
-    /// schedule, distinct from `at_union` (gh#833). Moved into the stream's
-    /// [`IntervalSlot`], which is what `reset_due_acc` reads; kept here so the
-    /// slot is built from the bound stream in one place.
+    /// Where this stream's accumulator resets, per union index: its own
+    /// schedule, distinct from `at_union`. Read only by
+    /// [`MultiStreamObsModel::new`], which copies it into each of the stream's
+    /// [`IntervalSlot`]s; `reset_due_acc` reads the slots.
     reset_at_union: Vec<bool>,
-    /// What this stream's observations are — instants or periods — carried
-    /// from the bound stream so [`MultiStreamObsModel::per_stream_coverage`]
-    /// can say what each scored value was accumulated over (gh#833).
+    /// What this stream's observations are, instants or periods, so
+    /// [`MultiStreamObsModel::per_stream_coverage`] can say what each scored
+    /// value was accumulated over.
     times: StreamTimes,
-    /// Per-observation cells indexed by THIS stream's own observation index
-    /// (NOT the union index — resolve via `at_union`). `None` is a hole: no
-    /// likelihood term (the incidence reset still fires at its grid index —
-    /// see `particle_filter.rs`).
+    /// Per-observation cells indexed by this stream's own observation index
+    /// (not the union index; resolve via `at_union`). `None` is a hole: no
+    /// likelihood term, and the incidence bin still resets on its schedule.
     observations: Vec<Option<ObsCell>>,
     /// Per-observation auxiliary data (binomial `n`, Poisson offset), indexed
     /// by this stream's own observation index; read by `Expr::ObsColumnRef`.
     aux: Vec<Vec<(String, f64)>>,
 }
 
-/// Multi-stream observation model.
+/// The observation model of a fit: every bound stream with its resolved
+/// likelihood, scored along the union axis `obs_times`.
 ///
-/// Stores resolved likelihoods and evaluates with params at call time.
-/// This is the fix for the obs-level parameter bug: PGAS and PMMH now
-/// correctly re-evaluate obs likelihood when sigma_se etc. change.
+/// The likelihoods are resolved at construction and evaluated with the
+/// parameters of each call, so an observation-level parameter (a dispersion,
+/// a reporting rate) is re-read at every evaluation.
 pub struct MultiStreamObsModel {
     streams: Vec<Stream>,
     obs_times: Vec<f64>,
     compiled: Arc<CompiledModel>,
     /// Zero real state, never written. Sound only because
-    /// [`StreamProjection::from_ir`] refuses a projection that reads a real
-    /// compartment (gh#681); `RealState` has no interior mutability.
+    /// [`StreamProjection::from_ir`] refuses a projection, and the likelihood
+    /// resolver a likelihood argument, that reads a real compartment;
+    /// `RealState` has no interior mutability.
     real_s: RealState,
-    /// One entry per `acc` bin, in dense order = the `ParticleState.acc`
-    /// layout (multi-cadence Phase 2a). A `FlowSum` stream owns one bin; a
-    /// `FlowRatio` stream owns two consecutive bins, numerator first, on the
-    /// same reset schedule (proposal 2026-09-09). `stream_idx` points back into
-    /// `streams`; `flow_indices` are the per-transition indices the bin sums.
-    /// Prevalence/`Instant` streams own no bin.
+    /// One entry per `acc` bin, in the order of the `ParticleState.acc`
+    /// layout. A `FlowSum` stream owns one bin; a `FlowRatio` stream owns two
+    /// consecutive bins, numerator first, on the same reset schedule.
+    /// `stream_idx` points back into `streams`; `flow_indices` are the
+    /// per-transition indices the bin sums. Prevalence/`Instant` streams own
+    /// no bin.
     interval_slots: Vec<IntervalSlot>,
     /// Per-stream → `acc` bin range (len == `streams.len()`): `Some(range)` for
     /// an Interval stream, `None` for a prevalence/`Instant` stream. The
@@ -1792,58 +1751,56 @@ pub struct MultiStreamObsModel {
     /// ([`BoundObs::assimilates_at`], recorded at construction).
     assimilation: Vec<bool>,
     /// Per union index, whether some stream holds a held-out value there
-    /// ([`BoundObs::holds_held_out_at`], recorded at construction; D79).
+    /// ([`BoundObs::holds_held_out_at`], recorded at construction).
     held_out: Vec<bool>,
 }
 
 /// Where a stream's bins live in the dense `acc` vector: `len` consecutive
-/// slots from `first` — one for a `FlowSum`, two for a `FlowRatio` (numerator
-/// at `first`, denominator at `first + 1`). Proposal 2026-09-09; Increment B's
-/// B2 (one bin per weighted term) inherits this layout.
+/// slots from `first`: one for a `FlowSum`, two for a `FlowRatio` (numerator
+/// at `first`, denominator at `first + 1`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 struct BinRange {
     first: usize,
     len: usize,
 }
 
-/// One `acc` bin (multi-cadence Phase 2a). `flow_indices` is the transition
-/// set the bin sums — a `FlowSum` stream's `idxs`, or one side of a
-/// `FlowRatio`; the fold sums `flow_accumulators` over them once per interval
-/// into `acc[k]`.
+/// One `acc` bin. `flow_indices` is the transition set the bin sums: a
+/// `FlowSum` stream's `idxs`, or one side of a `FlowRatio`; the fold sums
+/// `flow_accumulators` over them once per interval into `acc[k]`.
 struct IntervalSlot {
     stream_idx: usize,
     flow_indices: Vec<usize>,
-    /// Per union index, does this bin zero here? The reset schedule is the
-    /// bin's own, NOT the stream's score schedule: a declared period opens at
-    /// its start, which for the first period is a boundary where nothing is
-    /// scored at all. Reading `at_union` here instead is the defect gh#833's
-    /// leading-window fix removes — it let the first bin span
-    /// `[t_start, stop_0)` however far `start_0` sat inside it.
+    /// Per union index, whether this bin is zeroed there. The reset schedule
+    /// is the bin's own, not the stream's score schedule: a declared period
+    /// opens at its start, which for the first period is a boundary where
+    /// nothing is scored at all. Resetting at the score positions
+    /// (`at_union`) instead would let the first bin span `[t_start, stop_0)`
+    /// however far `start_0` sits inside it.
     reset_at_union: Vec<bool>,
 }
 
 /// Specification for building one observation stream.
 ///
-/// `observations` is the per-grid-time cell vector: `None` = hole (no term,
+/// `observations` is the per-observation cell vector: `None` = hole (no term,
 /// reset still fires), `Some(ObsCell::Scalar(v))` = observed value `v`,
 /// `Some(ObsCell::HeldOut(v))` = a held-out value, scored and never
-/// assimilated (D79). Dense
-/// call sites build it with [`dense_cells`] (all observed, no holes); only the
-/// CLI loader emits `None` from an `NA` token.
+/// assimilated. Dense call sites build it with [`dense_cells`] (all observed,
+/// no holes); the CLI loader emits `None` for an `NA` token.
 pub struct StreamSpec {
     pub projection: StreamProjection,
     pub ir_model: ir::observation::ObservationModel,
     pub observations: Vec<Option<ObsCell>>,
-    /// When this stream's observations happen — instants or periods. The single
-    /// source of truth for the stream's schedule: the boundary each observation
-    /// is scored at is [`StreamTimes::closes`], never a separately-stored time
-    /// that could disagree with a declared window.
+    /// When this stream's observations happen, instants or periods. The
+    /// boundary each observation is scored at is [`StreamTimes::closes`],
+    /// never a separately stored time that could disagree with a declared
+    /// window.
     pub times: StreamTimes,
     /// Per-observation auxiliary data (a binomial denominator `n = tested`, a
-    /// person-time offset), indexed by observation index — each a name→value
-    /// list the likelihood reads by name (§3, §6.1). The loader fills this;
-    /// dense call sites pass empties via [`StreamSpec::dense`].
-    /// INVARIANT (checked in `bind`): `aux.len() == observations.len()`.
+    /// person-time offset), indexed by observation index, each a name→value
+    /// list the likelihood reads by name. The loader fills this; dense call
+    /// sites pass empties via [`StreamSpec::dense`]. `bind` reads an empty
+    /// vector as all-empty rows and otherwise requires
+    /// `aux.len() == observations.len()`.
     pub aux: Vec<Vec<(String, f64)>>,
 }
 
@@ -1873,7 +1830,7 @@ impl StreamSpec {
 
     /// Build a spec whose stream states the period each row covers explicitly.
     /// The schedule is derived from the periods' stops, so a row's label and
-    /// the boundary it is scored at can no longer disagree.
+    /// the boundary it is scored at cannot disagree.
     pub fn dense_covering(
         projection: StreamProjection,
         ir_model: ir::observation::ObservationModel,
@@ -1914,13 +1871,12 @@ impl MultiStreamObsModel {
     /// Consume a validated [`BoundObs`] and resolve each stream's likelihood
     /// against `compiled`.
     ///
-    /// The construction-time invariants — non-empty stream list, non-empty and
-    /// strictly-increasing observation times, homogeneous schedules — have
-    /// MOVED to [`BoundObs::bind`], which is the only way to obtain a
-    /// `BoundObs`. This constructor therefore re-checks none of them; it only
-    /// resolves likelihood expressions (which still needs `compiled` and can
-    /// still fail with `SimError` when a stream references an unknown
-    /// parameter / compartment / table — IM3 in 2026-04-19 inference review).
+    /// The data invariants are established by [`BoundObs::bind`] and not
+    /// re-checked here. This constructor resolves each likelihood and
+    /// projection gradient against `compiled`, which fails with a `SimError`
+    /// when a stream references an unknown parameter, compartment or table, or
+    /// a likelihood argument reads a real compartment. It also lays out the
+    /// `acc` bins.
     pub fn new(
         bound: BoundObs,
         compiled: Arc<CompiledModel>,
@@ -1951,10 +1907,10 @@ impl MultiStreamObsModel {
             });
         }
 
-        // Precompute the `acc` layout (Phase 2a): one bin per `FlowSum`
-        // (incidence) stream and two per `FlowRatio` stream, in stream order =
-        // the dense `acc` index. `stream_bins[si]` is the range stream `si`
-        // owns; prevalence/`Instant` streams own none.
+        // The `acc` layout: one bin per `FlowSum` (incidence) stream and two
+        // per `FlowRatio` stream, in stream order, which is the dense `acc`
+        // index. `stream_bins[si]` is the range stream `si` owns;
+        // prevalence/`Instant` streams own none.
         let mut interval_slots: Vec<IntervalSlot> = Vec::new();
         let mut stream_bins: Vec<Option<BinRange>> = Vec::with_capacity(streams.len());
         for (si, s) in streams.iter().enumerate() {
@@ -1996,17 +1952,16 @@ impl MultiStreamObsModel {
         })
     }
 
-    /// The length of each particle's `acc` bin vector (Phase 2a): one bin per
-    /// `Interval` (incidence) stream and two per flow-ratio stream (proposal
-    /// 2026-09-09). The name predates ratio streams and counts bins, not
-    /// streams; every caller sizes an `acc` buffer with it and nothing else.
+    /// The length of each particle's `acc` bin vector: one bin per `FlowSum`
+    /// (incidence) stream and two per flow-ratio stream. Despite the name it
+    /// counts bins, not streams.
     pub fn n_interval_streams(&self) -> usize {
         self.interval_slots.len()
     }
 
     /// Number of declared observation streams — the length of every per-stream
     /// vector this type produces (`log_likelihood_per_stream_from_flows_and_counts`,
-    /// `per_stream_observed`, `stream_names`). Counts EVERY stream, incidence and
+    /// `per_stream_observed`, `stream_names`). Counts every stream, incidence and
     /// prevalence alike, unlike [`Self::n_interval_streams`].
     pub fn n_streams(&self) -> usize {
         self.streams.len()
@@ -2014,27 +1969,23 @@ impl MultiStreamObsModel {
 
     /// The declared stream names, in the same order as every per-stream vector
     /// (`log_likelihood_per_stream_from_flows_and_counts`, `per_stream_observed`).
-    /// The single source of truth for labelling a per-stream column, so a label
-    /// and the value under it cannot come from different orderings.
+    /// A per-stream column is labelled from this, so a label and the value
+    /// under it come from the same ordering.
     pub fn stream_names(&self) -> Vec<String> {
         self.streams.iter().map(|s| s.name.clone()).collect()
     }
 
-    /// The `acc` bins as `(name, flow_indices)`, in dense `acc` order. The
-    /// single source of truth for an `inc_<name>` output column: a
-    /// posterior-trajectory writer sums per-transition flows over
-    /// `flow_indices` (the same set scoring uses), so the emitted incidence is
-    /// the model's declared projection — never a finite-difference of
-    /// compartment counts, which is unsafe under event/balance interactions
-    /// (gh#48 / gh#264). A `FlowSum` stream is one entry under its own name; a
-    /// `FlowRatio` stream is two, `<stream>_numerator` then
-    /// `<stream>_denominator` — the two counts are what a reader wants to see,
-    /// and the ratio is one division away. Prevalence/`Instant` streams own no
-    /// incidence column and are absent here.
-    ///
-    /// Kept compatible with a future per-stream prequential (gh#269): the same
-    /// per-stream bin density underlies both an `inc_<stream>` column and a
-    /// per-stream score.
+    /// The `acc` bins as `(name, flow_indices)`, in dense `acc` order, from
+    /// which an `inc_<name>` output column is built: a posterior-trajectory
+    /// writer sums per-transition flows over `flow_indices` (the same set
+    /// scoring uses), so the emitted incidence is the model's declared
+    /// projection, never a finite difference of compartment counts, which is
+    /// wrong when events or `balance` move individuals. A `FlowSum` stream is
+    /// one entry under its own name; a `FlowRatio` stream is two,
+    /// `<stream>_numerator` then `<stream>_denominator`: the two counts are
+    /// what a reader wants to see, and the ratio is one division away.
+    /// Prevalence/`Instant` streams own no incidence column and are absent
+    /// here.
     pub fn incidence_streams(&self) -> Vec<(String, Vec<usize>)> {
         self.interval_slots.iter().enumerate()
             .map(|(k, slot)| {
@@ -2055,9 +2006,9 @@ impl MultiStreamObsModel {
 
     /// Fold this interval's per-transition `flow_accumulators` into the
     /// per-stream `acc`: for each Interval slot `k`,
-    /// `acc[k] += Σ_{i ∈ flow_indices(k)} flow_accumulators[i]`. Once per
-    /// observation interval, after substeps and BEFORE scoring. Never zeroes
-    /// `flow_accumulators`.
+    /// `acc[k] += Σ_{i ∈ flow_indices(k)} flow_accumulators[i]`. Called once
+    /// per observation interval, after the substeps and before scoring. Never
+    /// zeroes `flow_accumulators`.
     pub fn fold_into_acc(&self, flow_accumulators: &[u64], acc: &mut [u64]) {
         for (k, slot) in self.interval_slots.iter().enumerate() {
             let bin: u64 = slot.flow_indices.iter()
@@ -2078,12 +2029,12 @@ impl MultiStreamObsModel {
     /// consecutive values per transition (`src[i*width + c]`) and `acc` carries
     /// `width` per Interval slot (`acc[k*width + c]`).
     ///
-    /// The ODE gradient path folds the forward sensitivity `∂flow/∂θ` this way —
+    /// The ODE gradient path folds the forward sensitivity `∂flow/∂θ` this way:
     /// `d` gradient columns per transition, laid out transition-major, so no
     /// contiguous `&[f64]` view of one column exists and the scalar signature
-    /// cannot serve. `fold_into_acc_real` IS the `width == 1` case and delegates
-    /// here, so a sensitivity bin is folded by exactly the same slot map, in the
-    /// same order, as the value bin it differentiates — they cannot drift.
+    /// cannot serve. `fold_into_acc_real` is the `width == 1` case and delegates
+    /// here, so a sensitivity bin is folded by the same slot map, in the same
+    /// order, as the value bin it differentiates.
     pub fn fold_into_acc_real_blocks(&self, src: &[f64], acc: &mut [f64], width: usize) {
         for (k, slot) in self.interval_slots.iter().enumerate() {
             for c in 0..width {
@@ -2095,7 +2046,7 @@ impl MultiStreamObsModel {
         }
     }
 
-    /// Zero the `acc` bins whose RESET schedule fires at union index
+    /// Zero the `acc` bins whose reset schedule fires at union index
     /// `union_idx`. A bin not due here keeps accumulating toward its own next
     /// boundary. The schedule is the slot's own, not the stream's score
     /// positions — see [`IntervalSlot::reset_at_union`].
@@ -2125,8 +2076,8 @@ impl MultiStreamObsModel {
         }
     }
 
-    /// Project stream `si` for SCORING given the per-stream folded `acc` and the
-    /// integer `counts` (Phase 2a fork). A `FlowSum` stream reads its already-
+    /// Project stream `stream_idx` for scoring given the per-stream folded
+    /// `acc` and the integer `counts`. A `FlowSum` stream reads its already-
     /// summed bin directly (no `idxs` re-sum); a `FlowRatio` stream reads its
     /// two bins and takes their quotient; a prevalence/`Instant` stream
     /// projects from `counts` via `eval_stream_projection` (flows unused).
@@ -2159,9 +2110,8 @@ impl MultiStreamObsModel {
         }
     }
 
-    /// Real-acc sibling of [`project_stream_from_acc`]: the Interval bin
-    /// `acc[k]` is already `f64` (the ODE path), so it is read directly with no
-    /// `as f64` quantization.
+    /// Real-acc sibling of [`project_stream_from_acc`]: the Interval bins are
+    /// already `f64` (the ODE path) and are read directly.
     fn project_stream_from_acc_real(
         &self,
         stream_idx: usize,
@@ -2190,18 +2140,18 @@ impl MultiStreamObsModel {
     }
 
     /// The joint observed value at each union index: the sum, across all bound
-    /// streams scheduled-and-observed there, of the cell value — the `--trace`
+    /// streams scheduled and observed there, of the cell value: the `--trace`
     /// `observed` column, beside the summed prediction quantiles of the
     /// filter's prediction diagnostics. The prequential trace does not use it:
     /// it scores each stream against its own value
     /// ([`per_stream_observed`]). A stream not scheduled at this index
-    /// (`at_union == None`) or a hole (`observations[local] == None`)
-    /// contributes nothing; mirrors [`score_streams`]'s union/hole handling so
-    /// the recorded observation and the scored predictive share one convention.
-    /// At a step where some streams hold a hole the value is the sum over the
-    /// present streams only; at a step where none is present it is 0, which
-    /// the `--trace` writer prints as `NA` by asking [`per_stream_observed`]
-    /// (gh#636). The returned vector has length `self.obs_times.len()`.
+    /// (`at_union == None`), a hole or a held-out value contributes nothing,
+    /// as in [`score_streams`], so the recorded observation and the scored
+    /// predictive share one convention. At a step where some streams hold a
+    /// hole the value is the sum over the present streams only; at a step
+    /// where none is present it is 0, which the `--trace` writer prints as
+    /// `NA` by asking [`per_stream_observed`]. The returned vector has length
+    /// `self.obs_times.len()`.
     pub fn joint_observed(&self) -> Vec<f64> {
         (0..self.obs_times.len())
             .map(|union_idx| {
@@ -2210,7 +2160,7 @@ impl MultiStreamObsModel {
                     .map(|s| match s.at_union[union_idx] {
                         Some(local) => match s.observations[local] {
                             Some(ObsCell::Scalar(v)) => v,
-                            // D79: not an observation the filter scored.
+                            // Not an observation the filter scored.
                             Some(ObsCell::HeldOut(_)) | None => 0.0,
                         },
                         None => 0.0,
@@ -2220,18 +2170,17 @@ impl MultiStreamObsModel {
             .collect()
     }
 
-    /// Per-stream sibling of [`joint_observed`]: the observed value of EACH
-    /// stream at EACH union index, shape `[obs_idx][stream]` (length
-    /// `obs_times.len()` × `streams.len()`). gh#269: feeds the per-district
+    /// Per-stream sibling of [`joint_observed`]: the observed value of each
+    /// stream at each union index, shape `[obs_idx][stream]` (length
+    /// `obs_times.len()` × `streams.len()`). Feeds the per-stream
     /// prequential `y_obs` column.
     ///
-    /// A stream not scheduled at this union index (`at_union == None`) or a hole
-    /// (`observations[local] == None`) yields `f64::NAN` — the honest "no
-    /// observation here" marker, NOT a fictitious 0. `build_trace` skips a
-    /// stream whose `y_obs` is non-finite, so an absent stream contributes no
-    /// per-stream row at that step. (The JOINT path still uses
-    /// [`joint_observed`], whose absent/hole convention is the cross-stream sum
-    /// where absent ⇒ 0.)
+    /// A stream not scheduled at this union index (`at_union == None`), a hole
+    /// or a held-out value yields `f64::NAN`, the "no observation here"
+    /// marker, not 0. `build_trace` skips a stream whose `y_obs` is
+    /// non-finite, so an absent stream contributes no per-stream row at that
+    /// step. ([`joint_observed`] sums across streams and counts an absent one
+    /// as 0.)
     pub fn per_stream_observed(&self) -> Vec<Vec<f64>> {
         (0..self.obs_times.len())
             .map(|union_idx| {
@@ -2240,7 +2189,7 @@ impl MultiStreamObsModel {
                     .map(|s| match s.at_union[union_idx] {
                         Some(local) => match s.observations[local] {
                             Some(ObsCell::Scalar(v)) => v,
-                            // D79: not an observation the filter scored.
+                            // Not an observation the filter scored.
                             Some(ObsCell::HeldOut(_)) | None => f64::NAN,
                         },
                         None => f64::NAN,
@@ -2256,7 +2205,7 @@ impl MultiStreamObsModel {
     /// assimilated. `false` when the first observation's window opens at the
     /// run's start (its predictive is issued from the initial-state law with
     /// nothing else), and when nothing is observed at all. Feeds the
-    /// prequential trace's `StartsAtPrior` warning (gh#833).
+    /// prequential trace's `StartsAtPrior` warning.
     pub fn first_observation_opens_after_run_start(&self, run_start: f64) -> bool {
         let Some(idx) = self.first_observation_idx() else { return false };
         self.streams.iter().any(|s| match s.at_union[idx] {
@@ -2277,7 +2226,7 @@ impl MultiStreamObsModel {
     /// Sibling of [`per_stream_observed`] for what each value was accumulated
     /// over: `[obs_idx][stream]`, `None` where the stream is not scheduled at
     /// that union index ([`StreamTimes::coverage`]). Feeds the per-stream
-    /// prequential record that `compare`'s window gate reads (gh#833).
+    /// prequential record that `compare`'s window gate reads.
     pub fn per_stream_coverage(&self) -> Vec<Vec<Option<Coverage>>> {
         (0..self.obs_times.len())
             .map(|union_idx| {
@@ -2290,18 +2239,18 @@ impl MultiStreamObsModel {
     }
 
     /// Shared per-stream scoring loop. `project(stream_idx, t)` supplies the
-    /// projected value for each stream — the only thing that differs between the
+    /// projected value for each stream, the only thing that differs between the
     /// integer (PGAS/PF) and real (ODE) accumulator paths. Hole handling, union
     /// mapping, and likelihood evaluation are identical, so they live here once.
     ///
-    /// Returns the PER-STREAM log-likelihood contributions, length
+    /// Returns the per-stream log-likelihood contributions, length
     /// `self.streams.len()`. A stream not scheduled at this union index
-    /// (a sibling's cadence) or a hole (value missing) yields `0.0` — the
-    /// omitted-factor convention. The JOINT log-likelihood is `.iter().sum()`
-    /// of this vector (gh#269: per-stream prequential reads the breakdown, the
-    /// joint reads the sum; ONE seam, so `joint == Σ per_stream` structurally).
+    /// (a sibling's cadence) or a hole (value missing) yields `0.0`, the
+    /// omitted-factor convention. The joint log-likelihood is `.iter().sum()`
+    /// of this vector, so the joint is the sum of the per-stream terms by
+    /// construction.
     ///
-    /// `use_` says which cells are read (D79). Under
+    /// `use_` says which cells are read. Under
     /// [`LikelihoodUse::Assimilate`] a held-out value is omitted like a hole,
     /// so the joint the filter weights with never sees it. Under
     /// [`LikelihoodUse::ScoreHeldOut`] only held-out values are evaluated, and
@@ -2322,7 +2271,7 @@ impl MultiStreamObsModel {
         let t = self.obs_times[obs_idx];
         (0..self.streams.len()).map(|si| {
             let s = &self.streams[si];
-            // `obs_idx` indexes the UNION axis; `at_union` maps it to this
+            // `obs_idx` indexes the union axis; `at_union` maps it to this
             // stream's own local cell. Not scheduled here (a sibling's cadence)
             // ⇒ omit the term entirely.
             let local = match s.at_union[obs_idx] {
@@ -2330,12 +2279,12 @@ impl MultiStreamObsModel {
                 None => return absent,
             };
             // Hole: scheduled but value missing. Omit the likelihood factor
-            // (log-contribution 0) — marginalized, NOT scored as zero. The
-            // projection + accumulator reset are NOT gated on value presence:
-            // the filter loop resets per-obs-index regardless, so a hole still
-            // closes the fixed incidence bin on schedule (pomp `accumvars`).
-            // D79: a held-out value is a hole to the assimilation likelihood
-            // and the only thing the scoring likelihood reads.
+            // (log-contribution 0): marginalized, not scored as zero. The
+            // accumulator reset is not gated on value presence: the filter
+            // loop resets on each bin's schedule regardless, so a hole still
+            // closes the incidence bin on schedule (as pomp's `accumvars` do).
+            // A held-out value is a hole to the assimilation likelihood and
+            // the only thing the scoring likelihood reads.
             let observed = match (s.observations[local], use_) {
                 (Some(ObsCell::Scalar(v)), LikelihoodUse::Assimilate) => v,
                 (Some(ObsCell::HeldOut(v)), LikelihoodUse::ScoreHeldOut) => v,
@@ -2344,13 +2293,12 @@ impl MultiStreamObsModel {
                 | (None, _) => return absent,
             };
             let projected = project(si, t);
-            // GitHub #6 fix: the likelihood's p/mean/sd expressions can
-            // reference compartment state (e.g. `p = projected / N`
-            // with `N = S + I + R`). Evaluate against actual counts,
-            // not a zero scratch — the zero scratch silently turned
-            // PopSum-valued denominators into 0 → NaN, which the
-            // binomial sampler clamped to low values, producing
-            // surveys wildly inconsistent with true prevalence.
+            // The likelihood's p/mean/sd expressions can reference
+            // compartment state (e.g. `p = projected / N` with
+            // `N = S + I + R`), so they are evaluated against the actual
+            // counts. Against a zero state such a denominator is 0, the
+            // argument NaN, and the binomial sampler clamps the NaN to low
+            // values, producing surveys inconsistent with the true prevalence.
             with_scratch_int_from_counts(counts, |int_s| {
                 eval_likelihood_resolved(
                     &s.resolved, t, projected, observed, &s.aux[local],
@@ -2364,9 +2312,9 @@ impl MultiStreamObsModel {
     /// carries `counts` and the per-stream `acc` as flat Vec<i64>/Vec<u64> and
     /// has no `ParticleState`.
     ///
-    /// `acc` is the per-Interval-stream folded bin vector (Phase 2a), length
-    /// `n_interval_streams()`, indexed by `stream_bins`. An Interval stream
-    /// reads `acc[k]` directly; a prevalence stream projects from `counts`.
+    /// `acc` is the folded bin vector, length `n_interval_streams()`, indexed
+    /// by `stream_bins`. An Interval stream reads its bins directly; a
+    /// prevalence stream projects from `counts`.
     pub fn log_likelihood_from_flows_and_counts(
         &self,
         acc: &[u64],
@@ -2380,9 +2328,9 @@ impl MultiStreamObsModel {
     }
 
     /// Per-stream sibling of [`log_likelihood_from_flows_and_counts`]: the
-    /// vector of per-stream log-likelihood contributions whose sum IS the joint
-    /// (gh#269). A stream not scheduled here or a hole contributes `0.0`. Used
-    /// by the prequential recorder to expose per-district scores; uses no RNG.
+    /// vector of per-stream log-likelihood contributions whose sum is the
+    /// joint. A stream not scheduled here or a hole contributes `0.0`. Used by
+    /// the prequential recorder to expose per-stream scores; uses no RNG.
     pub fn log_likelihood_per_stream_from_flows_and_counts(
         &self,
         acc: &[u64],
@@ -2395,11 +2343,11 @@ impl MultiStreamObsModel {
         })
     }
 
-    /// The scoring likelihood (D79): per stream, the log-likelihood of the
+    /// The scoring likelihood: per stream, the log-likelihood of the
     /// held-out value at union index `obs_idx` under this particle's state,
     /// through the same `score_streams` seam the filter's likelihood uses, so a
     /// held-out value is evaluated by exactly the code that would have scored
-    /// it had it been assimilated (D56). NaN for a stream holding no held-out
+    /// it had it been assimilated. NaN for a stream holding no held-out
     /// value here. Uses no RNG and changes no state.
     pub fn held_out_log_likelihood_per_stream_from_flows_and_counts(
         &self,
@@ -2430,9 +2378,8 @@ impl MultiStreamObsModel {
 
     /// Per-stream sibling of [`log_likelihood_from_flows_and_counts_real`]:
     /// the vector whose sum is that joint, through the same `score_streams`
-    /// seam (gh#269). The ODE prequential (gh#312) reads it, so each stream of
-    /// a deterministic trajectory is scored exactly as the ODE likelihood
-    /// scored it.
+    /// seam. The ODE prequential reads it, so each stream of a deterministic
+    /// trajectory is scored exactly as the ODE likelihood scored it.
     pub fn log_likelihood_per_stream_from_flows_and_counts_real(
         &self,
         acc: &[f64],
@@ -2447,7 +2394,7 @@ impl MultiStreamObsModel {
 
     /// One draw per stream from the observation model at union index
     /// `obs_idx`, given the real-valued Interval bins of a deterministic ODE
-    /// trajectory (gh#312). The real-acc sibling of the particle path's
+    /// trajectory. The real-acc sibling of the particle path's
     /// [`ObservationModel::sample`]; both route through `sample_streams`.
     pub fn sample_from_flows_and_counts_real(
         &self,
@@ -2483,9 +2430,8 @@ impl MultiStreamObsModel {
                 None => return f64::NAN,
             };
             let projected = project(si, t);
-            // GitHub #6: evaluate likelihood args against actual state,
-            // not zero scratch. Otherwise state-dependent denominators
-            // in p/mean/sd expressions blow up.
+            // Likelihood arguments are evaluated against the actual state,
+            // as in `score_streams`.
             with_scratch_int_from_counts(counts, |int_s| {
                 sample_obs_resolved(
                     &s.resolved, t, projected, &s.aux[local], params,
@@ -2495,9 +2441,9 @@ impl MultiStreamObsModel {
         }).collect()
     }
 
-    /// Deprecated-shape helper kept for tests that exercise the flow-only
-    /// branch. Equivalent to passing a zeroed counts slice; snapshot streams
-    /// would project 0. `acc` is the per-Interval-stream bin vector (Phase 2a).
+    /// Score with every compartment count zero, for tests that exercise
+    /// incidence streams alone; a prevalence stream reads an empty state.
+    /// `acc` is the folded bin vector.
     #[doc(hidden)]
     pub fn log_likelihood_from_flows(
         &self, acc: &[u64], obs_idx: usize, params: &[f64],
@@ -2509,10 +2455,10 @@ impl MultiStreamObsModel {
     // ── The failure-path diagnostic (what the model managed here) ──────────
 
     /// Whether stream `stream_idx` had an observation at union index
-    /// `obs_idx`, and if so whether it carried a value.
+    /// `obs_idx`, and if so whether it carried an observed or a held-out value.
     ///
-    /// The three states all contribute `0.0` to the joint log-likelihood, so
-    /// only this accessor can tell them apart from outside.
+    /// Every state but `Scored` contributes `0.0` to the joint
+    /// log-likelihood, so only this accessor can tell them apart from outside.
     pub fn cell_state(&self, stream_idx: usize, obs_idx: usize) -> ObsCellState {
         let s = &self.streams[stream_idx];
         match s.at_union[obs_idx] {
@@ -2565,7 +2511,7 @@ impl MultiStreamObsModel {
     /// rebuilt the list from the rows' labels agrees with the model only when
     /// every period closes at its label (`closing_at`); under `day(time)` it is
     /// one boundary short and never scores the last row, and under a form with
-    /// an offset it scores every row at the wrong boundary (gh#833). Exact
+    /// an offset it scores every row at the wrong boundary. Exact
     /// comparison: the axis a caller should hand over is [`Self::obs_times`],
     /// and anything else is a different list, not a rounding of this one.
     pub fn check_axis(&self, axis: &[f64]) -> Result<(), String> {
@@ -2589,8 +2535,8 @@ impl MultiStreamObsModel {
 
     /// The same instant as a calendar label, when the model declares an
     /// `origin`. Uses the one-to-one renderer, so two observations less than a
-    /// day apart do not collapse onto the same label — the identifier has to
-    /// name ONE measurement to be worth more than the index it replaces.
+    /// day apart do not collapse onto the same label: the label has to name
+    /// one measurement to be worth more than the index.
     pub fn obs_date(&self, obs_idx: usize) -> Option<String> {
         let origin = self.compiled.model.origin.as_deref()?;
         ir::caltime::internal_to_date_hires(
@@ -2602,11 +2548,11 @@ impl MultiStreamObsModel {
     }
 
     /// What the ensemble managed at union index `obs_idx`, one record per
-    /// declared stream. **Failure path only** — it re-scores and re-projects,
-    /// and is called when a chain is being abandoned.
+    /// declared stream. For the failure path only: it re-scores and
+    /// re-projects, and is called when a chain is being abandoned.
     ///
-    /// `live` carries one `(acc, counts)` pair per LIVE particle, in any order.
-    /// Dead particles must NOT be passed: a particle killed earlier by the
+    /// `live` carries one `(acc, counts)` pair per live particle, in any order.
+    /// Dead particles must not be passed: a particle killed earlier by the
     /// process model carries `−∞` without the observation model having been
     /// consulted, so folding it into these counts would report a process-model
     /// failure as a unanimous observation refusal. Their number is passed
@@ -2634,9 +2580,8 @@ impl MultiStreamObsModel {
         let mut causes: Vec<Vec<(NegInfCause, usize)>> = vec![Vec::new(); n_streams];
 
         for &(acc, counts) in live {
-            // ONE call to the scoring seam per particle, so the per-stream
-            // terms explained below are the terms the filter actually weighted
-            // with — `score_streams` stays the single authority.
+            // One call to `score_streams` per particle, so the per-stream
+            // terms explained below are the terms the filter weighted with.
             let scores = self.score_streams(obs_idx, counts, params, LikelihoodUse::Assimilate, |si, ti| {
                 self.project_stream_from_acc(si, acc, counts, params, ti)
             });
@@ -2704,9 +2649,9 @@ impl MultiStreamObsModel {
     }
 
     /// Gradient of `log_likelihood_from_flows_and_counts` w.r.t. estimated
-    /// parameters. Used by `pgas_grad::complete_data_loglik_grad` to wire
-    /// the obs-density gradient term (gh#76). Returns a fresh `Vec<f64>` of
-    /// length `estimated_to_model.len()`; sums across all streams.
+    /// parameters: the observation term of PGAS's complete-data gradient
+    /// (`pgas_grad.rs`). Returns a fresh `Vec<f64>` of length
+    /// `estimated_to_model.len()`, summed across all streams.
     ///
     /// Mirrors `log_likelihood_from_flows_and_counts` exactly in stream
     /// iteration order and projection evaluation; only the inner per-stream
@@ -2732,7 +2677,7 @@ impl MultiStreamObsModel {
             };
             // Hole: no term, so no gradient contribution (∂/∂θ of an omitted
             // factor is 0). A held-out value is no term of the fitting
-            // likelihood either (D79).
+            // likelihood either.
             let observed = match s.observations[local] {
                 Some(ObsCell::Scalar(v)) => v,
                 Some(ObsCell::HeldOut(_)) | None => continue,
@@ -2749,34 +2694,36 @@ impl MultiStreamObsModel {
         grad
     }
 
-    /// The deterministic ODE likelihood AND its `∇_θ`, scored from the
-    /// forward-sensitivity records (gh#275 det_grad, the obs half). For each obs
-    /// time and each stream:
+    /// The deterministic ODE likelihood and its `∇_θ`, scored from the
+    /// forward-sensitivity records (the observation half of `ode_grad::det_grad`).
+    /// For each obs time and each stream:
     ///
-    /// - `value += log p(y | projected)`, with `projected` computed **continuously**
-    ///   from the record (§1d — the incidence `inc` or the prevalence `counts`, both
+    /// - `value += log p(y | projected)`, with `projected` computed continuously
+    ///   from the record (the incidence `inc` or the prevalence `counts`, both
     ///   unrounded), so the value is smooth in θ;
-    /// - `grad += factor1 + factor2`, where **factor 1** is the θ-direct term
-    ///   ([`eval_likelihood_resolved_grad`], `projected` held fixed — the same seam
-    ///   PGAS uses) and **factor 2** is the trajectory chain
-    ///   `(∂logp/∂projected)·(∂projected/∂θ)`: the per-stream sensitivity bin
-    ///   `acc_sens[slot]` for an `Interval` (incidence / `FlowSum`) stream — the
-    ///   quotient rule over two such bins for a `FlowRatio` —,
-    ///   `Σ_selected state_sens` off the record for an `Instant` (prevalence /
-    ///   `IntCompSum`) stream. The `Sensitivity`-kind split is enforced by the
-    ///   projection variant.
+    /// - `grad += factor1 + factor2`, where factor 1 is the θ-direct term
+    ///   ([`eval_likelihood_resolved_grad`], `projected` held fixed, the same seam
+    ///   PGAS uses) and factor 2 is the trajectory chain
+    ///   `(∂logp/∂projected)·(∂projected/∂θ)` ([`dlogp_dprojected`] times the
+    ///   projection's sensitivity). The sensitivity is the per-stream bin
+    ///   `acc_sens[slot]` for a `FlowSum` stream, the quotient rule over two such
+    ///   bins for a `FlowRatio`, `Σ_selected state_sens` off the record for an
+    ///   `IntCompSum` stream, and `Σ_j (∂proj/∂x_j)·state_sens[j]` for an `Expr`
+    ///   stream.
     ///
     /// An `Interval` stream is scored against its per-stream bin, not the record's
-    /// `inc` — the record closes on the UNION observation axis, so under
-    /// heterogeneous cadences a stream's own reporting window spans several records
-    /// (gh#680). The bins are folded before scoring and reset only for the streams
-    /// scheduled at that union index, the same two-level structure
+    /// `inc`: the record closes on the union observation axis, so under
+    /// heterogeneous cadences a stream's own reporting window spans several records.
+    /// The bins are folded before scoring and reset on each bin's own schedule
+    /// after it, the same two-level structure
     /// [`compute_ode_loglik`](crate::inference::compute_ode_loglik) uses, and the
-    /// value and sensitivity bins go through the same slot map so they cannot drift.
+    /// value and sensitivity bins go through the same slot map.
     ///
-    /// Refuses (gh#275 §1h) a `DerivedExpr` prevalence projection and a
-    /// `projected`-transforming likelihood argument ([`dlogp_dprojected`]) — v1
-    /// supports linear selections and `arg = projected`.
+    /// The cases that cannot be differentiated soundly (a nonsmooth `DerivedExpr`
+    /// projection among them) are refused before this is called, by
+    /// `gradient_capability::preflight_gradient_ode` in `det_grad`. This function
+    /// fails only when the number of records differs from the number of
+    /// observation times.
     ///
     /// `records[i]` corresponds to `obs_times[i]` (the recorder emits one per obs
     /// time, in order). `estimated_to_model` maps each of the `d` gradient columns
@@ -2798,22 +2745,22 @@ impl MultiStreamObsModel {
         }
         let mut total_ll = 0.0;
         let mut grad = vec![0.0; d];
-        // Per-Interval-stream incidence bins, EXACTLY as the value path
+        // Per-stream incidence bins, kept as the value path
         // (`compute_ode_loglik`) keeps them: the recorder hands us `rec.inc` /
-        // `rec.inc_sens`, the blanket per-transition tally over the interval since
-        // the previous UNION observation time (the recorder's analogue of the value
+        // `rec.inc_sens`, the per-transition tally over the interval since the
+        // previous union observation time (the recorder's analogue of the value
         // path's `cum_flows`); the per-stream bin below is what a stream is actually
-        // scored against, and it is zeroed only for the streams scheduled at that
-        // union index. Without it a 14-day stream loses its first week to a sibling's
-        // 7-day observation and is scored against half its window (gh#680).
-        // `acc_sens` is the same bins, `d` gradient columns wide, folded and reset by
-        // the block-strided siblings so the sensitivity cannot bin differently from
-        // the value it differentiates.
+        // scored against, and it is zeroed only on that bin's own reset schedule.
+        // Scored against `rec.inc` instead, a 14-day stream would lose its first
+        // week to a sibling's 7-day observation and be scored against half its
+        // window. `acc_sens` is the same bins, `d` gradient columns wide, folded and
+        // reset by the block-strided siblings so the sensitivity cannot bin
+        // differently from the value it differentiates.
         let mut acc: Vec<f64> = vec![0.0; self.n_interval_streams()];
         let mut acc_sens: Vec<f64> = vec![0.0; self.n_interval_streams() * d];
         for (obs_idx, rec) in records.iter().enumerate() {
             let t = self.obs_times[obs_idx];
-            // FOLD, before scoring — mirrors `compute_ode_loglik`'s fold seam.
+            // Fold before scoring, as `compute_ode_loglik` does.
             self.fold_into_acc_real(&rec.inc, &mut acc);
             self.fold_into_acc_real_blocks(&rec.inc_sens, &mut acc_sens, d);
             // The recorder emits one record per obs time, in order; a mismatch means
@@ -2825,8 +2772,8 @@ impl MultiStreamObsModel {
                 rec.t
             );
             // Rounded int-state scratch for any likelihood arg that reads a `Pop`
-            // directly (rare); the prevalence PROJECTION below uses the continuous
-            // `rec.counts`, so §1d smoothness is preserved where it matters. The
+            // directly (rare); the prevalence projection below uses the continuous
+            // `rec.counts`, so the value stays smooth in θ where it matters. The
             // real-compartment state is the trajectory's value at this obs time.
             let counts_i64: Vec<i64> =
                 rec.counts.iter().map(|&c| c.round().max(0.0) as i64).collect();
@@ -2837,7 +2784,7 @@ impl MultiStreamObsModel {
                     Some(l) => l,
                     None => continue,
                 };
-                // A held-out value is no term of the fitting likelihood (D79).
+                // A held-out value is no term of the fitting likelihood.
                 let observed = match s.observations[local] {
                     Some(ObsCell::Scalar(v)) => v,
                     Some(ObsCell::HeldOut(_)) | None => continue,
@@ -2845,10 +2792,10 @@ impl MultiStreamObsModel {
                 // Continuous `projected` and `∂projected/∂θ`, read off the record.
                 let (projected, dproj): (f64, Vec<f64>) = match &s.projection {
                     StreamProjection::FlowSum(_) => {
-                        // Read the per-stream bin, NOT `rec.inc` — the record is the
-                        // blanket union-interval tally, and only `acc` carries this
-                        // stream's own reporting window (gh#680). Every `FlowSum`
-                        // stream owns a bin by construction (`stream_bins`).
+                        // Read the per-stream bin, not `rec.inc`: the record is the
+                        // union-interval tally, and only `acc` carries this
+                        // stream's own reporting window. Every `FlowSum` stream
+                        // owns a bin by construction (`stream_bins`).
                         let slot = self.stream_bins[si]
                             .expect("a FlowSum stream must own an Interval acc slot")
                             .first;
@@ -2862,8 +2809,7 @@ impl MultiStreamObsModel {
                         // by the same slot map as the values. The quotient rule:
                         // ∂(a/b)/∂θ_k = (b·∂a_k − a·∂b_k) / b². With b = 0 the
                         // value is NaN and the contribution is 0, the convention
-                        // every kernel in `obs_loglik.rs` follows at its −∞ floor
-                        // (proposal 2026-09-09).
+                        // every kernel in `obs_loglik.rs` follows at its −∞ floor.
                         let b = self.stream_bins[si]
                             .expect("a FlowRatio stream must own two Interval acc slots");
                         let (na, nb) = (b.first, b.first + 1);
@@ -2893,17 +2839,16 @@ impl MultiStreamObsModel {
                         // Continuous eval at the trajectory state (`rec.counts`,
                         // unrounded), so the projected value is smooth in θ. Its
                         // ∂/∂compartment chains through the forward sensitivity S:
-                        // ∂projected/∂θ_k = Σ_j (∂proj/∂x_j) · state_sens[j,k]
-                        // (gh#275 §1h). The int-state is a placeholder — the
-                        // continuous state rides `int_float_override`.
+                        // ∂projected/∂θ_k = Σ_j (∂proj/∂x_j) · state_sens[j,k].
+                        // The int-state is a placeholder; the continuous state
+                        // rides `int_float_override`.
                         //
-                        // Co-located silent-zero guard: an empty resolved gradient
-                        // here would make the entire factor-2 zero. The capability
-                        // gate refuses a DerivedExpr with no ∂proj/∂compartment
-                        // (and `det_grad` is `ode_loglik_and_grad`'s only caller and
-                        // runs the gate first), so this cannot fire — but assert it
-                        // next to the risk so a future caller/reorder can't silently
-                        // reintroduce a zero gradient.
+                        // An empty resolved gradient here would make the whole
+                        // factor 2 silently zero. The capability gate refuses a
+                        // DerivedExpr with no ∂proj/∂compartment, and `det_grad`,
+                        // the only caller of `ode_loglik_and_grad`, runs the gate
+                        // first; the assertion keeps a new caller that skips the
+                        // gate from producing a zero gradient unnoticed.
                         debug_assert!(
                             !s.projection_state_grad.is_empty(),
                             "DerivedExpr stream '{}' reached ODE scoring with an empty projection \
@@ -2928,7 +2873,7 @@ impl MultiStreamObsModel {
                         (p, dp)
                     }
                 };
-                // value + factor 1 inside the scratch; factor 2 (which can refuse)
+                // Value and factor 1 inside the scratch; `dlogp_dprojected`
                 // returns ∂logp/∂projected for chaining by ∂projected/∂θ.
                 let dl_dproj = with_scratch_int_from_counts(&counts_i64, |int_s| {
                     total_ll += eval_likelihood_resolved(
@@ -2949,9 +2894,9 @@ impl MultiStreamObsModel {
                     grad[k] += dl_dproj * dproj[k];
                 }
             }
-            // RESET, after scoring — only the streams scheduled at THIS union index
-            // close their bin; a stream on a longer cadence keeps accumulating
-            // toward its own next observation. Mirrors the value path's
+            // Reset after scoring: only the bins whose reset schedule fires at
+            // this union index are zeroed; a stream on a longer cadence keeps
+            // accumulating toward its own next observation. The value path's
             // `reset_due_acc_real`, extended to the sensitivity block.
             self.reset_due_acc_real(obs_idx, &mut acc);
             self.reset_due_acc_real_blocks(obs_idx, &mut acc_sens, d);
@@ -2964,17 +2909,12 @@ impl ObservationModel<ParticleState> for MultiStreamObsModel {
     fn log_likelihood(
         &self, state: &ParticleState, obs_idx: usize, params: &[f64],
     ) -> f64 {
-        // gh#139: this trait path (PF / IF2 / PMMH-via-PF) and the flat
-        // path (PGAS, via `log_likelihood_from_flows_and_counts`) were
-        // two byte-identical summation loops. A change to one but not
-        // the other is the GH#6 / incident-2026-04-22 class of bug
-        // (state-dependent likelihoods scored against a zero scratch →
-        // log-ll off by ~100×), which has bitten this file twice. Since
-        // `ParticleState` carries the per-stream folded `acc` (Phase 2a); the
-        // trait method is just the flat method with the fields unpacked — so
-        // delegate, and keep the per-stream scoring (including the GH#6
-        // actual-state handling) in ONE seam. `acc` is the per-Interval-stream
-        // bin (the filter folds `flow_accumulators` into it before scoring).
+        // The trait path (PF / IF2 / PMMH via PF) delegates to the flat path
+        // PGAS uses, so both score through `score_streams`, including its
+        // evaluation of state-dependent likelihood arguments against the
+        // actual counts. A second summation loop here could be changed
+        // without the other. `acc` is the folded bin vector (the filter folds
+        // `flow_accumulators` into it before scoring).
         self.log_likelihood_from_flows_and_counts(
             &state.acc, &state.counts, obs_idx, params,
         )
@@ -2983,9 +2923,9 @@ impl ObservationModel<ParticleState> for MultiStreamObsModel {
     fn log_likelihood_per_stream(
         &self, state: &ParticleState, obs_idx: usize, params: &[f64],
     ) -> Vec<f64> {
-        // gh#269: per-stream breakdown of `log_likelihood`. Routes through the
-        // SAME `score_streams` seam, so `.iter().sum()` of this is byte-equal
-        // to `log_likelihood` (no parallel summation loop to drift).
+        // Per-stream breakdown of `log_likelihood`, through the same
+        // `score_streams` seam, so `.iter().sum()` of this is byte-equal to
+        // `log_likelihood`.
         self.log_likelihood_per_stream_from_flows_and_counts(
             &state.acc, &state.counts, obs_idx, params,
         )
@@ -3024,7 +2964,7 @@ impl ObservationModel<ParticleState> for MultiStreamObsModel {
     /// The first union index carrying an observation. Not necessarily 0: a
     /// declared period opening after the run's start, or a conditioning hole,
     /// puts a reset-only boundary first, and a stream's own leading rows may
-    /// be holes (gh#833).
+    /// be holes.
     fn first_observation_idx(&self) -> Option<usize> {
         (0..self.obs_times.len()).find(|&union_idx| self.assimilates_at(union_idx))
     }
@@ -3064,7 +3004,7 @@ impl ObservationModel<ParticleState> for MultiStreamObsModel {
             let projected = self.project_stream_from_acc(
                 si, &state.acc, &state.counts, params, t,
             );
-            // GitHub #6: actual state, not zero scratch.
+            // Likelihood arguments read the actual state, as in `score_streams`.
             with_scratch_int_from_counts(&state.counts, |int_s| {
                 eval_obs_mean_resolved(
                     &s.resolved, t, projected, &s.aux[local], params,
@@ -3074,10 +3014,9 @@ impl ObservationModel<ParticleState> for MultiStreamObsModel {
         }).collect()
     }
 
-    // Multi-cadence per-stream incidence bins (Phase 2a). The trait-object
-    // filters (PF / IF2) reach these through the trait; PGAS
-    // calls the inherent methods directly on the concrete type. Both resolve to
-    // the same implementations above.
+    // Per-stream incidence bins. The trait-object filters (PF / IF2) reach
+    // these through the trait; PGAS calls the inherent methods directly on
+    // the concrete type. Both resolve to the same implementations above.
     fn n_interval_streams(&self) -> usize {
         MultiStreamObsModel::n_interval_streams(self)
     }
@@ -3105,12 +3044,11 @@ impl ObservationModel<ParticleState> for NullObsModel {
 
 #[cfg(test)]
 mod bind_tests {
-    //! Construction-time invariants for observation streams, factored out of
-    //! `MultiStreamObsModel::new` into `BoundObs::bind`. Each fatal check
-    //! returns `Err(report)` with `report.is_fatal()` and an actionable,
-    //! located message; the happy path returns `Ok((bound, report))` with a
-    //! non-fatal verdict. gh#188 (strictly increasing) and the empty/
-    //! heterogeneous checks all live here now.
+    //! Construction-time invariants for observation streams, checked by
+    //! `BoundObs::bind`. Each fatal check returns `Err(report)` with
+    //! `report.is_fatal()` and an actionable, located message; the happy path
+    //! returns `Ok((bound, report))` with a non-fatal verdict, including for
+    //! streams on different schedules.
     use super::{BoundObs, dense_cells, Period, Severity, StreamProjection, StreamSpec};
     use ir::observation::{
         Likelihood, ObservationModel as IrObservationModel, ObservationSchedule,
@@ -3208,7 +3146,7 @@ mod bind_tests {
 
     #[test]
     fn non_increasing_obs_times_is_fatal() {
-        // gh#188: [3.0, 3.0] previously passed and silently dropped one
+        // gh#188: [3.0, 3.0] passed unchecked and silently dropped one
         // likelihood (build_obs_at_substep last-wins; exact grid drops the suffix).
         let dup = expect_fatal(
             BoundObs::bind(0.0, vec![instant_spec(
@@ -3266,11 +3204,10 @@ mod bind_tests {
 
     #[test]
     fn bind_merges_heterogeneous_schedules() {
-        // Multi-cadence Phase 1: two streams on DIFFERENT schedules bind to the
-        // sorted-unique UNION axis (no longer a hard error). AFP-like {1,3,8} +
-        // ES-like {5} → union {1,3,5,8}. Each stream's `at_union` records, per
-        // union-index, its own local cell index (or None where it is not
-        // scheduled — a sibling's time).
+        // Two streams on different schedules bind to the sorted-unique union
+        // axis. AFP-like {1,3,8} + ES-like {5} → union {1,3,5,8}. Each
+        // stream's `at_union` records, per union index, its own local cell
+        // index (or None where it is not scheduled: a sibling's time).
         let (bound, report) = BoundObs::bind(0.0, vec![
             spec("afp", vec![1.0, 3.0, 8.0], vec![10.0, 11.0, 12.0]),
             spec("es", vec![5.0], vec![20.0]),
@@ -3280,8 +3217,8 @@ mod bind_tests {
         // The union axis is the sorted-unique merge of both schedules.
         assert_eq!(bound.times(), &[1.0, 3.0, 5.0, 8.0]);
 
-        // afp is scheduled at union-indices 0,1,3 (times 1,3,8 → local 0,1,2),
-        // NOT at union-index 2 (time 5, an ES-only time).
+        // afp is scheduled at union indices 0,1,3 (times 1,3,8 → local 0,1,2),
+        // not at union index 2 (time 5, an ES-only time).
         assert_eq!(
             bound.at_union_for_test(0),
             &[Some(0), Some(1), None, Some(2)],
@@ -3294,8 +3231,7 @@ mod bind_tests {
             "es membership over the union",
         );
 
-        // A third stream on yet another cadence also binds (prevalence-family
-        // projection — irrelevant to the merge, which is purely on times).
+        // A third stream on yet another cadence also binds.
         let (bound3, _) = BoundObs::bind(0.0, vec![
             spec("afp", vec![1.0, 3.0, 8.0], vec![10.0, 11.0, 12.0]),
             spec("es", vec![5.0], vec![20.0]),
@@ -3314,7 +3250,7 @@ mod bind_tests {
             spec("b", vec![1.0, 2.0, 3.0], vec![20.0, 21.0, 22.0]),
         ]).expect("a homogeneous, strictly-increasing multi-stream input must bind");
 
-        // Negative control: the verdict is NOT fatal on valid input.
+        // Negative control: the verdict is not fatal on valid input.
         assert!(!report.is_fatal(), "valid input must not produce a fatal report");
         assert_ne!(report.verdict(), Severity::Error);
         assert!(report.findings().is_empty(), "valid dense input has no findings");
@@ -3408,7 +3344,7 @@ mod period_and_covers_tests {
 
     /// Periods whose boundaries were computed two ways — a stop as `label +
     /// span`, the next start as the next label — off a whole-unit axis: the
-    /// union must hold ONE boundary where they agree to within
+    /// union must hold one boundary where they agree to within
     /// [`BOUNDARY_EPS`], not two a few ulps apart that the filter would step
     /// between.
     #[test]
@@ -3427,7 +3363,7 @@ mod period_and_covers_tests {
     }
 
 
-    /// A first period opening AT the run's start puts no boundary on the axis:
+    /// A first period opening at the run's start puts no boundary on the axis:
     /// the accumulator is empty there by construction, and a reset would only
     /// cost a zero-length step and a resampling draw, taking every Monte Carlo
     /// estimate off its path. The same period opening after the start keeps
@@ -3535,10 +3471,10 @@ mod period_and_covers_tests {
     #[test]
     fn a_declared_gap_binds_and_the_uncovered_span_belongs_to_no_bin() {
         // Periods [2,3) and [5,6): the flow over (3,5) is covered by neither
-        // row and must be DISCARDED, not folded into a neighbour. With
+        // row and must be discarded, not folded into a neighbour. With
         // start-anchored resets that needs no new mechanism: the bin scores
         // at 3, keeps accumulating (3,5) with nothing reading it, and is
-        // zeroed at 5 when the second period OPENS — so the span vanishes.
+        // zeroed at 5 when the second period opens — so the span vanishes.
         // Both starts and both stops are boundaries the integrator stops at.
         let s = spec_covering(
             "cases",
@@ -3579,14 +3515,14 @@ mod period_and_covers_tests {
 
     #[test]
     fn a_declared_window_moves_the_scoring_boundary() {
-        // THE correction gh#833 exists to make. A file labels its rows 1, 2, 3
+        // The correction gh#833 exists to make. A file labels its rows 1, 2, 3
         // and `covers = day(time)` says row D covers [D, D+1). So the rows are
-        // scored in the buckets closing at 2, 3, 4 — one bucket LATER than the
+        // scored in the buckets closing at 2, 3, 4 — one bucket later than the
         // closing reading (`spec`: each row closes at its label), which closes
         // them at 1, 2, 3 and therefore reads the file a day early.
         //
-        // This is asserted, not assumed: if the schedule were still taken from
-        // the row labels, both axes below would read [1, 2, 3].
+        // This is asserted, not assumed: if the schedule were taken from the
+        // row labels, both axes below would read [1, 2, 3].
         let undeclared = spec("cases", vec![1.0, 2.0, 3.0], vec![10.0, 11.0, 12.0]);
         let declared = spec_covering(
             "cases",
@@ -3603,7 +3539,7 @@ mod period_and_covers_tests {
         assert!(!report_d.is_fatal(), "a contiguous declaration is valid: {:?}", report_d.findings());
 
         assert_eq!(bound_u.times(), &[1.0, 2.0, 3.0], "the closing reading closes at the row labels");
-        // The declared axis carries the first period's START (1) as a boundary
+        // The declared axis carries the first period's start (1) as a boundary
         // where nothing scores and the bin opens, then closes one bucket later
         // than the labels.
         assert_eq!(bound_d.times(), &[1.0, 2.0, 3.0, 4.0],
@@ -3618,8 +3554,8 @@ mod period_and_covers_tests {
 
     #[test]
     fn a_multi_day_window_scores_at_its_stop_and_keeps_its_width() {
-        // The count that could not be stated at all before: a weekly row
-        // covering seven days. Its schedule is the stop; its width is 7.
+        // A weekly row covering seven days. Its schedule is the stop; its
+        // width is 7.
         let s = spec_covering(
             "weekly",
             vec![Period::new(0.0, 7.0).unwrap(), Period::new(7.0, 14.0).unwrap()],
@@ -3632,7 +3568,7 @@ mod period_and_covers_tests {
              where the bin is already empty, so no boundary is added there");
         assert_eq!(bound.at_union_for_test(0), &[Some(0), Some(1)]);
 
-        // The periods SURVIVE binding — they are not validated and dropped.
+        // The periods survive binding: they are not validated and dropped.
         let periods = bound.stream_times(0).periods().expect("declared periods survive bind");
         assert_eq!(periods.len(), 2);
         assert_eq!(periods[0].width(), 7.0);
@@ -3641,12 +3577,12 @@ mod period_and_covers_tests {
 
     #[test]
     fn a_declared_first_period_opens_at_its_own_start_not_at_t_start() {
-        // THE leading-window defect. A stream declaring [5,6),[6,7) must reset
+        // The leading-window defect. A stream declaring [5,6),[6,7) must reset
         // its accumulator at 5 — a boundary no observation closes — so the bin
         // scored at 6 holds one unit of flow, not everything since t_start.
         // That needs 5 on the union axis and a reset schedule that fires
-        // there; today the axis is the stops alone and reset borrows the score
-        // positions, so the first bin silently spans [t_start, 6).
+        // there; with an axis of the stops alone and resets at the score
+        // positions, the first bin silently spans [t_start, 6).
         let s = spec_covering(
             "cases",
             vec![Period::new(5.0, 6.0).unwrap(), Period::new(6.0, 7.0).unwrap()],
@@ -3698,9 +3634,9 @@ mod period_and_covers_tests {
 
 #[cfg(test)]
 mod temporal_kind_tests {
-    //! P1.5: `StreamProjection::temporal_kind()` classifies incidence vs
+    //! `StreamProjection::temporal_kind()` classifies incidence vs
     //! prevalence, and `resets_after_observation()` is exactly the `Interval`
-    //! (incidence) kind — the reset decision has one source of truth.
+    //! (incidence) kind.
     use super::StreamProjection;
     use crate::resolved_expr::ResolvedExpr;
     use ir::observation::TemporalKind;
@@ -3718,7 +3654,7 @@ mod temporal_kind_tests {
         assert_eq!(comp.temporal_kind(), TemporalKind::Instant);
         assert_eq!(expr.temporal_kind(), TemporalKind::Instant);
 
-        // the reset predicate is exactly "is this Interval" — no second source
+        // the reset predicate is exactly "is this Interval"
         for p in [&flow, &comp, &expr] {
             assert_eq!(
                 p.resets_after_observation(),
@@ -3734,11 +3670,10 @@ mod temporal_kind_tests {
 
 #[cfg(test)]
 mod hole_scoring_tests {
-    //! Sparse/holes correctness at the SCORING seam
-    //! (`log_likelihood_from_flows_and_counts`). A hole (`None`) omits the
-    //! stream's likelihood factor entirely (log-contribution 0); an observed
-    //! zero (`Some(ObsCell::Scalar(0.0))`) scores the density at `y = 0`.
-    //! These are different — the core sparse-obs correctness property. The
+    //! Holes at the scoring seam (`log_likelihood_from_flows_and_counts`). A
+    //! hole (`None`) omits the stream's likelihood factor entirely
+    //! (log-contribution 0); an observed zero (`Some(ObsCell::Scalar(0.0))`)
+    //! scores the density at `y = 0`. The
     //! reset-survives-a-hole property is a filter-loop property and lives in
     //! `tests/sparse_holes_reset.rs`.
     use std::collections::HashMap;
@@ -3898,7 +3833,7 @@ mod hole_scoring_tests {
         ir_a.name = "a".into();
         let mut ir_b = compiled.model.observations[0].clone();
         ir_b.name = "b".into();
-        // a: t ∈ {1, 3}, value 10 at t=1 and a HOLE at t=3.
+        // a: t ∈ {1, 3}, value 10 at t=1 and a hole at t=3.
         let spec_a = StreamSpec::dense(
             0.0,
             StreamProjection::FlowSum(vec![rec]),
@@ -3924,10 +3859,9 @@ mod hole_scoring_tests {
         assert_eq!(m.joint_observed(), vec![10.0, 20.0, 0.0]);
     }
 
-    /// (a) A `None` cell contributes EXACTLY 0 to the joint log-likelihood —
-    /// identical to having no observation at that index — and is DIFFERENT
-    /// from `Some(Scalar(0.0))`, which scores the Poisson density at y = 0.
-    /// This is the core correctness test: hole ≠ observed-zero.
+    /// (a) A `None` cell contributes exactly 0 to the joint log-likelihood,
+    /// identical to having no observation at that index, and differs from
+    /// `Some(Scalar(0.0))`, which scores the Poisson density at y = 0.
     #[test]
     fn hole_contributes_zero_and_differs_from_observed_zero() {
         let times = vec![7.0, 14.0, 21.0];
@@ -3950,7 +3884,7 @@ mod hole_scoring_tests {
         let ll_hole = holed.log_likelihood_from_flows_and_counts(&flows, &counts, 1, &params);
         let ll_zero = zeroed.log_likelihood_from_flows_and_counts(&flows, &counts, 1, &params);
 
-        // The hole contributes EXACTLY 0.0 (omitted factor).
+        // The hole contributes exactly 0.0 (omitted factor).
         assert_eq!(ll_hole, 0.0,
             "a hole must contribute exactly 0 to the joint log-likelihood, got {ll_hole}");
         // The observed-zero scores the Poisson density at y=0 with mean 50:
@@ -3962,7 +3896,7 @@ mod hole_scoring_tests {
              hole={ll_hole} zero={ll_zero}");
     }
 
-    /// (a, cont.) A hole at one index leaves every OTHER index scored exactly
+    /// (a, cont.) A hole at one index leaves every other index scored exactly
     /// as in the all-dense series — the hole is local, not a global skip.
     #[test]
     fn non_hole_indices_are_unaffected_by_a_hole_elsewhere() {
@@ -3987,11 +3921,8 @@ mod hole_scoring_tests {
         }
     }
 
-    /// (c) The dense (all-`Some`) path is byte-identical to passing the same
-    /// values through `dense_cells` — i.e. wrapping a `Vec<f64>` introduces no
-    /// behavioural change for the no-hole case. (`dense_cells` is exactly what
-    /// every existing call site now uses; this pins that the wrap is a no-op
-    /// for scoring.)
+    /// (c) Cells built by `dense_cells` score finitely, and the flat and
+    /// trait (`ParticleState`) paths agree on them exactly.
     #[test]
     fn dense_cells_scoring_is_unchanged() {
         let times = vec![7.0, 14.0, 21.0];
@@ -4005,7 +3936,7 @@ mod hole_scoring_tests {
         // Also build via the trait path (ParticleState) to confirm both seams
         // agree on dense cells. The model has one `FlowSum(vec![recovery])`
         // stream ⇒ one `acc` slot; the seam reads `acc[0]` directly. `flows`
-        // here IS that already-summed per-stream bin (single transition), so the
+        // here is that already-summed per-stream bin (single transition), so the
         // flat `acc` arg and `state.acc` are the same vector.
         let state = ParticleState {
             counts: counts.clone(),
@@ -4023,10 +3954,10 @@ mod hole_scoring_tests {
         }
     }
 
-    /// gh#269 matrix-drift guard: the joint log-likelihood MUST equal the sum
+    /// gh#269 matrix-drift guard: the joint log-likelihood must equal the sum
     /// of the per-stream contributions — structurally, since both route through
     /// `score_streams` (`.iter().sum()` is the joint, the Vec is per-stream).
-    /// A 2-stream model with both streams SCHEDULED+OBSERVED at the index makes
+    /// A 2-stream model with both streams scheduled and observed at the index makes
     /// each term nonzero (so the sum is a real check, not 0 == 0).
     #[test]
     fn sum_of_per_stream_loglik_equals_joint() {
@@ -4037,7 +3968,7 @@ mod hole_scoring_tests {
         ir_a.name = "a".into();
         let mut ir_b = compiled.model.observations[0].clone();
         ir_b.name = "b".into();
-        // Both streams on the SAME cadence so both are scheduled at every union
+        // Both streams on the same cadence so both are scheduled at every union
         // index — distinct observed values so the two terms differ.
         let times = vec![7.0, 14.0];
         let spec_a = StreamSpec::dense(
