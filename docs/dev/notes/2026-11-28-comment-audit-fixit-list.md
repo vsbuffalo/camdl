@@ -361,6 +361,101 @@ The inference support modules:
     rebuild the error's text without the field, each with a comment that stored
     bytes must not depend on execution. The `Display` text includes it.
 
+The remaining simulator modules (lineage, samplers, support):
+
+50. **Invariant held by convention: `ExactInferenceTimeline` has public
+    fields.** `intervention.rs`. Its `build` function runs the refusals that
+    make a timeline valid for inference, and a struct literal bypasses them.
+    Fix: private fields and accessors.
+
+51. **Wildcard arm in a reader:** `lineage/tree.rs`, `read_parquet` maps an
+    unknown `parent_kind` to `ParentRef::None`; `read_tsv` returns an error for
+    the same input.
+
+52. **Duplicated logic:** `reactive.rs` (`schedule_emit_times`) and
+    `cli/src/main.rs` each turn an observation schedule into emit times, with
+    different rules at the end of the run.
+
+53. **Name:** `LineageRng::from_sim_seed` is called with the replay's identity
+    seed, not the simulation seed.
+
+54. **Unused:** `DemeMap::stratum_members` has no caller outside its tests;
+    `IntState::clamp_nonneg` and `impl LineListWriter for Box<dyn …>` are
+    suspected unused; `let _d = current_z.len();` in `nuts.rs`.
+
+55. **Message:** the PGAS refusal of hierarchical priors carries "(Gate 3b)";
+    `NonIntegerNormalObservation` tells the user to "file a request for a
+    ContinuousNormal variant".
+
+56. **Undecided (suspected): lineage replay does not record effects.** A comment
+    says replay's identity pools always equal the compartment counts. Events and
+    interventions that change a tracked compartment are not seen by the
+    recorder, so the two could differ. Not traced.
+
+The fit summary, diagnostics and report (`cli/src/fit`):
+
+57. **Unnecessary generality (read): a fit view always holds one run.**
+    `FitView.methods` is a `Vec`, and `FitView::read`, its only constructor
+    outside a test, builds it with one element. `FitMethodView::completed()`
+    returns `true` unconditionally. The code written for several runs or for a
+    run that did not complete therefore never executes: the loop in
+    `fit_table.rs` over `methods` (which would, with two elements, emit the
+    first run's row twice, since `build_row_of` always takes the first), and in
+    `fit_summary.rs` the `Running`, `Failed`, `Damaged` and `Interrupted` arms,
+    `not_completed_section`, the several-runs arm of `the_one_run`, and
+    `leaf_index`. Fix: `FitView` holds one `FitMethodView`, and that machinery
+    is deleted.
+
+58. **Undecided: PGAS with NUTS refuses a model whose initial condition depends
+    on an estimated coefficient.** `coeff_guard.rs` and its error say camdl
+    emits no gradient for initial-condition expressions. The model carries one
+    (`ir::Model::ic_grad`), which the ODE gradient uses. Whether the PGAS
+    gradient could use it decides whether the guard is too strict or only its
+    wording is wrong. Needs `pgas_grad.rs` read.
+
+59. **(subagent-verified) A NaN turns off the low-renewal warning.**
+    `cli/src/fit/pgas.rs`: the `LowTrajectoryRenewal` check averages
+    `trajectory_renewal` without the finiteness filter `PathRenewalAccum`
+    applies, so one non-finite sweep makes the mean NaN and the `< 0.10`
+    comparison false.
+
+60. **Stringly-typed prior source:** `runner.rs` `resolve_prior` returns a label
+    as `&'static str`; `PriorSource::from_runner_source` maps it back with a
+    wildcard arm, and `fit/pgas.rs` compares the text `"flat (default)"`.
+
+61. **Parse errors read as "not written":** `CrossChainReading::read` and
+    `FilterEss::read` discard a parse error with `.ok()`.
+
+62. **`--since` and fractional-second timestamps:** `fit_table.rs` has its own
+    timestamp parser that requires exactly 20 bytes and duplicates
+    `table_row::parse_iso8601_to_unix`, which accepts fractional seconds. A
+    timestamp it cannot parse passes the filter. Whether the store writes
+    fractional seconds was not verified.
+
+63. **Compatibility shims, which the alpha policy forbids:** `LEGACY_KEYS` and
+    `load_for_inspection` in `state.rs`; `#[serde(default)]` on many fields of
+    `FitState` and `method_result.rs`; a missing `n_good_chains` read as "no
+    chains lost"; a missing `backend` read as chain-binomial (`fit_view.rs`);
+    `scout` and `refine` accepted as method names in `gating.rs`; a fallback to
+    `resolved_dt` in `fitted_model.rs`.
+
+64. **Types that permit states never built:** two `Option`s never both set
+    (`execution.rs`); a `bool` with `Option`s set only when it is true
+    (`ChainLoglikSeries`); "`Some` iff `Mixed`" held by a comment
+    (`LatentCell::conv`); `FitState::method` a `String`; one field holding two
+    different statistics by method (`tail_chain_agreement`); `TableRow.stale`
+    never set.
+
+65. **Messages:** issue numbers or phase names in user-facing text in
+    `latent_convergence.rs`, `filter_ess.rs`, `path_renewal.rs`, `contrasts.rs`,
+    `coeff_guard.rs`, `joint.rs` and the report renderers; one message broken
+    without a line continuation, so it prints a run of spaces
+    (`latent_convergence.rs`); the unknown-method message omits `pfilter`.
+
+66. **Stale references in files outside this pass:** `Model::hash_into`, which
+    does not exist, is cited in `ir/src/time_func.rs`, `ir/src/contrast.rs` and
+    `ir/src/quantity.rs`.
+
 ## Architectural findings in `SimError`
 
 These are larger than a fix-it entry. Each is a place where a comment in
