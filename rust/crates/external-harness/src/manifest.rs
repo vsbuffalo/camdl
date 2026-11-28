@@ -106,13 +106,15 @@ pub enum ReferenceSpec {
         #[serde(default = "default_seed_col")]
         seed_col: String,
     },
-    /// Shell-out to a Python (NumPyro, etc.) driver. Same semantics.
+    /// Shell-out to a Python (NumPyro, etc.) driver. Its directory is
+    /// fingerprinted as for `RPomp`; `regen_case` refuses this kind.
     PyNumpyro {
         run: PathBuf,
         #[serde(default)]
         fingerprint_dir: Option<PathBuf>,
     },
-    /// Shell-out to a Stan driver.
+    /// Shell-out to a Stan driver. Fingerprinted as for `RPomp`;
+    /// `regen_case` refuses this kind.
     Stan {
         run: PathBuf,
         #[serde(default)]
@@ -136,12 +138,13 @@ pub struct StatSpec {
     pub aggregate: AggregateOp,
     /// Column name in the per-seed output TSV.
     pub over: String,
-    /// Optional scope hint (e.g., "last-year-per-seed"). Interpreted by
-    /// the summariser; unknown values are ignored for now.
+    /// Which rows of each seed the statistic reads: absent or `per-seed`
+    /// for all of them, `last-year-per-seed` for the last 52. The
+    /// summariser refuses any other value.
     #[serde(default)]
     pub scope: Option<String>,
-    /// For `aggregate = "frac"`: count the fraction of per-seed totals
-    /// that exceed `threshold`.
+    /// For `aggregate = "frac"`: the fraction of per-seed totals that are
+    /// at least `threshold`.
     #[serde(default)]
     pub threshold: Option<f64>,
 }
@@ -166,8 +169,9 @@ pub struct ExpectedManifest {
 pub struct Check {
     #[serde(flatten)]
     pub kind: CheckKind,
-    /// Human-readable justification including the MC power statement.
-    /// Required (enforced by the harness at load time).
+    /// Human-readable justification, which should include the Monte Carlo
+    /// power statement. The harness refuses an empty rationale at load
+    /// time; it does not check the content.
     pub rationale: String,
 }
 
@@ -215,8 +219,8 @@ pub struct FixtureManifest {
     /// Version of the harness that produced this fixture. Enforced
     /// strictly: summariser changes invalidate existing fixtures.
     pub harness_version: String,
-    /// sha256 over fixtures/summary.tsv. Informational only —
-    /// byte-reproducibility is not a design goal (principle #3).
+    /// sha256 over fixtures/summary.tsv. Informational only: regenerating a
+    /// fixture is not required to reproduce it byte for byte.
     pub fixture_sha: String,
 
     // Provenance (informational)

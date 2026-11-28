@@ -1,9 +1,8 @@
 //! The declared model: a camdl model as its author wrote it, before expansion.
 //!
-//! These are the types of the `declared` section of the IR envelope
-//! (`docs/dev/proposals/2026-11-13-model-structure-diff.md`). The compiler
-//! writes the section from the same compile that writes the model; a model
-//! diff reads two of them and decides, declaration by declaration, what
+//! These are the types of the `declared` section of the IR envelope. The
+//! compiler writes the section from the same compile that writes the model; a
+//! model diff reads two of them and decides, declaration by declaration, what
 //! differs.
 //!
 //! The types mirror the compiler's parsed tree (`ocaml/lib/compiler/ast.ml`)
@@ -97,7 +96,8 @@ impl std::fmt::Display for DeclaredError {
 
 impl std::error::Error for DeclaredError {}
 
-/// A schema version this crate reads. The only way to make one is
+/// The schema version of a declared-model document, known to be one this
+/// crate reads. The only way to make one is
 /// [`SchemaVersion::new`], which refuses any other, so a [`DeclaredModel`]
 /// holding an unknown version cannot exist.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -136,7 +136,7 @@ impl<'de> Deserialize<'de> for SchemaVersion {
     }
 }
 
-/// Only the version of a document, read before anything else is trusted.
+/// The version field of a document, read before anything else is trusted.
 #[derive(Deserialize)]
 struct VersionOnly {
     schema_version: u32,
@@ -148,7 +148,8 @@ fn peek_version(text: &str) -> Result<u32, DeclaredError> {
         .map_err(|e| DeclaredError::Malformed(format!("no readable schema_version: {e}")))
 }
 
-/// The declared section of an IR envelope.
+/// The declared section of an IR envelope: absent, readable, or recorded at a
+/// version this build does not read.
 ///
 /// Three states, because "absent" and "present but not readable by this
 /// build" lead to different statements downstream: a diff of a model with no
@@ -239,8 +240,9 @@ impl<'de> Deserialize<'de> for DeclaredSection {
 
 // ── The document ────────────────────────────────────────────────────────────
 
-/// One model, as declared. Every list is in declaration order; a block that
-/// appears more than once in the source contributes its entries in order.
+/// One model as its author declared it. Every list is in declaration order;
+/// a block that appears more than once in the source contributes its entries
+/// in order.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DeclaredModel {
@@ -298,6 +300,7 @@ pub struct CompileInputs {
     pub files: Vec<FileInput>,
 }
 
+/// One compile-time `--set name=value` override.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SetValue {
@@ -305,6 +308,7 @@ pub struct SetValue {
     pub value: f64,
 }
 
+/// One file the compiler read while compiling the model.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FileInput {
@@ -369,7 +373,8 @@ pub enum KatexLoss {
     SymbolOverride,
 }
 
-/// The parsed expression (`expr` in `ast.ml`), without source locations.
+/// An expression as the parser read it (`expr` in `ast.ml`), without source
+/// locations.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ExprTree {
@@ -427,6 +432,7 @@ pub struct NameRef {
     pub kind: NameKind,
 }
 
+/// What a name in an expression refers to, as the compiler resolved it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum NameKind {
@@ -468,6 +474,7 @@ pub enum NameKind {
     Unresolved,
 }
 
+/// A unit literal: `'days`, `'per_day`, `'count`, ...
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnitLit {
@@ -483,6 +490,7 @@ pub enum UnitLit {
     Ratio,
 }
 
+/// A binary operator: arithmetic or a comparison.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum BinOp {
@@ -499,6 +507,7 @@ pub enum BinOp {
     Ge,
 }
 
+/// A unary operator or one-argument built-in function.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum UnOp {
@@ -516,6 +525,8 @@ pub enum UnOp {
     Total,
 }
 
+/// Which members of a run a contrast body reads: its quantities or its
+/// observations.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RunNamespace {
@@ -523,7 +534,8 @@ pub enum RunNamespace {
     Observations,
 }
 
-/// A positional or named index: `S[child]` or `S[age = child]`.
+/// One index of an indexed name, positional or named: `S[child]` or
+/// `S[age = child]`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum IndexItem {
@@ -531,7 +543,8 @@ pub enum IndexItem {
     Named { dim: String, value: ExprTree },
 }
 
-/// A binder on a declaration: `[a in age]`,
+/// A loop binder on a declaration, which repeats it over a dimension's levels:
+/// `[a in age]`,
 /// `[(a, a_next) in consecutive(age)]`, `[c in compartments]`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
@@ -541,8 +554,8 @@ pub enum IndexBinding {
     Compartments { var: String },
 }
 
-/// A `where` predicate: index comparisons and constant table-cell
-/// comparisons only.
+/// A `where` predicate restricting which index combinations a declaration or
+/// a `sum` covers: index comparisons and constant table-cell comparisons only.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Guard {
@@ -553,6 +566,7 @@ pub enum Guard {
     Or { lhs: Box<Guard>, rhs: Box<Guard> },
 }
 
+/// A comparison in a table-cell guard.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RelOp {
@@ -564,6 +578,7 @@ pub enum RelOp {
     Ne,
 }
 
+/// The right-hand side of a table-cell guard: a number or a name.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum GuardOperand {
@@ -573,6 +588,8 @@ pub enum GuardOperand {
 
 // ── Dimensions, compartments, stratification ────────────────────────────────
 
+/// A dimension declaration: a named set of levels that compartments,
+/// parameters and tables can be stratified or indexed by.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DimensionDecl {
@@ -585,6 +602,7 @@ pub struct DimensionDecl {
     pub source_text: SourceText,
 }
 
+/// Where a dimension's levels come from: written inline, or read from a file.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum DimSource {
@@ -593,6 +611,7 @@ pub enum DimSource {
     Read { path: String, column: String },
 }
 
+/// A compartment declaration.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct CompartmentDecl {
@@ -608,6 +627,7 @@ pub struct CompartmentDecl {
     pub source_text: SourceText,
 }
 
+/// Whether a compartment holds an integer count or a real value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CompartmentKind {
@@ -615,7 +635,8 @@ pub enum CompartmentKind {
     Real,
 }
 
-/// `stratify by dim [only A, B]`.
+/// A stratification declaration, `stratify by dim [only A, B]`: the
+/// compartments it names, or all of them, are split by the dimension's levels.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct StratifyDecl {
@@ -627,6 +648,7 @@ pub struct StratifyDecl {
 
 // ── Parameters, definitions, tables, time inputs ────────────────────────────
 
+/// A parameter declaration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ParameterDecl {
@@ -642,14 +664,15 @@ pub struct ParameterDecl {
     pub source_text: SourceText,
 }
 
-/// DSL parameter-type keyword (the `param_kind` production in
-/// `parser.mly`). Was `Option<String>`; the typed enum is rejected at IR
-/// deserialisation rather than re-parsed at every consumer (the gh#191
-/// stringly-typed surface). Each kind's dimensional meaning lives in the
-/// OCaml `Dimcheck.param_dim_of_kind`; `Instant`/`Duration` are time-typed
-/// (`[T]`) per the 2026-05-22 calendar-time proposal. Serialises to the same
-/// snake_case strings the field has always used (`"rate"`, …), so the type
-/// swap is byte-compatible with existing IR JSON.
+/// The kind of value a parameter, `let`, table cell or observation column is
+/// declared to hold (the `param_kind` production in `parser.mly`).
+///
+/// An unknown kind is refused when the IR is deserialized. Each kind's
+/// dimension is `Dimcheck.kind_dim` in the OCaml IR library: a rate is per
+/// unit time, a probability dimensionless, a count a population, an instant
+/// and a duration a time (`[T]`); a positive or real value carries no
+/// dimension of its own. Serializes to the snake_case strings `"rate"`,
+/// `"probability"`, and so on.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum ParamKind {
@@ -683,7 +706,8 @@ impl std::fmt::Display for ParamKind {
     }
 }
 
-/// An explicit dimension: exponents of population and of time.
+/// An explicit dimension, given by a `dim` clause: exponents of population and
+/// of time.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DimAnnotation {
@@ -691,7 +715,7 @@ pub struct DimAnnotation {
     pub time: i32,
 }
 
-/// `in [lo, hi]`.
+/// The declared range of a parameter, `in [lo, hi]`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Bounds {
@@ -699,7 +723,7 @@ pub struct Bounds {
     pub hi: DeclaredExpr,
 }
 
-/// `~ family(kw = v, ...) [| dim]`.
+/// A parameter's prior, `~ family(kw = v, ...) [| dim]`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct PriorDecl {
@@ -709,7 +733,7 @@ pub struct PriorDecl {
     pub pool_over: Option<String>,
 }
 
-/// A `let`.
+/// A definition (`let`): a named expression, optionally indexed or shaped.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct DefinitionDecl {
@@ -725,6 +749,7 @@ pub struct DefinitionDecl {
     pub source_text: SourceText,
 }
 
+/// A table declaration: values indexed by one or more dimensions.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TableDecl {
@@ -738,6 +763,7 @@ pub struct TableDecl {
     pub source_text: SourceText,
 }
 
+/// One dimension a table is indexed by, with its unit if one is written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TableDim {
@@ -759,6 +785,7 @@ pub struct TimeInputDecl {
     pub source_text: SourceText,
 }
 
+/// One named argument of a `forcing` declaration.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TimeInputArg {
@@ -766,8 +793,9 @@ pub struct TimeInputArg {
     pub value: TimeInputValue,
 }
 
-/// A quoted string names something outside the model (a file path, a file
-/// column); a bare expression names something inside it.
+/// The value of a forcing argument. A quoted string names something outside
+/// the model (a file path, a file column); a bare expression names something
+/// inside it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum TimeInputValue {
@@ -775,6 +803,7 @@ pub enum TimeInputValue {
     Expr { value: DeclaredExpr },
 }
 
+/// An entry of a `timepoints {}` block: a named instant.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TimepointDecl {
@@ -786,6 +815,8 @@ pub struct TimepointDecl {
 
 // ── Transitions ─────────────────────────────────────────────────────────────
 
+/// A transition declaration: individuals moving from source compartments to
+/// destinations.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TransitionDecl {
@@ -812,6 +843,7 @@ pub struct StoichRef {
     pub indices: Vec<IndexItem>,
 }
 
+/// Where a transition sends the individuals it moves.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Destination {
@@ -821,6 +853,7 @@ pub enum Destination {
     Branch { arms: Vec<BranchArm> },
 }
 
+/// One arm of a probabilistic branch: a destination and its weight.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BranchArm {
@@ -828,7 +861,8 @@ pub struct BranchArm {
     pub weight: DeclaredExpr,
 }
 
-/// `@ rate`, or `via law(...)`. Never both.
+/// How a transition fires: at a rate (`@ rate`) or through a staged
+/// residence law (`via law(...)`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Dynamics {
@@ -837,6 +871,7 @@ pub enum Dynamics {
     Via { law: String, args: Vec<Arg> },
 }
 
+/// An ODE equation: the derivative of one compartment.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OdeDecl {
@@ -846,6 +881,8 @@ pub struct OdeDecl {
     pub source_text: SourceText,
 }
 
+/// An entry of a `balance {}` block: a compartment set to an expression of
+/// the others.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct BalanceDecl {
@@ -857,6 +894,7 @@ pub struct BalanceDecl {
 
 // ── Initial conditions ──────────────────────────────────────────────────────
 
+/// An initial condition: the starting value of one compartment.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct InitialDecl {
@@ -870,7 +908,8 @@ pub struct InitialDecl {
     pub source_text: SourceText,
 }
 
-/// Computed (`S = N0 - I`) or drawn once per particle (`I ~ poisson(...)`).
+/// How an initial value is given: computed (`S = N0 - I`) or drawn once per
+/// particle (`I ~ poisson(...)`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum InitialValue {
@@ -886,6 +925,7 @@ pub struct Distribution {
     pub args: Vec<Arg>,
 }
 
+/// A distribution family a likelihood or an initial-value law names.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Family {
@@ -901,6 +941,8 @@ pub enum Family {
 
 // ── Observations ────────────────────────────────────────────────────────────
 
+/// An observation stream: its data source, the model quantity it measures
+/// and its likelihood.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObservationDecl {
@@ -922,6 +964,7 @@ pub struct ObservationDecl {
     pub source_text: SourceText,
 }
 
+/// One column of an observation stream's data, and what it holds.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ObsColumn {
@@ -929,6 +972,8 @@ pub struct ObsColumn {
     pub role: ColumnRole,
 }
 
+/// What an observation data column holds: the time, a dimension level, a
+/// value of a declared kind, or a bound of a reporting window.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ColumnRole {
@@ -939,7 +984,8 @@ pub enum ColumnRole {
     WindowStop,
 }
 
-/// `<scored column> ~ family(kw = v, ...)`.
+/// An observation stream's likelihood: the data column it scores and its
+/// distribution, `<scored column> ~ family(kw = v, ...)`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Measurement {
@@ -947,6 +993,7 @@ pub struct Measurement {
     pub likelihood: Distribution,
 }
 
+/// The model quantity an observation stream measures.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Projection {
@@ -955,7 +1002,8 @@ pub enum Projection {
     Derived { value: DeclaredExpr },
 }
 
-/// `every = E` or `at = [...]`.
+/// A schedule of times: a regular period (`every = E`) or a list
+/// (`at = [...]`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ScheduleCore {
@@ -963,6 +1011,7 @@ pub enum ScheduleCore {
     At { times: Vec<DeclaredExpr> },
 }
 
+/// The span of time each observation row reports on,
 /// `covers = day(t) | starting_on(t, d) | ending_on(t, d)`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -990,6 +1039,7 @@ pub struct InterventionDecl {
     pub source_text: SourceText,
 }
 
+/// A state change an intervention or event makes.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Action {
@@ -999,16 +1049,19 @@ pub enum Action {
     Add { compartment: String, indices: Vec<IndexItem>, count: DeclaredExpr },
 }
 
+/// When an intervention or event fires.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Schedule {
     AtTimes { times: Vec<DeclaredExpr> },
     /// The two optional bounds are boxed to keep the variants near one size;
-    /// the wire form is unchanged.
+    /// boxing does not change the serialized form.
     Recurring { every: DeclaredExpr, from: Option<Box<DeclaredExpr>>, to: Option<Box<DeclaredExpr>> },
     EveryAtDay { period: DeclaredExpr, at_day: DeclaredExpr },
 }
 
+/// A reactive intervention: an action taken when a condition on the state
+/// holds.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReactiveDecl {
@@ -1024,6 +1077,7 @@ pub struct ReactiveDecl {
     pub source_text: SourceText,
 }
 
+/// The condition a reactive intervention fires on.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum TriggerPred {
@@ -1035,6 +1089,7 @@ pub enum TriggerPred {
 
 // ── Scenarios, simulation, output ───────────────────────────────────────────
 
+/// A named scenario: a set of changes to the baseline model.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ScenarioDecl {
@@ -1044,6 +1099,7 @@ pub struct ScenarioDecl {
     pub source_text: SourceText,
 }
 
+/// One entry of a scenario.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum ScenarioField {
@@ -1065,6 +1121,7 @@ pub struct Assign {
     pub value: DeclaredExpr,
 }
 
+/// The `simulate {}` block: the run's time span and integration settings.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct SimulationDecl {
@@ -1079,6 +1136,7 @@ pub struct SimulationDecl {
     pub source_text: SourceText,
 }
 
+/// The `output {}` block.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OutputDecl {
@@ -1087,6 +1145,7 @@ pub struct OutputDecl {
     pub source_text: SourceText,
 }
 
+/// When trajectory rows are written, and in what format.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TrajectoryOutput {
@@ -1096,6 +1155,7 @@ pub struct TrajectoryOutput {
 
 // ── Reporting ───────────────────────────────────────────────────────────────
 
+/// A generated quantity: a named expression reported from a run.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct QuantityDecl {
@@ -1106,6 +1166,7 @@ pub struct QuantityDecl {
     pub source_text: SourceText,
 }
 
+/// A contrast: a named expression over the members of other runs.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct ContrastDecl {

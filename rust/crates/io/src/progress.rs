@@ -1,47 +1,46 @@
-//! Per-run liveness/progress heartbeat (gh#278).
+//! A per-run liveness and progress heartbeat.
 //!
-//! A long fit run (a national-scale PGAS sweep can take days, with minutes
-//! between trace writes) leaves no reliable on-disk liveness signal: the
-//! `.lock` PID is same-host-only and reuse-prone, and `trace.tsv` mtime is not
-//! a heartbeat (one sweep is a full particle-filter pass). This module emits a
-//! small `progress.json`, refreshed on a **fixed wall-clock timer independent
-//! of step cadence**, so any consumer (a remote dashboard, CI) reads one
-//! contract for liveness + progress instead of reverse-engineering it — and can
-//! spot a fit that is broken early and stop it.
+//! A long fit can run for days with minutes between trace writes, and leaves
+//! no reliable on-disk liveness signal of its own: the `.lock` PID is
+//! meaningful only on the same host and can be reused, and the `trace.tsv`
+//! modification time is not a heartbeat, because one sweep is a full
+//! particle-filter pass. This module writes a small `progress.json`, refreshed
+//! on a *fixed wall-clock timer independent of step cadence*, so any consumer
+//! (a remote dashboard, CI) reads one contract for liveness and progress, and
+//! can spot a fit that is broken early and stop it.
 //!
-//! The progress model is **algorithm-agnostic** so EVERY fitting method maps
+//! The progress model is algorithm-agnostic, so every fitting method maps
 //! onto it: a generic `step`/`total` counter plus a [`Phase`] (MCMC
 //! burn-in/sampling, optimizer search, profile grid). The [`Heartbeat`]
 //! constructor picks how the phase is derived ([`Heartbeat::mcmc`] /
 //! [`Heartbeat::optimizing`] / [`Heartbeat::profiling`]); the loop just
 //! [`bump`](Heartbeat::bump)s a step counter.
 //!
-//! A multi-chain method reports one more thing (gh#751): **which chains are
-//! actually sampling**. A chain is refused at its start, so how many of the 24
-//! paid for are running is knowable in the first minutes — and before this it
-//! was reported only after the method finished, in `fit_state.toml` and
-//! `diagnostics.json`, which on a multi-hour national fit is hours late. The
-//! only signal in the meantime was counting `chain_*/trace.tsv` files with more
-//! than a header, which reads a private layout and still cannot separate a
-//! chain that was REFUSED from one QUEUED behind `--parallel`. Those call for
-//! opposite responses — respecify, or wait — so [`ChainLiveness`] distinguishes
-//! them: a chain that has not been picked up by a worker has no row at all, and
-//! `not_started` counts them.
+//! A multi-chain method also reports *which chains are sampling*. A chain is
+//! refused at its start, so how many of the configured chains are running is
+//! knowable in the first minutes, long before `fit_state.toml` and
+//! `diagnostics.json` record it at the end of the method. Counting
+//! `chain_*/trace.tsv` files with more than a header reads a private layout
+//! and cannot separate a chain that was refused from one queued behind
+//! `--parallel`. Those call for opposite responses — respecify, or wait — so
+//! [`ChainLiveness`] distinguishes them: a chain that has not been picked up
+//! by a worker has no row at all, and `not_started` counts them.
 //!
-//! The honest model: a SIGKILLed run *cannot* write "I died". So the artifact
-//! records the run's last self-report ([`RunState`]); **deadness is a consumer
-//! inference from staleness**, never a self-claim. [`liveness`] folds the
-//! artifact + the clock into that judgement once ([`RunLiveness`]).
+//! A SIGKILLed run cannot write that it died. So the file records the run's
+//! last self-report ([`RunState`]), and *deadness is a consumer inference from
+//! staleness*, never a self-claim. [`liveness`] folds the file and the clock
+//! into that judgement ([`RunLiveness`]).
 //!
 //! That inference only works if a *caught* failure looks different from an
 //! uncaught death, which means every exit a method can see must write a
 //! terminal state. [`HeartbeatGuard`] owns the heartbeat for the length of one
-//! method and does exactly that, so `PresumedDead` keeps meaning what it says.
+//! method and does exactly that, so `PresumedDead` is left for a process that
+//! vanished.
 //!
-//! The heartbeat is a **pure observer**: the step loop only stores into a shared
+//! The heartbeat is a pure observer: the step loop only stores into a shared
 //! atomic ([`Heartbeat::bump`]); a background thread does the file I/O. It reads
-//! nothing the inference writes and consumes no RNG — it cannot change a fit
-//! number.
+//! nothing the inference writes and consumes no random numbers, so it cannot
+//! change a fit's results.
 
 use std::fs;
 use std::io;
@@ -61,7 +60,7 @@ pub const PROGRESS_FILE: &str = "progress.json";
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Phase {
-    /// MCMC warmup — no trace rows yet (gh#278 motivation 3). PGAS / PMMH / `mh` on ode.
+    /// MCMC warmup — no trace rows yet. PGAS / PMMH / `mh` on ode.
     BurnIn,
     /// MCMC sampling — trace rows accrue. PGAS / PMMH / `mh` on ode.
     Sampling,
@@ -116,7 +115,7 @@ pub enum RunState {
 /// `chain_starts.tsv`'s `chain_id` column, with `diagnostics.json`'s
 /// `bad_init` records and with `draws.tsv`'s `chain` column: every artifact
 /// that names a chain names it the same way, counted from 0, so joining two
-/// of them takes no arithmetic (gh#781, gh#990).
+/// of them takes no arithmetic.
 pub const CHAIN_NUMBERING: &str =
     "counted from 0, matching the chain_N/ directories and draws.tsv's chain column";
 
@@ -130,8 +129,8 @@ pub const CHAIN_NUMBERING: &str =
 #[serde(rename_all = "snake_case")]
 pub enum RefusedReason {
     /// The start's complete-data log-posterior was non-finite and did not
-    /// recover on the first trajectory update, after every permitted redraw
-    /// (gh#607, gh#887). Today the only way a chain is refused.
+    /// recover on the first trajectory update, after every permitted redraw.
+    /// This is the only reason a chain is refused.
     NonFiniteStart,
 }
 
@@ -139,10 +138,10 @@ pub enum RefusedReason {
 /// carries its reason in a sibling field and every row of the table has the
 /// same flat shape: `{"chain": 3, "status": "refused", "reason": "non_finite_start"}`.
 ///
-/// There is deliberately no "queued" variant. A chain that has not been picked
-/// up by a worker has said nothing, and inventing a report for it would be a
-/// claim the run cannot make — its absence from [`ChainLiveness::chains`] is
-/// the honest form, and `not_started` counts them.
+/// There is no "queued" variant. A chain that has not been picked up by a
+/// worker has said nothing, and a report for it would be a claim the run
+/// cannot make; it is absent from [`ChainLiveness::chains`], and
+/// `not_started` counts it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ChainState {
@@ -170,7 +169,7 @@ pub struct ChainStatus {
 /// `total - refused` is not the same thing mid-run, because a chain that has
 /// not started yet is neither good nor bad. Both are recoverable from the four
 /// counts, and none of them is named `n_good_chains`, which is the method's
-/// FINAL verdict and belongs to `fit_state.toml`.
+/// final verdict and belongs to `fit_state.toml`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ChainLiveness {
     /// Chains this method was configured to run.
@@ -238,24 +237,22 @@ pub struct SearchProgress {
 /// The on-disk artifact: an always-present envelope around the state ADT.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Progress {
-    /// Unix epoch SECONDS of the last write. Freshness of this — not the
+    /// Unix epoch seconds of the last write. Freshness of this — not the
     /// `state` field — is the liveness signal (a killed run can't update it).
     pub updated_at: u64,
-    /// The writing process's PID. Informational only; liveness must NOT depend
-    /// on it (cross-host + PID-reuse fragile — the whole point of this artifact).
+    /// The writing process's PID. Informational only; liveness must not depend
+    /// on it, because a PID means nothing on another host and can be reused.
     pub pid: u32,
     /// The run's last self-report.
     pub state: RunState,
-    /// Per-chain liveness, for a method that has chains (gh#751). Absent —
-    /// not null — for one that does not (an NLopt search, a profile grid), so
-    /// those artifacts are byte-identical to before. Purely additive: the three
-    /// fields above are unchanged for every reader that already has them.
+    /// Per-chain liveness, for a method that has chains. Absent — not null —
+    /// for one that does not (an NLopt search, a profile grid). A reader that
+    /// uses only the three fields above can ignore it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub chains: Option<ChainLiveness>,
     /// Per-search progress for an NLopt fit, one row per search that has
     /// scored a point, in chain order. Absent, not null, for every other
-    /// method and for an NLopt fit before its first evaluation, so their
-    /// artifacts are unchanged. Additive in the same way as `chains`.
+    /// method and for an NLopt fit before its first evaluation.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub searches: Option<Vec<SearchProgress>>,
 }
@@ -286,7 +283,7 @@ pub enum RunLiveness {
     /// `Running` and the heartbeat is fresh.
     Alive(RunState),
     /// `Running` but the heartbeat is stale → presumed dead or hung. This is
-    /// the SIGKILL case, named honestly: an inference, not a self-claim.
+    /// the SIGKILL case, and it is an inference, not a self-claim.
     PresumedDead(RunState),
     /// `Done`/`Failed` — a clean terminal write; freshness is irrelevant.
     Terminal(RunState),
@@ -353,7 +350,7 @@ struct Shared {
     total: u64,
     step: AtomicU64, // monotonic (fetch_max) — furthest any chain has reached
     stop: AtomicBool,
-    /// One slot per chain, 0-based, `None` until that chain reports (gh#751).
+    /// One slot per chain, 0-based, `None` until that chain reports.
     /// Empty for a method with no chains, which then writes no `chains` block
     /// at all. A `Mutex` and not an atomic because a refusal carries a reason;
     /// it is taken a handful of times per chain per run, never on the sweep
@@ -459,7 +456,7 @@ impl Heartbeat {
     /// `n_chains` is the roster the method was configured to run, which is what
     /// makes "1 of 24 sampling" sayable at all — the count has to be known
     /// before any chain reports, or a run whose chains all refused would be
-    /// indistinguishable from one that has not started (gh#751). Report each
+    /// indistinguishable from one that has not started. Report each
     /// chain's state with [`chain`](Heartbeat::chain).
     pub fn mcmc(
         sink: ProgressSink,
@@ -485,7 +482,7 @@ impl Heartbeat {
     }
 
     /// Report what `chain` (counted from 0, the number the artifact renders)
-    /// is doing (gh#751).
+    /// is doing.
     ///
     /// Called when a worker picks the chain up, when it is refused, and when it
     /// finishes — three times per chain, never on the sweep path. A chain that
@@ -559,10 +556,9 @@ impl Drop for Heartbeat {
 /// What a run records when its method stopped and nothing said why — a panic,
 /// or a return that did not route through the runner's failure path.
 ///
-/// Deliberately not a diagnosis. All the guard knows is that the method body
-/// exited without reporting, and the honest form of that is a terminal
-/// [`RunState::Failed`] carrying this sentence — not a `Running` counter left
-/// on disk to go stale, which a consumer reads as
+/// Not a diagnosis: all the guard knows is that the method body exited
+/// without reporting, so it records a terminal [`RunState::Failed`] carrying
+/// this sentence. A `Running` counter left on disk would go stale and read as
 /// [`RunLiveness::PresumedDead`], the judgement reserved for a process that
 /// vanished.
 pub const UNREPORTED_FAILURE: &str =
@@ -571,12 +567,11 @@ pub const UNREPORTED_FAILURE: &str =
 /// Owns a [`Heartbeat`] for one method and makes the method leave a terminal
 /// record however it exits.
 ///
-/// The terminal write used to be a call at the end of one method's happy path,
-/// so every other exit — an early `?`, an aborted chain, a whole-fit backstop —
-/// left the last periodic `Running` on disk as the run's final word (gh#900).
-/// That is the SIGKILL signature, so a caught refusal camdl printed a sentence
-/// for looked exactly like a process that died. The guard moves the
-/// responsibility off the exit sites onto one owner: [`done`](Self::done) when
+/// A method has many exits — an early `?`, an aborted chain, a whole-fit
+/// backstop — and any exit that wrote no terminal state would leave the last
+/// periodic `Running` on disk as the run's final word. That is the SIGKILL
+/// signature, so a caught refusal would look exactly like a process that died.
+/// The guard puts the terminal write on one owner: [`done`](Self::done) when
 /// the method returns, [`failed`](Self::failed) with the error text when it does
 /// not, and a [`Drop`] that records [`UNREPORTED_FAILURE`] if neither happened.
 ///
@@ -617,7 +612,7 @@ impl HeartbeatGuard {
 
     /// A guard over no heartbeat: this method publishes no progress, so every
     /// call below is a no-op and no `progress.json` is written at all. It
-    /// lets the runner hand *every* method a guard, so no call site branches
+    /// lets the runner hand every method a guard, so no call site branches
     /// on whether this one has a counter it can honestly advance.
     pub fn inert() -> HeartbeatGuard {
         HeartbeatGuard {
@@ -776,10 +771,10 @@ mod tests {
 
     // ── gh#751: per-chain liveness ───────────────────────────────────────
 
-    /// The counts and the rows for the case the issue is about: 24 chains
-    /// paid for, 23 refused, 1 sampling. Before this, `progress.json` said
-    /// only `{"running": {"phase": "burn_in", "step": 276, "total": 2000}}` —
-    /// byte-for-byte what a healthy 24-chain fit says, for hours.
+    /// gh#751: 24 chains configured, 23 refused, 1 sampling. Without the chain
+    /// block, `progress.json` says only
+    /// `{"running": {"phase": "burn_in", "step": 276, "total": 2000}}` —
+    /// byte-for-byte what a healthy 24-chain fit says.
     #[test]
     fn a_fit_that_refused_all_but_one_chain_says_so() {
         let mut slots: Vec<Option<ChainState>> = vec![
@@ -825,8 +820,9 @@ mod tests {
     }
 
     /// The artifact's shape, which is the part a dashboard or `make watch`
-    /// keys on: the three existing top-level fields are untouched and the
-    /// per-chain rows are flat, with the refusal's short tag beside its status.
+    /// keys on: the three top-level fields keep their form beside the chain
+    /// block, and the per-chain rows are flat, with the refusal's short tag
+    /// beside its status.
     #[test]
     fn the_chain_block_is_additive_and_its_rows_are_flat() {
         let slots = vec![
@@ -836,7 +832,7 @@ mod tests {
         let p = Progress::now(RunState::Done, Some(ChainLiveness::of(&slots)), None);
         let v: serde_json::Value = serde_json::to_value(&p).unwrap();
 
-        // Unchanged for every reader that already has them.
+        // The three top-level fields keep their form.
         assert!(v["updated_at"].is_u64());
         assert!(v["pid"].is_u64());
         assert_eq!(v["state"], "done");
@@ -858,8 +854,7 @@ mod tests {
     }
 
     /// A method with no chains writes no `chains` key at all — not `null` —
-    /// so an optimizer's or a profile grid's artifact is byte-identical to
-    /// what it was before, and an old file still parses.
+    /// and a file without the key parses with `chains` absent.
     #[test]
     fn a_chainless_method_writes_no_chain_key_and_an_old_file_still_parses() {
         let p = Progress::now(
@@ -914,11 +909,10 @@ mod tests {
 
     // ── gh#900: the guard always leaves a terminal record ────────────────
 
-    /// The claim the guard exists for. A method body that returns without
-    /// reporting — an early `?`, a panic — used to leave the last periodic
-    /// `Running` on disk, which a consumer reads as `PresumedDead`: the
-    /// judgement reserved for a process that vanished. Dropping the guard
-    /// writes `failed` instead.
+    /// gh#900: a method body that returns without reporting — an early `?`,
+    /// a panic — must not leave the last periodic `Running` on disk, which a
+    /// consumer reads as `PresumedDead`: the judgement reserved for a process
+    /// that vanished. Dropping the guard writes `failed` instead.
     #[test]
     fn a_guard_dropped_without_reporting_records_failed() {
         let dir = tempfile::tempdir().unwrap();
@@ -928,7 +922,7 @@ mod tests {
             ));
             guard.bump(7);
             std::thread::sleep(Duration::from_millis(50));
-            // The periodic write a dropped heartbeat used to leave behind.
+            // The periodic write an unguarded dropped heartbeat leaves behind.
             assert!(
                 matches!(read_progress(dir.path()).unwrap().state, RunState::Running { .. }),
                 "premise: the timer thread has written a `running` record"

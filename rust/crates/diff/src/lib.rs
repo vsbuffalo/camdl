@@ -1,13 +1,12 @@
 //! The model structure diff: what differs between two models, decided on what
 //! their authors declared.
 //!
-//! Design: `docs/dev/proposals/2026-11-13-model-structure-diff.md`.
-//!
 //! [`diff`] is a pure function of two [`Side`]s. Each side is a model's
 //! declared section (the model as written, from the `declared` crate) and the
 //! hash of the model it compiled to. The function reads no files and hashes
-//! nothing: the two hashes arrive as inputs and are used only as a cross-check
-//! on the rows.
+//! nothing: the two hashes arrive as inputs. They decide
+//! [`DiffReport::model_identical`], and are compared with the rows to decide
+//! the [`ModelOutcome`].
 //!
 //! A row's status is decided on declarations. Two declarations are the same
 //! when their documents are equal with the display-only members left out
@@ -21,9 +20,8 @@
 //! it ([`Refusal::SameDeclarationsDifferentModels`]) and never reports it as
 //! "identical".
 //!
-//! Built so far: the model and reporting layers for two models. Not yet built
-//! (later steps of the proposal): the fit layer, roll-ups, rename maps, and
-//! rows for doc comments, which live outside the declared section.
+//! The report covers the model and reporting layers of two models. Doc
+//! comments are not compared: they are not part of the declared section.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -272,7 +270,7 @@ impl<T> Status<T> {
     }
 }
 
-/// A row, named.
+/// The name of a row: its category and the declaration's name.
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 pub struct EntityRef {
     pub category: Category,
@@ -296,12 +294,16 @@ pub enum AffectedBy {
 }
 
 impl AffectedBy {
-    /// Whether a reader should treat the row as possibly affected.
+    /// Whether nothing the row reads has changed: every name it reads was
+    /// resolved and none of them changed. A reader treats a row for which
+    /// this is false as possibly affected.
     pub fn is_clear(&self) -> bool {
         matches!(self, AffectedBy::Known { changed } if changed.is_empty())
     }
 }
 
+/// One row of a report: one declaration, or the order of one category, with
+/// how the two sides compare and what it reads that changed.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Row {
     pub layer: Layer,
@@ -331,6 +333,7 @@ pub enum ModelOutcome {
     SameDeclarationsDifferentCompilers { left: String, right: String },
 }
 
+/// One of the two compared models, as the report names it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ModelRef {
     pub name: String,
@@ -350,6 +353,8 @@ pub struct Counts {
     pub not_compared: usize,
 }
 
+/// The comparison of two models: the outcome of the model layer, one row per
+/// declaration and per changed order, and counts per category.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct DiffReport {
     pub schema_version: u32,
@@ -444,8 +449,7 @@ fn category_rows(category: Category, left: &[&Entity], right: &[&Entity], rows: 
     }
 
     // The order of `let`s is not a difference: where a definition sits does not
-    // reach the compiled model (measured: two files that differ only in the
-    // order of two definitions compile to the same model). For every other
+    // reach the compiled model. For every other
     // category order is reported, whether or not the hash is known to cover
     // it; where it does not, the outcome reads "written differently".
     if category == Category::Definition {

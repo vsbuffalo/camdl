@@ -1,17 +1,17 @@
 //! Special functions shared across the camdl workspace.
 //!
 //! Pure, dependency-free numeric primitives (only `libm` for `erfc`), with no
-//! camdl-domain types — so both the inference engine (`sim`, which re-exports
-//! these from `inference::obs_loglik` for API stability) and the standalone
-//! `external-harness` validation tool can share one copy. Previously
-//! `normal_quantile` was duplicated (and had drifted) between the two.
+//! camdl-domain types, so the inference engine (`sim`, which re-exports
+//! several of them from `inference::obs_loglik`) and the standalone
+//! `external-harness` validation tool share one copy.
 
 use std::f64::consts::{PI, SQRT_2};
 
-/// Log-gamma function via Stirling's approximation with Lanczos correction.
-/// Accurate to ~15 significant digits for x > 0.5.
+/// Log-gamma function `ln|Γ(x)|` by the Lanczos approximation, with the
+/// reflection formula below 0.5. Accurate to ~15 significant digits for
+/// x > 0.5.
 pub fn lgamma(x: f64) -> f64 {
-    // Lanczos approximation (g=7, n=9) — same coefficients as Numerical Recipes.
+    // Lanczos approximation, g = 7, n = 9.
     const G: f64 = 7.0;
     const COEFFS: [f64; 9] = [
         0.999_999_999_999_809_9,
@@ -29,7 +29,7 @@ pub fn lgamma(x: f64) -> f64 {
         // Reflection: Γ(x)Γ(1-x) = π / sin(πx). We return ln|Γ| (Γ is negative on
         // (-1,0),(-3,-2),… where sin(πx)<0), so take ln|sin(πx)| — a bare
         // `ln(π/sin(πx))` is `ln(negative) = NaN` there. Callers only pass x>0;
-        // this keeps the `pub` fn correct for negative args too (gh#373).
+        // this keeps the `pub` fn correct for negative args too.
         return PI.ln() - (PI * x).sin().abs().ln() - lgamma(1.0 - x);
     }
 
@@ -81,8 +81,11 @@ pub fn normal_cdf(x: f64) -> f64 {
 
 /// Inverse standard normal CDF (probit), Φ⁻¹(p) for p ∈ (0, 1).
 ///
-/// Beasley–Springer–Moro rational approximation (accurate to ~1e-9 in the
-/// central region, ~1e-6 in the tails). Used for exact inverse-CDF sampling
+/// Acklam's rational approximation (P. J. Acklam, "An algorithm for computing
+/// the inverse normal cumulative distribution function", 2003): a central
+/// rational function for `p ∈ [0.02425, 0.97575]` and a tail rational function
+/// in `√(−2 ln p)` outside it, with relative error below about 1.15e-9 over
+/// the whole range. Used for exact inverse-CDF sampling
 /// of truncated distributions (`log_uniform`, `truncated_normal` prior
 /// draws) so the draw lands inside the support without rejection. `libm`
 /// 0.2 has no `erfinv`, hence the explicit polynomial here.
@@ -196,9 +199,9 @@ fn gamma_pdf_unit(a: f64, x: f64) -> f64 {
 /// inversion `x ≈ (p·Γ(a+1))^{1/a}` for `a ≤ 1`) refined by Newton's method on
 /// [`gammp`], bracketed by bisection for global safety. Converges to full-`f64`
 /// precision for all shapes — including `a < 1`, where the bare Wilson–Hilferty
-/// guess (the old correlated-PF overdispersion draw) was biased and clamped a
-/// growing fraction of draws to zero (gh#372). This is the exact Gamma quantile
-/// that inverse-CDF sampling needs.
+/// guess is biased and, used as the quantile itself, clamps a growing fraction
+/// of draws to zero. This is the exact Gamma quantile that inverse-CDF
+/// sampling needs.
 pub fn gammp_inv(a: f64, p: f64) -> f64 {
     if a <= 0.0 {
         return f64::NAN;
@@ -243,10 +246,9 @@ pub fn gammp_inv(a: f64, p: f64) -> f64 {
 
 /// Numerically stable log-sum-exp.
 ///
-/// Im2 in the 2026-04-19 inference review batch 1: distinguish
-/// +∞ vs −∞. If `max = +∞`, at least one entry is +∞ and the
-/// result is also +∞ (not −∞ as the old bulk-check produced).
-/// If `max = −∞`, every entry is −∞ and the result is −∞.
+/// The two infinite maxima are distinguished: if `max = +∞`, at least one
+/// entry is +∞ and the result is +∞; if `max = −∞`, every entry is −∞ (or the
+/// slice is empty) and the result is −∞.
 pub fn log_sum_exp(log_values: &[f64]) -> f64 {
     let max = log_values.iter().cloned().fold(f64::NEG_INFINITY, f64::max);
     if max == f64::NEG_INFINITY { return f64::NEG_INFINITY; }
@@ -279,8 +281,9 @@ pub fn sample_sd(xs: &[f64]) -> f64 {
 /// see Ionides et al. 2015 PNAS supplement and the pomp manual on
 /// `logmeanexp`). The naïve `sd(xs)/√M` is only correct for the
 /// *arithmetic* mean of the logs, not for log-of-arithmetic-mean of
-/// likelihoods, and underestimates `Var(Y)` whenever per-replicate
-/// variance is non-trivial.
+/// likelihoods, and departs from the delta-method SE, in a direction that
+/// depends on the replicates, whenever per-replicate variance is
+/// non-trivial.
 ///
 /// Returns:
 /// - `(NEG_INFINITY, NaN)` for empty input.
@@ -345,8 +348,8 @@ mod tests {
 
     #[test]
     fn gammp_inv_matches_scipy() {
-        // scipy.special.gammaincinv oracles — the Gamma(a,1) quantile. Critically
-        // covers a < 1, where Wilson-Hilferty alone was wrong and clamped to 0.
+        // scipy.special.gammaincinv oracles — the Gamma(a,1) quantile. Covers
+        // a < 1, where Wilson-Hilferty alone is wrong and clamps to 0.
         let cases = [
             (0.355, 0.01, 0.000001677009944),
             (0.355, 0.1, 0.001101005107799),
@@ -369,7 +372,7 @@ mod tests {
     #[test]
     fn gammp_inv_round_trips_and_has_no_atom_at_zero() {
         // gammp(a, gammp_inv(a, p)) == p across shapes incl. a<1, and the quantile
-        // is strictly positive — the atom-at-0 the WH clamp introduced is gone.
+        // is strictly positive — no atom at 0, which the WH clamp would put there.
         for &a in &[0.1, 0.355, 0.5, 1.0, 2.0, 5.0] {
             for &p in &[0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 0.99] {
                 let x = gammp_inv(a, p);
@@ -429,8 +432,7 @@ mod tests {
         for &p in &[0.01, 0.1, 0.25, 0.5, 0.75, 0.9, 0.99] {
             assert!(approx(normal_cdf(normal_quantile(p)), p, 1e-7), "round-trip p={p}");
         }
-        // Endpoint inputs are clamped to a finite, monotone result (the
-        // property whose absence was the drifted external-harness copy's bug).
+        // Endpoint inputs are clamped to a finite, monotone result.
         assert!(normal_quantile(0.0).is_finite());
         assert!(normal_quantile(1.0).is_finite());
         assert!(normal_quantile(0.0) < normal_quantile(1.0));
@@ -525,10 +527,10 @@ mod tests {
         // method SE diverges from sd(x)/√M. Direction is regime-
         // dependent (smaller for samples where a few replicates dominate
         // L̄; larger in symmetric-lognormal regimes). The point is that
-        // the two formulas are NOT interchangeable — using sd(x)/√M as
+        // the two formulas are not interchangeable — using sd(x)/√M as
         // the SE of logmeanexp is wrong outside the small-variance
-        // limit. Just assert they disagree by > 5% so a future regression
-        // would catch a fall-back to the naive formula.
+        // limit. Asserting they disagree by > 5% catches a fall-back to the
+        // naive formula.
         let xs = [-105.0, -100.0, -95.0];
         let (_, se) = logmeanexp_with_se(&xs);
         let naive = sample_sd(&xs) / (xs.len() as f64).sqrt();

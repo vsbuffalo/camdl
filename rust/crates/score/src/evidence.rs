@@ -1,7 +1,8 @@
 //! Evidence formatting — decibans alongside nats for model-comparison output.
 //!
-//! See `docs/dev/proposals/2026-04-23-evidence-in-decibans.md` for the full
-//! rationale. Short version: model-comparison output should display
+//! The rationale is
+//! `docs/dev/proposals/archive/pre-alpha/2026-04-23-evidence-in-decibans.md`:
+//! model-comparison output displays
 //! log-likelihood *differences* in decibans (dB, base-10 log-likelihood ratio
 //! × 10) with the Jeffreys qualitative label, alongside the raw nats. This
 //! captures the "evidence scale" framing Turing + Good + Jeffreys developed
@@ -56,7 +57,7 @@
 //!
 //! Kass & Raftery (1995, JASA) is the modern alternative: four
 //! tiers at 2 ln(BF) thresholds of 2/6/10, which correspond to
-//! 8.7/26.1/43.4 dB — not 5-dB boundaries, so the two scales are
+//! 4.3/13.0/21.7 dB — not 5-dB boundaries, so the two scales are
 //! not interchangeable without conversion.
 
 use crate::trace::PrequentialTrace;
@@ -91,7 +92,7 @@ pub fn newey_west_lag(t: usize) -> usize {
     (4.0 * (t as f64 / 100.0).powf(2.0 / 9.0)).floor() as usize
 }
 
-/// Newey–West (Bartlett-kernel) long-run standard error of the SUM of a
+/// Newey–West (Bartlett-kernel) long-run standard error of the sum of a
 /// loss-differential series (Diebold & Mariano 1995; Newey & West 1987):
 ///
 ///   σ²_NW = γ̂₀ + 2 Σ_{k=1..L} (1 − k/(L+1)) γ̂_k,   se(Σd) = √(T·σ²_NW)
@@ -177,8 +178,8 @@ pub fn within_noise(delta_nats: f64, se_nats: f64) -> bool {
     se_nats.is_finite() && se_nats > 0.0 && delta_nats.abs() < 2.0 * se_nats
 }
 
-/// The filter-noise gate on the evidence verdict (Stage 4.2 of the
-/// 2026-08-29 proposal): with replicate derives, each row's elpd carries a
+/// The filter-noise gate on the evidence verdict: with replicate derives,
+/// each row's elpd carries a
 /// Monte-Carlo SE from the particle filter's own randomness, and a `Δ`
 /// within twice the pair's combined MC SE is evidence about the filters,
 /// not the models — the PF log-likelihood estimator's noise (and its
@@ -219,16 +220,16 @@ pub fn evidence_label(delta_nats: f64, se_nats: f64, mc_se_delta: Option<f64>) -
 /// data cannot resolve.
 ///
 /// Outside the band the cell carries direction explicitly via a `for` /
-/// `against` suffix. This closes a real readability bug — pre-fix,
-/// `-32.3 dB, decisive` could be misread as "decisive evidence supporting this
-/// model" when the negative sign actually means decisive evidence *against* it
-/// (the baseline outscored it). The "indeterminate" tier keeps no direction
-/// (the whole point of that tier is "we can't commit").
+/// `against` suffix. Without it, `-32.3 dB, decisive` could be misread as
+/// "decisive evidence supporting this model" when the negative sign means
+/// decisive evidence *against* it (the baseline outscored it). The
+/// "indeterminate" tier keeps no direction, because at that magnitude the
+/// data do not pick a side.
 ///
 /// Examples:
-/// - `evidence_cell(+27.3, 1.0)` → `"+118.6 dB, decisive for"`
+/// - `evidence_cell(+27.3, 1.0, None)` → `"+118.6 dB, overwhelming for"`
 /// - `evidence_cell(-7.45, 0.5, None)` → `"-32.4 dB, decisive against"`
-/// - `evidence_cell(+0.5, 1.0)`  → `"+2.2 dB, within noise"`
+/// - `evidence_cell(+0.5, 1.0, None)`  → `"+2.2 dB, within noise"`
 pub fn evidence_cell(delta_nats: f64, se_nats: f64, mc_se_delta: Option<f64>) -> String {
     if !delta_nats.is_finite() {
         return "—".into();
@@ -256,7 +257,8 @@ pub fn evidence_cell(delta_nats: f64, se_nats: f64, mc_se_delta: Option<f64>) ->
 
 /// Paired Δ = sum_t (a_t − b_t); paired SE = the Newey–West HAC standard
 /// error of that sum with the Harvey–Leybourne–Newbold small-sample
-/// inflation (Stage 4.3 of the 2026-08-29 proposal, §3.4 remedy 2).
+/// inflation (`docs/dev/proposals/2026-08-29-honest-predictive-evaluation.md`
+/// §3.4).
 ///
 /// Loss differentials are autocorrelated exactly when a model is
 /// misspecified — the interesting case — so the iid `√(T·Var_t(d_t))` is
@@ -348,7 +350,7 @@ mod tests {
         assert!((newey_west_se_of_sum(&[1.0, 2.0]) - 0.5).abs() < 1e-12);
     }
 
-    /// Stage 4.2: the filter-noise gate. A Δ inside twice the pair's
+    /// The filter-noise gate. A Δ inside twice the pair's
     /// combined MC SE gets `within filter noise` — after the pairwise-SE
     /// gate (which wins when both trip), and only when replicates supplied
     /// an MC SE at all.
@@ -380,9 +382,9 @@ mod tests {
     #[test]
     fn evidence_cell_negative_carries_against() {
         // Negative Δ → baseline beats the candidate → "against".
-        // The motivating bug: pre-fix this read "−32.3 dB, decisive"
-        // and a reader could miss the sign and conclude the model
-        // was preferred.
+        // Without the suffix this reads "−32.3 dB, decisive", and a
+        // reader could miss the sign and conclude the model was
+        // preferred.
         let cell = evidence_cell(-7.45, 0.5, None);
         // -7.45 nats × 4.342944819 ≈ -32.35 dB → rounds to -32.4.
         assert!(cell.starts_with("-32.4 dB"), "expected -32.4 dB prefix, got {}", cell);

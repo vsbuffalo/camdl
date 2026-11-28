@@ -1,6 +1,9 @@
 //! External-harness driver binary.
 //!
-//! See docs/dev/proposals/2026-04-23-external-validation-harness.md.
+//! Runs camdl on each case under `tests/external/cases/` and compares the
+//! summary of its output with a cached summary from an external reference
+//! tool. The case format is `tests/external/README.md`; how the harness fits
+//! the test suite is `docs/engineering/testing.md`.
 #![expect(
     clippy::disallowed_methods,
     reason = "a developer validation tool outside the engine: it reads case manifests, \
@@ -302,8 +305,7 @@ fn bootstrap(
 
     // If given --from-ensemble, compute fixtures/summary.tsv from the
     // supplied long-format TSV (using the case's summary spec). The seed
-    // column name is read from the reference spec (only r-pomp carries it
-    // in v1).
+    // column name is read from the reference spec; only r-pomp carries it.
     if let Some(ensemble_path) = from_ensemble {
         let seed_col = match &case.reference {
             ReferenceSpec::RPomp { seed_col, .. } => seed_col.clone(),

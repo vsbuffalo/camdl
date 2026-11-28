@@ -20,7 +20,7 @@
 //! - A relative link is written relative to the page's own directory and is
 //!   rewritten to point at the same file from the output directory, so links
 //!   to `docs/` pages keep working and `docs/_web/unpublished-links.lua`
-//!   still sees which `.md` file they name.
+//!   can still match the `.md` file each one names.
 //!
 //! Text inside fenced code blocks and code spans is left alone. A reference
 //! or a declaration marker that names nothing, and a relative link to a file

@@ -3,14 +3,16 @@
 //! JSON has no literal for `+∞`, `−∞` or `NaN`, and `serde_json` writes every
 //! one of them as `null`, which it then refuses to read back as an `f64`. One
 //! non-finite number therefore makes the whole document unreadable, and the
-//! `null` it leaves cannot say which of the three it was. An `R̂` of `+∞` — a
-//! sampler whose chains each sat at their own single value — did exactly this
-//! to `diagnostics.json`, and `fit summary` then dropped every record in it,
-//! the refused chains' `bad_init` records included.
+//! `null` it leaves cannot say which of the three it was. An `R̂` of `+∞` (a
+//! sampler whose chains each sat at their own single value) is an ordinary
+//! diagnostic value, and written as `null` it would make all of
+//! `diagnostics.json` unreadable to `fit summary`, the refused chains'
+//! `bad_init` records included.
 //!
-//! Here a finite value is the JSON number `serde_json` has always written, to
-//! the byte, so an ordinary file does not change; a non-finite one is the
-//! string `"inf"`, `"-inf"` or `"NaN"` (`f64`'s own `Display` spelling). The
+//! Here a finite value is the JSON number `serde_json` writes for a plain
+//! `f64`, to the byte, so a file of finite values is unchanged; a non-finite
+//! one is the string `"inf"`, `"-inf"` or `"NaN"` (`f64`'s own `Display`
+//! spelling). The
 //! reader accepts a number or exactly one of those strings, and refuses `null`
 //! with [`LEGACY_NULL`]: a `null` was written for all three non-finite values
 //! alike, so admitting it as any one of them would be a guess.
@@ -27,9 +29,9 @@ use serde::de::{self, Unexpected, Visitor};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::fmt;
 
-/// The error a `null` in one of these fields reads as. Written by every
-/// camdl binary before non-finite numbers were spelled out, for `+∞`, `−∞`
-/// and `NaN` alike — so which of the three it was is not in the file.
+/// The error a `null` in one of these fields reads as. A `null` there comes
+/// from a writer that wrote `+∞`, `−∞` and `NaN` all as `null`, so which of
+/// the three it was is not in the file.
 pub const LEGACY_NULL: &str = "null where a number was expected: the file was written before \
      camdl spelled a non-finite number as \"inf\", \"-inf\" or \"NaN\", and null stood for all \
      three, so the value is not recoverable from it";
@@ -109,10 +111,9 @@ impl<'de> Deserialize<'de> for Number {
     }
 }
 
-/// `Option<f64>`: `None` is `null`, as it always was; `Some` is a number or a
-/// non-finite spelling. A `null` reads as `None` — which is also what a file
-/// written before this module read as, so a `Some(+∞)` such a file recorded
-/// as `null` still reads as `None`; that loss is in the file, not the reader.
+/// `Option<f64>`: `None` is `null`; `Some` is a number or a non-finite
+/// spelling. A `null` reads as `None`, so a `Some(+∞)` that a writer recorded
+/// as `null` reads as `None`; that loss is in the file, not the reader.
 /// Pair with `#[serde(default)]` so a missing key stays `None`, as it is for
 /// an `Option` field without a `with`.
 pub mod option {
@@ -255,7 +256,7 @@ mod tests {
     }
 
     /// `null` cannot be read as a number: it stood for `+∞`, `−∞` and `NaN`
-    /// alike. In an `Option` it is `None`, as it always was.
+    /// alike. In an `Option` it is `None`.
     #[test]
     fn null_is_refused_as_a_number_and_is_none_as_an_option() {
         let e = serde_json::from_str::<Holder>(r#"{"x":null,"m":{}}"#).unwrap_err();

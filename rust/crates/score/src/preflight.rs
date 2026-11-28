@@ -255,8 +255,8 @@ pub struct Qualified {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Qualification {
-    /// The member's record holds 8-character hashes (a sidecar written before
-    /// full digests were recorded), and its data was compared on that prefix.
+    /// The member's record holds only 8-character hashes, and its data was
+    /// compared on that prefix.
     HashPrefixOnly,
 }
 

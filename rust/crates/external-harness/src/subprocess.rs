@@ -1,9 +1,10 @@
 //! Subprocess invocation for camdl and reference scripts.
 //!
-//! Wraps `std::process::Command` with: placeholder substitution, per-seed
-//! working-directory management, stdout/stderr capture with filesize caps,
-//! and distinct error variants so the driver can classify a failure as
-//! `crash` vs `tolerance-fail` vs `stale`.
+//! Wraps `std::process::Command` with placeholder substitution in a case's
+//! command, a per-seed output directory, and stdout and stderr written to
+//! log files there. A camdl run's exit code is returned in the result, so the
+//! driver can report a nonzero exit as a crash; a failure to spawn or to
+//! create a file is an error.
 
 use crate::manifest::CamdlSpec;
 use std::path::{Path, PathBuf};
@@ -11,16 +12,16 @@ use std::process::Command;
 
 /// Resolve the program token of a case's `command`. The case manifests
 /// name the binary as the bare `camdl`, which relies on `camdl` being on
-/// `PATH` — true for an interactive shell or `make install`ed setup, but
-/// NOT for `cargo test` / CI, where the workspace-built `camdl` lives in
+/// `PATH`. That holds for an interactive shell or a `make install`ed setup,
+/// but not for `cargo test` or CI, where the workspace-built `camdl` lives in
 /// `target/{debug,release}/` and is never installed.
 ///
 /// So if the token is exactly `camdl` and the `CAMDL` environment variable
-/// is set, use that path instead. This mirrors `tests/test_ocaml_to_rust.sh`
-/// (`CAMDL=${CAMDL:-camdl}`): the test harness points `CAMDL` at the
-/// built binary (via `CARGO_BIN_EXE_camdl`), interactive use falls back to
-/// PATH. Any other token (an absolute path, a different program) passes
-/// through unchanged.
+/// is set and non-empty, use that path instead. This mirrors
+/// `tests/test_ocaml_to_rust.sh` (`CAMDL=${CAMDL:-camdl}`): the test
+/// `rust/tests/external_validation.rs` points `CAMDL` at a built binary, and
+/// interactive use falls back to `PATH`. Any other token (an absolute path, a
+/// different program) passes through unchanged.
 fn resolve_prog(prog: &str) -> String {
     if prog == "camdl" {
         if let Ok(p) = std::env::var("CAMDL") {
@@ -168,9 +169,9 @@ pub fn run_camdl_seed(
     })
 }
 
-/// Invoke `reference/run.sh` (or analog) for the regen path.
-/// Returns the exit status; the reference script is expected to write
-/// `fixtures/summary.tsv` itself.
+/// Invoke `reference/run.sh` (or analog) under `bash` for the regen path,
+/// with stdout and stderr both written to `log_path`. Returns the exit
+/// status. The script writes its ensemble TSV; the caller summarises it.
 pub fn run_reference(
     run_script: &Path,
     case_dir: &Path,

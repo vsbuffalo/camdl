@@ -1,7 +1,7 @@
 //! Highlighted source text as HTML, with links on the type names an
 //! extractor resolved. Used for whole source files and for the declaration
-//! blocks on module pages. Knows nothing of any language: the extractor says
-//! what each span is ([`Span`]), and this module only escapes and wraps.
+//! blocks on module pages. It holds no rule of any language: the extractor
+//! classifies each span ([`Span`]), and this module only escapes and wraps.
 //!
 //! The markup reuses the classes of the highlighting Quarto applies to fenced
 //! code (`kw`, `co`, `st`, ...) inside `div.sourceCode > pre > code`, so the

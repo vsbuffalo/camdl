@@ -299,7 +299,7 @@ impl Conv<'_> {
             // Raw markup for one output format: keep its text. Markup alone
             // in its paragraph stays alone, so Markdown reads an HTML
             // comment there as a raw HTML block, the only form in which
-            // docs/_web/figures.lua recognises a figure marker.
+            // docs/_web/figures.lua matches a figure marker.
             self.i += 2;
             let body = self.until("%}");
             let body = body.split_once(':').map_or(body.as_str(), |(_, b)| b);

@@ -13,6 +13,7 @@ use serde_json::{json, Value};
 
 use crate::{document, Category};
 
+/// One declaration of a model, in the form a diff compares and matches it in.
 pub struct Entity {
     pub category: Category,
     /// The name the entity is matched by, unique within its category.

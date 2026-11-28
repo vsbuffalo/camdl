@@ -1,8 +1,10 @@
-//! Aggregate per-seed camdl output TSVs into a standard `Summary`.
+//! Aggregate ensemble output into a standard `Summary`.
 //!
-//! Reads the `[summary]` block of a case manifest and the per-seed output
-//! files produced by `subprocess::run_camdl_seed`, computes the declared
-//! statistics, and emits a `Summary` with one row per stat.
+//! Reads the `[summary]` block of a case manifest and either the per-seed
+//! output files produced by `subprocess::run_camdl_seed` or one long-format
+//! TSV holding every seed (camdl's batch-replicated mode and the reference
+//! scripts), computes the declared statistics, and emits a `Summary` with one
+//! row per stat.
 
 use crate::manifest::{AggregateOp, StatSpec, SummarySpec};
 use crate::subprocess::CamdlRun;
@@ -112,9 +114,9 @@ fn read_tsv_columns(
 ) -> anyhow::Result<HashMap<String, Vec<f64>>> {
     let content = std::fs::read_to_string(path)
         .map_err(|e| anyhow::anyhow!("read {}: {}", path.display(), e))?;
-    // Skip leading comment lines (`# ...`) and blank lines — camdl's
-    // --output trajectory TSV emits a `# camdl x.y.z` version header,
-    // and reference scripts sometimes prepend provenance comments.
+    // Skip comment lines (`# ...`) and blank lines: camdl's trajectory TSV
+    // starts with a `# camdl-trajectories v1 ...` format header, and
+    // reference scripts sometimes prepend provenance comments.
     let mut lines = content.lines().filter(|l| {
         let t = l.trim_start();
         !t.is_empty() && !t.starts_with('#')

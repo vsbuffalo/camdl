@@ -29,8 +29,8 @@ pub enum ConvergenceError {
     /// The between-chain variance formula uses one draw count for every chain.
     UnequalChainLengths { expected: usize, chain: usize, found: usize },
     /// A draw is `NaN` or `±inf`. Rank normalization has no ordering for these
-    /// and would silently propagate `NaN` through every statistic — see gh#607,
-    /// a chain that recorded `log_posterior = −inf` for thousands of sweeps.
+    /// and would silently propagate `NaN` through every statistic. A chain
+    /// that records `log_posterior = −inf` for many sweeps produces one.
     ///
     /// `value` is non-finite by construction — that is what the variant is for
     /// — and `serde_json` writes any non-finite `f64` as `null`, which will not
@@ -58,8 +58,8 @@ pub enum ConvergenceError {
 /// Why a parameter has no R̂, and — the part that decides what a fit may
 /// claim — **whether that indicates a problem**.
 ///
-/// The two are not the same question and collapsing them is how a fit that
-/// could not be assessed came to report `converged: true`. A run given two
+/// The two are not the same question, and collapsing them would let a fit
+/// that could not be assessed report `converged: true`. A run given two
 /// chains of three draws was never *offered* the shape a between-chain
 /// statistic needs; a run whose sampler never accepted a move was, and failed.
 /// The first is "not assessed", the second is "did not converge", and neither
@@ -67,8 +67,8 @@ pub enum ConvergenceError {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum RhatRefusal {
-    /// A draw was `NaN` or `±inf` — gh#607's chain recording
-    /// `log_posterior = −inf` for thousands of sweeps.
+    /// A draw was `NaN` or `±inf`, as in a chain that records
+    /// `log_posterior = −inf` for many sweeps.
     NonFiniteDraw,
     /// R̂ itself evaluated non-finite. Every chain is internally constant at a
     /// value the others do not share, so the within-chain variance is zero and
@@ -88,13 +88,13 @@ pub enum RhatRefusal {
     /// available.
     EstimatedSetUnknown,
     /// Every chain began at one point, so the statistic was never given the
-    /// spread it needs. Not a pathology: writing the point rule was the
-    /// acknowledgement (proposal 2026-09-08, §3.4).
+    /// spread it needs. Not a pathology: the fit config chose the point start
+    /// (`docs/dev/proposals/2026-09-08-workflow-first-fit-config.md` §3.4).
     PointStart,
 }
 
 impl RhatRefusal {
-    /// `true` when the refusal is evidence the sampler MISBEHAVED, so a fit
+    /// `true` when the refusal is evidence the sampler misbehaved, so a fit
     /// carrying it must not be called converged. `false` when the run was
     /// simply never given the shape the statistic needs — then the honest
     /// report is "not assessed", which is also not "converged".
@@ -168,10 +168,8 @@ impl std::error::Error for ConvergenceError {}
 ///
 /// The two halves differ by exactly one transformation (folding about the
 /// median), so the larger one names which kind of between-chain disagreement
-/// the statistic is reacting to. That is a decomposition, not a threshold: no
-/// cutoff on the gap is proposed or applied here, deliberately — see
-/// `docs/dev/proposals/2026-08-22-reporting-two-rhat-estimators.md`, which
-/// defers the lint until the gaps have been observed on a corpus of real fits.
+/// the statistic is reacting to. No cutoff on the gap between them is applied
+/// (`docs/dev/proposals/2026-08-22-reporting-two-rhat-estimators.md`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum RhatDriver {
     /// `rhat_bulk` is the larger: the chains disagree about **where** the
@@ -211,18 +209,10 @@ impl RhatDriver {
     }
 }
 
-/// Compound convergence gate verdict (the IF2 "is this method
-/// converged" answer). String projection used in
-/// `table_row.gate_verdict`:
-///
-/// | variant   | string       |
-/// |-----------|--------------|
-/// | `Pass`    | `"pass"`     |
-/// | `FailA`   | `"fail_a"`   |
-/// | `FailDb`  | `"fail_db"`  |
-/// | `FailBoth`| `"fail_both"`|
-///
-/// Bayesian rows render `"n/a"` because the IF2 gate doesn't apply.
+/// The verdict of IF2's compound convergence gate: whether an IF2 method has
+/// converged. Serialized in snake case (`"pass"`, `"fail_a"`, …) into the
+/// `fit table` row's `gate_verdict`; Bayesian rows show `"n/a"` there because
+/// the IF2 gate does not apply to them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum GateVerdict {
@@ -239,22 +229,11 @@ pub enum GateVerdict {
     NotAssessed,
 }
 
-// String projection for the four variants is supplied by the
-// `serde(rename_all = "snake_case")` derive: serializing a
-// `GateVerdict` produces exactly `"pass"` / `"fail_a"` / `"fail_db"`
-// / `"fail_both"`. A separate `as_str` method would be redundant
-// with that and prone to drift; consumers call `serde_json::to_value`
-// (or destructure on the variant) instead.
+// The string form of each variant is the `serde(rename_all = "snake_case")`
+// derive's. Consumers call `serde_json::to_value` or match on the variant, so
+// there is no `as_str` to drift from it.
 
-/// Posterior convergence + efficiency diagnostics, shared by every Bayesian
-/// sampler (PGAS, PMMH, mh). Every sampler computes these the same way
-/// — per-param rank-normalized R̂ and bulk/tail ESS via
-/// `fit::runner::compute_rhat_ess` in `cli`
-/// — and every renderer reads the same accessors below. Adding a new Bayesian
-/// method means *filling this struct*, not re-deriving efficiency metrics per
-/// method (the divergence that let a per-method allowlist drop `mh`).
-///
-/// One convergence statistic, in the three states it can actually be in.
+/// One convergence statistic, in the three states it can be in.
 ///
 /// Not `Option<f64>`, and not a bare `f64`. `serde_json` writes any non-finite
 /// `f64` as `null`, so `Some(f64::INFINITY)` and `None` are indistinguishable
@@ -326,7 +305,7 @@ pub enum ParamConvergence {
         /// `max(rank-normalized split-R̂, folded split-R̂)` — the headline.
         rhat: Stat,
         /// The **location** half of that max: rank-normalized split-R̂ without
-        /// the fold. `Undefined` on a fit written before this was stored.
+        /// the fold. `Undefined` when the stored summary has no such field.
         #[serde(default = "undefined_stat")]
         rhat_bulk: Stat,
         /// The **spread** half: the same statistic on `|x − median(x)|`.
@@ -336,9 +315,9 @@ pub enum ParamConvergence {
         #[serde(default = "undefined_stat")]
         rhat_folded: Stat,
         /// Gelman & Rubin (1992), unsplit and on the raw scale. Kept because
-        /// the rank-normalized statistic is BOUNDED (ceiling ~1.85 for two
+        /// the rank-normalized statistic is bounded (ceiling ~1.85 for two
         /// chains, ~4.5 for eight) and so cannot express severity, while this
-        /// one can. See the 2026-08-22 proposal.
+        /// one can (`docs/dev/proposals/2026-08-22-reporting-two-rhat-estimators.md`).
         rhat_classic: Stat,
         /// Rank-normalized bulk ESS.
         ess_bulk: Stat,
@@ -350,8 +329,8 @@ pub enum ParamConvergence {
         /// statistic can: are the chains each mixing well *within their own
         /// mode* (large and similar per-chain values — a multimodality
         /// problem) or is one of them stuck (one small value — a starting
-        /// point or step-size problem)? Empty on a fit written before this was
-        /// stored.
+        /// point or step-size problem)? Empty when the stored summary has no
+        /// such field.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         ess_per_chain: Vec<f64>,
         /// Every chain sat at its own single value — the sampler never
@@ -361,8 +340,8 @@ pub enum ParamConvergence {
         #[serde(default, skip_serializing_if = "core::ops::Not::not")]
         all_chains_frozen: bool,
         /// The R̂ was withheld for a reason that is a property of how the
-        /// chains were started — every chain at one point (proposal
-        /// 2026-09-08, §3.4) — so the four R̂ fields are `Undefined` while the
+        /// chains were started (every chain at one point), so the four R̂
+        /// fields are `Undefined` while the
         /// ESS fields, which the start does not invalidate the same way, are
         /// kept. Carries the refusal with its numbers for the report.
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -374,17 +353,17 @@ pub enum ParamConvergence {
         /// The classification: is this a sampler pathology or a shape the run
         /// was never given? [`MaxRhat`] keys on it.
         reason: RhatRefusal,
-        /// The same refusal **with its numbers** — "R̂ needs at least 2 chains;
+        /// The same refusal with its numbers — "R̂ needs at least 2 chains;
         /// got 1" rather than "fewer than 2 chains". `None` when the refusal
         /// was derived from a non-finite R̂ rather than raised by
-        /// `rank_convergence`, and on a fit written before this was stored.
+        /// `rank_convergence`, and when the stored summary has no such field.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         detail: Option<ConvergenceError>,
     },
 }
 
-/// `serde` default for the two R̂ halves: a fit written before they were
-/// stored has no value, which is `Undefined`, not zero.
+/// `serde` default for the two R̂ halves: a stored summary without them has
+/// no value, which is `Undefined`, not zero.
 fn undefined_stat() -> Stat {
     Stat::Undefined
 }
@@ -443,7 +422,7 @@ impl ParamConvergence {
 
     /// The **location** half of `max(rhat_bulk, rhat_folded)`: rank-normalized
     /// split-R̂ without the fold. `Undefined` when the parameter was never
-    /// scored, or on a fit written before the halves were stored.
+    /// scored, or when the stored summary has no halves.
     pub fn rhat_bulk(&self) -> Stat {
         match self {
             Self::Scored { rhat_bulk, .. } => *rhat_bulk,
@@ -484,8 +463,8 @@ impl ParamConvergence {
 
     /// Per-chain Geyer ESS, one entry per chain, in chain order.
     ///
-    /// Empty for an unscored parameter and on a fit written before it was
-    /// stored. The spread is the point — similar large values mean each chain
+    /// Empty for an unscored parameter and when the stored summary has no
+    /// such field. The spread is what matters: similar large values mean each chain
     /// mixes well inside its own mode, one small value means that chain is
     /// stuck, and those call for different fixes.
     pub fn ess_per_chain(&self) -> &[f64] {
@@ -520,7 +499,7 @@ impl ParamConvergence {
     }
 
     /// Withhold this parameter's R̂ for `why`, a property of how the chains
-    /// were started (a point start, proposal 2026-09-08 §3.4): the four R̂
+    /// were started (a point start): the four R̂
     /// fields become `Undefined` and the refusal is carried, while the ESS is
     /// kept. A parameter the estimator refused for its own reason keeps that
     /// reason.
@@ -568,7 +547,7 @@ impl ParamConvergence {
         }
     }
 
-    /// Whether this parameter is evidence the sampler MISBEHAVED, as opposed to
+    /// Whether this parameter is evidence the sampler misbehaved, as opposed to
     /// simply not having been given the shape a between-chain statistic needs.
     pub fn is_pathology(&self) -> bool {
         match self {
@@ -583,23 +562,18 @@ impl ParamConvergence {
 /// The R̂ below which a Bayesian fit is reported as converged — the
 /// machine-readable `converged` column and `fit summary`'s ✓/✗.
 ///
-/// Named once so the gh#84 threshold decision (Vehtari et al. recommend 1.01
-/// for the rank-normalized statistic, plus ESS > 400 before R̂ is read at all)
-/// is a one-line change rather than a hunt through four call sites. Its VALUE
-/// is unchanged and deliberately not part of that review's scope.
+/// Vehtari et al. (2021) recommend 1.01 for the rank-normalized statistic,
+/// plus ESS > 400 before R̂ is read at all; camdl certifies against this
+/// constant instead, a policy choice made in one place.
 pub const RHAT_CONVERGED_THRESHOLD: f64 = 1.05;
 
 /// The R̂ above which a parameter draws a `RhatHigh` diagnostic and the
 /// end-of-run report marks it.
 ///
-/// Unchanged in value from what every Bayesian method has always applied; what
-/// changed in gh#84 is the STATISTIC — `RhatEss::rhat` (in `cli`'s
-/// `fit::runner`) is now the rank-normalized split statistic of Vehtari et al.
-/// (2021) rather than the classic Gelman & Rubin (1992) one, so the same 1.1
-/// is a stricter bar.
-/// Vehtari et al. recommend 1.01 for the rank-normalized statistic; adopting
-/// that is a policy decision about what camdl certifies, tracked on gh#84, and
-/// is deliberately NOT taken here.
+/// The R̂ it is compared with is the headline rank-normalized split statistic
+/// of Vehtari et al. (2021) (`RankConvergence::rhat` in `sim`), not the
+/// classic Gelman & Rubin (1992) one, so the same value is a stricter bar
+/// than it would be for the classic statistic. Vehtari et al. recommend 1.01.
 pub const RHAT_REPORT_THRESHOLD: f64 = 1.1;
 
 /// The R̂ above which a surface marks a parameter ✗ rather than ~ — "not
@@ -607,15 +581,14 @@ pub const RHAT_REPORT_THRESHOLD: f64 = 1.1;
 /// Display only: nothing keys on it, and it draws no diagnostic of its own.
 pub const RHAT_SEVERE_THRESHOLD: f64 = 1.5;
 
-/// Where a reported R̂ sits against the bar camdl **certifies** against.
+/// Where a reported R̂ sits against the bar camdl *certifies* against.
 ///
-/// One band for every surface that glyphs an R̂. Two surfaces used to spell it
-/// differently — the end-of-run block against `RHAT_REPORT_THRESHOLD` (1.1,
-/// which is the bar that draws a *finding*), `fit summary` against
-/// `RHAT_CONVERGED_THRESHOLD` (1.05, the bar `converged_at` and the
-/// machine-readable `converged` column key on). A parameter in `[1.05, 1.1)`
-/// therefore printed ✓ when the fit finished and ✗ when the user ran
-/// `fit summary` on the same directory.
+/// One band for every surface that glyphs an R̂, so the end-of-run block and
+/// `fit summary` give the same verdict for the same number. The band is
+/// measured against [`RHAT_CONVERGED_THRESHOLD`], the bar `converged_at` and
+/// the machine-readable `converged` column key on, and not against
+/// [`RHAT_REPORT_THRESHOLD`], the bar that draws a *finding*: a parameter
+/// between the two is not converged, though it draws no finding.
 ///
 /// Certification and severity are separate questions and stay separate: this
 /// band answers "may this be reported as converged", and
@@ -629,7 +602,7 @@ pub enum RhatBand {
     NotConverged,
     /// At or above [`RHAT_SEVERE_THRESHOLD`]: the chains are somewhere else.
     Severe,
-    /// R̂ is not a finite number, so there is no band. NOT a pass — the caller
+    /// R̂ is not a finite number, so there is no band. Not a pass — the caller
     /// renders the reason ([`ParamConvergence::why_no_rhat`]) instead of a
     /// glyph.
     NotAssessed,
@@ -638,7 +611,7 @@ pub enum RhatBand {
 impl RhatBand {
     /// The band an R̂ falls in.
     ///
-    /// The two non-finite cases are NOT the same and must not share an arm.
+    /// The two non-finite cases are not the same and must not share an arm.
     /// `+∞` is a real answer and the worst one — every chain sat at its own
     /// single value, the 0%-acceptance deadlock — so it belongs in `Severe`;
     /// collapsing it into `NotAssessed` would render the most broken fit camdl
@@ -684,11 +657,10 @@ impl RhatBand {
     /// The band, never greener than a drawn finding allows.
     ///
     /// `drew_finding` is `R̂ > RHAT_REPORT_THRESHOLD`. The two thresholds are
-    /// independent knobs, and if the finding bar is ever set BELOW the
-    /// certification bar — gh#84's open 1.01 candidate would do exactly that —
-    /// a parameter could print green beside an error-level finding drawn on
-    /// the same number. Demoting here makes that unrepresentable rather than a
-    /// coincidence of the current constants.
+    /// independent constants, and if the finding bar were set below the
+    /// certification bar, a parameter could print green beside an error-level
+    /// finding drawn on the same number. Demoting here keeps the band
+    /// consistent with the finding whatever the two constants' values.
     pub fn with_finding(self, drew_finding: bool) -> Self {
         match (self, drew_finding) {
             (Self::Converged, true) => Self::NotConverged,
@@ -699,16 +671,14 @@ impl RhatBand {
 
 /// The max-over-parameters R̂, or the reason there isn't one.
 ///
-/// `max_rhat` previously folded from `0.0` over a map that a refused parameter
-/// never entered, so a fit where every parameter was refused reported
-/// `max R̂ = 0.000 ✓` and `converged: true` — a fit that could not be assessed
-/// certifying itself. Reachable whenever the sampler never accepted a move
-/// (every chain internally constant ⇒ R̂ non-finite) or a draw was `−inf`
-/// (gh#607).
+/// A maximum folded from `0.0` over only the parameters that reported a number
+/// would, when every parameter was refused, report `max R̂ = 0.000 ✓` and
+/// `converged: true`: a fit that could not be assessed certifying itself.
+/// Every parameter is refused whenever the sampler never accepted a move
+/// (every chain internally constant ⇒ R̂ non-finite) or a draw was `−inf`.
 ///
-/// The three non-reporting arms are deliberately distinct because they call for
-/// different actions, and because collapsing them is what produced the defect:
-/// `Unassessable` means the sampler misbehaved and the fit is NOT converged;
+/// The non-reporting arms are distinct because they call for different
+/// actions: `Unassessable` means the sampler misbehaved and the fit is not converged;
 /// `NotApplicable` means the run was never given the shape a between-chain
 /// statistic needs, so the honest word is "not assessed"; `NoParams` means
 /// there was nothing to assess. None of them is "converged".
@@ -716,11 +686,11 @@ impl RhatBand {
 pub enum MaxRhat {
     /// Every assessed parameter reported, and this is the worst.
     Reported(f64),
-    /// These chains took no step after burn-in (gh#1032): not converged,
-    /// whatever any R̂ says. Ascending.
+    /// These chains took no step after burn-in: not converged, whatever any
+    /// R̂ says. Ascending.
     ChainsFrozen { chains: Vec<ChainIndex> },
     /// At least one parameter's R̂ could not be computed for a reason that
-    /// indicates a PROBLEM, or is unavailable with no reason recorded (a
+    /// indicates a problem, or is unavailable with no reason recorded (a
     /// `null` in the stored summary, a refusal this build cannot read).
     /// `params` names them (ascending).
     Unassessable { params: Vec<String> },
@@ -734,30 +704,23 @@ pub enum MaxRhat {
 /// The min-over-parameters ESS, or the reason there isn't one.
 ///
 /// Bulk ESS is the rank-normalized cross-chain statistic of Vehtari et al.
-/// (2021). It is never suppressed by R̂: it uses the between-chain variance
+/// (2021). It is not suppressed by R̂: it uses the between-chain variance
 /// rather than summing per-chain estimates, so it does not overstate the
 /// effective N when chains sit in different modes, and there is nothing to
-/// gate. (The previous `ess_total` — a sum of per-chain Geyer estimates set to
-/// NaN above R̂ 1.1 — was removed in gh#299 precisely because it reported
-/// nothing exactly when a fit most needed a number.)
+/// gate. A per-chain sum withheld above an R̂ threshold would report nothing
+/// exactly when a fit most needs a number.
 ///
 /// A parameter can still carry no bulk ESS: `rank_convergence` refused its
 /// draws, or the rank-transformed draws are constant so the autocorrelation is
-/// undefined. Those parameters reach `PosteriorDiagnostics` in one of two
-/// encodings: **absent** on the loaded path (a NaN serializes to JSON `null`,
-/// which `read_f64_map` drops) or **NaN-valued** on the `--exclude-chains`
-/// recompute path (`chain_selection::recompute_subset_diagnostics`).
+/// undefined. Such a parameter's `ess_bulk` is not a `Stat::Value`.
 ///
-/// Either way, a minimum taken over the parameters that *did* report is a
-/// minimum over a subset — and it RISES as a fit gets worse, because the
-/// badly-mixing parameters leave the map and the well-mixing survivors set the
-/// minimum. Measured (gh#687), two runs of one model differing only in particle
-/// count: N=1200 gave max R̂ 2.639, min-param ESS 559, ESS/iter 0.013; N=4800
-/// gave max R̂ 1.455, min-param ESS 73, ESS/iter 0.001. The better fit's
-/// efficiency headline was 13x worse, purely because it converged four more
-/// parameters into the map. So the minimum is reported only when every
-/// parameter that could carry a pooled ESS carries one, and the blank is
-/// rendered with the names of the ones that do not.
+/// A minimum taken over the parameters that *did* report is a minimum over a
+/// subset, and it rises as a fit gets worse, because the badly-mixing
+/// parameters leave the set and the well-mixing survivors set the minimum. Of
+/// two fits of one model, the better-converged one can then show the lower
+/// headline ESS only because more of its parameters report. So the minimum is
+/// reported only when every parameter that could carry a pooled ESS carries
+/// one, and the blank is rendered with the names of the ones that do not.
 #[derive(Debug, Clone, PartialEq)]
 pub enum MinEss {
     /// Every assessed parameter reports a pooled ESS; this is the slowest.
@@ -781,8 +744,8 @@ pub enum MinEss {
 pub enum Verdict {
     Converged { max_rhat: f64, param: Option<String> },
     NotConverged { max_rhat: f64, param: Option<String>, band: crate::convergence::RhatBand },
-    /// These chains took no step after burn-in (gh#1032): not converged,
-    /// whatever any R̂ says.
+    /// These chains took no step after burn-in: not converged, whatever any
+    /// R̂ says.
     ChainsFrozen { chains: Vec<crate::convergence::ChainIndex> },
     /// R̂ could not be computed for these parameters for a reason that is a
     /// problem: not converged, with no number to show.
@@ -998,8 +961,8 @@ mod tests {
         assert_eq!(back.rhat_band(), RhatBand::Severe);
     }
 
-    /// Every non-reporting state carries a reason a reader can act on. A blank
-    /// cell with no explanation is what sent people to `diagnostics.json`.
+    /// Every non-reporting state carries a reason a reader can act on, so a
+    /// blank cell does not leave the reader to search `diagnostics.json`.
     #[test]
     fn every_non_reporting_state_explains_itself() {
         let frozen = ParamConvergence::Scored {
@@ -1059,11 +1022,10 @@ mod tests {
         assert!(!ok.is_pathology());
     }
 
-    /// The proposal pins `gate_verdict` strings to `pass` / `fail_a`
-    /// / `fail_db` / `fail_both` (proposal §2). `serde_json` is the
-    /// projection — assert the rendered scalar matches exactly so a
-    /// future `rename_all` change to the enum doesn't silently shift
-    /// the wire format.
+    /// The `gate_verdict` strings are part of the `fit table` output.
+    /// `serde_json` is the projection; asserting each rendered scalar exactly
+    /// keeps a `rename_all` change to the enum from silently shifting the
+    /// format.
     #[test]
     fn gate_verdict_serializes_to_proposal_strings() {
         for (variant, expected) in [

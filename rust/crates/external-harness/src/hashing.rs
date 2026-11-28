@@ -21,11 +21,9 @@ pub fn sha256_file(path: &Path) -> anyhow::Result<String> {
 /// both the relative path and the file contents so moving a file between
 /// directories changes the hash.
 ///
-/// Paths whose relative form matches any of the prefixes in
-/// `REFERENCE_IGNORE_PREFIXES` are skipped. These are runtime artifacts
-/// of external reference tooling — renv library restores, docker build
-/// output, reference-script output files — none of which should
-/// participate in staleness detection for the reference script itself.
+/// Paths whose relative form starts with one of `REFERENCE_IGNORE_PREFIXES`
+/// are skipped: files the reference tooling writes when it runs, which are
+/// not part of the reference script whose staleness the hash detects.
 pub fn sha256_dir(root: &Path) -> anyhow::Result<String> {
     let mut entries: Vec<(String, Vec<u8>)> = Vec::new();
     for entry in walkdir::WalkDir::new(root)
@@ -84,7 +82,7 @@ fn should_ignore(rel_path: &str) -> bool {
 ///
 /// The hash incorporates each file's **basename** (not its full path) so
 /// the result is stable across relative-vs-absolute and
-/// workspace-relative-vs-test-cwd invocations. File CONTENTS drive the
+/// workspace-relative-vs-test-cwd invocations. File contents drive the
 /// hash; directory location does not. (If moving a case to a different
 /// directory should invalidate its fixture, that concern is covered by
 /// the separate `reference_sha` or by the case_toml contents themselves.)

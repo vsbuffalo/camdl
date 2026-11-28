@@ -1,26 +1,24 @@
-//! `#[derive(Differentiate)]` — generates `Differentiable::diffables` over all
-//! fields, **include-by-default**.
+//! `#[derive(Differentiate)]`: generates `Differentiable::diffables`, the list
+//! of a likelihood's arguments that carry a gradient, including every field
+//! unless it is marked skipped.
 //!
 //! The generated `diffables` returns `(field_name, &Diffable)` for every field
-//! in declaration order, so adding a differentiable argument to a likelihood
-//! automatically enters every consumer that iterates `diffables()` — coverage is
-//! a property of the type, not a hand-written pass (proposal
-//! `2026-07-06-seal-differentiation-coverage-3b.md` §4.2).
+//! in declaration order, so a differentiable argument added to a likelihood
+//! enters every consumer that iterates `diffables()` without a hand-written
+//! change to any of them.
 //!
-//! Attributes:
-//! - `#[differentiate(skip)]` on a field — exclude it (a θ-independent field such
-//!   as a Binomial/BetaBinomial `n`, which carries no gradient).
+//! `#[differentiate(skip)]` on a field excludes it: a θ-independent field such
+//! as a Binomial or BetaBinomial `n`, which carries no gradient.
 //!
-//! A field that is **not** skipped and whose type is not [`crate::Diffable`] is a
-//! **compile error** (the emitted `&self.f` cannot coerce to a `&Diffable` slot).
-//! This is deliberate: a new argument accidentally typed `Expr` rather than
-//! `Diffable` is rejected loudly, never silently dropped — the silent-miss this
-//! derive exists to prevent. For that reason `Expr` must **not** implement
-//! `Differentiable`.
+//! A field that is not skipped and whose type is not `Diffable` is a compile
+//! error, because the emitted `&self.f` cannot coerce to a `&Diffable` slot. A
+//! new argument typed `Expr` where `Diffable` was meant is therefore refused at
+//! compile time instead of being left out of the gradient. For that reason
+//! `Expr` must not implement `Differentiable`.
 //!
-//! Scope: this derive is used only within the `ir` crate (the likelihood structs
-//! and the `Likelihood` enum live there), so the generated impls reference the
-//! trait and type via `crate::` paths, resolved at the `ir` derive site.
+//! The derive is used only within the `ir` crate, where the likelihood structs
+//! and the `Likelihood` enum are defined, so the generated impls name the
+//! trait and type by `crate::` paths, resolved at the `ir` derive site.
 
 use proc_macro::TokenStream;
 use proc_macro2::TokenStream as TokenStream2;
@@ -85,8 +83,8 @@ fn struct_body(s: &DataStruct) -> syn::Result<TokenStream2> {
 }
 
 /// An enum delegates to the single-field tuple payload of the active variant
-/// (`Likelihood::NegBinomial(l) => l.diffables()`). A new variant without an arm
-/// is a compile error (exhaustive `match`), so the enum stays sealed too.
+/// (`Likelihood::NegBinomial(l) => l.diffables()`). Every variant gets an arm,
+/// and a variant that is not a single-field tuple is a compile error.
 fn enum_body(ident: &syn::Ident, data: &DataEnum) -> syn::Result<TokenStream2> {
     let arms = data
         .variants

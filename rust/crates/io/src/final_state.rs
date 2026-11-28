@@ -1,4 +1,5 @@
-//! The filtered-state file — one writer, one reader, one format (gh#641).
+//! The filtered-state file: the particle states a filter ends on, saved so a
+//! forecast can start from them.
 //!
 //! `camdl pfilter --save-final-state PATH` writes the bootstrap filter's
 //! post-resampling particle states after the last observation: an unweighted
@@ -26,24 +27,22 @@
 //!   filter's last observation time). Without it a reader cannot know where the
 //!   forecast origin is, and a separately-typed `--from` flag could silently
 //!   disagree with the file it accompanies. A file lacking the header is
-//!   refused — there is no headerless fall-back (alpha posture).
+//!   refused.
 //! - One row per particle. `particle` is the row index (provenance; the reader
 //!   keys on row order, not on this value).
 //! - One column per **integer** compartment, in model order. Nothing else.
 //!
 //! ## Why compartments and nothing else
 //!
-//! **No flow accumulators.** An earlier form of this file carried a
-//! `flow_<transition>` column per transition. Every one of them is structurally
-//! zero: the filter's observation loop calls `reset_flows()` on every particle
-//! after the final resample (`particle_filter.rs`), so the saved swarm's
-//! accumulators are always cleared. That put columns of zeros in the file and in
-//! its content digest, and invited a reader to take `flow_infection = 0` for a
-//! measurement of no infections.
+//! **No flow accumulators.** A `flow_<transition>` column per transition would
+//! be structurally zero: the filter's observation loop calls `reset_flows()` on
+//! every particle after the final resample (`particle_filter.rs`), so the saved
+//! swarm's accumulators are always cleared. Such columns would put zeros in the
+//! file and in its content digest, and invite a reader to take
+//! `flow_infection = 0` for a measurement of no infections.
 //!
-//! Nothing is lost, because a forecast could not have used them: it opens a
-//! fresh accumulation window at the origin, and the gh#322 resume seam emits
-//! that first row with zeroed flows by construction.
+//! A forecast has no use for them: it opens a fresh accumulation window at the
+//! origin, and its first row has zeroed flows by construction.
 //!
 //! **No real compartments.** The particle filter's `ParticleState` carries
 //! integer counts only, so a model with a real-valued compartment cannot be
@@ -61,16 +60,16 @@ use std::path::Path;
 use crate::trajectories::TrajColumnSpec;
 
 /// The header line's format tag. A file whose first line does not start with
-/// this is refused — including a file written before the header existed.
+/// this is refused.
 pub const FORMAT_TAG: &str = "# camdl-final-state v1";
 
 /// The leading row-index column's name.
 const PARTICLE_COL: &str = "particle";
 
-/// Prefix of the per-transition flow-accumulator columns this format used to
-/// carry. No longer written or accepted (they were structurally zero — see the
-/// module doc); kept only to give a file that still has them a diagnostic that
-/// names the cause instead of "unknown compartment".
+/// Prefix of a per-transition flow-accumulator column, which this format does
+/// not carry (they would be structurally zero; see the module doc). A file
+/// that has one gets a diagnostic naming that cause instead of "unknown
+/// compartment".
 const RETIRED_FLOW_PREFIX: &str = "flow_";
 
 /// A parsed filtered-state file, already permuted into the model's integer
@@ -175,8 +174,8 @@ pub fn final_states_bytes(
 /// - every integer compartment must have a column, resolved **by name**, never
 ///   positionally — a missing one errors instead of zero-filling;
 /// - any column that is not `particle` and does not name a model integer
-///   compartment is refused (the file came from a different model, or from a
-///   camdl that still wrote the retired `flow_*` columns);
+///   compartment is refused (the file came from a different model, or carries
+///   `flow_*` columns);
 /// - every row must parse as `i64` at every compartment column.
 #[expect(
     clippy::disallowed_methods,
@@ -218,7 +217,7 @@ pub fn read_final_states(path: &Path, columns: &TrajColumnSpec) -> Result<FinalS
     })?;
     let cols: Vec<&str> = col_header.split('\t').map(str::trim).collect();
 
-    // Resolve every model integer compartment to a column BY NAME.
+    // Resolve every model integer compartment to a column by name.
     let mut idx: Vec<usize> = Vec::with_capacity(columns.int_comps.len());
     for name in &columns.int_comps {
         let i = cols.iter().position(|c| c == name).ok_or_else(|| {
@@ -233,9 +232,9 @@ pub fn read_final_states(path: &Path, columns: &TrajColumnSpec) -> Result<FinalS
         })?;
         idx.push(i);
     }
-    // Any other column names something this model does not have. The retired
-    // `flow_*` columns get their own diagnostic: "not a compartment" would be
-    // true but useless to someone holding a file an older camdl wrote.
+    // Any other column names something this model does not have. `flow_*`
+    // columns get their own diagnostic: "not a compartment" would be true but
+    // would not say why the file has them.
     for c in &cols {
         if *c == PARTICLE_COL || columns.int_comps.iter().any(|n| n == c) {
             continue;
@@ -400,7 +399,7 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// Columns resolve BY NAME: a file whose compartment columns are permuted
+    /// Columns resolve by name: a file whose compartment columns are permuted
     /// relative to the model still restores each count under its own name.
     #[test]
     fn columns_resolve_by_name_not_position() {
@@ -498,9 +497,8 @@ mod tests {
         let _ = std::fs::remove_dir_all(&d);
     }
 
-    /// A file from a camdl that still wrote `flow_*` columns must be refused
-    /// with a diagnostic naming the cause — "not a compartment" would be true
-    /// and useless.
+    /// A file with `flow_*` columns must be refused with a diagnostic naming
+    /// the cause — "not a compartment" would be true and useless.
     #[test]
     fn a_file_with_the_retired_flow_columns_names_the_cause() {
         let d = tmpdir("retired");

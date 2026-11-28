@@ -1,34 +1,29 @@
-//! Prequential (one-step-ahead out-of-sample) evaluation.
+//! Prequential (one-step-ahead out-of-sample) evaluation: the
+//! `PrequentialTrace` a scoring run records, the proper-scoring-rule kernels
+//! (log score, CRPS, PIT), and the summary statistics (elpd, mean CRPS, PIT
+//! coverage) read off a trace.
 //!
-//! See `docs/dev/proposals/2026-04-20-prequential-evaluation.md` for
-//! the full design. This module implements Part I: the
-//! `PrequentialTrace` struct, proper-scoring-rule kernels (log
-//! score, CRPS, PIT), and the summary statistics (elpd, mean CRPS,
-//! PIT coverage) callers reach for.
-//!
-//! PF-side sample emission (each stream's per-particle predictive draws) is
-//! wired in `sim`'s `particle_filter.rs`, and the ODE skeleton's record (one
-//! exact density per step plus observation-model draws, gh#312) in `sim`'s
-//! `ode_loglik.rs`; this module is pure post-processing once the record is
-//! available. The record's origin is stamped as [`PredictiveBasis`].
-//!
-//! Scope: plug-in predictive only (provenance = `PlugIn`). LFO-PSIS,
-//! fully-Bayesian, and pseudo-posterior variants are Part II.
+//! The predictive record is produced in `sim`: each stream's per-particle
+//! predictive draws by `particle_filter.rs`, and the ODE skeleton's record
+//! (one exact density per step plus observation-model draws) by
+//! `ode_loglik.rs`. This module is pure post-processing of that record, whose
+//! origin is stamped as [`PredictiveBasis`]. The design is
+//! `docs/dev/proposals/2026-08-29-honest-predictive-evaluation.md`.
 
 use serde::{Serialize, Deserialize};
 
 /// What a scored value was accumulated over — the answer a `StreamTimes`
 /// gives for one of its rows, recorded on every per-stream prequential score so
 /// a comparison can check that two traces scored the *same quantity* at a
-/// step, not merely at the same time (gh#833; `compare`'s window gate).
+/// step, not merely at the same time (`compare`'s window gate).
 ///
 /// A tagged sum type rather than an `Option<(f64, f64)>` because "no span" has
-/// two meanings that must not be confused: an instant reading genuinely has
-/// none, and a trace written before this was recorded simply does not say.
+/// two meanings that must not be confused: an instant reading has none, and a
+/// trace that does not record coverage does not say.
 #[derive(Clone, Copy, Debug, PartialEq, Default, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Coverage {
-    /// The trace predates coverage recording (prequential schema < 4); nothing
+    /// The trace does not record coverage (prequential schema < 4); nothing
     /// is known about what its rows covered.
     #[default]
     Unrecorded,
@@ -39,26 +34,27 @@ pub enum Coverage {
 }
 
 /// Provenance of the predictive used to compute scores — the
-/// parameter-treatment optimism axis (#295), orthogonal to
-/// [`Conditioning`]. Externally tagged like `Conditioning`, so `plug_in`
-/// stays the bare string existing traces wrote and the struct variant
-/// nests under its tag.
+/// parameter-treatment optimism axis, orthogonal to [`Conditioning`].
+/// Externally tagged like `Conditioning`, so `plug_in` is a bare string and
+/// the struct variant nests under its tag.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Provenance {
     /// Point-estimate (MLE / posterior mean) plug-in predictive.
     /// Proper only when θ is assumed known; overconfident at small n.
     PlugIn,
-    /// Mixture over `n_draws` thinned posterior draws (§3.6 of the
-    /// 2026-08-29 proposal): per-step predictive *densities* averaged
-    /// over the draws (`logsumexp_m − log M` — averaging per-draw log
-    /// scores instead is a different, strictly lower number by Jensen),
+    /// Mixture over `n_draws` thinned posterior draws
+    /// (`docs/dev/proposals/2026-08-29-honest-predictive-evaluation.md`
+    /// §3.6): per-step predictive *densities* averaged over the draws
+    /// (`logsumexp_m − log M` — averaging per-draw log scores instead gives
+    /// a different number, lower by Jensen unless every draw's density is
+    /// the same),
     /// and predictive samples pooled across the draws' filters, so
     /// intervals widen to carry parameter uncertainty.
     Posterior { n_draws: usize },
 }
 
-/// How the predictive at one θ was formed — the basis axis (gh#312),
+/// How the predictive at one θ was formed — the basis axis,
 /// orthogonal to [`Provenance`] (how θ enters) and [`Conditioning`] (what θ
 /// saw).
 ///
@@ -74,14 +70,14 @@ pub enum Provenance {
 pub enum PredictiveBasis {
     /// A bootstrap particle filter's one-step-ahead predictive: the
     /// propagated particle cloud at step `t`, before reweighting on `y_t`,
-    /// averaged over the observation density. Every trace written before the
-    /// field existed is one, hence the default.
+    /// averaged over the observation density. The default, so a trace that
+    /// does not record its basis reads as filtered.
     #[default]
     Filtered,
     /// The ODE skeleton integrated forward from `t_start` at θ, never
     /// re-anchored to data: the score at step `t` is the exact observation
     /// density `p(y_t | x_t(θ), θ)` at the deterministic state. Given θ this
-    /// IS the model's one-step-ahead predictive (a deterministic state has
+    /// is the model's one-step-ahead predictive (a deterministic state has
     /// nothing to learn from `y_{1:t-1}`), computed without Monte-Carlo
     /// error. The predictive samples are `samples_per_draw` observation-model
     /// draws at `x_t(θ)` per θ; the step's `ess` is 1, the single state
@@ -95,20 +91,14 @@ pub enum PredictiveBasis {
 }
 
 /// How the parameters were conditioned on the data when scoring — the **second**
-/// optimism axis (#295), orthogonal to [`Provenance`] (the plug-in-vs-posterior
+/// optimism axis, orthogonal to [`Provenance`] (the plug-in-vs-posterior
 /// parameter treatment).
 ///
-/// Externally tagged (serde's default) — deliberately NOT `tag = "kind"`:
-/// v2 traces wrote `"conditioning": "in_sample"` as a bare string
-/// (asserted by `conditioning_serializes_snake_case`), and internal
-/// tagging would fail to parse a present field of that shape. Externally
-/// tagged, `InSample` stays the bare string and the struct variants
-/// serialize as `{"hold_out_tail": {...}}`, so v1 (absent field, serde
-/// default) and v2 (bare string) traces both keep reading.
-///
-/// The `Forecast` (no assimilation past the origin) and `Lfo` variants
-/// are Stage-5 / follow-up additions (2026-08-29 proposal §3.2); they
-/// append here without a schema migration.
+/// Externally tagged (serde's default), not `tag = "kind"`: `InSample` is the
+/// bare string `"in_sample"` (asserted by `conditioning_serializes_snake_case`),
+/// which internal tagging would fail to parse, and the struct variants
+/// serialize as `{"hold_out_tail": {...}}`. A trace without the field reads
+/// as the default, `InSample`.
 #[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum Conditioning {
@@ -118,7 +108,7 @@ pub enum Conditioning {
     #[default]
     InSample,
     /// θ from a fit sealed at `train_end`, the fit's training extent (the
-    /// latest end among the rows it trained on; gh#585, D38): every scored step
+    /// latest end among the rows it trained on): every scored step
     /// satisfies `t > train_end`, and the filter assimilates held-out
     /// observations as it scores them (one-step-ahead mode, §3.7.1).
     /// Honest in θ — the only leak channel the stamp certifies.
@@ -135,7 +125,7 @@ pub enum Conditioning {
     HoldOutDeclared { trained_through: f64 },
 }
 
-/// One stream's (district's) score at a single step (gh#269).
+/// One stream's (district's) score at a single step.
 ///
 /// The step's joint log score is the log of the joint predictive density
 /// of every stream observed there; this is each stream's own, so a national
@@ -166,15 +156,16 @@ pub struct StreamScore {
     pub pit: f64,
     /// This stream's plot-ready predictive interval (median + 50%/90% bands)
     /// from its predictive samples. The canonical per-district forecast band.
-    /// `#[serde(default)]`: v1 traces (no interval) still deserialize.
+    /// `#[serde(default)]`: a trace without it (schema 1) reads with an
+    /// all-zero interval.
     #[serde(default)]
     pub interval: PredInterval,
     /// What `y_obs` was accumulated over — a declared or inferred period, or
     /// an instant — so two traces can be checked to have scored the same
-    /// QUANTITY at this step and not merely at the same time (gh#833;
-    /// `compare`'s window gate). `#[serde(default)]`: a trace written before
-    /// schema 4 reads as `Unrecorded`, which the gate treats as unverifiable
-    /// rather than as agreeing.
+    /// quantity at this step and not merely at the same time (`compare`'s
+    /// window gate). `#[serde(default)]`: a trace without it (schema below
+    /// 4) reads as `Unrecorded`, which the gate treats as unverifiable rather
+    /// than as agreeing.
     #[serde(default)]
     pub coverage: Coverage,
     /// The weighted interval score of the stream's predictive quantiles at
@@ -211,11 +202,10 @@ pub struct PrequentialStep {
     pub log_score: f64,
     /// Effective sample size of the filter at this step.
     pub ess: f64,
-    /// Per-stream (per-district) score breakdown (gh#269). One entry per
-    /// SCHEDULED, NON-HOLE stream at this step; `Σ per_stream.log_score`
-    /// need not equal `log_score` (log-of-sum vs sum-of-logs).
-    /// `#[serde(default)]`: v1 traces (no per-stream field) still
-    /// deserialize, with no stream to summarize.
+    /// Per-stream (per-district) score breakdown. One entry per scheduled,
+    /// non-hole stream at this step; `Σ per_stream.log_score` need not equal
+    /// `log_score` (log-of-sum vs sum-of-logs). `#[serde(default)]`: a trace
+    /// without the field (schema 1) reads with no stream to summarize.
     #[serde(default)]
     pub per_stream: Vec<StreamScore>,
 }
@@ -303,59 +293,53 @@ impl PrequentialWarning {
 /// The full trace: one entry per scored observation, plus metadata.
 ///
 /// Content-addressed; persisted as JSON alongside the fit artifact
-/// and as a human-readable `prequential.tsv`. See §7 of the
-/// 2026-04-20 proposal.
+/// and as a human-readable `prequential.tsv`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PrequentialTrace {
-    /// Schema version for forward compatibility. Bump on breaking
-    /// change; v2 (LFO-PSIS etc.) adds fields as Option so v1 reads
-    /// remain valid.
+    /// The version of the trace format this trace was written in.
     pub schema_version: u32,
     /// First scored observation index (1-based in y_{1:T}).
     /// Observations y_1 .. y_{t0} initialize the filter and are not
     /// scored.
     pub t0: usize,
-    /// How the predictive was constructed — the parameter-treatment axis
-    /// (`plug_in` today; `posterior` is #295 Part I.2).
+    /// How the predictive was constructed — the parameter-treatment axis.
     pub provenance: Provenance,
     /// How the parameters were conditioned on the data — the second optimism
-    /// axis (#295). `#[serde(default)]` so a pre-#295 `prequential.json` (no
-    /// field) reads as `InSample`, which is factually what every such trace is.
+    /// axis. `#[serde(default)]`: a `prequential.json` without the field
+    /// reads as `InSample`.
     #[serde(default)]
     pub conditioning: Conditioning,
     /// How the predictive at one θ was formed — a particle filter's estimate
-    /// or the ODE skeleton's exact density (gh#312, schema 6).
-    /// `#[serde(default)]` so an older trace reads as `Filtered`, which every
-    /// trace written before the ODE path existed is.
+    /// or the ODE skeleton's exact density (recorded from schema 6).
+    /// `#[serde(default)]`: a trace without the field reads as `Filtered`.
     #[serde(default)]
     pub basis: PredictiveBasis,
     /// Per-step records, length = T - t0.
     pub steps: Vec<PrequentialStep>,
     /// Warnings collected during trace construction.
     pub warnings: Vec<PrequentialWarning>,
-    /// The scoring boundary as a model TIME (gh#585, Stage 3.2): scored
+    /// The scoring boundary as a model time: scored
     /// steps all satisfy `t > score_from`; observations at or before it
     /// were assimilated (the filter reweighted on them) but not scored.
     /// The human-readable time-axis twin of the index `t0` — `t0` remains
     /// the mechanism, this records where the boundary sits on the time
     /// axis. `None` when scoring was not windowed by time (`t0` may still
-    /// be nonzero, e.g. IC-free's first-obs pin). `#[serde(default)]` so
-    /// older traces deserialize; omitted when absent so a `null` in the
-    /// artifact stays what it always meant — a non-finite score leak.
+    /// be nonzero, e.g. IC-free's first-obs pin). `#[serde(default)]`: a
+    /// trace without it reads as `None`. Omitted when absent, so a `null` in
+    /// the artifact has one meaning, a non-finite score leak.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub score_from: Option<f64>,
     /// Seed of the randomized-PIT uniform draws (`pit_sample_randomized`):
     /// one `v` per scored stream value, drawn from
     /// `StatefulRng::new_stream(seed, PIT_RNG_STREAM)` in step order and,
     /// within a step, in stream order over the present streams. Recording it
-    /// makes the trace's PIT values reproducible. (A trace that carries a
-    /// step-level `pit` drew one more `v` per step, for it, before the
-    /// step's streams.) `None` on traces written before the randomized
-    /// PIT (gh#629); `#[serde(default)]` so those still deserialize, and
-    /// omitted when absent (see `score_from`).
+    /// makes the trace's PIT values reproducible. `#[serde(default)]`: a
+    /// trace without it reads as `None`; omitted when absent (see
+    /// `score_from`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub pit_randomization_seed: Option<u64>,
-    /// How this trace was computed. `None` on traces written before schema 5.
+    /// How this trace was computed. `None` on a trace without the block
+    /// (schema below 5).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub derivation: Option<Derivation>,
     /// The leaves a trace re-scored by [`project_onto_stream`] is scored on:
@@ -398,7 +382,7 @@ pub struct Derivation {
     /// Each replicate's total elpd (the sum of its steps' `log_score`), in
     /// replicate order; `replicates` long, one element for a single pass.
     /// Stored so a paired filter-noise estimate can be computed later from
-    /// the totals without another schema change.
+    /// the totals.
     pub replicate_elpd: Vec<f64>,
     /// For each stream scored in `per_stream`, each replicate's sum of that
     /// stream's `log_score`, in the same order. These need not sum across
@@ -504,8 +488,8 @@ impl PrequentialTrace {
     /// A one-line caveat when the score is optimistic on either axis — plug-in
     /// (under-dispersed: scored at a single θ) and/or in-sample (θ fit to all
     /// the data, so it has seen the future). Returns `None` only when the score
-    /// is honest on both axes (out-of-sample posterior). #295: the number must
-    /// never be silently read as a true out-of-sample forecast score.
+    /// is honest on both axes (out-of-sample posterior), so an optimistic
+    /// number is not read as a true out-of-sample forecast score.
     ///
     /// The in-sample clause names the bias in *differences* as well as in the
     /// level, because a difference is what model comparison reads. The
@@ -652,7 +636,7 @@ impl PrequentialTrace {
 ///
 /// A sum of these per-leaf scores over several leaves is not the joint score
 /// of those leaves (each is a marginal with the other leaves integrated out),
-/// so there is deliberately no projection onto a set of leaves.
+/// so there is no projection onto a set of leaves.
 ///
 /// Refuses, naming the leaf, a trace with no scored step, one with no
 /// per-stream breakdown (schema 1), one that never scored `leaf`, and a
@@ -778,7 +762,7 @@ fn worse_first(a: f64, b: f64) -> std::cmp::Ordering {
 impl PrequentialStep {
     /// The stream this step scored worst, by its own log score — `None`
     /// when the step carries no per-stream breakdown (a single-stream
-    /// model, or a v1 trace). Non-finite scores sort first as in
+    /// model, or a schema-1 trace). Non-finite scores sort first as in
     /// [`PrequentialTrace::worst_scored`]; ties break toward the first
     /// stream. A step has no observed value of its own, so this is the row a
     /// reader can actually look up in the data.
@@ -818,7 +802,7 @@ pub fn log_score_plug_in(log_liks: &[f64], log_weights: &[f64]) -> f64 {
 /// O(S log S) via the sort. Equivalent to the naive O(S²) form
 ///   (1/S)Σ|x^(i) − y| − (1/(2S²))ΣΣ|x^(i) − x^(j)|.
 ///
-/// Estimator identity, pinned (gh#628): this is exactly R
+/// Estimator identity: this is exactly R
 /// `scoringRules::crps_sample(method = "edf")` — the CRPS of the
 /// empirical distribution of the ensemble, which is biased upward for
 /// the underlying predictive's CRPS at finite S (by `E|X−X'|/(2S)`).
@@ -853,7 +837,7 @@ pub fn crps_sample(samples: &[f64], y: f64) -> f64 {
 /// ensemble size — the plain edf form ([`crps_sample`]) carries an
 /// `O(1/S)` upward bias that matters when compared traces carry unequal
 /// sample counts. This is the estimator the prequential trace scores
-/// with (2026-08-29 proposal, Stage 2.2).
+/// with.
 ///
 /// Computed O(S log S): the pairwise sum over the ascending order
 /// statistics is `Σ_{s≠s'}|x_s − x_s'| = 2 Σ_k (2k − S − 1) x_(k)`
@@ -883,16 +867,16 @@ pub fn crps_sample_fair(samples: &[f64], y: f64) -> f64 {
 ///
 /// where P̂ is the empirical distribution of `samples` and the uniform
 /// draw `v` is supplied by the caller — one per scored value.
-/// `build_trace` draws them from a seeded stream and records the seed
-/// in the trace (`pit_randomization_seed`) for reproducibility.
+/// `build_trace` (in `sim`) draws them from a seeded stream and records the
+/// seed in the trace (`pit_randomization_seed`) for reproducibility.
 ///
 /// Under calibration `u` is Uniform(0, 1) even for discrete
 /// predictives — camdl's dominant case (count observation models) —
 /// where the naive `P̂(X ≤ y)` form is biased at atoms: all probability
-/// mass AT the observed count is counted as "≤ y", shifting PIT upward
+/// mass at the observed count is counted as "≤ y", shifting PIT upward
 /// wherever ties occur, which distorts coverage and uniformity
-/// diagnostics (gh#629). For a continuous predictive ties have
-/// probability zero and `u` reduces to the empirical CDF as before.
+/// diagnostics. For a continuous predictive ties have probability zero
+/// and `u` reduces to the empirical CDF.
 ///
 /// Czado, Gneiting & Held (2009) is the count-data assessment
 /// reference. Their *nonrandomized* PIT is not a per-observation
@@ -905,8 +889,8 @@ pub fn crps_sample_fair(samples: &[f64], y: f64) -> f64 {
 /// fence of atom midpoints (on Poisson(3) there are only 15 distinct
 /// ones with any mass), not a calibration plot. The randomized form
 /// is chosen so each scored value is itself uniform and every
-/// existing consumer (coverage, histogram) reads it unchanged; see
-/// §3.3 of the 2026-08-29 honest-predictive-evaluation proposal.
+/// consumer (coverage, histogram) reads it as a single value; see §3.3 of
+/// `docs/dev/proposals/2026-08-29-honest-predictive-evaluation.md`.
 ///
 /// Tie detection is exact `f64` equality: count predictive draws are
 /// integers stored exactly, and for continuous draws equality is
@@ -918,7 +902,7 @@ pub fn pit_sample_randomized(samples: &[f64], y: f64, v: f64) -> f64 {
     (n_lt as f64 + v * n_eq as f64) / samples.len() as f64
 }
 
-/// Equal-tailed empirical quantile of an ALREADY-SORTED ascending slice, by
+/// Equal-tailed empirical quantile of an already sorted ascending slice, by
 /// linear interpolation between order statistics (numpy `quantile` / R
 /// `type = 7`, the forecast-hub default). `q ∈ [0, 1]`. NaN on empty.
 pub fn sample_quantile_sorted(sorted: &[f64], q: f64) -> f64 {
@@ -1205,13 +1189,13 @@ mod tests {
 
     #[test]
     fn conditioning_serializes_snake_case() {
-        // The v2 shape: InSample is a BARE string — the reason the enum is
+        // InSample is a bare string — the reason the enum is
         // externally tagged (a `tag = "kind"` change would fail to parse
         // every existing trace).
         assert_eq!(serde_json::to_string(&Conditioning::InSample).unwrap(), r#""in_sample""#);
         let back: Conditioning = serde_json::from_str(r#""in_sample""#).unwrap();
         assert_eq!(back, Conditioning::InSample);
-        // The v3 struct variant (gh#585) nests under its external tag.
+        // The struct variant nests under its external tag.
         let hot = Conditioning::HoldOutTail {
             train_end: 21.0, theta_source: "fits/sir-ab12cd34".into() };
         let json = serde_json::to_string(&hot).unwrap();
@@ -1223,8 +1207,8 @@ mod tests {
 
     #[test]
     fn provenance_serializes_snake_case() {
-        // `plug_in` stays the bare string existing traces wrote; the
-        // mixture variant nests under its external tag.
+        // `plug_in` is a bare string; the mixture variant nests under its
+        // external tag.
         assert_eq!(serde_json::to_string(&Provenance::PlugIn).unwrap(), r#""plug_in""#);
         let post = Provenance::Posterior { n_draws: 64 };
         let json = serde_json::to_string(&post).unwrap();
@@ -1236,7 +1220,7 @@ mod tests {
     #[test]
     fn posterior_holdout_trace_has_no_optimism_caveat() {
         // Honest on both axes (mixture over the posterior, sealed θ):
-        // nothing left to caveat — the #295 endpoint.
+        // nothing left to caveat.
         let t = PrequentialTrace {
             schema_version: 3, t0: 3,
             provenance: Provenance::Posterior { n_draws: 64 },
@@ -1443,7 +1427,7 @@ mod tests {
     fn randomized_pit_splits_the_atom() {
         // u = P̂(X < y) + v·P̂(X = y). With samples [1, 2, 2, 3] and y = 2:
         // P̂(X < 2) = 1/4, P̂(X = 2) = 1/2. v = 0 gives the lower CDF limit,
-        // v = 1 the naive P̂(X ≤ y) (the old, tie-biased value), v = 0.5 the
+        // v = 1 the naive P̂(X ≤ y) (the tie-biased value), v = 0.5 the
         // midpoint of the atom's interval (the conditional mean, not CGH's
         // nonrandomized PIT).
         let s = [1.0, 2.0, 2.0, 3.0];
@@ -1495,7 +1479,7 @@ mod tests {
         assert!(approx_eq(cov50.value, 0.50, 0.02), "got {:?}", cov50);
     }
 
-    /// D14: calibration is a per-stream fact. A trace whose `cases` stream is
+    /// Calibration is a per-stream fact. A trace whose `cases` stream is
     /// calibrated and whose `deaths` stream is overconfident reports each
     /// stream's coverage on its own; neither masks the other, and the mean
     /// CRPS of each is in its own units, over its own observations.

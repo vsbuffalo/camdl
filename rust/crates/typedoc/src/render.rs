@@ -291,7 +291,8 @@ fn index_page(site: &Site) -> String {
     let intro = convert_overview(site, &overview.intro);
     // The opening sentence is the page's description, which Quarto shows
     // under the title; the body carries on after it rather than printing it
-    // twice. Overview::parse refuses an overview without one.
+    // twice. Overview::parse and Overview::parse_markdown refuse an overview
+    // without one.
     let (description, rest) = split_first_sentence(&intro).unwrap_or_default();
     front_matter(
         &mut out,
@@ -737,8 +738,9 @@ fn link(site: &Site, from: From, id: TypeId) -> String {
 fn refers_to(site: &Site, from: From, id: TypeId) -> Vec<String> {
     let t = &site.modules[id.module].module.types[id.ty];
     let decl_lines: Vec<&str> = t.decl.lines().collect();
-    // The text of each span that links, with what it links to. Site::build
-    // and declaration() checked that every span fits the text.
+    // The text of each span that links, with what it links to. Slicing goes
+    // through `get`, so a span that does not fit the text is skipped; for a
+    // type section, declaration() has already refused one.
     let linked: Vec<(String, Option<TypeId>)> = t
         .decl_spans
         .iter()

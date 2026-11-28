@@ -199,8 +199,11 @@ impl<'a> Site<'a> {
     ///
     /// Fails, naming the modules, when an input module's top-level module is
     /// in no `{!modules: ...}` list of the overview, when a listed name has no
-    /// input module, when a name occurs twice in the lists or in the inputs,
-    /// or when a module page would overwrite the index page.
+    /// input module or is a nested module, when a name occurs twice in the
+    /// lists or in the inputs, or when a module page would overwrite the
+    /// index page. Fails also when the inputs' source files do not match
+    /// their modules (`place_sources`), or when a span target, an impl's
+    /// trait, a doc link or a value names something the inputs do not have.
     pub fn build(
         overview: &'a Overview,
         order: i64,
@@ -628,10 +631,12 @@ impl<'a> Site<'a> {
             .and_then(|&m| self.find_in(m, &t.ty))
     }
 
-    /// Fails, naming the first, when a span's target names no declaration
-    /// of the inputs: the extractor emits targets only for the declarations
-    /// it reports, so one that resolves to nothing is a fault, not a type
-    /// to leave unlinked.
+    /// Fails, naming the first, when a span's target or an impl's trait names
+    /// no declaration of the inputs, when a doc link points to a type, module
+    /// or source file the inputs do not have, or when a value is written in a
+    /// file that is no source file of the inputs. The extractor emits targets
+    /// only for the declarations it reports, so one that resolves to nothing
+    /// is a fault, not a type to leave unlinked.
     fn check_targets(&self) -> Result<(), String> {
         let decls = self
             .modules

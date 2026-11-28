@@ -3,8 +3,8 @@
 
 /// Characters escaped wherever they occur in text, because `commonmark_x`
 /// gives each a meaning: emphasis (`*`), raw HTML (`<`), TeX math (`$`), a
-/// citation (`@`), subscript and strikeout (`~`), superscript (`^`), and link
-/// brackets (`[`, `]`).
+/// citation (`@`), subscript and strikeout (`~`), superscript (`^`), link
+/// brackets (`[`, `]`), the escape character (`\`) and code spans (`` ` ``).
 const ALWAYS_ESCAPED: &[char] = &['*', '<', '$', '@', '~', '^', '[', ']', '\\', '`'];
 
 /// Escapes one character of text for Markdown. `prev` and `next` are its

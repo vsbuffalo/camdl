@@ -6,9 +6,9 @@ use crate::trace::PrequentialTrace;
 /// total elpd and per-stream sums, in replicate order, and the filter-noise
 /// Monte-Carlo SE from the totals.
 ///
-/// The SE is the log-mean-exp delta-method SE of the replicate TOTAL elpds
+/// The SE is the log-mean-exp delta-method SE of the replicate total elpds
 /// (pomp practice; the PF likelihood estimator is unbiased on the natural
-/// scale). The headline elpd is the SUM of per-step log-mean-exp values —
+/// scale). The headline elpd is the sum of per-step log-mean-exp values —
 /// the pointwise-consistent aggregate (its steps sum to it, and the paired Δ
 /// machinery reads the steps); the two aggregates agree in expectation to
 /// O(per-step variance), and the SE measures the same filter-noise scale

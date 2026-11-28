@@ -1,10 +1,11 @@
-//! The shared posterior-trajectory writer + manifest.
+//! The posterior-trajectory file of a fit and its manifest, with the readers
+//! that take saved paths back off disk.
 //!
-//! Implements §4b of
-//! `docs/dev/proposals/2026-06-09-latent-trajectory-output-consolidation.md`:
-//! the tidy/long `trajectories.tsv` (all chains × all draws stacked, leading
-//! `chain  draw  time [date]` id columns) plus a small `trajectories.json`
-//! manifest so tooling can interpret a run without scraping the header.
+//! `trajectories.tsv` is tidy/long: all chains × all draws stacked in one
+//! file, keyed by leading `chain draw time t_start t_stop [date date_start
+//! date_stop]` columns (`docs/camdl-run-spec.md` §10.6). The small
+//! `trajectories.json` manifest lets tooling interpret a run without scraping
+//! the header.
 
 use std::collections::{HashMap, HashSet};
 use std::io::Write;
@@ -22,11 +23,11 @@ use ir::caltime::CalendarAxis;
 /// a neighbour (which would seed the fork from the wrong latent state).
 pub const SNAPSHOT_TIME_TOL: f64 = 1e-9;
 
-/// Time resolution of a posterior path. PGAS paths are substep resolution;
-/// PF/PMMH paths (a later consolidation step) are observation-step resolution.
-/// Carried into the file header + manifest so a downstream union of mixed
-/// outputs cannot silently blend substep PGAS paths with obs-resolution
-/// PF/PMMH paths.
+/// The time resolution of a saved posterior path: one row per simulation
+/// substep, or one per observation time. PGAS writes substep paths. The value
+/// is written into the file header and the manifest, so a downstream union of
+/// files cannot blend paths of different resolution without the header saying
+/// so.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Granularity {
     Substep,
@@ -54,9 +55,9 @@ pub struct PosteriorDraw {
     /// `incidence[s][k]` — the k-th incidence stream's model-predicted value at
     /// snapshot `s`. Either empty (no incidence streams) or
     /// `incidence.len() == path.snapshots.len()`, each inner row of length
-    /// `stream_names.len()` (see [`write_trajectories_tsv`]). The producer (the
-    /// PGAS adapter) computes this from the observation model's `FlowSum`
-    /// projection — never from `−ΔS` / `diff(flow)`.
+    /// `TrajColumnSpec::incidence.len()` (see [`write_trajectories_tsv`]). The
+    /// producer (the PGAS adapter) computes this from the observation model's
+    /// `FlowSum` projection — never from `−ΔS` / `diff(flow)`.
     pub incidence: Vec<Vec<f64>>,
 }
 
@@ -154,7 +155,7 @@ pub struct TrajManifest {
     pub columns: Vec<String>,
     pub model_hash: String,
     /// `true` for a smoother path conditioned on the data (PGAS `X|θ,y`); the
-    /// `inc_<stream>` columns are conditioned incidence, NOT the free-forward
+    /// `inc_<stream>` columns are conditioned incidence, not the free-forward
     /// posterior-predictive a `simulate --obs` run produces.
     pub conditioned: bool,
     /// `true` if the paths come from an ancestral filter-smoother prone to
@@ -197,8 +198,7 @@ impl TrajManifest {
         })
     }
 
-    /// Write the manifest as pretty JSON to `path`.
-    /// The manifest as `trajectories.json` holds it.
+    /// The manifest as the pretty-printed JSON that `trajectories.json` holds.
     pub fn to_text(&self) -> Result<String, String> {
         serde_json::to_string_pretty(&self.to_json())
             .map_err(|e| format!("trajectories manifest: json error: {e}"))
@@ -218,9 +218,9 @@ fn header_comment(model_hash: &str, method: &str, granularity: Granularity) -> S
 /// Optional calendar-date origin for a `date` column.
 ///
 /// `(origin, time_unit)` — the model's declared `origin =
-/// date("...")` and `time_unit`. When `Some`, the writer emits a `date` column
-/// rendered via [`ir::caltime::internal_to_date_hires`] (the same path
-/// `simulate --dates` uses); when `None`, no date column.
+/// date("...")` and `time_unit`. When `Some`, the writer emits the `date`,
+/// `date_start` and `date_stop` columns, rendered by
+/// [`ir::caltime::internal_to_date_hires`]; when `None`, no date columns.
 pub type DateOrigin<'a> = Option<(&'a str, &'a str)>;
 
 /// Write the tidy/long `trajectories.tsv`: a `# camdl-trajectories v1` header,
@@ -230,7 +230,7 @@ pub type DateOrigin<'a> = Option<(&'a str, &'a str)>;
 /// file, disambiguated by the leading id columns.
 ///
 /// `t_start`/`t_stop` are the half-open period the row's `flow_*` and `inc_*`
-/// values were accumulated over ([`Trajectory::flow_periods`], gh#833): the
+/// values were accumulated over ([`Trajectory::flow_periods`]): the
 /// previous snapshot of the same draw up to this one, and for a draw's first
 /// row the empty `[time, time)` when it is the initial row (otherwise the run's
 /// start up to it). `time` itself is the instant the compartment
@@ -427,11 +427,10 @@ fn write_draw_rows(
 
 /// Read the latent state `(IntState, RealState)` at fork time `t_star` for one
 /// `(chain, draw)` from a `trajectories.tsv`. The inverse of
-/// [`write_trajectories_tsv`] for a single snapshot — the step that hands a
-/// saved smoothed path X(T*) to the conditioned counterfactual fork (the
-/// engine seam; gh#322).
+/// [`write_trajectories_tsv`] for a single snapshot: the step that hands a
+/// saved smoothed path's state X(T*) to the conditioned counterfactual fork.
 ///
-/// Compartment columns are resolved BY NAME from `columns`, in model order, so
+/// Compartment columns are resolved by name from `columns`, in model order, so
 /// the (integer, real) split cannot drift from the writer's layout and the
 /// optional `date` column plus the `flow_*` / `inc_*` columns are skipped
 /// without positional assumptions.
@@ -514,7 +513,7 @@ pub fn read_state_at(
 }
 
 /// The sorted, distinct snapshot times saved for `(chain, draw)` in a
-/// `trajectories.tsv`. The counterfactual fork (gh#322) reads this to pick the
+/// `trajectories.tsv`. The counterfactual fork reads this to pick the
 /// latest saved snapshot strictly *before* a toggled intervention's fire time:
 /// the derived fork must coincide with a saved snapshot, since [`read_state_at`]
 /// reads the forked state from exactly that snapshot.
@@ -575,7 +574,7 @@ pub fn snapshot_times(path: &Path, chain: usize, draw: usize) -> Result<Vec<f64>
 /// At the terminal observation time the smoothing distribution equals the
 /// filtering distribution — no future data remains to condition on — so this
 /// state is a draw from `p(x_T | y_{1:T})` paired with its own θ. That is the
-/// forecast origin `simulate --init-state fit` runs forward from (gh#697).
+/// forecast origin `simulate --init-state fit` runs forward from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct TerminalState {
     pub chain: usize,
@@ -586,14 +585,13 @@ pub struct TerminalState {
     pub real_state: RealState,
 }
 
-/// Every saved path's TERMINAL snapshot, in one pass over the file.
+/// Every saved path's terminal snapshot, in one pass over the file.
 ///
 /// [`read_state_at`] answers "the state of one draw at time T"; this answers
 /// "the terminal state of every draw", which a forecast needs for the whole
-/// ensemble at once. It is a separate function rather than a loop over
-/// `read_state_at` because that loop re-reads and re-scans the whole file per
-/// draw — quadratic on a national-scale run, where the file is hundreds of
-/// megabytes and the forkable subset is in the hundreds.
+/// ensemble at once. A loop over `read_state_at` would re-read and re-scan the
+/// whole file per draw, and since the file grows with the number of draws,
+/// that cost is quadratic in the number of draws.
 ///
 /// The per-draw terminal time is returned rather than assumed equal across
 /// draws: whether one saved cadence covers every draw is the caller's check to
@@ -629,7 +627,7 @@ pub fn read_terminal_states(
             .ok_or_else(|| format!("trajectories file {} has no `{name}` column", path.display()))
     };
     let (ci, di, ti) = (col("chain")?, col("draw")?, col("time")?);
-    // Compartments resolved BY NAME in model order — the same discipline
+    // Compartments resolved by name in model order — the same discipline
     // `read_state_at` uses, so the (integer, real) split cannot drift from the
     // writer's layout and the `flow_*` / `inc_*` / `date` columns are skipped
     // without positional assumptions.
@@ -699,38 +697,34 @@ pub type SavedPath = (Trajectory, Vec<Vec<f64>>);
 /// counterfactual fork needs. A quantity anchored inside the data window needs
 /// the *series*: `value_at(N0 - S, last_obs)` has to be evaluated against the
 /// conditioned smoothing path, not against a fresh unconditioned replay that
-/// ignores every observation it is anchored inside (gh#722).
+/// ignores every observation it is anchored inside.
 ///
 /// The `inc_<stream>` columns are returned alongside, one row per snapshot, in
 /// `columns.incidence` order. Per this file's own manifest they are the
-/// **conditioned** smoother `p(x | y)` — which is precisely why they are the
-/// right operand for an in-window quantity and the wrong one for a projection.
+/// *conditioned* smoother `p(x | y)`, which is why they are the right operand
+/// for an in-window quantity and the wrong one for a projection.
 ///
-/// One key costs one whole scan of the file. A caller that wants many keys out
-/// of one file must use [`read_trajectories`], which is also the reason this
-/// one is kept: it is the deliberately simple reference that
-/// `read_trajectories_matches_the_single_key_reader_on_every_key` differences
-/// the one-pass reader against, so a bucketing bug in the fast path shows up as
-/// a red test rather than as a plausible band.
+/// This is [`read_trajectories`] called with one key, so it costs one whole
+/// scan of the file per call. A caller that wants many keys out of one file
+/// uses [`read_trajectories`] directly.
 ///
-/// # Chain-binomial only, loudly
+/// # Chain-binomial only
 ///
-/// [`Flows`] keeps integer and real flows as distinct variants on purpose: a
-/// real (ODE) flow quantized through `u64` silently zeroes sub-unit flows. This
+/// [`Flows`] keeps integer and real flows as distinct variants because a real
+/// (ODE) flow quantized through `u64` silently zeroes sub-unit flows. This
 /// reader therefore refuses a real-flow file rather than rounding it. PGAS and
-/// PMMH write integer flows, which is the whole of the smoothing-path use case
-/// today; an ODE smoother would need this to grow a variant, not a cast.
+/// PMMH write integer flows; reading an ODE smoother's paths would need a
+/// real-flow variant here, not a cast.
 pub fn read_trajectory(
     path: &Path,
     columns: &TrajColumnSpec,
     chain: usize,
     draw: usize,
 ) -> Result<SavedPath, String> {
-    // Delegates rather than carrying a second row-selection loop. A duplicate
-    // implementation kept alive only to be a test's reference oracle is worse
-    // than no oracle: the two drift, and a differential test between them
-    // agrees happily on a shared wrong answer. The tests that carry weight
-    // here compare against what was WRITTEN.
+    // Delegates rather than carrying a second row-selection loop: a duplicate
+    // kept only as a test oracle would drift from the real reader, and a
+    // differential test between them agrees on a shared wrong answer. The
+    // tests compare against what was written.
     //
     // `read_trajectories` is total over its `keys` — an absent one is already
     // the `no_saved_path` refusal — so the `ok_or_else` below is unreachable
@@ -741,19 +735,14 @@ pub fn read_trajectory(
         .ok_or_else(|| no_saved_path(path, chain, draw))
 }
 
-/// Reconstruct the saved paths for SEVERAL `(chain, draw)` keys in ONE pass
+/// Reconstruct the saved paths for several `(chain, draw)` keys in one pass
 /// over the file.
 ///
-/// [`read_trajectory`] reads one key and scans the whole file to do it, so a
-/// caller that wants many keys out of one file pays `n_keys × file_size`. That
-/// is the reporting configuration for `camdl predict`: a `value_at(…, last_obs)`
-/// quantity is read on every posterior draw's smoothing path (gh#722), and at
-/// national scale that is hundreds of draws against a substep-resolution
-/// `trajectories.tsv`. One pass instead of hundreds is the whole of the
-/// difference — the decode of a kept row is the shared [`RowLayout`] both
-/// readers use, so the two cannot disagree on what a row means.
+/// Reading keys one at a time costs `n_keys × file_size`. `camdl predict`
+/// reads a `value_at(…, last_obs)` quantity on every posterior draw's
+/// smoothing path, so it asks for every key at once and pays for one scan.
 ///
-/// The returned map is TOTAL over `keys`: a requested key with no rows in the
+/// The returned map is total over `keys`: a requested key with no rows in the
 /// file is an error naming that key (the same refusal [`read_trajectory`]
 /// gives), never a silently-absent entry or an empty path. A caller can
 /// therefore look a requested key up and treat a miss as an internal
@@ -765,8 +754,8 @@ pub fn read_trajectory(
 /// caller holding the whole posterior ensemble wants; a caller that needs only
 /// one path at a time should ask for one key at a time.
 ///
-/// Real flows are refused exactly as [`read_trajectory`] refuses them — see
-/// its "Chain-binomial only, loudly" note.
+/// A real-flow file is refused; see the "Chain-binomial only" note on
+/// [`read_trajectory`].
 #[expect(
     clippy::disallowed_methods,
     reason = "a library parser of the path its caller passes; outside this module the one \
@@ -816,8 +805,7 @@ pub fn read_trajectories(
 }
 
 /// The refusal both path readers give for a `(chain, draw)` the file holds no
-/// rows for. One function so the two cannot word it differently — the caller
-/// surfaces this text to the researcher.
+/// rows for. The caller shows this text to the researcher.
 fn no_saved_path(path: &Path, chain: usize, draw: usize) -> String {
     format!(
         "no saved path for (chain={chain}, draw={draw}) in {} — that draw is not in the \
@@ -838,12 +826,8 @@ fn header_of<'a>(path: &Path, line: Option<&'a str>) -> Result<Vec<&'a str>, Str
 /// The column indices one `trajectories.tsv` header implies for a given
 /// [`TrajColumnSpec`], resolved once per file.
 ///
-/// Both path readers decode a kept row through this one layout, so the
-/// (integer, real, flow, incidence) split — and the real-flow refusal that
-/// rides with it — cannot drift between the single-key and the multi-key scan.
-/// What differs between them is only which rows they keep, which is the point:
-/// the shared substrate is the bug-prone part, the row-selection loop is the
-/// part that should stay distinct.
+/// [`read_trajectories`] decodes every kept row through this layout, including
+/// the real-flow refusal.
 struct RowLayout<'a> {
     path: &'a Path,
     chain: usize,
@@ -851,9 +835,9 @@ struct RowLayout<'a> {
     time: usize,
     /// One past the last id column. A scan splits only this prefix to read a
     /// row's `(chain, draw)` key, and splits the whole row only for the rows it
-    /// keeps — on a national-scale file nearly every row belongs to some other
-    /// draw, and splitting its few hundred fields to throw them away is the
-    /// cost that made the per-draw read quadratic.
+    /// keeps: in a large file most rows belong to draws the caller did not ask
+    /// for, and splitting all their fields only to discard them would dominate
+    /// the scan.
     id_prefix: usize,
     int_idx: Vec<usize>,
     real_idx: Vec<usize>,
@@ -862,7 +846,7 @@ struct RowLayout<'a> {
 }
 
 impl<'a> RowLayout<'a> {
-    /// Resolve every column BY NAME, in model order — the same discipline
+    /// Resolve every column by name, in model order — the same discipline
     /// [`read_state_at`] uses, so the optional `date` column and any column the
     /// spec does not name are skipped without positional assumptions.
     fn resolve(
@@ -895,7 +879,7 @@ impl<'a> RowLayout<'a> {
     }
 
     /// The `(chain, draw)` key of one data row, reading only the id prefix.
-    /// A malformed key is an error on EVERY row, including rows the caller is
+    /// A malformed key is an error on every row, including rows the caller is
     /// about to skip — a file whose id columns do not parse is not a file we
     /// read a posterior off.
     fn ids(&self, line: &str) -> Result<(usize, usize), String> {
@@ -1036,7 +1020,7 @@ mod tests {
         t0.push(snap(0.0, vec![99, 1, 0], vec![0, 0]));
         t0.push(snap(1.0, vec![97, 2, 1], vec![2, 1]));
         t0.push(snap(2.0, vec![94, 4, 2], vec![3, 1]));
-        // A second (chain, draw) that must NOT bleed into the first's path.
+        // A second (chain, draw) that must not bleed into the first's path.
         let mut t1 = Trajectory::new();
         t1.push(snap(0.0, vec![50, 50, 0], vec![0, 0]));
         t1.push(snap(1.0, vec![40, 55, 5], vec![10, 5]));
@@ -1119,9 +1103,9 @@ mod tests {
         );
     }
 
-    // ── The multi-key reader against the single-key one ────────────────────
+    // ── The multi-key reader ────────────────────────────────────────────────
 
-    /// Column spec exercising every decoded kind at once: integer AND real
+    /// Column spec exercising every decoded kind at once: integer and real
     /// compartments, flows, incidence. A reader that mixed up the (int, real)
     /// split or skipped the wrong trailing columns fails here.
     fn wide_cols() -> TrajColumnSpec {
@@ -1136,11 +1120,9 @@ mod tests {
     /// Three chains × four draws, every `(chain, draw)` carrying values unique
     /// to it at every snapshot — so a reader that bucketed a row under the
     /// wrong key, dropped a row, or duplicated one cannot pass by coincidence.
-    /// Draw `d` gets `d + 2` snapshots, so the per-key row COUNT differs too.
+    /// Draw `d` gets `d + 2` snapshots, so the per-key row count differs too.
     /// Returns the file plus the draws that went into it, so a test can check
-    /// the reader against the WRITTEN values and not only against the other
-    /// reader — the two share their row decode, so a differential alone would
-    /// not see a decode bug.
+    /// the reader against the written values.
     fn multi_key_fixture(
         dir: &Path,
         columns: &TrajColumnSpec,
@@ -1170,16 +1152,11 @@ mod tests {
         (path, draws)
     }
 
-    /// The one-pass multi-key reader must return EXACTLY what N calls of the
-    /// single-key reader return, for every key: same snapshot count, same
-    /// times, same integer and real compartments, same flows, same incidence
-    /// rows, in the same order.
-    ///
-    /// This is the standing drift check between the two row-selection loops
-    /// (`camdl predict` reads the whole posterior's smoothing paths through the
-    /// multi-key one; the number it prints is a published estimand). Both are
-    /// also checked against the WRITTEN draws, because the two share their row
-    /// decode — a differential alone would agree happily on a wrong value.
+    /// The one-pass multi-key reader returns, for every key, exactly the draw
+    /// that was written: same snapshot count, times, integer and real
+    /// compartments, flows and incidence rows, in the same order. `camdl
+    /// predict` reads the whole posterior's smoothing paths through this
+    /// reader, and the number it prints is a published estimand.
     #[test]
     fn read_trajectories_returns_exactly_what_was_written() {
         let tmp = std::env::temp_dir()
@@ -1226,7 +1203,7 @@ mod tests {
             }
         }
 
-        // A SUBSET request reads only what it asked for — the map is not the
+        // A subset request reads only what it asked for — the map is not the
         // whole file dressed up as a lookup.
         let subset = vec![(1usize, 2usize), (2, 0)];
         let got = read_trajectories(&path, &columns, &subset).expect("subset read");
@@ -1263,7 +1240,7 @@ mod tests {
         assert_eq!(many_err, one_err, "the refusal must be the same text, naming the same key");
         assert!(many_err.contains("no saved path") && many_err.contains("forkable"));
 
-        // Deterministic when several are absent: the FIRST absent key in the
+        // Deterministic when several are absent: the first absent key in the
         // requested order is the one named.
         let two = read_trajectories(&path, &columns, &[(0, 9), (7, 7)]).unwrap_err();
         assert_eq!(two, read_trajectory(&path, &columns, 0, 9).unwrap_err());
@@ -1281,7 +1258,7 @@ mod tests {
     }
 
     /// [`Flows`] keeps `Int` and `Real` distinct because quantizing a real flow
-    /// through `u64` silently zeroes sub-unit flows. BOTH readers refuse a
+    /// through `u64` silently zeroes sub-unit flows. Both readers refuse a
     /// real-flow file by name rather than rounding it.
     #[test]
     fn both_path_readers_refuse_a_real_flow_file() {
@@ -1384,7 +1361,7 @@ mod tests {
         t1.push(snap(14.0, vec![40, 25, 35], vec![45, 20]));
         // cols() declares an inc_cases column, so each draw carries a matching
         // incidence row per snapshot — this also lets the test prove the reader
-        // SKIPS the trailing flow_*/inc_* columns (mapping compartments by name).
+        // skips the trailing flow_*/inc_* columns (mapping compartments by name).
         let draws = vec![
             PosteriorDraw {
                 chain: 0,
@@ -1410,7 +1387,7 @@ mod tests {
         assert_eq!(int_s.counts, vec![80, 15, 5]);
         assert!(real_s.values.is_empty(), "this model has no real compartments");
 
-        // The OTHER draw at the same T* → its OWN state (keying, not first-row).
+        // The other draw at the same T* → its own state (keying, not first-row).
         let (int_s2, _) = read_state_at(&path, &cols(), 1, 21, 7.0).unwrap();
         assert_eq!(int_s2.counts, vec![70, 20, 10]);
 
@@ -1425,11 +1402,11 @@ mod tests {
         let _ = std::fs::remove_dir_all(&tmp);
     }
 
-    /// gh#697: the terminal snapshot of EVERY saved path, in one pass — each
+    /// gh#697: the terminal snapshot of every saved path, in one pass — each
     /// draw's own last row, and each draw's own terminal time.
     #[test]
     fn read_terminal_states_returns_each_draws_own_last_row() {
-        // Two draws with DIFFERENT last times: draw 20 ends at 14, draw 21 at 7.
+        // Two draws with different last times: draw 20 ends at 14, draw 21 at 7.
         // A reader that assumed one shared cadence — or that took the file's
         // last row for everyone — would return the same state twice.
         let mut t0 = Trajectory::new();

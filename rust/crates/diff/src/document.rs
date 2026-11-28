@@ -3,13 +3,13 @@
 //! A declaration is compared as the JSON document the `declared` crate writes
 //! for it, with the members that exist only for display left out. That form is
 //! the published one, every type in it refuses unknown fields, and a member
-//! added to a declaration later is compared without any change here: leaving a
+//! added to a declaration is compared without any change here: leaving a
 //! member out of the comparison takes an entry in [`DISPLAY_ONLY`], so the
 //! default for a new member is that it counts.
 //!
-//! On an expression this is the proposal's rule, "two declared expressions are
-//! the same when they parse to the same tree": of a `DeclaredExpr`'s four
-//! members only `tree` is compared.
+//! On an expression this makes two declared expressions the same when they
+//! parse to the same tree: of a `DeclaredExpr`'s four members only `tree` is
+//! compared.
 
 use serde_json::Value;
 

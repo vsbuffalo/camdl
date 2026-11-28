@@ -72,7 +72,7 @@ pub fn run_check(
         }
         CheckKind::ProportionTest { alpha } => {
             // Two-sample z-test for proportions using mean as p_hat and
-            // n as sample size. Both means must be in [0, 1].
+            // n as sample size. A mean outside [0, 1] is clamped into it.
             let p1 = camdl.mean.clamp(0.0, 1.0);
             let p2 = reference.mean.clamp(0.0, 1.0);
             let n1 = camdl.n as f64;
@@ -93,8 +93,6 @@ pub fn run_check(
                 }
             } else {
                 let z = (p1 - p2).abs() / se;
-                // Two-sided z threshold at alpha. Accurate enough for alpha
-                // in [1e-4, 0.1] without pulling a cdf crate.
                 let z_crit = z_two_sided(*alpha);
                 let pass = z <= z_crit;
                 (
@@ -114,10 +112,9 @@ pub fn run_check(
             }
         }
         CheckKind::KsTest { alpha } => {
-            // Not implemented yet. The summary format doesn't carry the
-            // full ECDF; KS requires either raw samples or an ECDF
-            // fixture. Defer to a follow-up: case_category = "kstest"
-            // would need a separate fixture format.
+            // Not implemented: a KS test needs raw samples or an ECDF, and
+            // the summary format carries neither, so a ks-test check always
+            // fails.
             CheckResult {
                 stat: stat.to_string(),
                 kind_description: format!("ks-test α={}", alpha),
@@ -169,9 +166,8 @@ fn pick_quantile(r: &SummaryRow, q: f64) -> f64 {
     else if (q - 0.5).abs() < 1e-6 { r.q500 }
     else if (q - 0.975).abs() < 1e-6 { r.q975 }
     else {
-        // TODO: summary format stores only three quantiles. A future
-        // revision can carry a configurable quantile set; for now, map
-        // arbitrary q to the nearest stored one and warn.
+        // The summary format stores only three quantiles, so any other q
+        // is mapped to the nearest stored one, with a warning.
         eprintln!("warning: summary only carries q025/q500/q975; {} treated as nearest", q);
         if q < 0.2625 { r.q025 }
         else if q > 0.7375 { r.q975 }
@@ -180,8 +176,8 @@ fn pick_quantile(r: &SummaryRow, q: f64) -> f64 {
 }
 
 /// Returns `(pass, human_detail)` for a scalar tolerance check.
-/// When both tol_abs and tol_rel are set, either-passes is accepted
-/// (inclusive OR) per principle #5 in the proposal.
+/// When both tol_abs and tol_rel are set, the check passes if either is
+/// met (inclusive OR). With neither set, the check fails.
 fn check_scalar(
     actual: f64,
     expected: f64,
@@ -191,8 +187,9 @@ fn check_scalar(
 ) -> (bool, String) {
     let diff = (actual - expected).abs();
     // A reference of exactly zero has no relative scale: the relative error is
-    // 0 when the value matches it and unbounded otherwise. Reporting 0 here
-    // let any value pass a `tol_rel`-only check against a zero reference.
+    // 0 when the value matches it and unbounded otherwise. Reporting 0 for
+    // every value would let any value pass a `tol_rel`-only check against a
+    // zero reference.
     let rel = if expected.abs() > 1e-30 {
         diff / expected.abs()
     } else if diff == 0.0 {
@@ -222,10 +219,9 @@ fn check_scalar(
     (pass, detail)
 }
 
-/// Two-sided z critical value for given alpha: z = Φ⁻¹(1 − alpha/2). Uses the
-/// shared `numerics::normal_quantile` (Beasley–Springer–Moro) — previously a
-/// local `inv_norm` copy that had drifted from the runtime's version (it
-/// lacked the interior clamp, so it returned ±inf at p ∈ {0, 1}).
+/// Two-sided z critical value for given alpha: z = Φ⁻¹(1 − alpha/2), from
+/// `numerics::normal_quantile` (Beasley–Springer–Moro), the same function
+/// the runtime uses.
 fn z_two_sided(alpha: f64) -> f64 {
     numerics::normal_quantile(1.0 - alpha / 2.0)
 }

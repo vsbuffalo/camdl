@@ -3,7 +3,8 @@
 //!
 //! `#[derive(Identity)]` hashes a struct or enum through `store`'s one
 //! encoder: the tag the type states and its version, then each field's name
-//! and bytes in name order (an enum writes its variant's name first). It
+//! and bytes in name order (an enum writes its variant's name first; a tuple
+//! variant writes its fields' bytes in position order, without names). It
 //! generates the record form, `<Name>Record`, with each field's type replaced
 //! by that type's record, which hashes to the same bytes.
 //!

@@ -15,7 +15,8 @@ pub struct CaseOutcome {
     pub name: String,
     pub status: Status,
     pub checks: Vec<CheckResult>,
-    /// Where per-seed stdout/stderr and summary.tsv were written.
+    /// Where camdl's stdout and stderr logs and `camdl_summary.tsv` were
+    /// written.
     pub run_dir: PathBuf,
 }
 
@@ -124,8 +125,8 @@ fn load_toml<T: serde::de::DeserializeOwned>(path: &Path) -> anyhow::Result<T> {
 }
 
 fn validate_expected(m: &ExpectedManifest) -> anyhow::Result<()> {
-    // Principle #5: rationale required. Catch at load time so a case
-    // author can't merge a check with an empty rationale.
+    // Every check carries a rationale. Refusing an empty one at load time
+    // stops a case from passing with a check nobody has justified.
     for (stat, check) in &m.checks {
         if check.rationale.trim().is_empty() {
             return Err(anyhow::anyhow!(
@@ -283,7 +284,8 @@ fn detect_pomp_version(case_dir: &Path) -> Option<String> {
     // package version, avoiding a full JSON parse dep.
     let renv = case_dir.join("reference").join("renv.lock");
     let text = std::fs::read_to_string(&renv).ok()?;
-    // Look for `"pomp": { ... "Version": "X.Y" ...}`. Small state machine.
+    // Look for `"pomp": { ... "Version": "X.Y" ...}`: the first `"Version"`
+    // after the first `"pomp"`.
     let bytes = text.as_bytes();
     let needle = b"\"pomp\"";
     let mut i = 0;
