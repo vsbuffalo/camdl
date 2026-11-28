@@ -1108,7 +1108,7 @@ const ARM64: Pins = &[
         ("predictive/weekly_cases.tsv", "cac79119060c59b9"),
         ("quantities-model/peak_I.tsv", "1e14411cf72c645f"),
         ("quantities.json", "daf5039b8d4a73b3"),
-        ("report.json", "d47528701a6bf746"),
+        ("report.json", "e088190e96503794"),
     ]),
     ("by_chain", &[
         ("observed.json", "0f8e39813b8d0e96"),
@@ -1121,14 +1121,14 @@ const ARM64: Pins = &[
         ("predictive-excl1/weekly_cases.tsv", "68e347f1750cb014"),
         ("quantities-excl1.json", "daf5039b8d4a73b3"),
         ("quantities-model-excl1/peak_I.tsv", "291336833bcaf220"),
-        ("report-excl1.json", "d47528701a6bf746"),
+        ("report-excl1.json", "e088190e96503794"),
     ]),
     ("forecast", &[
         ("forecast-samples.tsv", "6a967b3d7a0da464"),
-        ("forecast.json", "a9d79ffac9eac65a"),
+        ("forecast.json", "8becae8150a82a34"),
         ("forecast/daily_cases.tsv", "5341c4b2397f0319"),
         ("forecast/survey.tsv", "ec4ee1c0b309eac2"),
-        ("report.json", "d47528701a6bf746"),
+        ("report.json", "e088190e96503794"),
     ]),
     ("one_step", &[
         ("observed.json", "a9c8613c5411729f"),
@@ -1139,7 +1139,7 @@ const ARM64: Pins = &[
         ("predictive/daily_cases.tsv", "5e9753071326ef1b"),
         ("predictive/survey.tsv", "ba6fbabdf5bb3342"),
         ("predictive/weekly_cases.tsv", "cd277b8c86d62b1c"),
-        ("report.json", "d47528701a6bf746"),
+        ("report.json", "e088190e96503794"),
     ]),
     ("scenario", &[
         ("observed.json", "f4a7990612cc05e0"),
@@ -1152,7 +1152,7 @@ const ARM64: Pins = &[
         ("predictive/weekly_cases.tsv", "1c59b95dcae0d1c3"),
         ("quantities-model/peak_I.tsv", "052077fa3035b289"),
         ("quantities.json", "bf916eed6f943d43"),
-        ("report.json", "d47528701a6bf746"),
+        ("report.json", "e088190e96503794"),
     ]),
     ("sweep", &[
         ("observed.json", "fc515497bdaca855"),
@@ -1165,7 +1165,7 @@ const ARM64: Pins = &[
         ("predictive/weekly_cases.tsv", "abe0be41dfc2f4b5"),
         ("quantities-model/peak_I.tsv", "7b0623e902b6352c"),
         ("quantities.json", "b22fead586ddd990"),
-        ("report.json", "d47528701a6bf746"),
+        ("report.json", "e088190e96503794"),
     ]),
 ];
 

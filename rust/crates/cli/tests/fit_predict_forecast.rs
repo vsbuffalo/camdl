@@ -125,7 +125,7 @@ fn a_forecast_starts_at_the_training_extent_and_counts_each_streams_own_periods(
 
     let manifest: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(fdir.join("forecast.json")).unwrap()).unwrap();
-    assert_eq!(manifest["schema"], "camdl.forecast/v7");
+    assert_eq!(manifest["schema"], "camdl.forecast/v8");
     let fit_run = fit_store_support::the_run(&dir.join("results"));
     let identity = fit_store_support::json(&fit_run.join("identity.json"));
     // The engine stamp is spelled as the run's `identity.json` spells it: the
@@ -884,11 +884,15 @@ fn a_design_reading_stream_needs_a_design_and_a_prospective_one_is_its_own_addre
     let dir = tmp.path();
     fit_survey(dir);
     let out = run(dir, &["predict", "@fit", "--horizon", "2 weeks", "--n-draws", "2"]);
-    assert_eq!(out.status.code(), Some(1), "predict: {}", stderr(&out));
+    // Not asked for by --stream, the refused survey stream is left out with
+    // a warning and recorded as skipped; the other streams are forecast.
+    assert_eq!(out.status.code(), Some(0), "predict: {}", stderr(&out));
     let m = read_json(&forecast_dirs(dir)[0].join("forecast.json"));
-    let failed = m["failed"].to_string();
-    assert!(failed.contains("survey"), "{failed}");
-    assert!(stderr(&out).contains("--design"), "{}", stderr(&out));
+    assert_eq!(m["failed"], serde_json::json!([]));
+    let skipped = m["skipped"].to_string();
+    assert!(skipped.contains("survey") && skipped.contains("forecast_refused"), "{skipped}");
+    assert!(stderr(&out).contains("warning: predict: stream `survey` is left out of the forecast")
+        && stderr(&out).contains("--design"), "{}", stderr(&out));
     assert!(m["design"].is_null());
     assert!(m["produced"].as_array().unwrap().contains(&serde_json::json!("weekly_cases")));
 
@@ -925,12 +929,20 @@ fn a_design_reading_stream_needs_a_design_and_a_prospective_one_is_its_own_addre
     assert!(out.status.success(), "predict: {}", stderr(&out));
     assert_eq!(forecast_dirs(dir).len(), before + 1, "the same design file is the stored prediction");
 
-    // A design row missing for a target is refused, not filled in.
+    // A design row missing for a target refuses the stream, never filled in:
+    // left out with a warning by default, and refusing the request when
+    // --stream asks for the stream.
     std::fs::write(dir.join("design.tsv"), "time\ttested\n28\t60\n").unwrap();
     let out = run(dir, &["predict", "@fit", "--horizon", "2 weeks", "--n-draws", "2",
                          "--design", "survey=design.tsv"]);
-    assert_eq!(out.status.code(), Some(1));
-    assert!(stderr(&out).contains("has no value of the design column 'tested'"), "{}", stderr(&out));
+    assert_eq!(out.status.code(), Some(0), "{}", stderr(&out));
+    assert!(stderr(&out).contains("warning: predict: stream `survey` is left out of the forecast")
+        && stderr(&out).contains("has no value of the design column 'tested'"), "{}", stderr(&out));
+    let out = run(dir, &["predict", "@fit", "--horizon", "2 weeks", "--n-draws", "2",
+                         "--design", "survey=design.tsv", "--stream", "survey", "--stream", "weekly_cases"]);
+    assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
+    assert!(stderr(&out).contains("--stream asked for stream `survey`")
+        && stderr(&out).contains("has no value of the design column 'tested'"), "{}", stderr(&out));
     // Outside forecast mode the flags are refused.
     let out = run(dir, &["predict", "@fit", "--condition", "none", "--realised-design"]);
     assert!(!out.status.success() && stderr(&out).contains("not a forecast"), "{}", stderr(&out));

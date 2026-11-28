@@ -1850,7 +1850,8 @@ pub(crate) fn predict(
                 let name = p.strip_prefix(outcome.stored.dir.path()).unwrap_or(p);
                 out.say(format_args!("wrote {}", folder.join(name).display()));
             }
-            // A skipped stream was never eligible: it is named so the reader
+            // A skipped stream (one with no bound data, or one a forecast
+            // refused and `--stream` did not ask for) is named so the reader
             // knows the artifact leaves it out, and it does not fail the run.
             for s in &outcome.skipped {
                 out.say(format_args!("predict: {}", s.describe()));

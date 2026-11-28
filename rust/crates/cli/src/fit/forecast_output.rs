@@ -23,7 +23,7 @@ use crate::fit::forecast_arms::{build_arms, ArmInputs, ArmLabel, Difference};
 use crate::fit::predict_streams::StreamSelection;
 use crate::fit::forecast_driver::{extend_run, fixed_origin_forecast, DriverConfig, Forecast, HeldOutValues};
 use crate::fit::forecast_covariates::{classify, Covariates, ReachContext};
-use crate::fit::forecast_plan::{DesignInput, ForecastPlan, HeldOut, PlanStream, RowFile};
+use crate::fit::forecast_plan::{DesignInput, ForecastPlan, HeldOut, PlanStream, RowFile, StreamRefusal};
 use crate::fit::observed_rows::{Measures, ObservedRow};
 use crate::fit::predict::PosteriorDraws;
 use crate::fit::training_partition::TrainingPartition;
@@ -54,7 +54,7 @@ impl DrawRef {
 }
 
 /// The `schema` tag of `forecast.json`.
-pub(crate) const FORECAST_SCHEMA: &str = "camdl.forecast/v7";
+pub(crate) const FORECAST_SCHEMA: &str = "camdl.forecast/v8";
 
 /// The file [`write_manifest`] writes in a forecast's directory.
 pub(crate) const FORECAST_MANIFEST: &str = "forecast.json";
@@ -501,6 +501,11 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
     let boundaries = crate::fit::observation_boundaries::ObservationBoundaries::new(
         model.simulation.t_start, streams.iter().flat_map(|s| &s.rows));
     let plan = ForecastPlan::new(partition, &boundaries, reach, &plan_streams).map_err(|e| e.to_string())?;
+    let refused = streams_refused(plan.refusals(), selection)?;
+    for r in plan.refusals() {
+        out.say(format_args!("{} predict: stream `{}` is left out of the forecast: {r}",
+            crate::out::paint::warning_tag(), r.stream()));
+    }
     for s in &streams {
         if let Some(note) = trailing_unobserved_note(&s.name, &s.rows, plan.origin(), job.calendar) {
             out.say(format_args!("{note}"));
@@ -550,14 +555,12 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
     for line in covariates.describe() {
         out.say(format_args!("predict: {line}"));
     }
-    // An eligible stream the plan refused is a failure; one with no target
-    // within the reach is skipped, unless `--stream` asked for it.
+    // An eligible stream the plan refused is skipped (`streams_refused`); one
+    // with no target within the reach is skipped, unless `--stream` asked for
+    // it.
     let mut failures: Vec<DeterministicFailure> = selection.failures.clone();
-    failures.extend(plan.refusals().iter().map(|r| DeterministicFailure::EvaluationFailed {
-        at: Site::ForecastStream(r.stream().to_string()),
-        reason: r.to_string(),
-    }));
     let mut skipped: Vec<SkippedStream> = selection.skipped.clone();
+    skipped.extend(refused);
     for p in &plan_streams {
         let name = &p.obs.name;
         let produced = plan.sources().iter().any(|(s, _)| s == name);
@@ -691,6 +694,32 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
         None => crate::fit::scoring::Scored::default(),
     };
     Ok(ForecastRun { out_dir, written, failures, skipped, options, scored })
+}
+
+/// What a forecast does with each stream its plan refused: the one rule for
+/// every [`StreamRefusal`]. A refused stream that `--stream` did not ask for
+/// is left out and returned as skipped with the reason
+/// [`SkipReason::ForecastRefused`], which the caller warns of and records in
+/// `report.json`. A refused stream that `--stream` asked for refuses the
+/// whole request, with the refusal's message, before anything is computed.
+/// A plan with no target at all has already failed
+/// ([`PlanError::NoTargets`](crate::fit::forecast_plan::PlanError::NoTargets)),
+/// naming each stream's refusal. Either way the plan drops only the refused
+/// stream's targets; its rows still condition the filter.
+fn streams_refused(refusals: &[StreamRefusal], selection: &StreamSelection) -> Result<Vec<SkippedStream>, String> {
+    let asked: Vec<String> = refusals.iter()
+        .filter(|r| selection.was_requested(r.stream()))
+        .map(|r| format!("--stream asked for stream `{}`, which cannot be forecast: {r}", r.stream()))
+        .collect();
+    if !asked.is_empty() {
+        return Err(format!("{}\nNo forecast was written.", asked.join("\n")));
+    }
+    Ok(refusals.iter()
+        .map(|r| SkippedStream {
+            stream: r.stream().to_string(),
+            reason: SkipReason::ForecastRefused { refusal: r.to_string() },
+        })
+        .collect())
 }
 
 /// One note per stream with outcome rows after the conditioning rows that
