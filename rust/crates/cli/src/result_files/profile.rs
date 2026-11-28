@@ -46,8 +46,8 @@ impl ResultFile for ProfilePointFile {
     }
     fn about(&self) -> &'static str {
         match self {
-            ProfilePointFile::Mle => "`final_loglik`, a `[focal]` table with the profiled parameter's value, and an `[mle]` table with the other estimates.",
-            ProfilePointFile::Provenance => "The point's settings and starts as resolved.",
+            ProfilePointFile::Mle => "`final_loglik`, a `[focal]` table with the profiled parameter's value, and an `[mle]` table with the other estimates. `final_loglik` is `-inf` for a point with no finite log-likelihood; a point a structural error stopped is failed and stores no file.",
+            ProfilePointFile::Provenance => "The point's settings and starts as resolved. `non_finite_cause` is null, or for a point at `-inf` that an error depending on the parameter values stopped, the `stage` (`if2_run`, `estimate_evaluation` or `optimizer`) and the `error`.",
         }
     }
 }

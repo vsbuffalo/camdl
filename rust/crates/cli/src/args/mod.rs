@@ -228,10 +228,9 @@ pub struct ForcingExtrapolationArg {
 }
 
 /// The inference knobs of `camdl profile`. The same flags as
-/// [`PfilterCore`], declared apart because `--pf-max-substeps` is an identity
-/// input of a profile point (a tripped budget is a stored log-likelihood of
-/// -inf) and an execution input of a filter run (a tripped budget stores
-/// nothing).
+/// [`PfilterCore`], declared apart because each command declares the class of
+/// `--pf-max-substeps` itself: an identity input of a profile point and an
+/// execution input of a filter run. In both a tripped budget stores nothing.
 #[derive(Args, Clone, store::Inputs)]
 pub struct ProfileCore {
     /// The integration step. Default: the model's `simulate { dt }`, else the
@@ -276,9 +275,9 @@ pub struct ProfileCore {
 
     /// The maximum cumulative particle-substep count one filter evaluation
     /// of an IF2 cell may execute (`PFIterationBudget`). Unset: the engine
-    /// default (1e10). A cell whose budget trips is stored with a
-    /// log-likelihood of -inf, so the budget is part of each point's
-    /// identity. Refused for an nl-* cell.
+    /// default (1e10). A cell whose budget trips is failed with the budget
+    /// error and not stored, and the profile writes no table. Refused for
+    /// an nl-* cell.
     #[arg(long, value_name = "N")]
     #[input(identity)]
     pub pf_max_substeps: Option<u64>,
@@ -308,10 +307,9 @@ pub struct StreamSelection {
 }
 
 /// The inference knobs of `camdl pfilter`. The same flags as
-/// [`ProfileCore`], declared apart because `--pf-max-substeps` is an execution
-/// input of a filter run (a tripped budget stores nothing) and an identity
-/// input of a profile point (a tripped budget is a stored log-likelihood of
-/// -inf).
+/// [`ProfileCore`], declared apart because each command declares the class of
+/// `--pf-max-substeps` itself: an execution input of a filter run and an
+/// identity input of a profile point. In both a tripped budget stores nothing.
 #[derive(Args, Clone, store::Inputs)]
 pub struct PfilterCore {
     /// The integration step. Default: the model's `simulate { dt }`, else the

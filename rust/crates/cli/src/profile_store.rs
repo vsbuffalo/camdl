@@ -433,7 +433,7 @@ pub(crate) enum CellSettings {
         cooling: Finite,
         cooling_target_iters: u64,
         /// The budget each filter evaluation may spend; a cell whose budget
-        /// trips is stored with a log-likelihood of -inf.
+        /// trips is failed and not stored.
         max_substeps: u64,
         binomial: crate::pfilter_store::Binomial,
     },

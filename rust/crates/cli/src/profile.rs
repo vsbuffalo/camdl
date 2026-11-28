@@ -1953,9 +1953,9 @@ fn run_profile(
                     stopped.stage.phrase(), stopped.error),
                 (Some(stopped), _) => format!("Its {} stopped with: {}.", stopped.stage.phrase(), stopped.error),
                 (None, ProfileAlgo::If2) =>
-                    "The filter ran at the IF2 estimate and scored it -inf. This is usually a \
-                     particle filter too small to score a θ this far from the optimum; re-run \
-                     with more `--particles`.".to_string(),
+                    "The filter ran at the IF2 estimate and scored it -inf with no error. More \
+                     `--particles` help when the filter lost its particles by chance, and not \
+                     when the data rule these values out.".to_string(),
                 (None, ProfileAlgo::Nlopt(_)) =>
                     "The optimizer returned no finite log-likelihood from this start.".to_string(),
             };
@@ -1988,7 +1988,7 @@ fn run_profile(
             // The error a stage stopped with, for a point stored at -inf
             // because of one; null otherwise.
             "non_finite_cause": cause.as_ref().map(|stopped| serde_json::json!({
-                "stage": stopped.stage.phrase(), "error": stopped.error })),
+                "stage": stopped.stage.id(), "error": stopped.error })),
             // The class of the profiled loglik follows the profile method
             // (`if2` or `ode_marginal`): a marginal likelihood, never PGAS's
             // joint.
@@ -2229,7 +2229,16 @@ enum PointStage {
 }
 
 impl PointStage {
-    /// The stage as messages and `provenance.json` name it.
+    /// The stage as `provenance.json` stores it.
+    fn id(self) -> &'static str {
+        match self {
+            PointStage::If2Run => "if2_run",
+            PointStage::EstimateEvaluation => "estimate_evaluation",
+            PointStage::Optimizer => "optimizer",
+        }
+    }
+
+    /// The stage as a message names it.
     fn phrase(self) -> &'static str {
         match self {
             PointStage::If2Run => "IF2 run",
