@@ -659,14 +659,44 @@ reasons; each summary row carries `n_unreliable`; and `camdl compare` reports,
 for each model and each compared table, how many rows rest on unreliable
 weights. `compare` does not refuse them.
 
-**One mixture for every summary** (d_nlsrdwr7no, answered). The predictive
-distribution of a row is the empirical mixture of the draws and their particles,
-with sample weight
+**One mixture for every summary** (d_nlsrdwr7no, d_hooi2ncozn, answered). The
+predictive distribution of a row is the empirical mixture of the draws and their
+particles. Draw m has parameter weight w̃_m, N_m particles, and n_m of them live
+when the row's prediction is recorded. A live particle has weight
 
-v_{mi} = w̃_m × π_{mi},
+u_{mi} = w̃_m / N_m,
 
-the draw's smoothed weight times the particle's normalised predictive weight
-within its draw. What π is was verified in the filter, not inferred:
+and a dead one has weight 0. The weights sum to the surviving mass
+
+s = Σ_m w̃_m n_m / N_m,
+
+which is 1 when no particle is dead. Two distributions follow, and camdl reports
+both and says which each summary is of:
+
+- **The joint predictive, with survival.** Its density at the observed value is
+  Σ_{m,i} u_{mi} p(y | x_{mi}, θ_m). Its log is the log score, the column
+  `log_score`: the quantity the filter's likelihood increments estimate, the one
+  the draw weights are built from, and the one summaries and `camdl compare`
+  use. On a row where particles failed it is the density of the observation and
+  of no computational failure together. Surviving the computation is not
+  necessarily an event of the scientific model, so the score is labelled, not
+  silently reinterpreted.
+- **The survivor-conditional predictive.** The whole mixture divided by s:
+  sample weights v_{mi} = u_{mi} / s. The bands, quantiles, CRPS, PIT, WIS,
+  coverage and mean are of this distribution, since a distribution with missing
+  mass has no quantiles, and so is the second score, `log_score_given_survival`
+  = `log_score` − log s. They are labelled survivor-conditional.
+
+The mixture is normalised once, over all draws. Normalising each draw over its
+own live particles and keeping its weight w̃_m gives a different distribution
+whenever draws differ in the fraction of particles that survive, and is not
+done. Every scored row and band row reports s itself (`surviving_mass`), beside
+the pooled counts `n_particles` and `n_live`; the mass and the counts differ
+once draws are reweighted. A prediction or a score with any row of s < 1 prints
+a warning naming the number of such rows and the smallest s, each summary row
+counts them, and `camdl compare` reports them for each model.
+
+What the particles' weights are was verified in the filter, not inferred:
 
 - **Live particles are equally weighted when the predictive draws are
   recorded.** The filter resamples only at a stop where something is assimilated
@@ -681,14 +711,15 @@ within its draw. What π is was verified in the filter, not inferred:
 - **Dead particles have weight 0.** A particle whose step fails (a recoverable
   `SimError` such as `NumericalCollapse` or `NegativeCount`,
   `degeneracy.rs:125-131`) is marked dead and held at log weight −∞ until the
-  next resample (`particle_filter.rs:629-636`, `:890`). Within draw m, π_{mi} =
-  1/n_m for each of its n_m live particles and 0 for a dead one.
+  next resample (`particle_filter.rs:629-636`, `:890`). The filter records which
+  particles are dead at each stop.
 - **After the forecast origin no particle dies**: a non-finite weight there
-  refuses the forecast (`fit/forecast_driver.rs:446-459`), so π_{mi} = 1/N.
+  refuses the forecast (`fit/forecast_driver.rs:446-459`), so s = 1 for every
+  forecast target.
 
-The same normalised mixture defines every summary, weighted or not:
+The survivor-conditional mixture, with weights v, defines every sample-based
+summary, weighted or not:
 
-- the log score, log Σ_{m,i} v_{mi} p(y | x_{mi}, θ_m);
 - the quantiles, by the weighted type-7 estimator of Akinshin ("Weighted
   quantile estimators", arXiv:2304.07265, §6), which averages the weighted
   empirical quantile function over a window of width 1/n*, n* = 1/Σv², and
@@ -707,33 +738,46 @@ The same normalised mixture defines every summary, weighted or not:
 
 The weighted rules equal today's rules at equal weights in exact arithmetic and
 differ from them in floating point, by a relative 1e-16 to 4e-12 as measured on
-the implementation. So that unweighted outputs do not change, a row whose
-weights are `Equal` or `Point` is summarised by today's unweighted functions,
-and only a row with `Reweighted` weights goes through the weighted ones.
+the implementation. So that unweighted outputs do not change, a row on which
+every live particle has the same weight v is summarised by today's unweighted
+functions applied to the live particles' samples, and only a row with unequal
+weights goes through the weighted ones. With equal draw weights and one particle
+count for every draw, every row is of the first kind, whether or not particles
+died.
 
-**Two existing inconsistencies this fixes.** Both occur only when a particle
-dies. Both were found by reading and are reproduced by a fixture whose recovery
-rate cannot be evaluated at one state: with 200 particles and a Poisson
-observation, three of 63 one-step rows had 194, 169 and 180 live particles, and
-their log scores rise by log(200/n), 0.03 to 0.17 nats.
+**What this changes where a particle dies.** A fixture whose recovery rate
+cannot be evaluated at one state reproduces the case: with 200 particles and a
+Poisson observation, three of 63 one-step rows had 194, 169 and 180 live
+particles, so s is 0.97, 0.845 and 0.90, and the two log scores of those rows
+differ by −log s, 0.03 to 0.17 nats.
 
 - **The one-step bands include dead particles.** `pool_one_step_draws` adds
   every finite predictive draw to the band pool without consulting the death
   mask (`fit/predict.rs:5465-5473`), while the score drops dead particles' draws
   (`draw_contribution`, `:6053-6066`). The bands and the scores of one row read
   different sample sets.
-- **The one-step log score is not normalised over live particles.** It is the
-  log mean over all N particles, with dead ones at −∞ (`fit/scoring.rs:256`), so
-  it is the log density of a mixture of mass n_m/N per draw, while the quantiles
-  come from the live particles only. Under π above, both come from the
-  normalised mixture. This changes a one-step log score by log(n_m/N) per draw
-  where particles died, and nowhere else.
+- **The one-step log score and the quantiles are of two distributions, and
+  nothing said so.** The log score was the log mean over all N particles, with
+  dead ones at −∞ (`fit/scoring.rs:256`): the joint density above. The quantiles
+  came from the live particles only: the survivor-conditional distribution. Both
+  are kept, each labelled, with the surviving mass beside them.
 
-These are fixed in stage 2, with a red test on a fixture whose step fails for
-some particles.
+The first is fixed in stage 2. For the second, stage 2 first renormalised each
+draw's log score over its own live particles, which the maintainer overruled:
+that conditions on survival without saying so, makes the per-row scores exceed
+the filter's likelihood, and is not the conditional distribution of the mixture.
+The definitions above replace it.
 
-Both fixes need to know which particles were dead when a row's prediction was
-recorded. The filter keeps a death mask and did not record it, and inferring
+The per-row joint log scores of a stream's held-out rows sum to the filter's
+log-likelihood of those rows, which estimates log p(held-out | training), with
+two qualifications that hold with or without failures: the parameter update is
+approximate (importance weights on a finite set of draws, from estimated
+likelihoods), and rows of several streams that end at one stop are each
+predicted from the same origin, so their separate scores do not chain; the joint
+row's score does.
+
+Both summaries need to know which particles were dead when a row's prediction
+was recorded. The filter keeps a death mask and did not record it, and inferring
 death afterwards, from a joint log weight of −∞ beside per-stream densities that
 are finite, misses a dead particle whose dead state gives the data zero density:
 with a plain Poisson observation every dead particle looked alive, and the fixes
@@ -742,13 +786,6 @@ the predictive draws are recorded, and the fixes read it (d_l6dwemizpd). This is
 the one change this proposal makes to `sim/src/inference/particle_filter.rs`: it
 records, and changes no weight, no resampling decision and no random draw, which
 a test of bit-identical filter output holds.
-
-After stage 2 the log score of a row where particles died is the mixture above,
-each draw weighted equally over its own live particles, while the quantiles,
-CRPS, PIT and mean still weight every live particle equally across draws; the
-two agree when every draw keeps the same number of live particles. Stage 5's
-weighted rules make them one mixture, by summarising such a row with sample
-weights v_{mi}.
 
 **CRPS: which estimand.** Two quantities are close but distinct. The CRPS of the
 stored mixture F̂ = Σ v δ_x is
