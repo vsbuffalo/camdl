@@ -20,9 +20,10 @@ fn camdl_bin() -> PathBuf {
     p
 }
 
-fn camdlc_bin() -> Option<PathBuf> {
+fn camdlc_bin() -> PathBuf {
     let p = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../../ocaml/_build/default/bin/camdlc.exe");
-    if p.exists() { Some(p) } else { None }
+    assert!(p.exists(), "camdlc missing: {} - run `make build-ocaml`", p.display());
+    p
 }
 
 fn compile(camdlc: &Path, dir: &Path, model: &str) {
@@ -113,7 +114,7 @@ a = 0.6666666666666666
 /// budget error is what it must report.
 #[test]
 fn a_start_the_filter_cannot_run_at_is_reported_as_that_error() {
-    let Some(camdlc) = camdlc_bin() else { return };
+    let camdlc = camdlc_bin();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     compile(&camdlc, dir, START_MODEL);
@@ -215,7 +216,7 @@ a = 0.03
 /// structural and keeps the word.
 #[test]
 fn the_start_preflight_says_structural_only_for_a_structural_error() {
-    let Some(camdlc) = camdlc_bin() else { return };
+    let camdlc = camdlc_bin();
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     compile(&camdlc, dir, PREFLIGHT_MODEL);
