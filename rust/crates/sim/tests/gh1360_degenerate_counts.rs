@@ -6,15 +6,22 @@
 //! non-positive, another unary operation that returns NaN) is *degenerate*.
 //! Under `EvalSettings::allow_degenerate_rates` each evaluator coerces it to
 //! `0.0` and adds one to the matching `sim::eval_stats` counter; the command
-//! line prints the counters that moved at the end of a run. Without the
-//! setting nothing is coerced, so no counter moves and the run stops with a
-//! `SimError::NumericalCollapse` naming the operation.
+//! line prints the counters that moved at the end of a run.
 //!
 //! The evaluators are the flat bytecode the default propensity path runs
 //! (`flat_eval`), the tree walk `eval_resolved`, and the string-keyed
 //! `eval_expr` that `EvalSettings::eval_unresolved` routes propensities
-//! through. Each test here holds them to one value, one set of counter
-//! increments and one error kind per degenerate operation.
+//! through. Under the setting the tests hold them to one value and one set of
+//! counter increments per degenerate operation.
+//!
+//! Without the setting nothing is coerced. `eval_expr` stops at the first
+//! degenerate operation and returns a `SimError::NumericalCollapse` naming it,
+//! counting nothing. The flat bytecode and `eval_resolved` cannot return an
+//! error: they give the operation the value NaN, count it, and continue, and
+//! the rate guard refuses the rate if the NaN reaches it. The two of them
+//! count alike; their counts differ from `eval_expr`'s by design. The count is
+//! kept there because a NaN does not always reach the rate (gh#1382, pinned
+//! by the last test in this file).
 //!
 //! The counters are process-global, so every test takes [`COUNTERS`] for its
 //! whole body and reads increments as a difference.
@@ -33,13 +40,13 @@ use ir::{
 };
 use sim::{
     compiled_model::CompiledModel,
-    config::{ChainBinomialConfig, SimConfig},
+    config::{ChainBinomialConfig, GillespieConfig, OdeConfig, SimConfig},
     eval_stats::EvalStats,
     propensity::{eval_expr, eval_propensities, EvalCtx},
     resolved_expr::eval_resolved,
     simulate::Simulate,
     state::{IntState, RealState},
-    ChainBinomialSim, CollapseKind, EvalSettings, SimError,
+    ChainBinomialSim, CollapseKind, EvalSettings, GillespieSim, OdeSim, SimError,
 };
 
 static COUNTERS: Mutex<()> = Mutex::new(());
@@ -162,51 +169,65 @@ fn propensities(m: &CompiledModel) -> Result<Vec<f64>, SimError> {
     eval_propensities(m, &int_s, &real_s, &[], 0.0, 1.0, None, &mut out).map(|()| out)
 }
 
-/// One degenerate-operation case: a rate, the counters one evaluation of it
-/// moves under `allow_degenerate_rates` (`div_by_zero`, `pow_nan_inf`,
-/// `unop_nan`), and the kind the strict error names.
+/// One degenerate-operation case: a rate; the counters (`div_by_zero`,
+/// `pow_nan_inf`, `unop_nan`) one evaluation of it moves under
+/// `allow_degenerate_rates`, on every evaluator; the counters one evaluation
+/// moves without the setting in the flat bytecode and `eval_resolved`; and the
+/// kind the strict error names.
 struct Case {
     name: &'static str,
     rate: Expr,
     counts: (u64, u64, u64),
+    strict_counts: (u64, u64, u64),
     strict: Option<CollapseKind>,
 }
 
 fn cases() -> Vec<Case> {
-    let case = |name, rate, counts, strict| Case { name, rate, counts, strict };
+    let case = |name, rate, counts, strict_counts, strict| Case { name, rate, counts, strict_counts, strict };
+    let div = || bin(BinOp::Div, s(), s_minus(1.0));
     vec![
-        case("division by zero", bin(BinOp::Div, s(), s_minus(1.0)), (1, 0, 0), Some(CollapseKind::DivByZero)),
-        case("modulus by zero", bin(BinOp::Mod, s(), s_minus(1.0)), (1, 0, 0), Some(CollapseKind::ModByZero)),
-        case("power that is infinite", bin(BinOp::Pow, s_minus(1.0), c(-1.0)), (0, 1, 0), Some(CollapseKind::PowNanInf)),
-        case("power that is NaN", bin(BinOp::Pow, s_minus(2.0), c(0.5)), (0, 1, 0), Some(CollapseKind::PowNanInf)),
-        case("log of zero", un(UnOp::Log, s_minus(1.0)), (0, 0, 1), Some(CollapseKind::LogNonPositive)),
-        case("log of a negative", un(UnOp::Log, s_minus(2.0)), (0, 0, 1), Some(CollapseKind::LogNonPositive)),
-        case("sqrt of a negative", un(UnOp::Sqrt, s_minus(2.0)), (0, 0, 1), Some(CollapseKind::SqrtNegative)),
+        case("division by zero", div(), (1, 0, 0), (1, 0, 0), Some(CollapseKind::DivByZero)),
+        case("modulus by zero", bin(BinOp::Mod, s(), s_minus(1.0)), (1, 0, 0), (1, 0, 0), Some(CollapseKind::ModByZero)),
+        case(
+            "power that is infinite",
+            bin(BinOp::Pow, s_minus(1.0), c(-1.0)),
+            (0, 1, 0),
+            (0, 1, 0),
+            Some(CollapseKind::PowNanInf),
+        ),
+        case(
+            "power that is NaN",
+            bin(BinOp::Pow, s_minus(2.0), c(0.5)),
+            (0, 1, 0),
+            (0, 1, 0),
+            Some(CollapseKind::PowNanInf),
+        ),
+        case("log of zero", un(UnOp::Log, s_minus(1.0)), (0, 0, 1), (0, 0, 1), Some(CollapseKind::LogNonPositive)),
+        case("log of a negative", un(UnOp::Log, s_minus(2.0)), (0, 0, 1), (0, 0, 1), Some(CollapseKind::LogNonPositive)),
+        case("sqrt of a negative", un(UnOp::Sqrt, s_minus(2.0)), (0, 0, 1), (0, 0, 1), Some(CollapseKind::SqrtNegative)),
         // sin(+inf) is NaN; the overflowing `exp` under it is not degenerate.
-        case("unary NaN", un(UnOp::Sin, overflow()), (0, 0, 1), Some(CollapseKind::UnOpNan)),
-        // Two degenerate operations in one rate: both are coerced and counted;
-        // the strict error names the first in evaluation order.
+        case("unary NaN", un(UnOp::Sin, overflow()), (0, 0, 1), (0, 0, 1), Some(CollapseKind::UnOpNan)),
+        // Two degenerate operations in one rate: both are counted; the strict
+        // error names the first in evaluation order.
         case(
             "division by zero plus log of zero",
-            bin(BinOp::Add, bin(BinOp::Div, s(), s_minus(1.0)), un(UnOp::Log, s_minus(1.0))),
+            bin(BinOp::Add, div(), un(UnOp::Log, s_minus(1.0))),
+            (1, 0, 1),
             (1, 0, 1),
             Some(CollapseKind::DivByZero),
         ),
-        // A degenerate operation feeding a defined one: exp(0) = 1 once the
-        // division is coerced, and only the division is counted.
-        case(
-            "exp of a division by zero",
-            un(UnOp::Exp, bin(BinOp::Div, s(), s_minus(1.0))),
-            (1, 0, 0),
-            Some(CollapseKind::DivByZero),
-        ),
+        // A degenerate operation feeding a defined one. Under the setting the
+        // division is coerced, exp(0) = 1, and only the division is counted.
+        // Without it the division's NaN passes through `exp`, whose NaN result
+        // the infallible evaluators count as a second operation.
+        case("exp of a division by zero", un(UnOp::Exp, div()), (1, 0, 0), (1, 0, 1), Some(CollapseKind::DivByZero)),
         // The degenerate operation sits on the branch the condition does not
         // take, so it is never evaluated.
-        case("untaken branch", cond(s(), c(2.0), bin(BinOp::Div, s(), s_minus(1.0))), (0, 0, 0), None),
+        case("untaken branch", cond(s(), c(2.0), div()), (0, 0, 0), (0, 0, 0), None),
         // A rate that is not finite although no operation in it is degenerate.
         // The rate guard coerces it to 0 under the setting, and refuses it
         // otherwise with the kind that names no operation.
-        case("overflow", overflow(), (0, 0, 0), Some(CollapseKind::NonFiniteRate)),
+        case("overflow", overflow(), (0, 0, 0), (0, 0, 0), Some(CollapseKind::NonFiniteRate)),
     ]
 }
 
@@ -255,6 +276,7 @@ fn every_evaluator_coerces_and_counts_each_degenerate_operation_alike() {
 /// division by zero whatever the operation was.
 #[test]
 fn the_strict_error_names_the_operation_that_collapsed() {
+    let _guard = COUNTERS.lock().unwrap_or_else(|e| e.into_inner());
     for Case { name, rate, strict, .. } in cases() {
         let ir = model(std::slice::from_ref(&rate), vec![]);
         for (path, settings) in [("default", STRICT), ("eval_unresolved", STRICT_UNRESOLVED)] {
@@ -269,18 +291,17 @@ fn the_strict_error_names_the_operation_that_collapsed() {
     }
 }
 
-/// Without the setting nothing is coerced, so no counter moves, on either
-/// propensity path or in a bare evaluator: the error reports the operation.
+/// Without the setting the flat bytecode (the default propensity path) and
+/// `eval_resolved` count every degenerate operation they evaluate, and count
+/// alike. `eval_expr` stops at the first one with an error and counts nothing,
+/// directly and as the `eval_unresolved` propensity path. The refusal of a
+/// rate on the default path, which evaluates it once more through `eval_expr`
+/// to name the operation, adds nothing to the count.
 #[test]
-fn a_refused_operation_is_not_counted() {
+fn without_the_setting_the_infallible_evaluators_count_and_eval_expr_does_not() {
     let _guard = COUNTERS.lock().unwrap_or_else(|e| e.into_inner());
-    for Case { name, rate, .. } in cases() {
+    for Case { name, rate, strict_counts, .. } in cases() {
         let ir = model(std::slice::from_ref(&rate), vec![]);
-        for (path, settings) in [("default", STRICT), ("eval_unresolved", STRICT_UNRESOLVED)] {
-            let m = compiled(&ir, settings);
-            let (_, moved) = counting(|| propensities(&m));
-            assert_eq!(moved.total(), 0, "[{name}, {path}] propensity path: {moved:?}");
-        }
         let m = compiled(&ir, STRICT);
         let int_s = IntState::from_vec(vec![1]);
         let real_s = RealState::new(0);
@@ -288,10 +309,16 @@ fn a_refused_operation_is_not_counted() {
             model: &m, int_s: &int_s, real_s: &real_s, params: &[], t: 0.0, dt: 1.0,
             projected: None, aux: None, int_float_override: None, per_eval: None,
         };
-        let (_, moved) = counting(|| eval_resolved(&m.resolved.rates[0], &ctx));
-        assert_eq!(moved.total(), 0, "[{name}] eval_resolved: {moved:?}");
-        let (_, moved) = counting(|| eval_expr(&rate, &ctx));
-        assert_eq!(moved.total(), 0, "[{name}] eval_expr: {moved:?}");
+
+        let (_, n_flat) = counting(|| propensities(&m));
+        let (_, n_resolved) = counting(|| eval_resolved(&m.resolved.rates[0], &ctx));
+        assert_eq!(ops(&n_resolved), strict_counts, "[{name}] eval_resolved counters");
+        assert_eq!(ops(&n_flat), strict_counts, "[{name}] flat (default path) counters");
+
+        let (_, n_expr) = counting(|| eval_expr(&rate, &ctx));
+        assert_eq!(n_expr.total(), 0, "[{name}] eval_expr: {n_expr:?}");
+        let (_, n_unresolved) = counting(|| propensities(&compiled(&ir, STRICT_UNRESOLVED)));
+        assert_eq!(n_unresolved.total(), 0, "[{name}] eval_unresolved path: {n_unresolved:?}");
     }
 }
 
@@ -348,12 +375,114 @@ fn a_full_run_counts_the_same_on_the_default_and_the_string_keyed_path() {
     assert_eq!(n_default, n_unresolved, "default path vs eval_unresolved");
     assert_eq!(default.expect("the run succeeds"), unresolved.expect("the run succeeds"));
 
-    for settings in [STRICT, STRICT_UNRESOLVED] {
+    // Without the setting both paths stop at the division by zero. The default
+    // path has counted the divisions it evaluated before the guard refused the
+    // rate; `eval_expr` returned the error and counted nothing.
+    for (settings, counts) in [(STRICT, true), (STRICT_UNRESOLVED, false)] {
         let (result, moved) = run(settings);
         assert!(
             matches!(result, Err(SimError::NumericalCollapse { kind: CollapseKind::DivByZero, .. })),
             "the strict run stops at the division by zero, got {result:?}",
         );
-        assert_eq!(moved.total(), 0, "a refused operation is not counted: {moved:?}");
+        assert_eq!(moved.div_by_zero > 0, counts, "eval_unresolved = {}: {moved:?}", settings.eval_unresolved);
+        assert_eq!(moved.total(), moved.div_by_zero, "no other counter moves: {moved:?}");
+    }
+}
+
+/// Pins a defect, gh#1382, as it stands; this test changes when that issue is
+/// fixed. Without the setting, a division by zero inside `min` gives a finite
+/// rate on the infallible evaluators: the division is NaN, and `min(NaN, 1)`
+/// is 1. No error is raised and the run completes. `eval_expr` refuses the
+/// same rate at the division.
+///
+/// The rate is `beta * S * min(I / R, 1)` with `R = 0`, written on the first
+/// transition of the issue's fixture: `S` is `S_p0` (990), `I` is `I_p0` (10)
+/// and the empty denominator `R` is `I_p2` (0).
+///
+/// What this PR guarantees for the case is the count: on the default path and
+/// in `eval_resolved`, on chain-binomial, Gillespie and the ODE backend, the
+/// discarded division is recorded in `div_by_zero`, the only trace the run
+/// leaves of it.
+#[test]
+fn a_division_by_zero_that_min_discards_is_counted_without_the_setting() {
+    let _guard = COUNTERS.lock().unwrap_or_else(|e| e.into_inner());
+    let rate: Expr = serde_json::from_str(
+        r#"{"bin_op": {"op": "mul",
+              "left": {"bin_op": {"op": "mul", "left": {"param": "beta"}, "right": {"pop": "S_p0"}}},
+              "right": {"bin_op": {"op": "min",
+                "left": {"bin_op": {"op": "div", "left": {"pop": "I_p0"}, "right": {"pop": "I_p2"}}},
+                "right": {"const": 1.0}}}}}"#,
+    )
+    .expect("the rate parses");
+    let mut ir = ir::from_str(include_str!("fixtures/fold_empty_patch_coupled_unfolded.ir.json"))
+        .expect("the fixture parses");
+    ir.transitions.truncate(1);
+    ir.transitions[0].rate = rate.clone();
+    let (t_start, t_end) = (ir.simulation.t_start, ir.simulation.t_end);
+
+    // One propensity vector at the initial state, on each evaluator.
+    let strict = compiled(&ir, STRICT);
+    let params = strict.default_params.clone();
+    let (int_s, real_s) = strict.initial_state_mean(&params).expect("the initial state");
+    let vector = |m: &CompiledModel| {
+        let mut out = Vec::new();
+        eval_propensities(m, &int_s, &real_s, &params, t_start, 1.0, None, &mut out).map(|()| out)
+    };
+    let ctx = EvalCtx {
+        model: &strict, int_s: &int_s, real_s: &real_s, params: &params, t: t_start, dt: 1.0,
+        projected: None, aux: None, int_float_override: None, per_eval: None,
+    };
+
+    let (p_flat, n_flat) = counting(|| vector(&strict));
+    let p_flat = p_flat.expect("gh#1382: the default path accepts the rate");
+    assert!(p_flat[0].is_finite() && p_flat[0] > 0.0, "gh#1382: a finite positive rate, got {p_flat:?}");
+    assert_eq!(ops(&n_flat), (1, 0, 0), "the default path records the discarded division");
+
+    let (v_resolved, n_resolved) = counting(|| eval_resolved(&strict.resolved.rates[0], &ctx));
+    assert_eq!(v_resolved.to_bits(), p_flat[0].to_bits(), "eval_resolved computes the same rate");
+    assert_eq!(ops(&n_resolved), (1, 0, 0), "eval_resolved records the discarded division");
+
+    let (v_expr, n_expr) = counting(|| eval_expr(&rate, &ctx));
+    assert!(
+        matches!(v_expr, Err(SimError::NumericalCollapse { kind: CollapseKind::DivByZero, .. })),
+        "eval_expr refuses the rate at the division, got {v_expr:?}",
+    );
+    assert_eq!(n_expr.total(), 0, "eval_expr counts nothing: {n_expr:?}");
+
+    let (p_unresolved, n_unresolved) = counting(|| vector(&compiled(&ir, STRICT_UNRESOLVED)));
+    assert!(
+        matches!(p_unresolved, Err(SimError::NumericalCollapse { kind: CollapseKind::DivByZero, .. })),
+        "the eval_unresolved path refuses the rate, got {p_unresolved:?}",
+    );
+    assert_eq!(n_unresolved.total(), 0, "the eval_unresolved path counts nothing: {n_unresolved:?}");
+
+    // Under the setting every path coerces the division to 0, so the rate is
+    // beta * S * min(0, 1) = 0, and counts it once.
+    for settings in [ALLOW, ALLOW_UNRESOLVED] {
+        let (p, n) = counting(|| vector(&compiled(&ir, settings)));
+        assert_eq!(p.expect("coerced"), vec![0.0], "eval_unresolved = {}", settings.eval_unresolved);
+        assert_eq!(ops(&n), (1, 0, 0), "eval_unresolved = {}", settings.eval_unresolved);
+    }
+
+    // A whole strict run on each backend: it completes (gh#1382), and the
+    // summary's `div_by_zero` is not zero.
+    let backends: Vec<(&str, Box<dyn Simulate>, SimConfig)> = vec![
+        (
+            "chain_binomial",
+            Box::new(ChainBinomialSim),
+            SimConfig::ChainBinomial(ChainBinomialConfig {
+                t_start,
+                t_end,
+                dt: 1.0,
+                binomial: sim::rng::BinomialAlgorithm::Btpe,
+            }),
+        ),
+        ("gillespie", Box::new(GillespieSim), SimConfig::Gillespie(GillespieConfig { t_start, t_end, output_dt: None })),
+        ("ode", Box::new(OdeSim), SimConfig::Ode(OdeConfig { t_start, t_end, dt: 0.1 })),
+    ];
+    for (backend, sim, config) in &backends {
+        let (result, moved) = counting(|| sim.run(&strict, &params, 1, config));
+        assert!(result.is_ok(), "[{backend}] gh#1382: the strict run completes, got {:?}", result.err());
+        assert!(moved.div_by_zero > 0, "[{backend}] the run records the discarded divisions: {moved:?}");
     }
 }

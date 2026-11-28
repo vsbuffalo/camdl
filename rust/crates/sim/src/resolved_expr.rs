@@ -501,21 +501,27 @@ pub fn take_table_oob() -> Option<(usize, i64, usize)> {
 /// give a degenerate operation: one with no defined value, such as a division
 /// by zero or the logarithm of a non-positive.
 ///
-/// Under `allow` (`EvalSettings::allow_degenerate_rates`) the operation is
-/// coerced to `0.0` and `count`, the operation's [`crate::eval_stats`]
-/// counter, is incremented: the counters tally coerced operations, one per
-/// evaluation that was coerced. Otherwise the value is NaN, which the rate
-/// guard (`propensity::guard_propensity`) turns into an error; nothing was
-/// coerced, so nothing is counted. `eval_expr` applies the same rule
-/// (`propensity::collapse`).
+/// `count`, the operation's [`crate::eval_stats`] counter, is incremented on
+/// every such evaluation, under either setting. Under `allow`
+/// (`EvalSettings::allow_degenerate_rates`) the value is `0.0`. Otherwise it
+/// is NaN, which the rate guard (`propensity::guard_propensity`) refuses when
+/// it reaches the rate.
+///
+/// The count is kept without the setting because a NaN does not always reach
+/// the rate: `min`, `max` and a condition's predicate discard it (gh#1382),
+/// and an expression that is not a rate has no guard. These evaluators cannot
+/// return an error, so there the count is the only record. A NaN that later
+/// operations propagate is counted again at each one that tests its result
+/// (`exp(x / 0)` counts the division and the `exp`). `eval_expr` returns an
+/// error instead and counts only what it coerces (`propensity::collapse`).
 ///
 /// Out of line and cold: a caller's defined-value path carries only the branch
 /// to here.
 #[cold]
 #[inline(never)]
 pub(crate) fn degenerate(allow: bool, count: fn()) -> f64 {
+    count();
     if allow {
-        count();
         0.0
     } else {
         f64::NAN
