@@ -843,17 +843,26 @@ pub fn crps_sample(samples: &[f64], y: f64) -> f64 {
     2.0 * acc / (s_f * s_f)
 }
 
-/// Sample-based CRPS: the *fair* estimator (Ferro 2014, QJRMS 140(683);
-/// pairwise form as written in Zamo & Naveau 2018),
+/// Sample-based CRPS: the *fair* estimator (Ferro 2014, "Fair scores for
+/// ensemble forecasts", Q. J. R. Meteorol. Soc. 140(683), 1917–1923,
+/// doi:10.1002/qj.2270; pairwise form as written in Zamo & Naveau 2018),
 ///
 ///   ĈRPS_fair = (1/S) Σ_s |x_s − y|
-///             − (1/(2S(S−1))) Σ_{s≠s'} |x_s − x_s'|,
+///             − (1/(2S(S−1))) Σ_{s≠s'} |x_s − x_s'|.
 ///
-/// which is unbiased for the underlying predictive's CRPS at finite
-/// ensemble size — the plain edf form ([`crps_sample`]) carries an
-/// `O(1/S)` upward bias that matters when compared traces carry unequal
-/// sample counts. This is the estimator the prequential trace scores
-/// with (2026-08-29 proposal, Stage 2.2).
+/// It estimates the CRPS of the distribution F the samples are drawn
+/// from, rather than of their empirical distribution ([`crps_sample`]).
+/// It is unbiased for CRPS(F, y) only when the S samples are independent
+/// draws from F: the pairwise mean is then an unbiased estimate of
+/// E|X − X'|. camdl's predictive samples are not independent. Particles
+/// of one posterior draw share its parameter vector and, after
+/// resampling, their ancestors, and successive MCMC draws are
+/// correlated. Positively dependent samples lie closer together than
+/// independent ones, so the mean pairwise distance underestimates
+/// E|X − X'| and the estimator keeps part of the upward
+/// bias of the empirical form, though less of it than [`crps_sample`].
+/// Removing the `O(1/S)` part of that bias still matters when compared
+/// traces carry unequal sample counts.
 ///
 /// Computed O(S log S): the pairwise sum over the ascending order
 /// statistics is `Σ_{s≠s'}|x_s − x_s'| = 2 Σ_k (2k − S − 1) x_(k)`
