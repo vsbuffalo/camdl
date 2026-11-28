@@ -851,6 +851,21 @@ reweighting-oracle-scan-data: build-ocaml build-rust
 	  status=$$?; rm -rf $$tmp; exit $$status
 reweighting-oracle-datasets:
 	$(RW_PY) $(RW_DIR)/gen/oracle.py --datasets
+# The measurement of estimators E0-E3 against the oracle
+# (docs/dev/notes/2026-11-28-reweighting-measurement.md). The filter runs are
+# about 60 000 `camdl pfilter` processes, each about 0.25 s of wall time spent
+# mostly syncing its scratch store, so they take about 3 hours at
+# RW_JOBS=12; they write results/filter_increments.tsv. reweighting-measure
+# writes the rest of results/ offline (about 2 minutes), with camdl's PSIS and
+# weighted quantiles through the score crate's reweighting_bridge example.
+RW_BRIDGE := rust/target/release/examples/reweighting_bridge
+RW_JOBS   ?= 12
+.PHONY: reweighting-measure-filter-runs reweighting-measure
+reweighting-measure-filter-runs: build-ocaml build-rust
+	$(RW_ENV) $(RW_PY) $(RW_DIR)/gen/measure.py filter-runs --jobs $(RW_JOBS)
+reweighting-measure:
+	cd rust && cargo build --release -p score --example reweighting_bridge
+	$(RW_PY) $(RW_DIR)/gen/measure.py score --bridge $(abspath $(RW_BRIDGE))
 check-reweighting-oracle: build-ocaml build-rust
 	$(RW_ENV) $(RW_PY) $(RW_DIR)/gen/check.py
 
