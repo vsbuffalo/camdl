@@ -186,6 +186,18 @@ impl TrainingRows {
         Ok(TrainingRows { record, partition, holdout_sources, held_out_times, training_unknown })
     }
 
+    /// The role of the free-forward row `index` of the leaf stream `stream`,
+    /// whose first `data_rows` rows are its data rows and whose label is `t`.
+    /// The prediction and its score both read a row's role here, so a row
+    /// has one role in both.
+    fn free_forward_role(&self, stream: &str, index: usize, data_rows: usize, t: f64) -> RowRole {
+        if index < data_rows {
+            self.role(stream, index)
+        } else {
+            self.role_past_data(stream, t)
+        }
+    }
+
     /// The role of a predicted row past the stream's data rows, at time `t`:
     /// held out when the stored problem holds a row of `stream` there, else
     /// future.
@@ -4534,8 +4546,8 @@ fn run_predict(
 
 /// One free-forward design cell's rows whose outcome is known, as scored
 /// cells: each draw's `y_rep` there and its log density of the outcome at
-/// the same state. A data row keeps its role; a row past the data is held
-/// out, or of unknown role for a fixed point with no `--holdout-after`.
+/// the same state. Each row takes the role the prediction gives it
+/// ([`TrainingRows::free_forward_role`]).
 #[allow(clippy::too_many_arguments)]
 fn free_forward_scored(
     model: &ir::Model,
@@ -4557,13 +4569,7 @@ fn free_forward_scored(
                 score::trace::Coverage::Interval { start, stop } => (start, stop),
                 score::trace::Coverage::Instant | score::trace::Coverage::Unrecorded => (emit_times[si][ti], emit_times[si][ti]),
             };
-            let role = if ti < leaf_times[si].len() {
-                training_rows.role(&o.name, ti)
-            } else if training_rows.training_unknown {
-                RowRole::Unknown
-            } else {
-                RowRole::HeldOut
-            };
+            let role = training_rows.free_forward_role(&o.name, ti, leaf_times[si].len(), emit_times[si][ti]);
             cells.push(ScoredCell {
                 scenario: scenario.to_string(),
                 sweep: sweep.to_vec(),
@@ -4847,11 +4853,7 @@ fn assemble_predictive(
                 .map_or(0, |l| l.times.len());
             for (ti, draws_at_t) in accum.samples[si].iter().enumerate() {
                 let t = emit_times[si][ti];
-                let role = if ti < n_data_rows {
-                    training_rows.role(leaf_name, ti)
-                } else {
-                    training_rows.role_past_data(leaf_name, t)
-                };
+                let role = training_rows.free_forward_role(leaf_name, ti, n_data_rows, t);
                 rows.push(
                     band_row(
                         t,
