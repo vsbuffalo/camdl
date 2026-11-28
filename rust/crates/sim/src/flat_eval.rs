@@ -1,40 +1,42 @@
-//! gh#209 — a flat-bytecode evaluator for rate expressions, the canonical
-//! measurement prototype for an alternative to the recursive `eval_resolved`
-//! tree-walk.
+//! A flat-bytecode evaluator for transition rates, the default path of
+//! `propensity::eval_propensities`, executing the same expressions as the
+//! recursive `eval_resolved` tree-walk with less dispatch.
 //!
 //! A `ResolvedExpr` tree is flattened once (off the hot path, the analogue of
 //! `resolve_expr`) into a contiguous `Vec<Op>` plus side-tables, then executed
-//! with a stack machine. The winning configuration this module distils:
+//! with a stack machine:
 //!
-//! 1. **Full flatten, no delegation for the common nodes.** `IntPopSum` /
-//!    `MixedPopSum` become dedicated ops over a side-table of index lists; a
-//!    `BindingRef` compiles its body to its own tape (`binding_progs`), so a
-//!    binding never re-enters the tree-walk. The single deliberately-delegated
-//!    node is `TableLookup` (the table-OOB thread-local recording machinery is
-//!    genuinely complex and rare; delegating it is an explicit, documented
-//!    choice — see the `emit` match).
+//! 1. **Full flatten for the common nodes.** `IntPopSum` / `MixedPopSum`
+//!    become dedicated ops over a side-table of index lists; a `BindingRef`
+//!    compiles its body to its own tape (`binding_progs`), so a binding never
+//!    re-enters the tree-walk. `TableLookup` is delegated to `eval_resolved`
+//!    so the table-OOB recording stays in one place (see the `emit` match).
 //! 2. **Superinstruction arithmetic.** The dominant binary ops (`+ - * /`) get
 //!    dedicated opcodes (`Op::Add`/`Sub`/`Mul`/`Div`) with direct executor arms,
-//!    so the hot path dispatches once instead of `Op::Bin` → `match BinOp`. The
-//!    remaining binary ops fall to `Op::BinOther` → `apply_bin`.
+//!    so the hot path dispatches once instead of twice (opcode, then
+//!    `match BinOp`). The remaining binary ops fall to `Op::BinOther` →
+//!    `apply_bin`.
 //! 3. **Bounds-check-free stack.** The tape's max stack depth is computed at
 //!    flatten time; the executor runs over a pre-sized raw buffer with
 //!    `get_unchecked`, so the inner loop has no push/pop bookkeeping and no
 //!    bounds checks.
 //! 4. **`&mut` binding cache.** A generation-stamped cache threaded by `&mut`
-//!    (not a thread-local) — direct field reads, no macOS `_tlv_get_addr` TLS
-//!    cost per `Binding` op. In the bench the cache is inactive, so every
-//!    binding misses → runs its body tape → byte-identical to `eval_resolved`'s
-//!    on-demand path.
+//!    rather than held in a thread-local, so a `Binding` op reads fields
+//!    directly instead of paying a thread-local access (`_tlv_get_addr` on
+//!    macOS) each time.
 //!
-//! Byte-identity vs `eval_resolved` on every rate is the non-negotiable
-//! invariant, pinned by the bench's bit-exact check.
+//! `eval_flat` must return a value bit-identical to `eval_resolved` for every
+//! rate, not merely close: f64 addition is not associative and `+0.0`/`-0.0`
+//! differ in bits, so a regrouped fold or a flipped sum seed would move
+//! trajectories. `tests/flat_eval_byte_identity.rs` checks this. The
+//! arithmetic below therefore duplicates `eval_resolved`'s operator semantics
+//! and must be kept in step with it.
 //!
-//! Wiring: every `CompiledModel` builds its `FlatVm` at construction, and
+//! Every `CompiledModel` builds its `FlatVm` at construction, and
 //! `eval_propensities` runs each rate's tape with the same per-rate
 //! NaN/table-OOB/negative-rate guard as every other rate evaluation.
-//! `eval_resolved` stays as the reference this module is held bit-identical to,
-//! and as the evaluator for everything that is not a transition rate.
+//! `eval_resolved` remains the evaluator for everything evaluated outside
+//! `eval_propensities`, including the ODE right-hand side (`ode.rs`).
 
 use ir::expr::{BinOp, UnOp};
 
@@ -74,13 +76,13 @@ pub enum Op {
     /// Inlined binding cache lookup; payload is the binding slot. On a hit the
     /// cached value is pushed; on a miss `FlatProg::binding_progs[slot]` runs.
     Binding(u32),
-    /// gh#815: a gh#272 LICM-hoisted (per-eval) binding read; payload is the
-    /// per-eval slot. Pushes the staged prologue value when the caller lent one
-    /// (`EvalCtx::per_eval`), else evaluates the body on demand — the exact
-    /// mirror of `ResolvedExpr::PerEvalRef`.
+    /// A per-eval (LICM-hoisted) binding read; payload is the per-eval slot.
+    /// Pushes the staged value when the caller lent one (`EvalCtx::per_eval`),
+    /// else evaluates the body on demand, as `ResolvedExpr::PerEvalRef` does.
     PerEval(u32),
-    /// `TableLookup`: push `eval_resolved(&subs[i], ctx)`. The only delegated
-    /// node — its table-OOB thread-local recording is complex and rare.
+    /// Push `eval_resolved(&subs[i], ctx)`. Used for `TableLookup`, whose
+    /// table-OOB recording lives in `eval_resolved`, and for the nodes a rate
+    /// never contains (`ForcingBasis`, `ObsColumnRef`).
     Delegate(u32),
 }
 
@@ -95,7 +97,7 @@ pub struct MixedSet {
 #[derive(Clone, Debug, Default)]
 pub struct FlatProg {
     pub ops: Vec<Op>,
-    /// Sub-trees for the delegated node (`TableLookup` only).
+    /// Sub-trees for `Op::Delegate`.
     pub subs: Vec<ResolvedExpr>,
     /// Index lists for `IntPopSum` ops.
     pub isets: Vec<Vec<u32>>,
@@ -106,8 +108,9 @@ pub struct FlatProg {
     pub max_depth: u32,
 }
 
-/// A full compiled model surface: one tape per rate, one per binding body, and
-/// the binding count (for cache sizing). Mirrors `cm.resolved`.
+/// The flat form of a compiled model's rates: one tape per rate, one per
+/// binding body, and the binding count (for cache sizing). Stored as
+/// `ResolvedModel::flat_vm`.
 #[derive(Clone, Debug, Default)]
 pub struct FlatVm {
     pub rates: Vec<FlatProg>,
@@ -115,10 +118,10 @@ pub struct FlatVm {
     pub n_bindings: usize,
 }
 
-/// Generation-stamped binding cache, threaded by `&mut` through the executor.
-/// Direct field reads — no thread-local, no `_tlv_get_addr` per `Binding` op.
-/// In the bench `active` is false, so every binding misses → runs its body →
-/// byte-identical to `eval_resolved`'s on-demand path.
+/// Generation-stamped binding cache, threaded by `&mut` through the executor:
+/// the flat counterpart of `resolved_expr::BindingCache`, read by direct field
+/// access rather than through a thread-local per `Binding` op. When `active` is
+/// false every binding runs its body tape, which gives the same value as a hit.
 pub struct FlatCache {
     val: Vec<f64>,
     stamp: Vec<u32>,
@@ -126,8 +129,8 @@ pub struct FlatCache {
     active: bool,
     /// Lifetime hit count on this thread, the flat counterpart of
     /// `resolved_expr::BindingCache::hits`. Read (and reset) by the binding-cache
-    /// A/B gate through `resolved_expr::take_binding_cache_hits`, which proves the
-    /// cache served reuse so that its byte-identity claim is not vacuous.
+    /// A/B gate through `resolved_expr::take_binding_cache_hits`, which shows the
+    /// cache served reuse, so the gate's byte-identity result is not vacuous.
     hits: u64,
 }
 
@@ -137,8 +140,8 @@ impl FlatCache {
     }
 
     /// Run the next propensity-vector evaluation with the cache off, so every
-    /// binding is recomputed on demand. The `CAMDL_NO_BINDING_CACHE` escape
-    /// hatch and the A/B gate's `set_binding_cache_disabled(true)` land here,
+    /// binding is recomputed on demand. `CAMDL_NO_BINDING_CACHE` and the A/B
+    /// gate's `set_binding_cache_disabled(true)` land here,
     /// mirroring `CacheScope::enter`'s no-op when the cache is disabled.
     #[inline]
     pub fn deactivate(&mut self) {
@@ -160,10 +163,10 @@ impl FlatCache {
 
     /// Activate the cache for one propensity-vector evaluation: bump the
     /// generation (invalidating the prior state's cached values) and mark active.
-    /// Mirrors `resolved_expr::CacheScope::enter` exactly so the binding hit/miss
-    /// protocol — and therefore the values returned — match the `eval_resolved`
-    /// path bit-for-bit. The caller is responsible for sizing the cache to the
-    /// model's binding count first (see `is_sized`).
+    /// Mirrors `resolved_expr::CacheScope::enter`, so the binding hit/miss
+    /// protocol, and therefore the values returned, match the `eval_resolved`
+    /// path bit-for-bit. The caller sizes the cache to the model's binding
+    /// count first (see `is_sized`).
     #[inline]
     pub fn activate(&mut self) {
         let n = self.val.len();
@@ -192,10 +195,9 @@ pub fn flatten(e: &ResolvedExpr) -> FlatProg {
 /// Build the full `FlatVm` from a compiled model's resolved surface.
 ///
 /// `bindings` are the ordinary (per-state) bindings, each flattened to its own
-/// tape. The gh#272 per-eval bindings are deliberately NOT flattened: a
-/// `PerEvalRef` compiles to `Op::PerEval`, which reads the caller's staged
-/// prologue and only falls back to `eval_resolved` on the body when nothing was
-/// staged (gh#815).
+/// tape. The per-eval bindings are deliberately not flattened: a `PerEvalRef`
+/// compiles to `Op::PerEval`, which reads the caller's staged values and falls
+/// back to `eval_resolved` on the body only when nothing was staged.
 pub fn build(rates: &[ResolvedExpr], bindings: &[ResolvedExpr]) -> FlatVm {
     FlatVm {
         rates: rates.iter().map(flatten).collect(),
@@ -206,10 +208,9 @@ pub fn build(rates: &[ResolvedExpr], bindings: &[ResolvedExpr]) -> FlatVm {
 
 /// Lower one `ResolvedExpr` node onto the tape.
 ///
-/// Exhaustive by design — there is NO catch-all arm. A new `ResolvedExpr`
-/// variant must add an arm here, which the compiler enforces (it becomes a
-/// compile error otherwise). This keeps the conversion type-total: an unhandled
-/// node can never silently fall through to a delegate.
+/// Exhaustive by design, with no catch-all arm: a new `ResolvedExpr` variant
+/// is a compile error until it gets an arm here, so an unhandled node cannot
+/// silently fall through to a delegate.
 fn emit(e: &ResolvedExpr, f: &mut FlatProg) {
     match e {
         ResolvedExpr::Const(v) => f.ops.push(Op::Const(*v)),
@@ -268,36 +269,34 @@ fn emit(e: &ResolvedExpr, f: &mut FlatProg) {
         }
         ResolvedExpr::UncheckedDim { inner } => emit(inner, f), // transparent
         ResolvedExpr::BindingRef(slot) => f.ops.push(Op::Binding(*slot as u32)),
-        // gh#815: a gh#272 LICM-hoisted binding becomes a dedicated op whose
-        // executor arm mirrors `eval_resolved`'s `PerEvalRef` arm (staged read,
-        // else on-demand body eval). The body itself is NOT flattened — the
-        // on-demand arm delegates it to `eval_resolved`, which is what makes the
-        // two paths byte-identical without a second tape kind.
+        // A per-eval binding becomes a dedicated op whose executor arm mirrors
+        // `eval_resolved`'s `PerEvalRef` arm (staged read, else on-demand body
+        // eval). The body itself is not flattened: the on-demand arm delegates
+        // it to `eval_resolved`, which makes the two paths byte-identical
+        // without a second tape kind.
         ResolvedExpr::PerEvalRef(slot) => f.ops.push(Op::PerEval(*slot as u32)),
-        // The one deliberately-delegated node: TableLookup. Reimplementing the
-        // OOB thread-local recording + per-policy machinery as opcodes is large
-        // and risky for a rare node; delegating its whole sub-tree to
-        // eval_resolved is an explicit, documented choice (not a catch-all).
+        // TableLookup is delegated as a whole sub-tree to eval_resolved, so the
+        // OOB thread-local recording and the per-policy handling exist in one
+        // place rather than being reimplemented as opcodes for a rare node.
         ResolvedExpr::TableLookup { .. } => {
             let idx = f.subs.len() as u32;
             f.subs.push(e.clone());
             f.ops.push(Op::Delegate(idx));
         }
-        // `ObsColumnRef` reads a per-observation aux value from `ctx.aux` and
-        // appears ONLY in likelihood expressions, never in a transition rate, so
-        // a rate tape never actually emits this op. Delegated (like
-        // `TableLookup`) rather than given a dedicated opcode: this keeps `emit`
-        // type-total — a future `ResolvedExpr` variant is still a compile error —
-        // without adding executor machinery for a node the propensity path cannot
-        // reach. If it ever did appear, `Op::Delegate` evaluates the exact
-        // `eval_resolved` semantics (aux lookup, 0.0 floor when absent).
         // A basis function appears only in gradient expressions, which the
-        // propensity tape never holds; delegated like `ObsColumnRef`.
+        // propensity tape never holds; delegated like `ObsColumnRef` below.
         ResolvedExpr::ForcingBasis { .. } => {
             let idx = f.subs.len() as u32;
             f.subs.push(e.clone());
             f.ops.push(Op::Delegate(idx));
         }
+        // `ObsColumnRef` reads a per-observation aux value from `ctx.aux` and
+        // appears only in likelihood expressions, not in transition rates, so a
+        // rate tape does not emit this op. Delegated rather than given a
+        // dedicated opcode, which keeps `emit` exhaustive without executor
+        // machinery for a node the propensity path does not reach. If it did
+        // appear, `Op::Delegate` evaluates the exact `eval_resolved` semantics
+        // (aux lookup, 0.0 when absent).
         ResolvedExpr::ObsColumnRef(_) => {
             let idx = f.subs.len() as u32;
             f.subs.push(e.clone());
@@ -334,13 +333,14 @@ fn compute_max_depth(f: &FlatProg) -> u32 {
     (max + 2).max(1) as u32
 }
 
-/// Remaining binary ops (everything except + - * /). Byte-identical to
-/// `eval_resolved`'s BinOp arm for these operators.
+/// Remaining binary ops (everything except + - * /). Returns the same values
+/// as `eval_resolved`'s BinOp arm for these operators, without its
+/// `eval_stats` counter increments.
 #[inline(always)]
 fn apply_bin(op: &BinOp, a: f64, b: f64, allow: bool) -> f64 {
     match op {
-        // The four superinstruction ops never reach here (handled inline), but
-        // we keep them exhaustive for total matching.
+        // The four superinstruction ops are handled inline and do not reach
+        // here; they are listed so the match stays exhaustive.
         BinOp::Add => a + b,
         BinOp::Sub => a - b,
         BinOp::Mul => a * b,
@@ -409,11 +409,11 @@ fn int_val(ctx: &EvalCtx<'_>, i: usize) -> f64 {
 
 /// Total scratch capacity to reserve before a top-level eval, so the buffer
 /// never reallocates mid-evaluation (the executor holds a raw pointer across the
-/// whole tape). A binding-body eval runs ABOVE the caller's frame, so the worst
+/// whole tape). A binding-body eval runs above the caller's frame, so the worst
 /// case is the rate's depth plus, for each nesting level, the deepest binding
 /// body. Binding nesting is bounded by the binding count (a binding only
-/// references earlier ones — a DAG), so `rate + n_bindings * max_binding` is a
-/// safe (loose) ceiling. Computed once.
+/// references earlier ones, so the references form a DAG), so
+/// `rate + n_bindings * max_binding` is a safe, loose ceiling.
 pub fn scratch_capacity(vm: &FlatVm) -> usize {
     let max_rate = vm.rates.iter().map(|p| p.max_depth as usize).max().unwrap_or(0);
     let max_bind = vm.binding_progs.iter().map(|p| p.max_depth as usize).max().unwrap_or(0);
@@ -476,9 +476,9 @@ unsafe fn run(
             Op::Dt => push!(ctx.dt),
             Op::Projected => push!(ctx.projected.unwrap_or(0.0)),
             Op::TimeFunc(idx) => {
-                // gh#314: apply the same evaluation-time shift as the standard
-                // path (`propensity::eval_expr`'s `Expr::TimeFunc` arm) so the
-                // flat-bytecode path stays byte-identical for lagged forcings.
+                // Apply the same evaluation-time shift as `eval_resolved`'s
+                // `TimeFunc` arm (and `propensity::eval_expr`'s), so this path
+                // stays byte-identical for lagged forcings.
                 let tf = &ctx.model.time_func_cache[*idx as usize];
                 let t_eff = match &tf.lag {
                     Some(lag) => ctx.t - eval_resolved(lag, ctx),
@@ -491,8 +491,7 @@ unsafe fn run(
                 let set = prog.isets.get_unchecked(*idx as usize);
                 // Seed -0.0 to mirror `Iterator::sum::<f64>()` in
                 // eval_resolved (std folds from -0.0, so empty → -0.0 and a
-                // lone element keeps its sign-of-zero). Byte-identity matters
-                // against `eval_resolved`.
+                // lone element keeps its sign-of-zero).
                 let mut s = -0.0;
                 for &i in set {
                     s += int_val(ctx, i as usize);
@@ -583,13 +582,12 @@ unsafe fn run(
             }
             Op::Binding(slot) => {
                 let s = *slot as usize;
-                // Direct field reads — no thread-local, no `_tlv_get_addr`.
                 let v = if cache.active && s < cache.stamp.len() && cache.stamp[s] == cache.gen {
                     cache.hits = cache.hits.wrapping_add(1);
                     cache.val[s]
                 } else {
                     let body = &vm.binding_progs[s];
-                    // Body runs ABOVE this frame at base `sp`.
+                    // The body runs above this frame, at base `sp`.
                     let r = run(vm, body, ctx, allow, buf, sp, cache);
                     if cache.active && s < cache.val.len() {
                         cache.val[s] = r;
@@ -600,14 +598,13 @@ unsafe fn run(
                 push!(v);
             }
             Op::PerEval(slot) => {
-                // gh#815. Mirrors `eval_resolved`'s `PerEvalRef` arm exactly,
-                // BOTH arms. `Some` — the caller staged the per-eval prologue for
-                // this θ-stable span, so the read is one array index (the whole
-                // point of the gh#272 hoist). `None` — no scratch was staged, so
-                // evaluate the body on demand; `eval_resolved` handles the body's
-                // own references to earlier per-eval slots, and does NOT touch
-                // `buf`, so calling it mid-tape is safe (same argument as
-                // `Op::Delegate`). Indexing is bounds-checked, matching
+                // Mirrors both arms of `eval_resolved`'s `PerEvalRef` arm.
+                // `Some`: the caller staged the per-eval values for this
+                // θ-stable span, so the read is one array index. `None`: nothing
+                // was staged, so evaluate the body on demand; `eval_resolved`
+                // handles the body's own references to earlier per-eval slots,
+                // and does not touch `buf`, so calling it mid-tape is safe (as
+                // for `Op::Delegate`). Indexing is bounds-checked, matching
                 // `scratch[*slot]` on the resolved path: a staged prefix slice is
                 // shorter than the full scratch, so an out-of-range slot must
                 // panic, not read past the end.
@@ -619,7 +616,8 @@ unsafe fn run(
                 push!(v);
             }
             Op::Delegate(i) => {
-                // eval_resolved does NOT touch `buf` — safe to call mid-tape.
+                // eval_resolved does not touch `buf`, so it is safe to call
+                // mid-tape.
                 let v = eval_resolved(prog.subs.get_unchecked(*i as usize), ctx);
                 push!(v);
             }
@@ -629,7 +627,8 @@ unsafe fn run(
     *buf.add(sp - 1)
 }
 
-/// Diagnostic: count ops by category across the whole VM (for the bench report).
+/// Diagnostic: count ops by category across the whole VM (reported by
+/// `benches/flat_eval.rs`).
 pub fn op_histogram(vm: &FlatVm) -> OpHistogram {
     let mut h = OpHistogram::default();
     let mut tally = |progs: &[FlatProg]| {
@@ -666,7 +665,7 @@ pub struct OpHistogram {
     pub time_func: usize,
     pub projected: usize,
     pub binding: usize,
-    /// gh#815 LICM-hoisted per-eval reads (`Op::PerEval`).
+    /// Per-eval binding reads (`Op::PerEval`).
     pub per_eval: usize,
     pub delegate: usize,
     /// Const/Param/Pop/Un/SumN/Jump/etc.

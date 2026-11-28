@@ -10,7 +10,7 @@ use crate::{
 use ir::expr::{BinOp, Expr, UnOp};
 
 /// Per-thread scratch + binding cache for the flat-bytecode propensity path
-/// (gh#209). Thread-local for the same reason the
+/// (`flat_eval`). Thread-local for the same reason the
 /// `resolved_expr` `BINDING_CACHE` is: PF/PGAS parallelise across particles, so
 /// each worker owns its own scratch buffer and cache and there is no
 /// cross-particle aliasing. Starts at `FlatCache::new(0)` + an empty `Vec`; both
@@ -39,54 +39,54 @@ pub fn take_unresolved_propensity_evals() -> u64 {
 }
 
 /// Read and reset this thread's flat-evaluator binding-cache hit count. Reached
-/// through `resolved_expr::take_binding_cache_hits`, the one hook the A/B gate
+/// through `resolved_expr::take_binding_cache_hits`, the hook the A/B gate
 /// reads.
 pub(crate) fn take_flat_binding_cache_hits() -> u64 {
     FLAT_STATE.with(|st| st.borrow_mut().cache.take_hits())
 }
 
-/// Evaluation context: bundles all read-only simulation state for a single time step.
-/// Passed by reference to `eval_expr` and all callers, eliminating the repeated
-/// `(model, int_s, real_s, params, t)` parameter list.
+/// Evaluation context: all read-only simulation state an expression can read
+/// at one evaluation point (model, compartment state, parameters, time, step,
+/// and the observation-scoring extras). Passed by reference to `eval_expr`,
+/// `eval_resolved` and `flat_eval::eval_flat`.
 pub struct EvalCtx<'a> {
     pub model:  &'a CompiledModel,
     pub int_s:  &'a IntState,
     pub real_s: &'a RealState,
     pub params: &'a [f64],
     pub t:      f64,
-    /// Runtime integrator step (gh#54). Read by `Expr::Dt` to expose
-    /// the dt the simulator is advancing at — distinct from any
-    /// compile-time time literal in the model. Without this, model
-    /// authors had to hardcode a fixed time literal in
-    /// discretization-correction expressions like
-    /// `(1 - exp(-(γ+μ) * 1 'days))`, valid only at dt=1 day. With
-    /// `dt` exposed, models match pomp's `(1-exp(-(γ+μ)*dt))/dt`
-    /// formulation and stay dt-invariant in effective R0.
+    /// Runtime integrator step, read by `Expr::Dt`: the dt the simulator is
+    /// advancing at, distinct from any compile-time time literal in the model.
+    /// It lets a discretization-correction expression be written in terms of
+    /// the step, as in pomp's `(1-exp(-(γ+μ)*dt))/dt`, rather than with a
+    /// fixed literal such as `(1 - exp(-(γ+μ) * 1 'days))`, which is right only
+    /// at dt = 1 day; a model written with `dt` keeps its effective R0
+    /// independent of the step.
     pub dt:     f64,
-    /// Projected observation value — only set when evaluating likelihood Exprs.
-    /// `Expr::Projected` returns this value; errors if None.
+    /// Projected observation value, set only when evaluating likelihood
+    /// expressions. `Expr::Projected` returns this value and errors if None;
+    /// `ResolvedExpr::Projected` reads `None` as 0.0.
     pub projected: Option<f64>,
     /// Per-observation auxiliary data, keyed by declared column name (a binomial
     /// denominator `n = tested`, a person-time offset). Only set when scoring an
     /// observation likelihood; `Expr::ObsColumnRef` / `ResolvedExpr::ObsColumnRef`
     /// looks its name up here. `None` (or a missing name) outside the likelihood
     /// scoring path — a referenced-but-absent aux is a binder error, not reached
-    /// at eval (the cell is then a hole). 2026-06-10 observation data-entry §3.
+    /// at eval (the cell is then a hole).
     pub aux: Option<&'a [(String, f64)]>,
-    /// RM8 in 2026-04-19 engine review: the ODE backend uses f64 for
-    /// integer compartment state between snapshots. When Some, `Pop`
-    /// and `PopSum` read from this slice (indexed by local-int index)
-    /// instead of casting int_s.counts[] to f64. Avoids the
-    /// per-substep rounding that quantized RK4 integration.
+    /// The ODE backend carries integer compartment state as f64 between
+    /// snapshots. When Some, `Pop` and `PopSum` read from this slice (indexed
+    /// by local-int index) instead of casting `int_s.counts[]` to f64, so RK4
+    /// integration is not quantized by per-substep rounding.
     pub int_float_override: Option<&'a [f64]>,
-    /// gh#272 LICM: the per-eval prologue — values of `model.per_eval_bindings`
-    /// computed ONCE for this θ-stable span (a whole trajectory / likelihood
-    /// eval). `ResolvedExpr::PerEvalRef(slot)` reads `per_eval[slot]` directly.
-    /// Owned by whoever holds θ (a backend run / inference particle) and lent in
-    /// as data — so there is no shared mutable cache to alias across particles;
-    /// the value is structurally bound to the θ it was computed at. `None` ⇒
-    /// on-demand eval (byte-identical, just not amortized), so a path that hasn't
-    /// staged the prologue is still correct. Sibling of `int_float_override`.
+    /// The per-eval binding values (`model.per_eval_bindings`), computed once
+    /// for this θ-stable span (a whole trajectory or likelihood eval).
+    /// `ResolvedExpr::PerEvalRef(slot)` reads `per_eval[slot]` directly.
+    /// Owned by whoever holds θ (a backend run or inference particle) and lent
+    /// in as data, so there is no shared mutable cache to alias across
+    /// particles, and the values belong to the θ they were computed at.
+    /// `None` means on-demand eval (byte-identical, not amortized), so a path
+    /// that has not staged the values is still correct.
     pub per_eval: Option<&'a [f64]>,
 }
 
@@ -150,12 +150,9 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalCtx<'_>) -> Result<f64, SimError> {
         Expr::BinOp(w) => {
             let a = eval_expr(&w.bin_op.left, ctx)?;
             let b = eval_expr(&w.bin_op.right, ctx)?;
-            // gh#audit-C6 / S1. Numerical-collapse paths used to wrap
-            // a sentinel 0.0 in Ok(_) — the signature looked like
-            // proper error handling but the bodies silently masked
-            // failures. Now: increment the EvalStats counter, then
-            // either return a typed error (default) or keep the
-            // legacy 0.0 if `--allow-degenerate-rates` was set.
+            // A degenerate operation increments its `eval_stats` counter,
+            // then returns a typed error, or 0.0 under
+            // `allow_degenerate_rates`.
             match w.bin_op.op {
                 BinOp::Add => Ok(a + b),
                 BinOp::Sub => Ok(a - b),
@@ -198,11 +195,11 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalCtx<'_>) -> Result<f64, SimError> {
 
         Expr::UnOp(w) => {
             let a = eval_expr(&w.un_op.arg, ctx)?;
-            // Sqrt of negative and log of non-positive are domain errors (no
-            // real result), not IEEE-754 NaN/−inf cascades — flag each
-            // specifically so the user sees "Sqrt of negative" / "Log of
-            // non-positive" instead of a value that silently poisons the rate
-            // (a −inf log used to slip past the is_nan guard below entirely).
+            // Sqrt of a negative and log of a non-positive have no real
+            // result. Each is flagged specifically, so the user sees "Sqrt of
+            // negative" / "Log of non-positive" instead of a value that
+            // poisons the rate; `ln(0) = −inf` would also pass the is_nan
+            // guard below.
             if matches!(w.un_op.op, UnOp::Sqrt) && a < 0.0 {
                 crate::eval_stats::inc_unop_nan();
                 return if ctx.model.eval.allow_degenerate_rates { Ok(0.0) }
@@ -251,9 +248,10 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalCtx<'_>) -> Result<f64, SimError> {
                 .copied()
                 .ok_or_else(|| SimError::UnknownTimeFunction(w.time_func.name.clone()))?;
             let tf = &ctx.model.time_func_cache[idx];
-            // gh#314: a single evaluation-time shift, uniform across every
-            // forcing kind. `lag` is already in model time units, so `t − lag`
-            // is a direct subtraction. Absent lag ⇒ `ctx.t` unchanged.
+            // A single evaluation-time shift, uniform across every forcing
+            // kind, matching `eval_resolved`'s `TimeFunc` arm. `lag` is already
+            // in model time units, so `t − lag` is a direct subtraction.
+            // Absent lag ⇒ `ctx.t` unchanged.
             let t_eff = match &tf.lag {
                 Some(lag) => ctx.t - eval_resolved(lag, ctx),
                 None => ctx.t,
@@ -308,9 +306,9 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalCtx<'_>) -> Result<f64, SimError> {
                 )))
         }
 
-        // gh#616: unreachable by construction — see the arm in `resolve_expr`.
-        // A hard error rather than a fabricated number, because an anchor's
-        // value is the whole point of the construct.
+        // Unreachable when `CompiledModel::new` was used; see the arm in
+        // `resolve_expr`. A hard error rather than a fabricated number,
+        // because an anchor has no value until a run binds its data.
         Expr::ObsAnchor(w) => Err(SimError::Validation(format!(
             "an unresolved observation anchor ({}) reached expression evaluation. \
              Anchors are substituted by the runtime resolver before compile, and \
@@ -320,14 +318,14 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalCtx<'_>) -> Result<f64, SimError> {
         ))),
 
         Expr::UncheckedDim(w) => {
-            // Dimensional escape is a type-level assertion only; at
-            // runtime it's identity semantics — evaluate the inner
-            // expression and pass its value through unchanged.
+            // A dimensional escape is a type-level assertion only; at
+            // runtime it is the identity.
             eval_expr(&w.unchecked_dim.inner, ctx)
         }
         Expr::Reduce(w) => {
-            // n-ary sum; left-fold (acc starts at 0.0) to match the OCaml
-            // `List.fold_left (+)` Add-chain order bit-for-bit.
+            // n-ary sum; left-fold to match the OCaml `List.fold_left (+)`
+            // Add-chain order. The fold starts at +0.0, where `eval_resolved`
+            // starts at -0.0, so an empty Reduce differs in the sign of zero.
             let mut acc = 0.0;
             for t in &w.reduce {
                 acc += eval_expr(t, ctx)?;
@@ -335,9 +333,8 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalCtx<'_>) -> Result<f64, SimError> {
             Ok(acc)
         }
         Expr::BindingRef(w) => {
-            // On-demand: find the binding by name, evaluate its body. Slow path
-            // (eval_resolved uses the resolved slot); never hit when no model
-            // emits bindings (inc1a).
+            // Find the binding by name and evaluate its body on demand
+            // (`eval_resolved` uses the resolved slot and the binding cache).
             let b = ctx.model.model.bindings.iter()
                 .find(|b| b.name == w.binding_ref)
                 .ok_or_else(|| SimError::Validation(
@@ -345,8 +342,8 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalCtx<'_>) -> Result<f64, SimError> {
             eval_expr(&b.expr, ctx)
         }
         Expr::PerEvalRef(w) => {
-            // gh#272: on-demand by name (the unresolved differential-validation
-            // path, CAMDL_EVAL_UNRESOLVED). Mirrors BindingRef.
+            // On demand by name, as for BindingRef (the unresolved path,
+            // `CAMDL_EVAL_UNRESOLVED`, ignores staged per-eval values).
             let b = ctx.model.model.per_eval_bindings.iter()
                 .find(|b| b.name == w.per_eval_ref)
                 .ok_or_else(|| SimError::Validation(
@@ -367,8 +364,9 @@ fn table_lookup(
     use ir::table::OobPolicy;
     let n = cached.len() as i64;
     let i = match table.out_of_bounds {
-        // Out-of-range table lookups fail loud; Clamp/Wrap were removed
-        // (silent flat-extrapolation/wrapping masks model bugs).
+        // Out-of-range table lookups fail loud; there is no clamp or wrap
+        // policy, because silent flat extrapolation or wrapping masks model
+        // bugs.
         OobPolicy::Error => {
             if idx < 0 || idx >= n {
                 return Err(SimError::TableLookup(format!(
@@ -387,7 +385,7 @@ fn table_lookup(
 // arrays) and `t`. Keeping the closed-form math pure lets the oracle tests
 // (interpolation.rs / periodic_forcing.rs / fourier_oracle.rs) exercise it
 // directly, and lets `eval_forcing` (below) be a thin coefficient-resolution
-// shim. See proposal `2026-06-09-const-parametric-forcing.md` §3.
+// shim.
 
 /// `baseline + amplitude · sin(2π(t − phase)/period)`.
 #[inline]
@@ -413,20 +411,20 @@ pub fn piecewise_value(breakpoints: &[f64], values: &[f64], t: f64) -> f64 {
 /// the knot range.
 #[inline]
 pub fn interpolated_value(times: &[f64], values: &[f64], t: f64) -> f64 {
-    // Compiled forcings are guaranteed aligned and non-empty at construction
-    // (`CompiledModel::new`, gh#308); this total-on-empty guard only protects
-    // the pub helper called directly with arbitrary arrays.
+    // Compiled forcings are checked aligned and non-empty at construction
+    // (`CompiledModel::new`); this total-on-empty guard only protects the pub
+    // helper called directly with arbitrary arrays.
     if times.is_empty() || values.is_empty() { return 0.0; }
     if t <= times[0] { return values[0]; }
     if t >= *times.last().unwrap() { return *values.last().unwrap(); }
     // Binary search for the bracketing interval `[hi-1, hi]` (knots are strictly
-    // increasing), mirroring `constant_value`. Both the exact-knot (`Ok`) and
-    // strictly-interior (`Err`) cases resolve to the SAME bracket the former
-    // linear scan found first, so the lerp arithmetic is bit-for-bit unchanged —
-    // just O(log n) instead of O(n). The endpoint guards above ensure
+    // increasing), mirroring `constant_value`, in O(log n) per lookup. Both the
+    // exact-knot (`Ok`) and strictly-interior (`Err`) cases resolve to the
+    // first bracket a linear scan over the knots would find, so the lerp
+    // operands are those of that scan (`interp_tests` checks this
+    // bit-for-bit). The endpoint guards above ensure
     // `times[0] < t < times.last()`, so `hi ∈ [1, len-1]` and both indices are
-    // in range. This turns the per-step forcing lookup from a scan over every
-    // knot into a search, the dominant cost on many-knot interpolated forcings.
+    // in range.
     let hi = match times.binary_search_by(|x| x.partial_cmp(&t).unwrap()) {
         Ok(i) | Err(i) => i,
     };
@@ -477,7 +475,7 @@ pub fn fourier_term(phase: f64, k: usize, a: f64, b: f64) -> f64 {
     a * arg.cos() + b * arg.sin()
 }
 
-/// Finite Fourier series `Σ_k a_k cos(2π k t/period) + b_k sin(…)` (gh#59). No
+/// Finite Fourier series `Σ_k a_k cos(2π k t/period) + b_k sin(…)`. No
 /// baseline — the model author writes `1 + fourier(t)`, matching the sinusoidal
 /// convention of leaving baseline composition to the rate.
 #[inline]
@@ -493,8 +491,9 @@ pub fn fourier_value(period_inv: f64, harmonics: &[(f64, f64)], t: f64) -> f64 {
 /// the cubic-spline basis, piecewise steps) are already `f64` and pass
 /// straight through to the pure math above.
 ///
-/// Coefficient resolution is per-call today; the per-`(forcing, t)` memo
-/// (proposal §3) collapses the N-referencing-transitions repeat. `Periodic`
+/// Coefficients are resolved on every call; there is no per-`(forcing, t)`
+/// memo, so each evaluated reference to a forcing resolves them again.
+/// `Periodic`
 /// evaluates only the selected bin's value, `Fourier` each harmonic
 /// coefficient inline, and `PeriodicSpline` only the `degree + 1`
 /// coefficients nonzero at `t`, so none allocates.
@@ -537,9 +536,8 @@ pub fn eval_forcing(kind: &CompiledTimeFuncKind, t: f64, ctx: &EvalCtx<'_>) -> f
     }
 }
 
-/// Basis function `k` of a spline forcing at `t` — the value of a
-/// `forcing_basis` node, ∂f/∂cₖ before the link (proposal
-/// 2026-10-27-estimable-bsplines §5.1). `t` is already shifted by the
+/// Basis function `k` of a spline forcing at `t`: the value of a
+/// `forcing_basis` node, ∂f/∂cₖ before the link. `t` is already shifted by the
 /// forcing's lag; each kind clamps or wraps it exactly as its value does.
 /// `ir::validate` and `CompiledModel::new` refuse a non-spline target or an
 /// index past the basis count; a path that bypassed both gets NaN (the
@@ -562,15 +560,15 @@ pub fn eval_forcing_basis(kind: &CompiledTimeFuncKind, t: f64, k: usize, space: 
 
 /// The post-evaluation guard every backend applies to a raw transition rate
 /// `p` (transition `tr_idx`, evaluated at time `t`) before using it as a
-/// propensity. One definition, so the backends cannot disagree about which
-/// rates are usable (gh#208, gh#692).
+/// propensity. The backends share this definition, so they agree about which
+/// rates are usable.
 ///
 /// - A non-finite `p` is never a usable rate. NaN is the strict-mode sentinel a
 ///   degenerate sub-expression leaves (Div0 / Pow-NaN / Sqrt-neg / Log≤0),
 ///   possibly from an out-of-range table lookup, which is attributed first as a
 ///   named `SimError::TableLookup` (the caller clears the thread-local record
 ///   before evaluating, where attribution matters). ±inf is an overflow (e.g.
-///   `exp`) that escaped the per-op guards. Under `--allow-degenerate-rates` it
+///   `exp`) that escaped the per-op guards. Under `allow_degenerate_rates` it
 ///   is coerced to a 0 rate; otherwise `SimError::NumericalCollapse`.
 /// - A negative `p` means the rate expression has left the region the model
 ///   defines: `SimError::NegativePropensity`, naming the transition.
@@ -629,8 +627,11 @@ fn refuse_propensity(
 /// Evaluate all propensities into `out` (cleared and refilled in-place).
 /// No allocation if `out` is already the right size.
 ///
-/// Uses pre-resolved expression trees — no HashMap lookups, no Result
-/// propagation from expression evaluation. Only error: negative propensity.
+/// By default each rate runs as its `flat_eval` tape; with
+/// `EvalSettings::eval_unresolved` it goes through `eval_expr` instead. The
+/// errors are a non-finite parameter (`SimError::NonFiniteParameter`, checked
+/// first) and whatever [`guard_propensity`] refuses: an out-of-range table
+/// lookup, a numerical collapse, or a negative propensity.
 pub fn eval_propensities(
     model: &CompiledModel,
     int_s: &IntState,
@@ -638,22 +639,20 @@ pub fn eval_propensities(
     params: &[f64],
     t: f64,
     dt: f64,
-    // gh#272 LICM: the per-eval prologue for this θ-span, staged once by the
-    // caller (`eval_per_eval_scratch`) and lent into every rate eval. `None` ⇒
-    // on-demand (byte-identical). Forward backends stage it once before their
-    // step loop; inference producer steps pass `None` (Phase 2 wires staging).
+    // The per-eval binding values for this θ-span, staged once by the caller
+    // (`stage_per_eval`) and lent into every rate eval. `None` ⇒ on-demand
+    // (byte-identical).
     per_eval: Option<&[f64]>,
     out: &mut Vec<f64>,
 ) -> Result<(), SimError> {
-    // gh#81 Phase 2. Detect non-finite parameter values BEFORE rate eval
-    // runs — they propagate into every rate expression that touches them
-    // and surface downstream as a generic NumericalCollapse{DivByZero}
-    // that blames the rate expression. The actual fault is upstream:
-    // a NUTS leapfrog step or PMMH proposal produced a NaN/Inf param.
-    // Naming the offending parameter here turns a misleading message
-    // ("DivByZero in rate expression at t=…") into the precise one
-    // ("parameter `beta` is non-finite at t=…"), which surfaces the
-    // actual proposal-mechanism failure to the user.
+    // Detect non-finite parameter values before rate eval runs. They would
+    // propagate into every rate expression that touches them and surface
+    // downstream as a generic NumericalCollapse{DivByZero} that blames the
+    // rate expression, when the fault is upstream: a NUTS leapfrog step or
+    // PMMH proposal produced a NaN/Inf parameter. Naming the offending
+    // parameter here gives "parameter `beta` is non-finite at t=…" instead
+    // of "DivByZero in rate expression at t=…", which points the user at
+    // the proposal mechanism.
     for (name, &idx) in model.param_index.iter() {
         let v = params[idx];
         if !v.is_finite() {
@@ -679,7 +678,7 @@ pub fn eval_propensities(
         let _cache = crate::resolved_expr::CacheScope::enter(model);
         out.clear();
         for (i, tr) in model.model.transitions.iter().enumerate() {
-            // gh#127 (#12): see the default path below.
+            // See the default path below.
             crate::resolved_expr::clear_table_oob();
             // Errors (NumericalCollapse) propagate directly; in the
             // non-degenerate case it returns the same value as the default
@@ -690,8 +689,8 @@ pub fn eval_propensities(
         return Ok(());
     }
 
-    // gh#209: the flat-bytecode propensity path, built once at construction.
-    // It uses its own `&mut FlatCache` (NOT the resolved_expr `BINDING_CACHE`),
+    // The flat-bytecode propensity path, built once at construction.
+    // It uses its own `&mut FlatCache` (not the resolved_expr `BINDING_CACHE`),
     // so it does not enter `CacheScope`; the cache is generation-stamped once
     // per propensity vector, which is what `CacheScope::enter` does for the
     // tree walk. Its rate values are bit-identical to `eval_resolved`'s
@@ -723,19 +722,19 @@ pub fn eval_propensities(
         }
         out.clear();
         for i in 0..model.model.transitions.len() {
-            // gh#127 (#12): clear the table-OOB record before EACH rate so
-            // that, if this rate evaluates to NaN below, any record present is
-            // attributable to THIS rate only — an OOB recorded on a Cond
-            // branch that was then not selected (so the rate is finite) cannot
-            // be mis-attributed to a later rate's NaN from an unrelated cause.
+            // Clear the table-OOB record before each rate so that, if this
+            // rate evaluates to NaN below, any record present is attributable
+            // to this rate only: an OOB recorded on a Cond branch that was
+            // then not selected (so the rate is finite) cannot be
+            // mis-attributed to a later rate's NaN from an unrelated cause.
             crate::resolved_expr::clear_table_oob();
             let p = flat_eval::eval_flat(vm, &vm.rates[i], &ctx, &mut st.scratch, &mut st.cache);
-            // gh#audit-C6 / S1 + item 17. The evaluator signals a degenerate
-            // rate out-of-band by a non-finite return (NaN for a domain error,
-            // ±inf for an overflow). The shared guard converts that, and a
-            // negative rate, to a typed error so the inference layer's
-            // per-particle recovery can decide whether to kill the particle
-            // (recoverable) or propagate (forward-sim CLI).
+            // The evaluator signals a degenerate rate out-of-band by a
+            // non-finite return (NaN for a domain error, ±inf for an
+            // overflow). The shared guard converts that, and a negative rate,
+            // to a typed error, so the inference layer's per-particle
+            // recovery can decide whether to kill the particle (recoverable)
+            // or propagate it (forward simulation from the CLI).
             out.push(guard_propensity(p, i, model, t)?);
         }
         Ok(())
@@ -746,9 +745,9 @@ pub fn eval_propensities(
 mod interp_tests {
     use super::interpolated_value;
 
-    /// The former O(n) linear scan, kept here as the reference oracle: the
-    /// binary-search rewrite must reproduce it *bit-for-bit* (same bracketing
-    /// interval, same lerp operands and order), not merely approximately.
+    /// An O(n) linear scan, the reference oracle: the binary search must
+    /// reproduce it bit-for-bit (same bracketing interval, same lerp operands
+    /// and order), not merely approximately.
     fn ref_linear_scan(times: &[f64], values: &[f64], t: f64) -> f64 {
         if times.is_empty() || values.is_empty() { return 0.0; }
         if t <= times[0] { return values[0]; }

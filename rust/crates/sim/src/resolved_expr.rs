@@ -7,7 +7,9 @@
 //!
 //! The resolver (`resolve_expr`) validates all names against the model's index
 //! maps, surfacing errors at model construction. The evaluator (`eval_resolved`)
-//! is infallible — no `Result`, no HashMap probes, just array indexing.
+//! returns `f64`, not `Result`: no HashMap probes, just array indexing. A
+//! degenerate or out-of-range evaluation returns NaN, which the caller's rate
+//! check turns into a typed error.
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -40,7 +42,7 @@ pub enum ResolvedExpr {
         real_indices: Vec<usize>,
     },
     Time,
-    Dt,  // gh#54: runtime integrator step
+    Dt,  // the runtime integrator step
     BinOp {
         op: BinOp,
         left: Box<ResolvedExpr>,
@@ -58,8 +60,8 @@ pub enum ResolvedExpr {
     /// Index into `time_func_cache[]`.
     TimeFunc(usize),
     /// Basis function `index` of the spline forcing `time_func_cache[tf]`, at
-    /// that forcing's own evaluation time (proposal
-    /// 2026-10-27-estimable-bsplines §5.1). Gradient expressions only.
+    /// that forcing's own evaluation time. Appears in gradient expressions
+    /// only.
     ForcingBasis { tf: usize, index: u32, space: ir::expr::BasisSpace },
     /// Table index + resolved sub-expression for the lookup index.
     TableLookup {
@@ -73,23 +75,26 @@ pub enum ResolvedExpr {
     /// Returns `ctx.projected` (observation likelihood context only).
     Projected,
     /// Per-observation auxiliary data column referenced by name (e.g. a binomial
-    /// denominator `n = tested`). Reads `ctx.aux` by name — observation
-    /// likelihood context only. 2026-06-10 observation data-entry §3.
+    /// denominator `n = tested`). Reads `ctx.aux` by name; observation
+    /// likelihood context only.
     ObsColumnRef(String),
     /// Dimensional escape; transparent at eval time (identity over
-    /// `inner`). The asserted dim is a compile-time concern only and
-    /// isn't stored here — the dim-checker has already consumed it.
+    /// `inner`). The asserted dimension is not stored here: the compiler's
+    /// dimension checker has already consumed it.
     UncheckedDim { inner: Box<ResolvedExpr> },
-    /// n-ary sum over already-resolved terms (Fix D). Evaluated as a left-fold
-    /// to match the OCaml Add-chain order bit-for-bit.
+    /// n-ary sum over already-resolved terms. Evaluated as a left-fold to
+    /// match the OCaml Add-chain order bit-for-bit.
     Reduce(Vec<ResolvedExpr>),
-    /// Fix B: reference to a model-level binding by slot. Evaluated on-demand
-    /// from `ctx.model.resolved.bindings[slot]`.
+    /// Reference to a model-level binding (a hoisted `let`) by slot, evaluated
+    /// from `ctx.model.resolved.bindings[slot]`, memoized within one
+    /// propensity-vector evaluation by the binding cache below.
     BindingRef(usize),
-    /// gh#272 LICM: reference to a model-level per-eval binding by slot.
-    /// Param/table-only and loop-invariant; evaluated on-demand from
-    /// `ctx.model.resolved.per_eval_bindings[slot]` (a later increment adds the
-    /// per-eval cache tier). Produced only by the LICM pass.
+    /// Reference to a model-level per-eval binding by slot: a body of
+    /// parameters, tables and constants only, hoisted out of the integration
+    /// loop by the compiler's loop-invariant code motion (LICM) pass, which is
+    /// the only producer. Read from the staged scratch `ctx.per_eval` when the
+    /// caller provides one, otherwise evaluated on demand from
+    /// `ctx.model.resolved.per_eval_bindings[slot]`.
     PerEvalRef(usize),
 }
 
@@ -121,9 +126,8 @@ pub fn references_state(expr: &ResolvedExpr, bindings: &[ResolvedExpr]) -> bool 
         // slots), so this recursion terminates. A slot outside `bindings` is
         // treated as state, the conservative answer.
         ResolvedExpr::BindingRef(slot) => bindings.get(*slot).is_none_or(read),
-        // gh#272: per-eval bindings are param/table-only by construction —
-        // `CompiledModel::new` rejects any state (or time-varying) reference via
-        // `per_eval_staging_violation` (gh#284) — so they never reference state.
+        // Per-eval bindings never reference state: `CompiledModel::new` rejects
+        // any state (or time-varying) reference via `per_eval_staging_violation`.
         ResolvedExpr::PerEvalRef(_) => false,
         _ => false,
     }
@@ -134,9 +138,9 @@ pub fn references_state(expr: &ResolvedExpr, bindings: &[ResolvedExpr]) -> bool 
 /// binding body in `bindings` (`ctx.model.resolved.bindings`) — or `None` if it
 /// reads no real state. The real-state sibling of [`references_state`].
 ///
-/// gh#681: the observation value path evaluates projections against a real
-/// state that is never written, so this is what refuses such a projection.
-/// The match is exhaustive on purpose: a new variant must be classified here.
+/// The observation value path evaluates projections against a real state that
+/// is never written, so this is what refuses such a projection. The match is
+/// exhaustive on purpose: a new variant must be classified here.
 pub fn first_real_state_read(expr: &ResolvedExpr, bindings: &[ResolvedExpr]) -> Option<usize> {
     let read = |e: &ResolvedExpr| first_real_state_read(e, bindings);
     match expr {
@@ -152,7 +156,7 @@ pub fn first_real_state_read(expr: &ResolvedExpr, bindings: &[ResolvedExpr]) -> 
         // Bindings are topologically ordered (a body references only earlier
         // slots), so this recursion terminates.
         ResolvedExpr::BindingRef(slot) => bindings.get(*slot).and_then(read),
-        // Per-eval bindings are param/table-only by construction (gh#284).
+        // Per-eval bindings are param/table-only (`per_eval_staging_violation`).
         ResolvedExpr::PerEvalRef(_)
         | ResolvedExpr::Const(_)
         | ResolvedExpr::Param(_)
@@ -167,28 +171,28 @@ pub fn first_real_state_read(expr: &ResolvedExpr, bindings: &[ResolvedExpr]) -> 
     }
 }
 
-/// gh#284: the LICM per-eval staging contract, enforced in Rust as well as in
-/// the OCaml pass (`licm.ml is_invariant`). The body of per-eval binding `slot`
-/// is staged ONCE per θ-stable span (`stage_per_eval`, at `t_start` against a
-/// zero scratch) and then read every substep, and `eval_per_eval_scratch` lends
-/// body `slot` only the already-filled prefix `&scratch[..slot]`. So the body
-/// must be BOTH:
-///   - loop-invariant — a function of parameters, tables, and constants only; and
-///   - topologically ordered — any `PerEvalRef` it contains must point to a
-///     STRICTLY EARLIER slot (`< slot`).
+/// The per-eval staging contract, checked in Rust as well as in the OCaml LICM
+/// pass (`licm.ml is_invariant`). The body of per-eval binding `slot` is staged
+/// once per θ-stable span (`stage_per_eval`, against empty compartment states)
+/// and then read every substep, and `eval_per_eval_scratch` lends body `slot`
+/// only the already-filled prefix `&scratch[..slot]`. So the body must be both:
+///   - loop-invariant: a function of parameters, tables, and constants only; and
+///   - topologically ordered: any `PerEvalRef` it contains must point to a
+///     strictly earlier slot (`< slot`).
 ///
 /// Returns `Some(kind)` naming the first node that breaks the contract, or `None`
 /// if the body is well-formed.
 ///
 /// The invariance half is strictly stronger than [`references_state`]: it rejects
 /// time-varying nodes (`Time` / `Dt` / `TimeFunc`) as well as compartment state.
-/// A state-referencing body would PANIC on the zero scratch (`IntState::new(0)`
-/// index-OOB); a time-varying one would be staged stale and read wrong every
-/// later substep (silent-wrong). The ordering half closes the same panic class
-/// from the other direction: a forward/self `PerEvalRef(slot' >= slot)` reads an
-/// unfilled scratch slot (staged path) or recurses forever (on-demand fallback).
-/// The match is exhaustive on purpose: a new `ResolvedExpr` variant must be
-/// classified here, not silently treated as well-formed.
+/// A state-referencing body would panic on the empty staging state
+/// (`IntState::new(0)`, index out of bounds); a time-varying one would be
+/// staged at one time and read, wrong, at every later substep. The ordering
+/// half closes the same panic class from the other direction: a forward or
+/// self `PerEvalRef(slot' >= slot)` reads an unfilled scratch slot (staged
+/// path) or recurses forever (on-demand fallback). The match is exhaustive on
+/// purpose: a new `ResolvedExpr` variant must be classified here, not silently
+/// treated as well-formed.
 pub fn per_eval_staging_violation(expr: &ResolvedExpr, slot: usize) -> Option<&'static str> {
     match expr {
         // Invariant leaves: constant for the whole span once θ is bound.
@@ -201,21 +205,22 @@ pub fn per_eval_staging_violation(expr: &ResolvedExpr, slot: usize) -> Option<&'
         ResolvedExpr::PerEvalRef(_) => None,
         ResolvedExpr::TableLookup { index, .. } => per_eval_staging_violation(index, slot),
 
-        // Compartment state — would panic on the zero stage scratch.
+        // Compartment state: would panic on the empty staging state.
         ResolvedExpr::IntPop(_)
         | ResolvedExpr::RealPop(_)
         | ResolvedExpr::IntPopSum(_)
         | ResolvedExpr::MixedPopSum { .. } => Some("compartment state (Pop / PopSum)"),
-        // A hoisted binding is state-derived (reads compartments).
+        // A hoisted binding is refused without inspecting its body.
         ResolvedExpr::BindingRef(_) => Some("a state-derived binding"),
 
-        // Time-varying — would be staged stale (silent-wrong every later substep).
+        // Time-varying: would be staged at one time and read at every later
+        // substep.
         ResolvedExpr::Time => Some("simulation time (t)"),
         ResolvedExpr::Dt => Some("the integrator step (dt)"),
         ResolvedExpr::TimeFunc(_) => Some("a forcing (time-function)"),
         ResolvedExpr::ForcingBasis { .. } => Some("a forcing basis function"),
 
-        // Observation-context-only — never valid in a dynamics surface anyway.
+        // Observation-context only, never valid in the dynamics.
         ResolvedExpr::Projected => Some("the observation projection"),
         ResolvedExpr::ObsColumnRef(_) => Some("an observation data column"),
 
@@ -246,11 +251,11 @@ pub struct ResolveCtx<'a> {
     pub global_to_real: &'a [Option<usize>],
     /// Per-table: (oob_policy, cached_values_len).
     pub table_meta: &'a [(OobPolicy, usize)],
-    /// Fix B: model-level binding name → slot. `BindingRef(name)` resolves to
+    /// Model-level binding name → slot. `BindingRef(name)` resolves to
     /// `ResolvedExpr::BindingRef(slot)`, like Param/Pop/TableLookup.
     pub binding_index: &'a HashMap<String, usize>,
-    /// gh#272 LICM: per-eval binding name → slot. `PerEvalRef(name)` resolves to
-    /// `ResolvedExpr::PerEvalRef(slot)`, the sibling of `binding_index`.
+    /// Per-eval binding name → slot. `PerEvalRef(name)` resolves to
+    /// `ResolvedExpr::PerEvalRef(slot)`.
     pub per_eval_index: &'a HashMap<String, usize>,
     /// Model constant name → value. `ConstRef(name)` resolves to
     /// `ResolvedExpr::Const(value)`: a constant is a literal by another name.
@@ -385,10 +390,10 @@ pub fn resolve_expr(expr: &Expr, ctx: &ResolveCtx<'_>) -> Result<ResolvedExpr, S
             Ok(ResolvedExpr::ObsColumnRef(w.obs_column_ref.clone()))
         }
 
-        // gh#616: deliberately NOT given a `ResolvedExpr` counterpart. An anchor
-        // has no value until a run binds its data, so the only correct thing to
-        // do at resolution is refuse — giving it a resolved form would create a
-        // second place that could quietly produce a number.
+        // Deliberately not given a `ResolvedExpr` counterpart. An anchor has no
+        // value until a run binds its data, so the only correct thing to do at
+        // resolution is refuse; a resolved form would create a second place
+        // that could quietly produce a number.
         Expr::ObsAnchor(w) => Err(SimError::Validation(format!(
             "an unresolved observation anchor ({}) reached expression resolution. \
              Anchors are substituted by the runtime resolver before compile, and \
@@ -424,26 +429,25 @@ pub fn resolve_expr(expr: &Expr, ctx: &ResolveCtx<'_>) -> Result<ResolvedExpr, S
 
 // ── Binding evaluation cache ─────────────────────────────────────────────────
 //
-// A Fix-B hoisted binding (`N[l]`, `I_agg[l]`, …) is referenced once per
-// destination stratum — ~945× each on a dense P=44 spatial model — and
-// `BindingRef` re-evaluates its body on every reference. Within ONE
-// propensity-vector evaluation (a single state snapshot) a binding's value is
-// constant, so we memoize: compute once per state, reuse across all rate trees.
-// Measured: `eval_resolved` is 46–54% of sim-thread compute, dominated by these
-// redundant re-evals.
+// A hoisted binding (`N[l]`, `I_agg[l]`, …) is referenced once per destination
+// stratum, so a spatial model reads each one many times per evaluation, and
+// `BindingRef` would otherwise re-evaluate its body on every reference. Within
+// one propensity-vector evaluation (a single state snapshot) a binding's value
+// is constant, so it is memoized: computed once per state, reused across all
+// rate trees.
 //
 // Correctness:
 // - thread-local: PF/PGAS parallelise across particles; each worker owns its
 //   cache, so there is no cross-particle aliasing.
-// - `active` only inside `eval_propensities` (via `CacheScope`): the cache holds
-//   one state's values. Observation-likelihood / gradient evals run at other
-//   states and outside this scope, so they fall through to on-demand eval —
-//   byte-identical to the pre-cache behaviour.
-// - O(1) invalidation: a generation counter bumped per `eval_propensities`
-//   call; a slot is fresh iff its stamp equals the current generation.
+// - `active` only inside a `CacheScope`: the cache holds one state's values.
+//   Observation-likelihood and gradient evals run at other states and outside
+//   this scope, so they fall through to on-demand eval, byte-identical to
+//   uncached evaluation.
+// - O(1) invalidation: a generation counter bumped per `CacheScope::enter`; a
+//   slot is fresh iff its stamp equals the current generation.
 //
-// Pinned by the byte-identical A/B gate (`tests/gate_binding_cache_ab.rs`):
-// cache on vs off → identical trajectories.
+// `tests/gate_binding_cache_ab.rs` asserts that cache on and cache off give
+// identical trajectories.
 
 #[derive(Default)]
 struct BindingCache {
@@ -462,31 +466,31 @@ thread_local! {
 }
 
 thread_local! {
-    /// gh#127 (#12): the most recent out-of-range table lookup hit by the
-    /// infallible fast evaluator on this thread, as `(table_idx, index, len)`.
-    /// `eval_resolved` cannot return `Result` (it is called from ~30 hot,
-    /// non-`Result` sites incl. the inference inner loop), so on an OOB it
-    /// records the offending lookup here and returns `f64::NAN`. The NaN
-    /// propagates to the `Result`-returning boundary (`eval_propensities`),
-    /// which clears this at entry and, when a rate evaluates to NaN, consults
-    /// it to surface a NAMED `SimError::TableLookup` (table + index + len)
-    /// instead of a generic `NumericalCollapse` — and a controlled per-particle
-    /// error instead of a process-wide panic. Per-thread, matching the
-    /// particle-parallel PF/PGAS model (each worker owns its cell).
+    /// The most recent out-of-range table lookup hit by the infallible fast
+    /// evaluator on this thread, as `(table_idx, index, len)`. `eval_resolved`
+    /// returns `f64`, not `Result`, so on an out-of-range index it records the
+    /// offending lookup here and returns `f64::NAN`. The NaN propagates to the
+    /// `Result`-returning rate check (`propensity::guard_propensity`), whose
+    /// callers clear this before each rate and which, when a rate is not
+    /// finite, reads it to report a `SimError::TableLookup` naming the table,
+    /// index and length rather than a generic `NumericalCollapse`, as a
+    /// per-particle error rather than a process-wide panic. Per-thread,
+    /// matching the particle-parallel PF/PGAS model (each worker owns its
+    /// cell).
     static LAST_TABLE_OOB: std::cell::Cell<Option<(usize, i64, usize)>> =
         const { std::cell::Cell::new(None) };
 }
 
-/// gh#127 (#12): clear this thread's pending table-OOB record. Called at the
-/// start of `eval_propensities` so a stale OOB from an earlier evaluation can
-/// never be attributed to a later, innocent one.
+/// Clear this thread's pending table-OOB record. Called before each rate is
+/// evaluated, so an out-of-range lookup from an earlier evaluation is never
+/// attributed to a later one.
 #[inline]
 pub fn clear_table_oob() {
     LAST_TABLE_OOB.with(|c| c.set(None));
 }
 
-/// gh#127 (#12): take (read and clear) this thread's pending table-OOB record.
-/// `eval_propensities` calls this when a rate evaluates to NaN to build a named
+/// Take (read and clear) this thread's pending table-OOB record. The rate
+/// check calls this when a rate is not finite, to build a named
 /// `SimError::TableLookup`. Returns `(table_idx, floored_index, table_len)`.
 #[inline]
 pub fn take_table_oob() -> Option<(usize, i64, usize)> {
@@ -587,8 +591,10 @@ impl Drop for CacheScope {
 
 // ── Infallible evaluator ─────────────────────────────────────────────────────
 
-/// Evaluate a pre-resolved expression. **Infallible** — all name validation
-/// happened at resolve time. No HashMap lookups, no `Result` propagation.
+/// Evaluate a pre-resolved expression. Returns `f64`, not `Result`: all name
+/// validation happened at resolve time, and a degenerate operation or an
+/// out-of-range table lookup returns NaN (0.0 for the degenerate operations
+/// under `allow_degenerate_rates`) for the caller's rate check to report.
 #[inline]
 pub fn eval_resolved(expr: &ResolvedExpr, ctx: &EvalCtx<'_>) -> f64 {
     match expr {
@@ -623,14 +629,11 @@ pub fn eval_resolved(expr: &ResolvedExpr, ctx: &EvalCtx<'_>) -> f64 {
         ResolvedExpr::BinOp { op, left, right } => {
             let a = eval_resolved(left, ctx);
             let b = eval_resolved(right, ctx);
-            // gh#audit-C6 / S1. eval_resolved is infallible by
-            // contract — it returns f64. To mirror eval_expr's typed
-            // error behaviour without breaking the signature, the
-            // collapse paths return NaN under hard-fail mode (default);
-            // eval_propensities detects NaN downstream and converts
-            // to SimError::NumericalCollapse. Under
-            // --allow-degenerate-rates the legacy 0.0 sentinel is
-            // returned so existing models work as before.
+            // eval_resolved returns f64, not Result. To match eval_expr's
+            // typed error, the degenerate paths return NaN by default, and
+            // the rate check downstream (`propensity::guard_propensity`)
+            // turns a non-finite rate into SimError::NumericalCollapse.
+            // Under `allow_degenerate_rates` they return 0.0 instead.
             let allow = ctx.model.eval.allow_degenerate_rates;
             match op {
                 BinOp::Add => a + b,
@@ -696,11 +699,12 @@ pub fn eval_resolved(expr: &ResolvedExpr, ctx: &EvalCtx<'_>) -> f64 {
         }
 
         ResolvedExpr::TimeFunc(idx) => {
-            // gh#314: apply the optional evaluation-time shift, uniform across
-            // every forcing kind. This is the compiled/inference hot path
-            // (PGAS/IF2/PF/ODE), so the shift MUST be here too — not only on the
-            // AST `eval_expr` path — or a lagged forcing is silently unshifted
-            // during inference. `lag` is already in model time units.
+            // Apply the optional evaluation-time shift, uniform across every
+            // forcing kind. This is the compiled/inference hot path
+            // (PGAS/IF2/PF/ODE), so the shift must be applied here as well as
+            // on the unresolved `eval_expr` path, or a lagged forcing would be
+            // silently unshifted during inference. `lag` is already in model
+            // time units.
             let tf = &ctx.model.time_func_cache[*idx];
             let t_eff = match &tf.lag {
                 Some(lag) => ctx.t - eval_resolved(lag, ctx),
@@ -728,34 +732,32 @@ pub fn eval_resolved(expr: &ResolvedExpr, ctx: &EvalCtx<'_>) -> f64 {
             let n = *table_len as i64;
             match oob {
                 // Out-of-range table lookups fail loud: the index is a model
-                // assertion ("never out of range"); a hot-path violation is a
-                // model bug, not something to silently clamp or wrap (RM3,
-                // 2026-04-19 engine review).
+                // assertion ("never out of range"), and a violation is a model
+                // bug, not something to silently clamp or wrap.
                 //
-                // gh#127 (#12): this evaluator is infallible (`-> f64`) and is
-                // called from ~30 hot, non-`Result` sites (incl. the inference
-                // inner loop), so it cannot `panic!` — one bad particle must not
-                // crash the whole process — and it cannot return `Result`
-                // without rippling into those callers. Instead it records the
-                // offending lookup on a thread-local and returns NaN. The NaN
-                // propagates to the `Result`-returning boundary
-                // (`eval_propensities`), which turns it into a named
-                // `SimError::TableLookup` (table + index + len) — a controlled
-                // per-particle error. For a COMPILE-TIME-CONSTANT index the
-                // out-of-range case is already rejected earlier, by `validate`
-                // (ir/validate.rs::TableLookupConstantIndexOutOfRange); this arm
-                // only fires for a non-constant (state/param-dependent) index.
-                // The slow-path evaluator (`eval_expr`, propensity.rs) is already
-                // `Result`-returning and surfaces `SimError::TableLookup` for the
-                // same out-of-range condition directly (via `table_lookup()`).
+                // This evaluator returns `f64` and is called from many hot
+                // sites that do not return `Result` (the inference inner loop
+                // among them), so it cannot `panic!` (one bad particle must
+                // not crash the whole process) and cannot return `Result`
+                // without changing those callers. Instead it records the
+                // offending lookup on a thread-local (`LAST_TABLE_OOB`) and
+                // returns NaN, which the rate check turns into a named
+                // `SimError::TableLookup`, a per-particle error. A
+                // compile-time-constant index out of range is rejected
+                // earlier, by `ir::validate`
+                // (`TableLookupConstantIndexOutOfRange`); this arm fires only
+                // for a state- or parameter-dependent index. The unresolved
+                // evaluator (`eval_expr`, propensity.rs) returns `Result` and
+                // reports `SimError::TableLookup` for the same condition
+                // directly (via `table_lookup()`).
                 OobPolicy::Error => {
                     if table_idx_val < 0 || table_idx_val >= n {
                         crate::eval_stats::inc_table_oob();
                         record_table_oob(*table_idx, table_idx_val, *table_len);
                         return f64::NAN;
                     }
-                    // Table values are live `ResolvedExpr` (const or
-                    // param-referencing) — evaluate the selected entry.
+                    // Table values are `ResolvedExpr` (const or
+                    // param-referencing); evaluate the selected entry.
                     eval_resolved(&cached[table_idx_val as usize], ctx)
                 }
             }
@@ -763,9 +765,9 @@ pub fn eval_resolved(expr: &ResolvedExpr, ctx: &EvalCtx<'_>) -> f64 {
 
         ResolvedExpr::Projected => {
             // In observation likelihood context, projected is always Some.
-            // Outside that context this variant should never appear (resolver
-            // only produces it from Expr::Projected which only appears in
-            // likelihood fields).
+            // Outside that context this variant does not appear: the resolver
+            // produces it only from Expr::Projected, which appears only in
+            // likelihood fields.
             ctx.projected.unwrap_or(0.0)
         }
 
@@ -781,20 +783,16 @@ pub fn eval_resolved(expr: &ResolvedExpr, ctx: &EvalCtx<'_>) -> f64 {
         }
 
         ResolvedExpr::UncheckedDim { inner } => {
-            // Identity at eval time. The dim assertion was consumed at
-            // compile time by the dim-checker.
             eval_resolved(inner, ctx)
         }
         // Left-fold (sum() seeds -0.0) → bit-identical to the OCaml
         // `((t0+t1)+…)` Add-chain (-0.0 + t0 == t0). Empty Reduce → -0.0.
         // NaN propagates naturally.
         ResolvedExpr::Reduce(terms) => terms.iter().map(|t| eval_resolved(t, ctx)).sum(),
-        // On-demand: evaluate the binding's body. Topologically ordered (a binding
-        // only references earlier ones), so this recursion terminates.
+        // Evaluate the binding's body. Bindings are topologically ordered (a
+        // binding only references earlier ones), so this recursion terminates.
         ResolvedExpr::BindingRef(slot) => {
             // Memoized within one propensity-vector evaluation (see BindingCache).
-            // The borrow is released before the miss-path recursion below — a
-            // binding body may reference earlier bindings, re-entering this arm.
             let hit = BINDING_CACHE.with(|c| {
                 let mut c = c.borrow_mut();
                 if c.active && *slot < c.stamp.len() && c.stamp[*slot] == c.gen {
@@ -807,8 +805,8 @@ pub fn eval_resolved(expr: &ResolvedExpr, ctx: &EvalCtx<'_>) -> f64 {
             match hit {
                 Some(v) => v,
                 None => {
-                    // Borrow released before recursing — a binding body may
-                    // reference earlier bindings, which re-enter this arm.
+                    // The borrow is released before recursing: a binding body
+                    // may reference earlier bindings, which re-enter this arm.
                     let v = eval_resolved(&ctx.model.resolved.bindings[*slot], ctx);
                     BINDING_CACHE.with(|c| {
                         let mut c = c.borrow_mut();
@@ -821,16 +819,14 @@ pub fn eval_resolved(expr: &ResolvedExpr, ctx: &EvalCtx<'_>) -> f64 {
                 }
             }
         }
-        // gh#272 LICM: a per-eval binding body is param/table/const-only and
-        // constant within a θ-stable span. When the caller has staged the
-        // prologue (`ctx.per_eval == Some(scratch)` — set once per span by
-        // `eval_per_eval_scratch`), read the precomputed value by index; that
-        // hoist out of the integration loop is the whole optimization. When no
-        // scratch is staged (`None` — every non-LICM eval site, and any span the
-        // caller chose not to stage), fall through to on-demand eval,
-        // byte-identical to the no-LICM path. Bodies are topologically ordered (a
-        // body references only earlier slots), so the fallback recursion
-        // terminates; correctness does not depend on staging.
+        // A per-eval binding body is param/table/const-only and constant
+        // within a θ-stable span. When the caller has staged it
+        // (`ctx.per_eval == Some(scratch)`, filled once per span by
+        // `eval_per_eval_scratch`), read the precomputed value by index. When
+        // nothing is staged, evaluate the body on demand, which gives the same
+        // value. Bodies are topologically ordered (a body references only
+        // earlier slots), so the fallback recursion terminates; correctness
+        // does not depend on staging.
         ResolvedExpr::PerEvalRef(slot) => match ctx.per_eval {
             Some(scratch) => scratch[*slot],
             None => eval_resolved(&ctx.model.resolved.per_eval_bindings[*slot], ctx),
@@ -838,21 +834,22 @@ pub fn eval_resolved(expr: &ResolvedExpr, ctx: &EvalCtx<'_>) -> f64 {
     }
 }
 
-/// gh#272 LICM: stage the per-eval prologue for one θ-stable span.
+/// Stage the per-eval bindings for one θ-stable span.
 ///
 /// Evaluate every `model.resolved.per_eval_bindings[i]` once, in topological
-/// order, into a scratch `Vec`. Each body is param/table/const-only (the
-/// keystone invariant, enforced at `CompiledModel::new`), so its value is
-/// constant for the whole span the caller is about to loop over (one trajectory
-/// / likelihood eval at a fixed θ). The caller lends the returned slice into
-/// every loop iteration via `EvalCtx::per_eval`, turning each `PerEvalRef` into a
-/// single array index instead of a re-evaluation of the body.
+/// order, into a scratch `Vec`. Each body is param/table/const-only
+/// (`CompiledModel::new` refuses any other through
+/// [`per_eval_staging_violation`]), so its value is constant for the whole span
+/// the caller is about to loop over (one trajectory or likelihood eval at a
+/// fixed θ). The caller lends the returned slice into every loop iteration via
+/// `EvalCtx::per_eval`, turning each `PerEvalRef` into a single array index
+/// instead of a re-evaluation of the body.
 ///
 /// Body `i` may reference earlier slots (`< i`); we lend the already-filled
 /// prefix `&scratch[..i]`, so those `PerEvalRef(j)` reads hit the staged value
-/// rather than recursing. The scratch is owned by the caller and passed as data
-/// — there is no shared mutable cache, so nothing can alias across particles or
-/// serve a value computed at a different θ.
+/// rather than recursing. The scratch is owned by the caller and passed as
+/// data; there is no shared mutable cache, so nothing can alias across
+/// particles or serve a value computed at a different θ.
 ///
 /// `t`/`dt` satisfy the one `EvalCtx` type but cannot be read by a per-eval body
 /// (no `Time`/`Dt`/state/forcing/`BindingRef`), so their values do not affect the
@@ -864,8 +861,8 @@ pub fn eval_per_eval_scratch(
     dt: f64,
 ) -> Vec<f64> {
     let bindings = &model.resolved.per_eval_bindings;
-    // A per-eval body reads no compartment/forcing state (keystone invariant), so
-    // these empty states are never indexed; they exist only to satisfy `EvalCtx`.
+    // A per-eval body reads no compartment or forcing state, so these empty
+    // states are never indexed; they exist only to satisfy `EvalCtx`.
     let int_s = crate::state::IntState::new(0);
     let real_s = crate::state::RealState::new(0);
     let mut scratch: Vec<f64> = Vec::with_capacity(bindings.len());
@@ -892,11 +889,11 @@ pub fn eval_per_eval_scratch(
     scratch
 }
 
-/// gh#272 LICM: stage the per-eval prologue for one θ-stable span, or `None` when
-/// the model has no per-eval bindings (LICM off, or nothing hoistable). The
-/// single seam every backend/inference θ-stable boundary routes through: `Some`
-/// is computed once and lent into the span's rate evals; `None` falls through to
-/// on-demand eval. `t`/`dt` are inert (a per-eval body reads no `Time`/`Dt`).
+/// Stage the per-eval bindings for one θ-stable span, or `None` when the model
+/// has no per-eval bindings (LICM off, or nothing hoistable). The backends and
+/// inference methods call this at each θ-stable boundary: `Some` is computed
+/// once and lent into the span's rate evals; `None` falls through to on-demand
+/// eval. `t`/`dt` are inert (a per-eval body reads no `Time`/`Dt`).
 #[inline]
 pub fn stage_per_eval(
     model: &crate::CompiledModel,
@@ -913,46 +910,44 @@ pub fn stage_per_eval(
 
 // ── Resolved derivative entries (obs/σ² gradient carriers) ───────────────────
 
-/// Resolved analogue of [`ir::deriv::DerivEntry`] — one differentiable
+/// Resolved analogue of [`ir::deriv::DerivEntry`]: one differentiable
 /// argument's per-parameter gradient entry, carried into the runtime obs/σ²
 /// gradient eval.
 ///
 /// `Grad` holds the resolved `∂arg/∂param` expression, evaluated with the value
-/// evaluator [`eval_resolved`] — exactly how `pgas_grad` already consumes a
-/// transition's `rate_grad`. `Unsupported` is *carried* (so the P5 fit-time
-/// preflight can read its `code` and refuse the fit with that reason) but is
-/// never evaluated on a gated path: the preflight rejects any estimated
-/// parameter it covers before a gradient is taken (proposal
-/// `2026-07-03-unified-obs-gradient-autodiff.md` §4.1, §4.3).
+/// evaluator [`eval_resolved`], the same way `pgas_grad` consumes a
+/// transition's `rate_grad`. `Unsupported` is carried (so the fit-time
+/// gradient preflight, `cli/src/fit/coeff_guard.rs`, can read its `code` and
+/// refuse the fit with that reason) but is not evaluated on a gated path: the
+/// preflight rejects any estimated parameter it covers before a gradient is
+/// taken.
 #[derive(Debug, Clone)]
 pub enum ResolvedDerivEntry {
     /// A real `∂arg/∂param` expression (resolved for hot-path evaluation).
     Grad(ResolvedExpr),
     /// The derivative could not be emitted; the stable `code` is the refusal
-    /// reason the P5 gate surfaces. Never evaluated in a gated fit.
+    /// reason the preflight reports. Not evaluated in a gated fit.
     Unsupported { code: UnsupportedReason },
 }
 
 /// One differentiable argument's resolved gradient map: `(model_param_idx,
-/// entry)` pairs — the obs/σ² analogue of [`CompiledModel::rate_grads_indexed`].
+/// entry)` pairs, the obs/σ² analogue of `ResolvedModel::rate_grads_indexed`.
 ///
-/// Keyed by MODEL parameter index (the eval filters to the run's estimated set
-/// via `estimated_to_model`). An **absent** model-param key is a genuine zero
-/// (mirrors `rate_grad`: the compiler omits a folded `Const 0.0`).
-///
-/// [`CompiledModel`]: crate::compiled_model::CompiledModel
+/// Keyed by model parameter index (the eval filters to the run's estimated set
+/// via `estimated_to_model`). An absent model-param key is a genuine zero
+/// (as in `rate_grad`, the compiler omits a folded `Const 0.0`).
 pub type ResolvedGradMap = Vec<(usize, ResolvedDerivEntry)>;
 
 /// Resolve an IR `HashMap<String, DerivEntry>` gradient map into a
 /// [`ResolvedGradMap`]. Mirrors the `rate_grads_indexed` construction
 /// (`compiled_model.rs`): each `Grad` expression is resolved for hot-path eval
-/// and its parameter NAME is mapped to a MODEL parameter index; an
-/// `Unsupported` entry carries its `code` forward for the P5 gate.
+/// and its parameter name is mapped to a model parameter index; an
+/// `Unsupported` entry carries its `code` forward for the preflight.
 ///
-/// A key that is not a declared model parameter is a malformed IR — reject it
-/// loudly (a dropped gradient component reads as zero to NUTS, silently
-/// optimizing a different model than the simulator's likelihood), exactly as the
-/// rate path does.
+/// A key that is not a declared model parameter is a malformed IR and is
+/// refused, as on the rate path: a dropped gradient component reads as zero to
+/// NUTS, which would then optimize a different model than the simulator's
+/// likelihood.
 pub(crate) fn resolve_grad_map(
     grad: &std::collections::HashMap<String, DerivEntry>,
     ctx: &ResolveCtx<'_>,
@@ -977,34 +972,35 @@ pub(crate) fn resolve_grad_map(
         };
         out.push((model_idx, resolved));
     }
-    // gh#682: `grad` is a `HashMap`, so the push order above is per-process
-    // random (`RandomState` is seeded per process). Order the resolved entries by
-    // parameter index so this list is a function of the model alone. Today every
-    // consumer indexes or assigns rather than accumulating — `eval_emitted_grad`
+    // `grad` is a `HashMap`, so the push order above is per-process random
+    // (`RandomState` is seeded per process). Order the resolved entries by
+    // parameter index so this list is a function of the model alone. The
+    // consumers index or assign rather than accumulate (`eval_emitted_grad`
     // finds by index, `pgas_grad::log_transition_density_grad` writes
-    // `d_rate[est_idx]` — so the numbers do not move; the ordering is what keeps
-    // a future consumer that sums over the list (the shape that broke the
-    // compartment-keyed sibling below) reproducible by construction.
+    // `d_rate[est_idx]`), so their numbers do not depend on the order; the
+    // sort keeps a consumer that sums over the list, as the compartment-keyed
+    // sibling below does, reproducible, since floating-point addition is not
+    // associative.
     out.sort_by_key(|(model_idx, _)| *model_idx);
     Ok(out)
 }
 
-/// A resolved compartment-keyed gradient map — `(compartment_idx,
-/// ResolvedDerivEntry)` pairs. The resolved form of `rate_state_grad`
-/// (∂rate/∂compartment, gh#275). A **newtype**, not an alias for
-/// [`ResolvedGradMap`], because its `usize`s are COMPARTMENT indices, not
-/// parameter indices — the two are structurally identical, so a swap into the
-/// parameter path would silently mis-index the ODE sensitivity assembly. Keeping
-/// them distinct types makes that a compile error.
+/// A resolved compartment-keyed gradient map: `(compartment_idx,
+/// ResolvedDerivEntry)` pairs, the resolved form of `rate_state_grad`
+/// (∂rate/∂compartment). A newtype, not an alias for [`ResolvedGradMap`],
+/// because its `usize`s are compartment indices, not parameter indices: the
+/// two are structurally identical, so a swap into the parameter path would
+/// silently mis-index the ODE sensitivity assembly. Distinct types make that a
+/// compile error.
 pub struct ResolvedCompGradMap(pub Vec<(usize, ResolvedDerivEntry)>);
 
 /// Resolve a [`CompGradMap`] (compartment → DerivEntry) into a
 /// [`ResolvedCompGradMap`]. Mirrors [`resolve_grad_map`], but resolves each key as
-/// a COMPARTMENT name via `ctx.comp_index` — the resolver the `CompGradMap`
+/// a compartment name via `ctx.comp_index`, the resolver the `CompGradMap`
 /// newtype forces (`ir::deriv`). A key that is not a declared compartment is a
-/// malformed IR: reject it loudly, exactly as the parameter path does (a dropped
-/// ∂rate/∂compartment component reads as zero to the ODE sensitivity, silently
-/// integrating a different `J_x` than the model's dynamics).
+/// malformed IR and is refused, as on the parameter path: a dropped
+/// ∂rate/∂compartment component reads as zero to the ODE sensitivity, which
+/// would then integrate a different `J_x` than the model's dynamics.
 pub(crate) fn resolve_comp_grad_map(
     grad: &CompGradMap,
     ctx: &ResolveCtx<'_>,
@@ -1028,32 +1024,32 @@ pub(crate) fn resolve_comp_grad_map(
         };
         out.push((comp_idx, resolved));
     }
-    // gh#682: this list's order IS the summation order of
+    // This list's order is the summation order of
     // `total += drate/dx_j * S[j, p]` in `ode::sensitivity_derivs`, and floating-
     // point addition is not associative. `CompGradMap` iteration is `HashMap`
     // iteration, whose order Rust seeds per process, so without this sort the
-    // forward-sensitivity gradient — and every consumer of `det_grad`, i.e. the
-    // gradient MLE `nl-lbfgs` on the `ode` backend — differed in its last bits from
-    // run to run, and a rerun of a published posterior did not reproduce it.
+    // forward-sensitivity gradient, and every consumer of `det_grad` (the
+    // gradient MLE `nl-lbfgs` on the `ode` backend), would differ in its last
+    // bits from run to run, and a rerun of a published result would not
+    // reproduce it.
     out.sort_by_key(|(comp_idx, _)| *comp_idx);
     Ok(ResolvedCompGradMap(out))
 }
 
-/// The single shared seam that turns a compiler-emitted gradient map into a
-/// value: evaluate `∂arg/∂θ` for MODEL parameter index `model_idx`.
+/// Evaluate a compiler-emitted gradient map's `∂arg/∂θ` for model parameter
+/// index `model_idx`.
 ///
-/// - `Grad(e)`  → `eval_resolved(e, ctx)` (the value evaluator — how `rate_grad`
-///   is consumed);
+/// - `Grad(e)`  → `eval_resolved(e, ctx)` (the value evaluator, as for
+///   `rate_grad`);
 /// - absent key → genuine `0.0` (the parameter does not enter this argument);
-/// - `Unsupported` → **unreachable on a gated path**: the P5 fit-time preflight
-///   refused any estimated parameter it covers before a gradient was taken. Trip
-///   a `debug_assert!` (so a regression surfaces in tests) and fall back to
-///   `0.0` in release. P5 makes this unreachable-by-construction.
+/// - `Unsupported` → unreachable on a gated path: the fit-time gradient
+///   preflight refused any estimated parameter it covers before a gradient was
+///   taken. Trips a `debug_assert!` (so a regression surfaces in tests) and
+///   falls back to `0.0` in release.
 ///
 /// The observation likelihood arguments, the σ² overdispersion term, and the
-/// ODE `det_grad` all route through THIS function, so the emitted
-/// gradient is turned into a number in exactly one place — the obs/σ²/ODE cells
-/// cannot fork (proposal §4.3, §10).
+/// ODE `det_grad` all route through this function, so the obs, σ² and ODE
+/// gradients turn an emitted entry into a number the same way.
 #[inline]
 pub(crate) fn eval_emitted_grad(
     grad: &[(usize, ResolvedDerivEntry)],
@@ -1067,12 +1063,12 @@ pub(crate) fn eval_emitted_grad(
 }
 
 /// Evaluate a single resolved gradient entry to a number. A real `Grad` is the
-/// value evaluator; an `Unsupported` is **unreachable on a gated path** (the
+/// value evaluator; an `Unsupported` is unreachable on a gated path (the
 /// fit-time preflight refused any estimated parameter it covers before a gradient
 /// was taken), so it trips a `debug_assert!` in tests and falls back to `0.0` in
 /// release. The rate path iterates its (already est-indexed) entries and calls
 /// this directly; the obs/σ² path reaches it via [`eval_emitted_grad`]'s
-/// find-by-index — so the `Grad`/`Unsupported` policy lives in exactly one place.
+/// find-by-index, so the `Grad`/`Unsupported` policy is written only here.
 #[inline]
 pub(crate) fn eval_deriv_entry(entry: &ResolvedDerivEntry, ctx: &EvalCtx<'_>) -> f64 {
     match entry {
@@ -1090,25 +1086,22 @@ pub(crate) fn eval_deriv_entry(entry: &ResolvedDerivEntry, ctx: &EvalCtx<'_>) ->
 
 // ── Resolved observation likelihood ──────────────────────────────────────────
 
+/// A resolved `∂arg/∂projected`: `None` = genuine zero (the argument does not
+/// read the projection output), `Some(entry)` = the derivative or a
+/// nonsmooth-of-projection refusal. Resolved once at construction; consumed by
+/// `dlogp_dprojected`, the chain-rule factor through the projection.
+pub type ResolvedProjGrad = Option<ResolvedDerivEntry>;
+
 /// Pre-resolved observation likelihood. All `Expr` fields replaced by
 /// `ResolvedExpr`, and each differentiable argument carries its resolved
 /// gradient map ([`ResolvedGradMap`], the obs analogue of
-/// [`CompiledModel::rate_grads_indexed`]). Constructed at closure-build time,
+/// `ResolvedModel::rate_grads_indexed`). Constructed at closure-build time,
 /// captured by obs closures; evaluates with params at call time.
 ///
-/// The `*_grad` carriers are populated by [`resolve_likelihood`] from the IR
-/// `*_grad` maps (compiler-emitted, proposal
-/// `2026-07-03-unified-obs-gradient-autodiff.md`) and consumed by
+/// The `*_grad` carriers are populated by [`resolve_likelihood`] from the
+/// compiler-emitted IR `*_grad` maps and consumed by
 /// `eval_likelihood_resolved_grad` via [`eval_emitted_grad`]. `n`
-/// (Binomial/BetaBinomial) carries no gradient — it must be θ-independent.
-///
-/// [`CompiledModel`]: crate::compiled_model::CompiledModel
-/// A resolved `∂arg/∂projected` (gh#275 obs factor 2): `None` = genuine zero (the
-/// argument does not read the projection output), `Some(entry)` = the derivative
-/// or a nonsmooth-of-projection refusal. Resolved once at construction; consumed
-/// by `dlogp_dprojected` (the obs FACTOR-2 chain).
-pub type ResolvedProjGrad = Option<ResolvedDerivEntry>;
-
+/// (Binomial/BetaBinomial) carries no gradient: it must be θ-independent.
 #[derive(Debug, Clone)]
 pub enum ResolvedLikelihood {
     Poisson { rate: ResolvedExpr, rate_grad: ResolvedGradMap, rate_proj: ResolvedProjGrad },
