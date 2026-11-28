@@ -35,8 +35,8 @@ final report and into the PR body. A step without pasted output did not happen.
    with the command and output that show the correct behaviour.
 
    Before editing anything, capture the clippy baseline for the files you expect
-   to touch, into this worktree's own ignored `rust/target/agent-scratch/`
-   (not `$TMPDIR`, which parallel agents share and overwrite):
+   to touch, into this worktree's own ignored `rust/target/agent-scratch/` (not
+   `$TMPDIR`, which parallel agents share and overwrite):
    `cd rust && mkdir -p target/agent-scratch && cargo clippy --all-targets -p <crate> --message-format=short 2>&1 | grep -E '<file1>|<file2>' > target/agent-scratch/clippy-before.txt`.
 
 3. **Red test first.** Write the test that asserts the correct behaviour, run
@@ -84,10 +84,10 @@ final report and into the PR body. A step without pasted output did not happen.
 ## Never
 
 - Merge a PR, close an issue, or approve anything.
-- Edit
+- Edit a high-risk file (`CLAUDE.md`, "Stakes":
   `rust/crates/sim/src/inference/{pgas,pgas_grad,obs_loglik,obs_model,if2,particle_filter}.rs`
-  or `rust/crates/sim/src/chain_binomial.rs`. If the fix needs one of them, stop
-  and report **needs solo session** with the reason.
+  and `rust/crates/sim/src/chain_binomial.rs`). If the fix needs one of them,
+  stop and report **needs solo session** with the reason.
 - Touch `ir/VERSION`, `ocaml/lib/ir/`, `rust/crates/ir/src/`, or move a golden.
   Any of those is a maintainer call; stop and report.
 - `git add -A`, `git add .`, `git commit -a`, `--no-verify`, any force-push.

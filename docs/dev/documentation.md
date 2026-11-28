@@ -361,11 +361,15 @@ that points at nothing.
 
 ## Formatting
 
-Format any `.md` file you touch with `dprint fmt` (`mdfmt`) as the last step,
-with one exception: never format `docs/camdl-language-spec.md`. Its doc-test
-preambles do not survive dprint's reflow, and passing doc tests turn into
-failures. Edit it by hand. `docs/camdl-data-spec.md` is safe to format, because
-its example markers are in the fence's info string, which dprint leaves alone.
+Format any `.md` file you touch with `dprint fmt <files>` as the last step,
+naming the files: a bare `dprint fmt` reformats every Markdown file in the tree,
+and with `--config-discovery=global` it uses the caller's own configuration,
+which can include JSON and so the golden IR files. The repository's
+`dprint.json` is Markdown only and excludes the language spec. There is one
+exception: never format `docs/camdl-language-spec.md`. Its doc-test preambles do
+not survive dprint's reflow, and passing doc tests turn into failures. Edit it
+by hand. `docs/camdl-data-spec.md` is safe to format, because its example
+markers are in the fence's info string, which dprint leaves alone.
 
 ## Recipes
 

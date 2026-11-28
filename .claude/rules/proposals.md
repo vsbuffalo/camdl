@@ -11,9 +11,8 @@ relevant path-scoped rule (`dsl-surface`, `ir-schema`, `sim-and-inference`,
 `run-identity`, `calendar-time`) lists them and loads when you open a matching
 file — open one first if you haven't.
 
-Working from a mental model rather than from the spec has produced proposals
-that reinvent existing surface badly. Once is bad luck; twice is a pattern; the
-pattern is fixed by reading first, not by trying harder to remember.
+A proposal written from memory of the spec reinvents surface that already
+exists.
 
 ## Self-containment
 
@@ -40,13 +39,12 @@ Drafting with open questions is fine. _Shipping_ with them is not.
 
 ## Implementation
 
-Implementation commits cite the proposal via a `Proposal:` footer and follow it
-exactly unless a deviation is documented inline. Don't improvise design
-mid-implementation.
+Implementation commits cite the proposal via a `Proposal:` footer. Following it
+exactly unless a deviation is documented inline is a rule of `CLAUDE.md`,
+"Stakes".
 
 ## Archived proposals are not pending work
 
 `docs/dev/proposals/archive/` holds decided or superseded proposals. Read them
 for rationale; do not cite them as in-flight design. Check the path before
-describing a proposal's status — CLAUDE.md carried two proposals as "in-flight"
-for months after they were archived.
+describing a proposal's status.

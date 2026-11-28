@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
 # Claude Code PreToolUse hook (matcher: Edit|Write|MultiEdit). When CAMDL_BATCH=1
-# is set, blocks edits to the seven high-risk inference files that batch work
-# may not touch (CLAUDE.md "High-risk surfaces" plus chain_binomial.rs, per the
-# burn-down skill). The target is taken relative to the input JSON's `cwd`,
+# is set, blocks edits to the seven high-risk files that batch work may not
+# touch (CLAUDE.md, "High-risk surfaces"; keep the two lists the same). The target is taken relative to the input JSON's `cwd`,
 # which follows a worktree; ${CLAUDE_PROJECT_DIR} does not. Exit 2 with a
 # message on stderr blocks the call. Policy: docs/dev/agentic-burn-down.md.
 set -euo pipefail

@@ -37,10 +37,9 @@ direction, hides a real bug behind a doc edit).
 
 ## Don't document the broken interim
 
-When a bug fix is straightforward and the fixed state is the right state, apply
-the fix and update the user-facing doc to describe the _fixed_ reality. Long
-descriptions of the broken interim state belong here, in the incident report —
-not in the spec, cheatsheet, or user-features.
+User-facing docs describe the fixed behaviour; the description of the broken
+interim state belongs here, in the incident report
+(`docs/dev/agent-verification-conventions.md`, "Ship the fix").
 
 ## Related
 

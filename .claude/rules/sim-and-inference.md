@@ -2,7 +2,7 @@
 paths:
   - "rust/crates/sim/**"
   - "rust/crates/cli/src/fit/**"
-description: Simulation backends, capabilities, and inference — required reading, the dense backend × method matrix, capability dispatch, RNG coupling
+description: Simulation backends, capabilities, and inference — required reading, the dense backend × method matrix, capability dispatch, RNG coupling, the existing diagnostics
 ---
 
 # Inference
@@ -12,6 +12,11 @@ description: Simulation backends, capabilities, and inference — required readi
 The proposal that introduced the feature (under `docs/dev/proposals/`), the
 relevant module in `rust/crates/sim/src/inference/`, and any related incident
 reports in `docs/dev/incidents/`.
+
+The high-risk files are listed in `CLAUDE.md`, "Stakes": read the full function
+before editing any part of one. A new algorithm, sampler option, tempering or
+variance-reduction scheme merges only with the note that measures it
+(`CLAUDE.md`, "Commits and tracking").
 
 ## The inference stack
 
@@ -41,9 +46,9 @@ is no third option. A combination that is silently untested, silently skipped,
 or excluded from a cross-cutting test behind a "covered elsewhere" hand-wave is
 a latent silent-wrong-answer bug.
 
-This is how gh#187 hid: the PGAS path silently dropped scheduled interventions,
-behind a cross-backend lifecycle test that excluded PGAS and a comment claiming
-another test covered it — it did not.
+The failure this prevents: a PGAS path that drops scheduled interventions,
+behind a cross-backend test that excludes PGAS and a comment saying another test
+covers it.
 
 - **Consolidate to the shared substrate before the matrix can drift.** Push the
   bug-prone, genuinely-shared mechanism into one path every cell routes through
@@ -75,9 +80,11 @@ DSL primitive: `overdispersed(...)`, `balance {}`, a real compartment, `dt` in a
 rate); each backend declares what it provides; mismatch → hard error at
 dispatch.
 
-- `OVERDISPERSION`: `overdispersed(rate, σ²)` transitions require chain-binomial
-  (NegBinomial draws). Gillespie and ODE reject these models with a hard error.
-- `REAL_COMPARTMENTS`: real-valued compartments with ODE equations.
+The flags and what each one means are the doc comments on `Capabilities` in
+`lib.rs`; that is the list. For example, `OVERDISPERSION`:
+`overdispersed(rate,
+σ²)` transitions require chain-binomial (NegBinomial
+draws), and Gillespie and ODE reject these models with a hard error.
 
 Subtlety: the "what a backend provides" side **forks by execution mode** —
 `Simulate::capabilities()` (simulate path) vs a separate hardcoded table in
@@ -114,3 +121,22 @@ fused with the step's draw, where an intervention's are applied to the state
 after the step (`EffectBatch`, `rust/crates/sim/src/schedule.rs`). `balance {}`
 is the population-conservation constraint, applied last in each substep after
 transitions and events.
+
+## Diagnostics that already exist — check before inventing new logging
+
+- `CAMDL_TRACE_STEPS=1` — one TSV row per substep to **stderr** from the
+  chain-binomial backend (`t`, compartments, `flow_<name>`, `total_pop`,
+  `rate_<name>`), and one line per intervention or event action that fires.
+  Redirect stderr to a file; stdout carries the normal output.
+  `CAMDL_EVAL_UNRESOLVED` routes propensities through the slow string-keyed
+  evaluator. It and `CAMDL_NO_BINDING_CACHE` are fields of `sim::EvalSettings`,
+  set on each compiled model by `cli::env::eval_settings`. `sim::trace`
+  (`rust/crates/sim/src/trace.rs`) keeps `CAMDL_TRACE_STEPS` and the one-time
+  eval-unresolved notice, and is the one module of `sim` allowed to write to
+  stderr (`rust/crates/sim/tests/sim_prints_nothing.rs`).
+- `RUST_LOG=sim=debug` — the `log::debug!` inference diagnostics in `pgas.rs`
+  and `if2.rs` (-inf logliks, density mismatches, refused proposals). The log
+  target is the crate name, `sim`; `camdl_sim` matches nothing.
+- Anything else `sim` has to say goes through a value: a `PgasEvent` (PGAS chain
+  events), a `RunNote` (`sim::run_notes`, said once as a warning), an
+  `eval_stats` counter, or a finding.

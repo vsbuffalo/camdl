@@ -20,22 +20,12 @@ what reaches Rust is a flat list of compartments, transitions (each carrying
 stoichiometry and a rate expression), observation models, parameters, and
 initial conditions.
 
-The expression language (`expr`) is a pure, total, first-order AST over
-`Const | Param | ConstRef | Pop | PopSum | Time | Dt | BinOp | UnOp | Cond | TimeFunc | TableLookup | Projected | UncheckedDim | UnitLiteral | Reduce | BindingRef | PerEvalRef | ObsColumnRef | ObsAnchor | ForcingBasis`
-(`rust/crates/ir/src/expr.rs` is the authoritative list). No recursion, no
-lexical binding — propensities evaluate in bounded time.
-
-- `Cond` guards against division-by-zero in Gillespie.
-- `TableLookup` keeps stratified models compact (contact matrices, age-specific
-  rates).
-- `Dt` exposes the runtime integrator step (gh#54).
-- `Projected` is the observation-projection value (in likelihoods).
-- `UnitLiteral` is a unit literal (`0.2 'per_day`): a constant already scaled to
-  the model's `time_unit`, carrying its checked dimension and unit name.
-- `UncheckedDim` is the user's dimensional escape, `unchecked_dim(...)`.
-- `Reduce` is an n-ary sum (left-fold, matching the OCaml Add-chain order).
-- `BindingRef` references a hoisted model-level binding (a shared subexpression
-  resolved by slot).
+The expression language (`expr`) is a pure, total, first-order AST; the `Expr`
+enum in `rust/crates/ir/src/expr.rs` is the list of its nodes, each documented
+there. No recursion, no lexical binding — propensities evaluate in bounded time.
+`Cond` guards against division-by-zero in Gillespie; `TableLookup` keeps
+stratified models compact (contact matrices, age-specific rates); `Reduce` is an
+n-ary sum, a left fold matching the OCaml Add-chain order.
 
 The same properties that make dimension-checking tractable make source-to-source
 autodiff a compact pattern match in `ocaml/lib/ir/autodiff.ml`.

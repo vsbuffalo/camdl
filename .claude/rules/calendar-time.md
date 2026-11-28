@@ -26,8 +26,8 @@ work):
 
 ## Cross-language constants
 
-`caltime.rs::rata_die` is the pattern: single source of truth, mirror only with
-an equivalence test. Never two independent copies of a constant.
+`caltime.rs::rata_die` is the pattern; the rule is in
+`.claude/rules/ir-schema.md`, "Cross-language constants".
 
 ## A calendar step is resolved by type once, and named when composed
 

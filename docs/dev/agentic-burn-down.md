@@ -54,9 +54,9 @@ subagents.
 - `bash-guard.sh` blocks `--no-verify`, `core.hooksPath`, `git add -A/--all/.`,
   `git commit -a/--all`, and every force-push form.
 - `high-risk-edit-guard.sh`, active when `CAMDL_BATCH=1`, blocks Edit/Write on
-  the six CLAUDE.md high-risk files plus `sim/src/chain_binomial.rs`. Start a
-  batch session with `CAMDL_BATCH=1 claude`. It does not see Bash writes
-  (`sed -i`, redirection), so the fixer's own "never" list still applies.
+  the high-risk files listed in `CLAUDE.md`. Start a batch session with
+  `CAMDL_BATCH=1 claude`. It does not see Bash writes (`sed -i`, redirection),
+  so the fixer's own "never" list still applies.
 
 ## `/batch`
 

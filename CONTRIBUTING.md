@@ -58,9 +58,9 @@ before a change lands. CI mirrors every phase, so what the fast tier skips is
 still caught before merge — see `docs/engineering/testing.md`, "How `make test`
 runs".
 
-If you change the IR schema, follow the atomic-update procedure in `CLAUDE.md`
-("Changing the IR schema") — schema + both language implementations + golden
-files in one commit.
+If you change the IR schema, follow the atomic-update procedure in
+`.claude/rules/ir-schema.md` ("Changing the IR schema") — schema + both language
+implementations + golden files in one commit.
 
 ## Commit & PR style
 
@@ -84,9 +84,9 @@ promises is in [`VERSIONING.md`](VERSIONING.md); how a release is cut is in
 
 Changes touching inference math are high-risk regardless of how mechanical they
 look: `pgas.rs`, `pgas_grad.rs`, `obs_loglik.rs`, `obs_model.rs`, `if2.rs`,
-`particle_filter.rs`. Read the full function before editing any part of it, and
-include a validation argument (a test, a reference comparison, a derivation) in
-the PR.
+`particle_filter.rs`, `chain_binomial.rs`. Read the full function before editing
+any part of it, and include a validation argument (a test, a reference
+comparison, a derivation) in the PR.
 
 ## Before you open a PR
 

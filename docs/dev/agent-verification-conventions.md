@@ -1,12 +1,9 @@
 # Agent verification conventions
 
 Conventions for how an agent working in this repository establishes and reports
-what is true. These lived in `CLAUDE.md` and were moved out of always-loaded
-context: they are remediation for specific model failure modes, they fire on a
-minority of tasks, and they are the category most likely to go obsolete.
-
-The one clause that stayed in `CLAUDE.md` is the one that has no substitute:
-**never lower the bar to make something pass.**
+what is true. They apply to a minority of tasks, so they are read on demand and
+are not part of the always-loaded `CLAUDE.md`. The one rule of this kind stated
+there is **never lower the bar to make something pass.**
 
 Read this when writing an incident report, a review, a proposal, or any
 normative claim about how the system behaves today.

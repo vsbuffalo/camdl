@@ -15,14 +15,8 @@ skill is the mechanics.
 
 `make update-golden` recompiles every DSL fixture into its committed
 `*.ir.json`. It fans out to `update-ocaml-golden` (→ `ocaml/golden/*.ir.json`)
-plus the per-fixture sets under `tests/fixtures/*/ir/`:
-
-```
-update-golden: update-ocaml-golden update-corner-golden update-regression-golden \
-               update-reactive-golden update-quantities-golden \
-               update-contrasts-golden update-gradient-golden \
-               update-bspline-inference-golden
-```
+plus one `update-*-golden` target per fixture set under `tests/fixtures/*/ir/`.
+The `update-golden:` rule in the `Makefile` is the list of sets.
 
 ```bash
 make update-golden    # recompile every DSL fixture → its committed *.ir.json
@@ -30,11 +24,10 @@ make update-golden    # recompile every DSL fixture → its committed *.ir.json
 
 ## The frozen set that is NOT regenerated
 
-`CLAUDE.md` states the rule (`ir/golden/` is separate and frozen). What it does
-not say is what reads it: `rust/tests/golden_deser.rs`,
-`rust/crates/sim/tests/golden_simulate.rs`, and ~two dozen other integration
-tests — the cross-language serde + forward-sim smoke surface. That is why
-regenerating it is a deliberate act, not a refresh.
+`ir/golden/` is separate and frozen (`CLAUDE.md`). What reads it:
+`rust/tests/golden_deser.rs`, `rust/crates/sim/tests/golden_simulate.rs`, and
+~two dozen other integration tests — the cross-language serde + forward-sim
+smoke surface. That is why regenerating it is a deliberate act, not a refresh.
 
 ## There is no `make update-expected`
 
