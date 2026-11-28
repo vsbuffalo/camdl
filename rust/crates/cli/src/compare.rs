@@ -44,8 +44,13 @@ const SE_NORMAL_APPROX_MIN_T: usize = 100;
 
 /// The caveat on `se(Δ)` at a short scoring window, or `None`.
 ///
-/// `se(Δ) = √(T · Var_t(Δ_t))` is a normal approximation to the sampling
-/// distribution of the summed difference. Sivula, Magnusson & Vehtari
+/// `se(Δ)` is the standard error `score::trace::paired_delta` computes for
+/// the summed difference: a Newey–West standard error, which allows for
+/// autocorrelated per-step differences, divided by the
+/// Harvey–Leybourne–Newbold small-sample factor. With no autocorrelation it
+/// reduces to `√(T · Var_t(Δ_t))`. Reading `Δ ± se` as an interval is a normal
+/// approximation to the sampling distribution of the summed difference.
+/// Sivula, Magnusson & Vehtari
 /// (arXiv:2008.10296) show it is unreliable in two regimes that co-occur in
 /// practice: small T, and models making similar predictions — precisely the
 /// case where a reader most wants the SE to settle the question. Descriptive,
