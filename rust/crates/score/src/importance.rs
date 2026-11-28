@@ -20,6 +20,7 @@ use crate::convergence::ChainIndex;
 use crate::psis::{
     khat_threshold, normalised_weights, psis, relative_eff, DrawChains, WeightsError,
 };
+use crate::weighted::{WeightError, Weights};
 
 /// The importance weights of a set of posterior draws: per draw, the log
 /// importance ratio it was given and its Pareto-smoothed weight, normalised
@@ -178,6 +179,24 @@ impl ImportanceWeights {
     /// The diagnostics of the smoothing.
     pub fn diagnostics(&self) -> &WeightDiagnostics {
         &self.diagnostics
+    }
+}
+
+/// The draw weights of a weighted prediction, from the smoothed weights:
+/// [`Weights::new`] on [`ImportanceWeights::weights`], which checks them and
+/// keeps every value as it is.
+///
+/// The smoothed weights are exponentials divided by their sum, which leaves
+/// their sum within (3S/2)·ε of one, inside the tolerance [`Weights::new`]
+/// applies ([`WEIGHT_SUM_TOLERANCE_PER_SAMPLE`](crate::weighted::WEIGHT_SUM_TOLERANCE_PER_SAMPLE)
+/// derives both), so weights built by
+/// [`ImportanceWeights::from_log_ratios`] are accepted. The conversion still
+/// returns the check's error rather than assume it.
+impl TryFrom<&ImportanceWeights> for Weights {
+    type Error = WeightError;
+
+    fn try_from(iw: &ImportanceWeights) -> Result<Self, WeightError> {
+        Weights::new(iw.weights.clone())
     }
 }
 
@@ -351,6 +370,32 @@ mod tests {
                 }
                 other => panic!("{bad}: refused as {other:?}"),
             }
+        }
+    }
+
+    /// The smoothed weights become the draw weights of a weighted prediction
+    /// unchanged: the conversion checks them and keeps every value bit for
+    /// bit, so nothing re-normalises them on the way.
+    #[test]
+    fn smoothed_weights_convert_to_sample_weights_unchanged() {
+        let heavy: Vec<f64> = (0..1000).map(|i| -1.5 * (1.0 - (i as f64 + 0.5) / 1000.0).ln()).collect();
+        let mut dominant = spread(200);
+        dominant[3] = 600.0;
+        let cases = [
+            spread(1),
+            spread(9),
+            spread(200),
+            spread(5000).iter().map(|x| 40.0 * x - 800.0).collect(),
+            heavy,
+            dominant,
+            vec![812.25; 200],
+        ];
+        for lr in cases {
+            let n = lr.len();
+            let iw = ImportanceWeights::from_log_ratios(lr, &one_chain(n)).unwrap();
+            let w = Weights::try_from(&iw).unwrap_or_else(|e| panic!("n = {n}: refused: {e}"));
+            let bits = |x: &[f64]| x.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+            assert_eq!(bits(w.as_slice()), bits(iw.weights()), "n = {n}: the weights changed");
         }
     }
 
