@@ -34,6 +34,7 @@ use crate::fit::predict::RowRole;
 use crate::fit::scoring::{CellKind, DataRowMode, JointKind, OutcomeBinding, RowScore, ScoreMode, ScoreRules, Scored};
 use crate::result_files::fit::ScoreFile;
 use crate::result_files::ResultFile;
+use crate::stream_file_arg::{bound_source, StreamFileArg};
 use crate::quantile::{fmt_time, fmt_value};
 
 /// The central interval levels a score reports the coverage of.
@@ -156,7 +157,7 @@ pub(crate) fn score_prediction(
             skip_unbound,
             merged_dir.path(),
         )? {
-            let path = spec.split_once('=').map(|(_, p)| p.to_string()).unwrap_or_default();
+            let path = StreamFileArg::split(&spec).map(|a| a.path.to_string()).unwrap_or_default();
             recorded.insert(path, shown.get(&given).cloned().unwrap_or(given));
             completed.push(spec);
         }
@@ -164,7 +165,7 @@ pub(crate) fn score_prediction(
     let given: &[String] = &completed;
     let mut files = BTreeMap::new();
     for spec in given {
-        let (name, path) = spec.split_once('=').ok_or_else(|| format!("--data {spec:?}: expected STREAM=FILE"))?;
+        let StreamFileArg { name, path } = StreamFileArg::parse("--data", spec)?;
         if files.insert(name.to_string(), path.to_string()).is_some() {
             return Err(format!("--data names stream `{name}` twice"));
         }
@@ -332,19 +333,13 @@ fn complete_held_out(
         t_start: model.simulation.t_start,
         format: crate::caltime_load::TimeFormat::Auto,
     };
-    let source_of = |name: &str| -> Option<String> {
-        if conditioned.contains_key(name) {
-            return Some(name.to_string());
-        }
-        model.observations.iter().find(|o| o.name == name).map(|o| o.source.clone()).filter(|s| conditioned.contains_key(s))
-    };
+    let source_of = |name: &str| bound_source(&model, conditioned, name).cloned();
     let whole_sources: Vec<String> =
-        whole.iter().filter_map(|spec| spec.split_once('=').and_then(|(n, _)| source_of(n))).collect();
+        whole.iter().filter_map(|spec| StreamFileArg::split(spec).and_then(|a| source_of(a.name))).collect();
     let mut out = Vec::new();
     let mut seen: Vec<String> = Vec::new();
     for spec in held_out {
-        let (name, path) =
-            spec.split_once('=').ok_or_else(|| format!("--data-held-out {spec:?}: expected STREAM=FILE"))?;
+        let StreamFileArg { name, path } = StreamFileArg::parse("--data-held-out", spec)?;
         let Some(source) = source_of(name) else {
             if skip_unbound {
                 continue;
@@ -431,9 +426,8 @@ fn bound_specs(
     Ok(given
         .iter()
         .filter(|spec| {
-            let name = spec.split_once('=').map_or(spec.as_str(), |(n, _)| n);
-            conditioned.contains_key(name)
-                || model.observations.iter().any(|o| o.name == name && conditioned.contains_key(&o.source))
+            let name = StreamFileArg::split(spec).map_or(spec.as_str(), |a| a.name);
+            bound_source(&model, conditioned, name).is_some()
         })
         .cloned()
         .collect())
@@ -473,11 +467,9 @@ fn bind_outcomes(
     let mut binding = OutcomeBinding::default();
     let mut tables = BTreeMap::new();
     for spec in data {
-        let (name, path) = spec.split_once('=').ok_or_else(|| format!("--data {spec:?}: expected STREAM=FILE"))?;
-        // A source, or one of the observation blocks that read it.
-        let leaf_source = model.observations.iter().find(|o| o.name == name).map(|o| o.source.as_str());
-        let source = match conditioned.get_key_value(name).or_else(|| leaf_source.and_then(|s| conditioned.get_key_value(s))) {
-            Some((s, _)) => s.clone(),
+        let StreamFileArg { name, path } = StreamFileArg::parse("--data", spec)?;
+        let source = match bound_source(&model, conditioned, name) {
+            Some(s) => s.clone(),
             None => {
                 return Err(format!(
                     "--data {name}=…: the prediction binds no stream source `{name}`; it binds {}",
