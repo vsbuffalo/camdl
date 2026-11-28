@@ -589,6 +589,25 @@ fn a_target_beginning_before_the_origin_leaves_the_observed_likelihood_unchanged
     assert_ne!(observed(&without), observed(&with), "the stop at 21.5 left the observed increments unchanged");
 }
 
+/// Every stream the fit bound conditions the forecast, whether or not it has
+/// targets: a forecast handed only some of the fit's streams is refused as
+/// an internal error naming the missing one, before any filter runs.
+#[test]
+fn a_forecast_handed_fewer_streams_than_the_fit_bound_is_refused() {
+    let s = fixture_setup(24, "missing_stream");
+    let plan = s.plan(7.0, &["daily_cases"]);
+    let daily: Vec<ObsStream> = s.streams.iter().filter(|x| x.name == "daily_cases").cloned().collect();
+    let err = fixed_origin_forecast(plan.clone(), &daily, &HeldOutValues::none(&plan), s.extended(&plan),
+        &[s.params()], DriverConfig {
+            n_particles: 50, dt: 1.0, base_seed: 1, record_expected: false, trace_pre_origin: false,
+            binomial: sim::rng::BinomialAlgorithm::Btpe,
+        }).unwrap_err();
+    assert_eq!(err.draw, None, "{err}");
+    assert!(err.cause.contains("internal error") && err.cause.contains("'weekly_cases'"), "{err}");
+    // Handed every stream, the same plan runs.
+    assert!(s.run(plan, 1, 50, 1).is_ok());
+}
+
 /// gh#747: the driver's filters draw with the sampler `DriverConfig` names,
 /// and the forecast records it. BTRS and BTPE draw the same Binomial(n, p)
 /// but not the same values from one stream, so the same seed gives different

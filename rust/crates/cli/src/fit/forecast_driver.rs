@@ -580,8 +580,8 @@ pub(crate) fn declared_read(
 }
 
 /// The conditioning rows: the rows of each stream handed to the filter, which
-/// must be the training prefix the training partition records, and end at or
-/// before the origin.
+/// must be the training prefix the training partition records, for every
+/// stream it records, and end at or before the origin.
 fn conditioning(plan: &ForecastPlan, training: &[ObsStream]) -> Result<StateConditioning, ForecastFailure> {
     let mut rows = Vec::with_capacity(training.len());
     let mut through = f64::NEG_INFINITY;
@@ -601,6 +601,13 @@ fn conditioning(plan: &ForecastPlan, training: &[ObsStream]) -> Result<StateCond
             }
         }
         rows.push(RowPrefix { stream: s.name.clone(), rows: s.rows.len(), digest });
+    }
+    // Every stream the fit bound conditions the state, whether or not the
+    // plan gave it targets: one left out would leave its rows unassimilated.
+    if let Some(p) = plan.parameters().streams().iter().find(|p| !training.iter().any(|s| s.name == p.stream)) {
+        return Err(setup(format!(
+            "internal error: stream '{}', which the fit bound, was not handed to the filter; \
+             every bound stream conditions the forecast", p.stream)));
     }
     if through > plan.origin() + TIME_TIE_EPS {
         return Err(setup(format!(
