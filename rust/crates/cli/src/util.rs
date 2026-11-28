@@ -1813,8 +1813,8 @@ mod simulation_error_message_tests {
     fn validation_prints_as_written_and_runtime_errors_keep_their_fields() {
         let refusal = sim::SimError::Validation("transition 'pair' refused\n  help: x".into());
         assert_eq!(simulation_error_message(refusal), "transition 'pair' refused\n  help: x");
-        let runtime = sim::SimError::AbsorbingState(2.0);
-        assert_eq!(simulation_error_message(runtime), "simulation error: AbsorbingState(2.0)");
+        let runtime = sim::SimError::UnknownCompartment("X".into());
+        assert_eq!(simulation_error_message(runtime), "simulation error: UnknownCompartment(\"X\")");
     }
 }
 

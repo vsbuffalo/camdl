@@ -36,9 +36,6 @@ pub enum SimError {
     #[error("model validation error: {0}")]
     Validation(String),
 
-    #[error("absorbing state: total propensity is zero at t={0}")]
-    AbsorbingState(f64),
-
     /// A rate expression has no defined value at this state: a division or
     /// modulus by zero, a `log` or `sqrt` outside its domain, or a NaN result
     /// ([`CollapseKind`]). Evaluating it as zero would turn a patch whose
@@ -606,7 +603,6 @@ impl SimError {
             SimError::TableLookup(_)
             | SimError::DivisionByZero(_)
             | SimError::NegativePropensity { .. }
-            | SimError::AbsorbingState(_)
             | SimError::NumericalCollapse { .. }
             | SimError::NonFiniteParameter { .. }
             // A coarse ODE step overshooting below zero depends on θ.
@@ -706,7 +702,6 @@ mod tests {
         assert!(SimError::TableLookup(
             "table 'k': index 5 out of bounds [0, 2)".into()
         ).is_per_particle_recoverable());
-        assert!(!SimError::AbsorbingState(0.0).is_per_particle_recoverable());
         assert!(!SimError::PFDegenerate {
             kind: PFDegenerateKind::AllParticlesDead,
             obs_window: 0,
@@ -721,8 +716,8 @@ mod tests {
     /// `!is_structural()`, so if a per-particle-recoverable variant were ever
     /// classified structural it would start tearing chains down again — the
     /// exact regression gh#82 fixed. The implication is one-directional: the
-    /// converse does not hold (`NegativePropensity`, `AbsorbingState` and
-    /// `PFDegenerate` are neither recoverable nor structural), which is why the
+    /// converse does not hold (`NegativePropensity` and `PFDegenerate` are
+    /// neither recoverable nor structural), which is why the
     /// θ-eval boundary uses the wider `is_structural()` test.
     #[test]
     fn recoverable_errors_are_never_structural() {
@@ -797,7 +792,6 @@ mod tests {
             compartment: "S".into(), attempted_value: -1, t: 1.0,
             cause: NegativeCountCause::InitialState,
         }.is_structural());
-        assert!(!SimError::AbsorbingState(0.0).is_structural());
     }
 
     /// gh#607. A PGAS chain start with zero posterior density must be
