@@ -75,7 +75,7 @@ fn eval_one(tr_idx: usize, ctx: &EvalCtx<'_>) -> Result<f64, SimError> {
     // A +inf rate (`exp` of a state-dependent argument that grows as the
     // epidemic progresses) let through here would set `lambda_total = +inf`
     // and force a burst of zero-time firings until the next full recompute.
-    let p = guard_propensity(p, tr_idx, ctx.model, ctx.t)?;
+    let p = guard_propensity(p, tr_idx, ctx)?;
     Ok(if p != 0.0 && !ctx.model.transition_feasible(tr_idx, &ctx.int_s.counts) { 0.0 } else { p })
 }
 

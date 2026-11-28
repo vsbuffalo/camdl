@@ -268,6 +268,10 @@ pub enum CollapseKind {
     /// `sqrt` fails.
     LogNonPositive,
     ModByZero,
+    /// A rate that is not finite although no operation in it is degenerate:
+    /// an overflow (`exp` of a large argument), or arithmetic on infinities
+    /// (`inf - inf`). The rate guard reports it; it names no operation.
+    NonFiniteRate,
 }
 
 /// Why a compartment count is below zero ([`SimError::NegativeCount`]).
@@ -730,6 +734,7 @@ mod tests {
             SimError::NumericalCollapse { kind: CollapseKind::SqrtNegative, t: 1.0 },
             SimError::NumericalCollapse { kind: CollapseKind::LogNonPositive, t: 1.0 },
             SimError::NumericalCollapse { kind: CollapseKind::ModByZero, t: 1.0 },
+            SimError::NumericalCollapse { kind: CollapseKind::NonFiniteRate, t: 1.0 },
             SimError::NegativeCount {
                 compartment: "S".into(), attempted_value: -1, t: 1.0,
                 cause: NegativeCountCause::InitialState,

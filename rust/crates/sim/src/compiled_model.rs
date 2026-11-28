@@ -809,6 +809,9 @@ impl NoValue {
                     CollapseKind::SqrtNegative => "the square root of a negative number",
                     CollapseKind::LogNonPositive => "the logarithm of a number that is not positive",
                     CollapseKind::UnOpNan => "a function whose result is not a number",
+                    // The structural evaluator raises no error of this kind;
+                    // the rate guard does (`propensity::guard_propensity`).
+                    CollapseKind::NonFiniteRate => "arithmetic whose result is not finite",
                 };
                 format!("contains {operation}")
             }
@@ -1253,8 +1256,10 @@ pub struct EvalSettings {
     /// allow_degenerate_rates`: a collapsed expression (a division or modulus
     /// by zero, a power, square root, logarithm or other operation that is not
     /// finite, a non-finite rate or overdispersion) evaluates to `0.0` instead
-    /// of failing the run with [`crate::SimError::NumericalCollapse`]. The
-    /// [`crate::eval_stats`] counters increment under either setting.
+    /// of failing the run with [`crate::SimError::NumericalCollapse`]. Each
+    /// operation coerced this way adds one to its [`crate::eval_stats`]
+    /// counter, on every evaluation path; without the setting nothing is
+    /// coerced and the counters of degenerate operations do not move.
     pub allow_degenerate_rates: bool,
     /// `CAMDL_EVAL_UNRESOLVED`: every propensity is evaluated through the
     /// string-keyed `eval_expr` instead of the flat evaluator. A bench and

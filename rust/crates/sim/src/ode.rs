@@ -174,7 +174,7 @@ fn ode_derivs(
     for i in 0..n_tr {
         crate::resolved_expr::clear_table_oob();
         let p = eval_resolved(&model.resolved.rates[i], &ctx);
-        propensities.push(if guarded { guard_propensity(p, i, model, t)? } else { p });
+        propensities.push(if guarded { guard_propensity(p, i, &ctx)? } else { p });
     }
 
     // Augmented flow derivative: dc_i/dt = propensity_i (per transition). Reuses

@@ -41,7 +41,7 @@
 use ir::expr::{BinOp, UnOp};
 
 use crate::propensity::EvalCtx;
-use crate::resolved_expr::{eval_resolved, ResolvedExpr};
+use crate::resolved_expr::{degenerate, eval_resolved, ResolvedExpr};
 
 /// A flat opcode. Kept small (tag + payload) so the tape is dense and
 /// cache-friendly. Index-list ops (`IntPopSum`/`MixedPopSum`), bindings, and
@@ -346,7 +346,7 @@ fn apply_bin(op: &BinOp, a: f64, b: f64, allow: bool) -> f64 {
         BinOp::Mul => a * b,
         BinOp::Div => {
             if b == 0.0 {
-                if allow { 0.0 } else { f64::NAN }
+                degenerate(allow, crate::eval_stats::inc_div_by_zero)
             } else {
                 a / b
             }
@@ -354,14 +354,14 @@ fn apply_bin(op: &BinOp, a: f64, b: f64, allow: bool) -> f64 {
         BinOp::Pow => {
             let r = a.powf(b);
             if r.is_nan() || r.is_infinite() {
-                if allow { 0.0 } else { f64::NAN }
+                degenerate(allow, crate::eval_stats::inc_pow_nan_inf)
             } else {
                 r
             }
         }
         BinOp::Mod => {
             if b == 0.0 {
-                if allow { 0.0 } else { f64::NAN }
+                degenerate(allow, crate::eval_stats::inc_div_by_zero)
             } else {
                 a.rem_euclid(b)
             }
@@ -382,8 +382,10 @@ fn apply_un(op: &UnOp, a: f64, allow: bool) -> f64 {
     let result = match op {
         UnOp::Neg => -a,
         UnOp::Exp => a.exp(),
-        UnOp::Log => if a > 0.0 { a.ln() } else if allow { 0.0 } else { f64::NAN },
-        UnOp::Sqrt => if a >= 0.0 { a.sqrt() } else if allow { 0.0 } else { f64::NAN },
+        // NaN for an argument outside the domain, so the check below coerces
+        // and counts it, as `eval_resolved` does.
+        UnOp::Log => if a > 0.0 { a.ln() } else { f64::NAN },
+        UnOp::Sqrt => if a >= 0.0 { a.sqrt() } else { f64::NAN },
         UnOp::Abs => a.abs(),
         UnOp::Floor => a.floor(),
         UnOp::Ceil => a.ceil(),
@@ -392,7 +394,7 @@ fn apply_un(op: &UnOp, a: f64, allow: bool) -> f64 {
         UnOp::Tanh => a.tanh(),
     };
     if result.is_nan() {
-        if allow { 0.0 } else { f64::NAN }
+        degenerate(allow, crate::eval_stats::inc_unop_nan)
     } else {
         result
     }
@@ -537,7 +539,7 @@ unsafe fn run(
                 let a = *buf.add(sp - 2);
                 sp -= 2;
                 let r = if b == 0.0 {
-                    if allow { 0.0 } else { f64::NAN }
+                    degenerate(allow, crate::eval_stats::inc_div_by_zero)
                 } else {
                     a / b
                 };
