@@ -104,6 +104,8 @@ struct TrainingRows {
     /// rows are then [`RowRole::Unknown`]. A stored fit's partition, and a
     /// fixed point's `--holdout-after`, say which rows trained.
     training_unknown: bool,
+    /// Every row of each stream's bound training file, by stream.
+    rows: crate::fit::conditioning_rows::RowsByStream,
 }
 
 impl TrainingRows {
@@ -162,7 +164,7 @@ impl TrainingRows {
             crate::fit::training_partition::RecordedPartition::Given(r)
                 if r.rule == crate::run_meta::PartitionRuleRecord::All
         );
-        Ok(TrainingRows { record, partition, holdout_sources, held_out_times, training_unknown })
+        Ok(TrainingRows { record, partition, holdout_sources, held_out_times, training_unknown, rows })
     }
 
     /// The role of the free-forward row `index` of the leaf stream `stream`,
@@ -1718,14 +1720,21 @@ impl PredictSource {
     }
 
     /// The identity and attributes of the prediction from this source under
-    /// `options`, with the `--design` tables `design`.
+    /// `options`, with the `--design` tables `design` and the supplied rows
+    /// `supplied`, whose conditioning tables are stored in this source's
+    /// store under `info`.
+    #[allow(clippy::result_large_err)] // the store's error carries the paths a person acts on, returned once
     fn identity(
         &self,
         options: &PredictOptions,
         design: BTreeMap<String, store::Dep<crate::camdl_store::DataTable>>,
+        supplied: &crate::fit::supplied_rows::SuppliedRows,
+        info: &store::RunInfo,
     ) -> Result<(crate::fit_store::PredictIdentity, crate::fit_store::PredictionAttributes), String> {
+        let conditioning = supplied.deps(&self.store()?, info)?;
+        let target_rows = supplied.targets().clone();
         match self {
-            PredictSource::Posterior(fit) => prediction_identity(fit, options, design),
+            PredictSource::Posterior(fit) => prediction_identity(fit, options, design, conditioning, target_rows),
             PredictSource::FixedPoint(p) => {
                 let source = crate::fit_store::ParameterSource::FixedPoint {
                     model: p.model.clone(),
@@ -1733,23 +1742,33 @@ impl PredictSource {
                     numerics: p.numerics.clone(),
                     trained_through: p.trained_through,
                 };
-                identity_from(source, p.data.clone(), Some(p.quantities.clone()), options, design, p.model_name.clone())
+                identity_from(
+                    source,
+                    p.data.clone(),
+                    Some(p.quantities.clone()),
+                    options,
+                    design,
+                    (conditioning, target_rows),
+                    p.model_name.clone(),
+                )
             }
         }
     }
 
-    /// The prediction from this source under `options` when it is stored and
-    /// completed, reused under `info`; `None` when it is not.
-    /// Only a mode other than a forecast is looked up: its options are known
-    /// before anything is computed, and it reads no design file.
+    /// The prediction from this source under `options`, given the supplied
+    /// rows `supplied`, when it is stored and completed, reused under `info`;
+    /// `None` when it is not. Only a mode other than a forecast is looked
+    /// up: its options are known before anything is computed, and it reads
+    /// no design file.
     fn reuse(
         &self,
         options: &PredictOptions,
+        supplied: &crate::fit::supplied_rows::SuppliedRows,
         info: &store::RunInfo,
     ) -> Result<Option<store::Stored<crate::fit_store::Prediction>>, String> {
         use crate::fit_store::Prediction;
         let store = self.store()?;
-        let (identity, attributes) = self.identity(options, BTreeMap::new())?;
+        let (identity, attributes) = self.identity(options, BTreeMap::new(), supplied, info)?;
         let planned = store.plan::<Prediction>(&[(identity.clone(), attributes.clone())]).map_err(|e| e.to_string())?;
         let completed = match planned.first() {
             Some(p) => store.get(&p.id).map_err(|e| e.to_string())?.is_some(),
@@ -1780,6 +1799,9 @@ struct ToStore {
     options: PredictOptions,
     /// The `--design SOURCE=FILE` arguments, as given.
     design: Vec<String>,
+    /// The rows `--data` and `--data-held-out` supplied, as the identity
+    /// holds them.
+    supplied: crate::fit::supplied_rows::SuppliedRows,
 }
 
 /// `camdl predict RUN|MODEL`: the prediction from the stored fit run `args`
@@ -1806,7 +1828,7 @@ pub(crate) fn predict(
     // and whether each stream is a terminal.
     let out = crate::out::Out::new(false);
     let source = resolve_source(&out, args, compile, &info, request).unwrap_or_else(|e| out.fail(format!("error: {e}")));
-    match run_predict(&out, args, compile, source, &info, request.reuse(), None) {
+    match run_predict(&out, args, compile, source, &info, request.reuse(), None, None) {
         Ok(Outcome::Reused { stored, source }) => {
             let store = source.store().unwrap_or_else(|e| out.fail(format!("error: {e}")));
             source.record_source(&store, &info).unwrap_or_else(|e| out.fail(format!("error: {e}")));
@@ -1983,6 +2005,7 @@ fn resolve_source(
         let point = crate::fit::fixed_point::resolve(
             out,
             text,
+            &args.data,
             &args.fixed_point,
             args.flags.forcing_extrapolation.allow_forcing_extrapolation,
             compile,
@@ -2059,7 +2082,7 @@ fn store_prediction(
     use crate::fit_store::Prediction;
     let store = p.source.store()?;
     let design = design_deps(&store, &p.design, info)?;
-    let (identity, attributes) = p.source.identity(&p.options, design)?;
+    let (identity, attributes) = p.source.identity(&p.options, design, &p.supplied, info)?;
     let declared = crate::result_files::fit::PredictionFile::of_dir(p.dir.path())?;
     let stored = match crate::camdl_store::begin::<Prediction>(&store, &identity, &attributes, info, reuse, declared)
         .map_err(|e| e.to_string())?
@@ -2119,7 +2142,7 @@ pub(crate) fn prediction_of(
     let _forcing_route = forcing.install();
     // The prediction records the model source it was made through, as
     // `camdl predict` records it, so a reader of it by run id finds it.
-    let stored = match run_predict(out, args, compile, source, info, store::Reuse::IfCompleted, None)? {
+    let stored = match run_predict(out, args, compile, source, info, store::Reuse::IfCompleted, None, None)? {
         Outcome::Reused { stored, source } => {
             source.record_source(&source.store()?, info)?;
             stored
@@ -2183,6 +2206,9 @@ pub(crate) struct Reposed {
     /// The step the problem writes (`[config] dt`, a fixed point's `--dt`),
     /// which the dt rule resolves against the model's own.
     pub config_dt: f64,
+    /// The rows `--data` and `--data-held-out` supplied to the prediction, as
+    /// its identity holds them.
+    pub supplied: crate::fit::supplied_rows::SuppliedRows,
     _scratch: tempfile::TempDir,
 }
 
@@ -2283,11 +2309,12 @@ pub(crate) fn repose(
             ids.iter().filter_map(|c| c.as_u64().map(|c| c.to_string())).collect::<Vec<_>>().join(",")
         }),
         chains: None,
+        data_held_out: Vec::new(),
         realised_design: settings["forecast"]["design_mode"].as_str() == Some("ex_post"),
         model: None,
     };
 
-    let (text, source, fixed_point) = match &id.source {
+    let (text, source, fixed_point, data) = match &id.source {
         crate::fit_store::ParameterSourceRecord::Posterior { draws, .. } => {
             let run: store::Stored<crate::fit_store::FitRun> = store
                 .get(draws.id())
@@ -2317,7 +2344,7 @@ pub(crate) fn repose(
                 .map(|(s, p)| (s.clone(), p.clone()))
                 .collect();
             check(&fit.model_ir, fit.config.problem.config.dt, &conditioned)?;
-            (text, PredictSource::Posterior(fit), crate::args::FixedPointFlags::default())
+            (text, PredictSource::Posterior(fit), crate::args::FixedPointFlags::default(), Vec::new())
         }
         crate::fit_store::ParameterSourceRecord::FixedPoint { model, trained_through, .. } => {
             let record = serde_json::to_value(&id.source).map_err(|e| e.to_string())?;
@@ -2385,7 +2412,6 @@ pub(crate) fn repose(
             check(Path::new(&model_path), numerics["dt"].as_f64().ok_or_else(|| bad("numerics.dt"))?, &conditioned)?;
             let fixed_point = crate::args::FixedPointFlags {
                 params: vec![PathBuf::from(params)],
-                data,
                 holdout_after: trained_through.map(|t| format!("{:?}", t.get())),
                 backend: Some(backend),
                 dt: Some(numerics["dt"].as_f64().ok_or_else(|| bad("numerics.dt"))?),
@@ -2396,6 +2422,7 @@ pub(crate) fn repose(
             let point = crate::fit::fixed_point::resolve(
                 out,
                 &model_path,
+                &data,
                 &fixed_point,
                 flags.forcing_extrapolation.allow_forcing_extrapolation,
                 crate::util::CompileSettings::resolve(false, false),
@@ -2403,15 +2430,16 @@ pub(crate) fn repose(
                 request,
                 Some(reposed),
             )?;
-            (model_path, PredictSource::FixedPoint(std::sync::Arc::new(point)), fixed_point)
+            (model_path, PredictSource::FixedPoint(std::sync::Arc::new(point)), fixed_point, data)
         }
     };
-    let args = crate::args::PredictArgs { source: Some(text), from_manifest: None, flags, posterior, fixed_point };
+    let args = crate::args::PredictArgs { source: Some(text), from_manifest: None, data, flags, posterior, fixed_point };
     let config_dt = match &source {
         PredictSource::Posterior(fit) => fit.config.problem.config.dt,
         PredictSource::FixedPoint(p) => p.problem.config.dt,
     };
-    Ok(Reposed { args, source, conditioned, config_dt, _scratch: scratch })
+    let supplied = crate::fit::supplied_rows::SuppliedRows::stored(store, stored)?;
+    Ok(Reposed { args, source, conditioned, config_dt, supplied, _scratch: scratch })
 }
 
 /// A stored prediction computed again with outcomes bound.
@@ -2445,13 +2473,22 @@ pub(crate) fn recompute(
     );
     let _forcing_route = forcing.install();
     let compile = crate::util::CompileSettings::resolve(false, false);
-    let outcome = run_predict(out, &reposed.args, compile, reposed.source.clone(), info, store::Reuse::Force, Some(binding))?;
+    let outcome = run_predict(
+        out,
+        &reposed.args,
+        compile,
+        reposed.source.clone(),
+        info,
+        store::Reuse::Force,
+        Some(binding),
+        Some(&reposed.supplied),
+    )?;
     let Outcome::Computed(o) = outcome else {
         return Err("internal error: a score's prediction was reused rather than computed".into());
     };
     let store = o.stored.source.store()?;
     let design = design_deps(&store, &o.stored.design, info)?;
-    let (identity, attributes) = o.stored.source.identity(&o.stored.options, design)?;
+    let (identity, attributes) = o.stored.source.identity(&o.stored.options, design, &o.stored.supplied, info)?;
     let planned = store
         .plan::<crate::fit_store::Prediction>(&[(identity.clone(), attributes)])
         .map_err(|e| e.to_string())?;
@@ -2479,12 +2516,15 @@ pub(crate) fn recompute(
 }
 
 /// The identity and attributes of the prediction of the run `fit` names under
-/// `options`: the run's draws and its problem, and every option that changes
-/// what is written.
+/// `options`: the run's draws and its problem, every option that changes
+/// what is written, and the supplied rows' conditioning tables and target
+/// rows.
 pub(crate) fn prediction_identity(
     fit: &crate::fit_store::OpenedFit,
     options: &PredictOptions,
     design: std::collections::BTreeMap<String, store::Dep<crate::camdl_store::DataTable>>,
+    conditioning: std::collections::BTreeMap<String, store::Dep<crate::camdl_store::DataTable>>,
+    target_rows: std::collections::BTreeMap<String, store::Hashed<crate::fit::conditioning_rows::TargetRowRecord>>,
 ) -> Result<(crate::fit_store::PredictIdentity, crate::fit_store::PredictionAttributes), String> {
     let run = fit.fit.run.as_ref().ok_or("a prediction is made from a run, and the handle names a problem")?;
     identity_from(
@@ -2493,28 +2533,35 @@ pub(crate) fn prediction_identity(
         fit.prediction_quantities()?,
         options,
         design,
+        (conditioning, target_rows),
         fit.model_name(),
     )
 }
 
 /// The identity and attributes of a prediction whose parameters come from
 /// `source`, conditioned on `data`, evaluating `quantities`, under `options`
-/// with the `--design` tables `design`; `model` is the model file's stem.
+/// with the `--design` tables `design` and the supplied rows `supplied` (the
+/// conditioning tables and the target-row records); `model` is the model
+/// file's stem.
 fn identity_from(
     source: crate::fit_store::ParameterSource,
     data: std::collections::BTreeMap<String, store::Dep<crate::camdl_store::DataTable>>,
     quantities: Option<store::Dep<crate::camdl_store::Quantities>>,
     options: &PredictOptions,
     design: std::collections::BTreeMap<String, store::Dep<crate::camdl_store::DataTable>>,
+    supplied: (std::collections::BTreeMap<String, store::Dep<crate::camdl_store::DataTable>>, std::collections::BTreeMap<String, store::Hashed<crate::fit::conditioning_rows::TargetRowRecord>>),
     model: String,
 ) -> Result<(crate::fit_store::PredictIdentity, crate::fit_store::PredictionAttributes), String> {
     use crate::fit_store::{PredictIdentity, PredictionAttributes};
     let mode = options.requests.store_mode();
     let settings = serde_json::to_value(options).map_err(|e| e.to_string())?;
     crate::canonical_json::ensure_finite(options)?;
+    let (conditioning, target_rows) = supplied;
     let identity = PredictIdentity {
         source,
         data,
+        conditioning,
+        target_rows,
         quantities,
         options: crate::fit_store::PredictOptions {
             mode,
@@ -2533,8 +2580,14 @@ pub(crate) fn stored_prediction(
     fit: &crate::fit_store::OpenedFit,
     options: &PredictOptions,
 ) -> Result<Option<store::Stored<crate::fit_store::Prediction>>, String> {
-    // A table's derived prediction reads no design file.
-    let (identity, attributes) = prediction_identity(fit, options, std::collections::BTreeMap::new())?;
+    // A table's derived prediction reads no design file and is given no rows.
+    let (identity, attributes) = prediction_identity(
+        fit,
+        options,
+        std::collections::BTreeMap::new(),
+        std::collections::BTreeMap::new(),
+        std::collections::BTreeMap::new(),
+    )?;
     let planned = store.plan::<crate::fit_store::Prediction>(&[(identity, attributes)]).map_err(|e| e.to_string())?;
     match planned.first() {
         Some(p) => store.get(&p.id).map_err(|e| e.to_string()),
@@ -2622,7 +2675,20 @@ impl SourceReads {
                     args.flags.n_draws.unwrap_or(DEFAULT_PREDICT_DRAWS),
                     p.simulator.backend(),
                 )?;
-                let (identity, _) = source.identity(&PredictOptions::defaults(), BTreeMap::new())?;
+                let (identity, _) = identity_from(
+                    crate::fit_store::ParameterSource::FixedPoint {
+                        model: p.model.clone(),
+                        params: p.params.clone(),
+                        numerics: p.numerics.clone(),
+                        trained_through: p.trained_through,
+                    },
+                    p.data.clone(),
+                    Some(p.quantities.clone()),
+                    &PredictOptions::defaults(),
+                    BTreeMap::new(),
+                    (BTreeMap::new(), BTreeMap::new()),
+                    p.model_name.clone(),
+                )?;
                 return Ok(SourceReads {
                     config: p.problem.clone(),
                     binomial: p.simulator.binomial(),
@@ -2762,6 +2828,11 @@ fn winner_point(
 /// rows after the conditioning ones, predicting and assimilating each
 /// (chain-binomial only), and its bands for those rows are returned there and
 /// written to no file.
+///
+/// `restored` is the supplied rows of a stored prediction posed again from
+/// its identity; `None` binds the rows `args.data` and
+/// `args.posterior.data_held_out` supply to a prediction from a stored fit.
+#[allow(clippy::too_many_arguments)]
 fn run_predict(
     out: &crate::out::Out,
     args: &crate::args::PredictArgs,
@@ -2770,6 +2841,7 @@ fn run_predict(
     info: &store::RunInfo,
     reuse: store::Reuse,
     binding: Option<&crate::fit::scoring::OutcomeBinding>,
+    restored: Option<&crate::fit::supplied_rows::SuppliedRows>,
 ) -> Result<Outcome, String> {
     let SourceReads {
         config,
@@ -3128,6 +3200,38 @@ fn run_predict(
         select_streams(&model.observations, |o| bound.contains_key(&o.source), &args.flags.stream)?
     };
 
+    // The rows `--data` and `--data-held-out` supply, divided by the
+    // requests into the rows they assimilate and the rows they only predict.
+    // No engine reads them yet: they enter the identity, the address and the
+    // `target_rows/` files.
+    let supplied = match (restored, &source) {
+        (Some(rows), _) => rows.clone(),
+        (None, PredictSource::Posterior(_)) if !args.data.is_empty() || !args.posterior.data_held_out.is_empty() => {
+            let data = config
+                .data_spec()
+                .map_err(|e| format!("this fit has no [data] block to read its training rows from: {e}"))?;
+            let training_files: BTreeMap<String, String> = crate::fit::stream_bindings::StreamBindings::resolve(&model, data)
+                .map_err(|e| format!("resolving [data]: {e}"))?
+                .training_by_source()
+                .iter()
+                .map(|(s, p)| (s.clone(), p.clone()))
+                .collect();
+            let training = TrainingRows::read(&model, &compiled, &config, dt, &partition, &held_out)?;
+            let fit = crate::fit::supplied_rows::FitRows {
+                model: &model,
+                model_ir: Path::new(&compiled_ir),
+                config_dt: config.config.dt,
+                training_files: &training_files,
+                partition: &training.partition,
+                training: &training.rows,
+            };
+            crate::fit::supplied_rows::bind(&fit, &args.data, &args.posterior.data_held_out, &options.requests)?
+        }
+        _ => crate::fit::supplied_rows::SuppliedRows::default(),
+    };
+    let options = PredictOptions { supplied_rows: supplied.address(), ..options };
+    let target_row_files = supplied.write_target_rows(scratch.path())?;
+
     // The forecast request: the fixed-origin forecast and nothing else.
     if let Some(reach) = forecast_reach {
         let crate::fit::forecast_output::ForecastRun {
@@ -3161,6 +3265,7 @@ fn run_predict(
                 binding,
             },
         )?;
+        written.extend(target_row_files);
         written.push(crate::fit::failures::write_report(
             &out_dir,
             // D86: the directory is keyed by the chain selection; the name
@@ -3171,7 +3276,13 @@ fn run_predict(
         )?);
         return Ok(Outcome::Computed(PredictOutcome {
             written, failures: Vec::new(), skipped,
-            stored: ToStore { source: source.clone(), dir: scratch, options: forecast_options, design: args.flags.design.clone() },
+            stored: ToStore {
+                source: source.clone(),
+                dir: scratch,
+                options: forecast_options,
+                design: args.flags.design.clone(),
+                supplied,
+            },
             scored: crate::fit::scoring::Scored { plug_in: treatment_kind == TreatmentKind::PlugIn, ..scored },
         }));
     }
@@ -3180,7 +3291,7 @@ fn run_predict(
     // every option that keys it is resolved here. A score computes the
     // prediction again whether or not it is stored.
     if reuse == store::Reuse::IfCompleted && binding.is_none() {
-        if let Some(stored) = source.reuse(&options, info)? {
+        if let Some(stored) = source.reuse(&options, &supplied, info)? {
             return Ok(Outcome::Reused { stored, source });
         }
     }
@@ -4045,7 +4156,7 @@ fn run_predict(
     // condition the modified model on data the unmodified model generated). It is
     // emitted once, tagged `fitted`, alongside every scenario's free-forward
     // rows. The `scenario`/`mode` columns keep the file tidy.
-    let mut written = Vec::new();
+    let mut written = target_row_files;
     let one_step_streams: &[StreamBands] =
         one_step.as_ref().map(|o| o.streams.as_slice()).unwrap_or(&[]);
     let one_step_n = one_step.as_ref().map(|o| o.n_pooled).unwrap_or(0);
@@ -4490,7 +4601,7 @@ fn run_predict(
     ));
     Ok(Outcome::Computed(PredictOutcome {
         written, failures, skipped: streams_in.skipped,
-        stored: ToStore { source, dir: scratch, options, design: args.flags.design.clone() },
+        stored: ToStore { source, dir: scratch, options, design: args.flags.design.clone(), supplied },
         scored: crate::fit::scoring::Scored {
             ode: simulator.backend() == crate::args::types::ForwardBackend::Ode,
             plug_in: treatment_kind == TreatmentKind::PlugIn,
@@ -4903,6 +5014,13 @@ pub(crate) struct PredictOptions {
     /// Absent outside forecast mode. Held-out outcomes never enter it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forecast: Option<ForecastKey>,
+    /// [`crate::fit::supplied_rows::SuppliedRows::address`]: a digest of the
+    /// rows `--data` and `--data-held-out` supplied, as the identity holds
+    /// them; `None` when it holds none. Left out of the options' encoding,
+    /// and so of the identity's `settings`, which holds the rows themselves
+    /// as `conditioning` and `target_rows`; [`Self::address_key`] folds it.
+    #[serde(skip)]
+    pub supplied_rows: Option<String>,
 }
 
 /// The plan's half of a forecast's address (D80, D81).
@@ -4929,6 +5047,8 @@ struct PredictAddress<'a> {
     run_id: &'a str,
     engine: &'a str,
     options: &'a PredictOptions,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    supplied_rows: Option<&'a str>,
 }
 
 /// Hex digits of the address key: 128 bits.
@@ -4952,6 +5072,7 @@ impl PredictOptions {
             allow_forcing_extrapolation: false,
             particles: None,
             forecast: None,
+            supplied_rows: None,
         }
     }
 
@@ -4986,6 +5107,7 @@ impl PredictOptions {
             allow_forcing_extrapolation: args.flags.forcing_extrapolation.allow_forcing_extrapolation,
             particles: None,
             forecast: None,
+            supplied_rows: None,
         }
         .normalised()
     }
@@ -5016,7 +5138,12 @@ impl PredictOptions {
     }
 
     fn address_key_by(&self, run_id: &str, engine: &str) -> String {
-        let json = serde_json::to_string(&PredictAddress { run_id, engine, options: self })
+        let json = serde_json::to_string(&PredictAddress {
+            run_id,
+            engine,
+            options: self,
+            supplied_rows: self.supplied_rows.as_deref(),
+        })
             .expect("PredictOptions serializes");
         crate::hashing::sha256_hex(json.as_bytes())[..PREDICT_KEY_HEX].to_string()
     }
@@ -6259,8 +6386,20 @@ mod tests {
                 forecast: Some(ForecastKey { targets: "cd".repeat(32), design_mode: None, covariates: BTreeMap::new() }),
                 ..base.clone()
             }),
+            ("supplied_rows", PredictOptions { supplied_rows: Some("ab".repeat(32)), ..base.clone() }),
         ];
-        let forecast_with = |design_mode, targets: &str, covariates: &[(&str, crate::args::types::CovariateStatement)]| {
+        assert_ne!(
+            PredictOptions { supplied_rows: Some("ab".repeat(32)), ..base.clone() }.address_key_by(RUN, ENGINE),
+            PredictOptions { supplied_rows: Some("ac".repeat(32)), ..base.clone() }.address_key_by(RUN, ENGINE),
+            "two sets of supplied rows key two addresses"
+        );
+        assert!(
+            !serde_json::to_string(&PredictOptions { supplied_rows: Some("ab".repeat(32)), ..base.clone() })
+                .unwrap()
+                .contains("supplied_rows"),
+            "the supplied rows' digest is left out of the options' encoding, the identity's `settings`"
+        );
+        let forecast_with =|design_mode, targets: &str, covariates: &[(&str, crate::args::types::CovariateStatement)]| {
             PredictOptions {
                 forecast: Some(ForecastKey {
                     targets: targets.to_string(),

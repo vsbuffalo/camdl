@@ -178,6 +178,7 @@ pub(super) fn kinds() -> Vec<(&'static str, &'static str, Vec<Row>)> {
                 row(PredictionFile::Manifest { part: PredictionPart::Contrasts, stem: "contrasts".into() }, "a fit run's prediction when the model has contrasts"),
                 row(PredictionFile::Table { part: PredictionPart::Contrasts, dir: "contrasts".into(), stream: "<contrast>".into() }, "each contrast forked"),
                 row(PredictionFile::Manifest { part: PredictionPart::Report, stem: "report".into() }, "always"),
+                row(PredictionFile::TargetRows { stream: stream() }, "a prediction from a stored fit, each stream with supplied rows it predicts and does not condition on"),
             ],
         ),
         (

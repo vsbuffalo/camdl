@@ -416,9 +416,15 @@ pub(crate) fn predict_other_table() -> Vec<TableSpec> {
     vec![TableSpec { name: "w".into(), path: "w2.tsv".into() }]
 }
 
-/// The fixture model's daily cases with other counts.
-pub(crate) fn predict_other_data() -> Vec<DataSpec> {
-    vec![DataSpec::Named { name: "daily_cases".into(), path: "daily_cases2.tsv".into() }]
+/// The fixture fit's daily cases with the rows it held out, given to a
+/// prediction from `@fit`.
+pub(crate) fn predict_data() -> Vec<DataSpec> {
+    vec![DataSpec::Named { name: "daily_cases".into(), path: "daily_cases.tsv".into() }]
+}
+
+/// The rows of the fixture fit's daily cases after its training rows alone.
+pub(crate) fn predict_data_held_out() -> Vec<String> {
+    vec!["daily_cases=daily_cases_held_out.tsv".into()]
 }
 
 /// The other stream `mixed.tsv` holds.

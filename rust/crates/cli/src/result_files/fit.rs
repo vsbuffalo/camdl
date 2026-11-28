@@ -167,6 +167,10 @@ pub(crate) enum PredictionFile {
     ForecastSamples,
     /// `forecast-contrasts.tsv`, when the forecast has contrasts.
     ForecastContrasts,
+    /// `target_rows/<stream>.tsv`: one stream's supplied rows that the
+    /// prediction predicts and assimilates before no prediction, without
+    /// their values.
+    TargetRows { stream: String },
 }
 
 impl PredictionFile {
@@ -186,6 +190,14 @@ impl PredictionFile {
         }
         if stored == FORECAST_CONTRASTS_FILE {
             return Some(PredictionFile::ForecastContrasts);
+        }
+        if let Some(stream) = stored
+            .strip_prefix(crate::fit_store::TARGET_ROWS_DIR)
+            .and_then(|rest| rest.strip_prefix('/'))
+            .and_then(|file| file.strip_suffix(".tsv"))
+            .filter(|s| !s.is_empty() && !s.contains('/'))
+        {
+            return Some(PredictionFile::TargetRows { stream: stream.into() });
         }
         match stored.split_once('/') {
             None => {
@@ -293,6 +305,7 @@ impl PredictionFile {
                 }
                 PredictionFile::Table { part, .. } => !listing.contains(part),
                 PredictionFile::ForecastSamples | PredictionFile::ForecastContrasts => !listing.contains(&PredictionPart::Forecast),
+                PredictionFile::TargetRows { .. } => true,
                 PredictionFile::Manifest { .. } => false,
             };
             if unlisted_part {
@@ -326,6 +339,7 @@ impl ResultFile for PredictionFile {
             PredictionFile::Table { dir, stream, .. } => format!("{dir}/{stream}"),
             PredictionFile::ForecastSamples => "forecast_samples".into(),
             PredictionFile::ForecastContrasts => "forecast_contrasts".into(),
+            PredictionFile::TargetRows { stream } => format!("{}/{stream}", crate::fit_store::TARGET_ROWS_DIR),
         }
     }
     fn stored(&self) -> String {
@@ -335,6 +349,7 @@ impl ResultFile for PredictionFile {
             PredictionFile::Table { dir, stream, .. } => format!("{dir}/{stream}.tsv"),
             PredictionFile::ForecastSamples => FORECAST_SAMPLES_FILE.into(),
             PredictionFile::ForecastContrasts => FORECAST_CONTRASTS_FILE.into(),
+            PredictionFile::TargetRows { stream } => crate::fit_store::target_rows_file(stream),
         }
     }
     fn format(&self) -> Format {
@@ -353,13 +368,14 @@ impl ResultFile for PredictionFile {
             (PredictionFile::Table { .. }, _) => "One stream's predictive or forecast bands, per time, mode and quantity.",
             (PredictionFile::ForecastSamples, _) => "One row per forecast sample: its draw, particle, stream, time and value.",
             (PredictionFile::ForecastContrasts, _) => "Each forecast contrast's samples.",
+            (PredictionFile::TargetRows { .. }, _) => "One stream's supplied rows the prediction predicts and conditions no prediction on, without their values: `position`, `label`, `measures`, `start`, `end`, and an `aux.<name>` column per design column.",
         }
     }
 }
 
 impl Files for Prediction {
     type File = PredictionFile;
-    const CONTRACT: u16 = 2;
+    const CONTRACT: u16 = 3;
 }
 
 impl ParseFile for PredictionFile {

@@ -1565,6 +1565,27 @@ pub struct PredictArgs {
     #[input(identity, vary = crate::input_fixtures::predict_other_manifest)]
     pub from_manifest: Option<PathBuf>,
 
+    /// Data rows, read by the kind of source RUN|MODEL names.
+    ///
+    /// From a model file, the observations, required: `--data PATH` for a
+    /// model with one stream (or the one `--obs` names), `--data NAME=PATH`
+    /// (repeatable) otherwise, bound as `pfilter` binds them. Every row is
+    /// parsed, to find the cut `--holdout-after` makes, so a malformed
+    /// held-out row is refused; only the rows up to the cut are stored and
+    /// used.
+    ///
+    /// From a stored fit run, `--data STREAM=FILE` (repeatable): a stream's
+    /// rows beyond the ones the fit trained on, in a file that begins with
+    /// every training row of the stream, unchanged, as the fit's data file
+    /// does. The rows a request assimilates before one of its predictions
+    /// (each one-step row before the last stop, a forecast's rows through its
+    /// origin) enter the prediction's identity with their values; the rows it
+    /// only predicts enter with their dates and design columns and without
+    /// their values.
+    #[arg(long, value_name = "[NAME=]PATH")]
+    #[input(identity, vary = crate::input_fixtures::predict_data)]
+    pub data: Vec<DataSpec>,
+
     #[command(flatten)]
     #[input(group)]
     pub flags: PredictFlags,
@@ -1752,8 +1773,8 @@ pub struct PredictFlags {
     pub store: Option<PathBuf>,
 }
 
-/// The flags of `camdl predict` that read a fit's posterior: its chains and
-/// its held-out rows.
+/// The flags of `camdl predict` that read a fit's posterior: its chains, its
+/// held-out rows and the training rows a held-out file continues.
 #[derive(Args, Clone, Default, store::Inputs)]
 pub struct PosteriorFlags {
     /// Also band each MCMC chain on its own, tagged by a leading `chain` column
@@ -1813,6 +1834,16 @@ pub struct PosteriorFlags {
     #[input(identity, vary = crate::input_fixtures::predict_chain_ids)]
     pub chains: Option<String>,
 
+    /// A file of a stream's rows after its training rows alone,
+    /// `STREAM=FILE` (repeatable): every row ends after the stream's
+    /// training rows, which are read from the stored fit, and the file has
+    /// the columns of the stream's data file. The prediction is the one
+    /// `--data` gives with the whole file, and one stream is given by
+    /// `--data` or by this, not both.
+    #[arg(long = "data-held-out", value_name = "STREAM=FILE")]
+    #[input(identity, vary = crate::input_fixtures::predict_data_held_out)]
+    pub data_held_out: Vec<String>,
+
     /// Forecast mode: read each target's design values from its held-out row,
     /// realised after the forecast origin. The result is labelled a
     /// conditional score using realised future design, not an unconditional
@@ -1835,8 +1866,8 @@ pub struct PosteriorFlags {
 }
 
 /// The flags of `camdl predict` that pose a prediction from a fixed point:
-/// the point, the data it conditions on and the numerics, which a stored fit
-/// problem holds for a posterior prediction. Each is refused with a handle.
+/// the point, the tables and the numerics, which a stored fit problem holds
+/// for a posterior prediction. Each is refused with a handle.
 #[derive(Args, Clone, Default, store::Inputs)]
 pub struct FixedPointFlags {
     /// A parameters TOML file (repeatable; later files override earlier
@@ -1857,15 +1888,6 @@ pub struct FixedPointFlags {
     #[arg(long, value_name = "NAME=FILE")]
     #[input(identity, vary = crate::input_fixtures::predict_other_table)]
     pub table: Vec<TableSpec>,
-
-    /// The observations, required: `--data PATH` for a model with one
-    /// stream (or the one `--obs` names), `--data NAME=PATH` (repeatable)
-    /// otherwise, bound as `pfilter` binds them. Every row is parsed, to find
-    /// the cut `--holdout-after` makes, so a malformed held-out row is refused;
-    /// only the rows up to the cut are stored and used.
-    #[arg(long, value_name = "[NAME=]PATH")]
-    #[input(identity, vary = crate::input_fixtures::predict_other_data)]
-    pub data: Vec<DataSpec>,
 
     /// The observation stream a single `--data PATH` binds to (required
     /// when the model declares more than one).
@@ -1938,7 +1960,6 @@ impl FixedPointFlags {
         push(!self.params.is_empty(), "--params");
         push(!self.param.is_empty(), "--param");
         push(!self.table.is_empty(), "--table");
-        push(!self.data.is_empty(), "--data");
         push(self.obs.is_some(), "--obs");
         push(self.holdout_after.is_some(), "--holdout-after");
         push(self.backend.is_some(), "--backend");
@@ -1964,6 +1985,9 @@ impl PosteriorFlags {
         }
         if self.chains.is_some() {
             v.push("--chains");
+        }
+        if !self.data_held_out.is_empty() {
+            v.push("--data-held-out");
         }
         if self.realised_design {
             v.push("--realised-design");

@@ -398,6 +398,8 @@ fn the_tree_is_the_layout() {
     let id = PredictIdentity {
         source: ParameterSource::Posterior { draws: run.dep_all(), problem: problem.dep_all() },
         data: BTreeMap::new(),
+        conditioning: BTreeMap::new(),
+        target_rows: BTreeMap::new(),
         quantities: None,
         options: PredictOptions { mode: PredictMode::Forecast, settings: "{\"reach\":\"7 days\"}".into(), design: BTreeMap::new() },
     };
@@ -468,6 +470,8 @@ fn a_prediction_declares_the_tables_its_manifests_list() {
     let id = PredictIdentity {
         source: ParameterSource::Posterior { draws: run.dep_all(), problem: problem.dep_all() },
         data: BTreeMap::new(),
+        conditioning: BTreeMap::new(),
+        target_rows: BTreeMap::new(),
         quantities: None,
         options: PredictOptions { mode: PredictMode::All, settings: "{}".into(), design: BTreeMap::new() },
     };
@@ -969,4 +973,54 @@ fn a_change_to_the_derivative_tables_re_keys_the_fit() {
     assert_ne!(model_dep(&o, &edited).id(), model_dep(&o, &fx.model).id(), "another compiled model");
     assert_ne!(as_problem(&edited).identity.content_hash(), as_problem(&fx.model).identity.content_hash(),
         "and so another fit problem");
+}
+
+/// A loader for [`lines_through_conditioning`]'s tests: a file of lines
+/// `who<TAB>end` under a header, where a line gives a row ending at `end` to
+/// the leaf `who` names, or to both leaves `a` and `b` when `who` is `both`.
+fn who_loader(path: &str, leaf: &str) -> Result<Vec<ObservedRow>, String> {
+    let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
+    let mut rows = Vec::new();
+    for line in text.lines().skip(1) {
+        let (who, end) = line.split_once('\t').ok_or("a line without a tab")?;
+        if who == leaf || who == "both" {
+            let end: f64 = end.parse().map_err(|e| format!("{e}"))?;
+            rows.push(instant_row(rows.len(), end));
+        }
+    }
+    Ok(rows)
+}
+
+fn instant_row(position: usize, end: f64) -> ObservedRow {
+    ObservedRow {
+        position,
+        label: end,
+        measures: Measures::Instant(end),
+        temporal: vec![crate::caltime_load::TemporalCell::Number(end)],
+        cell: Some(sim::inference::ObsCell::Scalar(1.0)),
+        aux: vec![],
+        design: vec![],
+    }
+}
+
+/// The conditioning rows of a source read by two leaves are its first lines
+/// per leaf: in a file whose lines each give one leaf a row, the lines kept
+/// are exactly those, in whatever order the file interleaves the leaves. A
+/// line shared by both leaves, kept for one and past the other's
+/// conditioning rows, would give the second an extra row, and is refused.
+#[test]
+fn the_lines_through_the_conditioning_rows_are_each_leafs_first_lines() {
+    let rows = |n: usize| -> Vec<ObservedRow> { (1..=n).map(|i| instant_row(i - 1, i as f64)).collect() };
+    let file = "who\tend\na\t1\nb\t1\na\t2\nb\t2\na\t3\nb\t3\n";
+    let conditioning = BTreeMap::from([("a".to_string(), rows(3)), ("b".to_string(), rows(1))]);
+    let cut = lines_through_conditioning(file.as_bytes(), "tsv", "src", &["a", "b"], &conditioning, &who_loader).unwrap();
+    assert_eq!(String::from_utf8(cut).unwrap(), "who\tend\na\t1\nb\t1\na\t2\na\t3\n");
+
+    let shared = "who\tend\nboth\t1\nboth\t2\nboth\t3\n";
+    let equal = BTreeMap::from([("a".to_string(), rows(2)), ("b".to_string(), rows(2))]);
+    let cut = lines_through_conditioning(shared.as_bytes(), "tsv", "src", &["a", "b"], &equal, &who_loader).unwrap();
+    assert_eq!(String::from_utf8(cut).unwrap(), "who\tend\nboth\t1\nboth\t2\n", "equal counts share their lines");
+    let unequal = BTreeMap::from([("a".to_string(), rows(2)), ("b".to_string(), rows(1))]);
+    let err = lines_through_conditioning(shared.as_bytes(), "tsv", "src", &["a", "b"], &unequal, &who_loader).unwrap_err();
+    assert!(err.contains("'b' conditions on 1 of its rows, and the lines that hold them give it 2"), "{err}");
 }

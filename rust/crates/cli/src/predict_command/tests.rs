@@ -148,18 +148,17 @@ fn lagged_model() -> String {
 const POINT: &str = "beta = 0.5\ngamma = 0.25\nrho = 0.5\nk = 10.0\nN0 = 1000\nI0 = 5\n";
 
 /// The files of the fixed-point predictions: two points of the fixture
-/// model, its daily cases with other counts, one file holding the daily
+/// model, the daily rows `@fit` held out, one file holding the daily
 /// cases and the survey (for `--obs`), and the patch model with its data,
 /// point and two weight tables.
 fn fixed_point_files() -> Vec<(&'static str, String)> {
     let daily = std::fs::read_to_string(Path::new(FORECAST).join("daily_cases.tsv")).unwrap();
-    let daily2: String = daily
+    // The daily rows after `@fit`'s training rows, which end at day 24.
+    let held_out: String = daily
         .lines()
         .enumerate()
-        .map(|(i, l)| match (i, l.split_once('\t')) {
-            (0, _) | (_, None) => format!("{l}\n"),
-            (_, Some((t, y))) => format!("{t}\t{}\n", y.parse::<u64>().unwrap() + 1),
-        })
+        .filter(|(i, l)| *i == 0 || l.split_once('\t').is_some_and(|(t, _)| t.parse::<u32>().unwrap() > 24))
+        .map(|(_, l)| format!("{l}\n"))
         .collect();
     let mixed = (1..=28).fold("time\tdaily_cases\tpositives\ttested\n".to_string(), |s, t| {
         s + &format!("{t}\t{}\t{}\t40\n", 2 + t % 5, t % 7)
@@ -167,7 +166,7 @@ fn fixed_point_files() -> Vec<(&'static str, String)> {
     vec![
         ("point.toml", POINT.to_string()),
         ("point2.toml", POINT.replace("beta = 0.5", "beta = 0.55")),
-        ("daily_cases2.tsv", daily2),
+        ("daily_cases_held_out.tsv", held_out),
         ("mixed.tsv", mixed),
         ("patch.camdl", PATCH.to_string()),
         ("forced.camdl", forced_model()),
@@ -300,6 +299,7 @@ fn argv(inv: &PredictInvocation) -> Vec<String> {
     let crate::args::PredictArgs {
         source,
         from_manifest,
+        data,
         flags:
             crate::args::PredictFlags {
                 forcing_extrapolation: crate::args::ForcingExtrapolationArg { allow_forcing_extrapolation },
@@ -322,13 +322,12 @@ fn argv(inv: &PredictInvocation) -> Vec<String> {
                 label,
                 store,
             },
-        posterior: crate::args::PosteriorFlags { by_chain, exclude_chains, chains, realised_design, model },
+        posterior: crate::args::PosteriorFlags { by_chain, exclude_chains, chains, data_held_out, realised_design, model },
         fixed_point:
             crate::args::FixedPointFlags {
                 params,
                 param,
                 table,
-                data,
                 obs,
                 holdout_after,
                 backend,
@@ -392,6 +391,9 @@ fn argv(inv: &PredictInvocation) -> Vec<String> {
             crate::args::types::DataSpec::Single(p) => p.to_string_lossy().into_owned(),
             crate::args::types::DataSpec::Named { name, path } => format!("{name}={}", path.display()),
         }));
+    }
+    for d in data_held_out {
+        opt("--data-held-out", Some(d.clone()));
     }
     opt("--obs", obs.clone());
     opt("-o", output.as_ref().map(|p| p.to_string_lossy().into_owned()));
@@ -1687,3 +1689,5 @@ fn no_licm_changes_no_posterior_prediction() {
 mod score;
 #[path = "compare_tests.rs"]
 mod compare;
+#[path = "supplied_tests.rs"]
+mod supplied;

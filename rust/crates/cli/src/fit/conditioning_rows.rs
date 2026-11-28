@@ -107,7 +107,6 @@ pub(crate) struct TargetRowRecord {
 }
 
 /// The rows bound to one prediction, divided by [`split`].
-#[cfg_attr(not(test), expect(dead_code, reason = "`camdl predict --data` and `camdl score` do not bind rows through it yet"))]
 #[derive(Debug, Clone)]
 pub(crate) struct SplitRows {
     pub conditioning: ConditioningRows,
@@ -504,7 +503,6 @@ impl store::Content for TargetRowRecord {
 /// rows; a row after the training rows, of any stream, that ends at or before
 /// the training extent; and a row some request reads that ends after
 /// `run_end`.
-#[cfg_attr(not(test), expect(dead_code, reason = "`camdl predict --data` and `camdl score` do not bind rows through it yet"))]
 pub(crate) fn split(
     predict: &ResolvedPredict,
     partition: &TrainingPartition,

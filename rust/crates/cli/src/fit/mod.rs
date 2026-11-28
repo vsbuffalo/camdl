@@ -103,6 +103,7 @@ pub(crate) mod observed_rows; // one leaf's data rows, each with the instant or 
 pub(crate) mod training_partition; // which rows trained: per stream a prefix and its row digest
 pub(crate) mod conditioning_rows; // a prediction's bound rows: what it assimilates, what it predicts, what a score evaluates
 pub(crate) mod forecast_plan; // what a fixed-origin forecast predicts: its origin, reach and targets
+pub(crate) mod supplied_rows; // the rows `predict --data` supplies, bound and held as the identity holds them
 pub(crate) mod observation_boundaries; // the times at which some row of some stream ends, and the run's start
 pub(crate) mod forecast_covariates; // the table forcings a forecast reads after its origin, and their statements
 pub(crate) mod forecast_driver; // the fixed-origin forecast: one bootstrap filter per posterior draw

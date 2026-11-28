@@ -418,11 +418,25 @@ pub(crate) enum ParameterSource {
 
 /// One prediction.
 #[derive(store::Identity, Clone, Debug)]
-#[identity(tag = "prediction", version = 5)]
+#[identity(tag = "prediction", version = 6)]
 pub(crate) struct PredictIdentity {
     pub source: ParameterSource,
-    /// The data the filter conditions on, by stream; never held-out outcomes.
+    /// A fixed point's data, by stream source: the rows it is predicted
+    /// against, through `--holdout-after`. Empty for a prediction from a
+    /// stored fit, whose training rows its problem holds.
     pub data: BTreeMap<String, Dep<DataTable>>,
+    /// Per stream source, the rows `--data` or `--data-held-out` supplied to
+    /// a prediction from a stored fit that one of its requests assimilates
+    /// before a prediction, as the lines of the supplied file that hold them,
+    /// its training lines first. Only a source with such a row after its
+    /// training rows has an entry, so a prediction given no supplied row, or
+    /// only rows it does not assimilate, has none.
+    pub conditioning: BTreeMap<String, Dep<DataTable>>,
+    /// Per stream, the supplied rows the prediction predicts and assimilates
+    /// before no prediction, without their values
+    /// ([`crate::fit::conditioning_rows::TargetRowRecord`]), stored as
+    /// `target_rows/<stream>.tsv`. A stream with no such row has no entry.
+    pub target_rows: BTreeMap<String, Hashed<crate::fit::conditioning_rows::TargetRowRecord>>,
     /// The model's quantities and contrasts the prediction evaluates: the
     /// part of the compile the fit's problem names in its lineage. Two models
     /// that differ only here pose one fit problem and make two predictions.
@@ -586,6 +600,14 @@ pub(crate) fn table_file(name: &str, ext: &str) -> String {
 pub(crate) fn held_out_file(stream: &str) -> String {
     format!("held_out/{stream}.tsv")
 }
+
+/// The file of a prediction's target rows of `stream`.
+pub(crate) fn target_rows_file(stream: &str) -> String {
+    format!("{TARGET_ROWS_DIR}/{stream}.tsv")
+}
+
+/// The folder of a prediction's target-row records.
+pub(crate) const TARGET_ROWS_DIR: &str = "target_rows";
 
 fn extension(path: &str) -> String {
     Path::new(path).extension().and_then(|e| e.to_str()).unwrap_or("tsv").to_string()
@@ -951,6 +973,47 @@ pub(crate) fn lines_after_conditioning(
 ) -> Result<Vec<u8>, String> {
     let n: Vec<usize> = leaves.iter().map(|l| conditioning.get(*l).copied().unwrap_or(0)).collect();
     cut_lines(bytes, ext, source, leaves, &|i, seen| seen >= n[i], load)
+}
+
+/// `bytes`, a data file of the stream source `source` read by `leaves`, with
+/// its header, every line that gives no stream a row, and the lines that hold
+/// each leaf's first `conditioning[leaf].len()` rows: the conditioning rows a
+/// prediction's identity holds. `load(path, leaf)` reads one leaf's rows of a
+/// file.
+///
+/// A line is kept when it holds a kept row of any leaf, so a line shared by
+/// two leaves, one of which keeps its row and one of which does not, would
+/// carry an extra row of the second. The result is therefore read again, and
+/// refused unless each leaf reads exactly its conditioning rows, by count and
+/// row digest.
+pub(crate) fn lines_through_conditioning(
+    bytes: &[u8],
+    ext: &str,
+    source: &str,
+    leaves: &[&str],
+    conditioning: &BTreeMap<String, Vec<ObservedRow>>,
+    load: &dyn Fn(&str, &str) -> Result<Vec<ObservedRow>, String>,
+) -> Result<Vec<u8>, String> {
+    let wanted: Vec<&[ObservedRow]> =
+        leaves.iter().map(|l| conditioning.get(*l).map_or(&[][..], Vec::as_slice)).collect();
+    let kept = cut_lines(bytes, ext, source, leaves, &|i, seen| seen < wanted[i].len(), load)?;
+    let dir = tempfile::tempdir().map_err(|e| format!("cannot make a temporary directory: {e}"))?;
+    let path = dir.path().join(format!("cut.{ext}"));
+    std::fs::write(&path, &kept).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+    let path_text = path.to_string_lossy().into_owned();
+    for (leaf, rows) in leaves.iter().zip(&wanted) {
+        let read = load(&path_text, leaf)?;
+        if read.len() != rows.len() || row_digest(&read)? != row_digest(rows)? {
+            return Err(format!(
+                "the streams that read the data file of '{source}' share lines and condition on different numbers \
+                 of them ('{leaf}' conditions on {} of its rows, and the lines that hold them give it {}), so the \
+                 rows a prediction conditions on cannot be stored as lines of the file",
+                rows.len(),
+                read.len()
+            ));
+        }
+    }
+    Ok(kept)
 }
 
 // ── The stored files ─────────────────────────────────────────────────────────

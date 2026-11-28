@@ -33,7 +33,7 @@ pub(crate) fn refuse_other_source_flags(args: &PredictArgs) -> Result<(), String
                 "{} read(s) a stored fit's posterior, and {source} is a model file, predicted at one \
                  point: --by-chain, --exclude-chains and --chains name a fit's chains, \
                  --realised-design reads held-out rows' design values, which a fixed-point prediction \
-                 does not keep, and --model reports a stored fit through another model file. Name a stored fit run (`camdl predict @run`), or drop {}.",
+                 does not keep, --data-held-out continues a stored fit's training rows, and --model reports a stored fit through another model file. Name a stored fit run (`camdl predict @run`), or drop {}.",
                 given.join(", "),
                 given.join(", ")
             ));
@@ -77,7 +77,7 @@ pub(crate) fn cmd_predict(inv: PredictInvocation) {
     .unwrap_or_else(|e| out.fail(format!("error: {e}")));
     let (declared, execution, _exports, _request, given) = store::Inputs::split(inv).into_parts();
     let (args, no_licm) = declared.into_parts();
-    let (source, _from_manifest, flags, posterior, fixed_point) = args.into_parts();
+    let (source, _from_manifest, data, flags, posterior, fixed_point) = args.into_parts();
     let (
         forcing_extrapolation,
         stream,
@@ -94,8 +94,8 @@ pub(crate) fn cmd_predict(inv: PredictInvocation) {
         seed,
     ) = flags.into_parts();
     let (allow_forcing_extrapolation,) = forcing_extrapolation.into_parts();
-    let (by_chain, exclude_chains, chains, realised_design, model) = posterior.into_parts();
-    let (params, param, table, data, obs, holdout_after, backend, dt, integrator, binomial, allow_degenerate_rates) =
+    let (by_chain, exclude_chains, chains, data_held_out, realised_design, model) = posterior.into_parts();
+    let (params, param, table, obs, holdout_after, backend, dt, integrator, binomial, allow_degenerate_rates) =
         fixed_point.into_parts();
     let crate::args::PredictInvocationExecution { no_ir_cache, .. } = &execution;
     let compile = crate::util::CompileSettings::resolve(no_licm, *no_ir_cache);
@@ -112,6 +112,7 @@ pub(crate) fn cmd_predict(inv: PredictInvocation) {
     let args = PredictArgs {
         source,
         from_manifest: None,
+        data,
         flags: PredictFlags {
             forcing_extrapolation: crate::args::ForcingExtrapolationArg { allow_forcing_extrapolation },
             stream,
@@ -133,12 +134,11 @@ pub(crate) fn cmd_predict(inv: PredictInvocation) {
             label: None,
             store: None,
         },
-        posterior: PosteriorFlags { by_chain, exclude_chains, chains, realised_design, model },
+        posterior: PosteriorFlags { by_chain, exclude_chains, chains, data_held_out, realised_design, model },
         fixed_point: FixedPointFlags {
             params,
             param,
             table,
-            data,
             obs,
             holdout_after,
             backend,

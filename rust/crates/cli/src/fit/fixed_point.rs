@@ -67,7 +67,7 @@ pub(crate) fn names_a_model(source: &str) -> bool {
 }
 
 /// Resolve the fixed-point prediction of the model at `model_path` that
-/// `flags` pose, storing the compiled model, its quantities and each stream's
+/// `flags` pose, conditioned on the observations `data` (`--data`), storing the compiled model, its quantities and each stream's
 /// conditioned lines in the store `request` names (`--store`, else
 /// `CAMDL_STORE`, else `./camdl-store`), under `info`. `reposed` is the
 /// model source a model file camdl wrote itself from a stored prediction is
@@ -78,6 +78,7 @@ pub(crate) fn names_a_model(source: &str) -> bool {
 pub(crate) fn resolve(
     out: &crate::out::Out,
     model_path: &str,
+    data: &[crate::args::types::DataSpec],
     flags: &crate::args::FixedPointFlags,
     allow_forcing_extrapolation: bool,
     compile: crate::util::CompileSettings,
@@ -86,7 +87,7 @@ pub(crate) fn resolve(
     reposed: Option<crate::camdl_store::SourceOf>,
 ) -> Result<FixedPoint, String> {
     use crate::args::types::ForwardBackend;
-    if flags.data.is_empty() {
+    if data.is_empty() {
         return Err("a prediction from a model file needs its observations: --data PATH (one stream), or \
                     --data NAME=PATH for each stream. The streams it predicts, and the rows its bands are \
                     drawn at, are the bound streams' rows; a free-forward run with no data is \
@@ -105,7 +106,7 @@ pub(crate) fn resolve(
     let (ir_path, _ir_tmp) = crate::util::resolve_ir_path(model_path, false, compile)?;
     let (model_in, _) = crate::util::load_ir(&ir_path)?;
     let leaf_names: Vec<String> = model_in.observations.iter().map(|o| o.name.clone()).collect();
-    let bound = crate::util::resolve_data_specs(&flags.data, &leaf_names, flags.obs.as_deref())?;
+    let bound = crate::util::resolve_data_specs(data, &leaf_names, flags.obs.as_deref())?;
     let observations = bind_by_source(&model_in, &bound)?;
     let (simulator, _) = crate::simulator::Simulator::resolve(
         crate::simulator::ModelSimulate::of(&model_in.simulation),

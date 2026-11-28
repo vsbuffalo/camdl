@@ -2066,7 +2066,7 @@ A fit problem: the model, the data and the rows that train. Contract version 1.
 #### `prediction`
 
 A prediction from a fit run's posterior or from a fixed point. A name carries a
-suffix when chains were excluded. Contract version 2.
+suffix when chains were excluded. Contract version 3.
 
 - `predictive`: `predictive.json`, JSON (always). A part's manifest: its schema,
   its tables and how they were made.
@@ -2095,6 +2095,11 @@ suffix when chains were excluded. Contract version 2.
   forked). One contrast's bands, per time.
 - `report`: `report.json`, JSON (always). What failed while the prediction was
   made, and which streams were skipped.
+- `target_rows/<stream>`: `target_rows/<stream>.tsv`, TSV (a prediction from a
+  stored fit, each stream with supplied rows it predicts and does not condition
+  on). One stream's supplied rows the prediction predicts and conditions no
+  prediction on, without their values: `position`, `label`, `measures`, `start`,
+  `end`, and an `aux.<name>` column per design column.
 
 #### `score`
 
