@@ -97,11 +97,11 @@ pub fn build_trace(
         let mut per_stream: Vec<StreamScore> = Vec::new();
         // A particle the filter killed has density zero in every stream, and
         // its draw is no sample of the predictive.
-        let dead = dead_particles(log_liks, &recorded.per_stream_log_liks[idx]);
+        let dead = &recorded.dead[idx];
         for si in 0..recorded.stream_names.len() {
             let y_s = per_stream_observed[idx][si];
             if !y_s.is_finite() { continue; }
-            let ll_s: Vec<f64> = recorded.per_stream_log_liks[idx][si].iter().zip(&dead)
+            let ll_s: Vec<f64> = recorded.per_stream_log_liks[idx][si].iter().zip(dead)
                 .map(|(&l, &d)| if d { f64::NEG_INFINITY } else { l })
                 .collect();
             // A particle's draw is left out only where the record holds one
@@ -109,7 +109,7 @@ pub fn build_trace(
             // support point and many draws from it, and no particle to kill.
             let raw = &recorded.per_stream_samples[idx][si];
             let samp_s: Vec<f64> = if raw.len() == dead.len() {
-                raw.iter().zip(&dead).filter(|(_, &d)| !d).map(|(&y, _)| y).collect()
+                raw.iter().zip(dead).filter(|(_, &d)| !d).map(|(&y, _)| y).collect()
             } else {
                 raw.clone()
             };
@@ -180,27 +180,6 @@ pub fn build_trace(
     }
 }
 
-/// Which particles of one stop of a prequential record the filter had
-/// killed, from the stop's joint log weights `joint[particle]` and its
-/// per-stream log-likelihoods `per_stream[stream][particle]`.
-///
-/// The filter sets a dead particle's joint log weight to −∞ and still
-/// evaluates its per-stream log-likelihoods on its dead state, where they are
-/// finite. For a live particle the per-stream terms sum to the joint one, so
-/// a live particle with weight −∞ has a −∞ term in some stream. A particle is
-/// dead when its joint weight is −∞ and its per-stream terms (a NaN, which an
-/// unscheduled stream holds, left out) do not sum to −∞. Its density of every
-/// stream's value is zero, and its predictive draw is no sample of the
-/// predictive.
-pub fn dead_particles(joint: &[f64], per_stream: &[Vec<f64>]) -> Vec<bool> {
-    (0..joint.len())
-        .map(|i| {
-            let sum: f64 = per_stream.iter().filter_map(|s| s.get(i)).filter(|v| !v.is_nan()).sum();
-            joint[i] == f64::NEG_INFINITY && sum != f64::NEG_INFINITY
-        })
-        .collect()
-}
-
 /// RNG stream for the randomized-PIT draws. Disjoint from the filter's
 /// per-particle streams (low indices) and `RESAMPLE_RNG_STREAM` (1<<48),
 /// so passing the filter seed to `build_trace` cannot correlate the PIT
@@ -257,28 +236,28 @@ mod tests {
     use super::*;
     use score::trace::crps_sample;
 
-    /// A particle the filter killed has a joint log weight of −∞, while its
-    /// per-stream log-likelihoods and its predictive draw are read off its
-    /// dead state and are finite. It has density zero: with one stream, the
-    /// stream's score equals the joint one, and its draw is not a sample.
-    /// A live particle whose density of a value is zero is not dead.
+    /// A particle the filter killed, as its record marks it, has density zero
+    /// in every stream, whatever the per-stream log-likelihoods read off its
+    /// dead state say: here one finite, and one −∞ as a live particle's can
+    /// be. With one stream, the stream's score equals the joint one, and the
+    /// dead particles' draws are not samples. A live particle whose density
+    /// of a value is zero is not dead.
     #[test]
     fn a_dead_particle_has_density_zero_in_every_stream() {
         let recorded = super::super::particle_filter::PrequentialRecorded {
             obs_times: vec![7.0],
-            log_liks: vec![vec![-1.0, f64::NEG_INFINITY, f64::NEG_INFINITY]],
+            log_liks: vec![vec![-1.0, f64::NEG_INFINITY, f64::NEG_INFINITY, f64::NEG_INFINITY]],
             stream_names: vec!["a".into()],
             per_stream_held_out_log_liks: Vec::new(),
-            dead: vec![vec![false, true, false]],
-            per_stream_log_liks: vec![vec![vec![-1.0, -0.5, f64::NEG_INFINITY]]],
-            per_stream_samples: vec![vec![vec![3.0, 100.0, 4.0]]],
+            dead: vec![vec![false, true, true, false]],
+            per_stream_log_liks: vec![vec![vec![-1.0, -0.5, f64::NEG_INFINITY, f64::NEG_INFINITY]]],
+            per_stream_samples: vec![vec![vec![3.0, 100.0, 0.0, 4.0]]],
         };
-        assert_eq!(dead_particles(&recorded.log_liks[0], &recorded.per_stream_log_liks[0]), vec![false, true, false]);
         let trace = build_trace(&recorded, &[vec![3.0]], &interval_coverage(&recorded.obs_times, 1), &[1.0], 0, 7, true, None);
         let step = &trace.steps[0];
         assert_eq!(step.per_stream[0].log_score, step.log_score, "one stream: its score is the joint one");
-        assert!((step.log_score - ((-1.0_f64).exp() / 3.0).ln()).abs() < 1e-12);
-        assert_eq!(step.per_stream[0].y_pred_samples, vec![3.0, 4.0], "the dead particle's draw is not a sample");
+        assert!((step.log_score - ((-1.0_f64).exp() / 4.0).ln()).abs() < 1e-12);
+        assert_eq!(step.per_stream[0].y_pred_samples, vec![3.0, 4.0], "the dead particles' draws are not samples");
     }
 
     fn approx_eq(a: f64, b: f64, tol: f64) -> bool { (a - b).abs() < tol }

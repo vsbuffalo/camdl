@@ -1028,6 +1028,61 @@ fn a_one_step_log_score_is_normalised_over_the_live_particles() {
     assert!((per_row - joint).abs() <= 1e-9 * per_row.abs(), "per-row sum {per_row} vs joint sum {joint}");
 }
 
+/// The recovery rate of [`write_dying_model`] under the fixture's plain
+/// Poisson likelihood for the daily cases. A particle dies at the first
+/// substep of a day, before any of the day's flow, so its dead state gives a
+/// positive count density zero, as a live particle's state can. The filter's
+/// record says which particles it held dead: the band of a one-step row and
+/// its score read the live particles alone, and the log scores, normalised
+/// over them, sum to more than `pfilter`'s log-likelihood at the same
+/// particles and seed.
+#[test]
+fn a_dead_particle_at_density_zero_is_no_state_of_a_one_step_row() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let model = std::fs::read_to_string(cwd.path().join("model.camdl")).unwrap();
+    let plain = model
+        .replace("recovery  : I --> R  @ gamma * I", "recovery  : I --> R  @ gamma * I * (R - 12 'count) / (R - 12 'count)");
+    assert!(plain.contains("(R - 12 'count)") && plain.contains("daily_cases ~ poisson(rate = rho * projected)"), "the fixture model moved");
+    std::fs::write(cwd.path().join("plain.camdl"), plain).unwrap();
+    let data = ["--data", "daily_cases=daily_cases.tsv"];
+    ok(
+        &predict_in(cwd.path(), &root, &[
+            &["predict", "plain.camdl", "--params", "point.toml"][..], &data,
+            &["--condition", "filter", "--n-draws", "1", "--particles", "200", "--seed", "7", "--label", "plain"],
+        ]
+        .concat()),
+        "predict",
+    );
+    ok(&score_in(cwd.path(), &root, &[&["@plain"][..], &data].concat()), "score");
+    let folder = the_score(&root);
+    let manifest: serde_json::Value = serde_json::from_str(&read(&folder, "score.json")).unwrap();
+    let notes = manifest["notes"].to_string();
+    assert!(notes.contains("fewer than all particles"), "some particle died: {notes}");
+    let (prediction, _) = predictions(&root).into_iter().next().unwrap();
+    let bands = tsv_rows(&read(&prediction, "predictive/daily_cases.tsv"));
+    let scored = tsv_rows(&read(&folder, "scored_rows.tsv"));
+    assert_eq!(bands.len(), scored.len(), "one band per scored row");
+    for (b, s) in bands.iter().zip(&scored) {
+        for q in ["q05", "q25", "q50", "q75", "q95"] {
+            assert_eq!(b[q], s[q], "{q} of the row ending {}", s["t_stop"]);
+        }
+    }
+    let per_row: f64 = scored.iter().map(|r| r["log_score"].parse::<f64>().unwrap()).sum();
+    let seed = draw_zero_seed(7).to_string();
+    ok(
+        &predict_in(cwd.path(), &root, &[
+            &["pfilter", "plain.camdl", "--params", "point.toml"][..], &data, &["--particles", "200", "--seed", &seed],
+        ]
+        .concat()),
+        "pfilter",
+    );
+    let pf = folders(&root).into_iter().find(|(_, id, _)| id["kind"] == "pfilter").expect("a stored pfilter run").0;
+    let loglik: f64 = toml::from_str::<toml::Table>(&read(&pf, "loglik.toml")).unwrap()["loglik"].as_float().unwrap();
+    assert!(per_row > loglik + 1e-6, "per-row sum {per_row} vs pfilter {loglik}");
+}
+
 /// Every predicted row records its origin, and its lead is the end of what
 /// it measures minus that origin: in the default prediction's two requests,
 /// told apart by `condition`, in its tables and its score, and in a
