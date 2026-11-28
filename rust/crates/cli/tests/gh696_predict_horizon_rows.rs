@@ -91,7 +91,7 @@ fn rows_for<'a>(tsv: &'a str, scenario: &str, horizon: &str) -> Vec<(f64, &'a st
     let mut lines = tsv.lines();
     let header: Vec<&str> = lines.next().expect("header").split('\t').collect();
     let ix = |name: &str| header.iter().position(|h| *h == name).unwrap_or_else(|| panic!("column {name} in header {header:?}"));
-    let (c_scen, c_time, c_hor, c_q50) = (ix("scenario"), ix("time"), ix("mode"), ix("q50"));
+    let (c_scen, c_time, c_hor, c_q50) = (ix("scenario"), ix("time"), ix("condition"), ix("q50"));
     let (c_q05, c_q95) = (ix("q05"), ix("q95"));
     let mut out = Vec::new();
     for l in lines {
@@ -303,7 +303,7 @@ fn free_forward_bands_run_to_the_model_horizon() {
 
     // ── The free-forward band reaches the model horizon on the stream's own
     //    weekly cadence: the observed grid 7…56, then 63, 70, 77.
-    let ff = rows_for(&pred_txt, "fitted", "free_forward");
+    let ff = rows_for(&pred_txt, "fitted", "none");
     let ff_times: Vec<f64> = ff.iter().map(|(t, _, _)| *t).collect();
     assert_eq!(
         ff_times,
@@ -332,7 +332,7 @@ fn free_forward_bands_run_to_the_model_horizon() {
 
     // ── Negative control: the ONE-STEP band is data-conditioned by definition
     //    and must still stop at the last observation.
-    let os = rows_for(&pred_txt, "fitted", "one_step");
+    let os = rows_for(&pred_txt, "fitted", "filter");
     assert!(!os.is_empty(), "a chain-binomial fit emits one_step rows by default");
     assert_eq!(
         max_time(&os),
@@ -415,7 +415,7 @@ fn horizon_equal_to_the_data_adds_no_rows() {
     let pred = find_artifact(&tmp.join("results"), "predictive", "weekly_cases")
         .expect("predictive/weekly_cases.tsv must be written");
     let pred_txt = std::fs::read_to_string(&pred).unwrap();
-    let ff = rows_for(&pred_txt, "fitted", "free_forward");
+    let ff = rows_for(&pred_txt, "fitted", "none");
     let ff_times: Vec<f64> = ff.iter().map(|(t, _, _)| *t).collect();
     assert_eq!(
         ff_times,
@@ -517,7 +517,7 @@ thin = 1
     let pred = find_artifact(&tmp.join("results"), "predictive", "survey")
         .expect("predictive/survey.tsv must be written");
     let pred_txt = std::fs::read_to_string(&pred).unwrap();
-    let ff = rows_for(&pred_txt, "fitted", "free_forward");
+    let ff = rows_for(&pred_txt, "fitted", "none");
 
     // The model horizon is 40 and the data stops at 20, but the denominator is
     // exogenous: there is no `tested` past t = 20. The band must simply stop —

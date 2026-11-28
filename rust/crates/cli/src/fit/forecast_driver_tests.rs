@@ -1024,3 +1024,24 @@ fn held_out_outcomes_change_only_the_scores_and_never_the_samples_or_the_address
     assert_ne!(a.draws[k28], c.draws[k28], "a design change moves the samples");
     assert_ne!(key_a, key_c, "and the address");
 }
+
+/// A forecast is predicted from the end of the last training row, an `NA`
+/// row included, and its conditioning end is the end of the last training
+/// row with a value. With daily rows to day 20 and a weekly stream whose
+/// rows, all `NA`, end on days 7, 14 and 21, the origin is 21 and the
+/// conditioning end 20; the conditioning rows are every training row, and
+/// each target's lead is its end minus 21.
+#[test]
+fn a_trailing_na_row_moves_a_forecasts_origin_and_not_its_conditioning_end() {
+    let s = fixture_setup(20, "trailing_na");
+    let plan = s.plan(7.0, &["daily_cases"]);
+    let fc = s.run(plan, 2, 50, 4).unwrap();
+    let from = crate::fit::forecast_output::forecast_predicted_from(&fc, crate::fit::predicted_from::WeightsAt::Point);
+    assert_eq!((from.origin(), from.conditioning_end()), (21.0, Some(20.0)));
+    assert_eq!(from.conditioning(), fc.plan.parameters().streams());
+    assert_eq!(from.weights(), crate::fit::predicted_from::WeightsAt::Point);
+    for t in fc.plan.targets() {
+        assert_eq!(from.lead(t.measures.end()), t.measures.end() - 21.0);
+        assert_eq!(from.lead(t.measures.end()), t.lead, "the plan's lead is the record's");
+    }
+}

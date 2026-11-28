@@ -160,6 +160,7 @@ pub mod joint;    // gh#322: keyed-joint (θ, X) read — LatentPath classifier 
 pub mod failures; // the deterministic-failure record a predictive run writes as report.json
 pub mod predict;  // `camdl predict`: free-forward posterior predictive verb + types
 pub(crate) mod prediction_request; // what one `camdl predict` computes: its requests, resolved once
+pub(crate) mod predicted_from; // what each predicted row was predicted from: origin, conditioning rows, draw weights
 pub(crate) mod predict_streams; // which declared streams a predictive covers, skips or fails (D76)
 pub mod contrasts; // gh#322: counterfactual `contrasts {}` two-arm replay reducer (stage C)
 

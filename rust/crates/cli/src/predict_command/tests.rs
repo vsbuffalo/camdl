@@ -1102,10 +1102,10 @@ const ARM64: Pins = &[
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive.json", "c0a316f11ffba5be"),
-        ("predictive/daily_cases.tsv", "80a9313a364f89cd"),
-        ("predictive/survey.tsv", "7fa921e3b54e4977"),
-        ("predictive/weekly_cases.tsv", "6c438ff18e08a103"),
+        ("predictive.json", "324e9a2b14e15f3b"),
+        ("predictive/daily_cases.tsv", "797b6b6c77e959e3"),
+        ("predictive/survey.tsv", "b639d3cc4d39bf84"),
+        ("predictive/weekly_cases.tsv", "cac79119060c59b9"),
         ("quantities-model/peak_I.tsv", "1e14411cf72c645f"),
         ("quantities.json", "daf5039b8d4a73b3"),
         ("report.json", "d47528701a6bf746"),
@@ -1115,10 +1115,10 @@ const ARM64: Pins = &[
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive-excl1.json", "9283e18d479f9150"),
-        ("predictive-excl1/daily_cases.tsv", "799b278d3d5256d9"),
-        ("predictive-excl1/survey.tsv", "d5f7640c05137381"),
-        ("predictive-excl1/weekly_cases.tsv", "34df604a8a40f47b"),
+        ("predictive-excl1.json", "fa2a04322a928ae0"),
+        ("predictive-excl1/daily_cases.tsv", "2c065c48c33c940a"),
+        ("predictive-excl1/survey.tsv", "d2ae312bf3da13e4"),
+        ("predictive-excl1/weekly_cases.tsv", "68e347f1750cb014"),
         ("quantities-excl1.json", "daf5039b8d4a73b3"),
         ("quantities-model-excl1/peak_I.tsv", "291336833bcaf220"),
         ("report-excl1.json", "d47528701a6bf746"),
@@ -1135,10 +1135,10 @@ const ARM64: Pins = &[
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive.json", "947a7258df8d8830"),
-        ("predictive/daily_cases.tsv", "a75ffd481e3cb56b"),
-        ("predictive/survey.tsv", "d632d0ae360ad732"),
-        ("predictive/weekly_cases.tsv", "d4935def70c68ec3"),
+        ("predictive.json", "08563970a5239e76"),
+        ("predictive/daily_cases.tsv", "5e9753071326ef1b"),
+        ("predictive/survey.tsv", "ba6fbabdf5bb3342"),
+        ("predictive/weekly_cases.tsv", "cd277b8c86d62b1c"),
         ("report.json", "d47528701a6bf746"),
     ]),
     ("scenario", &[
@@ -1146,10 +1146,10 @@ const ARM64: Pins = &[
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive.json", "a60e71278a4bb7a7"),
-        ("predictive/daily_cases.tsv", "0536b131e3ff89e1"),
-        ("predictive/survey.tsv", "e0c7298e27377c2f"),
-        ("predictive/weekly_cases.tsv", "f00fbc3c1c804e4f"),
+        ("predictive.json", "45ee4d3a1fed78a6"),
+        ("predictive/daily_cases.tsv", "c41200c1da480ff7"),
+        ("predictive/survey.tsv", "78337370e1444116"),
+        ("predictive/weekly_cases.tsv", "1c59b95dcae0d1c3"),
         ("quantities-model/peak_I.tsv", "052077fa3035b289"),
         ("quantities.json", "bf916eed6f943d43"),
         ("report.json", "d47528701a6bf746"),
@@ -1159,10 +1159,10 @@ const ARM64: Pins = &[
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive.json", "8c0d9d3851d9a039"),
-        ("predictive/daily_cases.tsv", "48f7f9a27db69d1d"),
-        ("predictive/survey.tsv", "db9ff4ee5c4ddb65"),
-        ("predictive/weekly_cases.tsv", "d4e5219c6a49144e"),
+        ("predictive.json", "8cafbbb1d941afec"),
+        ("predictive/daily_cases.tsv", "cbd54e4e52465d39"),
+        ("predictive/survey.tsv", "48892737ebe90d9f"),
+        ("predictive/weekly_cases.tsv", "abe0be41dfc2f4b5"),
         ("quantities-model/peak_I.tsv", "7b0623e902b6352c"),
         ("quantities.json", "b22fead586ddd990"),
         ("report.json", "d47528701a6bf746"),
@@ -1237,8 +1237,8 @@ fn a_fixed_point_prediction_is_stored_under_prediction_and_labelled_plug_in() {
             assert_eq!(r[c], "", "{c} is empty for a fixed point: {r:?}");
         }
     }
-    assert!(rows.iter().any(|r| r["mode"] == "one_step") && rows.iter().any(|r| r["mode"] == "free_forward"));
-    let ff: Vec<&BTreeMap<String, String>> = rows.iter().filter(|r| r["mode"] == "free_forward").collect();
+    assert!(rows.iter().any(|r| r["condition"] == "filter") && rows.iter().any(|r| r["condition"] == "none"));
+    let ff: Vec<&BTreeMap<String, String>> = rows.iter().filter(|r| r["condition"] == "none").collect();
     assert!(ff.iter().all(|r| r["n_draws"] == "4"), "the band pools the four copies");
     // Outside a forecast no row has a periods_ahead column, and every band is
     // of the observation.

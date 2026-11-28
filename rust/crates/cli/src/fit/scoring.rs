@@ -30,6 +30,8 @@ use std::collections::BTreeMap;
 
 use crate::fit::observed_rows::ObservedRow;
 use crate::fit::predict::RowRole;
+use crate::fit::predicted_from::PredictedFrom;
+use crate::fit::prediction_request::Conditioning;
 
 /// Which of the three modes a scored row was predicted in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -50,64 +52,49 @@ impl ScoreMode {
     }
 }
 
-/// Which of the two modes that predict the data's own rows predicted a row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum DataRowMode {
-    FreeForward,
-    OneStep,
-}
-
-impl DataRowMode {
-    /// The value of the `mode` column of `scored_rows.tsv`.
-    pub(crate) fn as_str(self) -> &'static str {
-        self.score_mode().as_str()
-    }
-
-    pub(crate) fn score_mode(self) -> ScoreMode {
-        match self {
-            DataRowMode::FreeForward => ScoreMode::FreeForward,
-            DataRowMode::OneStep => ScoreMode::OneStep,
-        }
-    }
-}
-
 /// What a scored row is a prediction of: a row of the data, or a target
-/// after a forecast origin. A score holds rows of one kind.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// after a forecast origin. A score holds rows of one kind. Either records
+/// what it was predicted from; its lead is the end of what it measures minus
+/// the record's origin.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CellKind {
-    /// A data row, predicted free-forward or one step ahead.
-    /// `assimilated_through` is the end of the latest row, of any stream,
-    /// the one-step filter had assimilated before it predicted this one;
-    /// `None` for a free-forward row, which is conditioned on no row, and
-    /// for a one-step row predicted before any row was assimilated.
-    DataRow { mode: DataRowMode, assimilated_through: Option<f64> },
-    /// A forecast target: the origin it is forecast from, how many of its
-    /// stream's periods ahead of the origin it is, from 1, and the time from
-    /// the origin to its end.
-    Target { origin: f64, periods_ahead: i64, lead: f64 },
+    /// A data row, predicted free-forward (`condition` none, from the start
+    /// of the run) or one step ahead (`condition` filter, from the latest
+    /// observation boundary before the row's end).
+    DataRow { condition: Conditioning, predicted_from: PredictedFrom },
+    /// A forecast target, and how many of its stream's periods ahead of the
+    /// origin it is, from 1.
+    Target { predicted_from: PredictedFrom, periods_ahead: i64 },
 }
 
 impl CellKind {
     pub(crate) fn mode(&self) -> ScoreMode {
         match self {
-            CellKind::DataRow { mode, .. } => mode.score_mode(),
+            CellKind::DataRow { condition: Conditioning::None, .. } => ScoreMode::FreeForward,
+            CellKind::DataRow { condition: Conditioning::Filter, .. } => ScoreMode::OneStep,
             CellKind::Target { .. } => ScoreMode::Forecast,
         }
     }
 }
 
+/// Which of a forecast's targets a joint log score is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TargetJoint {
+    /// The targets ending at the joint's stop, which share their lead.
+    EndingTogether,
+    /// Every scored target of the forecast; it has no one lead.
+    Every,
+}
+
 /// What a joint log score is of: every stream's row ending at one stop of a
-/// one-step prediction, or a forecast's targets.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// one-step prediction, or a forecast's targets. Either records what the
+/// rows were predicted from.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum JointKind {
     /// The rows of every stream that end at one stop of the one-step filter,
-    /// with the end of the latest row the filter had assimilated before
-    /// predicting them, as [`CellKind::DataRow`] has it.
-    DataRow { assimilated_through: Option<f64> },
-    /// The targets of a forecast from `origin`: those ending at one time,
-    /// which share the `lead`, or with `lead` `None` every target of the
-    /// forecast.
-    Target { origin: f64, lead: Option<f64> },
+    /// which share one origin.
+    DataRow { predicted_from: PredictedFrom },
+    Target { predicted_from: PredictedFrom, targets: TargetJoint },
 }
 
 impl JointKind {
@@ -350,7 +337,10 @@ mod tests {
             stratum: Vec::new(),
             start: 0.0,
             stop: 7.0,
-            kind: CellKind::Target { origin: 0.0, periods_ahead: 1, lead: 7.0 },
+            kind: CellKind::Target {
+                predicted_from: PredictedFrom::unconditioned(0.0, crate::fit::predicted_from::WeightsAt::Point),
+                periods_ahead: 1,
+            },
             role: RowRole::Future,
             observed: y,
             samples,

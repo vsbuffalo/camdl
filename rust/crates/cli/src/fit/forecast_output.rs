@@ -683,7 +683,8 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
         fc.plan.sources().len(), fc.n_draws, fc.n_particles, forecasts.len()));
     let scored = match job.binding {
         Some(b) => {
-            let mut scored = scored_targets(&forecasts, &held_out_values, model);
+            let weights = crate::fit::predicted_from::WeightsAt::of(job.posterior.treatment());
+            let mut scored = scored_targets(&forecasts, &held_out_values, model, weights);
             scored.notes.extend(unmatched_outcomes(&plan, b));
             scored
         }
@@ -718,8 +719,13 @@ fn unmatched_outcomes(plan: &ForecastPlan, outcomes: &crate::fit::scoring::Outco
 /// every scored target of the forecast together: one sample is one particle's
 /// trajectory across every target (D54), so each joint sums its log densities
 /// over the targets before the samples are averaged.
-fn scored_targets(arms: &[ArmForecast], values: &HeldOutValues, model: &ir::Model) -> crate::fit::scoring::Scored {
-    use crate::fit::scoring::{CellKind, JointCell, JointKind, ScoredCell, Scored};
+fn scored_targets(
+    arms: &[ArmForecast],
+    values: &HeldOutValues,
+    model: &ir::Model,
+    weights: crate::fit::predicted_from::WeightsAt,
+) -> crate::fit::scoring::Scored {
+    use crate::fit::scoring::{CellKind, JointCell, JointKind, ScoredCell, Scored, TargetJoint};
     let mut scored = Scored::default();
     let fc0 = &arms[0].fc;
     for (k, t) in fc0.plan.targets().iter().enumerate() {
@@ -732,11 +738,11 @@ fn scored_targets(arms: &[ArmForecast], values: &HeldOutValues, model: &ir::Mode
                 t.stream, fmt_time(t.measures.end()))),
         }
     }
-    let origin = fc0.plan.origin();
     for arm in arms {
         let fc = &arm.fc;
+        let predicted_from = forecast_predicted_from(fc, weights);
         let n = fc.n_draws * fc.n_particles;
-        let joint = |ks: &[usize], start: f64, stop: f64, lead: Option<f64>| {
+        let joint = |ks: &[usize], start: f64, stop: f64, targets: TargetJoint| {
             let mut sum = vec![0.0_f64; n];
             for &k in ks {
                 if let Some(ll) = &fc.held_out_log_liks[k] {
@@ -746,7 +752,7 @@ fn scored_targets(arms: &[ArmForecast], values: &HeldOutValues, model: &ir::Mode
             JointCell {
                 scenario: arm.label.scenario.clone(),
                 sweep: arm.label.sweep.clone(),
-                kind: JointKind::Target { origin, lead },
+                kind: JointKind::Target { predicted_from: predicted_from.clone(), targets },
                 start,
                 stop,
                 role: crate::fit::predict::RowRole::Future,
@@ -767,7 +773,7 @@ fn scored_targets(arms: &[ArmForecast], values: &HeldOutValues, model: &ir::Mode
                 stratum: stratum_of(o),
                 start: t.measures.start(),
                 stop: t.measures.end(),
-                kind: CellKind::Target { origin, periods_ahead: t.periods_ahead, lead: t.lead },
+                kind: CellKind::Target { predicted_from: predicted_from.clone(), periods_ahead: t.periods_ahead },
                 role: crate::fit::predict::RowRole::Future,
                 observed: y,
                 samples: fc.draws[k].clone(),
@@ -782,16 +788,30 @@ fn scored_targets(arms: &[ArmForecast], values: &HeldOutValues, model: &ir::Mode
         for (end, ks) in &by_end {
             // The targets ending at one time share their lead; `periods_ahead`
             // counts within one stream and is left out of the joint.
-            let lead = fc.plan.targets()[ks[0]].lead;
             let start = ks.iter().map(|&k| fc.plan.targets()[k].measures.start()).fold(f64::INFINITY, f64::min);
-            scored.joints.push(joint(ks, start, *end, Some(lead)));
+            scored.joints.push(joint(ks, start, *end, TargetJoint::EndingTogether));
         }
         let all: Vec<usize> = by_end.iter().flat_map(|(_, ks)| ks.iter().copied()).collect();
         if let Some((last, _)) = by_end.last() {
-            scored.joints.push(joint(&all, origin, *last, None));
+            scored.joints.push(joint(&all, fc.plan.origin(), *last, TargetJoint::Every));
         }
     }
     scored
+}
+
+/// What every target of the forecast `fc` was predicted from: its origin,
+/// the training rows its filter ran through, and the end of the latest of
+/// them with a value. The forecast engine builds the record here alone.
+pub(crate) fn forecast_predicted_from(
+    fc: &Forecast,
+    weights: crate::fit::predicted_from::WeightsAt,
+) -> crate::fit::predicted_from::PredictedFrom {
+    crate::fit::predicted_from::PredictedFrom::new(
+        fc.plan.origin(),
+        fc.state.rows().to_vec(),
+        fc.state.conditioning_end(),
+        weights,
+    )
 }
 
 /// One arm's forecast.

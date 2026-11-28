@@ -31,7 +31,9 @@ use std::path::{Path, PathBuf};
 
 use crate::fit::observed_rows::ObservedRow;
 use crate::fit::predict::RowRole;
-use crate::fit::scoring::{CellKind, DataRowMode, JointKind, OutcomeBinding, RowScore, ScoreMode, ScoreRules, Scored};
+use crate::fit::predicted_from::PredictedFrom;
+use crate::fit::prediction_request::Conditioning;
+use crate::fit::scoring::{CellKind, JointKind, OutcomeBinding, RowScore, ScoreMode, ScoreRules, Scored, TargetJoint};
 use crate::result_files::fit::ScoreFile;
 use crate::result_files::ResultFile;
 use crate::stream_file_arg::{bound_source, StreamFileArg};
@@ -41,7 +43,7 @@ use crate::quantile::{fmt_time, fmt_value};
 const INTERVALS: (f64, f64) = (0.5, 0.9);
 
 /// The `schema` tag of `score.json`.
-pub(crate) const SCORE_SCHEMA: &str = "camdl.score/v3";
+pub(crate) const SCORE_SCHEMA: &str = "camdl.score/v4";
 
 /// `camdl score PREDICTION`.
 pub(crate) fn cmd_score(inv: crate::args::ScoreInvocation) {
@@ -716,17 +718,15 @@ enum ScoredLines<'a> {
 /// A scored row of the data, predicted free-forward or one step ahead.
 struct DataRowLine<'a> {
     core: CoreLine<'a>,
-    mode: DataRowMode,
-    /// `None` on free-forward rows.
-    assimilated_through: Option<f64>,
+    condition: Conditioning,
+    predicted_from: &'a PredictedFrom,
 }
 
 /// A scored forecast target.
 struct TargetLine<'a> {
     core: CoreLine<'a>,
-    origin: f64,
+    predicted_from: &'a PredictedFrom,
     periods_ahead: i64,
-    lead: f64,
 }
 
 /// One joint row: the log score of several streams' rows or targets
@@ -739,7 +739,7 @@ struct JointLine<'a> {
     role: RowRole,
     /// The streams scored together, in the order the prediction lists them.
     streams: &'a [String],
-    kind: JointKind,
+    kind: &'a JointKind,
     log_score: f64,
     unscored: bool,
 }
@@ -867,18 +867,21 @@ impl Columns<'_> {
         row
     }
 
-    /// `assimilated_through` and, in a dated model,
+    /// What a data row was predicted from: `origin`, `lead`,
+    /// `assimilated_through` (the conditioning end) and, in a dated model,
     /// `date_assimilated_through`.
-    fn assimilated_header(&self) -> Vec<String> {
-        let mut h = vec!["assimilated_through".to_string()];
+    fn predicted_from_header(&self) -> Vec<String> {
+        let mut h: Vec<String> = ["origin", "lead", "assimilated_through"].map(String::from).to_vec();
         if self.dated() {
             h.push("date_assimilated_through".into());
         }
         h
     }
 
-    fn assimilated_cells(&self, through: Option<f64>) -> Vec<String> {
-        let mut row = vec![through.map(fmt_time).unwrap_or_default()];
+    /// The cells of [`Self::predicted_from_header`] for a row ending at `stop`.
+    fn predicted_from_cells(&self, from: &PredictedFrom, stop: f64) -> Vec<String> {
+        let through = from.conditioning_end();
+        let mut row = vec![fmt_time(from.origin()), fmt_time(from.lead(stop)), through.map(fmt_time).unwrap_or_default()];
         if self.dated() {
             row.push(through.map(|t| self.date(t)).unwrap_or_default());
         }
@@ -990,12 +993,12 @@ fn lines_of<'a>(scored: &'a Scored, rules: &ScoreRules, forecast: bool) -> Resul
             rules: s,
             unscored: c.log_liks.is_empty(),
         };
-        match (&mut lines, c.kind) {
-            (ScoredLines::DataRows(v), CellKind::DataRow { mode, assimilated_through }) => {
-                v.push(DataRowLine { core, mode, assimilated_through })
+        match (&mut lines, &c.kind) {
+            (ScoredLines::DataRows(v), CellKind::DataRow { condition, predicted_from }) => {
+                v.push(DataRowLine { core, condition: *condition, predicted_from })
             }
-            (ScoredLines::Targets(v), CellKind::Target { origin, periods_ahead, lead }) => {
-                v.push(TargetLine { core, origin, periods_ahead, lead })
+            (ScoredLines::Targets(v), CellKind::Target { predicted_from, periods_ahead }) => {
+                v.push(TargetLine { core, predicted_from, periods_ahead: *periods_ahead })
             }
             (_, kind) => {
                 return Err(format!(
@@ -1024,7 +1027,7 @@ fn lines_of<'a>(scored: &'a Scored, rules: &ScoreRules, forecast: bool) -> Resul
             stop: j.stop,
             role: j.role,
             streams: &j.streams,
-            kind: j.kind,
+            kind: &j.kind,
             log_score,
             unscored: j.log_liks.is_empty(),
         });
@@ -1074,18 +1077,18 @@ fn render(
         ScoredLines::DataRows(v) => {
             for l in v {
                 let mut key = cols.stream_cells(&l.core);
-                key.extend([l.mode.as_str().to_string(), l.core.role.as_str().to_string()]);
+                key.extend([l.condition.as_str().to_string(), l.core.role.as_str().to_string()]);
                 groups.entry(key).add(l.core.log_score, l.core.rules.as_ref(), l.core.unscored);
                 if l.core.unscored {
                     continue;
                 }
                 let mut row = cols.core_cells(&l.core, labels.parameters);
-                row.push(l.mode.as_str().into());
-                row.extend(cols.assimilated_cells(l.assimilated_through));
+                row.push(l.condition.as_str().into());
+                row.extend(cols.predicted_from_cells(l.predicted_from, l.core.stop));
                 scored_rows.push(row);
             }
             for j in &joints {
-                let JointKind::DataRow { assimilated_through } = j.kind else { unreachable!("checked by lines_of") };
+                let JointKind::DataRow { predicted_from } = j.kind else { unreachable!("checked by lines_of") };
                 let mut key = cols.arm_cells(j.scenario, j.sweep);
                 key.push(j.role.as_str().into());
                 joint_groups.entry(key).add(j.log_score, None, j.unscored);
@@ -1095,30 +1098,35 @@ fn render(
                 let mut row = cols.arm_cells(j.scenario, j.sweep);
                 row.extend(cols.period_cells(j.start, j.stop));
                 row.extend([j.role.as_str().to_string(), j.streams.join(",")]);
-                row.extend(cols.assimilated_cells(assimilated_through));
+                row.extend(cols.predicted_from_cells(predicted_from, j.stop));
                 row.push(num(j.log_score));
                 joint_rows.push(row);
             }
             (
                 [ScoreFile::ScoredRows, ScoreFile::SummaryRows, ScoreFile::JointRows, ScoreFile::JointSummaryRows],
-                ["mode", "role"],
+                ["condition", "role"],
             )
         }
         ScoredLines::Targets(v) => {
             for l in v {
+                let lead = fmt_time(l.predicted_from.lead(l.core.stop));
                 let mut key = cols.stream_cells(&l.core);
-                key.extend([l.core.role.as_str().to_string(), fmt_time(l.lead)]);
+                key.extend([l.core.role.as_str().to_string(), lead.clone()]);
                 groups.entry(key).add(l.core.log_score, l.core.rules.as_ref(), l.core.unscored);
                 if l.core.unscored {
                     continue;
                 }
                 let mut row = cols.core_cells(&l.core, labels.parameters);
-                row.extend([fmt_time(l.origin), l.periods_ahead.to_string(), fmt_time(l.lead)]);
+                row.extend([fmt_time(l.predicted_from.origin()), l.periods_ahead.to_string(), lead]);
                 scored_rows.push(row);
             }
             for j in &joints {
-                let JointKind::Target { origin, lead } = j.kind else { unreachable!("checked by lines_of") };
-                let lead = lead.map(fmt_time).unwrap_or_default();
+                let JointKind::Target { predicted_from, targets } = j.kind else { unreachable!("checked by lines_of") };
+                let origin = predicted_from.origin();
+                let lead = match targets {
+                    TargetJoint::EndingTogether => fmt_time(predicted_from.lead(j.stop)),
+                    TargetJoint::Every => String::new(),
+                };
                 let mut key = cols.arm_cells(j.scenario, j.sweep);
                 key.extend([j.role.as_str().to_string(), lead.clone()]);
                 joint_groups.entry(key).add(j.log_score, None, j.unscored);
@@ -1142,9 +1150,9 @@ fn render(
     joint_header.extend(["role", "streams"].map(String::from));
     match &lines {
         ScoredLines::DataRows(_) => {
-            scored_header.push("mode".into());
-            scored_header.extend(cols.assimilated_header());
-            joint_header.extend(cols.assimilated_header());
+            scored_header.push("condition".into());
+            scored_header.extend(cols.predicted_from_header());
+            joint_header.extend(cols.predicted_from_header());
         }
         ScoredLines::Targets(_) => {
             scored_header.extend(["origin", "periods_ahead", "lead"].map(String::from));

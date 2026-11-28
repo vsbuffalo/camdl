@@ -221,43 +221,43 @@ thin = 1
     let header = lines.next().unwrap();
     assert_eq!(
         header,
-        "scenario\ttime\tmode\ttreatment\trole\tquantity\tfit_rhat_max\tfit_ess_min\trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tq05\tq25\tq50\tq75\tq95",
+        "scenario\ttime\tcondition\torigin\tlead\ttreatment\trole\tquantity\tfit_rhat_max\tfit_ess_min\trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tq05\tq25\tq50\tq75\tq95",
         "predictive header leads with the scenario overlay axis, then both axes + convergence + band"
     );
     let first = lines.next().expect("at least one predictive row");
     let cols: Vec<&str> = first.split('\t').collect();
-    assert_eq!(cols.len(), 18, "row shape matches header");
+    assert_eq!(cols.len(), 20, "row shape matches header");
     assert_eq!(cols[0], "fitted", "no --scenario → the no-overlay row tagged fitted");
-    assert_eq!(cols[2], "free_forward", "mode axis is explicit");
-    assert_eq!(cols[3], "posterior", "treatment axis is explicit (not a plug-in)");
+    assert_eq!(cols[2], "none", "condition axis is explicit");
+    assert_eq!(cols[5], "posterior", "treatment axis is explicit (not a plug-in)");
     // gh#1079: this fit declares no holdout, so every data row trained.
-    assert_eq!(cols[4], "trained", "the row's role in the fit");
-    assert_eq!(cols[5], "observation", "the band is of the observation");
+    assert_eq!(cols[6], "trained", "the row's role in the fit");
+    assert_eq!(cols[7], "observation", "the band is of the observation");
     // rhat_max is carried (a finite number), never silently blank for a PGAS fit.
     assert!(
-        cols[6].parse::<f64>().is_ok(),
+        cols[8].parse::<f64>().is_ok(),
         "rhat_max carried on the band, got {:?}",
-        cols[6]
+        cols[8]
     );
     // n_draws is a positive count of the cloud the band was reduced over. It
     // sits after the four per-row convergence cells (gh#794).
     assert!(
-        cols[12].parse::<usize>().map(|n| n > 0).unwrap_or(false),
+        cols[14].parse::<usize>().map(|n| n > 0).unwrap_or(false),
         "n_draws carried and positive, got {:?}",
-        cols[12]
+        cols[14]
     );
     // The quantile band is monotone non-decreasing q05 ≤ q25 ≤ … ≤ q95.
-    let qs: Vec<f64> = cols[13..18].iter().map(|s| s.parse::<f64>().unwrap()).collect();
+    let qs: Vec<f64> = cols[15..20].iter().map(|s| s.parse::<f64>().unwrap()).collect();
     for w in qs.windows(2) {
         assert!(w[0] <= w[1], "quantiles must be ordered: {qs:?}");
     }
 
     // ── default emits BOTH horizons for a chain-binomial fit: the same file
-    // also carries one_step rows (typed `mode` column distinguishes them).
+    // also carries one_step rows (the typed `condition` column distinguishes them).
     // The one-step rows are scenario-agnostic, tagged `fitted`.
     let one_step_rows: Vec<&str> = pred_txt
         .lines()
-        .filter(|l| l.split('\t').nth(2) == Some("one_step"))
+        .filter(|l| l.split('\t').nth(2) == Some("filter"))
         .collect();
     assert!(
         !one_step_rows.is_empty(),
@@ -267,18 +267,18 @@ thin = 1
     // A one-step row is well-formed: fitted scenario, posterior treatment,
     // positive n_draws, ordered quantile band.
     let osr: Vec<&str> = one_step_rows[0].split('\t').collect();
-    assert_eq!(osr.len(), 18, "one_step row shape matches header");
+    assert_eq!(osr.len(), 20, "one_step row shape matches header");
     assert_eq!(osr[0], "fitted", "one_step is scenario-agnostic (fitted model)");
-    assert_eq!(osr[2], "one_step", "mode axis");
-    assert_eq!(osr[3], "posterior", "one-step is a posterior-treatment band");
-    assert_eq!(osr[4], "trained", "no holdout: every one-step row trained");
-    assert_eq!(osr[5], "observation", "the band is of the observation");
+    assert_eq!(osr[2], "filter", "condition axis");
+    assert_eq!(osr[5], "posterior", "one-step is a posterior-treatment band");
+    assert_eq!(osr[6], "trained", "no holdout: every one-step row trained");
+    assert_eq!(osr[7], "observation", "the band is of the observation");
     assert!(
-        osr[12].parse::<usize>().map(|n| n > 0).unwrap_or(false),
+        osr[14].parse::<usize>().map(|n| n > 0).unwrap_or(false),
         "one_step n_draws carried and positive (the subsample used), got {:?}",
-        osr[12]
+        osr[14]
     );
-    let osq: Vec<f64> = osr[13..18].iter().map(|s| s.parse::<f64>().unwrap()).collect();
+    let osq: Vec<f64> = osr[15..20].iter().map(|s| s.parse::<f64>().unwrap()).collect();
     for w in osq.windows(2) {
         assert!(w[0] <= w[1], "one_step quantiles must be ordered: {osq:?}");
     }
@@ -408,7 +408,7 @@ thin = 1
     // one store hold different quantities. v3 renames them `fit_rhat_max` /
     // `fit_ess_min` and adds the per-row channels (gh#794). v4 adds the `role`
     // coordinate and the two information sets (gh#1079).
-    assert_eq!(pjson["schema"], "camdl.predictive/v7", "predictive manifest schema tag");
+    assert_eq!(pjson["schema"], "camdl.predictive/v8", "predictive manifest schema tag");
     let streams = pjson["streams"].as_array().expect("streams array");
     let wc = streams
         .iter()
@@ -421,7 +421,7 @@ thin = 1
     // predictive TSV header's join keys.
     let coords: Vec<&str> = wc["coordinates"].as_array().unwrap()
         .iter().map(|c| c.as_str().unwrap()).collect();
-    assert_eq!(coords, ["scenario", "time", "mode", "treatment", "role", "quantity"],
+    assert_eq!(coords, ["scenario", "time", "condition", "treatment", "role", "quantity"],
         "coordinate columns name the group-by keys, in header order");
     let band: Vec<&str> = wc["band"].as_array().unwrap()
         .iter().map(|c| c.as_str().unwrap()).collect();
@@ -534,7 +534,7 @@ thin = 1
     let mut lines = pred_txt.lines();
     assert_eq!(
         lines.next().unwrap(),
-        "scenario\ttime\tmode\ttreatment\trole\tquantity\tfit_rhat_max\tfit_ess_min\trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tq05\tq25\tq50\tq75\tq95",
+        "scenario\ttime\tcondition\torigin\tlead\ttreatment\trole\tquantity\tfit_rhat_max\tfit_ess_min\trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tq05\tq25\tq50\tq75\tq95",
         "one header, scenario leads"
     );
     let scenarios_seen: std::collections::BTreeSet<&str> =
@@ -681,13 +681,13 @@ fn read_q50_by_scenario(path: &Path) -> std::collections::BTreeMap<String, Vec<(
     let scen_i = header.iter().position(|c| *c == "scenario").unwrap();
     let time_i = header.iter().position(|c| *c == "time").unwrap();
     let q50_i = header.iter().position(|c| *c == "q50").unwrap();
-    let horizon_i = header.iter().position(|c| *c == "mode").unwrap();
+    let horizon_i = header.iter().position(|c| *c == "condition").unwrap();
     let mut out: std::collections::BTreeMap<String, Vec<(String, f64)>> =
         std::collections::BTreeMap::new();
     for l in lines {
         let f: Vec<&str> = l.split('\t').collect();
         // Compare like-for-like horizons only (free_forward).
-        if f[horizon_i] != "free_forward" {
+        if f[horizon_i] != "none" {
             continue;
         }
         out.entry(f[scen_i].to_string())
@@ -1009,10 +1009,10 @@ fn free_forward_n_draws(path: &Path) -> std::collections::BTreeSet<usize> {
     let txt = std::fs::read_to_string(path).unwrap();
     let mut lines = txt.lines();
     let header: Vec<&str> = lines.next().unwrap().split('\t').collect();
-    let hz = header.iter().position(|c| *c == "mode").unwrap();
+    let hz = header.iter().position(|c| *c == "condition").unwrap();
     let nd = header.iter().position(|c| *c == "n_draws").unwrap();
     lines
-        .filter(|l| l.split('\t').nth(hz) == Some("free_forward"))
+        .filter(|l| l.split('\t').nth(hz) == Some("none"))
         .map(|l| l.split('\t').nth(nd).unwrap().parse::<usize>().unwrap())
         .collect()
 }
@@ -1080,7 +1080,7 @@ thin = 1
     // The artifact IS written and carries data rows (the watcher's Predictive tab
     // is no longer empty).
     let pred_txt = std::fs::read_to_string(&pred).unwrap();
-    let ff_rows = pred_txt.lines().filter(|l| l.split('\t').nth(2) == Some("free_forward")).count();
+    let ff_rows = pred_txt.lines().filter(|l| l.split('\t').nth(2) == Some("none")).count();
     assert!(ff_rows > 0, "capped predictive artifact must have free_forward data rows");
 
     let _ = std::fs::remove_dir_all(&tmp);
