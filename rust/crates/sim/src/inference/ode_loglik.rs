@@ -108,6 +108,9 @@ pub fn ode_prequential_recorded(
         // binds them runs the bootstrap filter only (ODE forecasts are
         // refused), so this record holds no stop's scoring likelihood.
         per_stream_held_out_log_liks: Vec::new(),
+        // The one support point is the trajectory, which no step failure
+        // kills: an error of the trajectory fails the whole record.
+        dead: Vec::with_capacity(obs_times.len()),
     };
     walk_ode_observations(
         compiled, obs_model, obs_times, dt, params, burnin_dt,
@@ -131,6 +134,7 @@ pub fn ode_prequential_recorded(
             recorded.log_liks.push(vec![joint]);
             recorded.per_stream_log_liks.push(per_stream.into_iter().map(|v| vec![v]).collect());
             recorded.per_stream_samples.push(draws);
+            recorded.dead.push(vec![false]);
             ControlFlow::Continue(())
         },
     )?;

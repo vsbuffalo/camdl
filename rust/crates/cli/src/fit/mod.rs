@@ -101,7 +101,9 @@ pub(crate) mod stream_bindings; // which leaves a fit's [data] binds, by source,
 pub mod provenance;
 pub(crate) mod observed_rows; // one leaf's data rows, each with the instant or period it measures
 pub(crate) mod training_partition; // which rows trained: per stream a prefix and its row digest
+pub(crate) mod conditioning_rows; // a prediction's bound rows: what it assimilates, what it predicts, what a score evaluates
 pub(crate) mod forecast_plan; // what a fixed-origin forecast predicts: its origin, reach and targets
+pub(crate) mod observation_boundaries; // the times at which some row of some stream ends, and the run's start
 pub(crate) mod forecast_covariates; // the table forcings a forecast reads after its origin, and their statements
 pub(crate) mod forecast_driver; // the fixed-origin forecast: one bootstrap filter per posterior draw
 pub(crate) mod forecast_arms; // the scenario and sweep arms of a forecast, each differing only after the origin
@@ -158,6 +160,7 @@ pub mod joint;    // gh#322: keyed-joint (θ, X) read — LatentPath classifier 
 pub mod failures; // the deterministic-failure record a predictive run writes as report.json
 pub mod predict;  // `camdl predict`: free-forward posterior predictive verb + types
 pub(crate) mod prediction_request; // what one `camdl predict` computes: its requests, resolved once
+pub(crate) mod predicted_from; // what each predicted row was predicted from: origin, conditioning rows, draw weights
 pub(crate) mod predict_streams; // which declared streams a predictive covers, skips or fails (D76)
 pub mod contrasts; // gh#322: counterfactual `contrasts {}` two-arm replay reducer (stage C)
 

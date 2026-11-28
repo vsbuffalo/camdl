@@ -33,32 +33,11 @@ use crate::fit::method_result::PosteriorDiagnostics;
 use score::convergence::MaxRhat;
 use crate::run_meta::{FitAlgorithm, ObsSchema};
 
+use crate::fit::observation_boundaries::ObservationBoundaries;
+use crate::fit::predicted_from::{PredictedFrom, WeightsAt};
+use crate::fit::prediction_request::Conditioning;
+
 // ── The two axes, as types ─────────────────────────────────────────────────
-
-/// What is predicted: the mode of a band in `predictive/<stream>.tsv`, its
-/// `mode` column, typed so a one-step band is never read as a free-forward
-/// one (or vice versa).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum PredictiveMode {
-    /// Run the fitted model forward from the start and see what it generates —
-    /// `p(y_t | θ)`, never re-anchored to data. The generative check.
-    FreeForward,
-    /// `p(y_t | y_{1:t-1})` — the one-step-ahead posterior predictive: re-run a
-    /// bootstrap filter over the data per posterior draw, sample `ỹ` from the
-    /// propagated (pre-reweight) particles at each observation time, pool over
-    /// (particles × draws). The honest short-horizon forecast object.
-    OneStepAhead,
-}
-
-impl PredictiveMode {
-    /// The legible value written into the `mode` artifact column.
-    pub fn as_str(&self) -> &'static str {
-        match self {
-            PredictiveMode::FreeForward => "free_forward",
-            PredictiveMode::OneStepAhead => "one_step",
-        }
-    }
-}
 
 /// The part a predictive row played in the fit — the `role` artifact column
 /// (`docs/camdl-run-spec.md` §2.2.2). A one-step band covers every
@@ -670,7 +649,14 @@ struct FreeForwardCell {
 /// of `y_rep` across draws at that cell.
 #[derive(Debug, Clone)]
 pub struct BandRow {
+    /// The time the row is labelled with, as the stream's data file labels
+    /// it (the `time` column).
     pub time: f64,
+    /// The end of what the row measures: the stop of its period, or its
+    /// instant. Its lead is measured to this time.
+    pub end: f64,
+    /// What the row was predicted from.
+    pub predicted_from: PredictedFrom,
     /// The part this row played in the fit (the `role` column).
     pub role: RowRole,
     /// `(dim, level)` pairs, aligned to the stream's `index_dims`.
@@ -703,12 +689,12 @@ pub struct ObservedRow {
 
 // ── Rendering the tidy artifact ────────────────────────────────────────────
 
-/// One (scenario, mode) contribution to a `predictive/<stream>.tsv`: its rows,
-/// plus the labels they carry (the scenario overlay axis, the mode axis, the
-/// treatment, the quantity, the convergence, the draw count). Stacking several
-/// of these under one header is how `camdl predict` writes every scenario's
-/// `free_forward` rows plus the `one_step` rows into the same file — the
-/// `scenario` and `mode` columns distinguish them.
+/// One (scenario, condition) contribution to a `predictive/<stream>.tsv`: its
+/// rows, plus the labels they carry (the scenario overlay axis, the request's
+/// conditioning, the treatment, the quantity, the convergence, the draw
+/// count). Stacking several of these under one header is how `camdl predict`
+/// writes every scenario's free-forward rows plus the one-step rows into the
+/// same file; the `scenario` and `condition` columns distinguish them.
 pub struct PredictiveSection<'a> {
     /// Which chains this section's band was drawn from (gh#794). The `chain`
     /// column is emitted only when some section carries a
@@ -718,14 +704,16 @@ pub struct PredictiveSection<'a> {
     pub chain: ChainLabel,
     /// The overlay axis value: a scenario name, or `fitted` for the no-overlay
     /// (fitted-model) rows. ALWAYS present (the leading column), the way
-    /// `mode`/`treatment` are.
+    /// `condition`/`treatment` are.
     pub scenario: String,
     /// This cell's sweep coordinate: one `(param, value)` per swept parameter,
     /// in sorted-name order. EMPTY when no `--sweep` (and on the sweep-agnostic
     /// one-step section), so no `sweep:<param>` column is emitted and the header
     /// stays byte-identical to the no-sweep path.
     pub sweep: Vec<(String, f64)>,
-    pub mode: PredictiveMode,
+    /// Whether the request that made the rows assimilated observations:
+    /// `none` for free-forward rows, `filter` for one-step rows.
+    pub condition: Conditioning,
     pub treatment: TreatmentKind,
     /// What the band is of.
     pub quantity: Quantity,
@@ -734,13 +722,15 @@ pub struct PredictiveSection<'a> {
     pub rows: &'a [BandRow],
 }
 
-/// Render `predictive/<stream>.tsv`: `scenario | time | <dims…> | mode |
-/// treatment | role | quantity | fit_rhat_max | fit_ess_min | rhat_mean |
-/// ess_mean | rhat_pred | ess_pred | n_draws | q05 … q95`. Tidy,
+/// Render `predictive/<stream>.tsv`: `scenario | time | <dims…> | condition |
+/// origin | lead | treatment | role | quantity | fit_rhat_max | fit_ess_min |
+/// rhat_mean | ess_mean | rhat_pred | ess_pred | n_draws | q05 … q95`. Tidy,
 /// plot-ready; the axes and the convergence channels are columns so a new
-/// predictive cell — a new scenario, a new mode, a new treatment — is more
+/// predictive cell — a new scenario, a new request, a new treatment — is more
 /// rows, never new consumer code. Several [`PredictiveSection`]s (one per
-/// (scenario, mode)) stack under the single header.
+/// (scenario, condition)) stack under the single header. `origin` and `lead`
+/// are read off each row's [`PredictedFrom`]: the time it was predicted from,
+/// and the end of what it measures minus that time.
 ///
 /// Two convergence channels sit side by side and must not be confused (gh#794).
 /// `fit_rhat_max`/`fit_ess_min` are the *producing method's* worst-parameter numbers,
@@ -784,7 +774,7 @@ pub fn render_predictive_tsv_sections(
         out.push_str(d);
     }
     out.push_str(
-        "\tmode\ttreatment\trole\tquantity\tfit_rhat_max\tfit_ess_min\
+        "\tcondition\torigin\tlead\ttreatment\trole\tquantity\tfit_rhat_max\tfit_ess_min\
          \trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws",
     );
     for (_, label) in QUANTILE_LEVELS {
@@ -819,7 +809,11 @@ pub fn render_predictive_tsv_sections(
                 out.push_str(level_for(&row.stratum, dim));
             }
             out.push('\t');
-            out.push_str(section.mode.as_str());
+            out.push_str(section.condition.as_str());
+            out.push('\t');
+            out.push_str(&fmt_time(row.predicted_from.origin()));
+            out.push('\t');
+            out.push_str(&fmt_time(row.predicted_from.lead(row.end)));
             out.push('\t');
             out.push_str(section.treatment.label());
             out.push('\t');
@@ -1856,7 +1850,8 @@ pub(crate) fn predict(
                 let name = p.strip_prefix(outcome.stored.dir.path()).unwrap_or(p);
                 out.say(format_args!("wrote {}", folder.join(name).display()));
             }
-            // A skipped stream was never eligible: it is named so the reader
+            // A skipped stream (one with no bound data, or one a forecast
+            // refused and `--stream` did not ask for) is named so the reader
             // knows the artifact leaves it out, and it does not fail the run.
             for s in &outcome.skipped {
                 out.say(format_args!("predict: {}", s.describe()));
@@ -3123,24 +3118,20 @@ fn run_predict(
 
     // D76: the streams this predict covers. A stream the fit bound data to is
     // eligible; one with no data is skipped and named unless `--stream` asked
-    // for it, in which case it is a failure. One rule for every mode.
+    // for it, in which case the request is refused. One rule for every mode.
     let streams_in: StreamSelection = {
         let data = config.data_spec()
             .map_err(|e| format!("this fit has no [data] block to read the observed series from: {e}"))?;
         let bindings = crate::fit::stream_bindings::StreamBindings::resolve(&model, data)
             .map_err(|e| format!("resolving [data]: {e}"))?;
         let bound = bindings.training_by_source();
-        let site = match forecast_reach {
-            Some(_) => Site::ForecastStream,
-            None => Site::Stream,
-        };
-        select_streams(&model.observations, |o| bound.contains_key(&o.source), &args.flags.stream, site)?
+        select_streams(&model.observations, |o| bound.contains_key(&o.source), &args.flags.stream)?
     };
 
     // The forecast request: the fixed-origin forecast and nothing else.
     if let Some(reach) = forecast_reach {
         let crate::fit::forecast_output::ForecastRun {
-            out_dir, mut written, failures, skipped, options: forecast_options, scored,
+            out_dir, mut written, skipped, options: forecast_options, scored,
         } = crate::fit::forecast_output::run_forecast(
             out,
             crate::fit::forecast_output::ForecastJob {
@@ -3175,11 +3166,11 @@ fn run_predict(
             // D86: the directory is keyed by the chain selection; the name
             // carries none.
             "report",
-            &failures,
+            &[],
             &skipped,
         )?);
         return Ok(Outcome::Computed(PredictOutcome {
-            written, failures, skipped,
+            written, failures: Vec::new(), skipped,
             stored: ToStore { source: source.clone(), dir: scratch, options: forecast_options, design: args.flags.design.clone() },
             scored: crate::fit::scoring::Scored { plug_in: treatment_kind == TreatmentKind::PlugIn, ..scored },
         }));
@@ -3258,8 +3249,7 @@ fn run_predict(
     // What refused. Non-empty ⇒ the artifact this run writes is incomplete, the
     // failures are named in `report.json`, and the exit status is 1 — but every
     // object that DID compute is still written (proposal §3.5, §8 item 15).
-    // A stream `--stream` asked for that cannot be produced is the first entry.
-    let mut failures: Vec<DeterministicFailure> = streams_in.failures.clone();
+    let mut failures: Vec<DeterministicFailure> = Vec::new();
 
     // The rendered quantity sidecars (per logical quantity, all design cells
     // stacked) + the merged manifest, filled after the free-forward pass.
@@ -3925,18 +3915,22 @@ fn run_predict(
                             &calendar,
                         )?;
                     }
+                    // Every free-forward row, past the data included, is
+                    // predicted from the start of the run with no row
+                    // assimilated.
+                    let ff_from = PredictedFrom::unconditioned(model.simulation.t_start, WeightsAt::of(treatment_kind));
                     ff_cells.push(FreeForwardCell {
                         sweep: sweep_pt.clone(),
                         scenario: scenario_name.clone(),
                         bands: assemble_predictive(
-                            &model, accum, &ff_emit_times, &leaves, &training_rows,
-                            schema.as_ref(), args.posterior.by_chain,
+                            &model, accum, &ff_emit_times, &leaf_coverages, &leaves, &training_rows,
+                            &ff_from, schema.as_ref(), args.posterior.by_chain,
                         )?,
                     });
                     if let Some(o) = &ff_outcomes {
                         ff_scored.cells.extend(free_forward_scored(
                             &model, accum, o, &ff_emit_times, &leaf_coverages, &leaf_times, &training_rows,
-                            scenario_name, sweep_pt,
+                            &ff_from, scenario_name, sweep_pt,
                         ));
                     }
                 }
@@ -4134,7 +4128,7 @@ fn run_predict(
                 chain: ChainLabel::All,
                 scenario: cell.scenario.clone(),
                 sweep: cell.sweep.clone(),
-                mode: PredictiveMode::FreeForward,
+                condition: Conditioning::None,
                 quantity: Quantity::Observation,
                 treatment: treatment_kind,
                 convergence: posterior.convergence,
@@ -4150,7 +4144,7 @@ fn run_predict(
                     chain: ChainLabel::One(ChainIndex(*chain)),
                     scenario: cell.scenario.clone(),
                     sweep: cell.sweep.clone(),
-                    mode: PredictiveMode::FreeForward,
+                    condition: Conditioning::None,
                     quantity: Quantity::Observation,
                     treatment: treatment_kind,
                     convergence: posterior.convergence,
@@ -4167,7 +4161,7 @@ fn run_predict(
                 // data through the fitted model, so a swept-parameter overlay is
                 // ill-defined) — empty sweep ⇒ empty `sweep:<param>` cells.
                 sweep: Vec::new(),
-                mode: PredictiveMode::OneStepAhead,
+                condition: Conditioning::Filter,
                 quantity: Quantity::Observation,
                 treatment: treatment_kind,
                 convergence: posterior.convergence,
@@ -4181,7 +4175,7 @@ fn run_predict(
                     chain: ChainLabel::One(ChainIndex(*chain)),
                     scenario: no_overlay.to_string(),
                     sweep: Vec::new(),
-                    mode: PredictiveMode::OneStepAhead,
+                    condition: Conditioning::Filter,
                     quantity: Quantity::Observation,
                     treatment: treatment_kind,
                     convergence: posterior.convergence,
@@ -4193,7 +4187,7 @@ fn run_predict(
         // Record this stream's join contract for `predictive.json`. Coordinate
         // columns (the group-by keys) in header order: the `chain` column when
         // `--by-chain` wrote one, `scenario`, the `sweep:<param>` columns,
-        // `time`, the stratum dims, `mode`, `treatment`, `role`,
+        // `time`, the stratum dims, `condition`, `treatment`, `role`,
         // `quantity`. The band columns are
         // the quantile labels; the diagnostics
         // are the method-provenance pair (`fit_rhat_max` / `fit_ess_min`, constant down
@@ -4209,7 +4203,7 @@ fn run_predict(
         coordinates.extend(sweep_col_names.iter().map(|n| format!("sweep:{n}")));
         coordinates.push("time".to_string());
         coordinates.extend(index_dims.iter().cloned());
-        coordinates.push("mode".to_string());
+        coordinates.push("condition".to_string());
         coordinates.push("treatment".to_string());
         coordinates.push("role".to_string());
         coordinates.push("quantity".to_string());
@@ -4231,6 +4225,9 @@ fn run_predict(
                 "rhat_mean", "ess_mean", "rhat_pred", "ess_pred",
                 "n_draws",
             ],
+            // What each row was predicted from: columns that follow from the
+            // coordinates and are no key of their own.
+            "predicted_from": ["origin", "lead"],
             "band": QUANTILE_LEVELS.iter().map(|(_, l)| *l).collect::<Vec<_>>(),
             "quantiles": QUANTILE_LEVELS.iter().map(|(q, _)| *q).collect::<Vec<_>>(),
         }));
@@ -4248,7 +4245,7 @@ fn run_predict(
             // A free-forward band runs the fitted model from its start and is
             // never conditioned on a row.
             conditioning_rows.insert(
-                PredictiveMode::FreeForward.as_str().to_string(),
+                Conditioning::None.as_str().to_string(),
                 serde_json::json!({ "conditioning": "none", "streams": [] }),
             );
         }
@@ -4260,7 +4257,7 @@ fn run_predict(
             // say whether held-out rows were filtered through; no prose
             // restates them.
             conditioning_rows.insert(
-                PredictiveMode::OneStepAhead.as_str().to_string(),
+                Conditioning::Filter.as_str().to_string(),
                 serde_json::json!({ "conditioning": "filtered", "streams": &o.filtered }),
             );
         }
@@ -4301,15 +4298,14 @@ fn run_predict(
                 "read": false, "sources": &training_rows.holdout_sources,
             })),
             "streams": predictive_manifest_entries,
-            // D76: which declared streams (leaves) this artifact holds, which it
-            // left out and why, and which failed, so a reader need not infer
+            // D76: which declared streams (leaves) this artifact holds and
+            // which it left out and why, so a reader need not infer
             // completeness from the exit status.
             "produced": model.observations.iter()
                 .filter(|o| streams_in.includes(&o.name) && sources.contains(&o.source))
                 .map(|o| o.name.as_str())
                 .collect::<Vec<_>>(),
             "skipped": &streams_in.skipped,
-            "failed": crate::fit::failures::failed_streams(&failures),
         });
         // Provenance: a chain-subset predictive records the selection alongside
         // the streams, so a chain-subset artifact is never mistakable for a
@@ -4516,18 +4512,16 @@ fn free_forward_scored(
     coverages: &[Vec<(f64, score::trace::Coverage)>],
     leaf_times: &[Vec<f64>],
     training_rows: &TrainingRows,
+    predicted_from: &PredictedFrom,
     scenario: &str,
     sweep: &[(String, f64)],
 ) -> Vec<crate::fit::scoring::ScoredCell> {
-    use crate::fit::scoring::{CellKind, DataRowMode, ScoredCell};
+    use crate::fit::scoring::{CellKind, ScoredCell};
     let mut cells = Vec::new();
     for (si, o) in model.observations.iter().enumerate() {
         for (ti, cell) in outcomes.observed[si].iter().enumerate() {
             let Some((y, _)) = cell else { continue };
-            let (start, stop) = match coverages[si][ti].1 {
-                score::trace::Coverage::Interval { start, stop } => (start, stop),
-                score::trace::Coverage::Instant | score::trace::Coverage::Unrecorded => (emit_times[si][ti], emit_times[si][ti]),
-            };
+            let (start, stop) = emitted_extent(emit_times[si][ti], coverages[si][ti].1);
             let role = training_rows.free_forward_role(&o.name, ti, leaf_times[si].len(), emit_times[si][ti]);
             cells.push(ScoredCell {
                 scenario: scenario.to_string(),
@@ -4537,15 +4531,25 @@ fn free_forward_scored(
                 stratum: o.stratum.iter().map(|k| (k.dim.clone(), k.level.clone())).collect(),
                 start,
                 stop,
-                kind: CellKind::DataRow { mode: DataRowMode::FreeForward, assimilated_through: None },
+                kind: CellKind::DataRow { condition: Conditioning::None, predicted_from: predicted_from.clone() },
                 role,
                 observed: *y,
                 samples: accum.samples[si][ti].clone(),
                 log_liks: accum.log_liks[si][ti].clone(),
+                weights: crate::fit::scoring::StateWeights::Equal,
             });
         }
     }
     cells
+}
+
+/// What a free-forward row emitted at `t` with `coverage` measures, as
+/// `(start, end)`: its period, or the instant `t` twice.
+fn emitted_extent(t: f64, coverage: score::trace::Coverage) -> (f64, f64) {
+    match coverage {
+        score::trace::Coverage::Interval { start, stop } => (start, stop),
+        score::trace::Coverage::Instant | score::trace::Coverage::Unrecorded => (t, t),
+    }
 }
 
 /// Whether a model observation leaf corresponds to a loaded `LeafObs` (matched
@@ -4683,12 +4687,15 @@ fn bound_path<'a>(
 /// [`StreamBands::per_chain`] (gh#794). The pooled band is computed and
 /// returned identically either way — a per-chain band is an addition beside it,
 /// never a replacement.
+#[allow(clippy::too_many_arguments)]
 fn assemble_predictive(
     model: &ir::Model,
     accum: &ScenarioAccum,
     emit_times: &[Vec<f64>],
+    coverages: &[Vec<(f64, score::trace::Coverage)>],
     leaves: &[LeafObs],
     training_rows: &TrainingRows,
+    predicted_from: &PredictedFrom,
     schema: Option<&ObsSchema>,
     by_chain: bool,
 ) -> Result<Vec<StreamBands>, String> {
@@ -4729,10 +4736,13 @@ fn assemble_predictive(
                 .map_or(0, |l| l.times.len());
             for (ti, draws_at_t) in accum.samples[si].iter().enumerate() {
                 let t = emit_times[si][ti];
+                let (_, end) = emitted_extent(t, coverages[si][ti].1);
                 let role = training_rows.free_forward_role(leaf_name, ti, n_data_rows, t);
                 rows.push(
                     band_row(
                         t,
+                        end,
+                        predicted_from,
                         role,
                         stratum.clone(),
                         CellDraws {
@@ -4758,6 +4768,8 @@ fn assemble_predictive(
                 for (chain, chain_draws) in split {
                     per_chain.entry(chain).or_default().push(BandRow {
                         time: t,
+                        end,
+                        predicted_from: predicted_from.clone(),
                         role,
                         stratum: stratum.clone(),
                         quantiles: band(&chain_draws).map_err(|e| {
@@ -4804,6 +4816,8 @@ struct CellDraws<'a> {
 /// sound.
 fn band_row(
     time: f64,
+    end: f64,
+    predicted_from: &PredictedFrom,
     role: RowRole,
     stratum: Vec<(String, String)>,
     draws: CellDraws<'_>,
@@ -4813,6 +4827,8 @@ fn band_row(
     let quantiles = band(draws.predictive)?;
     Ok(BandRow {
         time,
+        end,
+        predicted_from: predicted_from.clone(),
         role,
         stratum,
         quantiles,
@@ -4832,7 +4848,7 @@ fn band_row(
 pub(crate) const DEFAULT_PREDICT_DRAWS: usize = 200;
 
 /// The `schema` tag of `predictive.json`.
-pub(crate) const PREDICTIVE_SCHEMA: &str = "camdl.predictive/v7";
+pub(crate) const PREDICTIVE_SCHEMA: &str = "camdl.predictive/v9";
 
 /// Every input that changes what `camdl predict` writes, beyond the run it
 /// reads, resolved to the values the predict used. Together with the run and
@@ -5198,11 +5214,13 @@ struct OneStepBands {
 
 /// One draw's one-step record that a score reads, `[stop][stream][particle]`:
 /// the predictive draws, and the per-stream and joint log densities of the
-/// observed values at the particles they were drawn from.
+/// observed values at the particles they were drawn from; and `[stop][particle]`
+/// the particles the filter held dead there.
 struct DrawRecord {
     samples: Vec<Vec<Vec<f64>>>,
     log_liks: Vec<Vec<Vec<f64>>>,
     joint: Vec<Vec<f64>>,
+    dead: Vec<Vec<bool>>,
 }
 
 /// Filter every posterior draw and pool the per-(stream, time) one-step
@@ -5269,11 +5287,15 @@ fn pool_one_step_draws(
         });
         pool.n_pooled += 1;
 
-        // `per_stream_samples[obs_idx][stream_idx][particle]`.
+        // `per_stream_samples[obs_idx][stream_idx][particle]`. A particle the
+        // filter killed holds a draw from its dead state, which is no sample
+        // of the predictive: the pool keeps the live particles' draws, the
+        // set a score reads ([`draw_contribution`]).
         for (obs_idx, per_stream) in preq.per_stream_samples.iter().enumerate() {
+            let dead = &preq.dead[obs_idx];
             for (stream_idx, particles) in per_stream.iter().enumerate() {
-                for &y in particles {
-                    if y.is_finite() {
+                for (&y, &d) in particles.iter().zip(dead) {
+                    if y.is_finite() && !d {
                         pool.pooled[stream_idx][obs_idx].push(y);
                     }
                 }
@@ -5578,16 +5600,19 @@ fn one_step_bands(
     // Each draw's record, kept for a score.
     let mut records: Vec<Option<DrawRecord>> = (0..param_sets.len()).map(|_| None).collect();
     let pool = pool_one_step_draws(&param_sets, &chain_of_draw, base_seed, |d, params, seed| {
-        let mut result = bootstrap_filter(&process, &obs_model, params, &smc_config, seed);
+        let result = bootstrap_filter(&process, &obs_model, params, &smc_config, seed);
         if binding.is_none() {
             return result;
         }
-        if let Ok(r) = &mut result {
-            if let Some(p) = r.prequential.as_mut() {
+        // The pool reads the same record, so the record is copied rather
+        // than taken.
+        if let Ok(r) = &result {
+            if let Some(p) = r.prequential.as_ref() {
                 records[d] = Some(DrawRecord {
                     samples: p.per_stream_samples.clone(),
-                    log_liks: std::mem::take(&mut p.per_stream_log_liks),
-                    joint: std::mem::take(&mut p.log_liks),
+                    log_liks: p.per_stream_log_liks.clone(),
+                    joint: p.log_liks.clone(),
+                    dead: p.dead.clone(),
                 });
             }
         }
@@ -5595,6 +5620,12 @@ fn one_step_bands(
     })?;
     let PooledOneStep { stream_names, obs_times, n_pooled, .. } = &pool;
     let (stream_names, obs_times, n_pooled) = (stream_names.clone(), obs_times.clone(), *n_pooled);
+    let from_stop = one_step_predicted_from(
+        &obs_streams.iter().map(|s| (s.name.as_str(), s.rows.as_slice())).collect::<Vec<_>>(),
+        &obs_times,
+        compiled.model.simulation.t_start,
+        WeightsAt::of(fit.draws().treatment()),
+    )?;
     // The chains that can be banded on their own, and the draw count each will
     // report. Empty without `--by-chain`, and empty on an unkeyed cloud.
     let chain_ids: Vec<usize> = if by_chain { pool.bandable_chains() } else { Vec::new() };
@@ -5676,6 +5707,8 @@ fn one_step_bands(
                 // accident. Follow-up: gh#798.
                 rows.push(BandRow {
                     time: t,
+                    end: t,
+                    predicted_from: from_stop[ti].clone(),
                     role,
                     stratum: stratum.clone(),
                     quantiles,
@@ -5695,6 +5728,8 @@ fn one_step_bands(
                     }
                     per_chain.entry(c).or_default().push(BandRow {
                         time: t,
+                        end: t,
+                        predicted_from: from_stop[ti].clone(),
                         role,
                         stratum: stratum.clone(),
                         quantiles: band(cc).map_err(|e| {
@@ -5715,31 +5750,32 @@ fn one_step_bands(
     }
 
     let scored = match binding {
-        Some(_) => one_step_scored(&obs_streams, &leaf_of_name, &stream_names, &obs_times, &records, training_rows)?,
+        Some(_) => one_step_scored(&obs_streams, &leaf_of_name, &stream_names, &obs_times, &from_stop, &records, training_rows)?,
         None => crate::fit::scoring::Scored::default(),
     };
     Ok(OneStepBands { streams, n_pooled, n_pooled_by_chain, filtered, scored })
 }
 
 /// Every row the one-step pass predicted whose value is observed, as a scored
-/// cell over the draws the pool kept, and per stop the joint log density of
-/// every stream observed there, which is the log of the filter's incremental
-/// likelihood at that stop for each particle.
+/// cell over the live particles of the draws the pool kept, and per stop the
+/// joint log density of every stream observed there at each live particle.
+/// Each draw's live particles are grouped as its states of the row's
+/// predictive mixture ([`crate::fit::scoring::StateWeights::PerDraw`]).
 fn one_step_scored(
     obs_streams: &[crate::fit::runner::ObsStream],
     leaf_of_name: &std::collections::HashMap<&str, &ir::observation::ObservationModel>,
     stream_names: &[String],
     obs_times: &[f64],
+    from_stop: &[PredictedFrom],
     records: &[Option<DrawRecord>],
     training_rows: &TrainingRows,
 ) -> Result<crate::fit::scoring::Scored, String> {
-    use crate::fit::scoring::{CellKind, DataRowMode, JointCell, JointKind, ScoredCell, Scored};
+    use crate::fit::scoring::{CellKind, JointCell, JointKind, ScoredCell, Scored, StateWeights};
     let kept: Vec<&DrawRecord> = records.iter().flatten().collect();
     let mut scored = Scored::default();
     let contribution = draw_contribution;
     // Per stop: the cells scored there, by index into `scored.cells`.
     let mut at_stop: Vec<Vec<usize>> = vec![Vec::new(); obs_times.len()];
-    let assimilated_through = assimilated_through(obs_streams, stream_names, obs_times);
     for (si, name) in stream_names.iter().enumerate() {
         let leaf = leaf_of_name[name.as_str()];
         let rows = &obs_streams.iter().find(|s| &s.name == name).expect("a filter stream is a bound stream").rows;
@@ -5759,10 +5795,12 @@ fn one_step_scored(
             };
             let mut samples = Vec::new();
             let mut log_liks = Vec::new();
+            let mut live = Vec::with_capacity(kept.len());
             let mut fewer = false;
             for r in &kept {
                 let (ll, ys) = contribution(r, ti, Some(si));
-                fewer |= ys.is_empty();
+                fewer |= ys.len() < r.samples[ti][si].len();
+                live.push(ll.len());
                 log_liks.extend(ll);
                 samples.extend(ys);
             }
@@ -5778,11 +5816,12 @@ fn one_step_scored(
                 stratum: leaf.stratum.iter().map(|k| (k.dim.clone(), k.level.clone())).collect(),
                 start: row.measures.start(),
                 stop: end,
-                kind: CellKind::DataRow { mode: DataRowMode::OneStep, assimilated_through: assimilated_through[ti] },
+                kind: CellKind::DataRow { condition: Conditioning::Filter, predicted_from: from_stop[ti].clone() },
                 role: training_rows.role(name, position),
                 observed: y,
                 samples,
                 log_liks,
+                weights: StateWeights::PerDraw(live),
             });
         }
         if holes > 0 {
@@ -5805,68 +5844,90 @@ fn one_step_scored(
             ));
             continue;
         }
+        let joint: Vec<Vec<f64>> = kept.iter().map(|r| contribution(r, ti, None).0).collect();
+        let live = joint.iter().map(Vec::len).collect();
         scored.joints.push(JointCell {
             scenario: String::new(),
             sweep: Vec::new(),
-            kind: JointKind::DataRow { assimilated_through: assimilated_through[ti] },
+            kind: JointKind::DataRow { predicted_from: from_stop[ti].clone() },
             start: cells.iter().map(|&c| scored.cells[c].start).fold(f64::INFINITY, f64::min),
             stop: obs_times[ti],
             role,
             streams: cells.iter().map(|&c| scored.cells[c].leaf.clone()).collect(),
-            log_liks: kept.iter().flat_map(|r| contribution(r, ti, None).0).collect(),
+            log_liks: joint.into_iter().flatten().collect(),
+            weights: StateWeights::PerDraw(live),
         });
     }
     Ok(scored)
 }
 
-/// Per stop of the one-step filter, the end of the latest row with a value,
-/// of any of the streams `stream_names`, that ends at an earlier stop: what
-/// the filter had assimilated when it predicted the rows ending there. At
-/// each stop the filter predicts every row that ends there before it
-/// assimilates those with a value, so a row ending at the same stop does not
-/// count, and neither does a row without a value, such as an `NA` row. In a
-/// score the held-out rows carry their outcomes, so they count for the rows
-/// after them. `None` where no row was assimilated before the stop.
-fn assimilated_through(obs_streams: &[crate::fit::runner::ObsStream], stream_names: &[String], obs_times: &[f64]) -> Vec<Option<f64>> {
-    // The latest end of a row with a value at each stop.
-    let mut at: Vec<Option<f64>> = vec![None; obs_times.len()];
-    for s in obs_streams.iter().filter(|s| stream_names.contains(&s.name)) {
-        for row in &s.rows {
-            if !matches!(row.cell, Some(sim::inference::ObsCell::Scalar(_))) {
-                continue;
+/// What the one-step predictions at each stop `obs_times[ti]` of the filter
+/// over `streams`, each a stream's name and its rows in file order, were
+/// made from; the one-step engine builds its [`PredictedFrom`] here alone.
+///
+/// At each stop the filter records the predictive draws of every row ending
+/// there before it assimilates any of them, so the rows of several streams
+/// ending at one stop share one record. The origin is the latest observation
+/// boundary before the stop, or the start of the run
+/// ([`ObservationBoundaries::latest_before`] over every row of `streams`).
+/// The conditioning rows are, per stream, the rows
+/// ending before the stop, `NA` rows included: every row ending at an earlier
+/// stop has been through the filter, and a row with value `NA` was a stop at
+/// which nothing was assimilated. The conditioning end is the end of the
+/// latest of them with a value. In a score the rows after the prediction's
+/// own carry their outcomes and are assimilated after they are predicted, so
+/// they condition the rows after them.
+fn one_step_predicted_from(
+    streams: &[(&str, &[crate::fit::observed_rows::ObservedRow])],
+    obs_times: &[f64],
+    t_start: f64,
+    weights: WeightsAt,
+) -> Result<Vec<PredictedFrom>, String> {
+    use crate::fit::runner::TIME_TIE_EPS;
+    use crate::fit::training_partition::{row_digest, RowDigest, RowPrefix};
+    let boundaries = ObservationBoundaries::new(t_start, streams.iter().flat_map(|(_, rows)| rows.iter()));
+    // Per stream, the digest of each prefix length met, so a weekly stream's
+    // prefix is hashed once across the daily stops that share it.
+    let mut digests: Vec<BTreeMap<usize, RowDigest>> = vec![BTreeMap::new(); streams.len()];
+    obs_times
+        .iter()
+        .map(|&t| {
+            let mut conditioning = Vec::with_capacity(streams.len());
+            let mut conditioning_end: Option<f64> = None;
+            for (k, (name, rows)) in streams.iter().enumerate() {
+                let n = rows.iter().take_while(|r| r.measures.end() < t - TIME_TIE_EPS).count();
+                let digest = match digests[k].get(&n) {
+                    Some(d) => *d,
+                    None => {
+                        let d = row_digest(&rows[..n])?;
+                        digests[k].insert(n, d);
+                        d
+                    }
+                };
+                conditioning.push(RowPrefix { stream: name.to_string(), rows: n, digest });
+                for r in rows[..n].iter().filter(|r| matches!(r.cell, Some(sim::inference::ObsCell::Scalar(_)))) {
+                    conditioning_end = Some(conditioning_end.map_or(r.measures.end(), |e| e.max(r.measures.end())));
+                }
             }
-            let end = row.measures.end();
-            if let Some(ti) = obs_times.iter().position(|t| (t - end).abs() <= crate::OBS_SNAP_EPS) {
-                at[ti] = Some(at[ti].map_or(end, |e| e.max(end)));
-            }
-        }
-    }
-    let mut order: Vec<usize> = (0..obs_times.len()).collect();
-    order.sort_by(|&a, &b| obs_times[a].total_cmp(&obs_times[b]));
-    let mut through = vec![None; obs_times.len()];
-    let mut latest: Option<f64> = None;
-    for &ti in &order {
-        through[ti] = latest;
-        if let Some(e) = at[ti] {
-            latest = Some(latest.map_or(e, |l| l.max(e)));
-        }
-    }
-    through
+            Ok(PredictedFrom::new(boundaries.latest_before(t).time(), conditioning, conditioning_end, weights))
+        })
+        .collect()
 }
 
 /// What one draw's one-step record contributes at stop `ti` to the row of
 /// stream `si` (`Some`) or to the joint (`None`): the log density of the
-/// outcome at each particle, and the predictive samples. A particle the
-/// filter killed has density zero and no sample.
+/// outcome at each live particle, and the live particles' predictive
+/// samples. A particle the filter killed is no state of the draw's
+/// predictive mixture, which is over its live particles alone.
 fn draw_contribution(r: &DrawRecord, ti: usize, si: Option<usize>) -> (Vec<f64>, Vec<f64>) {
-    let dead = sim::inference::prequential::dead_particles(&r.joint[ti], &r.log_liks[ti]);
-    let ll: Vec<f64> = match si {
-        Some(si) => r.log_liks[ti][si].clone(),
-        None => r.joint[ti].clone(),
+    let dead = &r.dead[ti];
+    let ll: &[f64] = match si {
+        Some(si) => &r.log_liks[ti][si],
+        None => &r.joint[ti],
     };
-    let ll = ll.into_iter().zip(&dead).map(|(l, &x)| if x { f64::NEG_INFINITY } else { l }).collect();
+    let ll = ll.iter().zip(dead).filter(|(_, &x)| !x).map(|(&l, _)| l).collect();
     let samples = match si {
-        Some(si) => r.samples[ti][si].iter().zip(&dead).filter(|(_, &x)| !x).map(|(&y, _)| y).collect(),
+        Some(si) => r.samples[ti][si].iter().zip(dead).filter(|(_, &x)| !x).map(|(&y, _)| y).collect(),
         None => Vec::new(),
     };
     (ll, samples)
@@ -6029,27 +6090,113 @@ mod tests {
 
     /// One draw's record of one stream over two stops: three particles, the
     /// second killed by the filter at stop 0 (joint weight −∞, its
-    /// per-stream term read off its dead state and finite).
+    /// per-stream term read off its dead state).
     fn record() -> super::DrawRecord {
         super::DrawRecord {
             samples: vec![vec![vec![3.0, 100.0, 4.0]], vec![vec![5.0, 6.0, 7.0]]],
             log_liks: vec![vec![vec![-1.0, -0.5, -2.0]], vec![vec![-1.5, -1.5, -1.5]]],
             joint: vec![vec![-1.0, f64::NEG_INFINITY, -2.0], vec![-1.5, -1.5, -1.5]],
+            dead: vec![vec![false, true, false], vec![false; 3]],
         }
     }
 
-    /// A particle the filter killed has density zero in its stream as in the
-    /// joint, so with one stream the stream's log score is the joint one, and
-    /// its draw is no sample.
+    /// One stream's rows, each a period `[end − span, end)` with value
+    /// `values[k]` (`None` for `NA`).
+    fn rows_ending(ends: &[f64], span: f64, values: &[Option<f64>]) -> Vec<crate::fit::observed_rows::ObservedRow> {
+        ends.iter()
+            .zip(values)
+            .enumerate()
+            .map(|(position, (&end, &value))| crate::fit::observed_rows::ObservedRow {
+                position,
+                label: end,
+                measures: crate::fit::observed_rows::Measures::Period(sim::inference::Period::new(end - span, end).unwrap()),
+                temporal: vec![crate::caltime_load::TemporalCell::Number(end)],
+                cell: value.map(sim::inference::ObsCell::Scalar),
+                aux: Vec::new(),
+                design: Vec::new(),
+            })
+            .collect()
+    }
+
+    /// The four rows of the origin example table of the prediction-requests
+    /// proposal: the run starts at the start of Sunday 5 January (t = 0),
+    /// weekly rows end on Saturdays (11 January at t = 7, 1, 8 and 15
+    /// February at t = 28, 35 and 42) and daily rows at the end of each day
+    /// (14 February at t = 41). The one-step stops are the row ends.
     #[test]
-    fn a_dead_particle_scores_as_the_joint_does() {
+    fn the_one_step_origins_of_the_example_table() {
+        let weeks: Vec<f64> = (1..=6).map(|w| 7.0 * f64::from(w)).collect();
+        let days: Vec<f64> = (1..=42).map(f64::from).collect();
+        let at = |from: &[PredictedFrom], times: &[f64], t: f64| from[times.iter().position(|&s| s == t).unwrap()].clone();
+
+        let weekly = rows_ending(&weeks, 7.0, &[Some(3.0); 6]);
+        let from = one_step_predicted_from(&[("weekly", &weekly)], &weeks, 0.0, WeightsAt::Equal).unwrap();
+        let feb15 = at(&from, &weeks, 42.0);
+        assert_eq!((feb15.origin(), feb15.conditioning_end(), feb15.lead(42.0)), (35.0, Some(35.0), 7.0), "weekly only");
+        assert_eq!(feb15.conditioning()[0].rows, 5, "the five weeks before 15 February");
+        let jan11 = at(&from, &weeks, 7.0);
+        assert_eq!((jan11.origin(), jan11.conditioning_end(), jan11.lead(7.0)), (0.0, None, 7.0), "the first row");
+        assert_eq!(jan11.conditioning()[0].rows, 0);
+
+        let daily = rows_ending(&days, 1.0, &[Some(1.0); 42]);
+        let both = one_step_predicted_from(&[("daily", &daily), ("weekly", &weekly)], &days, 0.0, WeightsAt::Equal).unwrap();
+        let feb15 = at(&both, &days, 42.0);
+        assert_eq!((feb15.origin(), feb15.conditioning_end(), feb15.lead(42.0)), (41.0, Some(41.0), 1.0), "daily and weekly");
+        let rows: Vec<(&str, usize)> = feb15.conditioning().iter().map(|p| (p.stream.as_str(), p.rows)).collect();
+        assert_eq!(rows, [("daily", 41), ("weekly", 5)], "both streams' rows before 15 February, sorted by stream");
+
+        let mut with_na = vec![Some(3.0); 6];
+        with_na[4] = None;
+        let weekly_na = rows_ending(&weeks, 7.0, &with_na);
+        let from = one_step_predicted_from(&[("weekly", &weekly_na)], &weeks, 0.0, WeightsAt::Equal).unwrap();
+        let feb15 = at(&from, &weeks, 42.0);
+        assert_eq!(
+            (feb15.origin(), feb15.conditioning_end(), feb15.lead(42.0)),
+            (35.0, Some(28.0), 7.0),
+            "the NA row of 8 February moves the conditioning end and not the origin"
+        );
+        assert_eq!(feb15.conditioning()[0].rows, 5, "an NA row is a conditioning row");
+        let digest = crate::fit::training_partition::row_digest(&weekly_na[..5]).unwrap();
+        assert_eq!(feb15.conditioning()[0].digest, digest);
+        assert_eq!(feb15.weights(), WeightsAt::Equal);
+    }
+
+    /// A stop at which a declared period only starts is no observation
+    /// boundary: a weekly stream whose first period opens at t = 3 makes the
+    /// filter stop there, and the daily row ending at t = 5 is still
+    /// predicted from the daily row ending at t = 4, and the weekly row ending
+    /// at t = 10 from the daily row ending at t = 9. With the daily stream
+    /// starting later, the first weekly row is predicted from the start of
+    /// the run.
+    #[test]
+    fn a_period_start_is_no_one_step_origin() {
+        let weekly = rows_ending(&[10.0], 7.0, &[Some(3.0)]);
+        let daily = rows_ending(&[4.0, 5.0, 9.0], 1.0, &[Some(1.0); 3]);
+        let stops = [3.0, 4.0, 5.0, 9.0, 10.0];
+        let from = one_step_predicted_from(&[("daily", &daily), ("weekly", &weekly)], &stops, 0.0, WeightsAt::Point).unwrap();
+        let origins: Vec<f64> = from.iter().map(PredictedFrom::origin).collect();
+        assert_eq!(origins, [0.0, 0.0, 4.0, 5.0, 9.0], "the period start at 3 is the origin of nothing");
+        let alone = one_step_predicted_from(&[("weekly", &weekly)], &[3.0, 10.0], 0.0, WeightsAt::Point).unwrap();
+        assert_eq!(alone[1].origin(), 0.0);
+        assert_eq!(alone[1].weights(), WeightsAt::Point);
+        let tied = one_step_predicted_from(&[("daily", &daily)], &[5.0 + 1e-12], 0.0, WeightsAt::Point).unwrap();
+        assert_eq!(tied[0].origin(), 4.0, "a row ending within the tie tolerance ends at the stop");
+    }
+
+    /// A particle the filter killed is no state of the draw's predictive
+    /// mixture: it contributes neither a density nor a sample, in its stream
+    /// or in the joint, so with one stream the stream's log score is the
+    /// joint one. The draw's mixture is over its two live particles.
+    #[test]
+    fn a_dead_particle_is_left_out_of_its_draws_mixture() {
         let r = record();
         let (stream, samples) = super::draw_contribution(&r, 0, Some(0));
         let (joint, _) = super::draw_contribution(&r, 0, None);
+        assert_eq!(stream, vec![-1.0, -2.0]);
         assert_eq!(stream, joint);
         assert_eq!(samples, vec![3.0, 4.0]);
-        let lme = crate::fit::scoring::log_mean_exp;
-        assert_eq!(lme(&stream).unwrap(), lme(&joint).unwrap());
+        let (all_live, _) = super::draw_contribution(&r, 1, Some(0));
+        assert_eq!(all_live, vec![-1.5, -1.5, -1.5]);
     }
 
     /// gh#896: a predict's address key is pinned. It names stored outputs, so a
@@ -6188,7 +6335,7 @@ mod tests {
             &model, config.data_spec().unwrap()).unwrap();
         let bound = bindings.training_by_source();
         let streams = select_streams(
-            &model.observations, |o| bound.contains_key(&o.source), &[], Site::Stream).unwrap();
+            &model.observations, |o| bound.contains_key(&o.source), &[]).unwrap();
         assert!(streams.skipped.is_empty(), "{:?}", streams.skipped);
         let leaves = load_leaf_obs(&model, &compiled, &config, 1.0, &streams).unwrap();
         let read: Vec<(String, Vec<f64>)> = leaves.iter()
@@ -6425,6 +6572,7 @@ mod tests {
                 per_stream_held_out_log_liks: Vec::new(),
                 per_stream_log_liks: vec![vec![vec![-5.0, -5.0]], vec![vec![-5.0, -5.0]]],
                 per_stream_samples: vec![per_time(base), per_time(base)],
+                dead: vec![vec![false; 2]; 2],
             }),
             collapse: None,
         }
@@ -6494,6 +6642,33 @@ mod tests {
         assert_eq!(pooled.len(), 12);
     }
 
+    /// A particle the filter killed, as its record marks it, has no sample of
+    /// the one-step predictive, whatever the per-stream term read off its dead
+    /// state: here −∞, as a live particle's can be. The band pool holds the
+    /// live particles' draws only, the sample set the score reads
+    /// (`draw_contribution`).
+    #[test]
+    fn the_one_step_pool_leaves_out_a_dead_particles_draw() {
+        let with_dead = || {
+            let mut r = fake_pf_result(10.0);
+            let p = r.prequential.as_mut().unwrap();
+            p.per_stream_samples[0][0] = vec![10.0, 1000.0, 11.0];
+            p.per_stream_log_liks[0] = vec![vec![-5.0, f64::NEG_INFINITY, -5.0]];
+            p.log_liks[0] = vec![-5.0, f64::NEG_INFINITY, -5.0];
+            p.dead[0] = vec![false, true, false];
+            p.per_stream_samples[1][0] = vec![10.0, 12.0, 11.0];
+            p.per_stream_log_liks[1] = vec![vec![-5.0, -5.0, -5.0]];
+            p.log_liks[1] = vec![-5.0, -5.0, -5.0];
+            p.dead[1] = vec![false; 3];
+            r
+        };
+        let param_sets = vec![vec![0.0]];
+        let out = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), 42, |_, _, _| Ok(with_dead()))
+            .expect("one dead particle is no collapse");
+        assert_eq!(out.cell(0, 0), vec![10.0, 11.0], "the dead particle's draw 1000 is no sample");
+        assert_eq!(out.cell(0, 1), vec![10.0, 12.0, 11.0], "every particle is live at the second stop");
+    }
+
     #[test]
     fn one_step_pool_aborts_on_structural_error() {
         // A non-degeneracy error (here a numerical collapse) trips identically
@@ -6541,7 +6716,12 @@ mod tests {
     /// A band row with no per-row convergence — the layout tests assert the
     /// column POSITIONS, and an unassessed row renders those four cells empty.
     fn bare_row(time: f64, stratum: Vec<(String, String)>, quantiles: Vec<f64>) -> BandRow {
-        BandRow { time, role: RowRole::Trained, stratum, quantiles, mean_conv: None, pred_conv: None }
+        BandRow { time, end: time, predicted_from: from_day_0(), role: RowRole::Trained, stratum, quantiles, mean_conv: None, pred_conv: None }
+    }
+
+    /// A free-forward row's record: issued from day 0 by a posterior.
+    fn from_day_0() -> PredictedFrom {
+        PredictedFrom::unconditioned(0.0, WeightsAt::Equal)
     }
 
     /// A one-draw posterior cloud on the given backend, for the witness tests.
@@ -6557,9 +6737,9 @@ mod tests {
     }
 
     #[test]
-    fn one_step_horizon_label_is_legible() {
-        assert_eq!(PredictiveMode::OneStepAhead.as_str(), "one_step");
-        assert_eq!(PredictiveMode::FreeForward.as_str(), "free_forward");
+    fn the_condition_labels_are_legible() {
+        assert_eq!(Conditioning::Filter.as_str(), "filter");
+        assert_eq!(Conditioning::None.as_str(), "none");
     }
 
     /// gh#1079: a data row's role is its position against the stream's
@@ -6714,6 +6894,8 @@ mod tests {
         let (means, preds, chains) = diluted_forecast_cell(12.0, 230.0);
         let row = band_row(
             56.0,
+            56.0,
+            &from_day_0(),
             RowRole::Trained,
             vec![],
             CellDraws { predictive: &preds, mean: &means },
@@ -6762,7 +6944,7 @@ mod tests {
     #[test]
     fn the_two_channels_agree_when_the_observation_model_adds_no_noise() {
         let (means, preds, chains) = diluted_forecast_cell(12.0, 0.0);
-        let row = band_row(56.0, RowRole::Trained, vec![], CellDraws { predictive: &preds, mean: &means }, &chains)
+        let row = band_row(56.0, 56.0, &from_day_0(), RowRole::Trained, vec![], CellDraws { predictive: &preds, mean: &means }, &chains)
             .expect("the cell bands");
         let rhat_mean = row.mean_conv.expect("assessable").rhat;
         let rhat_pred = row.pred_conv.expect("assessable").rhat;
@@ -6778,7 +6960,7 @@ mod tests {
     #[test]
     fn per_row_convergence_columns_render_between_the_method_stamp_and_n_draws() {
         let (means, preds, chains) = diluted_forecast_cell(12.0, 230.0);
-        let row = band_row(56.0, RowRole::Trained, vec![], CellDraws { predictive: &preds, mean: &means }, &chains)
+        let row = band_row(56.0, 56.0, &from_day_0(), RowRole::Trained, vec![], CellDraws { predictive: &preds, mean: &means }, &chains)
             .expect("the cell bands");
         let rows = vec![row];
         let tsv = render_predictive_tsv_sections(
@@ -6787,7 +6969,7 @@ mod tests {
                 chain: ChainLabel::All,
                 scenario: "fitted".to_string(),
                 sweep: Vec::new(),
-                mode: PredictiveMode::FreeForward,
+                condition: Conditioning::None,
                 quantity: Quantity::Observation,
                 treatment: TreatmentKind::Posterior,
                 convergence: ConvergenceStatus::Reported { rhat_max: 2.7863, ess_min: 5.8 },
@@ -6819,7 +7001,7 @@ mod tests {
     fn a_cloud_with_no_chain_keys_leaves_the_per_row_columns_empty() {
         let (means, preds, _) = diluted_forecast_cell(12.0, 230.0);
         let unkeyed = ChainOfDraw(vec![None; means.len()]);
-        let row = band_row(56.0, RowRole::Trained, vec![], CellDraws { predictive: &preds, mean: &means }, &unkeyed)
+        let row = band_row(56.0, 56.0, &from_day_0(), RowRole::Trained, vec![], CellDraws { predictive: &preds, mean: &means }, &unkeyed)
             .expect("the cell still bands");
         assert!(row.mean_conv.is_none(), "no chain column ⇒ no between-chain statistic");
         assert!(row.pred_conv.is_none());
@@ -6841,7 +7023,7 @@ mod tests {
             chain: ChainLabel::All,
             scenario: "fitted".to_string(),
             sweep: Vec::new(),
-            mode: PredictiveMode::FreeForward,
+            condition: Conditioning::None,
             quantity: Quantity::Observation,
             treatment: TreatmentKind::Posterior,
             convergence: conv,
@@ -6862,7 +7044,7 @@ mod tests {
             chain: ChainLabel::All,
             scenario: "fitted".to_string(),
             sweep: Vec::new(),
-            mode: PredictiveMode::FreeForward,
+            condition: Conditioning::None,
             quantity: Quantity::Observation,
             treatment: TreatmentKind::Posterior,
             convergence: conv,
@@ -6895,7 +7077,7 @@ mod tests {
             chain,
             scenario: "fitted".to_string(),
             sweep: Vec::new(),
-            mode: PredictiveMode::FreeForward,
+            condition: Conditioning::None,
             quantity: Quantity::Observation,
             treatment: TreatmentKind::Posterior,
             convergence: conv,
@@ -6925,13 +7107,15 @@ mod tests {
     fn a_per_chain_row_reports_no_between_chain_statistic() {
         let (means, preds, chains) = diluted_forecast_cell(12.0, 230.0);
         let pooled =
-            band_row(56.0, RowRole::Trained, vec![], CellDraws { predictive: &preds, mean: &means }, &chains)
+            band_row(56.0, 56.0, &from_day_0(), RowRole::Trained, vec![], CellDraws { predictive: &preds, mean: &means }, &chains)
                 .expect("the pooled cell bands");
         assert!(pooled.mean_conv.is_some(), "the pooled row does carry one");
 
         // What `assemble_predictive` builds for a per-chain row.
         let one_chain = BandRow {
             time: 56.0,
+            end: 56.0,
+            predicted_from: from_day_0(),
             role: RowRole::Trained,
             stratum: vec![],
             quantiles: pooled.quantiles.clone(),
@@ -6945,7 +7129,7 @@ mod tests {
                 chain: ChainLabel::One(ChainIndex(0)),
                 scenario: "fitted".to_string(),
                 sweep: Vec::new(),
-                mode: PredictiveMode::FreeForward,
+                condition: Conditioning::None,
                 quantity: Quantity::Observation,
                 treatment: TreatmentKind::Posterior,
                 convergence: ConvergenceStatus::NotAssessed,
@@ -6986,7 +7170,7 @@ mod tests {
                 chain: ChainLabel::All,
                 scenario: "fitted".to_string(),
                 sweep: Vec::new(),
-                mode: PredictiveMode::FreeForward,
+                condition: Conditioning::None,
                 quantity: Quantity::Observation,
                 treatment: TreatmentKind::Posterior,
                 convergence: ConvergenceStatus::Reported { rhat_max: 1.01, ess_min: 420.0 },
@@ -6996,12 +7180,12 @@ mod tests {
         );
         let lines: Vec<&str> = tsv.trim_end().lines().collect();
         assert_eq!(lines[0],
-            "scenario\ttime\tpatch\tmode\ttreatment\trole\tquantity\tfit_rhat_max\tfit_ess_min\
+            "scenario\ttime\tpatch\tcondition\torigin\tlead\ttreatment\trole\tquantity\tfit_rhat_max\tfit_ess_min\
              \trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tq05\tq25\tq50\tq75\tq95");
         assert_eq!(lines[1],
-            "fitted\t7\tBo\tfree_forward\tposterior\ttrained\tobservation\t1.0100\t420\t\t\t\t\t40\t0\t1\t3\t6\t12");
+            "fitted\t7\tBo\tnone\t0\t7\tposterior\ttrained\tobservation\t1.0100\t420\t\t\t\t\t40\t0\t1\t3\t6\t12");
         assert_eq!(lines[2],
-            "fitted\t7\tBombali\tfree_forward\tposterior\ttrained\tobservation\t1.0100\t420\t\t\t\t\t40\t0\t0\t1\t3\t7");
+            "fitted\t7\tBombali\tnone\t0\t7\tposterior\ttrained\tobservation\t1.0100\t420\t\t\t\t\t40\t0\t0\t1\t3\t7");
         assert_eq!(lines.len(), 3, "header + one row per (time, stratum)");
     }
 
@@ -7019,7 +7203,7 @@ mod tests {
                 chain: ChainLabel::All,
                 scenario: "fitted".to_string(),
                 sweep: Vec::new(),
-                mode: PredictiveMode::FreeForward,
+                condition: Conditioning::None,
                 quantity: Quantity::Observation,
                 treatment: TreatmentKind::Posterior,
                 convergence: ConvergenceStatus::NotAssessed,
@@ -7031,9 +7215,9 @@ mod tests {
         // No dim column; not-assessed rhat/ess are empty cells, not fabricated
         // values; n_draws is still carried. Scenario leads.
         assert_eq!(lines[0],
-            "scenario\ttime\tmode\ttreatment\trole\tquantity\tfit_rhat_max\tfit_ess_min\
+            "scenario\ttime\tcondition\torigin\tlead\ttreatment\trole\tquantity\tfit_rhat_max\tfit_ess_min\
              \trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tq05\tq25\tq50\tq75\tq95");
-        assert_eq!(lines[1], "fitted\t1\tfree_forward\tposterior\ttrained\tobservation\t\t\t\t\t\t\t12\t1\t2\t3\t4\t5");
+        assert_eq!(lines[1], "fitted\t1\tnone\t0\t1\tposterior\ttrained\tobservation\t\t\t\t\t\t\t12\t1\t2\t3\t4\t5");
     }
 
     #[test]
@@ -7050,7 +7234,7 @@ mod tests {
                     chain: ChainLabel::All,
                     scenario: "fitted".to_string(),
                     sweep: vec![("k".to_string(), 8.0)],
-                    mode: PredictiveMode::FreeForward,
+                    condition: Conditioning::None,
                     quantity: Quantity::Observation,
                     treatment: TreatmentKind::Posterior,
                     convergence: conv,
@@ -7061,7 +7245,7 @@ mod tests {
                     chain: ChainLabel::All,
                     scenario: "fitted".to_string(),
                     sweep: vec![("k".to_string(), 12.0)],
-                    mode: PredictiveMode::FreeForward,
+                    condition: Conditioning::None,
                     quantity: Quantity::Observation,
                     treatment: TreatmentKind::Posterior,
                     convergence: conv,
@@ -7072,7 +7256,7 @@ mod tests {
                     chain: ChainLabel::All,
                     scenario: "fitted".to_string(),
                     sweep: Vec::new(), // one-step is sweep-agnostic
-                    mode: PredictiveMode::OneStepAhead,
+                    condition: Conditioning::Filter,
                     quantity: Quantity::Observation,
                     treatment: TreatmentKind::Posterior,
                     convergence: conv,
@@ -7084,17 +7268,17 @@ mod tests {
         let lines: Vec<&str> = tsv.trim_end().lines().collect();
         assert_eq!(
             lines[0],
-            "scenario\tsweep:k\ttime\tmode\ttreatment\trole\tquantity\tfit_rhat_max\tfit_ess_min\
+            "scenario\tsweep:k\ttime\tcondition\torigin\tlead\ttreatment\trole\tquantity\tfit_rhat_max\tfit_ess_min\
              \trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tq05\tq25\tq50\tq75\tq95",
             "sweep:k column follows scenario"
         );
         assert_eq!(lines[1],
-            "fitted\t8\t7\tfree_forward\tposterior\ttrained\tobservation\t1.0000\t100\t\t\t\t\t10\t1\t2\t3\t4\t5");
+            "fitted\t8\t7\tnone\t0\t7\tposterior\ttrained\tobservation\t1.0000\t100\t\t\t\t\t10\t1\t2\t3\t4\t5");
         assert_eq!(lines[2],
-            "fitted\t12\t7\tfree_forward\tposterior\ttrained\tobservation\t1.0000\t100\t\t\t\t\t10\t1\t2\t3\t4\t5");
+            "fitted\t12\t7\tnone\t0\t7\tposterior\ttrained\tobservation\t1.0000\t100\t\t\t\t\t10\t1\t2\t3\t4\t5");
         // One-step row: the sweep:k cell is blank (empty), not a fabricated value.
         assert_eq!(lines[3],
-            "fitted\t\t7\tone_step\tposterior\ttrained\tobservation\t1.0000\t100\t\t\t\t\t10\t1\t2\t3\t4\t5");
+            "fitted\t\t7\tfilter\t0\t7\tposterior\ttrained\tobservation\t1.0000\t100\t\t\t\t\t10\t1\t2\t3\t4\t5");
     }
 
     #[test]
@@ -7113,8 +7297,8 @@ mod tests {
     }
 
     #[test]
-    fn treatment_and_mode_labels_are_legible() {
-        assert_eq!(PredictiveMode::FreeForward.as_str(), "free_forward");
+    fn treatment_and_condition_labels_are_legible() {
+        assert_eq!(Conditioning::None.as_str(), "none");
         assert_eq!(TreatmentKind::Posterior.label(), "posterior");
         assert_eq!(TreatmentKind::PlugIn.label(), "plug_in");
         let point: IndexMap<String, f64> = [("beta".to_string(), 0.5)].into_iter().collect();

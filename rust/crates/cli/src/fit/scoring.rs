@@ -14,9 +14,12 @@
 //! A cell's rules are computed from its samples alone, so a score is a pure
 //! function of the cells and the [`ScoreRules`] settings:
 //!
-//! - the log score `log p̂(y) = logsumexp_s ℓ_s − log S` over the `S = M·N`
-//!   samples (`M` draws, `N` particles or trajectories per draw): the log of
-//!   the mean density, never the mean of per-draw logs;
+//! - the log score, the log density of the row's predictive mixture
+//!   ([`mixture_log_density`]): every one of the `M` draws at weight `1/M`,
+//!   split equally among the states it contributes (its trajectory, or its
+//!   live particles), so with `N` states per draw it is
+//!   `logsumexp_s ℓ_s − log(M·N)`: the log of the mean density, never the
+//!   mean of per-draw logs;
 //! - the CRPS by the fair estimator ([`score::trace::crps_sample_fair`]);
 //! - the WIS and its parts on the forecast hubs' quantile set
 //!   ([`score::interval`]), from the samples' type-7 quantiles;
@@ -27,6 +30,8 @@ use std::collections::BTreeMap;
 
 use crate::fit::observed_rows::ObservedRow;
 use crate::fit::predict::RowRole;
+use crate::fit::predicted_from::PredictedFrom;
+use crate::fit::prediction_request::Conditioning;
 
 /// Which of the three modes a scored row was predicted in.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
@@ -47,64 +52,49 @@ impl ScoreMode {
     }
 }
 
-/// Which of the two modes that predict the data's own rows predicted a row.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(crate) enum DataRowMode {
-    FreeForward,
-    OneStep,
-}
-
-impl DataRowMode {
-    /// The value of the `mode` column of `scored_rows.tsv`.
-    pub(crate) fn as_str(self) -> &'static str {
-        self.score_mode().as_str()
-    }
-
-    pub(crate) fn score_mode(self) -> ScoreMode {
-        match self {
-            DataRowMode::FreeForward => ScoreMode::FreeForward,
-            DataRowMode::OneStep => ScoreMode::OneStep,
-        }
-    }
-}
-
 /// What a scored row is a prediction of: a row of the data, or a target
-/// after a forecast origin. A score holds rows of one kind.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// after a forecast origin. A score holds rows of one kind. Either records
+/// what it was predicted from; its lead is the end of what it measures minus
+/// the record's origin.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum CellKind {
-    /// A data row, predicted free-forward or one step ahead.
-    /// `assimilated_through` is the end of the latest row, of any stream,
-    /// the one-step filter had assimilated before it predicted this one;
-    /// `None` for a free-forward row, which is conditioned on no row, and
-    /// for a one-step row predicted before any row was assimilated.
-    DataRow { mode: DataRowMode, assimilated_through: Option<f64> },
-    /// A forecast target: the origin it is forecast from, how many of its
-    /// stream's periods ahead of the origin it is, from 1, and the time from
-    /// the origin to its end.
-    Target { origin: f64, periods_ahead: i64, lead: f64 },
+    /// A data row, predicted free-forward (`condition` none, from the start
+    /// of the run) or one step ahead (`condition` filter, from the latest
+    /// observation boundary before the row's end).
+    DataRow { condition: Conditioning, predicted_from: PredictedFrom },
+    /// A forecast target, and how many of its stream's periods ahead of the
+    /// origin it is, from 1.
+    Target { predicted_from: PredictedFrom, periods_ahead: i64 },
 }
 
 impl CellKind {
     pub(crate) fn mode(&self) -> ScoreMode {
         match self {
-            CellKind::DataRow { mode, .. } => mode.score_mode(),
+            CellKind::DataRow { condition: Conditioning::None, .. } => ScoreMode::FreeForward,
+            CellKind::DataRow { condition: Conditioning::Filter, .. } => ScoreMode::OneStep,
             CellKind::Target { .. } => ScoreMode::Forecast,
         }
     }
 }
 
+/// Which of a forecast's targets a joint log score is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum TargetJoint {
+    /// The targets ending at the joint's stop, which share their lead.
+    EndingTogether,
+    /// Every scored target of the forecast; it has no one lead.
+    Every,
+}
+
 /// What a joint log score is of: every stream's row ending at one stop of a
-/// one-step prediction, or a forecast's targets.
-#[derive(Debug, Clone, Copy, PartialEq)]
+/// one-step prediction, or a forecast's targets. Either records what the
+/// rows were predicted from.
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum JointKind {
     /// The rows of every stream that end at one stop of the one-step filter,
-    /// with the end of the latest row the filter had assimilated before
-    /// predicting them, as [`CellKind::DataRow`] has it.
-    DataRow { assimilated_through: Option<f64> },
-    /// The targets of a forecast from `origin`: those ending at one time,
-    /// which share the `lead`, or with `lead` `None` every target of the
-    /// forecast.
-    Target { origin: f64, lead: Option<f64> },
+    /// which share one origin.
+    DataRow { predicted_from: PredictedFrom },
+    Target { predicted_from: PredictedFrom, targets: TargetJoint },
 }
 
 impl JointKind {
@@ -159,13 +149,62 @@ pub(crate) struct ScoredCell {
     /// The predictive samples drawn at the row from the states that reached
     /// it alive. Empty when no draw's state did.
     pub samples: Vec<f64>,
-    /// The log density of `observed` at each state the row's score averages
-    /// over: every particle of every draw that reached the row, a particle
-    /// the filter killed and a draw whose filter degenerated at the row at
-    /// −∞. Empty when no draw reached it, and the row is then unscored.
-    /// Under free-forward and forecast prediction it is aligned with
-    /// `samples`.
+    /// The log density of `observed` at each state of the row's predictive
+    /// mixture, in draw order: each draw's trajectory, or each live particle
+    /// of each draw. A particle the filter killed is no state of the mixture.
+    /// Empty when no draw reached the row, and the row is then unscored.
     pub log_liks: Vec<f64>,
+    /// How the states of `log_liks` are grouped by draw.
+    pub weights: StateWeights,
+}
+
+/// How the states behind a row's log densities are weighted in its
+/// predictive mixture. Every draw has weight `1/M`, split equally among the
+/// states it contributes.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum StateWeights {
+    /// Every draw contributes the same number of states: one trajectory each,
+    /// or every particle of a filter after the forecast origin, where none
+    /// dies. Every state has weight `1/S`.
+    Equal,
+    /// Draw `m` contributes `live[m]` states, its live particles, the states
+    /// of the draws following one another in draw order. Each live particle
+    /// of draw `m` has weight `1/(M·live[m])`.
+    PerDraw(Vec<usize>),
+}
+
+/// The log density of the observed value under a row's predictive mixture:
+/// `log Σ_m (1/M) Σ_i (1/n_m) exp(ℓ_mi)` over the states `ll` that `weights`
+/// groups. When every draw contributes the same number of states, this is
+/// [`log_mean_exp`] of `ll`, computed as it, so a row where no particle died
+/// is scored to the bit as by the unweighted rule. Refuses NaN, an empty
+/// set, a draw with no state, and a grouping that does not cover `ll`.
+pub(crate) fn mixture_log_density(ll: &[f64], weights: &StateWeights) -> Result<f64, String> {
+    let live = match weights {
+        StateWeights::Equal => return log_mean_exp(ll),
+        StateWeights::PerDraw(live) => live,
+    };
+    if live.iter().sum::<usize>() != ll.len() {
+        return Err(format!(
+            "internal error: {} log densities grouped as {} draws of {} states",
+            ll.len(),
+            live.len(),
+            live.iter().sum::<usize>()
+        ));
+    }
+    if let Some(m) = live.iter().position(|&n| n == 0) {
+        return Err(format!("internal error: draw {m} contributes no live particle to the mixture"));
+    }
+    if live.windows(2).all(|w| w[0] == w[1]) {
+        return log_mean_exp(ll);
+    }
+    let mut per_draw = Vec::with_capacity(live.len());
+    let mut at = 0;
+    for &n in live {
+        per_draw.push(log_mean_exp(&ll[at..at + n])?);
+        at += n;
+    }
+    log_mean_exp(&per_draw)
 }
 
 /// The log density of every stream observed at one time together, or of a
@@ -180,8 +219,11 @@ pub(crate) struct JointCell {
     pub role: RowRole,
     /// The leaves whose values the joint density is of.
     pub streams: Vec<String>,
-    /// `log_liks[s]`: sample `s`'s log density of those values together.
+    /// `log_liks[s]`: state `s`'s log density of those values together, the
+    /// states of the predictive mixture as in [`ScoredCell::log_liks`].
     pub log_liks: Vec<f64>,
+    /// How the states of `log_liks` are grouped by draw.
+    pub weights: StateWeights,
 }
 
 /// What the recomputed prediction hands the score.
@@ -238,7 +280,11 @@ pub(crate) fn log_mean_exp(ll: &[f64]) -> Result<f64, String> {
 }
 
 /// The rules of one cell that has samples, with `v` the PIT's uniform draw.
-/// The log score is over `log_liks`; the other rules are over `samples`.
+/// The log score is over `log_liks`, weighted by `weights`; the other rules
+/// are over `samples`, each at equal weight. The two weightings agree when
+/// every draw contributes the same number of states; where particles died
+/// and draws kept different numbers of them, the sample rules weight a draw
+/// by its number of live particles.
 pub(crate) fn score_cell(cell: &ScoredCell, rules: &ScoreRules, v: f64) -> Result<RowScore, String> {
     let at = || format!("stream '{}' at t = {}", cell.leaf, cell.stop);
     if cell.samples.is_empty() || cell.log_liks.len() < cell.samples.len() {
@@ -253,7 +299,7 @@ pub(crate) fn score_cell(cell: &ScoredCell, rules: &ScoreRules, v: f64) -> Resul
         return Err(format!("{}: a predictive sample is not finite ({x})", at()));
     }
     let y = cell.observed;
-    let log_score = log_mean_exp(&cell.log_liks).map_err(|e| format!("{}: {e}", at()))?;
+    let log_score = mixture_log_density(&cell.log_liks, &cell.weights).map_err(|e| format!("{}: {e}", at()))?;
     let mut sorted = cell.samples.clone();
     sorted.sort_by(f64::total_cmp);
     let q = |p: f64| score::trace::sample_quantile_sorted(&sorted, p);
@@ -291,11 +337,15 @@ mod tests {
             stratum: Vec::new(),
             start: 0.0,
             stop: 7.0,
-            kind: CellKind::Target { origin: 0.0, periods_ahead: 1, lead: 7.0 },
+            kind: CellKind::Target {
+                predicted_from: PredictedFrom::unconditioned(0.0, crate::fit::predicted_from::WeightsAt::Point),
+                periods_ahead: 1,
+            },
             role: RowRole::Future,
             observed: y,
             samples,
             log_liks,
+            weights: StateWeights::Equal,
         }
     }
 
@@ -328,6 +378,23 @@ mod tests {
         let out = score_cell(&cell(samples, vec![0.0; 101], 20.0), &RULES, 0.25).unwrap();
         assert_eq!(out.inside, (false, true), "20 is outside [25, 75] and inside [5, 95]");
         assert!(out.wis.overprediction > 0.0 && out.wis.underprediction == 0.0);
+    }
+
+    /// Two draws whose live particles number two and one: each draw has
+    /// weight 1/2, so the mixture density is (0.2 + 0.4)/2 · 1/2 + 0.9 · 1/2
+    /// = 0.6, where the mean over the three states would be 0.5. With every
+    /// draw contributing alike, the rule is the unweighted one to the bit.
+    #[test]
+    fn the_mixture_weights_each_draw_equally_over_its_live_particles() {
+        let ll = [0.2_f64.ln(), 0.4_f64.ln(), 0.9_f64.ln()];
+        let mixture = mixture_log_density(&ll, &StateWeights::PerDraw(vec![2, 1])).unwrap();
+        assert!((mixture - 0.6_f64.ln()).abs() < 1e-15, "{mixture}");
+        let equal = [0.2_f64.ln(), 0.4_f64.ln(), 0.9_f64.ln(), 0.3_f64.ln()];
+        let by_draw = mixture_log_density(&equal, &StateWeights::PerDraw(vec![2, 2])).unwrap();
+        assert_eq!(by_draw.to_bits(), log_mean_exp(&equal).unwrap().to_bits());
+        assert_eq!(mixture_log_density(&equal, &StateWeights::Equal).unwrap().to_bits(), by_draw.to_bits());
+        assert!(mixture_log_density(&ll, &StateWeights::PerDraw(vec![2, 2])).is_err(), "the grouping covers every state");
+        assert!(mixture_log_density(&ll, &StateWeights::PerDraw(vec![3, 0])).is_err(), "a draw has a live particle");
     }
 
     #[test]

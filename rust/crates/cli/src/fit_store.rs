@@ -418,7 +418,7 @@ pub(crate) enum ParameterSource {
 
 /// One prediction.
 #[derive(store::Identity, Clone, Debug)]
-#[identity(tag = "prediction", version = 4)]
+#[identity(tag = "prediction", version = 5)]
 pub(crate) struct PredictIdentity {
     pub source: ParameterSource,
     /// The data the filter conditions on, by stream; never held-out outcomes.
@@ -477,7 +477,7 @@ pub(crate) struct ScoreSettings {
 /// prediction scored with two sets of outcomes is one prediction with two
 /// scores.
 #[derive(store::Identity, Clone, Debug)]
-#[identity(tag = "score", version = 2)]
+#[identity(tag = "score", version = 3)]
 pub(crate) struct ScoreIdentity {
     /// The prediction scored; its identity holds the parameter source, the
     /// mode, the reach and everything the prediction read.
