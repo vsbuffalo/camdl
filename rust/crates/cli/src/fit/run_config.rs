@@ -1,14 +1,12 @@
 //! `ResolvedFitConfig`: the one resolved configuration of a `camdl fit run`,
-//! from which both the fit's identity and what each method runs are built
-//! (`docs/dev/proposals/2026-11-17-honest-input-addressed-store.md`, phase 3
-//! "The shape"; step 4 for `fit run`).
+//! from which both the fit's identity and what each method runs are built.
 //!
 //! ```text
 //! FitRunArgs + fit.toml + defaults ──resolve──► ResolvedFitConfig
 //!                                                 │            │
-//!                          FitMethodCtx (per leaf)│            │ FitRunConfig::build, the runners
+//!                          fit_command (per run)  │            │ FitRunConfig::build, the runners
 //!                                                 ▼            ▼
-//!                               cas::resolve_fit_method     the engine
+//!                    FitProblemIdentity, FitRunIdentity     the engine
 //! ```
 //!
 //! [`resolve`] applies every flag that changes what the fit computes to the
@@ -18,7 +16,7 @@
 //! ([`crate::util::CompileSettings`], `--no-licm` passed to the compile rather
 //! than read from a process-wide setting), resolves the observation anchors,
 //! the step (the dt rule), `[fixed] from_scenario` and the chain-starts rule,
-//! and validates the whole, all before anything runs. `cmd_fit_run_v2`
+//! and validates the whole, all before anything runs. `fit_command::run_fit`
 //! destructures the value with every field named, so a field added here does
 //! not compile there until it is used.
 //!
@@ -126,10 +124,11 @@ pub(crate) fn resolve(
     let fit_path              = a.config.to_string_lossy().into_owned();
     let base_seed             = a.run.seed.unwrap_or(1);
 
-    // gh#540: every CLI flag that changes what the method computes or stores,
+    // Every CLI flag that changes what the method computes or stores,
     // collected once so the method identity can see all of them. Applied to
-    // the in-memory method below, before the CAS claim — the dispatch sites
-    // no longer override anything, so there is no route around the key.
+    // the in-memory method below, before the run is claimed; the dispatch
+    // sites override nothing, so no flag reaches a method without reaching
+    // its identity.
     let crate::args::FitMethodFlags {
         decibans_thresh,
         no_dt_check,
@@ -190,15 +189,9 @@ pub(crate) fn resolve(
             out.fail(format!("error: {fit_path}: {e}"));
         }
     }
-    // gh#audit-C6 / gh#189: degenerate-rate handling is a keyed `[config]` field
-    // (folds into the fit-identity hash via the config blob). Every model this
-    // fit compiles carries it (`FitBackendConfig::eval_settings`): the
-    // capability scan and gradient preflight below, `FitRunConfig::build` for
-    // each method, and the `[synthetic]` generator's runs.
     // A forcing outside its range: the flag sets the keyed `[config]` field,
-    // so the override reaches the fit identity either way.
-    // What the flag folds into the problem is recorded, so the fit folder
-    // stores the config the fit ran under (gh#1268).
+    // so the override reaches the fit identity either way, and the fit folder
+    // stores the config the fit ran under.
     if a.problem.forcing_extrapolation.allow_forcing_extrapolation {
         config.problem.config.allow_forcing_extrapolation = true;
     }
@@ -208,16 +201,16 @@ pub(crate) fn resolve(
         crate::forcing_extrapolation::ForcingPolicy::new(config.problem.config.allow_forcing_extrapolation);
     let _forcing_route = forcing.install();
 
-    // gh#656: `--emit-every` reaches exactly one thing on this command — the
+    // `--emit-every` reaches exactly one thing on this command — the
     // `[synthetic]` generator, which is the only fit path where the emission
-    // cadence determines data that is then fitted. A fit against REAL data
+    // cadence determines data that is then fitted. A fit against real data
     // scores at its data files' own times and never consults `emit_schedule`,
     // so the flag would silently do nothing; refuse and say why rather than
     // leaving the user to wonder which cadence they got.
     //
-    // Deliberately NOT written into `config`: the fit-identity hash serializes
-    // that document, so parking it there would re-key a real-data fit over a
-    // knob that fit cannot see. The override travels as an argument to
+    // Not written into `config`: the fit-identity hash serializes that
+    // document, so parking it there would re-key a real-data fit over a knob
+    // that fit cannot see. The override travels as an argument to
     // generation, and keys the fit through the generated data's bytes, which
     // the problem holds as its training lines.
     let emit_every = crate::emit_every::EmitEvery::from_cli_specs(&a.problem.emit_every)
@@ -241,11 +234,11 @@ pub(crate) fn resolve(
         ));
     }
 
-    // gh#514 / gh#540: the CLI overrides — `--starts` and the sampler knobs —
-    // all change where the chains begin or what the method computes, and
-    // therefore the stored output. They are written INTO the method here,
-    // before `cas::fit_level_hash` and before the claim, so a different
-    // override is a different artifact. Leaving them unset leaves the toml's
+    // The CLI overrides — `--starts` and the sampler knobs — all change where
+    // the chains begin or what the method computes, and therefore the stored
+    // output. They are written into the method here, before the identity is
+    // taken and before the claim, so a different override is a different
+    // artifact. Leaving them unset leaves the toml's
     // values in place.
     {
         let method = config.inference.method.as_mut().expect("checked above");
@@ -259,7 +252,7 @@ pub(crate) fn resolve(
         if let Some(starts) = &a.run.starts {
             method.starts = Some(starts.clone());
         }
-        // gh#1056: `--starts-chains` qualifies the rule in force, from the
+        // `--starts-chains` qualifies the rule in force, from the
         // flag or the file; only `from_posterior` takes it.
         if let Some(subset) = &a.run.starts_chains {
             method.starts = Some(
@@ -268,16 +261,14 @@ pub(crate) fn resolve(
         }
     }
 
-    // Compile `model.camdl` → IR EXACTLY ONCE for the whole fit. Every
+    // Compile `model.camdl` → IR once for the whole fit. Every
     // per-(cell × sweep point) `FitRunConfig::build` then loads this
-    // pre-compiled IR instead of re-invoking camdlc per unit (a swept fit
-    // otherwise recompiled the model dozens of times). The resolved path is
-    // recorded on `config.problem.compiled_ir`; `model.camdl` is left
-    // untouched so the fit's content hash still hashes the original `.camdl`
-    // source bytes (identity is unchanged by the hoist). The temp IR persists
-    // for the process — `resolve_ir_path`'s returned path is not a drop guard.
+    // pre-compiled IR instead of re-invoking camdlc per unit. The resolved
+    // path is recorded on `config.problem.compiled_ir`; `model.camdl` is left
+    // as written. The temp IR persists for the process — `resolve_ir_path`'s
+    // returned path is not a drop guard.
     //
-    // gh#439 A2: only `nl-lbfgs` on the `ode` backend reads the WrtPop
+    // Only `nl-lbfgs` on the `ode` backend reads the WrtPop
     // state-Jacobian (`rate_state_grad` / `projection_state_grad`, via the ODE
     // forward-sensitivity gradient in `ode_grad::det_grad`). Otherwise compile lean
     // (`--no-state-grad`), which omits the dense ~O(G^3) Jacobian that dominates
@@ -292,16 +283,16 @@ pub(crate) fn resolve(
         });
     config.problem.compiled_ir = Some(compiled_ir.clone());
 
-    // gh#616: if the model declares observation anchors, resolve them ONCE here
-    // — from this fit's own `[data]` — and re-emit the compiled IR with the
+    // If the model declares observation anchors, resolve them once here —
+    // from this fit's own `[data]` — and re-emit the compiled IR with the
     // anchors substituted, so every downstream loader (the runner, each sweep
-    // point, the archived copy) reads the SAME resolved model.
+    // point, the archived copy) reads the same resolved model.
     //
-    // The alternative, substituting in memory at each of those loads, would put
-    // the resolution in half a dozen places that must agree; this puts it in
-    // one. A FRESH temp is written rather than mutating `compiled_ir` in place,
-    // because that path can be a user-supplied `.ir.json` (`resolve_ir_path`
-    // returns it unchanged) and a command must never rewrite the user's file.
+    // Substituting in memory at each of those loads would put the resolution
+    // in half a dozen places that must agree; this puts it in one. A fresh
+    // temp is written rather than mutating `compiled_ir` in place, because
+    // that path can be a user-supplied `.ir.json` (`resolve_ir_path` returns
+    // it unchanged) and a command must not rewrite the user's file.
     //
     // The config's `[simulate] from` is resolved here too. Fit identity keys
     // on the model loaded from the re-emitted IR, so the resolved start and
@@ -376,7 +367,7 @@ pub(crate) fn resolve(
     // before the expansion below folds a scenario's names into the inline
     // values. An error is the expansion's to report.
     let fixed_via = config.problem.fixed.declarations(&model);
-    // gh#33: expand `[fixed] from_scenario = "name"` into the inline
+    // Expand `[fixed] from_scenario = "name"` into the inline
     // values map by looking up the named scenario in the model. Must
     // happen after model load but before validate, so the every-param-
     // resolved check sees the expanded values.
@@ -385,8 +376,8 @@ pub(crate) fn resolve(
     });
     let model_params: Vec<String> = model.parameters.iter().map(|p| p.name.clone()).collect();
     // The one model fact `validate` needs beyond the parameter names: does
-    // `init { }` DRAW a compartment from a law? It decides the ic_free ×
-    // pfilter/pmmh cells (gh#732) — under the bootstrap particle filter a
+    // `init { }` draw a compartment from a law? It decides the ic_free ×
+    // pfilter/pmmh cells — under the bootstrap particle filter a
     // declared law is the whole source of the swarm's spread at t=0.
     let init_law = if model.initial_conditions.iter().any(|(_, s)| s.is_law()) {
         crate::fit::methods::InitLaw::Declared
@@ -400,7 +391,7 @@ pub(crate) fn resolve(
         let named = config.problem.estimate.keys().chain(fixed.keys()).map(|s| s.as_str());
         out.fail(format!("error: {}{}", e, crate::util::constant_hints(&model, named)));
     });
-    // gh#75: prior-presence check honoring the IR fallback. Has to run
+    // Prior-presence check honoring the IR fallback. Has to run
     // after partition validation but with the model IR in scope.
     let ir_prior_params: std::collections::BTreeSet<&str> = model.parameters.iter()
         .filter(|p| p.prior_dist().is_some() || p.hierarchical().is_some())
@@ -409,7 +400,7 @@ pub(crate) fn resolve(
     config.validate_priors_present(&ir_prior_params).unwrap_or_else(|e| {
         out.fail(format!("error: {}", e));
     });
-    // gh#369: a fit.toml prior that displaces a model `~` prior is said once,
+    // A fit.toml prior that displaces a model `~` prior is said once,
     // here, before the grid — a property of the config, not of a cell/chain.
     let estimated_names: Vec<String> = config.problem.estimate.keys().cloned().collect();
     if let Some(w) = crate::fit::priors_precedence::format_prior_override_warning(
@@ -438,7 +429,7 @@ pub(crate) fn resolve(
     });
 
     // The chain-starts rule, resolved against the problem before the identity
-    // is taken (proposal §3.4): `from_prior` when every estimated parameter
+    // is taken: `from_prior` when every estimated parameter
     // declares a prior, `uniform_unconstrained` otherwise, unless the file or
     // `--starts` spelled one. Said at startup either way, so the rule a run
     // used is never a thing to infer.
@@ -461,7 +452,7 @@ pub(crate) fn resolve(
         }
     }
     if let Some(msg) = config.point_start_multichain_note() {
-        // gh#71: a point-started multi-chain sampler's R̂ is uninformative;
+        // A point-started multi-chain sampler's R̂ is uninformative;
         // the summary will report it as not assessed. A note, not an error —
         // the sample is still valid.
         out.say(format_args!("{} {}", crate::out::paint::note_tag(), msg));

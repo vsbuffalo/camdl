@@ -1,10 +1,9 @@
 //! `opt_trace.tsv`: each NLopt search's running best log-likelihood, written
 //! while the searches run (`docs/camdl-run-spec.md` §10.13).
 //!
-//! An NLopt search reports nothing until it finishes, and on a model whose
-//! evaluation costs ~0.4 s an 8,000-evaluation search is close to an hour of
-//! silence; a search that stopped at `max_evals` cannot then be told apart
-//! from one that had levelled off. The trace is the record that tells them
+//! An NLopt search reports nothing until it finishes, which on a slow model
+//! can take hours, and from its result alone a search that stopped at
+//! `max_evals` cannot be told apart from one that had levelled off. The trace is the record that tells them
 //! apart: one file per leaf, beside `chain_results.tsv`, with a row per search
 //! every so often giving its evaluation count, the value it just scored, and
 //! the best finite value and point it has seen.
@@ -31,9 +30,9 @@ use score::convergence::ChainIndex;
 /// rest of the leaf.
 const ROW_EVERY_EVALS: u64 = 25;
 
-/// And at least every this long. A slow search (0.4 s per evaluation) would
-/// otherwise go ten seconds between rows; two keeps a live plot of it moving
-/// with every few evaluations.
+/// And at least every this long, so that a slow search, which may take
+/// seconds to make `ROW_EVERY_EVALS` evaluations, still writes a row every
+/// few evaluations and a live plot of it keeps moving.
 const ROW_EVERY: Duration = Duration::from_secs(2);
 
 /// `opt_trace.tsv`'s header line, newline included. The parameter columns

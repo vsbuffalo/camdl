@@ -2,8 +2,7 @@
 //!
 //! Every fact the end of `fit run` prints is a value here before it is text,
 //! and is recorded in the method leaf so `fit summary` can rebuild it from the
-//! files (proposal `docs/dev/proposals/2026-11-08-cli-reporting.md`, "The
-//! report"). This module holds the record types; each says where it is stored.
+//! files. This module holds the record types; each says where it is stored.
 
 use std::collections::BTreeMap;
 use std::path::Path;
@@ -36,7 +35,7 @@ pub struct RunHeader {
 /// A path for display: relative to the working directory when it is under
 /// it, otherwise absolute. Relative is what a reader can paste back into a
 /// command from where they stand; a path outside the working directory is
-/// absolute so it cannot be read against the wrong base (gh#507).
+/// absolute so it cannot be read against the wrong base.
 pub fn display_path(p: &Path) -> String {
     let shown = crate::fit_store::shown(p);
     let abs = crate::run_paths::display_absolute(&shown);
@@ -99,7 +98,7 @@ pub struct SamplingPlan {
     pub thin: usize,
     pub adapt: bool,
     /// Observation times the likelihood sums over (the `T` of the PMMH
-    /// caveat). 0 in a summary written before it was recorded.
+    /// caveat). 0 when the summary does not record it.
     #[serde(default)]
     pub series_len: usize,
     /// The initial proposal SD per estimated parameter, on the transformed
@@ -125,7 +124,7 @@ pub struct SamplingCost {
 }
 
 /// The `warmup` record a method's summary JSON holds, or empty when the file
-/// or the field is absent (a leaf written before it was recorded).
+/// or the field is absent or does not parse.
 #[expect(clippy::disallowed_methods, reason = "reads a method's summary JSON: the folder of the run this process's `fit run` is writing, read back, or a `fit_store::RunFiles` copy of a stored run read out through the store")]
 pub fn read_warmup(summary_path: &Path) -> Vec<ChainWarmup> {
     #[derive(Deserialize)]
@@ -282,8 +281,8 @@ pub struct ReadFindings {
 /// such file.
 ///
 /// Read entry by entry, so one record that does not parse costs that record
-/// and not the file: an R̂ of `+∞` that an earlier binary wrote as `null` must
-/// not take the `bad_init` records beside it out of the summary. Nothing that
+/// and not the file: an R̂ of `+∞` written as `null` must not take the
+/// `bad_init` records beside it out of the summary. Nothing that
 /// fails to read is read as "no findings": each is named in
 /// [`ReadFindings::unreadable`], which the summary prints and its JSON
 /// carries. A file that exists and cannot be opened is an error.
@@ -322,9 +321,9 @@ pub fn read_findings(method_dir: &Path) -> Result<ReadFindings, String> {
 /// The sentence for entry `i` (0-based) of `diagnostics.json`, which did not
 /// parse with `err`.
 ///
-/// When the entry's `null`s are what stop it — a file written before
-/// non-finite numbers were spelled out, where `null` stood for `+∞`, `−∞` and
-/// `NaN` alike — the sentence names those fields and says so. The entry is
+/// When the entry's `null`s are what stop it (a file in which `null` stood
+/// for `+∞`, `−∞` and `NaN` alike), the sentence names those fields and says
+/// so. The entry is
 /// still refused: admitting the `null` as any one of the three would be a
 /// guess, and the guess decides a finding's severity.
 fn unreadable_entry(path: &Path, i: usize, entry: &serde_json::Value, err: &serde_json::Error) -> String {
@@ -413,8 +412,8 @@ fn null_culprits(entry: &serde_json::Value) -> Vec<String> {
 }
 
 /// The chains a method refused at their start, from the `bad_init` records
-/// among its findings (gh#607, gh#663) — the durable record, which does not
-/// depend on anything having captured stderr.
+/// among its findings: the durable record, which does not depend on anything
+/// having captured stderr.
 #[derive(Debug, Clone, Default)]
 pub struct RefusedChains {
     /// `(chain, reason)`, in chain order.
@@ -494,19 +493,19 @@ pub fn unused_starts_note(rule_tag: &str, params: &[String], still_read: bool) -
 pub struct ChainDetail {
     /// Each chain's mean log-likelihood and its comparison with the other
     /// chains', as the run recorded it (`PosteriorDiagnostics::chain_logliks`).
-    /// `None` when the leaf does not record one: written before camdl
-    /// recorded it, or a sampler that wrote no per-chain trace.
+    /// `None` when the leaf does not record one, as for a sampler that wrote
+    /// no per-chain trace.
     pub chain_logliks: Option<crate::fit::chain_diagnostics::ChainLoglikAgreement>,
     /// Per-chain saved / forkable latent-path counts. `None` for a method that
-    /// saved none, and for one whose `trajectories` block predates the chain
-    /// ids that key the rows (gh#727 follow-up: a row's position is not an
-    /// answer once a chain has been refused at its start).
+    /// saved none, and for one whose `trajectories` block lacks the chain ids
+    /// that key the rows: a row's position does not identify a chain once a
+    /// chain has been refused at its start.
     pub saved_paths: Option<crate::fit::pgas::SavedPathReport>,
     /// Latent-path convergence over the paths on disk, or the reason there is
     /// none. `None` when the method saved no path at all.
     pub latent: Option<Result<crate::fit::latent_convergence::LatentConvergence, String>>,
     /// Whether this read wrote the per-cell latent table because the leaf
-    /// predates it: `Some(Ok)` written now, `Some(Err)` could not be written,
+    /// lacked it: `Some(Ok)` written now, `Some(Err)` could not be written,
     /// `None` when the leaf already had it or there was nothing to write.
     pub latent_table_written: Option<Result<(), String>>,
     /// How many chains left a latent path behind — counted from the paths
@@ -532,7 +531,7 @@ pub struct ChainDetail {
     /// `fit_state.toml`; `None` when the leaf has none (IF2 carries its own).
     pub chain_starts: Option<ChainStarts>,
     /// The run id a stored-fit `starts` source resolved to when this run
-    /// started (`run.json` `inputs.starts_source.run_id`, gh#896).
+    /// started (`run.json` `inputs.starts_source.run_id`).
     pub source_run: Option<String>,
 }
 
@@ -549,7 +548,7 @@ pub struct ChainStarts {
 
 /// The keyed-joint forkable count of a posterior: of `n_total` draws (after
 /// any chain selection), `n_forkable` pair with a saved latent path or are
-/// deterministic (gh#322).
+/// deterministic.
 #[derive(Debug, Clone, PartialEq)]
 pub struct Forkable {
     pub n_forkable: usize,
@@ -564,9 +563,8 @@ impl ChainDetail {
     /// carries; `subset` and `forkable` were resolved by the caller under the
     /// command's `--exclude-chains`.
     ///
-    /// A PGAS leaf written before the per-cell latent table existed has the
-    /// table written here, once, from its saved paths: the same bytes a re-run
-    /// would leave.
+    /// A PGAS leaf whose saved paths have no per-cell latent table beside
+    /// them has the table written here, once, from those paths.
     #[expect(clippy::disallowed_methods, reason = "reads the PGAS summary JSON from a method directory: the folder of the run this process's `fit run` is writing, read back, or a `fit_store::RunFiles` copy of a stored run read out through the store")]
     pub fn gather(
         method_dir: &Path,

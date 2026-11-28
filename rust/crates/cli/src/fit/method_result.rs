@@ -4,16 +4,15 @@
 //! method produces, so consumers pattern-match instead of stringly-dispatching
 //! on the method leaf's `inputs.method` tag.
 //!
-//! Three variants — pfilter is excluded by design (it's a CLI
-//! evaluator on already-fixed parameters, never a fit-method). See
-//! `docs/dev/proposals/2026-04-28-fit-experiment-management.md` §2.
+//! `pfilter` has a variant, because it can run as a fit method, but it
+//! evaluates a likelihood at fixed parameters and fits nothing
+//! ([`MethodResult::is_fitted`]).
 //!
-//! Map fields use [`BTreeMap<String, _>`] end-to-end (never `HashMap`)
-//! so `serde_json` produces lexicographically-ordered JSON output.
-//! This is load-bearing for step 5's `summary ⊆ table` byte-equality
-//! test (Deliverable C). A clippy lint or unit test guarding this
-//! would be reasonable insurance — for now, the type definitions are
-//! the authoritative constraint.
+//! Map fields use [`BTreeMap<String, _>`] throughout (never `HashMap`)
+//! so `serde_json` produces lexicographically ordered JSON output. The
+//! `summary ⊆ table` byte-equality test in
+//! `tests/fit_experiment_management.rs` depends on that order, and the
+//! field types are the only thing that enforces it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -145,17 +144,17 @@ impl PfilterRun {
 pub struct If2Run {
     pub best_loglik: f64,
     /// The winning chain as `fit_state.toml` stores it: the number of a
-    /// `chain_N/` directory in the method dir (gh#912, gh#990).
+    /// `chain_N/` directory in the method dir.
     pub best_chain: ChainIndex,
-    /// Winner θ̂ from clean-eval. Estimated parameters only — fixed
-    /// params live elsewhere (e.g. `final_params.toml` carries both).
+    /// Winner θ̂ from clean-eval. Estimated parameters only; fixed
+    /// params live elsewhere (`final_params.toml` carries both).
     pub theta_hat: BTreeMap<String, f64>,
-    /// Maximum chain-agreement Â over estimated params. **Â, not
-    /// Gelman-Rubin R̂** — they're computed differently (Â is
-    /// per-parameter chain-agreement on the IF2 trace's tail; R̂ is
-    /// the standard MCMC convergence diagnostic). Renderers must not
-    /// merge the two columns. See proposal §2. `None` when no Â was
-    /// computed (one chain), rather than a 0.0 that reads as perfect.
+    /// Maximum chain-agreement Â over estimated params. This is Â, not
+    /// Gelman–Rubin R̂, and the two are computed differently: Â is
+    /// per-parameter chain agreement on the IF2 trace's tail, R̂ is the
+    /// MCMC convergence diagnostic. Renderers must not merge the two
+    /// columns. `None` when no Â was computed (one chain), rather than a
+    /// 0.0 that reads as perfect.
     pub max_chain_agreement: Option<f64>,
     pub gate_verdict: GateVerdict,
     /// Particle-filter ESS evaluated at the clean-eval winner θ̂.
@@ -244,21 +243,20 @@ pub struct EssSummary {
 /// ordered (consistent with the rest of `method_result`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PosteriorDiagnostics {
-    /// One entry per **estimated** parameter — and the key set is exactly the
-    /// estimated set, not "the parameters we managed to diagnose".
+    /// One entry per *estimated* parameter: the key set is exactly the
+    /// estimated set, not the parameters that could be diagnosed.
     ///
-    /// That distinction is load-bearing. Parameter identity used to be derived
-    /// from whichever diagnostic map happened to be non-empty, so a fit whose
-    /// R̂ could not be computed reported *no parameters at all*: "we could not
-    /// measure this" silently became "this does not exist". A parameter that
-    /// could not be scored is present here as
+    /// If the keys were taken from whichever diagnostic could be computed, a
+    /// fit whose R̂ could not be computed would report no parameters at all,
+    /// and "could not be measured" would read as "does not exist". A parameter
+    /// that could not be scored is present here as
     /// [`ParamConvergence::NotScored`] carrying its reason.
     pub per_param: BTreeMap<String, ParamConvergence>,
     /// Number of post-burn-in thinned posterior samples across all chains (as
     /// written to `draws.tsv`).
     pub n_samples: usize,
     /// Thinning factor (keep every Nth sweep). `n_samples × thin` = raw
-    /// sampling iterations — the thinning-invariant denominator for
+    /// sampling iterations, the thinning-invariant denominator for
     /// ESS/iteration.
     #[serde(default = "default_thin")]
     pub thin: usize,
@@ -272,9 +270,8 @@ pub struct PosteriorDiagnostics {
     /// Number of chains. R̂ requires ≥2; part of "how this posterior was
     /// sampled", so it lives here rather than on each method result.
     pub n_chains: usize,
-    /// The chains whose retained draws are all one parameter vector — they
-    /// took no step after burn-in (gh#1032) — ascending; empty when every
-    /// chain moved. `None` when not recorded: a summary written before camdl
+    /// The chains whose retained draws are all one parameter vector (they
+    /// took no step after burn-in), ascending; empty when every chain moved. `None` when not recorded: a summary written before camdl
     /// recorded it.
     ///
     /// Any entry makes [`max_rhat_status`](Self::max_rhat_status)
@@ -284,7 +281,7 @@ pub struct PosteriorDiagnostics {
     #[serde(default)]
     pub frozen_chains: Option<Vec<ChainIndex>>,
     /// Each chain's mean log-likelihood compared with the other chains'
-    /// (gh#406, gh#1008), as the run recorded it; `None` when not recorded (a
+    /// (`chain_diagnostics`), as the run recorded it; `None` when not recorded (a
     /// summary written before camdl recorded it). Over every chain the run
     /// kept: `--exclude-chains` does not recompute it, and the summary says so.
     #[serde(default)]
@@ -295,9 +292,8 @@ impl PosteriorDiagnostics {
     /// Every scored parameter's R̂ becomes "not assessed: every chain started
     /// at one point", carrying the refusal with its numbers. The between-chain
     /// statistic over chains that began together agrees by construction, so
-    /// the leaf's stored R̂ is not read as a verdict (proposal 2026-09-08,
-    /// §3.4); the ESS is kept, and a parameter the estimator refused for its
-    /// own reason keeps that reason. The R̂ numbers stay in the leaf's summary
+    /// the leaf's stored R̂ is not read as a verdict; the ESS is kept, and a
+    /// parameter the estimator refused for its own reason keeps that reason. The R̂ numbers stay in the leaf's summary
     /// JSON for anyone who wants them.
     pub fn demote_point_start(&mut self, n_chains: usize, starts: &str) {
         let refusal = ConvergenceError::PointStart { n_chains, starts: starts.to_string() };
@@ -306,25 +302,25 @@ impl PosteriorDiagnostics {
         }
     }
 
-    /// The worst R̂ over the assessed params — **or the reason there isn't
-    /// one**. The convergence headline; **R̂, not IF2's Â**. See [`MaxRhat`].
+    /// The worst R̂ over the assessed params, or the reason there isn't one.
+    /// The convergence headline; R̂, not IF2's Â. See [`MaxRhat`].
     pub fn max_rhat_status(&self) -> MaxRhat {
         // A chain that took no step after burn-in contributes a point mass to
         // every pooled number, and the between-chain statistic does not
-        // reliably see it (gh#1032). Checked first: it is the more specific
-        // cause of every other failure it produces (an infinite R̂ when every
-        // chain froze).
+        // reliably see it. Checked first: it is the more specific cause of
+        // every other failure it produces (an infinite R̂ when every chain
+        // froze).
         if let Some(chains) = self.frozen_chains.as_ref().filter(|c| !c.is_empty()) {
             return MaxRhat::ChainsFrozen { chains: chains.clone() };
         }
         if self.per_param.is_empty() {
             return MaxRhat::NoParams;
         }
-        // A parameter whose failure is a SAMPLER pathology sinks the verdict,
+        // A parameter whose failure is a sampler pathology sinks the verdict,
         // whether or not other parameters reported. A fit is not converged
         // because some of it was. So does a parameter the estimator scored
-        // whose R̂ is unavailable with no reason recorded — a `null` in the
-        // summary, or a refusal this build cannot read: skipping it would
+        // whose R̂ is unavailable with no reason recorded (a `null` in the
+        // summary, or a refusal this build cannot read): skipping it would
         // pass the fit on the parameters that happened to report.
         let unavailable = |p: &ParamConvergence| matches!(p,
             ParamConvergence::Scored {
@@ -381,7 +377,7 @@ impl PosteriorDiagnostics {
         }
     }
 
-    /// Whether this fit may be reported as converged. **Only** `Reported`
+    /// Whether this fit may be reported as converged. Only `Reported`
     /// below the threshold qualifies: `Unassessable` is a sampler pathology,
     /// and `NotApplicable` / `NoParams` mean the question was never answered.
     pub fn converged_at(&self, threshold: f64) -> bool {
@@ -390,10 +386,10 @@ impl PosteriorDiagnostics {
 
     /// One parameter's R̂ as a table cell.
     ///
-    /// A fit that fails says so once, in the headline. WHICH parameter failed
-    /// is only readable here, and a column of dashes over values the run
-    /// already computed sends the reader to `diagnostics.json` to answer the
-    /// first question they have (gh#611).
+    /// A fit that fails says so once, in the headline. Which parameter failed
+    /// is only readable here, so the cell shows the value the run computed;
+    /// a column of dashes would send the reader to `diagnostics.json` to
+    /// answer the first question they have.
     pub fn rhat_cell(&self, name: &str, missing: &str) -> String {
         self.per_param
             .get(name)
@@ -418,8 +414,8 @@ impl PosteriorDiagnostics {
             .unwrap_or_else(|| missing.to_string())
     }
 
-    /// Minimum bulk ESS over the assessed params — the slowest param bounds
-    /// the usable ESS — **or the reason there isn't one**. See [`MinEss`].
+    /// Minimum bulk ESS over the assessed params (the slowest param bounds
+    /// the usable ESS), or the reason there isn't one. See [`MinEss`].
     pub fn min_ess_status(&self) -> MinEss {
         if self.per_param.is_empty() {
             return MinEss::NoParams;
@@ -449,8 +445,8 @@ impl PosteriorDiagnostics {
     }
 
     /// Bulk ESS per param, for the consumers that want the raw map (the
-    /// `fit table` row's `ess_posterior`). Non-finite entries are omitted —
-    /// a JSON consumer reading this cannot represent them anyway.
+    /// `fit table` row's `ess_posterior`). Non-finite entries are omitted,
+    /// since plain JSON numbers cannot represent them.
     pub fn ess_per_param(&self) -> BTreeMap<String, f64> {
         self.per_param
             .iter()
@@ -466,8 +462,9 @@ impl PosteriorDiagnostics {
     }
 
     /// ESS per raw sampling iteration = `min_ess / (n_samples × thin)`. The
-    /// **algorithm-quality** metric: hardware-independent, the number to
-    /// compare samplers with. `None` when there are no samples/params.
+    /// algorithm-quality metric: hardware-independent, the number to
+    /// compare samplers with. `None` when there are no samples, or when
+    /// [`min_ess`](Self::min_ess) is `None`.
     pub fn ess_per_iter(&self) -> Option<f64> {
         let raw = self.raw_iters();
         if raw == 0 {
@@ -476,9 +473,10 @@ impl PosteriorDiagnostics {
         Some(self.min_ess()? / raw as f64)
     }
 
-    /// ESS per wall-clock second = `min_ess / wall_time`. The **runtime**
+    /// ESS per wall-clock second = `min_ess / wall_time`. The runtime
     /// metric: thinning-invariant but hardware-dependent (runtime-to-target).
-    /// `None` when wall-time is absent/zero or there are no params.
+    /// `None` when wall-time is absent/zero or [`min_ess`](Self::min_ess) is
+    /// `None`.
     pub fn ess_per_sec(&self) -> Option<f64> {
         let secs = self.wall_time_secs.filter(|s| *s > 0.0)?;
         Some(self.min_ess()? / secs)
@@ -539,18 +537,17 @@ fn default_thin() -> usize {
     1
 }
 
-/// NLopt-method result: deterministic MLE on the ODE skeleton (Phase 1
-/// of the ODE-inference proposal). Mirrors `If2Run`'s point-
-/// estimate shape, with NLopt-specific convergence info (status and
-/// per-param chain spread) replacing IF2's chain-agreement Â and
-/// PF-ESS columns.
+/// NLopt-method result: deterministic MLE on the ODE skeleton. Mirrors
+/// `If2Run`'s point-estimate shape, with NLopt-specific convergence info
+/// (status and per-param chain spread) replacing IF2's chain-agreement Â
+/// and PF-ESS columns.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct NloptRun {
     pub best_loglik: f64,
     /// The winning chain as `fit_state.toml` stores it, matching the `chain`
-    /// column of `chain_results.tsv` beside it (gh#912, gh#990).
+    /// column of `chain_results.tsv` beside it.
     pub best_chain: ChainIndex,
-    /// Winner θ̂ — estimated parameters only. Fixed params live in
+    /// Winner θ̂: estimated parameters only. Fixed params live in
     /// `mle_params.toml` (full vector with provenance).
     pub theta_hat: BTreeMap<String, f64>,
     /// Which NLopt algorithm produced this result: `"nl-sbplx"`,
@@ -612,10 +609,10 @@ pub struct PmmhRun {
 /// Errors loading a `MethodResult` from a method directory.
 #[derive(Debug)]
 pub enum MethodResultError {
-    /// `run.json` named a method this ADT doesn't carry. New methods
-    /// get added by extending the enum, which produces compile errors
-    /// at every consumer that doesn't handle them yet — exactly what
-    /// this typing was designed to surface.
+    /// `run.json` named a method [`MethodResult::load_from`] does not
+    /// dispatch. A new method is added as a variant of [`MethodResult`],
+    /// which fails to compile at every consumer that matches on it until
+    /// that consumer handles it.
     UnknownMethod {
         method: String,
         method_dir: PathBuf,
@@ -650,8 +647,8 @@ impl MethodResult {
     /// Whether the algorithm fits parameters, so a leaf of it is one a
     /// `fit table` row may summarize. `pfilter` does not: it evaluates a
     /// likelihood at fixed θ. A caller choosing *which* leaf of a segment to
-    /// summarize skips such a leaf, so its presence never displaces the
-    /// fit's estimate from `fit table` (gh#590).
+    /// summarize skips such a leaf, so its presence does not displace the
+    /// fit's estimate from `fit table`.
     pub fn is_fitted(algo: crate::run_meta::FitAlgorithm) -> bool {
         use crate::run_meta::FitAlgorithm as A;
         match algo {
@@ -668,12 +665,9 @@ impl MethodResult {
             "pgas" => Ok(MethodResult::Pgas(PgasRun::load(method_dir)?)),
             // `mh` (deterministic Metropolis-Hastings) runs through the PMMH
             // runner and writes the same posterior artifacts (`fit_state.toml`,
-            // `draws.tsv`, acceptance + R̂), so it loads as a Pmmh result. Without
-            // this arm an `mh` fit was dropped from `fit table` / `fit summary`
-            // entirely ("unknown fit method `mh`") — a per-method allowlist
-            // that excluded a method the rest of the system supports.
+            // `draws.tsv`, acceptance + R̂), so it loads as a Pmmh result.
             "pmmh" | "mh" => {
-                // mh writes its OWN `mh_summary.json` (not `pmmh_summary.json`)
+                // mh writes its own `mh_summary.json` (not `pmmh_summary.json`)
                 // though it shares the Pmmh result shape.
                 let algo = if method == "mh" {
                     crate::run_meta::FitAlgorithm::Mh
@@ -710,7 +704,7 @@ fn inputs_n_chains(inputs: &serde_json::Value) -> usize {
 /// A multi-chain leaf whose `fit_state.toml` says every chain started at one
 /// point, with the rule as written. `Ok(None)` for a spread start, one chain,
 /// a leaf written before `chain_starts_kind` existed, or no `fit_state.toml`
-/// at all — a missing record never demotes, because the demotion is a claim
+/// at all. A missing record never demotes, because the demotion is a claim
 /// about how the chains were started and an absent field makes no claim. A
 /// `fit_state.toml` that exists but cannot be read is an error: reading it as
 /// "no claim" would leave a point-started R̂ looking assessed.
@@ -762,8 +756,8 @@ fn posterior_diagnostics(
 /// also holds the fixed parameters) restricted to the estimated set. That set
 /// is `tail_chain_agreement`'s keys when the run computed Â (one per estimated
 /// parameter), else the fit's own record of it (`fit.meta.json` `estimated`,
-/// in the nearest ancestor segment). Only a leaf with neither — written
-/// before either existed — falls back to every stored value.
+/// in the nearest ancestor segment). Only a leaf with neither falls back to
+/// every stored value, which includes fixed parameters.
 fn theta_hat_from_state(method_dir: &Path, state: &FitState) -> BTreeMap<String, f64> {
     let estimated = estimated_names(Some(method_dir), &state.tail_chain_agreement);
     state
@@ -821,8 +815,8 @@ impl NloptRun {
         })?;
 
         // theta_hat: estimated parameters only. NLopt's tail_chain_agreement
-        // (per-param relative range) carries one entry per estimated param
-        // — same trick the IF2 loader uses to filter to the estimated set.
+        // (per-param relative range) carries one entry per estimated param,
+        // which `theta_hat_from_state` uses as the estimated set.
         let theta_hat = theta_hat_from_state(method_dir, &state);
 
         let max_rel_range = state
@@ -869,13 +863,8 @@ impl If2Run {
 
     /// The typed result of a `fit_state.toml` already read from `method_dir`.
     pub fn from_state(method_dir: &Path, state: &FitState, n_chains: usize, n_iter: usize) -> Self {
-        // theta_hat: estimated parameters only. We don't have direct
-        // access to the [estimate] block from this side of the
-        // pipeline, but `tail_chain_agreement` only contains estimated
-        // params — we use that as the key set. When tail_chain_agreement
-        // is empty (legacy file), fall back to the full start_values
-        // map (which over-includes fixed params, but is the best we
-        // can do without re-reading fit.toml).
+        // theta_hat: estimated parameters only, by the rule of
+        // `theta_hat_from_state`.
         let theta_hat = theta_hat_from_state(method_dir, state);
 
         let max_chain_agreement = (!state.tail_chain_agreement.is_empty()).then(|| {
@@ -903,7 +892,7 @@ impl If2Run {
 /// The compound IF2 gate on the persisted FitState, as a typed verdict:
 /// [`crate::fit::gating::assess_if2`], the one measurement the source check
 /// and `fit summary` also read. Falls back to `GateConfig::default()` when
-/// `state.resolved_gate` is absent (legacy file pre-Phase-3). The decibans
+/// `state.resolved_gate` is absent. The decibans
 /// leg is inconclusive when the leaf has no clean-eval data, and the verdict
 /// is then judged on Â alone.
 fn compute_if2_gate_verdict(state: &FitState) -> GateVerdict {
@@ -930,12 +919,11 @@ fn compute_if2_gate_verdict(state: &FitState) -> GateVerdict {
 
 /// Read ESS-at-MLE from `chain_evaluations.tsv` if present. The TSV
 /// schema (set in `runner::write_clean_eval_tsv`):
-/// `chain candidate loglik se ess_mean ess_min ess_min_step n_neg_inf_incr <param₁> ...`
+/// `chain loglik se ess_mean ess_min ess_min_step n_neg_inf_incr <param₁> ...`
 ///
-/// We pick the row corresponding to the overall winner (max loglik
-/// across all rows), since clean-eval re-scoring is done per
-/// (chain × candidate) and the IF2's `best_chain` is the overall
-/// max. Returns `None` if the file is absent or malformed.
+/// The row taken is the one with the largest `loglik`, the overall
+/// clean-eval winner. Returns `None` if the file is absent or any row is
+/// malformed.
 #[expect(clippy::disallowed_methods, reason = "reads `chain_evaluations.tsv` from a method directory: the folder of the run this process's `fit run` is writing, read back, or a `fit_store::RunFiles` copy of a stored run read out through the store")]
 fn read_ess_at_mle(method_dir: &Path) -> Option<EssSummary> {
     let path = method_dir.join("chain_evaluations.tsv");
@@ -983,9 +971,6 @@ impl PgasRun {
         let execution = crate::fit::execution::Execution::read_or_warn(method_dir);
         let wall_time_secs = execution.as_ref().and_then(|e| e.chain_wall_time_seconds());
 
-        // Estimated parameter names from algorithm config — pgas
-        // doesn't store them directly. Fall back to "every column in
-        // draws.tsv" if not in algorithm.
         let summary =
             read_summary_json(method_dir, &crate::run_meta::FitAlgorithm::Pgas.summary_filename())?;
         let thin = summary.get("thin").and_then(|v| v.as_u64()).map(|t| t as usize).unwrap_or(1);
@@ -993,13 +978,9 @@ impl PgasRun {
         let conv = ConvergenceMaps::read(&summary);
 
         // Posterior moments: average each estimated-param column in
-        // draws.tsv. The estimated-param key set is rhat_map's keys
-        // when present (rhat is per estimated param), else ess_map's.
-        // Parameter identity is the UNION of every diagnostic key plus every
-        // recorded refusal — never "whichever map happened to be non-empty".
-        // A fit whose R̂ could not be computed still has parameters (gh#611 /
-        // review blocker 1); deriving the list from a diagnostic map made such
-        // a fit report none at all.
+        // draws.tsv. Parameter identity is the union of every diagnostic key
+        // plus every recorded refusal ([`ConvergenceMaps::param_names`]), so a
+        // fit whose R̂ could not be computed still has parameters.
         let est_names: Vec<String> = conv.param_names();
         let (n_samples, posterior_mean, posterior_q025, posterior_q975) =
             { let (n, cols) = read_draw_columns(method_dir, &est_names); posterior_summaries(n, cols) };
@@ -1096,11 +1077,9 @@ impl PmmhRun {
         let thin = summary.get("thin").and_then(|v| v.as_u64()).map(|t| t as usize).unwrap_or(1);
 
         let conv = ConvergenceMaps::read(&summary);
-        // Parameter identity is the UNION of every diagnostic key plus every
-        // recorded refusal — never "whichever map happened to be non-empty".
-        // A fit whose R̂ could not be computed still has parameters (gh#611 /
-        // review blocker 1); deriving the list from a diagnostic map made such
-        // a fit report none at all.
+        // Parameter identity is the union of every diagnostic key plus every
+        // recorded refusal ([`ConvergenceMaps::param_names`]), so a fit whose
+        // R̂ could not be computed still has parameters.
         let est_names: Vec<String> = conv.param_names();
         let (n_samples, posterior_mean, _q025, _q975) =
             { let (n, cols) = read_draw_columns(method_dir, &est_names); posterior_summaries(n, cols) };
@@ -1162,9 +1141,9 @@ impl PmmhRun {
 /// The mirror of
 /// [`MethodConvergence::summary_fields`](crate::fit::runner::MethodConvergence::summary_fields):
 /// one writer, one reader, so a statistic the samplers store cannot be dropped
-/// by a loader that forgot to add a key. Every field is optional on the wire —
-/// a fit written before a statistic existed simply has no entry for it, and the
-/// corresponding [`Stat`] is `Undefined` rather than absent.
+/// by a loader that forgot to add a key. Every field is optional on the wire:
+/// a summary with no entry for a statistic gives the corresponding [`Stat`]
+/// `Undefined` rather than leaving it absent.
 #[derive(Debug, Default)]
 pub struct ConvergenceMaps {
     rhat: BTreeMap<String, f64>,
@@ -1226,8 +1205,8 @@ impl ConvergenceMaps {
     }
 
     /// Every parameter this summary mentions, in any capacity. The key set is
-    /// the UNION, so a parameter that appears only as a refusal is still a
-    /// parameter of this fit (gh#611).
+    /// the union, so a parameter that appears only as a refusal is still a
+    /// parameter of this fit.
     pub fn param_names(&self) -> Vec<String> {
         let mut set: std::collections::BTreeSet<&String> = Default::default();
         set.extend(self.rhat.keys());
@@ -1245,7 +1224,7 @@ impl ConvergenceMaps {
 
     /// Assemble the per-parameter sum type.
     ///
-    /// The loaded path is just another producer of that type — a band label and
+    /// The loaded path is another producer of that type: a band label and
     /// `fit summary` must reduce one fit the same way, whether the numbers came
     /// from a recompute or off disk.
     pub fn per_param(&self) -> BTreeMap<String, ParamConvergence> {
@@ -1286,8 +1265,8 @@ impl ConvergenceMaps {
 }
 
 /// Test-only: build the per-parameter map from plain `(R̂, bulk-ESS, tail-ESS)`
-/// maps, so fixtures stay readable. Deliberately NOT public API — the parallel
-/// maps are the shape this type exists to remove.
+/// maps, so fixtures stay readable. Test-only because the parallel maps are
+/// the shape [`ParamConvergence`] exists to remove.
 #[cfg(test)]
 pub fn per_param_from_maps(
     rhat: BTreeMap<String, f64>,
@@ -1331,7 +1310,7 @@ fn read_f64_map_keeping_nan(summary: &serde_json::Value, key: &str) -> BTreeMap<
 }
 
 /// The keys of a `{ "<param>": <T> }` object whose value does not deserialize
-/// as `T` — what [`read_typed_map`] drops.
+/// as `T`: what [`read_typed_map`] drops.
 fn unreadable_keys<T: serde::de::DeserializeOwned>(
     summary: &serde_json::Value,
     key: &str,
@@ -1350,7 +1329,7 @@ fn unreadable_keys<T: serde::de::DeserializeOwned>(
 
 /// Extract a `{ "<param>": f64 }` object from a summary value into a
 /// `BTreeMap`. Non-finite entries (a NaN ESS serialized as JSON `null`) are
-/// dropped — `v.as_f64()` yields `None`, so an ungated diagnostic reads as
+/// dropped: `v.as_f64()` yields `None`, so an ungated diagnostic reads as
 /// absent rather than poisoning the map. Shared by the PGAS/PMMH loaders'
 /// ESS and secondary R̂ extraction (the headline `rhat`
 /// is read with [`read_f64_map_keeping_nan`].)
@@ -1371,7 +1350,7 @@ fn read_f64_map(summary: &serde_json::Value, key: &str) -> BTreeMap<String, f64>
 /// are written by the runners and persist scalar diagnostics that aren't in
 /// fit_state.toml.
 ///
-/// The `schema` tag is **required** (gh#728). This is the one typed loader
+/// The `schema` tag is required. This is the one typed loader
 /// every `MethodResult` goes through, so refusing here is what keeps a
 /// `rhat` written under one definition from being reported under another.
 #[expect(clippy::disallowed_methods, reason = "reads a method's summary JSON from its method directory: the folder of the run this process's `fit run` is writing, read back, or a `fit_store::RunFiles` copy of a stored run read out through the store")]
@@ -1844,10 +1823,8 @@ mod tests {
         assert!(r.theta_hat.contains_key("sigma"));
         assert!(!r.theta_hat.contains_key("N0"),
             "fixed param N0 must not appear in theta_hat");
-        // Â passes (max=1.04 < 1.01? actually 1.04 > 1.01, so this should FAIL Â).
-        // Default a_thresh is 1.01, max Â = 1.04, so a_passes = false.
-        // Decibans spread is small, db_passes = true.
-        // Verdict: FailA.
+        // Default a_thresh is 1.01 and max Â = 1.04, so the Â leg fails; the
+        // decibans spread is small, so that leg passes. Verdict: FailA.
         assert_eq!(r.gate_verdict, GateVerdict::FailA);
         assert!((r.max_chain_agreement.unwrap() - 1.04).abs() < 1e-9);
     }
@@ -1979,7 +1956,7 @@ mod tests {
         std::fs::write(dir.join("fit_state.toml"), body).unwrap();
     }
 
-    /// Proposal 2026-09-08 §3.4: a multi-chain sampler leaf whose chains all
+    /// A multi-chain sampler leaf whose chains all
     /// began at one point is read with R̂ not assessed for every parameter,
     /// carrying the rule that put them there. The stored numbers are not a
     /// verdict, and the demotion is a fact about the starts, so the same
@@ -2162,10 +2139,10 @@ mod tests {
         assert!((d.min_ess().unwrap() - 412.0).abs() < 1e-12, "min ESS is the slower param");
     }
 
-    /// ESS/iteration is the algorithm-quality metric — it MUST be invariant to
-    /// thinning: (500 draws, thin 1) and (50 draws, thin 10) are the same 500
-    /// raw sampling iterations, so the same slowest-param ESS yields the same
-    /// ESS/iter. This is the exact confound the metric was introduced to kill.
+    /// ESS/iteration is the algorithm-quality metric, so it must be invariant
+    /// to thinning: (500 draws, thin 1) and (50 draws, thin 10) are the same
+    /// 500 raw sampling iterations, so the same slowest-param ESS yields the
+    /// same ESS/iter.
     #[test]
     fn ess_per_iter_is_thinning_invariant() {
         let unthinned = diag(&[("R0", 850.0), ("sigma", 145.0)], 500, 1, None);
@@ -2181,8 +2158,8 @@ mod tests {
         let d = diag(&[("R0", 850.0), ("sigma", 145.0)], 500, 1, Some(11.8));
         assert!((d.ess_per_sec().unwrap() - 145.0 / 11.8).abs() < 1e-9);
         // Absent or zero wall-time → None (older runs, or a zero-duration stub).
-        // Both maps stay COMPLETE (every param `diag` gives an R̂ also gets an
-        // ESS) so wall-time is the only thing that can produce the `None` — an
+        // Both maps stay complete (every param `diag` gives an R̂ also gets an
+        // ESS) so wall-time is the only thing that can produce the `None`; an
         // incomplete map would withhold the ratio for the other reason (gh#687)
         // and the assertion would stop testing what it claims.
         assert!(diag(&[("R0", 850.0), ("sigma", 145.0)], 500, 1, None).ess_per_sec().is_none());
@@ -2191,7 +2168,7 @@ mod tests {
 
     /// Build diagnostics with an explicit R̂ map, so a test can express "this
     /// parameter was assessed across chains (finite R̂) but reports no pooled
-    /// ESS" — the state gh#687 is about.
+    /// ESS", the state gh#687 is about.
     fn diag_rhat(
         rhat: &[(&str, f64)],
         ess: &[(&str, f64)],
@@ -2213,11 +2190,11 @@ mod tests {
         }
     }
 
-    /// gh#687: a parameter can reach the map with no bulk ESS at all — a NaN
+    /// gh#687: a parameter can reach the map with no bulk ESS at all: a NaN
     /// serializes to JSON `null` and `read_f64_map` drops it, so the key is
-    /// ABSENT. The minimum must not be taken over the parameters that survived
-    /// — that is a minimum over a subset, reported as if it bounded the whole
-    /// posterior, and it RISES as the fit gets worse.
+    /// absent. The minimum must not be taken over the parameters that
+    /// survived: that is a minimum over a subset, reported as if it bounded
+    /// the whole posterior, and it rises as the fit gets worse.
     #[test]
     fn min_ess_is_undefined_when_an_assessed_param_reports_no_ess() {
         // rho was assessed (R̂ = 2.639) and reports no ESS; the other two did.
@@ -2246,7 +2223,7 @@ mod tests {
     /// The `--exclude-chains` recompute (`chain_selection::recompute_subset_
     /// diagnostics`) keeps the key and stores the suppressed ESS as NaN rather
     /// than dropping it. `f64::min` returns the non-NaN operand, so the NaN is
-    /// walked past silently — the same inversion by a different encoding.
+    /// walked past silently: the same inversion by a different encoding.
     #[test]
     fn min_ess_is_undefined_when_an_ess_entry_is_nan() {
         let d = diag_rhat(
@@ -2267,10 +2244,8 @@ mod tests {
     }
 
     /// The per-chain ESS must survive the round trip through
-    /// `*_summary.json` to the surface. It was written by every sampler and
-    /// read by nothing, so the follow-up question to a high R̂ — is each chain
-    /// mixing inside its own mode, or is one stuck — had no answer anywhere a
-    /// user looks.
+    /// `*_summary.json` to the surface. It answers the follow-up question to
+    /// a high R̂: is each chain mixing inside its own mode, or is one stuck.
     #[test]
     fn the_per_chain_ess_reaches_the_surface_from_a_stored_summary() {
         let summary = serde_json::json!({
@@ -2300,9 +2275,9 @@ mod tests {
 
     /// A parameter must never vanish from the max-R̂ verdict. A stored R̂ of
     /// `null` (a NaN, as serde_json writes one) and a `rhat_not_reported`
-    /// entry this build cannot read both used to drop the parameter, so the
-    /// max over the rest read as converged. Either is an unavailable R̂, and
-    /// the verdict is then not a pass.
+    /// entry this build cannot read would each, if dropped, let the max over
+    /// the rest read as converged. Either is an unavailable R̂, and the
+    /// verdict is then not a pass.
     #[test]
     fn a_missing_or_unreadable_rhat_is_never_a_pass() {
         let verdict = |summary: serde_json::Value| PosteriorDiagnostics {
@@ -2333,8 +2308,8 @@ mod tests {
         assert!(matches!(verdict(too_few), MaxRhat::NotApplicable { .. }));
     }
 
-    /// A parameter whose R̂ is `∞` — every chain frozen at its own value — is a
-    /// SAMPLER PATHOLOGY. It must sink the verdict even when other parameters
+    /// A parameter whose R̂ is `∞` (every chain frozen at its own value) is a
+    /// sampler pathology. It must sink the verdict even when other parameters
     /// reported perfectly well: a fit is not converged because some of it was.
     #[test]
     fn an_infinite_rhat_sinks_the_verdict_even_beside_healthy_params() {
@@ -2383,8 +2358,7 @@ mod tests {
         assert_eq!(d.rhat_cell("frozen", "—"), "∞", "∞ is shown, not hidden");
     }
 
-    /// A structural refusal is "not assessed", which is NOT "converged" — the
-    /// distinction option C exists for.
+    /// A structural refusal is "not assessed", which is not "converged".
     #[test]
     fn a_structural_refusal_is_not_assessed_and_not_converged() {
         let d = PosteriorDiagnostics {
@@ -2405,17 +2379,13 @@ mod tests {
             "a single-chain fit was never assessed, so it is not converged");
     }
 
-    /// A parameter the model PINS never enters the map at all, so it cannot
-    /// withhold the headline — and that is now true by construction rather
-    /// than by a filter.
+    /// A parameter the model pins never enters the map at all, so it cannot
+    /// withhold the headline, by construction rather than by a filter.
     ///
-    /// This test used to assert the opposite shape: that constant columns
-    /// swept in by `camdl predict`'s all-columns subset recompute carried a
-    /// non-finite R̂ and had to be skipped. That recompute is gone. The subset
-    /// path iterates the ESTIMATED set read from the fit's own sidecar, so the
-    /// only way a NaN reaches this map is an estimated parameter that failed —
-    /// which MUST withhold. One filter was doing two jobs; separating them is
-    /// what made a frozen parameter distinguishable from a pinned one.
+    /// The subset path iterates the estimated set read from the fit's own
+    /// sidecar, so the only way a NaN reaches this map is an estimated
+    /// parameter that failed, which must withhold. That keeps a frozen
+    /// parameter distinguishable from a pinned one.
     #[test]
     fn a_pinned_param_is_absent_from_the_map_not_filtered_out_of_it() {
         // Exactly the estimated set. `k` and `rho` are pinned by the model and
@@ -2435,8 +2405,8 @@ mod tests {
         assert!(!d.per_param.contains_key("k") && !d.per_param.contains_key("rho"),
             "a pinned parameter is not in the estimated set: {:?}", d.per_param.keys());
 
-        // Control: the same map with one ESTIMATED parameter failing DOES
-        // withhold. A NaN here can only mean a sampler failure now.
+        // Control: the same map with one estimated parameter failing does
+        // withhold. A NaN here can only mean a sampler failure.
         let broken = diag_rhat(
             &[("beta", 1.01), ("gamma", 1.02)],
             &[("beta", 300.0), ("gamma", f64::NAN)],
@@ -2449,14 +2419,14 @@ mod tests {
         }
     }
 
-    /// THE property this issue exists for. A strictly better fit — every
-    /// parameter that reported before still reports, at least as well, and MORE
-    /// parameters report — must never carry a WORSE efficiency headline.
+    /// The property gh#687 is about. A strictly better fit (every parameter
+    /// that reported before still reports, at least as well, and more
+    /// parameters report) must never carry a worse efficiency headline.
     ///
     /// Measured inversion (gh#687), two runs of one model differing only in
     /// particle count: N=1200 reported max R̂ 2.639 / min-param ESS 559 /
     /// ESS/iter 0.013; N=4800 reported max R̂ 1.455 / min-param ESS 73 /
-    /// ESS/iter 0.001 — 13x worse for the better fit, purely because it
+    /// ESS/iter 0.001: 13x worse for the better fit, purely because it
     /// converged more parameters into the map.
     #[test]
     fn efficiency_never_inverts_when_more_params_converge() {
@@ -2494,9 +2464,9 @@ mod tests {
         );
         assert_no_inversion(&n1200, &n4800, "more params converged");
 
-        // (ii) Both fully reporting, the second better on the binding parameter
-        //      — the ordering is compared as two numbers, not short-circuited
-        //      by an undefined side.
+        // (ii) Both fully reporting, the second better on the binding
+        //      parameter: the ordering is compared as two numbers, not
+        //      short-circuited by an undefined side.
         let slower = diag_rhat(
             &[("I0", 1.02), ("rho", 1.05)],
             &[("I0", 3913.0), ("rho", 73.0)],
@@ -2528,9 +2498,9 @@ mod tests {
             frozen_chains: None,
             chain_logliks: None,
         };
-        // Review blocker 1: an empty map is NOT `0.0`. Folding from zero made a
-        // fit whose R̂ could not be computed report `max R̂ = 0.000 ✓` and
-        // `converged: true` — the assertion below used to pin that.
+        // An empty map is not `0.0`: folding from zero would make a fit whose
+        // R̂ could not be computed report `max R̂ = 0.000 ✓` and
+        // `converged: true`.
         assert_eq!(d.max_rhat_status(), MaxRhat::NoParams,
             "no params → say so, never a number that reads as converged");
         assert_eq!(d.max_rhat(), None);

@@ -11,8 +11,7 @@ use sim::inference::diagnostic::{
 
 use crate::out::paint::{Line, Span, Style};
 
-/// Indent of a multi-line finding's continuation lines: under the text after
-/// `  ! `, as the warnings these sentences came from were laid out.
+/// Indent of a multi-line finding's continuation lines.
 const CONTINUATION: &str = "           ";
 
 /// The findings grouped for printing, in order of each group's first finding.

@@ -121,15 +121,14 @@ impl StreamBindings {
     }
 
     /// The training files keyed as the run identities of `fit`, `profile`
-    /// and `pfilter --fit` have always been built over:
-    /// `[data.observations]` as written (by source), and under the one-file
-    /// shorthand the file once per model observation leaf. These identities
-    /// fold the files' digests in key order with the keys dropped, so under
-    /// the shorthand the number of leaves is part of every such `run_id`.
+    /// and `pfilter --fit` are built over: `[data.observations]` as written
+    /// (by source), and under the one-file shorthand the file once per model
+    /// observation leaf. These identities fold the files' digests in key
+    /// order with the keys dropped, so under the shorthand the number of
+    /// leaves is part of every such `run_id`.
     ///
     /// Not a binding: nothing looks a stream up by these keys. Changing the
-    /// layout re-keys every stored shorthand run, which is a deliberate,
-    /// version-bumped change, never a side effect of a refactor.
+    /// layout re-keys every stored shorthand run.
     pub(crate) fn identity_keyed_training(&self) -> IndexMap<String, String> {
         if !self.shorthand {
             return self.training.clone();
@@ -182,13 +181,12 @@ impl BoundDataDigests {
 /// Reject a data-binding key that names no observation stream `source`.
 ///
 /// `[data.observations]`, `[data.holdout]` and `--data NAME=PATH` all key by
-/// observation SOURCE (the `from <label>`, defaulting to the stream name;
-/// §2.4). A key matching none of them binds a file to nothing — at best a
-/// mistyped stream name, at worst a *top-level* fit.toml setting that TOML
-/// scoping captured into the table by accident, which then silently does not
-/// apply (a top-level key such as `ic_free` written below the
-/// `[data.observations]` header is the motivating case: it looks set and is
-/// not).
+/// observation source (the `from <label>`, defaulting to the stream name;
+/// §2.4). A key matching none of them binds a file to nothing. It is either a
+/// mistyped stream name or a top-level fit.toml setting that TOML scoping
+/// placed in the table, which would otherwise not apply: a top-level key such
+/// as `ic_free` written below the `[data.observations]` header looks set and
+/// is not.
 ///
 /// `origin` names the table (or flag) the keys were typed in, so the message
 /// points at what the user wrote.
@@ -205,10 +203,9 @@ pub(crate) fn check_bound_sources(
         if sources.contains(&key.as_str()) {
             continue;
         }
-        // A key whose value is not even a readable file is far likelier to be a
-        // top-level setting swallowed by the preceding `[table]` header than a
-        // mistyped stream name — and the two have different fixes, so say which
-        // one the evidence points at rather than offering both.
+        // A key whose value is not a readable file is more likely a top-level
+        // setting placed in the preceding `[table]` than a mistyped stream
+        // name. The two have different fixes, so the hint is given only then.
         let hint = if std::path::Path::new(path).is_file() {
             String::new()
         } else {

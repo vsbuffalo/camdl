@@ -1,20 +1,21 @@
 //! The keyed-joint `(θ, X)` read: pair each posterior draw with its smoothed
-//! latent trajectory, classified by [`LatentPath`]. This is the reader the
-//! conditioned counterfactual fork (the engine seam + contrasts) consumes.
+//! latent trajectory, classified by [`LatentPath`]. The conditioned
+//! counterfactual contrasts (`contrasts.rs`), `fit summary` and
+//! `simulate --init-state fit` read the posterior through it.
 //!
-//! The join is PARTIAL by design (the (θ,X) spec): only the path-saved subset is
-//! `Sampled`; the rest is `NotSaved`. The forkable count is surfaced so a
-//! contrast bands honestly over the subset, never silently over fewer draws than
-//! the parameter posterior.
+//! The join is partial by design: only the draws whose path was saved are
+//! `Sampled`, and the rest are `NotSaved`. The forkable count is reported with
+//! the total, so a contrast band computed over the subset says so, rather
+//! than passing for a band over the whole parameter posterior.
 //!
 //! Both resolvers take the [`PosteriorDrawsRef`] — the draws authority — rather
 //! than a `(fit_ref, method)` pair, and read the cloud through
 //! [`PosteriorDrawsRef::load_keyed_with_info`]. That is what makes a read-side
 //! chain selection (`--exclude-chains`) reach the joint: the filter is applied
 //! once, where the ref carries it, so a `(θ, X)` consumer cannot band over a
-//! chain the same command reports as excluded (gh#695).
+//! chain the same command reports as excluded.
 //!
-//! gh#322; docs/dev/proposals/2026-06-28-keyed-joint-param-trajectory-output.md.
+//! Design: `docs/dev/proposals/2026-06-28-keyed-joint-param-trajectory-output.md`.
 
 use std::collections::{BTreeSet, HashMap};
 use std::path::Path;
@@ -24,20 +25,21 @@ use crate::posterior_draws::PosteriorDrawsRef;
 use crate::run_meta::InferenceBackend;
 
 /// Whether (and how) a posterior draw's latent state X is recoverable for a
-/// conditioned fork — classified by the latent ARTIFACT, not the method name.
+/// conditioned fork, classified by the latent artifact, not the method name.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum LatentPath {
     /// Deterministic backend (ODE): X = integrate(θ) exactly. Forkable; the path
     /// is recomputed from θ on demand, nothing stored.
     Deterministic,
     /// A stochastic backend with a stored smoothed path for this draw. Forkable;
-    /// the path is loaded LAZILY by its `(chain, draw)` locator at fork time
-    /// (step 3) — not held eagerly, since even the partial subset of
-    /// substep-resolution paths is large at national scale.
+    /// the path is loaded by its `(chain, draw)` locator at fork time, not held
+    /// here, since even the partial subset of substep-resolution paths is large
+    /// at national scale.
     Sampled { chain: usize, draw: usize },
-    /// A stochastic fit with NO saved path for this draw — every PMMH/PF fit
-    /// today, and any PGAS draw outside the saved (`traj_stride`) subset. NOT
-    /// forkable; a contrast skips it (and the skipped count is surfaced).
+    /// A stochastic fit with no saved path for this draw: every draw of a PMMH
+    /// or particle-filter fit, which save no paths, and any PGAS draw outside
+    /// the saved (`traj_stride`) subset. Not forkable; a contrast skips it and
+    /// reports the skipped count.
     NotSaved,
 }
 
@@ -53,7 +55,8 @@ impl LatentPath {
 ///
 /// Both fields are consumed live by the counterfactual contrasts reducer
 /// ([`crate::fit::contrasts::emit_contrasts`]): per forkable draw it reads
-/// `params` to resolve each arm's θ (the 5-tier resolver) and `latent` to locate
+/// `params` to resolve each arm's θ (through
+/// `crate::params_resolver::resolve_parameters`) and `latent` to locate
 /// the saved path to fork from. `fit summary` additionally reports the
 /// [`JointEnsemble`] counts.
 pub struct JointDraw {
@@ -69,14 +72,14 @@ pub struct JointEnsemble {
     /// Draws with a usable latent state (`Deterministic` + `Sampled`).
     pub n_forkable: usize,
     /// The posterior draws this ensemble was resolved from — **after** any chain
-    /// selection. With `--exclude-chains` active it is the RETAINED count, so
+    /// selection. With `--exclude-chains` active it is the retained count, so
     /// `n_forkable`/`n_total` is the honest denominator pair for the cloud the
     /// caller actually bands over, not for a cloud that includes dropped chains.
     pub n_total: usize,
     /// The chain selection that produced this cloud (`--exclude-chains`), when
-    /// one was active; `None` is the full cloud. Carried so a consumer NAMES the
+    /// one was active; `None` is the full cloud. Carried so a consumer names the
     /// subset in its own output rather than reporting a subset count as if it
-    /// were the whole posterior (gh#695).
+    /// were the whole posterior.
     pub selection: Option<SubsetInfo>,
 }
 
@@ -88,7 +91,7 @@ pub struct JointEnsemble {
 /// recomputed from θ), so `traj_keys` is irrelevant.
 ///
 /// `selection` is the provenance of the cloud handed in: `keyed` is expected to
-/// be POST-filter, so the counts derived here describe the retained cloud and
+/// be post-filter, so the counts derived here describe the retained cloud and
 /// the record travels with them.
 pub fn classify_joint(
     keyed: Vec<crate::KeyedDraw>,
@@ -130,9 +133,9 @@ pub fn classify_joint(
 /// The cloud is read through the ref's own
 /// [`load_keyed_with_info`](PosteriorDrawsRef::load_keyed_with_info), so a
 /// selection attached with
-/// [`with_selection`](PosteriorDrawsRef::with_selection) is applied HERE — a
-/// `(θ, X)` consumer cannot fork a chain the same command excluded (gh#695).
-/// `trajectory_keys` still scans every `chain_*/` dir, which is harmless: a key
+/// [`with_selection`](PosteriorDrawsRef::with_selection) is applied here, so a
+/// `(θ, X)` consumer cannot fork a chain the same command excluded.
+/// `trajectory_keys` still scans every chain's folder, which is harmless: a key
 /// belonging to a dropped chain has no retained draw to match.
 pub fn resolve_joint(pref: &PosteriorDrawsRef) -> Result<JointEnsemble, String> {
     let (keyed, sel_info) = pref.load_keyed_with_info()?;
@@ -146,7 +149,7 @@ pub fn resolve_joint(pref: &PosteriorDrawsRef) -> Result<JointEnsemble, String> 
     Ok(classify_joint(keyed, &traj_keys, is_ode, sel_info))
 }
 
-// ── The terminal-origin specialization (gh#697) ─────────────────────────────
+// ── The terminal-origin specialization ──────────────────────────────────────
 
 /// One paired posterior draw at the forecast origin: its parameter vector θ_i
 /// and the terminal state X_i(T) of its own saved latent path.
@@ -197,11 +200,11 @@ pub struct ForecastEnsemble {
 /// filtering distribution (no future data remains to condition on), so the last
 /// row of each stored path is a draw from `p(x_T | y_{1:T})` carrying its own θ
 /// — the prediction distribution's origin in Särkkä's taxonomy. Interior
-/// origins are deliberately out of scope (gh#641): iterating forward from a
-/// *smoothing* draw has no cell in that taxonomy.
+/// origins are out of scope: iterating forward from a *smoothing* draw has no
+/// cell in that taxonomy.
 ///
-/// Errors, never guesses, when: the fit ran on a deterministic backend (no
-/// stored paths — ODE forking is the separate gh#325 follow-up); or the saved
+/// Errors, never guesses, when: the fit ran on a deterministic backend (it
+/// stores no paths, and forking an ODE fit is not implemented); or the saved
 /// paths do not all end at the same time (one shared origin is what makes the
 /// cloud a single forecast, so a disagreement is named rather than averaged).
 /// A fit with *no* saved paths returns an empty `draws` with the real
@@ -209,9 +212,8 @@ pub struct ForecastEnsemble {
 ///
 /// Like [`resolve_joint`], the cloud comes through the ref's own load method, so
 /// whatever chain selection the ref carries is already applied when the pairing
-/// happens. `simulate` attaches none today (it has no `--exclude-chains`), so
-/// this is a no-op there — and the day it grows one, attaching it to the ref is
-/// the whole change (gh#695).
+/// happens. `simulate --init-state fit` attaches its `--chains` /
+/// `--exclude-chains` selection to the ref before calling this.
 pub fn resolve_forecast_ensemble(
     pref: &PosteriorDrawsRef,
     columns: &io::trajectories::TrajColumnSpec,
@@ -300,14 +302,16 @@ pub fn resolve_forecast_ensemble(
     })
 }
 
-/// Collect every `(chain, draw)` key from the method's `chain_*/trajectories.tsv`
-/// files. Skips the leading `# camdl-trajectories …` comment line and dedups
+/// Collect every `(chain, draw)` key from the `trajectories.tsv` in each
+/// subdirectory of the method directory (the `chain_*/` folders). Skips `#`
+/// comment lines such as the leading `# camdl-trajectories …` line and dedups
 /// the per-snapshot rows to one key per saved draw.
 ///
-/// This is the "has a saved smoothing path" predicate for the whole crate —
-/// [`classify_joint`] and the `quantities/` conditioned read (gh#722) both fold
-/// through it, so the forkable count a command reports and the paths it can
-/// actually open cannot disagree.
+/// This is the "has a saved smoothing path" predicate of [`resolve_joint`] and
+/// of `predict`'s conditioned read, so the forkable count those commands
+/// report and the paths they open come from the same scan.
+/// [`resolve_forecast_ensemble`] builds its key set from the terminal
+/// snapshots it reads instead.
 #[expect(clippy::disallowed_methods, reason = "reads each chain's `trajectories.tsv` under a method directory: the folder of the run this process's `fit run` is writing, read back, or a `fit_store::RunFiles` copy of a stored run read out through the store")]
 pub(crate) fn trajectory_keys(method_dir: &Path) -> BTreeSet<(usize, usize)> {
     let mut keys = BTreeSet::new();
@@ -387,7 +391,7 @@ mod tests {
 
     #[test]
     fn keyless_stochastic_draws_are_notsaved() {
-        // A pre-key draws.tsv (no chain/draw) → unjoinable → NotSaved.
+        // A draws.tsv without chain/draw columns → unjoinable → NotSaved.
         let keyed = vec![draw(None, None), draw(None, None)];
         let j = classify_joint(keyed, &BTreeSet::new(), false, None);
         assert_eq!(j.n_forkable, 0);

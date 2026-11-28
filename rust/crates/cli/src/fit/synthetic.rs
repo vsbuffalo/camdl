@@ -45,10 +45,10 @@ pub struct SyntheticDataset {
 /// observation block in the model sampled through its declared
 /// likelihood at the declared schedule, written as one file per stream.
 ///
-/// `emit` is `fit run --emit-every` (gh#656). This is the one path where the
-/// emission cadence determines data that is then FITTED, so it is
-/// identity-bearing here: it changes the generated files' bytes, which the
-/// problem holds as its training lines, so the fit re-keys.
+/// `emit` is `fit run --emit-every`. Here the emission cadence determines
+/// data that is then fitted, so it is part of the run's identity: it changes
+/// the generated files' bytes, which the problem holds as its training lines,
+/// so the fit re-keys.
 #[expect(clippy::disallowed_methods, reason = "reads `[synthetic] true_params`, whose bytes a synthetic problem's identity holds (`SyntheticOrigin::truth`), and copies it into this process's working directory")]
 pub fn generate_synthetic_datasets(
     spec: &SyntheticSpec,
@@ -62,9 +62,8 @@ pub fn generate_synthetic_datasets(
     std::fs::create_dir_all(&data_dir)
         .map_err(|e| format!("cannot create {}: {}", data_dir.display(), e))?;
 
-    // Also copy truth.toml into synthetic/ for provenance — downstream
-    // summary/coverage computation reads this, and it ties the whole
-    // synthetic run to the specific truth the user declared.
+    // A copy of truth.toml in synthetic/ records the truth the datasets were
+    // drawn at, beside them.
     let truth_bytes = std::fs::read(&spec.true_params)
         .map_err(|e| format!("cannot read true_params {}: {}", spec.true_params, e))?;
     let synthetic_dir = fit_dir.join("synthetic");
@@ -74,18 +73,18 @@ pub fn generate_synthetic_datasets(
     let seeds = spec.sim_seeds.to_vec()
         .map_err(|e| format!("[synthetic] sim_seeds: {}", e))?;
 
-    // A synthetic dataset is fitted by THIS model, so its cadence must be one
+    // A synthetic dataset is fitted by this model, so its cadence must be one
     // the model's own declaration reads. Checked once, before any run, so a
     // refused cadence writes nothing.
     let (model, _) = crate::util::load_ir(model_path)?;
     check_emit_every_matches_declared_windows(&model, emit)?;
 
-    // gh#656: an override changes what is GENERATED, but the fit-level container
-    // this writes into is keyed on model + config before any data exists — so
+    // A cadence override changes what is generated, but the fit-level folder
+    // this writes into is keyed on model and config before any data exists, so
     // two cadences would otherwise write the same `ds_NN/` path, the second
-    // silently replacing the first's dataset beside a cell fit still keyed on
-    // the first's bytes. Tagging the directory keeps them side by side. Without
-    // the flag the name is exactly `ds_NN`, as it has always been.
+    // replacing the first's dataset beside a cell fit keyed on the first's
+    // bytes. Tagging the directory keeps them side by side. Without the flag
+    // the name is `ds_NN`.
     let tag = emit
         .map(|e| {
             let h = crate::hashing::sha256_hex(e.identity_repr().as_bytes());
@@ -119,12 +118,12 @@ pub fn generate_synthetic_datasets(
 /// `true_params`, under the `[synthetic]` scenario if declared, at `sim_seed`.
 ///
 /// The observation RNG is decorrelated from the process RNG by
-/// `util::SEED_MIX_OBS` inside `simulate_dataset` — the constant `camdl
-/// simulate --obs-only-dir` shares — so the same nominal seed produces
+/// `util::SEED_MIX_OBS` inside `simulate_dataset`, the constant `camdl
+/// simulate --obs-only-dir` shares, so the same nominal seed produces
 /// identical observation bytes whether the dataset came from the CLI or from
-/// `[synthetic]`. Diverging these constants in the past caused a
-/// parameter-recovery discrepancy that looked like a +59% β bias; see the
-/// 2026-04-18 downstream incident report.
+/// `[synthetic]`. Two different constants would make the two paths draw
+/// different data at the same seed, which shows up in a parameter-recovery
+/// study as an apparent bias.
 fn synthetic_sim_run(
     spec: &SyntheticSpec,
     model_path: &str,
@@ -142,10 +141,10 @@ fn synthetic_sim_run(
         overrides_label: Some(format!("[synthetic] true_params {}", spec.true_params)),
         scenario_name: spec.scenario.clone(),
         // Synthetic-data generation runs the model forward before any
-        // data exists, so an anchored model has nothing to anchor TO;
+        // data exists, so an anchored model has nothing to anchor to;
         // `CompiledModel::new` refuses it by name.
         obs_anchors: None,
-        t_end_override: None, // fit refuses horizons (gh#561)
+        t_end_override: None, // a fit takes no horizon override
         t_start_override: None, // the compiled IR carries the fit's resolved start
         required_output_times: Vec::new(), // no forecast rows to close
         init_state: None,     // synthetic data-gen starts from the model's init {}
@@ -158,11 +157,11 @@ fn synthetic_sim_run(
 }
 
 /// Refuse an `--emit-every` cadence a stream's own `covers` declaration
-/// contradicts (gh#656 × gh#833).
+/// contradicts.
 ///
 /// `--emit-every` re-spaces a stream declared with a uniform window of another
 /// width; a `[synthetic]` dataset is fitted by this same model, which would
-/// then read those rows as windows of the DECLARED width with gaps between.
+/// then read those rows as windows of the declared width with gaps between.
 /// Refused, not rescaled — the flag exists for `simulate --obs`, whose output
 /// nothing has to read back.
 fn check_emit_every_matches_declared_windows(
@@ -308,7 +307,7 @@ simulate { from = 0 'days  to = 10 'days }
                     i + 1, ds.files));
             assert!(path.exists(), "{} must exist", path.display());
             let contents = std::fs::read_to_string(path).unwrap();
-            // The header names the DECLARED columns, so the file re-loads
+            // The header names the declared columns, so the file re-loads
             // under the model that generated it (gh#830, gh#833).
             assert_eq!(contents.lines().next().unwrap(), "time\tcases");
             assert!(contents.lines().count() >= 10,

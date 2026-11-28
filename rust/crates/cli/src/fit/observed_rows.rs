@@ -1,4 +1,4 @@
-//! The one reader of an observation stream's rows, and what each row measures
+//! Reads an observation stream's rows, and what each row measures
 //! (`docs/engineering/forecasting.md` §3.2).
 //!
 //! [`observed_rows`] reads one leaf's rows from its data file once, through the
@@ -71,7 +71,7 @@ pub(crate) struct ObservedRow {
     /// The auxiliary values the likelihood reads (a binomial denominator, an
     /// offset). Empty for a hole.
     pub aux: Vec<(String, f64)>,
-    /// The same columns as read, kept for a hole too: the row's design (D81).
+    /// The same columns as read, kept for a hole too: the row's design.
     /// An ex-post forecast reads a held-out row's realised design here, so
     /// whether its outcome is `NA` cannot decide whether its design is known.
     /// A column whose own cell is `NA` is absent. Not hashed by the row
@@ -85,8 +85,7 @@ pub(crate) struct ObservedRow {
 /// the cells of one column are all one or the other, and a windowed stream's
 /// two boundary columns are read by the same conversion, so the closing
 /// boundary settles the pair. Asked so a diagnostic or a written file quotes
-/// times in the representation the modeller published them in (gh#842,
-/// gh#882).
+/// times in the representation the modeller published them in.
 pub(crate) fn rows_were_dated(rows: &[ObservedRow]) -> bool {
     rows.iter().any(|r| matches!(r.temporal.last(), Some(TemporalCell::Date(_))))
 }
@@ -181,7 +180,7 @@ fn assemble(
         .collect())
 }
 
-/// Read a prospective design file for `obs` (D81): each row's period or
+/// Read a prospective design file for `obs`: each row's period or
 /// instant, from the stream's own time (and window) columns, and the design
 /// columns its likelihood reads (a binomial's `n = tested`). The outcome
 /// column is not read and need not be present; every row's `cell` is `None`

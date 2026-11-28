@@ -270,7 +270,7 @@ fn pgas_run_blocks(detail: &ChainDetail) -> Vec<Line> {
     out
 }
 
-/// What the four R̂ thresholds mean, said once under the verdict, so the
+/// What the three R̂ thresholds mean, said once under the verdict, so the
 /// `threshold 1.05` above the tables and the `threshold 1.100` in the findings
 /// read as two bars with two jobs rather than as a contradiction.
 pub(crate) fn rhat_legend() -> Vec<Line> {
@@ -302,8 +302,8 @@ fn stat_f64(s: Stat) -> f64 {
 /// The glyph is the parameter's band ([`ParamConvergence::rhat_band`]), never
 /// greener than the finding `RHAT_REPORT_THRESHOLD` draws, and the same band
 /// the artifacts save as `rhat_band`. When the run's shape withholds R̂ —
-/// every chain started at one point (gh#890) — the table says so and shows the
-/// ESS alone: no number, no glyph, no decomposition.
+/// every chain started at one point — the table says so and shows the ESS
+/// alone: no number, no glyph, no decomposition.
 pub(crate) fn rhat_run_table(diag: &PosteriorDiagnostics) -> Vec<Line> {
     use score::convergence::{ParamConvergence, RhatBand, RHAT_CONVERGED_THRESHOLD};
     let withheld = diag.per_param.values().find_map(|p| match p {
@@ -379,8 +379,8 @@ pub(crate) fn rhat_run_table(diag: &PosteriorDiagnostics) -> Vec<Line> {
 }
 
 /// PGAS's acceptance table: each chain's acceptance per parameter, against
-/// the kernel's healthy band. A leaf written before the chains were recorded
-/// beside their rates has no table.
+/// the kernel's healthy band. A leaf that records no per-chain rates has no
+/// table.
 fn pgas_acceptance_table(r: &crate::fit::method_result::PgasRun) -> Vec<Line> {
     if r.acceptance_per_chain.is_empty() {
         return Vec::new();
@@ -474,7 +474,7 @@ fn failed_block(
 // ─── The fit around the methods (`fit summary`) ───────────────────────────────
 
 /// What `fit summary` shows above its first method: the fit's directory,
-/// what the model is (its file-header `#'` block, gh#750, one source line per
+/// what the model is (its file-header `#'` block, one source line per
 /// output line so a `@base`/`@adds`/`@changes` header stays readable), and,
 /// under `--parameters`, the parameter and constant legends.
 pub(crate) fn summary_head(
@@ -598,10 +598,10 @@ pub(crate) fn refused_lines(refused: &RefusedChains) -> Vec<Line> {
 
 /// Where the chains began — the rule as written and whether it spread them —
 /// under every leaf's identity line, so the reader of an R̂ (or an Â) knows
-/// what it can and cannot say. A leaf written before the fields existed says
+/// what it can and cannot say. A leaf that does not record the rule says
 /// `unknown` rather than a guess. `source_run` is the run id a stored-fit
-/// source resolved to when this run started (gh#896): the handle is how the
-/// rule was written, the run id is what it read.
+/// source resolved to when this run started: the handle is how the rule was
+/// written, the run id is what it read.
 pub(crate) fn seeded_from_line(
     source: Option<&str>,
     kind: Option<crate::fit::starts::ChainStartsKind>,
@@ -653,10 +653,10 @@ pub(crate) fn bayesian_block(version_lead: bool, report: &MethodReport, explain_
     let refused = RefusedChains::from_findings(&report.findings, &report.findings_unreadable);
 
     // Identity. With an active chain selection `diag.n_chains` is already the
-    // RETAINED count (recomputed), so name the subset and what was dropped
-    // rather than printing a total that is no longer the total. gh#663: a
-    // chain refused at its start is named here, from its durable record,
-    // rather than folded into a chain count that reads as a normal run.
+    // retained count (recomputed), so name the subset and what was dropped
+    // rather than printing a total that is not the total. A chain refused at
+    // its start is named here, from its durable record, rather than folded
+    // into a chain count that reads as a normal run.
     let ran_of = detail.chain_starts.as_ref()
         .and_then(|st| refused.ran_of(st.n_chains, st.n_good_chains));
     let mut extra = vec![match (&detail.subset, &ran_of) {
@@ -716,7 +716,7 @@ pub(crate) fn if2_block(version_lead: bool, report: &MethodReport, if2: &If2Run)
     out.push(seeded_from_line(state.chain_init_source.as_deref(), state.chain_starts_kind, source_run));
     out.push(Line::default());
 
-    // Headline — type tag *after* the number (gh#280), so a scraper reading
+    // Headline — type tag *after* the number, so a scraper reading
     // `loglik=<num>` stops at the first non-numeric char. With loglik-eval
     // data the headline is the cross-chain max of the re-scored per-chain
     // values (the per-chain table below breaks it down).
@@ -753,7 +753,7 @@ pub(crate) fn if2_block(version_lead: bool, report: &MethodReport, if2: &If2Run)
         )));
         out.push(Line::default());
     }
-    // Richardson dt-convergence verdict (gh#52), when the method ran it.
+    // Richardson dt-convergence verdict, when the method ran it.
     if let Some(dt_check) = &state.dt_check {
         out.extend(dt_check_section(dt_check));
     }
@@ -873,7 +873,7 @@ pub(crate) fn if2_parameter_table(state: &If2Record, parameters: &[ParameterRepo
         return out;
     }
     // Sized to the names present: `{:12}` is a minimum width, so a longer
-    // name shifted the `=` and every column after it.
+    // name would shift the `=` and every column after it.
     let w = name_col_width(parameters.iter().map(|p| p.name.as_str()), 12);
     // Rendered once so the value column can be sized to them too. `{:.6}`
     // bounds the decimals but not the integer part, so a population-sized
@@ -886,7 +886,7 @@ pub(crate) fn if2_parameter_table(state: &If2Record, parameters: &[ParameterRepo
         match p.chain_agreement {
             // A collapsed within-chain variance leaves no Â at all; say so
             // rather than printing `Â=NaN ✗`, which reads as a failure the
-            // estimator never assessed (gh#45).
+            // estimator never assessed.
             Some(r) if !r.is_finite() => {
                 row.push(Span::styled("Â unavailable — verdict incomplete", Style::Dim));
             }
@@ -912,8 +912,8 @@ pub(crate) fn if2_parameter_table(state: &If2Record, parameters: &[ParameterRepo
 /// The per-chain loglik-eval table, labelled by the chain ids the record
 /// carries and never by row position: IF2 drops PF-degenerate chains before
 /// the eval, so row `i` is not chain `i` on any fit where a chain was
-/// dropped. A record written before `chain_eval_ids` existed gets no table,
-/// and says why (alpha posture: no fallback).
+/// dropped. A record whose `chain_eval_ids` do not match its rows in number
+/// gets no table, and says why.
 pub(crate) fn if2_chain_eval_table(state: &If2Record) -> Vec<Line> {
     let n = state.chain_eval_logliks.len();
     let mut out = vec![indented("  ", format!("per-chain loglik-eval ({} chains)", n), Style::Bold)];
@@ -945,7 +945,7 @@ pub(crate) fn if2_chain_eval_table(state: &If2Record) -> Vec<Line> {
     out
 }
 
-/// The Richardson dt-convergence verdict (gh#52). A pass is one line; a
+/// The Richardson dt-convergence verdict. A pass is one line; a
 /// marginal or failing verdict adds the ladder that decided it.
 pub(crate) fn dt_check_section(dt_check: &crate::fit::dt_check::DtCheckResult) -> Vec<Line> {
     use crate::fit::dt_check::DtCheckVerdict;
@@ -989,8 +989,9 @@ pub(crate) fn dt_check_section(dt_check: &crate::fit::dt_check::DtCheckResult) -
 }
 
 /// The provenance cross-check: `final_params.toml` against
-/// `mle_params.toml`, and the recorded winner against `final_params.toml`
-/// (the GH #16 silent-wrong-answer class).
+/// `mle_params.toml`, and the recorded winner against `final_params.toml`.
+/// A disagreement means the files a reader takes as the fit's estimate do
+/// not hold the parameters the fit selected.
 pub(crate) fn provenance_section(prov: &ProvenanceReport) -> Vec<Line> {
     let mut out = vec![indented("  ", "provenance", Style::Bold)];
     match (prov.final_params_present, prov.mle_params_present) {
@@ -1219,14 +1220,14 @@ pub(crate) fn posterior_section(
         out.push(indented("  ", "(no posterior parameters)", Style::Dim));
         return out;
     }
-    // The column is sized to the names in THIS table. `{:14}` is a minimum
+    // The column is sized to the names in this table. `{:14}` is a minimum
     // width, so a name longer than it pushes every later column right and the
     // grid stops being one.
     let w = name_col_width(posterior_mean.keys().map(String::as_str), 14);
     // Every header cell but the last is plain ASCII, where `{:>N}` pads to the
-    // right column. `R̂` is not: it is two `char`s in one cell, so `{:>8}` gave
-    // it a seven-cell field and the label sat one cell left of the eight-cell
-    // column of numbers it names.
+    // right column. `R̂` is not: it is two `char`s in one cell, so `{:>8}`
+    // would give it a seven-cell field and put the label one cell left of the
+    // eight-cell column of numbers it names.
     out.push(plain(format!(
         "  {:w$} {:>14} {:>10} {:>10} {}",
         "param", "mean", "ESS bulk", "ESS tail", right_align("R̂", 8)
@@ -1235,7 +1236,7 @@ pub(crate) fn posterior_section(
         let mean = posterior_mean[name];
         // Both encodings of "no pooled ESS" — an absent key on the loaded
         // path, a present NaN on the --exclude-chains recompute — render as
-        // the same dash (gh#691). One fact, one rendering.
+        // the same dash.
         let date_marker = match dates.get(name) {
             Some(date) => format!("  ({})", date),
             None => String::new(),
@@ -1319,8 +1320,8 @@ pub(crate) fn convergence_section(
 /// Both are the min-parameter ESS over a denominator, so both stand or fall
 /// with that minimum being defined. It is defined only when every parameter
 /// assessed across chains reports a pooled ESS: a minimum over the reporting
-/// subset RISES as a fit gets worse, because the badly-mixing parameters drop
-/// out and the survivors set it (gh#687). When it is undefined, name the
+/// subset rises as a fit gets worse, because the badly-mixing parameters drop
+/// out and the survivors set it. When it is undefined, name the
 /// parameters that withhold it — the blank is then the diagnosis rather than
 /// a gap the reader must interpret.
 pub(crate) fn efficiency_lines(diag: &PosteriorDiagnostics) -> Vec<Line> {
@@ -1328,8 +1329,8 @@ pub(crate) fn efficiency_lines(diag: &PosteriorDiagnostics) -> Vec<Line> {
     let mut out = Vec::new();
     match diag.min_ess_status() {
         MinEss::Reported(min_ess) => {
-            // ESS/iteration — the ALGORITHM-comparison metric: min-parameter
-            // ESS per raw sampling step. `n_samples` is KEPT (thinned) draws,
+            // ESS/iteration, the metric for comparing algorithms: min-parameter
+            // ESS per raw sampling step. `n_samples` is kept (thinned) draws,
             // so `× thin` recovers the raw iterations, making this invariant
             // to thinning and iteration count. Hardware-independent: "this
             // sampler mixes N× better per step" holds on any machine.
@@ -1339,11 +1340,11 @@ pub(crate) fn efficiency_lines(diag: &PosteriorDiagnostics) -> Vec<Line> {
                     sig_figs(epi, EFFICIENCY_SIG_FIGS), min_ess, diag.raw_iters()
                 )));
             }
-            // ESS/second — the RUNTIME metric: min-parameter ESS per second of
+            // ESS/second, the runtime metric: min-parameter ESS per second of
             // wall-clock. Also thinning-invariant, but hardware/implementation-
-            // dependent, so it estimates runtime-to-target on THIS machine
-            // rather than comparing algorithms. `None` wall-time (older runs)
-            // simply omits it.
+            // dependent, so it estimates runtime-to-target on this machine
+            // rather than comparing algorithms. A run with no recorded wall
+            // time omits it.
             if let (Some(eps), Some(secs)) =
                 (diag.ess_per_sec(), diag.wall_time_secs.filter(|s| *s > 0.0))
             {
@@ -1391,7 +1392,7 @@ pub(crate) fn efficiency_lines(diag: &PosteriorDiagnostics) -> Vec<Line> {
 ///
 /// The scored column is decided by the method's log-likelihood class, by
 /// name: `obs_ll` (`log p(y | X, θ)`) for PGAS, `log_likelihood`
-/// (`log p(y | θ)`) for pmmh / mh (gh#667). For PGAS the complete-data target
+/// (`log p(y | θ)`) for pmmh / mh. For PGAS the complete-data target
 /// and its transition term are shown alongside — the sampler's own objective,
 /// and the term whose spread makes a flat-ridge diagnosis obvious — but they
 /// are never ranked on. When no per-chain traces exist, says so rather than
@@ -1409,7 +1410,7 @@ pub(crate) fn chains_section(
     // disk and the selection does not filter them. Every excluded chain still
     // has a row and is still compared with the others. That is
     // deliberate — inspecting the chain you dropped is the reason you dropped
-    // it — but it must be SAID, or the rows read as though they shared the
+    // it — but it must be said, or the rows read as though they shared the
     // recomputed scope of the tables above.
     if let Some(info) = &detail.subset {
         out.extend(note(Style::Dim, &format!(
@@ -1420,8 +1421,8 @@ pub(crate) fn chains_section(
     }
 
     // Per-chain path counts, keyed by the chain id the artifact records —
-    // never by a row's position, which is not an answer once a chain has
-    // been refused at its start (gh#607).
+    // never by a row's position, which does not identify a chain once a
+    // chain has been refused at its start.
     let paths: BTreeMap<u64, (u64, u64)> = detail
         .saved_paths
         .as_ref()
@@ -1433,17 +1434,17 @@ pub(crate) fn chains_section(
     // the reason is stated and the ranked table is skipped — but the
     // degeneracy screens below still run: the -inf screen reads
     // `log_posterior` and the frozen chains are the run's record, so neither
-    // goes unreported because the comparison is missing (gh#608, gh#1032).
+    // goes unreported because the comparison is missing.
     let agreement = detail.chain_logliks.as_ref();
     if agreement.is_none() {
-        // A leaf written before the run recorded the comparison: said, never
-        // recomputed here and never rendered as chains that agree.
+        // A leaf that records no comparison: said, never recomputed here and
+        // never rendered as chains that agree.
         out.push(indented("  ", "(no per-chain log-likelihood comparison recorded in this leaf)",
             Style::Dim));
         out.extend(path_only_table(&paths));
     } else if let Some(a) = agreement.filter(|a| a.column_absent) {
-        // No silent gap: a method whose traces predate the column would
-        // otherwise render as rows of dashes that read like broken chains.
+        // Traces without the column would otherwise render as rows of dashes
+        // that read like broken chains.
         out.push(indented("  ", format!(
             "(traces carry no `{}` column — cannot compare chains on it)",
             a.column), Style::Dim));
@@ -1452,7 +1453,7 @@ pub(crate) fn chains_section(
         out.push(indented("  ", "(need ≥2 chains with traces to compare chains)", Style::Dim));
         out.extend(path_only_table(&paths));
     } else if let Some(a) = agreement {
-        // Under a selection `n_chains_expected` is the RETAINED count while
+        // Under a selection `n_chains_expected` is the retained count while
         // the rows are every chain on disk, so the comparison would read
         // "found traces for 16 of 6 chains". The note above already says why
         // the two differ; this line only makes sense unfiltered.
@@ -1489,7 +1490,7 @@ pub(crate) fn chains_section(
                 String::new()
             };
             let mut row = vec![Span::plain(format!("  {:5} ", sc.chain))];
-            // gh#608: distinguish "stuck at -inf" (a degenerate chain whose
+            // Distinguish "stuck at -inf" (a degenerate chain whose
             // draws contaminate the pooled numbers) from "no readable trace"
             // (—).
             row.extend(chain_loglik_cell(sc.mean_loglik, 14));
@@ -1534,11 +1535,11 @@ pub(crate) fn chains_section(
 
     out.extend(saved_path_notes(detail, show_paths));
 
-    // gh#608 (ebola F8): the stuck-state screen. A chain recording a
-    // non-finite log-posterior as its CURRENT state is degenerate (gh#607);
+    // The stuck-state screen. A chain recording a non-finite log-posterior as
+    // its current state has not reached a state of finite posterior density;
     // the comparison above cannot assess it (a -inf mean has no standard
-    // error), so it gets its own loud line, right where the reader is
-    // told the pooled numbers include it.
+    // error), so it gets its own line, right where the reader is told the
+    // pooled numbers include it.
     if let Some(neginf) = &detail.neginf {
         for d in neginf.iter().filter(|d| d.n_neginf > 0 && d.n_retained > 0) {
             out.extend(note(Style::Err, &format!(
@@ -1554,11 +1555,11 @@ pub(crate) fn chains_section(
         }
     }
 
-    // gh#635, gh#1032: a chain that took no step after burn-in — one
-    // parameter vector across its retained draws — is not assessed by the
-    // comparison (one effective draw) and evades the −inf screen when its
-    // point has finite density. The run recorded it (`frozen_chains`); the
-    // same loud treatment, read from that record.
+    // A chain that took no step after burn-in — one parameter vector across
+    // its retained draws — is not assessed by the comparison (one effective
+    // draw) and evades the −inf screen when its point has finite density.
+    // The run recorded it (`frozen_chains`), and it gets the same line, read
+    // from that record.
     for c in frozen_chains {
         out.extend(note(Style::Err, &format!(
             "⚠ chain {c}: took no step after burn-in — its retained draws are one \
@@ -1617,7 +1618,7 @@ fn saved_path_notes(detail: &ChainDetail, show_paths: bool) -> Vec<Line> {
     if !show_paths {
         // A method that saved paths but cannot say which chain each row
         // belongs to. The columns are omitted rather than filled against a
-        // positional guess, and the omission is stated (gh#727 follow-up).
+        // positional guess, and the omission is stated.
         if detail.n_chains_with_paths > 0 {
             return note(Style::Dim,
                 "(no per-chain path counts: this leaf's `trajectories` block \
@@ -1671,8 +1672,8 @@ pub(crate) fn latent_paths_section(detail: &ChainDetail, explain_on: bool) -> Ve
             )));
             out.extend(text_lines(&lc.bins_table()));
             out.extend(text_lines(&lc.findings()));
-            // The per-cell table is the one the method writes; a leaf that
-            // predates it had it written by the read, and the reader is told.
+            // The per-cell table is the one the method writes; a leaf without
+            // it had it written by the read, and the reader is told.
             match &detail.latent_table_written {
                 Some(Ok(())) => out.push(indented("  ", format!(
                     "the leaf predates this block; {LATENT_CONVERGENCE_TSV} written now from its saved paths"), Style::Dim)),
@@ -1686,10 +1687,9 @@ pub(crate) fn latent_paths_section(detail: &ChainDetail, explain_on: bool) -> Ve
     out
 }
 
-/// The conditional filter's ESS at every observation (gh#685), from the
-/// `filter_ess` block of `pgas_summary.json`. Quiet for a method that wrote
-/// no block — one that predates it, or in which no sweep scored an
-/// observation.
+/// The conditional filter's ESS at every observation, from the `filter_ess`
+/// block of `pgas_summary.json`. Quiet for a method that wrote no block, as
+/// when no sweep scored an observation.
 fn filter_ess_lines(detail: &ChainDetail) -> Vec<Line> {
     let Some(fe) = &detail.filter_ess else { return Vec::new() };
     // Indented into the section with the rows below it; `FilterEss::report`
@@ -1708,7 +1708,7 @@ fn filter_ess_lines(detail: &ChainDetail) -> Vec<Line> {
 }
 
 /// One right-aligned per-chain log-likelihood cell. `-inf` (a chain stuck
-/// off the support, gh#608) is rendered loudly and distinctly from `—`
+/// off the support) is rendered in the error style and distinctly from `—`
 /// (nothing readable) — softening either one hides the only signal there is.
 fn chain_loglik_cell(v: f64, width: usize) -> Vec<Span> {
     if v.is_finite() {
@@ -1727,8 +1727,8 @@ fn chain_loglik_cell(v: f64, width: usize) -> Vec<Span> {
 /// values a reader compares across rows (`0.001854` against `240.8`) without
 /// implying a precision the Monte-Carlo error does not support.
 ///
-/// The export formats (`--format md` / `latex` / `json`) deliberately do NOT
-/// share this: they stay at a fixed `{:.6}`. A terminal column is read by eye
+/// The Markdown and LaTeX formats do not share this: they print a fixed
+/// `{:.6}`, and JSON carries the full value. A terminal column is read by eye
 /// and scanned across rows, so relative precision and a narrow column win;
 /// an export is parsed or typeset downstream, where a fixed number of decimals
 /// is easier to align, diff and re-read than a width that varies per value.
@@ -1738,10 +1738,10 @@ pub(crate) const POSTERIOR_MEAN_SIG_FIGS: usize = 4;
 
 /// Significant figures the two efficiency headlines carry.
 ///
-/// Fixed decimals were the wrong invariant here for a sharper reason than in
-/// the mean column: the quantity is a ratio whose numerator is an ESS and whose
-/// denominator is an iteration or a second count, so it gets SMALLER exactly as
-/// the fit gets worse. A min-parameter ESS of 8 over 48,000 raw iterations is
+/// Fixed decimals would fail here for a sharper reason than in the mean
+/// column: the quantity is a ratio whose numerator is an ESS and whose
+/// denominator is an iteration or a second count, so it gets smaller exactly
+/// as the fit gets worse. A min-parameter ESS of 8 over 48,000 raw iterations is
 /// 1.7e-4, which `{:.3}` renders `0.000` — the headline reads as "nothing" on
 /// the one fit whose reader most needs the number, and two such fits an order
 /// of magnitude apart render identically. Significant figures keep three digits
@@ -1762,10 +1762,10 @@ pub(crate) const SECTION_WIDTH: usize = 76;
 pub(crate) const NAME_COL_MAX: usize = 44;
 
 /// The width a name column must have for every name to fit, bounded by
-/// [`NAME_COL_MAX`] and never narrower than `min` (which keeps a short-named
-/// model's table looking as it always did).
+/// [`NAME_COL_MAX`] and never narrower than `min`, the table's width for
+/// short names.
 ///
-/// Rust's `{:14}` is a MINIMUM width: it pads a short name and passes a long
+/// Rust's `{:14}` is a minimum width: it pads a short name and passes a long
 /// one through whole, shoving every later column right. Sizing the column to
 /// the names actually present is what keeps the grid a grid.
 pub(crate) fn name_col_width<'a>(names: impl Iterator<Item = &'a str>, min: usize) -> usize {
@@ -1822,7 +1822,7 @@ pub(crate) fn right_align(s: &str, width: usize) -> String {
     " ".repeat(width.saturating_sub(display_width(s))) + s
 }
 
-/// `name` cut to `width` characters, ellipsized in the MIDDLE.
+/// `name` cut to `width` characters, ellipsized in the middle.
 ///
 /// The head gives way, not the tail: a stratified parameter's distinguishing
 /// part is its suffix (`..._nord_kivu`), so a tail-truncated name would
@@ -1847,11 +1847,11 @@ pub(crate) fn fit_name(name: &str, width: usize) -> String {
 /// A number at `sig` significant figures, in the shortest form that keeps
 /// them -- the `%g` rule.
 ///
-/// Fixed decimals give every parameter the same ABSOLUTE precision, which is
+/// Fixed decimals give every parameter the same absolute precision, which is
 /// the wrong invariant when one is a coupling rate near `0.002` and the next
 /// is a seed size near `241`: six decimals is four wasted columns on one and
 /// three meaningless digits on the other. Significant figures give each the
-/// same RELATIVE precision, so the column can be scanned.
+/// same relative precision, so the column can be scanned.
 pub(crate) fn sig_figs(v: f64, sig: usize) -> String {
     debug_assert!(sig >= 1, "at least one significant figure");
     if v.is_nan() {
@@ -1865,7 +1865,7 @@ pub(crate) fn sig_figs(v: f64, sig: usize) -> String {
     }
     let exp = v.abs().log10().floor() as i32;
     // `%g`'s own switch. Below the window the fixed form is mostly leading
-    // zeros; above it, the fixed form would print MORE significant digits than
+    // zeros; above it, the fixed form would print more significant digits than
     // the budget claims (`6322125` asserts seven), which is the failure this
     // function exists to avoid.
     if exp < -4 || exp >= sig as i32 {
@@ -1877,7 +1877,7 @@ pub(crate) fn sig_figs(v: f64, sig: usize) -> String {
 
 /// `--explain` prose, one entry per section, keyed by the section's own name.
 ///
-/// A term is defined ONCE, in the section it is primarily read in, and never
+/// A term is defined once, in the section it is primarily read in, and never
 /// repeated: R̂ appears as a column in `posterior` and again in `latent paths`,
 /// but it is `convergence` that shows both its halves side by side, so that is
 /// where it is explained. `posterior` therefore has no entry — every column it
@@ -1959,10 +1959,8 @@ pub(crate) fn wrap(text: &str, width: usize) -> Vec<String> {
 ///
 /// Nothing unless `wanted`. The legend is the priors, their citations and
 /// their caveats: reference material a modeller reads deliberately, and not
-/// the answer `fit summary` is run to get. On the ebola province model it is
-/// thirty-six lines carrying two DOIs, all of it above the first number, which
-/// is why it moved behind `--parameters` rather than staying the first thing
-/// on screen.
+/// the answer `fit summary` is run to get. Shown by default it would sit
+/// above the first number, so it is behind `--parameters`.
 pub(crate) fn parameter_legend(
     documented: &BTreeMap<String, ir::parameter::DocBlock>,
     wanted: bool,
@@ -2034,8 +2032,7 @@ pub(crate) fn constant_legend(
 /// text format uses.
 ///
 /// Alphabetical order buries the parameter a reader opened the summary to find
-/// among the healthy ones; on the ebola province fit the worst of thirty sat
-/// sixth. Parameters carrying no R̂ sort last: they are a different finding,
+/// among the healthy ones. Parameters carrying no R̂ sort last: they are a different finding,
 /// and `convergence` names each one's reason under its table. Ties break
 /// alphabetically, so the order is stable between runs of the same fit.
 pub(crate) fn by_rhat_desc<'a>(
@@ -2062,7 +2059,7 @@ pub(crate) fn by_rhat_desc<'a>(
 
 /// The parameter carrying the worst R̂, and that R̂ — the name
 /// [`PosteriorDiagnostics::max_rhat_status`] computes the value of but does not
-/// return, so the verdict can say WHICH parameter failed in the same breath as
+/// return, so the verdict can say which parameter failed in the same breath as
 /// saying that one did.
 ///
 /// The same filter as that method's `Reported` arm: finite values only. Ties

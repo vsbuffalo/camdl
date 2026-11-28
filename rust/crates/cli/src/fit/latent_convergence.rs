@@ -1,37 +1,37 @@
-//! Convergence of the *latent path* itself — R̂ and ESS of every state
+//! Convergence of the *latent path* itself: R̂ and ESS of every state
 //! variable at every substep, across the chains, computed over the posterior
-//! paths a PGAS method saved (gh#822).
+//! paths a PGAS method saved.
 //!
 //! # Why the parameter R̂ is not enough
 //!
 //! A PGAS chain reports a joint draw `(θ, x_{0:T})`, and `fit summary`'s R̂
 //! covers only `θ`. The path can be frozen while the parameters look settled:
-//! on the three-province Ebola model (`bvd_province_hier3_ksmooth`, 19,200
-//! particles) four independent chains held four *different* early latent paths
-//! for the whole run — the exposed count in one province at day 5 read 198,
-//! 132, 180 and 141 across the chains, each chain constant at its own value —
-//! while the identified parameters agreed to R̂ ≈ 1. Each chain was reporting
-//! one draw of the early path, and `θ` was conditioned on a prefix the sampler
-//! never revisited. The trajectory-renewal profile
-//! (`super::path_renewal`) says the sampler *did not move* there; this profile
-//! says whether that mattered — whether the chains disagree about the states
-//! it did not move.
+//! independent chains can each hold a *different* early latent path for the
+//! whole run, each chain constant at its own value of an early state, while the
+//! identified parameters agree to R̂ ≈ 1. Each such chain reports one draw of
+//! the early path, and `θ` is conditioned on a prefix the sampler never
+//! revisited. The trajectory-renewal profile (`super::path_renewal`) says
+//! whether the sampler moved there; this profile says whether that mattered:
+//! whether the chains disagree about the states it did not move.
 //!
 //! # The reduction
 //!
-//! For one cell — one column (compartment, `flow_*` or `inc_*`) at one substep
-//! — the saved paths of each chain form a vector, and those vectors are handed
-//! to [`rank_convergence`], the same rank-normalized split-R̂ / bulk-ESS
+//! For one cell (one column, a compartment, `flow_*` or `inc_*`, at one
+//! substep) the saved paths of each chain form a vector, and those vectors are
+//! handed to [`rank_convergence`], the same rank-normalized split-R̂ / bulk-ESS
 //! estimator the parameter table uses. One implementation, so a per-state
-//! number and a per-parameter number mean the same thing. The estimator's own
-//! refusals are read as findings, because for a latent state they are:
+//! number and a per-parameter number mean the same thing. Two outcomes of the
+//! estimator that yield no usable number are read as findings, because for a
+//! latent state they are:
 //!
-//! - **`Constant`** — the pooled draws never moved (a compartment that is
-//!   structurally zero, a flow that never fired). Nothing to assess.
-//! - **`FrozenDisagree`** — every chain is internally constant, and the chains
-//!   differ. R̂ is `+∞` there; the number is not informative but the *status*
-//!   is: this is the frozen-prefix signature above, one cell at a time.
-//! - **`Mixed`** — the chains moved; R̂ and ESS are computed and kept.
+//! - **`Constant`**: the estimator refused the pooled draws as constant (a
+//!   compartment that is structurally zero, a flow that never fired). Nothing
+//!   to assess.
+//! - **`FrozenDisagree`**: every chain is internally constant, and the chains
+//!   differ. R̂ is `+∞` or undefined there; the number is not informative but
+//!   the *status* is: this is the frozen-prefix signature above, one cell at a
+//!   time.
+//! - **`Mixed`**: the chains moved; R̂ and ESS are computed and kept.
 //!
 //! The ESS is over the paths that were *saved* (`n_trajectories`, spread over
 //! the retained draws by `draw_stride`), not over every sweep, so it is a lower
@@ -45,10 +45,9 @@
 //! side: renewal 0.00 in `b0` with `frozen-disagree` 0.9 in `b0` is a
 //! sampler that never moved over states the chains disagree about; renewal
 //! 0.00 with `constant` 0.9 is a sampler that never moved over states that
-//! are pinned. `agree_from` is the earliest substep after which no column is
-//! `FrozenDisagree` — the horizon behind which the chains' paths are
-//! independent draws of *something*, in front of which they are each a single
-//! sample.
+//! are pinned. `agree_from` is the earliest substep from which no column is
+//! `FrozenDisagree` at any later substep. Before it, some state is held at a
+//! single value by every chain; from it on, no state is.
 
 use io::trajectories::{PosteriorDraw, TrajColumnSpec};
 use sim::inference::convergence::{
@@ -157,9 +156,9 @@ impl ChainPaths {
     /// Read one chain's saved paths back from its `trajectories.tsv`, with
     /// the data column names in file order.
     ///
-    /// The columns are whatever the header names beyond the `chain draw time
-    /// [date]` key — the file is the authority on its own layout, so no model
-    /// is needed to score it. Rows are grouped by `draw` in file order (sweep
+    /// The columns are whatever the header names beyond the id and time
+    /// columns (`io::trajectories::id_column_names`): the file is the
+    /// authority on its own layout, so no model is needed to score it. Rows are grouped by `draw` in file order (sweep
     /// order), and every draw must span the same substeps as the first, in the
     /// same order; anything else is a corrupt record and is refused.
     /// `Ok(None)` is a file with a header and no rows.
@@ -179,9 +178,9 @@ impl ChainPaths {
             })
         };
         let (chain_i, draw_i, time_i) = (pos("chain")?, pos("draw")?, pos("time")?);
-        // The id and time columns the writer leads with — `chain draw time
-        // t_start t_stop [date date_start date_stop]` — are not trajectory
-        // columns; everything after them is (`io::trajectories::id_column_names`).
+        // The id and time columns the writer leads with
+        // (`io::trajectories::id_column_names`) are not trajectory columns;
+        // every other column is.
         let id_cols = io::trajectories::id_column_names(true);
         let key = |h: &str| id_cols.iter().any(|k| k == h);
         let data_i: Vec<usize> = (0..header.len()).filter(|&i| !key(header[i])).collect();
@@ -191,8 +190,8 @@ impl ChainPaths {
         // One entry per saved draw, in file order; the draw index only has to
         // change to start a new path (the writer emits each path contiguously).
         let mut draws: Vec<(usize, Vec<f64>, Vec<f64>)> = Vec::new();
-        // The file's `chain` column is the chain's number — the one its
-        // directory carries (gh#990).
+        // The file's `chain` column is the chain's number, the one its
+        // directory carries.
         let mut chain: Option<ChainIndex> = None;
         for (lineno, line) in lines.enumerate() {
             if line.trim().is_empty() {
@@ -307,9 +306,11 @@ pub struct LatentCell {
     pub status: LatentStatus,
     /// Pooled mean over every chain's saved draws.
     pub mean: f64,
-    /// Sample standard deviation of the per-chain means (the `B/n` of R̂).
+    /// Sample standard deviation of the per-chain means: the square root of
+    /// the `B/n` of R̂, on the raw draws.
     pub between_sd: f64,
-    /// Root of the mean within-chain variance (the `W` of R̂).
+    /// Root of the mean within-chain variance: the square root of the `W` of
+    /// R̂, on the raw draws.
     pub within_sd: f64,
     pub chain_mean_min: f64,
     pub chain_mean_max: f64,
@@ -337,13 +338,15 @@ pub struct LatentBin {
     pub ess_bulk_min: Option<f64>,
 }
 
+/// The latent-path convergence of one PGAS method: every cell, its per-bin
+/// reduction, and the substep from which no state is frozen-disagree.
 #[derive(Debug, Clone, PartialEq)]
 pub struct LatentConvergence {
     pub n_chains: usize,
-    /// Which chains, by their `chain_N` number — a refused start has no saved
+    /// Which chains, by their `chain_N` number. A refused start has no saved
     /// path and is not among them.
     pub chain_ids: Vec<ChainIndex>,
-    /// Draws used per chain — the smallest saved count across chains; each
+    /// Draws used per chain: the smallest saved count across chains; each
     /// chain keeps its first `n_draws` (the convention
     /// `super::row_convergence::partition_by_chain` uses, for the same reason:
     /// R̂ needs one count per chain and the retained block must stay
@@ -529,12 +532,13 @@ pub fn latent_convergence(
 }
 
 /// Every chain's saved paths in a finished PGAS method, read back from
-/// `chain_N/trajectories.tsv` in chain order, with the shared column names —
-/// the input [`latent_convergence`] takes, so a method that ran before the
-/// block existed (or whose report scrolled by) can be scored from what it
-/// wrote. Chains without a `trajectories.tsv` (a refused start, or a method
-/// that saved no paths) are skipped, as the method skips them; `Ok(None)` is a
-/// method with no such file at all. Chains whose headers disagree are refused.
+/// `chain_N/trajectories.tsv` in chain order, with the shared column names:
+/// the input [`latent_convergence`] takes, so a finished method can be scored
+/// from what it wrote. Chains without a `trajectories.tsv` (a refused start,
+/// or a method that saved no paths) or whose file has a header and no rows are
+/// skipped, as the method skips them; `Ok(None)` is a method in which no chain
+/// has a row. Chains whose headers disagree, or whose `chain` column names a
+/// different chain from the directory, are refused.
 pub fn read_method_paths(method_dir: &Path) -> Result<Option<(Vec<ChainPaths>, Vec<String>)>, String> {
     let mut files: Vec<(ChainIndex, std::path::PathBuf)> = std::fs::read_dir(method_dir)
         .map_err(|e| format!("cannot read {}: {e}", method_dir.display()))?
@@ -550,9 +554,9 @@ pub fn read_method_paths(method_dir: &Path) -> Result<Option<(Vec<ChainPaths>, V
     let mut columns: Option<Vec<String>> = None;
     for (n, p) in files {
         let Some((block, cols)) = ChainPaths::from_trajectories_tsv(&p)? else { continue };
-        // The directory and the file's `chain` key are the same number
-        // (gh#990); a file that disagrees would be scored and reported
-        // under the wrong chain, so it is refused rather than relabelled.
+        // The directory and the file's `chain` key are the same number; a
+        // file that disagrees would be scored and reported under the wrong
+        // chain, so it is refused rather than relabelled.
         if block.chain != n {
             return Err(format!(
                 "{}: the `chain` column says chain {}, but the file is under                  chain_{n}/; the directory and the key must name the same chain",
@@ -660,9 +664,9 @@ const LABEL_ESS: &str = "ESS min (mixed)";
 /// begin in the same column, then the cells.
 ///
 /// Padding by [`display_width`] rather than by a hand-placed space in the `R̂`
-/// literal is what keeps that true through the next label edit — the failure it
-/// prevents is one row's bin columns sitting a cell left of every other row's,
-/// which reads as a shifted profile rather than as a formatting slip.
+/// literal keeps that true when a label changes. The failure it prevents is
+/// one row's bin columns sitting a cell left of every other row's, which reads
+/// as a shifted profile rather than as a formatting slip.
 fn row(label: &str, cells: &str) -> String {
     debug_assert!(BIN_TABLE_LABELS.contains(&label), "unpadded label `{label}`");
     let w = BIN_TABLE_LABELS.iter().map(|l| display_width(l)).max().unwrap_or(0);
@@ -675,8 +679,8 @@ impl LatentConvergence {
     /// the two rows of tenths line up.
     ///
     /// Composed from the four pieces below rather than written out here, so
-    /// `camdl fit summary` — which reorders them and gates the glossary behind
-    /// `--explain` — reads the same numbers from the same code as the
+    /// `camdl fit summary`, which reorders them and gates the glossary behind
+    /// `--explain`, reads the same numbers from the same code as the
     /// end-of-run print.
     pub fn report(&self) -> String {
         let mut s = String::from("\n");
@@ -709,12 +713,13 @@ impl LatentConvergence {
         };
         let frac = |v: f64| if v.is_finite() { Some(v) } else { None };
         // Below `MIN_DRAWS_FOR_INFORMATIVE_ESS` the estimator returns
-        // `n_chains * (n_draws / 2)` for ANY input: it splits each chain in
-        // half and a half that short cannot run its autocorrelation
-        // truncation. The row would print one constant across every bin and
-        // say nothing about mixing, so it is omitted rather than printed with
-        // a disclaimer — a number beside R-hat reads as a measurement however
-        // it is captioned. R-hat is unaffected; it uses no autocorrelation.
+        // `n_chains * (n_draws / 2)` for any input of at least six draws per
+        // chain: it splits each chain in half and a half that short cannot run
+        // its autocorrelation truncation. The row would print one constant
+        // across every bin and say nothing about mixing, so it is omitted
+        // rather than printed with a disclaimer: a number beside R-hat reads
+        // as a measurement however it is captioned. R-hat is unaffected; it
+        // uses no autocorrelation.
         let ess_row = if self.n_draws >= MIN_DRAWS_FOR_INFORMATIVE_ESS {
             row(LABEL_ESS,
                 &self.bins.iter().map(|b| match b.ess_bulk_min {
@@ -744,9 +749,9 @@ impl LatentConvergence {
         )
     }
 
-    /// What the two rows a reader misreads most actually count. Definitions
-    /// only — no number from this fit appears here, which is why `fit summary`
-    /// can hold it behind `--explain` without withholding evidence.
+    /// What the two rows a reader misreads most count. Definitions only: no
+    /// number from this fit appears here, which is why `fit summary` can hold
+    /// it behind `--explain` without withholding evidence.
     pub fn glossary(&self) -> String {
         String::from(
             "  frozen-disagree: fraction of (state, substep) cells where every chain is \
@@ -756,9 +761,9 @@ impl LatentConvergence {
         )
     }
 
-    /// What this fit's paths actually did: where the chains start agreeing, the
-    /// single worst frozen cell, and the scope the ESS was taken over.
-    /// Findings, not definitions — they are shown whatever `--explain` says.
+    /// What this fit's paths did: where the chains start agreeing, the single
+    /// worst frozen cell, and the scope the ESS was taken over. Findings, not
+    /// definitions, so they are shown whatever `--explain` says.
     pub fn findings(&self) -> String {
         let mut s = String::new();
         match self.agree_from {
@@ -773,7 +778,7 @@ impl LatentConvergence {
             )),
         }
         // The single worst frozen cell, by between-chain spread relative to
-        // its mean — the concrete number a reader can look up in the paths.
+        // its mean: a concrete number a reader can look up in the paths.
         if let Some(worst) = self
             .cells
             .iter()
@@ -954,7 +959,7 @@ mod tests {
             .collect();
         let oracle = rank_convergence(&vectors).unwrap();
         assert_eq!(mixed.conv.as_ref().unwrap(), &oracle);
-        // between/within are the R̂ ingredients — check them against a direct
+        // between/within are the R̂ ingredients; check them against a direct
         // computation, so a swap of the two would be caught.
         let means: Vec<f64> = vectors.iter().map(|v| v.iter().sum::<f64>() / 8.0).collect();
         let gm = means.iter().sum::<f64>() / 3.0;
@@ -971,8 +976,7 @@ mod tests {
     ///
     /// `R̂ max (mixed)` is `R` followed by U+0302 COMBINING CIRCUMFLEX ACCENT:
     /// fourteen `char`s occupying thirteen terminal cells. A label column
-    /// padded by `char` count — the obvious way to write it, and what the rest
-    /// of `fit summary` does — leaves that one row a cell short, so its ten bin
+    /// padded by `char` count leaves that one row a cell short, so its ten bin
     /// columns sit left of every other row's and the profile reads as shifted
     /// rather than as misformatted.
     #[test]
@@ -993,17 +997,15 @@ mod tests {
             "the accent makes the R̂ row one `char` wider than it prints:\n{rhat}");
     }
 
-    /// `ESS min (mixed)` read exactly 40 in all ten bins of a real 8-chain,
-    /// 10-path PGAS method. That is not a coincidence and not a floor the
-    /// reduction imposes: below
+    /// With 8 chains of 10 saved paths, `ESS min (mixed)` would read exactly
+    /// 40 in every bin. That is not a floor the reduction imposes: below
     /// [`MIN_DRAWS_FOR_INFORMATIVE_ESS`] the estimator returns
-    /// `n_chains * (n_draws / 2)` for any input at all, so the row counts
-    /// draws and says nothing about mixing. The number matches the reference
-    /// implementation and is left alone; what the block owes the reader is the
-    /// sentence saying so.
+    /// `n_chains * (n_draws / 2)` for any input, so the row counts draws and
+    /// says nothing about mixing. The number matches the reference
+    /// implementation and is left alone; the block omits the row and says why.
     #[test]
     fn the_ess_row_is_omitted_when_it_would_be_a_constant_not_a_measurement() {
-        // The shape the real method had: 8 chains, 10 saved paths each.
+        // 8 chains, 10 saved paths each: below the threshold.
         let chains = block(8, 10, 12, 2, cloud);
         let lc = latent_convergence(&chains, &names(2)).unwrap();
         let ess: Vec<f64> = lc.cells.iter()
@@ -1021,7 +1023,7 @@ mod tests {
         assert!(report.contains("Raise n_trajectories"),
             "and what to change to get a measurement:\n{report}");
 
-        // At the threshold the estimator runs, so the caveat must NOT fire —
+        // At the threshold the estimator runs, so the caveat must not fire;
         // otherwise it would read as a permanent disclaimer rather than a
         // statement about this method.
         let enough = block(8, MIN_DRAWS_FOR_INFORMATIVE_ESS, 12, 2, cloud);
@@ -1039,12 +1041,12 @@ mod tests {
             "and it varies across cells: {ess:?}");
     }
 
-    /// The four pieces ARE the end-of-run block, in that order.
+    /// The four pieces are the end-of-run block, in that order.
     ///
     /// `camdl fit summary` reorders them and holds the glossary behind
-    /// `--explain`; the end-of-run print must keep emitting exactly what it
-    /// always did. Pinning the composition is what stops one caller's layout
-    /// change from silently rewriting the other's output.
+    /// `--explain`; the end-of-run print emits all four in order. Pinning the
+    /// composition stops one caller's layout change from silently rewriting
+    /// the other's output.
     #[test]
     fn the_report_is_exactly_headline_table_glossary_findings() {
         let chains = block(4, 12, 20, 2, cloud);
@@ -1081,7 +1083,7 @@ mod tests {
             let sum = b.frac_frozen_disagree + b.frac_constant + b.frac_mixed;
             assert!((sum - 1.0).abs() < 1e-12, "fractions partition the bin: {sum}");
         }
-        // Substeps 0..7 span bins 0..=3 (7*10/23 = 3); bin 0 holds substeps
+        // Substeps 0..7 span bins 0..=2 (6*10/23 = 2); bin 0 holds substeps
         // 0,1,2 (3*10/23 = 1 → substep 3 is bin 1).
         assert_eq!(PositionBins::bin_of(2, 23), 0);
         assert_eq!(PositionBins::bin_of(3, 23), 1);
@@ -1195,7 +1197,7 @@ mod tests {
         let lc = latent_convergence(&chains, &names(1)).unwrap();
         assert_eq!(lc.n_draws, 6);
         assert_eq!(lc.chain_n_saved, vec![8, 6]);
-        // The result equals the reduction over chain 0's FIRST 6 draws.
+        // The result equals the reduction over chain 0's first 6 draws.
         let vectors: Vec<Vec<f64>> = (0..2).map(|c| (0..6).map(|d| cloud(c, d, 0, 0)).collect()).collect();
         let oracle = rank_convergence(&vectors).unwrap();
         assert_eq!(lc.cells[0].conv.as_ref().unwrap(), &oracle);
@@ -1326,7 +1328,7 @@ mod tests {
             let d = dir.path().join(format!("chain_{n}"));
             std::fs::create_dir(&d).unwrap();
             let rows: Vec<(f64, [f64; 2])> = rows.iter().map(|(t, v)| (*t, [v[0] * s, v[1]])).collect();
-            // The file's `chain` key is the directory's number (gh#990).
+            // The file's `chain` key is the directory's number.
             std::fs::write(d.join("trajectories.tsv"),
                 traj_tsv(n, &[(5, &rows), (6, &rows), (7, &rows), (8, &rows)])).unwrap();
         }

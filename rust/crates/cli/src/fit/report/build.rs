@@ -1,8 +1,7 @@
 //! The one builder of a method's report.
 //!
 //! Every format `fit summary` writes, and the end of `fit run`, build a
-//! [`MethodReport`] here from one [`MethodFacts`] (proposal
-//! `docs/dev/proposals/2026-11-08-cli-reporting.md`, "The report").
+//! [`MethodReport`] here from one [`MethodFacts`].
 
 use std::collections::BTreeMap;
 
@@ -14,13 +13,11 @@ use crate::fit::config_v2::{GateConfig, LoglikEvalConfig};
 use crate::fit::method_result::{If2Record, If2Run, MethodResult};
 use crate::version;
 
-/// Calendar context for date-rendering `instant`-kind estimands
-/// (2026-05-22 calendar-time §6.7). Sourced once per `fit summary`
-/// invocation from the fit dir's model (path via `FitView.model`),
-/// then shared by every formatter. When the model declares no
-/// `origin`, or cannot be loaded (moved path, parse error), rendering
-/// degrades to numeric-only — `date_for` returns `None` and no
-/// formatter changes shape.
+/// What the report needs to show `instant`-kind estimands as calendar
+/// dates: the model's `origin`, its time unit and which parameters are
+/// instants. Built once per report from the fit's model and shared by every
+/// format. When the model declares no `origin`, `date_for` returns `None`,
+/// the estimands are shown as numbers only, and no format changes shape.
 #[derive(Debug, Clone, Default)]
 pub(crate) struct CalendarContext {
     /// `origin` date string from the model (`Some` iff declared).
@@ -49,10 +46,10 @@ impl CalendarContext {
         }
     }
 
-    /// Compute the calendar date for a rendered parameter, or `None`
-    /// when it is not an `instant` estimand or no `origin` is set.
-    /// Single source of truth for all four formatters so the date map
-    /// is applied identically (text / json / md / latex).
+    /// The calendar date of `value` for parameter `param`, or `None` when
+    /// `param` is not an `instant` estimand or no `origin` is set. The text,
+    /// JSON, Markdown and LaTeX formats all date values through this
+    /// function.
     pub(crate) fn date_for(&self, param: &str, value: f64) -> Option<String> {
         let origin = self.origin.as_deref()?;
         if !self.instant_params.contains(param) {
@@ -64,13 +61,11 @@ impl CalendarContext {
         ir::caltime::internal_to_date(origin, value, &self.time_unit).ok()
     }
 
-    /// gh#103 (H17): warn when the model declares `instant`-kind
-    /// (calendar-date) parameters but no `origin`. Without an origin the
-    /// internal-time ↔ date map is undefined, so these estimands render
-    /// numeric-only and the intended calendar dates silently never
-    /// appear. Returns `Some(msg)` for the caller to print to stderr;
-    /// `None` when there is nothing to warn about (no instant params, or
-    /// an origin is set so dates render).
+    /// A warning for a model that declares `instant`-kind (calendar-date)
+    /// parameters but no `origin`. Without an origin the map from model time
+    /// to dates is undefined, so these estimands are shown as numbers and
+    /// the calendar dates the model's author intended do not appear.
+    /// `None` when there are no instant parameters or an origin is set.
     pub(crate) fn missing_origin_warning(&self) -> Option<String> {
         if self.origin.is_some() || self.instant_params.is_empty() {
             return None;
@@ -89,17 +84,18 @@ impl CalendarContext {
 }
 
 
-/// Read a params TOML, returning a flat name→value map. Skips any
-/// `[provenance]` section per `util::load_params_toml`'s convention.
+/// A params TOML as a flat name→value map, read by
+/// `util::load_params_toml`, which skips the `[provenance]` table; `None`
+/// when the file cannot be read.
 pub(crate) fn read_param_values(path: &str) -> Option<std::collections::HashMap<String, f64>> {
     crate::util::load_params_toml(path).ok()
 }
 
-/// Two parameter dictionaries agree iff every shared key has values
-/// matching to floating-point tolerance. Disjoint keys are treated as
-/// "match" — `final_params.toml` and `mle_params.toml` legitimately
-/// have non-overlapping fields (e.g. mle_params has more fixed params
-/// rolled in). The shared subset is what would diverge under #16.
+/// Two parameter dictionaries agree iff every shared key has values equal
+/// to a relative tolerance of 1e-9 (absolute below magnitude 1). Keys in
+/// only one of them are ignored: `final_params.toml` and `mle_params.toml`
+/// legitimately have non-overlapping fields (e.g. mle_params has more fixed
+/// params rolled in), so only the shared subset can disagree.
 pub(crate) fn params_agree(
     a: &std::collections::HashMap<String, f64>,
     b: &std::collections::HashMap<String, f64>,
@@ -116,23 +112,25 @@ pub(crate) fn params_agree(
 }
 
 
-/// Per-method report. Method-aware: IF2 methods populate the
-/// `gate` / `parameters` / `chains` / `provenance` / `heuristic` blocks;
-/// PGAS / PMMH methods set them all to `None` and lean on the typed
-/// `method_result` payload, which carries posterior summaries / R̂ /
-/// ESS for Bayesian methods.
+/// One method's report, the value every format of `fit summary` renders.
+/// IF2 fills the `gate`, `parameters`, `chains`, `provenance` and
+/// `heuristic` blocks. The other methods (PGAS, PMMH, NLopt, pfilter) leave
+/// them empty or `None`, and their content is the typed `method_result`,
+/// which for PGAS and PMMH carries the posterior summaries, R̂ and ESS.
 #[derive(Debug, Clone, Serialize)]
 pub struct MethodReport {
     pub name: String,
-    /// Inference method: `"if2"`, `"pgas"`, or `"pmmh"`.
+    /// Inference method, as the fit config names it (`"if2"`, `"pgas"`,
+    /// `"pmmh"`, `"pfilter"`, an NLopt algorithm such as `"nl-sbplx"`).
     pub method: String,
     pub n_chains: usize,
-    /// IF2: best loglik-eval result. PMMH: `map_loglik`. PGAS: `None`
-    /// (no point estimate).
+    /// IF2: best loglik-eval result. PMMH: `map_loglik`. NLopt: the
+    /// optimum's log-likelihood. pfilter: the mean log-likelihood estimate.
+    /// PGAS: `None` (no point estimate).
     pub best_loglik: Option<f64>,
-    /// The class of `best_loglik` (gh#280): `complete_data` for PGAS's
-    /// joint value, a marginal kind otherwise. Derived from the typed
-    /// `method_result`; `None` only when that failed to load.
+    /// The class of `best_loglik`: `complete_data` for PGAS's joint value,
+    /// a marginal kind otherwise. Derived from the typed `method_result`;
+    /// `None` only when there is none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub loglik_type: Option<crate::fit::loglik::LoglikType>,
     pub initial_loglik: Option<f64>,
@@ -157,12 +155,11 @@ pub struct MethodReport {
     #[serde(rename = "_heuristic")]
     pub heuristic: Option<HeuristicReport>,
     /// Calendar dates for `instant`-kind estimands (param name → ISO
-    /// date), present when the model declares an `origin` (2026-05-22
-    /// calendar-time §6.7). Covers IF2 point estimates and Bayesian
-    /// posterior means alike. Additive field — empty (and omitted from
-    /// JSON) for origin-less models, so existing consumers are
-    /// unaffected; the md / latex renderers read it to annotate the
-    /// posterior table value cell.
+    /// date), present when the model declares an `origin`: of IF2's and
+    /// NLopt's point estimates and of PGAS's and PMMH's posterior means.
+    /// Empty, and omitted from JSON, for a model with no origin. The
+    /// Markdown and LaTeX formats read it to annotate the posterior table's
+    /// mean cell.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub param_dates: BTreeMap<String, String>,
     /// The checks the run made before sampling, as it showed them.
@@ -175,8 +172,8 @@ pub struct MethodReport {
     /// The verdict, from R̂ alone (`report::verdict`), so a consumer reads it
     /// rather than recomputing it.
     pub verdict: Verdict,
-    /// The run's opening block (`run.json` `inputs.header`); absent for a leaf
-    /// written before it was recorded.
+    /// The run's opening block (`run.json` `inputs.header`); absent when the
+    /// leaf records none.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub header: Option<crate::fit::report::RunHeader>,
     /// Where the leaf landed and the method's wall time.
@@ -227,9 +224,10 @@ pub struct GateReport {
     /// verdict incomplete, which is not a pass.
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub a_unavailable: Vec<String>,
-    /// `"resolved"` when read from `state.resolved_gate`; `"default_fallback"`
-    /// when fit_state.toml predates Phase 3 and we substituted
-    /// `GateConfig::default()`. Critical signal for downstream readers.
+    /// `"resolved"` when the thresholds are the record's `resolved_gate`;
+    /// `"default_fallback"` when the record has none and
+    /// `GateConfig::default()` was used. A reader of a `default_fallback`
+    /// verdict is reading thresholds the fit may not have been run with.
     pub threshold_source: String,
     pub resolved_gate: Option<GateConfig>,
     pub resolved_loglik_eval: Option<LoglikEvalConfig>,
@@ -243,18 +241,17 @@ pub struct ParameterReport {
     /// Declared `perturb_only_at_t0 = true` in `[estimate]` — an
     /// initial-state parameter, perturbed at t=0 only under IF2.
     pub perturb_only_at_t0: bool,
-    /// Calendar date of `estimate` for `instant`-kind params when the
-    /// model declares an `origin` (2026-05-22 calendar-time §6.7).
-    /// Additive field — `None`/omitted for non-instant params and
-    /// origin-less models, so existing JSON consumers are unaffected.
+    /// Calendar date of `estimate` for an `instant`-kind parameter when the
+    /// model declares an `origin`; `None`, and omitted from JSON, otherwise.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub estimate_date: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 pub struct ChainReport {
-    /// The chain's number — the `chain_N/` directory it names (gh#990), read
-    /// from `FitState::chain_eval_ids`, never from the row position (gh#981).
+    /// The chain's number, the `chain_N/` directory it names, read from the
+    /// record's `chain_eval_ids` and not from the row position, which stops
+    /// matching the chain once IF2 has dropped a chain.
     pub chain_id: ChainIndex,
     pub clean_loglik: f64,
     pub clean_se: f64,
@@ -285,9 +282,9 @@ impl ProvenanceReport {
 }
 
 impl MethodReport {
-    /// Helper for `--strict`: returns whether this method's provenance
-    /// cross-check (when applicable) reported any failure. Bayesian
-    /// methods always return false (no provenance check applies).
+    /// For `--strict`: whether this method's provenance cross-check reported
+    /// a disagreement. False for every method but IF2, which is the only
+    /// one with a provenance check.
     pub(crate) fn provenance_failed(&self) -> bool {
         self.provenance
             .as_ref()
@@ -371,8 +368,8 @@ fn point_method_report(
 }
 
 
-/// Bayesian method report: only `method_result` carries content.
-/// IF2-specific subfields default to None / empty.
+/// The report of a PGAS or PMMH run: `method_result` carries the content,
+/// and the IF2 blocks are `None` or empty.
 pub(crate) fn bayesian_method_report(
     name: &str,
     method: &str,
@@ -431,8 +428,8 @@ pub(crate) fn if2_method_report(
 ) -> MethodReport {
     let state = &if2.record;
     let method_result = Some(MethodResult::If2(if2.clone()));
-    // Gate analysis — the measurement `render::if2_gate_section` draws,
-    // as structured data.
+    // The gate measurement `render::if2_gate_section` draws, as structured
+    // data.
     let (gate_cfg, threshold_source) = match &state.resolved_gate {
         Some(g) => (g.clone(), "resolved".to_string()),
         None    => (GateConfig::default(), "default_fallback".to_string()),
@@ -468,11 +465,10 @@ pub(crate) fn if2_method_report(
         .filter_map(|p| p.estimate_date.clone().map(|d| (p.name.clone(), d)))
         .collect();
 
-    // Chains. Labelled by `chain_eval_ids`, as the text table is: IF2 drops
+    // Chains, labelled by `chain_eval_ids` as the text table is: IF2 drops
     // PF-degenerate chains before the loglik-eval, so a row's position is not
-    // a chain once any chain is missing. Without the ids (a fit_state written
-    // before they existed) the table is omitted rather than mislabelled
-    // (gh#981).
+    // a chain number once any chain is missing. When the ids do not match
+    // the rows in number, the table is omitted rather than mislabelled.
     let n = state.chain_eval_logliks.len();
     let best_idx = state.chain_eval_logliks.iter().enumerate()
         .max_by(|a, b| a.1.partial_cmp(b.1).unwrap_or(std::cmp::Ordering::Equal))
@@ -510,9 +506,8 @@ pub(crate) fn if2_method_report(
         method: "if2".into(),
         n_chains: state.n_chains,
         best_loglik: Some(if2.best_loglik),
-        // Derive from the typed result; fall back to the method's recorded
-        // kind so a legacy run with no loadable `method_result` still
-        // labels its IF2 marginal rather than reading `unknown`.
+        // `method_result` is always `Some` here, so the recorded kind is
+        // never read.
         loglik_type: method_result
             .as_ref()
             .map(crate::fit::loglik::LoglikType::from)

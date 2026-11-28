@@ -439,9 +439,8 @@ impl ResolvedSteps {
     /// are the method identity's, and the map and θ₀ follow from the problem
     /// and the written starts. θ₀ and the natural step are null for a
     /// half-bounded map with no start and no model value, and for a θ₀
-    /// outside the box. A simplex member's
-    /// SD is on its group's log-ratio coordinate, so it has no natural-scale
-    /// equivalent.
+    /// outside the box. A simplex member's SD is on its group's log-ratio
+    /// coordinate, so it has no natural-scale equivalent.
     pub fn record(&self, points: &IndexMap<String, (Transform, Option<Theta0>)>) -> serde_json::Value {
         use serde_json::json;
         let from = |f: StepFrom| match f {
@@ -584,10 +583,10 @@ mod tests {
         assert_eq!(resolve_steps(&pgas, &domains(), &[]).unwrap(), ResolvedSteps::None);
     }
 
-    /// D20: a simplex member's default IF2 step is one log-ratio constant,
-    /// 1/6, whatever its box: a member on the log-interval map of [0.05, 1]
-    /// and one on the interval map of [0, 0.5] both take it (their boxes gave
-    /// 0.0335 and 0.0833 before). A written member SD is used as written.
+    /// A simplex member's default IF2 step is one log-ratio constant,
+    /// `SIMPLEX_LOG_RATIO_STEP`, whatever its box: a member on the
+    /// log-interval map of [0.05, 1] and one on the interval map of [0, 0.5]
+    /// both take it. A written member SD is used as written.
     #[test]
     fn a_simplex_members_default_step_is_one_log_ratio_constant() {
         let domains: IndexMap<String, Transform> = [

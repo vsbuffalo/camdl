@@ -1,20 +1,18 @@
-//! Provenance hashing: input_hash (computation identity) and content_hash (tamper detection).
+//! The `[provenance]` block of a params file a fit writes, and the content
+//! hash that detects an edit to the file's parameter values.
 
 use sha2::{Sha256, Digest};
 
 use score::convergence::ChainIndex;
 use crate::version;
 
-// `compute_input_hash` moved to `crate::hashing::fit_input_hash`
-// as part of the 2026-04-19 output-tree unification. Call sites
-// updated in lockstep.
 
-/// MLE-params tamper-detection hash. Hashes the canonicalised (name,
-/// value) pairs from an `mle_params.toml` file so we can detect post-
-/// write edits to the parameter values. Naming note: this is **not**
-/// a general content-hash helper (unlike `crate::hashing::sha256_hex`); it's
-/// mle-specific because it canonicalises numeric formatting with `{:.12}` precision before hashing. Lives in
-/// `fit::provenance` (not `crate::hashing`) for that reason.
+/// The content hash of a params file's values: the first 8 hex characters of
+/// a SHA-256 over the `(name, value)` pairs in name order, each value
+/// formatted to 12 decimals, so an edit to a value after the file was
+/// written is detected. It is specific to params files because of that
+/// formatting, and is not a general content hash
+/// (`crate::hashing::sha256_hex`).
 pub fn mle_params_tamper_hash(params: &std::collections::BTreeMap<String, f64>) -> String {
     let mut pairs: Vec<(&String, &f64)> = params.iter().collect();
     pairs.sort_by_key(|(k, _)| k.as_str());
@@ -31,20 +29,19 @@ pub fn mle_params_tamper_hash(params: &std::collections::BTreeMap<String, f64>) 
 /// values on that simulator
 /// (`docs/dev/proposals/2026-04-19-backend-provenance-guardrail.md`).
 ///
-/// Only fields that are `Some` get serialized; legacy fit-produced
-/// files may omit any of the optional fields.
+/// `fit_hash` is written only when it is `Some`.
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 pub struct ParamsProvenance {
     pub camdl_version: String,
-    /// Tamper-detection hash over the numeric parameter values in the
-    /// file below (NOT over this `[provenance]` block). Editing a
-    /// parameter invalidates this; editing a provenance field does
-    /// not.
+    /// [`mle_params_tamper_hash`] of the parameter values in the file, not of
+    /// this block: editing a parameter value invalidates it, and editing a
+    /// provenance field does not.
     pub content_hash: String,
     /// Full fit-level hash of the originating fit, when present.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub fit_hash: Option<String>,
-    /// Dynamics fields — load-bearing for the backend-guardrail.
+    /// The simulator the fit ran on, with `dt`; `camdl simulate --params`
+    /// replays the values on it.
     pub backend: crate::args::types::ForwardBackend,
     pub dt: f64,
     /// The model the fit ran on, by content. Where its file was is not
@@ -56,7 +53,7 @@ pub struct ParamsProvenance {
     pub seed: u64,
     /// The method that produced this estimate, by the label of its `method`
     /// store level (`if2`, `nl-sbplx`, `pmmh`, …) — the same word the config,
-    /// the store path and the CLI use (gh#890).
+    /// the store path and the CLI use.
     pub method: String,
     /// What the values are: one point the method found, or a statistic of its
     /// posterior draws. Written as the variant's fields, at this level.
@@ -83,7 +80,7 @@ pub enum Estimate {
 #[derive(Debug, Clone, PartialEq, serde::Serialize, serde::Deserialize)]
 pub struct WinnerRecord {
     /// The chain whose estimate this is — the number of its `chain_N/`
-    /// directory and of `fit_state.toml`'s `best_chain` (gh#990).
+    /// directory and of `fit_state.toml`'s `best_chain`.
     pub chain: ChainIndex,
     pub log_likelihood: f64,
     /// Monte Carlo standard error of `log_likelihood`: that of the re-score
@@ -249,9 +246,9 @@ pub fn mle_params_text(
     Ok(text)
 }
 
-/// Read the `[provenance]` block from an mle_params.toml file. Returns
-/// None if the file has no such block (legacy format or a non-fit
-/// params file); Err on malformed TOML.
+/// Reads the `[provenance]` block of a params file. `None` when the file has
+/// no such block (a params file not written by a fit); an error on malformed
+/// TOML or a malformed block.
 #[expect(clippy::disallowed_methods, reason = "reads a params file a command names with `--params` (declared `#[input(identity)]` on `ModelOverrides`) or `--fixed-file` (declared on `InferenceModelOverrides`), for its `[provenance]` block")]
 pub fn read_mle_provenance(path: &str) -> Result<Option<ParamsProvenance>, String> {
     let contents = std::fs::read_to_string(path)
@@ -313,18 +310,17 @@ pub struct MleMetadata {
     pub method: String,
     /// The winning chain — written to `[provenance] chain` as it is, the same
     /// number as [`crate::fit::state::FitState::best_chain`] and the
-    /// `chain_N/` directory (gh#912, gh#990).
+    /// `chain_N/` directory.
     pub best_chain: ChainIndex,
-    /// Simulation backend the fit used. Load-bearing for the
-    /// backend-provenance guardrail in `camdl simulate --params`
-    /// — downstream can only auto-match if we record this.
+    /// Simulation backend the fit used. `camdl simulate --params` reads it
+    /// back to replay the values on the same backend.
     pub backend: crate::args::types::ForwardBackend,
     /// Timestep used by the fit. Paired with `backend`.
     pub dt: f64,
     pub loglik: f64,
-    /// See [`ParamsProvenance::loglik_sd`].
+    /// See [`WinnerRecord::loglik_sd`].
     pub loglik_sd: f64,
-    /// See [`ParamsProvenance::n_particles`].
+    /// See [`WinnerRecord::n_particles`].
     pub n_particles: usize,
     pub ess_at_mle: Option<(f64, f64)>,
 }

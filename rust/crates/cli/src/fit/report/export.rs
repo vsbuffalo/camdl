@@ -8,9 +8,9 @@ use crate::fit::method_result::{MethodResult, PosteriorDiagnostics};
 use score::convergence::MaxRhat;
 use crate::version;
 
-/// The max-R̂ cell for the export formats: the number, or a word saying why
-/// there isn't one. Never `0.000` — that is a real R̂ value and must not double
-/// as "could not be computed" (review blocker 1).
+/// The max-R̂ cell for the export formats: the number, or words saying why
+/// there is none. A missing R̂ is never written as `0.000`, which would read
+/// as a computed value.
 pub(crate) fn max_rhat_cell(diag: &PosteriorDiagnostics) -> String {
     match diag.max_rhat_status() {
         MaxRhat::Reported(v) => format!("{v:.3}"),
@@ -23,9 +23,9 @@ pub(crate) fn max_rhat_cell(diag: &PosteriorDiagnostics) -> String {
     }
 }
 
-/// Render a `FitSummaryDoc` as GitHub-flavoured Markdown. Tabular per
-/// method, code-fenced parameter tables. Suitable for embedding in book
-/// chapters via `run_cli("camdl fit summary {dir} --format md", ...)`.
+/// Renders a `FitSummaryDoc` as GitHub-flavoured Markdown: a table of the
+/// fit's runs when there is more than one or any did not complete, then one
+/// section of Markdown tables per completed method.
 pub fn render_markdown(doc: &FitSummaryDoc) -> String {
     let mut s = String::new();
     s.push_str(&format!("# Fit summary: `{}`\n\n", doc.fit_dir));
@@ -40,8 +40,9 @@ pub fn render_markdown(doc: &FitSummaryDoc) -> String {
             render_id_csv(&cs["excluded"]),
         ));
     }
-    // Every leaf, completed or not, when there is more than one, so no run
-    // is read for the reader and a failed one is not left out (gh#896).
+    // Every leaf, completed or not, when there is more than one, so the
+    // reader sees which run each section is from and a failed run is not
+    // left out.
     if doc.leaves.len() > 1 || doc.leaves.iter().any(|l| l.error.is_some() || l.verdict.is_none()) {
         s.push_str("| method | status | verdict | leaf |\n|---|---|---|---|\n");
         for l in &doc.leaves {
@@ -85,7 +86,7 @@ pub(crate) fn render_md_method(method: &MethodReport) -> String {
     }
     s.push('\n');
 
-    // IF2 gate verdict (only when populated).
+    // IF2 gate verdict.
     if let Some(gate) = &method.gate {
         s.push_str("### Compound convergence gate\n\n");
         s.push_str("| leg | value | threshold | pass? |\n|---|---|---|---|\n");
@@ -168,10 +169,8 @@ pub(crate) fn render_md_method(method: &MethodReport) -> String {
     // IF2 per-chain loglik-eval.
     if !method.chains.is_empty() {
         s.push_str(&format!("### Per-chain loglik-eval ({} chains)\n\n", method.chains.len()));
-        // Column / marker naming matches the text emitter and CLAUDE.md:
-        // "loglik" / "selected", not "clean_ll" / "winner". The
-        // ChainSummary.is_winner field name on the data side stays
-        // (it's the data model); only the display label changed.
+        // The selected chain (`is_winner`) is labelled "selected", as in
+        // the text format.
         s.push_str("| chain | loglik | ± se | selected |\n|---|---|---|---|\n");
         for c in &method.chains {
             let mark = if c.is_winner { "★" } else { "" };
@@ -200,10 +199,11 @@ pub(crate) fn render_md_method(method: &MethodReport) -> String {
     s
 }
 
-/// Render a `FitSummaryDoc` as LaTeX `tabular` blocks per method.
-/// One section per method with three tables: gate verdict, parameters,
-/// per-chain loglik-eval. No preamble — the caller should embed inside
-/// an existing document.
+/// Renders a `FitSummaryDoc` as LaTeX `tabular` blocks, one subsection per
+/// method with whichever of its tables apply: gate verdict, parameter
+/// estimates, per-chain loglik-eval, posterior summary. There is no
+/// preamble, and the tables use `booktabs` rules, so the caller embeds the
+/// output in a document that loads `booktabs`.
 pub fn render_latex(doc: &FitSummaryDoc) -> String {
     let mut s = String::new();
     s.push_str(&format!("% camdl fit summary: {}\n", escape_latex(&doc.fit_dir)));
@@ -308,8 +308,7 @@ pub(crate) fn render_latex_method(method: &MethodReport) -> String {
     }
 
     if !method.chains.is_empty() {
-        // Column / marker naming matches the text + md emitters: "loglik"
-        // / "Selected", not "clean_ll" / "Winner".
+        // The selected chain is labelled as in the text and Markdown formats.
         s.push_str("\\begin{tabular}{rrrc}\n\\toprule\n");
         s.push_str("Chain & loglik & $\\pm$ se & Selected \\\\\n\\midrule\n");
         for c in &method.chains {
@@ -372,10 +371,8 @@ pub(crate) fn render_latex_method(method: &MethodReport) -> String {
     s
 }
 
-/// Escape LaTeX-active characters in identifiers / paths. Minimal —
-/// we don't escape `_` inside `\texttt{}` because LaTeX renders
-/// `\texttt{foo_bar}` literally (the `_` in `\texttt` is allowed in
-/// most modern LaTeX engines), but we replace `&`, `%`, `#`, `$`.
+/// Escapes the LaTeX-active characters `&`, `%`, `#`, `$`, `_`, `{` and `}`
+/// in an identifier or path. Backslash, `~` and `^` pass through unchanged.
 pub(crate) fn escape_latex(s: &str) -> String {
     s.chars().map(|c| match c {
         '&' => "\\&".into(),

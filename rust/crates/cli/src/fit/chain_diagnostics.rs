@@ -17,43 +17,40 @@
 //! comparison; none recomputes it. Nothing here flows into a `run_id` / CAS
 //! key.
 //!
-//! One shared seam, and one obligation on everyone who feeds it. Both
-//! producers — [`clean_eval_agreement`] for IF2 and [`chain_loglik_agreement`]
-//! for a sampler — score chains through [`assess_chain_logliks`], so "what
-//! counts as a chain that differs" is defined in exactly one place. That
-//! function scores whatever estimates it is handed: **the caller owns the
-//! claim that they are comparable across chains, and that each standard error
-//! is the uncertainty of its estimate.** IF2 hands it clean-eval marginals
-//! `log p(y | θ)` with the standard error of their replicate mean; a sampler's
-//! trace reader hands it the mean of whatever column
-//! [`LoglikType::chain_agreement_column`] nominates, with that mean's Monte
-//! Carlo standard error. Anything else — most of all a per-chain quantity
-//! evaluated at that chain's own latent path — is not an input.
+//! Both producers, [`clean_eval_agreement`] for IF2 and
+//! [`chain_loglik_agreement`] for a sampler, score chains through
+//! [`assess_chain_logliks`], so "what counts as a chain that differs" is
+//! defined in one function. That function scores whatever estimates it is
+//! handed: *the caller owns the claim that they are comparable across chains,
+//! and that each standard error is the uncertainty of its estimate.* IF2 hands
+//! it clean-eval marginals `log p(y | θ)` with the standard error of their
+//! replicate mean; a sampler's trace reader hands it the mean of whatever
+//! column [`LoglikType::chain_agreement_column`] nominates, with that mean's
+//! Monte Carlo standard error. Anything else, above all a per-chain quantity
+//! evaluated at that chain's own latent path, is not an input.
 //!
-//! ## Which column, and why not by position (gh#667)
+//! ## Which column, and why not by position
 //!
 //! Every Bayesian sampler streams its trace through
 //! [`super::trace_writer::TraceWriter`], whose fixed layout is
-//! `<index> <loglik> log_posterior …`. That made trace column index 1 look
-//! like a safe structural invariant to key on, and this module keyed on it.
-//! It is not safe: the *name* in that slot is `log_likelihood` for pmmh / mh /
-//! nuts — a marginal `log p(y | θ)`, comparable — but `log_complete_data_ll`
-//! for PGAS, the joint `log p(y, X | θ)` over the data **and the sampled
-//! latent path**, which is not. Two different quantities in one slot, and the
-//! substitution was invisible precisely because nothing named the column.
+//! `<index> <loglik> log_posterior …`. Column index 1 is therefore not a
+//! single quantity: its *name* is `log_likelihood` for pmmh / mh / nuts, a
+//! marginal `log p(y | θ)` that is comparable across chains, but
+//! `log_complete_data_ll` for PGAS, the joint `log p(y, X | θ)` over the data
+//! *and the sampled latent path*, which is not.
 //!
 //! Scoring chains on the PGAS value ranks them mostly by the latent-path term
 //! `log p(X | θ)`, a density at one sampled path: a θ whose path distribution
 //! is more concentrated scores higher on every typical path without fitting
-//! the data any better. On the 60,000-sweep fit behind gh#667 the between-
-//! chain spread was 522 nats in the path term and 9 nats in the observation
-//! term — the flag would have named chains that were sampling correctly.
+//! the data any better. The between-chain spread of the path term can exceed
+//! that of the observation term by orders of magnitude, so the flag would name
+//! chains that are sampling correctly.
 //!
-//! So the reader keys on the column NAME, chosen per sampler by
+//! So the reader keys on the column name, chosen per sampler by
 //! [`LoglikType::chain_agreement_column`]: `obs_ll` (`log p(y | X, θ)`) for
 //! PGAS, `log_likelihood` for the marginal samplers. PGAS's own target and its
-//! transition term are still read and displayed — see
-//! [`CompleteDataMeans`] — they are just never compared.
+//! transition term are still read and displayed ([`CompleteDataMeans`]), and
+//! never compared.
 //!
 //! ## The statistic: leave-one-out difference over its Monte Carlo error
 //!
@@ -65,18 +62,18 @@
 //!
 //! where `m_i` is chain `i`'s mean log-likelihood over its retained draws,
 //! `m_{−i}` is the mean over the retained draws of the other chains in the
-//! comparison — every assessed chain not already flagged, see below — each
+//! comparison (every assessed chain not already flagged, see below), each
 //! chain's mean weighted by its number of draws, `se_i` is the Monte
 //! Carlo standard error of `m_i`, and `se_{−i}² = Σ_{j≠i} w_j² se_j²` with
-//! `w_j = n_j / Σ_{l≠i} n_l` is the standard error of the pooled mean — the
-//! chains are independent, so the variances of a weighted mean add with the
-//! weights squared. A chain is flagged when `Z_i` exceeds
+//! `w_j = n_j / Σ_{l≠i} n_l` is the squared standard error of the pooled mean:
+//! the chains are independent, so the variances of a weighted mean add with
+//! the weights squared. A chain is flagged when `Z_i` exceeds
 //! [`chain_loglik_cutoff`]`(k)`, a Bonferroni two-sided normal cutoff at
 //! family-wise `α` = [`CHAIN_LOGLIK_FAMILY_ALPHA`].
 //!
 //! `se_i = sd_i / sqrt(ESS_i)`, where `sd_i` is the sample standard deviation
 //! of chain `i`'s retained log-likelihood trace and `ESS_i` is its effective
-//! sample size from [`sim::inference::pmmh::mcmc_ess`] — Geyer's (1992)
+//! sample size from [`sim::inference::pmmh::mcmc_ess`]: Geyer's (1992)
 //! initial-positive-sequence estimator over the trace's autocorrelation, the
 //! per-chain ESS `compute_rhat_ess` reports. The trace's own autocorrelation
 //! is what makes this an MCMC standard error rather than an iid one: a sticky
@@ -84,16 +81,16 @@
 //!
 //! ### Why this statistic, and not a robust z-score of the chain means
 //!
-//! The earlier statistic was the Iglewicz–Hoaglin (1993) modified z-score of
-//! the chain means, scaled by their median absolute deviation. With four
-//! chains that scale is the median of four numbers' deviations, unstable and
-//! unrelated to how precisely each mean is known: when the chains agree
-//! closely the scale is a few hundredths of a nat and any chain 0.1 nat away
-//! scores beyond the cutoff. It flagged a chain on a converged PMMH fit
-//! (R̂ 1.002, bulk ESS ≈ 470) for a 0.13-nat difference (gh#1008). The
-//! leave-one-out `Z_i` compares a discrepancy with its own uncertainty, so it
-//! needs no scale estimated from the chains' spread. No median/MAD guard is
-//! kept beside it: its only job was to supply that scale.
+//! The Iglewicz–Hoaglin (1993) modified z-score of the chain means, scaled by
+//! their median absolute deviation, is the obvious alternative and the wrong
+//! one here. With four chains that scale is the median of four numbers'
+//! deviations, unstable and unrelated to how precisely each mean is known:
+//! when the chains agree closely the scale is a few hundredths of a nat and
+//! any chain 0.1 nat away scores beyond the cutoff, so a converged fit's
+//! ordinary Monte Carlo differences get flagged. The leave-one-out `Z_i`
+//! compares a discrepancy with its own uncertainty, so it needs no scale
+//! estimated from the chains' spread, and no median/MAD guard is kept beside
+//! it.
 //!
 //! ### What it can and cannot say
 //!
@@ -142,7 +139,7 @@ use super::loglik::{LoglikType, TRACE_COL_COMPLETE_DATA_LL, TRACE_COL_TRANSITION
 
 /// The `TraceWriter` layout's third column, present in every sampler's trace.
 /// Its presence is the structural check that a file is a trace at all, and it
-/// is itself read by the degeneracy screen (gh#608).
+/// is itself read by the `-inf` screen ([`read_chain_neginf`]).
 const TRACE_COL_LOG_POSTERIOR: &str = "log_posterior";
 
 /// The `*_summary.json` key a sampler records its [`ChainLoglikAgreement`]
@@ -180,7 +177,7 @@ pub fn chain_loglik_cutoff(k: usize) -> f64 {
 #[serde(tag = "reason", rename_all = "snake_case")]
 pub enum NotAssessed {
     /// The chain has no readable trace, or its mean log-likelihood is not
-    /// finite (a trace with `-inf` rows, gh#608).
+    /// finite (a trace with `-inf` rows).
     NonFiniteMean,
     /// The chain's trace carries fewer than [`CHAIN_LOGLIK_MIN_ESS`]
     /// effective draws, too few to estimate the standard error of its mean.
@@ -218,7 +215,7 @@ impl NotAssessed {
 /// input [`assess_chain_logliks`] compares.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChainLoglikEstimate {
-    /// The chain's number, as its `chain_N/` directory carries it (gh#990).
+    /// The chain's number, as its `chain_N/` directory carries it.
     pub chain: ChainIndex,
     /// The mean log-likelihood. `NaN` when the chain has no readable trace.
     pub mean: f64,
@@ -263,9 +260,9 @@ pub enum ChainLoglikOutcome {
 /// One chain's mean log-likelihood and its comparison with the other chains.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChainLoglikScore {
-    /// The chain's number — the one its `chain_N/` directory and every other
-    /// artifact carry (gh#990), read from the directory, never from a row's
-    /// position (gh#913).
+    /// The chain's number: the one its `chain_N/` directory and every other
+    /// artifact carry, read from the directory and not from a row's position,
+    /// so a method with a missing chain directory labels each chain as itself.
     pub chain: ChainIndex,
     /// The chain's mean log-likelihood. `NaN` when the chain had no readable
     /// trace rows (rendered `—`, never counted as agreeing).
@@ -284,7 +281,7 @@ impl ChainLoglikScore {
     }
 
     /// Whether this chain's difference from the others exceeds the cutoff.
-    /// `false` for a chain not assessed — which is not a pass; see
+    /// `false` for a chain not assessed, which is not a pass; see
     /// [`ChainLoglikOutcome::NotAssessed`].
     pub fn is_flagged(&self) -> bool {
         self.test().is_some_and(|t| t.flagged)
@@ -296,8 +293,9 @@ impl ChainLoglikScore {
 /// [`sim::inference::pmmh::mcmc_ess`] (Geyer's initial-positive-sequence
 /// estimator, the per-chain ESS `compute_rhat_ess` reports) and `sd` the
 /// sample standard deviation. A trace with a non-finite value has no finite
-/// mean; one with fewer than [`CHAIN_LOGLIK_MIN_ESS`] effective draws has no
-/// trustworthy standard error.
+/// mean; one with fewer than [`CHAIN_LOGLIK_MIN_ESS`] effective draws (or a
+/// non-finite ESS, or a single draw) is refused as having too few effective
+/// draws.
 pub fn mcse_of_mean(series: &[f64]) -> Result<f64, NotAssessed> {
     if series.is_empty() || series.iter().any(|v| !v.is_finite()) {
         return Err(NotAssessed::NonFiniteMean);
@@ -436,9 +434,9 @@ pub fn describe_flagged(agreement: &ChainLoglikAgreement) -> Vec<String> {
 ///
 /// [`chains`](Self::chains) is the comparison, one row per chain in ascending
 /// chain order, each with its mean of [`column`](Self::column) and its
-/// outcome. [`complete_data`](Self::complete_data) is display only: the split
-/// into fields is what stops the sampler's own objective from being mistaken
-/// for a cross-chain comparison again (gh#667).
+/// outcome. [`complete_data`](Self::complete_data) is display only: keeping it
+/// in its own field keeps the sampler's own objective out of the cross-chain
+/// comparison.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ChainLoglikAgreement {
     /// What each chain's estimate is: the trace column whose retained mean was
@@ -501,12 +499,12 @@ impl ChainLoglikAgreement {
     }
 }
 
-/// PGAS's complete-data target and its latent-path term, per chain — the two
-/// quantities gh#667 removed from the ranking but deliberately kept visible.
+/// PGAS's complete-data target and its latent-path term, per chain: shown
+/// beside the comparison and never ranked on (module docs, "Which column").
 /// `log_complete_data_ll` is the sampler's own Gibbs target, so a chain that
-/// has fallen off the joint support shows up here; `transition_ll` is what
-/// makes the diagnosis obvious, because a wide spread there next to a tight
-/// spread in `obs_ll` is the entropy effect rather than a fit difference.
+/// has fallen off the joint support shows up here; `transition_ll` is shown
+/// because a wide spread there next to a tight spread in `obs_ll` is the
+/// path-concentration effect rather than a fit difference.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct CompleteDataMeans {
     /// Per-chain mean `log p(y, X | θ)` (`log_complete_data_ll`).
@@ -527,7 +525,7 @@ pub struct ChainSeries {
     pub transition: Option<Vec<f64>>,
 }
 
-/// Every chain's retained log-likelihood series, as the traces store them —
+/// Every chain's retained log-likelihood series, as the traces store them:
 /// the data the per-chain means and the outlier scores are computed from.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChainLoglikSeries {
@@ -543,20 +541,20 @@ pub struct ChainLoglikSeries {
 /// post-burn-in tail, ordered by ascending chain number.
 ///
 /// `kind` is the method's log-likelihood class, which decides *by name* which
-/// column the chains may be compared on — see
+/// column the chains may be compared on; see
 /// [`LoglikType::chain_agreement_column`] and this module's header for why a
-/// column *position* is the wrong key (gh#667).
+/// column *position* is the wrong key.
 ///
-/// Returns `None` when no `chain_*/trace.tsv` files exist (the sampler wrote no
-/// per-chain trace — e.g. an optimizer-only method) so the caller can say so
-/// rather than silently show an empty table.
+/// Returns `None` when `method_dir` has no `chain_*` subdirectory (the sampler
+/// wrote no per-chain trace, as with an optimizer-only method) so the caller
+/// can say so rather than show an empty table.
 ///
 /// ## Post-burn-in selection
 ///
 /// The post-burn-in kept draws are a suffix of the trace, and `draw_counts`
-/// says how many there are per chain — the run passes the counts it kept,
-/// which are each chain's rows in `draws.tsv` — so we take the **last `K_c`
-/// rows** of chain `c`'s trace (`K_c` = `draw_counts[c]`):
+/// says how many there are per chain (the run passes the counts it kept,
+/// which are each chain's rows in `draws.tsv`), so the reader takes the last
+/// `K_c` rows of chain `c`'s trace (`K_c` = `draw_counts[c]`):
 ///
 /// - **nuts** — the trace is written post-warmup only, `draws.tsv` has the same
 ///   `n_samples` rows: last `K_c` == all rows (exact).
@@ -566,11 +564,11 @@ pub struct ChainLoglikSeries {
 /// - **pgas** — the trace carries every sweep (warm-up + all sampling,
 ///   unthinned); `draws.tsv` counts the thinned post-burn-in draws, so the last
 ///   `K_c` sweeps are a post-burn-in tail window (`K_c ≤ n_sweeps − burn_in`,
-///   so warm-up is never included — a subset of the post-burn-in region when
+///   so warm-up is never included; a subset of the post-burn-in region when
 ///   thinning is on).
 ///
-/// A chain with no count (none of the run's chains) is read whole: without it
-/// warm-up cannot be stripped, so the mean is noisier but still honest.
+/// A chain with no count, or a count larger than its trace, is read whole:
+/// warm-up cannot then be stripped, so the mean includes it.
 pub fn read_chain_loglik_series(
     method_dir: &Path,
     kind: LoglikType,
@@ -583,9 +581,9 @@ pub fn read_chain_loglik_series(
 
     let scored_column = kind.chain_agreement_column();
     // The complete-data split is PGAS's alone: the marginal samplers have no
-    // latent path to separate out, and their scored column IS their target.
-    // Exhaustive, not `!is_marginal()` — a future non-marginal class (an
-    // observation-conditional, say) would not thereby acquire PGAS's columns.
+    // latent path to separate out, and their scored column is their target.
+    // Exhaustive, not `!is_marginal()`, so a new non-marginal class has to
+    // decide here whether it carries PGAS's columns.
     let wants_split = match kind {
         LoglikType::CompleteData => true,
         LoglikType::If2 | LoglikType::Marginal | LoglikType::OdeMarginal => false,
@@ -597,9 +595,9 @@ pub fn read_chain_loglik_series(
     };
 
     // "Absent" means a readable trace exists and none of them names the scored
-    // column — distinct from "no readable trace at all", which surfaces as NaN
-    // means. Starts `false` so an unreadable method never claims the column is
-    // missing.
+    // column, distinct from "no readable trace at all", which surfaces as NaN
+    // means. Starts `false` so an unreadable method does not claim the column
+    // is missing.
     let mut any_header_read = false;
     let mut any_scored_column = false;
     let mut chains = Vec::with_capacity(chain_dirs.len());
@@ -632,7 +630,7 @@ pub fn read_chain_loglik_series(
 }
 
 /// Each chain's mean of the scored column with its Monte Carlo standard error
-/// ([`mcse_of_mean`]), weighted by its retained draws — the input
+/// ([`mcse_of_mean`]), weighted by its retained draws: the input
 /// [`assess_chain_logliks`] takes. A chain whose trace lacks the column has a
 /// `NaN` mean and is not assessed.
 pub fn chain_loglik_estimates(series: &ChainLoglikSeries) -> Vec<ChainLoglikEstimate> {
@@ -688,10 +686,10 @@ pub fn recorded_chain_loglik_agreement(
 
 /// The comparison IF2 records for its chains' clean evaluations: each start's
 /// clean-eval log-likelihood (`clean_loglik`) against the others', over the
-/// standard error of its replicate mean, one weight each — IF2 is an
+/// standard error of its replicate mean, one weight each. IF2 is an
 /// optimiser, so a start that differs beyond that noise reached a different
 /// optimum. `None` when the three are not parallel or name no chain: a
-/// position is not a chain (gh#978), so no comparison is attributed.
+/// position is not a chain, so no comparison is attributed.
 pub fn clean_eval_agreement(
     ids: &[ChainIndex],
     logliks: &[f64],
@@ -724,9 +722,8 @@ pub fn insert_agreement(
     Ok(())
 }
 
-/// The retained tail of one chain's column: the last `k` rows when
-/// `draws.tsv` gave a count that fits, else the whole trace (no manifest means
-/// we cannot strip warm-up, so the mean is noisier but still honest).
+/// The retained tail of one chain's column: the last `k` rows when a positive
+/// count that fits was given, else the whole trace, warm-up included.
 fn retained(all: &[f64], k: Option<usize>) -> &[f64] {
     match k {
         Some(k) if k > 0 && k <= all.len() => &all[all.len() - k..],
@@ -734,7 +731,7 @@ fn retained(all: &[f64], k: Option<usize>) -> &[f64] {
     }
 }
 
-/// The mean, or `NaN` for an empty selection — never silently 0.
+/// The mean, or `NaN` for an empty selection, never 0.
 fn mean_or_nan(selected: &[f64]) -> f64 {
     if selected.is_empty() {
         f64::NAN
@@ -744,10 +741,9 @@ fn mean_or_nan(selected: &[f64]) -> f64 {
 }
 
 /// Collect `(chain, dir)` for every `chain_<N>` subdirectory of `method_dir`,
-/// in ascending chain order. The number is the chain's label everywhere
-/// (gh#990), and it is carried with the directory rather than re-derived from
-/// the position in this list, so a leaf with a gap labels each directory as
-/// itself (gh#913).
+/// in ascending chain order. The number is the chain's label everywhere, and
+/// it is carried with the directory rather than re-derived from the position
+/// in this list, so a leaf with a gap labels each directory as itself.
 fn discover_chain_dirs(method_dir: &Path) -> Vec<(ChainIndex, std::path::PathBuf)> {
     let mut dirs = Vec::new();
     let Ok(entries) = std::fs::read_dir(method_dir) else {
@@ -769,16 +765,16 @@ fn discover_chain_dirs(method_dir: &Path) -> Vec<(ChainIndex, std::path::PathBuf
     dirs
 }
 
-/// Read the NAMED columns of one per-chain trace, row-aligned, as f64 rows.
+/// Read the named columns of one per-chain trace, row-aligned, as f64 rows.
 ///
 /// `None` when the file is missing/unreadable or does not look like a
 /// [`super::trace_writer::TraceWriter`] trace (its header must carry
 /// `log_posterior`); that guard is what separates "not a trace" from "a trace
 /// without this column". Otherwise one slot per requested name, in order, with
-/// `None` for a name the header does not have — so a caller can tell a missing
+/// `None` for a name the header does not have, so a caller can tell a missing
 /// column from an empty one.
 ///
-/// A row is skipped for EVERY column when any *present* requested field is
+/// A row is skipped for every column when any *present* requested field is
 /// short or unparseable, which keeps the returned vectors aligned with one
 /// another (a caller reading `obs_ll` beside `transition_ll` compares the same
 /// sweeps).
@@ -823,14 +819,14 @@ fn read_trace_cols(trace_path: &Path, names: &[&str]) -> Option<Vec<Option<Vec<f
     Some(out)
 }
 
-/// One chain's stuck-state screen (gh#608, ebola F8): over the RETAINED
-/// draws (the same last-K_c rule as [`read_chain_loglik_series`]), how many
-/// rows record a non-finite log-posterior as the chain's CURRENT state. A
-/// Metropolis-within-Gibbs chain whose current state has zero posterior
-/// density is incoherent (gh#607) — ANY such retained row marks the chain
-/// degenerate, and its draws contaminate `draws.tsv` and every pooled
-/// number. Exclusion stays explicit (gh#419): this screen only makes the
-/// contamination impossible to miss.
+/// One chain's stuck-state screen: over the retained draws (the same
+/// last-K_c rule as [`read_chain_loglik_series`], with the counts read from
+/// `draws.tsv`), how many rows record a non-finite log-posterior as the
+/// chain's current state. A Metropolis-within-Gibbs chain whose current state
+/// has zero posterior density has not reached a state the posterior supports,
+/// so any such retained row marks the chain degenerate, and its draws enter
+/// `draws.tsv` and every pooled number. This screen reports the count;
+/// excluding the chain is left to an explicit request.
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct ChainNegInf {
     /// The chain's number, as its directory and the per-chain table carry it.
@@ -841,18 +837,17 @@ pub struct ChainNegInf {
     pub n_retained: usize,
 }
 
-/// Whether a chain took no step after burn-in (gh#635, gh#1032): it retained
-/// more than one draw and every estimated parameter's value is the same in all
-/// of them, so its draws are one parameter vector. `columns` holds one slice
-/// per estimated parameter, the chain's retained draws of it in order.
+/// Whether a chain took no step after burn-in: it retained more than one draw
+/// and every estimated parameter's value is the same in all of them, so its
+/// draws are one parameter vector. `columns` holds one slice per estimated
+/// parameter, the chain's retained draws of it in order.
 ///
 /// A chain that never accepted a θ-move after warm-up keeps exactly one
 /// vector, a point mass at where it stood, and its draws still enter every
-/// pooled number: three such chains were 37.5% of a pooled cloud downstream on
-/// the ebola fit of gh#635, at R̂ 5.14, reading as a mode. The `-inf` screen
-/// cannot see it when that point has finite density, and the per-chain
-/// log-likelihood comparison does not assess it (one effective draw), so this
-/// is its own test.
+/// pooled number, where several such chains can read as a mode of the pooled
+/// cloud. The `-inf` screen does not see it when that point has finite
+/// density, and the per-chain log-likelihood comparison does not assess it
+/// (one effective draw), so this is its own test.
 ///
 /// Equality is exact (`==` on the values the sampler kept, which `draws.tsv`
 /// writes at full precision): a chain that moved by any amount moved. With no
@@ -952,7 +947,7 @@ mod tests {
     }
 
     /// What the run records for the traces under `dir`, each chain cut to its
-    /// rows in `draws.tsv` — the counts the run passes are those rows — as
+    /// rows in `draws.tsv` (the counts the run passes are those rows), as
     /// means and scores.
     fn read_chain_loglik_scores(
         dir: &std::path::Path,
@@ -1074,7 +1069,7 @@ mod tests {
         assert!(t1.z < 2.0 && (t1.cutoff - 3.662).abs() < 1e-3, "{t1:?}");
     }
 
-    /// The same fit with chain 1's trace moved 15 nats down — a chain sampling
+    /// The same fit with chain 1's trace moved 15 nats down: a chain sampling
     /// another region of the likelihood surface. It is flagged, and only it:
     /// set aside, the other three agree.
     #[test]
@@ -1126,7 +1121,7 @@ mod tests {
     }
 
     /// A chain whose trace has fewer than ten effective draws is not
-    /// assessed — neither flagged nor passed — and is left out of the others'
+    /// assessed (neither flagged nor passed) and is left out of the others'
     /// pooled mean, so the three chains that can be compared still are.
     #[test]
     fn a_chain_with_too_few_effective_draws_is_not_assessed() {
@@ -1188,7 +1183,7 @@ mod tests {
     #[test]
     fn flags_nothing_when_well_mixed() {
         // Negative control: the chains agree within their standard errors, and
-        // every Z is finite and small — not a vacuous "nothing assessed" pass.
+        // every Z is finite and small, not a vacuous "nothing assessed" pass.
         let scores = assess_chain_logliks(&estimates(&[-100.0, -100.3, -99.8, -100.1, -99.9, -100.2], 0.5));
         assert!(flagged(&scores).is_empty());
         assert!(scores.iter().all(|s| s.test().is_some_and(|t| t.z.is_finite() && t.z < 1.5)), "{:?}", zs(&scores));
@@ -1230,15 +1225,15 @@ mod tests {
     /// The reader: a six-chain method dir (`chain_N/trace.tsv`, one chain far
     /// off) plus a `draws.tsv` manifest, with a warm-up prefix in each trace
     /// that must be stripped. Three retained rows per chain are too few
-    /// effective draws to compare on, so every chain reads "not assessed" —
-    /// said, not passed.
+    /// effective draws to compare on, so every chain reads "not assessed",
+    /// which is reported, not passed.
     #[test]
     fn reader_strips_warmup_and_does_not_assess_three_draws() {
         let dir = crate::test_support::unique_temp_dir("chain_diag_reader");
         std::fs::create_dir_all(&dir).unwrap();
 
         let warmup = "1\t-900.0\t-905.0\n2\t-880.0\t-885.0\n";
-        // Directories count from 0 (every sampler's convention, gh#990).
+        // Directories count from 0, every sampler's convention.
         let write_trace = |c: usize, kept: &str| {
             let cd = dir.join(format!("chain_{c}"));
             std::fs::create_dir_all(&cd).unwrap();
@@ -1261,7 +1256,7 @@ mod tests {
         std::fs::write(dir.join("draws.tsv"), draws).unwrap();
 
         // A marginal sampler: trace column 1 is `log_likelihood` = log p(y | θ),
-        // already comparable across chains, so gh#667 leaves this path alone.
+        // already comparable across chains, and it is the scored column.
         let (means, scores) = read_chain_loglik_scores(&dir, LoglikType::Marginal)
             .expect("chain traces present");
         assert_eq!(means.scored_column, "log_likelihood");
@@ -1291,7 +1286,7 @@ mod tests {
     }
 
     /// A six-chain PGAS method whose complete-data ranking and observation-only
-    /// ranking DISAGREE, so the fixture discriminates between them.
+    /// ranking disagree, so the fixture discriminates between them.
     ///
     /// - chain 2 has a hugely concentrated latent path (`transition_ll` −800 vs
     ///   ≈ −3000 elsewhere) and a perfectly ordinary data fit.
@@ -1309,7 +1304,7 @@ mod tests {
             (-800.0, -951.7),    // concentrated path, ordinary data fit
             (-3100.9, -952.9),
             (-3172.6, -952.3),
-            (-3000.0, -1400.0),  // ordinary path, BAD data fit
+            (-3000.0, -1400.0),  // ordinary path, bad data fit
         ];
         for (i, (trans, obs)) in chains.iter().enumerate() {
             let cd = dir.join(format!("chain_{i}"));
@@ -1374,8 +1369,8 @@ mod tests {
         let scores = on(&means.scored);
         assert_eq!(flagged(&scores), vec![5], "the badly-fitting chain: {:?}", zs(&scores));
 
-        // The fixture discriminates: on the complete-data column the old
-        // reader ranked on, the chain that stands out is the other one. It is
+        // The fixture discriminates: on the complete-data column, the chain
+        // that stands out is the other one. It is
         // still read (kept visible in the table), just never compared.
         let split = means.complete_data.as_ref().expect("PGAS carries the split");
         assert!((split.complete[2] - (-1751.7)).abs() < 1e-6,
@@ -1503,7 +1498,7 @@ mod tests {
     }
 
     /// A file that is not a `TraceWriter` trace at all (no `log_posterior`)
-    /// yields NaN means, and is NOT mistaken for "a trace missing a column".
+    /// yields NaN means, and is not mistaken for "a trace missing a column".
     #[test]
     fn a_non_trace_file_is_not_a_missing_column() {
         let dir = crate::test_support::unique_temp_dir("chain_diag_not_trace");

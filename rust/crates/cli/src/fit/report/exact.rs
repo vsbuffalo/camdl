@@ -3,9 +3,10 @@
 //!
 //! `serde_json` writes NaN, `+∞` and `−∞` all as `null`, so two reports that
 //! differ only in which of the three a field holds serialize equal. The
-//! run-equals-loader check (proposal `docs/dev/proposals/2026-11-08-cli-reporting.md`,
-//! "The report") compares the report `fit run` built in memory with the one
-//! `fit summary` builds from the leaf, and must not read a NaN as an infinity.
+//! run-equals-loader test (`run_equals_loader` in
+//! `cli/tests/reporting_facts.rs`) compares the report `fit run` built in
+//! memory with the one `fit summary` builds from the leaf, and must not read
+//! a NaN as an infinity.
 //! [`exact_json`] serializes as `serde_json::to_value` does, except that a
 //! non-finite float becomes the string `"NaN"`, `"inf"` or `"-inf"`, the
 //! spelling `score::num::json_f64` already writes.

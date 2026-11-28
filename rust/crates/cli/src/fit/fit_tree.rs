@@ -10,19 +10,12 @@ use std::path::{Path, PathBuf};
 
 use crate::fit::fit_view::{FitMethodView, FitView};
 
-/// One discovered fit-method run inside a fit_dir.
-///
-/// `axes` (on the method view) carries the (data_kind, fit_seed, sweep_slug)
-/// triple extracted from the path relative to the enclosing fit_dir. When the
-/// path doesn't fit the canonical v2 layout, `axes` is `None` — the method is
-/// still surfaced (its leaf is real) but consumers that need axis grouping skip
-/// it.
+/// One stored fit run's method, with the directory that holds its files.
 #[derive(Debug, Clone)]
 pub struct MethodNode {
-    /// Absolute (or whatever the caller passed) path to the method directory
-    /// containing the leaf `run.json`.
+    /// The directory holding the run's files, as the caller passed it.
     pub method_dir: PathBuf,
-    /// The method's projected new-format view.
+    /// The run's view.
     pub view: FitMethodView,
 }
 

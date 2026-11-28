@@ -1,29 +1,26 @@
-//! gh#685: the `filter_ess` block of `pgas_summary.json` and the
-//! `filter_ess.tsv` table beside it — the conditional filter's effective
-//! sample size at every observation, pooled over the retained sweeps of every
-//! chain.
+//! The `filter_ess` block of `pgas_summary.json` and the `filter_ess.tsv`
+//! table beside it: the conditional filter's effective sample size at every
+//! observation, pooled over the retained sweeps of every chain.
 //!
 //! ## Why `min_alive` cannot answer this
 //!
-//! `collapsed_windows` and `min_alive` (gh#783) count particles whose weight
-//! is *finite*. A finite weight can be negligible. On a 19,200-particle Ebola
-//! fit every sweep reported `min_alive` between 4,357 and 19,166 — nothing
-//! collapsed, on that reading — while at one observation the filter's ESS
-//! was 2 to 3, sweep after sweep. That observation was a re-issued count
-//! floored to zero; the model could reach it with a handful of particles,
-//! every other particle scored a density of roughly e⁻²⁵, and the following
-//! resample copied those few particles into every slot. Nothing in the trace
-//! or the summary said so. A run whose path through one observation is drawn
-//! from three particles is not exploring that part of the path, and the
-//! diagnostics that read as healthy (renewal, R̂ on the parameters) did not
-//! contradict it.
+//! The trace's `collapsed_windows` and `min_alive` columns are built from
+//! counts of particles whose weight is *finite*. A finite weight can be
+//! negligible. An observation the model can reach with only a handful of
+//! particles (a re-issued count floored to zero, say) leaves those few at
+//! nearly all the weight and every other particle at a density near e⁻²⁵;
+//! `min_alive` then reads the whole swarm as alive, while the following
+//! resample copies the few particles into every slot. If that happens sweep
+//! after sweep, the path through that observation is drawn from a few
+//! particles and that part of the path is not being explored, and neither
+//! path renewal nor R̂ on the parameters need show it.
 //!
 //! ## What this module publishes
 //!
-//! Per observation, over the retained post-burn-in sweeps: the **mean** ESS
-//! and the **minimum**. The mean is the number that carries the diagnosis —
-//! a single sweep with a small ESS is noise, the same observation starving
-//! every sweep is a data point the model cannot reach. Over observations, the
+//! Per observation, over the retained post-burn-in sweeps: the mean ESS and
+//! the minimum. The mean is the number that carries the diagnosis: a single
+//! sweep with a small ESS is noise, while the same observation starving every
+//! sweep is a data point the model cannot reach. Over observations, the
 //! minimum, a low quantile and the median of the mean profile summarise the
 //! series in three numbers. The table carries the whole profile per chain, so
 //! a consumer can plot ESS against time and match the trough to a row of the
@@ -31,14 +28,13 @@
 //!
 //! An observation is *starved* when its mean ESS is below
 //! [`STARVED_ESS_FRACTION`] of the particle count. Neither existing threshold
-//! fits here: the bootstrap filter's bail floor (`degeneracy::ESS_FLOOR`, an
-//! ESS of 2) would have passed the 2.2 above, and the prequential
-//! `ESS_COLLAPSE_FRACTION` of a tenth fires on the healthy peak of an
-//! epidemic, where an ESS of 4% of N is ordinary for a filter that resamples
-//! at every observation. One percent sits between: 192 of 19,200 is not a
-//! swarm anyone would call collapsed, and 3 of 19,200 is not one anyone
-//! would call healthy. The numbers are printed regardless of the threshold;
-//! the threshold only decides whether a finding points at them.
+//! fits here. The bootstrap filter's bail floor (`degeneracy::ESS_FLOOR`) is an
+//! absolute ESS a starved observation can sit just above. The prequential
+//! `ESS_COLLAPSE_FRACTION` of a tenth fires at the peak of an epidemic, where
+//! an ESS of a few percent of N is ordinary for a filter that resamples at
+//! every observation. One percent sits between the two. The numbers are
+//! printed regardless of the threshold; the threshold only decides whether a
+//! finding points at them.
 
 use serde::{Deserialize, Serialize};
 use sim::inference::diagnostic::DiagnosticKind;
@@ -68,7 +64,7 @@ pub const WORST_ROWS: usize = 5;
 /// The filter ESS at one observation, over a set of sweeps.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ObsFilterEss {
-    /// Index into the method's observation slice — the row of the data.
+    /// Index into the method's observation slice: the row of the data.
     pub obs: usize,
     /// The observation's time, in the model's time unit.
     pub time: f64,
@@ -80,7 +76,7 @@ pub struct ObsFilterEss {
     pub n_sweeps: usize,
 }
 
-/// One chain's profile — the rows of [`FILTER_ESS_TSV`] for that chain.
+/// One chain's profile: the rows of [`FILTER_ESS_TSV`] for that chain.
 #[derive(Debug, Clone, PartialEq)]
 pub struct ChainFilterEss {
     /// The chain's number, as written to the `chain` column and as its
@@ -93,7 +89,7 @@ pub struct ChainFilterEss {
 /// starved observations, worst first.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FilterEss {
-    /// Particles per sweep — the denominator every ESS here is read against.
+    /// Particles per sweep: the denominator every ESS here is read against.
     pub n_particles: usize,
     /// [`STARVED_ESS_FRACTION`], stated in the artifact.
     pub starved_fraction: f64,
@@ -128,7 +124,7 @@ pub struct FilterEss {
 #[derive(Debug, Clone)]
 pub struct FilterEssMethod {
     pub summary: FilterEss,
-    /// Pooled over chains — the profile the summary's numbers come from.
+    /// Pooled over chains: the profile the summary's numbers come from.
     pub pooled: Vec<ObsFilterEss>,
     pub per_chain: Vec<ChainFilterEss>,
 }
@@ -148,8 +144,8 @@ struct ChainAccum {
 ///
 /// A type rather than loose sums at the call site, for the same reason
 /// `PathRenewalAccum` is one: the "an unscored observation is skipped, not
-/// zeroed" rule is written once, and the per-chain and pooled profiles
-/// cannot be reduced out of step with each other.
+/// zeroed" rule is written once, and the per-chain and pooled profiles are
+/// reduced from the same per-chain sums.
 #[derive(Debug, Clone)]
 pub struct FilterEssAccum {
     n_particles: usize,
@@ -159,7 +155,7 @@ pub struct FilterEssAccum {
 
 impl FilterEssAccum {
     /// `obs_times` is the method's observation slice, in the order `csmc_as`
-    /// indexes it — the same slice every sweep's `ess_by_obs` is indexed by.
+    /// indexes it: the same slice every sweep's `ess_by_obs` is indexed by.
     pub fn new(n_particles: usize, obs_times: Vec<f64>) -> Self {
         FilterEssAccum { n_particles, obs_times, chains: Vec::new() }
     }
@@ -397,7 +393,8 @@ impl FilterEss {
     }
 
     /// Read the block back from a parsed `pgas_summary.json`. `None` when the
-    /// method wrote none (it predates the block, or no sweep scored anything).
+    /// summary has no block (no sweep scored anything) or the block does not
+    /// parse.
     pub fn read(summary: &serde_json::Value) -> Option<FilterEss> {
         summary.get(FILTER_ESS_KEY).and_then(|v| serde_json::from_value(v.clone()).ok())
     }
@@ -463,8 +460,8 @@ mod tests {
         assert!((s.mean_low - crate::quantile::quantile(&[800.0, 3.0, 700.0], LOW_QUANTILE)).abs() < 1e-9);
     }
 
-    /// The Ebola shape: `min_alive` reads the full swarm everywhere, and one
-    /// observation's mean ESS is 3 of 1000. It is the one starved
+    /// An unreachable observation: `min_alive` reads the full swarm everywhere,
+    /// and one observation's mean ESS is 3 of 1000. It is the one starved
     /// observation, the finding names it, and the healthy 4%-of-N trough at
     /// the peak is not a finding.
     #[test]

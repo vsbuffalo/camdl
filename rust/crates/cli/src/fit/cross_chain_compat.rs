@@ -1,4 +1,4 @@
-//! gh#785: the cross-chain path/parameter compatibility matrix,
+//! The cross-chain path/parameter compatibility matrix,
 //! `M[i][j] = log p(x_j | θ_i)`.
 //!
 //! ## What it answers
@@ -6,15 +6,15 @@
 //! PGAS alternates two conditional moves: `X | θ, y` (conditional SMC) and
 //! `θ | X, y`. When those two blocks are strongly dependent, a chain can
 //! acquire a latent path that is compatible with its own parameters and then
-//! stop leaving that pair, while BOTH conditional moves still look healthy in
+//! stop leaving that pair, while both conditional moves still look healthy in
 //! isolation. Nothing else camdl reports separates that from the marginal
 //! posterior genuinely having several modes: `trajectory_renewal` says how much
 //! of the path was refreshed per sweep, not whether the refreshed path is
-//! compatible with any OTHER chain's parameters.
+//! compatible with any other chain's parameters.
 //!
-//! `M` asks that question directly. Take one representative draw per chain —
-//! chain `i`'s parameter vector `θ_i` and the latent path `x_i` it was paired
-//! with at that sweep — and score every path under every parameter vector.
+//! `M` asks that question directly. Take one representative draw per chain
+//! (chain `i`'s parameter vector `θ_i` and the latent path `x_i` it was paired
+//! with at that sweep) and score every path under every parameter vector.
 //! Chain `i`'s parameters making chain `i`'s path far more probable than any
 //! other chain's, symmetrically, is the signature of the augmentation pinning
 //! each chain in place. Off-diagonal entries comparable to the diagonal say the
@@ -23,14 +23,14 @@
 //!
 //! ## Which terms
 //!
-//! `p(x | θ)` here is the PATH density and nothing else:
+//! `p(x | θ)` here is the path density and nothing else:
 //!
 //! ```text
 //!     M[i][j] = log p(x₀ⱼ | θᵢ) + Σ_s log p(x_{j,s} | x_{j,s-1}, θᵢ)
 //!             = initial_state + transition
 //! ```
 //!
-//! The observation term `log p(y | x)` is deliberately EXCLUDED. It is a
+//! The observation term `log p(y | x)` is excluded. It is a
 //! property of the path and the data, not of the parameters scoring the path,
 //! so it would add a `j`-dependent constant to every entry of column `j` and
 //! shift the diagonal without changing what the matrix is asking. A reader
@@ -39,22 +39,23 @@
 //! number, by design; the diagonal is exactly that sweep's
 //! `transition_ll + initial_state_ll`.
 //!
-//! The initial-state term is load-bearing rather than incidental: in a model
-//! whose `init {}` declares a law over the seed (`I ~ poisson(rate = I0)`),
-//! that term is a large part of what couples θ to the path.
+//! The initial-state term is included because in a model whose `init {}`
+//! declares a law over the seed (`I ~ poisson(rate = I0)`), that term is a
+//! large part of what couples θ to the path. In a model with a deterministic
+//! `init {}` it is zero.
 //!
 //! ## Chain numbering
 //!
 //! `chains` carries each chain's number: the `chain_N/` directory the reader
 //! is looking at while reading this file, `chain_starts.tsv`'s `chain_id`
 //! column and the `chain` key inside `draws.tsv` / `trajectories.tsv` all
-//! count from 0 (gh#990). The convention is stated in the artifact itself
+//! count from 0. The convention is stated in the artifact itself
 //! (`chain_numbering`) so no consumer has to infer it.
 //!
 //! ## Which chains appear
 //!
-//! Only chains that actually sampled. A chain refused at its start (gh#607,
-//! `BadInit`) has no path and no draw, so it is omitted from `chains` and from
+//! Only chains that actually sampled. A chain refused at its start
+//! (`BadInit`) has no path and no draw, so it is omitted from `chains` and from
 //! `M` entirely rather than contributing a row of nulls a consumer would have
 //! to special-case. `chains[i]` always names the chain that produced row `i`
 //! and column `i` of `M`, so the matrix is square and complete for the chains
@@ -71,16 +72,16 @@ use sim::inference::pgas::{complete_data_loglik, ObsAtSubstep, PGASTrajectory};
 
 /// One chain's representative `(θ, x)` draw.
 ///
-/// The two halves MUST come from the same sweep. A `θ` from one sweep paired
+/// The two halves must come from the same sweep. A `θ` from one sweep paired
 /// with an `x` from another is a cross term, and putting it on the diagonal
-/// would make the whole diagnostic read backwards — a locked chain would look
+/// would make the diagnostic read backwards: a locked chain would look
 /// exchangeable. The producer takes both from the chain's state at the end
 /// of the final sweep, which is one instant.
 pub struct ChainDraw<'a> {
     /// The chain's number, matching the `chain_N/` output directory.
     pub chain: ChainIndex,
     /// The full model parameter vector (estimated and fixed alike), natural
-    /// scale — the vector `complete_data_loglik` expects.
+    /// scale: the vector `complete_data_loglik` expects.
     pub params: &'a [f64],
     /// The latent path this parameter vector was paired with.
     pub trajectory: &'a PGASTrajectory,
@@ -93,7 +94,7 @@ pub struct CrossChainCompat {
     /// [`Self::chain_numbering`]). Always describes `M`'s actual rows: a chain
     /// that never sampled is absent from both.
     pub chains: Vec<ChainIndex>,
-    /// `M[i][j] = log p(x_j | θ_i)` in nats — row `i` is chain `chains[i]`'s
+    /// `M[i][j] = log p(x_j | θ_i)` in nats: row `i` is chain `chains[i]`'s
     /// parameters scoring every chain's path.
     #[serde(rename = "M")]
     pub m: Vec<Vec<f64>>,
@@ -103,8 +104,8 @@ pub struct CrossChainCompat {
     pub terms: String,
     /// Which draw per chain each row/column was computed at.
     pub draw: String,
-    /// How to read `chains` — stated in the file so a consumer never has to
-    /// guess.
+    /// How to read `chains`, stated in the file so a consumer does not have to
+    /// infer it.
     pub chain_numbering: String,
     /// `mean(diag) − mean(offdiag)`, in nats. Large and positive is the
     /// signature of each chain being pinned to its own path.
@@ -159,8 +160,8 @@ impl CrossChainReading {
     }
 }
 
-/// What [`CrossChainCompat::terms`] says. A constant so the producer and any
-/// test asserting the artifact's contract cannot drift.
+/// What [`CrossChainCompat::terms`] says. A constant shared by the producer
+/// and the tests that assert the artifact's contract.
 pub const TERMS: &str = "transition + initial_state";
 
 /// What [`CrossChainCompat::draw`] says.
@@ -174,9 +175,9 @@ impl CrossChainCompat {
     /// Score every chain's path under every chain's parameters.
     ///
     /// `k²` calls to [`complete_data_loglik`], the same density the sampler
-    /// evaluates every sweep — this is a read-only diagnostic computed after
-    /// the fact and consumes no randomness, so it cannot move any number the
-    /// fit already reported.
+    /// evaluates every sweep. It is computed after sampling and takes no
+    /// random-number generator, so it cannot change any number the fit has
+    /// already reported.
     ///
     /// Returns `Ok(None)` when fewer than two chains have a draw: `M` is then a
     /// 1×1 matrix whose only entry is the chain's own path term, which
@@ -200,10 +201,9 @@ impl CrossChainCompat {
                     model, col.trajectory, row.params, observations, dt,
                     obs_model, obs_at_substep,
                 )?;
-                // The path density only: `p(x | θ)`, not `p(y, x | θ)`. See the
-                // module docs — `c.observation` is `p(y | x)`, which answers a
-                // different question from "is this path compatible with these
-                // parameters", and would only add a column-wise constant.
+                // The path density only: `p(x | θ)`, not `p(y, x | θ)`.
+                // `c.observation` is `p(y | x)`, which would only add a
+                // column-wise constant (module docs, "Which terms").
                 r.push(c.transition + c.initial_state);
             }
             m.push(r);
@@ -216,14 +216,14 @@ impl CrossChainCompat {
 
     /// Attach the derived numbers to an already-computed matrix.
     ///
-    /// Split out from [`Self::compute`] so the two summary statistics — the
-    /// numbers a reader actually acts on — are exercisable without a model.
+    /// Split out from [`Self::compute`] so the two summary statistics, the
+    /// numbers a reader acts on, can be tested without a model.
     ///
     /// # Panics
     /// If `m` is not square, if `chains` does not name exactly one chain per
-    /// row, or if there are fewer than two chains. All three are producer bugs
-    /// that would emit an artifact a consumer cannot index — the last because
-    /// both derived numbers need an off-diagonal to exist, so the artifact
+    /// row, or if there are fewer than two chains. All three are producer bugs.
+    /// The first two would emit an artifact a consumer cannot index; the last
+    /// leaves both derived numbers without an off-diagonal, so the artifact
     /// would have to carry a `NaN` a reader has to special-case.
     pub fn from_matrix(chains: Vec<ChainIndex>, m: Vec<Vec<f64>>) -> Self {
         let k = chains.len();
@@ -264,10 +264,9 @@ impl CrossChainCompat {
         }
     }
 
-    /// The two lines printed beside the end-of-run diagnostics.
-    /// Write the artifact. Errors are returned rather than swallowed so the
-    /// caller decides — a diagnostic that silently fails to be written is a
-    /// diagnostic nobody knows to look for.
+    /// Write the artifact. Errors are returned to the caller, which reports
+    /// them: a diagnostic that fails to be written without a message is one
+    /// nobody knows to look for.
     pub fn write(&self, files: &dyn crate::fit::output::RunWriter) -> Result<(), String> {
         let json = serde_json::to_string_pretty(self)
             .map_err(|e| format!("cannot serialize cross-chain compat matrix: {e}"))?;
@@ -284,9 +283,10 @@ mod tests {
     //! plausible one.
     //!
     //! Each synthetic "chain" is a `(θ, x)` pair built by simulating a
-    //! reference path AT that θ — the same producer PGAS conditions on. That
-    //! makes the displacement experiment faithful: a chain whose parameters and
-    //! path agree is what an augmentation-locked chain looks like.
+    //! reference path at that θ with `simulate_reference`. A chain
+    //! whose parameters and path agree in this way is what an
+    //! augmentation-locked chain looks like, which is what the displacement
+    //! test needs.
 
     use std::sync::Arc;
 
@@ -342,9 +342,9 @@ mod tests {
         // `I ~ poisson(rate = I0)` in place of `sir_basic`'s deterministic
         // `I = I0`. Without a declared law `initial_state_logpdf` returns 0 for
         // every (θ, x), and dropping the initial-state term from `M` would be
-        // invisible — the exact case gh#785 says is load-bearing, since a
-        // parameter-dependent initial condition is a large part of what couples
-        // θ to the path.
+        // invisible in exactly the case the term is included for: a
+        // parameter-dependent initial condition, which is a large part of what
+        // couples θ to the path.
         let i0 = ir::expr::Expr::param("I0");
         m.initial_conditions.0.insert(
             "I".into(),
@@ -374,7 +374,7 @@ mod tests {
         p
     }
 
-    /// As [`params_at`], also moving `I0` — the rate of the declared
+    /// As [`params_at`], also moving `I0`, the rate of the declared
     /// initial-state law, so the `log p(x₀ | θ)` term varies by row as well as
     /// by column.
     fn params_at_seeded(model: &CompiledModel, b: f64, i0: f64) -> Vec<f64> {
@@ -383,7 +383,7 @@ mod tests {
         p
     }
 
-    /// A reference path simulated at `params` — the `(θ, x)` pairing a
+    /// A reference path simulated at `params`: the `(θ, x)` pairing a
     /// parameter-locked chain would hold.
     fn path_at(model: &CompiledModel, params: &[f64], seed: u64) -> sim::inference::pgas::PGASTrajectory {
         let mut rng = StatefulRng::new(seed);
@@ -444,9 +444,9 @@ mod tests {
     /// symmetrised implementation cannot pass.
     #[test]
     fn derived_numbers_are_the_stated_formulas() {
-        //      θ₁      θ₂
-        // x₁  -10.0   -50.0     (row = the parameters doing the scoring)
-        // x₂   -3.0   -20.0
+        //      x₁      x₂
+        // θ₁  -10.0   -50.0     (row = the parameters doing the scoring)
+        // θ₂   -3.0   -20.0
         let c = CrossChainCompat::from_matrix(vec![ChainIndex(0), ChainIndex(1)], vec![
             vec![-10.0, -50.0],
             vec![-3.0, -20.0],
@@ -461,8 +461,8 @@ mod tests {
         assert_eq!(c.terms, TERMS);
     }
 
-    /// A single chain has no cross term to measure, so no artifact is produced
-    /// — `chains` must never describe rows `M` does not have.
+    /// A single chain has no cross term to measure, so no artifact is produced,
+    /// and `chains` never describes rows `M` does not have.
     #[test]
     fn one_chain_produces_no_matrix() {
         let model = compiled();
@@ -479,13 +479,13 @@ mod tests {
 
     // ── What each entry is ───────────────────────────────────────────────
 
-    /// Every entry is the PATH density of the COLUMN's path under the ROW's
+    /// Every entry is the path density of the column's path under the row's
     /// parameters: `transition + initial_state`, and no observation term.
     ///
     /// Three separable failures, none of which a property test can see:
     ///
     /// * indexing the other way round transposes `M`, which leaves the diagonal
-    ///   and BOTH derived numbers untouched;
+    ///   and both derived numbers untouched;
     /// * including `p(y | x)` shifts every entry by a column-wise constant,
     ///   which cancels out of `diagonal_dominance` almost exactly;
     /// * dropping `log p(x₀ | θ)` is invisible in any model with a
@@ -497,7 +497,7 @@ mod tests {
     fn each_entry_is_the_column_path_under_the_row_parameters() {
         let model = compiled();
         let (obs, obs_model, map) = observed(&model);
-        // Deliberately unequal betas AND seeds: the two cross terms then differ
+        // Unequal betas and seeds: the two cross terms then differ
         // from each other, so a transposed implementation gives different
         // numbers, and `log p(x₀ | θ)` differs by row as well as by column.
         let params: Vec<Vec<f64>> = [(0.25, 10.0), (0.55, 40.0)].iter()
@@ -556,11 +556,11 @@ mod tests {
 
     /// Near-identical chains are exchangeable in the augmented space: their
     /// parameters score each other's paths about as well as their own, so
-    /// diagonal dominance is small. Displace one chain's `(θ, x)` pair — the
-    /// picture of a chain locked onto its own augmentation — and dominance
-    /// rises by orders of magnitude.
+    /// diagonal dominance is small. Displace one chain's `(θ, x)` pair, the
+    /// picture of a chain locked onto its own augmentation, and dominance
+    /// rises well clear of that.
     ///
-    /// This is the whole claim of gh#785: `M` separates augmentation locking
+    /// This is the property `M` exists for: it separates augmentation locking
     /// from the chains merely differing.
     #[test]
     fn a_displaced_chain_raises_diagonal_dominance() {
@@ -603,7 +603,7 @@ mod tests {
             split.diagonal_dominance, near.diagonal_dominance
         );
 
-        // The displaced chain is pinned to its own path in BOTH directions:
+        // The displaced chain is pinned to its own path in both directions:
         // its parameters score the other paths badly, and its path scores
         // badly under the others' parameters.
         let d = 2usize;

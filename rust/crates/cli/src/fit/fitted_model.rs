@@ -1,7 +1,7 @@
-//! Is the model a command was given the model a fit ran on — and which
-//! simulator did the fit run it on?
+//! Checks that the model a command was given is the model a fit ran on, and
+//! reads which simulator the fit ran it on.
 //!
-//! The second question has one reader, [`stored_fit_simulator`] (with
+//! The simulator has one reader, [`stored_fit_simulator`] (with
 //! [`fit_config_simulator`] for a fit config); see the section near the end of
 //! this file. The rule for the flags over it is `crate::simulator`.
 //!
@@ -14,11 +14,11 @@
 //!
 //! There is one comparison, [`compare_to_fitted`], and every such check uses
 //! it: `camdl predict --model` (may the fit be reported through the given
-//! file's quantities?) and the replaying `simulate` paths. It is `ir::model_hash::model_ir_hash` — the
-//! presentation-normalized model identity, which excludes `quantities` and
-//! `contrasts` (reporting-only, `Model::hash_into`), the model's file-stem
-//! name, and the gradient maps (model hash SV=2). That is exactly the question a
-//! replay must answer yes to: the same model apart from what it reports.
+//! file's quantities?) and the replaying `simulate` paths. It compares
+//! `ir::model_hash::model_ir_hash`, the structural model identity, which
+//! excludes `quantities` and `contrasts` (reporting only), the model's name and
+//! the gradient maps. That is the question a replay must answer yes to: the
+//! same model apart from what it reports.
 //!
 //! A fit archives its model with the observation anchors resolved
 //! (`simulate { to = last_obs + … }` written as a number), so a model compared
@@ -44,8 +44,8 @@ pub enum ModelAgreement {
     Differs { fitted: ContentHash, given: ContentHash },
 }
 
-/// Compare `given` against the fit's model `fitted` — the one comparison
-/// (module doc).
+/// Compares `given` with the fit's model `fitted` (the module doc says what
+/// the identity covers).
 pub fn compare_to_fitted(fitted: &ir::Model, given: &ir::Model) -> ModelAgreement {
     let fitted_h = ir::model_hash::model_ir_hash(fitted);
     let given_h = ir::model_hash::model_ir_hash(given);
@@ -86,7 +86,7 @@ fn same_file(a: &str, b: &str) -> bool {
 /// `model` as `fit run` would have archived it: its observation anchors
 /// substituted against the window the fit `problem` resolves
 /// ([`crate::obs_anchor::fit_window`]), through the one substitution
-/// ([`crate::obs_anchor::substitute`]). `fit run` archives the SUBSTITUTED
+/// ([`crate::obs_anchor::substitute`]). `fit run` archives the substituted
 /// model (horizon a number, the anchor markers cleared), so a source that still
 /// carries `last_obs` must go through the same resolution before its identity
 /// can be compared with the archive. An unanchored model — the archived IR
@@ -192,7 +192,7 @@ impl std::fmt::Display for FitNamed<'_> {
     }
 }
 
-/// Refuse to replay a STORED fit's parameters through `given` unless it is the
+/// Refuse to replay a stored fit's parameters through `given` unless it is the
 /// model the fit ran on, read from the fit's archived `model.ir.json`.
 ///
 /// `fit` is how the user named the fit ([`FitNamed`]), which every refusal
@@ -322,10 +322,9 @@ pub fn check_stored_fit(
     }
 }
 
-/// Refuse a fit CONFIG's parameters (`[fixed]`, `[estimate]` priors) beside a
+/// Refuse a fit config's parameters (`[fixed]`, `[estimate]` priors) beside a
 /// model other than the one its `[model]` names. No fit has run, so the
-/// reference is the config's model compiled now (lean — identity is
-/// gradient-independent). `config_model` is the config's resolved
+/// reference is the config's model compiled now. `config_model` is the config's resolved
 /// `[model] camdl` path, compiled under `compile`, the settings `given` was
 /// compiled under, so the two differ only if the models do.
 pub(crate) fn check_fit_config(
@@ -369,7 +368,7 @@ use crate::simulator::StoredSimulator;
 /// evaluates to: `allow_degenerate_rates` (a collapsed rate is 0 rather than
 /// an error) and `allow_forcing_extrapolation` (a forcing holds its end value
 /// outside its range rather than refusing the run). A replay of the fit runs
-/// under them (gh#1235).
+/// under them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct FittedSettings {
     pub allow_degenerate_rates: bool,
@@ -420,8 +419,8 @@ impl FittedSettings {
 /// - **backend**: the named run's own record (its method's `backend` in
 ///   `run.json`, as `camdl predict` and `compare` read it); for a problem-folder
 ///   handle, the config's `[method]`.
-/// - **dt**: `fit.meta.json`'s recorded step; for a fit recorded before the
-///   step was, the dt rule over the archived model's `simulate { dt }` and the
+/// - **dt**: `fit.meta.json`'s recorded step; for a fit whose sidecar records
+///   no step, the dt rule over the archived model's `simulate { dt }` and the
 ///   archived config's `[config] dt` — the two inputs `fit run` resolved it
 ///   from.
 /// - **integrator**: `fit.meta.json`'s, else the archived model's.
@@ -471,7 +470,7 @@ pub(crate) fn stored_fit_model(
         .map_err(|e| format!("reading the model the fit ran on, {model_src}: {e}"))
 }
 
-/// The simulator a fit CONFIG describes, for a replay of its priors or
+/// The simulator a fit config describes, for a replay of its priors or
 /// `[fixed]` beside `model` (checked to be the model its `[model]` names,
 /// [`check_fit_config`]): its `[method]` backend, the dt rule over the model's
 /// step and the config's written `[config] dt` (a disagreeing one is refused,

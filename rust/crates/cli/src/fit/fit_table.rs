@@ -2,14 +2,13 @@
 //!
 //! Walks `<root>/fits/` (or whatever root the caller passes), loads
 //! each fit's terminal-method `MethodResult`, and projects each fit to
-//! one [`TableRow`]. The same row schema is embedded in
-//! `fit summary --format json` so the two surfaces never drift —
-//! see Deliverable C in
-//! `docs/dev/proposals/2026-04-28-fit-experiment-management.md` §3.
+//! one [`TableRow`]. `fit summary --format json` embeds rows of the same
+//! schema, built by the same function (`table_row::build_row_of`).
 //!
-//! Scope: this command is read-only. It never mutates fit_dirs and
-//! never touches the network or external systems. All state is
-//! recovered from the on-disk run.json + per-method output files.
+//! Without `--quantity` this command is read-only and recovers everything
+//! from the store's run records and per-method output files. With
+//! `--quantity` it derives a missing quantity table by spawning
+//! `camdl predict`, which writes a prediction to the store.
 
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -118,18 +117,17 @@ pub fn cmd_fit_table(args: &FitTableArgs) {
     rows.retain(|r| matches_row_filters(r, args, now_unix));
 
     // `--quantity <NAME>`: fill each surviving row's posterior-median
-    // cell for each requested scalar quantity. Read-or-derive (mirrors
-    // Phase 2a's prequential derivation): read an existing
-    // `quantities/<NAME>.tsv`, else derive it by spawning `camdl predict`
+    // cell for each requested scalar quantity. Read-or-derive: read an
+    // existing `quantities/<NAME>.tsv`, else derive it by spawning `camdl predict`
     // for fits that carry a posterior cloud. The default `fit table`
     // (no `--quantity`) skips this entirely and stays read-only. We key
     // the surviving rows back to their segment dirs by `fit_hash` —
     // filtering/sorting decouples row index from `pre_filtered`.
     if !args.quantities.is_empty() {
-        // `--exclude-chains` (clap-gated to require `--quantity`): parse ONCE at
+        // `--exclude-chains` (clap-gated to require `--quantity`): parse once at
         // the boundary to validate the format, then forward it to every derived
-        // `camdl predict`. The same drop set is applied to each fit — a cohort
-        // caveat we warned about above. A chain id absent from a given fit makes
+        // `camdl predict`. The same drop set is applied to each fit, which
+        // `warn_requested` tells the user. A chain id absent from a given fit makes
         // that fit's predict refuse, so its cell renders `—` (like any other
         // derivation failure), rather than aborting the whole table.
         let selection = match crate::chain_selection::ChainSelection::from_flags(
@@ -145,7 +143,7 @@ pub fn cmd_fit_table(args: &FitTableArgs) {
                 out.fail(format!("error: {e}"));
             }
         };
-        // gh#896: a row reports one run, and `camdl predict` writes that run's
+        // A row reports one run, and `camdl predict` writes that run's
         // quantities under `<segment>/predict/<run id>-<key>/`; so each cell is read
         // from, and derived by predicting, the row's own run.
         let run_by_id: std::collections::HashMap<&str, (&crate::fit_store::OpenedFit, &std::path::Path)> =
@@ -163,9 +161,9 @@ pub fn cmd_fit_table(args: &FitTableArgs) {
             };
             // Does this run carry a posterior cloud? Resolved once per row
             // through the artifact authority. "No cloud" renders `—`; any
-            // other failure — a leaf refused for counting its chains from 1
-            // (gh#990), whose `quantities-excl<ids>/` addresses and cloud
-            // would be read under the wrong chain numbers — fails the table.
+            // other failure — a leaf refused for counting its chains from 1,
+            // whose `quantities-excl<ids>/` addresses and cloud would be read
+            // under the wrong chain numbers — fails the table.
             let has_cloud = match crate::posterior_draws::resolve_posterior_draws(
                 &leaf.to_string_lossy(), None,
             ) {
@@ -241,8 +239,8 @@ pub(crate) const UNLABELLED_HINT_COMMANDS: [&str; 1] = [
 /// Emit a one-line stderr hint when the count of unlabelled fits in
 /// the rendered output reaches the user's threshold. The threshold
 /// reads from `CAMDL_UNLABELED_THRESHOLD` (default 5). Setting the
-/// var to `0` disables the warning entirely; setting it to a value
-/// less than the actual count suppresses it for that invocation.
+/// var to `0` disables the warning entirely; a threshold above the
+/// count suppresses it for that invocation.
 pub(crate) fn emit_unlabelled_warning(out: &crate::out::Out, unlabelled_count: usize) {
     let threshold: usize = crate::env::get().vars.unlabeled_threshold
         .as_deref()
@@ -360,7 +358,7 @@ fn glob_match(pattern: &str, text: &str) -> bool {
     pi == p.len()
 }
 
-/// Filters on a row, which is one run (gh#896): its method and verdict, its
+/// Filters on a row, which is one run: its method and verdict, its
 /// own label (an unlabelled run matched as "") and its own creation time.
 fn matches_row_filters(row: &TableRow, args: &FitTableArgs, now_unix: i64) -> bool {
     if let Some(secs) = args.since_seconds {
@@ -410,22 +408,20 @@ fn parse_iso_to_unix(s: &str) -> Option<i64> {
 // ── Generated-quantity resolution (`--quantity`) ───────────────────
 
 /// Resolve one scalar generated quantity's posterior median for a
-/// single fit. Read-or-derive, mirroring Phase 2a's prequential
-/// derivation (`compare::derive_prequential`):
+/// single fit, read or derived:
 ///
 ///   1. **Read existing**: if the sidecar `selection` addresses is present,
 ///      return the `fitted` row's `q50`.
 ///   2. **Derive on demand**: else, if the fit carries a posterior
 ///      cloud (`has_cloud`, from `resolve_posterior_draws`), spawn `camdl predict
-///      <the row's leaf> --condition none` (the single source of truth
-///      for the simulate-per-draw + quantity-evaluation loop) and
-///      re-read the file.
+///      <the row's run id> --condition none`, which owns the simulate-per-draw
+///      and quantity-evaluation loop, and re-read the file.
 ///   3. **Not derivable** (optimizer fit, no draws): `None`.
 ///
-/// `selection` picks the ADDRESS as well as the cloud: `quantities/` for the
+/// `selection` picks the address as well as the cloud: `quantities/` for the
 /// full cloud, `quantities-excl<ids>/` for a chain subset. Read and derive
-/// therefore agree, and a derived cell no longer has to overwrite the fit's
-/// pooled table to be visible (gh#795).
+/// therefore agree, and a derived cell does not overwrite the fit's pooled
+/// table.
 ///
 /// Any failure (predict refused, the model doesn't declare `name`, a
 /// malformed or scalar-less TSV) yields `None` — a single uncomputable
@@ -439,14 +435,14 @@ fn resolve_quantity_median(
     selection: Option<&crate::chain_selection::ChainSelection>,
     has_cloud: bool,
 ) -> Option<f64> {
-    // The sidecar this cell reads is the one the SELECTION addresses (gh#795):
+    // The sidecar this cell reads is the one the selection addresses:
     // `quantities/` for the full cloud, `quantities-excl<ids>/` for a subset.
-    // Reading the pooled address under a selection meant the derived predict had
-    // to overwrite the fit's stored table to be seen — so rendering a table
-    // silently replaced every listed fit's pooled quantities with a chain-subset
-    // one, and a second `--exclude-chains` replaced that.
+    // Reading the pooled address under a selection would make the derived
+    // predict overwrite the fit's stored table to be seen, so rendering a
+    // table would replace every listed fit's pooled quantities with a
+    // chain-subset one.
     //
-    // The address is the selection's normal form against THIS fit's chains
+    // The address is the selection's normal form against this fit's chains
     // (the chains it drops), so `--chains` and the complementary
     // `--exclude-chains` read and write one table. A selection this fit cannot
     // take (an absent chain id, every chain kept) leaves the cell absent.
@@ -462,7 +458,7 @@ fn resolve_quantity_median(
     };
     let sub = crate::chain_selection::artifact_name(crate::quantity_output::STORED_QUANTITIES_DIR, info.as_ref());
     // The address the derivation below writes: the run's, keyed by the
-    // free-forward options it passes, the chain selection among them (gh#896).
+    // free-forward options it passes, the chain selection among them.
     let options = crate::fit::predict::PredictOptions::free_forward(info.as_ref());
     let file = format!("{sub}/{name}.tsv");
     let read = || -> Option<f64> {
@@ -477,13 +473,12 @@ fn resolve_quantity_median(
         return Some(median);
     }
 
-    // (2/3) Derive only for fits that carry a posterior cloud — gated through
-    // the ARTIFACT authority (`resolve_posterior_draws`: does a method have a
-    // `draws.tsv`?), NOT a per-method allowlist. A method-name check
-    // (`pgas|pmmh`) silently dropped `mh` — an ODE/chain-binomial Bayesian
-    // sampler that also writes `draws.tsv` — rendering `—` for a quantity that
-    // exists. An optimizer fit (IF2/NLopt) has no cloud, so `camdl predict` would
-    // refuse it anyway; skip the spawn.
+    // (2/3) Derive only for fits that carry a posterior cloud, decided by
+    // whether the method wrote a `draws.tsv` (`resolve_posterior_draws`) and
+    // not by method name: a list such as `pgas|pmmh` would miss `mh`, which
+    // also writes `draws.tsv`, and render `—` for a quantity that exists. An
+    // optimizer fit (IF2/NLopt) has no cloud, so `camdl predict` would refuse
+    // it anyway; skip the spawn.
     if !has_cloud {
         return None;
     }
@@ -498,7 +493,7 @@ fn resolve_quantity_median(
         .env("CAMDL_SKIP_VERSION_CHECK", "1");
     // Forward the chain selection so the derived quantity is banded over the
     // same subset, in its canonical spelling — the one that resolves to `sub`
-    // above. `camdl predict` re-parses + validates it against THIS fit's chains;
+    // above. `camdl predict` re-parses + validates it against this fit's chains;
     // an id absent here makes predict refuse → this cell renders `—`.
     if let Some(info) = &info {
         cmd.arg("--exclude-chains").arg(info.excluded_csv());
@@ -512,7 +507,7 @@ fn resolve_quantity_median(
     read()
 }
 
-/// Parse a SCALAR generated-quantity TSV and return the no-overlay
+/// Parse a scalar generated-quantity TSV and return the no-overlay
 /// (`fitted`) row's `q50` (the posterior median). Columns are
 /// located by header name: a value scalar is
 /// `scenario  n_draws  q05 … q95`, a censorable time scalar inserts
@@ -600,7 +595,7 @@ fn render_text(rows: &[TableRow], quantities: &[String]) -> String {
             .map(|v| format!("{:>10.1}", v))
             .unwrap_or_else(|| format!("{:>10}", "—"));
         // `best_ll` is `—` for PGAS, so the type column is what tells a
-        // reader the row carries a complete-data (joint) value (gh#280).
+        // reader the row carries a complete-data (joint) value.
         let ll_type = super::loglik::LoglikType::tag_or_unknown(r.loglik_type);
         let age = format_age(r.age_seconds);
         let mut line = format!(
@@ -667,9 +662,9 @@ fn render_md(rows: &[TableRow], quantities: &[String]) -> String {
 
 fn render_csv(rows: &[TableRow], quantities: &[String]) -> String {
     let mut s = String::new();
-    // `loglik_type` is appended last (gh#280), then any `--quantity`
-    // columns: CSV is positional, so a new column never shifts an
-    // existing one out from under a consumer.
+    // CSV is positional, so columns are only ever appended (`loglik_type`
+    // and after it), and the `--quantity` columns come last: a new column
+    // never shifts an existing one out from under a consumer.
     let mut head = String::from("fit_id,fit_hash,label,stem,model_identity,method,methods,converged,gate_verdict,best_loglik,max_chain_agreement,max_rhat,acceptance_rate,delta_ll_vs_best,age_seconds,created_at,stale,loglik_type,ess_per_iter,ess_per_sec,run_id");
     for q in quantities {
         head.push(',');
@@ -787,8 +782,8 @@ mod tests {
         assert_eq!(format_age(60 * 60 * 24 * 30), "4w");
     }
 
-    /// A minimal row carrying the given loglik class — everything else is
-    /// the empty/zero placeholder shape used by the error branch.
+    /// A minimal PGAS row carrying the given loglik class, everything else
+    /// empty or zero.
     fn row_with_type(loglik_type: Option<crate::fit::loglik::LoglikType>) -> TableRow {
         TableRow {
             schema: table_row::TableRowSchema::current(),
@@ -830,9 +825,9 @@ mod tests {
     fn csv_appends_loglik_type_column() {
         let csv = render_csv(&[row_with_type(Some(crate::fit::loglik::LoglikType::CompleteData))], &[]);
         let header = csv.lines().next().unwrap();
-        // `loglik_type` (gh#280), the two efficiency columns and `run_id`
-        // (gh#896) are all APPENDED, in order, so no earlier column ever shifts
-        // out from under a consumer.
+        // `loglik_type`, the two efficiency columns and `run_id` are
+        // appended, in order, so no earlier column shifts out from under a
+        // consumer.
         assert!(header.ends_with(",loglik_type,ess_per_iter,ess_per_sec,run_id"),
             "appended columns come last, in order: {header}");
         // best_loglik stays where it was — the column count grew, header == row.
@@ -890,10 +885,7 @@ mod tests {
             "a renamed key bumps the row schema version") };
     }
 
-    /// Cohort filtering on `--with-method` keeps only the requested
-    /// rows. Walk pickup of fit_seed / Real preference is exercised by
-    /// `table_row::build_row`; here we only check the cohort filter
-    /// surface.
+    /// A table with no rows says so rather than printing a bare header.
     #[test]
     fn render_text_zero_rows_says_so() {
         let s = render_text(&[], &[]);

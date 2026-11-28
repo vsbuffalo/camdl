@@ -1,5 +1,5 @@
 //! The *class* of a reported log-likelihood, carried onto every surface
-//! that displays or serializes one (gh#280).
+//! that displays or serializes one.
 //!
 //! camdl reports two classes of log-likelihood, which are not
 //! interchangeable:
@@ -14,12 +14,10 @@
 //!   marginal and is gameable: a chain can raise it by finding a smoother
 //!   trajectory (`transition_ll ↑`) at the cost of data fit (`obs_ll ↓`).
 //!
-//! The kind is a property of the inference *method*, so it is derived once
-//! — via [`From<FitAlgorithm>`] and [`From<&MethodResult>`] — and read by
-//! `FitState`, the progress feed, the artifact writers, and the human
-//! headlines. No consumer re-spells it as a free string; the producer
-//! sites (`FitState`) declare the same kind by construction, cross-checked
-//! in the tests below.
+//! The kind is a property of the inference *method*, so it is derived from
+//! the method, by [`From<FitAlgorithm>`] and [`From<&MethodResult>`], and
+//! read by `FitState`, the progress feed, the artifact writers and the
+//! human-readable headlines as a `LoglikType` rather than a free string.
 
 use serde::{Deserialize, Serialize};
 
@@ -43,13 +41,13 @@ pub const TRACE_COL_TRANSITION_LL: &str = "transition_ll";
 pub const TRACE_COL_OBS_LL: &str = "obs_ll";
 
 /// The `obs_ll` column resolved by observation stream: `obs_ll_<stream>` for
-/// each stream the model declares, so a fit can be asked WHICH stream it is
-/// straining against without re-running the filter (gh#742).
+/// each stream the model declares, so a fit can be asked which stream it is
+/// straining against without re-running the filter.
 ///
 /// One column per stream, not per stream × stratum: an indexed stream's column
 /// sums over its strata. Per-stratum scores answer "which district", a different
-/// question with its own machinery, and would make a 774-unit model's trace
-/// thousands of columns wide.
+/// question with its own machinery, and would make the trace of a model with
+/// hundreds of units thousands of columns wide.
 ///
 /// Every column is populated on every row — a sweep evaluates the whole
 /// likelihood, so a stream on its own cadence still contributes its own sum.
@@ -63,15 +61,14 @@ pub fn trace_col_obs_ll_stream(stream: &str) -> String {
 /// in `init { }`. Zero for a deterministic `init { }`.
 ///
 /// Written as its own column rather than left to be recovered by subtracting
-/// the other two from `log_complete_data_ll`: a constant component of the
-/// target that is only visible by subtraction is what made gh#719 need trace
-/// forensics to find.
+/// the other two from `log_complete_data_ll`, because a component of the
+/// target that is visible only by subtraction is hard to find when it is
+/// wrong.
 pub const TRACE_COL_INITIAL_STATE_LL: &str = "initial_state_ll";
 
-/// The comparison class of a log-likelihood value. Serializes to the same
-/// `snake_case` tags the codebase used as free strings before gh#280
-/// (`"if2"`, `"marginal"`, `"ode_marginal"`, `"complete_data"`), so legacy
-/// `fit_state.toml` files deserialize unchanged.
+/// The comparison class of a log-likelihood value. Serializes to its
+/// `snake_case` tag ([`LoglikType::tag`]), the form `fit_state.toml` and the
+/// JSON outputs store.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum LoglikType {
@@ -103,7 +100,7 @@ impl LoglikType {
     /// observation-conditional `log p(y | x, θ)`) defaults to non-marginal
     /// rather than silently joining the marginals.
     ///
-    /// This answers "same *kind*", NOT "safe to subtract": two marginals from
+    /// This answers "same *kind*", not "safe to subtract": two marginals from
     /// different process models (ODE-deterministic vs chain-binomial PF) are
     /// not on the same scale. Comparability additionally requires an equal
     /// backend, which a consumer must check separately — never read this as a
@@ -116,8 +113,8 @@ impl LoglikType {
     }
 
     /// The `chain_N/trace.tsv` column whose per-chain mean may be compared
-    /// ACROSS chains for a sampler of this class — the input the per-chain
-    /// log-likelihood comparison is entitled to (gh#667).
+    /// across chains for a sampler of this class: the input the per-chain
+    /// log-likelihood comparison reads.
     ///
     /// - The three marginal kinds stream `log p(y | θ)` in
     ///   [`TRACE_COL_LOG_LIKELIHOOD`]. It is a function of θ alone, so two
@@ -129,9 +126,7 @@ impl LoglikType {
     ///   `∫ p(y|X) p(X|θ) dX`. A θ whose path distribution is more
     ///   concentrated raises it for every typical path with no better fit to
     ///   the data, so ranking on it ranks chains by the entropy of their path
-    ///   distribution. On the 60,000-sweep fit that motivated gh#667 the
-    ///   between-chain spread was 522 nats in the path term and 9 nats in the
-    ///   observation term. PGAS is therefore scored on [`TRACE_COL_OBS_LL`],
+    ///   distribution. PGAS is therefore scored on [`TRACE_COL_OBS_LL`],
     ///   `log p(y | X, θ)` — the term that answers "does this chain reproduce
     ///   the data".
     ///
@@ -151,18 +146,17 @@ impl LoglikType {
 
     /// Progress-feed metric prefix: `ll(complete)=` for PGAS's complete-data
     /// value, `ll=` for a marginal `log p(y | θ)`. "complete" echoes the
-    /// `log_complete_data_ll` trace column and the `complete_data` tag — the
-    /// codebase's established term — rather than the ambiguous "joint" (joint
-    /// over *what*?). It is legible to a human watching the bar yet still a
-    /// *distinct* key from `ll=`, so a scraper grepping `ll=` does not pick up
-    /// the non-comparable complete-data value.
+    /// `log_complete_data_ll` trace column and the `complete_data` tag; "joint"
+    /// would not say what the value is joint over. It is a key distinct from
+    /// `ll=`, so a scraper matching `ll=` does not pick up the non-comparable
+    /// complete-data value.
     pub fn metric_prefix(self) -> &'static str {
         if self.is_marginal() { "ll" } else { "ll(complete)" }
     }
 
-    /// The tag for an optional type — `"unknown"` for a legacy / absent
-    /// value (never inferred). The single rendering used by every artifact
-    /// and headline so absence reads the same everywhere.
+    /// The tag for an optional type, `"unknown"` for an absent value (it is
+    /// never inferred). Artifacts and headlines render an optional type through
+    /// this function, so absence reads the same in each.
     pub fn tag_or_unknown(this: Option<LoglikType>) -> &'static str {
         this.map_or("unknown", LoglikType::tag)
     }
@@ -221,8 +215,8 @@ mod tests {
 
     #[test]
     fn serde_form_equals_the_pre_gh280_free_strings() {
-        // Pins fit_state.toml back-compat: the enum must (de)serialize to
-        // the exact strings the producers wrote before gh#280.
+        // Pins the stored tags: the enum must (de)serialize to the exact
+        // strings `fit_state.toml` holds (gh#280).
         for (kind, s) in [
             (LoglikType::If2, "\"if2\""),
             (LoglikType::Marginal, "\"marginal\""),
@@ -245,7 +239,7 @@ mod tests {
         assert!(!LoglikType::CompleteData.is_marginal());
     }
 
-    /// gh#667: the per-chain comparison column is a property of the CLASS, and
+    /// gh#667: the per-chain comparison column is a property of the class, and
     /// the complete-data class does not get to nominate its own target. PGAS
     /// scores on `obs_ll`; the marginal kinds score on `log_likelihood`.
     #[test]

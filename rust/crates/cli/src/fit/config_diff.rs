@@ -1,19 +1,14 @@
-//! Structured fit-config diff engine.
-//!
-//! Computes a typed diff between two `FitConfig` instances —
-//! ([estimate], [fixed], bounds, priors, data hashes, methods) — for
-//! the `table_row.config_diff_from_baseline` field. JSON consumers
-//! need a structured shape (free-form text loses information); the
-//! text renderer in `fit table` projects the same struct
-//! deterministically.
+//! The typed difference between two fit configs: `[estimate]`, `[fixed]`,
+//! bounds, priors, data hashes and `[method]`. It fills a `fit table` row's
+//! `config_diff_from_baseline` field and the text of `camdl fit diff`. JSON
+//! consumers get the structured form, since free-form text loses
+//! information; the text renderers project the same struct.
 //!
 //! See `docs/dev/proposals/2026-04-28-fit-experiment-management.md` §4.
 //!
-//! **Parser reuse.** This module never re-implements fit.toml parsing;
-//! it always loads via [`config_v2::FitConfig::load`]. Two parsers
-//! diverging silently on edge cases (transform aliases, prior syntax,
-//! default filling) is exactly the drift class this proposal exists to
-//! prevent.
+//! The diff takes configs already parsed by `FitConfig` and does no fit.toml
+//! parsing of its own, so it cannot disagree with the loader on transform
+//! aliases, prior syntax or default filling.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -22,17 +17,15 @@ use serde::Serialize;
 use crate::fit::config_v2::{FitConfig, Method, PriorDist};
 use crate::fit::fit_view::FitView;
 
-/// Structured diff of one fit's config relative to a baseline. Map
-/// fields use `BTreeMap` end-to-end so JSON serialization is
-/// lex-ordered (load-bearing for the `summary ⊆ table` byte-equality
-/// test in Deliverable C).
+/// One fit's config relative to a baseline. Every list is built from
+/// `BTreeSet`/`BTreeMap` iteration, so it is in lexical order and the JSON
+/// is deterministic, which the `summary ⊆ table` byte-equality test in
+/// `tests/fit_experiment_management.rs` relies on.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct ConfigDiff {
-    /// Hash of the baseline fit. `None` only when no baseline was
-    /// available (e.g. computing the diff for the baseline against
-    /// itself produces all-empty fields and the baseline_hash equals
-    /// the fit's own hash; the explicit `None` case is reserved for
-    /// callers that don't pick a baseline at all).
+    /// Hash of the baseline fit; the fit's own hash for [`ConfigDiff::identity`].
+    /// `None` from [`ConfigDiff::compare_resolved`], which compares configs
+    /// and has no baseline fit.
     pub baseline_hash: Option<String>,
     /// True iff the underlying camdl model IR hash differs. When true,
     /// scalar comparisons (best_loglik, R0, etc.) are misleading; the
@@ -71,10 +64,9 @@ pub struct FixedValueChange {
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct BoundsChange {
     pub param: String,
-    /// `None` means the previous fit.toml omitted explicit bounds and
-    /// fell back to the model file's parameters block. After bounds
-    /// became optional in `[estimate.X]`, omit-vs-explicit is itself
-    /// a meaningful change (e.g. omit → explicit narrowing).
+    /// `None` means the fit.toml gave no bounds and the model file's
+    /// parameter bounds apply. Going from omitted to explicit bounds is a
+    /// change even when the values agree.
     pub from: Option<(f64, f64)>,
     pub to: Option<(f64, f64)>,
 }
@@ -106,28 +98,23 @@ pub struct MethodChanged {
     /// The baseline declares a `[method]` and this fit does not.
     pub removed: bool,
     /// Per-key settings changes — one entry per key whose value changed,
-    /// `algorithm` and `starts` included. The shape is intentionally flat (a
-    /// list of settings deltas) rather than nested maps; renderers project
-    /// however they want.
+    /// `algorithm` and `starts` included, nested tables as dotted keys.
     pub settings_changed: Vec<MethodSettingChange>,
 }
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct MethodSettingChange {
     pub key: String,
-    /// Pre-image as a JSON value (numbers stay numeric, strings stay
-    /// stringy). Stored as `serde_json::Value` so consumers can
-    /// type-introspect.
+    /// The baseline's value as JSON, so numbers stay numbers; `null` when
+    /// the baseline does not set the key.
     pub from: serde_json::Value,
     pub to: serde_json::Value,
 }
 
 impl ConfigDiff {
-    /// Diff of a fit against itself — every `_added`/`_removed`
-    /// vector empty, no scalar changes, baseline_hash = self's hash.
-    /// Used by `fit summary` (single-fit) and by `fit table` when the
-    /// baseline-selection policy resolves to the same row (e.g.
-    /// `--hash <h>` filtering to one row).
+    /// Diff of a fit against itself: every list empty, `baseline_hash` the
+    /// fit's own hash. Used by `fit summary` and by `fit table` for the
+    /// baseline row and when no baseline applies.
     pub fn identity(self_hash: &str) -> Self {
         ConfigDiff {
             baseline_hash: Some(self_hash.to_string()),
@@ -144,15 +131,12 @@ impl ConfigDiff {
         }
     }
 
-    /// Compare `this` against `baseline`. Both arguments are already
-    /// parsed via [`FitConfig::load`] — callers that have only paths
-    /// should call [`compare_paths`] instead, which loads then
-    /// dispatches here.
+    /// Compares the stored fit `this` with the stored fit `baseline`.
     ///
-    /// `model_changed` requires the caller to supply each fit's
-    /// `model_identity` from its [`FitView`] (the `FitConfig` itself only
-    /// references the model file; the canonical hash lives on the fit-level
-    /// view / sidecar).
+    /// The model identity and data hashes come from each fit's [`FitView`],
+    /// since a `FitConfig` only names its model file. `baseline_hash` is set
+    /// to the baseline's `fit_toml_hash`; `fit table` replaces it with the
+    /// baseline's fit hash ([`ConfigDiff::with_baseline_hash`]).
     pub fn compare(
         this: &FitConfig,
         baseline: &FitConfig,
@@ -220,8 +204,7 @@ impl ConfigDiff {
             .filter_map(|name| {
                 let (from, to) = (base_fix[*name], this_fix[*name]);
                 // Exact comparison, like `bounds_changed`: any difference in
-                // a fixed value is a different problem. `!=` alone, not a
-                // tolerance, and NaN (not expressible in TOML) aside.
+                // a fixed value is a different problem, so no tolerance.
                 (from != to).then(|| FixedValueChange {
                     param: (*name).to_string(),
                     from,
@@ -234,8 +217,6 @@ impl ConfigDiff {
         for name in this_est.intersection(&base_est) {
             let tb = this.problem.estimate[*name].bounds;
             let bb = baseline.problem.estimate[*name].bounds;
-            // Bounds Option-equality: omit↔omit unchanged; explicit↔omit
-            // is a change; explicit↔explicit compares exact tuple.
             let differ = match (tb, bb) {
                 (None, None) => false,
                 (Some(t), Some(b)) => (t.0 - b.0).abs() > 0.0 || (t.1 - b.1).abs() > 0.0,
@@ -355,14 +336,9 @@ impl ConfigDiff {
     }
 }
 
-/// Canonical string projection for a [`PriorDist`]. Intentionally
-/// terse — `log_normal(mu=..., sigma=...)`, `normal(mean=..., sd=...)`,
-/// `beta(alpha=..., beta=...)`, `uniform(lower=..., upper=...)`,
-/// `half_normal(sigma=...)`, `gamma(shape=..., rate=...)`,
-/// `exponential(rate=...)`, `fixed(...)`, or `flat()` for the gh#75
-/// explicit flat-prior opt-in.
-/// The format is stable across versions because `priors_changed`
-/// equality compares strings.
+/// The canonical text of an `[estimate]` prior, such as
+/// `log_normal(mu=-2, sigma=0.5)`. `priors_changed` compares these strings,
+/// so two priors differ exactly when their canonical texts do.
 pub fn format_prior(spec: &crate::fit::config_v2::EstimatePriorSpec) -> String {
     use crate::fit::config_v2::EstimatePriorSpec;
     match spec {
@@ -394,18 +370,15 @@ pub fn format_prior(spec: &crate::fit::config_v2::EstimatePriorSpec) -> String {
 }
 
 fn baseline_meta_hash(meta: &FitView) -> String {
-    // The view carries the fit's input hash via fit_toml_hash (the canonical
-    // hash for a v2 fit.toml); the *fit* hash itself is `fit_hash`. In practice
-    // the consumer (`fit table`) passes a pre-resolved baseline hash via
-    // `ConfigDiff::with_baseline_hash`, so this fallback is rarely the value
-    // surfaced.
+    // This is the config's hash, not the fit's (`fit_hash`). The one caller of
+    // `compare`, `fit table`, overwrites it with `with_baseline_hash`.
     meta.fit_toml_hash.clone()
 }
 
 impl ConfigDiff {
-    /// Override the `baseline_hash` field after construction. Used by
-    /// `fit table` to put the actual fit_hash on the diff rather than
-    /// the fit_toml_hash that [`compare`] defaults to.
+    /// Sets `baseline_hash`. `fit table` uses it to record the baseline's
+    /// fit hash in place of the `fit_toml_hash` that
+    /// [`compare`](Self::compare) sets.
     pub fn with_baseline_hash(mut self, hash: String) -> Self {
         self.baseline_hash = Some(hash);
         self
@@ -469,16 +442,13 @@ pub fn method_setting_changes(this: &Method, baseline: &Method) -> Vec<MethodSet
     out
 }
 
-/// Project a `Method` into a flat key→value settings map, derived from the
-/// method's own serialization (dotted paths for nested tables) — the same
-/// move `validate_method_keys` makes to get its allowed-key set. The
-/// previous hand-maintained per-variant projection listed a SUBSET of each
-/// variant's fields, so `fit diff` reported "no settings changed" for two
-/// configs differing in anything swept into its `..` (use_nuts, dt_check,
-/// the starts rule, …) — a silent wrong answer from a provenance
-/// surface. Deriving from serialization means the key set can never drift
-/// from the enum; keys carry the TOML-side spellings (`starts`), which is
-/// what the user wrote and diffs against.
+/// A `Method` as a flat key → value settings map, read off the method's own
+/// serialization (dotted paths for nested tables), as `validate_method_keys`
+/// gets its allowed-key set. Because the map comes from serialization, every
+/// field of every variant is in it, and a field added to `Method` is diffed
+/// without a change here; a hand-written projection that left out a field
+/// would report two configs differing only in it as identical. Keys carry
+/// the TOML spellings (`starts`), which is what the user wrote.
 fn method_settings_map(method: &Method) -> BTreeMap<String, serde_json::Value> {
     let mut m = BTreeMap::new();
     // The serde tag puts `algorithm` in the map alongside every field;
@@ -488,10 +458,9 @@ fn method_settings_map(method: &Method) -> BTreeMap<String, serde_json::Value> {
     m
 }
 
-/// Recursively flatten a JSON object into dotted-path keys. Non-object
-/// leaves (numbers, strings, bools, nulls, arrays) are inserted as-is —
-/// arrays diff as whole values, which is the readable grain for a settings
-/// row.
+/// Flattens a JSON object into dotted-path keys. Every non-object value is a
+/// leaf, so an array diffs as one value: one settings row, not one per
+/// element.
 fn flatten_settings(
     prefix: &str,
     v: &serde_json::Value,
@@ -683,11 +652,9 @@ mod tests {
         assert!(removed.method_changed.removed);
     }
 
-    /// The settings map must cover EVERY method field, not a hand-picked
-    /// subset: the old per-variant projection swallowed `use_nuts`, the
-    /// starts rule and more with `..`, so a diff over any of them reported
-    /// "no settings changed". Derived-from-serialization can't drift from
-    /// the enum; this pins the fields the old code demonstrably missed.
+    /// The settings map covers every method field. A hand-written projection
+    /// once left out `use_nuts`, the starts rule and others, so a diff over
+    /// any of them reported "no settings changed"; this pins those fields.
     #[test]
     fn settings_map_covers_fields_the_old_projection_swallowed() {
         let cfg = FitConfig::from_toml_str(r#"
@@ -763,9 +730,8 @@ mod tests {
     }
 
     /// gh#595: a `[fixed]` value that changes is a different problem, and
-    /// the diff says so. Before `fixed_changed` the typed diff recorded only
-    /// keys entering or leaving `[fixed]`, so `fit table` reported two
-    /// configs differing in `N0` alone as identical.
+    /// the diff says so. A diff that recorded only keys entering or leaving
+    /// `[fixed]` reported two configs differing in `N0` alone as identical.
     #[test]
     fn detects_fixed_value_change() {
         let baseline = parse(BASELINE_TOML);
@@ -781,8 +747,8 @@ mod tests {
     }
 
     /// Identity diff serializes deterministically — empty vectors and
-    /// `model_changed: false`. The test exists so any later schema
-    /// change visible to consumers fails loudly.
+    /// `model_changed: false`, so a change to the JSON shape consumers read
+    /// fails here.
     #[test]
     fn identity_diff_json_shape_is_stable() {
         let diff = ConfigDiff::identity("abc");

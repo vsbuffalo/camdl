@@ -1,22 +1,16 @@
-//! `camdl fit summary` — single-fit interpretation surface.
+//! `camdl fit summary`: what one stored fit run says.
 //!
-//! Reads a fit dir produced by `camdl fit run` and renders an
-//! interpretation block per method. The block content is method-aware:
-//! IF2 methods render the compound-gate verdict, Â-keyed parameter
-//! table, per-chain loglik-eval table, and filter-health provenance
-//! cross-check; PGAS / PMMH methods render the posterior summary
-//! (mean, R̂, ESS, acceptance) instead. Method names come from the
-//! walker (`fit_tree::walk_fit_dir`) — there is no hard-coded method
-//! list.
+//! Opens the run a handle names, through the store, and renders an
+//! interpretation block for it. The block content is method-aware: an IF2
+//! run renders the compound-gate verdict, the Â-keyed parameter table, the
+//! per-chain loglik-eval table and the filter-health provenance
+//! cross-check; a PGAS, PMMH or MH run renders the posterior summary (mean,
+//! R̂, ESS, acceptance) instead. The method is the one the run's
+//! `run_inputs.json` records ([`FitView::read`]).
 //!
-//! Boundary rule: `status` answers "what's the state of my filesystem
-//! / pipeline?", `summary` answers "what does this fit say?",
-//! `compare` answers "which of these models predicts better?". Three
-//! commands, three orthogonal jobs.
-//!
-//! See `docs/dev/proposals/2026-04-28-fit-experiment-management.md` §8
-//! for the step-5 walker-consumer refactor; this file's prior shape
-//! is preserved in git history at commit `d45c932` for context.
+//! `status` answers "what's the state of my filesystem / pipeline?",
+//! `summary` answers "what does this fit say?", and `compare` answers
+//! "which of these models predicts better?".
 
 use crate::out::paint::{Painter, Style};
 use crate::out::{CommandError, Out};
@@ -35,38 +29,26 @@ use serde::Serialize;
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-/// Versioned JSON schema. Bumped when fields are renamed / removed /
-/// retyped; field additions are non-breaking and keep version stable.
+/// Version of the `--format json` document's schema. Bumped when a field is
+/// renamed, removed or retyped; adding a field keeps the version.
 ///
-/// v2 (gh#901): the per-method array is `methods`, not `stages`. The
-/// `[stages]` → `[method]` split left the plural key spelling a word the fit
-/// config, the store levels and the CLI no longer use, and the array is
-/// machine-read (the book pipeline and `fit table`'s byte-equality check both
-/// parse it).
-///
-/// v3: the per-method `method_progression` field is gone. It carried the
-/// log-likelihood difference against the method leaf listed before it, which
-/// compared successive stages of the removed `[stages]` pipeline; leaves under
-/// one fit directory are now independent runs whose log-likelihoods can be of
-/// different kinds, so the difference compared unlike quantities.
-///
-/// v5: a number is a JSON number, or the string `"NaN"`, `"inf"` or `"-inf"`;
-/// `null` means "not computed" and nothing else. v4 wrote all three non-finite
-/// values as `null` (`serde_json`'s default), so a consumer could not tell a
-/// NaN R̂ from an infinite one or from one never computed. Also in v5:
-/// `leaves` lists every method leaf with its status and verdict, the single
-/// `table_row` is `table_rows` (one per completed run, none chosen, gh#896),
-/// and `method_result.method` names the method that ran (`mh`, `nl-bobyqa`,
-/// `nl-lbfgs` rather than `pmmh` / `nl-sbplx`).
+/// A number is a JSON number, or the string `"NaN"`, `"inf"` or `"-inf"`,
+/// and `null` means "not computed" and nothing else, so a consumer can tell a
+/// NaN R̂ from an infinite one and from one never computed. The per-method
+/// reports are the array `methods`; `leaves` lists each method leaf with its
+/// status and verdict; `table_rows` holds one row per completed run with a
+/// tabulated result; and `method_result.method` names the method that ran
+/// (`mh`, `nl-bobyqa`, `nl-lbfgs`, rather than the `pmmh` or `nl-sbplx`
+/// whose result shape they share).
 const SCHEMA_VERSION: u32 = 5;
 
 /// Recompute a Bayesian method's diagnostics + posterior means over a
 /// chain-filtered draws cloud, mutating `diag`/`posterior_mean` in place, and
 /// return the [`SubsetInfo`] provenance.
 ///
-/// The subset R̂ / ESS / mean are computed from the SAME per-chain sequences and
-/// the SAME [`compute_rhat_ess`](crate::fit::runner::compute_rhat_ess) the fit
-/// used at completion (the shared seam), applied to the retained chains only —
+/// The subset R̂ / ESS / mean are computed from the same per-chain sequences and
+/// the same [`compute_rhat_ess`](crate::fit::runner::compute_rhat_ess) the fit
+/// used at completion, applied to the retained chains only —
 /// so `fit summary --exclude-chains` answers "what would the diagnostics be
 /// without these chains?" with the fit's own estimator, not a parallel one.
 fn recompute_over_subset(
@@ -138,9 +120,9 @@ fn apply_selection_to_typed(
     }
 }
 
-/// Print the read-side chain-selection advisory to STDERR (so it never pollutes
+/// Print the read-side chain-selection advisory to stderr (so it never pollutes
 /// the stdout summary): first what the per-chain log-likelihood comparison
-/// observed, when it flagged a chain (gh#406), then the loud, non-quietable
+/// observed, when it flagged a chain, then the loud, non-quietable
 /// exclusion warning. The flag is the second thing the user reads, not the
 /// first.
 fn chain_selection_advisory(
@@ -176,23 +158,21 @@ pub(crate) fn recorded_chain_logliks(
     }
 }
 
-/// Top-level entry point. Resolves `args.fit` (the fit handle) to its segment
-/// directory, walks every completed fit-method run, and dispatches to the right
-/// formatter based on `--format` and `--params-only`.
+/// Top-level entry point. Opens the run `args.fit` names, through the store,
+/// and dispatches to the formatter that `--format`, `--params-only` or
+/// `--point` selects.
 ///
-/// Exits with code 1 when the handle does not resolve; when `--strict` is set
-/// and any IF2 method's provenance cross-check fails; and when every method
-/// leaf the walker found failed to load, so the rendered summary has nothing
-/// behind it (gh#905, [`exit_if_nothing_loaded`]).
-///
-/// A handle whose directory holds no completed method leaf has nothing to
-/// summarise and exits 1 (gh#896); a leaf directory summarises that one run.
+/// Exits with code 1 when the handle does not name one stored run; when
+/// `--strict` (or a `CI` value of `true` or `1`) is set and an IF2 method's
+/// provenance cross-check fails; and when every method leaf found failed to
+/// load, so the rendered summary has nothing behind it
+/// ([`exit_if_nothing_loaded`]). A handle whose directory holds no completed
+/// method leaf has nothing to summarise and exits 1.
 pub(crate) fn cmd_fit_summary(args: &FitSummaryArgs, compile: crate::util::CompileSettings) {
-    // Resolve the fit handle (@label / hash prefix / run-dir / fit.toml) to
-    // what it names. A run handle summarises that run; a problem folder in
-    // which one method has several runs is refused with the runs listed,
-    // rather than one chosen by directory order (gh#896). summary operates on
-    // the directory; it needs no config.
+    // Resolve the fit handle (@label / run-id prefix / run folder) to the run
+    // it names. A handle that names a fit problem rather than one of its runs
+    // is refused (`fit_store::opened_run`). summary operates on the run's
+    // files; it needs no config.
     let mut out = Out::new(args.no_color);
     // The run, read through the store into a copy of its files, which the
     // summary reads.
@@ -239,9 +219,9 @@ pub(crate) fn cmd_fit_summary(args: &FitSummaryArgs, compile: crate::util::Compi
         out.error(CommandError::new(message)).exit();
     }
 
-    // gh#103 (H17): warn (once, to stderr) when the fit has instant-kind
-    // calendar-date parameters but the model declares no `origin` — the
-    // dates can't be rendered and the omission is otherwise silent.
+    // Warn (once, to stderr) when the fit has instant-kind calendar-date
+    // parameters but the model declares no `origin`: the dates can't be
+    // rendered and the omission is otherwise silent.
     // stderr keeps the warning out of the JSON/stdout payload.
     if let Some(msg) = CalendarContext::of_model(&opened.model.model).missing_origin_warning() {
         out.say(format_args!("{} {}", stderr.paint("warning:", Style::Warn), msg));
@@ -312,7 +292,7 @@ pub(crate) fn cmd_fit_summary(args: &FitSummaryArgs, compile: crate::util::Compi
     };
 
     // One exit decision for all four formats: an unreadable leaf is reported
-    // the same way whatever was being rendered (gh#905).
+    // the same way whatever was being rendered.
     exit_if_nothing_loaded(&mut out, &dir, &completed, &failures);
 }
 
@@ -332,9 +312,8 @@ struct ResolvedMethod {
 }
 
 /// One method leaf as the summary lists it: which run, what state it is in,
-/// and what it concluded. Every leaf under the handle has one — a fit folder
-/// holding an IF2 run and a PMMH run lists both, and a failed run is listed
-/// beside the completed ones rather than left out (gh#896).
+/// and what it concluded. Every leaf under the handle has one, and a failed
+/// or unreadable leaf is listed with its error rather than left out.
 #[derive(Debug, Clone, Serialize)]
 pub struct LeafEntry {
     /// The leaf directory.
@@ -456,7 +435,7 @@ impl LeafEntry {
 /// The leaf index `fit summary` opens with when the handle holds more than
 /// one leaf: one row per leaf, with its method, status and verdict, so no
 /// leaf is read for the reader by an ordering rule and a failed one is not
-/// hidden behind a completed one (gh#896).
+/// hidden behind a completed one.
 fn leaf_index(entries: &[LeafEntry]) -> Vec<crate::out::paint::Line> {
     use crate::out::paint::{Line, Span};
     let mut out = vec![Line::default(), Line(vec![Span::plain(format!(
@@ -513,12 +492,12 @@ fn not_completed_section(
     out
 }
 
-/// A method leaf the walker found but whose stored result could not be read
-/// back — a truncated `<method>_summary.json`, an unparseable `fit_state.toml`,
+/// A method leaf that was found but whose stored result could not be read
+/// back: a truncated `<method>_summary.json`, an unparseable `fit_state.toml`,
 /// a file removed under the store.
 ///
-/// Carried out of every formatter so the exit code is decided in one place
-/// (gh#905), and serialized into `--format json` so a reader parsing the
+/// Carried out of every formatter so the exit code is decided in one place,
+/// and serialized into `--format json` so a reader parsing the
 /// document finds the cause of an empty `methods` array inside the document
 /// rather than on a stderr stream it may not have captured.
 #[derive(Debug, Clone, Serialize)]
@@ -531,14 +510,12 @@ pub struct LoadFailure {
 
 /// Whether the unreadable leaves leave the summary with nothing to stand on.
 ///
-/// `fit summary` used to warn about a leaf it could not read, skip it, render
-/// a summary with no method in it, and exit 0 — so "this fit has nothing to
-/// say" and "this fit could not be read" were the same status code, and a
-/// caller that checked it carried on (gh#905).
+/// The exit status keeps "this fit could not be read" apart from a summary
+/// that answered, so a caller checking it does not carry on as if a summary
+/// with no method in it were an answer.
 ///
-/// True when every leaf that was found failed. The single-leaf case gh#905
-/// reports falls under the same rule: when the handle named one leaf, that
-/// leaf failing IS every leaf failing. False when at least one leaf loaded —
+/// True when every leaf that was found failed, which for a handle naming one
+/// leaf means that leaf failed. False when at least one leaf loaded —
 /// the summary is a complete answer for those leaves, the per-leaf warning
 /// names the ones it is missing, and the caller did get an answer.
 fn nothing_loaded(discovered: &[ResolvedMethod], failures: &[LoadFailure]) -> bool {
@@ -566,13 +543,10 @@ fn exit_if_nothing_loaded(out: &mut Out, dir: &str, discovered: &[ResolvedMethod
     out.error(CommandError::new(message)).exit();
 }
 
-/// Walk the fit_dir and return one `ResolvedMethod` per method leaf, in the
-/// fit view's order (method label, then seed) — every leaf, whatever its
-/// status. Nothing is chosen here: a folder holding an IF2 run and a PMMH
-/// run reports both, and a failed leaf is listed beside a completed one of
-/// the same method. A folder holding two completed runs of one method is
-/// refused before this, with the runs listed
-/// (`handle::refuse_several_runs_of_one_method`).
+/// The method run whose files `fit_dir` holds, as a `ResolvedMethod`: one
+/// element, or none when `fit_dir` holds no `run_inputs.json` naming a known
+/// method ([`FitView::read`]). A run read through the store is a completed
+/// one, so its status is `Completed`.
 fn discover_methods(fit_dir: &Path) -> Vec<ResolvedMethod> {
     FitView::read(fit_dir)
         .map(|v| v.methods)
@@ -619,7 +593,7 @@ fn format_text(
     let shown = crate::fit::report::display_path(Path::new(dir));
     out.report(&summary_head(&shown, &docs, &constants, args.parameters));
 
-    // The camdl version is a fact about the FIT, so it opens the first method's
+    // The camdl version is a fact about the fit, so it opens the first method's
     // identity line and is not repeated on the others'. A fit with no method at
     // all still has to report it, below.
     let mut first = true;
@@ -640,7 +614,7 @@ fn format_text(
         }
         // A leaf whose chain directories count from 1 is refused before
         // anything on it is read: its per-chain table would label chain_N/ as
-        // chain N while its draws.tsv keys the same chain N - 1 (gh#990).
+        // chain N while its draws.tsv keys the same chain N - 1.
         if let Err(e) = crate::chain_index::refuse_one_based_layout(&resolved.method_dir) {
             out.say(format_args!("warning: cannot load {} ({}): {}", method_dir_str, resolved.method, e));
             entries.push(LeafEntry::unreadable(resolved, &e));
@@ -742,14 +716,14 @@ fn write_data(out: &mut Out, text: &str) {
     }
 }
 
-/// gh#322: the keyed-joint (θ, X) forkable count for one method — how many of
+/// The keyed-joint (θ, X) forkable count for one method — how many of
 /// its posterior draws pair with a saved smoothed trajectory (or are
 /// deterministic, for ODE), i.e. how many a counterfactual `compare`/contrast
 /// could fork. `None` for a method with no posterior cloud.
 ///
 /// The cloud is resolved under this command's own `--exclude-chains`, so the
 /// count describes the same posterior the rest of the summary reports — never
-/// the full cloud under a header that says chains were dropped (gh#695). The
+/// the full cloud under a header that says chains were dropped. The
 /// retained-chain scope is named on the line itself, because "24/24 forkable"
 /// reads identically whether it is a subset or the whole.
 pub(crate) fn forkability(
@@ -768,8 +742,8 @@ pub(crate) fn forkability(
 /// The JSON document. Every number is written exactly: a non-finite one is
 /// the string `"NaN"`, `"inf"` or `"-inf"` ([`exact_json`]), so `null` is
 /// left meaning only "not computed". `serde_json` alone writes all three
-/// non-finite values as `null`, which made a NaN R̂, an infinite one and an
-/// absent one the same document.
+/// non-finite values as `null`, which would make a NaN R̂, an infinite one
+/// and an absent one the same document.
 ///
 /// [`exact_json`]: crate::fit::report::exact::exact_json
 fn format_json(
@@ -823,8 +797,6 @@ fn format_latex(out: &mut Out, dir: &str, methods: &[ResolvedMethod], strict: bo
     doc.failures
 }
 
-// ── Formatting layer ────────────────────────────────────────────────
-
 // ── Helpers ─────────────────────────────────────────────────────────
 
 fn ci_env_set() -> bool {
@@ -836,38 +808,32 @@ fn ci_value_set(ci: Option<&str>) -> bool {
     matches!(ci, Some("true") | Some("1"))
 }
 
-// ── Phase 4 / 5: structured doc + multi-format renderers ────────────
+// ── Structured document and its renderers ───────────────────────────
 
 /// Structured fit-interpretation document. Serialized as `--format
-/// json`; consumed by md / latex renderers. Stable schema versioned
-/// via `schema.version`.
-///
-/// The top-level `table_row` field carries the cross-fit row schema
-/// (`name = "table_row"`, `version = 1`) embedded verbatim — the
-/// `summary ⊆ table` invariant in proposal §3 / Deliverable C asserts
-/// it is byte-equal to a `fit table --hash <h> --format json` row.
+/// json`; consumed by the md / latex renderers. Its schema is versioned
+/// by `schema.version` ([`SCHEMA_VERSION`]).
 #[derive(Debug, Clone, Serialize)]
 pub struct FitSummaryDoc {
     pub schema: SchemaInfo,
     pub fit_dir: String,
     /// Every method leaf under the handle, completed or not, in leaf order:
-    /// its method, run, status and verdict (gh#896). `methods` holds the
+    /// its method, run, status and verdict. `methods` holds the
     /// reports of the completed ones.
     pub leaves: Vec<LeafEntry>,
     /// One `table_row` per completed run with a tabulated result, each
-    /// byte-equal to that run's `fit table --format json` row (Deliverable
-    /// C). A folder holding several runs has several rows; none is chosen.
+    /// byte-equal to that run's `fit table --format json` row (checked by the
+    /// `summary ⊆ table` test in `tests/fit_experiment_management.rs`).
     pub table_rows: Vec<TableRow>,
     pub methods: Vec<MethodReport>,
-    /// Method leaves the walker found but could not read back (gh#905). Always
+    /// Method leaves that were found but could not be read back. Always
     /// present, empty when every leaf loaded — so a consumer that sees an empty
     /// `methods` array can tell "this fit has no completed method" from "this
     /// fit could not be read", without parsing stderr.
     pub failures: Vec<LoadFailure>,
     /// Read-side chain selection (`--exclude-chains`), when active: the
     /// `{excluded, kept, n_total}` provenance for the subset the methods'
-    /// diagnostics were recomputed over. Absent (omitted) for a full-cloud
-    /// summary, so existing machine consumers are unaffected.
+    /// diagnostics were recomputed over. Omitted for a full-cloud summary.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub chain_selection: Option<serde_json::Value>,
     /// The stored summary of each completed run that holds one, by the
@@ -915,9 +881,6 @@ pub struct SchemaInfo {
     pub camdl_version: String,
 }
 
-/// Walk the method dirs and build a `FitSummaryDoc`. Used by JSON, MD,
-/// and LaTeX formatters. Pure on its inputs (file system + the args
-/// it was called with).
 /// The `fit table` row of the run whose files `dir` holds, with what the
 /// store records of it (its label, fit file and start time) filled in as
 /// `fit table` fills them, when `dir` is a copy of a stored run's files.
@@ -934,6 +897,9 @@ fn stored_row(dir: &Path, diff: ConfigDiff, now_unix: i64) -> Result<table_row::
     table_row::build_row_of(&view, diff, 0.0, now_unix)
 }
 
+/// Load each method leaf and build the `FitSummaryDoc` the JSON, MD and
+/// LaTeX formatters render. Warnings about unreadable leaves and the
+/// chain-selection advisory go to `out`'s stderr.
 fn build_summary_doc(
     out: &mut Out,
     dir: &str,
@@ -967,7 +933,7 @@ fn build_summary_doc(
         }
         // The same refusal the text loop makes, before anything is read: the
         // per-chain rows and the `--exclude-chains` advisory would otherwise
-        // label chain_N/ as chain N while draws.tsv keys it N - 1 (gh#990).
+        // label chain_N/ as chain N while draws.tsv keys it N - 1.
         if let Err(e) = crate::chain_index::refuse_one_based_layout(&resolved.method_dir) {
             out.say(format_args!("warning: cannot load {} ({}): {}", method_dir_str, resolved.method, e));
             leaves.push(LeafEntry::unreadable(resolved, &e));
@@ -975,9 +941,8 @@ fn build_summary_doc(
             continue;
         }
         let typed_loaded = MethodResult::load_from(&resolved.method_dir, &resolved.method);
-        // Same warning the text formatter prints. `.ok()` alone left a machine
-        // reader with an empty `methods` array and nothing at all saying why
-        // (gh#905).
+        // Same warning the text formatter prints, and the failure is recorded,
+        // so a machine reader of an empty `methods` array finds the cause.
         if let Err(e) = &typed_loaded {
             out.say(format_args!(
                 "warning: cannot load {} ({}): {}",
@@ -1193,9 +1158,7 @@ pub(crate) fn winner_params_toml(run_dir: &Path) -> Result<String, String> {
 /// `camdl pfilter --params`. No header, no metadata, no provenance — just
 /// `name = value` lines the standard params loader will accept.
 ///
-/// `completed` must hold exactly one run: a folder holding several (an IF2
-/// run beside an NLopt one) is refused with them listed, since printing one
-/// would choose it for the reader (gh#896).
+/// `completed` must hold exactly one run ([`the_one_run`]).
 fn dump_params_only(
     dir: &str,
     completed: &[ResolvedMethod],
@@ -1229,16 +1192,16 @@ fn dump_params_only(
     out.push_str(&format!("# camdl: {}\n\n", version::VERSION_SHORT));
     for k in keys {
         let v = params[k];
-        // Emit integers without a decimal so the loader returns the
-        // expected value. format_param_value already handles this.
+        // `format_param_value` writes an integer without a decimal, so the
+        // loader returns the expected value.
         out.push_str(&format!("{} = {}\n", k, crate::fit::runner::format_param_value(v)));
     }
     Ok(out)
 }
 
-/// The one completed run in `completed`, which `flag` prints. A folder holding
-/// several (an IF2 run beside an NLopt one) is refused with them listed, since
-/// printing one would choose it for the reader (gh#896).
+/// The one completed run in `completed`, which `flag` prints. Several are
+/// refused with them listed, since printing one would choose it for the
+/// reader.
 fn the_one_run(dir: &str, completed: &[ResolvedMethod], flag: &str) -> Result<ResolvedMethod, String> {
     match completed {
         [] => Err(format!("no completed method leaves found in {}", dir)),
@@ -1739,7 +1702,7 @@ mod tests {
     /// since it is a function of the name's length and carries nothing.
     ///
     /// Comparing a section whole is the point: an alignment defect is a
-    /// property of the WHOLE row, and a `contains` on one cell cannot see that
+    /// property of the whole row, and a `contains` on one cell cannot see that
     /// the columns after it moved.
     fn section_of(text: &str, name: &str) -> String {
         let head = format!("── {} ", name);
@@ -1760,7 +1723,7 @@ mod tests {
             }
         }
         assert!(found, "no `{name}` section in:\n{text}");
-        // The blank line before the next rule belongs to the SEPARATOR, not to
+        // The blank line before the next rule belongs to the separator, not to
         // the section — every section but the last would otherwise carry one
         // and the expectations would differ for no reason a reader can see.
         match out.strip_suffix("\n\n") {
@@ -1895,7 +1858,7 @@ mod tests {
         }
         assert!(!out.contains("    4 "), "chain 4 died and must not appear:\n{out}");
 
-        // The best loglik (-3804.9) is chain 5, the FOURTH row. Keyed on
+        // The best loglik (-3804.9) is chain 5, the fourth row. Keyed on
         // position the marker would have said chain 3.
         let marked: Vec<&str> = out.lines().filter(|l| l.contains("selected")).collect();
         assert_eq!(marked.len(), 1, "exactly one chain is selected:\n{out}");
@@ -1983,7 +1946,7 @@ mod tests {
 
         // Â leg: max = 1.21 on gamma, threshold 1.01 → fail.
         // Spread is small (~7 nats) → decibans leg passes.
-        // Overall: FAIL because Â leg fails.
+        // Overall: fail because Â leg fails.
         assert!(block.contains("compound convergence gate") && !block.contains("scout"),
             "the gate is named for what it checks: {block}");
         assert!(block.contains("Â leg:"));
@@ -2033,7 +1996,7 @@ mod tests {
 
     /// One fit, one number, two glyphs.
     ///
-    /// `gate_verdict_block` compares Â to the CONFIGURED `a_thresh` (default
+    /// `gate_verdict_block` compares Â to the configured `a_thresh` (default
     /// 1.01, and the value `check_scout_convergence` actually refuses on);
     /// `parameter_table` compared it to a bare literal 1.05. On this fixture
     /// R0's Â is 1.040 — above the gate, below the literal — so the gate block
@@ -2060,7 +2023,7 @@ mod tests {
         );
     }
 
-    /// A parameter whose within-chain variance collapsed has NO Â — the G-R
+    /// A parameter whose within-chain variance collapsed has no Â — the G-R
     /// formula divides by it, so `compute_chain_agreement` returns NaN and the
     /// end-of-run block prints "Â unavailable (W ≈ 0) — verdict incomplete". The summary
     /// table compared that NaN to a literal, and every comparison against NaN
@@ -2343,8 +2306,8 @@ mod tests {
         );
     }
 
-    /// gh#611. When a fit fails, `max R̂ = 6.571 ✗` says THAT it failed; the
-    /// per-parameter table is where a reader finds out WHICH parameter — which
+    /// gh#611. When a fit fails, `max R̂ = 6.571 ✗` says *that* it failed; the
+    /// per-parameter table is where a reader finds out *which* parameter — which
     /// is the whole diagnostic question at that moment. The table has an R̂
     /// column and an ESS column and `diagnostics.json` carries both values per
     /// parameter, but the R̂ cell was hard-coded empty, so every row read as a
@@ -2405,7 +2368,7 @@ mod tests {
             "the row for the parameter that failed must carry its R̂: {tau}");
         assert!(tau.contains("42"),
             "the row for the parameter that failed must carry its ESS: {tau}");
-        // gh#691 item 2: the `--exclude-chains` recompute KEEPS the key and
+        // gh#691 item 2: the `--exclude-chains` recompute keeps the key and
         // stores NaN where the loaded path drops it, so the per-parameter cell
         // must render both encodings the same way. `phi` here is the
         // present-but-NaN form.
@@ -2464,7 +2427,7 @@ mod tests {
             with.contains("ESS/iter = 0.290"),
             "must report ESS/iteration off raw sampling steps (145/500): {with}"
         );
-        // Thinning-invariance: (n_samples 50 × thin 10) is the SAME 500 raw steps,
+        // Thinning-invariance: (n_samples 50 × thin 10) is the same 500 raw steps,
         // so ESS/iter is identical — the whole point.
         let thinned = block(&fmt, "posterior", "pgas", no_traces, BayesianView::Pgas(&mk(Some(5.0), 50, 10)), LoglikType::CompleteData);
         assert!(
@@ -2529,7 +2492,7 @@ mod tests {
     /// concentrated latent path (a high complete-data value) with an ordinary
     /// data fit, chain 5 fits the data ≈450 nats worse with an ordinary
     /// complete-data value. The table must flag chain 5 and leave chain 2 clean,
-    /// while still SHOWING the complete-data target and its transition term.
+    /// while still showing the complete-data target and its transition term.
     #[test]
     fn pgas_chain_table_ranks_on_obs_ll_and_shows_the_split() {
         let dir = crate::test_support::unique_temp_dir("summary_chain_gh667");
@@ -2568,7 +2531,7 @@ mod tests {
         assert!(table.contains("-952.00"),
             "chain 0's scored value is its obs_ll (-952.00):\n{table}");
 
-        // The complete-data target and its latent-path term stay VISIBLE — they
+        // The complete-data target and its latent-path term stay visible — they
         // are the sampler's own objective, just not the ranking key.
         assert!(table.contains("-4400.00"),
             "chain 5's complete-data target must still be shown:\n{table}");
@@ -2622,7 +2585,7 @@ mod tests {
     }
 
     /// gh#608: a chain recording -inf log-posterior as its current state is
-    /// flagged DEGENERATE next to the per-chain table — with the count, the
+    /// flagged degenerate next to the per-chain table — with the count, the
     /// contamination statement, and the explicit exclusion fix — and its mean
     /// renders as -inf, never the "missing data" em-dash.
     /// The `--exclude-chains` value the table advises, read across the line
@@ -2653,7 +2616,7 @@ mod tests {
         write_trace(0, "2\t-50.0\t-52.0\n3\t-50.5\t-52.5\n4\t-49.5\t-51.5\n");
         write_trace(1, "2\t-50.2\t-52.2\n3\t-50.1\t-52.1\n4\t-49.9\t-51.9\n");
         // Chain 2: stuck — two of three retained rows carry -inf as the
-        // CURRENT state (the gh#607 shape).
+        // current state (the gh#607 shape).
         write_trace(2, "2\t-inf\t-inf\n3\t-inf\t-inf\n4\t-60.0\t-62.0\n");
         let mut draws = String::from("chain\tdraw\tbeta\n");
         for c in 0..3 {
@@ -2679,7 +2642,7 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    /// gh#608 negative control: healthy chains draw no DEGENERATE flag.
+    /// gh#608 negative control: healthy chains draw no degenerate flag.
     #[test]
     fn bayesian_chain_table_no_degenerate_flag_when_healthy() {
         let dir = crate::test_support::unique_temp_dir("summary_no_neginf");
@@ -2913,8 +2876,8 @@ mod tests {
 
     // ── the redesigned text layout ───────────────────────────────────────
     //
-    // Every case here compares a rendered SECTION whole rather than probing it
-    // with `contains`. The defects this layout exists to fix are properties of
+    // Every case here compares a rendered section whole rather than probing it
+    // with `contains`. The defects these cases guard against are properties of
     // the whole block — what comes first, what order the rows are in, which
     // columns sit beside which — and none of them is visible one cell at a
     // time.
@@ -2924,7 +2887,7 @@ mod tests {
     ///
     /// Alphabetically the order is `alpha, beta, gamma, tau`; by R̂ it is
     /// `tau, beta, alpha, gamma`, so a table that lost the sort cannot pass by
-    /// coincidence. `beta` is the one parameter whose FOLDED half is the larger
+    /// coincidence. `beta` is the one parameter whose folded half is the larger
     /// — the chains agree on where it sits and disagree on its spread — which
     /// is the distinction the `worse` column exists to carry.
     fn layout_pgas_result() -> PgasRun {
@@ -2981,12 +2944,9 @@ mod tests {
     }
 
     /// The verdict comes before every table, and the sections come in reading
-    /// order: the estimates, then what qualifies them.
-    ///
-    /// This is the whole point of the redesign. Convergence detail used to
-    /// open the block — sixty-five lines of it on the ebola province fit — and
-    /// the posterior summary came last, so the number a reader opened the
-    /// summary for was line 147 of 182.
+    /// order: the estimates, then what qualifies them. With convergence
+    /// detail first, the number a reader opens the summary for would sit
+    /// below every convergence table.
     #[test]
     fn the_verdict_comes_first_and_the_sections_in_reading_order() {
         let fmt = plain_formatter();
@@ -3101,11 +3061,10 @@ mod tests {
         ));
     }
 
-    /// The per-chain log-likelihood and the saved-latent-path counts are ONE
+    /// The per-chain log-likelihood and the saved-latent-path counts are one
     /// table. They are keyed on the same thing — the chain — and answer halves
     /// of one question: which chain disagrees, and how many forkable paths came
-    /// from it. They were two tables, several lines apart, for no reason but
-    /// the order they were written in.
+    /// from it.
     #[test]
     fn the_chains_table_carries_the_path_counts_in_the_same_row() {
         let dir = crate::test_support::unique_temp_dir("summary_chains_merged");
@@ -3257,7 +3216,7 @@ mod tests {
         assert_eq!(constant_legend(&[], &docs, true), "");
     }
 
-    /// `--explain` defines each term exactly ONCE, under the section it is
+    /// `--explain` defines each term exactly once, under the section it is
     /// primarily read in, and adds nothing anywhere else.
     ///
     /// R̂ is a column in three sections; if each explained it, the flag would
@@ -3295,14 +3254,14 @@ mod tests {
             section_of(&without, SECTION_POSTERIOR),
             "the flag must not add prose to a section that defines no term");
 
-        // The flag only ADDS. Every line of the default output survives it.
+        // The flag only adds. Every line of the default output survives it.
         for line in without.lines().filter(|l| !l.trim().is_empty()) {
             assert!(with.contains(line), "`--explain` may not remove `{line}`");
         }
     }
 
     /// Under `--exclude-chains` the `chains` table and the outlier count keep
-    /// their FULL scope, and both say so.
+    /// their full scope, and both say so.
     ///
     /// R̂, ESS and the posterior means above them are recomputed over the
     /// retained chains; the per-chain table is read from the traces on disk,
@@ -3352,7 +3311,7 @@ mod tests {
     }
 
     /// The two flags are independent: together the output carries the legend
-    /// AND each section's prose, and offers neither back.
+    /// and each section's prose, and offers neither back.
     #[test]
     fn the_two_flags_compose() {
         use std::collections::BTreeMap;
@@ -3381,7 +3340,7 @@ mod tests {
 
     // ── the rendered grid, against adversarial input ─────────────────────
     //
-    // Both defects these pin are INPUT-dependent: on a corpus of short names
+    // Both defects these pin are input-dependent: on a corpus of short names
     // and contiguous chains the old code rendered correctly, so reading the
     // format strings could not show either. The fixture therefore carries what
     // a real fit carries — a stratified name past the old column width, means
@@ -3446,7 +3405,7 @@ mod tests {
     /// figures rather than six decimals for everything.
     ///
     /// `phi_split_haut_uele` is 19 characters against the old `{:14}`, which is
-    /// a MINIMUM width — it padded short names and passed long ones through
+    /// a minimum width — it padded short names and passed long ones through
     /// whole. `iota` at `1e-6` and `N0_haut_uele` at `6.3e6` are the two ends
     /// of the range six fixed decimals cannot serve.
     #[test]
@@ -3465,7 +3424,7 @@ mod tests {
         ));
     }
 
-    /// A name past [`NAME_COL_MAX`] is ellipsized in the MIDDLE, so the
+    /// A name past [`NAME_COL_MAX`] is ellipsized in the middle, so the
     /// stratum suffix that distinguishes one row from the next survives, and
     /// the grid still holds.
     #[test]
@@ -3502,7 +3461,7 @@ mod tests {
     }
 
     /// gh#727 follow-up: the `chain` column of the saved-path table is the
-    /// CHAIN, not the row number.
+    /// chain, not the row number.
     ///
     /// The two coincide whenever every chain survives its start, which is why
     /// the defect was invisible on the test corpus. Here chains 4, 7, 9 and 13
@@ -3579,13 +3538,12 @@ mod tests {
         std::fs::remove_dir_all(&dir).ok();
     }
 
-    // ── Phase 4 / 5 tests ─────────────────────────────────────────
+    // ── Structured-document tests ─────────────────────────────────
 
-    /// Build a fit dir with one method at the v2 layout
-    /// (`<dir>/real/fit_1/<method>/`), and write the top-level + method
-    /// `run.json` files so `fit_tree::walk_fit_dir` finds it. Mirror
-    /// of what `camdl fit run` produces, minus the bits these tests
-    /// don't need.
+    /// Build a run folder for one method, holding its `fit_state.toml`, its
+    /// inputs and its provenance sidecar side by side so [`FitView::read`]
+    /// reads it, and the winner params files. A mirror of what
+    /// `camdl fit run` produces, minus the files these tests don't need.
     fn make_fit_dir(method: &str, state: &FitState, params: &[(&str, f64)])
         -> std::path::PathBuf
     {
@@ -3670,19 +3628,10 @@ mod tests {
         crate::fit_store::write_test_inputs(method_dir, &rec);
     }
 
-    /// JSON output is parseable, `schema.version` is the current one, and the
-    /// per-method report fields match the `FitState` we constructed it from.
-    /// Catches any future schema rename / removal that would break the book
-    /// pipeline.
-    ///
-    /// gh#901: the per-method array is `methods`, and `methods` is absent — a
-    /// consumer keyed on the old word must break loudly at the tag, not read
-    /// an array that quietly stopped being there.
-    ///
-    /// v3: `method_progression` is gone. A Δ against the leaf listed before
-    /// this one compared runs whose log-likelihoods may be of different kinds.
-    /// v5: NaN, +∞ and −∞ are three different documents, and none of them is
-    /// the document of a value never computed.
+    /// Each non-finite number is written as a string (`"NaN"`, `"inf"`,
+    /// `"-inf"`) and `null` is kept for a value never computed: NaN, +∞ and
+    /// −∞ are three different documents, and none of them is the document of
+    /// a value never computed.
     #[test]
     fn json_spells_each_non_finite_number_and_keeps_null_for_not_computed() {
         let state = synthetic_fit_state();
@@ -3740,7 +3689,7 @@ mod tests {
         let json = serde_json::to_string_pretty(&doc).unwrap();
         assert!(json.contains("\"version\": 5"),
             "schema.version must be present and = 5: {}", json);
-        // Reparse and pin the load-bearing fields.
+        // Reparse and pin the fields consumers read.
         let parsed: serde_json::Value = serde_json::from_str(&json).unwrap();
         assert_eq!(parsed["schema"]["version"], 5);
         assert_eq!(parsed["fit_dir"], dir.to_string_lossy().as_ref());
@@ -3804,8 +3753,7 @@ mod tests {
     }
 
     /// `--params-only` emits a flat params TOML that the standard
-    /// loader accepts. Pipes-through to `pfilter --params` are the
-    /// load-bearing use case for Phase 5.
+    /// loader accepts, so it can be piped into `pfilter --params`.
     #[test]
     fn params_only_emits_loadable_toml() {
         let state = synthetic_fit_state();
@@ -3898,7 +3846,7 @@ mod tests {
         assert!(block.contains("FAIL"), "must call out fail: {}", block);
         // Ladder rows present so the user can see the drift.
         assert!(block.contains("dt = "), "ladder rendered: {}", block);
-        // The load-bearing teaching point: synth recovery cannot
+        // The teaching point: synth recovery cannot
         // detect dt bias by itself.
         assert!(block.contains("synthetic recovery"),
             "must surface the synth-recovery note on FAIL: {}", block);
@@ -3908,7 +3856,7 @@ mod tests {
 
     /// Calendar context with `tau` declared `instant`-kind under
     /// `origin = 2020-02-24`, `time_unit = days` (matches the
-    /// `seed_timing_dated` fixture). `R0` is deliberately NOT an
+    /// `seed_timing_dated` fixture). `R0` is deliberately not an
     /// instant, to confirm only instant params are date-annotated.
     fn instant_cal() -> CalendarContext {
         CalendarContext {
@@ -4003,7 +3951,7 @@ mod tests {
         assert!(block.contains("tau"), "tau row missing: {}", block);
         assert!(block.contains("(2020-03-18)"),
             "instant date annotation missing from tau row: {}", block);
-        // A non-instant param (R0) is NOT date-annotated.
+        // A non-instant param (R0) is not date-annotated.
         let r0_line = block.lines().find(|l| l.trim_start().starts_with("R0")).unwrap();
         assert!(!r0_line.contains("2020-"),
             "non-instant R0 must stay numeric: {}", r0_line);
@@ -4066,8 +4014,8 @@ mod tests {
         std::fs::write(dir.join("draws.tsv"), s).unwrap();
     }
 
-    /// The load-bearing numeric: `fit summary --exclude-chains` recomputes R̂/ESS
-    /// over the retained chains with the fit's OWN estimator. Over all 4 chains
+    /// `fit summary --exclude-chains` recomputes R̂/ESS over the retained
+    /// chains with the fit's own estimator. Over all 4 chains
     /// the outlier inflates R̂ far past the 1.1 gate; dropping it collapses R̂ to
     /// ~1 and yields a finite (gated) ESS. The posterior mean also moves toward
     /// the retained (tight) chains.
@@ -4076,7 +4024,7 @@ mod tests {
         let dir = crate::test_support::unique_temp_dir("summary_subset_recompute");
         write_outlier_draws(&dir, 4, 40, 3); // chains 0..3; chain 3 stuck
 
-        // Ground truth: over ALL four chains R̂ is large (the outlier disagrees).
+        // Ground truth: over all four chains R̂ is large (the outlier disagrees).
         let all: Vec<Vec<f64>> = {
             let rows = crate::load_draws_tsv_keyed(&dir.join("draws.tsv").to_string_lossy()).unwrap();
             let mut by_chain: BTreeMap<usize, Vec<f64>> = BTreeMap::new();
@@ -4225,7 +4173,7 @@ mod tests {
 
     /// gh#280: every `MethodReport` JSON object carries `loglik_type`,
     /// derived from the typed `method_result`. Fails on the pre-gh#280 code
-    /// (the struct had no such field). The PGAS value MUST read
+    /// (the struct had no such field). The PGAS value must read
     /// `complete_data` even though its `best_loglik` is null — that is the
     /// joint-vs-marginal distinction an agent scrapes.
     #[test]

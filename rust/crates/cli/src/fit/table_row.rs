@@ -3,8 +3,7 @@
 //!
 //! One completed run projects to one `TableRow`. `fit summary` embeds one
 //! per completed run in its top-level JSON (`table_rows`); `fit table`
-//! produces a list of them. **Deliverable C** asserts these are byte-equal for
-//! the same fit (`docs/dev/proposals/2026-04-28-fit-experiment-management.md` §3).
+//! produces a list of them, and the two are byte-equal for the same run.
 //!
 //! Map fields (`params`, `ess_posterior`) use [`BTreeMap<String, _>`]
 //! end-to-end so `serde_json` produces lex-ordered output. A
@@ -25,25 +24,17 @@ use crate::fit::method_result::{
 };
 use score::convergence::GateVerdict;
 
-/// Schema discriminator. Field additions are non-breaking under a
-/// version; a rename or a change of meaning bumps it, and pre-1.0 the old
-/// version is not emitted alongside the new one (`VERSIONING.md`) — the
-/// number is what a consumer keys on to know which contract it holds.
-///
-/// v2 (gh#890): `stages` is `methods`. The `[stages]` → `[method]` split
-/// left the plural key spelling a word the config, the store levels and
-/// the CLI no longer use, and it is machine-read.
+/// Schema discriminator: the name a consumer checks before reading a row.
 pub const SCHEMA_NAME: &str = "table_row";
+/// The schema's version, which a consumer keys on to know which contract it
+/// holds. Field additions are non-breaking under a version; a rename or a
+/// change of meaning bumps it, and pre-1.0 the old version is not emitted
+/// alongside the new one (`VERSIONING.md`).
 ///
-/// v3 (gh#896): `run_id`, the run the row reports. `camdl predict` writes each
-/// run's quantities under `<segment>/predict/<run id>-<key>/`, so a row's
-/// `quantities` are read from its run's directory, not the folder's.
-///
-/// v4: a number is a JSON number or the string `"NaN"`, `"inf"` or `"-inf"`,
-/// and `null` means "not computed" — both `fit table --format json` and the
-/// rows `fit summary --format json` embeds are written by
-/// [`crate::fit::report::exact::exact_json`]. v3 wrote every non-finite
-/// number as `null`.
+/// Under this version a number is a JSON number or the string `"NaN"`,
+/// `"inf"` or `"-inf"`, and `null` means "not computed": both
+/// `fit table --format json` and the rows `fit summary --format json` embeds
+/// are written by [`crate::fit::report::exact::exact_json`].
 pub const SCHEMA_VERSION: u32 = 4;
 
 #[derive(Debug, Clone, Serialize, PartialEq)]
@@ -61,12 +52,11 @@ impl TableRowSchema {
     }
 }
 
-/// One fit, projected to a single row.
+/// One completed run, projected to a single row.
 ///
-/// Field ordering matches proposal §3 (table_row schema v1). The JSON
-/// writers go through [`crate::fit::report::exact::exact_json`], whose
-/// `serde_json::Value` maps are key-sorted, so the JSON lists the keys
-/// alphabetically rather than in this order.
+/// The JSON writers go through [`crate::fit::report::exact::exact_json`],
+/// whose `serde_json::Value` maps are key-sorted, so the JSON lists the keys
+/// alphabetically rather than in field order.
 #[derive(Debug, Clone, Serialize, PartialEq)]
 pub struct TableRow {
     pub schema: TableRowSchema,
@@ -92,24 +82,30 @@ pub struct TableRow {
     /// row reports, and whose predictions directory `quantities` come from.
     pub run_id: String,
     pub config_diff_from_baseline: ConfigDiff,
-    /// Method-uniform convergence boolean (proposal §3, `converged`):
-    /// IF2 → `gate_verdict == Pass`; PGAS / PMMH → `max_rhat < 1.05`.
+    /// Whether the run converged, by each method's own rule: IF2 →
+    /// `gate_verdict == pass`; NLopt → the optimizer's recorded verdict is
+    /// `pass`; PGAS / PMMH → a reported max R̂ below
+    /// `score::convergence::RHAT_CONVERGED_THRESHOLD`
+    /// (`PosteriorDiagnostics::converged_at`). False for pfilter.
     pub converged: bool,
-    /// IF2: one of `pass | fail_a | fail_db | fail_both`. PGAS / PMMH:
-    /// `"n/a"` (the IF2 gate doesn't apply).
+    /// IF2: the `GateVerdict` (`pass`, `fail_a`, `fail_db`, `fail_both`,
+    /// `incomplete`, `not_assessed`). NLopt: the optimizer's verdict, or
+    /// `not_assessed` when none is recorded. PGAS / PMMH / pfilter: `"n/a"`
+    /// (the IF2 gate doesn't apply).
     pub gate_verdict: String,
-    /// IF2 → best clean-eval loglik. PMMH → `map_loglik`. PGAS →
-    /// `null` (no point estimate).
+    /// IF2 → best clean-eval loglik. PMMH → `map_loglik`. NLopt → the
+    /// optimum's loglik. pfilter → the mean loglik estimate. PGAS → `null`
+    /// (no point estimate).
     pub best_loglik: Option<f64>,
-    /// The class of `best_loglik` (gh#280): `complete_data` for PGAS's
-    /// joint, a marginal kind otherwise. Always populated (derived from the
-    /// typed `MethodResult`); present even for PGAS, whose `best_loglik` is
-    /// `null`. `None` only on the error-placeholder row.
+    /// The class of `best_loglik`: `complete_data` for PGAS's joint, a
+    /// marginal kind otherwise. Derived from the typed `MethodResult`, and
+    /// present even for PGAS, whose `best_loglik` is `null`.
     pub loglik_type: Option<crate::fit::loglik::LoglikType>,
-    /// Maximum chain-agreement Â (NOT Gelman-Rubin). IF2 only; null
-    /// otherwise. See `If2Run.max_chain_agreement`.
+    /// Maximum chain-agreement Â, a different statistic from R̂. IF2 and
+    /// NLopt; null otherwise. See `If2Run.max_chain_agreement`.
     pub max_chain_agreement: Option<f64>,
-    /// Maximum Gelman-Rubin R̂. PGAS / PMMH only; null otherwise.
+    /// Maximum rank-normalized split R̂ (`PosteriorDiagnostics::max_rhat`),
+    /// when one is reported. PGAS / PMMH only; null otherwise.
     pub max_rhat: Option<f64>,
     /// Scalar acceptance rate. PMMH only — PGAS reports per-param
     /// acceptances which do not project to a uniform scalar; IF2 has
@@ -142,7 +138,7 @@ pub struct TableRow {
     /// clock skew can produce small negative deltas).
     pub age_seconds: i64,
     pub created_at: String,
-    /// Step-7 stale flag. Today always `false`.
+    /// Always `false`, with `stale_reason` always `None`: nothing sets them.
     pub stale: bool,
     pub stale_reason: Option<String>,
     /// The row's run's generated-quantity medians, keyed by quantity name.
@@ -152,12 +148,9 @@ pub struct TableRow {
     /// read from the run's free-forward predict,
     /// `<fit_dir>/predict/<run id>-<free-forward address key>/quantities/<NAME>.tsv`
     /// (derived there on demand by `camdl predict --condition none` when
-    /// absent; gh#896). An uncomputable quantity for a
-    /// row is simply absent from the map. A field addition is
-    /// non-breaking under schema v1 (proposal §3); the
-    /// `skip_serializing_if` empty-map guard keeps the no-quantity case
-    /// byte-identical to the pre-existing serialization (so the
-    /// `summary ⊆ table` parity invariant holds).
+    /// absent). An uncomputable quantity for a row is absent from the map.
+    /// An empty map is not serialized, so a row without `--quantity` is
+    /// byte-identical to the row `fit summary` embeds.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub quantities: BTreeMap<String, f64>,
 }
@@ -231,7 +224,7 @@ pub fn build_row_of(
 ) -> Result<TableRow, TableRowError> {
     let fit_dir = view.segment.as_path();
     // The one completed run with a result. A `pfilter` run has no
-    // `MethodResult` shape and is not a candidate (gh#590).
+    // `MethodResult` shape and is not a candidate.
     let terminal = match view.methods.iter().find(|m| m.completed() && MethodResult::is_fitted(m.method)) {
         Some(m) => m,
         None => return Err(TableRowError::NoMethods { fit_dir: fit_dir.to_path_buf() }),
@@ -255,7 +248,7 @@ pub fn build_row_of(
         schema: TableRowSchema::current(),
         fit_id: short_hash(&view.fit_hash),
         fit_hash: view.fit_hash.clone(),
-        // The row's run's own label and time (gh#896), never another run's.
+        // The row's run's own label and time, never another run's.
         label: terminal.view.label.clone(),
         stem,
         model_identity: view.model_identity.clone(),
@@ -331,8 +324,8 @@ impl MethodView {
 
     fn from_nlopt(r: &super::method_result::NloptRun) -> Self {
         // The optimizer's own recorded verdict — the one the warm-start
-        // source check reads. A leaf written before it was recorded is not
-        // assessed rather than judged by a weaker rule.
+        // source check reads. A result with no recorded verdict reads
+        // `not_assessed` rather than being judged by a weaker rule.
         let (converged, verdict) = match &r.optimizer_convergence {
             // `converged` is the table's verdict, so it is `pass` only: a
             // one-chain run is accepted as a starts source (`passes`) but
@@ -438,9 +431,8 @@ fn stem_from_fit_toml_path(path: &str) -> String {
 /// Unix epoch second. Returns `None` on malformed input rather than
 /// panicking — the caller (`age_seconds`) treats `None` as zero.
 ///
-/// The runner emits exactly the format
-/// `<YYYY>-<MM>-<DD>T<HH>:<MM>:<SS>Z`; this parser accepts that
-/// strictly. A more permissive parser would invite drift.
+/// Accepts exactly `<YYYY>-<MM>-<DD>T<HH>:<MM>:<SS>Z`, optionally with a
+/// fraction of a second before the `Z`, and nothing more permissive.
 fn parse_iso8601_to_unix(s: &str) -> Option<i64> {
     // `YYYY-MM-DDTHH:MM:SSZ`, or with a fraction of a second before the `Z`
     // (`.sssZ`, as the run store records), which is dropped.
@@ -471,16 +463,12 @@ fn parse_iso8601_to_unix(s: &str) -> Option<i64> {
 mod tests {
     use super::*;
 
-    /// Review blocker 1. `max_rhat()` folds from `0.0`, and a parameter whose
-    /// R̂ could not be computed is filtered out before it gets there — so a fit
-    /// where EVERY parameter was refused has an empty map, `max_rhat()` returns
-    /// `0.0`, and `converged: max_rhat() < 1.05` is **true**. `fit summary`
-    /// prints `max R̂ = 0.000 ✓`.
-    ///
-    /// This is the worst shape a diagnostic can take: a fit that could not be
-    /// assessed certifies itself. It is reachable — all chains frozen at
-    /// distinct values (the 0%-acceptance deadlock, the gh#607 signature) makes
-    /// every R̂ non-finite, and a `-inf` draw takes the same route.
+    /// A fit where every parameter's R̂ was refused has an empty per-parameter
+    /// map. A maximum folded from `0.0` over that map would be `0.000`, below
+    /// the converged threshold, and the fit would certify itself as converged
+    /// without having been assessed. The case is reachable: all chains frozen
+    /// at distinct values (the 0%-acceptance deadlock of gh#607) makes every
+    /// R̂ non-finite, and a `-inf` draw takes the same route.
     ///
     /// "Could not be computed" and "computed, and it was fine" must not share a
     /// representation.
@@ -580,11 +568,9 @@ mod tests {
         assert!(parse_iso8601_to_unix("2026-04-27 18:30:21").is_none());
     }
 
-    /// The discriminator every consumer keys on. v2 is the `methods` →
-    /// `methods` rename (gh#890): a key that changes name under an unchanged
-    /// version is the vintage problem gh#728 describes, one file later. v3
-    /// adds `run_id` (gh#896). v4 spells non-finite numbers rather than
-    /// writing them `null`.
+    /// The discriminator every consumer keys on. A key that changes name or
+    /// meaning under an unchanged version leaves a consumer reading the wrong
+    /// contract, so this pin fails until the version is bumped deliberately.
     #[test]
     fn schema_pin_is_v4() {
         let s = TableRowSchema::current();

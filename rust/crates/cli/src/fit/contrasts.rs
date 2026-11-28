@@ -1,6 +1,6 @@
-//! Method C of counterfactual contrasts (proposal 2026-06-25): the two-arm replay
-//! reducer that CONSUMES the IR [`ir::contrast::Contrast`] node. Auto-emitted by
-//! `camdl predict` when the model declares any `contrasts {}`.
+//! Counterfactual contrasts: the two-arm replay reducer that consumes the IR
+//! [`ir::contrast::Contrast`] node. Emitted by `camdl predict` when the model
+//! declares any `contrasts {}`.
 //!
 //! **The fork is derived, not declared.** A contrast has no `over [..]` window.
 //! From the runs a contrast references, the reducer diffs the arms' live
@@ -12,28 +12,29 @@
 //!
 //! Per forkable posterior draw `i`, per `run` referenced in a contrast (a scenario
 //! or the reserved `fitted` no-overlay run):
-//!   1. resolve that arm's θ via the 5-tier resolver
+//!   1. resolve that arm's θ via the parameter resolver
 //!      ([`crate::params_resolver::resolve_parameters`]) — the fitted draw at tier
 //!      3.5, the scenario `set`/`scale` at tier 4 (`fitted` ⇒ no overlay);
 //!   2. fork from the smoothed `X_i(fork)` — chain_binomial reads the saved path
 //!      with [`io::trajectories::read_state_at`] and resumes via
-//!      [`sim::chain_binomial::Resume`]`{ start: Some(..) }`. CRN: both arms share
-//!      `X_i(fork)` AND the per-draw seed, so the firing substep is byte-identical
-//!      at the fork; post-fork noise desyncs by design;
+//!      [`sim::chain_binomial::Resume`]`{ start: Some(..) }`. Common random
+//!      numbers (CRN): both arms share `X_i(fork)` and the per-draw seed, so the
+//!      firing substep is byte-identical at the fork; after the fork the arms'
+//!      random streams diverge as their states do;
 //!   3. run `[fork, run_end]`, evaluate the operand quantities with the shared
 //!      [`sim::quantity::QuantityEvaluator`];
 //!   4. difference elementwise, shape- and dimension-preserving;
 //!   5. band over the forkable subset → `contrasts/<name>.tsv`.
 //!
 //! "Averted by week N" is read off the time-indexed output (or by setting the run
-//! horizon); a decoupled `by <instant>` clause is a later refinement.
+//! horizon); there is no separate `by <instant>` clause.
 //!
-//! Edge cases are loud-deferred (skip-with-note, never silent): a contrast with no
-//! toggled intervention (parameter-only scenario → gh#327), or one toggled by a
+//! Unsupported cases are skipped with a note, never silently: a contrast with no
+//! toggled intervention (a parameter-only scenario), or one toggled by a
 //! parametric / reactive fire time (no single derivable fork).
 //!
-//! An operand that reads `value_at(..., last_obs)` resolves against the FIT'S
-//! observation window, threaded in from `camdl predict` (gh#694) — the same window
+//! An operand that reads `value_at(..., last_obs)` resolves against the fit's
+//! observation window, threaded in from `camdl predict` — the same window
 //! the ordinary `quantities/` sidecar uses, so the two cannot disagree about what
 //! `last_obs` meant. The window is a property of the data, not of an arm; whether
 //! the resolved instant lies inside an arm's `[fork, run_end]` replay window is
@@ -100,7 +101,7 @@ enum LeafPayload {
     Scalar(QuantityDrawValue),
 }
 
-/// A whole contrast (sub)expression's value for ONE draw: a shape-tagged family of
+/// A whole contrast (sub)expression's value for one draw: a shape-tagged family of
 /// stratum leaves, the series time axis, and the resolved dimension `(P, T)`.
 #[derive(Clone, Debug)]
 struct ShapedValue {
@@ -132,20 +133,20 @@ struct ArmDrawResult {
 /// Compute and write every `contrasts/<name>.tsv` under `out_dir`, the run's
 /// predictions directory ([`crate::fit::fit_view::predictions_dir`]). Called by
 /// `camdl predict` only when `model.contrasts` is non-empty, so a model without a
-/// `contrasts {}` block is byte-identical to before.
+/// `contrasts {}` block writes nothing here.
 ///
 /// Returns the written file paths. A non-forkable fit (no saved paths) or an ODE
-/// fit emits NO file and a located stderr note (not a crash). A shape or dimension
+/// fit emits no file and a located stderr note (not a crash). A shape or dimension
 /// mismatch in a contrast body is a hard error (it fails `camdl predict`).
 ///
 /// `obs_anchors` is the run's resolved observation window — the same pair the
-/// ordinary `quantities/` sidecar anchors `value_at(..., last_obs)` to (gh#694).
-/// The window is a property of the FIT'S DATA, not of an arm, so both arms
+/// ordinary `quantities/` sidecar anchors `value_at(..., last_obs)` to.
+/// The window is a property of the fit's data, not of an arm, so both arms
 /// resolve an anchor to the same instant; whether that instant lies inside the
 /// arm's `[fork, run_end]` replay window is then the ordinary in-window question
 /// `value_at` already answers by right-censoring.
 ///
-/// `selection` is the run's `--exclude-chains` (gh#695). It is applied to the
+/// `selection` is the run's `--exclude-chains`. It is applied to the
 /// `(θ, X)` cloud through the draws authority, so a contrast bands over exactly
 /// the cloud the free-forward rows do — the alternative is an artifact whose
 /// manifest says a chain was excluded and whose numbers include it.
@@ -168,21 +169,21 @@ pub fn emit_contrasts(
     // from.
     let backend = simulator.backend();
     let binomial = simulator.binomial();
-    // The draws authority, carrying the run's chain selection: one resolve, used
-    // both for the (θ, X) cloud below and for the method dir the saved paths are
-    // read from — so the filtered cloud and the paths can never come from
-    // different methods.
+    // The draws resolution, carrying the run's chain selection: one resolve,
+    // used both for the (θ, X) cloud below and for the method dir the saved
+    // paths are read from — so the filtered cloud and the paths come from the
+    // same method.
     let pref = crate::posterior_draws::resolve_posterior_draws(&run_dir.to_string_lossy(), method)?
         .with_selection(selection.cloned());
 
     // The forkable subset, classified by LatentPath. A point-estimate fit is
     // already refused upstream by `camdl predict` (PlugIn treatment), so here we
     // only see a posterior cloud. With a selection active every count below is
-    // over the RETAINED chains.
+    // over the retained chains.
     let joint = resolve_joint(&pref)?;
     if joint.n_forkable == 0 {
         // Under an explicit `--exclude-chains`, "no forkable draws" is a
-        // statement about the SELECTION, not about the fit: the excluded chains
+        // statement about the selection, not about the fit: the excluded chains
         // held the saved paths. Emitting nothing (or an empty band) would read
         // as "this fit cannot be contrasted", which is false. Refuse by name.
         if let Some(info) = &joint.selection {
@@ -212,9 +213,9 @@ pub fn emit_contrasts(
         return Ok(Vec::new());
     }
 
-    // v1 forks only the chain_binomial conditioned path (the headline CRN case).
-    // ODE (Deterministic) is a named, valid case in the proposal but its post-fork
-    // re-integration seam is not wired here — surface it loudly, never silently.
+    // Only the chain_binomial conditioned path forks. An ODE (deterministic) fork
+    // would re-integrate from the fork state, which is not implemented here, so
+    // it is skipped with a note.
     if backend != ForwardBackend::ChainBinomial {
         out.say(format_args!(
             "predict: skipping {} contrast(s) — counterfactual contrasts fork only \
@@ -226,15 +227,15 @@ pub fn emit_contrasts(
         return Ok(Vec::new());
     }
 
-    // WHERE the contrast lands is keyed by the same selection it bands over
-    // (gh#795): the full cloud keeps `contrasts/`, a subset writes
-    // `contrasts-excl<ids>/`. A contrast is a posterior-derived report like the
-    // predictive beside it, so writing a chain-subset one at the pooled address
-    // replaced the run's canonical contrast with a cherry-picked one.
+    // Where the contrast lands is keyed by the same selection it bands over:
+    // the full cloud keeps `contrasts/`, a subset writes `contrasts-excl<ids>/`.
+    // A contrast is a posterior-derived report like the predictive beside it,
+    // so a chain-subset one written at the pooled address would replace the
+    // run's contrast over every chain.
     let contrasts_sub =
         crate::chain_selection::artifact_name("contrasts", joint.selection.as_ref());
 
-    // Honest denominator, part 1: WHICH cloud. A chain selection narrows the
+    // The denominator, part 1: which cloud. A chain selection narrows the
     // posterior before the forkable subset is taken, and a band over 25 of 25
     // retained draws looks identical on paper to one over the whole fit — so
     // the retained-chain scope is stated whenever a selection is active, not
@@ -252,7 +253,7 @@ pub fn emit_contrasts(
         ));
     }
 
-    // Honest denominator, part 2: a contrast bands over the forkable subset only.
+    // The denominator, part 2: a contrast bands over the forkable subset only.
     if joint.n_forkable < joint.n_total {
         out.say(format_args!(
             "predict: contrasts band over the forkable subset — {}/{} draws have a \
@@ -284,12 +285,12 @@ pub fn emit_contrasts(
         );
     }
 
-    // #273-class guard: every arm forks on the FULL parameter vector, so each
-    // draw must carry every model parameter. The canonical `draws.tsv` writes all
-    // of them (estimated columns first, then the fixed values); a draws file
-    // missing columns would silently fall back to model defaults — diverging from
-    // the fit. Assert coverage loudly rather than fork an incomplete vector. (The
-    // join reads only the canonical file today; the guard pins that invariant.)
+    // Every arm forks on the full parameter vector, so each draw must carry
+    // every model parameter. `draws.tsv` writes all of them (estimated columns
+    // first, then the fixed values); a draws file missing columns would
+    // silently fall back to model defaults, diverging from the fit. Check
+    // coverage rather than fork an incomplete vector; the join reads only that
+    // file, and this check holds it to writing every parameter.
     let missing: Vec<&str> = model
         .parameters
         .iter()
@@ -308,8 +309,8 @@ pub fn emit_contrasts(
     }
 
     // Validate each contrast up front; an observation-namespace operand (or a
-    // quantity that reduces an observation stream) is a named v1 deferral — skip
-    // it with a loud note rather than fork an undefined obs-time axis.
+    // quantity that reduces an observation stream) is unsupported — skip it
+    // with a note rather than fork an undefined obs-time axis.
     let mut to_emit: Vec<&Contrast> = Vec::new();
     for c in &model.contrasts {
         match validate_contrast(c, model) {
@@ -321,9 +322,9 @@ pub fn emit_contrasts(
         return Ok(Vec::new());
     }
 
-    // Compile each arm's model ONCE (the scenario filter is draw-independent: it
+    // Compile each arm's model once (the scenario filter is draw-independent: it
     // toggles interventions, never compartments/structure, so the structure is
-    // window-independent too). Per draw we re-resolve only the parameter VALUES and
+    // window-independent too). Per draw we re-resolve only the parameter values and
     // rebuild the param vector; the fork window is applied at replay time.
     let mut runs_union: Vec<String> = Vec::new();
     for c in &to_emit {
@@ -333,16 +334,16 @@ pub fn emit_contrasts(
     // compilation — estimated parameters have no model default.
     let placeholder: Vec<(String, f64)> =
         forkable[0].0.iter().map(|(k, v)| (k.clone(), *v)).collect();
-    // gh#561: a contrast is the ARMS reading of `scenarios {}` — its operands
-    // are differenced, and differencing reductions taken over unequal windows
-    // is meaningless (`final(I)` at 100 days minus `final(I)` at 3650 days is
-    // an artifact of the windows, not a counterfactual). Both arms replay over
+    // A contrast is the arms reading of `scenarios {}` — its operands are
+    // differenced, and differencing reductions taken over unequal windows is
+    // meaningless (`final(I)` at 100 days minus `final(I)` at 3650 days is an
+    // artifact of the windows, not a counterfactual). Both arms replay over
     // `run_end` below, so a per-scenario horizon cannot be honoured here;
     // refuse rather than silently ignore it.
     //
-    // Only a genuine DIFFERENCE is refused: a preset whose `to` equals the
-    // model horizon is a no-op, which is what the many fixtures that restate
-    // the run horizon per scenario rely on.
+    // Only a genuine difference is refused: a preset whose `to` equals the
+    // model horizon is a no-op, so a model may restate the run horizon per
+    // scenario.
     check_arm_horizons(model, &runs_union)?;
 
     let mut arms: HashMap<String, Arm> = HashMap::new();
@@ -369,13 +370,13 @@ pub fn emit_contrasts(
         crate::params_resolver::emit_notices_from_parts(out, &parts);
     }
 
-    // Every arm evaluates the WHOLE quantity list (the evaluator is built from
+    // Every arm evaluates the whole quantity list (the evaluator is built from
     // `model.quantities`), so a model with an anchored quantity and no window to
     // resolve it against cannot be replayed at all — `eval_draw` treats a missing
-    // window as a missing gate and panics (gh#616). That is unreachable from
-    // `camdl predict`, which refuses upstream when no leaf carries an observation
-    // time; keep the arm side a loud skip rather than a panic, so the rest of the
-    // command's output still lands.
+    // window as a missing gate and panics. `camdl predict` refuses that case
+    // upstream when no leaf carries an observation time; the arm side skips
+    // with a note rather than panicking, so the rest of the command's output
+    // still lands.
     if obs_anchors.is_none() {
         if let Some(arm) = runs_union.first().and_then(|r| arms.get(r)) {
             if arm.quant_eval.references_obs_anchor() {
@@ -405,7 +406,7 @@ pub fn emit_contrasts(
 
     // The saved snapshot grid the fork must land on. The output cadence is
     // model-wide, so the first forkable draw's path is representative; a draw that
-    // happens to lack the derived fork errors loudly at `read_state_at`.
+    // lacks the derived fork is an error at `read_state_at`.
     let (_, snap_chain, snap_draw) = &forkable[0];
     let snap_traj = ChainIndex(*snap_chain).dir_in(method_dir).join("trajectories.tsv");
     let snapshot_times = io::trajectories::snapshot_times(&snap_traj, *snap_chain, *snap_draw)?;
@@ -419,9 +420,9 @@ pub fn emit_contrasts(
         let mut runs_c: Vec<String> = Vec::new();
         collect_runs(&c.body, &mut runs_c);
 
-        // Derive the fork from the contrast's toggled intervention. The edge cases
-        // (no toggled intervention; a parametric/reactive fire time) are loud
-        // skip-with-note deferrals, never silent mis-forks.
+        // Derive the fork from the contrast's toggled intervention. The
+        // unsupported cases (no toggled intervention; a parametric/reactive fire
+        // time) are skipped with a note, never forked at a wrong time.
         let plan = match derive_fork(model, &arms, &runs_c, &snapshot_times, (model.simulation.t_start, dt, run_end)) {
             Ok(p) => p,
             Err(reason) => {
@@ -450,11 +451,11 @@ pub fn emit_contrasts(
             },
         ));
 
-        // gh#694: an observation anchor is resolved from the fit's DATA, so it
-        // can land outside the window the arms replayed — before the fork (a
-        // toggle scheduled after the data ends) or past `run_end`. `value_at`
-        // right-censors there rather than clamping, which is the honest answer
-        // but reaches the reader only as an empty band. Name it here, per
+        // An observation anchor is resolved from the fit's data, so it can land
+        // outside the window the arms replayed — before the fork (a toggle
+        // scheduled after the data ends) or past `run_end`. `value_at`
+        // right-censors there rather than clamping, which reaches the reader
+        // only as an empty band. Name it here, per
         // contrast and per quantity, so `n_used = 0` is not a mystery.
         if let Some(w) = obs_anchors {
             let mut members: Vec<String> = Vec::new();
@@ -478,7 +479,7 @@ pub fn emit_contrasts(
 
         let mut shaped: Vec<ShapedValue> = Vec::with_capacity(forkable.len());
         for (draw_pos, (params_i, chain, draw)) in forkable.iter().enumerate() {
-            // CRN: both arms of THIS draw share one seed (run name is NOT mixed in),
+            // CRN: both arms of this draw share one seed (the run name is not mixed in),
             // so the firing substep is byte-identical at the fork.
             let arm_seed = crate::util::derive_chain_seed(seed, draw_pos);
             let mut draw_results: HashMap<String, ArmDrawResult> = HashMap::new();
@@ -512,22 +513,21 @@ pub fn emit_contrasts(
 
 /// Refuse a contrast arm that declares a horizon the replay will not honour.
 ///
-/// The arms/menu split (gh#561 proposal §1): `simulate --scenario a --scenario
-/// b` runs a MENU and unequal windows are fine — each arm answers its own
-/// question. A contrast DIFFERENCES its operands, so a window mismatch makes
-/// the result an artifact of the windows rather than a counterfactual.
+/// `simulate --scenario a --scenario b` runs a menu and unequal windows are
+/// fine — each arm answers its own question. A contrast differences its
+/// operands, so a window mismatch makes the result an artifact of the windows
+/// rather than a counterfactual.
 ///
 /// The predicate is each arm against **`model.simulation.t_end`** — the horizon
-/// `run_end` actually replays at — NOT the arms against each other. Comparing
+/// `run_end` actually replays at — not the arms against each other. Comparing
 /// arms pairwise passes the case where every arm declares the same non-model
 /// horizon (`simulate { to = 365 }` with both arms at `to = 3650`, the natural
 /// "fit window in `simulate {}`, projection window on the arms" authoring
 /// pattern): the guard sees 3650 == 3650, and the replay silently produces a
-/// one-year answer for a ten-year question. That is gh#561's own silent drop
-/// surviving inside its fix.
+/// one-year answer for a ten-year question.
 ///
 /// Anchoring on the model horizon also stops this from over-refusing across
-/// INDEPENDENT contrasts: `runs` is the union over every contrast in the model,
+/// independent contrasts: `runs` is the union over every contrast in the model,
 /// so a pairwise check would reject two contrasts that are each internally
 /// consistent.
 fn check_arm_horizons(model: &ir::Model, runs: &[String]) -> Result<(), String> {
@@ -557,14 +557,16 @@ struct Arm {
     compiled: std::sync::Arc<sim::CompiledModel>,
     quant_eval: QuantityEvaluator,
     /// The run's resolved observation window, for a `value_at(..., last_obs)`
-    /// operand. Not a property of the arm — `last_obs` is the end of the FIT'S
+    /// operand. Not a property of the arm — `last_obs` is the end of the fit's
     /// data, so every arm carries the same pair and the two arms of a contrast
     /// read at the same instant.
     obs_anchors: Option<ir::anchor::ObsAnchorTimes>,
     /// The fit's own intervention selection: the base this arm's scenario is
     /// overlaid on, per draw as at build.
     fit_base: crate::util::FitBase,
-    /// The binomial sampler the fit ran, which every fork draws with (D78).
+    /// The binomial sampler the fit ran, which every fork draws with: a fork
+    /// on another sampler would be a different process than the posterior it
+    /// forks from.
     binomial: sim::rng::BinomialAlgorithm,
 }
 
@@ -575,7 +577,7 @@ impl Arm {
     ///
     /// `placeholder` is a complete parameter set (a real draw) used only to satisfy
     /// compilation — an estimated parameter has no model default, so the structure
-    /// must be materialized against concrete values. The model STRUCTURE (compartments,
+    /// must be materialized against concrete values. The model structure (compartments,
     /// transitions, interventions after the scenario filter) is value-independent, so
     /// any draw serves; per-draw we rebuild the parameter vector below.
     fn build(
@@ -631,15 +633,15 @@ impl Arm {
         }
 
         // Read the smoothed latent state X_i(fork) from the saved path. The
-        // in-file `chain` key is the number of the `chain_N/` directory
-        // (gh#990), and the key `read_state_at` matches.
+        // in-file `chain` key is the number of the `chain_N/` directory, and
+        // the key `read_state_at` matches.
         let traj_path = ChainIndex(chain).dir_in(method_dir).join("trajectories.tsv");
         let (int_s, real_s) =
             io::trajectories::read_state_at(&traj_path, col_spec, chain, draw, fork_t)
                 .map_err(|e| format!("contrast arm '{run}': reading X(fork={fork_t}): {e}"))?;
 
         // Fork from X_i(fork): inject the state at cfg.t_start = fork, fresh RNG from
-        // the shared per-draw seed (CRN at the fork; post-fork noise desyncs by design).
+        // the shared per-draw seed (CRN at the fork; after it the streams diverge).
         let cfg = sim::ChainBinomialConfig { t_start: fork_t, t_end: run_end, dt, binomial: self.binomial };
         let ss = sim::chain_binomial::StartState { int_s, real_s, rng: None };
         let traj = sim::chain_binomial::run_chain_binomial_with_observer(
@@ -654,15 +656,15 @@ impl Arm {
         .map_err(|e| format!("contrast arm '{run}': forking at fork={fork_t}: {e:?}"))?;
 
         let times: Vec<f64> = traj.snapshots.iter().map(|s| s.t).collect();
-        // gh#694: the fit's observation window travels with the arm, so a
+        // The fit's observation window travels with the arm, so a
         // `value_at(..., last_obs)` operand resolves here exactly as it does on
         // the ordinary `quantities/` path. An anchor outside `[fork, run_end]`
         // right-censors through `value_at_locf` — the same censor-not-clamp
         // contract an out-of-window literal time gets.
         //
-        // gh#722 routes an in-window `value_at` onto the smoothing path on the
-        // ordinary `quantities/` path, and deliberately NOT here: an arm is a
-        // counterfactual replay, so the object being differenced IS this
+        // The ordinary `quantities/` path reads an in-window `value_at` off the
+        // smoothing path; this one does not (`ConditionedRead::Off`): an arm is
+        // a counterfactual replay, so the object being differenced is this
         // trajectory. Reading one arm's operand off the fitted smoothing path
         // would put the same number in both arms and difference it to zero.
         let quant = self.quant_eval.eval_draw(
@@ -719,14 +721,14 @@ pub(crate) fn resolve_arm(
 
 /// The fork derived for one contrast: where to branch the two arms from, and what
 /// drove it. The fork is the last saved trajectory snapshot strictly before the
-/// instant the toggled intervention FIRES — so "fork at/after the intervention" is
+/// instant the toggled intervention fires — so "fork at/after the intervention" is
 /// unrepresentable by construction.
 struct ForkPlan {
     /// The fork time: the latest saved snapshot strictly before `fire_t`.
     fork_t: f64,
     /// The earliest firing instant across the toggled interventions — the first
     /// instant the arms diverge. The arms run chain-binomial, which fires on the
-    /// run's grid `t_start + k·dt` (the effect plan, D2), so this is that grid
+    /// run's grid `t_start + k·dt` (`sim::effect_plan`), so this is that grid
     /// instant, not the declared time: an intervention declared at 2.4 with
     /// `dt = 1` fires at 2.
     fire_t: f64,
@@ -758,8 +760,8 @@ pub(crate) enum FireTime {
 /// exactly what fires in that arm). The fork is the last saved snapshot strictly
 /// before the earliest toggled fire time.
 ///
-/// Returns `Err(reason)` for the loud-deferral edge cases: no toggled intervention
-/// (a parameter-only counterfactual → gh#327), a parametric / reactive fire time,
+/// Returns `Err(reason)` for the unsupported cases: no toggled intervention
+/// (a parameter-only counterfactual), a parametric / reactive fire time,
 /// or a fire time at/before the first saved snapshot (nothing to fork from).
 fn derive_fork(
     model: &ir::Model,
@@ -792,7 +794,7 @@ fn derive_fork(
     }
 
     // The earliest firing instant across the toggled interventions; a
-    // parametric / reactive one is a loud deferral.
+    // parametric / reactive one is refused with a reason.
     let mut earliest: Option<(f64, f64, String)> = None;
     for name in &toggled {
         let iv = model
@@ -900,7 +902,7 @@ fn toggled_across_arms(live: &[HashSet<String>]) -> Vec<String> {
 /// The earliest scheduled fire time of one intervention. Mirrors the runtime fire
 /// expansion (`sim::intervention::intervention_fire_times`) for the constant
 /// schedules; a parametric `at [...]` (any non-constant expr) or a reactive source
-/// is reported so the caller can defer loudly.
+/// is reported so the caller can refuse it with a reason.
 pub(crate) fn intervention_earliest_fire(iv: &Intervention) -> FireTime {
     match iv.fire.schedule() {
         None => FireTime::Reactive,
@@ -991,9 +993,9 @@ fn collect_runs(expr: &ContrastExpr, out: &mut Vec<String>) {
     }
 }
 
-/// Validate a contrast for the v1 reducer: reject the `observations` namespace and
+/// Validate a contrast for the reducer: reject the `observations` namespace and
 /// any quantity that reduces an observation stream (the obs-time axis over a fork
-/// window is a named deferral). Returns `Err(reason)` to skip-with-note.
+/// window is not defined). Returns `Err(reason)` to skip-with-note.
 fn validate_contrast(c: &Contrast, model: &ir::Model) -> Result<(), String> {
     fn walk(expr: &ContrastExpr, model: &ir::Model) -> Result<(), String> {
         match expr {
@@ -1024,7 +1026,7 @@ fn validate_contrast(c: &Contrast, model: &ir::Model) -> Result<(), String> {
 
 /// Every quantity leaf the named quantity resolves to, transitively through
 /// `Derived` reduction arithmetic: a `Derived` value is a function of the leaves
-/// it QRefs, so a property of those leaves (an observation source, an
+/// it references (`QRef`), so a property of those leaves (an observation source, an
 /// observation anchor) is a property of it. Declaration order, deduped by name.
 fn quantity_closure<'a>(model: &'a ir::Model, name: &str) -> Vec<&'a ir::quantity::Quantity> {
     use ir::quantity::{QuantityBody, ScalarExpr};
@@ -1109,7 +1111,7 @@ fn collect_members(expr: &ContrastExpr, out: &mut Vec<String>) {
     }
 }
 
-/// Evaluate a contrast body for ONE draw against the per-run arm results.
+/// Evaluate a contrast body for one draw against the per-run arm results.
 fn eval_body(
     expr: &ContrastExpr,
     model: &ir::Model,
@@ -1209,7 +1211,7 @@ fn combine(op: &BinOp, l: ShapedValue, r: ShapedValue, cname: &str) -> Result<Sh
                 r.times.len()
             ));
         }
-        // Equal length is necessary but not sufficient: the snapshot VALUES must
+        // Equal length is necessary but not sufficient: the snapshot values must
         // align too, else an elementwise fold silently differences mismatched
         // times. Compare within the shared snapshot tolerance (a located error).
         for (i, (lt, rt)) in l.times.iter().zip(&r.times).enumerate() {
@@ -1223,7 +1225,7 @@ fn combine(op: &BinOp, l: ShapedValue, r: ShapedValue, cname: &str) -> Result<Sh
         }
     }
 
-    // Index the right leaves by canonical stratum key; the two operand leaf SETS
+    // Index the right leaves by canonical stratum key; the two operand leaf sets
     // must match exactly (same strata), else a stratification mismatch.
     let mut right_by_key: HashMap<&Vec<(String, String)>, &LeafValue> = HashMap::new();
     for lf in &r.leaves {
@@ -1388,7 +1390,7 @@ fn apply_bin(op: &BinOp, a: f64, b: f64) -> f64 {
 /// Band the per-draw ShapedValues of one contrast into a tidy/long TSV:
 /// `[time] <dims…> q05 q25 q50 q75 q95 mean n_used`, keyed by `(stratum, time)`
 /// as the shape carries. `n_used` is the per-cell count of finite/uncensored
-/// draws the band was computed over (NOT the fit-level forkable count).
+/// draws the band was computed over (not the fit-level forkable count).
 fn band_and_render(name: &str, draws: &[ShapedValue]) -> Result<String, String> {
     let template = draws
         .first()
@@ -1789,7 +1791,7 @@ mod tests {
     }
 
     /// The fork is strictly before the instant the resumed chain-binomial arm
-    /// FIRES at, not the declared time (proposal 2026-10-04 §4): an
+    /// fires at, not the declared time: an
     /// intervention at 2.4 with `dt = 1` fires on the step ending at 2, so with
     /// snapshots on the integer grid the fork is at 1. Forking before the
     /// declared 2.4 picks the post-effect snapshot at 2, and both arms would
@@ -1809,7 +1811,7 @@ mod tests {
     #[test]
     fn fork_is_the_last_snapshot_strictly_before_the_fire() {
         let grid = [0.0, 7.0, 14.0, 21.0, 28.0];
-        // Fire at 28 → fork at 21 (28 itself is excluded — fork must be BEFORE).
+        // Fire at 28 → fork at 21 (28 itself is excluded — the fork is strictly before).
         assert_eq!(fork_before(&grid, 28.0), Some(21.0));
         // Fire at 22 → fork at 21.
         assert_eq!(fork_before(&grid, 22.0), Some(21.0));
@@ -1831,7 +1833,7 @@ mod tests {
             },
         });
         assert_eq!(const_eval_expr(&unit_140), Some(140.0));
-        // A parameter-dependent fire time is NOT a compile-time constant.
+        // A parameter-dependent fire time is not a compile-time constant.
         let parametric = Expr::BinOp(BinOpWrap {
             bin_op: BinOpExpr {
                 op: BinOp::Add,
@@ -1862,7 +1864,7 @@ mod tests {
             FireTime::Const(t) => assert_eq!(t, 28.0),
             _ => panic!("a constant AtTimesExpr must fold to a constant fire time"),
         }
-        // AtTimesExpr referencing a parameter → Parametric (loud deferral).
+        // AtTimesExpr referencing a parameter → Parametric (refused).
         let param_expr = Expr::Param(ParamExpr { param: "t0".into() });
         assert!(matches!(
             intervention_earliest_fire(&scheduled("a", InterventionSchedule::AtTimesExpr(vec![param_expr]))),

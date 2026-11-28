@@ -1,6 +1,6 @@
-//! NUTS guard for the **initial-condition** domain (gh#342 P4): refuse to
-//! estimate a parameter that reaches a forcing or inline-table coefficient ONLY
-//! through an `init` expression.
+//! NUTS guard for the **initial-condition** domain: refuse to estimate a
+//! parameter that reaches a forcing or inline-table coefficient only through an
+//! `init` expression.
 //!
 //! camdl emits no gradient for initial-condition expressions at all — there is
 //! no `ic_grad`; IC / state sensitivity is the separate gh#275 surface. So a
@@ -10,17 +10,17 @@
 //! still evaluates it live, so IF2 and the bootstrap particle filter estimate
 //! it correctly; only a gradient-based (NUTS) fit is refused, loudly.
 //!
-//! The **rate** and **observation** domains are NOT handled here. A
+//! The **rate** and **observation** domains are not handled here. A
 //! live-but-omitted rate/obs coefficient (a Periodic step value, a `lag`, a
-//! non-constant table index) now serialises a `DerivEntry::Unsupported` (gh#342
-//! P1–P3) that the `run_pgas` preflight refuses at the boundary — for every
-//! caller, not just the CLI. This guard is the residual the preflight cannot
+//! non-constant table index) serialises a `DerivEntry::Unsupported` that the
+//! `run_pgas` preflight refuses at the boundary — for every caller, not just
+//! the CLI. This guard is the residual the preflight cannot
 //! see: no grad map carries an IC-exclusive coefficient's `Unsupported`, so the
 //! IC scan must read the source model directly.
 //!
 //! Scope: `body` are the rate / observation / initial-condition expressions;
 //! `coeff` are the forcing-coefficient and inline-table-value expressions of a
-//! forcing/table referenced ONLY by an initial condition. A parameter in both a
+//! forcing/table referenced only by an initial condition. A parameter in both a
 //! coefficient and a body, or one with a real emitted gradient, is not flagged.
 //! The coefficient sub-expressions live in `model.time_functions[*].kind` and
 //! `model.tables[*]`, not in the rate AST, so this needs its own traversal.
@@ -50,7 +50,7 @@ fn collect(e: &Expr, out: &mut HashSet<String>) {
             collect(&w.cond.else_, out);
         }
         Expr::TableLookup(w) => {
-            // The lookup INDEX is a body sub-expression; the table's VALUES are
+            // The lookup index is a body sub-expression; the table's values are
             // coefficients and are collected separately from `model.tables`.
             for i in &w.table_lookup.indices {
                 collect(i, out);
@@ -62,8 +62,7 @@ fn collect(e: &Expr, out: &mut HashSet<String>) {
             }
         }
         Expr::UncheckedDim(w) => collect(&w.unchecked_dim.inner, out),
-        // Leaves / non-param nodes. A `BindingRef` body is state-only
-        // (param-free, enforced at `CompiledModel::new`), so it adds no refs.
+        // Leaves / non-param nodes.
         Expr::Const(_)
         | Expr::UnitLiteral(_)
         | Expr::ConstRef(_)
@@ -73,17 +72,17 @@ fn collect(e: &Expr, out: &mut HashSet<String>) {
         | Expr::Dt(_)
         | Expr::TimeFunc(_) | Expr::ForcingBasis(_)
         | Expr::Projected(_)
-        // gh#616: no parameter reference — the value comes from the run's data.
+        // No parameter reference — the value comes from the run's data.
         | Expr::ObsAnchor(_)
         | Expr::ObsColumnRef(_) => {}
         // A `BindingRef` body is state-only (param-free, enforced at
         // `CompiledModel::new`), so it adds no refs.
         Expr::BindingRef(_) => {}
-        // gh#272 LICM: a per-eval body IS param-carrying. This guard runs on the
-        // pre-LICM IR (no PerEvalRef present), so the leaf is correct today. NOTE
-        // for the stochastic phase: if this guard is ever run on post-LICM IR, it
-        // must traverse the per-eval body (via `per_eval_bindings`) to see the
-        // params it carries, or a hoisted coefficient param would be missed.
+        // A per-eval (loop-invariant hoisted) body carries parameters. This
+        // guard runs on the IR before hoisting, where no `PerEvalRef` appears,
+        // so treating it as a leaf is correct there. Run on hoisted IR, it would
+        // have to traverse the per-eval body (via `per_eval_bindings`) to see
+        // the params it carries, or a hoisted coefficient param would be missed.
         Expr::PerEvalRef(_) => {}
     }
 }
@@ -175,9 +174,9 @@ fn collect_forcing(kind: &TimeFuncKind, out: &mut HashSet<String>) {
 
 /// Collect the names of every forcing (`TimeFunc`) and inline table
 /// (`TableLookup`) referenced anywhere in `e`. Used to partition forcings/tables
-/// into this guard's domain (referenced ONLY by an initial condition) versus the
+/// into this guard's domain (referenced only by an initial condition) versus the
 /// `run_pgas` preflight's domain (referenced by a rate or observation, where the
-/// compiler emits a `DerivEntry`) — proposal §4.4.
+/// compiler emits a `DerivEntry`).
 fn collect_forcing_table_refs(e: &Expr, forcings: &mut HashSet<String>, tables: &mut HashSet<String>) {
     match e {
         Expr::TimeFunc(w) => {
@@ -308,7 +307,7 @@ fn obs_grad_keys(lik: &Likelihood) -> Vec<&str> {
 
 /// Estimated parameters NUTS cannot estimate because their forcing/table
 /// gradient is a silent zero **and no gradient surface classifies it** — the
-/// initial-condition residual of the gh#342 P4 partition. Every forcing/table
+/// initial-condition residual of the partition below. Every forcing/table
 /// coefficient parameter is classified **exactly once**:
 ///
 /// - by the `run_pgas` preflight, if the coefficient's forcing/table is
@@ -324,9 +323,8 @@ fn obs_grad_keys(lik: &Likelihood) -> Vec<&str> {
 /// So the scan **skips** any forcing/table that is rate- or obs-referenced
 /// (those are the preflight's); it owns only the IC-exclusive set. A forcing
 /// referenced by both an IC and a rate/obs is the preflight's — the emitted
-/// gradient there covers its rate/obs contribution, and the residual IC
-/// incompleteness is the same escape coeff_guard already tolerated (deferred to
-/// gh#275).
+/// gradient there covers its rate/obs contribution, and its IC contribution is
+/// not checked.
 ///
 /// Within this guard's IC-exclusive domain, a coefficient parameter is flagged
 /// when it has no usable gradient:
@@ -334,21 +332,20 @@ fn obs_grad_keys(lik: &Likelihood) -> Vec<&str> {
 ///   derivative (a transition `rate_grad`, a σ² `sigma_sq_grad`, or an
 ///   observation `*_grad` — all `DerivEntry::Grad`) has a usable NUTS gradient
 ///   and is never flagged (Sinusoidal/Fourier coefficients, constant-indexed
-///   parameter tables). The obs/σ² union is what keeps this honest once the obs
-///   path emits gradients: a coefficient with a real emitted obs gradient must
-///   not be spuriously refused.
+///   parameter tables). The union includes the obs and σ² gradients so that a
+///   coefficient with a real emitted obs gradient is not refused.
 /// - **`body` escape** — a parameter also appearing in a rate/observation/IC
 ///   body carries its gradient there (the non-periodic `coeff` clause).
-/// - **Periodic / `lag`** step values have a live-but-omitted gradient
-///   (gh#215/gh#314); they are flagged unconditionally within the domain (no
+/// - **Periodic / `lag`** step values have a live-but-omitted gradient; they
+///   are flagged unconditionally within the domain (no
 ///   `body`/`has_grad` escape), because the emitted body gradient never includes
 ///   the forcing contribution.
 ///
 /// Sorted, for a deterministic diagnostic.
 pub fn ic_coefficient_only_estimated(model: &ir::Model, estimated: &HashSet<String>) -> Vec<String> {
     // ── Partition the forcings/tables by which surface references them. This
-    //    guard owns ONLY the initial-condition-exclusive set; the rate and
-    //    observation surfaces now refuse a live-but-omitted coefficient at the
+    //    guard owns only the initial-condition-exclusive set; the rate and
+    //    observation surfaces refuse a live-but-omitted coefficient at the
     //    `run_pgas` preflight (via a serialized `DerivEntry::Unsupported`). ──
     let mut rate_forcings = HashSet::new();
     let mut rate_tables = HashSet::new();
@@ -358,7 +355,7 @@ pub fn ic_coefficient_only_estimated(model: &ir::Model, estimated: &HashSet<Stri
     let mut ic_forcings = HashSet::new();
     let mut ic_tables = HashSet::new();
     for (_, spec) in &model.initial_conditions {
-        // EVERY expression the spec evaluates, not just the mean: a law's `n`
+        // Every expression the spec evaluates, not just the mean: a law's `n`
         // or `sd` reaching a forcing is the same silent-zero coefficient.
         for e in spec.exprs() {
             collect_forcing_table_refs(e, &mut ic_forcings, &mut ic_tables);
@@ -372,7 +369,7 @@ pub fn ic_coefficient_only_estimated(model: &ir::Model, estimated: &HashSet<Stri
             collect_forcing_table_refs(e, &mut obs_forcings, &mut obs_tables);
         }
     }
-    // A forcing/table is THIS guard's domain iff it is reached ONLY through an
+    // A forcing/table is this guard's domain iff it is reached only through an
     // initial condition — not by a rate, not by an observation. A rate/obs
     // reference means the compiler emitted a `DerivEntry` (Grad or Unsupported)
     // for it, which the preflight already classifies; an IC reference emits no
@@ -416,16 +413,16 @@ pub fn ic_coefficient_only_estimated(model: &ir::Model, estimated: &HashSet<Stri
         }
     }
 
-    // Periodic step values are LIVE coefficients but the compiler never emits
-    // their gradient (gh#215, `autodiff.ml`: Periodic → omit). So a Periodic
-    // coefficient param has NO usable forcing gradient — and unlike the cases
+    // Periodic step values are live coefficients but the compiler never emits
+    // their gradient (`autodiff.ml`: Periodic → omit). So a Periodic
+    // coefficient param has no usable forcing gradient — and unlike the cases
     // below, that holds even when the same param also drives a rate body: the
     // emitted body gradient is real but does not include the forcing
     // contribution, so NUTS would sample against an incomplete gradient. Flag
     // such a param unconditionally (no body / no `has_grad` escape). No false
     // positive: a Periodic coefficient gradient is never emitted, so a param
-    // here never legitimately has its forcing contribution covered. (When
-    // gh#215 emits Periodic derivatives, drop this set.) Only IC-exclusive
+    // here never legitimately has its forcing contribution covered. (If the
+    // compiler comes to emit Periodic derivatives, this set goes.) Only IC-exclusive
     // forcings are scanned; a rate- or obs-referenced Periodic forcing is the
     // preflight's domain (its `Unsupported` rides the emitted grad map), skipped
     // here just like the `coeff` scan.
@@ -438,8 +435,8 @@ pub fn ic_coefficient_only_estimated(model: &ir::Model, estimated: &HashSet<Stri
             collect(&p.period, &mut periodic_coeff);
             p.values.iter().for_each(|e| collect(e, &mut periodic_coeff));
         }
-        // gh#314: a `lag` parameter (`lag = tau`) is a forcing-internal
-        // coefficient with NO emitted gradient. The compiler's autodiff
+        // A `lag` parameter (`lag = tau`) is a forcing-internal
+        // coefficient with no emitted gradient. The compiler's autodiff
         // differentiates a `TimeFunc` only w.r.t. its kind's coefficients
         // (`forcing_coeff_exprs` in `autodiff.ml`), never w.r.t. the
         // evaluation-time shift, so ∂forcing/∂lag is an identically-zero
@@ -447,8 +444,8 @@ pub fn ic_coefficient_only_estimated(model: &ir::Model, estimated: &HashSet<Stri
         // the same param also drives a rate body: the emitted body gradient is
         // real but omits the forcing's lag contribution, so NUTS would sample
         // against an incomplete gradient. Flag it unconditionally (no body / no
-        // `has_grad` escape) so a lag-as-NUTS-target fit is rejected loudly
-        // rather than silently mis-estimated.
+        // `has_grad` escape) so a lag-as-NUTS-target fit is refused rather
+        // than silently mis-estimated.
         if let Some(lag) = &tf.lag {
             collect(lag, &mut periodic_coeff);
         }
@@ -456,18 +453,18 @@ pub fn ic_coefficient_only_estimated(model: &ir::Model, estimated: &HashSet<Stri
 
     // Parameters the compiler emitted a real derivative for — these have a
     // usable NUTS gradient and are never blocked. Unioned across all three
-    // emitted-gradient surfaces (D-accept, §4.4): transition `rate_grad`, σ²
+    // emitted-gradient surfaces: transition `rate_grad`, σ²
     // `sigma_sq_grad`, and observation likelihood `*_grad` (only `Grad` entries;
     // an `Unsupported` entry is the preflight's refusal, not a usable gradient).
     let mut has_grad: HashSet<&str> = HashSet::new();
     for t in &model.transitions {
         for (name, entry) in &t.rate_grad {
-            // Only a real `Grad` is a usable gradient. Post-gh#342 a rate
-            // coefficient the compiler could not differentiate (tier-2b Periodic/
-            // `lag`/non-const table index) serialises an `Unsupported` here; it
-            // must NOT enter `has_grad` (that would let coeff_guard admit a fit
-            // whose forcing gradient is missing — the exact silent-mis-estimate
-            // this guard exists to prevent), mirroring the σ²/obs branches.
+            // Only a real `Grad` is a usable gradient. A rate coefficient the
+            // compiler could not differentiate (Periodic, `lag`, a non-constant
+            // table index) serialises an `Unsupported` here; it must not enter
+            // `has_grad` (that would admit a fit whose forcing gradient is
+            // missing, the silent mis-estimate this guard exists to prevent),
+            // mirroring the σ²/obs branches.
             if matches!(entry, DerivEntry::Grad(_)) {
                 has_grad.insert(name.as_str());
             }
@@ -642,14 +639,14 @@ mod tests {
         }
     }
 
-    // ── This guard's domain: a coefficient reached ONLY through an `init` ─────
+    // ── This guard's domain: a coefficient reached only through an `init` ─────
     // camdl emits no gradient for initial-condition expressions (gh#275), so a
     // coefficient reached only there has no usable gradient regardless of the
-    // forcing kind — even a Sinusoidal amplitude, whose derivative IS analytic
+    // forcing kind — even a Sinusoidal amplitude, whose derivative is analytic
     // when it drives a rate/obs.
 
     /// A Sinusoidal amplitude reached only via an initial condition → flagged
-    /// (no IC gradient path, so the tier-1 analytic derivative is never emitted).
+    /// (no IC gradient path, so the analytic derivative is never emitted).
     #[test]
     fn flags_sinusoidal_amp_reached_only_via_ic() {
         let mut m = base_model();
@@ -708,10 +705,10 @@ mod tests {
 
     // ── Boundary: rate/obs surfaces are the preflight's domain, not this one ──
 
-    /// A coefficient reached through a RATE is the preflight's domain (its
-    /// `DerivEntry` rides the emitted `rate_grad`); this guard must NOT flag it,
+    /// A coefficient reached through a rate is the preflight's domain (its
+    /// `DerivEntry` rides the emitted `rate_grad`); this guard must not flag it,
     /// even with a gradientless `rate_grad`. Refusing there is the preflight's
-    /// job — double-flagging is the fork gh#342 removes.
+    /// job, so each coefficient is classified by one check.
     #[test]
     fn does_not_flag_rate_referenced_coefficient() {
         let mut m = base_model();
@@ -725,7 +722,7 @@ mod tests {
             "a rate-referenced coefficient is the preflight's domain, not this guard's");
     }
 
-    /// A coefficient reached only through an OBSERVATION is likewise the
+    /// A coefficient reached only through an observation is likewise the
     /// preflight's domain — not flagged here.
     #[test]
     fn does_not_flag_obs_only_coefficient() {
@@ -737,12 +734,12 @@ mod tests {
             "an obs-referenced coefficient is the preflight's domain, not this guard's");
     }
 
-    // ── Retained escape (verbatim; the IC-incompleteness residual is gh#275) ──
+    // ── The body / has_grad escape ────────────────────────────────────────────
 
-    /// A param reaching an IC-only forcing coefficient that ALSO appears directly
+    /// A param reaching an IC-only forcing coefficient that also appears directly
     /// in a rate body is not flagged: the rate body carries a real gradient, and
-    /// the residual IC-forcing incompleteness is the escape this guard tolerates
-    /// until IC/state gradients exist (gh#275). Pins current behavior.
+    /// the missing IC-forcing contribution is an incompleteness this guard
+    /// tolerates. Pins that behaviour.
     #[test]
     fn does_not_flag_ic_coeff_param_also_in_a_rate_body() {
         let mut m = base_model();
@@ -771,10 +768,9 @@ mod tests {
         assert!(ic_coefficient_only_estimated(&m, &estimated).is_empty());
     }
 
-    /// A forcing referenced by NOTHING (not rate/obs/IC) drives no dynamics, so
+    /// A forcing referenced by nothing (not rate/obs/IC) drives no dynamics, so
     /// its coefficient's likelihood is flat — the posterior equals the prior and
-    /// admitting it is benign, NOT a silent bias. This is the behavior change
-    /// from the pre-P4 global scan, which flagged any forcing coefficient.
+    /// admitting it is benign, not a silent bias.
     #[test]
     fn does_not_flag_unreferenced_forcing_coefficient() {
         let mut m = base_model();

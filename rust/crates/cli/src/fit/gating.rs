@@ -4,12 +4,10 @@
 //! an IF2 run is judged by at its end.
 //!
 //! [`check_source_converged`] refuses a source whose stored verdict is not
-//! converged unless `--allow-nonconverged-source` is passed: that is the
-//! purpose the old pre-refine gate served, kept where the upstream is
-//! consumed rather than inside a `[stages]` pipeline (proposal
-//! 2026-09-08-workflow-first-fit-config, §8 item 11). The post-refine
-//! regression gate it used to pair with guarded an in-process handoff that no
-//! longer exists; across invocations a regression is visible in `fit table`.
+//! converged unless `--allow-nonconverged-source` is passed. The check sits
+//! where the stored fit is consumed, so it applies to every run that starts
+//! from one. Whether a later fit regressed against its source is not checked
+//! here; `fit table` shows both.
 //!
 //! [`check_scout_convergence`] is the compound gate itself — the tail
 //! chain-agreement Â on every structural parameter (every one not declared
@@ -25,22 +23,19 @@ use super::state::FitState;
 use score::convergence::ChainIndex;
 use score::evidence::NATS_TO_DB;
 
-/// Soft threshold: params between this and `gate.a_thresh` get a
-/// prominent warning but refine still runs. When `gate.a_thresh ≤
-/// A_SOFT` the SoftWarn band is empty (every above-soft Â also
-/// exceeds the hard gate). Matches the existing scout diagnostic
-/// colour-coding (red ≥ a_thresh, yellow A_SOFT..a_thresh,
-/// green < A_SOFT).
+/// Soft threshold: a parameter whose Â lies between this and
+/// `gate.a_thresh` is warned about but not refused. When `gate.a_thresh ≤
+/// A_SOFT` the `SoftWarn` band is empty (every above-soft Â also reaches the
+/// hard gate). The renderers colour the bands red (≥ `a_thresh`), yellow
+/// (`A_SOFT..a_thresh`) and green (< `A_SOFT`).
 pub const A_SOFT: f64 = 1.05;
 
 /// Where one parameter's chain-agreement Â sits relative to **the gate that
 /// will actually be applied to it**.
 ///
-/// Derived from `GateConfig::a_thresh`, not from a literal, because every
-/// renderer that spelled the band as a constant drifted from the gate the
-/// moment `a_thresh` moved off that constant — and the default did move, to
-/// 1.01. One `fit summary` printed `max Â = 1.030 ✗ (threshold 1.01)` in the
-/// gate block and `Â=1.030 ✓` in the parameter table twenty lines below.
+/// Derived from `GateConfig::a_thresh`, not from a literal: a band written as
+/// a constant disagrees with the gate whenever `a_thresh` differs from it, and
+/// the same Â is then marked ✗ in the gate block and ✓ in the parameter table.
 ///
 /// This is the **glyph** band and nothing else. The diagnostic severity ladder
 /// — whether a finding is a warning or an error — is a different question with
@@ -51,20 +46,22 @@ pub const A_SOFT: f64 = 1.05;
 pub enum AgreementBand {
     /// Below [`A_SOFT`]: nothing to say.
     Pass,
-    /// In `[A_SOFT, a_thresh)`: prominent warning, but refine still runs.
-    /// Empty whenever `a_thresh <= A_SOFT`, which the 1.01 default is.
+    /// In `[A_SOFT, a_thresh)`: warned about, not refused. Empty whenever
+    /// `a_thresh <= A_SOFT`, which holds for the default `a_thresh`.
     SoftWarn,
     /// At or above `a_thresh` — the comparison
     /// [`check_scout_convergence`] refuses on.
     Fail,
     /// Â is not defined for this parameter: the within-chain variance `W`
     /// collapsed relative to the parameter's scale, so Â would diverge with no
-    /// diagnostic meaning and `compute_chain_agreement` returns `NaN` (gh#45).
+    /// diagnostic meaning and `compute_chain_agreement` returns `NaN`.
     ///
-    /// **Not** a failure. Every comparison against `NaN` is false, so a band
+    /// Not a failure. Every comparison against `NaN` is false, so a band
     /// written as an if/else-if chain of `<` falls through to the failure arm
-    /// and reports a parameter that was never assessed as one that failed. The
-    /// compound gate's Δ_dB leg carries the verdict for these.
+    /// and reports a parameter that was never assessed as one that failed. Nor
+    /// a pass: [`If2Assessment::unavailable`] lists these parameters and makes
+    /// the compound verdict incomplete, because the decibans leg does not
+    /// stand in for a missing Â.
     NotAssessed,
 }
 
@@ -85,9 +82,9 @@ impl AgreementBand {
 impl GateConfig {
     /// Which band one parameter's Â falls in, under **this** gate.
     ///
-    /// The single authority for the ✓/~/✗ on an Â, so a glyph cannot disagree
-    /// with the verdict printed beside it. [`check_scout_convergence`] reduces
-    /// through the same ladder.
+    /// Every renderer of the ✓/~/✗ on an Â calls this, and
+    /// [`check_scout_convergence`] reduces through the same ladder, so a glyph
+    /// agrees with the verdict printed beside it.
     pub fn a_band(&self, a: f64) -> AgreementBand {
         if !a.is_finite() {
             AgreementBand::NotAssessed
@@ -107,8 +104,8 @@ impl GateConfig {
 pub const LOGLIK_EPSILON_MIN: f64 = 3.0;
 
 /// Verdict from the compound convergence check. `SoftWarn` callers
-/// should print the named parameters prominently. `Hard` and
-/// `DecibansSpread` callers should error unless the user passed
+/// should print the named parameters prominently. `Hard`, `DecibansSpread`
+/// and `Incomplete` callers should error unless the user passed
 /// `--allow-nonconverged-source`, in which case downgrade to a warning.
 #[derive(Debug)]
 pub enum ScoutGateVerdict {
@@ -124,15 +121,15 @@ pub enum ScoutGateVerdict {
         /// Â for the `perturb_only_at_t0` (initial-state) params, gated like
         /// the rest and listed apart.
         perturb_only_at_t0: Vec<(String, f64)>,
-        /// Spread across scout's per-chain final logliks. A wide
-        /// spread is the strongest signal of multi-modality.
+        /// Range of the chains' final logliks (`chain_logliks`), 0 when
+        /// fewer than two are recorded. A wide range suggests multi-modality.
         loglik_spread: f64,
     },
-    /// New in §Proposal 3 (Step 8): chain agreement Â passed but the
-    /// inter-chain CLEAN-EVAL log-likelihood spread (in decibans)
-    /// exceeded `max(gate.decibans_thresh, 8 · max(SE) · NATS_TO_DB)`.
-    /// Strong signal that chains landed in different basins even with
-    /// per-parameter trajectories that look stable.
+    /// Chain agreement Â passed but the inter-chain clean-eval
+    /// log-likelihood spread (in decibans) reached
+    /// `max(gate.decibans_thresh, 8 · max(SE) · NATS_TO_DB)`: the chains
+    /// probably landed in different basins even though their per-parameter
+    /// trajectories look stable.
     DecibansSpread {
         delta_db: f64,
         threshold_db: f64,
@@ -159,7 +156,7 @@ pub enum ScoutGateVerdict {
 /// `chain_eval_ids` must not let a wide spread pass. But a position in
 /// `chain_eval_logliks` is not a chain: IF2 drops filter-degenerate chains
 /// before the eval, so once any chain is missing, labelling by position names
-/// the wrong `chain_N/` (gh#978). The two cases are therefore distinct values,
+/// the wrong `chain_N/`. The two cases are therefore distinct values,
 /// and only `Named` can name a chain.
 #[derive(Debug, Clone, PartialEq)]
 pub enum SpreadChains {
@@ -368,7 +365,7 @@ pub fn assess_if2(state: &If2Record, gate: &GateConfig) -> If2Assessment {
 
 /// Check an IF2 leaf's convergence, for the warm-start source check.
 ///
-/// Compound gate (Step 8, proposal §Proposal 3), measured by [`assess_if2`]:
+/// Compound gate, measured by [`assess_if2`]:
 ///
 /// 1. Chain-agreement Â on every estimated param, `perturb_only_at_t0`
 ///    ones included, must be `< gate.a_thresh`.
@@ -399,8 +396,8 @@ pub fn check_scout_convergence(scout: &FitState, gate: &GateConfig) -> ScoutGate
     }
     let assessed = assess_if2(&If2Record::from_state(scout), gate);
 
-    // Step 1 — Â check. Reduced through `GateConfig::a_band`, the same
-    // authority every renderer uses, so a printed glyph and this verdict
+    // Step 1 — Â check. Reduced through `GateConfig::a_band`, which every
+    // renderer also calls, so a printed glyph and this verdict
     // cannot disagree about one number.
     match assessed.a_band {
         AgreementBand::Fail => {
@@ -428,10 +425,10 @@ pub fn check_scout_convergence(scout: &FitState, gate: &GateConfig) -> ScoutGate
         AgreementBand::SoftWarn | AgreementBand::Pass | AgreementBand::NotAssessed => {}
     }
 
-    // Step 2 — decibans-spread check on clean-eval logliks. Skipped
-    // when the scout is pre-§Proposal 1 and didn't write the new fields.
-    // The ids are not needed to measure the spread, so their absence does
-    // not skip the check; it only stops the refusal naming chains (gh#978).
+    // Step 2 — decibans-spread check on clean-eval logliks. Skipped when the
+    // leaf records no clean-eval logliks and standard errors. The ids are not
+    // needed to measure the spread, so their absence does not skip the check;
+    // it only stops the refusal naming chains.
     if let Some(leg) = assessed.spread {
         if !leg.passes() {
             return ScoutGateVerdict::DecibansSpread {
@@ -476,7 +473,7 @@ pub fn check_scout_convergence(scout: &FitState, gate: &GateConfig) -> ScoutGate
 /// Names the spread, the threshold (and which limb of `max(...)` it
 /// came from), and the per-chain logliks in nats and decibans — each
 /// against its own chain number — so the user can see whether one chain
-/// is the obvious outlier and open the right `chain_N/` (gh#978). With
+/// is the obvious outlier and open the right `chain_N/`. With
 /// [`SpreadChains::Unnamed`] the logliks are listed without a chain and
 /// the message says why.
 pub fn format_decibans_spread_verdict(
@@ -789,7 +786,7 @@ pub fn source_verdict(leaf: &Path, handle: &str) -> Result<Option<String>, Strin
 }
 
 /// The convergence gate for a `from_posterior` source restricted to a chain
-/// subset (gh#1056): the selected chains' own R̂, computed from the source's
+/// subset: the selected chains' own R̂, computed from the source's
 /// draws, in place of the whole run's stored verdict. A run diagnosed as
 /// multimodal fails its stored verdict by construction; what the next run
 /// needs to know is whether the chains it starts from agree.
@@ -1072,9 +1069,9 @@ mod tests {
     }
 
     /// An nl-* leaf whose starts landed far apart. Its stored
-    /// `tail_chain_agreement` holds per-parameter RELATIVE RANGES (range over
+    /// `tail_chain_agreement` holds per-parameter relative ranges (range over
     /// bound width, at most 1 inside the box), not IF2's Â, so judging it
-    /// against IF2's Â threshold (1.01) can never fail it. It must be judged
+    /// against IF2's default Â threshold (1.01) can never fail it. It must be judged
     /// by the optimizer's own two-leg verdict, which this leaf records as
     /// failed.
     #[test]
@@ -1158,10 +1155,8 @@ decibans_failed = true
         }
     }
 
-    /// Legacy GateConfig matching the pre-§Proposal 3 thresholds —
-    /// useful for tests that exercise the SoftWarn band and the
-    /// initial-state exemption logic, both of which were defined before the new
-    /// stricter default `a_thresh = 1.01`.
+    /// A gate with `a_thresh = 1.10`, above [`A_SOFT`], so the `SoftWarn`
+    /// band is non-empty; the default `a_thresh` leaves it empty.
     fn legacy_gate() -> GateConfig {
         GateConfig { a_thresh: 1.10, decibans_thresh: f64::INFINITY }
     }
@@ -1219,7 +1214,7 @@ decibans_failed = true
 
     /// A soft-band Â does not excuse the other legs: a failing decibans leg
     /// or an unavailable Â still refuses, as `fit table` reports `fail_db` /
-    /// `incomplete` for the same leaf. The soft band used to return first.
+    /// `incomplete` for the same leaf.
     #[test]
     fn soft_warn_does_not_skip_the_decibans_leg_or_an_unavailable_a() {
         let mut s = make_state(&[("beta", 1.07), ("gamma", 1.02)], &[], &[-60.2, -160.5], -60.2);
@@ -1256,9 +1251,8 @@ decibans_failed = true
 
     #[test]
     fn legacy_state_with_no_agreement_returns_ok() {
-        // Absent tail_chain_agreement (legacy fit_state from pre-2026-04-19):
-        // caller treats this as "unknown, warn and proceed" via the
-        // Ok verdict.
+        // No tail_chain_agreement (a one-chain run, or a leaf that records no
+        // Â): there is no verdict to contradict, so the check returns Ok.
         let s = make_state(&[], &[], &[-60.0], -60.0);
         match check_scout_convergence(&s, &legacy_gate()) {
             ScoutGateVerdict::Ok => (),
@@ -1266,11 +1260,8 @@ decibans_failed = true
         }
     }
 
-    /// Step 8: under the new strict default (`a_thresh = 1.01`),
-    /// structural Â of 1.05 is already a hard fail — even though the
-    /// pre-§Proposal 3 gate would have only soft-warned at this value.
-    /// This is the intended tightening; documented here so a future
-    /// reader doesn't try to "fix" it.
+    /// Under the default `a_thresh = 1.01`, a structural Â of 1.05 is a hard
+    /// fail, not a soft warning. This is intended.
     #[test]
     fn default_gate_is_strict_about_chain_agreement() {
         let s = make_state(
@@ -1289,7 +1280,7 @@ decibans_failed = true
         }
     }
 
-    /// Step 8 — SE-aware floor case from the handoff: small SE means
+    /// SE-aware floor, small SE: small SE means
     /// `8·σ_max·NATS_TO_DB` is below the user-configured floor, so the
     /// floor binds. A spread of 100 dB exceeds 30 dB → DecibansSpread.
     #[test]
@@ -1298,7 +1289,7 @@ decibans_failed = true
         let mut s = make_state(
             &[("beta", 1.001)],
             &[],
-            &[-60.0, -60.0],   // legacy chain_logliks unused by gate 2
+            &[-60.0, -60.0],   // chain_logliks: not read by the decibans leg
             -60.0,
         );
         s.chain_eval_logliks = vec![-60.0, -60.0 - 100.0 / NATS_TO_DB];
@@ -1323,9 +1314,9 @@ decibans_failed = true
         }
     }
 
-    /// Step 8 — SE-aware floor case from the handoff: large SE pushes
-    /// the threshold above the user-configured floor (8·5·NATS_TO_DB
-    /// ≈ 173.7 dB), so a 100 dB spread now passes.
+    /// SE-aware floor, large SE: the SE term pushes the threshold above the
+    /// user-configured floor (8·5·NATS_TO_DB ≈ 173.7 dB), so a 100 dB spread
+    /// passes.
     #[test]
     fn decibans_spread_passes_when_se_aware_floor_dominates() {
         let mut s = make_state(
@@ -1345,15 +1336,14 @@ decibans_failed = true
         }
     }
 
-    /// Step 8 — when clean-eval fields are absent (legacy fit_state
-    /// or pre-§Proposal 1), the decibans check is skipped silently.
-    /// The Â check still runs.
+    /// When the clean-eval fields are absent the decibans check is skipped
+    /// silently. The Â check still runs.
     #[test]
     fn missing_clean_eval_fields_skip_decibans_check() {
         let s = make_state(
             &[("beta", 1.001)],
             &[],
-            &[-60.0, -200.0],   // huge legacy spread, but Step 2 doesn't use this
+            &[-60.0, -200.0],   // wide chain_logliks spread, which the decibans leg does not read
             -60.0,
         );
         match check_scout_convergence(&s, &GateConfig::default()) {
@@ -1386,9 +1376,8 @@ decibans_failed = true
         format_decibans_spread_verdict(delta_db, threshold_db, sigma_max, chains, recorded(chains).as_ref())
     }
 
-    /// The refusals a user reads name no stage of the retired staged
-    /// pipeline: "scout" is not a thing a fit has any more, so "re-run the
-    /// scout" sends the reader looking for one.
+    /// The refusals a user reads do not say "scout": a fit has no stage of
+    /// that name, so "re-run the scout" sends the reader looking for one.
     #[test]
     fn the_refusals_name_no_retired_stage() {
         let named = spread_msg(240.0, 30.0, 0.5, &indexed(&[-60.0, -61.0, -300.0]));

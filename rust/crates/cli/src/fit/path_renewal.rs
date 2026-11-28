@@ -1,6 +1,6 @@
-//! gh#791: the `path_renewal` block of `pgas_summary.json` — trajectory
-//! renewal resolved in time, its two derived numbers, and the
-//! ancestor-sampling acceptance rate read beside them.
+//! The `path_renewal` block of `pgas_summary.json`: trajectory renewal
+//! resolved in time, two numbers derived from it, and the ancestor-sampling
+//! statistics read beside it.
 //!
 //! ## Why the aggregate cannot answer this
 //!
@@ -9,29 +9,20 @@
 //! runs: the traceback's lineages have not yet coalesced by the time it reaches
 //! the late states, so the tail of the path renews freely. Those terms hold the
 //! mean up. A conditional-SMC genealogy that has coalesced — every lineage
-//! traced back to the same ancestor by the time the traceback reaches the EARLY
+//! traced back to the same ancestor by the time the traceback reaches the early
 //! states, so the early path is held at the reference — therefore scores an
 //! aggregate that reads healthy.
 //!
-//! What drives the high late bins is coalescence depth, measured rather than
-//! assumed: truncating a run's observation series to its first 40% left the
-//! gradient at 0.122 against 0.141 for the full series, so the free segment
-//! after the final observation is **not** the mechanism.
+//! The high late bins come from coalescence depth, not from the free segment
+//! after the final observation: truncating a run's observation series to its
+//! early part leaves the gradient almost unchanged.
 //!
-//! Measured on an 11-compartment stochastic Ebola model, 103 daily observation
-//! times, chain-binomial backend, post-burn-in means across 16 chains:
-//!
-//! ```text
-//!   b0    b1    b2    b3    b4    b5    b6    b7    b8    b9   aggregate
-//!   0.03  0.03  0.03  0.03  0.03  0.03  0.53  0.84  0.87  0.98     0.336
-//! ```
-//!
-//! An aggregate of 0.34 reads as "a third of the path renews per sweep". What
-//! is happening is that the first sixty percent of the series — the whole
-//! initial condition and the early dynamics — changes in 3% of sweeps. The
-//! parameters whose likelihood lives in that prefix do not converge; the
-//! observation-model parameters, whose likelihood is spread across the whole
-//! window, do. Nothing else in the diagnostics moves when the prefix freezes.
+//! An aggregate of one third, read as "a third of the path renews per sweep",
+//! can then mean that the early part of the series, including the initial
+//! condition and the early dynamics, renews in a few percent of sweeps while
+//! the late part renews in nearly all of them. The parameters whose likelihood
+//! lives in that early window do not converge; the observation-model
+//! parameters, whose likelihood is spread across the whole window, can.
 //!
 //! ## What this module publishes
 //!
@@ -43,28 +34,26 @@
 //!   genealogy has fully coalesced.
 //!
 //! and the **ancestor-sampling acceptance rate** in the same block, because the
-//! two are only legible side by side. On the probe above it was 0.0160 at 4,800
-//! particles and 0.0157 at 19,200 — ancestor sampling contributes essentially
-//! nothing there and more particles do not change that, which is what you
-//! expect for an integer compartment state whose ancestor weight is sharply
-//! peaked and often exactly zero on support grounds. Renewal over the early
-//! bins meanwhile went from 0.07 to 0.21-0.24 over the same change, so the
-//! frozen prefix was particle-limited rather than geometric.
+//! two are only legible side by side. For an integer compartment state the
+//! ancestor weight is sharply peaked and often exactly zero on support grounds,
+//! so ancestor sampling can contribute almost nothing however many particles
+//! the filter has; the acceptance rate beside the profile says whether that is
+//! the case.
 //!
 //! ## What is averaged, and over what
 //!
 //! Each entry of [`PathRenewal::bins`] is the mean **of the per-sweep bin
 //! fractions** over every post-burn-in retained sweep of every surviving chain
 //! — that is, the mean down the corresponding `renewal_b<n>` column of
-//! `trace.tsv`, restricted to the retained sweeps. It is deliberately not a
-//! pooled ratio (renewed substeps over total substeps in that bin across
-//! sweeps): the two differ whenever bins hold unequal substep counts, and the
-//! column mean is the number a reader can reproduce from the trace by hand.
+//! `trace.tsv`, restricted to the retained sweeps. It is not a pooled ratio
+//! (renewed substeps over total substeps in that bin across sweeps): the two
+//! differ whenever bins hold unequal substep counts, and the column mean is
+//! the number a reader can reproduce from the trace by hand.
 //!
 //! A sweep whose bin holds no substep contributes nothing to that bin rather
-//! than contributing a zero — the convention `renewal_by_bin` already uses, for
-//! the same reason: "no substep fell here" and "no substep here was renewed"
-//! are different diagnoses.
+//! than contributing a zero — the convention `renewal_by_bin` uses, for the
+//! same reason: "no substep fell here" and "no substep here was renewed" are
+//! different diagnoses.
 
 use serde::{Deserialize, Serialize};
 
@@ -74,9 +63,10 @@ use sim::inference::pgas::{CSMCDiagnostics, LOG_ALPHA_NEAR, RENEWAL_BINS};
 /// Leading bins the [`PathRenewal::prefix`] mean spans: the first half of the
 /// series, rounded down.
 ///
-/// The first half rather than a hand-picked count, so the number means the same
-/// thing under any [`RENEWAL_BINS`]. On the measured runs the frozen region ran
-/// to bin 5, so this is a conservative window — it cannot overstate the freeze.
+/// Half of [`RENEWAL_BINS`] rather than a fixed count, so the number means the
+/// same thing under any bin count. On the runs [`COALESCENCE_GRADIENT`] is
+/// anchored to, the frozen region extended through bin 5, so there this window
+/// lies inside the frozen region and does not overstate the freeze.
 pub const PREFIX_BINS: usize = RENEWAL_BINS / 2;
 
 /// The renewal gradient at or above which the profile is reported as coalesced.
@@ -86,7 +76,7 @@ pub const PREFIX_BINS: usize = RENEWAL_BINS / 2;
 /// rule for choosing the particle count `N` in particle Gibbs does not exist
 /// either (Chopin & Singh 2015, *Bernoulli* 21:1855-1883, prove uniform
 /// ergodicity with no rate in `N`; Lindsten, Jordan & Schön 2014, *JMLR*
-/// 15:2145-2184, call informative rates open), which is exactly why both papers
+/// 15:2145-2184, call informative rates open), which is why both papers
 /// recommend reading the update-rate-against-t profile instead of any scalar.
 ///
 /// ## Why the shape and not the level
@@ -94,7 +84,7 @@ pub const PREFIX_BINS: usize = RENEWAL_BINS / 2;
 /// `gradient = last_bin − first_bin` needs no notion of a "good" renewal level
 /// for a given model, which an absolute prefix bar would and which nobody can
 /// currently justify. It also keeps this finding separable from
-/// `LowTrajectoryRenewal`: a run renewing poorly but UNIFORMLY in time has a
+/// `LowTrajectoryRenewal`: a run renewing poorly but uniformly in time has a
 /// gradient near zero and is a different failure with a different remedy.
 ///
 /// ## Why 0.75 and not the midpoint of the range
@@ -103,25 +93,21 @@ pub const PREFIX_BINS: usize = RENEWAL_BINS / 2;
 /// when the genealogy has fully coalesced — so 0.5 looks like the natural bar.
 /// It is not, because on the runs this bar was anchored to the last bin is
 /// high, so `gradient ≈ 1 − first_bin` and a bar at the midpoint is an absolute
-/// bar on the first bin wearing a disguise. Measured, rather than argued: a
-/// 2-chain, 40-particle, 40-substep SIR fit — an ordinary working short run —
-/// reads
+/// bar on the first bin. A 2-chain, 40-particle, 40-substep SIR fit, an
+/// ordinary working short run, reads
 ///
 /// ```text
 ///   b0    b1    b2    b3    b4    b5    b6    b7    b8    b9   gradient
 ///   0.43  0.31  0.34  0.53  0.38  0.43  0.55  0.84  0.91  0.94     0.51
 /// ```
 ///
-/// and a bar at 0.5 reports it. A band that fires on healthy runs buries the
-/// real failures underneath it — the gh#631 lesson from this repository's own
-/// acceptance-rate diagnostics, where the random-walk band applied to NUTS
-/// produced one `severity: error` per parameter per run and hid a genuinely
-/// stuck chain in the noise.
+/// and a bar at 0.5 reports it. A finding that fires on healthy runs hides the
+/// real failures among its false reports.
 ///
-/// Every run where this failure has actually been diagnosed sits far above
-/// that. From gh#791, an 11-compartment stochastic Ebola model, 103 daily
-/// observation times, chain-binomial backend, post-burn-in means across chains
-/// — four fitted variants and a matched two-point particle-count probe:
+/// Every run where this failure has been diagnosed sits far above that: an
+/// 11-compartment stochastic Ebola model, 103 daily observation times,
+/// chain-binomial backend, post-burn-in means across chains — four fitted
+/// variants and a matched two-point particle-count probe:
 ///
 /// ```text
 ///   run                        b0     b9   gradient
@@ -140,25 +126,23 @@ pub const PREFIX_BINS: usize = RENEWAL_BINS / 2;
 ///
 /// ## What an independent check found
 ///
-/// Run against 27 PGAS runs on four further model families plus this
-/// repository's own `tests/fixtures/polio_afp_es`, the bar holds. Eight
-/// converged runs (rank-normalized split R̂ < 1.05, bulk ESS 214-464) read
-/// gradient 0.018-0.172; every firing run had R̂ ≥ 1.88; nothing in that cohort
-/// landed between 0.172 and 0.758. The anchor generalises beyond the family it
-/// was fitted on, and there is no false-positive population in the gap.
+/// Run against 27 PGAS runs on four further model families plus
+/// `tests/fixtures/polio_afp_es`, the bar holds. Eight converged runs
+/// (rank-normalized split R̂ < 1.05, bulk ESS 214-464) read gradient
+/// 0.018-0.172; every firing run had R̂ ≥ 1.88; nothing in that cohort landed
+/// between 0.172 and 0.758.
 ///
-/// The gap is nonetheless wider than the evidence permits the bar to roam. The
-/// working short SIR fit above reads 0.51, which is inside `[0.172, 0.758]` — it
-/// was not part of that cohort. So the cohort rules out a bar below 0.172 and
-/// above 0.758, and the working run rules out the bottom half of what is left.
-/// 0.75 sits near the top of the gap for that reason, not in its middle.
+/// The gap is wider than the evidence permits the bar to roam. The working
+/// short SIR fit above reads 0.51, which is inside `[0.172, 0.758]` — it was
+/// not part of that cohort. So the cohort rules out a bar below 0.172 and above
+/// 0.758, and the working run rules out the bottom half of what is left. 0.75
+/// sits near the top of the gap for that reason, not in its middle.
 ///
-/// Two things the same check ruled out as confounds, recorded because they are
-/// the first two anyone asks about:
+/// The same check ruled out two confounds:
 ///
 /// - **Step size.** Halving `dt` moved the gradient 0.141 → 0.172. The bins are
-///   fixed tenths of the substep INDEX, not of wall-clock time, so this is the
-///   invariance the fixed-bin choice was made for.
+///   fixed tenths of the substep index, so they cover the same stretches of
+///   the series at either `dt`.
 /// - **Series length.** Truncating the observations to the first 40% of the
 ///   series left it at 0.122 against 0.141. The high last bin is therefore not
 ///   the free segment after the final observation; it is coalescence depth.
@@ -166,27 +150,26 @@ pub const PREFIX_BINS: usize = RENEWAL_BINS / 2;
 /// ## Where `gradient ≈ 1 − first_bin` does not hold, and the blind spot
 ///
 /// That approximation is a property of the anchor family, not of the statistic,
-/// and the reasoning above leans on it — so its scope belongs here. Across the
-/// 27 runs the LAST bin spans **0.402 to 0.998**, not the 0.98-0.99 of the
-/// Ebola table, and the mean absolute discrepancy between the gradient and
-/// `1 − first_bin` is **0.146**.
+/// and the reasoning above leans on it. Across the 27 runs the last bin spans
+/// **0.402 to 0.998**, not the 0.98-0.99 of the Ebola table, and the mean
+/// absolute discrepancy between the gradient and `1 − first_bin` is **0.146**.
 ///
-/// The consequence is a genuine blind spot, and it is this statistic's own
-/// target case: **where the last bin is low, the gradient is bounded below the
-/// bar however frozen the prefix is.** Measured — `sirs_T60_N100` has
-/// `first_bin = 0.000` and `prefix = 0.001`, which is exactly the failure gh#791
-/// exists to catch, and reads gradient 0.402. This finding stays quiet on it.
-/// It is caught only because the aggregate is under 0.10 and
-/// `LowTrajectoryRenewal` fires. The two rules together cover it; neither does
-/// alone, and on a short series it is the aggregate rule doing the work. A
-/// reader deserves that up front rather than discovering it.
+/// The consequence is a blind spot in this statistic's own target case:
+/// **where the last bin is low, the gradient is bounded below the bar however
+/// frozen the prefix is.** `sirs_T60_N100` has `first_bin = 0.000` and
+/// `prefix = 0.001`, the failure this finding is meant to catch, and reads
+/// gradient 0.402. This finding stays quiet on it. It is caught only because
+/// the aggregate is under 0.10 and `LowTrajectoryRenewal` fires. The two rules
+/// together cover it; neither does alone, and on a short series it is the
+/// aggregate rule doing the work.
 /// `the_short_series_blind_spot_is_covered_only_by_the_aggregate_rule` pins it.
 ///
-/// Three consequences follow, and are enforced rather than intended:
+/// Three consequences follow:
 ///
-/// - the profile is published unconditionally, in the artifact and in the
-///   terminal, so a reader never depends on this number to see the shape;
-/// - the finding is `Severity::Warning` at any gradient and gates nothing;
+/// - the profile is published whenever the block exists, in the artifact and
+///   in the terminal, so a reader never depends on this number to see the
+///   shape;
+/// - the finding is `Severity::Warning` at any gradient;
 /// - `the_bar_sits_between_the_measured_working_run_and_every_measured_failure`
 ///   asserts the anchor against the numbers above, so a later change to the
 ///   value has to move that evidence too.
@@ -231,15 +214,15 @@ pub struct PathRenewal {
     /// the reference. `null` when either end bin was not observed.
     pub gradient: Option<f64>,
     /// The aggregate `trajectory_renewal` this profile resolves, over the same
-    /// sweeps. Carried so the two are read side by side; it is NOT replaced,
-    /// and `trace.tsv` still carries it per sweep.
+    /// sweeps. Carried so the two are read side by side; `trace.tsv` carries it
+    /// per sweep.
     pub aggregate: Option<f64>,
     /// Ancestor-sampling Metropolis acceptance rate, pooled over the same
     /// sweeps: `n_as_accepted / n_as_proposed`. `null` when the step never ran
     /// (no alternative ancestor was ever admissible), which is a different
     /// diagnosis from an acceptance rate of 0.
     pub as_accept: Option<f64>,
-    /// gh#864. [`Self::as_accept`] resolved into the same ten bins as
+    /// [`Self::as_accept`] resolved into the same ten bins as
     /// [`Self::bins`]: entry `b` is the acceptance rate over the ancestor-
     /// sampling Metropolis steps that ran in the `b`-th tenth of the substep
     /// series. `null` for a bin no retained sweep ever proposed a move in —
@@ -267,12 +250,12 @@ pub struct PathRenewal {
     pub n_as_proposed: u64,
     /// Of those, the accepted ones.
     pub n_as_accepted: u64,
-    /// gh#864. The effective sample size of the ancestor weights before the
+    /// The effective sample size of the ancestor weights before the
     /// `SpliceGuard` mask, pooled over the same sweeps. In particles, not a
     /// fraction: read it against `as_finite_frac × particles` from `trace.tsv`,
     /// the candidates it is an effective count of.
     pub as_ess_pre: SweepMedian,
-    /// gh#864. The same after the mask — the effective number of ancestors the
+    /// The same after the mask — the effective number of ancestors the
     /// categorical draws from. Read against `as_admissible_frac × particles`.
     ///
     /// Beside [`Self::as_ess_pre`] rather than replacing it: the guard can
@@ -281,7 +264,7 @@ pub struct PathRenewal {
     /// low value here with a high one there is the guard concentrating the
     /// draw; low in both is the density doing it, and the remedies differ.
     pub as_ess_post: SweepMedian,
-    /// gh#864. Median over the retained sweeps of each sweep's own median
+    /// Median over the retained sweeps of each sweep's own median
     /// `log α = log s_prop − log s_ref` — the acceptance ratio behind the
     /// Metropolis decisions, rather than the decisions themselves.
     ///
@@ -293,12 +276,12 @@ pub struct PathRenewal {
     /// zero, the move is close to landing and a proposal that preferred those
     /// candidates would land it.
     pub as_logalpha_median: SweepMedian,
-    /// gh#864. Median over the retained sweeps of the fraction of each sweep's
+    /// Median over the retained sweeps of the fraction of each sweep's
     /// proposals within one nat of parity — how much of the acceptance ratio's
     /// distribution sits close enough that the coin accepts it better than a
     /// third of the time.
     pub as_logalpha_near: SweepMedian,
-    /// gh#864. Proposals whose acceptance ratio was a finite number, pooled over
+    /// Proposals whose acceptance ratio was a finite number, pooled over
     /// the same sweeps — the sample the two fields above summarise. The gap to
     /// [`Self::n_as_proposed`] is the proposals refused with no ratio at all
     /// (a zero-density spliced suffix), so a `near` fraction is always readable
@@ -312,7 +295,7 @@ pub struct PathRenewal {
 }
 
 /// One per-sweep ancestor-sampling statistic, pooled over the retained sweeps
-/// as a median (gh#864).
+/// as a median.
 ///
 /// **The median rather than the mean**, for every statistic published this way,
 /// and for the same reason each time: these are heavy-tailed quantities where a
@@ -346,7 +329,7 @@ pub struct SweepMedian {
 pub struct PathRenewalAccum {
     bin_sum: [f64; RENEWAL_BINS],
     bin_n: [usize; RENEWAL_BINS],
-    /// gh#864: the acceptance profile, accumulated exactly as the renewal
+    /// The acceptance profile, accumulated exactly as the renewal
     /// profile above it — a sweep that proposed nothing in bin `b` is skipped
     /// there rather than entered as a zero.
     as_accept_bin_sum: [f64; RENEWAL_BINS],
@@ -357,13 +340,13 @@ pub struct PathRenewalAccum {
     n_chains: usize,
     n_as_proposed: u64,
     n_as_accepted: u64,
-    /// gh#864: the per-sweep ancestor-weight ESS, kept rather than summed —
-    /// the summary reports a median, which cannot be accumulated in a scalar.
+    /// The per-sweep ancestor-weight ESS, kept rather than summed — the
+    /// summary reports a median, which cannot be accumulated in a scalar.
     /// One `f64` per retained sweep per side, which is the same order as the
     /// per-sweep diagnostics already held to compute the profile.
     as_ess_pre: Vec<f64>,
     as_ess_post: Vec<f64>,
-    /// gh#864: the per-sweep acceptance-ratio summaries, kept for the same
+    /// The per-sweep acceptance-ratio summaries, kept for the same
     /// reason — a median cannot be accumulated in a scalar.
     as_logalpha_median: Vec<f64>,
     as_logalpha_near: Vec<f64>,
@@ -404,7 +387,7 @@ impl PathRenewalAccum {
                 self.bin_n[b] += 1;
             }
         }
-        // gh#864. Same rule, on the acceptance profile: non-finite is "the
+        // Same rule, on the acceptance profile: non-finite is "the
         // Metropolis step never ran in this bin on this sweep", which is not an
         // acceptance rate of zero. Folding those in would report a move that
         // was offered and refused everywhere, on the bins where it was never
@@ -422,7 +405,7 @@ impl PathRenewalAccum {
         self.n_sweeps += 1;
         self.n_as_proposed += d.n_as_proposed as u64;
         self.n_as_accepted += d.n_as_accepted as u64;
-        // gh#864. Non-finite is "this sweep had no ancestor weight to measure"
+        // Non-finite is "this sweep had no ancestor weight to measure"
         // — ancestor sampling off, or no substep drew an ancestry. Dropped, not
         // zeroed, for the same reason a bin holding no substep is: a median
         // taken over invented zeros reports a collapse nothing measured.
@@ -432,7 +415,7 @@ impl PathRenewalAccum {
         if d.as_ess_post.is_finite() {
             self.as_ess_post.push(d.as_ess_post);
         }
-        // gh#864. Non-finite is "this sweep measured no acceptance ratio" —
+        // Non-finite is "this sweep measured no acceptance ratio" —
         // it proposed nothing, or everything it proposed was refused as
         // zero-density and so carried no ratio at all. Dropped, not zeroed:
         // a `log α` of 0 is parity, the best reading there is, and inventing
@@ -463,10 +446,10 @@ impl PathRenewalAccum {
             .map(|b| (self.as_accept_bin_n[b] > 0)
                 .then(|| self.as_accept_bin_sum[b] / self.as_accept_bin_n[b] as f64))
             .collect();
-        // Over the OBSERVED bins among the first half. A short series can leave
-        // some of them empty (fewer substeps than bins), and averaging over the
-        // ones that exist is the honest reading; a consumer that needs to know
-        // how many went in can count the non-null entries of `bins[..5]`.
+        // Over the observed bins among the first half. A short series can leave
+        // some of them empty (fewer substeps than bins); a consumer that needs
+        // to know how many went in can count the non-null entries of
+        // `bins[..PREFIX_BINS]`.
         let prefix = mean_observed(&bins[..PREFIX_BINS]);
         // Both ends, or nothing: a gradient with one end guessed is not the
         // difference it claims to be.
@@ -562,7 +545,7 @@ impl PathRenewal {
         };
         let labels: Vec<String> = (0..self.n_bins).map(|b| format!("   b{b}")).collect();
         let values: Vec<String> = self.bins.iter().map(|&v| cell(v)).collect();
-        // gh#864: the acceptance profile is printed directly under the renewal
+        // The acceptance profile is printed directly under the renewal
         // profile, on the same bins, because the pair is the reading — "the
         // prefix does not renew" and "the splice is never accepted there" are
         // one line apart or they are not compared at all.
@@ -602,7 +585,7 @@ impl PathRenewal {
             self.n_as_accepted,
             self.n_as_proposed,
         ));
-        // gh#864. Beside the acceptance rate because they answer the question
+        // Beside the acceptance rate because they answer the question
         // the rate leaves open: a low rate at a healthy post-mask ESS is the
         // suffix ratio rejecting real choices, while a low rate at an ESS near
         // 1 is a categorical that had no choice to reject.
@@ -620,7 +603,7 @@ impl PathRenewal {
             ess_cell(&self.as_ess_post),
             self.as_ess_post.n_sweeps,
         ));
-        // gh#864. The ratio behind the accept/reject decisions, which the two
+        // The ratio behind the accept/reject decisions, which the two
         // lines above cannot show: the ESS says how the proposal *chooses*, this
         // says why the accept test *refuses* what it chose.
         s.push_str(&format!(
@@ -664,7 +647,7 @@ mod tests {
     {
         // The aggregate the sampler would have recorded for this profile: bins
         // are equal-width in substeps, so the weighted mean over observed bins
-        // IS the plain mean of the observed entries.
+        // is the plain mean of the observed entries.
         let observed: Vec<f64> = profile.iter().copied().filter(|v| v.is_finite()).collect();
         let aggregate = if observed.is_empty() {
             f64::NAN
@@ -702,12 +685,12 @@ mod tests {
         acc.finish().expect("at least one sweep")
     }
 
-    /// The measured `censusnorm_q070_16c` profile from the issue.
+    /// The measured `censusnorm_q070_16c` profile.
     const COALESCED: [f64; RENEWAL_BINS] =
         [0.03, 0.03, 0.03, 0.03, 0.03, 0.03, 0.53, 0.84, 0.87, 0.98];
 
-    /// The four fitted Ebola variants and the two-point particle-count probe of
-    /// gh#791 — every run where this failure has actually been diagnosed.
+    /// The four fitted Ebola variants and the two-point particle-count probe —
+    /// every run where this failure has been diagnosed.
     const MEASURED_FAILURES: [(&str, [f64; RENEWAL_BINS]); 6] = [
         ("carefix_q070_16c",
          [0.06, 0.06, 0.07, 0.07, 0.07, 0.07, 0.54, 0.83, 0.86, 0.98]),
@@ -749,7 +732,7 @@ mod tests {
     /// The short-series blind spot, from the independent check:
     /// `sirs_T60_N100` reads `first_bin = 0.000`, `prefix = 0.001` and
     /// `gradient = 0.402` — a genuinely frozen prefix that this finding does
-    /// NOT report, because its last bin is low. Those four numbers plus
+    /// not report, because its last bin is low. Those four numbers plus
     /// "aggregate under 0.10" are the measured ones; the interior bins are
     /// chosen to satisfy the aggregate constraint.
     const MEASURED_SHORT_SERIES_BLIND_SPOT: [f64; RENEWAL_BINS] =
@@ -757,8 +740,8 @@ mod tests {
 
     /// The two derived numbers must be checkable against the bins by hand, or
     /// they can silently drift from the profile they claim to summarise.
-    /// Worked here in full: `prefix` is the mean of b0-b4 and NOT of all ten;
-    /// `gradient` is b9 − b0 and NOT b0 − b9.
+    /// Worked here in full: `prefix` is the mean of b0-b4 and not of all ten;
+    /// `gradient` is b9 − b0 and not b0 − b9.
     #[test]
     fn prefix_and_gradient_are_the_stated_functions_of_a_known_profile() {
         let profile: [f64; RENEWAL_BINS] =
@@ -771,7 +754,7 @@ mod tests {
         let prefix = pr.prefix.expect("every leading bin was observed");
         assert!((prefix - 0.066).abs() < 1e-12,
             "prefix must be the mean of b0-b4 = 0.066, got {prefix}");
-        // The mean over ALL ten bins is 0.361 — the number `prefix` must NOT be.
+        // The mean over all ten bins is 0.361 — the number `prefix` must not be.
         assert!((prefix - 0.361).abs() > 0.2,
             "prefix must not be the mean over every bin");
 
@@ -793,10 +776,10 @@ mod tests {
     fn the_measured_coalesced_profile_is_flagged_where_the_aggregate_is_not() {
         let pr = one_chain(&[COALESCED]);
         let aggregate = pr.aggregate.expect("recorded");
-        // The premise: the existing aggregate rule (LowTrajectoryRenewal fires
-        // below 0.10) reads this run as healthy. Asserted, not assumed — if the
-        // aggregate ever dropped below the bar the flag below would be
-        // uninformative about the failure this change exists for.
+        // The premise: the aggregate rule (LowTrajectoryRenewal fires below
+        // 0.10) reads this run as healthy. Asserted, not assumed — if the
+        // aggregate ever dropped below the bar the flag below would say nothing
+        // about the failure the gradient rule is for.
         assert!(aggregate > 0.10,
             "fixture premise: the aggregate of a coalesced run reads healthy \
              ({aggregate:.3} > 0.10), which is why the profile is needed");
@@ -813,8 +796,8 @@ mod tests {
         assert!(msg.contains("3.0%") && msg.contains("98.0%"),
             "the message must name both end bins: {msg}");
         // The aggregate reads 34.0% here — the plain mean of the ten bins,
-        // since this fixture's bins are equally weighted. The issue's measured
-        // run reported 0.336 for the same profile, the difference being the
+        // since this fixture's bins are equally weighted. The measured run
+        // reported 0.336 for the same profile, the difference being the
         // real run's unequal substep counts per bin.
         assert!(msg.contains("34.0%"),
             "and what the aggregate read instead: {msg}");
@@ -827,7 +810,7 @@ mod tests {
 
     /// The negative direction, and the one that matters most: a run renewing
     /// roughly uniformly in time — including the structural rise over the final
-    /// bins that every run has — must NOT be reported.
+    /// bins that most runs have — must not be reported.
     #[test]
     fn a_healthy_profile_is_not_flagged() {
         let pr = one_chain(&[HEALTHY]);
@@ -841,7 +824,7 @@ mod tests {
         assert!(prefix > 0.5, "sanity: the early bins renew, {prefix}");
     }
 
-    /// The negative direction on a REAL profile rather than a written-down one:
+    /// The negative direction on a measured profile rather than a written-down one:
     /// an ordinary working short fit must stay silent. This is the run that
     /// ruled out a bar at the midpoint of the statistic's range — it reads 0.51
     /// — so the assertion is what keeps the bar from drifting back down onto it.
@@ -862,7 +845,7 @@ mod tests {
     /// describe the shape and hand over the discriminator — it must not assert
     /// a mechanism.
     ///
-    /// The case that makes this load-bearing: the repository's own polio
+    /// The case that requires it: the repository's own polio
     /// fixture fires with a prefix of 0.449 on a smooth monotone ramp. A
     /// message claiming "the early path is held at the reference" would
     /// contradict the 44.9% printed in the same sentence.
@@ -883,8 +866,8 @@ mod tests {
                 "{label}: the message must not assert a consequence it cannot \
                  establish from two end bins: {msg}");
         }
-        // And on the ramp specifically, the prefix the old wording contradicted
-        // is printed, so a reader can see the claim would have been false.
+        // And on the ramp specifically, the prefix is printed, so a reader can
+        // see that a claim of a held early path would be false.
         let pr = one_chain(&[MEASURED_RAMP_THAT_FIRES]);
         let prefix = pr.prefix.expect("observed");
         assert!((prefix - 0.449).abs() < 1e-12,
@@ -898,7 +881,7 @@ mod tests {
     /// across the independent check's 27 runs the last bin spans 0.402 to
     /// 0.998. Where it is low the gradient is bounded below the bar no matter
     /// how frozen the prefix is — and `sirs_T60_N100`, at `b0 = 0.000` and
-    /// `prefix = 0.001`, is exactly the failure gh#791 exists to catch.
+    /// `prefix = 0.001`, is the failure this finding is meant to catch.
     ///
     /// This finding stays quiet on it. The aggregate rule catches it. Both are
     /// asserted here so the gap is a documented property with a test on it
@@ -918,7 +901,7 @@ mod tests {
             "the gradient rule does NOT report a completely frozen prefix when the \
              last bin is low — this is the documented blind spot, not a bug to \
              fix by lowering the bar");
-        // The pre-existing aggregate rule is what covers it. `LowTrajectoryRenewal`
+        // The aggregate rule is what covers it. `LowTrajectoryRenewal`
         // fires below 0.10 (cli/src/fit/pgas.rs), so this run is reported — by the
         // other rule. Neither rule alone covers both cases.
         let aggregate = pr.aggregate.expect("recorded");
@@ -934,8 +917,8 @@ mod tests {
     /// sit inside the gap.
     ///
     /// The gap is emptier than the evidence overall, though, and this test is
-    /// deliberately not the only thing holding the value: the separately
-    /// measured working short run reads 0.51, which is INSIDE `[0.172, 0.758]`.
+    /// not the only thing holding the value: the separately
+    /// measured working short run reads 0.51, which is inside `[0.172, 0.758]`.
     /// So the cohort's gap alone would permit a bar anywhere above 0.172, and it
     /// is `a_measured_working_short_run_is_not_flagged` that rules out the
     /// bottom of that range. The two anchors are complementary, and 0.75 sits
@@ -964,7 +947,7 @@ mod tests {
     }
 
     /// The particle-count advice is right about the underlying problem and
-    /// misleading about the instrument: raising N moves the gradient the WRONG
+    /// misleading about the instrument: raising N moves the gradient the wrong
     /// way (0.81 → 0.86 → 0.90 measured at N = 100, 400, 1600 with everything
     /// else held fixed) while the aggregate improves. A user who follows the
     /// hint and re-reads the gradient concludes it got worse, so the hints must
@@ -1016,7 +999,7 @@ mod tests {
              run {working:.3}");
     }
 
-    /// One sweep carrying only the two gh#864 ancestor-weight ESS values. The
+    /// One sweep carrying only the two ancestor-weight ESS values. The
     /// profile is the healthy one so nothing else in the block can be read as
     /// coming from these numbers.
     fn sweep_ess(pre: f64, post: f64) -> CSMCDiagnostics {
@@ -1026,7 +1009,7 @@ mod tests {
         d
     }
 
-    /// gh#864: the pooled number is a median over the sweeps that measured an
+    /// The pooled number is a median over the sweeps that measured an
     /// ESS, and a sweep that measured none is absent from it rather than
     /// entered as zero.
     ///
@@ -1077,11 +1060,11 @@ mod tests {
 
     /// The guard can lower the candidate count and raise the ESS, so both sides
     /// of the mask must survive into the artifact and the printed block. A
-    /// reader holding only the post-mask number cannot tell the gh#607 screen
+    /// reader holding only the post-mask number cannot tell the `SpliceGuard` screen
     /// concentrating the draw from the density doing it.
     #[test]
     fn both_sides_of_the_mask_reach_the_report_and_the_json() {
-        // The gh#864 eight-particle case, at the sweep level: fewer candidates
+        // An eight-particle case, at the sweep level: fewer candidates
         // after the guard, a higher ESS among them.
         let diags: Vec<CSMCDiagnostics> = vec![sweep_ess(1.23, 3.85)];
         let mut acc = PathRenewalAccum::new();
@@ -1110,7 +1093,7 @@ mod tests {
             "with the denominator beside it: {json}");
     }
 
-    /// A run that renews poorly but UNIFORMLY in time is a different failure —
+    /// A run that renews poorly but uniformly in time is a different failure —
     /// the level is wrong, the shape is not — and must not be reported as
     /// coalescence. `LowTrajectoryRenewal` is the finding that fires on the
     /// level, and it still does; keying this one on the shape is what keeps the
@@ -1172,7 +1155,7 @@ mod tests {
         let pr = one_chain(&[profile]);
         assert_eq!(pr.bins[1], None, "an empty bin is null, not 0.0");
         assert_eq!(pr.bins[0], Some(0.40));
-        // Mean of the OBSERVED leading bins, 0.40 and 0.60 — not 1.0/5.
+        // Mean of the observed leading bins, 0.40 and 0.60 — not 1.0/5.
         assert!((pr.prefix.unwrap() - 0.50).abs() < 1e-12,
             "prefix must skip the empty bins, got {:?}", pr.prefix);
         assert!((pr.gradient.unwrap() - 0.40).abs() < 1e-12, "0.80 − 0.40");
@@ -1213,7 +1196,7 @@ mod tests {
     /// silent drift in `COALESCENCE_GRADIENT` cannot pass as the same rule.
     #[test]
     fn the_reported_gradient_bar_is_the_bar_that_fires() {
-        // b0 = 0, so b9 IS the gradient.
+        // b0 = 0, so b9 is the gradient.
         let at = |last: f64| {
             let mut p = [0.0; RENEWAL_BINS];
             p[RENEWAL_BINS - 1] = last;
@@ -1225,8 +1208,8 @@ mod tests {
     }
 
     /// The printed block must carry the profile, both derived numbers, the
-    /// aggregate, and the ancestor-sampling rate — the last ADJACENT to the
-    /// profile, which is the whole point of reporting it here (gh#791).
+    /// aggregate, and the ancestor-sampling rate — the last adjacent to the
+    /// profile, since it is read against it.
     #[test]
     fn the_report_prints_the_profile_beside_the_aggregate_and_as_accept() {
         let diags: Vec<CSMCDiagnostics> = vec![sweep(COALESCED, 1000, 16)];
@@ -1269,7 +1252,7 @@ mod tests {
         d
     }
 
-    /// gh#864: the acceptance profile is the mean down each column over the
+    /// The acceptance profile is the mean down each column over the
     /// sweeps that proposed a move in that bin, and a sweep that proposed none
     /// there is absent from the mean rather than entered as a zero.
     ///
@@ -1329,7 +1312,7 @@ mod tests {
             "while a genuine zero survives as a zero: {json}");
     }
 
-    /// One sweep carrying only the gh#864 acceptance-ratio summaries, on the
+    /// One sweep carrying only the acceptance-ratio summaries, on the
     /// healthy renewal profile so nothing else in the block can be read as
     /// coming from them.
     fn sweep_logalpha(median: f64, near: f64, n: usize) -> CSMCDiagnostics {
@@ -1340,7 +1323,7 @@ mod tests {
         d
     }
 
-    /// gh#864: the published ratio summaries are medians over the sweeps that
+    /// The published ratio summaries are medians over the sweeps that
     /// measured one, and a sweep that measured none is absent rather than
     /// entered as a zero.
     ///
@@ -1457,8 +1440,7 @@ mod tests {
     }
 
     /// The artifact states its own bin span. A reader who has only the JSON —
-    /// camdl-scope, a notebook — cannot interpret `bins[0] = 0.04` without it,
-    /// and today that fact lives only in a source comment.
+    /// camdl-scope, a notebook — cannot interpret `bins[0] = 0.04` without it.
     #[test]
     fn the_artifact_states_what_a_bin_spans() {
         let pr = one_chain(&[HEALTHY]);

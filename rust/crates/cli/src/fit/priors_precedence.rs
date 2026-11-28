@@ -1,55 +1,29 @@
-//! Shared prior-resolution chain for `camdl fit run` Bayesian methods
-//! (gh#75) and the prior provenance `camdl profile` records (gh#73).
+//! Resolves the prior of each estimated parameter, for the Bayesian methods
+//! of `camdl fit run` and for the prior provenance `camdl profile` records.
 //!
-//! Precedence chain
-//! ----------------
+//! For each estimated parameter `p` (in a profile, the swept parameter is
+//! fixed at the cell value and is not in the estimated set), the prior is the
+//! first of:
 //!
-//! For each estimated parameter `p` (in profile, the focal swept
-//! parameter is removed from the estimated set before this
-//! resolution — it's not estimated, it's fixed at the cell value):
+//!   1. the fit toml's `[estimate.<p>] prior`, when `fit run` loads a fit toml
+//!      or `profile` is given `--fit`;
+//!   2. the model's `~` prior on `p` (the IR's `parameter.prior`);
+//!   3. `Prior::Flat`.
 //!
-//!   1. **fit-toml priors** (highest). When the user passed `--fit`
-//!      (profile) or invoked `fit run` (which always loads a fit
-//!      toml), look up `p` in the toml's `[estimate.<p>.prior]`
-//!      block. Behavior matches `camdl fit run` byte-identically
-//!      because this module routes through the same
-//!      [`crate::fit::runner::resolve_prior`] helper.
+//! The resolution is [`crate::fit::runner::resolve_prior`], the function the
+//! samplers use, so a recorded source agrees with the prior a fit ran with.
 //!
-//!   2. **Model-IR `~` priors** (fallback). If the fit toml didn't
-//!      supply a prior for `p`, fall through to the IR's
-//!      `parameter.prior` (populated from `~` syntax during DSL
-//!      compilation).
+//! The third case means different things to the two commands. A profile cell
+//! is a maximization (IF2 or an nl-* optimizer) that reads no prior, so the
+//! flat fallback is recorded as provenance ([`PriorSource::FlatFallback`])
+//! and nothing more. `camdl fit run` refuses a parameter that reaches it
+//! before the fit starts: its posterior summaries would otherwise be those
+//! of the likelihood alone without the user having chosen that. A user who
+//! wants a flat prior writes `prior = { flat = {} }`, recorded as
+//! [`PriorSource::FlatExplicit`].
 //!
-//!   3. **`Prior::Flat`** (last resort). Used only when neither (1)
-//!      nor (2) supplied a prior.
-//!
-//! Profile vs fit run semantics for tier 3
-//! ---------------------------------------
-//!
-//! `camdl profile`: each cell is a maximization (IF2 or an nl-*
-//! optimizer) that reads no prior, so tier 3 is recorded as
-//! provenance ([`PriorSource::FlatFallback`]) and nothing more.
-//!
-//! `camdl fit run`: tier 3 is reachable ONLY via an *explicit
-//! opt-in* — `prior = { flat = {} }` in the fit toml. Implicit
-//! fall-through to flat priors is a hard validation error before
-//! the fit starts. The downstream interpretation of a `fit run`
-//! chain (canonical posterior in `fit_summary.json`) is too
-//! authoritative to silently target the unconditioned likelihood,
-//! so users who genuinely want flat priors declare the choice
-//! accountably; the provenance records the source as
-//! [`PriorSource::FlatExplicit`] for each such parameter.
-//!
-//! Why a separate module
-//! ---------------------
-//!
-//! Keeping the resolution logic out of `profile.rs` and the fit
-//! validator lets us unit-test the precedence chain against a
-//! synthetic `ir::Model` + fit-toml `IndexMap` without standing up
-//! the full CLI dispatch. The integration counterparts in
-//! `rust/crates/cli/tests/profile_priors.rs` (profile) and
-//! `rust/crates/cli/tests/fit_priors.rs` (fit run) drive the binary
-//! end-to-end and check the wired-through behavior.
+//! The end-to-end tests are `rust/crates/cli/tests/profile_priors.rs` and
+//! `rust/crates/cli/tests/fit_priors.rs`.
 
 use indexmap::IndexMap;
 use sim::inference::pmmh::Prior;
@@ -59,56 +33,44 @@ use crate::fit::runner::resolve_prior;
 
 /// Where a parameter's prior came from in the precedence chain.
 ///
-/// Serialized verbatim into `run.json`'s `resolved_priors` array so
-/// reviewers can audit which knob (model file vs fit toml) controlled
-/// each parameter at run time. Wire format is the snake_case
-/// discriminator below.
+/// Recorded with each resolved prior ([`PriorSource::tag`]), so a reader of a
+/// run's record can see whether the model file or the fit toml set each
+/// parameter's prior.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum PriorSource {
-    /// Resolved from the fit toml's `[estimate.<param>.prior]`
-    /// block with a non-flat distribution (precedence tier 1).
+    /// The fit toml's `[estimate.<param>] prior`: a distribution, or a
+    /// uniform over the parameter's bounds.
     FitToml,
-    /// Resolved from the model IR's `parameter.prior` field
-    /// (precedence tier 2 — populated from DSL `~` syntax during
-    /// compilation).
+    /// The model's `~` prior (the IR's `parameter.prior`), fixed or
+    /// hierarchical.
     ModelIr,
-    /// Reached tier 3 (Prior::Flat) by silent fallback — neither
-    /// the fit toml nor the model IR supplied a prior. Recorded as
-    /// provenance by `camdl profile`, whose cells read no prior;
-    /// `camdl fit run` treats this case as a hard validation error
-    /// before the fit starts (gh#75).
+    /// `Prior::Flat` because neither the fit toml nor the model supplied a
+    /// prior. Recorded as provenance by `camdl profile`, whose cells read no
+    /// prior; `camdl fit run` refuses it before the fit starts.
     FlatFallback,
-    /// User explicitly opted into a flat prior via
-    /// `prior = { flat = {} }` in the fit toml (gh#75). Distinct
-    /// from `FlatFallback`: the choice is accountable
-    /// (serialized into the fit toml the user wrote) and no
-    /// warning fires. Honoured by `camdl fit run` for users who
-    /// genuinely want the chain to target the unconditioned
-    /// likelihood (scaled-likelihood posterior).
+    /// A flat prior the fit toml asks for with `prior = { flat = {} }`.
+    /// `camdl fit run` accepts it, and the chain then targets the
+    /// likelihood alone over the parameter's domain.
     FlatExplicit,
 }
 
 impl PriorSource {
-    /// Map the runner's source string (returned from
-    /// [`crate::fit::runner::resolve_prior`]) into a typed
-    /// `PriorSource`. The runner's strings are stable: see
-    /// runner.rs:1999/2005/2011/2015 plus the gh#75 explicit-flat
-    /// path.
+    /// The source for a source string returned by
+    /// [`crate::fit::runner::resolve_prior`].
     fn from_runner_source(s: &str) -> Self {
         match s {
             "fit.toml"             => PriorSource::FitToml,
             "model"                => PriorSource::ModelIr,
             "model (hierarchical)" => PriorSource::ModelIr,
             "flat (explicit)"      => PriorSource::FlatExplicit,
-            // Includes "flat (default)" and any future fallback labels.
+            // "flat (default)".
             _                      => PriorSource::FlatFallback,
         }
     }
 }
 
-/// One row of the resolution table — one per estimated parameter,
-/// in the same order as the input `names` slice.
+/// One estimated parameter's resolved prior and where it came from.
 #[derive(Debug, Clone)]
 pub struct ResolvedPrior {
     pub param:  String,
@@ -116,18 +78,11 @@ pub struct ResolvedPrior {
     pub source: PriorSource,
 }
 
-/// Resolve the prior for every estimated parameter via the three-tier
-/// precedence chain (fit toml → model IR → flat). See module docs.
+/// Resolves the prior of each parameter in `names`, in order, by the
+/// precedence of the module doc.
 ///
-/// `names` is the ordered list of estimated parameter names — typically
-/// the non-focal estimated set at the profile call site. The returned vector is in the same order.
-///
-/// `estimate` is the fit toml's `[estimate]` map; pass an empty
-/// `IndexMap` when `--fit` was not supplied (the resolver still walks
-/// the model-IR tier for each parameter).
-///
-/// `model` is the compiled IR — the fallback source for parameters not
-/// covered by `estimate`.
+/// `estimate` is the fit toml's `[estimate]` map, empty when there is no fit
+/// toml; `model` supplies the `~` priors for parameters it does not cover.
 pub fn resolve_priors_with_precedence(
     names:    &[String],
     estimate: &IndexMap<String, EstimateSpecV2>,
@@ -210,7 +165,7 @@ fn prior_law(r: &ResolvedPrior, model: &ir::Model) -> Result<crate::run_meta::Pr
 }
 
 /// A parameter whose fit-toml prior displaced a prior the model declares
-/// with `~` (gh#369). Both priors are rendered in the canonical
+/// with `~`. Both priors are rendered in the canonical
 /// `family(arg=value, ...)` form of [`crate::fit::config_diff::format_prior`].
 #[derive(Debug, Clone, PartialEq)]
 pub struct PriorOverride {
@@ -238,8 +193,8 @@ pub fn model_prior_text(name: &str, model: &ir::Model) -> Option<String> {
 }
 
 /// Every estimated parameter in `names` whose prior resolved from the fit
-/// toml while the model also declares one — the cases where the fit toml
-/// silently wins (gh#369). Uses [`resolve_prior`]'s own source, so the
+/// toml while the model also declares one, so that the run can warn that the
+/// fit toml's prior is the one used. Uses [`resolve_prior`]'s own source, so the
 /// report agrees with the precedence the samplers and chain starts use; a
 /// fit-toml prior that fell through (a bounds-uniform with no bounds) is
 /// not an override.
@@ -295,9 +250,8 @@ mod tests {
         BetaPrior, LogNormalPrior, NormalPrior, Parameter, PriorDist,
     };
 
-    /// Build a minimal `ir::Model` with the given parameters. The
-    /// rest of the IR is filled in with empty-but-valid stubs so the
-    /// resolver can run without compiling a real model.
+    /// A minimal `ir::Model` with the given parameters and empty everything
+    /// else, so the resolver runs without compiling a model.
     fn mk_model(parameters: Vec<Parameter>) -> ir::Model {
         ir::Model {
             constants: vec![],

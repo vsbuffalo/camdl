@@ -12,9 +12,9 @@ use std::time::{Duration, Instant};
 
 /// Flush at least this often, even when fewer than `flush_interval` rows have
 /// accumulated. On a slow sampler (seconds per sweep) this bounds how long a
-/// live `trace.tsv` tail waits to see a row to ~this window — instead of the
-/// file stalling for the whole 50-row batch — while a fast sampler still
-/// batches by the row-count ceiling.
+/// live `trace.tsv` tail waits to see a row to about this window, where a
+/// row-count trigger alone would hold rows back for a whole `flush_interval`
+/// batch; a fast sampler still batches by the row count.
 const FLUSH_AFTER: Duration = Duration::from_millis(250);
 
 /// Streaming TSV trace writer for MCMC traces.
@@ -24,7 +24,7 @@ const FLUSH_AFTER: Duration = Duration::from_millis(250);
 /// method — PMMH writes the marginal/PF estimate (`log_likelihood`), PGAS
 /// writes the complete-data conditional value (`log_complete_data_ll`), which
 /// is many orders of magnitude more negative; a shared bare header would
-/// invite comparing the two (gh#261). Method-specific columns (e.g.,
+/// invite comparing the two. Method-specific columns (e.g.,
 /// `trajectory_renewal`, `accepted`) are passed as `extra_columns` at
 /// construction and `extra_values` at each write.
 pub struct TraceWriter {
@@ -77,9 +77,9 @@ impl TraceWriter {
                 write!(f, "\t{}", name).unwrap();
             }
             writeln!(f).unwrap();
-            // Flush the header immediately so the file is non-empty — a watcher
-            // can discover it and read its schema the instant the writer exists,
-            // rather than only after the first 50-row batch drains.
+            // Flush the header immediately, so a watcher can find the file and
+            // read its columns as soon as the writer exists, before the first
+            // `flush_interval` rows have accumulated.
             f.flush().ok();
             f
         };
@@ -109,17 +109,18 @@ impl TraceWriter {
                 write!(inner.writer, "\t{}", val).unwrap();
             }
             for &v in param_values {
-                // Shortest round-trippable Display — fixed `{:.6}` zeroed any
-                // parameter below ~5e-7 (importation/spark rates), faking a
-                // frozen chain and corrupting R̂/ESS (gh#266).
+                // Shortest round-trippable `Display`. A fixed precision such as
+                // `{:.6}` writes a parameter below about 5e-7 (an importation
+                // rate) as zero, which reads back as a frozen chain and corrupts
+                // R̂ and ESS.
                 write!(inner.writer, "\t{}", v).unwrap();
             }
             writeln!(inner.writer).unwrap();
 
-            // Flush when EITHER the row-count ceiling is reached OR the time
-            // window has elapsed — whichever comes first. The count ceiling
-            // bounds buffering on a fast sampler; the time trigger bounds
-            // staleness on a slow one (so a live tail sees ~every row).
+            // Flush when the row count reaches `flush_interval` or
+            // `FLUSH_AFTER` has elapsed since the last flush, whichever comes
+            // first. The count bounds buffering on a fast sampler; the time
+            // bounds how long a row waits on a slow one.
             let n = self.row_count.fetch_add(1, Ordering::Relaxed);
             let count_due = (n + 1).is_multiple_of(self.flush_interval);
             let time_due = inner.last_flush.elapsed() >= FLUSH_AFTER;
