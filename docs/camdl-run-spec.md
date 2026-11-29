@@ -722,13 +722,14 @@ fit's parameters runs on by default (§3.4), `calendar` (the model's calendar
 axis, §2.2.2's block, so the fit's model times can be dated without the model;
 required), and `schema` (the observation/dimension schema below).
 
-**Table forcings across a cut.** A fit's cut is its training extent, and a
-forecast's is its origin. A table forcing can give values before the cut that
-depend on table rows after it, so a fit or the filtering before a forecast's
-origin reads information from after the cut. camdl records such a forcing and
+**Table forcings across a cut.** A fit's cut is its training extent. A table
+forcing can give values before the cut that depend on table rows after it, so a
+fit reads information from after the cut. The fit records such a forcing and
 says so; it refuses nothing and changes no value, and the record is provenance,
-in no identity. It is judged on the table's argument `t − lag`, over the model
-times from the run's start to the cut:
+in no identity. A forecast judges the same dependence against its origin, for
+the fit and for its own computations, and refuses it until stated (§2.2.2,
+"Forcings read after the origin"). It is judged on the table's argument
+`t − lag`, over the model times from the run's start to the cut:
 
 - a cubic-spline table (`method = spline`) depends on every row, so on every row
   after the cut whenever it has one;
@@ -751,8 +752,9 @@ times from the run's start to the cut:
 
 The note reads "forcing `pop` (linear table): values before the cut (t = 24, the
 training extent) depend on 1 row after it". A fit records it in `fit.meta.json`
-(`forcing_interpolation`); a forecast records it in `forecast.json`'s
-`covariates.interpolation` (§2.2.2), beside any `--covariate` statement.
+(`forcing_interpolation`); a forecast records the rows after its origin each of
+its phases depends on in `forecast.json`'s `rows_after_origin` (§2.2.2), beside
+the forcing's `--covariate` statement.
 
 `resolved_priors` holds, per estimated parameter:
 
@@ -1076,9 +1078,18 @@ argument depends on every row. The periodic kinds, a formula in `t`, a
 `piecewise` forcing (whose values the model declares, and which holds its last
 value after its last breakpoint) and a `bspline` are never so read; a forecast
 whose reach passes a `piecewise` breakpoint says so in a note, on stderr and in
-`forecast.json`. A forecast that reads a table forcing after its origin is
-refused until the user states what those values are, with
-`--covariate FORCING=STATEMENT` (repeatable, one per forcing):
+`forecast.json`. The computations before the origin count as well: the filter,
+from the start of the run to the origin, and the fit that computed the draws,
+over the training rows to the training extent, read the table at their own
+arguments, and a forecast either of whose values depend on a row after the
+origin needs a statement too (a linear table whose origin or training extent
+falls strictly between two rows; a table whose first row is after the origin,
+held before it under `--allow-forcing-extrapolation`). The fit judges a lag that
+is a parameter at 0, the smallest lag the compiler allows (E425), because its
+posterior depends on the likelihood at every lag the prior allows. A forecast
+that depends on a table forcing's rows after its origin is refused until the
+user states what those values are, with `--covariate FORCING=STATEMENT`
+(repeatable, one per forcing):
 
 ```
 error: forcing `pop` is read after the forecast origin and nothing says how.
@@ -1089,10 +1100,16 @@ error: forcing `pop` is read after the forecast origin and nothing says how.
     --covariate pop=hold          carry the value at the origin forward
 ```
 
-The times are dates under a model `origin`, and model time otherwise.
+The times are dates under a model `origin`, and model time otherwise. A forcing
+the forecast reads only at arguments before the origin is refused as "read
+before the forecast origin in a way that depends on its rows after it", naming
+the last argument and the row; and when the fit depends on a row after the
+origin, a line says so and that no statement removes the dependence from the
+parameters.
 
 - `prospective` reads the table as it is: the forecast is conditional on those
-  values. The word is the one a prospective design uses (`--design`).
+  values. The word is the one a design file's provenance uses
+  (`--design-provenance`).
 - `realised` reads the table as it is, and labels the forecast "conditional on
   covariates observed after the origin": an ex-post evaluation.
 - `hold` holds the forcing at its table's value at the origin wherever its

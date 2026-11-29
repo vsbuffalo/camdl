@@ -510,9 +510,19 @@ future values of a predictor are assumed.
 A forecast that silently read realised future values of a covariate would score
 better than any forecast that could have been made at the origin, which is a
 form of leakage (§2). camdl cannot tell from a table whether its rows after the
-origin were planned, assumed or observed later. A forecast that reads a table
-forcing after its origin is therefore refused before any filter runs, until each
-such forcing has a statement
+origin were planned, assumed or observed later. A value's date does not settle
+it either: a filter before the origin that interpolates toward a row after it
+uses that row. A forecast depends on a forcing's table through three
+computations, its phases: the fit that computed its draws, over the training
+rows; the filter through the conditioning rows to the origin; and the simulation
+from the origin to the end of the reach. Each phase over model times `[a, b]`
+reads the table's arguments `[a − ℓ_max, b − ℓ_min]` for a lag `ℓ`
+([`rows_read`](rust:cli::fit::forecast_covariates::rows_read)); the filter and
+the simulation judge a lag that is a parameter at the lags of the draws the
+forecast runs, and the fit at 0, because the posterior depends on the likelihood
+at every lag the prior allows. A forecast any of whose phases depends on a row
+of a table after its origin is refused before any filter runs, until each such
+forcing has a statement
 ([`CovariateStatement`](rust:cli::args::types::CovariateStatement)):
 
 - `--covariate NAME=prospective` says the values were fixed or assumed at the
@@ -521,31 +531,43 @@ such forcing has a statement
   table is read as it is, and the forecast and every score of it are labelled
   "conditional on covariates observed after the origin".
 - `--covariate NAME=hold` carries the table's value at the origin forward and
-  does not read the table after it.
+  does not read the table after it. It is offered only when the value it
+  carries, the filter before the origin and the fit depend on no row after the
+  origin, since `hold` changes only values after it; a linear table whose origin
+  falls between two rows cannot be held.
 
 The statements are part of the prediction's identity and are written to
-`forecast.json`. Which forcings count as read after the origin, by interpolation
-method and lag, is specified in the run specification, §2.2.2, "Forcings read
-after the origin".
+`forecast.json`, with the rows after the origin each phase depends on. Which
+rows a table's values depend on, by interpolation method and lag, is specified
+in the run specification, §2.2.2, "Forcings read after the origin".
 
 The statement is a declaration and camdl does not check it. `prospective` on a
 table of realised values produces an ex-post forecast labelled as ex-ante.
 
-One dependence is reported and not closed. A linearly interpolated table has a
-value between its last row before the origin and its first row after it that
-depends on both rows, and a cubic-spline table's value at every time depends on
-every row. The filter reads such a forcing before the origin, so rows after the
-origin reach the state at the origin.
-[`pre_cut_dependence`](rust:cli::fit::forecast_covariates::pre_cut_dependence)
-finds these forcings, the forecast prints a note for each, and `forecast.json`
-records them under `covariates.interpolation`. The forecast is not refused.
+The fit's dependence is different in kind. The filter and the simulation are the
+prediction's own computations, and a statement of `hold` or a later `--origin`
+changes them; the fit is finished, and if its likelihood near the training
+extent read a value interpolated toward a row after the origin, every draw
+carries it. A statement covers that row as it covers the others, since it says
+when the row became known, and `forecast.json` says that the parameters depend
+on it; nothing removes it. Two dependences are not recorded and cannot be
+detected: whether the training rows are the version of the data that was
+available at the origin (surveillance counts are often revised as late reports
+arrive, so a fit to a later version carries later information in every row), and
+a model or priors chosen after looking at the data.
 
-Design columns follow the same division. A stream whose likelihood reads a data
+Design columns follow the same rule. A stream whose likelihood reads a data
 column has no value of it for a target past the data, so the stream is refused a
-forecast unless a design supplies the column. `--design SOURCE=FILE` supplies it
-from a file written at the origin, which makes a prospective forecast
-([`DesignInput`](rust:cli::fit::forecast_plan::DesignInput)). A target with no
-design value is refused and never filled in.
+forecast unless a design supplies the column, from `--design SOURCE=FILE`
+([`DesignInput`](rust:cli::fit::forecast_plan::DesignInput)). Every value in
+such a file is for a target after the origin, so the forecast is refused until
+`--design-provenance SOURCE=prospective|realised` states when the values were
+known; `realised` labels the forecast and its scores "conditional on design
+values observed after the origin". A design changes the predictive distribution
+itself, so it belongs to the prediction and its identity, and `camdl score`
+never substitutes one: a forecast under a design stated `prospective` is scored
+only against outcome rows observed under the same design values. A target with
+no design value is refused and never filled in.
 
 A separate rule covers a forcing evaluated outside the range on which it is
 defined: a data table before its first or after its last row, or a B-spline
@@ -628,8 +650,9 @@ closure, which give different guarantees (§3.1):
 | A score that changed the prediction it scores                  | an outcome of a target row enters the recomputed prediction only as an `ObsCell::HeldOut` cell, and the recomputation is compared with the stored prediction, byte for byte | shape, command              |
 | A held-out score labelled in-sample                            | `camdl score` refuses a stored prediction whose manifest does not record its training rows                                                                                  | command                     |
 | Realised covariates read after the origin                      | refused until a `--covariate` statement is given; `realised` is then a label                                                                                                | command, then a declaration |
-| Realised design values                                         | refused without `--design`, which is labelled prospective                                                                                                                   | command, then a declaration |
-| Rows after the origin moving an interpolated forcing before it | a note and a record                                                                                                                                                         | not closed                  |
+| Realised design values                                         | refused until `--design-provenance` is stated; `realised` is then a label                                                                                                   | command, then a declaration |
+| Rows after the origin moving an interpolated forcing before it | refused until `--covariate` is stated; `realised` is then a label                                                                                                           | command, then a declaration |
+| Training rows revised after the origin                         | nothing                                                                                                                                                                     | not closed                  |
 | A held-out value in a stored fit                               | the stored fit keeps each held-out row's file, position and period, and not its value                                                                                       | by what is stored           |
 | The model chosen after looking at the held-out rows            | nothing                                                                                                                                                                     | not closed                  |
 
