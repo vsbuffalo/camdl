@@ -36,7 +36,7 @@ pub(crate) const FORECAST_SAMPLES_PER_DRAW: usize = 5;
 
 /// A posterior draw the forecast ran: its row of the fit's `draws.tsv` and
 /// the `(chain, draw)` key written there, when the cloud carries one.
-#[derive(Debug, Clone, Copy)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct DrawRef {
     pub cloud_row: usize,
     pub key: Option<(usize, usize)>,

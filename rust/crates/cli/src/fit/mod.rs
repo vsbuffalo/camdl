@@ -134,6 +134,9 @@ pub mod report;
 // measured log L-hat spread and the acceptance ceiling it implies (gh#764).
 pub mod pf_noise;
 pub mod pgas;
+#[cfg_attr(not(test), allow(dead_code))] // read by the forecast's fit source, the next stage
+pub(crate) mod origin_ensemble; // a forecast's draws paired with the restart states the PGAS fit stored
+#[cfg_attr(not(test), allow(dead_code))] // its reader is read by the forecast's fit source, the next stage
 pub(crate) mod restart_states; // chain_N/restart_states.tsv: the state a forecast restarts each retained PGAS draw from
 pub(crate) mod output; // where a running method writes its files: the run's own, opened by name
 pub mod trace_writer;
