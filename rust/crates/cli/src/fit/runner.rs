@@ -82,6 +82,24 @@ impl ObsStream {
         self.aux.truncate(n);
         self.times = truncate_stream_times(&self.times, n);
     }
+
+    /// Replace the stream's rows by `rows`, rows of the same stream read from
+    /// the file at `path` under `opts`, setting every column from them as
+    /// the loader sets them, so that all five stay parallel.
+    pub(crate) fn replace_rows(
+        &mut self,
+        rows: Vec<super::observed_rows::ObservedRow>,
+        path: &str,
+        opts: &crate::caltime_load::TimeOpts,
+    ) -> Result<(), String> {
+        self.times = crate::pfilter::stream_times_of_rows(&self.obs_model_ir, &rows, path, opts)?;
+        let (data, cells, aux) = observation_columns(&rows);
+        self.data = data;
+        self.cells = cells;
+        self.aux = aux;
+        self.rows = rows;
+        Ok(())
+    }
 }
 
 /// The first `n` of a stream's per-row times: what a training prefix keeps of

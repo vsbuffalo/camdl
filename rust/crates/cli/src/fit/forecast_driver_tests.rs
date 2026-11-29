@@ -94,6 +94,20 @@ impl Setup {
     }
 }
 
+/// The plan of reach `horizon` over `streams` from the end of `rows`, each
+/// stream's training rows, conditioned on them alone.
+fn plan_at_training_end(
+    rows: &BTreeMap<String, Vec<crate::fit::observed_rows::ObservedRow>>,
+    boundaries: &crate::fit::observation_boundaries::ObservationBoundaries,
+    horizon: f64,
+    streams: &[PlanStream],
+) -> Result<ForecastPlan, crate::fit::forecast_plan::PlanError> {
+    let partition = TrainingPartition::whole(rows, WholeFiles::NoHoldout).unwrap();
+    let conditioning = crate::fit::conditioning_rows::ConditioningRows::new(&partition, rows, rows.clone()).unwrap();
+    let origin = partition.extent();
+    ForecastPlan::new(partition, conditioning, origin, boundaries, horizon, streams)
+}
+
 fn setup(model: ir::Model, daily: &str, weekly: &str, tag: &str) -> Result<Setup, String> {
     let compiled = Arc::new(sim::CompiledModel::new(model.clone()).map_err(|e| format!("{e:?}"))?);
     let dir = crate::test_support::unique_temp_dir(&format!("forecast_data_{tag}"));
@@ -133,12 +147,11 @@ impl Setup {
         horizon: f64,
         with_targets: &[&str],
     ) -> Result<ForecastPlan, crate::fit::forecast_plan::PlanError> {
-        let partition = TrainingPartition::whole(&self.rows, WholeFiles::NoHoldout).unwrap();
         let streams: Vec<PlanStream> = self.model.observations.iter()
             .filter(|o| with_targets.contains(&o.name.as_str()))
-            .map(|o| PlanStream { obs: o, training: &self.rows[&o.name], held_out: &[], design: DesignInput::NotSupplied })
+            .map(|o| PlanStream { obs: o, held_out: &[], design: DesignInput::NotSupplied })
             .collect();
-        ForecastPlan::new(partition, boundaries, horizon, &streams)
+        plan_at_training_end(&self.rows, boundaries, horizon, &streams)
     }
 
     /// The observation boundaries of every bound stream: the rows the
@@ -174,7 +187,7 @@ impl Setup {
               n_particles: usize, seed: u64) -> Result<Forecast, ForecastFailure>
     {
         let params = vec![self.params(); n_draws];
-        fixed_origin_forecast(plan.clone(), &self.streams, &self.training(), &HeldOutValues::none(&plan), compiled, &params, DriverConfig {
+        fixed_origin_forecast(plan.clone(), &self.streams, &HeldOutValues::none(&plan), compiled, &params, DriverConfig {
             n_particles, dt: 1.0, base_seed: seed, record_expected: true, trace_pre_origin: true,
             binomial: sim::rng::BinomialAlgorithm::Btpe,
         })
@@ -605,7 +618,7 @@ fn a_forecast_handed_fewer_streams_than_the_fit_bound_is_refused() {
     let s = fixture_setup(24, "missing_stream");
     let plan = s.plan(7.0, &["daily_cases"]);
     let daily: Vec<ObsStream> = s.streams.iter().filter(|x| x.name == "daily_cases").cloned().collect();
-    let err = fixed_origin_forecast(plan.clone(), &daily, &s.training(), &HeldOutValues::none(&plan), s.extended(&plan),
+    let err = fixed_origin_forecast(plan.clone(), &daily, &HeldOutValues::none(&plan), s.extended(&plan),
         &[s.params()], DriverConfig {
             n_particles: 50, dt: 1.0, base_seed: 1, record_expected: false, trace_pre_origin: false,
             binomial: sim::rng::BinomialAlgorithm::Btpe,
@@ -627,7 +640,7 @@ fn the_forecast_draws_with_the_sampler_it_is_given() {
     let run = |binomial| {
         let plan = s.plan(7.0, &["weekly_cases"]);
         let compiled = s.extended(&plan);
-        fixed_origin_forecast(plan.clone(), &s.streams, &s.training(), &HeldOutValues::none(&plan), compiled, &[s.params(), s.params()], DriverConfig {
+        fixed_origin_forecast(plan.clone(), &s.streams, &HeldOutValues::none(&plan), compiled, &[s.params(), s.params()], DriverConfig {
             n_particles: 100, dt: 1.0, base_seed: 3, record_expected: false, trace_pre_origin: false, binomial,
         }).unwrap()
     };
@@ -705,7 +718,7 @@ fn a_single_arm_forecast_is_the_same_under_the_narrowed_stop_list() {
     let s = fixture_setup(24, "narrowed");
     let plan = s.plan(14.0, &["weekly_cases", "daily_cases"]);
     let run = |trace_pre_origin| {
-        fixed_origin_forecast(plan.clone(), &s.streams, &s.training(), &HeldOutValues::none(&plan), s.extended(&plan), &vec![s.params(); 3], DriverConfig {
+        fixed_origin_forecast(plan.clone(), &s.streams, &HeldOutValues::none(&plan), s.extended(&plan), &vec![s.params(); 3], DriverConfig {
             n_particles: 200, dt: 1.0, base_seed: 7, record_expected: true, trace_pre_origin,
             binomial: sim::rng::BinomialAlgorithm::Btpe,
         }).unwrap()
@@ -762,15 +775,14 @@ fn held_out_rows(f: f64) -> BTreeMap<String, Vec<HeldOut>> {
 impl Setup {
     /// A plan over both streams with `held` as their held-out rows.
     fn plan_held(&self, horizon: f64, held: &BTreeMap<String, Vec<HeldOut>>) -> ForecastPlan {
-        let partition = TrainingPartition::whole(&self.rows, WholeFiles::NoHoldout).unwrap();
         let streams: Vec<PlanStream> = self.model.observations.iter()
-            .map(|o| PlanStream { obs: o, training: &self.rows[&o.name], held_out: &held[&o.name], design: DesignInput::NotSupplied })
+            .map(|o| PlanStream { obs: o, held_out: &held[&o.name], design: DesignInput::NotSupplied })
             .collect();
-        ForecastPlan::new(partition, &self.boundaries(), horizon, &streams).unwrap()
+        plan_at_training_end(&self.rows, &self.boundaries(), horizon, &streams).unwrap()
     }
 
     fn run_held(&self, plan: &ForecastPlan, values: &HeldOutValues, seed: u64) -> Forecast {
-        fixed_origin_forecast(plan.clone(), &self.streams, &self.training(), values, self.extended(plan), &vec![self.params(); 3],
+        fixed_origin_forecast(plan.clone(), &self.streams, values, self.extended(plan), &vec![self.params(); 3],
             DriverConfig {
                 n_particles: 200, dt: 1.0, base_seed: seed, record_expected: true, trace_pre_origin: true,
                 binomial: sim::rng::BinomialAlgorithm::Btpe,
@@ -928,13 +940,12 @@ impl Setup {
     /// A 14-day plan over every stream, the survey's held-out rows `held`
     /// and its design from `design`.
     fn survey_plan(&self, held: &[HeldOut], design: DesignInput) -> ForecastPlan {
-        let partition = TrainingPartition::whole(&self.rows, WholeFiles::NoHoldout).unwrap();
         let ps: Vec<PlanStream> = self.model.observations.iter().map(|o| PlanStream {
-            obs: o, training: &self.rows[&o.name],
+            obs: o,
             held_out: if o.name == "survey" { held } else { &[] },
             design,
         }).collect();
-        ForecastPlan::new(partition, &self.boundaries(), 14.0, &ps).unwrap()
+        plan_at_training_end(&self.rows, &self.boundaries(), 14.0, &ps).unwrap()
     }
 
     fn survey_values(&self, plan: &ForecastPlan, held: &[HeldOut]) -> HeldOutValues {
@@ -1030,13 +1041,12 @@ fn held_out_outcomes_change_only_the_scores_and_never_the_samples_or_the_address
 
     let none: Vec<HeldOut> = Vec::new();
     let plan_of = |held: &[HeldOut]| {
-        let partition = TrainingPartition::whole(&s.rows, WholeFiles::NoHoldout).unwrap();
         let ps: Vec<PlanStream> = s.model.observations.iter().map(|o| PlanStream {
-            obs: o, training: &s.rows[&o.name],
+            obs: o,
             held_out: if o.name == "survey" { held } else { &none },
             design: DesignInput::ExPost,
         }).collect();
-        ForecastPlan::new(partition, &s.boundaries(), 14.0, &ps).unwrap()
+        plan_at_training_end(&s.rows, &s.boundaries(), 14.0, &ps).unwrap()
     };
     let address = |plan: &ForecastPlan| crate::fit::forecast_output::forecast_options(
         &PredictOptions::defaults(), plan, &Default::default()).address_key("run-under-test");

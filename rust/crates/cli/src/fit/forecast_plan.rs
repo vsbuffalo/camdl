@@ -1,19 +1,24 @@
 //! What a fixed-origin forecast predicts (`docs/engineering/forecasting.md`
 //! §1.2, §1.5, §3.4).
 //!
-//! A [`ForecastPlan`] is built once, from the fit's training partition and each
-//! stream's declaration, before any filtering. It is the only place a target
-//! is made: the driver ([`super::forecast_driver`]) appends every target to its
-//! stream as a declared period carrying no value and reads a stream's running
-//! total only at the end of one of them. A period the plan did not declare is
-//! never read, because a stream's running total resets only where a declared
-//! period starts, so an undeclared one would silently include the previous
-//! period's flow (§1.3).
+//! A [`ForecastPlan`] is built once, from the prediction's conditioning rows,
+//! its origin and each stream's declaration, before any filtering. It is the
+//! only place a target is made: the driver ([`super::forecast_driver`]) appends
+//! every target to its stream as a declared period carrying no value and reads
+//! a stream's running total only at the end of one of them. A period the plan
+//! did not declare is never read, because a stream's running total resets only
+//! where a declared period starts, so an undeclared one would silently include
+//! the previous period's flow (§1.3).
 //!
-//! The forecast origin is the training extent and the state is conditioned on
-//! the training rows only (D57); `periods_ahead` counts each stream's own
-//! targets from 1, the first one ending after the origin (§1.2, D41).
+//! The origin is an observation boundary at or after the end of the training
+//! rows, the training extent: the extent itself for a forecast from the end of
+//! the training rows, or a later time at which some conditioning row ends
+//! (`camdl predict --origin`). The state at the origin is conditioned on the
+//! conditioning rows, each stream's training rows followed by its rows ending
+//! at or before the origin; `periods_ahead` counts each stream's own targets
+//! from 1, the first one ending after the origin (§1.2, D41).
 
+use super::conditioning_rows::ConditioningRows;
 use super::observation_boundaries::{BoundaryTime, ObservationBoundaries};
 use super::observed_rows::{Measures, ObservedRow};
 use super::runner::TIME_TIE_EPS;
@@ -155,11 +160,10 @@ impl HeldOutRow {
     }
 }
 
-/// What one stream contributes to a plan.
+/// What one stream contributes to a plan, besides its conditioning rows,
+/// which the plan reads from its [`ConditioningRows`].
 pub(crate) struct PlanStream<'a> {
     pub obs: &'a ObservationModel,
-    /// The rows the parameters were fitted to (the stream's training prefix).
-    pub training: &'a [ObservedRow],
     /// Rows after the training prefix, from the same file or a
     /// `[data.holdout]` file; they only name a target's `observed` row.
     pub held_out: &'a [HeldOut],
@@ -325,12 +329,18 @@ pub(crate) enum PlanError {
     /// No stream has a target within the horizon. Carries each stream's
     /// refusal, if it had one.
     NoTargets { refusals: Vec<StreamRefusal> },
-    /// A target overlaps a training row of its stream, so the forecast would
-    /// predict a period the parameters were fitted to. The construction of a
-    /// stream's targets rules this out ([`no_target_overlaps_training`]), so
-    /// it is an internal error; the forecast fails rather than drop the
-    /// stream.
-    TargetOverlapsTraining { stream: String, target: (f64, f64), row: usize, row_measures: (f64, f64) },
+    /// A target overlaps a conditioning row of its stream, so the forecast
+    /// would predict a period the state was already conditioned on, and that
+    /// the parameters were fitted to when the row is a training row. The
+    /// construction of a stream's targets rules this out
+    /// ([`no_target_overlaps_conditioning`]), so it is an internal error; the
+    /// forecast fails rather than drop the stream.
+    TargetOverlapsConditioning { stream: String, target: (f64, f64), row: usize, row_measures: (f64, f64) },
+    /// The origin is before the training extent, is not a time at which some
+    /// conditioning row ends, or precedes the end of a conditioning row. The
+    /// request's resolution and the split of the bound rows refuse each of
+    /// these first, so it is an internal error.
+    BadOrigin { origin: f64, why: String },
 }
 
 impl std::fmt::Display for PlanError {
@@ -345,11 +355,14 @@ impl std::fmt::Display for PlanError {
                 }
                 Ok(())
             }
-            PlanError::TargetOverlapsTraining { stream, target, row, row_measures } => write!(f,
+            PlanError::TargetOverlapsConditioning { stream, target, row, row_measures } => write!(f,
                 "internal error: the forecast target [{}, {}] of stream '{stream}' overlaps its \
-                 training row {row}, which measures [{}, {}]; no forecast was made. Please \
+                 conditioning row {row}, which measures [{}, {}]; no forecast was made. Please \
                  report this.",
                 target.0, target.1, row_measures.0, row_measures.1),
+            PlanError::BadOrigin { origin, why } => write!(f,
+                "internal error: the forecast origin t = {origin} {why}; no forecast was made. \
+                 Please report this."),
         }
     }
 }
@@ -359,6 +372,9 @@ impl std::fmt::Display for PlanError {
 pub(crate) struct ForecastPlan {
     origin: f64,
     horizon: f64,
+    /// The rows the state at the origin is conditioned on: every bound
+    /// stream's, whether or not it has targets.
+    conditioning: ConditioningRows,
     /// Sorted by (end, stream).
     targets: Vec<Target>,
     /// Each stream that has targets, and where they came from.
@@ -371,15 +387,24 @@ pub(crate) struct ForecastPlan {
 }
 
 impl ForecastPlan {
-    /// The plan for a forecast of reach `horizon` from the training extent of
-    /// `parameters`, over `streams`. Each stream's targets come from its
-    /// declaration (§1.6). A stream that declares none, or one of whose
-    /// targets begins before the origin between two of `boundaries` (the
-    /// observation boundaries of every stream the forecast's filter binds), is
-    /// refused and recorded, and the plan fails only when no stream has a
-    /// target.
+    /// The plan for a forecast of reach `horizon` from `origin` over
+    /// `streams`, conditioned on `conditioning`, whose training rows are
+    /// those of `parameters`. `boundaries` are the observation boundaries of
+    /// every stream the forecast's filter binds, which are the conditioning
+    /// rows' ends. Each stream's targets come from its declaration (§1.6),
+    /// continued from its last conditioning row. A stream that declares
+    /// none, or one of whose targets begins before the origin between two of
+    /// `boundaries`, is refused and recorded, and the plan fails only when no
+    /// stream has a target.
+    ///
+    /// `origin` must be the training extent, or a later time at which some
+    /// conditioning row ends, and no conditioning row may end after it; the
+    /// resolution of `--origin` and the split of the bound rows establish
+    /// this, so a plan that breaks it fails as an internal error.
     pub(crate) fn new(
         parameters: TrainingPartition,
+        conditioning: ConditioningRows,
+        origin: f64,
         boundaries: &ObservationBoundaries,
         horizon: f64,
         streams: &[PlanStream],
@@ -387,15 +412,17 @@ impl ForecastPlan {
         if !(horizon.is_finite() && horizon > 0.0) {
             return Err(PlanError::BadHorizon(horizon));
         }
-        let origin = parameters.extent();
+        check_origin(&parameters, &conditioning, origin)?;
         let mut targets: Vec<Target> = Vec::new();
         let mut sources = Vec::new();
         let mut refusals = Vec::new();
         let mut design_modes: Vec<DesignMode> = Vec::new();
         for s in streams {
-            match stream_targets(s, origin, horizon) {
+            let rows = conditioning.rows(&s.obs.name);
+            let n_training = rows.len() - conditioning.after_training(&s.obs.name).len();
+            match stream_targets(s, rows, n_training, origin, horizon) {
                 Ok((source, ts)) => {
-                    no_target_overlaps_training(&s.obs.name, &ts, s.training)?;
+                    no_target_overlaps_conditioning(&s.obs.name, &ts, rows)?;
                     if let Err(r) = no_target_starts_between_boundaries(&s.obs.name, &ts, origin, boundaries) {
                         refusals.push(r);
                         continue;
@@ -428,7 +455,7 @@ impl ForecastPlan {
             [m] => Some(m),
             _ => unreachable!("one forecast reads its design one way: the command takes one mode"),
         };
-        let plan = ForecastPlan { origin, horizon, targets, sources, refusals, design_mode };
+        let plan = ForecastPlan { origin, horizon, conditioning, targets, sources, refusals, design_mode };
         plan.check();
         Ok(plan)
     }
@@ -453,9 +480,15 @@ impl ForecastPlan {
         }
     }
 
-    /// The forecast origin: the training extent (D57).
+    /// The forecast origin: the training extent, or the later observation
+    /// boundary `--origin` names.
     pub(crate) fn origin(&self) -> f64 {
         self.origin
+    }
+
+    /// The rows the state at the origin is conditioned on.
+    pub(crate) fn conditioning(&self) -> &ConditioningRows {
+        &self.conditioning
     }
 
     /// The reach, a duration in model time units.
@@ -514,6 +547,25 @@ impl ForecastPlan {
     }
 }
 
+/// Refuses, as an internal error, an `origin` before the training extent of
+/// `parameters`, after the training extent at a time no row of `conditioning`
+/// ends, or before the end of some row of `conditioning`.
+fn check_origin(parameters: &TrainingPartition, conditioning: &ConditioningRows, origin: f64) -> Result<(), PlanError> {
+    let bad = |why: String| Err(PlanError::BadOrigin { origin, why });
+    let extent = parameters.extent();
+    if origin < extent - TIME_TIE_EPS {
+        return bad(format!("is before the training extent, t = {extent}"));
+    }
+    let ends = || parameters.streams().iter().flat_map(|p| conditioning.rows(&p.stream)).map(|r| r.measures.end());
+    if let Some(late) = ends().find(|&e| e > origin + TIME_TIE_EPS) {
+        return bad(format!("is before the end of a conditioning row, t = {late}"));
+    }
+    if origin > extent + TIME_TIE_EPS && !ends().any(|e| (e - origin).abs() <= TIME_TIE_EPS) {
+        return bad("is after the training extent and no conditioning row ends there".to_string());
+    }
+    Ok(())
+}
+
 /// The periods (or instants) a stream declares that end in `(after, to]`,
 /// for a stream whose rows are `rows` and that reads no design column: the
 /// targets [`stream_targets`] gives a stream with no held-out rows. A stream
@@ -525,14 +577,18 @@ pub(crate) fn declared_periods(
     after: f64,
     to: f64,
 ) -> Result<Vec<Measures>, StreamRefusal> {
-    let s = PlanStream { obs, training: rows, held_out: &[], design: DesignInput::NotSupplied };
-    let (_, targets) = stream_targets(&s, after, to - after)?;
+    let s = PlanStream { obs, held_out: &[], design: DesignInput::NotSupplied };
+    let (_, targets) = stream_targets(&s, rows, rows.len(), after, to - after)?;
     Ok(targets.into_iter().map(|t| t.measures).collect())
 }
 
-/// One stream's targets in `(origin, origin + horizon]`, and their source.
+/// One stream's targets in `(origin, origin + horizon]`, and their source,
+/// for a stream whose rows through the origin are `rows`, the first
+/// `n_training` of them its training rows.
 fn stream_targets(
     s: &PlanStream,
+    rows: &[ObservedRow],
+    n_training: usize,
     origin: f64,
     horizon: f64,
 ) -> Result<(TargetSource, Vec<Target>), StreamRefusal> {
@@ -551,7 +607,7 @@ fn stream_targets(
             let span = *span;
             // The phase: any row of a uniform stream fixes it, because its
             // periods tile without gaps; the last one is nearest the origin.
-            let Some(anchor) = s.training.last().or(s.held_out.first().map(|h| &h.row)) else {
+            let Some(anchor) = rows.last().or(s.held_out.first().map(|h| &h.row)) else {
                 return Err(StreamRefusal::NoBoundRows { stream });
             };
             let (a_start, a_end) = (anchor.measures.start(), anchor.measures.end());
@@ -582,7 +638,7 @@ fn stream_targets(
             let in_reach: Vec<&HeldOut> = s.held_out.iter()
                 .filter(|h| after_origin(h.row.measures.end()) && h.row.measures.end() <= reach)
                 .collect();
-            validate_held_out_periods(&stream, s.training, &in_reach)?;
+            validate_held_out_periods(&stream, rows, n_training, &in_reach)?;
             (TargetSource::HeldOutRows, in_reach.iter().map(|h| h.row.measures).collect())
         }
         (TemporalKind::Interval, _) => {
@@ -609,7 +665,7 @@ fn stream_targets(
     // D82: where the data and the emit schedule both say what a reporting
     // period is, they must say the same thing.
     if kind == TemporalKind::Interval {
-        check_schedule_agrees(s, &stream, source, &measures, reach)?;
+        check_schedule_agrees(s, rows, n_training, &stream, source, &measures, reach)?;
     }
     // D80: a held-out row within the reach names exactly one target. Under a
     // declared cadence it only selects which target is scored, so one that is
@@ -648,22 +704,25 @@ fn stream_targets(
 }
 
 /// Refuses a target of `stream` among `targets` that overlaps one of the
-/// stream's `training` rows, naming the first.
+/// stream's `conditioning` rows, its training rows and its rows through the
+/// origin after them, naming the first.
 ///
 /// [`stream_targets`] builds no such target, whatever the targets' source: a
-/// declared tiling continues from the last training row, so its periods
+/// declared tiling continues from the last conditioning row, so its periods
 /// start where the rows end; emit-schedule periods that cut across a row are
 /// refused as a schedule conflict, and one equal to a row ends at or before
 /// the origin, so it is no target; held-out windows that overlap a row are
 /// refused by their validation; an instant target is after the origin, and
-/// every training instant at or before it. The check holds that argument to
-/// account in every build, because a target that overlapped a training row
-/// would be scored as held out on data the parameters were fitted to.
-fn no_target_overlaps_training(stream: &str, targets: &[Target], training: &[ObservedRow]) -> Result<(), PlanError> {
+/// every conditioning instant at or before it. The check holds that argument
+/// to account in every build, because a target that overlapped a
+/// conditioning row would predict a period the state was conditioned on, and
+/// one that overlapped a training row would be scored as held out on data
+/// the parameters were fitted to.
+fn no_target_overlaps_conditioning(stream: &str, targets: &[Target], conditioning: &[ObservedRow]) -> Result<(), PlanError> {
     let span = |m: &Measures| (m.start(), m.end());
     for t in targets {
-        if let Some(r) = training.iter().find(|r| overlaps(&t.measures, &r.measures)) {
-            return Err(PlanError::TargetOverlapsTraining {
+        if let Some(r) = conditioning.iter().find(|r| overlaps(&t.measures, &r.measures)) {
+            return Err(PlanError::TargetOverlapsConditioning {
                 stream: stream.to_string(),
                 target: span(&t.measures),
                 row: r.position,
@@ -789,9 +848,10 @@ fn target_design(
     }
 }
 
-/// D82: an interval stream's data-implied periods (its training rows, its
-/// held-out rows and, for a declared tiling, the targets the tiling continues
-/// to) against the periods between consecutive times of its `emit_schedule`.
+/// D82: an interval stream's data-implied periods (its conditioning rows
+/// `rows`, the first `n_training` of them its training rows, its held-out
+/// rows and, for a declared tiling, the targets the tiling continues to)
+/// against the periods between consecutive times of its `emit_schedule`.
 /// A data period that overlaps a schedule period without being it is a
 /// conflict. Only the reporting intervals this forecast reaches are judged,
 /// the reach D80 uses: data periods ending at or before `reach` (a held-out
@@ -801,6 +861,8 @@ fn target_design(
 /// disagree with.
 fn check_schedule_agrees(
     s: &PlanStream,
+    rows: &[ObservedRow],
+    n_training: usize,
     stream: &str,
     source: TargetSource,
     targets: &[Measures],
@@ -824,8 +886,8 @@ fn check_schedule_agrees(
             .collect(),
         TargetSource::EmitSchedule | TargetSource::HeldOutRows => Vec::new(),
     };
-    let data = s.training.iter()
-        .map(|r| (r.measures, format!("training row {}", r.position)))
+    let data = rows.iter().enumerate()
+        .map(|(i, r)| (r.measures, conditioning_row(i, n_training, r)))
         .chain(s.held_out.iter()
             .map(|h| (h.row.measures, HeldOutRow { file: h.file, position: h.row.position }.describe())))
         .chain(tiled)
@@ -843,13 +905,24 @@ fn check_schedule_agrees(
     Ok(())
 }
 
+/// How a message names row `i` of a stream's conditioning rows, the first
+/// `n_training` of which are its training rows: by its position in its file.
+fn conditioning_row(i: usize, n_training: usize, r: &ObservedRow) -> String {
+    match i < n_training {
+        true => format!("training row {}", r.position),
+        false => format!("conditioning row {}", r.position),
+    }
+}
+
 /// D80: the held-out rows within the reach of a window-column stream with no
 /// emit schedule, which become its targets, must be in order, distinct and
-/// disjoint, and must not overlap the stream's training rows. Each is a
-/// `Period`, so its endpoints are finite and ordered by construction.
+/// disjoint, and must not overlap the stream's conditioning rows, `rows`, the
+/// first `n_training` of them its training rows. Each is a `Period`, so its
+/// endpoints are finite and ordered by construction.
 fn validate_held_out_periods(
     stream: &str,
-    training: &[ObservedRow],
+    rows: &[ObservedRow],
+    n_training: usize,
     held: &[&HeldOut],
 ) -> Result<(), StreamRefusal> {
     let refuse = |h: &HeldOut, why: String| StreamRefusal::InvalidHeldOut {
@@ -857,10 +930,11 @@ fn validate_held_out_periods(
     };
     let span = |m: &Measures| format!("[{}, {})", m.start(), m.end());
     for h in held {
-        if let Some(r) = training.iter().find(|r| overlaps(&r.measures, &h.row.measures)) {
+        if let Some((i, r)) = rows.iter().enumerate().find(|(_, r)| overlaps(&r.measures, &h.row.measures)) {
             return Err(refuse(h, format!(
-                "covers {}, which overlaps its training row {} ({}); a held-out window must \
-                 begin where the training rows end", span(&h.row.measures), r.position, span(&r.measures))));
+                "covers {}, which overlaps its {} ({}); a held-out window must begin where the \
+                 conditioning rows end", span(&h.row.measures), conditioning_row(i, n_training, r),
+                span(&r.measures))));
         }
     }
     for w in held.windows(2) {
@@ -1017,6 +1091,15 @@ mod tests {
         ObservationBoundaries::new(0.0, rows.values().flatten())
     }
 
+    /// The plan of reach `horizon` over `streams`, from the end of `rows`,
+    /// each stream's training rows, conditioned on them alone.
+    fn plan_over(rows: &BTreeMap<String, Vec<ObservedRow>>, horizon: f64, streams: &[PlanStream]) -> Result<ForecastPlan, PlanError> {
+        let p = partition(rows);
+        let origin = p.extent();
+        let conditioning = ConditioningRows::new(&p, rows, rows.clone()).unwrap();
+        ForecastPlan::new(p, conditioning, origin, &boundaries(rows), horizon, streams)
+    }
+
     fn weekly() -> ObservationModel {
         obs("weekly", Some(Covers::Until { offset: 0.0, span: 7.0 }),
             Projection::CumulativeFlow("infection".into()), None)
@@ -1036,9 +1119,9 @@ mod tests {
         let w: Vec<ObservedRow> = (0..3).map(|i| row(i, 7.0 * i as f64, 7.0 * (i + 1) as f64)).collect();
         let rows = BTreeMap::from([("daily".to_string(), d.clone()), ("weekly".to_string(), w.clone())]);
         let (dobs, wobs) = (daily(), weekly());
-        let plan = ForecastPlan::new(partition(&rows), &boundaries(&rows), 7.0, &[
-            PlanStream { obs: &dobs, training: &d, held_out: &[], design: DesignInput::NotSupplied },
-            PlanStream { obs: &wobs, training: &w, held_out: &[], design: DesignInput::NotSupplied },
+        let plan = plan_over(&rows, 7.0, &[
+            PlanStream { obs: &dobs, held_out: &[], design: DesignInput::NotSupplied },
+            PlanStream { obs: &wobs, held_out: &[], design: DesignInput::NotSupplied },
         ]).unwrap();
         assert_eq!(plan.origin(), 24.0);
         let weekly: Vec<&Target> = plan.targets_of("weekly").collect();
@@ -1060,9 +1143,9 @@ mod tests {
         let rows = BTreeMap::from([("daily".to_string(), d.clone()), ("weekly".to_string(), w.clone())]);
         let (dobs, wobs) = (daily(), weekly());
         let reach = parse_reach("4 weeks", "days", None).unwrap();
-        let plan = ForecastPlan::new(partition(&rows), &boundaries(&rows), reach, &[
-            PlanStream { obs: &dobs, training: &d, held_out: &[], design: DesignInput::NotSupplied },
-            PlanStream { obs: &wobs, training: &w, held_out: &[], design: DesignInput::NotSupplied },
+        let plan = plan_over(&rows, reach, &[
+            PlanStream { obs: &dobs, held_out: &[], design: DesignInput::NotSupplied },
+            PlanStream { obs: &wobs, held_out: &[], design: DesignInput::NotSupplied },
         ]).unwrap();
         let wh: Vec<i64> = plan.targets_of("weekly").map(|t| t.periods_ahead).collect();
         let dh: Vec<i64> = plan.targets_of("daily").map(|t| t.periods_ahead).collect();
@@ -1081,8 +1164,8 @@ mod tests {
         w[3].cell = None;
         let rows = BTreeMap::from([("weekly".to_string(), w.clone())]);
         let wobs = weekly();
-        let plan = ForecastPlan::new(partition(&rows), &boundaries(&rows), 14.0, &[
-            PlanStream { obs: &wobs, training: &w, held_out: &[], design: DesignInput::NotSupplied },
+        let plan = plan_over(&rows, 14.0, &[
+            PlanStream { obs: &wobs, held_out: &[], design: DesignInput::NotSupplied },
         ]).unwrap();
         let spans: Vec<(f64, f64)> = plan.targets().iter().map(|t| (t.measures.start(), t.measures.end())).collect();
         assert_eq!(spans, vec![(35.0, 42.0), (42.0, 49.0)]);
@@ -1096,8 +1179,8 @@ mod tests {
         let rows = BTreeMap::from([("monthly".to_string(), w.clone())]);
         let o = obs("monthly", Some(Covers::WindowColumns),
             Projection::CumulativeFlow("infection".into()), None);
-        let err = ForecastPlan::new(partition(&rows), &boundaries(&rows), 90.0, &[
-            PlanStream { obs: &o, training: &w, held_out: &[], design: DesignInput::NotSupplied },
+        let err = plan_over(&rows, 90.0, &[
+            PlanStream { obs: &o, held_out: &[], design: DesignInput::NotSupplied },
         ]).unwrap_err();
         let PlanError::NoTargets { refusals } = &err else { panic!("{err:?}") };
         assert!(matches!(refusals[..], [StreamRefusal::NoRhythm { .. }]), "{refusals:?}");
@@ -1113,8 +1196,8 @@ mod tests {
         let o = obs("monthly", Some(Covers::WindowColumns),
             Projection::CumulativeFlow("infection".into()),
             Some(ObservationSchedule::AtTimes(vec![0.0, 30.0, 60.0, 91.0, 120.0])));
-        let plan = ForecastPlan::new(partition(&rows), &boundaries(&rows), 61.0, &[
-            PlanStream { obs: &o, training: &w, held_out: &[], design: DesignInput::NotSupplied },
+        let plan = plan_over(&rows, 61.0, &[
+            PlanStream { obs: &o, held_out: &[], design: DesignInput::NotSupplied },
         ]).unwrap();
         let spans: Vec<(f64, f64)> = plan.targets().iter().map(|t| (t.measures.start(), t.measures.end())).collect();
         assert_eq!(spans, vec![(60.0, 91.0), (91.0, 120.0)]);
@@ -1131,8 +1214,8 @@ mod tests {
         let o = obs("monthly", Some(Covers::WindowColumns),
             Projection::CumulativeFlow("infection".into()),
             Some(ObservationSchedule::AtTimes(vec![0.0, 45.0, 75.0])));
-        let err = ForecastPlan::new(partition(&rows), &boundaries(&rows), 61.0, &[
-            PlanStream { obs: &o, training: &w, held_out: &[], design: DesignInput::NotSupplied },
+        let err = plan_over(&rows, 61.0, &[
+            PlanStream { obs: &o, held_out: &[], design: DesignInput::NotSupplied },
         ]).unwrap_err();
         let PlanError::NoTargets { refusals } = &err else { panic!("{err:?}") };
         assert_eq!(refusals, &[StreamRefusal::ScheduleConflict {
@@ -1148,14 +1231,14 @@ mod tests {
         let p: Vec<ObservedRow> = (0..3).map(|i| instant_row(i, 7.0 * i as f64)).collect();
         let rows = BTreeMap::from([("prev".to_string(), p.clone())]);
         let none = obs("prev", None, Projection::CurrentPop("I".into()), None);
-        let err = ForecastPlan::new(partition(&rows), &boundaries(&rows), 14.0, &[
-            PlanStream { obs: &none, training: &p, held_out: &[], design: DesignInput::NotSupplied },
+        let err = plan_over(&rows, 14.0, &[
+            PlanStream { obs: &none, held_out: &[], design: DesignInput::NotSupplied },
         ]).unwrap_err();
         assert!(matches!(&err, PlanError::NoTargets { refusals } if matches!(refusals[..], [StreamRefusal::NoRhythm { kind: TemporalKind::Instant, .. }])), "{err:?}");
         let every = obs("prev", None, Projection::CurrentPop("I".into()),
             Some(ObservationSchedule::Regular(RegularSchedule { start: 0.0, step: 7.0, end: 14.0 })));
-        let plan = ForecastPlan::new(partition(&rows), &boundaries(&rows), 14.0, &[
-            PlanStream { obs: &every, training: &p, held_out: &[], design: DesignInput::NotSupplied },
+        let plan = plan_over(&rows, 14.0, &[
+            PlanStream { obs: &every, held_out: &[], design: DesignInput::NotSupplied },
         ]).unwrap();
         let at: Vec<(f64, i64)> = plan.targets().iter().map(|t| (t.measures.end(), t.periods_ahead)).collect();
         assert_eq!(at, vec![(21.0, 1), (28.0, 2)], "the schedule continues past its baked end");
@@ -1169,8 +1252,8 @@ mod tests {
         let o = tested_weekly();
         let w: Vec<ObservedRow> = (0..3).map(|i| row(i, 7.0 * i as f64, 7.0 * (i + 1) as f64)).collect();
         let rows = BTreeMap::from([("weekly".to_string(), w.clone())]);
-        let err = ForecastPlan::new(partition(&rows), &boundaries(&rows), 14.0, &[
-            PlanStream { obs: &o, training: &w, held_out: &[], design: DesignInput::NotSupplied },
+        let err = plan_over(&rows, 14.0, &[
+            PlanStream { obs: &o, held_out: &[], design: DesignInput::NotSupplied },
         ]).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("[tested]") && msg.contains("--design") && msg.contains("--realised-design"), "{msg}");
@@ -1204,8 +1287,8 @@ mod tests {
         let o = tested_weekly();
         let w: Vec<ObservedRow> = (0..3).map(|i| tested_row(i, 7.0 * i as f64, 7.0 * (i + 1) as f64, Some(2.0), Some(10.0))).collect();
         let rows = BTreeMap::from([("weekly".to_string(), w.clone())]);
-        let plan_with = |design: &[ObservedRow]| ForecastPlan::new(partition(&rows), &boundaries(&rows), 14.0, &[
-            PlanStream { obs: &o, training: &w, held_out: &[], design: DesignInput::Prospective(design) },
+        let plan_with = |design: &[ObservedRow]| plan_over(&rows, 14.0, &[
+            PlanStream { obs: &o, held_out: &[], design: DesignInput::Prospective(design) },
         ]);
         let design = vec![tested_row(0, 21.0, 28.0, None, Some(40.0)), tested_row(1, 28.0, 35.0, None, Some(50.0))];
         let plan = plan_with(&design).unwrap();
@@ -1233,8 +1316,8 @@ mod tests {
             HeldOut { file: RowFile::Training, row: tested_row(3, 21.0, 28.0, y0, Some(40.0)) },
             HeldOut { file: RowFile::Training, row: tested_row(4, 28.0, 35.0, y1, Some(n1)) },
         ];
-        let plan_of = |h: &[HeldOut], reach: f64| ForecastPlan::new(partition(&rows), &boundaries(&rows), reach, &[
-            PlanStream { obs: &o, training: &w, held_out: h, design: DesignInput::ExPost },
+        let plan_of = |h: &[HeldOut], reach: f64| plan_over(&rows, reach, &[
+            PlanStream { obs: &o, held_out: h, design: DesignInput::ExPost },
         ]);
         let (a, b, na) = (held(Some(3.0), Some(4.0), 50.0), held(Some(9.0), Some(1.0), 50.0), held(None, Some(4.0), 50.0));
         let (pa, pb, pna) = (plan_of(&a, 14.0).unwrap(), plan_of(&b, 14.0).unwrap(), plan_of(&na, 14.0).unwrap());
@@ -1259,8 +1342,8 @@ mod tests {
         let held: Vec<HeldOut> = rest.iter()
             .map(|r| HeldOut { file: RowFile::Training, row: r.clone() })
             .collect();
-        let plan = ForecastPlan::new(partition(&rows), &boundaries(&rows), 21.0, &[
-            PlanStream { obs: &wobs, training: train, held_out: &held, design: DesignInput::NotSupplied },
+        let plan = plan_over(&rows, 21.0, &[
+            PlanStream { obs: &wobs, held_out: &held, design: DesignInput::NotSupplied },
         ]).unwrap();
         let obs: Vec<Option<HeldOutRow>> = plan.targets().iter().map(|t| t.observed).collect();
         let at = |position| Some(HeldOutRow { file: RowFile::Training, position });
@@ -1277,8 +1360,8 @@ mod tests {
         let rows = BTreeMap::from([("weekly".to_string(), train.clone())]);
         let mut wobs = weekly();
         wobs.emit_schedule = Some(ObservationSchedule::Regular(RegularSchedule { start: 3.0, step: 7.0, end: 63.0 }));
-        let err = ForecastPlan::new(partition(&rows), &boundaries(&rows), 14.0, &[
-            PlanStream { obs: &wobs, training: &train, held_out: &[], design: DesignInput::NotSupplied },
+        let err = plan_over(&rows, 14.0, &[
+            PlanStream { obs: &wobs, held_out: &[], design: DesignInput::NotSupplied },
         ]).unwrap_err();
         let PlanError::NoTargets { refusals } = &err else { panic!("{err:?}") };
         assert!(matches!(&refusals[..], [StreamRefusal::ScheduleConflict { .. }]), "{refusals:?}");
@@ -1287,8 +1370,8 @@ mod tests {
             && msg.contains("[3, 10)") && msg.contains("emit_schedule"), "{msg}");
         // Agreeing declarations forecast as before.
         wobs.emit_schedule = Some(ObservationSchedule::Regular(RegularSchedule { start: 0.0, step: 7.0, end: 63.0 }));
-        let plan = ForecastPlan::new(partition(&rows), &boundaries(&rows), 14.0, &[
-            PlanStream { obs: &wobs, training: &train, held_out: &[], design: DesignInput::NotSupplied },
+        let plan = plan_over(&rows, 14.0, &[
+            PlanStream { obs: &wobs, held_out: &[], design: DesignInput::NotSupplied },
         ]).unwrap();
         assert_eq!(plan.targets().len(), 2);
     }
@@ -1301,8 +1384,8 @@ mod tests {
         let rows = BTreeMap::from([("weekly".to_string(), train.clone())]);
         let mut wobs = weekly();
         wobs.emit_schedule = Some(ObservationSchedule::AtTimes(vec![0.0, 7.0, 14.0, 21.0, 30.0]));
-        let err = ForecastPlan::new(partition(&rows), &boundaries(&rows), 14.0, &[
-            PlanStream { obs: &wobs, training: &train, held_out: &[], design: DesignInput::NotSupplied },
+        let err = plan_over(&rows, 14.0, &[
+            PlanStream { obs: &wobs, held_out: &[], design: DesignInput::NotSupplied },
         ]).unwrap_err();
         let msg = err.to_string();
         assert!(msg.contains("[21, 28)") && msg.contains("declared tiling") && msg.contains("[21, 30)"), "{msg}");
@@ -1318,13 +1401,13 @@ mod tests {
         let mut wobs = weekly();
         wobs.emit_schedule = Some(ObservationSchedule::Regular(RegularSchedule { start: 0.0, step: 7.0, end: 63.0 }));
         let held = vec![HeldOut { file: RowFile::Holdout, row: row(0, 50.0, 57.0) }];
-        let plan = ForecastPlan::new(partition(&rows), &boundaries(&rows), 14.0, &[
-            PlanStream { obs: &wobs, training: &train, held_out: &held, design: DesignInput::NotSupplied },
+        let plan = plan_over(&rows, 14.0, &[
+            PlanStream { obs: &wobs, held_out: &held, design: DesignInput::NotSupplied },
         ]).unwrap();
         assert_eq!(plan.targets().len(), 2);
         // Within the reach the same row is refused.
-        let err = ForecastPlan::new(partition(&rows), &boundaries(&rows), 42.0, &[
-            PlanStream { obs: &wobs, training: &train, held_out: &held, design: DesignInput::NotSupplied },
+        let err = plan_over(&rows, 42.0, &[
+            PlanStream { obs: &wobs, held_out: &held, design: DesignInput::NotSupplied },
         ]).unwrap_err();
         assert!(matches!(&err, PlanError::NoTargets { refusals } if matches!(refusals[..], [StreamRefusal::ScheduleConflict { .. }])), "{err:?}");
     }
@@ -1341,8 +1424,8 @@ mod tests {
             HeldOut { file: RowFile::Holdout, row: row(0, 21.0, 28.0) },
             HeldOut { file: RowFile::Holdout, row: row(1, 28.0, 31.0) },
         ];
-        let err = ForecastPlan::new(partition(&rows), &boundaries(&rows), 14.0, &[
-            PlanStream { obs: &wobs, training: &train, held_out: &held, design: DesignInput::NotSupplied },
+        let err = plan_over(&rows, 14.0, &[
+            PlanStream { obs: &wobs, held_out: &held, design: DesignInput::NotSupplied },
         ]).unwrap_err();
         let PlanError::NoTargets { refusals } = &err else { panic!("{err:?}") };
         assert!(matches!(&refusals[..], [StreamRefusal::OffCadenceHeldOut {
@@ -1350,8 +1433,8 @@ mod tests {
         let msg = err.to_string();
         assert!(msg.contains("[28, 31)") && msg.contains("declared_tiling"), "{msg}");
         // A held-out row past the reach is not this forecast's to judge.
-        let ok = ForecastPlan::new(partition(&rows), &boundaries(&rows), 7.0, &[
-            PlanStream { obs: &wobs, training: &train, held_out: &held, design: DesignInput::NotSupplied },
+        let ok = plan_over(&rows, 7.0, &[
+            PlanStream { obs: &wobs, held_out: &held, design: DesignInput::NotSupplied },
         ]).unwrap();
         assert_eq!(ok.targets()[0].observed, Some(HeldOutRow { file: RowFile::Holdout, position: 0 }));
     }
@@ -1368,8 +1451,8 @@ mod tests {
             HeldOut { file: RowFile::Training, row: row(3, 21.0, 28.0) },
             HeldOut { file: RowFile::Training, row: row(4, 35.0, 42.0) },
         ];
-        let plan = ForecastPlan::new(partition(&rows), &boundaries(&rows), 21.0, &[
-            PlanStream { obs: &wobs, training: &train, held_out: &held, design: DesignInput::NotSupplied },
+        let plan = plan_over(&rows, 21.0, &[
+            PlanStream { obs: &wobs, held_out: &held, design: DesignInput::NotSupplied },
         ]).unwrap();
         let got: Vec<(i64, f64, Option<usize>)> = plan.targets().iter()
             .map(|t| (t.periods_ahead, t.lead, t.observed.map(|h| h.position))).collect();
@@ -1387,8 +1470,8 @@ mod tests {
             HeldOut { file: RowFile::Training, row: row(3, 21.0, 28.0) },
             HeldOut { file: RowFile::Holdout, row: row(0, 21.0, 28.0) },
         ];
-        let err = ForecastPlan::new(partition(&rows), &boundaries(&rows), 7.0, &[
-            PlanStream { obs: &wobs, training: &train, held_out: &held, design: DesignInput::NotSupplied },
+        let err = plan_over(&rows, 7.0, &[
+            PlanStream { obs: &wobs, held_out: &held, design: DesignInput::NotSupplied },
         ]).unwrap_err();
         assert!(err.to_string().contains("held-out row 0 of the holdout file"), "{err}");
     }
@@ -1412,8 +1495,8 @@ mod tests {
             HeldOut { file: RowFile::Training, row: row(3, 100.0, 130.0) },
             HeldOut { file: RowFile::Training, row: row(4, 130.0, 200.0) },
         ];
-        let plan = ForecastPlan::new(partition(&rows), &boundaries(&rows), 70.0, &[
-            PlanStream { obs: &o, training: &train, held_out: &held, design: DesignInput::NotSupplied },
+        let plan = plan_over(&rows, 70.0, &[
+            PlanStream { obs: &o, held_out: &held, design: DesignInput::NotSupplied },
         ]).unwrap();
         let got: Vec<(f64, f64, i64, f64)> = plan.targets().iter()
             .map(|t| (t.measures.start(), t.measures.end(), t.periods_ahead, t.lead)).collect();
@@ -1437,8 +1520,8 @@ mod tests {
                 .map(|(i, (a, b, y))| HeldOut { file: RowFile::Holdout, row: ObservedRow {
                     cell: Some(sim::inference::ObsCell::Scalar(y)), ..row(i, a, b) } })
                 .collect();
-            let plan = ForecastPlan::new(partition(&rows), &boundaries(&rows), 14.0, &[
-                PlanStream { obs: &o, training: &train, held_out: &held, design: DesignInput::NotSupplied },
+            let plan = plan_over(&rows, 14.0, &[
+                PlanStream { obs: &o, held_out: &held, design: DesignInput::NotSupplied },
             ]).unwrap();
             crate::fit::forecast_output::forecast_options(&crate::fit::predict::PredictOptions::defaults(), &plan, &Default::default())
                 .address_key("run")
@@ -1459,8 +1542,8 @@ mod tests {
         let refuse = |held: Vec<(f64, f64)>, want: &str| {
             let held: Vec<HeldOut> = held.into_iter().enumerate()
                 .map(|(i, (a, b))| HeldOut { file: RowFile::Holdout, row: row(i, a, b) }).collect();
-            let err = ForecastPlan::new(partition(&rows), &boundaries(&rows), 200.0, &[
-                PlanStream { obs: &o, training: &train, held_out: &held, design: DesignInput::NotSupplied },
+            let err = plan_over(&rows, 200.0, &[
+                PlanStream { obs: &o, held_out: &held, design: DesignInput::NotSupplied },
             ]).unwrap_err();
             assert!(err.to_string().contains(want), "want {want:?}: {err}");
         };
@@ -1477,8 +1560,8 @@ mod tests {
         let train = vec![row(0, 0.0, 30.0)];
         let rows = BTreeMap::from([("monthly".to_string(), train.clone())]);
         let o = monthly_windows();
-        let err = ForecastPlan::new(partition(&rows), &boundaries(&rows), 60.0, &[
-            PlanStream { obs: &o, training: &train, held_out: &[], design: DesignInput::NotSupplied },
+        let err = plan_over(&rows, 60.0, &[
+            PlanStream { obs: &o, held_out: &[], design: DesignInput::NotSupplied },
         ]).unwrap_err();
         assert!(matches!(&err, PlanError::NoTargets { refusals } if matches!(refusals[..], [StreamRefusal::NoRhythm { .. }])), "{err:?}");
     }
@@ -1530,9 +1613,9 @@ mod tests {
         let b = vec![row(0, 3.0, 10.0), row(1, 10.0, 17.0), row(2, 17.0, 24.0)];
         let rows = BTreeMap::from([("a".to_string(), a.clone()), ("b".to_string(), b.clone())]);
         let (ao, bo) = (weekly_named("a"), weekly_named("b"));
-        let pa = PlanStream { obs: &ao, training: &a, held_out: &[], design: DesignInput::NotSupplied };
-        let pb = PlanStream { obs: &bo, training: &b, held_out: &[], design: DesignInput::NotSupplied };
-        let plan = ForecastPlan::new(partition(&rows), &boundaries(&rows), 7.0, &[pa, pb]).unwrap();
+        let pa = PlanStream { obs: &ao, held_out: &[], design: DesignInput::NotSupplied };
+        let pb = PlanStream { obs: &bo, held_out: &[], design: DesignInput::NotSupplied };
+        let plan = plan_over(&rows, 7.0, &[pa, pb]).unwrap();
         let refusal = StreamRefusal::TargetStartsBetweenBoundaries {
             stream: "a".into(), target: (21.0, 28.0), origin: 24.0,
             before: BoundaryTime::RowEnd(17.0), after: Some(24.0),
@@ -1545,8 +1628,8 @@ mod tests {
         assert!(msg.contains("stream 'a'") && msg.contains("[21, 28)")
             && msg.contains("on either side are t = 17 and t = 24"), "{msg}");
 
-        let pa = PlanStream { obs: &ao, training: &a, held_out: &[], design: DesignInput::NotSupplied };
-        let err = ForecastPlan::new(partition(&rows), &boundaries(&rows), 7.0, &[pa]).unwrap_err();
+        let pa = PlanStream { obs: &ao, held_out: &[], design: DesignInput::NotSupplied };
+        let err = plan_over(&rows, 7.0, &[pa]).unwrap_err();
         assert_eq!(err, PlanError::NoTargets { refusals: vec![refusal] });
     }
 
@@ -1563,9 +1646,9 @@ mod tests {
             if !training.is_empty() {
                 rows.insert("m".to_string(), training.to_vec());
             }
-            let pm = PlanStream { obs: o, training, held_out: held, design: DesignInput::NotSupplied };
-            let pb = PlanStream { obs: &bo, training: &b, held_out: &[], design: DesignInput::NotSupplied };
-            let plan = ForecastPlan::new(partition(&rows), &boundaries(&rows), 20.0, &[pb, pm]).unwrap();
+            let pm = PlanStream { obs: o, held_out: held, design: DesignInput::NotSupplied };
+            let pb = PlanStream { obs: &bo, held_out: &[], design: DesignInput::NotSupplied };
+            let plan = plan_over(&rows, 20.0, &[pb, pm]).unwrap();
             assert!(plan.targets().iter().all(|t| t.stream == "b"), "{:?}", plan.targets());
             plan.refusals().to_vec()
         };
@@ -1598,9 +1681,9 @@ mod tests {
         let d: Vec<ObservedRow> = (14..24).map(|i| row(i - 14, i as f64, i as f64 + 1.0)).collect();
         let rows = BTreeMap::from([("weekly".to_string(), w.clone()), ("daily".to_string(), d.clone())]);
         let (wobs, dobs) = (weekly(), daily());
-        let plan = ForecastPlan::new(partition(&rows), &boundaries(&rows), 7.0, &[
-            PlanStream { obs: &wobs, training: &w, held_out: &[], design: DesignInput::NotSupplied },
-            PlanStream { obs: &dobs, training: &d, held_out: &[], design: DesignInput::NotSupplied },
+        let plan = plan_over(&rows, 7.0, &[
+            PlanStream { obs: &wobs, held_out: &[], design: DesignInput::NotSupplied },
+            PlanStream { obs: &dobs, held_out: &[], design: DesignInput::NotSupplied },
         ]).unwrap();
         let week = plan.targets_of("weekly").next().unwrap();
         assert_eq!((week.measures.start(), week.measures.end()), (21.0, 28.0));
@@ -1608,20 +1691,20 @@ mod tests {
         let rows = BTreeMap::from([("daily".to_string(), d.clone())]);
         let m = obs("m", Some(Covers::WindowColumns), Projection::CumulativeFlow("infection".into()),
             Some(ObservationSchedule::AtTimes(vec![0.0, 30.0])));
-        let plan = ForecastPlan::new(partition(&rows), &boundaries(&rows), 7.0, &[
-            PlanStream { obs: &m, training: &[], held_out: &[], design: DesignInput::NotSupplied },
+        let plan = plan_over(&rows, 7.0, &[
+            PlanStream { obs: &m, held_out: &[], design: DesignInput::NotSupplied },
         ]).unwrap();
         let spans: Vec<(f64, f64)> = plan.targets().iter().map(|t| (t.measures.start(), t.measures.end())).collect();
         assert_eq!(spans, vec![(0.0, 30.0)]);
     }
 
-    /// A target that overlaps a training row of its stream is refused, in
-    /// every build, naming the stream, the target and the row. No input to
+    /// A target that overlaps a conditioning row of its stream is refused,
+    /// in every build, naming the stream, the target and the row. No input to
     /// `ForecastPlan::new` builds such a target, so the check is called
     /// directly; touching periods and instants at or before the origin are
     /// not overlaps.
     #[test]
-    fn a_target_overlapping_a_training_row_is_refused() {
+    fn a_target_overlapping_a_conditioning_row_is_refused() {
         let training = vec![row(0, 0.0, 7.0), row(1, 7.0, 14.0)];
         let target = |start: f64, end: f64| Target {
             stream: "weekly".into(),
@@ -1631,18 +1714,18 @@ mod tests {
             observed: None,
             design: vec![],
         };
-        assert_eq!(no_target_overlaps_training("weekly", &[target(14.0, 21.0), target(21.0, 28.0)], &training), Ok(()));
-        let err = no_target_overlaps_training("weekly", &[target(14.0, 21.0), target(10.0, 17.0)], &training).unwrap_err();
-        assert_eq!(err, PlanError::TargetOverlapsTraining {
+        assert_eq!(no_target_overlaps_conditioning("weekly", &[target(14.0, 21.0), target(21.0, 28.0)], &training), Ok(()));
+        let err = no_target_overlaps_conditioning("weekly", &[target(14.0, 21.0), target(10.0, 17.0)], &training).unwrap_err();
+        assert_eq!(err, PlanError::TargetOverlapsConditioning {
             stream: "weekly".into(), target: (10.0, 17.0), row: 1, row_measures: (7.0, 14.0),
         });
         assert!(err.to_string().starts_with(
-            "internal error: the forecast target [10, 17] of stream 'weekly' overlaps its training row 1"), "{err}");
+            "internal error: the forecast target [10, 17] of stream 'weekly' overlaps its conditioning row 1"), "{err}");
 
         let instants = vec![instant_row(0, 7.0), instant_row(1, 14.0)];
         let at = |t: f64| Target { measures: Measures::Instant(t), ..target(0.0, 1.0) };
-        assert_eq!(no_target_overlaps_training("weekly", &[at(21.0)], &instants), Ok(()));
-        assert!(matches!(no_target_overlaps_training("weekly", &[at(14.0)], &instants),
-            Err(PlanError::TargetOverlapsTraining { row: 1, .. })));
+        assert_eq!(no_target_overlaps_conditioning("weekly", &[at(21.0)], &instants), Ok(()));
+        assert!(matches!(no_target_overlaps_conditioning("weekly", &[at(14.0)], &instants),
+            Err(PlanError::TargetOverlapsConditioning { row: 1, .. })));
     }
 }

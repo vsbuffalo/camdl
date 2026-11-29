@@ -3378,6 +3378,7 @@ fn run_predict(
                 baseline: no_overlay,
                 binding,
                 conditioning: split.as_ref().map(|s| &s.conditioning),
+                origin: None,
             },
         )?;
         written.extend(target_row_files);

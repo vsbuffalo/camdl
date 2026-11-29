@@ -2,7 +2,7 @@
 //! D39, D53, D54, D57).
 //!
 //! For each posterior draw it runs the existing bootstrap particle filter over
-//! the training rows plus the plan's targets, each appended to its stream as a
+//! the plan's conditioning rows plus its targets, each appended to its stream as a
 //! declared period with no value the filter assimilates, and reads each
 //! stream's predictive draws from the observation model at each target's end.
 //! A target with a held-out value carries it as a held-out cell (D79), which
@@ -34,8 +34,8 @@ use super::training_partition::{row_digest, RowPrefix};
 ///
 /// Its field is private to this module, and its one constructor is
 /// [`conditioning`], which builds it from the rows handed to the particle
-/// filter after checking that they are the training rows the fit recorded and
-/// that none ends after the origin. A value of this type outside this module
+/// filter after checking that they are the plan's conditioning rows and that
+/// none ends after the origin. A value of this type outside this module
 /// therefore always describes a filter run that happened, on those rows.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct StateConditioning(Kind);
@@ -360,15 +360,15 @@ impl HeldOutValues {
 }
 
 /// Run the forecast `plan` describes. `training` is every bound stream, each
-/// cut to the rows it conditions on, which must be `conditioning`, the
-/// conditioning rows of the prediction, by row count and digest; `held_out` holds each target's held-out value
-/// ([`HeldOutValues::none`] for a forecast that is not scored); `compiled` is
+/// cut to the rows it conditions on, which must be the plan's conditioning
+/// rows, by row count and digest; `held_out` holds each target's held-out
+/// value ([`HeldOutValues::none`] for a forecast that is not scored);
+/// `compiled` is
 /// the fitted model with its run extent reaching the plan's latest target end
 /// (D49); `param_sets` holds one parameter vector per posterior draw.
 pub(crate) fn fixed_origin_forecast(
     plan: ForecastPlan,
     training: &[ObsStream],
-    conditioning_rows: &[RowPrefix],
     held_out: &HeldOutValues,
     compiled: Arc<sim::CompiledModel>,
     param_sets: &[Vec<f64>],
@@ -379,7 +379,8 @@ pub(crate) fn fixed_origin_forecast(
         return Err(setup(format!(
             "internal error: {} held-out values for {} targets", held_out.len(), plan.targets().len())));
     }
-    let state = conditioning(&plan, training, conditioning_rows)?;
+    let expected = plan.conditioning().prefixes().map_err(setup)?;
+    let state = conditioning(&plan, training, &expected)?;
     let specs = specs_with_targets(&plan, training, held_out)?;
     let names: Vec<String> = training.iter().map(|s| s.name.clone()).collect();
     let t_start = compiled.model.simulation.t_start;
@@ -582,7 +583,7 @@ pub(crate) fn declared_read(
 }
 
 /// The conditioning rows: the rows of each stream handed to the filter, which
-/// must be the prefix `expected` records for the stream, the prediction's
+/// must be the prefix `expected` records for the stream, the plan's
 /// conditioning rows, for every stream it records, and end at or before the
 /// origin.
 fn conditioning(plan: &ForecastPlan, training: &[ObsStream], expected: &[RowPrefix]) -> Result<StateConditioning, ForecastFailure> {

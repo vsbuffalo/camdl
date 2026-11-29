@@ -277,10 +277,14 @@ pub(crate) struct ForecastJob<'a> {
     /// held-out cell, which only the filter's scoring likelihood reads.
     /// `None` for `camdl predict`, which binds none.
     pub binding: Option<&'a crate::fit::scoring::OutcomeBinding>,
-    /// The conditioning rows the prediction holds, which the driver checks
-    /// the rows it filters against; `None` when no row was supplied, and
-    /// they are the training rows.
+    /// The conditioning rows the prediction holds, which the filter runs
+    /// through and the driver checks the rows it filters against; `None`
+    /// when no row was supplied, and they are the training rows.
     pub conditioning: Option<&'a crate::fit::conditioning_rows::ConditioningRows>,
+    /// The forecast's origin, in model time, when it is later than the end
+    /// of the training rows (`--origin`); `None` for a forecast from the end
+    /// of the training rows.
+    pub origin: Option<f64>,
 }
 
 /// What [`run_forecast`] computed: the directory and the files written, the
@@ -447,13 +451,6 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
     let rows: BTreeMap<String, Vec<ObservedRow>> =
         streams.iter().map(|s| (s.name.clone(), s.rows.clone())).collect();
     let (record, partition) = TrainingPartition::read(job.partition, &rows)?;
-    // The rows the filter conditions on: the prediction's conditioning rows.
-    // A forecast from the end of the training rows reads a supplied file
-    // only through them, so they are the training rows.
-    let conditioning_rows: Vec<crate::fit::training_partition::RowPrefix> = match job.conditioning {
-        Some(c) => c.prefixes()?,
-        None => partition.streams().to_vec(),
-    };
 
     // Each stream's held-out rows, from the stored problem's dates: they only
     // name a target's held-out row, and are never filtered. A stored fit
@@ -474,6 +471,22 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
     for s in &mut streams {
         s.truncate_rows(partition.rows(&s.name));
     }
+    // The rows the filter conditions on: the prediction's conditioning rows,
+    // each stream's training rows followed by its supplied rows through the
+    // origin. With no row supplied they are the training rows.
+    let training: crate::fit::conditioning_rows::RowsByStream =
+        streams.iter().map(|s| (s.name.clone(), s.rows.clone())).collect();
+    let conditioning = match job.conditioning {
+        Some(c) => c.clone(),
+        None => crate::fit::conditioning_rows::ConditioningRows::new(&partition, &training, training.clone())?,
+    };
+    for s in &mut streams {
+        let rows = conditioning.rows(&s.name);
+        if rows.len() != s.rows.len() {
+            let path = bindings.training_by_source().get(&s.obs_model_ir.source).cloned().unwrap_or_default();
+            s.replace_rows(rows.to_vec(), &path, &time_opts)?;
+        }
+    }
 
     // The plan: targets for the eligible streams (D76); every bound stream
     // conditions the state. A stream with no bound data is not among
@@ -490,9 +503,7 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
     };
     let plan_streams: Vec<PlanStream> = streams.iter()
         .filter(|s| selection.includes(&s.name))
-        .map(|s| PlanStream {
-            obs: &s.obs_model_ir, training: &s.rows, held_out: &held_out[&s.name], design: design_of(&s.name),
-        })
+        .map(|s| PlanStream { obs: &s.obs_model_ir, held_out: &held_out[&s.name], design: design_of(&s.name) })
         .collect();
     if let Some(name) = design_files.keys().find(|n| !plan_streams.iter().any(|p| &p.obs.name == *n)) {
         return Err(format!(
@@ -507,11 +518,13 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
             o.name));
     }
     // The boundaries of every stream the filter binds, `--stream` or not:
-    // the driver filters all of `streams`, so a target may begin before the
-    // origin only where one of their rows ends.
+    // the driver filters the conditioning rows of all of `streams`, so a
+    // target may begin before the origin only where one of them ends.
     let boundaries = crate::fit::observation_boundaries::ObservationBoundaries::new(
         model.simulation.t_start, streams.iter().flat_map(|s| &s.rows));
-    let plan = ForecastPlan::new(partition, &boundaries, reach, &plan_streams).map_err(|e| e.to_string())?;
+    let origin = job.origin.unwrap_or_else(|| partition.extent());
+    let plan = ForecastPlan::new(partition, conditioning, origin, &boundaries, reach, &plan_streams)
+        .map_err(|e| e.to_string())?;
     let requested = |name: &str| match (selection.was_requested(name), design_files.contains_key(name)) {
         (true, _) => Some(Requested::ByStream),
         (false, true) => Some(Requested::ByDesign),
@@ -523,8 +536,8 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
         out.say(format_args!("{} predict: stream `{}` is left out of the forecast: {r}",
             crate::out::paint::warning_tag(), r.stream()));
     }
-    for s in &streams {
-        if let Some(note) = trailing_unobserved_note(&s.name, &s.rows, plan.origin(), job.calendar) {
+    for (name, rows) in &training {
+        if let Some(note) = trailing_unobserved_note(name, rows, plan.origin(), job.calendar) {
             out.say(format_args!("{note}"));
         }
     }
@@ -658,7 +671,7 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
             true => s,
             false => format!("{s} (forecast arm {})", arm.label.describe()),
         };
-        let fc = fixed_origin_forecast(plan.clone(), &streams, &conditioning_rows, &held_out_values, arm.compiled.clone(), &arm.param_sets, config)
+        let fc = fixed_origin_forecast(plan.clone(), &streams, &held_out_values, arm.compiled.clone(), &arm.param_sets, config)
             .map_err(|f| name_arm(f.describe(|d| match job.posterior.treatment() {
                 crate::fit::predict::TreatmentKind::PlugIn => format!("copy {} of the fixed point", draw_refs[d].cloud_row),
                 crate::fit::predict::TreatmentKind::Posterior => draw_refs[d].describe(),
