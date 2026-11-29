@@ -19,9 +19,10 @@ use sha2::{Digest, Sha256};
 /// Version of the encoding, written first by every [`ContentAddressed::content_hash`]
 /// and every run id. Raising it re-keys every stored result.
 ///
-/// A struct or enum is tagged with the string it states, each field's name is
-/// written before its bytes and fields are taken in name order, and an enum's
-/// variant is written as its name.
+/// A struct or enum is tagged with the string it states, each named field's
+/// name is written before its bytes and named fields are taken in name order,
+/// and an enum's variant is written as its name. A tuple variant's fields are
+/// written in position order, without names.
 pub const HASH_VERSION: u16 = 9;
 
 /// A 32-byte SHA-256 digest: the key of an identity, the digest of a file's

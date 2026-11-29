@@ -11,9 +11,9 @@ use crate::error::{Error, Result};
 /// Longest label, in characters, after trimming.
 const MAX_CHARS: usize = 64;
 
-/// A label: one to 64 characters after trimming surrounding whitespace, each
-/// an ASCII letter or digit, a space, a comma, a dot, an underscore or a
-/// hyphen; and not `.` or `..`.
+/// A label: one to [`MAX_CHARS`] characters after trimming surrounding
+/// whitespace, each an ASCII letter or digit, a space, a comma, a dot, an
+/// underscore or a hyphen; and not `.` or `..`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Label(String);
 

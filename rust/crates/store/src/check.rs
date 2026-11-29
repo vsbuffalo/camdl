@@ -1,7 +1,9 @@
 //! The check that a completed folder is whole: every listed file present with
-//! its recorded size and content, and nothing unlisted. A file whose size and
-//! modification time match its record is taken as unchanged; one whose time
-//! differs is compared by its full digest, and a size that differs is damage.
+//! its recorded size and content, and nothing unlisted. A size that differs is
+//! damage. A file whose size and modification time match its record is taken
+//! as unchanged and is not hashed here; `verify` and every read through the
+//! store compute its digest. A file whose time differs is compared by its full
+//! digest, and the record is not rewritten with the new time.
 //!
 //! The check passes over the store's own entries (`.staging/`, `.attempts/`,
 //! the lock files, `identity.json`, `run.json` and their temporaries), over
@@ -9,10 +11,8 @@
 //! nested results. A root-level subdirectory that no manifest entry lies under
 //! holds nested results when every file below it lies inside a result folder
 //! whose `identity.json` is of a registered kind and names this result as its
-//! parent, or inside a folder
-//! holding only the `.lock` an in-place claim writes first. A file whose size
-//! and time both match is not hashed here; `verify` and every read through the
-//! store compute its digest. The record is not rewritten with a new time.
+//! parent, or inside a folder holding only the `.lock` an in-place claim
+//! writes first.
 
 use std::collections::BTreeSet;
 use std::fs;
@@ -46,8 +46,8 @@ pub(crate) fn damage(dir: &Path, run: &RunFile, run_id: &Key, kinds: &Kinds) -> 
         if Some(meta.len()) != entry.bytes {
             return Some(format!("the file `{name}` has changed size"));
         }
-        // A matching size and time is taken as an unchanged file, so a read
-        // of a whole store does not hash every file. A copy that does not keep
+        // A matching size and time is taken as an unchanged file so that
+        // reading a whole store does not hash every file. A copy that does not keep
         // modification times (`cp -r`, `rsync` without `-t`) changes only the
         // time, so a time mismatch is settled by the file's digest.
         if meta.modified().ok().map(fmt_mtime) != entry.mtime {

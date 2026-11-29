@@ -8,7 +8,7 @@
 //!   identical outputs, and the fixture shows the field was used.
 //! - **Export.** A copy has the digest of the stored file it copies. A
 //!   rendering, made twice from the same stored files, has the same bytes.
-//! - **Render.** No stored file differs across two values.
+//! - **Render.** No stored file and no run id differs across two values.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};

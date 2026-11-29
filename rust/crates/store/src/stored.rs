@@ -340,7 +340,8 @@ impl Located {
         &self.deps
     }
 
-    /// Every result file, by stored name, with its digest and size.
+    /// Every result file, by stored name, with its digest and size (0 when
+    /// `run.json` records no size).
     pub fn result_files(&self) -> BTreeMap<&str, (Key, u64)> {
         self.files
             .iter()
@@ -629,7 +630,8 @@ impl<A: Artifact> Entry<A> {
         }
     }
 
-    /// `Some` when completed and not damaged.
+    /// The completed result; `None` when the entry is in any other state or
+    /// its records do not read as a completed result of kind `A`.
     pub fn stored(self) -> Option<Stored<A>> {
         match self.state {
             EntryState::Completed => Stored::open_at(&self.store, self.id.key(), &self.dir).ok(),

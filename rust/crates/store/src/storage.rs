@@ -1,7 +1,8 @@
 //! The store: the only code that writes or reads stored folders.
 //!
 //! [`Store::begin`] reads what the store holds for a run id, classifies it,
-//! and acts by the table in the run store proposal, "What `begin` does". A
+//! and acts by the table in `docs/dev/proposals/2026-11-20-run-store-api.md`,
+//! "What `begin` does". A
 //! quick (`Atomic`) result that another live process is computing is waited
 //! for; a long (`InPlace`) one is refused with `Busy`; a completed one is
 //! reused; a damaged one is moved to quarantine and computed again. A claim
@@ -40,8 +41,9 @@ use crate::run::{
 use crate::stored::{Entry, EntryState, Stored};
 use crate::Provenance;
 
-/// How long a claimant waits before looking again at a claim lock another
-/// claimant holds: today's `LOCK_RETRY_INTERVAL`.
+/// How long a claimant sleeps after finding a claim lock, or a damaged
+/// in-place folder's `.lock`, held by another claimant, before its caller
+/// classifies the run id again.
 const CLAIM_LOCK_RETRY: Duration = Duration::from_millis(20);
 
 /// The prefix of an opener's draft of `store.json`, written whole before it is
@@ -52,9 +54,9 @@ const STORE_JSON_DRAFT: &str = ".store.json.draft";
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Reuse {
     IfCompleted,
-    /// Recompute: a completed result of the same id, and a run that stopped on
-    /// another host, are moved to quarantine first. A live owner's claim is
-    /// never taken.
+    /// Recompute: a completed result of the same id, and a claim held from
+    /// another host whose owner's beat has not advanced or cannot be read, are
+    /// moved to quarantine first. A claim whose owner is alive is not taken.
     Force,
 }
 
@@ -695,8 +697,8 @@ impl Inner {
 
     /// The running records under the root, read from the directory now. A
     /// record is replaced by renaming a whole new version over it, so each is
-    /// read whole without the store-wide lock, and the read writes nothing:
-    /// a store with no `.invocations/` has no running record.
+    /// read whole without the store-wide lock, and the read writes nothing. A
+    /// store with no `.invocations/` has no running record.
     pub(crate) fn running(&self) -> Vec<Running> {
         self.read_records()
             .into_iter()
@@ -835,9 +837,11 @@ impl Inner {
         idx.folder(run_id).map(|rel| self.root.join(rel))
     }
 
-    /// The folder of `run_id`, found by its layout: every group directory
-    /// with the group's suffix, then every folder with the run id's. A folder
-    /// with no `identity.json` yet is returned as half-made.
+    /// The folder of `run_id`: the folder the index names, when its
+    /// `identity.json` confirms the run id and kind, else by its layout,
+    /// every group directory with the group's suffix, then every folder with
+    /// the run id's. A folder with no `identity.json` yet is returned as
+    /// half-made.
     fn locate(&self, kind: &str, run_id: &Key, wh: &Where<'_>) -> Result<Option<(PathBuf, bool)>> {
         if let Some(d) = self.index_folder(run_id) {
             if identity_of(&d).is_some_and(|f| &f.run_id == run_id && f.kind == kind) {
@@ -1362,12 +1366,14 @@ impl Inner {
         Ok(())
     }
 
-    /// A folder with no record and no lock: an in-place claim between creating
-    /// the folder and writing its `.lock`, or debris. Decided under the
-    /// folder's lock, never from outside it: a folder that is empty beside the
-    /// lock is claimed, one holding anything else is moved to quarantine, and
-    /// one whose lock another claimant took first is looked at again. `None`
-    /// when the caller should classify again.
+    /// A folder with no record and no readable lock: an in-place claim
+    /// between creating the folder and writing its `.lock`, or debris.
+    /// Decided under the folder's lock, never from outside it: for an
+    /// in-place kind, a folder that is empty beside the lock is claimed; one
+    /// holding anything else, or any such folder of an atomic kind, is moved
+    /// to quarantine; and one whose lock another claimant took first, or that
+    /// gained an `identity.json`, is looked at again. `None` when the caller
+    /// should classify again.
     fn claim_half_made<A: Primary>(
         self: &Arc<Self>,
         identity: &A::Identity,
@@ -1406,8 +1412,8 @@ impl Inner {
 
     /// Reclaims an in-place folder whose run failed or whose owner is dead on
     /// this host: its root-level files move to `.attempts/<n>/`, `run.json`
-    /// as `attempt.json`, its subdirectories are cleared, and the last three
-    /// attempts are kept. `None` when another process holds the folder, or a
+    /// as `attempt.json`, its subdirectories are cleared, and the last
+    /// [`MAX_PRESERVED_ATTEMPTS`] attempts are kept. `None` when another process holds the folder, or a
     /// completed result is found under the lock.
     fn reclaim<A: Primary>(
         self: &Arc<Self>,
@@ -1797,7 +1803,8 @@ fn preserve_attempt(dir: &Path) -> Result<()> {
     fsync_dir(dir)
 }
 
-/// The ids of every invocation that may hold `label`, newest first.
+/// Every invocation whose record names `label` and ended with every result
+/// complete, so may hold it, newest first.
 pub(crate) fn label_holders(inner: &Inner, label: &str) -> Vec<Invocation> {
     inner.invocations().iter().rev().filter(|i| i.record.label() == Some(label) && i.record.all_completed()).cloned().collect()
 }

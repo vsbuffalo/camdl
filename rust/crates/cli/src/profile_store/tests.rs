@@ -1260,8 +1260,9 @@ fn pinned_view(store: &Path) -> BTreeMap<String, String> {
 /// by platform: a point's seed changed with the move, and these cells read
 /// none, so every point's bytes are as they were. One profiles a fit file
 /// with `nl-sbplx`; the other profiles a fit file on a two-axis grid at two
-/// seeds, with `nl-bobyqa` from a starts file, so its starts coincide and each
-/// cell's four starts are one point per seed.
+/// seeds, with `nl-bobyqa` from a starts file, so its two starts coincide and
+/// each cell's four points (two seeds by two equal starts) store the same
+/// bytes.
 #[test]
 fn the_deterministic_profiles_store_what_they_stored_before_the_move() {
     let fixtures: [(&str, &[&str]); 2] = [

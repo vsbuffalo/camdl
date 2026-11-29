@@ -13,8 +13,9 @@ use crate::stored::{Entry, Stored};
 
 /// A handle as typed: a path, an id prefix, `@L` or `@L~n`.
 ///
-/// Parsing is syntactic. `@L` and `@L~n` are labels; a string of hex digits
-/// that names no file or directory is an id prefix; anything else is a path.
+/// Parsing is syntactic. `@L` and `@L~n` are labels; one to 64 lowercase hex
+/// digits that name no file or directory are an id prefix; anything else is a
+/// path.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Handle {
     Path(PathBuf),

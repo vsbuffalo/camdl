@@ -15,7 +15,7 @@
 //! reproduced.
 //!
 //! ```text
-//! <build>/pfilter/<model>-…/pf-n<particles>-r<replicates>-dt<dt>-…/params-…/seed_<seed>-…/
+//! <build>/pfilter/<model>-…/pf-N<particles>-r<replicates>-dt<dt>-…/params-…/seed_<seed>-…/
 //!   identity.json  run.json  loglik.toml  provenance.json
 //!   saved_paths/paths-…/  paths.tsv
 //!   trace/trace-…/        trace.tsv
@@ -372,9 +372,11 @@ fn is_zero(n: &u64) -> bool {
 }
 
 impl Loglik {
-    /// The bytes of `loglik.toml`. Each value is written by `f64`'s
-    /// `Display`, which reads back to the same `f64`; `-inf` is written
-    /// `-inf`, which TOML reads.
+    /// The bytes of `loglik.toml`. An infinite or NaN value is written by the
+    /// name TOML reads (`-inf`, `inf`, `nan`); an integral value below 1e15
+    /// in magnitude with one decimal, so TOML reads a float; any other value
+    /// by `f64`'s `Display`, the shortest form that reads back to the same
+    /// `f64`.
     pub fn to_bytes(&self) -> Vec<u8> {
         let mut s = String::new();
         if let Some(ll) = self.loglik {

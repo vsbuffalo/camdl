@@ -179,9 +179,13 @@ pub(crate) enum PointAttributes {
 pub(crate) struct CellAttributes {
     /// The model file's stem.
     pub model: String,
-    /// `base`, or a sweep point's or draw row's values at those the cell ran.
+    /// The values a sweep point or a draw sets, as `name=value`, sorted by
+    /// name and joined by `_`; `base` when it sets none, and `draws`
+    /// when that label is too long for a folder name (`params_label` in
+    /// `sim_command.rs`).
     pub params: String,
-    /// The scenario's name; `(none)` for the implicit arm.
+    /// The scenario's name; for the implicit arm, `(none)` with its flags
+    /// appended (`crate::sim_job::adhoc_arm_label`), as `(none);beta=0.3`.
     pub scenario: String,
     /// The cell's position in the invocation, from 0: the combined table's
     /// `replicate` column.

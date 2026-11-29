@@ -1,9 +1,11 @@
 //! The index: a set of append-only logs, one per owner, under `.index/`.
 //!
-//! A `finish`, and the end of an invocation, append one line to the owner's
-//! log. Readers merge the logs. The index is a cache: everything in it can be
-//! rebuilt from the records and the invocation records, and a folder it names
-//! is confirmed against that folder's `identity.json` before it is used.
+//! Each result that completes in this store (a `finish`, a `put` that stores
+//! its content, an import) appends one line to the owner's log. Readers merge
+//! the logs. The index is a cache: everything in it can be rebuilt from the
+//! result folders' `identity.json` and `run.json` (`Store::reindex`), and a
+//! folder it names is confirmed against that folder's `identity.json` before
+//! it is used.
 
 use std::collections::HashMap;
 use std::fs::{File, OpenOptions};

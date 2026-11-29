@@ -1,5 +1,6 @@
 //! The store's commands, a clap subcommand set a project adds to its own.
-//! Each works from the index and the records, across every registered kind.
+//! Each reads the result folders' records and the invocation records, across
+//! every registered kind.
 
 use std::io::Write;
 use std::path::PathBuf;

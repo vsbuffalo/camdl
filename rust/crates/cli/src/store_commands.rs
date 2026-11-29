@@ -34,8 +34,8 @@ pub(crate) fn cmd_store(command: store::StoreCommand, root: Option<PathBuf>) {
 /// one invocation under `--label`. Prints one line per result imported, saying
 /// whether it was placed or was stored here already, and its folder, and one
 /// notice per folder of a kind this build does not store, which is not
-/// placed. A refused
-/// copy exits 1 with the store's reason, and nothing is placed.
+/// placed. A refused copy exits 1 with the store's reason, and nothing is
+/// placed.
 pub(crate) fn cmd_import(args: crate::args::ImportArgs) {
     let out = crate::out::Out::new(false);
     let copy = args.copy.clone();

@@ -318,9 +318,11 @@ struct InputField {
     class: Class,
     vary: Option<Path>,
     exercised_by: Option<Path>,
-    /// The name the field is listed under: the clap id, or the settings key.
+    /// The name the field is listed and recorded under: the field's own name,
+    /// or, for `FileInputs`, its `#[serde(rename)]` key when it has one.
     key: String,
-    /// `Some(inner)` when the field is an `Option<inner>` group.
+    /// `Some(inner)` when the field is an `Option<inner>` group of a
+    /// `FileInputs` struct; `None` otherwise, including for every `Inputs` group.
     optional_group: Option<Type>,
 }
 

@@ -10,13 +10,13 @@
 //! held at given values, started at one start's values, computed from what
 //! the store holds. It is written in place and stores `mle.toml`. Its
 //! identity holds the problem, the focal values, the method, the start's
-//! values and a seed derived from
-//! the user's seed, the focal values and the start's values
-//! ([`point_seed`]), and nothing about the grid the point was asked for in.
-//! So a larger grid finds every point a smaller one stored, and the same
-//! point in two grids is one computation. Starts are drawn once for an
-//! invocation, so the start's index is a label: two starts drawn at the same
-//! values are one point.
+//! values and a seed derived from the user's seed, the focal values, the
+//! start's values and the number of earlier starts of the invocation with the
+//! same values ([`point_seed`]), and nothing about the grid the point was
+//! asked for in. So a larger grid finds every point a smaller one stored, and
+//! the same point in two grids is one computation. Starts are drawn once for
+//! an invocation, and the start's index is a label: two starts drawn at the
+//! same values are two points only through that count in their seeds.
 //!
 //! A point whose log-likelihood is not finite (the optimizer or the filter
 //! failed at those values) is a completed result whose `mle.toml` holds
@@ -43,8 +43,9 @@ use crate::camdl_store::{CompiledModel, ProcessSeed};
 // ── The problem ──────────────────────────────────────────────────────────────
 
 /// What the command line adds to the problem `--fit` names: each of these
-/// changes what the profile fits, so each is written into the problem that
-/// is stored, and the profile is of that problem.
+/// but `swept` changes what the profile fits, so each is written into the
+/// problem that is stored, and the profile is of that problem. `swept` only
+/// limits which values of a `--fixed-file` are written in.
 pub(crate) struct ProblemOverrides<'a> {
     /// `--fixed NAME=VALUE`: held at the value and taken out of `[estimate]`.
     pub fixed: &'a [(String, f64)],
@@ -612,8 +613,7 @@ pub(crate) fn register(kinds: Kinds) -> Kinds {
 /// The profile table, rendered from an invocation's points: one row per
 /// grid cell, in the order the invocation first asked for each cell, its
 /// starts every point the invocation asked for at the cell, in order. A
-/// point asked for twice (two starts drawn at the same values) counts as
-/// two starts.
+/// point the invocation lists twice counts as two starts.
 pub(crate) struct ProfileTableRendering;
 
 /// How the profile table is rendered.
@@ -708,7 +708,8 @@ pub(crate) struct ProfileInvocationRow {
     pub points: Vec<store::Key>,
     /// How many of them are completed.
     pub stored: usize,
-    /// When the earliest stored point's folder was made.
+    /// The earliest modification time of a stored point's folder; the time
+    /// of the listing when no point is stored.
     pub created: std::time::SystemTime,
 }
 

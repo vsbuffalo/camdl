@@ -235,8 +235,9 @@ impl Store {
     /// the folders claims were being built in), everything in
     /// `.quarantine/`, every `.attempts/` folder, and every empty group, kind
     /// and build directory, and closes the record of each running invocation
-    /// whose owner is dead on this host as interrupted. Deletes no result and
-    /// touches no completed result, running claim or index, and leaves
+    /// whose owner is dead on this host as interrupted. Deletes no result;
+    /// apart from their `.attempts/` folders it touches no completed result,
+    /// and it touches no running claim and no index. It leaves
     /// staging whose owner is on another host, listing it in
     /// [`Cleaned::other_hosts`].
     pub fn clean(&self) -> Result<Cleaned> {
@@ -315,8 +316,9 @@ impl Store {
         Ok(out)
     }
 
-    /// Rebuilds and compacts the index from the records and the invocation
-    /// records.
+    /// Rebuilds and compacts the index from the `identity.json` and `run.json`
+    /// of every result folder ([`write_compacted_index`]). Returns how many
+    /// folders holding an `identity.json` it found, in any status.
     pub fn reindex(&self) -> Result<usize> {
         let found = walk(&self.inner);
         write_compacted_index(&self.inner, &found)?;

@@ -353,9 +353,10 @@ impl Beat {
                         waited = Duration::ZERO;
                         beat += 1;
                         let inv = invocation.load(Ordering::Relaxed);
-                        // A failed write leaves the last beat in place; a reader
-                        // on another host then sees the owner as stale, which is
-                        // the safe reading.
+                        // A failed write leaves the last beat in place, so a
+                        // reader on another host sees the counter stop and reports
+                        // the owner stale; it reports alive only on a beat that
+                        // was written.
                         let _ = write_beat(&path, &owner, beat, (inv != NO_INVOCATION).then_some(inv));
                     }
                 })

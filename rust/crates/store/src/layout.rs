@@ -21,9 +21,10 @@ const TRUNC_HASH_HEX: usize = 16;
 /// A label made safe for one path component: lowercased, every character
 /// outside `a-z`, `0-9`, `_`, `-` and `.` replaced by `_`, and a leading `.`
 /// replaced by `_`, so no folder hides among the store's own entries. A
-/// sanitised label longer than [`LABEL_CAP`] bytes is cut to a 46-byte prefix
-/// and ended with `..` and the first 16 hex digits of the SHA-256 of the whole
-/// sanitised label, so it is 64 bytes.
+/// sanitised label longer than [`LABEL_CAP`] bytes is cut to a
+/// `TRUNC_PREFIX`-byte prefix and ended with `TRUNC_MARKER` and the first
+/// `TRUNC_HASH_HEX` hex digits of the SHA-256 of the whole sanitised label,
+/// which together make exactly `LABEL_CAP` bytes.
 pub fn path_label(label: &str) -> String {
     let mut s: String = label
         .to_lowercase()

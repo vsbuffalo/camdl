@@ -1,9 +1,11 @@
 //! Invocation records: one per command run.
 //!
-//! The record is written twice: at the command's first call to the store,
-//! with status `running` and the results planned so far, and when the command
-//! ends, replacing the first. Between the two, outcomes are kept in memory and
-//! a batch's progress goes to `<seq>.progress.json` beside it. A label is
+//! The record is written at the command's first call to the store, with
+//! status `running` and the results planned so far, and again when the
+//! command ends, replacing it. A command that declares its members rewrites
+//! the running version once they are declared, so it lists them while they
+//! are computed. Between these writes, outcomes are kept in memory and a
+//! batch's progress goes to `<seq>.progress.json` beside the record. A label is
 //! checked, and the sequence number assigned, under the store-wide lock
 //! `.invocations/.lock`.
 
@@ -39,7 +41,8 @@ pub struct StoreRequest {
 impl StoreRequest {
     /// A request to store under `root` (`None` for the caller's default),
     /// computing each result again when `force`, with the invocation named by
-    /// `label`. A label [`Label::parse`] refuses refuses the request.
+    /// `label`. A label that [`Label::parse`] refuses is returned as its
+    /// error.
     pub fn new(label: Option<&str>, force: bool, root: Option<PathBuf>) -> Result<Self> {
         let label = label.map(Label::parse).transpose()?;
         Ok(StoreRequest { label, force, root })
@@ -140,8 +143,8 @@ impl RunInfo {
     /// which the record's last version holds. Refused with
     /// [`Error::NotListed`] unless this invocation listed `of`, and with
     /// [`Error::SourceDiffers`] when it already recorded another source for
-    /// `of`: a record holds one source per result, so a reader could not tell
-    /// which of two answers for which result made from `of`. The store is
+    /// `of`: a record holds one source per result, and with two a reader
+    /// could not tell which one `of` was made from. The store is
     /// generic over kinds; camdl calls it with a compiled model and its model
     /// source.
     pub fn record_source<A: Artifact, B: Artifact>(&self, of: &Id<A>, source: &Id<B>) -> Result<()> {
@@ -162,7 +165,7 @@ impl RunInfo {
     }
 
     /// Records an upstream in `run.json` without hashing it. Applies to every
-    /// result this `RunInfo` is passed to from now on.
+    /// result claimed or stored with this `RunInfo` after the call.
     pub fn lineage(&self, item: impl Into<Lineage>) {
         self.shared.lock().lineage.push(item.into());
     }

@@ -1,7 +1,8 @@
 //! Durable writes, lock files and the quarantine.
 //!
-//! Every write is made durable in one order: each file synced, then the
-//! record, then its folder, then the rename, then the destination's parent. A
+//! A result renamed into place is made durable in one order: each file
+//! synced, then the record, then its folder, then the rename, then the
+//! destination's parent. A
 //! `rename` without those syncs is not crash-atomic: a durable directory
 //! entry can point at data that never reached the disk.
 

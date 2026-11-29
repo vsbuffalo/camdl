@@ -138,22 +138,24 @@ impl Store {
     /// places a folder is atomic. When the import succeeds the copy is gone:
     /// its results are in the store and the rest is deleted. When it is
     /// refused, or a placement or the record fails, every folder already
-    /// placed is moved back into the copy, the copy is moved back to `copy`,
-    /// and no invocation is recorded.
+    /// placed is moved back into the copy and the copy is moved back to
+    /// `copy`. A refusal or a failed placement registers no invocation entry;
+    /// when the record step itself fails after registering its entries, they
+    /// end `failed`.
     ///
     /// Refused with [`Error::ImportRefused`], naming the folder and the
     /// reason, for a copy that is not a store of this store's format and
-    /// layout, and for a result folder whose record is not completed, of a
-    /// registered kind and of this record format; whose run id does not
-    /// compute from its `identity.json`; whose files do not have their
-    /// recorded digests or which holds a file its record does not name; which
-    /// no invocation record in the copy lists; or whose parent, a result it
-    /// depends on, or a source a listing of it references, is neither in the
-    /// copy nor completed in this store. A folder of a kind this store does
-    /// not register is not placed, and is named in [`Imported::not_placed`].
-    /// Refused
-    /// with [`Error::ImportedDiffers`] when this store holds a result's run id,
-    /// or its folder's path, with other result files.
+    /// layout, and for a result folder whose record is not completed or not
+    /// of this record format; whose run id does not compute from its
+    /// `identity.json`; whose files do not have their recorded digests or
+    /// which holds a file its record does not name; which no invocation
+    /// record in the copy lists; or whose parent, a result it depends on, or
+    /// a source a listing of it references, is neither in the copy nor
+    /// completed in this store. A folder of a kind this store does not
+    /// register is not refused: it is not placed, and is named in
+    /// [`Imported::not_placed`]. Refused with [`Error::ImportedDiffers`] when
+    /// this store holds a result's run id, or its folder's path, with other
+    /// result files.
     pub fn import(&self, copy: &Path, info: &RunInfo) -> Result<Imported> {
         self.check_copy_root(copy)?;
         let staging_root = self.inner.root.join(STAGING_DIR);

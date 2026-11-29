@@ -215,7 +215,10 @@ impl TopLevel {
 #[derive(Debug, Clone)]
 pub enum Build<T> {
     Known(T),
-    /// Some part of the fingerprint could not be determined. Nothing is reused.
+    /// Some part of the fingerprint could not be determined. Every result
+    /// begun under it is computed again, as under `Reuse::Force`, even when a
+    /// completed copy is stored. Content stored with [`crate::Store::put`] is
+    /// still shared, since its run id is derived from its bytes.
     Incomplete(T),
 }
 
