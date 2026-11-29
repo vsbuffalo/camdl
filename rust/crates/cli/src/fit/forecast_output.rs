@@ -386,12 +386,15 @@ pub(crate) struct DesignFile {
 }
 
 /// When each `--design` source's values were known, by source: its
-/// `--design-provenance`, and `prospective` for a source given none. A
-/// statement for a source no `--design` supplies, and a source stated twice,
-/// are refused.
+/// `--design-provenance`. Every design value is for a target after the
+/// forecast origin (`origin_at`, as a message names it), so a source given
+/// no statement is refused, as an unstated forcing read after the origin is;
+/// so are a statement for a source no `--design` supplies and a source
+/// stated twice.
 fn design_provenance(
     specs: &[String],
     stated: &[crate::args::types::DesignProvenanceSpec],
+    origin_at: &str,
 ) -> Result<BTreeMap<String, crate::args::types::Availability>, String> {
     use crate::args::types::Availability;
     let sources: Vec<&str> = specs.iter().filter_map(|s| s.split_once('=').map(|(n, _)| n)).collect();
@@ -410,8 +413,20 @@ fn design_provenance(
             return Err(format!("--design-provenance names source `{}` twice; state it once.", d.source));
         }
     }
-    for s in sources {
-        out.entry(s.to_string()).or_insert(Availability::Prospective);
+    let unstated: Vec<String> = sources
+        .iter()
+        .filter(|s| !out.contains_key(**s))
+        .map(|s| {
+            format!(
+                "--design gave source `{s}` design values for targets after the forecast origin, and nothing \
+                 says when they were known.\n  origin {origin_at}.\n  State one of:\n    \
+                 --design-provenance {s}=prospective   the values were fixed or planned at the origin\n    \
+                 --design-provenance {s}=realised      they were observed after the origin"
+            )
+        })
+        .collect();
+    if !unstated.is_empty() {
+        return Err(unstated.join("\nerror: "));
     }
     Ok(out)
 }
@@ -555,7 +570,11 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
     // skipped it or, when `--stream` asked for it, failed it.
     let selection = job.selection;
     // D81: where a design-reading stream's target design values come from.
-    let provenance = design_provenance(&job.args.flags.design, &job.args.flags.design_provenance)?;
+    let origin_at = {
+        let o = job.origin.unwrap_or(partition.extent());
+        job.calendar.date_of(o).map(ir::caltime::RenderedInstant::into_string).unwrap_or_else(|| format!("t = {}", fmt_time(o)))
+    };
+    let provenance = design_provenance(&job.args.flags.design, &job.args.flags.design_provenance, &origin_at)?;
     let (design_files, design_digests) = supplied_design(model, &job.args.flags.design, &provenance, &time_opts)?;
     let design_of = |name: &str| match design_files.get(name) {
         Some((rows, availability)) => DesignInput::Supplied { rows, availability: *availability },
@@ -1628,25 +1647,35 @@ mod tests {
         assert_eq!(unkeyed.describe(), "posterior draw at row 12 of draws.tsv");
     }
 
-    /// Each `--design` source takes its `--design-provenance`, and
-    /// `prospective` without one; a statement for a source no `--design`
-    /// supplies, and a source stated twice, are refused.
+    /// Each `--design` source takes its `--design-provenance`. A source
+    /// with none (a_design_file_without_provenance_is_refused), a statement
+    /// for a source no `--design` supplies
+    /// (a_provenance_without_a_design_file_is_refused), and a source stated
+    /// twice, are refused.
     #[test]
     fn each_design_source_takes_its_provenance() {
         use crate::args::types::{Availability, DesignProvenanceSpec};
         let specs = ["survey=design.tsv".to_string(), "serology=sero.tsv".to_string()];
         let stated = |s: &[&str]| s.iter().map(|x| x.parse::<DesignProvenanceSpec>().unwrap()).collect::<Vec<_>>();
         assert_eq!(
-            design_provenance(&specs, &stated(&["survey=realised"])).unwrap(),
+            design_provenance(&specs, &stated(&["survey=realised", "serology=prospective"]), "t = 24").unwrap(),
             BTreeMap::from([("serology".to_string(), Availability::Prospective), ("survey".to_string(), Availability::Realised)])
         );
-        let err = design_provenance(&specs[..1], &stated(&["serology=realised"])).unwrap_err();
+        let err = design_provenance(&specs, &stated(&["survey=realised"]), "1961-01-01").unwrap_err();
+        assert_eq!(
+            err,
+            "--design gave source `serology` design values for targets after the forecast origin, and nothing says \
+             when they were known.\n  origin 1961-01-01.\n  State one of:\n    \
+             --design-provenance serology=prospective   the values were fixed or planned at the origin\n    \
+             --design-provenance serology=realised      they were observed after the origin"
+        );
+        let err = design_provenance(&specs[..1], &stated(&["survey=realised", "serology=realised"]), "t = 24").unwrap_err();
         assert_eq!(
             err,
             "--design-provenance serology=realised states when source `serology`'s design values were known, and no \
              --design supplies them."
         );
-        let err = design_provenance(&specs, &stated(&["survey=realised", "survey=prospective"])).unwrap_err();
+        let err = design_provenance(&specs, &stated(&["survey=realised", "survey=prospective"]), "t = 24").unwrap_err();
         assert_eq!(err, "--design-provenance names source `survey` twice; state it once.");
         assert!("survey=hold".parse::<DesignProvenanceSpec>().unwrap_err().contains("not a provenance"));
     }

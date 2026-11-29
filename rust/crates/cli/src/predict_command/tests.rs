@@ -1147,7 +1147,7 @@ fn each_prediction_computes_its_pinned_bytes() {
     let cases: &[(&str, &[&str])] = &[
         ("all", &["@fit", "--n-draws", "8"]),
         ("forecast", &[
-            "@fit", "--horizon", "2 weeks", "--design", "survey=design.tsv", "--n-draws", "4", "--particles", "20",
+            "@fit", "--horizon", "2 weeks", "--design", "survey=design.tsv", "--design-provenance", "survey=prospective", "--n-draws", "4", "--particles", "20",
             "--stream", "survey", "--stream", "daily_cases",
         ]),
         ("by_chain", &["@fit", "--condition", "none", "--by-chain", "--exclude-chains", "1", "--n-draws", "8"]),

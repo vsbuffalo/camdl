@@ -882,8 +882,16 @@ fn a_design_reading_stream_needs_a_design_and_a_prospective_one_is_its_own_addre
     assert!(m["produced"].as_array().unwrap().contains(&serde_json::json!("weekly_cases")));
 
     std::fs::write(dir.join("design.tsv"), "time\ttested\n28\t60\n35\t70\n").unwrap();
+    // A design file whose provenance is not stated is refused, and nothing is
+    // written.
+    let out = run(dir, &["predict", "@fit", "--horizon", "2 weeks", "--n-draws", "2", "--design", "survey=design.tsv"]);
+    assert!(!out.status.success(), "{}", stderr(&out));
+    assert!(stderr(&out).contains("--design gave source `survey` design values for targets after the forecast origin, \
+        and nothing says when they were known.")
+        && stderr(&out).contains("--design-provenance survey=realised"), "{}", stderr(&out));
+    assert_eq!(forecast_dirs(dir).len(), 1, "a refused forecast writes nothing");
     let out = run(dir, &["predict", "@fit", "--horizon", "2 weeks", "--n-draws", "2",
-                         "--design", "survey=design.tsv"]);
+                         "--design", "survey=design.tsv", "--design-provenance", "survey=prospective"]);
     assert!(out.status.success(), "predict: {}", stderr(&out));
     let manifests: Vec<serde_json::Value> = forecast_dirs(dir).iter().map(|d| read_json(&d.join("forecast.json"))).collect();
     assert_eq!(manifests.len(), 2, "two addresses: no design, prospective");
@@ -907,11 +915,11 @@ fn a_design_reading_stream_needs_a_design_and_a_prospective_one_is_its_own_addre
     let before = forecast_dirs(dir).len();
     std::fs::write(dir.join("design2.tsv"), "time\ttested\tnote\n28\t60\ta\n35\t70\tb\n").unwrap();
     let out = run(dir, &["predict", "@fit", "--horizon", "2 weeks", "--n-draws", "2",
-                         "--design", "survey=design2.tsv"]);
+                         "--design", "survey=design2.tsv", "--design-provenance", "survey=prospective"]);
     assert!(out.status.success(), "predict: {}", stderr(&out));
     assert_eq!(forecast_dirs(dir).len(), before + 1, "a different design file is a different prediction");
     let out = run(dir, &["predict", "@fit", "--horizon", "2 weeks", "--n-draws", "2",
-                         "--design", "survey=design2.tsv"]);
+                         "--design", "survey=design2.tsv", "--design-provenance", "survey=prospective"]);
     assert!(out.status.success(), "predict: {}", stderr(&out));
     assert_eq!(forecast_dirs(dir).len(), before + 1, "the same design file is the stored prediction");
 
@@ -921,14 +929,14 @@ fn a_design_reading_stream_needs_a_design_and_a_prospective_one_is_its_own_addre
     std::fs::write(dir.join("design.tsv"), "time\ttested\n28\t60\n").unwrap();
     let before = forecast_dirs(dir).len();
     let out = run(dir, &["predict", "@fit", "--horizon", "2 weeks", "--n-draws", "2",
-                         "--design", "survey=design.tsv"]);
+                         "--design", "survey=design.tsv", "--design-provenance", "survey=prospective"]);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(stderr(&out).contains("--design gave stream `survey` a design")
         && stderr(&out).contains("has no value of the design column 'tested'")
         && stderr(&out).contains("No forecast was written"), "{}", stderr(&out));
     assert_eq!(forecast_dirs(dir).len(), before, "a refused request writes no forecast");
     let out = run(dir, &["predict", "@fit", "--horizon", "2 weeks", "--n-draws", "2",
-                         "--design", "survey=design.tsv", "--stream", "survey", "--stream", "weekly_cases"]);
+                         "--design", "survey=design.tsv", "--design-provenance", "survey=prospective", "--stream", "survey", "--stream", "weekly_cases"]);
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(stderr(&out).contains("--stream asked for stream `survey`")
         && stderr(&out).contains("has no value of the design column 'tested'"), "{}", stderr(&out));

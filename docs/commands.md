@@ -389,18 +389,24 @@ refuses the request instead, and nothing is written.
 A stream whose likelihood reads a design column, such as a binomial's
 `n = tested`, needs that column's value at every target. `--design SOURCE=FILE`
 (repeatable) supplies it from a file in the stream's own format holding its time
-(or window) columns and the design columns, with no outcome column: a
-_prospective_ forecast. A target with no value of a design column is refused,
-never filled in; without either flag such a stream is refused. The target set,
-with the design values the targets read, is part of the output address; the
-held-out outcomes are not. The forecast's files record nothing about held-out
-rows, so a forecast whose held-out rows change, or are removed, writes the same
-files, byte for byte, to the same directory: which targets have a held-out row,
-which row it is and its value belong to the score artifact. A held-out value is
-scored only where it can be: a prospective forecast scores none of a
-design-reading stream's (its values were realised under their own design), and a
-value the data checks refuse, such as a count above its trials, is left
-unscored, never refusing the prediction.
+(or window) columns and the design columns, with no outcome column. Every value
+in it is for a target after the origin, so the forecast is refused until
+`--design-provenance SOURCE=prospective|realised` says when the values were
+known: `prospective`, fixed or planned at the origin (a survey of planned size);
+`realised`, observed after it (the numbers actually tested), which labels the
+forecast and every score of it _conditional on design values observed after the
+origin_. A statement for a source no `--design` supplies, and a source stated
+twice, are refused. A target with no value of a design column is refused, never
+filled in; without `--design` such a stream is refused. The target set, with the
+design values the targets read, is part of the output address; the held-out
+outcomes are not. The forecast's files record nothing about held-out rows, so a
+forecast whose held-out rows change, or are removed, writes the same files, byte
+for byte, to the same directory: which targets have a held-out row, which row it
+is and its value belong to the score artifact. A held-out value is scored only
+where it can be: a prospective forecast scores none of a design-reading stream's
+(its values were realised under their own design), and a value the data checks
+refuse, such as a count above its trials, is left unscored, never refusing the
+prediction.
 
 A forcing read from a data table (an `interpolated` forcing, a population or a
 birth series) is an input at every time, and camdl cannot tell whether its

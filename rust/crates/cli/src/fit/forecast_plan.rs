@@ -240,7 +240,8 @@ impl std::fmt::Display for StreamRefusal {
                 "stream '{stream}' is refused a forecast: its likelihood reads the data \
                  column(s) [{}], which have no value for a target past the data unless one \
                  is supplied. Pass --design SOURCE=FILE, a file in the stream's own format \
-                 giving the column(s) for each target.",
+                 giving the column(s) for each target, with --design-provenance \
+                 SOURCE=prospective|realised.",
                 columns.join(", ")),
             StreamRefusal::MissingDesign { stream, column, start, end, why } => write!(f,
                 "stream '{stream}' is refused a forecast: its target [{start}, {end}) has no \
