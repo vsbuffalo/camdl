@@ -993,10 +993,10 @@ fn a_prospective_design_whose_outcome_design_differs_is_refused() {
     let why = a.not_scored[k].as_deref().unwrap();
     assert_eq!(
         why,
-        "the forecast of 'survey' for t = 28 read tested = 5 from its design, planned at the origin, and the outcome \
+        "the forecast of 'survey' for t = 28 read tested = 5 from its design (stated prospective), and the outcome \
          row was observed with tested = 40. A forecast under other design values is not scored against it. To score \
-         the forecast under the design that was performed, predict with --design survey=FILE \
-         --design-provenance survey=realised."
+         a forecast of what was performed, predict with --design survey=FILE giving the values the outcome rows \
+         were observed under, stated --design-provenance survey=realised, and score that forecast."
     );
 }
 

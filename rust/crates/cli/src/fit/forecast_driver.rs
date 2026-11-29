@@ -322,7 +322,7 @@ impl HeldOutValues {
                     t.stream, t.measures.end(), at.describe()))?;
             rows.push(Some((row.row.clone(), at.describe())));
         }
-        Self::screened(plan, rows, model)
+        Self::screened(plan, rows, model, Mismatch::NotScored)
     }
 
     /// The values of the outcome rows that measure each target's period or
@@ -350,18 +350,23 @@ impl HeldOutValues {
                     a.position + 1, b.position + 1, t.stream, t.measures.end())),
             }
         }
-        Self::screened(plan, rows, model)
+        Self::screened(plan, rows, model, Mismatch::Refused)
     }
 
-    /// Each target's row, as `(row, how a message names it)`, screened.
+    /// Each target's row, as `(row, how a message names it)`, screened. A
+    /// design-reading target whose row was observed under other design values
+    /// than the forecast read is, by `mismatch`, not scored or refuses the
+    /// whole score; every target is checked before any is scored.
     fn screened(
         plan: &ForecastPlan,
         rows: Vec<Option<(super::observed_rows::ObservedRow, String)>>,
         model: &ir::Model,
+        mismatch: Mismatch,
     ) -> Result<Self, String> {
         use sim::inference::ObsCell;
         let mut values = Vec::with_capacity(plan.targets().len());
         let mut not_scored = Vec::with_capacity(plan.targets().len());
+        let mut mismatched: Vec<String> = Vec::new();
         for (t, row) in plan.targets().iter().zip(rows) {
             let Some((row, named)) = row else {
                 values.push(None);
@@ -377,11 +382,16 @@ impl HeldOutValues {
                     "internal error: the {named} of '{}' was read as a held-out cell; a row read \
                      from a file holds an observed value or NA", t.stream)),
                 Some(ObsCell::Scalar(v)) => {
-                    // A design planned at the origin is scored only against an
-                    // outcome observed under the same design.
-                    let planned = reads_design
-                        && plan.design().get(&t.stream) == Some(&crate::args::types::Availability::Prospective);
-                    match planned.then(|| design_mismatch(t, &row, &obs.source)).flatten() {
+                    // A forecast is scored only against an outcome observed
+                    // under the design values it read, whatever their
+                    // provenance: under other values it is a forecast of
+                    // another quantity.
+                    let provenance = plan.design().get(&t.stream).copied();
+                    match reads_design.then(|| design_mismatch(t, &row, &obs.source, provenance)).flatten() {
+                        Some(why) if mismatch == Mismatch::Refused => {
+                            mismatched.push(why);
+                            Ok(v)
+                        }
                         Some(why) => Err(why),
                         None => match sim::inference::multi_stream_obs::held_out_value_refusal(
                             obs, t.measures.end(), v, &t.design)
@@ -396,6 +406,12 @@ impl HeldOutValues {
                 Ok(v) => { values.push(Some(v)); not_scored.push(None); }
                 Err(why) => { values.push(None); not_scored.push(Some(why)); }
             }
+        }
+        if !mismatched.is_empty() {
+            return Err(format!(
+                "the score is refused, and nothing is written: {}",
+                mismatched.join("\n  ")
+            ));
         }
         Ok(HeldOutValues { values, not_scored })
     }
@@ -867,15 +883,29 @@ pub(crate) fn extend_run(model: &mut ir::Model, plan: &ForecastPlan) {
     }
 }
 
-/// Why the target `t` of a forecast whose design was planned at the origin
-/// is not scored against the outcome row `row`, if it is not: a forecast of
-/// the outcome under a different design is a forecast of another quantity,
-/// so the row must have every design value the target read, equal. `source`
-/// is the stream's source, as `--design` names it.
+/// What a design mismatch does to a target's score.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Mismatch {
+    /// The target is not scored, and the reason is recorded: the held-out
+    /// rows a prediction reads, which never refuse the prediction.
+    NotScored,
+    /// The score is refused before anything is scored or written: the
+    /// outcomes `camdl score` binds.
+    Refused,
+}
+
+/// Why the target `t` is not scored against the outcome row `row`, if it is
+/// not: a forecast of the outcome under a different design is a forecast of
+/// another quantity, so the row must have every design value the target
+/// read, equal as the numbers the likelihood reads (both are parsed by the
+/// stream's reader, so `40` and `40.0` are equal). The observed values are
+/// never put into the forecast. `source` is the stream's source, as
+/// `--design` names it, and `provenance` the design's stated provenance.
 fn design_mismatch(
     t: &super::forecast_plan::Target,
     row: &super::observed_rows::ObservedRow,
     source: &str,
+    provenance: Option<crate::args::types::Availability>,
 ) -> Option<String> {
     use crate::quantile::{fmt_time, fmt_value};
     let span = match t.measures {
@@ -887,7 +917,7 @@ fn design_mismatch(
         .design
         .iter()
         .filter_map(|(c, planned)| match row.design.iter().find(|(k, _)| k == c) {
-            Some((_, observed)) if observed.to_bits() == planned.to_bits() => None,
+            Some((_, observed)) if observed == planned => None,
             Some((_, observed)) => Some((read(c, *planned), read(c, *observed))),
             None => Some((read(c, *planned), format!("no value of {c}"))),
         })
@@ -896,12 +926,16 @@ fn design_mismatch(
         let planned: Vec<&str> = differs.iter().map(|(p, _)| p.as_str()).collect();
         let observed: Vec<&str> = differs.iter().map(|(_, o)| o.as_str()).collect();
         format!(
-            "the forecast of '{}' for {span} read {} from its design, planned at the origin, and the outcome row \
-             was observed with {}. A forecast under other design values is not scored against it. To score the \
-             forecast under the design that was performed, predict with --design {source}=FILE \
-             --design-provenance {source}=realised.",
+            "the forecast of '{}' for {span} read {} from its design{}, and the outcome row was observed with {}. \
+             A forecast under other design values is not scored against it. To score a forecast of what was \
+             performed, predict with --design {source}=FILE giving the values the outcome rows were observed \
+             under, stated --design-provenance {source}=realised, and score that forecast.",
             t.stream,
             planned.join(", "),
+            match provenance {
+                Some(a) => format!(" (stated {})", a.as_str()),
+                None => String::new(),
+            },
             observed.join(", ")
         )
     })

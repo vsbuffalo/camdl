@@ -1641,15 +1641,18 @@ reweighted.
   filters them. The filter carries each value it can score as a held-out cell,
   which its scoring likelihood evaluates per particle at the target's end and
   which enters no weight, resampling or state. A value the data checks refuse is
-  not scored, never refusing the prediction; so is a value of a design-reading
-  stream whose design was stated `prospective` when its outcome row was observed
-  under other design values than the forecast read (a forecast of positives out
-  of 400 planned tests is not scored against an outcome out of the 250
-  performed, whose log score can be minus infinity), the reason naming the
-  target and both values. Such a forecast is scored against outcome rows whose
-  design values equal its own, and one stated `realised` against every outcome
-  row. Which outcome row matched which target, the outcome rows' digests and the
-  log-likelihoods belong to the score artifact (§2.2.4).
+  not scored, never refusing the prediction. A forecast of a design-reading
+  stream is scored only against outcome rows observed under the design values it
+  read, whatever their stated provenance, compared as the numbers the likelihood
+  reads (`40` and `40.0` are equal): a forecast of positives out of 400 planned
+  tests is a different distribution from one out of the 250 performed, and its
+  log score can be minus infinity. `camdl score` checks every target before
+  scoring any, and one outcome row observed under other design values refuses
+  the score, naming the target, both values and the remedy (a forecast under the
+  performed design, stated `realised`), and writes nothing. The observed design
+  is never put into the stored forecast. Which outcome row matched which target,
+  the outcome rows' digests and the log-likelihoods belong to the score artifact
+  (§2.2.4).
 - `targets`: each target's `stream`, `start` and `end`, `periods_ahead` (how
   many of its stream's periods it is ahead of the origin, from 1), `lead` (its
   end minus the origin), and `design`, the design values the prediction read

@@ -926,11 +926,63 @@ fn a_realised_design_labels_the_forecast_and_its_score() {
     assert_eq!(fc["design"]["sources"][0]["source"], "survey");
     assert_eq!(fc["design"]["sources"][0]["provenance"], "realised");
     assert_eq!(fc["design"]["sources"][0]["streams"], serde_json::json!(["survey"]));
-    ok(&score_in(cwd.path(), &root, &["@rd", "--data", "survey=survey.tsv"]), "score");
+    // The outcome rows were observed with the design values the forecast
+    // read, written as `60.0` where the design file wrote `60`: the numbers
+    // the likelihood reads are equal, and the forecast is scored.
+    let survey = std::fs::read_to_string(cwd.path().join("survey.tsv")).unwrap();
+    let performed: String = survey
+        .lines()
+        .map(|l| match l.split('\t').next() {
+            Some("28") => "28\t6\t60.0".to_string(),
+            Some("35") => "35\t9\t70".to_string(),
+            _ => l.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+        + "\n";
+    assert!(performed.contains("28\t6\t60.0"), "the survey fixture has a row at day 28");
+    std::fs::write(cwd.path().join("performed.tsv"), performed).unwrap();
+    ok(&score_in(cwd.path(), &root, &["@rd", "--data", "survey=performed.tsv"]), "score");
     let manifest: serde_json::Value = serde_json::from_str(&read(&the_score(&root), "score.json")).unwrap();
     assert!(crate::fit::input_labels::carries(&manifest, crate::fit::input_labels::REALISED_DESIGN), "{manifest:#}");
     assert!(!crate::fit::input_labels::carries(&manifest, crate::fit::input_labels::REALISED_COVARIATES));
     assert_eq!(manifest["design"], serde_json::json!({ "survey": "realised" }));
+}
+
+/// A forecast is scored only against outcomes observed under the design
+/// values it read, whatever their stated provenance. The survey's outcome
+/// rows were observed with tested = 40, and a forecast whose design file,
+/// stated realised or prospective, gives 60 and 70 is refused a score: the
+/// refusal names the target, both values and the remedy, every target is
+/// checked first, and nothing is written.
+#[test]
+fn a_score_against_outcomes_of_another_design_is_refused_and_writes_nothing() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    for provenance in ["realised", "prospective"] {
+        let label = format!("d_{provenance}");
+        let stated = format!("survey={provenance}");
+        let line = [
+            "predict", "@fit", "--horizon", "2 weeks", "--stream", "survey", "--design", "survey=design.tsv",
+            "--design-provenance", &stated, "--n-draws", "4", "--particles", "20", "--label", &label,
+        ];
+        ok(&predict_in(cwd.path(), &root, &line), "predict");
+        let out = score_in(cwd.path(), &root, &[&format!("@{label}"), "--data", "survey=survey.tsv"]);
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success(), "{provenance}: scored:\n{err}");
+        for want in [
+            "the score is refused, and nothing is written",
+            &format!(
+                "the forecast of 'survey' for t = 28 read tested = 60 from its design (stated {provenance}), and the \
+                 outcome row was observed with tested = 40."
+            ),
+            "--design-provenance survey=realised, and score that forecast.",
+        ] {
+            assert!(err.contains(want), "{provenance}: missing {want:?} in:\n{err}");
+        }
+        assert!(scores(&root).is_empty(), "{provenance}: nothing is written");
+    }
 }
 
 /// Each row of `stream` in a score's `file`, as `(t_stop, origin, lead,

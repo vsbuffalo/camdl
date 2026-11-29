@@ -565,9 +565,10 @@ such a file is for a target after the origin, so the forecast is refused until
 known; `realised` labels the forecast and its scores "conditional on design
 values observed after the origin". A design changes the predictive distribution
 itself, so it belongs to the prediction and its identity, and `camdl score`
-never substitutes one: a forecast under a design stated `prospective` is scored
-only against outcome rows observed under the same design values. A target with
-no design value is refused and never filled in.
+never substitutes one: a forecast is scored only against outcome rows observed
+under the design values it read, whatever their provenance, and any other
+outcome row refuses the score before anything is written. A target with no
+design value is refused and never filled in.
 
 A separate rule covers a forcing evaluated outside the range on which it is
 defined: a data table before its first or after its last row, or a B-spline
