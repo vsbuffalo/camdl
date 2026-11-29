@@ -736,9 +736,12 @@ fn forced_forecast(extra: &[&'static str]) -> Vec<&'static str> {
 /// A forecast that reads the table forcing `pop` after its origin is refused
 /// with no statement, naming the forcing, the origin, the reach and the
 /// table's end; a statement for the periodic forcing `week`, which needs
-/// none, is refused, as is `--covariate` outside a forecast. Each of the
-/// three statements then runs, as a prediction of its own; `realised` labels
-/// the forecast's manifest, and `hold` records the value it carries.
+/// none, is refused, as is `--covariate` outside a forecast. `pop`'s rows are
+/// at 0, 20, 30 and 63, and the origin, day 24, falls between two of them, so
+/// its value at the origin is interpolated toward the row at 30, after the
+/// origin, and `hold` is refused and not offered. Each of the other two
+/// statements runs, as a prediction of its own, and `realised` labels the
+/// forecast's manifest.
 #[test]
 fn a_forecast_reading_a_table_forcing_after_its_origin_needs_a_statement() {
     let fresh = tempfile::tempdir().unwrap();
@@ -763,7 +766,10 @@ fn a_forecast_reading_a_table_forcing_after_its_origin_needs_a_statement() {
         "origin t = 24, reach 14 days (to t = 38); its table has rows to t = 63.",
         "--covariate pop=prospective",
         "--covariate pop=realised",
-        "--covariate pop=hold",
+        "(`hold` is not offered: its value at the origin, which hold carries forward, is interpolated toward its row at t = 30, after the origin.)",
+    ]);
+    refused(&forced_forecast(&["--covariate", "pop=hold"]), &[
+        "--covariate pop=hold: forcing `pop` cannot be held: its value at the origin",
     ]);
     refused(&forced_forecast(&["--covariate", "pop=prospective", "--covariate", "week=hold"]), &[
         "forcing `week` needs no statement",
@@ -776,7 +782,7 @@ fn a_forecast_reading_a_table_forcing_after_its_origin_needs_a_statement() {
 
     let mut manifests = BTreeMap::new();
     let mut tables = BTreeMap::new();
-    for statement in ["pop=prospective", "pop=realised", "pop=hold"] {
+    for statement in ["pop=prospective", "pop=realised"] {
         let before: std::collections::BTreeSet<PathBuf> = predictions(&root).into_iter().map(|(p, _)| p).collect();
         let out = run(&forced_forecast(&["--covariate", statement]));
         let err = String::from_utf8_lossy(&out.stderr);
@@ -788,7 +794,6 @@ fn a_forecast_reading_a_table_forcing_after_its_origin_needs_a_statement() {
         tables.insert(statement, std::fs::read_to_string(new[0].join("forecast/daily_cases.tsv")).unwrap());
     }
     assert_eq!(tables["pop=prospective"], tables["pop=realised"], "both read the table as it is");
-    assert_ne!(tables["pop=prospective"], tables["pop=hold"], "hold forecasts with pop held at its value at the origin");
     for (statement, doc) in &manifests {
         let block = &doc["covariates"];
         assert_eq!(block["forcings"][0]["forcing"], "pop", "{statement}: {block:#}");
@@ -801,14 +806,11 @@ fn a_forecast_reading_a_table_forcing_after_its_origin_needs_a_statement() {
         "a realised statement labels the forecast"
     );
     assert!(manifests["pop=prospective"]["covariates"].get("label").is_none());
-    // pop(24) on the segment from (20, 1.2) to (30, 0.7).
-    let held = manifests["pop=hold"]["covariates"]["forcings"][0]["held"]["value"].as_f64().unwrap();
-    assert!((held - 1.0).abs() < 1e-12, "hold carries pop's value at the origin: {held}");
-    // `pop`'s rows are at 0, 20, 30 and 63: the origin, day 24, the end of
-    // the training rows, falls between two rows, so the fit and the filter
-    // before the origin depend on the row at 30, and the forecast over two
-    // weeks on the rows at 30 and 63; every forecast records each phase's
-    // rows beside its statement, and that the parameters depend on one.
+    // The training rows end at day 24, between the rows at 20 and 30, so the
+    // fit and the filter before the origin depend on the row at 30, and the
+    // forecast over two weeks on the rows at 30 and 63; every forecast
+    // records each phase's rows beside its statement, and that the
+    // parameters depend on one.
     for (statement, doc) in &manifests {
         let pop = &doc["covariates"]["forcings"][0];
         let rows = |phase: &str| -> Vec<f64> {
@@ -820,16 +822,15 @@ fn a_forecast_reading_a_table_forcing_after_its_origin_needs_a_statement() {
         assert!(pop["parameters"].as_str().unwrap().contains("no statement removes that"), "{statement}: {pop:#}");
         assert!(doc["covariates"].get("interpolation").is_none(), "{statement}");
     }
-    // The filter before the origin is the same under every statement, so
+    // The filter before the origin is the same under either statement, so
     // each draw's last assimilation has the same effective sample size.
-    for statement in ["pop=realised", "pop=hold"] {
-        assert_eq!(
-            manifests[statement]["filter_diagnostics"], manifests["pop=prospective"]["filter_diagnostics"],
-            "{statement}: the filtering before the origin moved"
-        );
-    }
+    assert_eq!(
+        manifests["pop=realised"]["filter_diagnostics"], manifests["pop=prospective"]["filter_diagnostics"],
+        "the filtering before the origin moved"
+    );
 }
 
+/// The forced fixture model with `pop` read at `t − 10 days`, forecast from
 /// The forced fixture model with `pop` read at `t − 10 days`, forecast from
 /// day 24 over one week: the forecast reads `pop`'s table only up to day 21,
 /// before the origin, where its value is interpolated toward the row at day

@@ -1723,9 +1723,12 @@ pub struct PredictFlags {
     /// after the origin, read as they are, and the forecast is labelled
     /// conditional on covariates observed after its origin. `hold`: the
     /// forcing's value at the origin is carried forward, and its table after
-    /// the origin is not read (refused for a cubic-spline table). A forecast
-    /// that reads a table forcing after its origin with no statement is
-    /// refused; one that reads none takes no `--covariate`.
+    /// the origin is not read (refused when anything before the origin, the
+    /// held value included, depends on a row after it, as for a cubic-spline
+    /// table or a linear table whose origin falls between two rows). A
+    /// forecast that depends on a table forcing's rows after its origin with
+    /// no statement is refused; one that depends on none takes no
+    /// `--covariate`.
     #[arg(long = "covariate", value_name = "FORCING=STATEMENT")]
     #[input(identity, vary = crate::input_fixtures::predict_covariate)]
     pub covariate: Vec<crate::args::types::CovariateSpec>,

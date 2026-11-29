@@ -1096,18 +1096,22 @@ The times are dates under a model `origin`, and model time otherwise.
 - `realised` reads the table as it is, and labels the forecast "conditional on
   covariates observed after the origin": an ex-post evaluation.
 - `hold` holds the forcing at its table's value at the origin wherever its
-  argument `t − lag` is after the origin. The held value is the table's
-  interpolated value at the origin, so for a `linear` table it depends on the
-  first row after the origin as well as the last row before it; for a `constant`
-  table it is the last row's value at or before the origin. Every evaluation
-  whose argument is at or before the origin is unchanged, bit for bit, so the
-  filtering through the training rows is the same as without it. A held forcing
-  is not evaluated past its table, so it raises no `forcing-outside-range`.
-  `hold` is refused for a cubic-spline table (`method = spline`), whose value at
-  every time depends on every row, so that cutting it at the origin would change
-  the forcing before the origin too. A forcing with a `lag`, a parameter lag
-  included, can be held: a model time at or before the origin reads the table at
-  `t − lag`, at or before the origin, so the hold changes none of those values.
+  argument `t − lag` is after the origin: the table's interpolated value at the
+  origin for a `linear` table, and for a `constant` table the last row's value
+  at or before the origin. Every evaluation whose argument is at or before the
+  origin is unchanged, bit for bit, so the filtering through the training rows
+  is the same as without it. A held forcing is not evaluated past its table, so
+  it raises no `forcing-outside-range`. Because `hold` changes only arguments
+  after the origin, it is offered only when nothing else the forecast computes
+  depends on a row after the origin: it is refused when the value it carries
+  depends on one (a `linear` table whose origin falls strictly between two rows:
+  the held value is interpolated toward the later one), when the filter before
+  the origin or the fit depends on one, and for a cubic-spline table
+  (`method = spline`), whose value at every time depends on every row. An
+  argument at or before the origin that the simulation after the origin reads
+  depends on a later row only when the value at the origin does, so these
+  conditions cover the unheld arguments too. A forcing with a `lag`, a parameter
+  lag included, can be held under the same conditions.
 
 An indexed forcing (`pop[p in patch]`) is one forcing per level, and each is
 stated by its underscore-joined name (`--covariate pop_p0=hold`), as `--sweep`

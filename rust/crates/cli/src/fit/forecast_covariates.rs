@@ -617,7 +617,7 @@ impl Covariates {
             match &r.kind {
                 ReadKind::NoStatement(why) => return Err(no_statement(describe_unread(why, ctx))),
                 ReadKind::Table(t) if s.statement == CovariateStatement::Hold => {
-                    if let Some(why) = hold_refusal(t) {
+                    if let Some(why) = hold_refusal(t, ctx) {
                         return Err(format!(
                             "--covariate {f}=hold: forcing `{f}` cannot be held: {why}. State \
                              --covariate {f}=prospective or --covariate {f}=realised.",
@@ -858,7 +858,7 @@ fn refusal(forcing: &str, t: &TableRead, ctx: &ReachContext) -> String {
         LagBound::AtLeastZero => msg += "  Its lag is a parameter, judged at 0, so the forecast reads its table up \
                                          to the end of the reach.\n",
     }
-    let hold = hold_refusal(t);
+    let hold = hold_refusal(t, ctx);
     let mut options = vec![
         ("prospective", "the values after the origin were fixed or assumed at the origin"),
         ("realised", "they were observed after the origin"),
@@ -879,7 +879,15 @@ fn refusal(forcing: &str, t: &TableRead, ctx: &ReachContext) -> String {
 
 /// Why a table forcing cannot be held at the origin, if it cannot: a hold
 /// must leave every value at and before the origin, in model time, as it is.
-fn hold_refusal(t: &TableRead) -> Option<String> {
+///
+/// `hold` changes only the values at arguments after the origin, so it is
+/// offered only where nothing else the forecast computes depends on a row
+/// after the origin: not the fit, not the filter before the origin, and not
+/// the value at the origin it carries forward. A forecast whose simulation
+/// reads arguments at or before the origin reads them unheld, and those
+/// depend on a later row only when the value at the origin does.
+fn hold_refusal(t: &TableRead, ctx: &ReachContext) -> Option<String> {
+    let after = |rows: &[f64]| -> Vec<f64> { rows.iter().copied().filter(|&x| x > ctx.origin + TIME_TIE_EPS).collect() };
     if t.method == TableMethod::Spline {
         return Some(
             "it is a cubic spline through its table (method = spline), whose value at every time depends \
@@ -887,10 +895,40 @@ fn hold_refusal(t: &TableRead) -> Option<String> {
                 .to_string(),
         );
     }
-    t.lag.refuses_hold().map(|lag| {
-        format!(
+    if let Some(lag) = t.lag.refuses_hold() {
+        return Some(format!(
             "{lag}, so model times at or before the origin read its table after the origin, and holding \
              the table from the origin would change the forcing before the origin"
+        ));
+    }
+    let carried = after(&t.value_at_origin_rows);
+    if !carried.is_empty() {
+        return Some(match t.method {
+            _ if carried.first() == Some(&t.first) => format!(
+                "its value at the origin, which hold carries forward, is its first row's value, at {}, after \
+                 the origin",
+                ctx.at(t.first)
+            ),
+            _ => format!(
+                "its value at the origin, which hold carries forward, is interpolated toward {}, after the origin",
+                rows_named(&carried, ctx)
+            ),
+        });
+    }
+    let conditioning = t.after_origin.rows(Phase::Conditioning);
+    if !conditioning.is_empty() {
+        return Some(format!(
+            "the filter before the origin depends on {}, after the origin, and hold changes only values after \
+             it",
+            rows_named(conditioning, ctx)
+        ));
+    }
+    let fit = t.after_origin.rows(Phase::Fit);
+    (!fit.is_empty()).then(|| {
+        format!(
+            "the fit's parameters depend on {}, after the origin, and hold changes only the forecast's values \
+             after it",
+            rows_named(fit, ctx)
         )
     })
 }
@@ -1013,20 +1051,20 @@ mod tests {
         s.parse().unwrap()
     }
 
-    /// A forecast from day 24 reaching 2 weeks reads a table with rows to day
-    /// 100 after its origin, and is refused with no statement. The message
-    /// names the forcing, the origin, the reach and the table's last row, as
-    /// calendar dates when the model has an origin and as model time
-    /// otherwise, and the three statements.
+    /// A forecast from day 20, a row of the table, reaching 2 weeks reads a
+    /// table with rows to day 100 after its origin, and is refused with no
+    /// statement. The message names the forcing, the origin, the reach and
+    /// the table's last row, as calendar dates when the model has an origin
+    /// and as model time otherwise, and the three statements.
     #[test]
     fn a_table_read_after_the_origin_is_refused_with_its_dates() {
-        let r = readings(vec![forcing("pop", table(InterpMethod::Linear), None)], 24.0, 38.0);
+        let r = readings(vec![forcing("pop", table(InterpMethod::Linear), None)], 20.0, 34.0);
         assert!(matches!(kind_of(&r, "pop"), ReadKind::Table(_)));
         let dated = ir::caltime::CalendarAxis::parse("days", Some("2020-01-01")).unwrap();
-        let err = Covariates::resolve(&r, &[], &ctx(&dated, 24.0, 14.0)).unwrap_err();
+        let err = Covariates::resolve(&r, &[], &ctx(&dated, 20.0, 14.0)).unwrap_err();
         for want in [
             "forcing `pop` is read after the forecast origin and nothing says how.",
-            "origin 2020-01-25, reach 14 days (to 2020-02-08); its table has rows to 2020-04-10.",
+            "origin 2020-01-21, reach 14 days (to 2020-02-04); its table has rows to 2020-04-10.",
             "--covariate pop=prospective   the values after the origin were fixed or assumed at the origin",
             "--covariate pop=realised      they were observed after the origin",
             "--covariate pop=hold          carry the value at the origin forward",
@@ -1034,8 +1072,8 @@ mod tests {
             assert!(err.contains(want), "missing {want:?} in:\n{err}");
         }
         let undated = ir::caltime::CalendarAxis::parse("days", None).unwrap();
-        let err = Covariates::resolve(&r, &[], &ctx(&undated, 24.0, 14.0)).unwrap_err();
-        assert!(err.contains("origin t = 24, reach 14 days (to t = 38); its table has rows to t = 100."), "{err}");
+        let err = Covariates::resolve(&r, &[], &ctx(&undated, 20.0, 14.0)).unwrap_err();
+        assert!(err.contains("origin t = 20, reach 14 days (to t = 34); its table has rows to t = 100."), "{err}");
     }
 
     /// Each statement resolves; the key holds it, and `realised` alone makes
@@ -1043,7 +1081,7 @@ mod tests {
     /// its manifest block says.
     #[test]
     fn each_statement_resolves_and_realised_labels_the_forecast() {
-        let r = readings(vec![forcing("pop", table(InterpMethod::Linear), None)], 24.0, 38.0);
+        let r = readings(vec![forcing("pop", table(InterpMethod::Linear), None)], 20.0, 34.0);
         let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
         let point = |t: f64| serde_json::json!({ "t": t });
         for (s, statement) in [
@@ -1051,9 +1089,9 @@ mod tests {
             ("pop=realised", CovariateStatement::Realised),
             ("pop=hold", CovariateStatement::Hold),
         ] {
-            let c = Covariates::resolve(&r, &[spec(s)], &ctx(&cal, 24.0, 14.0)).unwrap();
+            let c = Covariates::resolve(&r, &[spec(s)], &ctx(&cal, 20.0, 14.0)).unwrap();
             assert_eq!(c.key(), BTreeMap::from([("pop".to_string(), statement)]));
-            let block = c.manifest(24.0, point).unwrap();
+            let block = c.manifest(20.0, point).unwrap();
             assert_eq!(block["forcings"][0]["statement"], statement.as_str());
             let realised = statement == CovariateStatement::Realised;
             assert_eq!(c.conditional_on_realised(), realised);
@@ -1230,9 +1268,9 @@ mod tests {
     /// name.
     #[test]
     fn the_refusals_statements_line_up() {
-        let r = readings(vec![forcing("a_long_forcing_name_p0", table(InterpMethod::Linear), None)], 24.0, 38.0);
+        let r = readings(vec![forcing("a_long_forcing_name_p0", table(InterpMethod::Linear), None)], 20.0, 34.0);
         let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
-        let err = Covariates::resolve(&r, &[], &ctx(&cal, 24.0, 14.0)).unwrap_err();
+        let err = Covariates::resolve(&r, &[], &ctx(&cal, 20.0, 14.0)).unwrap_err();
         let columns: Vec<usize> = err
             .lines()
             .filter(|l| l.trim_start().starts_with("--covariate"))
@@ -1478,19 +1516,48 @@ mod tests {
         );
     }
 
+    /// A linear table with rows at 0, 20, 40, 60 and 100, forecast from day
+    /// 30: its value at the origin, which `hold` carries forward, is
+    /// interpolated toward the day-40 row, after the origin, so `hold` is
+    /// refused and not offered. From the row at day 40, after training rows
+    /// ending there, nothing before the origin depends on a later row and
+    /// `hold` is accepted. With the training rows ending at day 30 and the
+    /// origin at the row at 40 (a later origin), the fit still depends on the
+    /// day-40 row only through the origin itself, which is not after it, and
+    /// `hold` is accepted.
+    #[test]
+    fn hold_is_refused_when_the_value_at_the_origin_depends_on_a_later_row() {
+        let linear = || vec![forcing("pop", table(InterpMethod::Linear), None)];
+        let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
+        let between = readings(linear(), 30.0, 44.0);
+        let c = ctx(&cal, 30.0, 14.0);
+        let err = Covariates::resolve(&between, &[spec("pop=hold")], &c).unwrap_err();
+        assert!(
+            err.contains("--covariate pop=hold: forcing `pop` cannot be held: its value at the origin, which hold \
+                          carries forward, is interpolated toward its row at t = 40, after the origin."),
+            "{err}"
+        );
+        let missing = Covariates::resolve(&between, &[], &c).unwrap_err();
+        assert!(missing.contains("`hold` is not offered") && !missing.contains("pop=hold "), "{missing}");
+        let at_row = readings(linear(), 40.0, 54.0);
+        assert!(Covariates::resolve(&at_row, &[spec("pop=hold")], &ctx(&cal, 40.0, 14.0)).is_ok());
+        let later = readings_over(linear(), ForecastSpan { t_start: 0.0, extent: 30.0, origin: 40.0, reach_end: 54.0 }, (0.0, 0.0));
+        assert!(Covariates::resolve(&later, &[spec("pop=hold")], &ctx(&cal, 40.0, 14.0)).is_ok());
+    }
+
     /// Holding applies to the compiled model each forcing stated `hold`, at
     /// the value the plan read at the origin, and to no other.
     #[test]
     fn apply_holds_holds_only_the_forcings_stated_hold() {
         let forcings =
             || vec![forcing("pop", table(InterpMethod::Linear), None), forcing("births", table(InterpMethod::Constant), None)];
-        let r = readings(forcings(), 30.0, 50.0);
+        let r = readings(forcings(), 40.0, 60.0);
         let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
-        let c = Covariates::resolve(&r, &[spec("pop=hold"), spec("births=prospective")], &ctx(&cal, 30.0, 20.0)).unwrap();
+        let c = Covariates::resolve(&r, &[spec("pop=hold"), spec("births=prospective")], &ctx(&cal, 40.0, 20.0)).unwrap();
         let (_, mut compiled) = model(forcings());
-        c.apply_holds(&mut compiled, 30.0).unwrap();
+        c.apply_holds(&mut compiled, 40.0).unwrap();
         let held = |n: &str| compiled.time_func_cache[compiled.time_func_index[n]].held;
-        assert_eq!(held("pop"), Some(sim::compiled_model::HeldAfter { from: 30.0, value: 2.5 }));
+        assert_eq!(held("pop"), Some(sim::compiled_model::HeldAfter { from: 40.0, value: 3.0 }));
         assert_eq!(held("births"), None);
     }
 }

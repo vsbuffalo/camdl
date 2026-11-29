@@ -376,10 +376,10 @@ pub(crate) fn predict_design() -> Vec<String> {
     vec!["survey=design2.tsv".into()]
 }
 
-/// The forced fixture model's population table, stated held after the
+/// The forced fixture model's population table, stated realised after the
 /// forecast origin where the base states it prospective.
 pub(crate) fn predict_covariate() -> Vec<crate::args::types::CovariateSpec> {
-    vec!["pop=hold".parse().expect("a covariate statement")]
+    vec!["pop=realised".parse().expect("a covariate statement")]
 }
 
 /// The fixture model with another quantity, to report the fit through.
