@@ -98,13 +98,24 @@ that (§5).
 
 The _forecast origin_ is the instant after which a forecast uses no observation.
 By default it is the training extent: day 42, the start of 16 February, in the
-example. `camdl predict --origin TIME` moves it to a later time at which some
-row of the rows `--data` supplies ends;
+example. `camdl predict --origin TIME` moves it to a later _observation
+boundary_, a time at which some row of some bound stream ends, a row whose value
+is `NA` included. The rows are the training rows and the rows supplied after
+them with `--data` or `--data-held-out`, so a forecast from 1 March in the
+example needs the `weekly` rows labelled 22 February and 1 March supplied. An
+origin before the training extent, an origin at which no row ends, and an origin
+after the last row given are refused, each with its reason; the message for the
+second names the observation boundaries on either side.
 [`ForecastPlan::new`](rust:cli::fit::forecast_plan::ForecastPlan::new) takes the
 origin and the conditioning rows through it. (Note that the model's `origin`
 declaration is a different thing, the calendar date of day 0. Prose and messages
 write "forecast origin" in full; only the fields and methods of the forecast
 modules shorten it to `origin`.)
+
+An origin is restricted to observation boundaries because the particle filter
+already stops at each of them. An origin between two boundaries would add a stop
+there, and every chain-binomial step after an added stop is shortened or
+shifted, which would change the filtering of the rows before the origin.
 
 A training row whose value is `NA` is still a training row, so training rows at
 the end of a stream that have no value move the forecast origin past the
@@ -187,18 +198,19 @@ The earlier US COVID-19 Forecast Hub named the unit in each target, with "N wk
 ahead" and "N day ahead" targets in one file (US COVID-19 Forecast Hub).
 
 camdl's periods ahead differs from a hub horizon in two ways. First, it is
-counted from the end of the data the fit trained on, and a hub's horizon from
-the submission date, so the two agree only when the data are current. The CDC
-hub's README gives an example of its data timing: the release of 11 June 2025
-holds data through the week ending 7 June. Forecasts due that day have the
-reference date 14 June by the hub's rule, so their horizon 0 is the week of 8 to
-14 June. A camdl forecast trained through 7 June has the same week 1 period
-ahead, so when the data are current, camdl's periods ahead is the hub's horizon
-plus 1. If the same stream's data stopped a week earlier, the target 1 period
-ahead would be the hub's horizon −1. Second, camdl's count starts at 1, because
-every target ends after the origin. A forecast converted to a hub format needs
-its hub horizon computed from each target's end date and the hub's reference
-date; camdl writes the end date and does not write a hub horizon.
+counted from the forecast origin, by default the end of the data the fit trained
+on, and a hub's horizon from the submission date, so the two agree only when the
+data are current. The CDC hub's README gives an example of its data timing: the
+release of 11 June 2025 holds data through the week ending 7 June. Forecasts due
+that day have the reference date 14 June by the hub's rule, so their horizon 0
+is the week of 8 to 14 June. A camdl forecast trained through 7 June has the
+same week 1 period ahead, so when the data are current, camdl's periods ahead is
+the hub's horizon plus 1. If the same stream's data stopped a week earlier, the
+target 1 period ahead would be the hub's horizon −1. Second, camdl's count
+starts at 1, because every target ends after the origin. A forecast converted to
+a hub format needs its hub horizon computed from each target's end date and the
+hub's reference date; camdl writes the end date and does not write a hub
+horizon.
 
 ### 1.3 What a forecast is conditioned on
 
@@ -228,54 +240,84 @@ recorded per stream as a row count and a digest of those rows
 
 For a forecast from the end of the training rows the two hold the same rows. A
 forecast from a later origin (`--origin`) conditions the state on the training
-rows and the supplied rows through the origin, with the parameters left as
-fitted, so the conditioning rows are the larger set; `forecast.json` says the
-parameters were not updated by the rows after the training rows. The forecast
-driver checks that the rows it was given are the plan's conditioning rows
-(§3.5).
+rows and the supplied rows through the origin, so the conditioning rows are the
+larger set. A one-step prediction given rows after the training rows does the
+same at every row it predicts. In both, the supplied rows condition each
+posterior draw's state and do not change the draw's weight: every draw keeps the
+equal weight it has in the training posterior, so the parameters are not updated
+by those rows. The manifest says so, as `draw_weights` under its
+`conditioning_rows`. The forecast driver checks that the rows it was given are
+the plan's conditioning rows (§3.5).
 
 ### 1.4 Kinds of prediction
 
 Not every prediction camdl makes is a forecast. Four properties describe a
 prediction, and each is recorded under its own name in the artifacts:
 
-- the mode, which says which rows the state was conditioned on;
+- the request, which says which rows the state was conditioned on, where each
+  prediction is issued from, and what is predicted;
 - the role of each predicted row, which says whether the parameters were fitted
   to it;
 - the treatment of the parameters: a posterior, or a single point;
-- the simulation backend, which limits which modes exist.
+- the simulation backend, which limits which requests can be computed.
 
-**Mode.** The mode is the engine of a request `camdl predict` resolves from
-`--condition` and `--horizon`
-([`ResolvedPredict`](rust:cli::fit::prediction_request::ResolvedPredict)).
+**Request.** `camdl predict` resolves `--condition`, `--horizon` and `--origin`
+once, against the kind of fit, into one or more requests
+([`ResolvedPredict`](rust:cli::fit::prediction_request::ResolvedPredict)). Each
+request is three choices: whether observations are assimilated into the latent
+state before each prediction, the origin each prediction is issued from, and the
+targets, either the data's own rows or each stream's declared periods (§1.5).
+camdl computes three combinations:
 
-- `free_forward` (`--condition none`) conditions on no rows. The model runs from
-  the start of the run, and the data reach the prediction only through the
-  parameters.
-- `one_step` (`--condition filter`) predicts each data row from a state filtered
-  through every earlier row of every stream. Under `camdl predict` the filter
-  walks the fit's stored training rows. Under `camdl score` it carries on
-  through the outcome rows, predicting each one and then assimilating it.
-- `forecast` (`--horizon`) conditions on the training rows up to the forecast
-  origin and on no row after it. `--condition none` with `--horizon` is refused.
+| Request      | Option                              | Conditioning | Origin of each prediction                            | Targets                                  |
+| ------------ | ----------------------------------- | ------------ | ---------------------------------------------------- | ---------------------------------------- |
+| free-forward | `--condition none`                  | none         | the start of the run                                 | the data's rows                          |
+| one-step     | `--condition filter`                | filter       | the latest observation boundary before the row's end | the data's rows                          |
+| forecast     | `--horizon DURATION` [`--origin T`] | filter       | the training extent, or `--origin`                   | declared periods ending within the reach |
 
-With neither option, a chain-binomial fit is predicted `free_forward` and
-`one_step`, and any other fit `free_forward` alone. The files a prediction
-writes record the mode in its underscore form.
+A free-forward prediction runs each draw from the start of the run, and the data
+reach it only through the parameters. A one-step prediction predicts each data
+row from a state filtered through every earlier row of the streams it predicts.
+Its origin is the latest observation boundary before the row's end, or the start
+of the run for a row with no boundary before it; rows of several streams that
+end at one time share one origin. A time at which a declared period starts and
+no row ends is a stop of the filter, which resets the period's running total
+there, and is not an observation boundary: if it were one, one stream's origins
+would move with another stream's period starts
+([`ObservationBoundaries`](rust:cli::fit::observation_boundaries::ObservationBoundaries)).
+A forecast conditions on every row ending at or before its origin and on no row
+after it.
 
-A `forecast`, and a `one-step` prediction of a held-out row, are forecasts in
-the sense of §1.1. A `one-step` prediction of a training row is what Hyndman and
+With neither `--condition` nor `--horizon`, a chain-binomial fit, a posterior or
+a point, is predicted free-forward and one-step, two requests in one prediction,
+and any other fit free-forward alone. A forecast is computed alone.
+`--condition none` with `--horizon` asks for a forecast from a state no row
+conditions, which camdl does not compute, and is refused, as is `--origin`
+without `--horizon`. The data-row files name the request that made each row in
+their `condition` column (`none` or `filter`); a forecast writes files of its
+own. `score.json` and `camdl compare` name the three requests `free_forward`,
+`one_step` and `forecast`.
+
+Under `camdl predict @fit` alone, a one-step prediction walks the fit's stored
+training rows. Given rows after them with `--data` or `--data-held-out`, it
+predicts each supplied row from the rows before it and then assimilates it.
+Held-out rows are therefore predicted one step ahead by `camdl predict`, and
+`camdl score` evaluates those stored predictions against their outcomes without
+assimilating anything (§4.3).
+
+A forecast, and a one-step prediction of a held-out row, are forecasts in the
+sense of §1.1. A one-step prediction of a training row is what Hyndman and
 Athanasopoulos (2021, §5.3) call a fitted value. They note that "fitted values
 are often not true forecasts", because the parameters were estimated from all
-the observations, including those after the predicted one. A `free-forward`
+the observations, including those after the predicted one. A free-forward
 prediction over the training rows is in-sample in the same way.
 
 **Role.** Whether the parameters were fitted to the predicted row is a property
-of each row, independent of the mode. It is the `role` column
+of each row, independent of the request. It is the `role` column
 ([`RowRole`](rust:cli::fit::predict::RowRole)): `trained`, `held_out`, `future`
 for a period the prediction read no data row for, or `unknown` for a parameter
 point with no record of its training rows. "In-sample" is a value of this
-property and not a mode.
+property and not a kind of prediction.
 
 **Parameter treatment.** How the parameters enter is recorded as
 [`TreatmentKind`](rust:cli::fit::predict::TreatmentKind). A `posterior`
@@ -290,12 +332,12 @@ reason.
 
 **Backend.** Two backends fit models. On the chain-binomial backend the state is
 random given the parameters, so conditioning it on data changes the prediction,
-and all three modes exist. On the ODE backend the state is a deterministic
-function of the parameters, so conditioning it on rows adds nothing the
-parameters do not already determine. A forecast of an ODE fit is still well
-defined: past the origin it is the trajectory each draw determines, read over
-the targets, with observation noise added. camdl does not implement it yet. A
-fixed-origin forecast of an ODE fit is refused by
+and all three requests are computed. On the ODE backend the state is a
+deterministic function of the parameters, so conditioning it on rows adds
+nothing the parameters do not already determine. A forecast of an ODE fit is
+still well defined: past the origin it is the trajectory each draw determines,
+read over the targets, with observation noise added. camdl does not implement it
+yet. A fixed-origin forecast of an ODE fit is refused by
 [`forecast_backend_refusal`](rust:cli::fit::forecast_output::forecast_backend_refusal),
 and the refusal points to `--condition none`. The Gillespie backend simulates
 but does not fit, and a forecast on it is refused as well.
@@ -320,9 +362,10 @@ The supported and refused cells are tested in
 
 A forecast target is one period of one stream (§1.2), and a stream's targets
 continue the rhythm in which it reports: the targets of `weekly` are the weeks
-after its last training row. camdl reads that rhythm from what the stream
-declares, never from the spacing of its past rows. In camdl, a stream gets its
-targets in one of three ways:
+after its last conditioning row, which for a forecast from the training extent
+is its last training row. camdl reads that rhythm from what the stream declares,
+never from the spacing of its past rows. In camdl, a stream gets its targets in
+one of three ways:
 
 - from a uniform `covers` form, which tiles time into periods of one width;
 - from an `emit_schedule`, which lists the times at which the stream reports;
@@ -336,9 +379,9 @@ the three a stream used. The rules for each follow.
 
 A stream with a uniform `covers` form, such as the two example streams, takes
 its targets from the declared tiling. Its periods tile without gaps, so its last
-training row fixes the phase, and the targets are the periods that follow at the
-declared width. Each period is computed from that row and the step count, so no
-rounding accumulates over a long reach.
+conditioning row fixes the phase, and the targets are the periods that follow at
+the declared width. Each period is computed from that row and the step count, so
+no rounding accumulates over a long reach.
 
 A stream with an `emit_schedule` and no uniform `covers` form takes its targets
 from the schedule: the periods between consecutive schedule times for a stream
@@ -571,24 +614,26 @@ closure, which give different guarantees (§3.1):
 - _convention_: the rule holds because one function is the only one written to
   decide it, and nothing stops a second.
 
-| Route                                                          | Closed by                                                                                                                                                       | Kind                        |
-| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
-| A held-out row among the rows the parameters were fitted to    | the training rows of a stream are stored as a row count                                                                                                         | shape                       |
-| A training row later than a held-out row                       | `from_cutoff` refuses training rows that are not a prefix; `check_holdout_files` refuses a holdout row that ends at or before the training extent               | constructor, command        |
-| The split decided from a row's label                           | `trains_under_cutoff` reads the end of what the row measures                                                                                                    | convention                  |
-| A later command cutting the data differently                   | the partition is read from the fit's record with `from_record` and never cut again                                                                              | constructor                 |
-| A fitted row edited after the fit                              | `from_record` compares the digest of each stream's training rows                                                                                                | constructor                 |
-| A held-out row conditioning the state at the origin            | a target's value is an `ObsCell::HeldOut`, which the likelihood never assimilates; `conditioning` compares the rows handed to the filter with the training rows | shape, constructor          |
-| A forecast origin off the rows the forecast conditions on      | `--origin` must be a row end of the bound rows, at or after the training extent; `ForecastPlan::new` refuses any other origin as an internal error              | command, constructor        |
-| A target that overlaps a training row                          | `ForecastPlan::new` refuses it in every build, failing the whole forecast                                                                                       | constructor                 |
-| Outcomes scored against a different series                     | `check_agreement` compares the outcome file's leading rows with the conditioning rows                                                                           | command                     |
-| A score that changed the forecast it scores                    | the prediction is computed again with the outcomes bound and compared with the stored one, byte for byte                                                        | command                     |
-| A held-out score labelled in-sample                            | `camdl score` refuses a stored prediction whose manifest does not record its training rows                                                                      | command                     |
-| Realised covariates read after the origin                      | refused until a `--covariate` statement is given; `realised` is then a label                                                                                    | command, then a declaration |
-| Realised design values                                         | refused without `--design` or `--realised-design`; ex-post is then a label                                                                                      | command, then a declaration |
-| Rows after the origin moving an interpolated forcing before it | a note and a record                                                                                                                                             | not closed                  |
-| A held-out value in a stored fit                               | the stored fit keeps each held-out row's file, position and period, and not its value                                                                           | by what is stored           |
-| The model chosen after looking at the held-out rows            | nothing                                                                                                                                                         | not closed                  |
+| Route                                                          | Closed by                                                                                                                                                                   | Kind                        |
+| -------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------- |
+| A held-out row among the rows the parameters were fitted to    | the training rows of a stream are stored as a row count                                                                                                                     | shape                       |
+| A training row later than a held-out row                       | `from_cutoff` refuses training rows that are not a prefix; `check_holdout_files` refuses a holdout row that ends at or before the training extent                           | constructor, command        |
+| The split decided from a row's label                           | `trains_under_cutoff` reads the end of what the row measures                                                                                                                | convention                  |
+| A later command cutting the data differently                   | the partition is read from the fit's record with `from_record` and never cut again                                                                                          | constructor                 |
+| A fitted row edited after the fit                              | `from_record` compares the digest of each stream's training rows                                                                                                            | constructor                 |
+| A held-out row conditioning the state at the origin            | a target's value is an `ObsCell::HeldOut`, which the likelihood never assimilates; `conditioning` compares the rows handed to the filter with the plan's conditioning rows  | shape, constructor          |
+| A target's outcome changing the prediction of it               | a target row enters the prediction's identity with its position, dates and design columns and without its value                                                             | shape                       |
+| A supplied row the parameters were fitted alongside            | a row after a stream's training rows, supplied to `camdl predict`, that ends at or before the training extent is refused                                                    | command                     |
+| A forecast origin off the rows the forecast conditions on      | `--origin` must be a row end of the bound rows, at or after the training extent; `ForecastPlan::new` refuses any other origin as an internal error                          | command, constructor        |
+| A target that overlaps a training row                          | `ForecastPlan::new` refuses it in every build, failing the whole forecast                                                                                                   | constructor                 |
+| Outcomes scored against a different series                     | `check_agreement` compares the outcome file's leading rows with the conditioning rows                                                                                       | command                     |
+| A score that changed the prediction it scores                  | an outcome of a target row enters the recomputed prediction only as an `ObsCell::HeldOut` cell, and the recomputation is compared with the stored prediction, byte for byte | shape, command              |
+| A held-out score labelled in-sample                            | `camdl score` refuses a stored prediction whose manifest does not record its training rows                                                                                  | command                     |
+| Realised covariates read after the origin                      | refused until a `--covariate` statement is given; `realised` is then a label                                                                                                | command, then a declaration |
+| Realised design values                                         | refused without `--design` or `--realised-design`; ex-post is then a label                                                                                                  | command, then a declaration |
+| Rows after the origin moving an interpolated forcing before it | a note and a record                                                                                                                                                         | not closed                  |
+| A held-out value in a stored fit                               | the stored fit keeps each held-out row's file, position and period, and not its value                                                                                       | by what is stored           |
+| The model chosen after looking at the held-out rows            | nothing                                                                                                                                                                     | not closed                  |
 
 The last row is outside what software can check.
 [Model comparison](../methods/model-comparison.md), §6.3, states the same limit
@@ -800,9 +845,9 @@ The fields are private and there are three ways to build one.
 
 `fit run` and `profile` build partitions through the first two. `camdl predict`
 reads one through
-[`read`](rust:cli::fit::training_partition::TrainingPartition::read) in every
-mode, and a predicted row's `role` is its position against its stream's prefix.
-`pfilter --save-final-state` cuts its streams with the same function
+[`read`](rust:cli::fit::training_partition::TrainingPartition::read) for every
+request, and a predicted row's `role` is its position against its stream's
+prefix. `pfilter --save-final-state` cuts its streams with the same function
 `from_cutoff` uses
 ([`cutoff_prefix`](rust:cli::fit::training_partition::cutoff_prefix)).
 
@@ -822,18 +867,22 @@ The partition is written to `fit.meta.json` and copied as `training_rows` into
 
 <!-- decl: rust:cli::fit::forecast_plan::Target -->
 
-A `ForecastPlan` is what one fixed-origin forecast predicts: the origin, the
-reach, the training rows, the targets, where each stream's targets came from,
-and each stream that was refused. Only a fixed-origin forecast builds one.
+A `ForecastPlan` is what one forecast predicts: the origin, the reach, the
+training rows, the conditioning rows, the targets, where each stream's targets
+came from, and each stream that was refused. Only a forecast builds one.
 
-The plan removes three invalid states. A forecast cannot start anywhere but the
-end of the training rows, because `new` takes the partition and no origin. Two
-commands cannot disagree about a stream's targets, because `stream_targets` is
-the only function that makes them (§1.5). A period under way at the origin
-cannot be dropped, because the first target of a tiled stream is the first
-period that ends after the origin. A target that begins before the origin must
-begin where some row of some bound stream ends, or at the start of the run;
-otherwise its stream is refused a forecast
+The plan removes three invalid states. A forecast cannot start where the filter
+does not already stop: `new` refuses, as an internal error, an origin that is
+neither the training extent nor a later time at which some conditioning row
+ends, and conditioning rows that end after the origin. The resolution of
+`--origin` refuses such an origin first, with a message (§1.2), so the internal
+error marks a caller that cut the rows wrongly. Two commands cannot disagree
+about a stream's targets, because `stream_targets` is the only function that
+makes them (§1.5). A period under way at the origin cannot be dropped, because
+the first target of a tiled stream is the first period that ends after the
+origin. A target that begins before the origin must begin where some row of some
+bound stream ends, or at the start of the run; otherwise its stream is refused a
+forecast
 ([`StreamRefusal::TargetStartsBetweenBoundaries`](rust:cli::fit::forecast_plan::StreamRefusal)),
 because the filter stops where a target begins, and a stop between the rows'
 ends can change how it steps through the rows before the origin. The rule does
@@ -896,16 +945,16 @@ Its field is private to the forecast driver's module, and its only constructor
 is the private function
 [`conditioning`](rust:cli::fit::forecast_driver::conditioning), which builds it
 from the rows handed to the filter. The function digests those rows and fails
-unless each stream's count and digest equal the plan's training rows and every
-row ends at or before the origin. No caller passes conditioning rows in, so the
-recorded conditioning rows are the rows the filter was given. The failure is
-reported as an internal error, since a caller that reaches it has cut the
-streams wrongly.
+unless each stream's count and digest equal the plan's conditioning rows, every
+stream the fit bound is among them, and every row ends at or before the origin.
+No caller passes conditioning rows in, so the recorded conditioning rows are the
+rows the filter was given. The failure is reported as an internal error, since a
+caller that reaches it has cut the streams wrongly.
 
 [`fixed_origin_forecast`](rust:cli::fit::forecast_driver::fixed_origin_forecast)
-is the driver. It takes the plan, each stream cut to its training prefix, one
+is the driver. It takes the plan, each stream cut to its conditioning rows, one
 parameter vector per draw, and the held-out value of each target where one is
-bound. For each draw it runs the bootstrap particle filter over the training
+bound. For each draw it runs the bootstrap particle filter over the conditioning
 rows with the targets appended to their streams.
 
 A target is appended as a row with no value, or with its held-out value wrapped
@@ -927,19 +976,24 @@ every target, and its draws at successive targets form one joint sample.
 `forecast-samples.tsv` holds a subset of these.
 
 Draws are pooled with equal weights. The forecast approximates the integral over
-θ of p(y_future | θ, training rows) · p(θ | training rows), with the state
-conditioned on the training rows. No draw is dropped. A draw whose filter
-collapses, or a particle that dies after the origin from a numerical failure of
-the step, fails the forecast with the draw, the time and the cause. A dropped
-draw would bias the pool toward the parameter values at which the filter
+θ of p(y_future | θ, conditioning rows) · p(θ | training rows): the state is
+conditioned on the conditioning rows, and the parameters are distributed as the
+training posterior. From the training extent the two sets of rows are the same.
+From a later origin the rows between the training extent and the origin update
+each draw's state and not its weight, so the forecast is not the one a fit to
+every conditioning row would give (§1.3). No draw is dropped. A draw whose
+filter collapses, or a particle that dies after the origin from a numerical
+failure of the step, fails the forecast with the draw, the time and the cause. A
+dropped draw would bias the pool toward the parameter values at which the filter
 survives.
 
 A one-step prediction follows the same rule. It runs one filter per draw, and if
 the filter of any draw collapses, the prediction fails with the number of draws
 that collapsed and the first of them, and names `--particles` as the remedy. A
-collapse on a held-out row fails `camdl score` in the same way. The draws whose
-filters collapse are those under which the data were least probable, so pooling
-the survivors would narrow the bands and raise the log score.
+collapse on a row supplied after the training rows fails `camdl predict` in the
+same way. The draws whose filters collapse are those under which the data were
+least probable, so pooling the survivors would narrow the bands and raise the
+log score.
 
 The driver runs a fresh filter per draw whatever method produced the draws. A
 PGAS fit also stores sampled state paths, and the forecast does not read them.
@@ -1031,10 +1085,38 @@ target's design, such as a count above its number of trials, and for every
 design-reading stream of a prospective forecast, whose held-out value was
 realised under a design other than the one supplied.
 
-### 4.3 The outcome file
+### 4.3 Conditioning rows, target rows and the outcome file
 
-`camdl predict` computes a forecast without any held-out value. A stored fit has
-none, and held-out outcomes are not part of a prediction's identity.
+Every predictive distribution `camdl score` evaluates is the distribution of a
+stored prediction. The prediction fixes what it was conditioned on, its
+parameters and its targets; the score binds the observed outcomes to the targets
+and evaluates them, and it assimilates no row.
+
+A prediction from a stored fit is given rows after the training rows with
+`camdl predict @fit --data STREAM=FILE`, a file that begins with the stream's
+training rows, or with `--data-held-out STREAM=FILE`, a file of the rows after
+them alone. The rows bound to a prediction divide in two, by what its requests
+do with them.
+
+- The _conditioning rows_ are the rows assimilated into the state before some
+  prediction is made: none for free-forward; for one-step, every row that ends
+  before the last observation boundary, since a row is assimilated after it is
+  predicted; for a forecast, every row that ends at or before the origin. They
+  enter the prediction's identity with their values, and the training rows are
+  always among them.
+- The _target rows_ are the supplied rows a request predicts and assimilates
+  before no prediction, such as the last week of a one-step prediction. They
+  enter the identity with their position, dates and design columns and without
+  their values, and are written to `target_rows/<stream>.tsv`.
+
+For one-step predictions of the held-out weeks labelled 22 February to 15 March,
+the weeks of 22 February, 1 March and 8 March are conditioning rows and the week
+of 15 March is a target row. Changing the count of 15 March changes no
+prediction and no identity; changing the count of 22 February changes the
+identity and the predictions of the three later weeks. A forecast reads a
+supplied file only through its origin, so the rows after the origin are in
+neither part, and one file can serve `camdl predict` and then `camdl score`.
+
 `camdl score` takes a stored prediction and one outcome file per stream and
 stores the score inside the prediction. A forecast made today and scored next
 month is one stored prediction with one score.
@@ -1055,13 +1137,25 @@ can supply an outcome.
 last conditioning row, and the command joins them to the stored conditioning
 rows, so both spellings of one outcome give one score.
 
-The stored files of a forecast hold summaries and five particles per draw, which
-is not enough to score. The score therefore computes the prediction again, with
-each draw's own seed and the outcomes bound as held-out cells. A bound outcome
-changes no weight and draws no random number, so the recomputed prediction must
-equal the stored one. `check_recomputed` compares the run id and every file byte
-for byte and refuses to write a score on any difference. This is the check that
-a score did not change the forecast it scores.
+The stored files of a prediction hold summaries, and a forecast's five particles
+per draw, which is not enough to score. The score therefore computes the
+prediction again from its stored identity, with each draw's own seed. A
+conditioning row enters as the assimilated cell it is in the prediction, and its
+outcome must equal its value; the outcome of a target row enters only as a
+held-out cell. A held-out cell changes no weight and draws no random number, so
+the recomputed prediction must equal the stored one. `check_recomputed` compares
+the run id and every file byte for byte and refuses to write a score on any
+difference. This is the check that a score did not change the prediction it
+scores.
+
+A one-step prediction is scored on the rows it holds. An outcome row after them
+is refused, with the `camdl predict` command that would predict it: its one-step
+prediction is conditioned on the rows before it, which the stored prediction did
+not assimilate, and the score assimilates nothing. A parameter point given with
+a model file keeps its own `--data`, the rows it is predicted against through
+`--holdout-after`; the rows after the cut are neither stored nor used, so its
+free-forward and forecast predictions of those rows can be scored and a held-out
+one-step score of it is refused.
 
 For a forecast, each target is scored against the one outcome row that measures
 the same period, with ends compared within `1e-9`. Two rows that measure one
@@ -1116,13 +1210,16 @@ January to 1 February, and the `daily` rows for 26 to 28 January were used for
 training. The row is still held out: its own value was never fitted, and a
 forecast made at the origin would have had those daily rows.
 
-In the one-step mode, held-out rows are scored with assimilation. The filter
-predicts the row labelled 22 February, is scored on it, assimilates it, and then
-predicts the row labelled 1 March. The parameters stay as fitted to rows 1 to 6.
-This is a sequence of one-week forecasts with fixed parameters, and its scores
-are not comparable with the forecast mode's scores at leads of 14, 21 and 28
-days. `camdl compare` refuses to difference rows of different modes or leads
-([Model comparison](../methods/model-comparison.md), §2).
+Held-out rows are predicted one step ahead by
+`camdl predict @fit --condition filter --data weekly=FILE`. The filter predicts
+the row labelled 22 February, assimilates it, and then predicts the row labelled
+1 March; the score evaluates each stored prediction against its outcome. The
+parameters stay as fitted to rows 1 to 6, each draw at its equal weight, so this
+is a sequence of one-week forecasts in which the held-out rows update the state
+and not the parameters. Its scores are not comparable with a forecast's scores
+at leads of 14, 21 and 28 days. `camdl compare` refuses to difference rows of
+different requests or leads ([Model comparison](../methods/model-comparison.md),
+§2).
 
 ## 5. What is not supported
 
@@ -1130,8 +1227,13 @@ Each of these is refused or absent.
 
 - A rolling origin. A forecast has one origin: the training extent, or the later
   row end `--origin` names.
-- An origin that is not the end of any bound row, or one before the training
-  extent. Both are refused.
+- An origin that is not the end of any bound row, one before the training
+  extent, or one after the last row given. Each is refused.
+- A forecast from an unconditioned state (`--condition none` with `--horizon`).
+  It is refused.
+- Updating the parameters by rows after the training rows. Rows supplied to a
+  one-step prediction, or before a later origin, condition each draw's state,
+  and every draw keeps its weight in the training posterior (§1.3).
 - A fixed-origin forecast on the ODE backend. The value of a flow target would
   be the difference of the cumulative flow at the target's two ends on each
   draw's trajectory, plus observation noise. It is refused, and an ODE fit is
@@ -1148,18 +1250,22 @@ Each of these is refused or absent.
 
 ## 6. Where to read the code
 
-| File, under `rust/crates/cli/src/` | Holds                                                                              |
-| ---------------------------------- | ---------------------------------------------------------------------------------- |
-| `fit/observed_rows.rs`             | the row reader, `ObservedRow` and `Measures`                                       |
-| `fit/training_partition.rs`        | `TrainingPartition`, the cutoff rule, the row digest, `observed_window`            |
-| `fit/forecast_plan.rs`             | `ForecastPlan`, `Target`, the three target sources and the refusals                |
-| `fit/forecast_driver.rs`           | `fixed_origin_forecast`, `StateConditioning`, `HeldOutValues`                      |
-| `fit/forecast_covariates.rs`       | which forcings a forecast reads after its origin, and the `--covariate` statements |
-| `fit/forecast_output.rs`           | `camdl predict --horizon`: the refusals, the plan, the tables, `forecast.json`     |
-| `fit/forecast_score.rs`            | the marginal and joint log scores                                                  |
-| `fit/scoring.rs`                   | the rules applied to each scored row, and `OutcomeBinding`                         |
-| `score_command.rs`                 | `camdl score`: the outcome files, the agreement check, the recomputation           |
-| `fit/predict.rs`                   | the free-forward and one-step modes, `RowRole`, the prediction's options           |
+| File, under `rust/crates/cli/src/` | Holds                                                                               |
+| ---------------------------------- | ----------------------------------------------------------------------------------- |
+| `fit/observed_rows.rs`             | the row reader, `ObservedRow` and `Measures`                                        |
+| `fit/prediction_request.rs`        | the requests `--condition`, `--horizon` and `--origin` resolve to, and the refusals |
+| `fit/observation_boundaries.rs`    | the observation boundaries, and the origin of a one-step prediction                 |
+| `fit/conditioning_rows.rs`         | the division of bound rows into conditioning rows and target rows                   |
+| `fit/predicted_from.rs`            | what each predicted row records: origin, conditioning end, draw weights             |
+| `fit/training_partition.rs`        | `TrainingPartition`, the cutoff rule, the row digest, `observed_window`             |
+| `fit/forecast_plan.rs`             | `ForecastPlan`, `Target`, the three target sources and the refusals                 |
+| `fit/forecast_driver.rs`           | `fixed_origin_forecast`, `StateConditioning`, `HeldOutValues`                       |
+| `fit/forecast_covariates.rs`       | which forcings a forecast reads after its origin, and the `--covariate` statements  |
+| `fit/forecast_output.rs`           | `camdl predict --horizon`: the refusals, the plan, the tables, `forecast.json`      |
+| `fit/forecast_score.rs`            | the marginal and joint log scores                                                   |
+| `fit/scoring.rs`                   | the rules applied to each scored row, and `OutcomeBinding`                          |
+| `score_command.rs`                 | `camdl score`: the outcome files, the agreement check, the recomputation            |
+| `fit/predict.rs`                   | the free-forward and one-step engines, `RowRole`, the prediction's options          |
 
 The types that label a score (`Conditioning`, `Provenance`, `PredictiveBasis`)
 are in `rust/crates/score/src/trace.rs`. `ObsCell` and the filter's treatment of
