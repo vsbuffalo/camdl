@@ -153,7 +153,7 @@ fn tail_length_and_threshold_match_loo() {
 fn psis_matches_loo() {
     let (mut worst_lw, mut worst_w, mut worst_k, mut worst_neff) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
     for c in cases() {
-        let fit = psis(&c.log_ratios, c.r_eff_used)
+        let fit = psis(&c.log_ratios, tail_length(c.s, c.r_eff_used))
             .unwrap_or_else(|e| panic!("{}: refused: {e:?}", c.name));
         assert_eq!(fit.tail_len(), c.tail_len, "{}: tail length", c.name);
         worst_k = worst_k.max(check(&c.name, "pareto_k", fit.pareto_k(), c.pareto_k));

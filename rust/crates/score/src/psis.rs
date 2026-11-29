@@ -82,7 +82,8 @@ impl Psis {
         self.pareto_k
     }
 
-    /// The number of largest ratios offered to the fit ([`tail_length`]).
+    /// The number of largest ratios offered to the fit, the `tail_len` given
+    /// to [`psis`].
     pub fn tail_len(&self) -> usize {
         self.tail_len
     }
@@ -168,12 +169,13 @@ pub fn khat_threshold(s: usize) -> f64 {
     (1.0 - 1.0 / (s as f64).log10()).min(0.7)
 }
 
-/// Pareto-smooths one vector of log importance ratios, as loo's `psis()`
-/// does for one observation with relative efficiency `r_eff`, which must be
-/// positive.
+/// Pareto-smooths one vector of log importance ratios with a tail of
+/// `tail_len` ratios, as loo's `psis()` does for one observation
+/// (`do_psis_i`, which takes the tail length; `psis()` passes it
+/// [`tail_length`] of the number of draws and the relative efficiency).
 ///
-/// After a shift that makes the largest log ratio 0, the M largest ratios
-/// ([`tail_length`]) are replaced by the quantiles at (i − ½)/M of the
+/// After a shift that makes the largest log ratio 0, the M = `tail_len`
+/// largest ratios are replaced by the quantiles at (i − ½)/M of the
 /// generalized Pareto distribution fitted to their exceedances over the
 /// next-largest ratio, on the ratio scale, when M is at least five and the
 /// tail is not constant. Every log weight is then truncated at the largest
@@ -183,7 +185,12 @@ pub fn khat_threshold(s: usize) -> f64 {
 /// Like loo, it accepts `−∞` (a draw of ratio zero) and refuses `NaN` and
 /// `+∞`. It also refuses no draws, and a vector of only `−∞`, which loo
 /// turns into `NaN` weights.
-pub fn psis(log_ratios: &[f64], r_eff: f64) -> Result<Psis, WeightsError> {
+///
+/// # Panics
+///
+/// If `tail_len` is five or more and not less than the number of draws;
+/// [`tail_length`] never returns such a length.
+pub fn psis(log_ratios: &[f64], tail_len: usize) -> Result<Psis, WeightsError> {
     if log_ratios.is_empty() {
         return Err(WeightsError::NoDraws);
     }
@@ -198,7 +205,6 @@ pub fn psis(log_ratios: &[f64], r_eff: f64) -> Result<Psis, WeightsError> {
     }
 
     let s = log_ratios.len();
-    let tail_len = tail_length(s, r_eff);
     let mut lw: Vec<f64> = log_ratios.iter().map(|x| x - max).collect();
     let mut pareto_k = f64::INFINITY;
 

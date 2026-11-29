@@ -18,7 +18,7 @@
 
 use crate::convergence::ChainIndex;
 use crate::psis::{
-    khat_threshold, normalised_weights, psis, relative_eff, DrawChains, WeightsError,
+    khat_threshold, normalised_weights, psis, relative_eff, tail_length, DrawChains, WeightsError,
 };
 use crate::weighted::{WeightError, Weights};
 
@@ -133,7 +133,7 @@ impl ImportanceWeights {
 
         let s = log_ratios.len();
         let r_eff = relative_eff(&log_ratios, &chains).unwrap_or(1.0);
-        let smoothed = psis(&log_ratios, r_eff)?;
+        let smoothed = psis(&log_ratios, tail_length(s, r_eff))?;
         let weights = normalised_weights(smoothed.log_weights());
         if let Some(draw) = weights.iter().position(|w| !w.is_finite()) {
             return Err(WeightsError::NonFiniteWeight { draw });
