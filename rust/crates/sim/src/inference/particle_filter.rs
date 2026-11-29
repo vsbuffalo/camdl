@@ -142,11 +142,12 @@ impl std::fmt::Display for FilterCollapse {
 
 /// Raw per-step ingredients for prequential trace construction.
 ///
-/// Captured BEFORE obs-reweight and BEFORE resampling, so particles
-/// are distributed as the one-step-ahead predictive
-/// p(x_t | y_{1:t-1}). In the bootstrap filter the pre-obs weights
-/// are uniform (reset to 0 at the end of the previous step), so the
-/// caller can compute log-score = logsumexp(log_liks) − log N.
+/// Taken at each stop after the stop's log-likelihoods are computed and
+/// before the swarm is resampled there, so the particles are those propagated
+/// from the last resample and are distributed as the one-step-ahead predictive
+/// p(x_t | y_{1:t-1}). `log_liks` holds each particle's log-likelihood at the
+/// stop (−∞ for a dead particle), so the caller computes the log-score as
+/// logsumexp(log_liks) − log N.
 ///
 /// Under [`PrequentialStops::only`], `log_liks[i]`, `per_stream_log_liks[i]`,
 /// `per_stream_samples[i]` and `dead[i]` are empty at an unselected stop `i`
@@ -269,6 +270,118 @@ pub fn bootstrap_filter_recording_at<P: ProcessModel<State = ParticleState>>(
     seed: u64,
     record_at: &PrequentialStops,
 ) -> Result<PFilterResult, SimError> {
+    bootstrap_filter_from(process, obs_model, params, config, seed, record_at, SwarmStart::InitialLaw, None)
+        .map(|(result, _)| result)
+}
+
+/// Where a bootstrap filter's swarm starts.
+pub enum SwarmStart<'a> {
+    /// Every particle drawn from the initial-state law at `config.t_start`,
+    /// after the effects at `t_start`.
+    InitialLaw,
+    /// The swarm continues after stop `stop` of the observation axis from
+    /// `checkpoint`, as if the filter had run there itself.
+    At { stop: usize, checkpoint: &'a SwarmCheckpoint },
+}
+
+/// Every random stream a bootstrap filter holds between stops: the
+/// per-particle process streams, the resampling stream, and the per-particle
+/// streams of the prequential record (empty when the filter that produced
+/// them kept none).
+#[derive(Clone)]
+pub struct FilterStreams {
+    process: Vec<StatefulRng>,
+    resample: StatefulRng,
+    prequential: Vec<StatefulRng>,
+}
+
+impl FilterStreams {
+    /// The streams a filter started from the initial-state law at `seed`
+    /// holds before it draws anything.
+    fn fresh(seed: u64, n: usize, binomial: crate::rng::BinomialAlgorithm) -> Self {
+        FilterStreams {
+            process: init_particle_rngs(seed, n, 0, binomial),
+            resample: StatefulRng::new_stream(seed, RESAMPLE_RNG_STREAM),
+            prequential: init_particle_rngs(seed, n, PREQUENTIAL_RNG_STREAM, binomial),
+        }
+    }
+}
+
+/// A live swarm between two stops: its clock, every particle's state and
+/// every random stream the filter holds there.
+///
+/// The swarm it describes is equally weighted and holds no dead particle. A
+/// bootstrap filter sets every log-weight to 0 at the end of every stop, so
+/// no weight crosses a stop. A death flag crosses a stop only when the stop
+/// does not resample; [`bootstrap_filter_from`] refuses to capture a swarm
+/// holding a dead particle, and [`SwarmCheckpoint::replicate`] copies a state
+/// a sampled path reached, so a checkpoint never carries one. A filter
+/// started from a checkpoint begins its degeneracy watchdog's history of
+/// assimilation ESS and its substep budget empty; they decide whether a
+/// filter stops and change no value it computes.
+#[derive(Clone)]
+pub struct SwarmCheckpoint {
+    t: f64,
+    states: Vec<ParticleState>,
+    streams: FilterStreams,
+}
+
+impl SwarmCheckpoint {
+    /// `n` copies of `restart`, with the random streams a filter started from
+    /// the initial-state law at `seed` holds before it draws anything.
+    /// `slots` names the observation model's interval slots in its `acc`
+    /// order (`MultiStreamObsModel::incidence_streams`); `restart` must name
+    /// exactly these. `n_transitions` sizes each particle's flow tallies,
+    /// which start at zero.
+    pub fn replicate(
+        restart: &super::restart::RestartState,
+        n: usize,
+        slots: &[String],
+        n_transitions: usize,
+        seed: u64,
+        binomial: crate::rng::BinomialAlgorithm,
+    ) -> Result<SwarmCheckpoint, SimError> {
+        let acc = restart.acc_for(slots).map_err(SimError::Validation)?;
+        let mut state = ParticleState::new(restart.counts.len(), n_transitions, slots.len());
+        state.counts.copy_from_slice(&restart.counts);
+        state.acc.copy_from_slice(&acc);
+        Ok(SwarmCheckpoint { t: restart.t, states: vec![state; n], streams: FilterStreams::fresh(seed, n, binomial) })
+    }
+
+    /// The time of the stop the swarm is at.
+    pub fn t(&self) -> f64 {
+        self.t
+    }
+
+    /// Every particle's state.
+    pub fn states(&self) -> &[ParticleState] {
+        &self.states
+    }
+}
+
+/// [`bootstrap_filter_recording_at`], with its swarm started at `start`, and
+/// the swarm after stop `capture_after` when one is asked for (after the
+/// stop's resampling and the reset of its flows and weights).
+///
+/// Under [`SwarmStart::At`] the stops at or before `stop` are not visited:
+/// their `ll_increments` are 0, their `ess_trace` and `logw_var_trace`
+/// entries NaN and their prequential records empty, and no effect at
+/// `t_start` is applied and no initial state drawn. A record asked for at one
+/// of them, ancestry, one-step predictions, a stop whose time is not the
+/// checkpoint's within `TIME_TIE_EPS`, and a checkpoint whose swarm does not
+/// match the filter's are refused. Capturing a swarm that holds a dead
+/// particle is refused.
+#[allow(clippy::too_many_arguments)]
+pub fn bootstrap_filter_from<P: ProcessModel<State = ParticleState>>(
+    process: &P,
+    obs_model: &(dyn ObservationModel<ParticleState> + Sync),
+    params: &[f64],
+    config: &SMCConfig,
+    seed: u64,
+    record_at: &PrequentialStops,
+    start: SwarmStart<'_>,
+    capture_after: Option<usize>,
+) -> Result<(PFilterResult, Option<SwarmCheckpoint>), SimError> {
     let n_particles = config.n_particles;
     let dt = config.dt;
     let n_obs = obs_model.n_observations();
@@ -282,12 +395,28 @@ pub fn bootstrap_filter_recording_at<P: ProcessModel<State = ParticleState>>(
     // incidence stream, sized from the OBS model (the process does not know it).
     let n_acc = obs_model.n_interval_streams();
 
+    // The stop a started swarm continues after, and its checkpoint.
+    let resumed: Option<(usize, &SwarmCheckpoint)> = match start {
+        SwarmStart::InitialLaw => None,
+        SwarmStart::At { stop, checkpoint } => {
+            check_checkpoint(stop, checkpoint, obs_model, config, record_at, (n_obs, n_int, n_tr, n_acc))?;
+            Some((stop, checkpoint))
+        }
+    };
+    if let Some(c) = capture_after.filter(|&c| c >= n_obs) {
+        return Err(SimError::Validation(format!(
+            "a checkpoint was asked for after stop {c}, but the observation axis has {n_obs} stops")));
+    }
+
     // Per-particle RNG streams (deterministic, derived from seed).
     // stream_offset = 0: particles use stream indices [0, n_particles).
     // Built before the initial state because drawing x₀ is a draw from a
     // particle's own stream; `init_particle_rngs` consumes nothing, so the
     // streams the propagation loop sees below are unchanged.
-    let mut rngs = init_particle_rngs(seed, n_particles, 0, config.binomial);
+    let mut rngs = match resumed {
+        None => init_particle_rngs(seed, n_particles, 0, config.binomial),
+        Some((_, c)) => c.streams.process.clone(),
+    };
 
     // x₀ is drawn PER PARTICLE — particle j from its OWN stream `rngs[j]`
     // (gh#732). For a model whose `init {}` declares a law, that spread is what
@@ -312,9 +441,14 @@ pub fn bootstrap_filter_recording_at<P: ProcessModel<State = ParticleState>>(
     // tolerates (`check_pf_degeneracy`'s `n_particles > 0` guard) — the zip is
     // empty and no stream is indexed.
     let mut swarm = ParticleSwarm::new(n_particles, n_int, n_tr, n_acc);
-    for (p, rng) in swarm.states.iter_mut().zip(rngs.iter_mut()) {
-        let x0 = process.initial_state_draw(params, rng)?;
-        p.counts.copy_from_slice(&x0.counts);
+    match resumed {
+        None => {
+            for (p, rng) in swarm.states.iter_mut().zip(rngs.iter_mut()) {
+                let x0 = process.initial_state_draw(params, rng)?;
+                p.counts.copy_from_slice(&x0.counts);
+            }
+        }
+        Some((_, c)) => swarm.states.clone_from(&c.states),
     }
 
     // Double-buffer for resampling (avoids clone allocation)
@@ -381,13 +515,13 @@ pub fn bootstrap_filter_recording_at<P: ProcessModel<State = ParticleState>>(
     } else {
         Vec::new()
     };
-    let mut prequential_rngs = if config.record_prequential {
-        init_particle_rngs(seed, n_particles, PREQUENTIAL_RNG_STREAM, config.binomial)
-    } else {
-        Vec::new()
+    let mut prequential_rngs = match (config.record_prequential, resumed) {
+        (false, _) => Vec::new(),
+        (true, None) => init_particle_rngs(seed, n_particles, PREQUENTIAL_RNG_STREAM, config.binomial),
+        (true, Some((_, c))) => c.streams.prequential.clone(),
     };
 
-    let mut t = config.t_start;
+    let mut t = resumed.map_or(config.t_start, |(_, c)| c.t);
 
     // Merged timeline spine for the inference path: the EXACT policy clips each
     // substep to the next OBSERVATION boundary (the bootstrap PF steps exactly to
@@ -444,7 +578,10 @@ pub fn bootstrap_filter_recording_at<P: ProcessModel<State = ParticleState>>(
     let t0_call = Instant::now();
 
     // Resampling RNG — reserved stream index, never collides with particle streams.
-    let mut resample_rng = StatefulRng::new_stream(seed, RESAMPLE_RNG_STREAM);
+    let mut resample_rng = match resumed {
+        None => StatefulRng::new_stream(seed, RESAMPLE_RNG_STREAM),
+        Some((_, c)) => c.streams.resample.clone(),
+    };
 
     // Ancestry recording (allocated only if requested).
     let mut history_states: Vec<Vec<Vec<f64>>> = if config.record_ancestry {
@@ -519,7 +656,7 @@ pub fn bootstrap_filter_recording_at<P: ProcessModel<State = ParticleState>>(
     // D1: the effects at t_start act on every particle's starting state, before
     // the first substep and before an observation at t_start is scored. A
     // particle the origin batch leaves negative dies like one a step would.
-    if !plan.at_origin().is_empty() {
+    if resumed.is_none() && !plan.at_origin().is_empty() {
         let outcomes: Vec<Result<bool, SimError>> = swarm.states.iter_mut()
             .map(|state| DeathMask::classify(
                 process.apply_origin(state, &plan, params, config.t_start, dt)))
@@ -527,8 +664,26 @@ pub fn bootstrap_filter_recording_at<P: ProcessModel<State = ParticleState>>(
         deaths.absorb(outcomes)?;
     }
 
+    let mut checkpoint: Option<SwarmCheckpoint> = None;
     for obs_idx in 0..n_obs {
         let obs_time = obs_model.obs_time(obs_idx);
+        // A started swarm is already past its stop: the earlier stops hold
+        // no record, and their entries keep every per-stop output aligned
+        // with the observation axis.
+        if resumed.is_some_and(|(stop, _)| obs_idx <= stop) {
+            ll_increments.push(0.0);
+            ess_trace.push(f64::NAN);
+            logw_var_trace.push(f64::NAN);
+            if config.record_prequential {
+                preq_times.push(obs_time);
+                preq_log_liks.push(Vec::new());
+                preq_per_stream_samples.push(Vec::new());
+                preq_per_stream_log_liks.push(Vec::new());
+                preq_per_stream_held_out.push(Vec::new());
+                preq_dead.push(Vec::new());
+            }
+            continue;
+        }
 
         // gh#147 (M3.1). Deterministic compute-budget guard, PRE-window.
         // The per-window substep cost `n_particles · ceil((obs_time−t)/dt)`
@@ -942,6 +1097,23 @@ pub fn bootstrap_filter_recording_at<P: ProcessModel<State = ParticleState>>(
 
         // Reset weights
         for lw in &mut swarm.log_weights { *lw = 0.0; }
+
+        if capture_after == Some(obs_idx) {
+            if deaths.count() > 0 {
+                return Err(SimError::Validation(format!(
+                    "the swarm after stop {obs_idx} holds {} dead particles; a checkpoint holds \
+                     a live swarm", deaths.count())));
+            }
+            checkpoint = Some(SwarmCheckpoint {
+                t,
+                states: swarm.states.clone(),
+                streams: FilterStreams {
+                    process: rngs.clone(),
+                    resample: resample_rng.clone(),
+                    prequential: prequential_rngs.clone(),
+                },
+            });
+        }
     }
 
     let ancestry = if config.record_ancestry {
@@ -976,7 +1148,7 @@ pub fn bootstrap_filter_recording_at<P: ProcessModel<State = ParticleState>>(
         None
     };
 
-    Ok(PFilterResult {
+    Ok((PFilterResult {
         log_likelihood: total_loglik,
         predictions: if has_predictions { Some(predictions) } else { None },
         ess_trace,
@@ -987,7 +1159,52 @@ pub fn bootstrap_filter_recording_at<P: ProcessModel<State = ParticleState>>(
         prequential,
         stream_means: if config.record_stream_means { Some(stream_means) } else { None },
         collapse,
-    })
+    }, checkpoint))
+}
+
+/// The refusals of [`SwarmStart::At`]: a stop on the axis at the
+/// checkpoint's time, records only after it, and a swarm of the filter's
+/// size and shape. `sizes` is (stops, compartments, transitions, interval
+/// bins).
+fn check_checkpoint(
+    stop: usize,
+    c: &SwarmCheckpoint,
+    obs_model: &(dyn ObservationModel<ParticleState> + Sync),
+    config: &SMCConfig,
+    record_at: &PrequentialStops,
+    (n_obs, n_int, n_tr, n_acc): (usize, usize, usize, usize),
+) -> Result<(), SimError> {
+    let refuse = |why: String| Err(SimError::Validation(format!("a swarm started after stop {stop}: {why}")));
+    if stop >= n_obs {
+        return refuse(format!("the observation axis has {n_obs} stops"));
+    }
+    let at = obs_model.obs_time(stop);
+    if (at - c.t).abs() > crate::time::TIME_TIE_EPS {
+        return refuse(format!("the stop is at t = {at}, the checkpoint at t = {}", c.t));
+    }
+    if let Some(i) = (0..=stop).find(|&i| record_at.only.is_some() && record_at.keeps(i)) {
+        return refuse(format!("a prequential record was asked for at stop {i}, which it does not visit"));
+    }
+    if config.record_ancestry || config.record_predictions {
+        return refuse("ancestry and one-step predictions are recorded only from the start of the run".into());
+    }
+    let n = config.n_particles;
+    if c.states.len() != n || c.streams.process.len() != n
+        || (config.record_prequential && c.streams.prequential.len() != n)
+    {
+        return refuse(format!(
+            "the checkpoint holds {} particles and {} process and {} prequential streams; the \
+             filter runs {n} particles", c.states.len(), c.streams.process.len(), c.streams.prequential.len()));
+    }
+    if let Some(s) = c.states.iter().find(|s| s.counts.len() != n_int || s.flow_accumulators.len() != n_tr
+        || s.noise.len() != n_tr || s.acc.len() != n_acc)
+    {
+        return refuse(format!(
+            "a particle holds {} counts, {} flows and {} interval bins; the model has {n_int} \
+             compartments, {n_tr} transitions and {n_acc} interval bins",
+            s.counts.len(), s.flow_accumulators.len(), s.acc.len()));
+    }
+    Ok(())
 }
 
 /// Weighted mean and quantiles from log-weighted samples.

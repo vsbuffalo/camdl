@@ -2051,6 +2051,12 @@ impl MultiStreamObsModel {
         }
     }
 
+    /// Per interval slot, in `acc` order, whether [`Self::reset_due_acc`]
+    /// zeroes its bin at union index `union_idx`.
+    pub fn resets_at(&self, union_idx: usize) -> impl Iterator<Item = bool> + '_ {
+        self.interval_slots.iter().map(move |slot| slot.reset_at_union[union_idx])
+    }
+
     /// Real-valued sibling of [`reset_due_acc`] for the ODE path.
     pub fn reset_due_acc_real(&self, union_idx: usize, acc: &mut [f64]) {
         self.reset_due_acc_real_blocks(union_idx, acc, 1);
