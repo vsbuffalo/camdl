@@ -6414,9 +6414,9 @@ writes the predicted-vs-observed pair:
 
 ```
 $ camdl predict @posterior --n-draws 20
-predict: free_forward mode — subsampling 20 of 60 posterior draws (raise with --n-draws)
-predict: one_step mode — subsampling 20 of 60 posterior draws (raise with --n-draws)
-predict: mode=free_forward+one_step(20 draws) treatment=posterior, 1 scenario(s) [fitted], 1 stream(s), 60 draws from pgas method 'pgas'
+predict: free_forward — subsampling 20 of 60 posterior draws (raise with --n-draws)
+predict: one_step — subsampling 20 of 60 posterior draws (raise with --n-draws)
+predict: requests=free_forward+one_step(20 draws) treatment=posterior, 1 scenario(s) [fitted], 1 stream(s), 60 draws from pgas method 'pgas'
 wrote camdl-store/<build>/fit/sir-…/runs/pgas-…/seed_1-…/predict/all-…/predictive/weekly_cases.tsv
 wrote camdl-store/<build>/fit/sir-…/runs/pgas-…/seed_1-…/predict/all-…/predictive.json
 wrote camdl-store/<build>/fit/sir-…/runs/pgas-…/seed_1-…/predict/all-…/observed/weekly_cases.tsv

@@ -3852,7 +3852,7 @@ fn run_predict(
                         if unmatched > 0 {
                             ff_scored.notes.push(format!(
                                 "{unmatched} outcome row(s) of '{}' past the prediction's data are not scored in \
-                                 free_forward mode: the prediction emitted no row measuring their period",
+                                 the free-forward prediction: it emitted no row measuring their period",
                                 o.name
                             ));
                         }
@@ -3907,7 +3907,7 @@ fn run_predict(
             }
             if ff_n_draws < posterior.n_draws() {
                 out.say(format_args!(
-                    "predict: free_forward mode — subsampling {ff_n_draws} of {} \
+                    "predict: free_forward — subsampling {ff_n_draws} of {} \
                      posterior draws (raise with --n-draws)",
                     posterior.n_draws()
                 ));
@@ -4590,13 +4590,14 @@ fn run_predict(
             // declared with `--holdout-after`.
             "training_extent": source.training_extent(),
             // The conditioning rows of each section written, keyed by its
-            // `mode` value: the rows the latent state behind a band was
+            // `condition` value: the rows the latent state behind a band was
             // conditioned on.
             "conditioning_rows": conditioning_rows,
-            // `[data.holdout]` files are not read by the free-forward or the
-            // one-step mode: their rows are neither filtered through nor
-            // predicted as data rows, so a free-forward row in a period they
-            // cover is `future`. `holdout_after` and `[data.holdout]`
+            // A fit's `[data.holdout]` files are not read by the free-forward
+            // or the one-step prediction: their rows are neither filtered
+            // through nor predicted as data rows unless `--data-held-out`
+            // supplies them, so a free-forward row in a period they cover is
+            // `future`. `holdout_after` and `[data.holdout]`
             // describing one split therefore do not yet give one record
             // (gh#1309). `null` without `[data.holdout]`.
             "holdout_files": (!training_rows.holdout_sources.is_empty()).then(|| serde_json::json!({
@@ -4787,7 +4788,7 @@ fn run_predict(
     }
     let scenario_labels: Vec<&str> = scenario_refs.iter().map(|s| s.name()).collect();
     out.say(format_args!(
-        "predict: mode={} treatment={}, {} scenario(s) [{}], {} stream(s), \
+        "predict: requests={} treatment={}, {} scenario(s) [{}], {} stream(s), \
          {} draws from {} method '{}'",
         horizons.join("+"),
         treatment_kind.label(),
@@ -6038,7 +6039,7 @@ fn one_step_bands(
     let n_used = chosen.len();
     if n_used < total {
         out.say(format_args!(
-            "predict: one_step mode — subsampling {n_used} of {total} posterior \
+            "predict: one_step — subsampling {n_used} of {total} posterior \
              draws (raise with --n-draws)"
         ));
     }
@@ -6118,7 +6119,7 @@ fn one_step_bands(
     // report. Empty without `--by-chain`, and empty on an unkeyed cloud.
     let chain_ids: Vec<usize> = if by_chain { pool.bandable_chains() } else { Vec::new() };
     if by_chain && chain_ids.is_empty() {
-        out.say("predict: one_step mode — --by-chain wrote no per-chain rows: this \
+        out.say("predict: one_step — --by-chain wrote no per-chain rows: this \
              fit's draws.tsv carries no chain column, so no chain can be named.");
     }
     let n_pooled_by_chain: BTreeMap<usize, usize> = chain_ids
@@ -6343,7 +6344,7 @@ fn one_step_scored(
             });
         }
         if holes > 0 {
-            scored.notes.push(format!("{holes} row(s) of '{name}' hold no observed value (NA) and are not scored in one_step mode"));
+            scored.notes.push(format!("{holes} row(s) of '{name}' hold no observed value (NA) and are not scored by the one-step prediction"));
         }
         if fewer_rows > 0 {
             scored.notes.push(format!(

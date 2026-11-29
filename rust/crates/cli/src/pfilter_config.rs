@@ -204,8 +204,9 @@ pub(crate) fn resolve(
             out.fail(format!(
                 "error: --fit {}: the fit held rows out of training ({}), and a stored fit keeps no \
                  held-out values, so a filter run on it would score its training rows only. \
-                 `--fit <the fit config>` scores every row; held-out scoring of stored fits \
-                 arrives with the run store's scores (step 7).",
+                 `--fit <the fit config>` scores every row; `camdl predict` with \
+                 `--condition filter --data STREAM=FILE`, then `camdl score`, scores the held-out \
+                 rows one step ahead.",
                 fit.as_ref().map(|f| f.handle.as_str()).unwrap_or_default(),
                 rows.join(", ")
             ));

@@ -1004,7 +1004,7 @@ fn an_outcome_row_past_a_forecasts_horizon_is_named_as_not_scored() {
     let err = ok(&score_in(cwd.path(), &root, &["@fc", "--data", "daily_cases=through_26.tsv"]), "score");
     assert!(err.contains("score: 5 row(s) scored"), "{err}");
     assert!(
-        err.contains("score: 1 outcome row(s) of 'daily_cases' past the prediction's data are not scored in forecast mode"),
+        err.contains("score: 1 outcome row(s) of 'daily_cases' past the prediction's data are not scored in the forecast"),
         "{err}"
     );
 }

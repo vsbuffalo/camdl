@@ -1244,7 +1244,7 @@ fn pfilter_refuses_a_stored_fit_that_held_rows_out() {
     let refused = filter("@h");
     let err = String::from_utf8_lossy(&refused.stderr);
     assert!(!refused.status.success(), "a stored fit that held rows out is refused:\n{err}");
-    assert!(err.contains("keeps no held-out values") && err.contains("--fit <the fit config>") && err.contains("step 7"),
+    assert!(err.contains("keeps no held-out values") && err.contains("--fit <the fit config>") && err.contains("camdl score"),
         "{err}");
     ok(&filter("fit_h.toml"));
     ok(&filter("@whole"));

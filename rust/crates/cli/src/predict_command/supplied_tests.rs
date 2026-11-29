@@ -583,7 +583,7 @@ fn a_score_of_a_later_origin_forecast_evaluates_its_targets() {
     // Days 38 to 63 are past the reach; days 25 to 30, which the forecast
     // conditioned on, are not counted among the rows it does not score.
     assert!(
-        err.contains("score: 26 outcome row(s) of 'daily_cases' past the prediction's data are not scored in forecast mode"),
+        err.contains("score: 26 outcome row(s) of 'daily_cases' past the prediction's data are not scored in the forecast"),
         "{err}"
     );
     let found: Vec<PathBuf> = folders(&root)

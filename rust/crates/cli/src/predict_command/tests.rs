@@ -1280,7 +1280,7 @@ fn a_fixed_point_prediction_is_reused_on_repeat() {
     let err = String::from_utf8_lossy(&second.stderr);
     assert!(second.status.success(), "{err}");
     assert!(err.contains("reused the stored prediction"), "{err}");
-    assert!(!err.contains("predict: mode="), "nothing is computed on a repeat:\n{err}");
+    assert!(!err.contains("predict: requests="), "nothing is computed on a repeat:\n{err}");
     assert_eq!(predictions(&root), before, "no prediction is added or changed");
 }
 
@@ -1678,7 +1678,7 @@ fn force_computes_again_for_both_sources() {
         let forced = predict_in(cwd.path(), &root, &[line.as_slice(), &["--force"]].concat());
         let err = String::from_utf8_lossy(&forced.stderr);
         assert!(forced.status.success(), "{what}: {err}");
-        assert!(!err.contains("reused the stored prediction") && err.contains("predict: mode="), "{what}: computed again:\n{err}");
+        assert!(!err.contains("reused the stored prediction") && err.contains("predict: requests="), "{what}: computed again:\n{err}");
         let quarantined = files_under(&root.join(".quarantine"));
         assert!(quarantined.keys().any(|k| k.ends_with("predictive.json")), "{what}: the stored prediction is quarantined: {:?}", quarantined.keys());
         assert_eq!(predictions(&root).len(), 1, "{what}: one prediction stays stored");

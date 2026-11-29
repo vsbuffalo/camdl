@@ -190,9 +190,7 @@ pub(crate) fn refuse_unsupported(args: &crate::args::PredictArgs) -> Result<(), 
     // design values.
     if args.posterior.realised_design {
         return Err("--realised-design reads the design values of the fit's held-out rows, and a stored \
-                    fit holds only their dates: held-out values enter only a score, which the run store \
-                    computes as its own result (step 7 of the run-store proposal, scores). Supply the \
-                    design with --design SOURCE=FILE.".to_string());
+                    fit holds only their dates. Supply the design with --design SOURCE=FILE.".to_string());
     }
     let mut asked: Vec<&str> = Vec::new();
     if !args.flags.enable.is_empty() { asked.push("--enable"); }
@@ -468,8 +466,8 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
     }
     if job.binding.is_none() && held_out.values().any(|r| !r.is_empty()) {
         out.say("predict: a forecast from a stored fit computes no held-out score: the fit holds its \
-                 held-out rows' dates and not their values, which enter only a score (step 7 of the \
-                 run-store proposal)");
+                 held-out rows' dates and not their values. `camdl score` scores the forecast against \
+                 an outcome file.");
     }
     for s in &mut streams {
         s.truncate_rows(partition.rows(&s.name));
@@ -807,7 +805,7 @@ fn unmatched_outcomes(plan: &ForecastPlan, outcomes: &crate::fit::scoring::Outco
                 .count();
             (n > 0).then(|| format!(
                 "{n} outcome row(s) of '{stream}' past the prediction's data are not scored in \
-                 forecast mode: the forecast has no target measuring their period"))
+                 the forecast: it has no target measuring their period"))
         })
         .collect()
 }
