@@ -84,6 +84,21 @@ impl ObsStream {
         self.times = truncate_stream_times(&self.times, n);
     }
 
+    /// The stream with no value to assimilate in any row ending at or after
+    /// `from`: the same rows, so a filter over it stops where a filter over
+    /// the stream stops, and computes what that filter computes up to its
+    /// first stop at `from`, where it assimilates nothing.
+    pub(crate) fn withholding_from(&self, from: f64) -> ObsStream {
+        let mut s = self.clone();
+        for row in &mut s.rows {
+            if row.measures.end() >= from - crate::OBS_SNAP_EPS && matches!(row.cell, Some(sim::inference::ObsCell::Scalar(_))) {
+                row.cell = None;
+            }
+        }
+        (s.data, s.cells, s.aux) = observation_columns(&s.rows);
+        s
+    }
+
     /// Replace the stream's rows by `rows`, rows of the same stream read from
     /// the file at `path` under `opts`, setting every column from them as
     /// the loader sets them, so that all five stay parallel.

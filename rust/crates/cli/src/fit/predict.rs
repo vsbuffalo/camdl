@@ -6697,24 +6697,13 @@ fn one_step_predicted_from(
 }
 
 /// The observation model of `streams` with no value to assimilate in any row
-/// ending at or after `from`: the same rows, so the same stops, and a filter
-/// that computes what the filter of every value computes up to the first
-/// stop at `from`, where it assimilates nothing.
+/// ending at or after `from` ([`crate::fit::runner::ObsStream::withholding_from`]).
 fn withholding_from(
     streams: &[crate::fit::runner::ObsStream],
     from: f64,
     compiled: &std::sync::Arc<sim::CompiledModel>,
 ) -> Result<sim::inference::MultiStreamObsModel, String> {
-    let mut streams = streams.to_vec();
-    for s in &mut streams {
-        for row in &mut s.rows {
-            if row.measures.end() >= from - crate::OBS_SNAP_EPS && matches!(row.cell, Some(sim::inference::ObsCell::Scalar(_))) {
-                row.cell = None;
-            }
-        }
-        let (data, cells, aux) = crate::fit::runner::observation_columns(&s.rows);
-        (s.data, s.cells, s.aux) = (data, cells, aux);
-    }
+    let streams: Vec<crate::fit::runner::ObsStream> = streams.iter().map(|s| s.withholding_from(from)).collect();
     let specs = crate::fit::runner::stream_specs_from_obs_streams(&streams);
     let (bound, _report) = sim::inference::BoundObs::bind(compiled.model.simulation.t_start, specs)
         .map_err(|report| format!("observation data invalid:\n{}", report.render()))?;
