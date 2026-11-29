@@ -38,13 +38,13 @@ pub(crate) enum WeightsAt {
 
 impl WeightsAt {
     /// The weights of draws from a parameter source of kind `treatment` at an
-    /// origin where some conditioning row after the training rows holds a
-    /// value (`updated_after_training`) or none does.
-    pub(crate) fn of(treatment: TreatmentKind, updated_after_training: bool) -> Self {
-        match (treatment, updated_after_training) {
-            (TreatmentKind::Posterior, false) => WeightsAt::Equal,
-            (TreatmentKind::Posterior, true) => WeightsAt::Fixed,
-            (TreatmentKind::PlugIn, _) => WeightsAt::Point,
+    /// origin before which no conditioning row with a value after the
+    /// training rows was assimilated: a free-forward prediction's. Every
+    /// other origin's weights are [`crate::fit::draw_weights::DrawRatios`]'.
+    pub(crate) fn of(treatment: TreatmentKind) -> Self {
+        match treatment {
+            TreatmentKind::Posterior => WeightsAt::Equal,
+            TreatmentKind::PlugIn => WeightsAt::Point,
         }
     }
 
@@ -55,16 +55,6 @@ impl WeightsAt {
         match self {
             WeightsAt::Fixed => Some(crate::fit::draw_weights::PARAMETERS_NOT_UPDATED),
             WeightsAt::Equal | WeightsAt::Point | WeightsAt::Reweighted(_) => None,
-        }
-    }
-
-    /// The name a manifest gives these weights.
-    pub(crate) fn label(&self) -> &'static str {
-        match self {
-            WeightsAt::Equal => "equal",
-            WeightsAt::Fixed => "fixed",
-            WeightsAt::Point => "point",
-            WeightsAt::Reweighted(_) => "reweighted",
         }
     }
 
@@ -103,15 +93,6 @@ impl WeightsAt {
             WeightsAt::Equal | WeightsAt::Fixed | WeightsAt::Point => score::weighted::Weights::equal(n).map_err(bad),
         }
     }
-}
-
-/// What a manifest records of the draw weights of predictions some of which
-/// were made after conditioning rows with values after the training rows,
-/// with draw weights `weights`: the weights and the statement of what they
-/// mean. `None` when none of `weights` has a statement.
-pub(crate) fn weights_manifest<'a>(weights: impl IntoIterator<Item = &'a WeightsAt>) -> Option<serde_json::Value> {
-    let stated = weights.into_iter().find(|w| w.statement().is_some())?;
-    Some(serde_json::json!({ "weights": stated.label(), "statement": stated.statement() }))
 }
 
 /// What one prediction was made from.

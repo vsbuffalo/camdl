@@ -110,7 +110,8 @@ fn folder_of(out: &Output) -> PathBuf {
         if let Some(rest) = line.strip_prefix("predict: reused the stored prediction ") {
             return PathBuf::from(rest.trim());
         }
-        if let Some(p) = line.strip_prefix("wrote ").and_then(|p| p.strip_suffix("/predictive.json")) {
+        let wrote = line.strip_prefix("wrote ");
+        if let Some(p) = wrote.and_then(|p| p.strip_suffix("/predictive.json").or_else(|| p.strip_suffix("/forecast.json"))) {
             return PathBuf::from(p);
         }
     }
@@ -404,4 +405,98 @@ fn a_filter_lost_on_the_training_rows_fails_the_reweighted_prediction() {
     assert!(!out.status.success(), "{err}");
     assert!(err.contains("3 of 100 posterior draws gave a row zero likelihood") && err.contains("at the stop at t = 21"), "{err}");
     assert!(err.contains("The row is a training row"), "{err}");
+}
+
+/// A forecast from a later origin, day 63, is predicted at the draws'
+/// weights given the rows between the training extent and the origin. Each
+/// draw's log ratio is the one-step prediction's at that origin: the same
+/// filter, seed and particle count through day 63. The joint samples carry
+/// their draws' weights, which sum to one, and the forecast tables say
+/// whether the weights are reliable. At 50 particles the draws whose filters
+/// give week 9 zero likelihood have weight exactly zero, and their samples
+/// weigh nothing; the same forecast under `--parameter-update fixed` fails,
+/// and at 500 particles it keeps every draw at an equal weight and says the
+/// parameters were not updated.
+#[test]
+fn a_later_origin_forecast_is_reweighted_by_the_rows_before_its_origin() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = rw_workdir(&root);
+    let through = cases_with(cwd.path(), "through63.tsv", 0, 0, 63);
+    let forecast = |particles: &str, policy: &str| {
+        run(cwd.path(), &root, &[
+            "predict", "@rw", "--horizon", "14", "--origin", "63", "--data", &through, "--particles", particles,
+            "--parameter-update", policy,
+        ])
+    };
+    let read = |folder: &Path, file: &str| tsv_rows(&std::fs::read_to_string(folder.join(file)).unwrap());
+    let forecast_manifest = |folder: &Path| -> serde_json::Value {
+        serde_json::from_slice(&std::fs::read(folder.join("forecast.json")).unwrap()).unwrap()
+    };
+    for particles in ["500", "50"] {
+        let fc = folder_of(&forecast(particles, "reweight"));
+        let os = folder_of(&run(cwd.path(), &root, &[
+            "predict", "@rw", "--condition", "filter", "--data", "cases=cases.tsv", "--particles", particles,
+        ]));
+        let wf = weights(&fc);
+        let at63: BTreeMap<_, _> = weights(&os).into_iter().filter(|(k, _)| k.0 == "63").collect();
+        assert_eq!(wf, at63, "{particles} particles: the forecast's ratios and weights are the one-step prediction's at day 63");
+        let zero = wf.values().filter(|(lr, _)| lr == "-inf").count();
+        if particles == "50" {
+            assert!(zero > 5, "week 9 gives some draws zero likelihood: {zero} of 100");
+        }
+        // A sample has one row per target, each with the sample's weight.
+        let samples: BTreeMap<String, (String, String, String)> = read(&fc, "forecast-samples.tsv")
+            .into_iter()
+            .map(|r| (r["sample"].clone(), (r["chain"].clone(), r["draw"].clone(), r["weight"].clone())))
+            .collect();
+        let mut by_draw: BTreeMap<(String, String), f64> = BTreeMap::new();
+        for (chain, draw, w) in samples.into_values() {
+            *by_draw.entry((chain, draw)).or_default() += w.parse::<f64>().unwrap();
+        }
+        let total: f64 = by_draw.values().sum();
+        assert!((total - 1.0).abs() < 1e-9, "{particles}: the samples' weights sum to {total}");
+        for ((_, chain, draw), (lr, w)) in &wf {
+            let got = by_draw[&(chain.clone(), draw.clone())];
+            let want: f64 = w.parse().unwrap();
+            match lr.as_str() {
+                "-inf" => assert_eq!(got.to_bits(), 0.0_f64.to_bits(), "draw {chain}/{draw}"),
+                _ => assert!((got - want).abs() <= 1e-9 * want.max(1e-300), "draw {chain}/{draw}: {got} vs {want}"),
+            }
+        }
+        let reliable: Vec<String> = read(&fc, "forecast/cases.tsv").into_iter().map(|r| r["weights_reliable"].clone()).collect();
+        assert!(!reliable.is_empty() && reliable.iter().all(|c| c == "true" || c == "false"), "{reliable:?}");
+        let w = &forecast_manifest(&fc)["conditioning_rows"]["draw_weights"];
+        assert_eq!((&w["parameter_update"], &w["file"]), (&"reweight".into(), &"weights.tsv".into()), "{w:#}");
+        assert_eq!(w["origins"][0]["n_zero_ratio"].as_u64().unwrap() as usize, zero, "{w:#}");
+    }
+
+    // A score of the reweighted forecast computes it again, weights.tsv
+    // included, and carries the targets' weight reliability.
+    let labelled = run(cwd.path(), &root, &[
+        "predict", "@rw", "--horizon", "14", "--origin", "63", "--data", &through, "--particles", "500", "--label", "fr",
+    ]);
+    let fc = folder_of(&labelled);
+    ok(&run(cwd.path(), &root, &["score", "@fr", "--data", "cases=cases.tsv"]), "score");
+    let dir = std::fs::read_dir(fc.join("scores")).unwrap().flatten().next().unwrap().path();
+    let scored = tsv_rows(&std::fs::read_to_string(dir.join("scored_targets.tsv")).unwrap());
+    assert!(!scored.is_empty() && scored.iter().all(|r| r["weights_reliable"] == "true" || r["weights_reliable"] == "false"), "{scored:?}");
+
+    let out = forecast("50", "fixed");
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("the filter collapsed") && err.contains("t = 63"), "{err}");
+
+    // At 500 particles too a draw gives week 9 zero likelihood; from day 56
+    // none does, and the forecast under fixed is made.
+    let through56 = cases_with(cwd.path(), "through56.tsv", 0, 0, 56);
+    let fixed = folder_of(&run(cwd.path(), &root, &[
+        "predict", "@rw", "--horizon", "14", "--origin", "56", "--data", &through56, "--particles", "500",
+        "--parameter-update", "fixed",
+    ]));
+    assert!(!fixed.join("weights.tsv").exists());
+    let weights_of: Vec<String> = read(&fixed, "forecast-samples.tsv").into_iter().map(|r| r["weight"].clone()).collect();
+    assert!(weights_of.windows(2).all(|p| p[0] == p[1]), "equal weights under fixed");
+    assert!(read(&fixed, "forecast/cases.tsv").iter().all(|r| r["weights_reliable"].is_empty()));
+    let w = &forecast_manifest(&fixed)["conditioning_rows"]["draw_weights"];
+    assert_eq!(w["labels"][0], crate::fit::draw_weights::PARAMETERS_NOT_UPDATED, "{w:#}");
 }

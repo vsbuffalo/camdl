@@ -27,7 +27,7 @@ use crate::fit::forecast_plan::{DesignInput, ForecastPlan, HeldOut, PlanStream, 
 use crate::fit::observed_rows::{Measures, ObservedRow};
 use crate::fit::predict::PosteriorDraws;
 use crate::fit::training_partition::TrainingPartition;
-use crate::quantile::{band, fmt_time, fmt_value, Quantity, QUANTILE_LEVELS};
+use crate::quantile::{fmt_time, fmt_value, Quantity, QUANTILE_LEVELS};
 
 /// Joint samples written per posterior draw, evenly strided over its
 /// particles. Every particle is a draw from the same predictive (equal weights
@@ -54,7 +54,7 @@ impl DrawRef {
 }
 
 /// The `schema` tag of `forecast.json`.
-pub(crate) const FORECAST_SCHEMA: &str = "camdl.forecast/v10";
+pub(crate) const FORECAST_SCHEMA: &str = "camdl.forecast/v11";
 
 /// The file [`write_manifest`] writes in a forecast's directory.
 pub(crate) const FORECAST_MANIFEST: &str = "forecast.json";
@@ -523,7 +523,9 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
     // target may begin before the origin only where one of them ends.
     let boundaries = crate::fit::observation_boundaries::ObservationBoundaries::new(
         model.simulation.t_start, streams.iter().flat_map(|s| &s.rows));
-    let origin = job.origin.unwrap_or_else(|| partition.extent());
+    let plan_extent = partition.extent();
+    let policy = job.options.requests.parameter_update();
+    let origin = job.origin.unwrap_or(plan_extent);
     let plan = ForecastPlan::new(partition, conditioning, origin, &boundaries, reach, &plan_streams)
         .map_err(|e| e.to_string())?;
     let requested = |name: &str| match (selection.was_requested(name), design_files.contains_key(name)) {
@@ -662,6 +664,9 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
         // Arms are compared before the origin only when there are arms.
         trace_pre_origin: arms.len() > 1,
         binomial: job.binomial,
+        training_extent: plan_extent,
+        reweight: job.posterior.treatment() == crate::fit::predict::TreatmentKind::Posterior
+            && policy == crate::fit::prediction_request::ParameterUpdate::ImportanceReweight,
     };
     // Every arm runs the same draws with the same seeds; each repeats the
     // filtering of the training rows (filtering once and forking at the
@@ -683,17 +688,34 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
         forecasts.push(ArmForecast { label: arm.label, difference: arm.difference, fc });
     }
 
-    // The draws' weights at the origin: a posterior's are fixed when a row
-    // with a value after the training rows conditions the state, since no
-    // row updates the parameters.
-    let weights = crate::fit::predicted_from::WeightsAt::of(
-        job.posterior.treatment(), plan.conditioning().valued_after_training());
-    let mut written = write_tables(&forecasts, model, job.schema, &out_dir, &draw_refs)?;
+    // The draws' weights at the origin, from the fitted model's filters. Every
+    // arm shares its filters with the fitted model before the origin (D50),
+    // its zero likelihoods included, so every arm is predicted at them.
+    let (weights, weights_record) = origin_weights(&forecasts, &draw_refs, policy, job.posterior.treatment(), plan_extent)?;
+    let mut written = write_tables(&forecasts, model, job.schema, &out_dir, &draw_refs, &weights)?;
+    let weights_file = match weights_record.has_weights() {
+        true => {
+            let path = out_dir.join(crate::result_files::fit::WEIGHTS_STEM).with_extension("tsv");
+            std::fs::write(&path, weights_record.tsv()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+            written.push(path);
+            Some(format!("{}.tsv", crate::result_files::fit::WEIGHTS_STEM))
+        }
+        false => None,
+    };
     written.push(write_manifest(&forecasts, &job, ManifestInputs {
         record: &record, skipped: &skipped,
         draw_refs: &draw_refs, design_files: &design_digests, out_dir: &out_dir, address_key: &address_key,
-        options: &options, covariates: &covariates, weights: weights.clone(),
+        options: &options, covariates: &covariates,
+        draw_weights: weights_record.manifest(weights_file.as_deref()),
     })?);
+    if weights.reliable() == Some(false) {
+        out.say(format_args!(
+            "{} predict: the draws' weights at the forecast origin are unreliable (weights_reliable = false; \
+             the reasons are in forecast.json under conditioning_rows.draw_weights). The forecast is kept; \
+             --parameter-update fixed gives the forecast at equal weights to compare with.",
+            crate::out::paint::warning_tag()
+        ));
+    }
     let fc = &forecasts[0].fc;
     out.say(format_args!(
         "predict: forecast from t = {} ({}) to t = {}: {} \
@@ -710,13 +732,56 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
     }
     let scored = match job.binding {
         Some(b) => {
-            let mut scored = scored_targets(&forecasts, &held_out_values, model, weights);
+            let mut scored = scored_targets(&forecasts, &held_out_values, model, &weights)?;
             scored.notes.extend(unmatched_outcomes(&plan, b));
             scored
         }
         None => crate::fit::scoring::Scored::default(),
     };
     Ok(ForecastRun { out_dir, written, skipped, options, scored })
+}
+
+/// The draws' weights at a forecast's origin and the record a manifest keeps
+/// of them, from the fitted model's filters over the stops at or before the
+/// origin ([`crate::fit::draw_weights::DrawRatios`]): equal when no row with
+/// a value after the training extent `training_extent` was assimilated, a
+/// point for a fixed point, `Fixed` under `--parameter-update fixed`, and
+/// otherwise each draw weighted by the likelihood its filter gave those rows,
+/// Pareto-smoothed. Draw `d` is `draw_refs[d]`. Refused when every draw has
+/// weight zero, and as an internal error when an arm's filters disagree with
+/// the fitted model's on which draws gave a row zero likelihood.
+fn origin_weights(
+    arms: &[ArmForecast],
+    draw_refs: &[DrawRef],
+    policy: crate::fit::prediction_request::ParameterUpdate,
+    treatment: crate::fit::predict::TreatmentKind,
+    training_extent: f64,
+) -> Result<(crate::fit::predicted_from::WeightsAt, crate::fit::draw_weights::WeightsRecord), String> {
+    use crate::fit::draw_weights::{DrawFilter, DrawRatios, WeightsRecord};
+    let base = &arms[0].fc;
+    let zeros = |fc: &Forecast| fc.ratios.filters.iter().map(DrawFilter::zero_at).collect::<Vec<_>>();
+    if let Some(arm) = arms[1..].iter().find(|a| zeros(&a.fc) != zeros(base)) {
+        return Err(format!(
+            "internal error: the forecast arm {} gives different rows zero likelihood before the origin than the \
+             fitted model",
+            arm.label.describe()
+        ));
+    }
+    let chains: Vec<score::convergence::ChainIndex> =
+        draw_refs.iter().take(base.n_draws).map(|r| score::convergence::ChainIndex(r.key.map_or(0, |k| k.0))).collect();
+    let keys: Vec<(String, String)> = draw_refs
+        .iter()
+        .take(base.n_draws)
+        .map(|r| match r.key {
+            Some((c, d)) => (c.to_string(), d.to_string()),
+            None => (String::new(), r.cloud_row.to_string()),
+        })
+        .collect();
+    let r = &base.ratios;
+    let ratios = DrawRatios::new(policy, treatment, r.stops.clone(), training_extent, r.updates.clone(), r.filters.clone(), chains.clone())?;
+    let weights = ratios.weights_after(r.stops.len())?;
+    let record = WeightsRecord::of(policy, [(base.plan.origin(), &weights)], keys, &chains);
+    Ok((weights, record))
 }
 
 /// How the user asked for a stream explicitly. A stream asked for that
@@ -821,8 +886,8 @@ fn scored_targets(
     arms: &[ArmForecast],
     values: &HeldOutValues,
     model: &ir::Model,
-    weights: crate::fit::predicted_from::WeightsAt,
-) -> crate::fit::scoring::Scored {
+    weights: &crate::fit::predicted_from::WeightsAt,
+) -> Result<crate::fit::scoring::Scored, String> {
     use crate::fit::scoring::{CellKind, JointCell, JointKind, ScoredCell, Scored, TargetJoint};
     let mut scored = Scored::default();
     let fc0 = &arms[0].fc;
@@ -840,6 +905,9 @@ fn scored_targets(
         let fc = &arm.fc;
         let predicted_from = forecast_predicted_from(fc, weights.clone());
         let n = fc.n_draws * fc.n_particles;
+        // After the origin no particle dies: the driver refuses the forecast
+        // at any non-finite weight there.
+        let mixture = forecast_mixture(weights, fc)?;
         let joint = |ks: &[usize], start: f64, stop: f64, targets: TargetJoint| {
             let mut sum = vec![0.0_f64; n];
             for &k in ks {
@@ -856,9 +924,7 @@ fn scored_targets(
                 role: crate::fit::predict::RowRole::Future,
                 streams: ks.iter().map(|&k| fc.plan.targets()[k].stream.clone()).collect(),
                 log_liks: sum,
-                // After the origin no particle dies: the driver refuses the
-                // forecast at any non-finite weight there.
-                mixture: crate::fit::mixture::Mixture::complete(fc.n_draws, fc.n_particles),
+                mixture: mixture.clone(),
             }
         };
         let mut by_end: Vec<(f64, Vec<usize>)> = Vec::new();
@@ -878,7 +944,7 @@ fn scored_targets(
                 observed: y,
                 samples: fc.draws[k].clone(),
                 log_liks: ll.clone(),
-                mixture: crate::fit::mixture::Mixture::complete(fc.n_draws, fc.n_particles),
+                mixture: mixture.clone(),
             });
             match by_end.last_mut() {
                 Some((end, ks)) if (*end - t.measures.end()).abs() <= sim::time::TIME_TIE_EPS => ks.push(k),
@@ -896,7 +962,19 @@ fn scored_targets(
             scored.joints.push(joint(&all, fc.plan.origin(), *last, TargetJoint::Every));
         }
     }
-    scored
+    Ok(scored)
+}
+
+/// The predictive mixture of every target of `fc`: each draw at its weight in
+/// `weights`, every particle alive. A draw at weight zero, one whose filter
+/// gave a row after the training rows zero likelihood, is no part of it.
+fn forecast_mixture(
+    weights: &crate::fit::predicted_from::WeightsAt,
+    fc: &Forecast,
+) -> Result<crate::fit::mixture::Mixture, String> {
+    let alive = vec![false; fc.n_particles];
+    let masks: Vec<&[bool]> = vec![alive.as_slice(); fc.n_draws];
+    crate::fit::mixture::Mixture::new(&weights.sample_weights(fc.n_draws)?, &masks)
 }
 
 /// What every target of the forecast `fc` was predicted from: its origin,
@@ -992,6 +1070,7 @@ fn write_tables(
     schema: Option<&crate::run_meta::ObsSchema>,
     out_dir: &std::path::Path,
     draw_refs: &[DrawRef],
+    weights: &crate::fit::predicted_from::WeightsAt,
 ) -> Result<Vec<PathBuf>, String> {
     let sweep = sweep_names(arms);
     let fc0 = &arms[0].fc;
@@ -1011,14 +1090,16 @@ fn write_tables(
             .map(String::from));
         header.extend(QUANTILE_LEVELS.iter().map(|(_, l)| l.to_string()));
         header.push("n_samples".into());
+        header.push("weights_reliable".into());
         let mut tsv = header.join("\t") + "\n";
         for (arm, &k) in arms.iter().flat_map(|a| ks.iter().map(move |k| (a, k))) {
             let t = &targets[k];
             let stratum = stratum_of(leaf(model, &t.stream));
             let ys = &arm.fc.draws[k];
-            let qs = band(ys).map_err(|e| format!(
-                "forecast arm {}, '{}' ending at {}: {e}", arm.label.describe(), t.stream, t.measures.end()))?;
-            let mean = ys.iter().sum::<f64>() / ys.len() as f64;
+            let at = |e: String| format!("forecast arm {}, '{}' ending at {}: {e}", arm.label.describe(), t.stream, t.measures.end());
+            let sample = forecast_mixture(weights, &arm.fc).and_then(|m| m.sample(ys)).map_err(at)?;
+            let qs = sample.band().map_err(at)?;
+            let mean = sample.mean();
             let mut cells: Vec<String> = arm_cells(&arm.label, &sweep);
             cells.extend(dims.iter()
                 .map(|d| stratum.iter().find(|(dd, _)| dd == d).map(|(_, l)| l.clone()).unwrap_or_default()));
@@ -1031,6 +1112,7 @@ fn write_tables(
             cells.push(fmt_value(mean));
             cells.extend(qs.iter().map(|q| fmt_value(*q)));
             cells.push(ys.len().to_string());
+            cells.push(weights.reliable_cell().to_string());
             tsv += &(cells.join("\t") + "\n");
         }
         written.push(crate::fit::predict::write_tsv(out_dir, FORECAST_TABLES_DIR, source, &tsv)?);
@@ -1038,11 +1120,15 @@ fn write_tables(
 
     // Joint samples: per draw, `FORECAST_SAMPLES_PER_DRAW` particles evenly
     // strided; each sample's values across every target are one particle's.
-    // Sample `s` is the same draw and particle index in every arm.
+    // Sample `s` is the same draw and particle index in every arm. Each
+    // sample's `weight` is its draw's weight over the samples it gives, so an
+    // arm's samples are a weighted sample of the joint predictive whose
+    // weights sum to one; they are not resampled.
     let n = fc0.n_particles;
     let per = FORECAST_SAMPLES_PER_DRAW.min(n);
+    let draw_weights = weights.sample_weights(fc0.n_draws)?;
     let mut tsv = arm_header(&sweep).join("\t")
-        + "\tsample\tchain\tdraw\tcloud_row\tparticle\tstream\tt_start\tt_stop\tperiods_ahead\tquantity\tvalue\n";
+        + "\tsample\tchain\tdraw\tcloud_row\tparticle\tweight\tstream\tt_start\tt_stop\tperiods_ahead\tquantity\tvalue\n";
     for arm in arms {
         let lead = arm_cells(&arm.label, &sweep).join("\t");
         let mut sample = 0usize;
@@ -1051,10 +1137,12 @@ fn write_tables(
                 Some((c, i)) => (c.to_string(), i.to_string()),
                 None => (String::new(), String::new()),
             };
+            // Written in full, as `weights.tsv` writes a weight.
+            let weight = draw_weights.as_slice()[d] / per as f64;
             for j in 0..per {
                 let p = j * n / per;
                 for (k, t) in targets.iter().enumerate() {
-                    tsv += &format!("{lead}\t{sample}\t{chain}\t{draw}\t{}\t{p}\t{}\t{}\t{}\t{}\t{}\t{}\n",
+                    tsv += &format!("{lead}\t{sample}\t{chain}\t{draw}\t{}\t{p}\t{weight}\t{}\t{}\t{}\t{}\t{}\t{}\n",
                         r.cloud_row, t.stream, fmt_time(t.measures.start()), fmt_time(t.measures.end()),
                         t.periods_ahead, FORECAST_QUANTITY.as_str(), fmt_value(arm.fc.draws[k][d * n + p]));
                 }
@@ -1132,15 +1220,16 @@ struct ManifestInputs<'a> {
     options: &'a crate::fit::predict::PredictOptions,
     /// The statements of the table forcings read after the origin.
     covariates: &'a Covariates,
-    /// The draws' weights at the origin.
-    weights: crate::fit::predicted_from::WeightsAt,
+    /// The record of the draws' weights at the origin
+    /// ([`crate::fit::draw_weights::WeightsRecord::manifest`]).
+    draw_weights: serde_json::Value,
 }
 
 /// `forecast.json`: what the forecast predicted and what conditioned it.
 fn write_manifest(arms: &[ArmForecast], job: &ForecastJob, m: ManifestInputs) -> Result<PathBuf, String> {
     let ManifestInputs {
         record, skipped, draw_refs, design_files, out_dir, address_key, options,
-        covariates, weights,
+        covariates, draw_weights,
     } = m;
     let fc = &arms[0].fc;
     let point = |t: f64| serde_json::json!({
@@ -1281,12 +1370,9 @@ fn write_manifest(arms: &[ArmForecast], job: &ForecastJob, m: ManifestInputs) ->
     if let Some(block) = covariates.manifest(fc.plan.origin(), point) {
         doc["covariates"] = block;
     }
-    // What the draws' weights at the origin mean, when the state was
-    // conditioned on rows with values after the training rows; absent
-    // otherwise.
-    if let Some(block) = crate::fit::predicted_from::weights_manifest([&weights]) {
-        doc["conditioning_rows"]["draw_weights"] = block;
-    }
+    // The draws' weights at the origin: the policy, whether rows after the
+    // training rows updated them, and the reweighted origin's diagnostics.
+    doc["conditioning_rows"]["draw_weights"] = draw_weights;
     // D86: the same `chain_selection` block `predictive.json` carries, absent
     // when the full cloud was used.
     if let Some(info) = job.posterior.selection() {

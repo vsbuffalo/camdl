@@ -4236,7 +4236,7 @@ fn run_predict(
                     // Every free-forward row, past the data included, is
                     // predicted from the start of the run with no row
                     // assimilated.
-                    let ff_from = PredictedFrom::unconditioned(model.simulation.t_start, WeightsAt::of(treatment_kind, false));
+                    let ff_from = PredictedFrom::unconditioned(model.simulation.t_start, WeightsAt::of(treatment_kind));
                     ff_cells.push(FreeForwardCell {
                         sweep: sweep_pt.clone(),
                         scenario: scenario_name.clone(),

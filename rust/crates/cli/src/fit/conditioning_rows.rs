@@ -492,12 +492,6 @@ impl ConditioningRows {
         self.streams.get(stream).map_or(&[], |p| &p.rows[p.training..])
     }
 
-    /// Whether some stream's conditioning rows after its training rows hold
-    /// a value: a row whose value is `NA` assimilates nothing.
-    pub(crate) fn valued_after_training(&self) -> bool {
-        self.streams.values().any(|p| p.rows[p.training..].iter().any(|r| matches!(r.cell, Some(ObsCell::Scalar(_)))))
-    }
-
     /// Each stream's conditioning rows as a row count and row digest, sorted
     /// by stream name.
     pub(crate) fn prefixes(&self) -> Result<Vec<RowPrefix>, String> {

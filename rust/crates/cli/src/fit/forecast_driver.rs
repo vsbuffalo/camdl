@@ -111,6 +111,8 @@ pub(crate) struct Forecast {
     /// the expected observations (they come from the same ancestry record).
     #[cfg_attr(not(test), allow(dead_code))] // read by the scenario-arm test
     pub origin_states: Option<Vec<(Vec<Vec<f64>>, Vec<f64>)>>,
+    /// What the draws' weights at the origin are computed from.
+    pub ratios: OriginRatios,
 }
 
 /// A draw's filter at its last assimilation, the last stop at or before the
@@ -217,6 +219,30 @@ pub(crate) struct DriverConfig {
     /// fit's method ran, so a forecast continues the process the fit
     /// filtered with the same draws.
     pub binomial: sim::rng::BinomialAlgorithm,
+    /// The training extent T, the latest end among every stream's training
+    /// rows: the stops after it, through the origin, are those whose
+    /// likelihood increments weight the draws ([`OriginRatios`]).
+    pub training_extent: f64,
+    /// Whether the draws are reweighted by the rows after T
+    /// (`--parameter-update reweight` on a posterior). A draw whose filter
+    /// gives such a row zero likelihood then has weight zero, and its targets
+    /// are read from a filter over its rows with every value from that row on
+    /// withheld; otherwise the zero fails the forecast, as one on a training
+    /// row always does.
+    pub reweight: bool,
+}
+
+/// What the draws' weights at a forecast's origin are computed from: the
+/// stops at or before the origin, whether each assimilates a row with a value
+/// after the training extent, and each draw's filter over them.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) struct OriginRatios {
+    pub stops: Vec<f64>,
+    pub updates: Vec<bool>,
+    /// Per draw, in the order of the parameter sets: its log-likelihood
+    /// increment at each of `stops`, and the first of them at which it gave a
+    /// row after the training extent zero likelihood.
+    pub filters: Vec<crate::fit::draw_weights::DrawFilter>,
 }
 
 /// The seed of draw `d`, for every filter `camdl predict` runs per posterior
@@ -436,19 +462,83 @@ pub(crate) fn fixed_origin_forecast(
     let mut last_assimilation: Vec<Option<LastAssimilation>> = Vec::with_capacity(param_sets.len());
     let mut origin_states: Option<Vec<(Vec<Vec<f64>>, Vec<f64>)>> =
         config.record_expected.then(|| Vec::with_capacity(param_sets.len()));
+    // The stops at or before the origin are a prefix of the axis; a stop
+    // there updates the weights when it assimilates a row ending after T.
+    let after_training = |i: usize| union_times[i] > config.training_extent + TIME_TIE_EPS;
+    let n_before = before_origin.len();
+    let updates: Vec<bool> = (0..n_before).map(|i| after_training(i) && obs_model.assimilates_at(i)).collect();
+    // The observation model with every value from `from` on withheld: a
+    // filter over it computes what the filter over `obs_model` computes up
+    // to its first stop at `from`, where it assimilates nothing.
+    let withholding_from = |from: f64| -> Result<MultiStreamObsModel, ForecastFailure> {
+        let streams: Vec<ObsStream> = training.iter().map(|s| s.withholding_from(from)).collect();
+        let (bound, _report) = BoundObs::bind(t_start, specs_with_targets(&plan, &streams, held_out)?)
+            .map_err(|r| setup(format!("the training rows and targets do not bind:\n{}", r.render())))?;
+        MultiStreamObsModel::new(bound, compiled.clone())
+            .map_err(|e| setup(format!("observation model construction failed: {e:?}")))
+    };
+    let mut filters: Vec<crate::fit::draw_weights::DrawFilter> = Vec::with_capacity(param_sets.len());
     for (d, params) in param_sets.iter().enumerate() {
         let fail = |time: Option<f64>, cause: String| ForecastFailure { draw: Some(d), time, cause };
-        let result = bootstrap_filter_recording_at(&process, &obs_model, params, &smc, draw_seed(config.base_seed, d), &record_at)
-            .map_err(|e| {
-                let time = match &e {
-                    sim::SimError::PFDegenerate { obs_window, .. } => union_times.get(*obs_window).copied(),
-                    _ => None,
-                };
-                fail(time, format!("the particle filter stopped: {e}"))
-            })?;
-        if let Some(c) = &result.collapse {
-            return Err(fail(union_times.get(c.obs_index).copied(), format!("the filter collapsed: {c}")));
+        let stopped = |e: sim::SimError| {
+            let time = match &e {
+                sim::SimError::PFDegenerate { obs_window, .. } => union_times.get(*obs_window).copied(),
+                _ => None,
+            };
+            fail(time, format!("the particle filter stopped: {e}"))
+        };
+        let run = |model: &MultiStreamObsModel| {
+            bootstrap_filter_recording_at(&process, model, params, &smc, draw_seed(config.base_seed, d), &record_at)
+        };
+        // A zero likelihood at stop `c`: the draw's weight is zero from it on
+        // when the draws are reweighted and `c` lies after T; otherwise the
+        // forecast fails.
+        let zero_after_training = |c: usize| config.reweight && after_training(c);
+        let (first, zero_at) = match run(&obs_model) {
+            Ok(r) => match r.collapse.as_ref() {
+                None => (r, None),
+                Some(c) if zero_after_training(c.obs_index) => {
+                    let at = c.obs_index;
+                    (r, Some(at))
+                }
+                Some(c) => return Err(fail(union_times.get(c.obs_index).copied(), format!("the filter collapsed: {c}"))),
+            },
+            // After a zero likelihood the degeneracy check often stops the
+            // filter a few stops later with no record. The same draw at the
+            // same seed with every value from the stop it stopped at withheld
+            // computes the same up to that stop, and records the zero.
+            Err(e @ sim::SimError::PFDegenerate { obs_window: b, .. }) if config.reweight => {
+                let again = union_times.get(b).map(|&t| withholding_from(t)).transpose()?.map(|m| run(&m));
+                match again {
+                    Some(Ok(r)) => match r.collapse.as_ref().map(|c| c.obs_index) {
+                        Some(c) if c < b && zero_after_training(c) => (r, Some(c)),
+                        _ => return Err(stopped(e)),
+                    },
+                    _ => return Err(stopped(e)),
+                }
+            }
+            Err(e) => return Err(stopped(e)),
+        };
+        if zero_at.is_some_and(|c| c >= n_before) {
+            return Err(fail(None, "internal error: a zero likelihood after the forecast origin".into()));
         }
+        filters.push(crate::fit::draw_weights::DrawFilter::new(first.ll_increments[..n_before].to_vec(), zero_at));
+        // A draw at weight zero contributes no sample to any target; its
+        // targets are read from its filter with nothing assimilated from the
+        // zero on, whose samples are those of states the rows before it
+        // admit.
+        let result = match zero_at {
+            None => first,
+            Some(c) => {
+                let r = run(&withholding_from(union_times[c])?).map_err(stopped)?;
+                if let Some(c) = &r.collapse {
+                    return Err(fail(union_times.get(c.obs_index).copied(), format!(
+                        "internal error: the filter with every value from its zero likelihood on withheld \
+                         collapsed: {c}")));
+                }
+                r
+            }
+        };
         let preq = result.prequential
             .ok_or_else(|| fail(None, "internal error: no prequential record".into()))?;
         // After the origin every cell is a row with no value the filter
@@ -517,6 +607,7 @@ pub(crate) fn fixed_origin_forecast(
         plan, state, n_draws: param_sets.len(), n_particles: n, binomial: config.binomial, draws,
         held_out_log_liks, not_scored: held_out.not_scored.clone(), expected, pre_origin,
         last_assimilation, origin_states,
+        ratios: OriginRatios { stops: union_times[..n_before].to_vec(), updates, filters },
     })
 }
 

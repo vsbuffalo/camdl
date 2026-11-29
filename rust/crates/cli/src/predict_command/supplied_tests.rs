@@ -488,7 +488,12 @@ fn a_forecast_from_a_later_origin_conditions_on_the_rows_through_it_and_reads_no
     assert_eq!(manifest["conditioning_rows"]["through"]["t"], 30.0, "{manifest:#}");
     let daily = manifest["conditioning_rows"]["streams"].as_array().unwrap().iter().find(|s| s["stream"] == "daily_cases").unwrap();
     assert_eq!(daily["rows"], 30, "days 1 to 30");
-    assert_eq!(manifest["conditioning_rows"]["draw_weights"]["weights"], "fixed", "{manifest:#}");
+    // Days 25 to 30 lie after the training rows: under the default policy
+    // they weight the draws at the origin.
+    let w = &manifest["conditioning_rows"]["draw_weights"];
+    assert_eq!((&w["parameter_update"], &w["updated_after_training"], &w["file"]), (&"reweight".into(), &true.into(), &"weights.tsv".into()), "{w:#}");
+    assert_eq!(w["origins"].as_array().unwrap().iter().map(|o| o["origin"].clone()).collect::<Vec<_>>(), [serde_json::json!(30.0)], "{w:#}");
+    assert!(files.contains_key("weights.tsv"));
     let table = tsv_rows(std::str::from_utf8(&files["forecast/daily_cases.tsv"]).unwrap());
     let ends: Vec<&str> = table.iter().map(|r| r["t_stop"].as_str()).collect();
     assert_eq!(ends, ["31", "32", "33", "34", "35", "36", "37"]);
@@ -519,7 +524,7 @@ fn a_forecast_from_a_later_origin_conditions_on_the_rows_through_it_and_reads_no
 
 /// `--origin` at the end of the training rows, day 24, is the forecast from
 /// the end of the training rows, with the same run id as the forecast asked
-/// for without it, and says nothing of the draw weights.
+/// for without it, and its draws keep equal weights.
 #[test]
 fn an_origin_at_the_training_end_is_the_forecast_from_it() {
     let fresh = tempfile::tempdir().unwrap();
@@ -530,7 +535,9 @@ fn an_origin_at_the_training_end_is_the_forecast_from_it() {
     let (given, _) = predicted(cwd.path(), &root, &later(&["--origin", "24", "--data", "daily_cases=daily_cases.tsv"]), &[]);
     assert_eq!((at_end.as_str(), given.as_str()), (plain.as_str(), plain.as_str()));
     let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(folder.join("forecast.json")).unwrap()).unwrap();
-    assert_eq!(manifest["conditioning_rows"]["draw_weights"], serde_json::Value::Null, "{manifest:#}");
+    let w = &manifest["conditioning_rows"]["draw_weights"];
+    assert_eq!((&w["updated_after_training"], &w["origins"], &w["file"]), (&false.into(), &serde_json::json!([]), &serde_json::Value::Null), "{w:#}");
+    assert!(!folder.join("weights.tsv").exists());
 }
 
 /// Each refusal of `--origin` reaches the user with its message: without

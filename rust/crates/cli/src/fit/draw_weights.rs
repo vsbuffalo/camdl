@@ -391,8 +391,8 @@ mod tests {
             let point = ratios(policy, PlugIn, AFTER, 20, &[]).unwrap().per_stop().unwrap();
             assert!(point.iter().all(|w| *w == WeightsAt::Point), "{policy:?}: {point:?}");
         }
-        assert_eq!(WeightsAt::of(Posterior, false), WeightsAt::Equal);
-        assert_eq!(WeightsAt::of(PlugIn, false), WeightsAt::Point);
+        assert_eq!(WeightsAt::of(Posterior), WeightsAt::Equal);
+        assert_eq!(WeightsAt::of(PlugIn), WeightsAt::Point);
     }
 
     /// Rows after the training rows that are all `NA` assimilate nothing: no

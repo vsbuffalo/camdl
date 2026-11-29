@@ -378,7 +378,7 @@ impl ResultFile for PredictionFile {
             (PredictionFile::Table { .. }, Some(PredictionPart::Quantities)) => "One quantity's bands, per time.",
             (PredictionFile::Table { .. }, Some(PredictionPart::Observed)) => "One stream's observed values: `time`, a column per dimension of the stream, and `value`.",
             (PredictionFile::Table { .. }, _) => "One stream's predictive or forecast bands, per time, mode and quantity.",
-            (PredictionFile::ForecastSamples, _) => "One row per forecast sample: its draw, particle, stream, time and value.",
+            (PredictionFile::ForecastSamples, _) => "One row per forecast sample and target: its draw, particle, weight, stream, time and value; the weights of an arm's samples sum to one.",
             (PredictionFile::ForecastContrasts, _) => "Each forecast contrast's samples.",
             (PredictionFile::TargetRows { .. }, _) => "One stream's target rows, without their values: `position`, `label`, `measures`, `start`, `end`, and an `aux.<name>` column per design column.",
             (PredictionFile::Weights { .. }, _) => "One row per origin whose draws are reweighted and per draw: `origin`, `chain`, `draw`, `log_ratio` and the Pareto-smoothed `weight`.",

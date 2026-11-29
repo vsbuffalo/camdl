@@ -189,7 +189,7 @@ impl Setup {
         let params = vec![self.params(); n_draws];
         fixed_origin_forecast(plan.clone(), &self.streams, &HeldOutValues::none(&plan), compiled, &params, DriverConfig {
             n_particles, dt: 1.0, base_seed: seed, record_expected: true, trace_pre_origin: true,
-            binomial: sim::rng::BinomialAlgorithm::Btpe,
+            binomial: sim::rng::BinomialAlgorithm::Btpe, training_extent: f64::INFINITY, reweight: false,
         })
     }
 }
@@ -621,7 +621,7 @@ fn a_forecast_handed_fewer_streams_than_the_fit_bound_is_refused() {
     let err = fixed_origin_forecast(plan.clone(), &daily, &HeldOutValues::none(&plan), s.extended(&plan),
         &[s.params()], DriverConfig {
             n_particles: 50, dt: 1.0, base_seed: 1, record_expected: false, trace_pre_origin: false,
-            binomial: sim::rng::BinomialAlgorithm::Btpe,
+            binomial: sim::rng::BinomialAlgorithm::Btpe, training_extent: f64::INFINITY, reweight: false,
         }).unwrap_err();
     assert_eq!(err.draw, None, "{err}");
     assert!(err.cause.contains("internal error") && err.cause.contains("'weekly_cases'"), "{err}");
@@ -641,7 +641,7 @@ fn the_forecast_draws_with_the_sampler_it_is_given() {
         let plan = s.plan(7.0, &["weekly_cases"]);
         let compiled = s.extended(&plan);
         fixed_origin_forecast(plan.clone(), &s.streams, &HeldOutValues::none(&plan), compiled, &[s.params(), s.params()], DriverConfig {
-            n_particles: 100, dt: 1.0, base_seed: 3, record_expected: false, trace_pre_origin: false, binomial,
+            n_particles: 100, dt: 1.0, base_seed: 3, record_expected: false, trace_pre_origin: false, binomial, training_extent: f64::INFINITY, reweight: false,
         }).unwrap()
     };
     let (btpe, btrs, btrs_again) = (run(Btpe), run(Btrs), run(Btrs));
@@ -720,7 +720,7 @@ fn a_single_arm_forecast_is_the_same_under_the_narrowed_stop_list() {
     let run = |trace_pre_origin| {
         fixed_origin_forecast(plan.clone(), &s.streams, &HeldOutValues::none(&plan), s.extended(&plan), &vec![s.params(); 3], DriverConfig {
             n_particles: 200, dt: 1.0, base_seed: 7, record_expected: true, trace_pre_origin,
-            binomial: sim::rng::BinomialAlgorithm::Btpe,
+            binomial: sim::rng::BinomialAlgorithm::Btpe, training_extent: f64::INFINITY, reweight: false,
         }).unwrap()
     };
     let (narrow, every) = (run(false), run(true));
@@ -785,7 +785,7 @@ impl Setup {
         fixed_origin_forecast(plan.clone(), &self.streams, values, self.extended(plan), &vec![self.params(); 3],
             DriverConfig {
                 n_particles: 200, dt: 1.0, base_seed: seed, record_expected: true, trace_pre_origin: true,
-                binomial: sim::rng::BinomialAlgorithm::Btpe,
+                binomial: sim::rng::BinomialAlgorithm::Btpe, training_extent: f64::INFINITY, reweight: false,
             }).unwrap()
     }
 }
