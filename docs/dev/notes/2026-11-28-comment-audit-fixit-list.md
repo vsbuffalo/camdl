@@ -13,6 +13,219 @@ builds), **message** (user-facing text that is wrong or carries an issue
 number), **unused** (a field or item nothing reads), **mismatch** (comment, code
 and specification disagree and the comment was left alone).
 
+## Second pass: the compiler, the run store, scheduling, the IR and the tests
+
+The second pass covered `ocaml/lib/compiler`, `ocaml/lib/ir`,
+`rust/crates/ir/src`, the run store, the scheduling and time files and the
+integration tests. Its findings are grouped below by the three categories the
+proposals keep apart. Each carries how it was established: **reproduced** (a
+model or command was run and the output is in the issue), **read** (the code was
+read and no run was made) or **suspected** (a reading the reader was not sure
+of). Entries with an issue number are tracked there; the others are not filed.
+
+### Category 1: a correctness defect that exists today
+
+Reproduced, and filed:
+
+- **gh#1391.** A `quantities` or reactive-intervention declaration indexed by
+  `p` whose body sums over `p` again compiles, and every cell is the global sum.
+  The same shadowing elsewhere is refused with E283.
+- **gh#1392.** A `nan` cell in a table read from a file compiles to 0; an `inf`
+  cell crashes the compiler.
+- **gh#1395.** Two `set`s on one compartment in one event are accepted. Each
+  becomes a change relative to the same starting value and the changes add: from
+  `I = 10`, the body `I = 50  I = 70` leaves `I = 110`.
+- **gh#1393.** `date_range(..., every = 1.5 'days)` compiles to a 2-day step.
+- **gh#1387.** A lineage parent written `I^1` or `-(-I)` gets weight 0. With one
+  parent, `lineage realize` then refuses; with two, attribution would go wholly
+  to the plainly written one (that case was not run).
+- **gh#1396.** On the fixed-step ODE integrator a NaN derivative in an explicit
+  equation sets the compartment to 0 and the run completes. Run on the gh#1382
+  fix branch, which changes neither division nor `ode.rs`.
+- **gh#1388.** Appending a comment line to a forcing's data file changes the
+  model part of a stored result's key and its run id; the trajectory is
+  byte-identical. Decided: the path and byte hash leave the store digest.
+- **gh#1394.** Two refusals of well-defined models: a `where` guard compared
+  against a constant `let` (E284), and a date plus an exact day offset written
+  as a ratio of calendar durations (E321).
+
+Read, not run:
+
+124. **`StatefulRng::poisson` with a NaN rate draws from Poisson(1e15).**
+     `sim/src/rng.rs`: `lambda <= 0.0` is false for NaN and `NaN.min(1e15)` is
+     `1e15`. Whether a NaN rate reaches the call from a real model is not
+     established. Fix: refuse a non-finite rate.
+125. **`--verbosity` does not override `RUST_LOG`.** `cli/src/main.rs` passes
+     the flag to `default_filter_or`, which applies only when `RUST_LOG` is
+     unset. The help text says the flag wins.
+126. **A live process can be judged dead and its claim on a run cleared.**
+     `store/src/owner.rs`: a process that cannot read its own start time records
+     the current time, and `local_liveness` returns `Dead` whenever the reader
+     obtains a different start time. Fix: record an unknown start as unknown.
+127. **`--disable <event>` drops an event.** `cli/src/util.rs`
+     (`apply_scenario_filter`), pinned by `intervention_event_defaults.rs`. The
+     language specification §13.5 and the `InterventionKind::Event` doc say
+     nothing disables an event. One of the two is wrong.
+128. **Neither validator refuses an empty side of a `FlowRatio`,** though the
+     `FlowRatio` doc says both do; only the compiler's E351 does
+     (`ir/src/validate.rs`, `ocaml/lib/ir/validate.ml`).
+129. **The Rust validator does not flag `projected` outside a likelihood.**
+     `check_expr` emits nothing and `allow_projected` has no effect; the misuse
+     surfaces at evaluation.
+130. **A null `t_end` reads as NaN whether or not its anchor is present**
+     (`ocaml/lib/ir/serde.ml`), so the reader can build a NaN horizon with no
+     anchor.
+131. **ODE-path effect errors report `t = 0`.** `effects.rs`
+     `action_changes_f64` has no time parameter; its caller has one.
+132. **Every E223 for a bad `date()` literal has no source location**
+     (`expander.ml`, five sites).
+133. **`write_depfile` can rename a truncated file into place.** `compiler.ml`:
+     `close_out_noerr` swallows a flush error before the rename.
+134. **`inspect`'s summary omits instant and duration parameters** from its
+     per-kind counts (`kind_order` lacks them).
+
+Suspected:
+
+135. `check_obs_times_on_snapshot_grid` (`caltime_load.rs`) rounds `t / dt` from
+     0, not from `t_start`, so a run starting off the `dt` grid is checked
+     against a grid the integrator does not use.
+136. `collect_param_refs` (`expander.ml`) ignores indexed parameters, so the
+     prior-cycle check E236 may miss a cycle through `mu[a]`.
+137. `expand_scenarios`' substitution does not recurse into conditionals,
+     indexing or sums.
+138. `trigger_windows` (`time_census.ml`) does not descend into conditionals or
+     function arguments, so a nested `sum_observed(window = …)` is missed by the
+     census and its coverage test.
+139. `PopSum ["I"; "I"]` gets lineage weight 1 where autodiff counts each
+     repeat; whether such a sum can reach a lineage rate is not known.
+140. `scale_table_values` returns early at scale 1, so a symbolic table
+     annotated with the model's own time unit skips the check that gives E217
+     for any other unit.
+
+### Category 2: a weakness that permits a future defect
+
+Fallbacks the alpha policy forbids (all read):
+
+141. The OCaml IR reader substitutes a default for a malformed member: a
+     non-object gradient map reads as empty, `time_unit` defaults to `"days"`, a
+     non-list `constants`, `bindings`, `scenarios`, `quantities` or `contrasts`
+     reads as `[]`, a missing anchor `offset` as 0 (`ocaml/lib/ir/serde.ml`).
+142. Rust: `Model::time_unit` has `#[serde(default)]`, and `presets` defaults to
+     none when its key is missing.
+143. `params_resolver.rs` `legacy_constant_entries` accepts a parameter file
+     from before IR 0.41 that names a constant; a test pins it.
+144. `store/src/record.rs` accepts a record marked failed with no failure field.
+145. The `FileInputs` derive never emits `deny_unknown_fields`, though
+     `inputs.rs` says an unknown key is a parse error. No production struct uses
+     the derive yet.
+
+One fact held in several places:
+
+146. Seven evaluators each hold a copy of the expression operators (gh#1372).
+     After the gh#1382 fix, three propagate NaN through `min`, `max`,
+     comparisons, conditions and table indices; the evaluators for prior
+     arguments, quantities, contrasts and the bind-time binomial trial count do
+     not (gh#1389).
+147. `lineage.ml` decides which constructs are linear in a parent in two
+     functions that disagree (the cause of gh#1387). Binding-cycle detection
+     exists in three places. `ocaml/lib/ir/validate.ml` and
+     `rust/crates/ir/src/validate.rs` are hand-kept copies with no test that
+     they agree.
+148. `ObsAnchor` spells its names in three places (`serde` attributes, `as_str`,
+     `from_str`); the test compares two of them.
+149. `envelope_from_str` repeats the version check of
+     `IrEnvelope::into_model_checked`. `effect_plan.rs` `build_grid` repeats
+     `grid_key` without its cap. Row-major offset arithmetic has three copies in
+     the expander.
+
+Invariants held by a comment or a debug assertion:
+
+150. `Schedule::new` and `with_obs` require sorted times and check with
+     `debug_assert!`; PGAS calls `new` directly.
+151. `EffectPlan.steps` is empty under `Exact` by convention only.
+     `Schedule::next_stop` ignores the step policy.
+152. Exceptions from validation, dimension checking, lints or autodiff are not
+     guarded by `capture_e001`, so the compiler's "no function raises on a bad
+     model" is unverified.
+153. `camdlc` and `inspect` decide whether diagnostics were printed by matching
+     the error string.
+154. Wildcard arms: `Store::locate` reports a new `State` as running;
+     `Coords::of`; `expr_refs_name`; the expression helpers of `time_census.ml`.
+155. `expr_hash` in `inspect.ml` gives `ConstRef` and `ForcingBasis` the same
+     tag.
+
+States the types allow and the program never builds:
+
+156. IR fields that never vary: `is_lineage_event`, `output_config.trajectory`
+     and `observations`, `version`, `rng_seed`; options never `None`
+     (`param_kind`, `model_structure`); strings standing for enumerations
+     (`origin_kind`, `interpolated.method_`, `table.cell_kind`,
+     `hpool_over = ""`); `ObsReducer::Mean` and `Max`, which no model can write;
+     the unary operators `Exp` … `Tanh` in the syntax tree.
+157. `NoValue::Undefined` reuses the runtime's `CollapseKind`, including
+     `NonFiniteRate`, which the structural evaluator cannot raise. Two fixes
+     that each compiled alone did not compile together for this reason.
+158. `print_dry_run` takes 19 positional arguments, several of one type.
+
+### Category 3: tests that cannot fail or assert less than they claim
+
+All read. None is a defect today; each is a place where a regression would pass.
+
+159. **Tests that never call camdl.** Four IF2 cooling tests
+     (`sim/tests/if2.rs`) check a formula written in the test, and it is the
+     exponent-2 schedule gh#363 found wrong. `scenario_application.rs` tests a
+     copy of the scenario logic that differs from `apply_scenario_filter`. Five
+     `pgas_resume.rs` tests exercise the standard library. `binary_guard.rs`
+     tests a copy of the guard. Two `multi_stream_obs.rs` tests assert an
+     identity they construct.
+160. **Assertions on the wrong path.** `scenario_over_estimate.rs` and
+     `generated_draws_varying_only_gh949.rs` assert that `results/` does not
+     exist while the store is `camdl-store`, so "a refused run writes nothing"
+     is untested there. `simulate_identity_parity.rs` checks stderr for text
+     that exists nowhere.
+161. **Catch-alls that accept any failure.** Three compiler tests
+     (`test_trig_pi_reserved`, `test_trig_cos_rejects_dimensional_arg`,
+     `test_l401_no_fire_on_unit_conversion`); `pgas_gate_obs_unsupported.rs`;
+     `rk45_robustness.rs`; the gate baselines that `continue` on an error.
+162. **Tautologies.** `quantities_surface.rs:280` compares a value with itself;
+     `zero_is_universal_additive_identity` checks integer addition;
+     `csmc_as_acceptance.rs` asserts a difference against its own definition;
+     `polio_afp_es_multicadence.rs:140`.
+163. **Tests that pass without running.** About 35 command-line test files
+     return early when the compiler binary is missing;
+     `golden_no_false_positives` skips on a missing golden;
+     `lineage_oracle_tier5.rs` returns on a placeholder fixture; two gradient
+     tests return when the golden lacks `rate_grad`.
+164. **Names and bodies that disagree.** Tests named for E281 assert E283 and
+     tests named for W104 check W105; two `cas_integration.rs` tests assert the
+     opposite of their names; `test_gh492_…` has no self-referencing `let`.
+165. **Tolerances.** `statistical_distribution.rs` uses ±5 against a standard
+     error of about 0.34 and ±500 against about 72, where the testing guide asks
+     for three standard errors; three of its tests are ignored and nothing runs
+     ignored tests.
+166. **Dead test support.** `cli/tests/input_class_runner/mod.rs` is included by
+     no test. All five `ALLOWED` entries of `no_fitting_stage_vocabulary.rs`
+     name identifiers that no longer exist. `environment_is_read_in_one_module`
+     omits the `store` crate, which reads the environment.
+
+### Messages and help text
+
+167. Issue numbers or stage names in user-facing text: the E600 gradient
+     messages (gh#314, gh#215), several `failwith` strings (gh#272),
+     `compiled_model.rs` (gh#121, gh#122, gh#275), `pgas.rs` ("Gate 3b"),
+     `fit/contrasts.rs` and `fit/joint.rs` (gh#325–327), `fit/methods.rs`
+     (gh#732, gh#191), `profile_config.rs` (gh#1354), `obs_emit.rs` (gh#829),
+     the `--no-licm` help (gh#272), three hints in the expander (gh#423).
+     Several are asserted by tests, so message and test change together.
+168. Wrong or incomplete help: `camdlc` usage omits `-o`, `--pretty` and
+     `--emit-deps`; `store clean` omits that it closes a dead invocation's
+     record; `inspect.ml` documents `camdlc check --json-errors`, which `check`
+     does not accept; an IR version-mismatch error and an OCaml reader error
+     tell an end user to run `make` targets.
+169. Diagnostics with no location although one is in scope: E278, E260, E273,
+     E202, E218 and the hierarchical-cycle report, whose choice of cycle depends
+     on hash-table order.
+
 ## Entries independently verified
 
 Seven entries were checked by the session lead on 2026-11-28, three by running a
