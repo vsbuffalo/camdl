@@ -116,11 +116,13 @@ state; do not resume with remaining exponential time.
 `events {}` is the sister construct to `interventions {}` (`add()`,
 `transfer()`, `set()` actions). An event fires at its own schedule
 (`at = [...]`), like an intervention, but unconditionally: no scenario enables
-or disables it. Its actions are resolved against the start-of-step state and
-fused with the step's draw, where an intervention's are applied to the state
-after the step (`EffectBatch`, `rust/crates/sim/src/schedule.rs`). `balance {}`
-is the population-conservation constraint, applied last in each substep after
-transitions and events.
+or disables it. Its actions are resolved in two phases around the step's draw:
+inflows (`add()`) against the start-of-step state, and transfers and `set()`s
+against the state the step's transitions leave (`EventPhase`,
+`rust/crates/sim/src/effects.rs`). An intervention's actions are applied to the
+state after the step (`EffectBatch`, `rust/crates/sim/src/schedule.rs`).
+`balance {}` is the population-conservation constraint, applied last in each
+substep after transitions and events.
 
 ## Diagnostics that already exist — check before inventing new logging
 
