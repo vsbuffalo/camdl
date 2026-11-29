@@ -3,8 +3,8 @@
 **Scope:** every number, label, and caveat that `camdl compare` prints — the
 prequential score it is built on, the two ways a score can be optimistic and how
 camdl labels them, the scoring rules, the uncertainty attached to a difference,
-the held-out evaluation mode, and how fits on the ODE backend are scored. This
-is the page the table's footer points at.
+the held-out evaluation, and how fits on the ODE backend are scored. This is the
+page the table's footer points at.
 
 **Authoritative code:** the scoring rules a stored score applies live in
 `rust/crates/cli/src/fit/scoring.rs` and the `score` crate, the evidence
@@ -75,10 +75,11 @@ governing the caveats under the table.
   flexible model. The caveat under the table says this whenever it applies.
 - `hold_out_tail`: $\theta$ comes from a fit that was sealed at a boundary
   $\tau$ — its training data end there — and only observations with $t > \tau$
-  are scored. The filter still conditions on _all_ past observations as it
-  scores (assimilating each held-out week after scoring it); that is legitimate,
-  because forecasting from the past is the task. Only $\theta$ must not have
-  seen the future, and here it provably has not (§6.3).
+  are scored. Each one-step prediction still conditions the state on _all_ past
+  observations: `camdl predict` assimilates each held-out week after predicting
+  it, before it predicts the next (§6.2). That is legitimate, because
+  forecasting from the past is the task. Only $\theta$ must not have seen the
+  future, and here it provably has not (§6.3).
 
 **Provenance — how $\theta$ enters the predictive.**
 
@@ -102,10 +103,11 @@ The axes are independent: a posterior-mixture score can still be in-sample, and
 a held-out score can still be plug-in. `compare` refuses to difference rows
 whose conditioning differs — the two quantities answer different questions —
 refuses rows whose basis differs (§8.2), and mixing provenance requires an
-explicit flag. It also refuses rows predicted in different modes (free-forward,
-one-step or forecast), rows of different roles (training rows against held-out
-ones), and forecast rows at different leads: each pair answers a different
-question, so no flag waives the refusal.
+explicit flag. It also refuses rows predicted by different requests
+(free-forward, one-step or forecast), rows of different roles (training rows
+against held-out ones), forecast rows at different leads, and forecasts issued
+from different origins: each pair answers a different question, so no flag
+waives the refusal.
 
 ## 3. Reading the table, column by column
 
@@ -171,16 +173,16 @@ until its next resample. The log score `compare` differences, the column
 `log_score`, is then the joint score: the density of the observation and of no
 computational failure together, each live particle of draw $m$ at weight
 $w_m/N_m$. It is the quantity the filter's likelihood increments estimate, and
-the per-row scores sum to the log probability of the held-out rows given the
-training rows only for it, with the qualifications of the run specification
-§2.2.4 (parameter updating is approximate, and rows of several streams ending at
-one stop chain only through their joint row). Surviving the computation is not
-necessarily an event of the scientific model, so a model whose particles fail is
-charged for the failures. `camdl score` also writes `log_score_given_survival`
-$= \text{log\_score} - \log s$, with $s$ the row's `surviving_mass`, and the
-CRPS, PIT, WIS, coverage and bands are of that predictive given survival.
-`compare` reports, for each model, how many compared rows had a failure and the
-smallest surviving mass among them.
+only its per-row scores chain into a log probability of the held-out rows given
+the training rows, with the two qualifications of the run specification §2.2.4:
+rows of several streams ending at one stop chain only through their joint row,
+and the posterior draws are not updated by the held-out rows (§5). Surviving the
+computation is not necessarily an event of the scientific model, so a model
+whose particles fail is charged for the failures. `camdl score` also writes
+`log_score_given_survival` $= \text{log\_score} - \log s$, with $s$ the row's
+`surviving_mass`, and the CRPS, PIT, WIS, coverage and bands are of that
+predictive given survival. `compare` reports, for each model, how many compared
+rows had a failure and the smallest surviving mass among them.
 
 ### 4.2 CRPS
 
@@ -202,10 +204,16 @@ pairwise form as in Zamo & Naveau 2018),
 
 $$\widehat{\mathrm{CRPS}} \;=\; \frac{1}{S}\sum_{s}\lvert x_s - y\rvert \;-\; \frac{1}{2S(S-1)}\sum_{s \ne s'}\lvert x_s - x_{s'}\rvert,$$
 
-which is unbiased for the CRPS of the underlying predictive at finite ensemble
-size — so scores computed at different sample counts remain comparable. Both
-this and the log score are validated against the `scoringRules` R package with
-committed reference cases.
+which estimates the CRPS of the distribution the samples are drawn from, rather
+than of their empirical distribution. It is unbiased for it when the $S$ samples
+are independent draws, and camdl's are not: the particles of one posterior draw
+share its parameter vector and, after resampling, their ancestors, and
+successive MCMC draws are correlated. Dependent samples lie closer together than
+independent ones, so the pairwise term is too small and part of the upward bias
+of the empirical form remains, though less than without the correction. Removing
+the $O(1/S)$ part of the bias still matters when the compared scores rest on
+different sample counts. Both this and the log score are validated against the
+`scoringRules` R package with committed reference cases.
 
 ### 4.3 PIT and interval coverage
 
@@ -321,6 +329,20 @@ distribution, while the mean of logs scores each parameter value separately.
 Predictive samples are pooled across the $M$ filters, so CRPS, PIT, and the
 intervals all inherit parameter uncertainty too.
 
+The draws are from the training posterior, $p(\theta \mid y_{\text{train}})$,
+and each keeps the weight $1/M$ at every scored row. For a held-out row $t$ the
+filter of each draw has assimilated the held-out rows before $t$, so the state
+is conditioned on them, but the parameters are not: what the earlier held-out
+rows say about $\theta$ does not reach the prediction of row $t$. The sum of
+these scores over the held-out rows is therefore not the log probability of the
+held-out rows given the training rows under a posterior updated row by row,
+which is the quantity of Dawid's (1984) prequential likelihood and the target of
+exact leave-future-out cross-validation (Bürkner, Gabry & Vehtari 2020). It is
+the score of predictions made with the training posterior held fixed, and the
+manifest of each prediction says so (`draw_weights`, `fixed`). At one parameter
+point there is nothing to update, and the sum estimates the log-likelihood of
+the held-out rows given the training rows at that point.
+
 A score of a prediction from a stored fit is this mixture: the prediction runs
 one filter per posterior draw, and `camdl score` averages the densities over
 every particle of every draw (`--draws` sets $M$, as `camdl predict --n-draws`
@@ -364,13 +386,17 @@ different semantics, and camdl will not silently blur the two.
 
 When every compared fit declares a holdout, `compare` compares each model's
 one-step score of the rows past the boundary, at that model's sealed parameters.
-A stored fit keeps the held-out rows' dates and not their values, so the score
-reads them from the outcome files (`--data`, the files the fits were given).
-Scoring is one-step-ahead with assimilation: the filter forecasts a held-out
-week, is scored on it, and then updates its state on that week before
-forecasting the next. Errors do not compound; each scored term is a genuine
-forecast of an observation the parameters never saw. `--in-sample` compares the
-training rows instead, clearly stamped.
+A stored fit keeps the held-out rows' dates and not their values, so the
+prediction reads them from the outcome files (`--data`, the files the fits were
+given, or `--data-held-out`, the held-out rows alone): `compare` gives them to
+the one-step prediction it makes of each fit run, as
+`camdl predict RUN --condition filter --data STREAM=FILE` takes them. The filter
+predicts a held-out week, then updates its state on that week before predicting
+the next; the score then evaluates each stored prediction against its outcome
+and assimilates nothing. Errors do not compound; each scored term is a forecast
+of an observation the parameters never saw, from a state conditioned on every
+earlier observation. `--in-sample` compares the training rows instead, clearly
+stamped.
 
 The boundary is drawn on the end of what each row measures, not on its label. A
 row that counts events over a period ends, and is scored, when the period
@@ -412,8 +438,9 @@ always made at the frontier. In a comparison the shared difficulty largely
 cancels, favoring (correctly) the model that tracks regime change. What a short
 tail cannot give is power: with a handful of scored weeks, expect `within noise`
 verdicts, and treat a decisive tier with corresponding respect. Scoring across
-several origins (rolling-origin evaluation) is the planned remedy for both the
-small count and the single-phase dependence of one split.
+several origins (rolling-origin evaluation) would address both the small count
+and the single-phase dependence of one split; camdl does not support it, and one
+fit per cutoff is the way to approximate it.
 
 ## 7. Comparing fits on chosen streams
 
@@ -568,6 +595,10 @@ filtered fits.
 - Bérard, J., Del Moral, P., & Doucet, A. (2014). A lognormal central limit
   theorem for particle approximations of normalizing constants. _Electronic
   Journal of Probability_, 19(94).
+- Bürkner, P.-C., Gabry, J., & Vehtari, A. (2020). Approximate leave-future-out
+  cross-validation for Bayesian time series models. _Journal of Statistical
+  Computation and Simulation_, 90(14), 2499–2523.
+  <https://doi.org/10.1080/00949655.2020.1783262>
 - Brockwell, A. E. (2007). Universal residuals: a multivariate transformation.
   _Statistics & Probability Letters_, 77(14), 1473–1478.
 - Czado, C., Gneiting, T., & Held, L. (2009). Predictive model assessment for
