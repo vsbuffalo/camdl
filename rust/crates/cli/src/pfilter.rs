@@ -2615,9 +2615,9 @@ fn stream_times_of_measures(
     // belongs in the per-row form. Under `window_start`/`window_stop` a gap
     // is a statement and is legal: the binder discards the uncovered flow.
     if matches!(covers, Covers::From { .. } | Covers::Until { .. }) {
-        // Within `BOUNDARY_EPS` is contiguous: off a whole-unit axis the next
+        // Within `TIME_TIE_EPS` is contiguous: off a whole-unit axis the next
         // label and the previous stop are the same boundary a few ulps apart.
-        let eps = sim::inference::multi_stream_obs::BOUNDARY_EPS;
+        let eps = sim::time::TIME_TIE_EPS;
         if let Some(w) = periods.windows(2).find(|w| w[1].start() > w[0].stop() + eps) {
             let dated = dated();
             let q = |t: f64| crate::caltime_load::quote_time(t, dated, opts);
@@ -3627,7 +3627,7 @@ mod tests {
         let ps = period_pairs(&times);
         assert_eq!(ps.len(), 40);
         for w in ps.windows(2) {
-            assert!((w[1].0 - w[0].1).abs() <= sim::inference::multi_stream_obs::BOUNDARY_EPS,
+            assert!((w[1].0 - w[0].1).abs() <= sim::time::TIME_TIE_EPS,
                 "consecutive periods share a boundary: {:?} then {:?}", w[0], w[1]);
         }
     }

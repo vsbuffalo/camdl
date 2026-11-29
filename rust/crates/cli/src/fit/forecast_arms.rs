@@ -35,7 +35,7 @@ use indexmap::IndexMap;
 
 use super::forecast_driver::extend_run;
 use super::forecast_plan::ForecastPlan;
-use super::runner::TIME_TIE_EPS;
+use sim::time::TIME_TIE_EPS;
 use crate::sim_job::ScenarioRef;
 
 /// Which arm: a scenario name (`fitted` for the fitted model) and the swept

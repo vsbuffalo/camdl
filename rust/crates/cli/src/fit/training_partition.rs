@@ -35,7 +35,7 @@ pub(crate) const ROW_DIGEST_VERSION: u16 = 1;
 
 /// "The same observation time" at the training boundary: float noise from a
 /// date conversion must not move a row across the cut.
-use super::runner::TIME_TIE_EPS;
+use sim::time::TIME_TIE_EPS;
 
 /// The row digest of a run of one stream's rows: "are these the same
 /// observations", independent of how the file lays them out.

@@ -499,7 +499,7 @@ impl Labels {
                 if plug_in { "winner" } else { "posterior" },
                 match partition {
                     Some(TrainingPartition { held_out: held, train_end })
-                        if held || last_scored_end > train_end + crate::fit::runner::TIME_TIE_EPS =>
+                        if held || last_scored_end > train_end + sim::time::TIME_TIE_EPS =>
                     {
                         score::trace::Conditioning::HoldOutTail { train_end, theta_source: draws.id().key().to_hex() }
                     }

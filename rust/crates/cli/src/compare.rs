@@ -816,11 +816,11 @@ fn for_stream(leaf: &str, refusal: String) -> String {
 /// training rows) read back from its sidecar, so two fits whose training
 /// ends at the same row can differ by float noise (a date resolved through
 /// a different path, a value round-tripped through text). The holdout code
-/// decides "the same time at the boundary" with [`crate::fit::runner::TIME_TIE_EPS`]; this uses the same
+/// decides "the same time at the boundary" with [`sim::time::TIME_TIE_EPS`]; this uses the same
 /// tolerance, so a cohort the fits treat as one window is not refused here
 /// as two.
 fn same_sealed_boundary(a: f64, b: f64) -> bool {
-    (a - b).abs() <= crate::fit::runner::TIME_TIE_EPS
+    (a - b).abs() <= sim::time::TIME_TIE_EPS
 }
 
 /// A comparison refused because its rows are not commensurable: exit 2,
@@ -6201,7 +6201,7 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
     /// tolerance of the smallest pass.
     #[test]
     fn differing_training_boundaries_are_refused_whatever_is_waived() {
-        let eps = crate::fit::runner::TIME_TIE_EPS;
+        let eps = sim::time::TIME_TIE_EPS;
         assert_eq!(eps, 1e-9, "the cases below are written for this tolerance");
         let boundary = |rows: &[Row], w: &Waivers| preflight(rows, w)
             .result(CheckId::TrainingBoundary).unwrap().outcome.clone();

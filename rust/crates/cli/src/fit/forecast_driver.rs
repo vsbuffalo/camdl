@@ -26,7 +26,8 @@ use sim::inference::{bootstrap_filter_recording_at, BoundObs, ChainBinomialProce
 
 use super::forecast_plan::ForecastPlan;
 use super::observed_rows::Measures;
-use super::runner::{ObsStream, TIME_TIE_EPS};
+use super::runner::ObsStream;
+use sim::time::TIME_TIE_EPS;
 use super::training_partition::{row_digest, RowPrefix};
 
 /// The rows the latent state at the forecast origin was conditioned on

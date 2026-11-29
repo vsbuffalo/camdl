@@ -19,7 +19,7 @@
 //! rows of several streams group by.
 
 use super::observed_rows::ObservedRow;
-use super::runner::TIME_TIE_EPS;
+use sim::time::TIME_TIE_EPS;
 
 /// The row ends of every stream a filter binds, and the start of the run.
 #[derive(Debug, Clone, PartialEq)]

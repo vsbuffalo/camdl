@@ -6404,7 +6404,7 @@ fn one_step_predicted_from(
     t_start: f64,
     treatment: TreatmentKind,
 ) -> Result<Vec<PredictedFrom>, String> {
-    use crate::fit::runner::TIME_TIE_EPS;
+    use sim::time::TIME_TIE_EPS;
     use crate::fit::training_partition::{row_digest, RowDigest, RowPrefix};
     let boundaries = ObservationBoundaries::new(t_start, streams.iter().flat_map(|(_, rows, _)| rows.iter()));
     // Per stream, the digest of each prefix length met, so a weekly stream's

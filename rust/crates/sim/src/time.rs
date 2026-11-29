@@ -7,6 +7,19 @@
 
 use crate::SimError;
 
+/// Two times on the model's time axis closer than this are one instant: the
+/// tolerance of every comparison that asks whether two observation times or
+/// period boundaries are the same, in the filter's stops and in the command
+/// line's training cut, conditioning rows and forecast origins, so both sides
+/// draw the same boundaries. A stop is a row's label plus the declared span
+/// and the next row's start is the next label; off a whole-unit axis
+/// (`covers = day(time)` on a `'weeks` model, span `1/7`) the two arithmetics
+/// land a few ulps apart on one boundary, and an exact comparison would read
+/// that as a gap or an overlap. A date converted to model time carries the
+/// same rounding. Well below any `dt` in use and far above f64 rounding at
+/// any plausible time value.
+pub const TIME_TIE_EPS: f64 = 1e-9;
+
 /// Checks an integrator step `dt` before it maps times to step indices or
 /// drives a substep loop. Returns [`SimError::Validation`] for a non-finite or
 /// non-positive `dt`.

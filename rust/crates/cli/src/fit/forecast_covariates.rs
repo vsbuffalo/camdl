@@ -36,7 +36,7 @@ use sim::compiled_model::CompiledTimeFuncKind;
 use sim::resolved_expr::ResolvedExpr;
 
 use crate::args::types::{CovariateSpec, CovariateStatement};
-use crate::fit::runner::TIME_TIE_EPS;
+use sim::time::TIME_TIE_EPS;
 
 /// What the label of a forecast reading covariates observed after its origin
 /// says, on its manifest and (later) on every score of it.

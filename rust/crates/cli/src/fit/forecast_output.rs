@@ -798,7 +798,7 @@ fn unmatched_outcomes(plan: &ForecastPlan, outcomes: &crate::fit::scoring::Outco
     outcomes.rows.keys()
         .filter_map(|stream| {
             let n = outcomes.after_conditioning(stream).iter()
-                .filter(|r| r.measures.end() > plan.origin() + crate::fit::runner::TIME_TIE_EPS)
+                .filter(|r| r.measures.end() > plan.origin() + sim::time::TIME_TIE_EPS)
                 .filter(|r| matches!(r.cell, Some(sim::inference::ObsCell::Scalar(_))))
                 .filter(|r| !plan.targets().iter()
                     .any(|t| &t.stream == stream && crate::fit::forecast_plan::same_span(&r.measures, &t.measures)))
@@ -881,7 +881,7 @@ fn scored_targets(
                 mixture: crate::fit::mixture::Mixture::complete(fc.n_draws, fc.n_particles),
             });
             match by_end.last_mut() {
-                Some((end, ks)) if (*end - t.measures.end()).abs() <= crate::fit::runner::TIME_TIE_EPS => ks.push(k),
+                Some((end, ks)) if (*end - t.measures.end()).abs() <= sim::time::TIME_TIE_EPS => ks.push(k),
                 _ => by_end.push((t.measures.end(), vec![k])),
             }
         }

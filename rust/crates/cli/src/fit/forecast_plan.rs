@@ -21,7 +21,7 @@
 use super::conditioning_rows::ConditioningRows;
 use super::observation_boundaries::{BoundaryTime, ObservationBoundaries};
 use super::observed_rows::{Measures, ObservedRow};
-use super::runner::TIME_TIE_EPS;
+use sim::time::TIME_TIE_EPS;
 use super::training_partition::TrainingPartition;
 use ir::observation::{Covers, ObservationModel, ObservationSchedule, TemporalKind};
 use sim::inference::Period;

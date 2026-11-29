@@ -62,7 +62,7 @@ use sim::inference::ObsCell;
 use super::observation_boundaries::ObservationBoundaries;
 use super::observed_rows::{Measures, ObservedRow};
 use super::prediction_request::{Engine, OriginSpec, Origins, PredictionRequest, ResolvedPredict};
-use super::runner::TIME_TIE_EPS;
+use sim::time::TIME_TIE_EPS;
 use super::training_partition::{row_digest, RowPrefix, TrainingPartition};
 use crate::quantile::{fmt_time, fmt_value};
 

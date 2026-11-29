@@ -446,9 +446,9 @@ impl ResolvedPredict {
     /// writes it: a forecast from there would condition its state on fewer
     /// rows than the parameters were fitted to.
     ///
-    /// [`TIME_TIE_EPS`]: crate::fit::runner::TIME_TIE_EPS
+    /// [`TIME_TIE_EPS`]: sim::time::TIME_TIE_EPS
     pub(crate) fn at_training_end(self, extent: f64, describe: impl Fn(f64) -> String) -> Result<Self, String> {
-        use crate::fit::runner::TIME_TIE_EPS;
+        use sim::time::TIME_TIE_EPS;
         let requests = self
             .requests
             .into_iter()

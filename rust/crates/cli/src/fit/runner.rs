@@ -7,6 +7,7 @@
 //! estimate, chain agreement (Â) and the samplers' R̂ / ESS diagnostics
 //! ([`MethodConvergence`]), and prior resolution and validation.
 
+use sim::time::TIME_TIE_EPS;
 use crate::out::paint::Style;
 use score::convergence::ChainIndex;
 use crate::fit::loglik_eval;
@@ -2224,11 +2225,6 @@ impl PartitionLines {
         }
     }
 }
-
-/// Tolerance for "the same observation time" comparisons at the holdout
-/// boundary — float noise from a date→time conversion must not move a row
-/// across the training/held-out cut.
-pub(crate) const TIME_TIE_EPS: f64 = 1e-9;
 
 /// The index of the first observation a trace scored past `score_from` scores:
 /// the number of `obs_times` at or before it, observation-time ties resolved by

@@ -20,6 +20,7 @@ use crate::rng::StatefulRng;
 use crate::propensity::EvalCtx;
 use crate::resolved_expr::{ResolvedExpr, ResolvedLikelihood, eval_resolved};
 use crate::state::{IntState, RealState};
+use crate::time::TIME_TIE_EPS;
 
 // Per-thread scratch `IntState`, so that scoring a particle allocates nothing
 // per stream and per observation. Each rayon worker grows its own once and
@@ -1024,7 +1025,7 @@ struct BoundStream {
 ///
 /// `times` is the union axis: every stream's scoring times and every declared
 /// period start inside the run, sorted, with boundaries within
-/// [`BOUNDARY_EPS`] merged. Each stream carries its own schedule and an
+/// [`TIME_TIE_EPS`] merged. Each stream carries its own schedule and an
 /// `at_union` membership map; a homogeneous model is the special case where
 /// every stream is scheduled at every union time. Holes (scheduled but
 /// missing) live in each stream's `cells`; not scheduled (a sibling's
@@ -1195,12 +1196,12 @@ impl BoundObs {
             // (`StreamTimes::closes`), so there is no second time vector for
             // a window to disagree with.
             //
-            // A start within `BOUNDARY_EPS` of the previous stop is the same
+            // A start within `TIME_TIE_EPS` of the previous stop is the same
             // boundary computed two ways (a label plus a span against the
             // next label), not an overlap.
             if let Some(periods) = spec.times.periods() {
                 for (i, w) in periods.windows(2).enumerate() {
-                    if w[1].start() < w[0].stop() - BOUNDARY_EPS {
+                    if w[1].start() < w[0].stop() - TIME_TIE_EPS {
                         findings.push(Finding {
                             severity: Severity::Error,
                             message: format!(
@@ -1351,12 +1352,12 @@ impl BoundObs {
         // declaration says instead of at `t_start`, unless it is `t_start`,
         // where the bin is already empty and a boundary would only cost a
         // resampling draw (see the doc comment). Two boundaries within
-        // [`BOUNDARY_EPS`] are one instant: a stop is a label plus a span and
+        // [`TIME_TIE_EPS`] are one instant: a stop is a label plus a span and
         // the next start is the next label, and off a whole-unit axis
         // (`day(time)` on `'weeks`, span 1/7) the two arithmetics land a few
         // ulps apart on the same boundary.
-        let inside_run = |start: f64| start > run_start + BOUNDARY_EPS;
-        let same = |a: f64, b: f64| (a - b).abs() <= BOUNDARY_EPS;
+        let inside_run = |start: f64| start > run_start + TIME_TIE_EPS;
+        let same = |a: f64, b: f64| (a - b).abs() <= TIME_TIE_EPS;
         let mut times: Vec<f64> = streams
             .iter()
             .flat_map(|s| {
@@ -1511,14 +1512,6 @@ impl BoundObs {
         &self.streams[stream_idx].reset_at_union
     }
 }
-
-/// Two period boundaries closer than this are the same instant. A stop is a
-/// row's label plus the declared span and the next row's start is the next
-/// label; off a whole-unit axis (`covers = day(time)` on a `'weeks` model, span
-/// `1/7`) the two arithmetics land a few ulps apart on one boundary, and an
-/// exact comparison would read that as a gap or an overlap. Well below any
-/// `dt` in use and far above f64 rounding at any plausible time value.
-pub const BOUNDARY_EPS: f64 = 1e-9;
 
 /// A half-open observation period, `[start, stop)`, on the model's internal
 /// time axis. Constructed only through [`Period::new`], which refuses a
@@ -3345,7 +3338,7 @@ mod period_and_covers_tests {
     /// Periods whose boundaries were computed two ways — a stop as `label +
     /// span`, the next start as the next label — off a whole-unit axis: the
     /// union must hold one boundary where they agree to within
-    /// [`BOUNDARY_EPS`], not two a few ulps apart that the filter would step
+    /// [`TIME_TIE_EPS`], not two a few ulps apart that the filter would step
     /// between.
     #[test]
     fn boundaries_a_few_ulps_apart_merge_to_one_union_entry() {

@@ -358,7 +358,7 @@ fn declared_partition(
     if whole.rule != PartitionRuleRecord::All {
         return Err(format!("internal error: a stored fixed point's lines were partitioned by {:?}", whole.rule));
     }
-    if whole.extent.t > at + crate::fit::runner::TIME_TIE_EPS {
+    if whole.extent.t > at + sim::time::TIME_TIE_EPS {
         return Err(format!(
             "internal error: the stored fixed point's rows end at t = {}, after its recorded --holdout-after, t = {at}",
             whole.extent.t

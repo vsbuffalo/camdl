@@ -115,7 +115,7 @@ pub(crate) fn complete_held_out(
                 .map_err(|e| format!("--data-held-out {spec}: {e}"))?;
             let Some(last) = before.last().map(|r| r.measures.end()) else { continue };
             if let Some((i, r)) =
-                after.iter().enumerate().find(|(_, r)| r.measures.end() <= last + crate::fit::runner::TIME_TIE_EPS)
+                after.iter().enumerate().find(|(_, r)| r.measures.end() <= last + sim::time::TIME_TIE_EPS)
             {
                 return Err(format!(
                     "--data-held-out {spec}: row {} of '{}' (time {}) ends at t = {}, at or before the stream's last \
