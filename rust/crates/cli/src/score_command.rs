@@ -528,10 +528,10 @@ impl Labels {
         }
     }
 
-    /// The label of every score of a forecast read under a `realised`
-    /// statement.
-    fn realised(&self) -> bool {
-        self.covariates.values().any(|s| s == "realised")
+    /// The labels of the stored forecast, which every score of it carries:
+    /// one per kind of input it read stated `realised`.
+    fn forecast_labels(&self) -> Vec<&'static str> {
+        crate::fit::input_labels::of_forecast(&self.settings["forecast"])
     }
 }
 
@@ -1248,9 +1248,7 @@ fn manifest(
         joint_streams.entry(j.kind.mode().as_str()).or_default().insert(set);
     }
     let mut labels_out: Vec<&str> = Vec::new();
-    if labels.realised() {
-        labels_out.push(crate::fit::input_labels::REALISED_COVARIATES);
-    }
+    labels_out.extend(labels.forecast_labels());
     // A held-out row's role is as sure as the extent it was read against.
     if labels.training_extent == crate::fit_store::TrainingExtent::Declared && held_out {
         labels_out.push("held out as declared, not verified");
@@ -1291,6 +1289,7 @@ fn manifest(
             "pit_seed": rules.pit_seed,
         },
         "covariates": labels.covariates,
+        "design": s["forecast"]["design"].as_object().cloned().unwrap_or_default(),
         "parameter_update": crate::fit::prediction_request::ResolvedPredict::from_settings(s)?.parameter_update(),
         "rows_with_unreliable_weights": n_unreliable,
         "labels": labels_out,

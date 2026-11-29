@@ -324,6 +324,7 @@ fn argv(inv: &PredictInvocation) -> Vec<String> {
                 origin,
                 parameter_update,
                 design,
+                design_provenance,
                 covariate,
                 n_draws,
                 particles,
@@ -384,6 +385,9 @@ fn argv(inv: &PredictInvocation) -> Vec<String> {
     opt("--parameter-update", parameter_update.map(|p| serde_json::to_value(p).unwrap().as_str().unwrap().to_string()));
     for d in design {
         opt("--design", Some(d.clone()));
+    }
+    for d in design_provenance {
+        opt("--design-provenance", Some(format!("{}={}", d.source, d.availability.as_str())));
     }
     for c in covariate {
         opt("--covariate", Some(format!("{}={}", c.forcing, c.statement.as_str())));
@@ -537,9 +541,9 @@ impl Harness {
                 "@fit", "--horizon", "1 weeks", "--origin", "28", "--data", "daily_cases=daily_cases.tsv", "--stream",
                 "daily_cases", "--n-draws", "4", "--particles", "20",
             ]),
-            "design" => predict_from(&[
-                "@fit", "--horizon", "2 weeks", "--stream", "survey", "--design", "survey=design.tsv", "--n-draws", "4",
-                "--particles", "20",
+            "design" | "design_provenance" => predict_from(&[
+                "@fit", "--horizon", "2 weeks", "--stream", "survey", "--design", "survey=design.tsv",
+                "--design-provenance", "survey=prospective", "--n-draws", "4", "--particles", "20",
             ]),
             "covariate" => predict_from(&forced_forecast(&["--covariate", "pop=prospective"])),
             // The PGAS run's forecast from the end of its training rows, under
@@ -801,11 +805,11 @@ fn a_forecast_reading_a_table_forcing_after_its_origin_needs_a_statement() {
         assert_eq!(doc["options"]["forecast"]["covariates"]["pop"], statement.trim_start_matches("pop="));
     }
     assert_eq!(
-        manifests["pop=realised"]["covariates"]["label"],
-        crate::fit::input_labels::REALISED_COVARIATES,
+        manifests["pop=realised"]["labels"],
+        serde_json::json!([crate::fit::input_labels::REALISED_COVARIATES]),
         "a realised statement labels the forecast"
     );
-    assert!(manifests["pop=prospective"]["covariates"].get("label").is_none());
+    assert!(manifests["pop=prospective"].get("labels").is_none());
     // The training rows end at day 24, between the rows at 20 and 30, so the
     // fit and the filter before the origin depend on the row at 30, and the
     // forecast over two weeks on the rows at 30 and 63; every forecast
@@ -1208,7 +1212,7 @@ const ARM64: Pins = &[
     ]),
     ("forecast", &[
         ("forecast-samples.tsv", "f15f0650c3b36849"),
-        ("forecast.json", "cc568554dd818a56"),
+        ("forecast.json", "00ad3dda29c7d224"),
         ("forecast/daily_cases.tsv", "597f8b732d0e53f2"),
         ("forecast/survey.tsv", "7de8bb76f89110ba"),
         ("report.json", "115a04ad7a5c2369"),

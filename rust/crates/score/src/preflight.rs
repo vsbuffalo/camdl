@@ -62,10 +62,10 @@ pub enum CheckId {
     Reach,
     /// The members' forecasts are issued from one origin.
     Origin,
-    /// The members' forecasts were made under the same statement of the
-    /// covariates after their origin: read as observed there (`realised`),
-    /// or not.
-    Covariates,
+    /// The members' forecasts read the same kinds of input stated observed
+    /// after their origin (`realised`): covariates, design values, both or
+    /// neither.
+    RealisedInputs,
     /// The members scored the same observed value of each stream at each
     /// paired row.
     ScoredRows,
@@ -88,7 +88,7 @@ impl CheckId {
         CheckId::Lead,
         CheckId::Reach,
         CheckId::Origin,
-        CheckId::Covariates,
+        CheckId::RealisedInputs,
         CheckId::ScoredRows,
     ];
 
@@ -104,7 +104,7 @@ impl CheckId {
             | CheckId::Lead
             | CheckId::Reach
             | CheckId::Origin
-            | CheckId::Covariates => None,
+            | CheckId::RealisedInputs => None,
             CheckId::InSampleAblation => Some(Waiver::InSampleAblation),
             CheckId::Provenance => Some(Waiver::MixedProvenance),
             CheckId::ScoredSteps => Some(Waiver::MismatchedHorizon),
@@ -280,6 +280,28 @@ pub struct Override {
     pub finding: Finding,
 }
 
+/// Which kinds of input a forecast read stated observed after its origin
+/// (`realised`), as the labels of its score record them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, PartialOrd, Ord, Hash, Serialize, Deserialize)]
+pub struct RealisedInputs {
+    /// A data-table forcing (`--covariate FORCING=realised`).
+    pub covariates: bool,
+    /// A design file (`--design-provenance SOURCE=realised`).
+    pub design: bool,
+}
+
+impl RealisedInputs {
+    /// The inputs, as a message names them.
+    pub fn describe(self) -> &'static str {
+        match (self.covariates, self.design) {
+            (false, false) => "no input stated realised",
+            (true, false) => "covariates observed after the origin (realised)",
+            (false, true) => "design values observed after the origin (realised)",
+            (true, true) => "covariates and design values observed after the origin (realised)",
+        }
+    }
+}
+
 /// Members grouped by one value: each group's members sorted by name, the
 /// groups sorted by value.
 pub type Groups<V> = Vec<(V, Vec<String>)>;
@@ -338,9 +360,9 @@ pub enum Finding {
     /// `Origin`: each member's forecast origin in model time; `None` for a
     /// member that is not a forecast.
     OriginDiffers { groups: Groups<Option<String>> },
-    /// `Covariates`: whether each member's forecast read covariates stated
-    /// `realised`.
-    CovariatesDiffer { groups: Groups<bool> },
+    /// `RealisedInputs`: which kinds of input each member's forecast read
+    /// stated `realised`.
+    RealisedInputsDiffer { groups: Groups<RealisedInputs> },
     /// `ScoredRows`: the value of `stream` observed at time `t`, the first
     /// row at which the members' values differ.
     ScoredValuesDiffer { t: f64, stream: String, groups: Groups<f64> },
@@ -412,7 +434,7 @@ impl Finding {
             Finding::LeadDiffers { groups } | Finding::ReachDiffers { groups } | Finding::OriginDiffers { groups } => {
                 of(groups).cloned().collect()
             }
-            Finding::CovariatesDiffer { groups } => of(groups).cloned().collect(),
+            Finding::RealisedInputsDiffer { groups } => of(groups).cloned().collect(),
             Finding::ScoredValuesDiffer { groups, .. } => of(groups).cloned().collect(),
         };
         out.sort();
@@ -471,7 +493,7 @@ mod tests {
             CheckId::Lead => 11,
             CheckId::Reach => 12,
             CheckId::Origin => 13,
-            CheckId::Covariates => 14,
+            CheckId::RealisedInputs => 14,
             CheckId::ScoredRows => 15,
         };
         for (i, c) in CheckId::ALL.iter().enumerate() {
@@ -538,7 +560,12 @@ mod tests {
             Finding::LeadDiffers { groups: vec![(None, names(&["a"])), (Some("7".into()), names(&["b"]))] },
             Finding::ReachDiffers { groups: vec![(Some("2 weeks".into()), names(&["a"])), (Some("4 weeks".into()), names(&["b"]))] },
             Finding::OriginDiffers { groups: vec![(Some("24".into()), names(&["a"])), (Some("30".into()), names(&["b"]))] },
-            Finding::CovariatesDiffer { groups: vec![(false, names(&["a"])), (true, names(&["b"]))] },
+            Finding::RealisedInputsDiffer {
+                groups: vec![
+                    (RealisedInputs::default(), names(&["a"])),
+                    (RealisedInputs { covariates: false, design: true }, names(&["b"])),
+                ],
+            },
             Finding::ScoredValuesDiffer { t: 28.0, stream: "cases".into(),
                 groups: vec![(3.0, names(&["a"])), (4.0, names(&["b"]))] },
         ];

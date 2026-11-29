@@ -113,19 +113,49 @@ impl ForwardBackend {
     }
 }
 
-/// What a forecast states the values of a data-table forcing after its
-/// origin are (`--covariate FORCING=STATEMENT`).
+/// When the values of a forecast input dated after its origin were known:
+/// what a forecast states of a forcing's table rows (`--covariate`) and of a
+/// design file (`--design-provenance`) after the origin.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
-pub enum CovariateStatement {
-    /// The values after the origin were fixed or assumed at the origin (a
-    /// planned campaign, a scenario). The table is read as it is.
+pub enum Availability {
+    /// Fixed, planned or assumed at the origin (a planned campaign, a survey
+    /// of planned size, a scenario). The values are read as they are, and the
+    /// forecast is conditional on them.
     Prospective,
-    /// The values after the origin were observed after it. The table is read
-    /// as it is, and the forecast is conditional on covariates observed after
-    /// its origin: an ex-post evaluation, not a forecast that could have been
-    /// made at the origin.
+    /// Observed after the origin. The values are read as they are, and the
+    /// forecast is labelled conditional on values observed after its origin:
+    /// an ex-post evaluation, not a forecast that could have been made at the
+    /// origin.
     Realised,
+}
+
+impl Availability {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Availability::Prospective => "prospective",
+            Availability::Realised => "realised",
+        }
+    }
+
+    fn parse(word: &str) -> Option<Availability> {
+        match word {
+            "prospective" => Some(Availability::Prospective),
+            "realised" => Some(Availability::Realised),
+            _ => None,
+        }
+    }
+}
+
+/// What a forecast states the values of a data-table forcing after its
+/// origin are (`--covariate FORCING=STATEMENT`): when they were known, or
+/// that the value at the origin is carried forward in their place. It is
+/// written as its word, `prospective`, `realised` or `hold`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum CovariateStatement {
+    /// The table is read as it is; its rows after the origin were known as
+    /// the availability says.
+    Known(Availability),
     /// The forcing's value at the origin is carried forward over the reach,
     /// and the table after the origin is not read.
     Hold,
@@ -134,10 +164,15 @@ pub enum CovariateStatement {
 impl CovariateStatement {
     pub fn as_str(self) -> &'static str {
         match self {
-            CovariateStatement::Prospective => "prospective",
-            CovariateStatement::Realised => "realised",
+            CovariateStatement::Known(a) => a.as_str(),
             CovariateStatement::Hold => "hold",
         }
+    }
+}
+
+impl serde::Serialize for CovariateStatement {
+    fn serialize<S: serde::Serializer>(&self, s: S) -> Result<S::Ok, S::Error> {
+        s.serialize_str(self.as_str())
     }
 }
 
@@ -156,14 +191,36 @@ impl FromStr for CovariateSpec {
         if forcing.is_empty() {
             return Err(format!("empty forcing name in --covariate '{s}'"));
         }
-        let statement = match statement {
-            "prospective" => CovariateStatement::Prospective,
-            "realised" => CovariateStatement::Realised,
-            "hold" => CovariateStatement::Hold,
-            other => return Err(format!(
+        let statement = match (statement, Availability::parse(statement)) {
+            (_, Some(a)) => CovariateStatement::Known(a),
+            ("hold", None) => CovariateStatement::Hold,
+            (other, None) => return Err(format!(
                 "'{other}' in --covariate '{s}' is not a statement; use prospective, realised or hold")),
         };
         Ok(CovariateSpec { forcing: forcing.to_string(), statement })
+    }
+}
+
+/// `--design-provenance SOURCE=PROVENANCE`, e.g.
+/// `--design-provenance survey=realised`: when the values of the design file
+/// `--design` gives for SOURCE were known.
+#[derive(Clone, Debug, PartialEq, Eq, serde::Serialize)]
+pub struct DesignProvenanceSpec {
+    pub source: String,
+    pub availability: Availability,
+}
+
+impl FromStr for DesignProvenanceSpec {
+    type Err = String;
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        let (source, word) = s.split_once('=')
+            .ok_or_else(|| format!("expected SOURCE=PROVENANCE, got '{s}'"))?;
+        if source.is_empty() {
+            return Err(format!("empty source name in --design-provenance '{s}'"));
+        }
+        let availability = Availability::parse(word).ok_or_else(|| format!(
+            "'{word}' in --design-provenance '{s}' is not a provenance; use prospective or realised"))?;
+        Ok(DesignProvenanceSpec { source: source.to_string(), availability })
     }
 }
 

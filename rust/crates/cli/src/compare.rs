@@ -183,9 +183,9 @@ struct ScoreFacts {
     /// A forecast's origin in model time, as its scored rows write it;
     /// `None` outside a forecast.
     origin: Option<String>,
-    /// Whether a forecast read a covariate stated `realised`, observed after
+    /// Which kinds of input a forecast read stated `realised`, observed after
     /// its origin.
-    realised: bool,
+    realised: score::preflight::RealisedInputs,
     /// Whether the row was read from a stored score; the facts of a
     /// `prequential.json` are read off its trace.
     stored: bool,
@@ -244,7 +244,7 @@ impl ScoreFacts {
             lead: None,
             reach: None,
             origin: None,
-            realised: false,
+            realised: score::preflight::RealisedInputs::default(),
             stored: false,
             no_joint: None,
             failures: None,
@@ -1080,8 +1080,9 @@ fn evaluate(check: CheckId, rows: &[Row], earlier: &[CheckResult]) -> CheckResul
         CheckId::Lead => fact_check(CheckId::Lead, rows, |f| f.lead.clone(), |groups| Finding::LeadDiffers { groups }),
         CheckId::Reach => fact_check(CheckId::Reach, rows, |f| f.reach.clone(), |groups| Finding::ReachDiffers { groups }),
         CheckId::Origin => fact_check(CheckId::Origin, rows, |f| f.origin.clone(), |groups| Finding::OriginDiffers { groups }),
-        CheckId::Covariates =>
-            fact_check(CheckId::Covariates, rows, |f| f.realised, |groups| Finding::CovariatesDiffer { groups }),
+        CheckId::RealisedInputs => fact_check(CheckId::RealisedInputs, rows, |f| f.realised, |groups| {
+            Finding::RealisedInputsDiffer { groups }
+        }),
         CheckId::ScoredRows => check_scored_rows(rows),
     }
 }
@@ -1751,10 +1752,9 @@ fn finding_text(f: &Finding) -> String {
             (origin): {}", groups.iter().map(|(o, n)| format!("{} {}", quoted_and(n),
                 o.as_deref().map_or("none (not a forecast)".to_string(), |o| format!("t = {o}"))))
                 .collect::<Vec<_>>().join("; ")),
-        Finding::CovariatesDiffer { groups } => format!("the compared forecasts state their covariates after the \
-            origin differently (covariates): {}", groups.iter().map(|(realised, n)| format!("{} {}", quoted_and(n),
-                if *realised { "read covariates observed after the origin (realised)" }
-                else { "read no covariate stated realised" }))
+        Finding::RealisedInputsDiffer { groups } => format!("the compared forecasts read different inputs \
+            observed after the origin (realised inputs): {}", groups.iter().map(|(realised, n)| format!("{} read {}",
+                quoted_and(n), realised.describe()))
                 .collect::<Vec<_>>().join("; ")),
         Finding::ScoredValuesDiffer { t, stream, groups } => format!("the compared scores scored different observed \
             values (scored rows): '{stream}' at t = {t} is {}",
@@ -1860,9 +1860,10 @@ fn refusal_message(r: &Refusal, rows: &[Row]) -> String {
         Finding::OriginDiffers { .. } => format!("error: {}.\n       Forecasts from different origins \
                    condition on different rows and predict different periods; forecast every model from the \
                    same origin (--origin, or the end of the same training rows).", finding_text(&r.finding)),
-        Finding::CovariatesDiffer { .. } => format!("error: {}.\n       A forecast that read covariates \
+        Finding::RealisedInputsDiffer { .. } => format!("error: {}.\n       A forecast that read inputs \
                    observed after its origin is an after-the-fact evaluation, and its scores flatter the \
-                   model; state the covariates of every forecast alike (`camdl predict --covariate`).",
+                   model; state the covariates and the design of every forecast alike (`camdl predict \
+                   --covariate`, `--design-provenance`).",
             finding_text(&r.finding)),
         Finding::ScoredValuesDiffer { .. } => format!("error: {}.\n       {}\n       Score every model \
                    against the same outcome files (--data), or pass --allow-data-mismatch to render the \
@@ -3355,7 +3356,8 @@ fn json_document(rows: &[Row], base_idx: usize, metrics: &[String], checks: &Pre
             entry["lead"] = json!(r.facts.lead);
             entry["reach"] = json!(r.facts.reach);
             entry["origin"] = json!(r.facts.origin);
-            entry["covariates_realised"] = json!(r.facts.realised);
+            entry["covariates_realised"] = json!(r.facts.realised.covariates);
+            entry["design_realised"] = json!(r.facts.realised.design);
             if let Some(f) = r.facts.failures {
                 entry["rows_with_failure"] = json!(f.rows);
                 entry["min_surviving_mass"] = json!(f.min_surviving_mass);
@@ -6041,7 +6043,7 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
             CheckId::Lead => 11,
             CheckId::Reach => 12,
             CheckId::Origin => 13,
-            CheckId::Covariates => 14,
+            CheckId::RealisedInputs => 14,
             CheckId::ScoredRows => 15,
         };
         let declared: Vec<usize> = (0..16).collect();
@@ -6333,7 +6335,8 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
             ("(lead)", Box::new(|f| f.lead = Some("7".into()))),
             ("(reach)", Box::new(|f| f.reach = Some("2 weeks".into()))),
             ("(origin)", Box::new(|f| f.origin = Some("30".into()))),
-            ("(covariates)", Box::new(|f| f.realised = true)),
+            ("(realised inputs)", Box::new(|f| f.realised.covariates = true)),
+            ("(realised inputs)", Box::new(|f| f.realised.design = true)),
         ];
         for (field, change) in &cases {
             let mut rows = base();

@@ -903,6 +903,36 @@ fn the_two_layouts_share_a_core_and_carry_their_own_columns() {
     assert!(manifest["requests"]["forecast"].is_object(), "score.json records the request: {manifest:#}");
 }
 
+/// A forecast of the survey, its design file stated realised, is labelled
+/// conditional on design values observed after the origin, and records the
+/// statement in its options and its `design` block. Its score computes it
+/// again from the stored statement (byte for byte, or nothing is written),
+/// and copies the label and the statement.
+#[test]
+fn a_realised_design_labels_the_forecast_and_its_score() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let line = [
+        "predict", "@fit", "--horizon", "2 weeks", "--stream", "survey", "--design", "survey=design.tsv",
+        "--design-provenance", "survey=realised", "--n-draws", "4", "--particles", "20", "--label", "rd",
+    ];
+    ok(&predict_in(cwd.path(), &root, &line), "predict");
+    let stored = predictions(&root);
+    assert_eq!(stored.len(), 1);
+    let fc: serde_json::Value = serde_json::from_str(&read(&stored[0].0, "forecast.json")).unwrap();
+    assert_eq!(fc["labels"], serde_json::json!([crate::fit::input_labels::REALISED_DESIGN]), "{fc:#}");
+    assert_eq!(fc["options"]["forecast"]["design"], serde_json::json!({ "survey": "realised" }));
+    assert_eq!(fc["design"]["sources"][0]["source"], "survey");
+    assert_eq!(fc["design"]["sources"][0]["provenance"], "realised");
+    assert_eq!(fc["design"]["sources"][0]["streams"], serde_json::json!(["survey"]));
+    ok(&score_in(cwd.path(), &root, &["@rd", "--data", "survey=survey.tsv"]), "score");
+    let manifest: serde_json::Value = serde_json::from_str(&read(&the_score(&root), "score.json")).unwrap();
+    assert!(crate::fit::input_labels::carries(&manifest, crate::fit::input_labels::REALISED_DESIGN), "{manifest:#}");
+    assert!(!crate::fit::input_labels::carries(&manifest, crate::fit::input_labels::REALISED_COVARIATES));
+    assert_eq!(manifest["design"], serde_json::json!({ "survey": "realised" }));
+}
+
 /// Each row of `stream` in a score's `file`, as `(t_stop, origin, lead,
 /// assimilated_through)`.
 fn predicted_from_cells(folder: &Path, file: &str, stream: Option<&str>) -> Vec<(String, String, String, String)> {

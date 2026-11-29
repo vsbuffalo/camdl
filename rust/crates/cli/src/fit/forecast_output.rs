@@ -374,30 +374,65 @@ pub(crate) fn held_out_rows(bytes: &[u8]) -> Result<Vec<HeldOut>, String> {
     Ok(rows)
 }
 
-/// One `--design` file as `forecast.json` records it: the stream it was
-/// given for and the SHA-256 of its bytes, never the path typed.
-#[derive(Debug, Clone, serde::Serialize)]
-struct DesignFile {
-    stream: String,
+/// One `--design` file as `forecast.json` records it: the source it was
+/// given for, when its values were known, the SHA-256 of its bytes (never the
+/// path typed) and the streams of the source it gives design values to.
+#[derive(Debug, Clone)]
+pub(crate) struct DesignFile {
+    source: String,
+    availability: crate::args::types::Availability,
     sha256: String,
+    streams: Vec<String>,
+}
+
+/// When each `--design` source's values were known, by source: its
+/// `--design-provenance`, and `prospective` for a source given none. A
+/// statement for a source no `--design` supplies, and a source stated twice,
+/// are refused.
+fn design_provenance(
+    specs: &[String],
+    stated: &[crate::args::types::DesignProvenanceSpec],
+) -> Result<BTreeMap<String, crate::args::types::Availability>, String> {
+    use crate::args::types::Availability;
+    let sources: Vec<&str> = specs.iter().filter_map(|s| s.split_once('=').map(|(n, _)| n)).collect();
+    let mut out: BTreeMap<String, Availability> = BTreeMap::new();
+    for d in stated {
+        if !sources.contains(&d.source.as_str()) {
+            return Err(format!(
+                "--design-provenance {}={} states when source `{}`'s design values were known, and no \
+                 --design supplies them.",
+                d.source,
+                d.availability.as_str(),
+                d.source
+            ));
+        }
+        if out.insert(d.source.clone(), d.availability).is_some() {
+            return Err(format!("--design-provenance names source `{}` twice; state it once.", d.source));
+        }
+    }
+    for s in sources {
+        out.entry(s.to_string()).or_insert(Availability::Prospective);
+    }
+    Ok(out)
 }
 
 /// Each `--design SOURCE=FILE`, read for every leaf whose source (or name) is
 /// SOURCE (D81): the leaf's design rows, by leaf name, and each file's
 /// content digest.
 #[expect(clippy::disallowed_methods, reason = "reads each `--design` file, declared `#[input(identity)]` on `PredictFlags`, which `store_prediction` stores as a `DataTable` the prediction's identity depends on")]
-fn prospective_design(
+fn supplied_design(
     model: &ir::Model,
     specs: &[String],
+    provenance: &BTreeMap<String, crate::args::types::Availability>,
     time_opts: &crate::caltime_load::TimeOpts,
-) -> Result<(BTreeMap<String, Vec<ObservedRow>>, Vec<DesignFile>), String> {
+) -> Result<(BTreeMap<String, (Vec<ObservedRow>, crate::args::types::Availability)>, Vec<DesignFile>), String> {
     let mut out = BTreeMap::new();
     let mut files = Vec::with_capacity(specs.len());
     for spec in specs {
         let (name, path) = spec.split_once('=').ok_or_else(|| format!(
             "--design {spec:?}: expected SOURCE=FILE, a stream and its design file"))?;
         let bytes = std::fs::read(path).map_err(|e| format!("--design {spec:?}: cannot read {path}: {e}"))?;
-        files.push(DesignFile { stream: name.to_string(), sha256: crate::hashing::sha256_hex(&bytes) });
+        let availability = provenance[name];
         let leaves: Vec<&ir::observation::ObservationModel> = model.observations.iter()
             .filter(|o| o.source == name || o.name == name)
             .collect();
@@ -405,8 +440,15 @@ fn prospective_design(
             return Err(format!(
                 "--design {spec:?}: the model has no observation stream '{name}'"));
         }
+        files.push(DesignFile {
+            source: name.to_string(),
+            availability,
+            sha256: crate::hashing::sha256_hex(&bytes),
+            streams: leaves.iter().map(|o| o.name.clone()).collect(),
+        });
         for o in leaves {
-            if out.insert(o.name.clone(), crate::fit::observed_rows::design_rows(path, o, time_opts)?).is_some() {
+            let rows = crate::fit::observed_rows::design_rows(path, o, time_opts)?;
+            if out.insert(o.name.clone(), (rows, availability)).is_some() {
                 return Err(format!("--design names stream '{}' twice", o.name));
             }
         }
@@ -420,16 +462,27 @@ fn prospective_design(
 pub(crate) fn forecast_options(
     base: &crate::fit::predict::PredictOptions,
     plan: &ForecastPlan,
+    design_files: &[DesignFile],
     covariates: &Covariates,
 ) -> crate::fit::predict::PredictOptions {
     crate::fit::predict::PredictOptions {
         forecast: Some(crate::fit::predict::ForecastKey {
             targets: plan.targets_digest(),
-            design_mode: plan.design_mode(),
+            design: design_key(plan, design_files),
             covariates: covariates.key(),
         }),
         ..base.clone()
     }
+}
+
+/// When each `--design` source a target reads was known, by source: the
+/// design files that give some target of the plan its design values.
+fn design_key(plan: &ForecastPlan, files: &[DesignFile]) -> BTreeMap<String, crate::args::types::Availability> {
+    files
+        .iter()
+        .filter(|f| f.streams.iter().any(|s| plan.design().contains_key(s)))
+        .map(|f| (f.source.clone(), f.availability))
+        .collect()
 }
 
 /// Run the forecast and write its artifact. Returns the directory it was
@@ -502,9 +555,10 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
     // skipped it or, when `--stream` asked for it, failed it.
     let selection = job.selection;
     // D81: where a design-reading stream's target design values come from.
-    let (design_files, design_digests) = prospective_design(model, &job.args.flags.design, &time_opts)?;
+    let provenance = design_provenance(&job.args.flags.design, &job.args.flags.design_provenance)?;
+    let (design_files, design_digests) = supplied_design(model, &job.args.flags.design, &provenance, &time_opts)?;
     let design_of = |name: &str| match design_files.get(name) {
-        Some(rows) => DesignInput::Prospective(rows),
+        Some((rows, availability)) => DesignInput::Supplied { rows, availability: *availability },
         None => DesignInput::NotSupplied,
     };
     let plan_streams: Vec<PlanStream> = streams.iter()
@@ -625,12 +679,16 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
         replicates: (source == StateSource::Fit).then_some(per_draw),
         origin_ensemble: ensemble.as_ref().map(|e| e.digest().to_string()),
         n_draws: cap,
-        ..forecast_options(job.options, &plan, &covariates)
+        ..forecast_options(job.options, &plan, &design_digests, &covariates)
     };
     let address_key = options.address_key(job.run_id);
     let out_dir = job.out_dir.to_path_buf();
-    if let Some(mode) = plan.design_mode() {
-        out.say(format_args!("predict: forecast design values: {}", mode.label()));
+    for (source, availability) in options.forecast.as_ref().map(|f| &f.design).into_iter().flatten() {
+        out.say(format_args!("predict: forecast design values of `{source}`: {}", match availability {
+            crate::args::types::Availability::Prospective => "fixed or planned at the origin".to_string(),
+            crate::args::types::Availability::Realised => format!(
+                "observed after the origin; the forecast is {}", crate::fit::input_labels::REALISED_DESIGN),
+        }));
     }
     for line in covariates.describe() {
         out.say(format_args!("predict: {line}"));
@@ -1424,14 +1482,18 @@ fn write_manifest(arms: &[ArmForecast], job: &ForecastJob, m: ManifestInputs) ->
             "parameters_changed": a.difference.as_ref().map(|d| d.parameters.clone()).unwrap_or_default(),
         })).collect::<Vec<_>>(),
         "targets": targets,
-        // D81: where the design-reading streams' design values came from, and
-        // what the forecast therefore is; null when no target reads one.
-        "design": fc.plan.design_mode().map(|mode| serde_json::json!({
-            "mode": mode,
-            "label": mode.label(),
-            "streams": fc.plan.targets().iter().filter(|t| !t.design.is_empty())
-                .map(|t| t.stream.as_str()).collect::<std::collections::BTreeSet<_>>(),
-            "files": design_files,
+        // D81: each design file a target read its design values from, and
+        // when its values were known; null when no target reads one.
+        "design": (!fc.plan.design().is_empty()).then(|| serde_json::json!({
+            "sources": design_files.iter()
+                .filter(|f| f.streams.iter().any(|s| fc.plan.design().contains_key(s)))
+                .map(|f| serde_json::json!({
+                    "source": f.source,
+                    "provenance": f.availability,
+                    "sha256": f.sha256,
+                    "streams": f.streams.iter().filter(|s| fc.plan.design().contains_key(*s)).collect::<Vec<_>>(),
+                }))
+                .collect::<Vec<_>>(),
         })),
     });
     // D85: under the filter source, per draw, in the order of `draws`, the
@@ -1454,6 +1516,12 @@ fn write_manifest(arms: &[ArmForecast], job: &ForecastJob, m: ManifestInputs) ->
             "distinct_parents_note": "not recorded: the bootstrap filter returns its resampling \
                 indices only when it records the full ancestry, which the forecast does not",
         });
+    }
+    // The forecast's labels, from the inputs it read observed after its
+    // origin; absent when there are none.
+    let labels = crate::fit::input_labels::of_forecast(&serde_json::to_value(&options.forecast).expect("the options serialize"));
+    if !labels.is_empty() {
+        doc["labels"] = serde_json::json!(labels);
     }
     // The table forcings read after the origin, their statements and the
     // notes on piecewise forcings the reach passes; absent when there are
@@ -1558,6 +1626,29 @@ mod tests {
         assert!(msg.contains("posterior draw (chain 1, draw 7), row 40 of draws.tsv at t = 26"), "{msg}");
         let unkeyed = DrawRef { cloud_row: 12, key: None };
         assert_eq!(unkeyed.describe(), "posterior draw at row 12 of draws.tsv");
+    }
+
+    /// Each `--design` source takes its `--design-provenance`, and
+    /// `prospective` without one; a statement for a source no `--design`
+    /// supplies, and a source stated twice, are refused.
+    #[test]
+    fn each_design_source_takes_its_provenance() {
+        use crate::args::types::{Availability, DesignProvenanceSpec};
+        let specs = ["survey=design.tsv".to_string(), "serology=sero.tsv".to_string()];
+        let stated = |s: &[&str]| s.iter().map(|x| x.parse::<DesignProvenanceSpec>().unwrap()).collect::<Vec<_>>();
+        assert_eq!(
+            design_provenance(&specs, &stated(&["survey=realised"])).unwrap(),
+            BTreeMap::from([("serology".to_string(), Availability::Prospective), ("survey".to_string(), Availability::Realised)])
+        );
+        let err = design_provenance(&specs[..1], &stated(&["serology=realised"])).unwrap_err();
+        assert_eq!(
+            err,
+            "--design-provenance serology=realised states when source `serology`'s design values were known, and no \
+             --design supplies them."
+        );
+        let err = design_provenance(&specs, &stated(&["survey=realised", "survey=prospective"])).unwrap_err();
+        assert_eq!(err, "--design-provenance names source `survey` twice; state it once.");
+        assert!("survey=hold".parse::<DesignProvenanceSpec>().unwrap_err().contains("not a provenance"));
     }
 
     /// The fit's sampler is the run's record, else the method's own.

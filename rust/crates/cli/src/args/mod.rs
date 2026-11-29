@@ -1717,6 +1717,15 @@ pub struct PredictFlags {
     #[input(identity, vary = crate::input_fixtures::predict_design)]
     pub design: Vec<String>,
 
+    /// With --design: when each design file's values were known (repeatable,
+    /// one per --design source). `prospective`: fixed or planned at the
+    /// origin. `realised`: observed after it; the forecast, and every score
+    /// of it, is labelled conditional on design values observed after the
+    /// origin.
+    #[arg(long = "design-provenance", value_name = "SOURCE=PROVENANCE")]
+    #[input(identity, vary = crate::input_fixtures::predict_design_provenance)]
+    pub design_provenance: Vec<crate::args::types::DesignProvenanceSpec>,
+
     /// With --horizon: what the values of the data-table forcing FORCING after
     /// the forecast origin are (repeatable, one per forcing). `prospective`:
     /// fixed or assumed at the origin, read as they are. `realised`: observed

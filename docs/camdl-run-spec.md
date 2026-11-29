@@ -1636,10 +1636,16 @@ reweighted.
   window-column stream with no `emit_schedule`, whose `periods_ahead` counts its
   held-out rows and is not comparable with a tiled stream's; compare such
   targets by `lead`.
-- `design`: `null` when no target reads a design column; otherwise `mode`
-  (`prospective`, from `--design` files), `label`, `streams`, and `files`: each
-  `--design` file's `stream` and the `sha256` of its bytes (the path typed is
-  not recorded).
+- `labels`: the forecast's labels, absent when there are none:
+  `"conditional on covariates observed after the origin"` when a `--covariate`
+  statement is `realised`, and
+  `"conditional on design values observed after the origin"` when a
+  `--design-provenance` is `realised`. Every score of the forecast carries them.
+- `design`: `null` when no target reads a design column; otherwise `sources`,
+  one entry per `--design` file a target read: its `source`, its `provenance`
+  (`prospective` or `realised`, from `--design-provenance`), the `sha256` of its
+  bytes (the path typed is not recorded) and the `streams` of the source it gave
+  design values to.
 - `covariates`: absent when no table forcing has a statement and there is no
   note. Otherwise `forcings`, one entry per `--covariate` statement with the
   `forcing`, its `statement`, its `method`, its `table` (`source`, the
@@ -1657,8 +1663,7 @@ reweighted.
   and, under `hold`, `held` (`after`, the origin as a value of the table's
   argument, `on`, which says so, `"the table's argument, t − lag"`, and the
   `value` carried); `notes`, one per `piecewise` forcing whose breakpoints the
-  reach passes; and, when any statement is `realised`, `label`:
-  `"conditional on covariates observed after the origin"`.
+  reach passes.
 - `chain_selection`, under a chain selection: the block `predictive.json`
   carries.
 - `arms`: the fitted model (`"baseline": true`), then each `--scenario` and
@@ -2079,21 +2084,24 @@ each target is predicted from the rows through the origin alone.
   `forecast`, the provenance, the basis (`filtered`, `ode_free_forward`,
   `simulated_free_forward`) and the draws and samples per draw; the reach, the
   particle count and the seed; the rules' settings; the forecast's covariate
-  statements; `labels` (`conditional on covariates observed after the origin`
-  under `--covariate NAME=realised`, `held out as declared, not verified` for a
-  fixed point's held-out rows, and under `--parameter-update fixed` with rows
-  after the training rows, that the parameters were not updated and, for a
-  held-out one-step score, that it is not the prequential score);
-  `parameter_update`, the prediction's policy; `rows_with_unreliable_weights`,
-  the scored rows with `weights_reliable` false; `survival`, which columns are
-  the joint score (`log_score`) and which are of the predictive given survival
-  (`mean`, the quantiles, `crps`, the WIS columns, `pit`, `in_50`, `in_90`,
-  `log_score_given_survival`), with `rows_with_failure` and `min_surviving_mass`
-  over the scored rows; under `scored`, per stream and request (its `request`),
-  the rows scored and their digest; the sets of streams the joint rows are of;
-  the notes; and `forcings_held`, each forcing the computation held outside its
-  range under `--allow-forcing-extrapolation`, which `score` also prints on
-  stderr.
+  statements (`covariates`) and design provenance (`design`); `labels` (the
+  stored forecast's labels,
+  `conditional on covariates observed after the
+  origin` and
+  `conditional on design values observed after the origin`,
+  `held out as declared, not verified` for a fixed point's held-out rows, and
+  under `--parameter-update fixed` with rows after the training rows, that the
+  parameters were not updated and, for a held-out one-step score, that it is not
+  the prequential score); `parameter_update`, the prediction's policy;
+  `rows_with_unreliable_weights`, the scored rows with `weights_reliable` false;
+  `survival`, which columns are the joint score (`log_score`) and which are of
+  the predictive given survival (`mean`, the quantiles, `crps`, the WIS columns,
+  `pit`, `in_50`, `in_90`, `log_score_given_survival`), with `rows_with_failure`
+  and `min_surviving_mass` over the scored rows; under `scored`, per stream and
+  request (its `request`), the rows scored and their digest; the sets of streams
+  the joint rows are of; the notes; and `forcings_held`, each forcing the
+  computation held outside its range under `--allow-forcing-extrapolation`,
+  which `score` also prints on stderr.
 
 The identity of a score is the prediction, each stream's outcome lines after the
 prediction's conditioning rows (stored as a data table), and the interval levels
@@ -9177,7 +9185,10 @@ camdl predict RUN            RUN: the positional run handle, same grammar as `fi
                               (default reweight; §2.2.2); recorded in the identity
                               either way; a parameter point is never reweighted
   --design SOURCE=FILE        forecast: a design-reading stream's design values per
-                              target, from FILE (prospective; repeatable)
+                              target, from FILE (repeatable)
+  --design-provenance SOURCE=PROVENANCE
+                              with --design: when SOURCE's design values were
+                              known: prospective or realised (repeatable)
   --covariate FORCING=STATEMENT
                               forecast: what a table forcing's values after the
                               origin are: prospective, realised or hold
@@ -9595,8 +9606,8 @@ whose rows differ in any of these is refused (exit 2), the refusal naming the
 field, and no flag waives it: the request (`request`: `free_forward`, `one_step`
 or `forecast`), the role (`role`), a forecast's lead (`lead`), its reach in
 model time units (`reach`) and its origin in model time (`origin`), whether a
-forecast read a covariate stated `realised` (`covariates`), the predictive
-basis, and the conditioning, so a stored fit's verified held-out rows
+forecast read a covariate or a design stated `realised` (`realised inputs`), the
+predictive basis, and the conditioning, so a stored fit's verified held-out rows
 (`hold_out_tail`) are not differenced against a fixed point's declared ones
 (`hold_out_declared`). Inputs holding different numbers of leads are refused,
 naming each input's leads. Rows that scored different observed values of a
@@ -9649,15 +9660,15 @@ The JSON keeps every field: `overrides`, `optimism_caveat`,
 `filter_noise_unassessed`, plus per-row `provenance`, `conditioning`,
 `derivation`, `lag1_autocorr_delta_elpd`, `mc_se_elpd`, `warnings` and
 `pit_cov90_warning`, a row read from a stored score adds `request`, `role`,
-`lead`, `reach`, `origin` and `covariates_realised`, and per-row `per_stream`
-(one entry per stream: `stream`, `n`, `mean_crps`, `crps_nonfinite`,
-`delta_mean_crps`, `pit_cov90`, `pit_nonfinite`, `pit_cov90_warning`, and from a
-stored score `mean_wis`, `delta_mean_wis` and `cov50`) with
-`per_stream_unavailable` naming why it is empty. A comparison of more than one
-table (a forecast's leads) is `{ "tables": [...] }`, each table the document
-above. The row-level `mean_crps`, `delta_mean_crps`, `pit_cov90` and
-`pit_cov90_warning` are the single-stream case's values and `null` otherwise. It
-is the machine surface and loses nothing by repeating itself.
+`lead`, `reach`, `origin`, `covariates_realised` and `design_realised`, and
+per-row `per_stream` (one entry per stream: `stream`, `n`, `mean_crps`,
+`crps_nonfinite`, `delta_mean_crps`, `pit_cov90`, `pit_nonfinite`,
+`pit_cov90_warning`, and from a stored score `mean_wis`, `delta_mean_wis` and
+`cov50`) with `per_stream_unavailable` naming why it is empty. A comparison of
+more than one table (a forecast's leads) is `{ "tables": [...] }`, each table
+the document above. The row-level `mean_crps`, `delta_mean_crps`, `pit_cov90`
+and `pit_cov90_warning` are the single-stream case's values and `null`
+otherwise. It is the machine surface and loses nothing by repeating itself.
 
 Two further refusals are overridable. A row read from a stored score records the
 SHA-256 of the rows its prediction conditioned on, per source (a stored fit's

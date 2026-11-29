@@ -1123,7 +1123,10 @@ fn groups_of(
         Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("score.json: forcings_held: {e}"))?,
         None => Vec::new(),
     };
-    let realised = crate::fit::input_labels::carries(&manifest, crate::fit::input_labels::REALISED_COVARIATES);
+    let realised = score::preflight::RealisedInputs {
+        covariates: crate::fit::input_labels::carries(&manifest, crate::fit::input_labels::REALISED_COVARIATES),
+        design: crate::fit::input_labels::carries(&manifest, crate::fit::input_labels::REALISED_DESIGN),
+    };
     let reach = manifest["reach"].as_f64().map(crate::quantile::fmt_time);
     let mut notes: Vec<String> =
         manifest["notes"].as_array().map(|n| n.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();

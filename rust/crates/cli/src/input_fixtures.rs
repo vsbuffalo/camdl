@@ -376,6 +376,12 @@ pub(crate) fn predict_design() -> Vec<String> {
     vec!["survey=design2.tsv".into()]
 }
 
+/// The survey's design file stated realised, where the base states it
+/// prospective.
+pub(crate) fn predict_design_provenance() -> Vec<crate::args::types::DesignProvenanceSpec> {
+    vec!["survey=realised".parse().expect("a design provenance")]
+}
+
 /// The forced fixture model's population table, stated realised after the
 /// forecast origin where the base states it prospective.
 pub(crate) fn predict_covariate() -> Vec<crate::args::types::CovariateSpec> {

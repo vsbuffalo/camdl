@@ -18,6 +18,9 @@
 //! at or before the origin; `periods_ahead` counts each stream's own targets
 //! from 1, the first one ending after the origin (§1.2, D41).
 
+use std::collections::BTreeMap;
+
+use crate::args::types::Availability;
 use super::conditioning_rows::ConditioningRows;
 use super::observation_boundaries::{BoundaryTime, ObservationBoundaries};
 use super::observed_rows::{Measures, ObservedRow};
@@ -47,32 +50,14 @@ pub(crate) struct Target {
     pub design: Vec<(String, f64)>,
 }
 
-/// Where a design-reading stream's design values for its targets come from
-/// (D81).
-#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
-#[serde(rename_all = "snake_case")]
-pub(crate) enum DesignMode {
-    /// Supplied at the origin by a design file: a prospective forecast.
-    Prospective,
-}
-
-impl DesignMode {
-    /// How a manifest and a message label the mode.
-    pub(crate) fn label(&self) -> &'static str {
-        match self {
-            DesignMode::Prospective => "a prospective forecast: the design values were supplied at \
-                the forecast origin by a design file",
-        }
-    }
-}
-
 /// What one stream's design values come from (D81).
 #[derive(Debug, Clone, Copy)]
 pub(crate) enum DesignInput<'a> {
     /// No design was supplied: a stream that reads one is refused.
     NotSupplied,
-    /// The rows of a design file (`--design`), in file order.
-    Prospective(&'a [ObservedRow]),
+    /// The rows of a design file (`--design`), in file order, and when their
+    /// values were known (`--design-provenance`).
+    Supplied { rows: &'a [ObservedRow], availability: Availability },
 }
 
 /// Which file a held-out row is in: the training file (rows past the
@@ -366,9 +351,9 @@ pub(crate) struct ForecastPlan {
     sources: Vec<(String, TargetSource)>,
     /// Each stream refused a forecast, and why.
     refusals: Vec<StreamRefusal>,
-    /// Where the design values of the design-reading streams with targets
-    /// came from (D81); `None` when no such stream has targets.
-    design_mode: Option<DesignMode>,
+    /// When the design values of each design-reading stream with targets were
+    /// known, by stream; empty when no such stream has targets.
+    design: BTreeMap<String, Availability>,
 }
 
 impl ForecastPlan {
@@ -401,7 +386,7 @@ impl ForecastPlan {
         let mut targets: Vec<Target> = Vec::new();
         let mut sources = Vec::new();
         let mut refusals = Vec::new();
-        let mut design_modes: Vec<DesignMode> = Vec::new();
+        let mut design: BTreeMap<String, Availability> = BTreeMap::new();
         for s in streams {
             let rows = conditioning.rows(&s.obs.name);
             let n_training = rows.len() - conditioning.after_training(&s.obs.name).len();
@@ -414,8 +399,8 @@ impl ForecastPlan {
                     }
                     if !ts.is_empty() {
                         if ts.iter().any(|t| !t.design.is_empty()) {
-                            design_modes.push(match s.design {
-                                DesignInput::Prospective(_) => DesignMode::Prospective,
+                            design.insert(s.obs.name.clone(), match s.design {
+                                DesignInput::Supplied { availability, .. } => availability,
                                 DesignInput::NotSupplied => unreachable!(
                                     "a target carries design values only when a design was supplied"),
                             });
@@ -433,13 +418,7 @@ impl ForecastPlan {
         targets.sort_by(|a, b| {
             a.measures.end().total_cmp(&b.measures.end()).then_with(|| a.stream.cmp(&b.stream))
         });
-        design_modes.dedup();
-        let design_mode = match design_modes[..] {
-            [] => None,
-            [m] => Some(m),
-            _ => unreachable!("one forecast reads its design one way: the command takes one mode"),
-        };
-        let plan = ForecastPlan { origin, horizon, conditioning, targets, sources, refusals, design_mode };
+        let plan = ForecastPlan { origin, horizon, conditioning, targets, sources, refusals, design };
         plan.check();
         Ok(plan)
     }
@@ -494,9 +473,10 @@ impl ForecastPlan {
         &self.sources
     }
 
-    /// Where the design values came from, when any target carries some (D81).
-    pub(crate) fn design_mode(&self) -> Option<DesignMode> {
-        self.design_mode
+    /// When each design-reading stream's design values were known, by
+    /// stream; empty when no target carries any (D81).
+    pub(crate) fn design(&self) -> &BTreeMap<String, Availability> {
+        &self.design
     }
 
     /// The SHA-256 of the target set, in the plan's order: each target's
@@ -796,7 +776,7 @@ fn target_design(
         DesignInput::NotSupplied => Err(StreamRefusal::ReadsDataColumn {
             stream: stream.to_string(), columns: columns.to_vec(),
         }),
-        DesignInput::Prospective(rows) => {
+        DesignInput::Supplied { rows, .. } => {
             let mut by_target: Vec<Option<&ObservedRow>> = vec![None; targets.len()];
             for r in rows.iter().filter(|r| r.measures.end() > origin + TIME_TIE_EPS && r.measures.end() <= reach) {
                 match targets.iter().position(|m| same_span(&r.measures, m)) {
@@ -1044,7 +1024,7 @@ mod tests {
     use super::*;
     use crate::caltime_load::TemporalCell;
     use ir::observation::*;
-    use std::collections::BTreeMap;
+
 
     fn obs(name: &str, covers: Option<Covers>, projection: Projection,
            emit: Option<ObservationSchedule>) -> ObservationModel {
@@ -1298,13 +1278,13 @@ mod tests {
         let w: Vec<ObservedRow> = (0..3).map(|i| tested_row(i, 7.0 * i as f64, 7.0 * (i + 1) as f64, Some(2.0), Some(10.0))).collect();
         let rows = BTreeMap::from([("weekly".to_string(), w.clone())]);
         let plan_with = |design: &[ObservedRow]| plan_over(&rows, 14.0, &[
-            PlanStream { obs: &o, held_out: &[], design: DesignInput::Prospective(design) },
+            PlanStream { obs: &o, held_out: &[], design: DesignInput::Supplied { rows: design, availability: Availability::Prospective } },
         ]);
         let design = vec![tested_row(0, 21.0, 28.0, None, Some(40.0)), tested_row(1, 28.0, 35.0, None, Some(50.0))];
         let plan = plan_with(&design).unwrap();
         let got: Vec<Vec<(String, f64)>> = plan.targets().iter().map(|t| t.design.clone()).collect();
         assert_eq!(got, vec![vec![("tested".to_string(), 40.0)], vec![("tested".to_string(), 50.0)]]);
-        assert_eq!(plan.design_mode(), Some(DesignMode::Prospective));
+        assert_eq!(plan.design(), &BTreeMap::from([("weekly".to_string(), Availability::Prospective)]));
         let refused = |design: Vec<ObservedRow>, want: &str| {
             let err = plan_with(&design).unwrap_err().to_string();
             assert!(err.contains(want), "want {want:?}: {err}");
@@ -1506,7 +1486,7 @@ mod tests {
             let plan = plan_over(&rows, 14.0, &[
                 PlanStream { obs: &o, held_out: &held, design: DesignInput::NotSupplied },
             ]).unwrap();
-            crate::fit::forecast_output::forecast_options(&crate::fit::predict::PredictOptions::defaults(), &plan, &Default::default())
+            crate::fit::forecast_output::forecast_options(&crate::fit::predict::PredictOptions::defaults(), &plan, &[], &Default::default())
                 .address_key("run")
         };
         let whole = address(vec![(28.0, 35.0, 7.0)]);

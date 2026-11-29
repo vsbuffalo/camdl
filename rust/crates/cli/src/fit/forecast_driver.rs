@@ -359,7 +359,6 @@ impl HeldOutValues {
         rows: Vec<Option<(super::observed_rows::ObservedRow, String)>>,
         model: &ir::Model,
     ) -> Result<Self, String> {
-        use super::forecast_plan::DesignMode;
         use sim::inference::ObsCell;
         let mut values = Vec::with_capacity(plan.targets().len());
         let mut not_scored = Vec::with_capacity(plan.targets().len());
@@ -377,7 +376,8 @@ impl HeldOutValues {
                 Some(ObsCell::HeldOut(_)) => return Err(format!(
                     "internal error: the {named} of '{}' was read as a held-out cell; a row read \
                      from a file holds an observed value or NA", t.stream)),
-                Some(ObsCell::Scalar(_)) if reads_design && plan.design_mode() == Some(DesignMode::Prospective) =>
+                Some(ObsCell::Scalar(_))
+                    if reads_design && plan.design().get(&t.stream) == Some(&crate::args::types::Availability::Prospective) =>
                     Err("a prospective forecast is not scored: the held-out value was realised \
                          under its own design, not the design supplied at the origin".to_string()),
                 Some(ObsCell::Scalar(v)) => match sim::inference::multi_stream_obs::held_out_value_refusal(

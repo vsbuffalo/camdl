@@ -975,7 +975,10 @@ fn a_prospective_forecast_binds_no_held_out_value_of_a_design_reading_stream() {
     let design = vec![design_row(0, 28.0, 5.0), design_row(1, 35.0, 5.0)];
     let run = |pos: [f64; 2]| {
         let held = survey_held(pos, [40.0, 50.0]);
-        let plan = s.survey_plan(&held, DesignInput::Prospective(&design));
+        let plan = s.survey_plan(&held, DesignInput::Supplied {
+            rows: &design,
+            availability: crate::args::types::Availability::Prospective,
+        });
         let values = s.survey_values(&plan, &held);
         s.run_held(&plan, &values, 17)
     };

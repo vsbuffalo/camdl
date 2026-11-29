@@ -544,7 +544,7 @@ Design columns follow the same division. A stream whose likelihood reads a data
 column has no value of it for a target past the data, so the stream is refused a
 forecast unless a design supplies the column. `--design SOURCE=FILE` supplies it
 from a file written at the origin, which makes a prospective forecast
-([`DesignMode`](rust:cli::fit::forecast_plan::DesignMode)). A target with no
+([`DesignInput`](rust:cli::fit::forecast_plan::DesignInput)). A target with no
 design value is refused and never filled in.
 
 A separate rule covers a forcing evaluated outside the range on which it is

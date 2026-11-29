@@ -37,7 +37,7 @@ use std::collections::BTreeMap;
 use sim::compiled_model::CompiledTimeFuncKind;
 use sim::resolved_expr::ResolvedExpr;
 
-use crate::args::types::{CovariateSpec, CovariateStatement};
+use crate::args::types::{Availability, CovariateSpec, CovariateStatement};
 use crate::fit::input_labels::REALISED_COVARIATES;
 use sim::time::TIME_TIE_EPS;
 
@@ -663,12 +663,6 @@ impl Covariates {
         self.stated.iter().map(|s| (s.forcing.clone(), s.statement)).collect()
     }
 
-    /// Whether any statement is `realised`: the forecast is conditional on
-    /// covariates observed after its origin.
-    pub(crate) fn conditional_on_realised(&self) -> bool {
-        self.stated.iter().any(|s| s.statement == CovariateStatement::Realised)
-    }
-
     /// Hold each forcing stated `hold` in `compiled` at its value at the
     /// origin for every argument after the origin.
     pub(crate) fn apply_holds(&self, compiled: &mut sim::CompiledModel, origin: f64) -> Result<(), String> {
@@ -728,11 +722,7 @@ impl Covariates {
                 f
             })
             .collect();
-        let mut doc = serde_json::json!({ "forcings": forcings, "notes": self.notes });
-        if self.conditional_on_realised() {
-            doc["label"] = serde_json::json!(REALISED_COVARIATES);
-        }
-        Some(doc)
+        Some(serde_json::json!({ "forcings": forcings, "notes": self.notes }))
     }
 
     /// One line per statement, for the command's stderr.
@@ -741,10 +731,12 @@ impl Covariates {
             .iter()
             .map(|s| {
                 let what = match s.statement {
-                    CovariateStatement::Prospective => {
+                    CovariateStatement::Known(Availability::Prospective) => {
                         "read as it is: its values after the origin were fixed or assumed at the origin".to_string()
                     }
-                    CovariateStatement::Realised => format!("read as it is: the forecast is {REALISED_COVARIATES}"),
+                    CovariateStatement::Known(Availability::Realised) => {
+                        format!("read as it is: the forecast is {REALISED_COVARIATES}")
+                    }
                     CovariateStatement::Hold => {
                         format!(
                             "held at {}, the table's value at the origin, wherever its argument t − lag is after the origin",
@@ -1085,17 +1077,18 @@ mod tests {
         let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
         let point = |t: f64| serde_json::json!({ "t": t });
         for (s, statement) in [
-            ("pop=prospective", CovariateStatement::Prospective),
-            ("pop=realised", CovariateStatement::Realised),
+            ("pop=prospective", CovariateStatement::Known(Availability::Prospective)),
+            ("pop=realised", CovariateStatement::Known(Availability::Realised)),
             ("pop=hold", CovariateStatement::Hold),
         ] {
             let c = Covariates::resolve(&r, &[spec(s)], &ctx(&cal, 20.0, 14.0)).unwrap();
             assert_eq!(c.key(), BTreeMap::from([("pop".to_string(), statement)]));
             let block = c.manifest(20.0, point).unwrap();
             assert_eq!(block["forcings"][0]["statement"], statement.as_str());
-            let realised = statement == CovariateStatement::Realised;
-            assert_eq!(c.conditional_on_realised(), realised);
-            assert_eq!(block.get("label").and_then(|l| l.as_str()), realised.then_some(REALISED_COVARIATES), "{s}");
+            let realised = statement == CovariateStatement::Known(Availability::Realised);
+            let key = serde_json::json!({ "covariates": c.key() });
+            assert_eq!(crate::fit::input_labels::of_forecast(&key).contains(&REALISED_COVARIATES), realised, "{s}");
+            assert!(block.get("label").is_none(), "the forecast's labels are top-level in forecast.json");
             assert_eq!(block["forcings"][0].get("held").is_some(), statement == CovariateStatement::Hold);
         }
     }
@@ -1508,7 +1501,7 @@ mod tests {
             assert!(err.contains(want), "missing {want:?} in:\n{err}");
         }
         let stated = Covariates::resolve(&r, &[spec("pop=realised")], &c).unwrap();
-        assert!(stated.conditional_on_realised());
+        assert_eq!(stated.key(), BTreeMap::from([("pop".to_string(), CovariateStatement::Known(Availability::Realised))]));
         let block = stated.manifest(50.0, |t| serde_json::json!({ "t": t })).unwrap();
         assert_eq!(
             block["forcings"][0]["rows_after_origin"],

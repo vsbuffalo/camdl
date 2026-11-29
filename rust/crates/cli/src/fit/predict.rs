@@ -2020,6 +2020,14 @@ fn particles_without_filter(backend: crate::args::types::ForwardBackend, backend
 /// Refuse `--covariate` on a prediction that is not a forecast: only a
 /// forecast has an origin after which a forcing's values can be stated.
 fn refuse_covariate_outside_forecast(args: &crate::args::PredictArgs, forecast: bool) -> Result<(), String> {
+    if let Some(d) = args.flags.design_provenance.first().filter(|_| !forecast) {
+        return Err(format!(
+            "--design-provenance {}={} states when a forecast's design values were known, and this predict \
+             is not a forecast; pass --horizon DURATION.",
+            d.source,
+            d.availability.as_str()
+        ));
+    }
     match args.flags.covariate.first() {
         Some(c) if !forecast => Err(format!(
             "--covariate {}={} states what a forcing's values after a forecast's origin are, and this \
@@ -2432,6 +2440,12 @@ pub(crate) fn repose(
         for (forcing, statement) in cov {
             let statement = statement.as_str().ok_or_else(|| bad("forecast.covariates"))?;
             flags.covariate.push(format!("{forcing}={statement}").parse::<CovariateSpec>()?);
+        }
+    }
+    if let Some(design) = settings["forecast"]["design"].as_object() {
+        for (source, provenance) in design {
+            let provenance = provenance.as_str().ok_or_else(|| bad("forecast.design"))?;
+            flags.design_provenance.push(format!("{source}={provenance}").parse::<crate::args::types::DesignProvenanceSpec>()?);
         }
     }
     for (source, dep) in &id.options.design {
@@ -5418,9 +5432,11 @@ pub(crate) struct ForecastKey {
     /// [`crate::fit::forecast_plan::ForecastPlan::targets_digest`]: every
     /// target's stream, period or instant, and design values.
     pub targets: String,
-    /// Where the design values came from, when any target reads one.
-    #[serde(skip_serializing_if = "Option::is_none")]
-    pub design_mode: Option<crate::fit::forecast_plan::DesignMode>,
+    /// By `--design` source, when its design values were known
+    /// (`--design-provenance`). Empty, and absent from the encoding, when no
+    /// target reads a design value.
+    #[serde(skip_serializing_if = "BTreeMap::is_empty")]
+    pub design: BTreeMap<String, crate::args::types::Availability>,
     /// What each data-table forcing the forecast reads after its origin is
     /// stated to be there (`--covariate`), by forcing. Empty, and absent from
     /// the encoding, when the forecast reads no table forcing after its
@@ -7258,7 +7274,7 @@ mod tests {
             ("allow_forcing_extrapolation",
              PredictOptions { allow_forcing_extrapolation: true, ..base.clone() }),
             ("forecast", PredictOptions {
-                forecast: Some(ForecastKey { targets: "cd".repeat(32), design_mode: None, covariates: BTreeMap::new() }),
+                forecast: Some(ForecastKey { targets: "cd".repeat(32), design: BTreeMap::new(), covariates: BTreeMap::new() }),
                 ..base.clone()
             }),
             ("supplied_rows", PredictOptions { supplied_rows: Some("ab".repeat(32)), ..base.clone() }),
@@ -7274,36 +7290,53 @@ mod tests {
                 .contains("supplied_rows"),
             "the supplied rows' digest is left out of the options' encoding, the identity's `settings`"
         );
-        let forecast_with =|design_mode, targets: &str, covariates: &[(&str, crate::args::types::CovariateStatement)]| {
+        use crate::args::types::{Availability, CovariateStatement};
+        let forecast_with = |design: &[(&str, Availability)], targets: &str, covariates: &[(&str, CovariateStatement)]| {
             PredictOptions {
                 forecast: Some(ForecastKey {
                     targets: targets.to_string(),
-                    design_mode,
+                    design: design.iter().map(|(s, a)| (s.to_string(), *a)).collect(),
                     covariates: covariates.iter().map(|(f, s)| (f.to_string(), *s)).collect(),
                 }),
                 ..base.clone()
             }
             .address_key_by(RUN, ENGINE)
         };
-        let forecast = |design_mode, targets: &str| forecast_with(design_mode, targets, &[]);
-        use crate::fit::forecast_plan::DesignMode::Prospective;
-        assert_ne!(forecast(None, "ab"), forecast(Some(Prospective), "ab"));
-        assert_ne!(forecast(None, "ab"), forecast(None, "ac"), "and the target set");
+        let forecast = |design: &[(&str, Availability)], targets: &str| forecast_with(design, targets, &[]);
+        // prospective_and_realised_designs_key_two_forecasts
+        let designs = [
+            forecast(&[], "ab"),
+            forecast(&[("survey", Availability::Prospective)], "ab"),
+            forecast(&[("survey", Availability::Realised)], "ab"),
+            forecast(&[("survey2", Availability::Prospective)], "ab"),
+        ];
+        let distinct: std::collections::BTreeSet<&String> = designs.iter().collect();
+        assert_eq!(distinct.len(), designs.len(), "each design provenance, and the source it is for, keys the address");
+        assert_ne!(forecast(&[], "ab"), forecast(&[], "ac"), "and the target set");
         {
-            use crate::args::types::CovariateStatement::{Hold, Prospective as Stated, Realised};
             let keys = [
-                forecast(None, "ab"),
-                forecast_with(None, "ab", &[("pop", Stated)]),
-                forecast_with(None, "ab", &[("pop", Realised)]),
-                forecast_with(None, "ab", &[("pop", Hold)]),
-                forecast_with(None, "ab", &[("births", Hold)]),
+                forecast(&[], "ab"),
+                forecast_with(&[], "ab", &[("pop", CovariateStatement::Known(Availability::Prospective))]),
+                forecast_with(&[], "ab", &[("pop", CovariateStatement::Known(Availability::Realised))]),
+                forecast_with(&[], "ab", &[("pop", CovariateStatement::Hold)]),
+                forecast_with(&[], "ab", &[("births", CovariateStatement::Hold)]),
             ];
             let distinct: std::collections::BTreeSet<&String> = keys.iter().collect();
             assert_eq!(distinct.len(), keys.len(), "each statement, and the forcing it is for, keys the address");
-            // A forecast that reads no table forcing after its origin states
-            // nothing, and its key's encoding has no field for it.
-            let none = ForecastKey { targets: "ab".into(), design_mode: None, covariates: BTreeMap::new() };
+            // A forecast that reads no design and no table forcing after its
+            // origin states nothing, and its key's encoding has no field for
+            // either.
+            let none = ForecastKey { targets: "ab".into(), design: BTreeMap::new(), covariates: BTreeMap::new() };
             assert_eq!(serde_json::to_string(&none).unwrap(), r#"{"targets":"ab"}"#);
+            let stated = ForecastKey {
+                targets: "ab".into(),
+                design: BTreeMap::from([("survey".to_string(), Availability::Realised)]),
+                covariates: BTreeMap::from([("pop".to_string(), CovariateStatement::Hold)]),
+            };
+            assert_eq!(
+                serde_json::to_string(&stated).unwrap(),
+                r#"{"targets":"ab","design":{"survey":"realised"},"covariates":{"pop":"hold"}}"#
+            );
         }
         for (what, o) in &varied {
             assert_ne!(o.address_key_by(RUN, ENGINE), k, "{what} must move the key");
