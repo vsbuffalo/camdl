@@ -864,6 +864,23 @@ the training rows. A forecast's reach is converted to model time units before it
 enters the prediction's identity, so two spellings of one reach are one
 prediction.
 
+`--origin TIME` forecasts from TIME rather than from the end of the training
+rows: a number in the model's time unit, or a date under the model's `origin`.
+TIME must be the end of some row of some bound stream, a row whose value is `NA`
+included, of the training rows and the rows `--data` or `--data-held-out`
+supplies after them; the filter runs through every row ending at or before it
+and reads no row after it, so a row after the origin is in neither the
+prediction's identity nor any file it writes. Refused, each with its reason:
+`--origin` without `--horizon`; an origin before the end of the training rows;
+an origin at which no row ends, naming the observation boundaries on either
+side; an origin after the last row given; an observation anchor (`last_obs`);
+and `--origin` on a fixed point given with a model file, which conditions only
+on its own data through `--holdout-after`. An origin at the end of the training
+rows is the forecast from the end of the training rows, with its identity. The
+draws keep their equal posterior weights: the rows after the training rows
+condition each draw's state and do not update the parameters, which
+`forecast.json` says (`conditioning_rows.draw_weights`).
+
 A run of an optimizer (IF2, or an NLopt method) has one best-fit point and no
 posterior, and is predicted from that point once: its winner, as
 `fit summary --params-only` prints it, labelled `plug_in` as a fixed point's
@@ -919,13 +936,13 @@ requests to the store and an export, and change no identity.
 A prediction's identity is the run whose draws it uses and that run's problem,
 the stored training data the filter conditions on, by stream, and every predict
 option that changes the output, resolved to the values used: the requests
-`--condition` and `--horizon` resolve to (a forecast's reach in model time
-units, so `--horizon "4 weeks"` and `--horizon 28` on a model in days are one
-prediction), `--n-draws`, `--seed`, `--stream`,
-`--scenario`/`--enable`/`--disable`, `--sweep`, `--by-chain`, the chains
-`--exclude-chains`/`--chains` drop from the fit's cloud (so the two spellings of
-one selection are one key), the particle count, the quantities and contrasts it
-evaluates (those of the recorded model file, or of `--model`),
+`--condition`, `--horizon` and `--origin` resolve to (a forecast's reach in
+model time units, so `--horizon "4 weeks"` and `--horizon 28` on a model in days
+are one prediction, and a later origin in model time), `--n-draws`, `--seed`,
+`--stream`, `--scenario`/`--enable`/`--disable`, `--sweep`, `--by-chain`, the
+chains `--exclude-chains`/`--chains` drop from the fit's cloud (so the two
+spellings of one selection are one key), the particle count, the quantities and
+contrasts it evaluates (those of the recorded model file, or of `--model`),
 `--allow-forcing-extrapolation`, and, for a forecast, its target set (each
 target's stream, period or instant, and design values where it reads any; D80,
 D81), the design mode, and each `--covariate` statement, by forcing. A forecast
@@ -1111,8 +1128,12 @@ period's end while `free_forward` rows and `observed/` carry the label
   `none` is `{"conditioning": "none", "streams": []}`: the band is never
   conditioned on a row. `filter` is `"conditioning": "filtered"` with, per
   stream, the `rows` the filter walked, how many of them are `held_out_rows`,
-  and the rows' digest. The filter walks a stored fit's training rows, so
-  `held_out_rows` is 0; under `--stream` only the selected streams are listed.
+  and the rows' digest; `held_out_rows` counts the rows `--data` supplied after
+  the training rows; under `--stream` only the selected streams are listed. When
+  some row was predicted after a conditioning row with a value after the
+  training rows, `filter` also holds `draw_weights`
+  (`{"weights": "fixed", "statement": …}`): those rows conditioned each draw's
+  state, and the parameters were not updated by them.
 - `holdout_files`, at the top level: `null` without `[data.holdout]`, and under
   it `{"read": false, "sources": […]}`. These two modes do not read the holdout
   files, so their rows are neither filtered through nor predicted as data rows.
@@ -1357,8 +1378,12 @@ model.
 - `training_rows`: the fit's training partition, as `predictive.json` records
   it. `conditioning_rows`: the rows the state at the origin was filtered
   through, as `conditioning` (`filtered`), `through` (the origin, as
-  `{t, date}`) and, per stream, the `rows` and their `digest`. For a
-  fixed-origin forecast the two hold the same rows.
+  `{t, date}`) and, per stream, the `rows` and their `digest`. For a forecast
+  from the end of the training rows the two hold the same rows; from a later
+  `--origin` the conditioning rows continue through the origin, and
+  `conditioning_rows.draw_weights` (`{"weights": "fixed", "statement": …}`,
+  absent otherwise) says that the parameters were not updated by the rows after
+  the training rows.
 - `samples`: what `forecast-samples.tsv` holds. Each posterior draw contributes
   `per_draw` joint samples (5), evenly strided over its `of_particles`
   particles; each sample is one particle's trajectory across every target. The
@@ -8883,6 +8908,8 @@ camdl predict RUN            RUN: the positional run handle, same grammar as `fi
                               otherwise; filter on ODE is refused
   --horizon DURATION          forecast to this reach from the end of the training rows
                               (`4 weeks`, `28 days`); refused with --condition none
+  --origin TIME               forecast from TIME, a later row end of the rows
+                              --data supplies (a number or a date); needs --horizon
   --design SOURCE=FILE        forecast: a design-reading stream's design values per
                               target, from FILE (prospective; repeatable)
   --realised-design           forecast: design values from the held-out rows (a
@@ -9287,13 +9314,14 @@ is a line under the table on its row.
 Two scores are differenced only when they agree on what they are of. A table
 whose rows differ in any of these is refused (exit 2), the refusal naming the
 field, and no flag waives it: the mode (`mode`), the role (`role`), a forecast's
-lead (`lead`) and its reach in model time units (`reach`), whether a forecast
-read a covariate stated `realised` (`covariates`), the predictive basis, and the
-conditioning, so a stored fit's verified held-out rows (`hold_out_tail`) are not
-differenced against a fixed point's declared ones (`hold_out_declared`). Inputs
-holding different numbers of leads are refused, naming each input's leads. Rows
-that scored different observed values of a stream at one time are refused
-(`scored rows`) unless `--allow-data-mismatch` is given.
+lead (`lead`), its reach in model time units (`reach`) and its origin in model
+time (`origin`), whether a forecast read a covariate stated `realised`
+(`covariates`), the predictive basis, and the conditioning, so a stored fit's
+verified held-out rows (`hold_out_tail`) are not differenced against a fixed
+point's declared ones (`hold_out_declared`). Inputs holding different numbers of
+leads are refused, naming each input's leads. Rows that scored different
+observed values of a stream at one time are refused (`scored rows`) unless
+`--allow-data-mismatch` is given.
 
 Columns: `role` and, for a forecast, `lead`, for rows read from stored scores;
 `T_score`, `elpd`, `Δelpd`, `LR` (= exp(Δelpd), the likelihood ratio against the
@@ -9341,8 +9369,8 @@ The JSON keeps every field: `overrides`, `optimism_caveat`,
 `filter_noise_unassessed`, plus per-row `provenance`, `conditioning`,
 `derivation`, `lag1_autocorr_delta_elpd`, `mc_se_elpd`, `warnings` and
 `pit_cov90_warning`, a row read from a stored score adds `mode`, `role`, `lead`,
-`reach` and `covariates_realised`, and per-row `per_stream` (one entry per
-stream: `stream`, `n`, `mean_crps`, `crps_nonfinite`, `delta_mean_crps`,
+`reach`, `origin` and `covariates_realised`, and per-row `per_stream` (one entry
+per stream: `stream`, `n`, `mean_crps`, `crps_nonfinite`, `delta_mean_crps`,
 `pit_cov90`, `pit_nonfinite`, `pit_cov90_warning`, and from a stored score
 `mean_wis`, `delta_mean_wis` and `cov50`) with `per_stream_unavailable` naming
 why it is empty. A comparison of more than one table (a forecast's leads) is

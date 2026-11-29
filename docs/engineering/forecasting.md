@@ -97,12 +97,14 @@ that (§5).
 ### 1.2 Forecast origin, forecast targets and lead time
 
 The _forecast origin_ is the instant after which a forecast uses no observation.
-In camdl it is the training extent: day 42, the start of 16 February, in the
-example. [`ForecastPlan::new`](rust:cli::fit::forecast_plan::ForecastPlan::new)
-has no origin argument and reads the extent of the training partition it is
-given. (Note that the model's `origin` declaration is a different thing, the
-calendar date of day 0. Prose and messages write "forecast origin" in full; only
-the fields and methods of the forecast modules shorten it to `origin`.)
+By default it is the training extent: day 42, the start of 16 February, in the
+example. `camdl predict --origin TIME` moves it to a later time at which some
+row of the rows `--data` supplies ends;
+[`ForecastPlan::new`](rust:cli::fit::forecast_plan::ForecastPlan::new) takes the
+origin and the conditioning rows through it. (Note that the model's `origin`
+declaration is a different thing, the calendar date of day 0. Prose and messages
+write "forecast origin" in full; only the fields and methods of the forecast
+modules shorten it to `origin`.)
 
 A training row whose value is `NA` is still a training row, so training rows at
 the end of a stream that have no value move the forecast origin past the
@@ -224,11 +226,13 @@ recorded per stream as a row count and a digest of those rows
 `forecast.json` and `predictive.json` write them as `training_rows` and
 `conditioning_rows`.
 
-For a fixed-origin forecast the two hold the same rows. The forecast driver
-filters through the training rows and checks that the rows it was given are the
-training rows the fit recorded (§3.5). A state conditioned on rows newer than
-the fit, with the parameters left as fitted, would make the conditioning rows
-the larger set; camdl does not do this in a forecast (§5).
+For a forecast from the end of the training rows the two hold the same rows. A
+forecast from a later origin (`--origin`) conditions the state on the training
+rows and the supplied rows through the origin, with the parameters left as
+fitted, so the conditioning rows are the larger set; `forecast.json` says the
+parameters were not updated by the rows after the training rows. The forecast
+driver checks that the rows it was given are the plan's conditioning rows
+(§3.5).
 
 ### 1.4 Kinds of prediction
 
@@ -575,7 +579,7 @@ closure, which give different guarantees (§3.1):
 | A later command cutting the data differently                   | the partition is read from the fit's record with `from_record` and never cut again                                                                              | constructor                 |
 | A fitted row edited after the fit                              | `from_record` compares the digest of each stream's training rows                                                                                                | constructor                 |
 | A held-out row conditioning the state at the origin            | a target's value is an `ObsCell::HeldOut`, which the likelihood never assimilates; `conditioning` compares the rows handed to the filter with the training rows | shape, constructor          |
-| A forecast origin other than the end of the training rows      | `ForecastPlan::new` takes no origin                                                                                                                             | shape                       |
+| A forecast origin off the rows the forecast conditions on      | `--origin` must be a row end of the bound rows, at or after the training extent; `ForecastPlan::new` refuses any other origin as an internal error              | command, constructor        |
 | A target that overlaps a training row                          | `ForecastPlan::new` refuses it in every build, failing the whole forecast                                                                                       | constructor                 |
 | Outcomes scored against a different series                     | `check_agreement` compares the outcome file's leading rows with the conditioning rows                                                                           | command                     |
 | A score that changed the forecast it scores                    | the prediction is computed again with the outcomes bound and compared with the stored one, byte for byte                                                        | command                     |
@@ -624,13 +628,14 @@ camdl score            outcome rows bound to targets
 4. `camdl predict` does not apply the cutoff again. It reads the count 6 from
    the record, digests the first six rows of the data it has, and refuses the
    data if the digest differs or the file has fewer than six rows.
-5. `ForecastPlan::new` takes that partition and the reach. The origin is the
-   partition's extent, day 42. The targets are the four weeks ending 22 February
-   to 15 March.
+5. `ForecastPlan::new` takes that partition, the conditioning rows (here the six
+   training rows), the origin and the reach. The origin is the partition's
+   extent, day 42. The targets are the four weeks ending 22 February to 15
+   March.
 6. The forecast driver digests the rows it was handed, fails unless they are the
-   six training rows and all end at or before day 42, and only then records them
-   as the conditioning rows. It appends the four targets to the stream as
-   periods with no assimilated value.
+   plan's conditioning rows, the six training rows, and all end at or before day
+   42, and only then records them as the conditioning rows. It appends the four
+   targets to the stream as periods with no assimilated value.
 7. `camdl score` is given a file with all ten rows. It refuses the file unless
    its first six rows equal, by digest, the rows the forecast conditioned on.
    Rows 7 to 10 supply the observed values of the four targets, matched by
@@ -648,11 +653,11 @@ data file ──observed_rows()──► ObservedRow { label, measures: Measures
                                     ▼
              TrainingPartition { rule, extent, streams: Vec<RowPrefix { stream, rows, digest }> }
                                     │
-             ForecastPlan::new(training: TrainingPartition, horizon, streams)    no origin argument
+             ForecastPlan::new(training, conditioning: ConditioningRows, origin, boundaries, horizon, streams)
                                     ▼
-             ForecastPlan { origin = training.extent(), targets: Vec<Target>, .. }
+             ForecastPlan { origin, conditioning, targets: Vec<Target>, .. }
                                     │
-             forecast_driver::conditioning(plan, training streams)               private function
+             forecast_driver::conditioning(plan, conditioning streams)           private function
                                     ▼
              StateConditioning: the conditioning rows, with the time they end
                                     │   targets appended as ObsCell::HeldOut(v), or with no cell
@@ -667,8 +672,8 @@ reads it.
 
 ### 3.1 How the types close each route
 
-**Shape.** Three routes are closed because a value that breaks the rule cannot
-be represented.
+**Shape.** Two routes are closed because a value that breaks the rule cannot be
+represented.
 
 A stream's training rows are stored as a prefix length, a `usize`, with a digest
 of the rows it counts:
@@ -680,17 +685,6 @@ pub(crate) struct RowPrefix { pub stream: String, pub rows: usize, pub digest: R
 A row is a training row exactly when its position is below `rows`. No set of row
 positions is stored anywhere, so training rows with a gap, or a row that is both
 a training row and held out, cannot be written down.
-
-The forecast origin is not an argument:
-
-```rust
-pub(crate) fn new(parameters: TrainingPartition, horizon: f64, streams: &[PlanStream])
-    -> Result<ForecastPlan, PlanError> {
-    let origin = parameters.extent();
-```
-
-`ForecastPlan`'s fields are private and `new` is its only constructor, so no
-caller can start a forecast anywhere but the end of the training rows.
 
 A held-out value has its own variant, and the likelihood matches on the pair of
 the value's variant and the use it is being put to:
@@ -719,7 +713,7 @@ guarantee without a compile error.
 | The rows read now are the rows the fit was trained on                                                       | `from_record`, by each stream's row count and digest        |
 | Each target ends after the origin and within the reach; one stream's targets are ordered and do not overlap | `ForecastPlan::new`                                         |
 | No target overlaps a training row of its stream                                                             | `ForecastPlan::new`, in every build                         |
-| The filter was given exactly the training rows, all ending at or before the origin                          | `conditioning`, the only constructor of `StateConditioning` |
+| The filter was given exactly the plan's conditioning rows, all ending at or before the origin               | `conditioning`, the only constructor of `StateConditioning` |
 
 **Convention.** These rules hold because one function decides them, and nothing
 would stop a second function from deciding them differently:
@@ -1134,12 +1128,10 @@ days. `camdl compare` refuses to difference rows of different modes or leads
 
 Each of these is refused or absent.
 
-- A rolling origin. One fit has one training extent and a forecast starts there.
-  Conditioning the state on rows after the fit with the parameters left as
-  fitted, which would make the conditioning rows a larger set than the training
-  rows, is not implemented in the forecast mode.
-- A forecast origin chosen by the user. `ForecastPlan::new` has no origin
-  argument.
+- A rolling origin. A forecast has one origin: the training extent, or the later
+  row end `--origin` names.
+- An origin that is not the end of any bound row, or one before the training
+  extent. Both are refused.
 - A fixed-origin forecast on the ODE backend. The value of a flow target would
   be the difference of the cumulative flow at the target's two ends on each
   draw's trajectory, plus observation noise. It is refused, and an ODE fit is
