@@ -64,6 +64,14 @@ fn save_prequential_and_trace_accept_na_holes() {
         "no non-finite score leaked into the JSON:\n{json}");
     let trace_txt = std::fs::read_to_string(&trace).unwrap();
     assert!(trace_txt.lines().count() > 3, "trace has rows:\n{trace_txt}");
+
+    // The trace's `observed` column is the sum over the streams present at
+    // the stop: urban alone at t = 7 (rural is a hole), both after.
+    let mut lines = trace_txt.lines();
+    let header: Vec<&str> = lines.next().unwrap().split('\t').collect();
+    let col = header.iter().position(|c| *c == "observed").expect("an observed column");
+    let observed: Vec<&str> = lines.map(|l| l.split('\t').nth(col).unwrap_or("")).collect();
+    assert_eq!(observed, ["12", "24", "34"], "observed per stop:\n{trace_txt}");
 }
 
 /// A run store of its own for one command, so tests that run the same filter

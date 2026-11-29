@@ -3275,6 +3275,8 @@ fn trace_bytes(
     let mut w: Vec<u8> = Vec::new();
     let observed = obs_model.joint_observed();
     let per_stream_view = obs_model.per_stream_observed();
+    // The cell is text, written with `{}`: a precision such as `{:.0}` on a
+    // string truncates it to that many characters.
     let observed_cell = |i: usize| -> String {
         if per_stream_view[i].iter().any(|v| v.is_finite()) {
             format!("{}", observed[i])
@@ -3286,7 +3288,7 @@ fn trace_bytes(
         writeln!(w, "time\tll_increment\tESS\tobs_mean\tobs_q05\tobs_q50\tobs_q95\tstate_mean\tstate_q05\tstate_q50\tstate_q95\tobserved").unwrap();
         for (i, obs) in observations.iter().enumerate() {
             let p = &preds[i];
-            writeln!(w, "{}\t{:.4}\t{:.1}\t{:.1}\t{:.0}\t{:.0}\t{:.0}\t{:.1}\t{:.0}\t{:.0}\t{:.0}\t{:.0}",
+            writeln!(w, "{}\t{:.4}\t{:.1}\t{:.1}\t{:.0}\t{:.0}\t{:.0}\t{:.1}\t{:.0}\t{:.0}\t{:.0}\t{}",
                 obs.time, result.ll_increments[i], result.ess_trace[i],
                 p.obs_mean, p.obs_q05, p.obs_q50, p.obs_q95,
                 p.state_mean, p.state_q05, p.state_q50, p.state_q95,
@@ -3295,7 +3297,7 @@ fn trace_bytes(
     } else {
         writeln!(w, "time\tll_increment\tESS\tobserved").unwrap();
         for (i, obs) in observations.iter().enumerate() {
-            writeln!(w, "{}\t{:.4}\t{:.1}\t{:.0}",
+            writeln!(w, "{}\t{:.4}\t{:.1}\t{}",
                 obs.time, result.ll_increments[i], result.ess_trace[i],
                 observed_cell(i)).unwrap();
         }
