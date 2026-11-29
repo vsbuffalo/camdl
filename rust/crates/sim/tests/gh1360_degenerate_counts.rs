@@ -18,10 +18,11 @@
 //! degenerate operation and returns a `SimError::NumericalCollapse` naming it,
 //! counting nothing. The flat bytecode and `eval_resolved` cannot return an
 //! error: they give the operation the value NaN, count it, and continue, and
-//! the rate guard refuses the rate if the NaN reaches it. The two of them
-//! count alike; their counts differ from `eval_expr`'s by design. The count is
-//! kept there because a NaN does not always reach the rate (gh#1382, pinned
-//! by the last test in this file).
+//! the rate guard refuses the rate when the NaN reaches it. `min`, `max`, a
+//! comparison and a condition's predicate pass a NaN operand on (gh#1382, the
+//! last test in this file), so a degenerate operation anywhere a rate
+//! evaluates reaches it. The two of them count alike; their counts differ from
+//! `eval_expr`'s by design.
 //!
 //! The counters are process-global, so every test takes [`COUNTERS`] for its
 //! whole body and reads increments as a difference.
@@ -221,9 +222,41 @@ fn cases() -> Vec<Case> {
         // Without it the division's NaN passes through `exp`, whose NaN result
         // the infallible evaluators count as a second operation.
         case("exp of a division by zero", un(UnOp::Exp, div()), (1, 0, 0), (1, 0, 1), Some(CollapseKind::DivByZero)),
+        // A degenerate operation under `min`, `max`, a comparison, or as a
+        // condition's predicate (gh#1382). Under the setting the division is
+        // 0 and the outer operation applies to it. Without it the division's
+        // NaN makes the outer operation NaN, so the rate guard refuses the
+        // rate; `f64::min`, `f64::max` and a comparison would each return a
+        // finite number from a NaN operand.
+        case("min of a division by zero", bin(BinOp::Min, div(), c(2.0)), (1, 0, 0), (1, 0, 0), Some(CollapseKind::DivByZero)),
+        case("max of a division by zero", bin(BinOp::Max, div(), c(2.0)), (1, 0, 0), (1, 0, 0), Some(CollapseKind::DivByZero)),
+        case(
+            "comparison of a division by zero",
+            bin(BinOp::Lt, div(), c(0.5)),
+            (1, 0, 0),
+            (1, 0, 0),
+            Some(CollapseKind::DivByZero),
+        ),
+        case(
+            "condition on a division by zero",
+            cond(div(), c(2.0), c(3.0)),
+            (1, 0, 0),
+            (1, 0, 0),
+            Some(CollapseKind::DivByZero),
+        ),
+        case(
+            "condition on a comparison of a division by zero",
+            cond(bin(BinOp::Gt, div(), c(0.5)), c(2.0), c(3.0)),
+            (1, 0, 0),
+            (1, 0, 0),
+            Some(CollapseKind::DivByZero),
+        ),
         // The degenerate operation sits on the branch the condition does not
         // take, so it is never evaluated.
         case("untaken branch", cond(s(), c(2.0), div()), (0, 0, 0), (0, 0, 0), None),
+        // A defined predicate guarding the division, the way a model avoids
+        // it: `S - 1 > 0` is false at `S = 1`, so the else branch is taken.
+        case("guarded division", cond(bin(BinOp::Gt, s_minus(1.0), c(0.0)), div(), c(2.0)), (0, 0, 0), (0, 0, 0), None),
         // A rate that is not finite although no operation in it is degenerate.
         // The rate guard coerces it to 0 under the setting, and refuses it
         // otherwise with the kind that names no operation.
@@ -345,6 +378,42 @@ fn a_degenerate_operation_in_a_shared_binding_is_counted_once_per_evaluation() {
     }
 }
 
+/// A degenerate operation in a table index (gh#1382). `NaN as i64` is 0, an
+/// in-range row, so the strict NaN of the division would select row 0 and
+/// give a finite rate; the lookup instead gives NaN and both propensity paths
+/// refuse the rate at the division. Under the setting the index is 0 on every
+/// path and the rate is row 0.
+#[test]
+fn a_degenerate_operation_in_a_table_index_is_refused_without_the_setting() {
+    let _guard = COUNTERS.lock().unwrap_or_else(|e| e.into_inner());
+    use ir::{
+        expr::{TableLookupExpr, TableLookupWrap},
+        table::{OobPolicy, Table, TableSource},
+    };
+    let lookup = Expr::TableLookup(TableLookupWrap {
+        table_lookup: TableLookupExpr { table: "rows".into(), indices: vec![bin(BinOp::Div, s(), s_minus(1.0))] },
+    });
+    let mut ir = model(&[lookup], vec![]);
+    ir.tables.push(Table {
+        name: "rows".into(),
+        source: TableSource::Inline { values: vec![c(2.0), c(3.0)] },
+        out_of_bounds: OobPolicy::Error,
+        cell_kind: None,
+    });
+    for (path, settings) in [("default", STRICT), ("eval_unresolved", STRICT_UNRESOLVED)] {
+        let got = propensities(&compiled(&ir, settings));
+        assert!(
+            matches!(got, Err(SimError::NumericalCollapse { kind: CollapseKind::DivByZero, .. })),
+            "[{path}] the strict path refuses the rate at the division, got {got:?}",
+        );
+    }
+    for (path, settings) in [("default", ALLOW), ("eval_unresolved", ALLOW_UNRESOLVED)] {
+        let (p, moved) = counting(|| propensities(&compiled(&ir, settings)).expect("coerced"));
+        assert_eq!(p, vec![2.0], "[{path}] the coerced index selects row 0");
+        assert_eq!(ops(&moved), (1, 0, 0), "[{path}] the division is counted once");
+    }
+}
+
 /// The issue's reproduction: a committed spatial fixture whose coupling term
 /// divides by an empty patch's population, run on chain-binomial. Under the
 /// setting the default path and the string-keyed path report the same,
@@ -389,83 +458,36 @@ fn a_full_run_counts_the_same_on_the_default_and_the_string_keyed_path() {
     }
 }
 
-/// Pins a defect, gh#1382, as it stands; this test changes when that issue is
-/// fixed. Without the setting, a division by zero inside `min` gives a finite
-/// rate on the infallible evaluators: the division is NaN, and `min(NaN, 1)`
-/// is 1. No error is raised and the run completes. `eval_expr` refuses the
-/// same rate at the division.
+/// The issue's reproduction (gh#1382): a division by zero inside `min`, `max`,
+/// a comparison or a condition's predicate stops a strict run on
+/// chain-binomial, Gillespie and the ODE backend, on the default and the
+/// string-keyed path, with the error that names the division. Under the
+/// setting every such run completes. A condition whose predicate is defined
+/// still guards the division: that run completes without the setting.
 ///
-/// The rate is `beta * S * min(I / R, 1)` with `R = 0`, written on the first
-/// transition of the issue's fixture: `S` is `S_p0` (990), `I` is `I_p0` (10)
+/// Each rate is `beta * S * f(I / R)` with `R = 0`, written on the first
+/// transition of the gh#1360 fixture: `S` is `S_p0` (990), `I` is `I_p0` (10)
 /// and the empty denominator `R` is `I_p2` (0).
-///
-/// What is guaranteed for the case is the count: on the default path and
-/// in `eval_resolved`, on chain-binomial, Gillespie and the ODE backend, the
-/// discarded division is recorded in `div_by_zero`, the only trace the run
-/// leaves of it.
 #[test]
-fn a_division_by_zero_that_min_discards_is_counted_without_the_setting() {
+fn an_undefined_value_under_min_max_or_a_condition_stops_a_strict_run() {
     let _guard = COUNTERS.lock().unwrap_or_else(|e| e.into_inner());
-    let rate: Expr = serde_json::from_str(
-        r#"{"bin_op": {"op": "mul",
-              "left": {"bin_op": {"op": "mul", "left": {"param": "beta"}, "right": {"pop": "S_p0"}}},
-              "right": {"bin_op": {"op": "min",
-                "left": {"bin_op": {"op": "div", "left": {"pop": "I_p0"}, "right": {"pop": "I_p2"}}},
-                "right": {"const": 1.0}}}}}"#,
-    )
-    .expect("the rate parses");
-    let mut ir = ir::from_str(include_str!("fixtures/fold_empty_patch_coupled_unfolded.ir.json"))
+    let pop = |name: &str| Expr::Pop(PopExpr { pop: name.into() });
+    let ratio = || bin(BinOp::Div, pop("I_p0"), pop("I_p2"));
+    let rate = |f: Expr| {
+        bin(BinOp::Mul, bin(BinOp::Mul, Expr::Param(ir::expr::ParamExpr { param: "beta".into() }), pop("S_p0")), f)
+    };
+    let undefined = [
+        ("min", bin(BinOp::Min, ratio(), c(1.0))),
+        ("max", bin(BinOp::Max, ratio(), c(0.0))),
+        ("condition", cond(ratio(), c(1.0), c(0.5))),
+        ("condition on a comparison", cond(bin(BinOp::Lt, ratio(), c(0.5)), c(0.5), c(1.0))),
+    ];
+    let guarded = cond(bin(BinOp::Gt, pop("I_p2"), c(0.0)), ratio(), c(0.0));
+
+    let mut base = ir::from_str(include_str!("fixtures/fold_empty_patch_coupled_unfolded.ir.json"))
         .expect("the fixture parses");
-    ir.transitions.truncate(1);
-    ir.transitions[0].rate = rate.clone();
-    let (t_start, t_end) = (ir.simulation.t_start, ir.simulation.t_end);
-
-    // One propensity vector at the initial state, on each evaluator.
-    let strict = compiled(&ir, STRICT);
-    let params = strict.default_params.clone();
-    let (int_s, real_s) = strict.initial_state_mean(&params).expect("the initial state");
-    let vector = |m: &CompiledModel| {
-        let mut out = Vec::new();
-        eval_propensities(m, &int_s, &real_s, &params, t_start, 1.0, None, &mut out).map(|()| out)
-    };
-    let ctx = EvalCtx {
-        model: &strict, int_s: &int_s, real_s: &real_s, params: &params, t: t_start, dt: 1.0,
-        projected: None, aux: None, int_float_override: None, per_eval: None,
-    };
-
-    let (p_flat, n_flat) = counting(|| vector(&strict));
-    let p_flat = p_flat.expect("gh#1382: the default path accepts the rate");
-    assert!(p_flat[0].is_finite() && p_flat[0] > 0.0, "gh#1382: a finite positive rate, got {p_flat:?}");
-    assert_eq!(ops(&n_flat), (1, 0, 0), "the default path records the discarded division");
-
-    let (v_resolved, n_resolved) = counting(|| eval_resolved(&strict.resolved.rates[0], &ctx));
-    assert_eq!(v_resolved.to_bits(), p_flat[0].to_bits(), "eval_resolved computes the same rate");
-    assert_eq!(ops(&n_resolved), (1, 0, 0), "eval_resolved records the discarded division");
-
-    let (v_expr, n_expr) = counting(|| eval_expr(&rate, &ctx));
-    assert!(
-        matches!(v_expr, Err(SimError::NumericalCollapse { kind: CollapseKind::DivByZero, .. })),
-        "eval_expr refuses the rate at the division, got {v_expr:?}",
-    );
-    assert_eq!(n_expr.total(), 0, "eval_expr counts nothing: {n_expr:?}");
-
-    let (p_unresolved, n_unresolved) = counting(|| vector(&compiled(&ir, STRICT_UNRESOLVED)));
-    assert!(
-        matches!(p_unresolved, Err(SimError::NumericalCollapse { kind: CollapseKind::DivByZero, .. })),
-        "the eval_unresolved path refuses the rate, got {p_unresolved:?}",
-    );
-    assert_eq!(n_unresolved.total(), 0, "the eval_unresolved path counts nothing: {n_unresolved:?}");
-
-    // Under the setting every path coerces the division to 0, so the rate is
-    // beta * S * min(0, 1) = 0, and counts it once.
-    for settings in [ALLOW, ALLOW_UNRESOLVED] {
-        let (p, n) = counting(|| vector(&compiled(&ir, settings)));
-        assert_eq!(p.expect("coerced"), vec![0.0], "eval_unresolved = {}", settings.eval_unresolved);
-        assert_eq!(ops(&n), (1, 0, 0), "eval_unresolved = {}", settings.eval_unresolved);
-    }
-
-    // A whole strict run on each backend: it completes (gh#1382), and the
-    // summary's `div_by_zero` is not zero.
+    base.transitions.truncate(1);
+    let (t_start, t_end) = (base.simulation.t_start, base.simulation.t_end);
     let backends: Vec<(&str, Box<dyn Simulate>, SimConfig)> = vec![
         (
             "chain_binomial",
@@ -480,9 +502,33 @@ fn a_division_by_zero_that_min_discards_is_counted_without_the_setting() {
         ("gillespie", Box::new(GillespieSim), SimConfig::Gillespie(GillespieConfig { t_start, t_end, output_dt: None })),
         ("ode", Box::new(OdeSim), SimConfig::Ode(OdeConfig { t_start, t_end, dt: 0.1 })),
     ];
+    let run = |f: &Expr, settings: EvalSettings, sim: &dyn Simulate, config: &SimConfig| {
+        let mut ir = base.clone();
+        ir.transitions[0].rate = rate(f.clone());
+        let m = compiled(&ir, settings);
+        sim.run(&m, &m.default_params, 1, config).map(|_| ())
+    };
+    // Every (backend, rate, setting) whose outcome is wrong, so a failure
+    // reports all of them.
+    let mut wrong = Vec::new();
     for (backend, sim, config) in &backends {
-        let (result, moved) = counting(|| sim.run(&strict, &params, 1, config));
-        assert!(result.is_ok(), "[{backend}] gh#1382: the strict run completes, got {:?}", result.err());
-        assert!(moved.div_by_zero > 0, "[{backend}] the run records the discarded divisions: {moved:?}");
+        let cases = undefined.iter().map(|(name, f)| (*name, f, false)).chain([("guarded", &guarded, true)]);
+        for (name, f, defined) in cases {
+            for settings in [STRICT, STRICT_UNRESOLVED, ALLOW, ALLOW_UNRESOLVED] {
+                let result = run(f, settings, sim.as_ref(), config);
+                let right = if defined || settings.allow_degenerate_rates {
+                    result.is_ok()
+                } else {
+                    matches!(result, Err(SimError::NumericalCollapse { kind: CollapseKind::DivByZero, .. }))
+                };
+                if !right {
+                    wrong.push(format!(
+                        "[{backend}, {name}, allow = {}, eval_unresolved = {}] got {result:?}",
+                        settings.allow_degenerate_rates, settings.eval_unresolved,
+                    ));
+                }
+            }
+        }
     }
+    assert!(wrong.is_empty(), "runs with the wrong outcome:\n{}", wrong.join("\n"));
 }
