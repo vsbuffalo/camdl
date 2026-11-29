@@ -1,6 +1,6 @@
 # Proposal: the scoring report as a library
 
-**Status:** Proposal **Date:** 2026-11-14 **Motivation:** `camdl compare`
+**Status:** Proposed **Date:** 2026-11-14 **Motivation:** `camdl compare`
 decides whether fitted models may be compared and by how much they differ, and
 today that logic lives in a binary, exits at the first failed check, has no
 convergence check, and produces its three output formats from three separate

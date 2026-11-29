@@ -1,6 +1,6 @@
 # Scenario-aware `fit predict` (Layer 1: prospective scenario overlay)
 
-Status: proposed Relates-to:
+Status: Implemented (3edf62b9e) Relates-to:
 `docs/dev/proposals/2026-06-25-counterfactual-contrasts.md` (this promotes that
 proposal's deferred free-forward/prospective path to a built feature, scoped
 overlay-only) Relates-to:

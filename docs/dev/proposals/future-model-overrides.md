@@ -1,5 +1,5 @@
 ---
-status: stub
+status: Proposed
 date: 2026-04-18
 ---
 

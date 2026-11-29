@@ -1,6 +1,6 @@
 ---
 date: 2026-06-05
-status: proposal
+status: Proposed
 related:
   - 2026-06-05-observation-data-binding.md
   - 2026-05-14-reactive-interventions-and-evsi.md

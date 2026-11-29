@@ -1,6 +1,6 @@
 ---
 date: 2026-06-07
-status: implemented
+status: Implemented
 related: ../../rust/crates/sim/src/resolved_expr.rs, ../../rust/crates/sim/src/propensity.rs
 evidence: ../notes/2026-06-07-runtime-binding-cache.md (before/after timings + profiles)
 gate: ../../rust/crates/sim/tests/gate_binding_cache_ab.rs

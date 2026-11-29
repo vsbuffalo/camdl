@@ -1,6 +1,6 @@
 ---
 date: 2026-06-08
-status: proposal (v2 — revised after adversarial review)
+status: Proposed (v2 — revised after adversarial review)
 area: cli / sim / capability dispatch
 related:
   - 2026-06-05-unified-timeline-effect-architecture.md

@@ -1,6 +1,6 @@
 # Adaptive (RK45) ODE integrator + unified flow accounting
 
-- **Status:** Draft (Phase 0 RFC)
+- **Status:** Implemented (5d102260d, 7ba926a32, d4e1b67eb)
 - **Issue:** gh#166
 - **Relates:** gh#52 / gh#227 (Richardson dt-check), gh#54 (`Expr::Dt`),
   [`2026-06-15-ode-gradient-inference.md`](2026-06-15-ode-gradient-inference.md)

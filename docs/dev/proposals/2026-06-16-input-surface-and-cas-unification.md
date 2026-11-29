@@ -1,7 +1,7 @@
 # Input surface mapping and input-addressed identity unification
 
-Date: 2026-06-16 Status: **Diagnosis/map/guarantees RETAINED as the reference;
-design & sequencing SUPERSEDED by
+Date: 2026-06-16 Status: Superseded — **Diagnosis/map/guarantees RETAINED as the
+reference; design & sequencing SUPERSEDED by
 `2026-06-17-cas-runinput-type-consolidation.md`** (the active implementation
 RFC). This doc remains the input-surface map (§2), the guarantees ledger (§1.1),
 and the adversarial-review record (§11). Prior note: REVISED after a 2026-06-16

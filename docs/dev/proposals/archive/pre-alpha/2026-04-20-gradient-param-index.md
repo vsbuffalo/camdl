@@ -1,5 +1,5 @@
 ---
-status: implemented
+status: Implemented
 date: 2026-04-20
 implemented: 2026-04-20
 ---

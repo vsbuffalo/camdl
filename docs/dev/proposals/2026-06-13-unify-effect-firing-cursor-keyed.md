@@ -1,6 +1,6 @@
 ---
 date: 2026-06-13
-status: implemented — events cursor-keyed (PF/IF2/correlated-PF); PGAS keeps the loud events-under-Exact floor (follow-up)
+status: Implemented — events cursor-keyed (PF/IF2/correlated-PF); PGAS keeps the loud events-under-Exact floor (follow-up)
 area: simulation timing spine / effect firing / inference correctness
 issue: gh#216 (events arm)
 supersedes-scope: the events arm of 2026-06-11-spine-effect-firing-consolidation.md (scheduled interventions already landed)

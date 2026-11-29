@@ -1,10 +1,11 @@
 # Proposal: Dated I/O as a Boundary Translator — calendar time, `time_unit`, and the integrator step
 
-**Status:** draft for discussion (supersedes the earlier "Calendar Time" draft).
-**Scope:** let users feed camdl **dated** observation data (ISO dates) and read
-results back as dates, via a thin translator at the I/O boundary, with a single
-precisely specified relationship to the internal continuous time axis. Dates
-never become a type the dynamical or inference core has to reason about.
+**Status:** Implemented (0afc988dc, e21c557e0, 6b9a9d964) (supersedes the
+earlier "Calendar Time" draft). **Scope:** let users feed camdl **dated**
+observation data (ISO dates) and read results back as dates, via a thin
+translator at the I/O boundary, with a single precisely specified relationship
+to the internal continuous time axis. Dates never become a type the dynamical or
+inference core has to reason about.
 
 **One-line thesis:** the date↔number conversion already exists — it lives in
 every user's fetch script, untested, where camdl cannot see it. Centralizing it

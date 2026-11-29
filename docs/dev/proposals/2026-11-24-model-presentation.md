@@ -1,6 +1,6 @@
 # A model's presentation as its own content
 
-Status: superseded by
+Status: Superseded by
 `docs/dev/proposals/2026-11-25-stored-models-and-invocations.md`
 
 ## The defect

@@ -1,5 +1,5 @@
 ---
-status: decided (2026-07-10) — adversarially reviewed, GO on Phase 0 (gh#425) and the gh#423/schedule plan
+status: Accepted (2026-07-10) — adversarially reviewed, GO on Phase 0 (gh#425) and the gh#423/schedule plan
 date: 2026-07-10
 authors: camdl core
 related: gh#414 (block separators), gh#423 (forcing selectors), gh#424 (reserved words — deferred)

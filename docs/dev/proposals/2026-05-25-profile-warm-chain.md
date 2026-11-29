@@ -1,6 +1,6 @@
 # Proposal: Warm-Chain Init Mode for `camdl profile`
 
-**Status:** draft for discussion. Addresses gh#74 Option A. Option B (per-cell
+**Status:** Draft for discussion. Addresses gh#74 Option A. Option B (per-cell
 diagnostic columns) is being implemented in parallel and is out of scope here.
 **Scope:** add a new `--init warm-chain` mode to `camdl profile` that processes
 the focal-parameter grid sequentially — each cell uses the previous successful

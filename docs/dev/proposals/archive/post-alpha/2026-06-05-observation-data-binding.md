@@ -1,6 +1,6 @@
 ---
 date: 2026-06-05
-status: superseded
+status: Superseded
 superseded_by: 2026-06-06-observation-system.md
 related: gh#171, gh#172, gh#98
 ---

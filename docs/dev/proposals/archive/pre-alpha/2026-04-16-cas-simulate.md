@@ -1,5 +1,5 @@
 ---
-status: proposal
+status: Implemented (ebd79c25c, 04640c155, 315d7970d)
 date: 2026-04-16
 ---
 

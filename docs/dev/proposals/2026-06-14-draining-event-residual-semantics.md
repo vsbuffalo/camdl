@@ -1,6 +1,6 @@
 # Draining-event residual semantics (chain_binomial co-drain)
 
-- **Status:** proposed
+- **Status:** Implemented (a83fe223c)
 - **Fixes:** gh#217
 - **Corrects:** `docs/dev/proposals/2026-06-06-scheduling-effect-topology.md` —
   its stated plan to converge every backend onto chain_binomial's start-of-step

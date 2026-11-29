@@ -1,6 +1,6 @@
 # Proportion of flows over a window as a projection
 
-- **Status:** Proposal
+- **Status:** Implemented (256092197, eb3c066f8, 0aff7f75d)
 - **Date:** 2026-09-09
 - **Motivation:** A stream that measures "of the events in this reporting
   window, what fraction were of kind A" — community versus facility deaths,

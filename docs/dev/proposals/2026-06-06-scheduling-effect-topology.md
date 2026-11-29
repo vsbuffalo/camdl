@@ -1,6 +1,6 @@
 ---
 date: 2026-06-06
-status: proposal — design map / architecture
+status: Superseded by `2026-06-07-scheduling-spine-v2.md` — design map / architecture
 area: simulation engine / inference / observation layer / DSL
 related:
   - 2026-06-05-unified-timeline-effect-architecture.md

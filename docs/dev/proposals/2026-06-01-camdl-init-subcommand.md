@@ -1,6 +1,6 @@
 # `camdl init` — scaffold a modeling project
 
-Status: proposed Target: v0.3 CLI Related: `2026-06-01-camdl-docs-subcommand.md`
+Status: Proposed Target: v0.3 CLI Related: `2026-06-01-camdl-docs-subcommand.md`
 (the two compose — see "Composition with `camdl docs`")
 
 ## Problem

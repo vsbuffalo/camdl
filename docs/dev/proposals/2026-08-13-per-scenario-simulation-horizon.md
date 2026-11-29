@@ -1,7 +1,7 @@
 # Per-scenario simulation horizon (`scenarios { … simulate { to } }`)
 
 - Date: 2026-08-13
-- Status: implemented (all four increments; §10)
+- Status: Implemented (all four increments; §10)
 - Fixes: gh#561
 - Builds on: `2026-08-11-scenario-banding-in-simulate.md` (landed; it names this
   work as the thing it unblocks)

@@ -1,7 +1,8 @@
 # Update-availability check
 
-Status: **Proposed** — implementable as specified. No `run_id` / IR / golden
-impact. Adds one dependency (`ureq`, shared with the future updater).
+Status: **Implemented (0b6278af2)** — implementable as specified. No `run_id` /
+IR / golden impact. Adds one dependency (`ureq`, shared with the future
+updater).
 
 ## Summary
 

@@ -1,6 +1,6 @@
 # PGAS ancestor sampling is not target-invariant for interval observations
 
-Status: proposed Issue: gh#607 Scope: `rust/crates/sim/src/inference/pgas.rs` —
+Status: Proposed Issue: gh#607 Scope: `rust/crates/sim/src/inference/pgas.rs` —
 the highest-risk surface in the repo. Correctness of every interval-observation
 PGAS posterior.
 

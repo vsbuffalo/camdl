@@ -1,6 +1,6 @@
 # Instant-typed table cells: anchored calendar dates in `read()` tables
 
-Date: 2026-05-31 Status: implemented (branch `instant-table-cells`) Area: DSL /
+Date: 2026-05-31 Status: Implemented (branch `instant-table-cells`) Area: DSL /
 expander (table loading), dimcheck (no change), golden fixtures Related: gh#32
 (table cell-kind annotations), `docs/dates.md`,
 `docs/dev/proposals/2026-05-22-typed-time-and-dsl-ergonomics.md`

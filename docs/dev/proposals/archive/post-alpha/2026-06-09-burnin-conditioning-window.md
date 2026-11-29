@@ -6,11 +6,11 @@ opens, and `fit/config_v2.rs` refuses the key. The warm-up mechanics it
 described live on in the reset-only union boundary of
 `2026-09-05-observation-time-as-a-sum-type.md`. Retained for history only.
 
-- **Status:** Active. A fit often has covariate history (births, SIA/MCV
-  campaigns, seasonal forcing) for a span _before_ the first case datum. A
-  modeler should be able to run the model through that span so the boundary
-  state is _derived_ from the covariates rather than estimated as a free
-  parameter — that is the burn-in this proposal makes expressible. The
+- **Status:** Superseded (2026-11-15). A fit often has covariate history
+  (births, SIA/MCV campaigns, seasonal forcing) for a span _before_ the first
+  case datum. A modeler should be able to run the model through that span so the
+  boundary state is _derived_ from the covariates rather than estimated as a
+  free parameter — that is the burn-in this proposal makes expressible. The
   `condition_from` surface and warm-up mechanics (§2–§4) are implemented on the
   `camdl fit` path (588a40e); they ride the shared hole/reset seam, so PF / IF2
   / PGAS / PMMH all receive the boundary reset through `BoundObs`. The §6.8

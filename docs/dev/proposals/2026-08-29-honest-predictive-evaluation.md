@@ -1,5 +1,5 @@
 ---
-status: proposal
+status: Proposed
 date: 2026-08-29
 supersedes: 2026-05-31-prequential-bayesian-lfo.md
 ---

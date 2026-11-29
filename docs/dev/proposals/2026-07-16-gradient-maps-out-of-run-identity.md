@@ -1,6 +1,6 @@
 # Model identity is gradient-independent: strip derived-gradient maps from `normalize_for_hash`
 
-Status: proposed\
+Status: Implemented (737a82fbc, 5e6904c92)\
 Area: CAS / run-identity (`runid`, `cli/src/resolve.rs`)
 
 ## Problem

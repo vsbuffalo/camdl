@@ -4,7 +4,7 @@
 conditioned a prediction are governed by `docs/engineering/forecasting.md`;
 `fit predict --horizon` becomes `--mode` (D41).
 
-Status: draft\
+Status: Draft\
 Relates: #273 (fill-missing params from the fit — execution step 1), #279
 (obs/dimension schema + tidy postpred artifact), #277 (model-criticism metrics +
 held-out eval), #276 / #267 (latent-trajectory consolidation), gh#269

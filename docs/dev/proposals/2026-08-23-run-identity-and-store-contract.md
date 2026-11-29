@@ -1,7 +1,7 @@
 # Run-identity and store-contract hardening
 
-Date: 2026-08-23 Status: Phases 1–3 merged (PR#736); Phase 4 partial — see
-"Phase 4 status" Audit ref:
+Date: 2026-08-23 Status: Accepted — Phases 1–3 merged (PR#736); Phase 4 partial
+— see "Phase 4 status" Audit ref:
 `docs/dev/reviews/2026-08-23-run-identity-and-store-design-review.md`
 
 ## Implementation status

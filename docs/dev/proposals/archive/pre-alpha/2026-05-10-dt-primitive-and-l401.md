@@ -1,5 +1,5 @@
 ---
-status: approved (ship-now)
+status: Accepted (ship-now)
 date: 2026-05-10
 target: ship in ~1-2 days — tracks gh#54
 related:

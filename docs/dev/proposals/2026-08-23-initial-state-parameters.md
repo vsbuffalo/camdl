@@ -1,6 +1,6 @@
 # Initial state: one spec per compartment, evaluated in dependency order
 
-Status: proposed\
+Status: Implemented (0885a1721, d4e896593, bb31569e1)\
 Closes: gh#719, gh#723, gh#732, gh#733\
 Requires: `ir/VERSION` 0.33 → 0.34 (52 goldens, atomic OCaml + Rust)
 

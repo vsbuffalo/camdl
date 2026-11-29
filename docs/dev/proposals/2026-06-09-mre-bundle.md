@@ -1,6 +1,6 @@
 ---
 date: 2026-06-09
-status: accepted — fit shipped; simulate increment finalized 2026-06-12, implementing
+status: Accepted — fit shipped; simulate increment finalized 2026-06-12, implementing
 area: cli / compiler (camdlc) / bundle format
 related:
   - 2026-06-02-cas-run-identity (runid crate; ContentHash identity)

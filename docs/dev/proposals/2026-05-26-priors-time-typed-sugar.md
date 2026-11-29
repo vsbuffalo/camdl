@@ -1,6 +1,6 @@
 # Priors on time-typed parameters: unit-aware sugar
 
-Date: 2026-05-26 Author: vsb Status: draft for review Follow-up to:
+Date: 2026-05-26 Author: vsb Status: Draft for review Follow-up to:
 [`2026-05-22-typed-time-and-dsl-ergonomics.md`](2026-05-22-typed-time-and-dsl-ergonomics.md)
 Related: gh#103 (warn-on-`instant`-with-no-origin), gh#107 (typed `ParamKind`
 enum)

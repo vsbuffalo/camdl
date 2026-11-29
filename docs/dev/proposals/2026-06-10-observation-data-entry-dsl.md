@@ -1,6 +1,6 @@
 ---
 date: 2026-06-10
-status: implemented — Stage 1-2 + §4.2 stratified long-form (IR 0.14)
+status: Implemented — Stage 1-2 + §4.2 stratified long-form (IR 0.14)
 supersedes: docs/dev/proposals/archive/post-alpha/2026-06-06-observation-system.md
 related:
   - 2026-06-10-multi-stream-multi-cadence-union-axis.md # the inference-side companion (proposal B)

@@ -1,6 +1,6 @@
 ---
 date: 2026-06-04
-status: proposal
+status: Proposed
 related: ../notes/hierarchical-priors-gate2-plan.md, ../notes/2026-06-04-alpha-issue-triage.md
 issue: gh#175
 ---

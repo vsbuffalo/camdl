@@ -1,7 +1,7 @@
 # PMMH proposal adaptation: a floor, a noise-aware target, and one shared Robbins-Monro
 
-Status: fix 1 (a9a6355d), fix 4 (63dd20c2) and fix 3 implemented; fix 2 deferred
-to gh#767.
+Status: Accepted — fix 1 (a9a6355d), fix 4 (63dd20c2) and fix 3 implemented; fix
+2 deferred to gh#767.
 
 Related: gh#347 (the deterministic-MH deadlock this shares machinery with),
 gh#764 (persisting the measured spread — landed with fix 3).

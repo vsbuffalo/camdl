@@ -1,6 +1,6 @@
 # A step size belongs to the method that takes it: `[estimate]` states the problem, `[method]` states how each algorithm moves through it
 
-Date: 2026-10-29. Status: accepted 2026-10-29: built on the maintainer decisions
+Date: 2026-10-29. Status: Accepted 2026-10-29: built on the maintainer decisions
 of 2026-10-29 listed in §1; D1–D24 (§14) are decided, nothing is pending; the
 default steps are decided heuristics (§4.4). Amended 2026-11-23: "Identity on
 the run store" (the first section) restates §5 and §11 against the run store;

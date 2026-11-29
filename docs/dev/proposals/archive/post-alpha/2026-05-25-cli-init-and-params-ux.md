@@ -1,8 +1,8 @@
 # CLI UX: unify chain-start under `--init`; unify value-setting under `--fixed`; single resolver
 
-Date: 2026-05-25 Author: vsb Status: draft for review — revision 2
-(post-discussion) Related: gh#83 (init from_prior / from_posterior), gh#85
-(--params split semantics)
+Date: 2026-05-25 Author: vsb Status: Implemented (f8150c59e, b8db42fc5,
+cb47ee135) — revision 2 (post-discussion) Related: gh#83 (init from_prior /
+from_posterior), gh#85 (--params split semantics)
 
 > **Casing note (post-implementation, 2026-05-26).** Earlier drafts of this
 > proposal spelled the init mode names in kebab-case (`--init from-mle`, etc.).

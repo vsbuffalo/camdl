@@ -1,10 +1,10 @@
 # RC1: one shared per-substep density skeleton in PGAS (value + grad)
 
-- **Status:** **v3** — re-validated against `main` post-#218 (2026-06-14). All
-  four drift sites (#197, #200, #3, #4) **FIXED** by narrow mirrored patches,
-  each pinned by the spine oracle. Remaining: the structural single-skeleton
-  HARDENING refactor (gh#79) — no behavior change. High-risk inference math
-  (`CLAUDE.md`): `pgas.rs`/`pgas_grad.rs`/`chain_binomial.rs`.
+- **Status:** Accepted — **v3** — re-validated against `main` post-#218
+  (2026-06-14). All four drift sites (#197, #200, #3, #4) **FIXED** by narrow
+  mirrored patches, each pinned by the spine oracle. Remaining: the structural
+  single-skeleton HARDENING refactor (gh#79) — no behavior change. High-risk
+  inference math (`CLAUDE.md`): `pgas.rs`/`pgas_grad.rs`/`chain_binomial.rs`.
 - **Issues:** #197 (fixed), #200 (fixed), #79 (the remaining refactor); retires
   the #20/#76 one-off-patch cycle. RC1 in
   `docs/dev/reviews/2026-06-08-systemic-root-causes.md`.

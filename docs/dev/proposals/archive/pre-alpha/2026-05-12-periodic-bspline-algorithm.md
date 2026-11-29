@@ -3,7 +3,7 @@ title: Periodic B-spline forcing — proper algorithm, not the v1 hack
 date: 2026-05-12
 issue: gh#59 (follow-up)
 supersedes: v1 PeriodicSpline evaluator shipped in commit ff7f8cc
-status: drafted
+status: Implemented (2c7618a76, 873064854)
 ---
 
 # Periodic cubic B-spline forcing: proper algorithm

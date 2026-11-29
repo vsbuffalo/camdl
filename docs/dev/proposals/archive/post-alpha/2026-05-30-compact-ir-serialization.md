@@ -1,6 +1,6 @@
 # Proposal: compact IR JSON serialization (4.6× faster compile, 5× smaller IR)
 
-Date: 2026-05-30 Project: camdl Status: **ACCEPTED — Option 2 implemented**
+Date: 2026-05-30 Project: camdl Status: **Accepted — Option 2 implemented**
 (single canonical compact format; `--pretty` kept as a view). Maintainer chose
 Option 2 (newline-delimited compact) to keep golden diffability. Tags: perf,
 compiler, serialization, ir, golden

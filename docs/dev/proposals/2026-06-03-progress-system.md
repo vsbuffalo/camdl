@@ -1,7 +1,7 @@
 # Consolidated progress system
 
-Status: in progress (gh#147 follow-up) Scope: `rust/crates/cli` progress
-rendering across all subcommands.
+Status: Accepted (in progress, gh#147 follow-up) Scope: `rust/crates/cli`
+progress rendering across all subcommands.
 
 ## Problem
 

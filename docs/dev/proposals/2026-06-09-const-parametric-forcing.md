@@ -1,13 +1,14 @@
 # Const‖Parametric forcing: a coefficient is an expression, not data (value + gradient)
 
-- **Status:** Draft **v3** — design reworked around "coefficients are
-  `ResolvedExpr`" (Design B) after a 3-reviewer design panel (per-forcing
-  mechanics, performance, engineering) **unanimously** chose it over the v2
-  `Const|Live` enum, including the reviewer assigned to steelman v2. A second
-  3-reviewer pass then checked it lands clean against the code (no blockers; the
-  gradient half is easier than first assumed — corrections folded in). Changelog
-  at end. This proposal is the **implementation plan** for examples **§7
-  (gradient half)** and **§8 (value half)** of
+- **Status:** Implemented (e7b6b6142, 66ba4cecd, 1e6a55a60) **v3** — design
+  reworked around "coefficients are `ResolvedExpr`" (Design B) after a
+  3-reviewer design panel (per-forcing mechanics, performance, engineering)
+  **unanimously** chose it over the v2 `Const|Live` enum, including the reviewer
+  assigned to steelman v2. A second 3-reviewer pass then checked it lands clean
+  against the code (no blockers; the gradient half is easier than first assumed
+  — corrections folded in). Changelog at end. This proposal is the
+  **implementation plan** for examples **§7 (gradient half)** and **§8 (value
+  half)** of
   [`docs/dev/notes/2026-06-08-static-typing-as-bug-prevention.md`](../notes/2026-06-08-static-typing-as-bug-prevention.md);
   read those first.
 - **Fixes:** the freeze in

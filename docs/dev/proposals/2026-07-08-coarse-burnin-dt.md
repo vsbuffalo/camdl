@@ -1,11 +1,12 @@
 # Coarse burn-in step for ODE gradient fits — cheap, faithful transient integration
 
-Status: Phase 0 implemented (this branch); Phase 1 (general `ForcingTimes`
-version) is spec. Follows: gh#396 (the periodic-equilibrium warm-start, shelved
-for densely-coupled models — see PR #399). High-risk in Phase 1 only: adds a
-boundary source to the shared scheduling spine — read `schedule.rs` +
-`boundary_times.rs` and gate on golden-neutrality. Rust-only (a fit-time runtime
-option); no IR/schema change. Knots are extracted from the existing forcing IR.
+Status: Accepted — Phase 0 implemented (this branch); Phase 1 (general
+`ForcingTimes` version) is spec. Follows: gh#396 (the periodic-equilibrium
+warm-start, shelved for densely-coupled models — see PR #399). High-risk in
+Phase 1 only: adds a boundary source to the shared scheduling spine — read
+`schedule.rs` + `boundary_times.rs` and gate on golden-neutrality. Rust-only (a
+fit-time runtime option); no IR/schema change. Knots are extracted from the
+existing forcing IR.
 
 Phase 0 — landed as `burnin_dt` on `[stages.<nuts>]`, wired into
 `nuts`-on-`ode`, with three deviations/findings recorded during implementation:

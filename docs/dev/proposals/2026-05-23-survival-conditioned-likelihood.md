@@ -1,6 +1,6 @@
 # Proposal: Survival-Conditioned Likelihood for Early-Outbreak Inference
 
-**Status:** draft for discussion. **Scope:** an opt-in correction to the
+**Status:** Draft for discussion. **Scope:** an opt-in correction to the
 PF-based likelihood estimators (PMMH, IF2, PGAS) for the selection bias
 introduced when fitting stochastic compartmental models to outbreak datasets
 that exist _because_ the outbreak survived early extinction. Adds one estimator

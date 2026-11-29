@@ -1,5 +1,5 @@
 ---
-status: proposal
+status: Implemented (cc6ec8cd6, e886095b8, ff9b56db3)
 date: 2026-07-06
 area: inference autodiff, IR schema, OCaml+Rust differentiation traversal
 implements: gh#342 (3b — seal every differentiable position; derive the traversal + fold rate onto DerivEntry)

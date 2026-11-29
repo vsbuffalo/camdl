@@ -1,6 +1,6 @@
 # Proposal: Anchored vs unanchored models; exact vs calendar durations
 
-**Status:** draft for review. **Builds on:**
+**Status:** Implemented (0f39d787f, 959b0d162). **Builds on:**
 [`docs/dev/proposals/2026-05-22-calendar-time.md`](2026-05-22-calendar-time.md)
 (the dated-I/O boundary). **Supersedes** an earlier draft of this proposal which
 (a) reinvented the `days(N)` duration helper without realising the language

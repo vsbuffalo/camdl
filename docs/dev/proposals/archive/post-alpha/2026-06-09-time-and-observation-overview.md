@@ -7,10 +7,10 @@ interval model by `docs/dev/temporal-architecture.md`, and the spine landed
 training membership and forecasting is now `docs/engineering/forecasting.md`.
 Retained for history only.
 
-- **Status:** Overview / reader's map. This is the entry point to a
-  three-proposal stack; it explains _how time and observations are meant to
-  work_ end-to-end and marks clearly what **exists in code today** vs what is
-  **proposed**. Read this first, then the proposal it points you to.
+- **Status:** Superseded (2026-11-15); overview / reader's map. This is the
+  entry point to a three-proposal stack; it explains _how time and observations
+  are meant to work_ end-to-end and marks clearly what **exists in code today**
+  vs what is **proposed**. Read this first, then the proposal it points you to.
 - **The three proposals it ties together:** `2026-06-06-observation-system.md`
   (data layer), `2026-06-06-scheduling-effect-topology.md` (temporal spine),
   `2026-06-09-time-interval-model.md` (intervals / forecast / forcing domains).

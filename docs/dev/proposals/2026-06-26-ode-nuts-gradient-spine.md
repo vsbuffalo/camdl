@@ -1,5 +1,5 @@
 ---
-status: implemented
+status: Implemented
 date: 2026-06-26
 tracking: gh#275
 supersedes: docs/dev/proposals/2026-06-15-ode-gradient-inference.md (Phases 0–1 shipped; this is the gradient half)

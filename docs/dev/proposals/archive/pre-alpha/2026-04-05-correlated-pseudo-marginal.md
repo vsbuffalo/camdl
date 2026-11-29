@@ -1,5 +1,5 @@
 ---
-status: superseded
+status: Superseded
 date: 2026-04-05
 note: Superseded by PGAS proposal — PGAS avoids PF variance entirely, making CPM unnecessary.
 ---

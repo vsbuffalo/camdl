@@ -1,6 +1,6 @@
 # `camdl docs` — embedded, version-locked documentation subcommand
 
-Status: proposed Target: v0.3 CLI
+Status: Proposed Target: v0.3 CLI
 
 ## Problem
 

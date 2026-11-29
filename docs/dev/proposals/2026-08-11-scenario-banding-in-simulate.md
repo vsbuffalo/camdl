@@ -1,7 +1,7 @@
 # Per-scenario banding in `simulate --quantities-out`
 
 - Date: 2026-08-11
-- Status: implemented (increments 1, 2a, 3) — see the deviation note in §5
+- Status: Implemented (increments 1, 2a, 3) — see the deviation note in §5
 - Fixes: gh#562
 - Unblocks: gh#561 (ordered strictly after)
 - Related: gh#572 (scenario×sweep overlap), gh#573 (scenario run_id collision)

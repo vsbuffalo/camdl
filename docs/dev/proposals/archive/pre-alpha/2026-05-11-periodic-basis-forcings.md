@@ -3,7 +3,7 @@ title: Periodic-basis forcings — fourier + periodic_spline
 date: 2026-05-11
 issue: gh#59
 depends_on: gh#58 (trig primitives)
-status: drafted
+status: Implemented (ff7f8cc0f, fe28a3043)
 ---
 
 # Periodic-basis forcings: `fourier` + `periodic_spline`

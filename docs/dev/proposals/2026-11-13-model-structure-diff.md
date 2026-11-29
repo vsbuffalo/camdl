@@ -1,6 +1,6 @@
 # Proposal: a typed structural diff between models (`camdl diff`)
 
-**Status:** Proposal **Date:** 2026-11-13 **Motivation:** camdl can say that two
+**Status:** Proposed **Date:** 2026-11-13 **Motivation:** camdl can say that two
 models differ, as a boolean or a pair of hashes, but not how; the published
 comparison viewer has to show what each model assumes that the others do not,
 and what they all assume alike, from a typed report and not from a text diff or

@@ -1,7 +1,7 @@
 # Proposal: temporal architecture migration
 
-**Status:** Decided 2026-11-15 (D35, D38–D57). Phase A (Stages 0–4 and Stage 4R)
-has landed: Stage 0 in #1105 (the fixes, with Stage 1), #1107 (0(f)) and
+**Status:** Accepted 2026-11-15 (D35, D38–D57). Phase A (Stages 0–4 and Stage
+4R) has landed: Stage 0 in #1105 (the fixes, with Stage 1), #1107 (0(f)) and
 `4a7c17f6f` (0(a)); Stage 1 in #1105; Stage 2 in #1113; Stage 3 in #1112; Stage
 4 in #1109; Stage 4R in #1114. Phase B (Stages 5–6, forecasting) is not started;
 it starts only on the maintainer's go-ahead. **Spec:**

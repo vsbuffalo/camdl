@@ -1,6 +1,6 @@
 # Score files: one layout for data rows, one for forecast targets
 
-Status: accepted.
+Status: Accepted
 
 Amends: `2026-11-23-prediction-and-scores.md`, its "Output" section and the
 `lead` column described under "Types" and "`compare` reads stored scores".

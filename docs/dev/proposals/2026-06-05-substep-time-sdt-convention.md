@@ -1,6 +1,6 @@
 # Substep-time convention: `t_start + s·dt` everywhere
 
-Status: accepted (maintainer, 2026-06-05) — adopt the robust convention, accept
+Status: Accepted (maintainer, 2026-06-05) — adopt the robust convention, accept
 the result changes for time-inhomogeneous models. Implemented: chain_binomial
 (the whole-run drifter, now matches PGAS) — 5aa4bf2. Deferred (low priority,
 task #14): the EXACT steppers (ode, tau_leap, particle_filter, correlated_pf,

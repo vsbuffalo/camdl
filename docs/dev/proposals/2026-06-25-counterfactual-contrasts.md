@@ -1,8 +1,8 @@
 # Counterfactual contrasts (cases averted)
 
-Status: **v1 implemented** (gh#322). The infrastructure prerequisites — the
-joint keyed `(θ, X)` output (#1), the start-from-state engine seam (#2), and the
-`LatentPath` fork-validity classifier (#4) — landed, as did the DSL
+Status: Accepted — **v1 implemented** (gh#322). The infrastructure prerequisites
+— the joint keyed `(θ, X)` output (#1), the start-from-state engine seam (#2),
+and the `LatentPath` fork-validity classifier (#4) — landed, as did the DSL
 `contrasts {}` surface + IR `Contrast` node, the stored quantity dimension (#5),
 and the two-arm replay reducer (#3) auto-emitted on `fit predict`. v1 covers
 **chain_binomial** fits with **state-sourced** operands (the

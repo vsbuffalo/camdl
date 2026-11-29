@@ -1,6 +1,7 @@
 # Proposal: `camdl fit summary` (single-fit interpretation surface)
 
-Status: draft Date: 2026-04-25 Author: upstream Related:
+Status: Implemented (4bb27af7a, ef7699719) Date: 2026-04-25 Author: upstream
+Related:
 
 - GH #18 (`camdl fit status` should surface compound-gate verdict + `--json`)
 - §Proposal 1 + §Proposal 3 in

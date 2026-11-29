@@ -1,6 +1,6 @@
 # Proposal: lineage tree likelihood and the native joint-tree-inference path
 
-Date: 2026-05-31 Status: Proposal **Split from:**
+Date: 2026-05-31 Status: Proposed **Split from:**
 `archive/post-alpha/2026-05-20-lineage-resampling-and-likelihood.md` (the
 three-layer lineage RFC). Layers 1–2 — lineage resampling and tree _realization_
 (count-level tracking, stratified attribution, the three backends, projections,

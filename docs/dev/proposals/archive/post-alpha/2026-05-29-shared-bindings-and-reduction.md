@@ -1,5 +1,5 @@
 ---
-status: draft
+status: Implemented (8d990a0a9, 56d3957bc, 6592fbd80)
 date: 2026-05-29
 title: Shared per-coordinate bindings + a reduction node in the IR
 author: internal

@@ -1,6 +1,6 @@
 ---
 date: 2026-11-01
-status: accepted 2026-11-01
+status: Accepted 2026-11-01
 area: DSL effects (`set`, `add`), effect families, expander
 related:
   - gh#459 (named indices on action targets; the expander comment anticipating this change)

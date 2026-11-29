@@ -1,5 +1,5 @@
 ---
-status: proposal
+status: Superseded by 2026-06-15-ode-gradient-inference.md (Phase 1 shipped)
 date: 2026-05-04
 authors: camdl-side, prompted by endemic-equilibrium age-stratified inference use case
 target: three independent phases, each independently shippable; Phase 1 ~1 week, Phase 2 ~3 days, Phase 3 ~1 week

@@ -1,6 +1,6 @@
 ---
 date: 2026-10-29
-status: accepted 2026-10-29 — implements maintainer decisions D3 (assessment thresholds leave run identity) and D4 (refuse unsupported old records as inputs, keep them inspectable; method-scoped-settings §1 decision 6, recorded there as its D16) of 2026-10-29, builds on D2 (method-scoped-settings §1 decision 4), and adopts the external statistician's review the maintainer accepted; §11 records the calls made under them; §12 records the maintainer's decision on the default thresholds (gh#84); nothing is pending
+status: Accepted 2026-10-29 — implements maintainer decisions D3 (assessment thresholds leave run identity) and D4 (refuse unsupported old records as inputs, keep them inspectable; method-scoped-settings §1 decision 6, recorded there as its D16) of 2026-10-29, builds on D2 (method-scoped-settings §1 decision 4), and adopts the external statistician's review the maintainer accepted; §11 records the calls made under them; §12 records the maintainer's decision on the default thresholds (gh#84); nothing is pending
 area: fit result records / convergence verdicts / run identity / fit table, fit summary, fit predict
 issues: none filed; §13 lists what is out of scope and why, and no follow-up is open
 related:

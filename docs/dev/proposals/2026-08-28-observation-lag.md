@@ -1,6 +1,6 @@
 # A reporting lag on observation projections
 
-Date: 2026-08-28 Status: Active Issue: gh#332
+Date: 2026-08-28 Status: Proposed Issue: gh#332
 
 An administrative delay between an event happening in the model and the same
 event appearing in a data file is not a movement of population. It changes only

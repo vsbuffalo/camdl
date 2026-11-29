@@ -1,8 +1,8 @@
 # Staged residences: non-exponential dwell times via compartment sub-staging
 
-Date: 2026-06-26 Status: Draft Relates: gh#313 (non-exponential sojourns),
-gh#314 (forcing lag — landed) Supersedes: the earlier hidden-pipeline framing of
-this proposal
+Date: 2026-06-26 Status: Implemented (7b1436d20, 0a267b310, ba2ed1c1b) Relates:
+gh#313 (non-exponential sojourns), gh#314 (forcing lag — landed) Supersedes: the
+earlier hidden-pipeline framing of this proposal
 
 ## 1. The problem
 

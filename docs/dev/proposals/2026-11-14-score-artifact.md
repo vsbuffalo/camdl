@@ -10,7 +10,7 @@ training extent; the trace change here is schema 7, since `main` already writes
 schema 6 (gh#312); the lead-time type gains a fixed-origin variant with
 per-target horizons (D35, D41).
 
-**Status:** Proposal **Date:** 2026-11-14 **Motivation:** camdl fits are to be
+**Status:** Proposed **Date:** 2026-11-14 **Motivation:** camdl fits are to be
 published as immutable bundles and compared on a static site that computes
 nothing. The scores a bundle carries must therefore be computed once, stored,
 and able to say on their own which fit, which data, which settings and which

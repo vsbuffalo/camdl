@@ -1,5 +1,5 @@
 ---
-status: proposal
+status: Proposed
 date: 2026-06-20
 ---
 

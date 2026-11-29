@@ -1,6 +1,6 @@
 ---
 date: 2026-06-05
-status: proposal
+status: Implemented (86c83b83e, c42ee7d57)
 establishes: ../../VERSIONING.md, ../../.claude/skills/release-notes/SKILL.md
 ---
 

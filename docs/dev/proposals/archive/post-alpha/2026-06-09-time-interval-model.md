@@ -7,9 +7,10 @@ horizons are a bound on targets, not an integration end; a data-table forcing
 past its last point is an error unless overridden (D44, which agrees with §7.1
 point 5 here). Retained for history only.
 
-- **Status:** Draft — design from a verified code + reproduction surface audit
-  (2026-06-09); the interval abstraction (`RunWindows`, `cond_to`, the
-  `forecast` operation) is **unbuilt**. The per-area fixes are phased in §9.
+- **Status:** Superseded (2026-11-15) — design from a verified code +
+  reproduction surface audit (2026-06-09); the interval abstraction
+  (`RunWindows`, `cond_to`, the `forecast` operation) is **unbuilt**. The
+  per-area fixes are phased in §9.
 - **Generalizes (future direction, not yet superseding):**
   `2026-06-09-burnin-conditioning-window.md`. That design's `condition_from`
   fit.toml scalar **shipped** (per-stream, in the sparse/multi-cadence

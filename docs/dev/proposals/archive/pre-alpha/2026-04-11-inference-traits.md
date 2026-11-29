@@ -1,6 +1,6 @@
 # camdl Inference Trait Refactor: Design Document
 
-**Status:** Ready to implement (after diagnostic system)\
+**Status:** Accepted — ready to implement (after diagnostic system)\
 **Priority:** Do now — unreleased code, no back-compat constraints\
 **Estimated effort:** ~500 LOC new traits/impls, ~400 LOC deleted, net −100 LOC\
 **Author:** Vince Buffalo + Claude\

@@ -1,10 +1,11 @@
 # CAS lifecycle: a `store` namespace, labels that move, and a bundle you can send
 
-Date: 2026-08-21 Status: **UNDER REVISION — do not implement as written.** Two
-adversarial reviews returned two KILLs and six severe gaps against the code. The
-measured motivation below stands; the label mechanism does not. Related: gh#594,
-gh#698, gh#699, gh#701, gh#704. Prior art this document failed to cite and must
-be rewritten against:
+Date: 2026-08-21 Status: Superseded by `2026-08-24-camdl-store-lifecycle.md` —
+**UNDER REVISION — do not implement as written.** Two adversarial reviews
+returned two KILLs and six severe gaps against the code. The measured motivation
+below stands; the label mechanism does not. Related: gh#594, gh#698, gh#699,
+gh#701, gh#704. Prior art this document failed to cite and must be rewritten
+against:
 `docs/dev/proposals/2026-06-27-sealed-fit-packets-handles-and-override-algebra.md`
 (`Status: proposed`, not archived) — origin of the `@label` sigil, implemented
 at `cli/src/fit/handle.rs:44` and normative in `docs/camdl-run-spec.md`.

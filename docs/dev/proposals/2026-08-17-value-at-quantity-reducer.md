@@ -1,7 +1,8 @@
 # `value_at`: read a quantity series at a time, including the end of data
 
-Status: proposed Issues: gh#538 (the reducer), gh#602 (design context), gh#616
-(the fit-time anchor vocabulary this deliberately does NOT enter)
+Status: Implemented (25bed81ab) Issues: gh#538 (the reducer), gh#602 (design
+context), gh#616 (the fit-time anchor vocabulary this deliberately does NOT
+enter)
 
 ## Problem
 

@@ -1,5 +1,5 @@
 ---
-status: mostly-implemented (re-audited 2026-05-31; staged for archive once #5/#5b reactive design is moved to the reactive proposal)
+status: Implemented (mostly; re-audited 2026-05-31; staged for archive once #5/#5b reactive design is moved to the reactive proposal)
 date: 2026-04-21
 authors: camdl core
 supersedes: (none)

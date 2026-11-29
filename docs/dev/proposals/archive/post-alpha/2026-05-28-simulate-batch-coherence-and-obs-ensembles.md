@@ -1,7 +1,7 @@
 # Proposal: unify `simulate` and `batch run` under `SimulateJob`
 
-Date: 2026-05-28 Status: Draft Area: CLI / CAS orchestration (no IR schema
-change) Normative refs read before drafting:
+Date: 2026-05-28 Status: Implemented (0b09d2f78, c3842c10d) Area: CLI / CAS
+orchestration (no IR schema change) Normative refs read before drafting:
 [`docs/camdl-run-spec.md`](../../camdl-run-spec.md) §3.1 (`SimulateJob`), §3.1.1
 (`ObsOutput`), §3.2 (`ParamSource`), §5 (batch invocations);
 `rust/crates/cli/src/cas/mod.rs` (CAS layout);

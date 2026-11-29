@@ -1,9 +1,10 @@
 # CAS/run-input type consolidation: resolver choke points, domain backends, and typed identity
 
 - Date: 2026-06-17
-- Status: Active implementation RFC. **Supersedes the design/sequencing of**
-  `2026-06-16-input-surface-and-cas-unification.md`; that doc is retained as the
-  input-surface map, guarantees ledger, and adversarial-review record.
+- Status: Accepted — active implementation RFC. **Supersedes the
+  design/sequencing of** `2026-06-16-input-surface-and-cas-unification.md`; that
+  doc is retained as the input-surface map, guarantees ledger, and
+  adversarial-review record.
 - Scope: input identity, CAS write path, batch/design migration, backend/method
   typing
 - Non-goal: timeline/schedule runtime refactor (`gh#233`)

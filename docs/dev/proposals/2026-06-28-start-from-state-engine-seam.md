@@ -1,6 +1,6 @@
 # Start-from-state engine seam — resuming a forward simulation from an injected mid-run state
 
-Status: spec — implement against this. Relates-to:
+Status: Accepted — spec, implement against this. Relates-to:
 `2026-06-25-counterfactual-contrasts.md` (the conditioned fork that needs this —
 its prerequisite #2), `2026-06-28-keyed-joint-param-trajectory-output.md` (the
 `(θ, X)` output that supplies the state to inject). High-risk:

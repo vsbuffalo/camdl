@@ -1,8 +1,9 @@
 # Adaptive PMMH proposal scale via Robbins-Monro acceptance-rate tuning
 
-Date: 2026-05-26 Author: vsb Status: draft for review Related: gh#74 Option A
-(warm-chain — deferred but complementary), gh#89 (profile cache key — closed),
-gh#109 (log_posterior in profile output — closed)
+Date: 2026-05-26 Author: vsb Status: Implemented (2ca57d5ec, a9a6355d9,
+63dd20c2f) for review Related: gh#74 Option A (warm-chain — deferred but
+complementary), gh#89 (profile cache key — closed), gh#109 (log_posterior in
+profile output — closed)
 
 ## Class
 

@@ -1,9 +1,9 @@
 # Fittable spatial coupling kernels via restricted reductions
 
-Status: proposed Issue: gh#185 IR impact: none — lowers to the existing `Reduce`
-node; no `ir/schema.json` or `ir/VERSION` change. Autodiff already handles every
-operator the kernel needs (the full power rule incl. variable exponent is in
-`autodiff.ml:240-246`).
+Status: Implemented (9fe38897a, 035f6016a, a24db74f4) Issue: gh#185 IR impact:
+none — lowers to the existing `Reduce` node; no `ir/schema.json` or `ir/VERSION`
+change. Autodiff already handles every operator the kernel needs (the full power
+rule incl. variable exponent is in `autodiff.ml:240-246`).
 
 ## The object: a coupling matrix bundles two separable things
 

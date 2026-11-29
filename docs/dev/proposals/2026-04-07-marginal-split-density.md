@@ -1,5 +1,5 @@
 ---
-status: deferred
+status: Deferred
 date: 2026-04-07
 note: PGAS all-inf log-likelihoods on spatial models with cross-patch importation. Blocked on spatial model support.
 ---

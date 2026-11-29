@@ -1,6 +1,6 @@
 # Doctest the CAMDL specs: compile the spec's code blocks against the real compiler
 
-Date: 2026-06-05. Status: accepted (v1 + CI shipped). Related:
+Date: 2026-06-05. Status: Accepted (v1 + CI shipped). Related:
 ../../ocaml/lib/compiler/doctest.ml, ../../ocaml/bin/camdlc.ml,
 ../../docs/camdl-language-spec.md. Forward-compatible with:
 2026-06-05-compiler-diagnostic-surface.md (gh#181; consumes collect_diagnostics,

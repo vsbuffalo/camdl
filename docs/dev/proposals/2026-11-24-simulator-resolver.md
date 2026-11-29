@@ -1,6 +1,6 @@
 # One resolver for the simulator: backend, step, integrator and sampler
 
-Date: 2026-11-24. Status: accepted by the maintainer on 2026-11-24, with two
+Date: 2026-11-24. Status: Accepted by the maintainer on 2026-11-24, with two
 behaviour decisions: `design` and an anchored `--to` refuse a written step that
 disagrees with the model's (commit 6), and `pfilter --fit` and `profile --fit`
 use the fit's binomial sampler, which re-keys them (commit 7). The audit's fixes

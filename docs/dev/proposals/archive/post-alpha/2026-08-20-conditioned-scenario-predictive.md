@@ -1,6 +1,6 @@
 # The conditioned scenario predictive: give the forked arms an observation draw
 
-Date: 2026-08-20 Status: SUPERSEDED — do not implement Related: gh#322
+Date: 2026-08-20 Status: Superseded — do not implement Related: gh#322
 (contrasts), gh#326 (observation namespace in contrasts, deferred), gh#561 (a
 scenario horizon `fit predict` cannot honour)
 

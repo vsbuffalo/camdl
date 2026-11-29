@@ -1,5 +1,5 @@
 ---
-status: proposal
+status: Implemented (8aaa53da6, 433a5c46c, 532e186cf)
 date: 2026-05-31
 tracking: gh#147
 ---

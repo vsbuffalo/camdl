@@ -1,6 +1,6 @@
 ---
 date: 2026-06-11
-status: proposal — design review (no code yet)
+status: Proposed — design review (no code yet)
 related:
   - 2026-06-07-scheduling-spine-v2.md # the apply seam (§B) landed; this finishes the due-ness key (round → cursor)
   - 2026-06-10-multi-stream-multi-cadence-union-axis.md # B is partly unblocked by this

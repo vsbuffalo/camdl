@@ -1,6 +1,6 @@
 # Proposal: Unified Diagnostic Surface
 
-**Status:** draft for discussion. **Scope:** extend the existing
+**Status:** Draft for discussion. **Scope:** extend the existing
 `rust/crates/sim/src/inference/diagnostic.rs` typed diagnostic surface from
 inference-only to project-wide. All camdl subcommands (`simulate`, `fit`,
 `survey`, `pfilter`, `profile`, `eval`, etc.) route their pre-flight checks,

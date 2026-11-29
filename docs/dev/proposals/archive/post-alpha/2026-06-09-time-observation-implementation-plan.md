@@ -7,8 +7,8 @@ now follow is
 `docs/dev/proposals/2026-11-15-temporal-architecture-migration.md`. Retained for
 history only.
 
-- **Status:** The single runbook coding agents work from to land the time +
-  observation redesign. The
+- **Status:** Superseded (2026-11-15); the single runbook coding agents work
+  from to land the time + observation redesign. The
   [overview](2026-06-09-time-and-observation-overview.md) is the **what** (the
   system, the types, what exists); this is the **how/when** (phases, gates,
   dependency order, agent scoping). Each phase names the proposal section it

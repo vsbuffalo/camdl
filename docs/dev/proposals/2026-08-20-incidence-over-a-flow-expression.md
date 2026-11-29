@@ -1,6 +1,6 @@
 # `incidence()` should take a flow expression, parsed into a type that cannot hold anything else
 
-Date: 2026-08-20 Status: SUPERSEDED — do not implement Issue: gh#669
+Date: 2026-08-20 Status: Superseded — do not implement Issue: gh#669
 
 > **Superseded before implementation.** Three adversarial reviews established
 > that this question was already decided, in the opposite direction, by

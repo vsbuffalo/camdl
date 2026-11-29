@@ -1,8 +1,9 @@
 # Experiment files and the `compare` block
 
-Status: Proposed — not implemented. The surface below was previously sketched in
-the language spec (§17.4/§17.5) but never existed in the grammar; it was removed
-from the spec on 2026-06-04 and preserved here so the design isn't lost.
+Status: Superseded by `2026-06-25-counterfactual-contrasts.md` — not
+implemented. The surface below was previously sketched in the language spec
+(§17.4/§17.5) but never existed in the grammar; it was removed from the spec on
+2026-06-04 and preserved here so the design isn't lost.
 
 ## Problem
 

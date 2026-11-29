@@ -1,9 +1,10 @@
 # Observation and aggregation primitives
 
-Date: 2026-07-31 Status: Increment A shipped, and C2/C3 with it; B, the rest of
-C, D ready to implement; Increment E ready once B–D land; Increment F is a named
-follow-up RFC Supersedes: `2026-07-27-stratum-provenance.md` Fixes: gh#488
-Partially fixes: gh#478 (closed by Increment E) Related: gh#111, gh#333, gh#487
+Date: 2026-07-31 Status: Accepted — Increment A shipped, and C2/C3 with it; B,
+the rest of C, D ready to implement; Increment E ready once B–D land; Increment
+F is a named follow-up RFC Supersedes: `2026-07-27-stratum-provenance.md` Fixes:
+gh#488 Partially fixes: gh#478 (closed by Increment E) Related: gh#111, gh#333,
+gh#487
 
 ## 1. Summary
 

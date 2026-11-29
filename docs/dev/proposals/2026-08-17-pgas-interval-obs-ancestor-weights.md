@@ -1,6 +1,6 @@
 # PGAS: interval-observation-aware ancestor weights (gh#607)
 
-Status: proposed Issue: gh#607 (root cause + evidence), gh#608 (surfacing
+Status: Proposed Issue: gh#607 (root cause + evidence), gh#608 (surfacing
 companion)
 
 ## Problem

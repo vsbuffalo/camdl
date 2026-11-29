@@ -1,7 +1,7 @@
 # `camdl profile` CAS Integration: Design Proposal
 
-**Status:** Proposed (implementation in-progress) **Author:** Vince Buffalo +
-Claude **Date:** 2026-04-24 **Related:**
+**Status:** Implemented (6b2bed4ca, 8e9e2717e, 06f565bc0) **Author:** Vince
+Buffalo + Claude **Date:** 2026-04-24 **Related:**
 
 - GH #15 (original issue — streaming TSV + `--resume` proposal this supersedes)
 - `docs/dev/proposals/2026-04-19-output-tree-hardening.md` (CAS tree

@@ -1,7 +1,7 @@
 # `camdl batch` retires; `simulate` gains the sweep axis
 
 - Date: 2026-10-24
-- Status: accepted — two independent reviews on 2026-10-24 (a modeller's and a
+- Status: Accepted — two independent reviews on 2026-10-24 (a modeller's and a
   code-complexity one) each returned "yes, with changes"; every change they
   required is folded in, and the maintainer decided the nine remaining calls on
   2026-10-24 (§12). Ready to implement in the order of §9.

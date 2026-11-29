@@ -1,6 +1,6 @@
 ---
 date: 2026-10-04
-status: accepted — D1–D4 and the window rule decided by the maintainer (D1, D2 on 2026-10-06; D3, D4 and the window rule on 2026-10-24); implementation follows §8, preceded by the application-seam PR (step 0)
+status: Accepted — D1–D4 and the window rule decided by the maintainer (D1, D2 on 2026-10-06; D3, D4 and the window rule on 2026-10-24); implementation follows §8, preceded by the application-seam PR (step 0)
 area: simulation timing spine / effect firing / inference correctness
 issues: gh#957 (off-grid event), gh#958 (effect at t_start); gh#984, gh#985, gh#986 (filed 2026-10-24 from this work)
 related:

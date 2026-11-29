@@ -1,7 +1,7 @@
 # Reporting two R̂ estimators, and what their disagreement means
 
 Date: 2026-08-22\
-Status: proposed\
+Status: Proposed\
 Area: inference diagnostics (`sim/inference/convergence.rs`, `cli/fit`)\
 Background assumed: none. This is the first thing to read on the topic.
 

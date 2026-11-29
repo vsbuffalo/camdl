@@ -1,6 +1,6 @@
 ---
 date: 2026-06-05
-status: goal met (2026-06-07); step-4 polish deliberately deferred
+status: Implemented (goal met 2026-06-07); step-4 polish deliberately deferred
 implemented: ea842d7 (compile_outcome) · ad20a78 (pure passes) · e7f484b (compile non-raising — the fix)
 related: ../../ocaml/lib/compiler/compiler.ml, ../../ocaml/lib/compiler/diagnostics.ml
 issue: gh#181

@@ -1,5 +1,5 @@
 ---
-status: draft
+status: Draft
 date: 2026-05-29
 title: A memory guardrail so an oversized model cannot OOM the host
 author: internal

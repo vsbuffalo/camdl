@@ -1,6 +1,6 @@
 # What the model managed at an observation
 
-Status: proposed
+Status: Proposed
 
 A PGAS chain refused at initialisation names the observation that killed it by
 its position in a queue:

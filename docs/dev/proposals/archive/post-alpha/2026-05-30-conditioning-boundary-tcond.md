@@ -1,6 +1,6 @@
 # The conditioning boundary `t_cond`: decoupling burn-in from the start of filtering
 
-Status: **SUPERSEDED (archived 2026-06-09)** by the time-interval model —
+Status: **Superseded (archived 2026-06-09)** by the time-interval model —
 `2026-06-09-time-interval-model.md` (which carries this inference math forward
 as the conditioning window's mechanism). Start from
 `2026-06-09-time-and-observation-overview.md`. Retained for history only — do

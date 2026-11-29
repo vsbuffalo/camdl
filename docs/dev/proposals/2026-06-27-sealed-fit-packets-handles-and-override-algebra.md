@@ -1,6 +1,6 @@
 # Fitting-workflow ergonomics: fit handles, self-contained runs, and scenario/sweep overlays over the fit ensemble
 
-Status: proposed Supersedes: the initial draft of this file (which proposed a
+Status: Proposed Supersedes: the initial draft of this file (which proposed a
 single "override algebra" unifying scenarios and sweeps; that unification is
 unsound against the shipped precedence model — see §4). Relates-to:
 `2026-06-27-scenario-aware-fit-predict.md` (the scenario overlay this builds

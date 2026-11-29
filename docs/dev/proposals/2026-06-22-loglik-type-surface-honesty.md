@@ -1,6 +1,6 @@
 ---
 date: 2026-06-22
-status: implemented (gh#280) — core Changes 1–3 + Amendment A2.2/A3/A5; A1/A2.1/A4 deferred
+status: Implemented (gh#280) — core Changes 1–3 + Amendment A2.2/A3/A5; A1/A2.1/A4 deferred
 related:
   - 2026-06-20-model-criticism-outputs.md # prequential elpd is the comparison-correct quantity
 area: inference output / progress feed / machine-readable artifacts / fit summary + table

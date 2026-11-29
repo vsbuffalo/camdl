@@ -1,6 +1,6 @@
 # Proposal: principles for the published comparison viewer
 
-**Status:** Proposal **Date:** 2026-11-13 **Motivation:** camdl fits are about
+**Status:** Proposed **Date:** 2026-11-13 **Motivation:** camdl fits are about
 to be published as immutable bundles and compared in a public viewer; this sets
 the rules that keep every pixel of that viewer traceable to a typed value camdl
 produced, so that the design mockups are a specification and not decoration.

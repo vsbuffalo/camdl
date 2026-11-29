@@ -1,7 +1,7 @@
 # `pfilter --sweep-file`: one log-likelihood per design point
 
 - Date: 2026-11-21
-- Status: accepted; every decision in §8 is made, and the commits that implement
+- Status: Accepted; every decision in §8 is made, and the commits that implement
   it cite this proposal
 - Relates-to: `2026-09-27-coordinate-kind-design-vs-sample.md` (accepted; D-B,
   D-C, D-E, the `--sweep-file` reader), `2026-11-20-run-store-api.md` (the

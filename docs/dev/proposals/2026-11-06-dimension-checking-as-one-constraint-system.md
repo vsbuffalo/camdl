@@ -2,7 +2,7 @@
 
 Date: 2026-11-06
 
-Status: implemented, with the unit-literal IR node in `ir/VERSION` 0.43;
+Status: Implemented, with the unit-literal IR node in `ir/VERSION` 0.43;
 deviations from the plan are recorded inline where they occur
 
 Builds on: `docs/dev/proposals/2026-11-05-size-brackets-and-dim-clause.md` (§4,

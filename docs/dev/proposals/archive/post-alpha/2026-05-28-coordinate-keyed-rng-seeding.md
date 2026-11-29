@@ -1,7 +1,7 @@
 # Proposal: canonical coordinate-keyed RNG seeding
 
-Date: 2026-05-28 Status: Draft — narrow, scoped Area: CLI orchestration / RNG
-seed derivation (no backend or IR change)
+Date: 2026-05-28 Status: Implemented (d2cda6aaf) — narrow, scoped Area: CLI
+orchestration / RNG seed derivation (no backend or IR change)
 
 ## The problem (what initiated this)
 

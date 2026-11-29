@@ -1,5 +1,5 @@
 ---
-status: proposal
+status: Implemented (9a6bb7d06, 5fc7842e7, 3a5fd02a2)
 date: 2026-07-03
 area: inference (PGAS+NUTS gradient), IR schema, OCaml autodiff
 implements: gh#180 (obs parametric-DerivedExpr projection ∂projected/∂θ + the C1 fence)

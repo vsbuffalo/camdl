@@ -1,6 +1,6 @@
 ---
 date: 2026-10-30
-status: accepted 2026-10-30 — design approved by external review and the maintainer; implement in two stages (A then B)
+status: Accepted 2026-10-30 — design approved by external review and the maintainer; implement in two stages (A then B)
 area: DSL parameters, indexed expressions, family priors, bspline coefficients, IR family metadata, fit-config and CLI parameter names
 related:
   - 2026-10-27-estimable-bsplines.md (D5, section 6.4 smooth, E413 and E414)

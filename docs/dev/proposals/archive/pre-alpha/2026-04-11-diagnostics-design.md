@@ -1,6 +1,6 @@
 # camdl Inference Diagnostics: Design Document
 
-**Status:** Ready to implement\
+**Status:** Accepted — ready to implement\
 **Priority:** Do after runner.rs mechanical split, before trait refactor\
 **Estimated effort:** ~400 LOC types/collector + ~200 LOC call-site sweep\
 **Author:** Vince Buffalo + Claude\

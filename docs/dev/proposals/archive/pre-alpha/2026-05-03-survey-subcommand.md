@@ -1,5 +1,5 @@
 ---
-status: approved (ship-now)
+status: Accepted (ship-now)
 date: 2026-05-03
 authors: camdl-side, prompted by typhoid-vignette agent's LHS-landscape prototype
 target: ship in ~1 week — tracks gh#43 (to be filed)

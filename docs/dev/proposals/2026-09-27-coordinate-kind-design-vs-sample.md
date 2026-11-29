@@ -1,7 +1,7 @@
 # A parameter point is a design coordinate or a sample, and the cell says which
 
 - Date: 2026-09-27
-- Status: accepted — every call is recorded in §16; what remains is the stages
+- Status: Accepted — every call is recorded in §16; what remains is the stages
   of §14
 - Implemented so far: `--sweep` and `--sweep-file` on `simulate`, D-B seeds, the
   `point_id` / `sweep:<param>` / `seed` columns of the combined tables, the

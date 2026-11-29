@@ -4,8 +4,8 @@
 refined by D40 in `docs/engineering/forecasting.md` (the latest end of an
 observed period).
 
-Status: proposed (revised after 3-agent adversarial review) Issue: gh#626 Scope:
-Rust CLI only — no DSL, no IR change, no `ir/VERSION` bump.
+Status: Implemented (ce25c3e0c; revised after 3-agent adversarial review) Issue:
+gh#626 Scope: Rust CLI only — no DSL, no IR change, no `ir/VERSION` bump.
 
 ## Problem
 

@@ -1,7 +1,7 @@
 # Read-side chain selection (`--exclude-chains` / `--chains`)
 
-Date: 2026-07-09 Status: Draft (gated on maintainer review) Tags: inference,
-cli, posterior, diagnostics, cas
+Date: 2026-07-09 Status: Implemented (1a6e38297, 8efa3cc3b, 43d4c36f5) Tags:
+inference, cli, posterior, diagnostics, cas
 
 Depends on: the per-chain diagnostics (gh#406) — you must be able to _see_ which
 chains are outliers before excluding them. That is the companion change and

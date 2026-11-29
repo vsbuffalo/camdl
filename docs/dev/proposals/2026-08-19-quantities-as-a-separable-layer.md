@@ -1,6 +1,6 @@
 # Quantities as a separable, shareable reporting layer
 
-Status: implemented (593f4cac compiler, 05a74243 simulate, f7c9b1cb fit predict)
+Status: Implemented (593f4cac compiler, 05a74243 simulate, f7c9b1cb fit predict)
 Issue: gh#618 (identity question, answered here), downstream ask in
 `ebola-bdbv-camdl/agent-channel.md` Scope: CLI + OCaml surface. No IR change. No
 identity change.

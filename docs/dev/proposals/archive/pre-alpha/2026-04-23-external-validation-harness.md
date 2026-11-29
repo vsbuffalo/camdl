@@ -1,8 +1,9 @@
 # External Validation Harness: Design Proposal
 
-**Status:** Proposed **Author:** Vince Buffalo + Claude **Date:** 2026-04-23
-**Motivation:** GH #11 — 365× birth deficit + iota miscast were invisible to
-every internal test; only a pomp replication surfaced them.
+**Status:** Implemented (426f27221, c028d9199) **Author:** Vince Buffalo +
+Claude **Date:** 2026-04-23 **Motivation:** GH #11 — 365× birth deficit + iota
+miscast were invisible to every internal test; only a pomp replication surfaced
+them.
 
 ---
 

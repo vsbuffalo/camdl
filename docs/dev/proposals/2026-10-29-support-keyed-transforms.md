@@ -1,6 +1,6 @@
 ---
 date: 2026-10-29
-status: accepted — D1–D11 decided by the maintainer on 2026-10-29 (§14); D8's IF2 constants decided from the §12.6 benchmark
+status: Accepted — D1–D11 decided by the maintainer on 2026-10-29 (§14); D8's IF2 constants decided from the §12.6 benchmark
 amended_by: 2026-10-29-method-scoped-settings.md §13.1 (supersedes D9 and series (ii); defaults per its §4.4)
 area: inference setup / sim inference transforms / priors / IF2 and MH step sizes
 issues: closes gh#470; gh#1001 moves to method-scoped settings (series ii superseded); gh#1002 is the optimiser follow-up (D5)

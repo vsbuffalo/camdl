@@ -1,6 +1,6 @@
 # camdl Windows Support & Single-Binary Plan
 
-**Status:** Ready to implement\
+**Status:** Accepted — ready to implement\
 **Priority:** Phase 1 unblocks the Windows user; Phase 2 is pre-alpha\
 **Author:** Vince Buffalo + Claude\
 **Date:** 2026-04-13

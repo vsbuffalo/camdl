@@ -1,7 +1,7 @@
 # Remove PGAS tempering, NUTS on the ODE backend, and correlated PMMH; archive each under a git tag
 
 - Date: 2026-10-24
-- Status: accepted by the maintainer on 2026-10-24: all three cuts confirmed;
+- Status: Accepted by the maintainer on 2026-10-24: all three cuts confirmed;
   both re-keys (PGAS `tempering` §3.6, PMMH `rho` §5.6) land as one identity
   change, recorded as one Run-identity entry in the release notes. The
   `camdl batch` removal is its own proposal, `2026-10-24-batch-to-simulate.md`

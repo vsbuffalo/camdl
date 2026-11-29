@@ -1,11 +1,12 @@
 # Proposal: Human vs. Pathogen Migration in the Lineage Layer
 
-**Status:** draft for discussion. Backed by a scoping experiment (§3) run before
-drafting. **Scope:** represent each tracked individual's **deme trajectory**
-(deme as a function of time) in the lineage layer, so that human migration
-(individuals moving between strata) is handled as correctly as pathogen
-migration (cross-patch transmission) already is. Plus paired golden examples and
-a deferred design seam for the structured-coalescent migration term.
+**Status:** Implemented (b2fa11dc0, ddab05f43). Backed by a scoping experiment
+(§3) run before drafting. **Scope:** represent each tracked individual's **deme
+trajectory** (deme as a function of time) in the lineage layer, so that human
+migration (individuals moving between strata) is handled as correctly as
+pathogen migration (cross-patch transmission) already is. Plus paired golden
+examples and a deferred design seam for the structured-coalescent migration
+term.
 
 ---
 

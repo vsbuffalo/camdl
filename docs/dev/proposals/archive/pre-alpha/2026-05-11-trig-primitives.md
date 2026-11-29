@@ -2,7 +2,7 @@
 title: Trig primitives — sin, cos, tanh + pi, e
 date: 2026-05-11
 issue: gh#58
-status: drafted
+status: Implemented (6ca4e2a41, f0b41a6c4)
 ---
 
 # Trig primitives: `sin`, `cos`, `tanh` + `pi`, `e`

@@ -1,5 +1,5 @@
 ---
-status: proposal
+status: Proposed
 date: 2026-04-21
 authors: camdl core
 supersedes: (none)

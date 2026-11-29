@@ -1,7 +1,8 @@
 # Keyed-joint `(θ, X)` fit output — pairing parameters with latent trajectories
 
-Status: proposed Supersedes: the initial draft of this file (which left the join
-scope, the latent ADT, and the join key as open questions). Relates-to:
+Status: Implemented (86462f8c4, 9ba04f41e) Supersedes: the initial draft of this
+file (which left the join scope, the latent ADT, and the join key as open
+questions). Relates-to:
 `2026-06-27-sealed-fit-packets-handles-and-override-algebra.md` (Phase 4 — its
 can't-drop-uncertainty invariant is **already enforced**, see §1),
 `2026-06-25-counterfactual-contrasts.md` (the conditioned fork this unblocks;

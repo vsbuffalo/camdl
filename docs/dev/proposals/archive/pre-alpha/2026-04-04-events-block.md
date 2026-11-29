@@ -1,5 +1,5 @@
 ---
-status: implemented
+status: Implemented
 date: 2026-04-04
 implemented: "commit c43cc8a, 2026-04-04"
 note: DSL primitive for scheduled discrete state modifications (cohort pulses, importation).

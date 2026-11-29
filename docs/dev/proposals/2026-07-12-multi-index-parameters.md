@@ -1,8 +1,8 @@
 # Multi-index parameters: `mu[village, season]`
 
-Date: 2026-07-12 Status: Draft Area: compiler (parser, expander), DSL surface
-Motivates: garki vector cell model (village × season × species design matrix);
-panel/design-matrix models generally
+Date: 2026-07-12 Status: Implemented (0fef8d8b2) Area: compiler (parser,
+expander), DSL surface Motivates: garki vector cell model (village × season ×
+species design matrix); panel/design-matrix models generally
 
 ## Summary
 

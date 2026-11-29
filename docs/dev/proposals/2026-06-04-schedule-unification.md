@@ -1,9 +1,10 @@
 # Unifying the scheduling surfaces
 
-Status: **Option A landed** — `schedule_core` (`SchedEvery | SchedAt`) shared by
-**output** (A.1, 99806f6) and **observations** (A.2, 546635a), collapsing the
-two structurally-identical frontend schedule types into one, byte-identical IR.
-**A.3 (interventions/events) deliberately NOT done as a frontend reuse:** their
+Status: Accepted — **Option A landed** — `schedule_core`
+(`SchedEvery | SchedAt`) shared by **output** (A.1, 99806f6) and
+**observations** (A.2, 546635a), collapsing the two structurally-identical
+frontend schedule types into one, byte-identical IR. **A.3
+(interventions/events) deliberately NOT done as a frontend reuse:** their
 `schedule_decl` is genuinely richer (windowed `every` with `from`/`to`,
 `at_day`, parametric `at`), overlapping `schedule_core` only in the bare `at`
 arm; forcing the full core onto them makes a windowless `SchedEvery`

@@ -1,6 +1,6 @@
 # `camdl store`: a lifecycle for a store whose steady state is debris
 
-Date: 2026-08-24 Status: proposed Supersedes:
+Date: 2026-08-24 Status: Proposed Supersedes:
 `docs/dev/proposals/2026-08-21-cas-lifecycle-labels-and-sharing.md` (which
 carried two review KILLs and was never implemented; its measurements are carried
 forward here, its label mechanism is not). Related: gh#594, gh#699, gh#701,

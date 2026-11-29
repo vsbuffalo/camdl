@@ -1,6 +1,6 @@
 ---
 date: 2026-06-10
-status: Phases 1-3 + fixture landed; heterogeneous fits run end-to-end. Remaining Phase 5 (docs) + 6 (Z->X profiling)
+status: Accepted — Phases 1-3 + fixture landed; heterogeneous fits run end-to-end. Remaining Phase 5 (docs) + 6 (Z->X profiling)
 related:
   - 2026-06-10-observation-data-entry-dsl.md # the data-layer companion (proposal A): the DSL surface this consumes
   - docs/dev/proposals/archive/post-alpha/2026-06-09-burnin-conditioning-window.md # the per-stream first-bin boundary generalizes condition_from

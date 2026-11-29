@@ -1,6 +1,6 @@
 # Proposal: Stuck-Chain Diagnostics for Posterior-Sampling Stages
 
-**Status:** draft for discussion. Addresses gh#71. **Scope:** detect the
+**Status:** Draft for discussion. Addresses gh#71. **Scope:** detect the
 specific failure mode in which a posterior- sampling stage (PMMH, PGAS) reports
 converged on cross-chain R̂ while the chains have not actually explored the
 posterior — typically because all chains were initialized at a common point with

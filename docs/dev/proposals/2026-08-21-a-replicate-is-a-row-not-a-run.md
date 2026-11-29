@@ -1,6 +1,6 @@
 # A replicate is a row, not a run
 
-Date: 2026-08-21 Status: proposed Issue: gh#704 Related: gh#699 (`list` walks
+Date: 2026-08-21 Status: Proposed Issue: gh#704 Related: gh#699 (`list` walks
 the fan-out), gh#698 (compression, the weaker lever)
 
 ## The decision

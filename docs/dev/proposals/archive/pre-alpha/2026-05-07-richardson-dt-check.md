@@ -1,5 +1,5 @@
 ---
-status: approved (ship-now)
+status: Accepted (ship-now)
 date: 2026-05-07
 target: ship in ~1–2 days — tracks gh#52
 issue: https://github.com/vsbuffalo/camdl/issues/52

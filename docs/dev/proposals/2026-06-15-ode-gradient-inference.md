@@ -1,5 +1,5 @@
 ---
-status: proposal
+status: Superseded by 2026-06-26-ode-nuts-gradient-spine.md (Phases 0–1 shipped)
 date: 2026-06-15
 target: five phases; ODE-MH + comparison lands in Phase 1 (the priority)
 supersedes: docs/dev/proposals/archive/pre-alpha/2026-05-04-ode-inference-three-phase.md (Phase 1 shipped; rest superseded)

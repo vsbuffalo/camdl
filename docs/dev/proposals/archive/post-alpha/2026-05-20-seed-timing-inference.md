@@ -1,12 +1,12 @@
 # Proposal: Seed Timing Inference for Early-Outbreak Models
 
-**Status:** archived 2026-05-31 — Mechanism B (smooth-importation seed)
-implemented & verified end-to-end; the E2/E3 magnitude estimands and Mechanism C
-are not being pursued. (Original draft note retained below.) **Scope:** a
-mechanism for estimating the introduction/seed time of an epidemic, plus the
-inference machinery and honest-reporting outputs to support it. **Primary
-application:** early cVDPV2 emergence dynamics (Nigeria), generalizing to any
-early-outbreak setting.
+**Status:** Implemented (archived 2026-05-31) — Mechanism B (smooth-importation
+seed) implemented & verified end-to-end; the E2/E3 magnitude estimands and
+Mechanism C are not being pursued. (Original draft note retained below.)
+**Scope:** a mechanism for estimating the introduction/seed time of an epidemic,
+plus the inference machinery and honest-reporting outputs to support it.
+**Primary application:** early cVDPV2 emergence dynamics (Nigeria), generalizing
+to any early-outbreak setting.
 
 > **Provenance.** This revises a design draft circulated after colleague
 > consultation. The substantive changes here are (1) two corrections forced by

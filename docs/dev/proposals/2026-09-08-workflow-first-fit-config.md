@@ -2,8 +2,8 @@
 
 **Amended by:** 2026-10-29-method-scoped-settings.md §13.2 (rw_sd and
 perturb_only_at_t0 move under [method]; the §9 follow-up is done). **Status:**
-Partly implemented. Landed: increment 1, the `[method]` / `starts` split
-(b44ec300) and its docs (d6fe3b75); increment 4's failure rules for
+Accepted; partly implemented. Landed: increment 1, the `[method]` / `starts`
+split (b44ec300) and its docs (d6fe3b75); increment 4's failure rules for
 `fit predict` (4733e067, e2fa8189). Not built: increment 2, `fit preflight`;
 increment 3, `fit recovery`; increment 4's evaluation label (`in_sample` or
 `held_out`) on the predictive; and increment 5's worked `Makefile` in

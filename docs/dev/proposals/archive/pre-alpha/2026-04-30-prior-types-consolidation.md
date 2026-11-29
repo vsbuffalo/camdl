@@ -1,6 +1,7 @@
 # Prior types consolidation
 
-Date: 2026-04-30 Status: proposed (pre-alpha cleanup)
+Date: 2026-04-30 Status: Implemented (525d28413, 51f88f016, 89cac466f)
+(pre-alpha cleanup)
 
 ## Problem
 

@@ -1,5 +1,5 @@
 ---
-status: draft
+status: Draft
 date: 2026-05-26
 title: Typed indexed-reference resolver for the OCaml frontend
 author: internal (responding to 2026-05-26 upstream OCaml-compiler review)

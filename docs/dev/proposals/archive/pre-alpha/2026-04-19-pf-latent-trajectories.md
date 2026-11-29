@@ -1,5 +1,5 @@
 ---
-status: implemented
+status: Implemented
 date: 2026-04-19
 authors: upstream + downstream via agent-channel
 shipped:

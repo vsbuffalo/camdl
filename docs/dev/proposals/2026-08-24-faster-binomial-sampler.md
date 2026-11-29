@@ -1,6 +1,6 @@
 # A faster binomial sampler for PGAS
 
-Date: 2026-08-24 Status: proposed\
+Date: 2026-08-24 Status: Proposed\
 Note ref: `docs/dev/notes/2026-08-24-pgas-binomial-sampler-is-half-the-fit.md`\
 Supersedes: the env-var-identity-class draft of this file (see "What changed and
 why" below)

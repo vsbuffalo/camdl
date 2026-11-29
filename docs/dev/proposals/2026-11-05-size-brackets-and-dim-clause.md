@@ -1,6 +1,6 @@
 ---
 date: 2026-11-05
-status: stages 1 and 2 implemented (367d1739, a0a765e3, f7ec25e3) except §5; §4's solver is replaced and §5 is decided under 2026-11-06-dimension-checking-as-one-constraint-system.md (§4.4, §9 decision 8); stage 3 is families Stage A
+status: Accepted — stages 1 and 2 implemented (367d1739, a0a765e3, f7ec25e3) except §5; §4's solver is replaced and §5 is decided under 2026-11-06-dimension-checking-as-one-constraint-system.md (§4.4, §9 decision 8); stage 3 is families Stage A
 area: DSL parameter declarations, dimensional checking, parameter families
 related:
   - 2026-10-30-parameter-families-and-spline-coefficients.md (accepted; this proposal amends its section 2.1 and its E417 size rule)

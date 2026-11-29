@@ -1,5 +1,5 @@
 ---
-status: implemented
+status: Implemented
 date: 2026-04-19
 supersedes-partially: 2026-04-19-unified-output-tree.md
 shipped:

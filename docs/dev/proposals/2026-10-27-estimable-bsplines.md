@@ -1,6 +1,6 @@
 ---
 date: 2026-10-27
-status: decided — D1–D4, D6, D7 decided by the maintainer on 2026-10-27; D5 pending confirmation (§11); implementation follows §9 on `feat/bsplines`, which stays off main until §8.1's required criteria are met
+status: Accepted — D1–D4, D6, D7 decided by the maintainer on 2026-10-27; D5 pending confirmation (§11); implementation follows §9 on `feat/bsplines`, which stays off main until §8.1's required criteria are met
 area: forcings / IR / compiler autodiff / PGAS+NUTS / fit config
 related:
   - archive/pre-alpha/2026-05-12-periodic-bspline-algorithm.md (the periodic spline's algorithm and oracles)

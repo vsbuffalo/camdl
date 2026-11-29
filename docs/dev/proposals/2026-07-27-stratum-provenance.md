@@ -1,6 +1,6 @@
 # No undischarged implicit marginalization
 
-Date: 2026-07-27 Status: **superseded** by
+Date: 2026-07-27 Status: **Superseded** by
 [`2026-07-31-aggregation-semantics.md`](2026-07-31-aggregation-semantics.md)
 Fixes: gh#478 Related: gh#459, gh#333, gh#488
 
