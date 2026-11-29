@@ -936,6 +936,17 @@ only because `camdl score` assimilates the rows after the cut itself, is
 refused, with a message saying that one-step predictions past the training rows
 need a stored fit.
 
+A fixed point given `--holdout-after` records the rows after the cut as target
+rows: their positions, dates, measurement intervals and the auxiliary columns a
+likelihood reads, without their values, in the same form and the same file a
+stored fit's prediction uses (d_jhk6p44f7e). Appending a row after the cut
+therefore changes the prediction's identity, and changing only its value does
+not. Those rows have role `held_out` in the prediction and in its score. Role
+and provenance are separate: the prediction records whether its training extent
+was read from a stored fit's record or declared by the user and not verified,
+and a score of a fixed point says "held out as declared, not verified" from that
+record. No role value is added.
+
 **What enters the identity.** The effective conditioning inputs are the union,
 over every request in the resolved prediction and every prediction it makes, of
 the rows assimilated before that prediction is made:
