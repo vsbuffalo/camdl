@@ -1340,7 +1340,14 @@ fn the_identity_follows_point_data_and_numerics_and_not_held_out_rows() {
     assert_ne!(fixed_point_id(&with(&["--allow-degenerate-rates"]), &[]).0, base, "the numerics: degenerate rates");
     assert_ne!(fixed_point_id(&with(&["--binomial", "btrs"]), &[]).0, base, "the numerics: the sampler");
 
-    let daily = std::fs::read_to_string(Path::new(FORECAST).join("daily_cases.tsv")).unwrap();
+    // The daily rows through day 62, so that a row appended after the cut,
+    // at day 63, is within the run, which ends there.
+    let daily: String = std::fs::read_to_string(Path::new(FORECAST).join("daily_cases.tsv"))
+        .unwrap()
+        .lines()
+        .filter(|l| !l.starts_with("63\t"))
+        .map(|l| format!("{l}\n"))
+        .collect();
     let edit = |at: &str, to: &str| -> String {
         daily
             .lines()
@@ -1359,9 +1366,9 @@ fn the_identity_follows_point_data_and_numerics_and_not_held_out_rows() {
     assert_eq!(held_id["identity"]["source"]["FixedPoint"]["trained_through"], serde_json::json!(20.0), "{held_id:#}");
     let (moved_late, _) = fixed_point_id(&cut, &[("edited.tsv", edit("30", "999"))]);
     assert_eq!(moved_late, held, "a held-out row's value is not in the identity");
-    let (appended, _) = fixed_point_id(&cut, &[("edited.tsv", daily.clone() + "64\t1\n")]);
+    let (appended, _) = fixed_point_id(&cut, &[("edited.tsv", daily.clone() + "63\t1\n")]);
     assert_ne!(appended, held, "an appended held-out row is a target row of the identity");
-    let (appended_other, _) = fixed_point_id(&cut, &[("edited.tsv", daily.clone() + "64\t7\n")]);
+    let (appended_other, _) = fixed_point_id(&cut, &[("edited.tsv", daily.clone() + "63\t7\n")]);
     assert_eq!(appended_other, appended, "and its value is not");
     let (moved_early, _) = fixed_point_id(&cut, &[("edited.tsv", edit("10", "999"))]);
     assert_ne!(moved_early, held, "a conditioned row's value is");
@@ -1795,6 +1802,8 @@ mod compare;
 mod supplied;
 #[path = "reweight_tests.rs"]
 mod reweight;
+#[path = "fixed_point_rows_tests.rs"]
+mod fixed_point_rows;
 
 
 /// The stored forecast `forecast.json` under `root` whose options have

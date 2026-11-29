@@ -269,11 +269,14 @@ included), `held_out` for a row after that prefix (held out by
 `future` for a free-forward row past the last row of the bound file: this
 prediction read no data row for this period. A fixed-point prediction given no
 `--holdout-after` labels its data rows `unknown`; given one, its free-forward
-rows at the times of its rows after the cut are `held_out`. `quantity` is
-`observation`: the band is of draws from the observation model. For a stream
-labelled by each period's start, one-step rows carry the period's end in `time`
-while free-forward rows and `observed/` carry the label; `role` is read by row
-position and is right on both.
+prediction predicts each row after the cut, as a `held_out` row, and refuses a
+stream with a row it cannot predict (one ending after `simulate { to }`, or one
+with no value of a design column its likelihood reads): the stream is skipped as
+`held_out_rows_refused` with a warning, or, named by `--stream`, refuses the
+request. `quantity` is `observation`: the band is of draws from the observation
+model. For a stream labelled by each period's start, one-step rows carry the
+period's end in `time` while free-forward rows and `observed/` carry the label;
+`role` is read by row position and is right on both.
 
 What is predicted is chosen by three options, resolved once into the
 prediction's _requests_. `--condition none` predicts the data's rows

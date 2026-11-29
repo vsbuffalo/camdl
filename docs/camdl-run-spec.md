@@ -1183,8 +1183,9 @@ prediction read no data row for this period. A prediction from a fixed point
 (`camdl predict MODEL --params …`) given no `--holdout-after` labels each of its
 data rows `unknown`, since nothing records which rows the point was fitted to;
 with `--holdout-after` the rows it conditions on are `trained`, as declared and
-not checked, and a free-forward row past them at the time of one of its rows
-after the cut is `held_out`. A fixed point takes no `[data.holdout]` file, so
+not checked, and its free-forward prediction predicts each of its rows after the
+cut, over what the row measures and at the design columns its record holds, as a
+`held_out` row. A fixed point takes no `[data.holdout]` file, so
 `--holdout-after` is its only way to declare its training rows. (`target` is
 reserved for a forecast's targets, which carry a `periods_ahead`; free-forward
 and one-step rows carry none.) Membership is the row's position in its stream,
@@ -1508,6 +1509,18 @@ request with the refusal's message, exit 1, and nothing is written. A design
 file given for a source goes to every block of that source, and each of them
 counts as asked for. A forecast with no stream left to forecast is an error
 naming each refusal.
+
+A fixed point's free-forward prediction refuses a stream with a row after
+`--holdout-after` that it cannot predict: a row that ends after
+`simulate { to }`, where the run is not simulated, or a row with no value of a
+design column the stream's likelihood reads (`tested` in
+`binomial(n = tested)`), which would be drawn at zero. The refusal names the
+rows by their times. The stream is skipped with the reason
+`{"held_out_rows_refused": {"refusal": "<message>"}}` and a warning on stderr,
+and does not change the exit status; it is left out of every request of the
+prediction, its one-step band included. Named by `--stream`, it refuses the
+request, exit 1, and nothing is written; with no stream left the request is
+refused, naming each refusal.
 
 A forecast's tables are:
 

@@ -84,8 +84,9 @@ impl DeterministicFailure {
 /// Why a stream the model declares was left out of a predictive without
 /// failing it (D76). A skipped stream is named and the exit status is
 /// unaffected. A stream asked for by `--stream` that cannot be produced is a
-/// [`DeterministicFailure`], or, when a forecast refused it, an error of the
-/// whole request.
+/// [`DeterministicFailure`], or, when a forecast refused it or it holds a
+/// fixed point's held-out row that cannot be predicted, an error of the whole
+/// request.
 ///
 /// Serializes externally tagged: `"no_bound_data"` for a unit variant,
 /// `{"forecast_refused": {"refusal": "…"}}` for the refusal.
@@ -104,6 +105,12 @@ pub enum SkipReason {
     /// rows still condition the filter; it has no targets. `refusal` is the
     /// refusal's message.
     ForecastRefused { refusal: String },
+    /// A fixed point's stream with a row after `--holdout-after` that its
+    /// free-forward prediction cannot predict (a row ending after
+    /// `simulate { to }`, or one with no value of a design column its
+    /// likelihood reads), and `--stream` did not ask for it. `refusal` names
+    /// the rows and the reason.
+    HeldOutRowsRefused { refusal: String },
 }
 
 impl SkipReason {
@@ -113,6 +120,7 @@ impl SkipReason {
             SkipReason::NoBoundData => "no_bound_data",
             SkipReason::NoTargetWithinHorizon => "no_target_within_horizon",
             SkipReason::ForecastRefused { .. } => "forecast_refused",
+            SkipReason::HeldOutRowsRefused { .. } => "held_out_rows_refused",
         }
     }
 
@@ -123,6 +131,10 @@ impl SkipReason {
             SkipReason::NoTargetWithinHorizon => "none of its periods ends within the forecast's reach",
             SkipReason::ForecastRefused { .. } => {
                 "it was refused a forecast; the warning above and report.json give the reason"
+            }
+            SkipReason::HeldOutRowsRefused { .. } => {
+                "rows of it after --holdout-after cannot be predicted; the warning above and report.json \
+                 give the rows and the reason"
             }
         }
     }

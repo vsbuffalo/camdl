@@ -7,12 +7,18 @@
 //! reason known before anything is computed, refuses the whole request:
 //! nothing is written and the exit status is 1. When no stream is eligible at
 //! all there is nothing to produce, and the command fails before any work.
+//! A fixed point's stream with a row after `--holdout-after` that its
+//! free-forward prediction cannot predict follows the same rule: skipped with
+//! the reason `held_out_rows_refused` and a warning, or, asked for, refusing
+//! the request ([`StreamSelection::refuse`]).
 //!
 //! | situation                                                             | exit |
 //! | --------------------------------------------------------------------- | ---- |
 //! | every eligible stream produced                                        | 0    |
 //! | every eligible stream produced, streams with no data skipped          | 0    |
 //! | a stream with no bound data asked for by `--stream` (nothing written) | 1    |
+//! | a stream with unpredictable held-out rows skipped                     | 0    |
+//! | such a stream asked for by `--stream` (nothing written)               | 1    |
 //! | no stream eligible (nothing written)                                  | 1    |
 //! | an eligible stream fails while it is produced                         | 1    |
 
@@ -40,6 +46,48 @@ impl StreamSelection {
     /// logical stream's.
     pub(crate) fn was_requested(&self, name: &str) -> bool {
         self.requested.iter().any(|r| r == name)
+    }
+
+    /// Leave out each eligible stream of `refused`, a stream whose rows
+    /// after a fixed point's `--holdout-after` its free-forward prediction
+    /// cannot all predict, with the reason: it is skipped with
+    /// [`SkipReason::HeldOutRowsRefused`], and the streams left out are
+    /// returned with their reasons for the caller to warn of. Refused
+    /// outright, naming every such stream, when `--stream` asked for one, and
+    /// when no eligible stream is left.
+    pub(crate) fn refuse(&mut self, refused: Vec<(String, String)>) -> Result<Vec<(String, String)>, String> {
+        let asked: Vec<String> = refused
+            .iter()
+            .filter(|(stream, _)| self.was_requested(stream))
+            .map(|(stream, why)| {
+                format!(
+                    "--stream asked for stream `{stream}`, whose rows after --holdout-after the \
+                     free-forward prediction cannot all predict: {why}"
+                )
+            })
+            .collect();
+        if !asked.is_empty() {
+            return Err(format!("{}\nNothing was written.", asked.join("\n")));
+        }
+        for (stream, why) in &refused {
+            self.eligible.retain(|e| e != stream);
+            self.skipped.push(SkippedStream {
+                stream: stream.clone(),
+                reason: SkipReason::HeldOutRowsRefused { refusal: why.clone() },
+            });
+        }
+        if self.eligible.is_empty() {
+            let why: Vec<String> = self
+                .skipped
+                .iter()
+                .map(|s| match &s.reason {
+                    SkipReason::HeldOutRowsRefused { refusal } => format!("stream `{}`: {refusal}", s.stream),
+                    _ => s.describe(),
+                })
+                .collect();
+            return Err(format!("no observation stream can be predicted:\n  {}", why.join("\n  ")));
+        }
+        Ok(refused)
     }
 }
 
