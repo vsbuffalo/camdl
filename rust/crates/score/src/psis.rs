@@ -18,8 +18,8 @@
 //!   [`tail_length`]).
 //! - [`normalised_weights`] is loo's `weights(…, log = FALSE)`.
 //! - [`ess_mean`] is posterior's `ess_mean()`, and [`relative_eff`] is loo's
-//!   `relative_eff()` applied to the reciprocal ratios, as loo's
-//!   documentation of `psis()` asks.
+//!   `relative_eff()` applied to the ratios, not to the reciprocal ratios
+//!   that loo's documentation of `psis()` names; its doc gives the reason.
 //!
 //! They are checked against those releases on committed vectors
 //! (`tests/fixtures/psis_loo_ref.tsv`, written with the reference answers by
@@ -152,13 +152,22 @@ impl DrawChains {
     }
 }
 
-/// The number M of largest ratios PSIS fits a tail to, for `s` draws whose
-/// reciprocal ratios have relative efficiency `r_eff`:
-/// M = ⌈min(0.2 S, 3 √(S / r_eff))⌉ (loo's `n_pareto`). `r_eff` must be
-/// positive.
-pub fn tail_length(s: usize, r_eff: f64) -> usize {
+/// The number M of largest ratios PSIS fits a tail to, for `s` draws of
+/// relative efficiency `r_eff` ([`relative_eff`]):
+/// M = ⌈min(0.2 S, 3 √(S / r_eff))⌉, as loo's `n_pareto` computes it. A
+/// given `r_eff` must be positive.
+///
+/// Where the relative efficiency could not be estimated (`None`),
+/// M = ⌈0.2 S⌉. loo substitutes `r_eff` = 1, which takes the draws to be
+/// independent; camdl takes the longer of the two tails instead of
+/// asserting an efficiency it did not estimate. The two agree for S up to
+/// 225, where 0.2 S ≤ 3 √S.
+pub fn tail_length(s: usize, r_eff: Option<f64>) -> usize {
     let s = s as f64;
-    (0.2 * s).min(3.0 * (s / r_eff).sqrt()).ceil() as usize
+    match r_eff {
+        Some(r_eff) => (0.2 * s).min(3.0 * (s / r_eff).sqrt()).ceil() as usize,
+        None => (0.2 * s).ceil() as usize,
+    }
 }
 
 /// The largest k̂ at which PSIS with `s` draws is reliable,
@@ -491,34 +500,52 @@ fn r_var(x: &[f64]) -> f64 {
     x.iter().map(|v| (v - m) * (v - m)).sum::<f64>() / (x.len() as f64 - 1.0)
 }
 
-/// The relative efficiency `r_eff` of draws for PSIS: the [`ess_mean`] of the
-/// reciprocal ratios exp(−log_ratios), arranged by `chains`, divided by the
-/// number of draws, as loo's `relative_eff(exp(-log_ratios), chain_id)`
-/// computes it. loo's documentation of `psis()` asks for the efficiency of
-/// the reciprocal ratios, which is that of the estimate of the normalising
-/// constant of self-normalised importance sampling.
+/// The relative efficiency `r_eff` of the draws for PSIS: the [`ess_mean`]
+/// of the ratios divided by the largest, exp(log_ratios − max log_ratios),
+/// over the draws arranged by `chains`, divided by the number of draws S.
+/// It is loo's `relative_eff(exp(log_ratios - max(log_ratios)), chain_id)`.
+/// A ratio of zero (a log ratio of `−∞`) enters as the value 0. Every value
+/// lies in [0, 1], so no draw is dropped and nothing overflows, and the ESS
+/// does not change when the values are scaled by the largest ratio.
 ///
-/// The reciprocal ratios are divided by their largest value before the ESS is
-/// taken. The ESS is invariant to that scaling, and the division keeps exp
-/// from overflowing: log ratios that are sums of many log-likelihood terms
-/// reach −800, where loo's form gives exp(800) = `Inf` and so `NA`.
+/// It is the efficiency of the ratios, where loo's documentation of
+/// `psis()` asks for "the relative effective sample sizes of
+/// `1/exp(log_ratios)`". That documentation is written for leave-one-out
+/// cross-validation, where a log ratio is minus an observation's
+/// log-likelihood and the reciprocal ratio is the likelihood; loo's
+/// documentation of `loo()` describes the same `r_eff` as estimates "for
+/// the likelihood (`exp(log_lik)`)". The PSIS paper defines the efficiency
+/// that sets the tail length on the ratios r(θ) themselves: "the effective
+/// sample size S_eff,MCMC for r(θ)" (Vehtari et al. 2024, Appendix H).
+/// camdl reweights forward ([`crate::importance`]): a ratio is the
+/// likelihood of rows observed after the training rows, so the paper's
+/// definition and the reasoning of loo's `loo()` documentation both give
+/// the ratios. Where that likelihood falls off in θ faster than the
+/// training posterior, the reciprocal ratios are heavy-tailed and their ESS
+/// overstates the efficiency of the ratios.
 ///
-/// `None` where posterior's `ess_mean` is `NA` (see [`ess_mean`]), or where a
-/// log ratio is not finite.
+/// `None` where posterior's `ess_mean` is `NA`: fewer than three iterations
+/// per split chain (chains of fewer than six draws) or every value equal
+/// (see [`ess_mean`], which also gives the one case where the port has no
+/// ESS and posterior has one). Also `None` where a log ratio is `NaN` or
+/// `+∞`, or every log ratio is `−∞`.
 ///
 /// # Panics
 ///
 /// If `chains` does not arrange exactly `log_ratios.len()` draws.
 pub fn relative_eff(log_ratios: &[f64], chains: &DrawChains) -> Option<f64> {
     assert_eq!(chains.n_draws(), log_ratios.len(), "relative_eff: chains and ratios differ");
-    if log_ratios.iter().any(|x| !x.is_finite()) {
+    if log_ratios.iter().any(|x| x.is_nan() || *x == f64::INFINITY) {
         return None;
     }
-    let lo = log_ratios.iter().copied().fold(f64::INFINITY, f64::min);
+    let max = log_ratios.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+    if max == f64::NEG_INFINITY {
+        return None;
+    }
     let columns: Vec<Vec<f64>> = chains
         .by_chain
         .iter()
-        .map(|draws| draws.iter().map(|&i| (-(log_ratios[i] - lo)).exp()).collect())
+        .map(|draws| draws.iter().map(|&i| (log_ratios[i] - max).exp()).collect())
         .collect();
     let refs: Vec<&[f64]> = columns.iter().map(Vec::as_slice).collect();
     Some(ess_mean(&refs)? / log_ratios.len() as f64)

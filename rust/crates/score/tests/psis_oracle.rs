@@ -39,12 +39,12 @@ struct Case {
     chain_id: Vec<ChainIndex>,
     log_ratios: Vec<f64>,
     ess_mean: Option<f64>,
-    r_eff_shifted: Option<f64>,
-    r_eff_used: f64,
+    r_eff: Option<f64>,
     tail_len: usize,
     pareto_k: f64,
     khat_threshold: f64,
-    n_eff: f64,
+    kish_ess: f64,
+    psis_ess: Option<f64>,
     log_weights: Vec<f64>,
     weights: Vec<f64>,
 }
@@ -73,10 +73,10 @@ fn cases() -> Vec<Case> {
     };
     let (c_case, c_s, c_nc, c_chain, c_lr) =
         (col("case"), col("s"), col("n_chains"), col("chain_id"), col("log_ratios"));
-    let (c_ess, c_shift, c_used, c_tail) =
-        (col("ess_mean"), col("r_eff_shifted"), col("r_eff_used"), col("tail_len"));
-    let (c_k, c_thr, c_neff, c_lw, c_w) =
-        (col("pareto_k"), col("khat_threshold"), col("n_eff"), col("log_weights"), col("weights"));
+    let (c_ess, c_reff, c_tail, c_k, c_thr) =
+        (col("ess_mean"), col("r_eff"), col("tail_len"), col("pareto_k"), col("khat_threshold"));
+    let (c_kish, c_psis_ess, c_lw, c_w) =
+        (col("kish_ess"), col("psis_ess"), col("log_weights"), col("weights"));
     let out: Vec<Case> = lines
         .filter(|l| !l.trim().is_empty())
         .map(|line| {
@@ -93,12 +93,12 @@ fn cases() -> Vec<Case> {
                     .collect(),
                 log_ratios: parse_vec(f[c_lr]),
                 ess_mean: parse_opt(f[c_ess]),
-                r_eff_shifted: parse_opt(f[c_shift]),
-                r_eff_used: parse_f64(f[c_used]),
+                r_eff: parse_opt(f[c_reff]),
                 tail_len: f[c_tail].parse().unwrap(),
                 pareto_k: parse_f64(f[c_k]),
                 khat_threshold: parse_f64(f[c_thr]),
-                n_eff: parse_f64(f[c_neff]),
+                kish_ess: parse_f64(f[c_kish]),
+                psis_ess: parse_opt(f[c_psis_ess]),
                 log_weights: parse_vec(f[c_lw]),
                 weights: parse_vec(f[c_w]),
             }
@@ -128,8 +128,18 @@ fn rel_err(got: f64, want: f64) -> f64 {
 /// test can report its worst case.
 fn check(case: &str, what: &str, got: f64, want: f64) -> f64 {
     let e = rel_err(got, want);
-    assert!(e <= REL_TOL, "{case}: {what}: port {got:e}, loo {want:e}, relative error {e:e}");
+    assert!(e <= REL_TOL, "{case}: {what}: port {got:e}, R {want:e}, relative error {e:e}");
     e
+}
+
+/// [`check`] for a value that is absent (`NA` in R) in some cases: both
+/// absent agrees, one absent fails.
+fn check_opt(case: &str, what: &str, got: Option<f64>, want: Option<f64>) -> f64 {
+    match (got, want) {
+        (Some(g), Some(w)) => check(case, what, g, w),
+        (None, None) => 0.0,
+        (g, w) => panic!("{case}: {what}: port {g:?}, R {w:?}"),
+    }
 }
 
 fn check_vec(case: &str, what: &str, got: &[f64], want: &[f64]) -> f64 {
@@ -141,66 +151,74 @@ fn check_vec(case: &str, what: &str, got: &[f64], want: &[f64]) -> f64 {
         .fold(0.0, f64::max)
 }
 
+/// The reasons the reference values give for weights to be unreliable, in
+/// the order `ImportanceWeights` reports them.
+fn expected_reasons(c: &Case) -> Vec<WhyUnreliable> {
+    let mut why = Vec::new();
+    if c.s < 10 {
+        why.push(WhyUnreliable::FewerThanTenDraws);
+    } else if c.pareto_k.is_infinite() {
+        why.push(WhyUnreliable::KhatNotEstimable);
+    } else if c.pareto_k > c.khat_threshold {
+        why.push(WhyUnreliable::KhatAboveThreshold);
+    }
+    if c.r_eff.is_none() {
+        why.push(WhyUnreliable::RelativeEfficiencyNotEstimable);
+    }
+    why
+}
+
 #[test]
 fn tail_length_and_threshold_match_loo() {
     for c in cases() {
-        assert_eq!(tail_length(c.s, c.r_eff_used), c.tail_len, "{}: tail length", c.name);
+        assert_eq!(tail_length(c.s, c.r_eff), c.tail_len, "{}: tail length", c.name);
         assert_eq!(khat_threshold(c.s), c.khat_threshold, "{}: threshold", c.name);
     }
 }
 
 #[test]
 fn psis_matches_loo() {
-    let (mut worst_lw, mut worst_w, mut worst_k, mut worst_neff) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
+    let (mut worst_lw, mut worst_w, mut worst_k, mut worst_kish) = (0.0_f64, 0.0_f64, 0.0_f64, 0.0_f64);
     for c in cases() {
-        let fit = psis(&c.log_ratios, tail_length(c.s, c.r_eff_used))
+        let fit = psis(&c.log_ratios, c.tail_len)
             .unwrap_or_else(|e| panic!("{}: refused: {e:?}", c.name));
         assert_eq!(fit.tail_len(), c.tail_len, "{}: tail length", c.name);
         worst_k = worst_k.max(check(&c.name, "pareto_k", fit.pareto_k(), c.pareto_k));
         worst_lw = worst_lw.max(check_vec(&c.name, "log_weights", fit.log_weights(), &c.log_weights));
         let w = normalised_weights(fit.log_weights());
         worst_w = worst_w.max(check_vec(&c.name, "weights", &w, &c.weights));
-        // loo's psis_n_eff: 1/Σw̃² × r_eff.
-        let n_eff = 1.0 / w.iter().map(|x| x * x).sum::<f64>() * c.r_eff_used;
-        worst_neff = worst_neff.max(check(&c.name, "n_eff", n_eff, c.n_eff));
+        let kish = 1.0 / w.iter().map(|x| x * x).sum::<f64>();
+        worst_kish = worst_kish.max(check(&c.name, "kish_ess", kish, c.kish_ess));
     }
     eprintln!(
         "worst relative error: log_weights {worst_lw:e}, weights {worst_w:e}, \
-         pareto_k {worst_k:e}, n_eff {worst_neff:e}"
+         pareto_k {worst_k:e}, kish_ess {worst_kish:e}"
     );
 }
 
+/// The relative efficiency of the ratios, zeros included as 0, against
+/// posterior's `ess_mean` and loo's `relative_eff` of the same values.
 #[test]
 fn ess_mean_and_relative_eff_match_posterior_and_loo() {
     let (mut worst_ess, mut worst_reff) = (0.0_f64, 0.0_f64);
     for c in cases() {
         let chains = DrawChains::new(&c.chain_id).unwrap();
-        let got_reff = relative_eff(&c.log_ratios, &chains);
-        match (got_reff, c.r_eff_shifted) {
-            (Some(g), Some(w)) => worst_reff = worst_reff.max(check(&c.name, "r_eff", g, w)),
-            (None, None) => {}
-            (g, w) => panic!("{}: r_eff port {g:?}, loo {w:?}", c.name),
+        let got = relative_eff(&c.log_ratios, &chains);
+        worst_reff = worst_reff.max(check_opt(&c.name, "r_eff", got, c.r_eff));
+        let max = c.log_ratios.iter().copied().fold(f64::NEG_INFINITY, f64::max);
+        let mut columns: Vec<Vec<f64>> = vec![Vec::new(); c.n_chains];
+        for (x, ch) in c.log_ratios.iter().zip(&c.chain_id) {
+            columns[ch.0].push((x - max).exp());
         }
-        if c.log_ratios.iter().all(|x| x.is_finite()) {
-            let lo = c.log_ratios.iter().copied().fold(f64::INFINITY, f64::min);
-            let mut columns: Vec<Vec<f64>> = vec![Vec::new(); c.n_chains];
-            for (x, ch) in c.log_ratios.iter().zip(&c.chain_id) {
-                columns[ch.0].push((-(x - lo)).exp());
-            }
-            let refs: Vec<&[f64]> = columns.iter().map(Vec::as_slice).collect();
-            match (ess_mean(&refs), c.ess_mean) {
-                (Some(g), Some(w)) => worst_ess = worst_ess.max(check(&c.name, "ess_mean", g, w)),
-                (None, None) => {}
-                (g, w) => panic!("{}: ess_mean port {g:?}, posterior {w:?}", c.name),
-            }
-        }
+        let refs: Vec<&[f64]> = columns.iter().map(Vec::as_slice).collect();
+        worst_ess = worst_ess.max(check_opt(&c.name, "ess_mean", ess_mean(&refs), c.ess_mean));
     }
     eprintln!("worst relative error: ess_mean {worst_ess:e}, r_eff {worst_reff:e}");
 }
 
 /// The public constructor on every case loo accepts and camdl does too (all
-/// ratios finite): the same weights, k̂ and PSIS ESS as loo with `r_eff`
-/// from `loo::relative_eff`, and a Kish ESS of 1/Σw̃².
+/// ratios finite): the same weights, k̂, `r_eff`, Kish ESS and PSIS ESS as
+/// the reference, and the reliability its values imply.
 #[test]
 fn importance_weights_match_loo_on_finite_cases() {
     let (mut worst_w, mut worst_ess) = (0.0_f64, 0.0_f64);
@@ -211,40 +229,26 @@ fn importance_weights_match_loo_on_finite_cases() {
         assert_eq!(iw.log_ratios(), c.log_ratios.as_slice(), "{}: log ratios kept", c.name);
         worst_w = worst_w.max(check_vec(&c.name, "weights", iw.weights(), &c.weights));
         let d = iw.diagnostics();
-        check(&c.name, "r_eff", d.r_eff(), c.r_eff_used);
-        worst_ess = worst_ess.max(check(&c.name, "psis_ess", d.psis_ess(), c.n_eff));
-        let kish: f64 = 1.0 / c.weights.iter().map(|w| w * w).sum::<f64>();
-        worst_ess = worst_ess.max(check(&c.name, "kish_ess", d.kish_ess(), kish));
+        check_opt(&c.name, "r_eff", d.r_eff(), c.r_eff);
+        worst_ess = worst_ess.max(check_opt(&c.name, "psis_ess", d.psis_ess(), c.psis_ess));
+        worst_ess = worst_ess.max(check(&c.name, "kish_ess", d.kish_ess(), c.kish_ess));
         assert_eq!(d.threshold(), c.khat_threshold, "{}: threshold", c.name);
         let constant = c.log_ratios.iter().all(|x| *x == c.log_ratios[0]);
         match d.khat() {
             Some(k) => {
                 assert!(c.s >= 10 && !constant, "{}: k̂ reported where it should not be", c.name);
                 check(&c.name, "khat", k, c.pareto_k);
-                let above = k > c.khat_threshold;
-                assert_eq!(
-                    d.reliability(),
-                    &if above {
-                        Reliability::Unreliable(vec![WhyUnreliable::KhatAboveThreshold])
-                    } else {
-                        Reliability::Reliable
-                    },
-                    "{}",
-                    c.name
-                );
             }
-            None => {
-                assert!(
-                    c.s < 10 || c.pareto_k.is_infinite(),
-                    "{}: k̂ withheld though loo estimated {}",
-                    c.name,
-                    c.pareto_k
-                );
-                let why =
-                    if c.s < 10 { WhyUnreliable::FewerThanTenDraws } else { WhyUnreliable::KhatNotEstimable };
-                assert_eq!(d.reliability(), &Reliability::Unreliable(vec![why]), "{}", c.name);
-            }
+            None => assert!(
+                c.s < 10 || c.pareto_k.is_infinite(),
+                "{}: k̂ withheld though loo estimated {}",
+                c.name,
+                c.pareto_k
+            ),
         }
+        let why = expected_reasons(&c);
+        let want = if why.is_empty() { Reliability::Reliable } else { Reliability::Unreliable(why) };
+        assert_eq!(d.reliability(), &want, "{}", c.name);
         n += 1;
     }
     assert!(n >= 20, "only {n} finite cases");

@@ -45,18 +45,21 @@ pub struct WeightDiagnostics {
     khat: Option<f64>,
     threshold: f64,
     kish_ess: f64,
-    r_eff: f64,
-    psis_ess: f64,
+    r_eff: Option<f64>,
+    psis_ess: Option<f64>,
     reliability: Reliability,
 }
 
 /// Whether the weights can be relied on, and if not, why.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reliability {
-    /// k̂ was estimated and is at or below the threshold. A diagnostic that
-    /// could not be computed never gives `Reliable`.
+    /// k̂ was estimated and is at or below the threshold, and the relative
+    /// efficiency was estimated. A diagnostic that could not be computed
+    /// never gives `Reliable`.
     Reliable,
-    /// One reason or more; the list is never empty.
+    /// Every reason that holds, one or more, in the order of
+    /// [`ImportanceWeights::from_log_ratios`]'s rules; the list is never
+    /// empty.
     Unreliable(Vec<WhyUnreliable>),
 }
 
@@ -75,6 +78,11 @@ pub enum WhyUnreliable {
     /// whatever their ratios; k̂ is not reported, and the weights are the
     /// ratios, normalised.
     FewerThanTenDraws,
+    /// The relative efficiency of the draws could not be estimated
+    /// ([`WeightDiagnostics::r_eff`] is `None`), so the dependence between
+    /// draws of a chain is unknown and no PSIS effective sample size is
+    /// reported. The tail length is ⌈0.2 S⌉ ([`crate::psis::tail_length`]).
+    RelativeEfficiencyNotEstimable,
 }
 
 /// The smallest number of draws at which k̂ is reported.
@@ -85,23 +93,26 @@ impl ImportanceWeights {
     /// importance ratios are `log_ratios`, draw `i` coming from chain
     /// `chain_of_draw[i]`.
     ///
-    /// The weights are loo's `psis()` with `r_eff` from `relative_eff()`
-    /// ([`crate::psis`]), normalised as loo's `weights()` normalises them;
-    /// where the relative efficiency cannot be estimated, `r_eff` is 1, as
-    /// loo's `psis()` takes it to be. Within a chain, draws are taken to be in
-    /// the order the chain visited them. The diagnostics follow these rules,
-    /// in order:
+    /// The weights are loo's smoothing ([`crate::psis::psis`]) with the tail
+    /// length that the relative efficiency of the ratios sets
+    /// ([`crate::psis::relative_eff`], [`crate::psis::tail_length`]),
+    /// normalised. Where the relative efficiency cannot be estimated it is
+    /// reported as `None`, never replaced by 1. Within a chain, draws are
+    /// taken to be in the order the chain visited them. Each of the
+    /// following that holds adds its reason, in this order:
     ///
-    /// - fewer than 10 draws: no k̂, `Unreliable(FewerThanTenDraws)`, whatever
-    ///   the ratios, one draw included;
-    /// - a tail that cannot be fitted: no k̂, `Unreliable(KhatNotEstimable)`;
-    /// - k̂ above the threshold: `Unreliable(KhatAboveThreshold)`;
-    /// - otherwise, k̂ at or below the threshold: `Reliable`.
+    /// 1. fewer than 10 draws: no k̂, `FewerThanTenDraws`, whatever the
+    ///    ratios, one draw included;
+    /// 2. otherwise, a tail that cannot be fitted: no k̂, `KhatNotEstimable`;
+    /// 3. otherwise, k̂ above the threshold: `KhatAboveThreshold`;
+    /// 4. a relative efficiency that cannot be estimated:
+    ///    `RelativeEfficiencyNotEstimable`.
     ///
-    /// Ratios that happen to be equal take the same path. Equal ratios in a
-    /// sample do not show that the ratio function is constant, and from 10
-    /// draws on their tail is constant, so k̂ is not estimable: the weights are
-    /// equal and the result is `Unreliable(KhatNotEstimable)`.
+    /// With no reason the weights are `Reliable`. Ratios that happen to be
+    /// equal take the same path. Equal ratios in a sample do not show that
+    /// the ratio function is constant; from 10 draws on their tail is
+    /// constant, so k̂ is not estimable, and constant values have no ESS, so
+    /// neither is `r_eff`: the weights are equal and both reasons are given.
     ///
     /// A caller that knows no parameter update took place, such as one whose
     /// conditioning rows carry no likelihood information, does not construct
@@ -132,7 +143,7 @@ impl ImportanceWeights {
         let chains = DrawChains::new(chain_of_draw)?;
 
         let s = log_ratios.len();
-        let r_eff = relative_eff(&log_ratios, &chains).unwrap_or(1.0);
+        let r_eff = relative_eff(&log_ratios, &chains);
         let smoothed = psis(&log_ratios, tail_length(s, r_eff))?;
         let weights = normalised_weights(smoothed.log_weights());
         if let Some(draw) = weights.iter().position(|w| !w.is_finite()) {
@@ -142,22 +153,31 @@ impl ImportanceWeights {
         let threshold = khat_threshold(s);
 
         let k = smoothed.pareto_k();
-        let (khat, reliability) = if s < MIN_DRAWS_FOR_KHAT {
-            (None, Reliability::Unreliable(vec![WhyUnreliable::FewerThanTenDraws]))
+        let mut why = Vec::new();
+        let khat = if s < MIN_DRAWS_FOR_KHAT {
+            why.push(WhyUnreliable::FewerThanTenDraws);
+            None
         } else if !k.is_finite() {
-            (None, Reliability::Unreliable(vec![WhyUnreliable::KhatNotEstimable]))
-        } else if k > threshold {
-            (Some(k), Reliability::Unreliable(vec![WhyUnreliable::KhatAboveThreshold]))
+            why.push(WhyUnreliable::KhatNotEstimable);
+            None
         } else {
-            (Some(k), Reliability::Reliable)
+            if k > threshold {
+                why.push(WhyUnreliable::KhatAboveThreshold);
+            }
+            Some(k)
         };
+        if r_eff.is_none() {
+            why.push(WhyUnreliable::RelativeEfficiencyNotEstimable);
+        }
+        let reliability =
+            if why.is_empty() { Reliability::Reliable } else { Reliability::Unreliable(why) };
 
         let diagnostics = WeightDiagnostics {
             khat,
             threshold,
             kish_ess,
             r_eff,
-            psis_ess: kish_ess * r_eff,
+            psis_ess: r_eff.map(|r| kish_ess * r),
             reliability,
         };
         Ok(Self { log_ratios, weights, diagnostics })
@@ -225,21 +245,26 @@ impl WeightDiagnostics {
         self.kish_ess
     }
 
-    /// The relative efficiency of the draws: the effective sample size for
-    /// the mean of the reciprocal ratios, over the draws arranged by chain,
-    /// divided by S ([`crate::psis::relative_eff`]); 1 where it cannot be
-    /// estimated. One value describes every quantity computed from the
-    /// weights, which is an approximation, as it is in loo: the dependence
-    /// between draws differs from one function of the draws to another.
-    pub fn r_eff(&self) -> f64 {
+    /// The relative efficiency of the draws: the MCMC effective sample size
+    /// for the mean of the ratios, over the draws arranged by chain, divided
+    /// by S ([`crate::psis::relative_eff`], whose doc says why the ratios
+    /// and not their reciprocals). `None` where it cannot be estimated,
+    /// which marks the weights `RelativeEfficiencyNotEstimable`.
+    ///
+    /// One value describes every quantity computed from these weights. loo
+    /// keeps one `r_eff` per observation and pairs it with that
+    /// observation's own estimate; one value for every summary is a coarser
+    /// approximation, because the dependence between draws differs from one
+    /// function of the draws to another.
+    pub fn r_eff(&self) -> Option<f64> {
         self.r_eff
     }
 
     /// The effective sample size of the weights allowing for the dependence
     /// between draws of a chain, [`kish_ess`](Self::kish_ess) ×
     /// [`r_eff`](Self::r_eff), as loo's `psis_n_eff` computes it and with the
-    /// approximation `r_eff` carries.
-    pub fn psis_ess(&self) -> f64 {
+    /// approximation `r_eff` carries. `None` where `r_eff` is.
+    pub fn psis_ess(&self) -> Option<f64> {
         self.psis_ess
     }
 
@@ -277,9 +302,14 @@ mod tests {
                 assert_eq!(w0, 1.0 / n as f64, "n = {n}, {value}");
                 let d = iw.diagnostics();
                 assert_eq!(d.khat(), None, "n = {n}, {value}");
+                // Constant ratios have no ESS, so r_eff is not estimable either.
+                assert_eq!((d.r_eff(), d.psis_ess()), (None, None), "n = {n}, {value}");
                 assert_eq!(
                     d.reliability(),
-                    &Reliability::Unreliable(vec![WhyUnreliable::KhatNotEstimable]),
+                    &Reliability::Unreliable(vec![
+                        WhyUnreliable::KhatNotEstimable,
+                        WhyUnreliable::RelativeEfficiencyNotEstimable
+                    ]),
                     "n = {n}, {value}"
                 );
             }
@@ -313,19 +343,21 @@ mod tests {
     }
 
     /// Fewer than 10 draws are unreliable whatever their ratios, equal ones
-    /// and a single draw included.
+    /// and a single draw included. A chain of fewer than six draws splits
+    /// into halves too short for an ESS, and equal ratios have none, so
+    /// there `r_eff` is not estimable as well.
     #[test]
     fn fewer_than_ten_draws_are_unreliable_with_no_khat() {
         for n in 1..10 {
-            for lr in [spread(n), vec![-3.0; n]] {
+            for (lr, constant) in [(spread(n), n == 1), (vec![-3.0; n], true)] {
                 let iw = ImportanceWeights::from_log_ratios(lr.clone(), &one_chain(n)).unwrap();
                 let d = iw.diagnostics();
                 assert_eq!(d.khat(), None, "n = {n}, {lr:?}");
-                assert_eq!(
-                    d.reliability(),
-                    &Reliability::Unreliable(vec![WhyUnreliable::FewerThanTenDraws]),
-                    "n = {n}, {lr:?}"
-                );
+                let mut why = vec![WhyUnreliable::FewerThanTenDraws];
+                if n < 6 || constant {
+                    why.push(WhyUnreliable::RelativeEfficiencyNotEstimable);
+                }
+                assert_eq!(d.reliability(), &Reliability::Unreliable(why), "n = {n}, {lr:?}");
                 let sum: f64 = iw.weights().iter().sum();
                 assert!((sum - 1.0).abs() < 1e-14, "n = {n}: weights sum to {sum}");
             }
@@ -354,7 +386,8 @@ mod tests {
         let k = d.khat().expect("k̂ estimated");
         assert!(k <= d.threshold(), "k̂ = {k}");
         assert_eq!(d.reliability(), &Reliability::Reliable);
-        assert!((d.psis_ess() - d.kish_ess() * d.r_eff()).abs() <= 1e-12 * d.psis_ess());
+        let psis_ess = d.psis_ess().expect("r_eff estimated");
+        assert!((psis_ess - d.kish_ess() * d.r_eff().unwrap()).abs() <= 1e-12 * psis_ess);
     }
 
     #[test]

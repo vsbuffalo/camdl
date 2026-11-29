@@ -16,6 +16,14 @@
 #
 #   R_LIBS_USER=<library> Rscript scripts/gen_psis_loo_fixture.R
 #
+# The relative efficiency is camdl's: that of the ratios exp(log_ratios),
+# where loo's documentation of psis() asks for that of the reciprocal ratios
+# (rust/crates/score/src/psis.rs, `relative_eff`, gives the reason). Where it
+# is NA, camdl takes the tail length ceiling(0.2 S), where loo's psis() would
+# substitute r_eff = 1. So the smoothing is computed by loo's
+# per-observation function `do_psis_i` with camdl's tail length, and checked
+# to equal `loo::psis(log_ratios, r_eff = r_eff)` wherever r_eff is not NA.
+#
 # Columns of the output (one row per case; vectors are comma-separated, in
 # draw order, printed with %.17g so they round-trip through IEEE-754):
 #
@@ -24,24 +32,23 @@
 #   n_chains        number of chains the draws are arranged in
 #   chain_id        per draw, loo's 1-based chain_id
 #   log_ratios      per draw, the log importance ratio
-#   ess_mean        posterior::ess_mean of the reciprocal ratios
-#                   exp(-(log_ratios - min(log_ratios))), arranged
-#                   iterations x chains; NA where posterior returns NA
-#   r_eff_direct    loo::relative_eff(exp(-log_ratios), chain_id), as loo's
-#                   documentation writes it; NA where exp overflows or
-#                   posterior returns NA
-#   r_eff_shifted   the same on exp(-(log_ratios - min(log_ratios))), the
-#                   reciprocal ratios divided by their largest value; ESS is
-#                   invariant to that scaling, and the division keeps exp
-#                   from overflowing
-#   r_eff_used      the r_eff passed to psis(): r_eff_shifted, or 1 where it
-#                   is NA, the substitution loo's prepare_psis_r_eff makes
-#   tail_len        attr(psis, "tail_len")
-#   pareto_k        psis$diagnostics$pareto_k (Inf where not estimable)
+#   ess_mean        posterior::ess_mean of the ratios over the largest,
+#                   exp(log_ratios - max(log_ratios)), arranged iterations x
+#                   chains, a ratio of zero entering as 0; NA where posterior
+#                   returns NA
+#   r_eff           ess_mean / S, checked to equal loo::relative_eff of the
+#                   same values; NA where ess_mean is NA
+#   tail_len        loo:::n_pareto(r_eff, S) = ceiling(min(0.2 S,
+#                   3 sqrt(S / r_eff))), or ceiling(0.2 S) where r_eff is NA
+#   pareto_k        k-hat of do_psis_i with that tail length (Inf where not
+#                   estimable)
 #   khat_threshold  loo:::ps_khat_threshold(S)
-#   n_eff           psis$diagnostics$n_eff (loo's PSIS ESS)
-#   log_weights     psis$log_weights: smoothed, truncated, unnormalised
-#   weights         weights(psis, log = FALSE): normalised to sum to 1
+#   kish_ess        1 / sum(weights^2)
+#   psis_ess        kish_ess * r_eff, as loo's psis_n_eff computes it; NA
+#                   where r_eff is NA
+#   log_weights     the smoothed, truncated, unnormalised log weights
+#   weights         the log weights normalised as loo's weights() does it,
+#                   exp(log_weights - colLogSumExps(log_weights))
 
 for (pkg in c("loo", "posterior")) {
   if (!requireNamespace(pkg, quietly = TRUE)) {
@@ -71,38 +78,46 @@ as_iter_by_chain <- function(x, chain_id) {
   sapply(seq_len(n_chain), function(c) x[chain_id == c])
 }
 
+# loo's smoothing of one vector with a given tail length (`do_psis_i`, the
+# function psis() calls for each observation), with the weights normalised
+# as loo's weights() normalises them.
+psis_letter <- function(log_ratios, tail_len) {
+  fit <- suppressWarnings(loo:::do_psis_i(log_ratios, tail_len))
+  lw <- fit$log_weights
+  list(log_weights = lw, pareto_k = fit$pareto_k,
+       weights = exp(lw - matrixStats::colLogSumExps(matrix(lw))))
+}
+
 ref_row <- function(case, log_ratios, chain_id = rep(1L, length(log_ratios))) {
   s <- length(log_ratios)
   stopifnot(length(chain_id) == s)
-  finite <- all(is.finite(log_ratios))
 
-  r_eff_direct <- suppressWarnings(
-    loo::relative_eff(exp(-log_ratios), chain_id = chain_id))
-  if (finite) {
-    recip <- exp(-(log_ratios - min(log_ratios)))
-    r_eff_shifted <- loo::relative_eff(recip, chain_id = chain_id)
-    ess <- posterior::ess_mean(as_iter_by_chain(recip, chain_id))
-    stopifnot(isTRUE(all.equal(ess / s, r_eff_shifted)) ||
-                (is.na(ess) && is.na(r_eff_shifted)))
-  } else {
-    r_eff_shifted <- NA_real_
-    ess <- NA_real_
+  ratios <- exp(log_ratios - max(log_ratios))
+  ess <- posterior::ess_mean(as_iter_by_chain(ratios, chain_id))
+  r_eff <- ess / s
+  r_eff_loo <- loo::relative_eff(ratios, chain_id = chain_id)
+  stopifnot(isTRUE(all.equal(r_eff, r_eff_loo)) ||
+              (is.na(r_eff) && is.na(r_eff_loo)))
+  tail_len <- if (is.na(r_eff)) ceiling(0.2 * s) else loo:::n_pareto(r_eff, s)
+
+  fit <- psis_letter(log_ratios, tail_len)
+  if (!is.na(r_eff)) {
+    via_psis <- suppressWarnings(loo::psis(log_ratios, r_eff = r_eff))
+    stopifnot(attr(via_psis, "tail_len") == tail_len,
+              identical(as.vector(via_psis$log_weights), fit$log_weights),
+              identical(via_psis$diagnostics$pareto_k, fit$pareto_k))
   }
-  r_eff_used <- if (is.na(r_eff_shifted)) 1 else r_eff_shifted
-
-  fit <- suppressWarnings(loo::psis(log_ratios, r_eff = r_eff_used))
+  kish <- 1 / sum(fit$weights^2)
   data.frame(
     case = case, s = s, n_chains = length(unique(chain_id)),
     chain_id = paste(chain_id, collapse = ","),
     log_ratios = join17(log_ratios),
-    ess_mean = g17(ess), r_eff_direct = g17(r_eff_direct),
-    r_eff_shifted = g17(r_eff_shifted), r_eff_used = g17(r_eff_used),
-    tail_len = attr(fit, "tail_len"),
-    pareto_k = g17(fit$diagnostics$pareto_k),
+    ess_mean = g17(ess), r_eff = g17(r_eff), tail_len = tail_len,
+    pareto_k = g17(fit$pareto_k),
     khat_threshold = g17(loo:::ps_khat_threshold(s)),
-    n_eff = g17(fit$diagnostics$n_eff),
-    log_weights = join17(as.vector(fit$log_weights)),
-    weights = join17(as.vector(weights(fit, log = FALSE))),
+    kish_ess = g17(kish), psis_ess = g17(kish * r_eff),
+    log_weights = join17(fit$log_weights),
+    weights = join17(fit$weights),
     stringsAsFactors = FALSE
   )
 }
@@ -171,7 +186,7 @@ con <- file(out_path, "w")
 writeLines(c(
   "# Pareto-smoothed importance sampling and its relative efficiency, the",
   "# reference for score::psis.",
-  sprintf("# Oracle: loo %s (psis, relative_eff, weights), posterior %s",
+  sprintf("# Oracle: loo %s (psis, do_psis_i, relative_eff), posterior %s",
           loo_version, posterior_version),
   sprintf("# (gpdfit, ess_mean), matrixStats %s, under R %s.",
           matrixstats_version, r_version),
@@ -188,5 +203,5 @@ close(con)
 cat(sprintf("wrote %d rows to %s\n", nrow(ref), out_path))
 cat(sprintf("loo %s, posterior %s, matrixStats %s, R %s\n",
             loo_version, posterior_version, matrixstats_version, r_version))
-print(ref[, c("case", "s", "r_eff_direct", "r_eff_shifted", "tail_len",
-              "pareto_k", "n_eff")], row.names = FALSE)
+print(ref[, c("case", "s", "r_eff", "tail_len", "pareto_k", "kish_ess",
+              "psis_ess")], row.names = FALSE)
