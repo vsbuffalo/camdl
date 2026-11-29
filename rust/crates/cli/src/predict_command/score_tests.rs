@@ -287,10 +287,10 @@ fn the_score_recomputes_every_prediction_and_pools_nothing() {
 
 /// A fixed point's rows after `--holdout-after` are held out as declared,
 /// which the score of its free-forward prediction records as its
-/// conditioning. The prediction does not hold those rows, so the
-/// free-forward rows it writes for their days are `future`, and the score
-/// carries no label for held-out rows. Without `--holdout-after` its
-/// conditioning is unknown.
+/// conditioning. The prediction records those rows as its target rows, so
+/// the free-forward rows it writes for their days are `held_out`, and the
+/// score carries the label that says the holdout was declared, not
+/// verified. Without `--holdout-after` its conditioning is unknown.
 #[test]
 fn a_fixed_points_held_out_rows_are_labelled_as_declared() {
     let fresh = tempfile::tempdir().unwrap();
@@ -302,13 +302,12 @@ fn a_fixed_points_held_out_rows_are_labelled_as_declared() {
     let folder = the_score(&root);
     let manifest: serde_json::Value = serde_json::from_str(&read(&folder, "score.json")).unwrap();
     assert_eq!(manifest["conditioning"], serde_json::json!({"hold_out_declared": {"trained_through": 20.0}}), "{manifest:#}");
-    // The label marks held-out rows, and a fixed point's prediction holds
-    // none: its rows after the cut are `future`.
-    assert!(!manifest["labels"].as_array().unwrap().contains(&serde_json::json!("held out as declared, not verified")), "{manifest:#}");
+    assert!(manifest["labels"].as_array().unwrap().contains(&serde_json::json!("held out as declared, not verified")), "{manifest:#}");
     let rows = tsv_rows(&read(&folder, "scored_rows.tsv"));
     let role_at = |t: f64| rows.iter().find(|r| r["stream"] == "daily_cases" && r["t_stop"].parse::<f64>().unwrap() == t).unwrap()["role"].clone();
     assert_eq!(role_at(20.0), "trained");
-    assert_eq!(role_at(21.0), "future");
+    assert_eq!(role_at(21.0), "held_out");
+    assert_eq!(role_at(63.0), "held_out");
 
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path().join("camdl-store");
@@ -462,7 +461,7 @@ fn two_streams_reading_one_source_are_scored_apart() {
     }
     let summary = tsv_rows(&read(&folder, "summary_rows.tsv"));
     for stream in ["weekly", "recovered"] {
-        for (role, n) in [("trained", "4"), ("future", "4")] {
+        for (role, n) in [("trained", "4"), ("held_out", "4")] {
             let r: Vec<_> = summary.iter().filter(|r| r["stream"] == stream && r["role"] == role).collect();
             assert_eq!(r.len(), 1, "{stream} {role}: {summary:?}");
             assert_eq!(r[0]["n"], n, "never pooled across the blocks of one source: {summary:?}");

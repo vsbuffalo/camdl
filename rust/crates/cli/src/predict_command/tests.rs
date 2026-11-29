@@ -1429,7 +1429,8 @@ fn a_held_out_row_is_not_stored() {
 }
 
 /// A fixed point given `--holdout-after` labels the rows it conditions on
-/// `trained`, as declared; without it the same rows are `unknown`.
+/// `trained`, as declared, and its free-forward rows at the times of its rows
+/// after the cut `held_out`; without it the same rows are `unknown`.
 #[test]
 fn a_declared_holdout_labels_the_conditioned_rows_trained() {
     let fresh = tempfile::tempdir().unwrap();
@@ -1444,6 +1445,7 @@ fn a_declared_holdout_labels_the_conditioned_rows_trained() {
         rows.iter().filter(|r| r["time"].parse::<f64>().unwrap() == t).map(|r| r["role"].as_str()).collect()
     };
     assert_eq!(role_at(10.0), ["trained"], "a conditioned row: {rows:?}");
+    assert_eq!(role_at(30.0), ["held_out"], "a free-forward row at a row after the cut: {rows:?}");
     assert!(rows.iter().all(|r| r["role"] != "unknown"), "a declared holdout leaves no row unknown: {rows:?}");
 }
 

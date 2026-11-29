@@ -269,17 +269,18 @@ included), `held_out` for a row of the bound file after that prefix
 of the bound file: this prediction read no data row for this period (a
 `[data.holdout]` file is not read, so the periods it covers are `future` too,
 gh#1309). A fixed-point prediction given no `--holdout-after` labels its data
-rows `unknown`. `quantity` is `observation`: the band is of draws from the
-observation model. For a stream labelled by each period's start, `one_step` rows
-carry the period's end in `time` while `free_forward` rows and `observed/` carry
-the label (gh#1152); `role` is read by row position and is right on both. The
-`one_step` band covers the training rows only: a stored fit keeps its held-out
-rows' dates and not their values, and filtering through a row needs its value. A
-forecast from the end of the training rows is `--horizon`, and one from a later
-row end of the rows `--data` supplies is `--horizon` with `--origin TIME`.
-`--condition none` predicts the data rows free-forward and `--condition filter`
-one-step; omit both for every prediction that applies (chain-binomial:
-`free_forward` and `one_step`; ODE: `free_forward` only, and
+rows `unknown`; given one, its free-forward rows at the times of its rows after
+the cut are `held_out`. `quantity` is `observation`: the band is of draws from
+the observation model. For a stream labelled by each period's start, `one_step`
+rows carry the period's end in `time` while `free_forward` rows and `observed/`
+carry the label (gh#1152); `role` is read by row position and is right on both.
+The `one_step` band covers the training rows only: a stored fit keeps its
+held-out rows' dates and not their values, and filtering through a row needs its
+value. A forecast from the end of the training rows is `--horizon`, and one from
+a later row end of the rows `--data` supplies is `--horizon` with
+`--origin TIME`. `--condition none` predicts the data rows free-forward and
+`--condition filter` one-step; omit both for every prediction that applies
+(chain-binomial: `free_forward` and `one_step`; ODE: `free_forward` only, and
 `--condition filter` is refused, since its one-step prediction equals its
 free-forward one). `--condition none` with `--horizon` is refused: a forecast
 filters the training rows. An optimizer fit (IF2 / NLopt) is refused since it

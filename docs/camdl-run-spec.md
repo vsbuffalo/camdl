@@ -1110,18 +1110,19 @@ of the bound file: this prediction read no data row for this period. A
 prediction from a fixed point (`camdl predict MODEL --params …`) given no
 `--holdout-after` labels each of its data rows `unknown`, since nothing records
 which rows the point was fitted to; with `--holdout-after` the rows it
-conditions on are `trained`, as declared and not checked. A fixed point takes no
-`[data.holdout]` file, so `--holdout-after` is its only way to declare its
-training rows. (`target` is reserved for a forecast's targets, which carry a
-`periods_ahead` and a lead; these two modes write none.) Membership is the row's
-position in its stream, read from the training partition the fit recorded and
-checked against the data files; a fit that recorded none is refused. A
-`one_step` band covers every row of the bound files. At a `held_out` row its
-parameters were fitted without that row, and its state was filtered through
-every earlier row of every stream this predict covers (all bound streams, or
-those `--stream` names), earlier held-out rows among them, so it is not a
-forecast from the end of the training rows (`--horizon` writes that one). For a
-stream labelled by each period's start, the `one_step` rows' `time` is the
+conditions on are `trained`, as declared and not checked, and a free-forward row
+past them at the time of one of its rows after the cut is `held_out`. A fixed
+point takes no `[data.holdout]` file, so `--holdout-after` is its only way to
+declare its training rows. (`target` is reserved for a forecast's targets, which
+carry a `periods_ahead` and a lead; these two modes write none.) Membership is
+the row's position in its stream, read from the training partition the fit
+recorded and checked against the data files; a fit that recorded none is
+refused. A `one_step` band covers every row of the bound files. At a `held_out`
+row its parameters were fitted without that row, and its state was filtered
+through every earlier row of every stream this predict covers (all bound
+streams, or those `--stream` names), earlier held-out rows among them, so it is
+not a forecast from the end of the training rows (`--horizon` writes that one).
+For a stream labelled by each period's start, the `one_step` rows' `time` is the
 period's end while `free_forward` rows and `observed/` carry the label
 (gh#1152); `role` is read by row position and is right on both.
 `predictive.json` records both sets:

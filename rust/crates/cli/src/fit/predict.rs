@@ -95,9 +95,10 @@ struct TrainingRows {
     /// read here, so none of their rows is predicted.
     holdout_sources: Vec<String>,
     /// The labels (the times rows are emitted at) of each stream's rows past
-    /// the training prefix of its training file, from the stored problem's
-    /// `held_out/`. A stored problem keeps only its training rows as data, so
-    /// a predicted row past them at one of these times is a held-out row.
+    /// the training prefix of its training file: a stored problem's
+    /// `held_out/` rows of the training file, or a fixed point's target rows,
+    /// its rows after `--holdout-after`. Neither keeps those rows as data, so
+    /// a predicted row past the data at one of these times is a held-out row.
     held_out_times: BTreeMap<String, Vec<f64>>,
     /// `true` for a fixed point given no `--holdout-after`, whose partition
     /// marks every row trained only because nothing says otherwise: its data
@@ -112,6 +113,8 @@ impl TrainingRows {
     /// Read the partition `recorded` names and check it against
     /// the rows of every stream the fit bound (not only the streams this
     /// predict covers: the recorded training extent spans them all).
+    /// `held_out` is a stored problem's `held_out/` files and `declared` a
+    /// fixed point's target rows; each is empty for the other source.
     fn read(
         model: &ir::Model,
         compiled: &sim::CompiledModel,
@@ -119,6 +122,7 @@ impl TrainingRows {
         dt: f64,
         recorded: &crate::fit::training_partition::RecordedPartition,
         held_out: &BTreeMap<String, Vec<u8>>,
+        declared: &BTreeMap<String, store::Hashed<crate::fit::conditioning_rows::TargetRowRecord>>,
     ) -> Result<Self, String> {
         let data = config.data_spec().map_err(|e| {
             format!("this fit has no [data] block to read its training rows from: {e}")
@@ -156,6 +160,9 @@ impl TrainingRows {
                     held_out_times.entry(stream.clone()).or_default().push(h.row.label);
                 }
             }
+        }
+        for (stream, record) in declared {
+            held_out_times.entry(stream.clone()).or_default().extend(record.get().rows()?.iter().map(|r| r.label));
         }
         holdout_sources.sort();
         holdout_sources.dedup();
@@ -3307,7 +3314,12 @@ fn run_predict(
     // read from the fit's record and checked against the files. Every
     // predictive row's `role` is read off it, and a fit that recorded none is
     // refused here, before anything is computed.
-    let training_rows = TrainingRows::read(&model, &compiled, &config, dt, &partition, &held_out)?;
+    // A fixed point's rows after `--holdout-after` name its held-out rows.
+    let declared_targets = match &source {
+        PredictSource::FixedPoint(p) => p.targets.clone(),
+        PredictSource::Posterior(_) => BTreeMap::new(),
+    };
+    let training_rows = TrainingRows::read(&model, &compiled, &config, dt, &partition, &held_out, &declared_targets)?;
     // A forecast's origin judged against the end of the training rows:
     // `--origin` at the training end is the forecast from it, with its
     // identity, and an origin before it is refused.
