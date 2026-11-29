@@ -549,10 +549,27 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
             out.say(format_args!("{note}"));
         }
     }
+    // The posterior draws, subsampled as the other modes do.
+    let cap = job.args.flags.n_draws.unwrap_or(crate::fit::predict::DEFAULT_PREDICT_DRAWS);
+    let idx = job.posterior.subsample(cap);
+    let param_sets: Vec<Vec<f64>> = idx.iter()
+        .map(|&i| {
+            let mut p = job.compiled.default_params.clone();
+            for (name, &v) in &job.posterior.draws()[i] {
+                if let Some(&k) = job.compiled.param_index.get(name.as_str()) {
+                    p[k] = v;
+                }
+            }
+            p
+        })
+        .collect();
+    // Each parameter lag's range over the draws the forecast runs: the
+    // forecast's own computations are judged at their lags.
+    let draw_lags = crate::fit::forecast_covariates::draw_lags(job.compiled, &param_sets)?;
     // The table forcings the forecast reads after its origin, each with its
     // statement; refused here, before any filter runs, when one has none.
     let mut covariates = Covariates::resolve(
-        &classify(model, job.compiled, plan.origin(), plan.origin() + plan.horizon()),
+        &classify(model, job.compiled, plan.origin(), plan.origin() + plan.horizon(), &draw_lags),
         &job.args.flags.covariate,
         &ReachContext {
             origin: plan.origin(),
@@ -570,7 +587,9 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
             date: job.calendar.date_of(origin).map(ir::caltime::RenderedInstant::into_string),
         };
         let at = cut.date.clone().unwrap_or_else(|| format!("t = {}", crate::quantile::fmt_time(origin)));
-        for d in crate::fit::forecast_covariates::pre_cut_dependence(model, job.compiled, origin, model.simulation.t_start) {
+        for d in crate::fit::forecast_covariates::pre_cut_dependence(
+            model, job.compiled, origin, model.simulation.t_start, Some(&draw_lags))
+        {
             out.say(format_args!("predict: note: {}", d.note(&at, "the forecast origin")));
             covariates.interpolation.push(d.record(cut.clone()));
         }
@@ -664,17 +683,6 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
             return Err("internal error: the posterior cloud carries no draws.tsv rows to name its draws by".into())
         }
     };
-    let param_sets: Vec<Vec<f64>> = idx.iter()
-        .map(|&i| {
-            let mut p = compiled.default_params.clone();
-            for (name, &v) in &job.posterior.draws()[i] {
-                if let Some(&k) = compiled.param_index.get(name.as_str()) {
-                    p[k] = v;
-                }
-            }
-            p
-        })
-        .collect();
     // The arms (D50): the fitted model, then each scenario and sweep point,
     // each refused here, before any filtering, unless it differs from the
     // fitted model only at or after the origin.

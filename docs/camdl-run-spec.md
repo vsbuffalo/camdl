@@ -742,8 +742,12 @@ times from the run's start to the cut:
   `--allow-forcing-extrapolation` is given), so every value before the cut
   depends on its first row;
 - a lag, which is never negative (language spec §7, "Lagged forcing"), moves the
-  arguments read before the cut earlier, and a lag that is a parameter is judged
-  as a lag of 0, the value whose arguments reach closest to the cut.
+  arguments read before the cut earlier. A lag that is a parameter is judged by
+  a fit as a lag of 0, the value whose arguments reach closest to the cut: the
+  posterior depends on the likelihood at every lag the prior allows, whatever
+  lags its draws have. A forecast judges it at the lags of the draws it runs,
+  reading the arguments from the run's start minus the largest of them to the
+  cut minus the smallest.
 
 The note reads "forcing `pop` (linear table): values before the cut (t = 24, the
 training extent) depend on 1 row after it". A fit records it in `fit.meta.json`
@@ -1056,21 +1060,21 @@ the model declares. A forcing is read after the origin when the run, up to the
 end of the reach, evaluates its table at an argument after the origin. The
 argument is `t − lag` for a forcing with a `lag`, which is never negative
 (language spec §7, "Lagged forcing"): a positive lag is read after the origin
-only once the reach exceeds the lag, and a lag that is a parameter may be
-shorter than the reach, so it is taken to read every row of its table after the
-origin. An `interpolated` forcing with `method = linear` (whatever its source)
-is so read when its table has a row after the origin and the last argument
-passes the origin; one with `method = constant` only when such a row lies at or
-before the last argument. One with `method = spline` is so read whenever its
-table has a row after the origin, whatever the lag and the reach, because a
-natural cubic spline's value at every argument depends on every row. The
-periodic kinds, a formula in `t`, a `piecewise` forcing (whose values the model
-declares, and which holds its last value after its last breakpoint) and a
-`bspline` are never so read; a forecast whose reach passes a `piecewise`
-breakpoint says so in a note, on stderr and in `forecast.json`. A forecast that
-reads a table forcing after its origin is refused until the user states what
-those values are, with `--covariate FORCING=STATEMENT` (repeatable, one per
-forcing):
+only once the reach exceeds the lag, and a lag that is a parameter is judged at
+the lag of each draw the forecast runs (after `--n-draws` subsampling), so the
+last argument is the end of the reach minus the smallest of them. An
+`interpolated` forcing with `method = linear` (whatever its source) is so read
+when its table has a row after the origin and the last argument passes the
+origin; one with `method = constant` only when such a row lies at or before the
+last argument. One with `method = spline` is so read whenever its table has a
+row after the origin, whatever the lag and the reach, because a natural cubic
+spline's value at every argument depends on every row. The periodic kinds, a
+formula in `t`, a `piecewise` forcing (whose values the model declares, and
+which holds its last value after its last breakpoint) and a `bspline` are never
+so read; a forecast whose reach passes a `piecewise` breakpoint says so in a
+note, on stderr and in `forecast.json`. A forecast that reads a table forcing
+after its origin is refused until the user states what those values are, with
+`--covariate FORCING=STATEMENT` (repeatable, one per forcing):
 
 ```
 error: forcing `pop` is read after the forecast origin and nothing says how.
@@ -1638,11 +1642,12 @@ reweighted.
   statement with the `forcing`, its `statement`, its `method`, its `table`
   (`source`, the `data = "path"` as written in the model or `null`;
   `rows_sha256`, the SHA-256 of its rows as the forecast reads them; the times
-  of its `first` and `end` rows), its `lag` (`null`, a number, or `"parameter"`)
-  and, under `hold`, `held` (`after`, the origin as a value of the table's
-  argument, `on`, which says so, `"the table's argument, t − lag"`, and the
-  `value` carried); `notes`, one per `piecewise` forcing whose breakpoints the
-  reach passes; and, when any statement is `realised`, `label`:
+  of its `first` and `end` rows), its `lag` (`null`, a number, or, for a
+  parameter lag, `{"kind": "parameter", "draws": {"min", "max"}}`, its range
+  over the draws) and, under `hold`, `held` (`after`, the origin as a value of
+  the table's argument, `on`, which says so, `"the table's argument, t − lag"`,
+  and the `value` carried); `notes`, one per `piecewise` forcing whose
+  breakpoints the reach passes; and, when any statement is `realised`, `label`:
   `"conditional on covariates observed after the origin"`.
 - `chain_selection`, under a chain selection: the block `predictive.json`
   carries.

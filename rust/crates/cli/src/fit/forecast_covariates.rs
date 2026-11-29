@@ -16,11 +16,13 @@
 //! origin `o` with reach `h` reads arguments up to `o + h − ℓ`, and reads none
 //! after `o` while `h ≤ ℓ`. A negative lag would read arguments after `o` from
 //! model times before it; the compiler refuses one (E424), so only IR built
-//! directly carries it. A lag that is a parameter is zero or more (E425 and the
-//! parameter's kind range) but may take any such value over the draws, shorter
-//! than the reach included, so every row after the origin is taken as read.
-//! A cubic spline's value at every argument depends on every row, so a spline
-//! table with a row after the origin is read after it whatever the lag.
+//! directly carries it. A lag that is a parameter differs between draws, and a
+//! forecast is judged at the lags of the draws it runs ([`LagBound::Draws`]):
+//! over them it reads arguments up to `o + h − ℓ_min`. A fit, whose posterior
+//! depends on the likelihood at every lag the prior allows, is judged at 0
+//! ([`LagBound::AtLeastZero`]). A cubic spline's value at every argument
+//! depends on every row, so a spline table with a row after the origin is read
+//! after it whatever the lag.
 //!
 //! The statements enter the prediction's identity
 //! ([`crate::fit::predict::ForecastKey::covariates`]). `hold` is applied to
@@ -51,29 +53,64 @@ pub(crate) enum TableMethod {
     Spline,
 }
 
-/// A forcing's lag, as the forecast judges it.
+/// The lag a computation over a forcing's table is judged at. A computation
+/// over model times `[a, b]` reads the arguments `[a − ℓ, b − ℓ]`; with a lag
+/// that differs between draws, the computation over all of them reads within
+/// the hull `[a − ℓ_max, b − ℓ_min]`, which is exact at its upper end.
 #[derive(Debug, Clone, Copy, PartialEq)]
-pub(crate) enum Lag {
+pub(crate) enum LagBound {
     None,
     /// A constant lag: a model time `t` reads the table at `t − ℓ`, after the
     /// origin for every `t > origin + ℓ`. A compiled model's constant lag is
     /// at least 0; a negative one comes only from IR built directly.
     Constant(f64),
-    /// The lag is a parameter, at least 0 but different between draws and
-    /// possibly shorter than the reach: every row of the table after the
-    /// origin is taken as read.
-    Parameter,
+    /// A lag that is a parameter, over the draws a prediction runs, each
+    /// evaluated from its parameter vector: `min ≤ max`.
+    Draws { min: f64, max: f64 },
+    /// A lag that is a parameter, judged at 0, the smallest lag the compiler
+    /// allows (E425). A fit's posterior draws depend on the likelihood at
+    /// every lag the prior allows, through its normalizing constant, so a
+    /// fit is judged here whatever lags its draws have.
+    AtLeastZero,
 }
 
-impl Lag {
-    /// The last table argument a run to `reach_end` evaluates: `reach_end − ℓ`,
-    /// and no bound for a parameter lag.
-    fn last_argument(self, reach_end: f64) -> f64 {
-        match self {
-            Lag::None => reach_end,
-            Lag::Constant(l) => reach_end - l,
-            Lag::Parameter => f64::INFINITY,
+impl LagBound {
+    /// The bound of `tf`'s lag: its constant, or for a parameter lag the
+    /// range `draw_lags` gives for `forcing`, and 0 when it gives none (the
+    /// fit's judgement, which reads at least as far as any draw).
+    fn of(
+        tf: &sim::compiled_model::CompiledTimeFunc,
+        forcing: &str,
+        draw_lags: Option<&BTreeMap<String, (f64, f64)>>,
+    ) -> LagBound {
+        match &tf.lag {
+            None => LagBound::None,
+            Some(ResolvedExpr::Const(l)) => LagBound::Constant(*l),
+            Some(_) => match draw_lags.and_then(|m| m.get(forcing)) {
+                Some(&(min, max)) => LagBound::Draws { min, max },
+                None => LagBound::AtLeastZero,
+            },
         }
+    }
+
+    /// The smallest and the largest lag.
+    fn range(self) -> (f64, f64) {
+        match self {
+            LagBound::None | LagBound::AtLeastZero => (0.0, 0.0),
+            LagBound::Constant(l) => (l, l),
+            LagBound::Draws { min, max } => (min, max),
+        }
+    }
+
+    /// Whether the lag is a parameter.
+    fn is_parameter(self) -> bool {
+        matches!(self, LagBound::Draws { .. } | LagBound::AtLeastZero)
+    }
+
+    /// The last table argument a run to `reach_end` evaluates under any of
+    /// the lags: `reach_end − ℓ_min`.
+    fn last_argument(self, reach_end: f64) -> f64 {
+        reach_end - self.range().0
     }
 
     /// Why `hold` cannot be applied under this lag, if it cannot. A hold of
@@ -87,10 +124,54 @@ impl Lag {
         match self {
             // The compiler refuses a negative constant lag (E424); this arm
             // serves IR built directly.
-            Lag::Constant(l) if l < 0.0 => Some(format!("its lag, {}, is negative", crate::quantile::fmt_time(l))),
-            Lag::None | Lag::Constant(_) | Lag::Parameter => None,
+            LagBound::Constant(l) if l < 0.0 => Some(format!("its lag, {}, is negative", crate::quantile::fmt_time(l))),
+            LagBound::None | LagBound::Constant(_) | LagBound::Draws { .. } | LagBound::AtLeastZero => None,
         }
     }
+
+    /// The `lag` of a forcing's `forecast.json` entry.
+    fn manifest(self) -> serde_json::Value {
+        match self {
+            LagBound::None => serde_json::Value::Null,
+            LagBound::Constant(l) => serde_json::json!(l),
+            LagBound::Draws { min, max } => {
+                serde_json::json!({ "kind": "parameter", "draws": { "min": min, "max": max } })
+            }
+            LagBound::AtLeastZero => serde_json::json!({ "kind": "parameter", "judged_at": 0.0 }),
+        }
+    }
+}
+
+/// The range of each parameter lag over `param_sets`, the parameter vectors
+/// of the draws a prediction runs, by forcing: the lag `compiled`'s engine
+/// evaluates, for every forcing whose lag is not a constant. A lag reads
+/// no state and no time (E425), so it is evaluated once per draw.
+pub(crate) fn draw_lags(compiled: &sim::CompiledModel, param_sets: &[Vec<f64>]) -> Result<BTreeMap<String, (f64, f64)>, String> {
+    let mut out = BTreeMap::new();
+    for (name, &idx) in &compiled.time_func_index {
+        let tf = &compiled.time_func_cache[idx];
+        let Some(lag) = tf.lag.as_ref().filter(|l| !matches!(l, ResolvedExpr::Const(_))) else { continue };
+        let mut range = (f64::INFINITY, f64::NEG_INFINITY);
+        for params in param_sets {
+            let (int_s, real_s) = compiled
+                .initial_state_mean(params)
+                .map_err(|e| format!("evaluating the lag of forcing `{name}` at a draw: {e:?}"))?;
+            let ctx = sim::propensity::EvalCtx {
+                model: compiled, int_s: &int_s, real_s: &real_s, params,
+                t: compiled.model.simulation.t_start, dt: 0.0, projected: None, aux: None,
+                int_float_override: None, per_eval: None,
+            };
+            let l = sim::resolved_expr::eval_resolved(lag, &ctx);
+            if !l.is_finite() {
+                return Err(format!("forcing `{name}`: its lag is {l} at a draw"));
+            }
+            range = (range.0.min(l), range.1.max(l));
+        }
+        if !param_sets.is_empty() {
+            out.insert(name.clone(), range);
+        }
+    }
+    Ok(out)
 }
 
 /// A table forcing the forecast reads after its origin.
@@ -100,7 +181,7 @@ pub(crate) struct TableRead {
     /// The times of the table's first and last rows, in model time.
     pub first: f64,
     pub end: f64,
-    pub lag: Lag,
+    pub lag: LagBound,
     /// The `data = "path"` the forcing's table was read from, as written in
     /// the model; `None` for a table bound at run time or written inline.
     pub source: Option<String>,
@@ -125,8 +206,9 @@ pub(crate) enum Unread {
     /// A table whose last row is at or before the origin: the forecast reads
     /// no row of it after the origin.
     TableEndsByOrigin { end: f64 },
-    /// A lagged table whose lag is at least the reach.
-    WithinLag { lag: f64 },
+    /// A lagged table whose lag, the smallest over the draws for a parameter
+    /// lag, is at least the reach.
+    WithinLag { lag: LagBound },
     /// A step table (`method = constant`) whose next row after the origin is
     /// past the reach, so the forecast reads only the value at the origin.
     NoStepInReach { next: f64 },
@@ -147,25 +229,28 @@ pub(crate) enum ReadKind {
 }
 
 /// Each forcing of `compiled` (whose declarations are `model`'s), as a
-/// forecast from `origin` to `reach_end` reads it. Every declared forcing is
-/// classified, whether or not a rate reads it.
-pub(crate) fn classify(model: &ir::Model, compiled: &sim::CompiledModel, origin: f64, reach_end: f64) -> Vec<Reading> {
+/// forecast from `origin` to `reach_end` reads it, a parameter lag judged at
+/// its range over the draws, `draw_lags` ([`draw_lags`]). Every declared
+/// forcing is classified, whether or not a rate reads it.
+pub(crate) fn classify(
+    model: &ir::Model,
+    compiled: &sim::CompiledModel,
+    origin: f64,
+    reach_end: f64,
+    draw_lags: &BTreeMap<String, (f64, f64)>,
+) -> Vec<Reading> {
     model
         .time_functions
         .iter()
         .filter_map(|decl| {
             let idx = *compiled.time_func_index.get(decl.name.as_str())?;
             let tf = &compiled.time_func_cache[idx];
-            let lag = match &tf.lag {
-                None => Lag::None,
-                Some(ResolvedExpr::Const(l)) => Lag::Constant(*l),
-                Some(_) => Lag::Parameter,
-            };
+            let lag = LagBound::of(tf, &decl.name, Some(draw_lags));
             // The last table argument the run reads, up to the reach's end.
             let reach_arg = lag.last_argument(reach_end);
             // The breakpoints a note names are those within the reach in
             // model time, which for a parameter lag is judged with none.
-            let note_arg = if lag == Lag::Parameter { reach_end } else { reach_arg };
+            let note_arg = if lag.is_parameter() { reach_end } else { reach_arg };
             let after_origin = |t: f64| t > origin + TIME_TIE_EPS;
             let kind = match &tf.kind {
                 CompiledTimeFuncKind::Sinusoidal { .. } => ReadKind::NoStatement(Unread::DefinedForAllTime { kind: "sinusoidal" }),
@@ -199,10 +284,7 @@ pub(crate) fn classify(model: &ir::Model, compiled: &sim::CompiledModel, origin:
                     match times.iter().copied().find(|&x| after_origin(x)) {
                         None => ReadKind::NoStatement(Unread::TableEndsByOrigin { end: t.end }),
                         Some(_) if t.method != TableMethod::Spline && !after_origin(reach_arg) => {
-                            let Lag::Constant(l) = lag else {
-                                unreachable!("only a positive constant lag keeps the last argument at the origin")
-                            };
-                            ReadKind::NoStatement(Unread::WithinLag { lag: l })
+                            ReadKind::NoStatement(Unread::WithinLag { lag })
                         }
                         Some(next) if t.method == TableMethod::Constant && next > reach_arg + TIME_TIE_EPS => {
                             ReadKind::NoStatement(Unread::NoStepInReach { next })
@@ -245,9 +327,10 @@ pub(crate) struct PreCutDependence {
 ///   refuses one, E424), reads arguments after the cut from model times
 ///   before it, so the rows after the cut up to the last argument read count
 ///   (for a linear table, with the first row after that argument);
-/// - a lag that is a parameter is at least 0, so the arguments read before
-///   the cut are at or before it, and it is judged as a lag of 0, the value
-///   whose arguments reach closest to the cut.
+/// - a lag that is a parameter is judged at its range over the draws
+///   `draw_lags` gives (a forecast's), reading the arguments
+///   `[t_start − ℓ_max, cut − ℓ_min]`, and with `draw_lags` `None` (a fit's)
+///   as a lag of 0, the value whose arguments reach closest to the cut.
 ///
 /// A label only: this changes no value and refuses nothing.
 pub(crate) fn pre_cut_dependence(
@@ -255,6 +338,7 @@ pub(crate) fn pre_cut_dependence(
     compiled: &sim::CompiledModel,
     cut: f64,
     t_start: f64,
+    draw_lags: Option<&BTreeMap<String, (f64, f64)>>,
 ) -> Vec<PreCutDependence> {
     let after = |t: f64| t > cut + TIME_TIE_EPS;
     model
@@ -272,15 +356,9 @@ pub(crate) fn pre_cut_dependence(
             if rows_after == 0 || t_start > cut + TIME_TIE_EPS {
                 return None;
             }
-            let lag = match &tf.lag {
-                None => Lag::None,
-                Some(ResolvedExpr::Const(l)) => Lag::Constant(*l),
-                Some(_) => Lag::Parameter,
-            };
-            // A parameter lag, at least 0, is judged as a lag of 0.
-            let shift = if let Lag::Constant(l) = lag { l } else { 0.0 };
+            let (min, max) = LagBound::of(tf, &decl.name, draw_lags).range();
             // The arguments the model times [t_start, cut] read.
-            let (lo, hi) = (t_start - shift, cut - shift);
+            let (lo, hi) = (t_start - max, cut - min);
             let n = match method {
                 TableMethod::Spline => rows_after,
                 // A table whose first row is after the cut, read only before
@@ -355,7 +433,7 @@ fn table(method: TableMethod, times: &[f64], values: &[f64], value_at_origin: f6
         method,
         first: times.first().copied().unwrap_or(f64::NAN),
         end: times.last().copied().unwrap_or(f64::NAN),
-        lag: Lag::None,
+        lag: LagBound::None,
         source: None,
         rows_sha256: crate::hashing::sha256_hex(rows.as_bytes()),
         value_at_origin,
@@ -543,11 +621,7 @@ impl Covariates {
                         "first": point(s.table.first),
                         "end": point(s.table.end),
                     },
-                    "lag": match s.table.lag {
-                        Lag::None => serde_json::Value::Null,
-                        Lag::Constant(l) => serde_json::json!(l),
-                        Lag::Parameter => serde_json::json!("parameter"),
-                    },
+                    "lag": s.table.lag.manifest(),
                 });
                 if s.statement == CovariateStatement::Hold {
                     // The hold is on the table's argument: the forcing is held
@@ -608,14 +682,20 @@ fn refusal(forcing: &str, t: &TableRead, ctx: &ReachContext) -> String {
         ctx.at(t.end),
     );
     match t.lag {
-        Lag::None => {}
-        Lag::Constant(l) => msg += &format!(
+        LagBound::None => {}
+        LagBound::Constant(l) => msg += &format!(
             "  It has a lag of {}, so the forecast reads its table at t − lag, after the origin up to {}.\n",
             ctx.span(l),
             ctx.at(ctx.reach_end - l)
         ),
-        Lag::Parameter => msg += "  Its lag is a parameter, which may be shorter than the reach, so every \
-                                  row of its table after the origin is taken as read.\n",
+        LagBound::Draws { min, max } => msg += &format!(
+            "  Its lag is a parameter, from {} to {} over the draws, so the forecast reads its table up to {}.\n",
+            ctx.span(min),
+            ctx.span(max),
+            ctx.at(ctx.reach_end - min)
+        ),
+        LagBound::AtLeastZero => msg += "  Its lag is a parameter, judged at 0, so the forecast reads its table up \
+                                         to the end of the reach.\n",
     }
     let hold = hold_refusal(t);
     let mut options = vec![
@@ -669,10 +749,18 @@ fn describe_unread(why: &Unread, ctx: &ReachContext) -> String {
              --allow-forcing-extrapolation)",
             ctx.at(*end)
         ),
-        Unread::WithinLag { lag } => format!(
-            "its lag, {}, is at least the reach, so the forecast reads its table only up to the origin",
-            ctx.span(*lag)
-        ),
+        Unread::WithinLag { lag } => match *lag {
+            LagBound::Draws { min, max } => format!(
+                "its lag is a parameter, from {} to {} over the draws, at least the reach, so the forecast \
+                 reads its table only up to the origin",
+                ctx.span(min),
+                ctx.span(max)
+            ),
+            other => format!(
+                "its lag, {}, is at least the reach, so the forecast reads its table only up to the origin",
+                ctx.span(other.range().0)
+            ),
+        },
         Unread::NoStepInReach { next } => format!(
             "it is read as a step (method = constant), and its first row after the origin, at {}, is \
              past the reach, so the forecast reads only its value at the origin",
@@ -724,9 +812,27 @@ mod tests {
         (m, compiled)
     }
 
+    /// The readings of a forecast whose every parameter lag is 0 at some
+    /// draw.
     fn readings(forcings: Vec<TimeFunction>, origin: f64, reach_end: f64) -> Vec<Reading> {
+        readings_at(forcings, origin, reach_end, (0.0, 20.0))
+    }
+
+    /// The readings of a forecast whose every parameter lag ranges over
+    /// `lags` across its draws.
+    fn readings_at(forcings: Vec<TimeFunction>, origin: f64, reach_end: f64, lags: (f64, f64)) -> Vec<Reading> {
         let (m, c) = model(forcings);
-        classify(&m, &c, origin, reach_end)
+        let draws = parameter_lags(&m, lags);
+        classify(&m, &c, origin, reach_end, &draws)
+    }
+
+    /// `lags` for every forcing of `m` whose lag is not a constant.
+    fn parameter_lags(m: &ir::Model, lags: (f64, f64)) -> BTreeMap<String, (f64, f64)> {
+        m.time_functions
+            .iter()
+            .filter(|f| f.lag.as_ref().is_some_and(|l| !matches!(l, Expr::Const(_))))
+            .map(|f| (f.name.clone(), lags))
+            .collect()
     }
 
     fn kind_of<'a>(r: &'a [Reading], name: &str) -> &'a ReadKind {
@@ -797,10 +903,10 @@ mod tests {
     fn a_lagged_table_needs_a_statement_only_once_the_reach_exceeds_its_lag() {
         let lagged = || vec![forcing("pop", table(InterpMethod::Linear), Some(10.0))];
         let short = readings(lagged(), 24.0, 31.0);
-        assert_eq!(kind_of(&short, "pop"), &ReadKind::NoStatement(Unread::WithinLag { lag: 10.0 }));
+        assert_eq!(kind_of(&short, "pop"), &ReadKind::NoStatement(Unread::WithinLag { lag: LagBound::Constant(10.0) }));
         let long = readings(lagged(), 24.0, 38.0);
         let ReadKind::Table(t) = kind_of(&long, "pop") else { panic!("a reach past the lag reads the table") };
-        assert_eq!(t.lag, Lag::Constant(10.0));
+        assert_eq!(t.lag, LagBound::Constant(10.0));
         let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
         let err = Covariates::resolve(&long, &[], &ctx(&cal, 24.0, 14.0)).unwrap_err();
         assert!(
@@ -897,7 +1003,7 @@ mod tests {
     fn a_spline_table_within_its_lag_still_needs_a_statement() {
         let r = readings(vec![forcing("pop", table(InterpMethod::Spline), Some(20.0))], 24.0, 38.0);
         let ReadKind::Table(t) = kind_of(&r, "pop") else { panic!("a spline with rows after the origin is read after it") };
-        assert_eq!(t.lag, Lag::Constant(20.0));
+        assert_eq!(t.lag, LagBound::Constant(20.0));
         let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
         let c = ctx(&cal, 24.0, 14.0);
         let err = Covariates::resolve(&r, &[], &c).unwrap_err();
@@ -909,11 +1015,12 @@ mod tests {
     /// A step table with rows at 0, 20, 40 and 63, from an origin at day 24
     /// with a reach of 14 days. With no lag its next row, day 40, is past the
     /// reach. A lag of −5 days (IR built directly; the compiler refuses one)
-    /// reads arguments up to day 43, and a lag that is a parameter may be
-    /// shorter than the reach, so both are taken to read the day-40 row and
-    /// need a statement. The negative lag cannot be held, since model times
-    /// before the origin read the table after it; the parameter lag, at least
-    /// 0, can.
+    /// reads arguments up to day 43, so it reads the day-40 row and needs a
+    /// statement, and it cannot be held, since model times before the origin
+    /// read the table after it. A lag that is a parameter, at least 0 at every
+    /// draw, reads arguments up to day 38 and no row after the origin; over a
+    /// reach of 20 days it reads up to day 44, needs a statement, and can be
+    /// held.
     #[test]
     fn a_negative_or_parameter_lag_reads_rows_after_the_origin_and_only_the_negative_cannot_be_held() {
         let step = || {
@@ -924,25 +1031,27 @@ mod tests {
         let none = readings(vec![forcing("pop", step(), None)], 24.0, 38.0);
         assert_eq!(kind_of(&none, "pop"), &ReadKind::NoStatement(Unread::NoStepInReach { next: 40.0 }));
         let negative = readings(vec![forcing("pop", step(), Some(-5.0))], 24.0, 38.0);
-        let parameter = readings(
-            vec![TimeFunction { lag: Some(Expr::param("gamma")), ..forcing("pop", step(), None) }],
-            24.0,
-            38.0,
-        );
+        let parameter = |reach_end: f64| {
+            readings(vec![TimeFunction { lag: Some(Expr::param("gamma")), ..forcing("pop", step(), None) }], 24.0, reach_end)
+        };
+        assert_eq!(kind_of(&parameter(38.0), "pop"), &ReadKind::NoStatement(Unread::NoStepInReach { next: 40.0 }));
         let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
         let c = ctx(&cal, 24.0, 14.0);
-        for (what, r, lag) in [("negative", &negative, Lag::Constant(-5.0)), ("parameter", &parameter, Lag::Parameter)] {
-            let ReadKind::Table(t) = kind_of(r, "pop") else { panic!("{what}: the day-40 row is read") };
-            assert_eq!(t.lag, lag);
-            assert!(Covariates::resolve(r, &[spec("pop=realised")], &c).is_ok(), "{what}");
-        }
+        let ReadKind::Table(t) = kind_of(&negative, "pop") else { panic!("negative: the day-40 row is read") };
+        assert_eq!(t.lag, LagBound::Constant(-5.0));
+        assert!(Covariates::resolve(&negative, &[spec("pop=realised")], &c).is_ok());
         let err = Covariates::resolve(&negative, &[], &c).unwrap_err();
         assert!(err.contains("`hold` is not offered") && !err.contains("pop=hold "), "{err}");
         let err = Covariates::resolve(&negative, &[spec("pop=hold")], &c).unwrap_err();
         assert!(err.contains("cannot be held") && err.contains("negative") && err.contains("before the origin"), "{err}");
-        let err = Covariates::resolve(&parameter, &[], &c).unwrap_err();
+        let longer = parameter(44.0);
+        let c = ctx(&cal, 24.0, 20.0);
+        let ReadKind::Table(t) = kind_of(&longer, "pop") else { panic!("parameter: the day-40 row is read") };
+        assert_eq!(t.lag, LagBound::Draws { min: 0.0, max: 20.0 });
+        assert!(Covariates::resolve(&longer, &[spec("pop=realised")], &c).is_ok());
+        let err = Covariates::resolve(&longer, &[], &c).unwrap_err();
         assert!(err.contains("pop=hold ") && !err.contains("`hold` is not offered") && !err.contains("negative"), "{err}");
-        assert!(Covariates::resolve(&parameter, &[spec("pop=hold")], &c).is_ok());
+        assert!(Covariates::resolve(&longer, &[spec("pop=hold")], &c).is_ok());
     }
 
     /// The refusal's statements line up in one column whatever the forcing's
@@ -967,10 +1076,63 @@ mod tests {
     }
 
     /// The rows after a cut at `cut` that each forcing's values before it
-    /// depend on, for a run from day 0.
+    /// depend on, for a run from day 0, a parameter lag judged at 0 as a fit
+    /// judges it.
     fn dependence(forcings: Vec<TimeFunction>, cut: f64) -> Vec<(String, usize)> {
+        dependence_at(forcings, cut, LagBound::AtLeastZero)
+    }
+
+    /// As [`dependence`], every parameter lag judged at `bound`: a range over
+    /// draws, or `AtLeastZero`.
+    fn dependence_at(forcings: Vec<TimeFunction>, cut: f64, bound: LagBound) -> Vec<(String, usize)> {
         let (m, c) = model(forcings);
-        pre_cut_dependence(&m, &c, cut, 0.0).into_iter().map(|d| (d.forcing, d.rows_after_cut)).collect()
+        let draws = match bound {
+            LagBound::Draws { min, max } => Some(parameter_lags(&m, (min, max))),
+            _ => None,
+        };
+        pre_cut_dependence(&m, &c, cut, 0.0, draws.as_ref()).into_iter().map(|d| (d.forcing, d.rows_after_cut)).collect()
+    }
+
+    /// A linear table with rows at 0, 20, 40, 60 and 100 and a lag that is a
+    /// parameter. With every draw's lag 15 days, the run before a cut at day
+    /// 50 reads arguments up to day 35, which interpolate between the rows at
+    /// 20 and 40, both before the cut: no dependence, as for a constant lag of
+    /// 15. With one draw at 5 days, the arguments reach day 45 and
+    /// interpolate toward the day-60 row. A fit is judged at 0.
+    #[test]
+    fn a_parameter_lag_is_judged_at_the_draws_lags() {
+        let parameter =
+            || vec![TimeFunction { lag: Some(Expr::param("gamma")), ..forcing("pop", table(InterpMethod::Linear), None) }];
+        assert_eq!(dependence_at(parameter(), 50.0, LagBound::Draws { min: 15.0, max: 15.0 }), vec![]);
+        assert_eq!(dependence_at(parameter(), 50.0, LagBound::Draws { min: 5.0, max: 15.0 }), vec![("pop".to_string(), 1)]);
+        assert_eq!(
+            dependence_at(parameter(), 50.0, LagBound::AtLeastZero),
+            vec![("pop".to_string(), 1)],
+            "the fit phase is judged at 0"
+        );
+    }
+
+    /// A step table with rows at 0, 20, 40 and 63, from an origin at day 24
+    /// with a reach of 14 days, under a parameter lag of 15 days at every
+    /// draw: the last argument read is day 23, before the origin, so the
+    /// forecast reads no row after it and needs no statement, and a
+    /// statement for it is refused.
+    #[test]
+    fn a_parameter_lag_within_the_reach_over_every_draw_needs_no_statement() {
+        let step = || {
+            let t = [0.0, 20.0, 40.0, 63.0].map(Expr::const_).to_vec();
+            let v = [1.0, 2.0, 3.0, 4.0].map(Expr::const_).to_vec();
+            TimeFuncKind::Interpolated(Interpolated::knots(t, v, InterpMethod::Constant))
+        };
+        let lagged = || vec![TimeFunction { lag: Some(Expr::param("gamma")), ..forcing("pop", step(), None) }];
+        let r = readings_at(lagged(), 24.0, 38.0, (15.0, 15.0));
+        assert_eq!(
+            kind_of(&r, "pop"),
+            &ReadKind::NoStatement(Unread::WithinLag { lag: LagBound::Draws { min: 15.0, max: 15.0 } })
+        );
+        let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
+        let err = Covariates::resolve(&r, &[spec("pop=realised")], &ctx(&cal, 24.0, 14.0)).unwrap_err();
+        assert!(err.contains("needs no statement") && err.contains("from 15 days to 15 days over the draws"), "{err}");
     }
 
     /// A cut at day 50 of the table with rows at 0, 20, 40, 60 and 100: a

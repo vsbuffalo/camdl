@@ -867,26 +867,28 @@ fn a_fit_records_a_linear_table_whose_training_extent_falls_between_rows() {
 
 /// A step table whose next row after the origin (day 40) is past a two-week
 /// reach from day 24, read at `t − tau` with `tau` a `duration` parameter at
-/// 5 days. The forecast classifier takes every row after the origin as read
-/// under a parameter lag, which may be shorter than the reach, so the
-/// forecast is refused with no statement. A parameter lag is at least 0, so
-/// `hold` is offered and runs, and the filtering before the origin is the
-/// same under `hold` as under `prospective`.
+/// 5 days, the lag of every copy of the point. The forecast is judged at the
+/// copies' lag: over two weeks it reads arguments up to day 33 and no row
+/// after the origin, so it needs no statement and a statement is refused.
+/// Over four weeks it reads up to day 47, which reaches the day-40 row, so it
+/// is refused with no statement. A parameter lag is at least 0, so `hold` is
+/// offered and runs, and the filtering before the origin is the same under
+/// `hold` as under `prospective`.
 #[test]
 fn a_parameter_lag_reads_a_step_tables_rows_after_the_origin() {
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
-    let line = |extra: &[&'static str]| {
+    let line = |horizon: &'static str, extra: &[&'static str]| {
         let mut v = vec![
             "predict", "lagged.camdl", "--params", "point_lagged.toml", "--data", "daily_cases=daily_cases.tsv",
-            "--holdout-after", "24", "--horizon", "2 weeks", "--n-draws", "4", "--particles", "20",
+            "--holdout-after", "24", "--horizon", horizon, "--n-draws", "4", "--particles", "20",
         ];
         v.extend_from_slice(extra);
         v
     };
-    let refused = |extra: &[&'static str], want: &[&str], not: &[&str]| {
-        let out = predict_in(cwd.path(), &root, &line(extra));
+    let refused = |horizon: &'static str, extra: &[&'static str], want: &[&str], not: &[&str]| {
+        let out = predict_in(cwd.path(), &root, &line(horizon, extra));
         let err = String::from_utf8_lossy(&out.stderr).into_owned();
         assert!(!out.status.success(), "{extra:?} ran:\n{err}");
         for w in want {
@@ -896,22 +898,37 @@ fn a_parameter_lag_reads_a_step_tables_rows_after_the_origin() {
             assert!(!err.contains(n), "{extra:?}: {n:?} in:\n{err}");
         }
     };
-    refused(&[], &["forcing `pop` is read after the forecast origin", "Its lag is a parameter", "--covariate pop=hold "], &[
-        "`hold` is not offered",
-        "negative",
-    ]);
+    refused(
+        "2 weeks",
+        &["--covariate", "pop=prospective"],
+        &["forcing `pop` needs no statement", "its first row after the origin, at t = 40"],
+        &[],
+    );
+    refused(
+        "4 weeks",
+        &[],
+        &[
+            "forcing `pop` is read after the forecast origin",
+            "Its lag is a parameter, from 5 days to 5 days over the draws",
+            "--covariate pop=hold ",
+        ],
+        &["`hold` is not offered", "negative"],
+    );
     assert!(predictions(&root).is_empty(), "nothing is stored");
     let mut manifests = BTreeMap::new();
     for statement in ["pop=prospective", "pop=hold"] {
         let before: std::collections::BTreeSet<PathBuf> = predictions(&root).into_iter().map(|(p, _)| p).collect();
-        let out = predict_in(cwd.path(), &root, &line(&["--covariate", statement]));
+        let out = predict_in(cwd.path(), &root, &line("4 weeks", &["--covariate", statement]));
         assert!(out.status.success(), "--covariate {statement}:\n{}", String::from_utf8_lossy(&out.stderr));
         let new: Vec<PathBuf> = predictions(&root).into_iter().map(|(p, _)| p).filter(|p| !before.contains(p)).collect();
         assert_eq!(new.len(), 1, "--covariate {statement} is a prediction of its own: {new:?}");
         let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(new[0].join("forecast.json")).unwrap()).unwrap();
         manifests.insert(statement, doc);
     }
-    assert_eq!(manifests["pop=hold"]["covariates"]["forcings"][0]["lag"], "parameter");
+    assert_eq!(
+        manifests["pop=hold"]["covariates"]["forcings"][0]["lag"],
+        serde_json::json!({ "kind": "parameter", "draws": { "min": 5.0, "max": 5.0 } })
+    );
     assert_eq!(
         manifests["pop=hold"]["filter_diagnostics"], manifests["pop=prospective"]["filter_diagnostics"],
         "a hold under a parameter lag moved the filtering before the origin"

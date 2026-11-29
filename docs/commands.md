@@ -423,15 +423,16 @@ after the origin, and leaves every value before the origin unchanged; for a
 `linear` table the held value depends on the first row after the origin. `hold`
 is refused for a cubic-spline table (`method = spline`), whose value before the
 origin depends on its rows after it. A forcing with a positive `lag` reads its
-table at `t − lag`, so it needs a statement only once the reach exceeds the lag,
-and one whose lag is a parameter always needs one; a spline table needs one
-whenever it has a row after the origin. An indexed forcing is stated per level
-by its underscore-joined name (`--covariate pop_p0=hold`), as `--sweep` names an
-indexed parameter. Periodic forcings, `piecewise` forcings and `bspline`s need
-none, and a statement for one is refused; a forecast whose reach passes a
-`piecewise` breakpoint says so in a note. The statements are part of the
-prediction's identity, so the three forecasts above are three predictions. The
-rules are in the run spec, §2.2.2, "Forcings read after the origin".
+table at `t − lag`, so it needs a statement only once the reach exceeds the lag;
+a lag that is a parameter is judged at its smallest value over the draws the
+forecast runs. A spline table needs one whenever it has a row after the origin.
+An indexed forcing is stated per level by its underscore-joined name
+(`--covariate pop_p0=hold`), as `--sweep` names an indexed parameter. Periodic
+forcings, `piecewise` forcings and `bspline`s need none, and a statement for one
+is refused; a forecast whose reach passes a `piecewise` breakpoint says so in a
+note. The statements are part of the prediction's identity, so the three
+forecasts above are three predictions. The rules are in the run spec, §2.2.2,
+"Forcings read after the origin".
 
 It writes `forecast/<stream>.tsv` (one row per target: `t_start`, `t_stop`,
 `periods_ahead`, `lead`, `quantity`, the mean and the `q05…q95` band),
