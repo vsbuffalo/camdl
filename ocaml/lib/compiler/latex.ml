@@ -31,15 +31,17 @@
     declared section can say so beside the rendering.
 
     The derived dynamics, one equation per compartment, are assembled from
-    the transitions: each transition that removes a compartment instance
-    subtracts its rate, and each that adds one adds its rate. They are a
-    display, not the equations the runtime integrates, and two cases are
-    rendered wrongly. The weights of a branching destination are dropped,
-    so [I --> { R : 0.9, D : 0.1 } @ gamma * I] adds [gamma I] to both [R]
-    and [D]. And a compartment on both sides of a transition is treated as
-    a catalyst and left out, whatever its counts, so in
-    [S + I --> I + I @ beta * S * I / N] the infected compartment gains
-    nothing.
+    the transitions: a transition changes a compartment instance by its net
+    count (its appearances among the destinations less those among the
+    sources) times the rate, so in [S + I --> I + I @ beta * S * I / N] the
+    infected compartment gains one rate, and each branch of a branching
+    destination changes it by the branch's own net count times its weight
+    times the rate, so [I --> { R : 0.9, D : 0.1 } @ gamma * I] adds
+    [0.9 gamma I] to [R] ([ode_terms]). They are a display, not the
+    equations the runtime integrates, and one case is rendered wrongly: a
+    [via] transition is read as written, not as its expansion into stage
+    compartments, so the destinations a [via hyper_erlang] names per
+    branch ([branch(..., to = D)]) get no gain term.
 
     The [@symbol] overrides live in one table global to the module,
     [overrides], which {!render_model}, {!build_graph} and [Declared_emit]
@@ -136,7 +138,7 @@ let sym_parts (name : string) : string * string list =
 let subs_join = function [] -> "" | subs -> Printf.sprintf "_{%s}" (String.concat "," subs)
 
 (* base symbol with its intrinsic subscripts and an optional extra index string,
-   all in ONE subscript group: comp_sym "Y1" "a" -> "Y_{1,a}". *)
+   all in one subscript group: comp_sym "Y1" "a" -> "Y_{1,a}". *)
 let comp_sym name index_str =
   let base, isubs = sym_parts name in
   base ^ subs_join (isubs @ if index_str = "" then [] else [ index_str ])
@@ -150,10 +152,10 @@ let fmt_num f =
 
 let cmp_sym = function
   | Eq -> "=" | Neq -> "\\neq" | Lt -> "<" | Gt -> ">" | Le -> "\\le" | Ge -> "\\ge"
-  | Add | Sub | Mul | Div | Pow -> "?" (* unreachable: arithmetic handled above *)
+  | Add | Sub | Mul | Div | Pow -> "?" (* unreachable: [tex] calls this only for a comparison *)
 
 (* Flatten a product/quotient tree into (numerator, denominator) factors so
-   `beta * S * (I / N)` renders as ONE \frac, not nested. *)
+   `beta * S * (I / N)` renders as one \frac, not nested. *)
 let rec flatten_product (e : expr) : expr list * expr list =
   match e with
   | EBinOp (Mul, l, r) ->
@@ -264,9 +266,9 @@ let tex_loss (e : expr) : Declared.katex_loss list =
     | EConst f | EUnit (f, _) -> f < 0.0
     | _ -> false in
   (* Is [e], rendered without parentheses of its own, misread in [slot]? [tex]
-     parenthesises a sum or difference wherever it is a factor, a base or a
-     negated operand, and a product with no denominator where it is a base or
-     a negated operand; nothing else. *)
+     parenthesises a sum or difference wherever it is a factor, the body of a
+     sum, a base or a negated operand, and a product with no denominator where
+     it is a base or a negated operand; nothing else. *)
   let misread slot e =
     match slot, e with
     | Whole, _ -> false
@@ -434,7 +436,7 @@ let comp_instances (transitions : transition_decl list) (comps : compartment_dec
 
 (* The signed terms one transition contributes to the derivative of the
    instance [matches] selects, as (gained?, magnitude), following the
-   stoichiometry the expander emits for it, with the one exception below.
+   stoichiometry the expander emits for it, except in the one case below.
 
    A plain destination changes the instance by its net count: the number of
    times it appears among the destinations less the number among the sources.
@@ -448,7 +450,7 @@ let comp_instances (transitions : transition_decl list) (comps : compartment_dec
    drops. Otherwise each branch is its own term: the weights need not sum to
    one, and a symbolic sum such as `p + (1 - p)` is not simplified.
 
-   One exception, not handled (gh#1247): a staged residence (`via`) is read as
+   One case is not handled: a staged residence (`via`) is read as
    written, not as its expansion into stage compartments, and the destinations
    a `via hyper_erlang` gives per branch (`branch(..., to = D)`) live in the
    law's arguments, not in [trdst]. Such a transition is counted here as a
@@ -530,7 +532,7 @@ let derived_ode (transitions : transition_decl list) (inst : stoich_ref) : strin
    A `let` is the site where the heuristic guesses worst: the name is chosen for
    code (`foi_h`, `Ntot`) while the paper spells it `\Lambda_h`, `N`. The symbol
    propagates everywhere the name renders, not just the definition's own
-   left-hand side, because every emission path routes through `comp_sym`. *)
+   left-hand side, because every name is rendered through `sym_parts`. *)
 let populate_overrides (decls : declaration list) : unit =
   Hashtbl.clear overrides;
   let add name = function Some { d_symbol = Some s; _ } -> Hashtbl.replace overrides name s | _ -> () in
@@ -825,8 +827,8 @@ let sum_dims_in (e : expr) : string list =
   go e; !acc
 
 (* `let`-binding name → the dimensions its body aggregates over, for every
-   binding that is a pool (its body contains a `sum`). ctl_bb: inf_vil → [age],
-   Nvil → [age]; ajura: those over [age; imm; compound]. *)
+   binding that is a pool (its body contains a `sum`): a body
+   `sum(a in age, I[a])` maps the binding to [age]. *)
 let pool_bindings (lets : let_binding list) : (string, string list) Hashtbl.t =
   let tbl = Hashtbl.create 16 in
   List.iter
@@ -881,9 +883,9 @@ let advances_of (t : transition_decl) : string option =
 
 (* Base compartment names of a stoichiometry side, first-occurrence, deduped.
    These are the names *as written*: an ordinary transition yields a
-   declared compartment (S_naive), while the family transitions `aging` / `death`
-   move a compartment-iteration binder (`c[…] --> c[…]` over `c in compartments`),
-   so `from`/`to` there is the iterator variable `c` — signalling "every node".
+   declared compartment (S_naive), while a transition over `c in compartments`
+   moves a compartment-iteration binder (`c[…] --> c[…]`), so `from`/`to`
+   there is the iterator variable `c`, which stands for every node.
    We do not net-cancel same-name endpoints: `c[a] --> c[a_next]` is a real
    move along the age plate (a self-loop with `advances=age`), not a no-op. *)
 let ref_bases (refs : stoich_ref list) : string list =
@@ -894,9 +896,8 @@ let ref_bases (refs : stoich_ref list) : string list =
 
 (* The destinations a `via hyper_erlang(branch(..., to = D), ...)` law gives its
    branches, with each branch's share of the flow: a branch's own `to`, else
-   the transition's arrow target [arrow]. The last branch may leave its weight
-   out, and its share is then one minus the others' (the expander's rule,
-   `Expander.lower_via_transitions`). Empty when the law is not `hyper_erlang`
+   the transition's arrow target [arrow]. The last branch has no weight (the
+   expander refuses one, E256), and its share is one minus the others'. Empty when the law is not `hyper_erlang`
    or no branch names a `to`: the arrow target is then the whole answer.
    Branches that share a destination are drawn as one edge, with no share. *)
 let hyper_branch_dests (t : transition_decl) ~(arrow : string list)

@@ -10,7 +10,9 @@
 
    Implementation comments and doc comments are cut out of each
    declaration's source text; doc comments are reported separately in `doc`
-   fields. Doc comments missing in `foo.ml` fall back to `foo.mli`.
+   fields. A type's, constructor's or field's doc comment missing in `foo.ml`
+   is taken from `foo.mli`; a module's doc comment is read from `foo.ml`
+   only.
 
    Which declaration a type name refers to is read from the compiler's typed
    tree, in the `foo.cmt` that compiling `foo.ml` wrote into one of the
@@ -510,8 +512,8 @@ let typed_spans world t path src : span list =
   in
   dedupe sorted
 
-(* All spans of a file, sorted. Spans never overlap: a type name is no
-   keyword, literal or comment. *)
+(* All spans of a file, sorted. A type name is no keyword, literal or
+   comment, so spans should not overlap; a file whose spans do is refused. *)
 let file_spans world t path src =
   let spans =
     List.sort

@@ -11,11 +11,11 @@
     same way.
 
     {!Compiler.front_end_collect} clears {!pending_errors} before each compile
-    and, once expansion has returned, turns every entry into an error
-    diagnostic in the expander's context, in the order the actions pushed
-    them. It does that only on that path: when the parse fails with a syntax
-    error, or expansion raises, the recorded entries are dropped and only that
-    failure is reported.
+    and, on every way the front end returns, turns every entry into an error
+    diagnostic, in the order the actions pushed them: into the expander's
+    context once expansion has returned, and beside the syntax error or
+    expansion failure otherwise, so a later failure does not hide the errors
+    reported before it.
 
     The module also holds {!paren_starts}, a second piece of parser state the
     tree cannot carry, and {!ast_loc_of}, which turns Menhir positions into an
@@ -35,7 +35,7 @@ let pending_errors
 (* Start offsets (pos_cnum) of every parenthesized expression parsed so far.
    The AST keeps no node for parentheses, so the `/` rule reads this to tell
    `I / (5 'days)`, which is unambiguous, from `I / 5 'days` (E107). Offsets
-   are per file, so [Compiler.parse_unit] resets it before each parse. *)
+   are per file, so [Compiler.parse_model] resets it before each parse. *)
 let paren_starts : (int, unit) Hashtbl.t = Hashtbl.create 64
 
 let push_error ~sp ~ep ~code ~msg =
@@ -49,8 +49,8 @@ let push_error_hint ~sp ~ep ~code ~msg ~hint =
 let push_error_fix ~sp ~ep ~code ~msg ~hint ~(fix : fix option) =
   pending_errors := (sp, ep, code, msg, Some hint, fix) :: !pending_errors
 
-(* Convert Menhir's $startpos/$endpos into the [Ast.loc] that declaration
-   records carry. The file is left empty; see [Ast.loc]. *)
+(* The [Ast.loc] of Menhir's $startpos/$endpos, with 1-based byte columns
+   and the file left empty; see [Ast.loc]. *)
 let ast_loc_of ~(sp : Lexing.position) ~(ep : Lexing.position) : Ast.loc =
   { Ast.file     = "";
     line         = sp.pos_lnum;

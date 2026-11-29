@@ -1350,8 +1350,8 @@ type scenario_field =
           [beta[child] = 0.3] is stored under the joined name ["beta_child"].
           A field [beta = 0.3] outside a block is a [ScSet] of one parameter.
           A field [beta = { ... }] under any name other than [set] or [scale]
-          is stored as setting the parameter of that name to [0], and the
-          block's contents are dropped. *)
+          is error E124, and the parser leaves an empty [ScSet []] as its
+          recovery value. *)
   | ScScale   of (string * expr) list
       (** [scale = { beta = 1.5 }]: multiplies parameters by factors. *)
   | ScCompose of string list

@@ -37,18 +37,15 @@ let warning_style pp ppf x = Fmt.styled (`Fg `Yellow) pp ppf x
 
 (* ── The colour policy ───────────────────────────────────────────────────
 
-   One function decides whether a stream gets escape codes, and every
-   [Fmt.set_style_renderer] call goes through it. Highest precedence first:
-   the [--no-color] flag (off), [NO_COLOR] (off; no-color.org),
-   [CLICOLOR_FORCE] with any value (on: the convention ls, grep and git use
-   when piped through [less -R]), then whether that stream is a terminal.
-   This is the policy the Rust CLI applies ([style::Painter::for_stream]),
-   so [camdlc] and [camdl] agree about a pipe.
+   Every [Fmt.set_style_renderer] call in the compiler goes through
+   [renderer]. [NO_COLOR] is the no-color.org convention; [CLICOLOR_FORCE]
+   with any value is the one ls, grep and git use when piped through
+   [less -R]. The Rust counterpart is [out::paint::Painter::for_stream] in
+   the [cli] crate.
 
-   [--no-color] is recorded once, by the command that parses it, in
-   [no_color_flag]; a later [set_style_renderer] call (a diagnostics render
-   after [inspect] chose its renderer) reads the same decision instead of
-   forcing colour back on. *)
+   Because [no_color_flag] is global, a diagnostics render after [inspect]
+   chose its renderer reads the same decision instead of turning colour back
+   on. *)
 
 let no_color_flag = ref false
 
@@ -60,7 +57,6 @@ let renderer (stream : [ `Stdout | `Stderr ]) : Fmt.style_renderer =
     let fd = match stream with `Stdout -> Unix.stdout | `Stderr -> Unix.stderr in
     if Unix.isatty fd then `Ansi_tty else `None
 
-(* Set both standard formatters' renderers from [renderer]. *)
 let apply_policy () =
   Fmt.set_style_renderer Fmt.stdout (renderer `Stdout);
   Fmt.set_style_renderer Fmt.stderr (renderer `Stderr)

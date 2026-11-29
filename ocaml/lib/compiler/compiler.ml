@@ -66,9 +66,9 @@ type compile_detail = {
   source  : Source_cache.t;
       (** The text of the model file, for rendering. *)
   decls   : Ast.declaration list;
-      (** The declarations as parsed. The declared-model section is built from these and never from [ctx],
-          whose transitions and compartments the [via] lowering has
-          rewritten. *)
+      (** The declarations as parsed. The declared-model section is built
+          from these and never from [ctx], whose transitions and compartments
+          the [via] lowering has rewritten. *)
   declared : (Declared.declared_model * Declared_emit.unresolved list) Lazy.t;
       (** The declared-model section, and the names in it that could not be
           classified. Built at most once: [run_analysis] forces it to report
@@ -91,31 +91,12 @@ type 'a outcome = {
 (** Read the entire contents of a file into a string. *)
 let read_file path = In_channel.with_open_bin path In_channel.input_all
 
-(* ── Front-end core ───────────────────────────────────────────────────────
+(* ── Front end ─────────────────────────────────────────────────────────── *)
 
-   The single, non-aborting lex/parse/expand front end. It runs the
-   pipeline once, accumulating every front-end diagnostic — the E001 on a
-   lex/parse/expand failure, the W100 lex warnings, and the parser-action
-   errors — into the returned [Diagnostics.t], and never renders or
-   aborts. Both consumers build on it:
-
-   - [compile_detail_result] (the production path) wraps it: on a
-     front-end error it renders the diagnostics and returns [Error]; on
-     a clean expand it returns [Ok].
-   - [collect_diagnostics] (test/tooling) uses it directly and continues
-     the downstream pipeline.
-
-   Return shape: [(detail, diags, source)]. [detail] is [None] when
-   lex/parse/expand structurally failed (then [diags] holds the E001, and
-   the W100 / parser-action diagnostics recorded before the failure);
-   [Some d] when expansion produced a model (then [diags] is [d.ctx.diags],
-   which may itself carry expansion-phase errors/warnings and the drained
-   W100 / parser-action diagnostics — the caller decides whether to
-   continue). [source] is the [Source_cache] for the input, returned even
-   on the [None] path so a renderer can show the offending line. *)
-(* Run [body]; on an unexpected [Failure]/exception, record a no-location E001
-   into [diags] and return [Error ()]. The parse and expand phases share this
-   outer guard (parse's inner located lex/parse errors stay inside [body]). *)
+(* Runs [body]; an exception it raises is recorded in [diags] as an E001 with
+   no location, and the result is [Error ()]. The parse and the expansion each
+   run under it; the located lex and syntax errors are recorded inside [body]
+   by [parse_model]. *)
 let capture_e001 (diags : Diagnostics.t) (body : unit -> ('a, unit) result)
     : ('a, unit) result =
   try body ()
@@ -130,19 +111,18 @@ let capture_e001 (diags : Diagnostics.t) (body : unit -> ('a, unit) result)
 
 (* camdl writes durations with a leading tick (`4 'weeks`); the CLI's
    `--to "last_obs + 8 weeks"` writes them as bare words, because a tick is a
-   shell-quoting hazard. The asymmetry is deliberate, so it must be
-   self-correcting on both sides — the CLI already rejects the tick form by
-   name. On this side the bare word is only ever a parse failure, and where it
-   fails is not where it reads wrong: inside a `{ key = value }` block,
-   `to = 80 days` parses `80` as the value and `days` as the next key, so the
-   parser does not complain until the closing brace, pointing at a token the
-   author has no reason to suspect.
+   shell-quoting hazard. Each side therefore names the other's form when it
+   is refused; the CLI refuses the tick form by name. Here the bare word is a
+   parse failure, and the parse fails away from the mistake: inside a
+   `{ key = value }` block, `to = 80 days` parses `80` as the value and `days`
+   as the next key, so the parser does not complain until the closing brace,
+   pointing at a token the author has no reason to suspect.
 
-   Run only on the failure path: re-lex and look for a duration word directly
-   after a numeric literal, at or before the position the parse actually failed
-   (the parser cannot have failed before consuming it, so a later match belongs
-   to an unrelated error and is ignored). Returns the offending word and its
-   span. *)
+   Called only after a syntax error: re-lexes the source and finds the first
+   duration word directly after a numeric literal. It is returned, with its
+   span, only if it starts at or before the position where the parse failed;
+   the parser cannot have failed before reaching it, so a match after that
+   position belongs to an unrelated error. *)
 let bare_duration_word_before (src : string) ~(before : Lexing.position)
     : (string * Lexing.position * Lexing.position) option =
   let lexbuf = Lexing.from_string src in
@@ -162,13 +142,16 @@ let bare_duration_word_before (src : string) ~(before : Lexing.position)
   in
   scan false
 
-(* Parse the model file into its declaration list, recording a located
-   lex/parse failure as E001/E115 against [parse_diags]. *)
+(* Parses the model file into its declarations, recording a lex or syntax
+   error in [parse_diags]: E115 for a bare duration word found by
+   [bare_duration_word_before], E001 otherwise, located where parsing stopped. *)
 let parse_model (parse_diags : Diagnostics.t) ~(filename : string) (src : string)
     : (Ast.declaration list, unit) result =
   let lexbuf = Lexing.from_string src in
   Lexing.set_filename lexbuf filename;
-  (* A stale entry from an earlier parse in this process could hide E107. *)
+  (* [paren_starts] is keyed by source offset, so an entry left by an earlier
+     parse in this process could mark an expression as parenthesized and hide
+     E107. *)
   Hashtbl.reset Parser_errors.paren_starts;
   try Ok (Parser.file Lexer.token lexbuf)
   with
@@ -204,9 +187,8 @@ let parse_model (parse_diags : Diagnostics.t) ~(filename : string) (src : string
 let front_end_collect ?(name = "model") ?(filename = "<input>") (src : string)
     : compile_detail option * Diagnostics.t * Source_cache.t =
   let source = Source_cache.of_string ~filename src in
-  (* Drain any stale lex-phase warnings from a previous compilation in the
-     same process. pending_warnings is a mutable global ref; clearing it
-     here ensures we never replay warnings from a prior run. *)
+  (* Both are process-wide; clear what an earlier compile in this process
+     left. *)
   Lexer.pending_warnings := [];
   Parser_errors.pending_errors := [];
   let parse_diags = Diagnostics.create () in
@@ -214,7 +196,7 @@ let front_end_collect ?(name = "model") ?(filename = "<input>") (src : string)
      W100 lex warnings, and the errors parser actions reported while parsing
      went on (see [Parser_errors]). Every return path drains, so a later
      syntax error or an expansion failure does not hide the errors reported
-     before it (gh#1210). *)
+     before it. *)
   let drain_pending (diags : Diagnostics.t) =
     List.iter (fun (sp, ep, msg) ->
       Diagnostics.warning diags ~code:"W100"
@@ -259,30 +241,20 @@ let front_end_collect ?(name = "model") ?(filename = "<input>") (src : string)
                declared = lazy (Declared_emit.build_detail ~source ctx decls) },
         ctx.diags, source))
 
-(** Production front end: run [front_end_collect], and on any front-end
-    error (lex/parse/expand failure, or a parser-action error drained
-    into [ctx.diags]) render the diagnostics and return [Error]; on a
-    clean expand return [Ok]. The [Error] payload is the rendered string
-    from [Diagnostics.render] — the serialized JSON array under
-    [--json-errors], else ["compilation failed"]. CLI entry points
-    recognize the payload shape and exit without re-printing a redundant
-    Error line. Warnings are not rendered here: callers render once at the
-    end of their pipeline, so expansion-phase warnings do not print twice
-    when downstream passes also emit diagnostics. *)
+(** Runs the front end for a compile that renders. If it reported any error
+    (a lex, syntax or expansion failure, or an error a parser action or the
+    expander recorded), renders the diagnostics and returns [Error] with the
+    string {!Diagnostics.render} returned, which [camdlc] and
+    [camdlc inspect] recognise so as not to print the failure again. Otherwise returns [Ok]
+    without rendering: warnings are rendered once, at the end of
+    [finish_compile], so an expansion warning is not printed twice. *)
 let compile_detail_result ?(name = "model") ?(filename = "<input>") (src : string)
     : (compile_detail, string) result =
   let (detail, diags, source) = front_end_collect ~name ~filename src in
   match detail with
   | None ->
-    (* Front-end failure (lex/parse/expand): [front_end_collect] captured it
-       as an E001 in [diags]. Render to stderr and return the payload string
-       as [Error]. A [Failure] raised inside the expander (e.g. a malformed
-       date literal) also surfaces here as a rendered E001. *)
     Error (Diagnostics.render diags source)
   | Some d ->
-    (* Expansion produced a model; [d.ctx.diags] may carry a drained
-       parser-action error. Render and return [Error] on any error, else
-       [Ok]. *)
     if Diagnostics.has_errors d.ctx.diags then
       Error (Diagnostics.render d.ctx.diags d.source)
     else
@@ -318,15 +290,15 @@ let constant_fold = ref true
     them are a compiler invariant on a model compiled from source. *)
 let diagnose_validate_error ctx (err : Validate.error) : Diagnostics.diagnostic =
   let open Validate in
-  (* Decl-keyed errors map their named symbol back to its declaration's source
-     loc (prefix-matched through stratification). Reference errors (E503–E507)
-     name a symbol that does NOT exist, so they point at the enclosing
-     construct (transition / ODE compartment / observation) via [site_loc]. *)
+  (* An error about a declared symbol points at that symbol's declaration,
+     found by matching the expanded name against the declared base name
+     ([Expander.is_expansion_of]). An error that carries a site, such as a
+     reference to a symbol that does not exist, points at the declaration of
+     the construct the reference is in ([site_loc]). *)
   let comp_loc = Expander.compartment_loc ctx in
   let tr_loc   = Expander.transition_loc  ctx in
   let par_loc  = Expander.param_loc       ctx in
   let obs_loc  = Expander.obs_loc         ctx in
-  (* A reference error's loc is its enclosing construct's declaration. *)
   let interv_loc = Expander.interv_loc ctx in
   let site_loc = function
     | Validate.InTransition   n -> tr_loc n
@@ -461,7 +433,7 @@ let diagnose_validate_error ctx (err : Validate.error) : Diagnostics.diagnostic 
             differentiates a binding reference to 0, so a parameter inside \
             one would be silently frozen during inference (zero gradient). \
             This is a compiler invariant — please file a bug.",
-      (* Bindings are synthesized post-expansion with no source span. *)
+      (* Hoisted bindings are made after expansion and have no source span. *)
       Diagnostics.no_loc
     | InitUnknownCompartment s ->
       "E513",
@@ -504,10 +476,9 @@ let diagnose_validate_error ctx (err : Validate.error) : Diagnostics.diagnostic 
       Diagnostics.no_loc
     | InitDependencyCycle cyc ->
       (* An init entry may read another compartment's initial value, so
-         the entries are evaluated in dependency order. A cycle has no such
-         order — every candidate evaluation reads a compartment that has not
-         been built yet. Name the whole cycle: the offending entry is rarely the
-         one the author is looking at. *)
+         the entries are evaluated in dependency order, and a cycle has none.
+         The message names the whole cycle, because the entry the author is
+         looking at is often not the one to change. *)
       "E515",
       Printf.sprintf
         "initial conditions reference each other in a cycle: %s"
@@ -533,18 +504,19 @@ let run_validate (d : compile_detail) : Diagnostics.diagnostic list =
   | Ok () -> []
   | Error errs -> List.map (diagnose_validate_error d.ctx) errs
 
-(** Run the dimension checker, returning its diagnostics with source
-    locations and the dimension it resolved for each generated quantity cell.
-    [finish_compile] writes the dimensions onto the model's quantities: the
-    checker is the one authority on dimensions, and the stored field is a
-    copy for the runtime's contrast reducer. *)
+(** Runs the dimension checker, returning its diagnostics with source
+    locations and the dimension it resolved for each generated quantity cell,
+    as exponents of population and time. [finish_compile] writes these onto
+    the model's quantities ([q_dimension]), where the runtime's contrast
+    evaluation reads them. Returns nothing under {!no_dim_check}. *)
 let run_dimcheck_full (d : compile_detail)
     : Diagnostics.diagnostic list
       * ((string * (string * string) list) * (int * int)) list =
   if !no_dim_check then ([], [])
   else
-    (* dimcheck runs on the IR (no source spans); it tags each diagnostic with
-       the construct it concerns, which we resolve to the declaration's loc. *)
+    (* The checker works on the IR, which has no source spans; it tags each
+       diagnostic with the construct it concerns, mapped here to that
+       construct's declaration. *)
     let loc_of_subject = function
       | Some (Dimcheck.STransition n)  -> Expander.transition_loc  d.ctx n
       | Some (Dimcheck.SOde c)         -> Expander.compartment_loc d.ctx c
@@ -586,9 +558,9 @@ let run_dimcheck_full (d : compile_detail)
     in
     (diags, qdims)
 
-(* Write each resolved quantity dimension onto its IR node by (name,
-   stratum). Quantities without a resolved dimension keep `None` (omitted on the
-   wire), so only quantity-bearing models gain the field. *)
+(* Writes each resolved quantity dimension onto its IR quantity, matched by
+   (name, stratum). A quantity without a resolved dimension keeps [None],
+   which the serialized IR omits. *)
 let annotate_quantity_dims
     (qdims : ((string * (string * string) list) * (int * int)) list)
     (m : Ir.model) : Ir.model =
@@ -603,15 +575,11 @@ let annotate_quantity_dims
     in
     { m with Ir.quantities = quantities }
 
-(** Run the model linter on a compiled model and route its results into
-    the diagnostic context as non-blocking warnings. Lints (L4xx) flag
-    semantically valid but discouraged patterns (e.g. L402 dead
-    compartment, L404 two streams projecting one quantity); they render
-    with hint text but never set [has_errors], so the build does not fail
-    on a lint. Each lint tags itself with the declaration it concerns
-    ([Lint.subject]), which we resolve to that declaration's source loc.
-    Runs right after dimcheck in [run_analysis], so both `camdlc compile`
-    and `camdlc check` run it. *)
+(** Runs the model linter and returns its findings as warnings, located at
+    the declaration each names ([Lint.subject]). A lint (an [L4xx] code, such
+    as L402 for a dead compartment or L404 for two streams projecting one
+    quantity) flags a valid model written in a discouraged way, and never
+    stops the compile. *)
 let run_lint (d : compile_detail) : Diagnostics.diagnostic list =
   List.map (fun (l : Lint.diagnostic) ->
     let loc = match l.subject with
@@ -626,34 +594,33 @@ let run_lint (d : compile_detail) : Diagnostics.diagnostic list =
         ~message:l.message ?detail:l.detail ?hint:l.hint ()
   ) (Lint.check_model d.model).diagnostics
 
-(** Autodiff pass: differentiate every transition rate w.r.t. all
-    parameters, returning the transition list with [rate_grad] filled in,
-    paired with any diagnostics produced. A non-differentiable construct
-    that a parameter cannot legitimately drive — `mod` over a parameter,
-    structural forcing data (interpolation knots / piecewise steps / a
-    spline's knots, window or period), or a non-constant table lookup index — yields an E600 (with
-    source location) and leaves that transition's [rate_grad] empty.
-    Coefficients whose gradient is not emitted (a periodic step value, an
-    inline-table value via a non-constant index) are not errors: the
-    parameter is omitted from [rate_grad], and the runtime refuses a
-    gradient-based fit that depends on it. Pure: it neither emits into a
-    context nor renders, so [compile] (which short-circuits on the resulting
-    errors) and [collect_diagnostics] (which does not) share it. *)
+(** Differentiates every transition rate with respect to every parameter,
+    and, unless {!no_state_grad} is set, with respect to every compartment,
+    returning the transitions with [rate_grad] and [rate_state_grad] filled
+    in and the diagnostics the parameter derivatives produced. A construct
+    that a parameter cannot drive differentiably ([mod] over a parameter,
+    structural forcing data such as interpolation knots, piecewise steps or
+    a spline's knots, window or period, or a non-constant table lookup index)
+    is an E600, located at the transition's declaration, and leaves that
+    transition's [rate_grad] empty; one E600 is reported per distinct
+    message. A coefficient whose gradient is not emitted (a periodic step
+    value, an inline-table value at a non-constant index) is not an error:
+    the parameter is left out of [rate_grad], and the runtime refuses a
+    gradient-based fit that depends on it. Neither emits nor renders. *)
 let differentiate_transitions (d : compile_detail)
     : Ir.transition list * Diagnostics.diagnostic list =
   let param_names = List.map (fun (p : Ir.parameter) -> p.name) d.model.Ir.parameters in
-  (* ∂rate/∂compartment (rate_state_grad, the J_x ingredient for the ODE
-     forward sensitivities). Computed alongside rate_grad from the same rate, over
-     the model's compartments; a hoisted binding body is state-bearing under WrtPop,
-     so the binding list is threaded. Unlike rate_grad it never errors (E600): a
-     live-but-omitted or nonsmooth-of-state coefficient becomes a serialized
-     DEUnsupported the fit-time gradient gate refuses on — the model still forward-
-     sims / IF2 / PF. *)
+  (* ∂rate/∂compartment ([rate_state_grad]), from which the ODE forward
+     sensitivities build the Jacobian of the dynamics. A hoisted binding's body
+     can depend on the state, so the bindings are passed. Unlike [rate_grad]
+     it never fails: a rate that is not smooth in the state gets a
+     [DEUnsupported] entry, which a gradient-based fit refuses, and the model
+     still simulates and fits by methods that need no gradient. *)
   let comp_names = List.map (fun (c : Ir.compartment) -> c.name) d.model.Ir.compartments in
   let bindings = d.model.Ir.bindings in
   let tr_loc name =
-    (* Find the original (pre-expansion) transition declaration by prefix
-       match: expanded name "infection_child" → base "infection". *)
+    (* The declared transition an expanded one came from: "infection_child"
+       comes from "infection". *)
     match List.find_opt (fun (td : Ast.transition_decl) ->
       Expander.is_expansion_of ~base:td.trname name
     ) d.ctx.orig_transitions with
@@ -696,52 +663,31 @@ let differentiate_transitions (d : compile_detail)
   in
   (transitions, List.rev !diags)
 
-(** Sparse-coupling constant-fold (on by default): resolves
-    constant-indexed inline-table lookups and drops zero-W terms from FOI
-    Reduce sums, collapsing the dense P-term spatial sum to its k nonzero
-    terms. A Rust test, [gate_constant_fold_ab], checks that it does not
-    change simulated output. Set CAMDL_NO_CONSTANT_FOLD to emit the
-    unfolded (dense) IR, for debugging the pass or inspecting the pre-fold
-    shape. *)
+(** Applies {!Constant_fold}, which replaces lookups into literal tables at
+    constant indices by their values and drops the terms of a sum that a
+    zero cell zeroes, so a force of infection summed over a sparse coupling
+    matrix keeps only its nonzero terms. The Rust test
+    [gate_constant_fold_ab] checks that it does not change simulated output.
+    Skipped when {!constant_fold} is [false] or [CAMDL_NO_CONSTANT_FOLD] is
+    set, which emits the unfolded IR for debugging the pass. *)
 let maybe_constant_fold (m : Ir.model) : Ir.model =
   let fold_on = !constant_fold && Sys.getenv_opt "CAMDL_NO_CONSTANT_FOLD" = None in
   if fold_on then Passtime.time "constant_fold" (fun () -> Constant_fold.fold_model m)
   else m
 
-(* Loop-invariant code motion. On by default; CAMDL_NO_LICM forces it off
-   (debugging / A-B comparison), mirroring constant_fold / CAMDL_NO_CONSTANT_FOLD.
-   It is value-preserving (checked by the Rust test gate_licm_ab), so it
-   changes speed, never results. Runs AFTER constant_fold (so it hoists already-folded
-   subtrees; constant_fold never sees a PerEvalRef) and is the last transform
-   before serialization, so the pre-LICM passes (autodiff/dimcheck/validate/lint)
-   never encounter the node. *)
+(* Loop-invariant code motion ({!Licm}), skipped when [CAMDL_NO_LICM] is set,
+   for debugging and comparison. The rewrite preserves values (the Rust test
+   [gate_licm_ab] compares trajectories with and without it). It runs after
+   constant folding, so it hoists folded subtrees and the folder never meets
+   a [PerEvalRef], and it is the last transform before serialisation, so no
+   other pass meets one either. *)
 let maybe_licm (m : Ir.model) : Ir.model =
   if Sys.getenv_opt "CAMDL_NO_LICM" <> None
   then m
   else Passtime.time "licm" (fun () -> Licm.licm_model m)
 
-(* ── The post-expansion analysis pipeline ────────────────────────────────────
+(* ── The analysis of the expanded model ──────────────────────────────── *)
 
-   [run_analysis] is the single definition of "the post-expansion pipeline":
-   validate → dimcheck → lint → autodiff-transitions, in that order, with the
-   short-circuit structure [compile] and `check` must share. Each stage emits
-   its diagnostics into [d.ctx.diags] (the accumulator [has_errors]/[render]
-   read); the sequence stops after Validate (dimcheck does not check that
-   names exist, so a structural error must halt first; see [run_validate]),
-   and after dimcheck+lint / autodiff
-   on any Error-severity diagnostic.
-
-   Returns [Some (qdims, transitions)] on the all-clear path — the resolved
-   quantity dimensions and the gradient-annotated transitions [compile]
-   needs to finish building the model — or [None] if a stage short-circuited on
-   an error. [compile] ([finish_compile]) builds a model from the [Some];
-   `check`/[collect_detail] discards it and keeps only the accumulated
-   diagnostics. One place defines the stage sequence, so a stage added here is
-   added to both paths at once and they cannot drift.
-
-   The passes are pure (each returns a diagnostic list rather than emitting or
-   raising); [run_analysis] emits them, so a late-phase error (validate E5xx,
-   dimcheck, autodiff E600) becomes a [None] the caller renders. *)
 (* W203: a name the declared-model section could not classify. The compile
    succeeds, since the compiled model does not depend on the section; but the
    section then says "unresolved" where it should say what the name is, and
@@ -764,14 +710,22 @@ let run_declared_names (d : compile_detail) : Diagnostics.diagnostic list =
              model; please report it with the model file"
       ()) unresolved
 
+(* Runs the analysis of the expanded model: validation, then the dimension
+   check and lint, then the parameter and state derivatives of the rates,
+   then W203. Each pass returns its diagnostics and this function adds them
+   to [d.ctx.diags]. It stops after validation if validation reported
+   anything (see [run_validate]), and after lint or after differentiation if
+   any error has been reported by then. On [Some (qdims, transitions)] the
+   analysis passed, and [finish_compile] builds the model from the resolved
+   quantity dimensions and differentiated transitions; [collect_detail]
+   discards them and keeps the diagnostics. Both kinds of compile go through
+   this function, so they run the same passes and stop at the same points. *)
 let run_analysis (d : compile_detail)
     : (((string * (string * string) list) * (int * int)) list
        * Ir.transition list) option =
   let emit_all = List.iter (Diagnostics.emit d.ctx.diags) in
   let vdiags = Passtime.time "validate" (fun () -> run_validate d) in
   emit_all vdiags;
-  (* Validate short-circuits before dimcheck (dimcheck ICEs on unknown
-     params), matching the original short-circuit ordering. *)
   if vdiags <> [] then None
   else begin
     let (ddiags, qdims) = Passtime.time "dimcheck" (fun () -> run_dimcheck_full d) in
@@ -789,34 +743,27 @@ let run_analysis (d : compile_detail)
     end
   end
 
-(* The post-expansion pipeline, shared by [compile], [compile_with_reads] and
-   [compile_with_declared], which therefore produce the same model.
-
-   [run_analysis] runs the shared stage sequence (validate → dimcheck → lint →
-   autodiff-transitions), emitting into [d.ctx.diags]. On [None] a stage
-   short-circuited on an error, so render + [Error] (the CLI exits 1). On [Some (qdims,
-   transitions)] every stage cleared, so finish building the model: the obs/σ²
-   autodiff tail, the quantity-dim write-back, and the value-preserving
-   constant-fold/LICM transforms. *)
+(* Runs the analysis and, if it passes, builds the finished model; shared by
+   [compile], [compile_with_reads] and [compile_with_declared], which
+   therefore produce the same model. On failure renders the diagnostics and
+   returns [Error]. On success renders any warnings and infos, differentiates
+   the rest of the model, writes the quantity dimensions, and applies
+   constant folding and then LICM. *)
 let finish_compile (d : compile_detail) : (Ir.model, string) result =
   match run_analysis d with
   | None -> Error (Diagnostics.render d.ctx.diags d.source)
   | Some (qdims, transitions) ->
-    (* Single render of any collected non-blocking diagnostics (expansion
-       warnings + dimcheck infos + L4xx lints). The only non-blocking emission,
-       on the definitely-succeeding path — it can never co-fire with the [None]
-       render above, so warnings never double-print. Routing through
-       [Diagnostics.render] gives JSON under [--json-errors] and the ANSI box
-       otherwise, matching the error path's shape. *)
+    (* The warnings, infos and lints of a compile that succeeds are rendered
+       here and nowhere else; on failure they were rendered with the errors
+       above. *)
     if Diagnostics.has_any d.ctx.diags then
       ignore (Diagnostics.render d.ctx.diags d.source);
-    (* Observation + σ² autodiff: differentiate every likelihood argument
-       (projection inlined) and every [DrawOverdispersed] σ² w.r.t. all
-       parameters, filling the obs [*_grad] and [sigma_sq_grad] maps. Reuses
-       the single differentiation authority [Autodiff.differentiate]; unlike
-       the rate E600 path it never errors — an omitted or structural
-       coefficient becomes a coded [DEUnsupported] that the runtime's
-       fit-time gate refuses a gradient-based fit on. *)
+    (* The derivatives of every likelihood argument (with the projection
+       inlined) and of every [DrawOverdispersed] variance σ² with respect to
+       every parameter, filling the observations' [*_grad] maps and
+       [sigma_sq_grad]. Unlike the rate derivatives these never fail: an
+       omitted or structural coefficient becomes a [DEUnsupported] entry,
+       which the runtime refuses for a gradient-based fit. *)
     let param_names =
       List.map (fun (p : Ir.parameter) -> p.name) d.model.Ir.parameters in
     let tfs = d.model.Ir.time_functions and tbls = d.model.Ir.tables in
@@ -826,12 +773,11 @@ let finish_compile (d : compile_detail) : (Ir.model, string) result =
     let observations =
       Passtime.time "autodiff-obs"
         (fun () -> Autodiff.differentiate_observations d.model.Ir.observations param_names tfs tbls) in
-    (* Projection autodiff: ∂projection/∂compartment for a
-       [DerivedExpr] (nonlinear) projection, filling each obs model's
-       [projection_state_grad] — the factor-2 ingredient the ODE observation
-       gradient consumes. The linear projection families (current-pop /
-       cumulative-flow) emit nothing (a trivial selection handled directly).
-       WrtPop, so it threads the compartments + bindings, like [rate_state_grad]. *)
+    (* ∂projection/∂compartment for a nonlinear ([DerivedExpr]) projection,
+       filling [projection_state_grad], which the ODE observation gradient
+       reads. A linear projection (a current population or a cumulative flow)
+       selects state directly and gets no entry. As for [rate_state_grad],
+       the compartments and bindings are passed. *)
     let observations =
       let comp_names = List.map (fun (c : Ir.compartment) -> c.name) d.model.Ir.compartments in
       let bindings = d.model.Ir.bindings in
@@ -843,12 +789,9 @@ let finish_compile (d : compile_detail) : (Ir.model, string) result =
                 else Autodiff.differentiate_projection om.projection comp_names tfs tbls bindings })
           observations)
     in
-    (* Initial-condition autodiff: ∂(initial_state)/∂θ per
-       initial condition, filling the model's [ic_grad] map — the ODE
-       forward-sensitivity seed S(t_start). A compartment whose expression has
-       no parameter dependence is dropped (empty grad_map), so a block of
-       literals emits nothing and a mixed block emits only the parameter-bearing
-       compartments.
+    (* ∂(initial state)/∂θ for each initial condition, filling [ic_grad], the
+       seed S(t_start) of the ODE forward sensitivities. A compartment whose
+       initial value does not depend on a parameter gets no entry.
 
        [Init_order.closed] first substitutes each compartment reference by that
        compartment's own initial expression: the runtime evaluates the
@@ -870,19 +813,19 @@ let finish_compile (d : compile_detail) : (Ir.model, string) result =
        law is a sampler, a density and a gradient; emitting the first two and
        leaving the third empty would give NUTS a gradient identically zero on
        that coordinate. Distinct from [ic_grad] above, which differentiates the
-       MEAN for the deterministic ODE forward-sensitivity seed. *)
+       mean for the deterministic ODE forward-sensitivity seed. *)
     let initial_conditions =
       Passtime.time "autodiff-init-law" (fun () ->
         Autodiff.differentiate_initial_conditions
           d.model.Ir.initial_conditions param_names tfs tbls)
     in
-    (* Scheduled-action autodiff: ∂amount/∂θ for every Add/Set/FractionTransfer
-       of every intervention and event, filling the action's [*_grad] — the
-       source term of the event-jump sensitivity the ODE gradient path applies
-       when the effect fires. Uniform over all interventions (a reactive or
-       AbsoluteTransfer action is left alone here; the fit-time gradient gate
-       is the single place that refuses those). A constant amount yields an
-       empty map and stays golden-neutral. *)
+    (* ∂amount/∂θ for every add, set, fraction transfer and grouped fraction
+       transfer of every intervention and event, filling the action's
+       [*_grad]: the source term of the jump in the sensitivities that the
+       ODE gradient applies when the action fires. Reactive interventions are
+       differentiated like the rest; an absolute or grouped-count transfer
+       gets no derivative, and refusing a gradient fit that needs one is left
+       to the runtime. A constant amount gets an empty map. *)
     let interventions =
       Passtime.time "autodiff-action" (fun () ->
         List.map
@@ -891,8 +834,8 @@ let finish_compile (d : compile_detail) : (Ir.model, string) result =
                 List.map (Autodiff.differentiate_action param_names tfs tbls) iv.actions })
           d.model.Ir.interventions)
     in
-    (* Write the resolved quantity dimensions back onto the model before the
-       value-preserving transforms (constant-fold/LICM never touch quantities). *)
+    (* Constant folding and LICM leave quantities alone, so the dimensions can
+       be written before them. *)
     let m = annotate_quantity_dims qdims
               { d.model with Ir.transitions = transitions;
                              Ir.observations = observations;
@@ -901,7 +844,7 @@ let finish_compile (d : compile_detail) : (Ir.model, string) result =
                              Ir.ic_grad } in
     Ok (maybe_licm (maybe_constant_fold m))
 
-(** Compile a model's source text to the finished IR, rendering every
+(** Compiles a model's source text to the finished IR, rendering every
     diagnostic. [name] becomes the model's name; [filename] is used in
     diagnostics and to resolve data paths relative to the model. *)
 let compile ?(name = "model") ?(filename = "<input>") (src : string)
@@ -935,10 +878,10 @@ let compile_with_declared ?(name = "model") ?(filename = "<input>") (src : strin
      | Error e -> Error e)
   | Error e -> Error e
 
-(* Write the read-closure depfile for `camdlc --emit-deps`: a JSON sidecar
-   listing the distinct external data files the compile opened. Atomic
-   (temp + rename) so a failed/killed write never leaves a partial or stale
-   depfile. Compile-time provenance only — never part of the IR. *)
+(* Writes the depfile of [camdlc --emit-deps]: a JSON file, separate from the
+   IR, listing the distinct data files the compile opened. It is written to
+   [path ^ ".tmp"] and renamed onto [path], so a compile killed mid-write
+   leaves no partial file at [path]. *)
 let write_depfile ~(path : string) ~(model : string)
     (reads : (string * string) list) : unit =
   let j = `Assoc [
@@ -954,56 +897,32 @@ let write_depfile ~(path : string) ~(model : string)
     output_char oc '\n');
   Sys.rename tmp path
 
-(* ── Severity-agnostic diagnostic collection ─────────────────────────────────
+(* ── Collecting diagnostics without rendering ──────────────────────────── *)
 
-   [collect_detail] runs the real compile pipeline (lex → parse → expand →
-   validate → dimcheck → lint → autodiff) over a source, accumulating every
-   diagnostic — errors, warnings, and infos alike — into the returned
-   [Diagnostics.t], without rendering to stderr. It is the shared core behind
-   both [collect_diagnostics] (test/tooling: keeps only the diagnostic list)
-   and `inspect`'s `run_check` (the CLI: also renders the summary off the
-   [compile_detail]). [compile] runs the same stages but renders to stderr and
-   returns [Error] on failure; neither raises.
-
-   Routing `run_check` through this core means one place defines the
-   pipeline, so `check` and `compile` cannot disagree on a model's validity.
-
-   The pipeline short-circuits exactly as [compile] does: a structural
-   [Validate] error stops before dimcheck (Validate runs first because
-   dimcheck does not check that names exist; see [run_validate]). On the
-   no-error path, all of
-   dimcheck, lint, and autodiff run, so non-blocking warnings/lints (e.g.
-   L402 on a clean-compiling model) are captured.
-
-   Return shape mirrors [front_end_collect]: [(detail, diags, source)] with
-   [detail = None] when lex/parse/expand structurally failed (then [diags]
-   holds the E001), [Some d] otherwise (then [diags] is [d.ctx.diags], now
-   also carrying any validate/dimcheck/lint/autodiff diagnostics). *)
+(* Runs the front end and the analysis, as a compile does, and returns every
+   diagnostic (errors, warnings and infos) in [d.ctx.diags] without rendering
+   any. [camdlc check] ([Inspect.run_check]) and {!collect_diagnostics} use
+   it. The result is shaped as [front_end_collect]'s: [None] when the parse
+   or expansion failed, with the E001 or E115 among the diagnostics, and
+   [Some d] otherwise. The analysis does not build the finished model, so
+   none of [finish_compile]'s passes run. *)
 let collect_detail ?(name = "model") ?(filename = "<input>") (src : string)
     : compile_detail option * Diagnostics.t * Source_cache.t =
   let (detail, diags, source) = front_end_collect ~name ~filename src in
   (match detail with
-   | None -> ()                     (* lex/parse/expand failed; diags has the E001 *)
+   | None -> ()
    | Some d ->
-     (* Same post-expansion pipeline as [compile], minus rendering/abort: run the
-        shared [run_analysis] stages, discarding its model outputs and keeping
-        only the diagnostics it emitted into [d.ctx.diags] (the accumulator this
-        function returns).
-
-        Skip the passes if the front end (expander) already emitted errors —
-        matching [compile], where [compile_detail_result] returns [Error] before
-        [run_analysis] runs. Skipping avoids emitting a *second*, less-located
-        diagnostic for a root cause the expander already reported with a located
-        code (e.g. an init-membership error: a located E277 from [expand_init]
-        would otherwise be shadowed by a no-location E513 from [run_validate]).
-        One root cause, one diagnostic. *)
+     (* The analysis is skipped when the expander reported an error, as a
+        compile skips it ([compile_detail_result] returns [Error] first). Run
+        on such a model, validation would report the same cause a second
+        time without a location: an initial condition naming a compartment
+        that does not exist is a located E277 from [Expander.expand_init] and
+        would be followed by an unlocated E513. *)
      if not (Diagnostics.has_errors d.ctx.diags) then begin
-       (* Collecting diagnostics never needs the state Jacobian
-          ([rate_state_grad]): it emits no diagnostic (a problem in it is a
-          serialized [DEUnsupported] the fit-time gate refuses on), and only a
-          gradient fit on the ODE backend reads it. It is also the one pass
-          whose cost grows with transitions x compartments, so `camdlc check`
-          on a 4,428-cell model took 26 min with it and 7 s without. *)
+       (* The state Jacobian ([rate_state_grad]) produces no diagnostic (a
+          problem in it is a [DEUnsupported] entry, refused when a gradient
+          fit reads it), and its cost grows with the number of transitions
+          times the number of compartments, so it is not computed here. *)
        let saved = !no_state_grad in
        no_state_grad := true;
        Fun.protect ~finally:(fun () -> no_state_grad := saved)
@@ -1011,27 +930,17 @@ let collect_detail ?(name = "model") ?(filename = "<input>") (src : string)
      end);
   (detail, diags, source)
 
-(* [collect_diagnostics] is the thin test/tooling projection of
-   [collect_detail]: it discards the model/summary and returns just the
-   accumulated diagnostics in the order they were reported. A fixture-driven test over it
-   exercises the same diagnostic surface as the CLI. *)
+(* The diagnostics {!collect_detail} collects, in the order they were
+   reported; [camdlc doctest] and the tests use it. *)
 let collect_diagnostics ?(name = "model") ?(filename = "<input>") (src : string)
     : Diagnostics.diagnostic list =
   let (_detail, diags, _source) = collect_detail ~name ~filename src in
-  (* diags accumulates newest-first via [emit]; reverse to emission order. *)
   List.rev diags.Diagnostics.diags
 
-(** [compile_outcome]: the non-raising projection of
-    [collect_detail] into the structured {!outcome}. [collect_detail] runs the
-    full pipeline (expand → validate → dimcheck → lint → autodiff),
-    accumulating into [diags] without rendering or aborting; this wraps it.
-
-    [value] is the expanded [compile_detail] exactly when no Error-severity
-    diagnostic fired. A structural lex/parse/expand failure already yields
-    [detail = None] (with the E001 in [diags]), so the [has_errors] gate
-    subsumes that case. A late-phase error (validate E5xx, autodiff E600)
-    arrives here as a value in [diagnostics]; [compile] returns the same
-    error as a string [Error]. Neither raises. *)
+(** Runs {!collect_detail} and returns its result as an {!outcome}: every
+    diagnostic in the order reported, and the {!compile_detail} after the
+    analysis exactly when none of them is an error. A parse or expansion
+    failure is an error, so it gives no value. *)
 let compile_outcome ?(name = "model") ?(filename = "<input>") (src : string)
     : compile_detail outcome =
   let (detail, diags, source) = collect_detail ~name ~filename src in

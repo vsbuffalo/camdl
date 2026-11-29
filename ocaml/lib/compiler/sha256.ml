@@ -2,8 +2,8 @@
     model was built from.
 
     A model can read data files at compile time: the knots of a file-backed
-    forcing, the levels of a dimension read from a file. The compiler records the hash of each such file
-    beside its path, in a forcing's {!Ir.data_source} and in the file list of
+    forcing, the levels of a dimension read from a file. The compiler records
+    the hash of each such file beside its path, in a forcing's {!Ir.data_source} and in the file list of
     the declared-model section, so that a compiled model, and every fit built
     on it, says which contents it came from. {!hex_of_file} is what those
     records hold: the lowercase hexadecimal digest of the file's raw bytes,
@@ -12,7 +12,8 @@
     [Expander.file_sha256], which hashes each distinct file once.
 
     The module is written out rather than taken from a library because the
-    compiler depends only on [yojson] and [fmt], and the standard library's
+    compiler's only libraries outside the OCaml distribution are [yojson] and
+    [fmt], and the standard library's
     [Digest] is MD5, a different hash from the SHA-256 the runtime uses for
     every other provenance record. The tests in [ocaml/test/test_sha256.ml]
     pin it to the published FIPS 180-4 test vectors and to the messages whose
@@ -127,8 +128,9 @@ let update t buf off n =
   absorb t buf off n
 
 (* FIPS 180-4 §5.1.1: append 0x80, pad with zeros to 56 mod 64, then the
-   message length in bits as a 64-bit big-endian integer. A 63-bit OCaml int
-   holds the bit length of any file up to 2^60 bytes (1 EiB). *)
+   message length in bits as a 64-bit big-endian integer. A 63-bit OCaml int,
+   whose largest value is 2^62 - 1, holds the bit length of any file shorter
+   than 2^59 bytes (512 PiB). *)
 let finalize t =
   let bitlen = t.len * 8 in
   let one = Bytes.make 1 '\x80' in
@@ -153,10 +155,10 @@ let hex_of_string (s : string) : string =
   update t (Bytes.unsafe_of_string s) 0 (String.length s);
   finalize t
 
-(** Lowercase 64-char hex SHA-256 of a file's raw bytes — byte-for-byte what
-    `shasum -a 256 FILE` reports. Streams in 64 KiB chunks so a large data file
-    is never held in memory. Raises [Sys_error] if the file cannot be opened;
-    callers hash only files they have already successfully read. *)
+(** Lowercase 64-char hex SHA-256 of a file's raw bytes, the string
+    [shasum -a 256 FILE] prints. The file is read in 64 KiB chunks, so a
+    large data file is never held in memory whole. Raises [Sys_error] if the
+    file cannot be opened. *)
 let hex_of_file (path : string) : string =
   let ic = open_in_bin path in
   Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->

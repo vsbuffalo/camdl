@@ -610,8 +610,8 @@ let contrast env (c : Ast.contrast_decl) : D.contrast_decl =
 (* [path] as a path relative to the directory [from_dir], by name only (no
    symbolic link is resolved): both are made absolute against the working
    directory, `.` and `..` segments are folded, and the common prefix is
-   replaced by the `..` steps that leave [from_dir]. A committed artifact
-   never holds an absolute path. *)
+   replaced by the `..` steps that leave [from_dir]. The result is always
+   relative, so the section records no absolute path. *)
 let relative_between ~(from_dir : string) (path : string) : string =
   let absolute p =
     if Filename.is_relative p then Filename.concat (Sys.getcwd ()) p else p in
@@ -647,13 +647,13 @@ let files (ctx : Expander.context) : D.file_input list =
 (* ── The section ─────────────────────────────────────────────────────────── *)
 
 (** Builds the declared-model section, and lists every name in it that could
-    not be classified, in source order. [ctx] is the context a successful
+    not be classified. [ctx] is the context a successful
     [Expander.expand_detail] returned for [decls]. [source] holds the text the
     declarations were parsed from, and is where each declaration's text as
     written is read back. The section's compile inputs hold the data files
     the compile read and no [--set] overrides; {!with_compile_inputs} adds
-    those. It fills [Latex]'s table of [@symbol]
-    overrides from [decls] as a side effect. *)
+    those. It fills [Latex]'s table of [@symbol] overrides from [decls] as a
+    side effect. *)
 let build_detail ~(source : Source_cache.t) (ctx : Expander.context)
     (decls : declaration list)
     : D.declared_model * unresolved list =
@@ -795,7 +795,7 @@ let build_detail ~(source : Source_cache.t) (ctx : Expander.context)
 let build ~source ctx decls : D.declared_model =
   fst (build_detail ~source ctx decls)
 
-(** Add what only the compiler's command line knows: the `--set` overrides,
+(** Adds what only the compiler's command line knows: the [--set] overrides,
     in the order given. *)
 let with_compile_inputs ~(set_values : (string * float) list)
     (d : D.declared_model) : D.declared_model =

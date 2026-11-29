@@ -1,5 +1,4 @@
-(* The census of time positions (proposal
-   docs/dev/proposals/2026-11-16-calendar-durations-by-position.md §3.2-3.3).
+(* The census of time positions.
 
    [census decls] lists every time position in a model: every declaration field
    typed ['k Ast.Time_pos.t], every forcing keyword whose role is a time, the
@@ -8,7 +7,7 @@
    expressions (the operand compared with model time `t`, and an offset added
    to or subtracted from `t`).
 
-   Why it cannot miss a declaration. The census destructures every
+   How the census stays complete. The census destructures every
    [Ast.declaration] constructor and every record it reads with no wildcard and
    no `; _` in a record pattern, and the census section of this file turns
    warnings 4 (fragile match) and 9 (missing record fields) into errors, beside
@@ -22,16 +21,15 @@
    in `ocaml/`; the build must fail with warning 8, as an error, in
    `decl_found` here. Add a scratch field to [Ast.simulate_decl] instead and it
    must fail with warning 9, as an error, in `simulate_found` (and in the
-   parser, which constructs the record). Both were checked when the census was
-   written.
+   parser, which constructs the record).
 
-   Test 1.1 (`test_time_census_coverage_*` in ocaml/test/test_compiler.ml)
-   compiles models and checks that every position listed here was lowered by
+   The tests `test_time_census_coverage_*` in ocaml/test/test_compiler.ml
+   compile models and check that every position listed here was lowered by
    the expander's [Lower] function for its kind. *)
 
 open Ast
 
-(* ── Temporal reductions (§3.2) ────────────────────────────────────────────── *)
+(* ── Temporal reductions ───────────────────────────────────────────────────── *)
 
 type reduction =
   | Final | Mean | Integral
@@ -91,7 +89,7 @@ let reduction_time_args ~loc (fn : string) (args : (string * expr) list)
     in
     zip (reduction_args r) positional
 
-(* ── Forcing keyword roles (§3.2) ──────────────────────────────────────────── *)
+(* ── Forcing keyword roles ─────────────────────────────────────────────────── *)
 
 module Forcing_schema = struct
   type kwarg_role =
@@ -188,7 +186,7 @@ module Forcing_schema = struct
          | Some _ | None -> Some e)) fd.fargs
 end
 
-(* ── Positions inside ordinary expressions (§3.2) ──────────────────────────── *)
+(* ── Positions inside ordinary expressions ─────────────────────────────────── *)
 
 let is_comparison = function
   | Lt | Le | Gt | Ge | Eq | Neq -> true
@@ -299,8 +297,8 @@ let node_positions env (e : expr) : Time_pos.any list =
      | EConst _ | EUnit _ | EIdent _ | EIndex _ | EBinOp _ | EUnOp _ | ESum _ | ESumStages _
      | ECond _ | EFuncCall _ | EList _ | ERange _ | EObsAccess _ | ERunMember _ -> [])
 
-(* The direct sub-expressions of a node that are NOT time positions: the
-   children the walks over ordinary expressions (E321 Rule 1, E360) descend
+(* The direct sub-expressions of a node that are not time positions: the
+   children the walks over ordinary expressions (E321, E360) descend
    into. A position's own expression is judged by its [Lower] function, so the
    walk must not judge it a second time. *)
 let ordinary_children env (e : expr) : expr list =
@@ -381,7 +379,7 @@ let instant_env_of (decls : declaration list) : instant_env =
   { instant_name = (fun n -> List.mem n instant_params);
     let_body = (fun n -> List.assoc_opt n lets) }
 
-(* ── The census (§3.3) ─────────────────────────────────────────────────────── *)
+(* ── The census ────────────────────────────────────────────────────────────── *)
 
 (* From here on, a fragile match (4) or a record pattern that omits a field (9)
    is an error: this is what makes a new declaration, or a new field, fail the

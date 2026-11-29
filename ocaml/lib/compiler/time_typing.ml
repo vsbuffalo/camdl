@@ -37,8 +37,8 @@
     resolved, skipping the time positions inside them through the walks'
     [children] argument. The lowering function of each time position in
     [Expander.Lower] calls the classifier and the walks on its own position
-    when it judges it. This module emits nothing: it supplies {!classify}, which assigns
-    an expression a {!tclass}; {!walk_rule1}, which finds an instant moved by
+    when it judges it. This module emits nothing: it supplies {!classify},
+    which assigns an expression a {!tclass}; {!walk_rule1}, which finds an instant moved by
     a calendar duration (E321); {!walk_instant_misuse}, which finds the
     arithmetic an instant does not have (E360, an {!instant_misuse}); and the
     text of the hints the expander attaches.
@@ -76,15 +76,18 @@ type tclass =
       (** Anything else: a rate, a count, a number, model time [t]. No rule
           applies to it. *)
 
-(* Least upper bound on the Exact <: Calendar lattice, used at
-   arithmetic nodes (Add, Sub, Min, Max). *)
+(* Least upper bound on the Exact <: Calendar lattice, used at [Add], [Sub]
+   and conditional nodes. An instant operand reaches it only
+   through a conditional (an [Add] or [Sub] with an instant is classified
+   before it is called), and gives [TInstant]; [instant_misuse_at] refuses a
+   conditional that mixes an instant and a duration. *)
 let lub_dur a b =
   match a, b with
   | TCalendar, _ | _, TCalendar -> TCalendar
   | TExact, TExact              -> TExact
   | TExact, TOther | TOther, TExact -> TExact
   | TOther, TOther              -> TOther
-  | TInstant, _ | _, TInstant   -> TInstant  (* shouldn't normally reach here *)
+  | TInstant, _ | _, TInstant   -> TInstant
 
 (* ── Bound let bindings: an env for recursive classification ─────────── *)
 
@@ -97,7 +100,7 @@ let lub_dur a b =
     stop at a [let] already being followed, which then has the class of an
     expression with no time meaning ([TOther], not definite): a [let]
     defined in terms of itself is left in [let_tbl], and the expander
-    reports it (E201) whichever check reaches it first (gh#1211). *)
+    reports it (E201) whichever check reaches it first. *)
 type env = {
   let_tbl : (string, let_binding) Hashtbl.t;
       (** The model's [let]s by name. *)
@@ -186,14 +189,12 @@ let rec classify_in env (seen : string list) (e : expr) : tclass =
     (match cl, cr with
      | TInstant, _ | _, TInstant -> TInstant
      | _, _ -> lub_dur cl cr)
-  (* Note: Ast.bin_op has no Min/Max — those exist in the IR but
-     not in the surface AST. Cmp ops (Eq, Lt, …) return bool, never
-     reach this code as durations. *)
+  (* A comparison ([Eq], [Lt], …) is a boolean and falls to [EBinOp _]
+     below as [TOther]. *)
   | EBinOp (Mul, l, r) | EBinOp (Div, l, r) ->
-    (* scalar × duration (or vice versa) preserves the duration's
-       class; duration / duration is dimensionless (TOther) but
-       Rule 1 only cares about Add/Sub so we don't need to be
-       precise. *)
+    (* A scalar times or over a duration keeps the duration's class. A
+       duration over a duration is dimensionless, but the match below gives
+       it a duration class all the same. *)
     let cl = classify env l and cr = classify env r in
     (match cl, cr with
      | TCalendar, _ | _, TCalendar -> TCalendar
@@ -210,7 +211,7 @@ let rec classify_in env (seen : string list) (e : expr) : tclass =
 
 let classify env (e : expr) : tclass = classify_in env [] e
 
-(* ── Sink walk: Rule 1 at Instant ± Duration nodes ──────────────────── *)
+(* ── Walk: an instant moved by a calendar duration (E321) ──────────── *)
 
 (* The direct sub-expressions of a node, for the walks below that judge
    each node on its own and then descend. Observation accesses and
@@ -227,15 +228,12 @@ let subexprs (e : expr) : expr list =
   | EFuncCall (_, args) -> List.map snd args
   | EList items -> items
 
-(* Walk an expression and call [on_hit] at every Add/Sub node whose
-   operands trigger the rule: Instant ± Calendar-duration in
-   anchored mode.
-
-   The walk descends through Cond branches, ESum bodies, BinOp
-   sub-arms, etc. — anywhere a sub-expression may itself be an
-   Instant±Duration expression. [children] chooses the sub-expressions it
-   descends into, all of them by default; the expander passes one that
-   skips the time positions inside an ordinary expression. *)
+(* Calls [on_hit] at every [Add] or [Sub] node of an expression whose
+   operands are an instant and a calendar duration, in either order. The
+   walk visits every node; [children] chooses the sub-expressions it
+   descends into, all of them ({!subexprs}) by default; the expander passes
+   one that skips the time positions inside an ordinary expression. Whether
+   the model is anchored is the caller's test. *)
 let rec walk_rule1 ?(children = subexprs) env ~on_hit (e : expr) : unit =
   (match e with
    | EBinOp ((Add | Sub) as _op, l, r) ->
@@ -385,26 +383,8 @@ let hint_instant_misuse = function
 
 (* ── Public diagnostic hints ────────────────────────────────────────── *)
 
-(* [span] is the affine day-equivalent of the offending calendar
-   duration paired with a rendering of the duration itself — e.g.
-   [(1826, "5 'years")]. The caller folds it, because the days-per-unit
-   constants live with the expander's unit conversion and must not be
-   restated here.
-
-   [exact_fn] is the calendar-exact primitive matching the offending
-   literal's unit — [add_calendar_years] for a `'years`-flavoured
-   duration, [add_calendar_months] otherwise. Naming the wrong one
-   reproduces the very failure this hint exists to prevent: a modeller
-   who pastes [add_calendar_months(d, 5)] for `5 'years` gets a horizon
-   twelve times short, in a model that compiles and runs.
-
-   [None] when the duration is not a compile-time constant. The hint
-   then states the rule without a span: a suggestion the modeller can
-   paste has to be *this* model's span, and a guessed one is worse than
-   none — pasting a wrong span yields a model that compiles and runs
-   over the wrong horizon. *)
 (* Which calendar-exact primitive matches this duration's unit.
-   `Calendar` arises only from `'months`/`'years` literals, so a
+   [TCalendar] arises only from `'months`/`'years` literals, so a
    duration is years-flavoured iff it mentions `'years` and no
    `'months`; a mixed expression has no single right answer and keeps
    the months default. *)
@@ -421,6 +401,23 @@ let calendar_exact_fn (e : expr) : string =
   go e;
   if !saw_years && not !saw_months then "add_calendar_years" else "add_calendar_months"
 
+(* The hint of E321, an instant moved by a calendar duration.
+
+   [span] is the affine day-equivalent of the offending calendar duration
+   paired with a rendering of the duration itself, such as
+   [(1826, "5 'years")]. The caller folds it, because the days-per-unit
+   constants live with the expander's unit conversion and must not be
+   restated here. It is [None] when the duration is not a compile-time
+   constant, and the hint then states the rule without a span: a
+   suggestion the modeller can paste has to be this model's span, and
+   pasting a guessed one yields a model that compiles and runs over the
+   wrong horizon.
+
+   [exact_fn] is the calendar-exact primitive matching the offending
+   literal's unit ({!calendar_exact_fn}). Naming the wrong one reproduces
+   the failure this hint exists to prevent: a modeller who pastes
+   [add_calendar_months(d, 5)] for `5 'years` gets a horizon twelve times
+   short, in a model that compiles and runs. *)
 let hint_calendar_plus_instant ?(exact_fn = "add_calendar_months") (span : (int * string) option) =
   let rule =
     Printf.sprintf

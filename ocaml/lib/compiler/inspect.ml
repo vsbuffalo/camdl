@@ -32,7 +32,9 @@ open Ast
 
 (* ── Helpers ─────────────────────────────────────────────────────────────── *)
 
-(** Build a Pp_expr split_fn from the expander context. *)
+(** The {!Pp_expr.split_fn} that prints an expanded compartment name such
+    as [S_child] as [S[child]], built from the model's stratify
+    declarations and dimension levels. *)
 let make_split ctx =
   let base_dims = List.map (fun cd ->
     let dims = List.filter_map (fun sd ->
@@ -44,11 +46,11 @@ let make_split ctx =
     ) ctx.Expander.stratifies in
     (cd.cname, dims)
   ) ctx.Expander.comp_decls in
-  (* `inspect` renders a model that already compiled, so an undeclared
-     stratify dimension cannot reach here — E214 would have blocked it. These
-     five sites therefore render nothing for `None` rather than diagnose; the
-     lookups route through [Expander.dim_values], the one accessor of a
-     dimension's levels. *)
+  (* A report runs only after expansion emitted no error, so an undeclared
+     stratify dimension (E214, from the expander) cannot reach here. The
+     lookups of a dimension's levels in this file therefore render nothing
+     for [None] rather than diagnose; they go through [Expander.dim_values],
+     the accessor of a dimension's levels. *)
   let dim_vals = List.filter_map (fun sd ->
     Option.map (fun vs -> (sd.sdim, vs)) (Expander.dim_values ctx sd.sdim)
   ) ctx.Expander.stratifies in
@@ -115,7 +117,6 @@ let transitions_for_base (trs : Ir.transition list) base_name =
 let glob_match pattern s =
   if not (String.contains pattern '*') then pattern = s
   else begin
-    (* Simple prefix/suffix glob *)
     let parts = String.split_on_char '*' pattern in
     let rec check s = function
       | [] -> s = ""
@@ -166,20 +167,22 @@ let render_doc ppf (d : Ast.doc) =
    | Some r -> Term_style.dim_style Fmt.string ppf (Printf.sprintf "  [%s]" r)
    | None -> ())
 
-(* Human-readable name for a parameter kind. The default summary,
-   --parameters, and --dims all group parameters by these labels. *)
+(* Human-readable name for a parameter kind. The default summary and
+   --parameters group parameters by these labels; --dims prints each
+   parameter's label. *)
 let pkind_str (k : Ast.param_type) : string = match k with
   | Ast.PRate -> "rate" | Ast.PProbability -> "probability"
   | Ast.PPositive -> "positive" | Ast.PCount -> "count" | Ast.PReal -> "real"
   | Ast.PInstant -> "instant" | Ast.PDuration -> "duration"
 
-(* Presentation order for the parameter-kind groupings. *)
+(* Presentation order for the parameter-kind groupings. [instant] and
+   [duration] are not in it: the summary's per-kind counts leave them out,
+   and --parameters lists them under "other". *)
 let kind_order = ["rate"; "probability"; "positive"; "count"; "real"]
 
 (* Find the source AST declaration for an IR parameter: a scalar matches by
    name; an indexed declaration matches its expanded leaves by the `<base>_`
-   prefix (and, latently, the bare base name — dead for expanded leaves, kept
-   so every caller shares one lookup). *)
+   prefix, and also the bare base name, which no expanded leaf has. *)
 let decl_of_param (ctx : Expander.context) (p : Ir.parameter) : Ast.param_decl option =
   List.find_opt (fun pd ->
     match pd with
@@ -191,7 +194,6 @@ let decl_of_param (ctx : Expander.context) (p : Ir.parameter) : Ast.param_decl o
 (* ── --summary ───────────────────────────────────────────────────────────── *)
 
 let run_summary ppf (model : Ir.model) ctx (sum : Expander.model_summary) =
-  (* Model name in bold blue *)
   Term_style.bold (Term_style.transition Fmt.string) ppf model.name;
   Fmt.pf ppf "@\n";
   (* The model's own `#'` block — the answer to "what is this model?"
@@ -223,7 +225,6 @@ let run_summary ppf (model : Ir.model) ctx (sum : Expander.model_summary) =
      num sum.expanded_compartment_count
    else begin
      num sum.base_compartment_count;
-     (* Show dimension breakdown *)
      let dims = List.filter_map (fun sd ->
        Option.map (fun vs -> Printf.sprintf "%d %s" (List.length vs) sd.sdim)
          (Expander.dim_values ctx sd.sdim)
@@ -282,8 +283,7 @@ let run_summary ppf (model : Ir.model) ctx (sum : Expander.model_summary) =
       | Some (Ast.PIndexed pd) -> pkind_str pd.pkind
       | None -> "?"
     in
-    (* Count by kind, preserving a stable declaration-order-like
-       presentation: rate, probability, positive, count, real. *)
+    (* Count by kind, in [kind_order]. *)
     let counts_by_kind = List.map (fun k ->
       (k, List.length (List.filter (fun p -> kind_of p = k) model.parameters))
     ) kind_order in
@@ -367,10 +367,10 @@ let run_summary ppf (model : Ir.model) ctx (sum : Expander.model_summary) =
    A read-only cost analysis of the compiled IR: where the per-step
    evaluation work concentrates, what the sparse-coupling fold collapses, how
    much shared bindings are reused, and which rewrite-eligible idioms appear.
-   It is the analogue of the runtime `eval_stats` (numerical pathologies) for
-   *cost*. Nothing here mutates the model — the constant-fold comparison runs
-   on a local copy. Gradient-node costs are NOT reported: inspect compiles the
-   front-end only (no autodiff), so `rate_grad` is empty here. *)
+   Nothing here mutates the model: the constant-fold comparison runs on the
+   copy [Constant_fold.fold_model] returns. Gradient-node costs are not
+   reported: inspect compiles the front end only (no autodiff), so
+   `rate_grad` is empty here. *)
 
 (* Total node count of an expression tree (every constructor counts as 1). *)
 let rec expr_node_count (e : Ir.expr) : int =
@@ -416,16 +416,17 @@ let rec count_bindingref name (e : Ir.expr) : int =
   | Const _ | UnitLiteral _ | Param _ | ConstRef _ | Pop _ | PopSum _ | Time | Dt | TimeFunc _ | ForcingBasis _ | Projected
   | ObsColumnRef _ | ObsAnchor _ -> 0
 
-(* All rate exprs of a model (the cost surface inspect can see — gradients are
-   absent in front-end-only compilation, and bindings are counted separately
-   so their bodies are NOT included here). *)
+(* All rate exprs of a model. Gradients are absent in front-end-only
+   compilation, and bindings are counted separately, so their bodies are not
+   included here. *)
 let rate_exprs (m : Ir.model) : Ir.expr list =
   List.map (fun (t : Ir.transition) -> t.rate) m.transitions
 
 (* `1 - exp(x)` shaped subexprs: the numerically-unstable hazard-probability
    form. As x → 0, exp(x) → 1 and the subtraction loses precision to
-   catastrophic cancellation — the form `expm1` / `prob_q_from_rate_dt` exists
-   to avoid (inference/numerics.rs). Matches BinOp(Sub, Const 1.0, UnOp(Exp, _))
+   catastrophic cancellation, which `expm1` and `prob_q_from_rate_dt`
+   (rust/crates/sim/src/inference/numerics.rs) avoid. Matches
+   BinOp(Sub, Const 1.0, UnOp(Exp, _))
    for any exponent (the cancellation is in the `1 - ·`, independent of the
    argument's shape). Counts every occurrence anywhere in the tree. *)
 let rec count_hazard_idioms (e : Ir.expr) : int =
@@ -445,9 +446,10 @@ let rec count_hazard_idioms (e : Ir.expr) : int =
     | Const _ | UnitLiteral _ | Param _ | ConstRef _ | Pop _ | PopSum _ | Time | Dt | TimeFunc _ | ForcingBasis _
     | BindingRef _ | PerEvalRef _ | Projected | ObsColumnRef _ | ObsAnchor _ -> 0)
 
-(* Structural hash of an expr, for detecting duplicated subexpressions. A
-   simple recursive polynomial hash over the constructor shape + leaf payloads.
-   Collisions are possible but harmless: this drives an advisory count only. *)
+(* Structural hash of an expr, for detecting duplicated subexpressions: a
+   recursive polynomial hash over the constructor shape and leaf payloads. A
+   collision merges the counts of two different subexpressions; the hash
+   drives only the advisory duplicate count. *)
 let rec expr_hash (e : Ir.expr) : int =
   let open Ir in
   let mix tag parts = List.fold_left (fun h p -> (h * 31 + p) land max_int) (tag * 2654435761 land max_int) parts in
@@ -501,7 +503,6 @@ let count_duplicated_subexprs ?(threshold = 3) (roots : Ir.expr list) : int =
 let run_cost_report ppf (model : Ir.model) _ctx =
   let lbl s = Term_style.dim_style Fmt.string ppf s in
   let num n = Term_style.bold Fmt.string ppf (fmt_number n) in
-  (* Header: model name in bold blue (matches run_summary). *)
   Term_style.bold (Term_style.transition Fmt.string) ppf model.name;
   Fmt.pf ppf " cost report@\n@\n";
 
@@ -604,7 +605,6 @@ let run_compartments ppf (model : Ir.model) ctx =
       | Some (b, _) -> b = base
       | None -> c.name = base
     ) model.compartments in
-    (* Name in bold magenta *)
     Term_style.compartment (Term_style.bold Fmt.string) ppf base;
     Fmt.pf ppf "   ";
     Term_style.dim_style Fmt.string ppf kind_str;
@@ -626,7 +626,6 @@ let run_compartments ppf (model : Ir.model) ctx =
     Term_style.dim_style (fun ppf () ->
       List.iteri (fun i (c : Ir.compartment) ->
         if i > 0 then Fmt.pf ppf ", ";
-        (* Show in DSL mode *)
         Pp_expr.pp_pop ~mode:Pp_expr.Dsl ~split ppf c.name
       ) expanded
     ) ppf ();
@@ -657,9 +656,8 @@ let run_parameters ppf (model : Ir.model) (ctx : Expander.context) =
     | Some (Ast.PIndexed pd) -> pkind_str pd.pkind
     | None -> "?"
   in
-  (* Doc comment for a parameter, looked up from its source declaration
-     (scalar by name, indexed by `name_`-prefix). An indexed param's leaves
-     all share the one declaration's doc, mirroring shared bounds. *)
+  (* A parameter's `#'` doc, from its source declaration ([decl_of_param]).
+     An indexed parameter's leaves all share the one declaration's doc. *)
   let doc_of (p : Ir.parameter) =
     match decl_of_param ctx p with
     | Some (Ast.PScalar pd)  -> pd.pdoc
@@ -689,7 +687,8 @@ let run_parameters ppf (model : Ir.model) (ctx : Expander.context) =
         (match Ir.param_hierarchical p with
          | Some h ->
            Term_style.dim_style Fmt.string ppf (Printf.sprintf "  ~ %s | " (Ir.hierarchical_kind_name h.hkind));
-           (* Show referenced hyperparameter names *)
+           (* The arguments that are parameters; other argument
+              expressions are not shown. *)
            let parents = List.filter_map (fun (_, e) ->
              match e with Ir.Param n -> Some n | _ -> None) h.hargs in
            Fmt.pf ppf "%s" (String.concat ", " parents);
@@ -702,7 +701,8 @@ let run_parameters ppf (model : Ir.model) (ctx : Expander.context) =
       Fmt.pf ppf "@\n"
     end
   ) kind_order;
-  (* Catch-all for unknown-kind params (defensive) *)
+  (* Parameters whose kind is not in [kind_order] ([instant], [duration])
+     or that have no source declaration. *)
   let leftover = List.filter (fun p ->
     not (List.mem (kind_of p) kind_order)
   ) model.parameters in
@@ -759,7 +759,8 @@ let run_transitions ppf (model : Ir.model) ctx (pattern : string option) ~ascii 
       Fmt.pf ppf "@\n";
       (* Render with truncation *)
       let render_tr (t : Ir.transition) =
-        (* Find corresponding let bindings referenced in rate *)
+        (* The first source (-1) and first destination (+1) compartment in
+           the stoichiometry; any further destinations are not shown. *)
         let src_name = Option.map fst
           (List.find_opt (fun (_, d) -> d = -1) t.stoichiometry) in
         let dst_name = Option.map fst
@@ -780,7 +781,8 @@ let run_transitions ppf (model : Ir.model) ctx (pattern : string option) ~ascii 
          | None -> ()
          | Some d ->
            Pp_expr.pp_pop ~mode:Pp_expr.Dsl ~split ppf d);
-        (* Rate: inline if simple, on next line if complex *)
+        (* Rate: on the same line when it prints in at most 50 characters,
+           otherwise on the next line. *)
         let rate_str = Format.asprintf "%a" (pp_rate ~ascii ~split) t.rate in
         if String.length rate_str <= 50 then (
           Fmt.pf ppf "   @@ %a@\n" (pp_rate ~ascii ~split) t.rate
@@ -1113,8 +1115,9 @@ let run_dims ppf (model : Ir.model) ctx =
       | None -> "?"
     in
     (* A dimension is "declared" if the param_kind gives it a known dimension
-       (rate, probability, count) or there's an explicit [dim] annotation.
-       "positive" and "real" don't declare a dimension — they are inferred. *)
+       (rate, probability, count, instant, duration) or there's an explicit
+       [dim] annotation. "positive" and "real" don't declare a dimension; it
+       is inferred. *)
     let declared = match ast_decl with
       | Some (Ast.PScalar pd) ->
         pd.pdim <> None || Ast.(match pd.pkind with
@@ -1190,7 +1193,8 @@ let pp_val ppf = function
   | other ->
     Pp_expr.pp ~mode:Pp_expr.Dsl ~split:Pp_expr.no_split ~ascii:true ppf other
 
-(** Build multi-index label for n-dimensional flat position. *)
+(** The comma-separated level names of the cell at position [flat_i] of a
+    table flattened in row-major order (last dimension fastest). *)
 let multi_index_label level_lists flat_i =
   let n = List.length level_lists in
   let sizes = List.map List.length level_lists in
@@ -1318,11 +1322,10 @@ let run_tables ppf (model : Ir.model) ctx (pattern : string option) =
    it compiled against or what was in it.
 
    The 8-digit prefix is enough to spot "this is not the file I thought";
-   the IR carries the full 64, and `shasum -a 256 <path>` reproduces it. For
-   the machine-readable dependency set across ALL compile-time reads (forcing
-   `data =`, `read()` tables, `read()` dimensions), use
-   `camdlc --emit-deps FILE.json` — that is the depfile, this is the human
-   view. *)
+   the IR carries the full 64, and `shasum -a 256 <path>` reproduces it. The
+   machine-readable dependency set across all compile-time reads (forcing
+   `data =`, `read()` tables, `read()` dimensions) is the depfile
+   `camdlc --emit-deps FILE.json` writes. *)
 let link_note = function Ir.Link_identity -> "" | Ir.Link_log -> ", log link"
 
 let run_forcings ppf (model : Ir.model) (pattern : string option) =
@@ -1384,7 +1387,7 @@ let run_forcings ppf (model : Ir.model) (pattern : string option) =
 (** The report [camdlc inspect] prints, one per run. A pattern is a name,
     or a glob in which [*] matches any text; [None] means every entry. *)
 type inspect_cmd =
-  | Summary                             (** No flag: counts of compartments, transitions, parameters, tables, bindings, observation streams and interventions, and the dimensions, after the model's [#'] block. *)
+  | Summary                             (** No report flag, or [--summary]: counts of compartments, transitions, parameters, tables, bindings, observation streams and interventions, and the dimensions, after the model's [#'] block. *)
   | Compartments                        (** [--compartments]: each compartment with its kind, its dimensions and its expanded names. *)
   | Parameters                          (** [--parameters]: the parameters grouped by kind, with bounds and priors where declared. *)
   | Transitions of string option        (** [--transitions [PATTERN]]: each transition as written, with the expanded transitions and their rates. *)
@@ -1448,11 +1451,12 @@ let run_inspect path opts =
     which it exits 1, warnings and lints — and a verdict. It prints no
     structure; that is [camdlc inspect].
 
-    It goes through [Compiler.collect_detail], the non-aborting core that
-    [Compiler.compile] and [Compiler.collect_diagnostics] also use, so it
-    runs the stages a compile runs (parsing, expansion, validation,
-    dimension checking, lints, differentiation) and cannot disagree with a
-    compile about a model's validity. *)
+    It goes through [Compiler.collect_detail], which collects every
+    diagnostic without stopping at the first error and is also the core of
+    [Compiler.collect_diagnostics]. After expansion it runs
+    [Compiler.run_analysis], the stage sequence [Compiler.compile] runs
+    (validation, dimension checking, lints, differentiation), so it cannot
+    disagree with a compile about a model's validity. *)
 let run_check path =
   let name = Filename.basename path |> Filename.remove_extension in
   let src  = Compiler.read_file path in
@@ -1463,8 +1467,7 @@ let run_check path =
   | None ->
     (* lex/parse/expand structurally failed; [diags] holds the E001.
        Route through [Diagnostics.render] so `check --json-errors` emits
-       the JSON array (matching the old front-end-failure path, which
-       reached this rendering via [compile_detail_result]). *)
+       the JSON array. *)
     ignore (Diagnostics.render diags source);
     exit 1
   | Some d ->

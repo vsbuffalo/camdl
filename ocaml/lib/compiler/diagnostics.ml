@@ -143,11 +143,12 @@ let pp_sev_code ppf (sev, code) =
     Term_style.warning_style
       (Term_style.bold (fun ppf () -> Fmt.pf ppf "warning[%s]" code)) ppf ()
   | Info ->
-    (* Info uses dimmed style — non-blocking, informational. *)
     Term_style.dim_style
       (Term_style.bold (fun ppf () -> Fmt.pf ppf "info[%s]" code)) ppf ()
 
-(** Render one ┌─ source block at the given location. *)
+(** Renders the source excerpt at [l]: a [┌─] header, the source line, and an
+    underline of the span, followed by [label] when given. Renders nothing for
+    a location with line 0 ({!no_loc}). *)
 let pp_block ppf (cache : Source_cache.t) sev (l : loc) (label : string option) =
   if l.line = 0 then ()
   else begin
@@ -306,14 +307,12 @@ let to_json_string (t : t) : string =
 let render_all t cache ppf =
   List.iter (render_one ppf cache) (in_render_order t)
 
-(** Render every diagnostic in [t] to stderr, honouring [json_errors_mode]:
-    a single JSON array under [--json-errors], otherwise the ANSI
-    source-block boxes. Returns the payload string — the JSON array under
-    [--json-errors], else ["compilation failed"] — which [Compiler.compile]
-    hands back as its [Error] value. The single rendering surface for both
-    the error path and the non-blocking warning/lint path, so JSON and ANSI
-    stay identical and there is one emission shape per call. It never raises
-    or exits: what happens next is the caller's decision. *)
+(** Writes every diagnostic in [t] to standard error: one JSON array when
+    {!json_errors_mode} is set, otherwise the text rendering with source
+    excerpts. Returns the JSON array in the first case and
+    ["compilation failed"] in the second, which [Compiler.compile] hands back
+    as its [Error] value. It is called for errors and for warnings and lints
+    alike, so both modes show the same diagnostics. *)
 let render t cache : string =
   if !json_errors_mode then (
     let msg = to_json_string t in
@@ -346,7 +345,6 @@ let error t ~code ~loc ~message ?detail ?hint ?(related=[]) ?(fixes=[]) () =
 let warning t ~code ~loc ~message ?detail ?hint ?(related=[]) () =
   emit t (mk_warning ~code ~loc ~message ?detail ?hint ~related ())
 
-(** Emit an [Info] diagnostic: never blocking, rendered dimmed, and
-    [info] in JSON. *)
+(** Adds an [Info] diagnostic to [t]. *)
 let info t ~code ~loc ~message ?detail ?hint ?(related=[]) () =
   emit t (mk_info ~code ~loc ~message ?detail ?hint ~related ())

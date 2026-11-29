@@ -68,7 +68,8 @@ let () =
   | "doctest" :: rest ->
     Doctest.main rest
 
-  (* ── camdlc render FILE.camdl  (LaTeX of the indexed, pre-expansion model) ── *)
+  (* ── camdlc render FILE.camdl  (the pre-expansion model as LaTeX, KaTeX
+     JSON or a flow graph) ── *)
   | "render" :: rest ->
     Latex.run rest
 
@@ -79,9 +80,9 @@ let () =
 
   (* ── camdlc check FILE ────────────────────────────────────────────── *)
   | "check" :: rest ->
-    (* The flag a compile takes that changes what is checked,
-       `--no-dim-check`, so a model checked clean compiles clean with the
-       same flag. *)
+    (* `check` accepts the compile flag that changes what is checked,
+       `--no-dim-check`, so a model that checks clean with a set of flags
+       compiles clean with the same flags. *)
     let usage = "usage: camdlc check FILE.camdl [--no-dim-check]" in
     let path = ref None in
     let rec parse = function
@@ -154,10 +155,9 @@ let () =
       | s :: tl when not (String.length s > 0 && s.[0] = '-') ->
         files := s :: !files; parse tl
       | s :: _ ->
-        (* Per CLAUDE.md "no loose semantics" — unknown flags are
-           typos (e.g. --sumary for --summary) and silently continuing
-           produces default output that masks the user's intent.
-           Hard exit with the flag named. *)
+        (* An unknown flag is usually a typo (--sumary for --summary).
+           Continuing would print the default report as if the flag had been
+           honoured, so the run stops and names the flag. *)
         Printf.eprintf "error: unknown flag '%s'\n" s;
         Printf.eprintf "  run `camdlc inspect --help` for supported flags\n";
         exit 1
@@ -252,11 +252,10 @@ let () =
        match Compiler.compile_with_declared ~name ~filename:path src with
        | Error e when e = "compilation failed"
                    || (String.length e > 0 && e.[0] = '[') ->
-         (* Diagnostics already rendered to stderr (text or JSON) by
-            [Compiler.compile] — the sniff matches its rendered payload
-            ("compilation failed", or a "["-prefixed JSON array under
-            --json-errors). Exit 1 without re-printing on a fresh line
-            (m5 in the 2026-04-19 compiler review). *)
+         (* The diagnostics are already on stderr, written by
+            [Diagnostics.render], whose return value is the [Error] string:
+            "compilation failed" for text, or the JSON array (starting "[")
+            under --json-errors. Printing it again would duplicate them. *)
          exit 1
        | Error e -> Printf.eprintf "Error: %s\n" e; exit 1
        | Ok (m, reads, declared) ->
@@ -293,10 +292,10 @@ let () =
                ) m.Ir.parameters
            }
          in
-         (* Stream the IR JSON straight to the destination channel rather than
-            materializing the whole (multi-GB at scale) string first — see
-            Serde.model_to_channel. Default is the canonical compact form;
-            --pretty selects the indented view. *)
+         (* [Serde.model_to_channel] writes the IR JSON to the channel as it
+            goes, so the whole document, large for a heavily stratified
+            model, is never held as one string. The default is the
+            canonical compact form; --pretty selects the indented view. *)
          let pretty = !pretty_output in
          (* The declared-model section, completed with what only this command
             line knows: the `--set` overrides just applied. *)
@@ -304,19 +303,18 @@ let () =
            Declared.to_json
              (Declared_emit.with_compile_inputs ~set_values:overrides declared) in
          (if !output_path = "" then begin
-           (* Default: write to stdout, preserving trailing newline. *)
            Passtime.time "serialize" (fun () -> Serde.model_to_channel ~pretty ~declared stdout m);
            print_newline ()
          end else begin
-           (* -o / --output FILE: write IR JSON to FILE. Includes the
-              trailing newline so file output matches `camdl compile … > FILE`. *)
+           (* The trailing newline makes the file identical to what stdout
+              receives without -o. *)
            let oc = open_out !output_path in
            Passtime.time "serialize" (fun () -> Serde.model_to_channel ~pretty ~declared oc m);
            output_char oc '\n';
            close_out oc
          end);
-         (* Env-gated per-pass timing breakdown to stderr (no-op unless
-            CAMDL_TIME_PASSES is set); never touches the IR on stdout/-o. *)
+         (* Per-pass timings, written to stderr only when CAMDL_TIME_PASSES
+            is set. *)
          Passtime.dump ())
   with Sys_error msg ->
     (* A bad input/output path (e.g. a misspelled .camdl) raises Sys_error from

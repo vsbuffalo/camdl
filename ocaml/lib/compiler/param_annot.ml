@@ -21,8 +21,8 @@
     declaration, with the parsed annotations and their source positions. It
     returns [Some (p, t)], the exponents of [P] and [T], for a [positive] or
     [real] parameter with a well-formed [dim] clause, and [None] otherwise.
-    Everything it refuses goes to {!Parser_errors} with a position, so the
-    parse continues and every problem in the file is reported:
+    Everything it refuses is recorded in {!Parser_errors} with a position,
+    and the parse continues:
 
     - a unit literal on a parameter ([positive 'per_day]), E117: a parameter's
       value is always in the model's time unit, so the scale the literal
@@ -35,10 +35,12 @@
     - a [dim] clause on a kind that fixes its dimension, E281, whether it
       agrees with the kind or contradicts it.
 
-    The unit literal and the dimension bracket each get a machine-applicable
-    fix that rewrites them as a [dim] clause, or removes them on a kind that
-    needs none. At most one fix is attached per declaration, covering every
-    refused annotation on it, so two fixes never overlap.
+    A refused unit literal or dimension bracket gets a machine-applicable fix
+    that rewrites it as a [dim] clause, or removes it on a kind that needs
+    none; so do a one-cell size bracket ([real[1]], rewritten as [dim 1]) and
+    a [dim] clause that repeats its kind's dimension (removed). At most one
+    fix is attached per declaration, covering every refused annotation on it,
+    so two fixes never overlap.
 
     {!kind_dim} is the dimension each kind fixes, and must agree with
     [Dimcheck.kind_dim], which states the same table over the IR's kinds. *)
@@ -51,7 +53,7 @@ type factor =
   | FInt  of int
       (** An integer literal. Only [1], the dimensionless unit, is valid; a
           bracket holding only integers is a size. *)
-  | FBase of int * int          (* (P exponent, T exponent) *)
+  | FBase of int * int
       (** A power of [P] or [T], as its exponents of [P] and [T]: [T^-1] is
           [FBase (0, -1)]. *)
   | FBad  of string
@@ -68,7 +70,7 @@ let base_factor name exp =
   | "T" -> FBase (0, exp)
   | other -> FBad other
 
-(* Canonical source spelling of a dimension, used in fix-its. *)
+(* The source spelling of a dimension used in fix-its and messages. *)
 let render ((p, t) : int * int) : string =
   match p, t with
   | 0, 0 -> "1"
@@ -97,8 +99,9 @@ let eval (e : dim_expr) : (int * int, string) result =
     | Ok _, FBad name -> Error (Printf.sprintf "`%s` is not a base dimension (use P or T)" name))
     (Ok (0, 0)) e
 
-(* The dimension a kind keyword fixes; [None] for the two kinds whose
-   dimension is inferred (or given by `dim`). Mirrors [Dimcheck.kind_dim]. *)
+(* The dimension a kind keyword fixes; [None] for [positive] and [real],
+   whose dimension is given by [dim] or inferred. Must agree with
+   [Dimcheck.kind_dim]. *)
 let kind_dim : param_type -> (int * int) option = function
   | PRate -> Some (0, -1)
   | PProbability -> Some (0, 0)
@@ -131,27 +134,28 @@ type pos = Lexing.position
 let size_of_item (e : dim_expr) : int option =
   match e with [ (1, FInt n) ] -> Some n | _ -> None
 
-(* Resolve the annotations after a kind to the parameter's explicit dimension,
-   pushing a refusal for every old form. [kind_end] is the end of the kind
-   keyword: each fix-it replaces the text from there to the end of the old
-   annotations, so applying one leaves exactly one space before `dim`.
-
-   At most one fix-it is attached per declaration — the one that rewrites
-   every old annotation on it at once — so fix-its never overlap. *)
+(* Resolves the annotations after a kind to the parameter's explicit
+   dimension, recording a refusal for each unit literal, dimension bracket,
+   size bracket, and malformed or disallowed [dim] clause. [kind_end] is the
+   end of the kind keyword: a fix-it for a unit literal or bracket replaces
+   the text from there to the end of those annotations, so applying it leaves
+   exactly one space before [dim]. [fix_used] keeps that to one fix-it per
+   declaration. *)
 let resolve ~(kind : param_type) ~(kind_end : pos)
     ~(unit_ : (unit_lit * pos * pos) option)
     ~(bracket : (dim_expr list * pos * pos) option)
     ~(clause : (dim_expr * pos * pos) option) : (int * int) option =
   let kname = kind_name kind in
   let inferred_kind = kind_dim kind = None in
-  (* The end of the old annotations, and the dimension they meant. *)
+  (* The end of the unit literal or bracket, whichever is last. *)
   let old_end = match bracket, unit_ with
     | Some (_, _, ep), _ -> Some ep
     | None, Some (_, _, ep) -> Some ep
     | None, None -> None in
   let fix_used = ref false in
-  (* The replacement for the old annotations: ` dim D` on a kind that takes
-     one (unless a `dim` clause is already written), otherwise nothing. *)
+  (* The replacement for the unit literal and bracket: ` dim D` on a kind that
+     takes one (unless a `dim` clause is already written), otherwise nothing.
+     The first refusal to ask gets it; later ones get [None]. *)
   let fix_for (d : (int * int) option) =
     if !fix_used then None
     else match old_end with
@@ -216,7 +220,8 @@ let resolve ~(kind : param_type) ~(kind_end : pos)
            ~hint:"index the other axes over named dimensions \
                   (`b[province] : real[6]`)" ()
      end else begin
-       (* A dimension in brackets: the old annotation. *)
+       (* A bracket holding anything but integers is a dimension written in
+          the size bracket's place; a dimension is written with [dim]. *)
        let d = match items with
          | [ e ] -> (match eval e with Ok d -> Some d | Error _ -> None)
          | _ -> None in

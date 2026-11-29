@@ -13,7 +13,8 @@
     parameters and bindings keep their expanded names ([N_a]), and a table
     lookup shows its flattened index ([W[3]] for [W[b, a]]).
     {!to_string} prints in [Ir] mode with ASCII and no colour, for the
-    expander's diagnostics; [camdlc inspect] prints in [Dsl] mode.
+    expander's and {!Compiler}'s diagnostics; [camdlc inspect] prints in
+    [Dsl] mode.
 
     The output reads like camdl but is not always camdl that compiles.
     [min], [max] and [mod] are written infix ([a min b]), where camdl
@@ -138,7 +139,9 @@ and pp_inner ~mode ~split ~ascii ppf = function
     Term_style.param Fmt.string ppf "dt"
   | Ir.TimeFunc name ->
     Term_style.table Fmt.string ppf name
-  (* A derivative-only node: B_k of forcing f, written `basis(f, k)`. *)
+  (* Appears only in gradient maps: basis function k of forcing f, written
+     `basis(f, k)` or, in the other two spaces, `whitened_basis` and
+     `linear_basis`. *)
   | Ir.ForcingBasis { forcing; index; space } ->
     let fn = match space with
       | Ir.Space_spline -> "basis" | Ir.Space_whitened -> "whitened_basis" | Ir.Space_linear -> "linear_basis" in
@@ -208,26 +211,29 @@ and pp_inner ~mode ~split ~ascii ppf = function
   | Ir.PerEvalRef n ->
     Term_style.param Fmt.string ppf n
   | Ir.ObsAnchor a ->
-    (* Render as the modeller wrote it, in MODEL time units (the offset was
-       folded at compile time, so the original unit is gone). *)
+    (* The anchor name and its offset in the model's time unit: the compiler
+       folded the offset to a number, so the unit it was written in is not
+       recoverable. *)
     let name = match a.Ir.anchor with
       | Ir.AnchorFirst -> "first_obs" | Ir.AnchorLast -> "last_obs" in
     Term_style.param Fmt.string ppf name;
     if a.Ir.offset > 0.0 then Fmt.pf ppf " + %g" a.Ir.offset
     else if a.Ir.offset < 0.0 then Fmt.pf ppf " - %g" (-. a.Ir.offset)
 
-(** Render an IR expression to a plain (ASCII, IR-name) string. Used by
-    diagnostics that need to quote a sub-expression in error text. *)
+(** An IR expression as one line of uncoloured ASCII, with names as the
+    compiled model holds them: the form diagnostics quote. *)
 let to_string (e : Ir.expr) : string =
   Format.asprintf "%a" (pp ~mode:Ir ~split:no_split ~ascii:true) e
 
 (* ── Convenience: build split_fn from a model + stratification info ──────── *)
 
-(** Build a split function from a flat map of expanded_name → (base, dim_values).
-    Call [make_split_map base_comps strats] where:
-      base_comps : (base_name * dims list) list
-      strats     : (dim_name * values list) list
-    Returns a function usable as [split_fn]. *)
+(** The {!split_fn} for a model's compartments. [base_dims] pairs each base
+    compartment with the dimensions it is stratified by, in order, and
+    [dim_vals] pairs each dimension with its levels. Every combination of
+    levels is expanded to the compiled name [base_l1_l2...], which the
+    function maps back to [(base, [l1; l2; ...])]. A dimension missing from
+    [dim_vals] is skipped, as if the compartment were not stratified by
+    it. *)
 let make_split_map
     (base_dims : (string * string list) list)
     (dim_vals  : (string * string list) list)

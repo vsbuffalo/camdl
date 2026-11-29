@@ -12,7 +12,7 @@
     block, and the site drops it ([docs/_web/doctest-preamble.lua]). It is a
     fence rather than an HTML comment because the model text inside it has
     arrows: a comment ends at the first [-->], so the rest of the model
-    would show on the page (gh#1324). A data comment holds a file a block
+    would show on the page. A data comment holds a file a block
     reads, and ends at a line that is exactly [-->]:
 
     {v
@@ -135,7 +135,7 @@ type doc = {
   blocks    : block list;  (** The camdl blocks, in document order. *)
   preambles : (string * string) list;  (** Each preamble fence's label and text. Every block of the document can use every preamble, wherever it appears; when a label is defined twice, the first definition is used. *)
   datas     : (string * string) list;  (** Each data comment's path, relative to the block's directory, and its contents. A path {!bad_data_paths} rejects is never written. *)
-  comment_preambles : int list;  (** The 1-based line of each [<!-- camdl-doctest-preamble:] comment. That form is not read as a preamble: on the rendered page the first [-->] of a transition ends the comment and the rest of the model shows as text (gh#1324). {!run} reports each as a failure. *)
+  comment_preambles : int list;  (** The 1-based line of each [<!-- camdl-doctest-preamble:] comment. That form is not read as a preamble: on the rendered page the first [-->] of a transition ends the comment and the rest of the model shows as text. {!run} reports each as a failure. *)
 }
 
 let parse_preamble toks =
@@ -260,15 +260,14 @@ let bad_data_paths (datas : (string * string) list) : string list =
 
 (** The data-comment paths whose contents have [-->]. The doctest reads such
     a comment to its closing line, but the rendered page ends it at that
-    text and shows the rest, as a preamble comment's transitions did
-    (gh#1324). *)
+    text and shows the rest. *)
 let data_comments_ended_early (datas : (string * string) list) : string list =
   List.filter_map
     (fun (path, content) -> if contains ~sub:"-->" content then Some path else None)
     datas
 
-(* Materialise inline data chunks into a fresh temp dir; returns its path.
-   Block `read("data/x.tsv")` paths resolve against this dir. A path
+(* Writes the data comments into a fresh temporary directory and returns its
+   path; a block's `read("data/x.tsv")` resolves against it. A path
    [bad_data_paths] rejects is not written; [run] reports it as a failure. *)
 let materialize_data datas =
   let dir = make_temp_dir () in
@@ -322,8 +321,9 @@ let declares_compartments (src : string) : bool =
 
 (* ── classification ───────────────────────────────────────────────────────── *)
 
-(** The outcome of compiling one block. [Fail] and [Ice] count as failures
-    under [--gate]; every [Skip_*] counts as a skip. *)
+(** The outcome of compiling one block. [Fail] and [Ice] count as failures,
+    which make the run exit 1 under [--gate]; every [Skip_*] counts as a
+    skip. *)
 type verdict =
   | Pass                                 (** The block compiled with no errors. *)
   | Skip_ignore                          (** The block is marked [ignore]. *)
@@ -364,7 +364,8 @@ let classify ~preambles ~basedir (b : block) : verdict =
          else begin
            let codes = List.map (fun (d : Diagnostics.diagnostic) -> d.code) errors in
            if List.mem "E200" codes then Skip_data
-           (* a preamble asserts the block compiles — residual error is a FAIL *)
+           (* naming a preamble asserts that the block compiles, so any
+              other error fails it *)
            else if b.preamble <> None then Fail errors
            (* a block that declares compartments is a complete model, and a
               complete model that does not compile fails, syntax errors

@@ -31,9 +31,8 @@ let of_string ~filename src = { filename; lines = split src }
 let lines_of cache ~file =
   if file = "" || String.equal file cache.filename then Some cache.lines else None
 
-(** Get the source text of line [line_no] (1-indexed) in [file]. An empty
-    [file] means the model file (the parser leaves locs unstamped and the
-    expander fills the model's filename, so both spellings reach here). *)
+(** The text of line [line_no], counting from 1, of [file]; [None] when
+    [file] is not the model file or the line does not exist. *)
 let get_line cache ~file line_no =
   let lines = lines_of cache ~file in
   match lines with
