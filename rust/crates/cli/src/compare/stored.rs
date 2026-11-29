@@ -53,7 +53,7 @@ use crate::fit::prediction_request::{Engine, RequestFlags, ResolvedPredict};
 use crate::fit::stream_bindings::StreamBindings;
 use crate::fit_store::{OpenedFit, ParameterSourceRecord, Prediction, Score};
 
-use super::{DataIdentity, Loaded, RecordedData, RowFailures, RowStreams, ScoreFacts};
+use super::{DataIdentity, Loaded, RecordedData, RowFailures, RowStreams, ScoreFacts, UnreliableRows};
 
 /// The label `score.json` gives a forecast read under a `realised` covariate
 /// statement.
@@ -142,6 +142,9 @@ pub(super) struct Prepared {
     stored_particles: Option<usize>,
     /// Whether a fit run is an optimizer's, predicted at its winner.
     optimizer: bool,
+    /// The parameter-update policy its predictions are under: the stored
+    /// prediction's, or the default for a fit run compare predicts.
+    policy: crate::fit::prediction_request::ParameterUpdate,
 }
 
 impl Prepared {
@@ -158,19 +161,22 @@ pub(super) fn prepare(text: &str, req: &Request) -> Result<Prepared, String> {
     let store = crate::camdl_store::open_existing(&root)
         .ok_or_else(|| format!("'{text}' names a stored result, and there is no run store at {}", root.display()))?;
     let input = resolve(&store, text)?;
-    let (mode, binds, stored_particles, optimizer) = match &input {
-        Input::Run(fit) => (mode_of_run(fit, req)?, binds_of_fit(fit)?, None, is_optimizer(fit)),
+    let policy_of = |p: &store::Stored<Prediction>| -> Result<crate::fit::prediction_request::ParameterUpdate, String> {
+        Ok(ResolvedPredict::from_settings(&settings_of(p)?)?.parameter_update())
+    };
+    let (mode, binds, stored_particles, optimizer, policy) = match &input {
+        Input::Run(fit) => (mode_of_run(fit, req)?, binds_of_fit(fit)?, None, is_optimizer(fit), Default::default()),
         Input::Score(s) => {
             let p = prediction_of(&store, s, text)?;
             let mode = mode_of_prediction(&p, req)?;
-            (mode, binds_of_prediction(&store, &p)?, particles_of(&p, mode)?, false)
+            (mode, binds_of_prediction(&store, &p)?, particles_of(&p, mode)?, false, policy_of(&p)?)
         }
         Input::Prediction(p) => {
             let mode = mode_of_prediction(p, req)?;
-            (mode, binds_of_prediction(&store, p)?, particles_of(p, mode)?, false)
+            (mode, binds_of_prediction(&store, p)?, particles_of(p, mode)?, false, policy_of(p)?)
         }
     };
-    Ok(Prepared { text: text.to_string(), store, root, input, mode, binds, stored_particles, optimizer })
+    Ok(Prepared { text: text.to_string(), store, root, input, mode, binds, stored_particles, optimizer, policy })
 }
 
 /// Refuse inputs that cannot be compared, before any is predicted or scored:
@@ -181,6 +187,23 @@ pub(super) fn prepare(text: &str, req: &Request) -> Result<Prepared, String> {
 /// `--allow-mismatched-filter-settings`). `inputs` pairs
 /// each input with its row name.
 pub(super) fn preflight(inputs: &[(&str, &Prepared)], req: &Request) -> Result<(), String> {
+    // A prediction whose draws were reweighted by the rows after the training
+    // rows and one whose draws were not answer different questions after
+    // those rows, as scores of different modes do; compare differences
+    // neither pair.
+    if inputs.windows(2).any(|w| w[0].1.policy != w[1].1.policy) {
+        let each: Vec<String> = inputs
+            .iter()
+            .map(|(name, p)| format!("'{name}' {}", serde_json::to_value(p.policy).ok().and_then(|v| v.as_str().map(String::from)).unwrap_or_default()))
+            .collect();
+        return Err(format!(
+            "the compared predictions were made under different --parameter-update policies: {}. A score under \
+             `fixed` keeps the draws at equal weight after the training rows and one under `reweight` reweights them \
+             by those rows, so their difference would measure the policy rather than the models; predict every \
+             model under one policy (`camdl predict … --parameter-update`) and compare those.",
+            each.join(", ")
+        ));
+    }
     for (flag, specs) in [("--data", req.data), ("--data-held-out", req.data_held_out)] {
         for spec in specs {
             let name = spec.split_once('=').map_or(spec.as_str(), |(n, _)| n);
@@ -1135,6 +1158,7 @@ fn groups_of(
         let (steps, no_joint) = steps_of(&mine, &my_joints)?;
         let mut failed = std::collections::BTreeSet::new();
         let mut min_surviving_mass: Option<f64> = None;
+        let unreliable = mine.iter().filter(|r| r.get("weights_reliable").is_some_and(|v| v == "false")).count();
         for r in &mine {
             let s = match r.get("surviving_mass").map(String::as_str) {
                 None | Some("") => continue,
@@ -1184,7 +1208,9 @@ fn groups_of(
                 stored: true,
                 no_joint,
                 failures: Some(RowFailures { rows: failed.len(), of: n_rows, min_surviving_mass }),
+                unreliable: Some(UnreliableRows { rows: unreliable, of: n_rows }),
             },
+
             notes: notes.clone(),
             failed,
             min_surviving_mass,

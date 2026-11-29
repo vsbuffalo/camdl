@@ -198,6 +198,19 @@ struct ScoreFacts {
     /// stored score's `surviving_mass`; `None` for a `prequential.json`,
     /// which does not record it.
     failures: Option<RowFailures>,
+    /// How many of the row's compared rows were predicted at draw weights
+    /// marked unreliable, read off a stored score's `weights_reliable` (of
+    /// the first replicate); `None` for a `prequential.json`.
+    unreliable: Option<UnreliableRows>,
+}
+
+/// The compared rows of one model predicted at importance weights of the
+/// draws that their diagnostics mark unreliable, and the number of compared
+/// rows. compare differences them as it differences every row.
+#[derive(Debug, Clone, Copy, PartialEq)]
+struct UnreliableRows {
+    rows: usize,
+    of: usize,
 }
 
 /// The compared rows of one model at which some particle's simulation step
@@ -235,6 +248,7 @@ impl ScoreFacts {
             stored: false,
             no_joint: None,
             failures: None,
+            unreliable: None,
         }
     }
 }
@@ -3023,6 +3037,20 @@ fn warning_lines(rows: &[Row], base_idx: usize, checks: &Preflight, accuracy: &[
             ));
         }
     }
+    // The rows predicted at unreliable draw weights: kept and differenced,
+    // and named.
+    for r in rows {
+        if let Some(UnreliableRows { rows: k, of }) = r.facts.unreliable {
+            if k > 0 {
+                lines.push(format!(
+                    "⚠ '{}': {k} of {of} compared rows were predicted at draw weights marked unreliable \
+                     (weights_reliable = false in its score; the reasons are in its prediction's manifest). They \
+                     are compared as the other rows are.",
+                    r.name
+                ));
+            }
+        }
+    }
     // Propagate trace-level warnings.
     for r in rows {
         for w in &r.trace.warnings {
@@ -3332,6 +3360,10 @@ fn json_document(rows: &[Row], base_idx: usize, metrics: &[String], checks: &Pre
                 entry["rows_with_failure"] = json!(f.rows);
                 entry["min_surviving_mass"] = json!(f.min_surviving_mass);
             }
+            if let Some(u) = r.facts.unreliable {
+                entry["rows_with_unreliable_weights"] = json!(u.rows);
+            }
+
             // Whether the evidence label was checked against filter noise:
             // both rows of the pair carry an MC SE (`--replicates` ≥ 2).
             entry["filter_noise_measured"] = match i == base_idx {

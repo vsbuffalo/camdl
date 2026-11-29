@@ -355,6 +355,41 @@ fn the_two_policies_are_stored_apart_and_say_what_they_did() {
     assert_eq!(manifest(&r0)["conditioning_rows"]["filter"]["draw_weights"]["labels"], serde_json::json!([]), "nothing was updated or fixed");
 }
 
+/// `camdl compare` reports, for each model, how many compared rows rest on
+/// draw weights marked unreliable, and differences them; it refuses to
+/// difference a score under `fixed` against one under `reweight`.
+#[test]
+fn compare_counts_unreliable_rows_and_refuses_two_policies() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = rw_workdir(&root);
+    let predict = |policy: &str, seed: &str, label: &str| {
+        let line = [
+            "predict", "@rw", "--condition", "filter", "--data", "cases=cases.tsv", "--n-draws", "10", "--particles", "2000",
+            "--parameter-update", policy, "--seed", seed, "--label", label,
+        ];
+        ok(&run(cwd.path(), &root, &line), "predict");
+        ok(&run(cwd.path(), &root, &["score", &format!("@{label}"), "--data", "cases=cases.tsv", "--label", &format!("s{label}")]), "score");
+    };
+    predict("reweight", "1", "r1");
+    predict("reweight", "2", "r2");
+    predict("fixed", "1", "f1");
+    let out = run(cwd.path(), &root, &["compare", "@sr1", "@sr2", "--format", "json"]);
+    ok(&out, "compare of two reweighted scores");
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    for row in doc["rows"].as_array().unwrap() {
+        // Ten draws are too few for k̂: every held-out row after the first is
+        // predicted at unreliable weights.
+        assert_eq!(row["rows_with_unreliable_weights"], 5, "{row:#}");
+    }
+    let table = run(cwd.path(), &root, &["compare", "@sr1", "@sr2"]);
+    let err = String::from_utf8_lossy(&table.stdout).into_owned() + &String::from_utf8_lossy(&table.stderr);
+    assert!(err.contains("'@sr1': 5 of 6 compared rows were predicted at draw weights marked unreliable"), "{err}");
+    let refused = run(cwd.path(), &root, &["compare", "@sr1", "@sf1"]);
+    let err = String::from_utf8_lossy(&refused.stderr);
+    assert!(!refused.status.success() && err.contains("different --parameter-update policies") && err.contains("'@sf1' fixed"), "{err}");
+}
+
 /// A draw whose filter gives a training row zero likelihood fails the
 /// prediction under reweighting: at 20 particles three draws' filters give
 /// week 3 zero likelihood, and the refusal names the first, the stop and the
