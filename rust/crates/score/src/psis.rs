@@ -95,12 +95,12 @@ impl Psis {
 pub enum WeightsError {
     /// There are no draws.
     NoDraws,
-    /// A log ratio that is refused: `NaN` or `+∞` by [`psis`], anything not
-    /// finite by
-    /// [`ImportanceWeights::from_log_ratios`](crate::importance::ImportanceWeights::from_log_ratios).
-    /// `draw` counts from 0 in input order.
+    /// A log ratio of `NaN` or `+∞`, which no weight can be made from. `draw`
+    /// counts from 0 in input order. A log ratio of `−∞`, a ratio of zero,
+    /// is accepted.
     NonFiniteLogRatio { draw: usize, value: f64 },
-    /// Every log ratio is `−∞`, so no draw has positive weight.
+    /// Every log ratio is `−∞`: every ratio is zero, so the weights cannot
+    /// be normalised.
     NoPositiveWeight,
     /// The chain arrangement names a different number of draws than there
     /// are log ratios.

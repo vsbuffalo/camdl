@@ -12,6 +12,23 @@
 //! sampling", _Journal of Machine Learning Research_ 25(72): the shape k̂
 //! of the tail, its threshold, and the effective sample size of the weights.
 //!
+//! A ratio of zero (a log ratio of `−∞`) is an admissible input: a particle
+//! filter whose particles all give an observed row density zero estimates
+//! the draw's likelihood as zero. Such a draw is held at weight exactly 0
+//! outside the smoothing, and loo's smoothing runs on the S₊ draws whose
+//! ratio is positive: the tail length, the k̂ threshold and the
+//! fewer-than-ten rule all count S₊. The self-normalised estimate with the
+//! zeros held at 0 is the estimate over the positive draws alone, so they
+//! are the sample whose tail is fitted. This departs from loo's `psis()`,
+//! which accepts `−∞` and smooths every draw. Run on all S draws, loo gives
+//! a draw of ratio zero positive weight when its tail of M largest ratios
+//! reaches into the zeros and the fit still succeeds: for S = 200 and
+//! M = 40, from 161 to 169 zeros, where at 169 nine draws of ratio zero
+//! carry 8.2% of the weight (loo 2.10.1; the `zeros_s200_n0_*_loo_all` rows
+//! of `tests/fixtures/psis_loo_ref.tsv`). With the partition, each smoothing
+//! is loo's on the positive ratios, and a draw of ratio zero can never
+//! receive weight.
+//!
 //! The design, and what a caller does with weights marked unreliable, is in
 //! `docs/dev/proposals/2026-11-28-prediction-requests.md` ("Parameter
 //! treatment").
@@ -42,6 +59,9 @@ pub struct ImportanceWeights {
 /// between draws of one chain.
 #[derive(Debug, Clone, PartialEq)]
 pub struct WeightDiagnostics {
+    n_draws: usize,
+    n_zero_ratio: usize,
+    tail_len: usize,
     khat: Option<f64>,
     threshold: f64,
     kish_ess: f64,
@@ -74,18 +94,18 @@ pub enum WhyUnreliable {
     /// five draws, its values are all equal, or the fit returned no k̂. The
     /// weights are the ratios, normalised, without smoothing.
     KhatNotEstimable,
-    /// There are fewer than 10 draws, too few for k̂ to mean anything,
-    /// whatever their ratios; k̂ is not reported, and the weights are the
-    /// ratios, normalised.
+    /// There are fewer than 10 draws of positive ratio, too few for k̂ to
+    /// mean anything, whatever their ratios; k̂ is not reported, and the
+    /// weights are the positive ratios, normalised.
     FewerThanTenDraws,
     /// The relative efficiency of the draws could not be estimated
     /// ([`WeightDiagnostics::r_eff`] is `None`), so the dependence between
     /// draws of a chain is unknown and no PSIS effective sample size is
-    /// reported. The tail length is ⌈0.2 S⌉ ([`crate::psis::tail_length`]).
+    /// reported. The tail length is ⌈0.2 S₊⌉ ([`crate::psis::tail_length`]).
     RelativeEfficiencyNotEstimable,
 }
 
-/// The smallest number of draws at which k̂ is reported.
+/// The smallest number of draws of positive ratio at which k̂ is reported.
 const MIN_DRAWS_FOR_KHAT: usize = 10;
 
 impl ImportanceWeights {
@@ -93,35 +113,40 @@ impl ImportanceWeights {
     /// importance ratios are `log_ratios`, draw `i` coming from chain
     /// `chain_of_draw[i]`.
     ///
-    /// The weights are loo's smoothing ([`crate::psis::psis`]) with the tail
-    /// length that the relative efficiency of the ratios sets
-    /// ([`crate::psis::relative_eff`], [`crate::psis::tail_length`]),
-    /// normalised. Where the relative efficiency cannot be estimated it is
-    /// reported as `None`, never replaced by 1. Within a chain, draws are
-    /// taken to be in the order the chain visited them. Each of the
+    /// A draw whose log ratio is `−∞` gets weight exactly 0 and is not
+    /// smoothed (the module doc gives the reason). The S₊ draws of positive
+    /// ratio are smoothed by loo's smoothing ([`crate::psis::psis`]) with
+    /// the tail length ([`crate::psis::tail_length`]) that S₊ and the
+    /// relative efficiency set, and normalised to sum to 1. The relative
+    /// efficiency ([`crate::psis::relative_eff`]) is taken over all S
+    /// draws, a ratio of zero entering as 0, and where it cannot be estimated
+    /// it is reported as `None`, never replaced by 1. Within a chain, draws
+    /// are taken to be in the order the chain visited them. Each of the
     /// following that holds adds its reason, in this order:
     ///
-    /// 1. fewer than 10 draws: no k̂, `FewerThanTenDraws`, whatever the
-    ///    ratios, one draw included;
+    /// 1. fewer than 10 draws of positive ratio: no k̂, `FewerThanTenDraws`,
+    ///    whatever the ratios, one draw included;
     /// 2. otherwise, a tail that cannot be fitted: no k̂, `KhatNotEstimable`;
-    /// 3. otherwise, k̂ above the threshold: `KhatAboveThreshold`;
+    /// 3. otherwise, k̂ above the threshold for S₊: `KhatAboveThreshold`;
     /// 4. a relative efficiency that cannot be estimated:
     ///    `RelativeEfficiencyNotEstimable`.
     ///
     /// With no reason the weights are `Reliable`. Ratios that happen to be
     /// equal take the same path. Equal ratios in a sample do not show that
     /// the ratio function is constant; from 10 draws on their tail is
-    /// constant, so k̂ is not estimable, and constant values have no ESS, so
-    /// neither is `r_eff`: the weights are equal and both reasons are given.
+    /// constant, so k̂ is not estimable, and when no ratio is zero the values
+    /// are constant and have no ESS, so neither is `r_eff`: the weights are
+    /// equal and both reasons are given.
     ///
     /// A caller that knows no parameter update took place, such as one whose
     /// conditioning rows carry no likelihood information, does not construct
     /// `ImportanceWeights`; it records equal weights by other means.
     ///
-    /// Refused: no draws; a log ratio that is not finite, naming the first
-    /// such draw (a ratio of zero, log `−∞`, has no weight a prediction can
-    /// use); an arrangement of a different number of draws, or with chains of
-    /// different lengths; and a weight that comes out not finite.
+    /// Refused: no draws; a log ratio that is `NaN` or `+∞`, naming the first
+    /// such draw; every log ratio `−∞`, so that every weight would be zero
+    /// ([`WeightsError::NoPositiveWeight`]); an arrangement of a different
+    /// number of draws, or with chains of different lengths; and a weight
+    /// that comes out not finite.
     pub fn from_log_ratios(
         log_ratios: Vec<f64>,
         chain_of_draw: &[ChainIndex],
@@ -136,25 +161,35 @@ impl ImportanceWeights {
             });
         }
         if let Some((draw, value)) =
-            log_ratios.iter().copied().enumerate().find(|(_, x)| !x.is_finite())
+            log_ratios.iter().copied().enumerate().find(|(_, x)| x.is_nan() || *x == f64::INFINITY)
         {
             return Err(WeightsError::NonFiniteLogRatio { draw, value });
         }
         let chains = DrawChains::new(chain_of_draw)?;
 
         let s = log_ratios.len();
+        let positive: Vec<usize> = (0..s).filter(|&i| log_ratios[i] > f64::NEG_INFINITY).collect();
+        if positive.is_empty() {
+            return Err(WeightsError::NoPositiveWeight);
+        }
+        let s_pos = positive.len();
         let r_eff = relative_eff(&log_ratios, &chains);
-        let smoothed = psis(&log_ratios, tail_length(s, r_eff))?;
-        let weights = normalised_weights(smoothed.log_weights());
+        let tail_len = tail_length(s_pos, r_eff);
+        let positive_ratios: Vec<f64> = positive.iter().map(|&i| log_ratios[i]).collect();
+        let smoothed = psis(&positive_ratios, tail_len)?;
+        let mut weights = vec![0.0; s];
+        for (&i, w) in positive.iter().zip(normalised_weights(smoothed.log_weights())) {
+            weights[i] = w;
+        }
         if let Some(draw) = weights.iter().position(|w| !w.is_finite()) {
             return Err(WeightsError::NonFiniteWeight { draw });
         }
         let kish_ess = 1.0 / weights.iter().map(|w| w * w).sum::<f64>();
-        let threshold = khat_threshold(s);
+        let threshold = khat_threshold(s_pos);
 
         let k = smoothed.pareto_k();
         let mut why = Vec::new();
-        let khat = if s < MIN_DRAWS_FOR_KHAT {
+        let khat = if s_pos < MIN_DRAWS_FOR_KHAT {
             why.push(WhyUnreliable::FewerThanTenDraws);
             None
         } else if !k.is_finite() {
@@ -173,6 +208,9 @@ impl ImportanceWeights {
             if why.is_empty() { Reliability::Reliable } else { Reliability::Unreliable(why) };
 
         let diagnostics = WeightDiagnostics {
+            n_draws: s,
+            n_zero_ratio: s - s_pos,
+            tail_len,
             khat,
             threshold,
             kish_ess,
@@ -191,7 +229,8 @@ impl ImportanceWeights {
 
     /// Per draw, in input order: the Pareto-smoothed weight, normalised to
     /// sum to 1 (up to rounding). Every weight is finite and none exceeds
-    /// what the largest raw ratio would give.
+    /// what the largest raw ratio would give; a draw of ratio zero has
+    /// weight exactly 0.0.
     pub fn weights(&self) -> &[f64] {
         &self.weights
     }
@@ -210,8 +249,9 @@ impl ImportanceWeights {
 /// their sum within (3S/2)·ε of one, inside the tolerance [`Weights::new`]
 /// applies ([`WEIGHT_SUM_TOLERANCE_PER_SAMPLE`](crate::weighted::WEIGHT_SUM_TOLERANCE_PER_SAMPLE)
 /// derives both), so weights built by
-/// [`ImportanceWeights::from_log_ratios`] are accepted. The conversion still
-/// returns the check's error rather than assume it.
+/// [`ImportanceWeights::from_log_ratios`] are accepted. A draw of ratio zero
+/// becomes a sample of weight zero, which [`Weights`] admits. The conversion
+/// still returns the check's error rather than assume it.
 impl TryFrom<&ImportanceWeights> for Weights {
     type Error = WeightError;
 
@@ -221,25 +261,51 @@ impl TryFrom<&ImportanceWeights> for Weights {
 }
 
 impl WeightDiagnostics {
+    /// The number of draws S, zero-ratio draws included.
+    pub fn n_draws(&self) -> usize {
+        self.n_draws
+    }
+
+    /// The number of draws whose ratio is zero (log ratio `−∞`), each held
+    /// at weight 0 outside the smoothing.
+    pub fn n_zero_ratio(&self) -> usize {
+        self.n_zero_ratio
+    }
+
+    /// The number S₊ of draws whose ratio is positive, the draws that were
+    /// smoothed: [`n_draws`](Self::n_draws) −
+    /// [`n_zero_ratio`](Self::n_zero_ratio). Never 0.
+    pub fn n_smoothed(&self) -> usize {
+        self.n_draws - self.n_zero_ratio
+    }
+
+    /// The number M of largest positive ratios offered to the tail fit,
+    /// [`crate::psis::tail_length`] of S₊ and [`r_eff`](Self::r_eff). Below
+    /// five no tail is fitted.
+    pub fn tail_len(&self) -> usize {
+        self.tail_len
+    }
+
     /// The estimated shape k̂ of the generalized Pareto distribution fitted
-    /// to the largest ratios (Vehtari et al. 2024, section 3). `None` where
-    /// there are fewer than 10 draws and where the tail could not be fitted,
-    /// equal ratios included; [`reliability`](Self::reliability) says which.
+    /// to the largest positive ratios (Vehtari et al. 2024, section 3).
+    /// `None` where there are fewer than 10 draws of positive ratio and where
+    /// the tail could not be fitted, equal ratios included;
+    /// [`reliability`](Self::reliability) says which.
     pub fn khat(&self) -> Option<f64> {
         self.khat
     }
 
-    /// The largest k̂ at which the weights are reliable for this number of
-    /// draws S, min(1 − 1/log₁₀ S, 0.7) (loo's `ps_khat_threshold`;
-    /// Vehtari et al. 2024, Algorithm 1). It is 0.5 at S = 100, about 0.57
-    /// at S = 200 and 0.7 from S = 2000 on.
+    /// The largest k̂ at which the weights are reliable for S₊ draws of
+    /// positive ratio, min(1 − 1/log₁₀ S₊, 0.7) (loo's `ps_khat_threshold`;
+    /// Vehtari et al. 2024, Algorithm 1). It is 0.5 at S₊ = 100, about 0.57
+    /// at S₊ = 200 and 0.7 from S₊ = 2000 on.
     pub fn threshold(&self) -> f64 {
         self.threshold
     }
 
     /// The Kish effective sample size of the normalised weights, 1/Σ w̃²
-    /// (Vehtari et al. 2024, Eq. 8): S for equal weights, 1 when one draw
-    /// carries all the weight. It measures only how concentrated the weights
+    /// (Vehtari et al. 2024, Eq. 8): S₊ when every draw of positive ratio
+    /// has the same weight, 1 when one draw carries all the weight. It measures only how concentrated the weights
     /// are, and takes the draws to be independent.
     pub fn kish_ess(&self) -> f64 {
         self.kish_ess
@@ -390,9 +456,11 @@ mod tests {
         assert!((psis_ess - d.kish_ess() * d.r_eff().unwrap()).abs() <= 1e-12 * psis_ess);
     }
 
+    /// `NaN` and `+∞` are refused, naming the draw; `−∞`, a ratio of zero,
+    /// is not (below).
     #[test]
-    fn a_non_finite_log_ratio_is_refused_by_draw() {
-        for bad in [f64::NEG_INFINITY, f64::INFINITY, f64::NAN] {
+    fn a_nan_or_infinite_log_ratio_is_refused_by_draw() {
+        for bad in [f64::INFINITY, f64::NAN] {
             let mut lr = spread(40);
             lr[17] = bad;
             let err = ImportanceWeights::from_log_ratios(lr, &one_chain(40)).unwrap_err();
@@ -422,6 +490,8 @@ mod tests {
             heavy,
             dominant,
             vec![812.25; 200],
+            with_zeros(spread(200), 150),
+            with_zeros(spread(40), 39),
         ];
         for lr in cases {
             let n = lr.len();
@@ -444,5 +514,150 @@ mod tests {
             ImportanceWeights::from_log_ratios(spread(3), &chains).unwrap_err(),
             WeightsError::UnequalChainLengths { chain: ChainIndex(1), expected: 2, found: 1 }
         );
+    }
+
+    /// `n_chains` chains of `per_chain` draws each, chain after chain.
+    fn chains_of(n_chains: usize, per_chain: usize) -> Vec<ChainIndex> {
+        (0..n_chains * per_chain).map(|i| ChainIndex(i / per_chain)).collect()
+    }
+
+    /// `lr` with its `n0` smallest values set to `−∞`.
+    fn with_zeros(mut lr: Vec<f64>, n0: usize) -> Vec<f64> {
+        let mut order: Vec<usize> = (0..lr.len()).collect();
+        order.sort_by(|&a, &b| lr[a].total_cmp(&lr[b]));
+        for &i in &order[..n0] {
+            lr[i] = f64::NEG_INFINITY;
+        }
+        lr
+    }
+
+    /// Every log ratio `−∞` leaves no weight to normalise, and is refused.
+    #[test]
+    fn every_ratio_zero_is_refused() {
+        for n in [1, 9, 10, 200] {
+            assert_eq!(
+                ImportanceWeights::from_log_ratios(vec![f64::NEG_INFINITY; n], &one_chain(n))
+                    .unwrap_err(),
+                WeightsError::NoPositiveWeight,
+                "n = {n}"
+            );
+        }
+    }
+
+    /// With 1 to 30 draws of positive ratio among 40, every zero-ratio draw
+    /// has weight exactly 0, the positive weights sum to 1, and the rules
+    /// count S₊: fewer than ten below 10, a tail shorter than five up to 20
+    /// and a tail of five, which the fit refuses, up to 25.
+    #[test]
+    fn zero_ratios_get_weight_exactly_zero_and_the_rules_count_the_positive_draws() {
+        for s_pos in 1..=30 {
+            let lr = with_zeros(spread(40), 40 - s_pos);
+            let iw = ImportanceWeights::from_log_ratios(lr.clone(), &chains_of(4, 10)).unwrap();
+            for (i, (w, x)) in iw.weights().iter().zip(&lr).enumerate() {
+                if *x == f64::NEG_INFINITY {
+                    assert_eq!(w.to_bits(), 0.0_f64.to_bits(), "S₊ = {s_pos}: draw {i} has {w:e}");
+                } else {
+                    assert!(*w > 0.0, "S₊ = {s_pos}: positive draw {i} has weight {w}");
+                }
+            }
+            let sum: f64 = iw.weights().iter().sum();
+            assert!((sum - 1.0).abs() < 1e-14, "S₊ = {s_pos}: weights sum to {sum}");
+            let d = iw.diagnostics();
+            assert_eq!((d.n_draws(), d.n_zero_ratio(), d.n_smoothed()), (40, 40 - s_pos, s_pos));
+            assert_eq!(d.threshold(), crate::psis::khat_threshold(s_pos), "S₊ = {s_pos}");
+            assert_eq!(d.tail_len(), crate::psis::tail_length(s_pos, d.r_eff()), "S₊ = {s_pos}");
+            assert!(d.r_eff().is_some(), "S₊ = {s_pos}: r_eff over all 40 draws");
+            let why = match d.reliability() {
+                Reliability::Unreliable(why) => why.clone(),
+                Reliability::Reliable => vec![],
+            };
+            if s_pos < 10 {
+                assert_eq!(why, vec![WhyUnreliable::FewerThanTenDraws], "S₊ = {s_pos}");
+                assert_eq!(d.khat(), None);
+            } else if s_pos <= 25 {
+                assert_eq!(why, vec![WhyUnreliable::KhatNotEstimable], "S₊ = {s_pos}");
+                assert_eq!(d.khat(), None);
+            } else {
+                assert!(d.khat().is_some(), "S₊ = {s_pos}: a tail of six or more is fitted");
+            }
+        }
+    }
+
+    /// A draw of ratio zero is not smoothed: the positive draws' weights are
+    /// those of loo's smoothing of the positive ratios alone, and the zeros
+    /// do not enter the tail even when there are more of them than the tail
+    /// is long.
+    #[test]
+    fn the_positive_draws_are_smoothed_without_the_zeros() {
+        let base = spread(200);
+        for n0 in [0, 10, 100, 150, 161, 169, 190] {
+            let lr = with_zeros(base.clone(), n0);
+            let iw = ImportanceWeights::from_log_ratios(lr.clone(), &chains_of(4, 50)).unwrap();
+            let positive: Vec<f64> = lr.iter().copied().filter(|x| *x > f64::NEG_INFINITY).collect();
+            let tail = crate::psis::tail_length(positive.len(), iw.diagnostics().r_eff());
+            let alone = normalised_weights(psis(&positive, tail).unwrap().log_weights());
+            let got: Vec<f64> =
+                iw.weights().iter().zip(&lr).filter(|(_, x)| **x > f64::NEG_INFINITY).map(|(w, _)| *w).collect();
+            assert_eq!(got, alone, "n0 = {n0}");
+        }
+    }
+
+    /// Each reason alone, and the relative efficiency with each of the
+    /// others. Chains of five draws split into halves of two, too short for
+    /// an ESS, so `r_eff` is not estimable there; one long chain of
+    /// non-constant ratios has an ESS.
+    #[test]
+    fn each_reason_is_reported_alone_and_with_the_relative_efficiency() {
+        use WhyUnreliable::*;
+        let heavy: Vec<f64> = (0..1000).map(|i| -1.5 * (1.0 - (i as f64 + 0.5) / 1000.0).ln()).collect();
+        let constant_tail = {
+            let mut lr = spread(70);
+            lr.extend([4.0; 30]);
+            lr
+        };
+        type Case = (&'static str, Vec<f64>, Vec<ChainIndex>, Vec<WhyUnreliable>);
+        let cases: Vec<Case> = vec![
+            ("reliable", spread(1000), one_chain(1000), vec![]),
+            ("nine positive", with_zeros(spread(40), 31), one_chain(40), vec![FewerThanTenDraws]),
+            (
+                "nine positive, short chains",
+                with_zeros(spread(40), 31),
+                chains_of(8, 5),
+                vec![FewerThanTenDraws, RelativeEfficiencyNotEstimable],
+            ),
+            ("tail too short", spread(15), one_chain(15), vec![KhatNotEstimable]),
+            ("constant tail", constant_tail.clone(), one_chain(100), vec![KhatNotEstimable]),
+            (
+                "constant tail, short chains",
+                constant_tail,
+                chains_of(20, 5),
+                vec![KhatNotEstimable, RelativeEfficiencyNotEstimable],
+            ),
+            ("heavy tail", heavy.clone(), one_chain(1000), vec![KhatAboveThreshold]),
+            (
+                "heavy tail, short chains",
+                heavy,
+                chains_of(200, 5),
+                vec![KhatAboveThreshold, RelativeEfficiencyNotEstimable],
+            ),
+            (
+                "light tail, short chains",
+                spread(1000),
+                chains_of(200, 5),
+                vec![RelativeEfficiencyNotEstimable],
+            ),
+        ];
+        for (name, lr, chains, why) in cases {
+            let iw = ImportanceWeights::from_log_ratios(lr, &chains).unwrap();
+            let d = iw.diagnostics();
+            let want = if why.is_empty() { Reliability::Reliable } else { Reliability::Unreliable(why) };
+            assert_eq!(d.reliability(), &want, "{name}");
+            let r_eff_missing = matches!(&want, Reliability::Unreliable(w) if w.contains(&RelativeEfficiencyNotEstimable));
+            assert_eq!(d.r_eff().is_none(), r_eff_missing, "{name}: r_eff {:?}", d.r_eff());
+            assert_eq!(d.psis_ess().is_none(), r_eff_missing, "{name}: psis_ess {:?}", d.psis_ess());
+            if r_eff_missing {
+                assert_eq!(d.tail_len(), (0.2 * d.n_smoothed() as f64).ceil() as usize, "{name}");
+            }
+        }
     }
 }
