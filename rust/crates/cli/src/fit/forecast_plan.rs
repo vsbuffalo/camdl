@@ -1059,7 +1059,7 @@ pub(crate) fn parse_reach(raw: &str, time_unit: &str, origin: Option<&str>) -> R
     if origin.is_some() && super::runner::is_calendar_unit(&unit) {
         return Err(super::runner::calendar_offset_refusal(
             &format!("--horizon \"{raw}\""), &format!("{n} {unit_tok}"),
-            "the forecast origin (the last training observation)", n * days,
+            "the forecast origin (the end of the training rows, or --origin)", n * days,
             |d| format!("{d} days")));
     }
     let model_days = ir::caltime::days_per_unit(time_unit)
@@ -1613,16 +1613,16 @@ mod tests {
     }
 
     // Decision F (proposal 2026-11-16-calendar-durations-by-position.md):
-    // the reach is counted from the forecast origin, the last training
-    // observation, a date known only at run time; under a calendar origin a
-    // month or year reach is refused with `--to`'s hint. Without an origin it
-    // stays the average span.
+    // the reach is counted from the forecast origin, the end of the
+    // training rows or `--origin`, a date known only at run time; under a
+    // calendar origin a month or year reach is refused with `--to`'s hint.
+    // Without an origin it stays the average span.
     #[test]
     fn a_month_reach_is_refused_under_an_origin() {
         let err = parse_reach("6 months", "days", Some("2020-01-01")).unwrap_err();
         assert_eq!(err,
             "--horizon \"6 months\": calendar duration `6 months` cannot move the \
-             forecast origin (the last training observation), whose date is known only \
+             forecast origin (the end of the training rows, or --origin), whose date is known only \
              when the model runs. A calendar month from a date depends on which date it \
              is, and the one-step calendar rule resolves a step only from a date known \
              when the model compiles. State the offset in days: \"183 days\" \

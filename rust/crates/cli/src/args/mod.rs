@@ -1445,39 +1445,47 @@ Examples:
 
   # Predict at one point given with a model file, conditioned on the rows
   # through 2026-03-01: bands of process and observation noise only
-  # (treatment plug_in), stored at prediction/<model>-<id>/<mode>-<id>/
+  # (treatment plug_in), stored at prediction/<model>-<id>/<requests>-<id>/
   camdl predict seir.camdl --params mle.toml --data cases=cases.tsv \\
       --holdout-after 2026-03-01 --horizon '4 weeks'
 
-Outputs, stored inside the run at predict/<mode>-<id>/:
-  predictive/<stream>.tsv   scenario | time | <dims...> | mode | horizon
-                            | treatment | role | quantity | fit_rhat_max
-                            | fit_ess_min | rhat_mean | ess_mean | rhat_pred
-                            | ess_pred | n_draws | q05..q95
+Outputs, stored inside the run at predict/<requests>-<id>/, where
+<requests> names the one request made (free_forward, one_step or forecast),
+or is all when there are several, as for the default free-forward and one-step:
+  predictive/<stream>.tsv   scenario | time | <dims...> | condition | origin
+                            | lead | treatment | role | quantity
+                            | fit_rhat_max | fit_ess_min | rhat_mean
+                            | ess_mean | rhat_pred | ess_pred | n_draws
+                            | surviving_mass | n_particles | n_live
+                            | q05..q95
   observed/<stream>.tsv     time | <dims...> | value
 Read both, join on (time, <dims>), plot observed over the predictive ribbon.
+`condition` is none on a free-forward row and filter on a one-step row;
+`origin` is the time the row was predicted from and `lead` the time from the
+origin to the row's end. With --horizon the forecast is written to
+forecast/<stream>.tsv and forecast.json instead.
 
 The role column says what part each row played in the fit:
   trained    a row of the fit's training prefix (an NA row included).
-  held_out   a row of the bound file after that prefix ([data]
-             holdout_after). A one_step band there uses parameters fitted
+  held_out   a row after that prefix: a later row of the fit's data file
+             ([data] holdout_after), or a row supplied with --data or
+             --data-held-out. A one-step band there uses parameters fitted
              without the row, and a state filtered through every earlier
              row, held-out rows included: it is not a forecast from the end
              of the training rows (that is --horizon).
   future     this prediction read no data row for this period: a
-             free_forward row past the last row of the bound file. A
-             [data.holdout] file is not read, so the periods it covers are
-             future too (gh#1309).
+             free-forward row past the last row of the bound data. Without
+             --data-held-out, the periods a fit's [data.holdout] file covers
+             are future too: that file is not read (gh#1309).
   unknown    a data row of a fixed-point prediction given no
              --holdout-after: nothing records which rows the point was
              fitted to.
 predictive.json records both sets: training_rows (the rows the parameters
 were fitted to) and conditioning_rows (the rows each band's state was filtered
 through).
-For a stream labelled by each period's start, one_step rows carry the
-period's end in `time` while free_forward rows and observed/ carry the label
-(gh#1152), and the free_forward rows past the data are mis-timed (gh#1151);
-the role is read by row position and is right on both.
+For a stream labelled by each period's start, one-step rows carry the
+period's end in `time` while free-forward rows and observed/ carry the label
+(gh#1152); the role is read by row position and is right on both.
 Under --exclude-chains the bands land in predictive-excl<ids>/ instead, so a
 chain subset never overwrites the pooled artifact; `camdl show <fit>` lists
 every address the fit holds.
@@ -1506,8 +1514,8 @@ rhat_mean strips the observation noise and sees the disagreement.
 
 An empty cell means the reduction was refused, never that it passed: fewer
 than 2 chains, fewer than 4 draws per chain, a draws.tsv with no chain column,
-or a constant row. The one_step mode leaves both pairs empty (its cells
-pool over particles as well as draws).
+or a constant row. One-step rows leave both pairs empty (their cells pool
+over particles as well as draws).
 
 quantities-model/<name>.tsv carries the same reduction as `rhat` and `ess` — one
 pair, because a quantity has one value per draw. Those are the numbers that
@@ -1519,7 +1527,7 @@ chains behind it and writes neither column.
 
 --by-chain adds a leading `chain` column: `all` on the pooled rows, the
 chain id (counted from 0, as in draws.tsv's `chain` column) on one extra band
-per chain, on both horizons. Use it after
+per chain, on the free-forward and the one-step rows. Use it after
 rhat_mean has flagged something, to see *which* way the chains disagree.
 
   free_forward per chain  do the chains project the same future? Overlapping
@@ -1610,9 +1618,11 @@ pub struct PredictFlags {
     /// Restrict to the named streams (repeatable). Each is a logical name
     /// (`onset`, every one of its leaves) or an expanded leaf name (`onset_Bo`).
     /// Without it, every stream the fit bound data to is predicted and a stream
-    /// with no bound data is skipped and named; a named stream that cannot be
-    /// produced (no bound data, or refused) makes the exit status 1, with the
-    /// other streams still written.
+    /// with no bound data is skipped and named. A named stream that would
+    /// produce nothing (no bound data, a forecast that refuses it, or no
+    /// period within the reach) refuses the whole request and nothing is
+    /// written. A one-step prediction filters the named streams only, so its
+    /// observation boundaries are theirs.
     #[arg(long, value_name = "STREAM")]
     #[input(identity, vary = crate::input_fixtures::predict_stream)]
     pub stream: Vec<String>,
@@ -1620,7 +1630,7 @@ pub struct PredictFlags {
     /// Prospective scenario overlay (repeatable; conflicts with --enable/--disable).
     /// Each `--scenario NAME` selects a model `scenarios {}` preset; the free-forward
     /// replay is looped over every scenario and the bands are tagged by a leading
-    /// `scenario` column, the same way `horizon`/`treatment` already stack. No
+    /// `scenario` column, the same way `condition`/`treatment` already stack. No
     /// `--scenario` → a single `fitted` row (the fitted model, no overlay).
     /// `fitted` is a reserved name: a preset cannot use it. Layer-1 emits each
     /// scenario's bands only — never a between-scenario difference ("cases averted"
@@ -1685,7 +1695,7 @@ pub struct PredictFlags {
     #[input(identity, vary = crate::input_fixtures::predict_origin)]
     pub origin: Option<String>,
 
-    /// Forecast mode: the design values (a column the likelihood reads, such
+    /// With --horizon: the design values (a column the likelihood reads, such
     /// as a binomial's `n = tested`) of stream SOURCE's targets, from FILE, a
     /// table in the stream's own format with its time (or window) columns and
     /// the design columns; the outcome column is not read. A prospective
@@ -1695,7 +1705,7 @@ pub struct PredictFlags {
     #[input(identity, vary = crate::input_fixtures::predict_design)]
     pub design: Vec<String>,
 
-    /// Forecast mode: what the values of the data-table forcing FORCING after
+    /// With --horizon: what the values of the data-table forcing FORCING after
     /// the forecast origin are (repeatable, one per forcing). `prospective`:
     /// fixed or assumed at the origin, read as they are. `realised`: observed
     /// after the origin, read as they are, and the forecast is labelled
@@ -1710,7 +1720,7 @@ pub struct PredictFlags {
 
     /// The draws the bands pool over (default 200): from a stored fit, a cap
     /// on the posterior subsample; from a model file, the number of copies of
-    /// the point, each under its own seed. Each horizon pools plenty at a few
+    /// the point, each under its own seed. Each prediction pools plenty at a few
     /// hundred draws (one-step over `draws × particles`, free-forward over one
     /// forward replay per draw), so a larger posterior cloud is evenly
     /// subsampled — a strided pick across the whole cloud, never silently run
@@ -1796,7 +1806,8 @@ pub struct PosteriorFlags {
     /// the pooled band summarises one forecast; if they separate, it is a
     /// mixture of several and quoting its quantiles reads as uncertainty where
     /// the truth is disagreement. Per-chain rows carry no `rhat_*`/`ess_*` cell
-    /// (those compare chains). Both horizons are decomposed, and they answer
+    /// (those compare chains). The free-forward and the one-step rows are both
+    /// decomposed, and they answer
     /// different questions: free-forward per-chain bands say whether the chains
     /// *project* the same future, one-step per-chain bands say whether each chain
     /// *explains* the observed record. The one-step half is the sharper statement
@@ -1853,7 +1864,7 @@ pub struct PosteriorFlags {
     #[input(identity, vary = crate::input_fixtures::predict_data_held_out)]
     pub data_held_out: Vec<String>,
 
-    /// Forecast mode: read each target's design values from its held-out row,
+    /// With --horizon: read each target's design values from its held-out row,
     /// realised after the forecast origin. The result is labelled a
     /// conditional score using realised future design, not an unconditional
     /// forecast. Every target needs a held-out row with every design value.
@@ -2046,7 +2057,7 @@ pub struct PredictInvocation {
 #[command(after_help = "\
 A score is stored inside the prediction it scores, at scores/score-<id>/.
 A free-forward or one-step score writes scored_rows.tsv (one row per scored
-data row), summary_rows.tsv (one row per stream, mode and role),
+data row), summary_rows.tsv (one row per stream, condition and role),
 joint_rows.tsv (every stream's row ending at one time, scored together) and
 joint_summary_rows.tsv; a forecast score writes scored_targets.tsv,
 summary_targets.tsv (one row per stream, role and lead), joint_targets.tsv
