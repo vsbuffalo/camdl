@@ -2743,10 +2743,13 @@ struct LeafObs {
     /// opens where the likelihood's did (gh#702, gh#833).
     stream_times: sim::inference::StreamTimes,
     observed: Vec<Option<f64>>,
-    /// `aux[i]` = the auxiliary `(column, value)` pairs observed at `times[i]`.
-    /// Carried into the free-forward predictive so a data-supplied denominator
-    /// (`binomial(n = n_examined, …)`) draws `y_rep ~ binomial(n_examined, p̂)`
-    /// rather than `binomial(0, …) = 0`.
+    /// `aux[i]` = the design `(column, value)` pairs of the row at `times[i]`,
+    /// whether or not the row has a value. Carried into the free-forward
+    /// predictive so a data-supplied denominator (`binomial(n = n_examined,
+    /// …)`) draws `y_rep ~ binomial(n_examined, p̂)` rather than
+    /// `binomial(0, …) = 0`, at a row whose value is `NA` too (gh#1430). A
+    /// row's own `aux` is empty when it has no value, because the filter
+    /// assimilates nothing there.
     aux: Vec<Vec<(String, f64)>>,
     /// The leaf's rows as read, with what each measures; the free-forward
     /// rows past the data continue from the last of them. The first
@@ -5008,7 +5011,8 @@ fn load_leaf_obs(
         )?;
         let stream_times =
             crate::pfilter::stream_times_of_rows(obs_model, &rows, data_path, &time_opts)?;
-        let (obs, cells, aux) = crate::fit::runner::observation_columns(&rows);
+        let (obs, cells, _) = crate::fit::runner::observation_columns(&rows);
+        let aux: Vec<Vec<(String, f64)>> = rows.iter().map(|r| r.design.clone()).collect();
         let times: Vec<f64> = obs.iter().map(|o| o.time).collect();
         let observed: Vec<Option<f64>> = cells
             .iter()

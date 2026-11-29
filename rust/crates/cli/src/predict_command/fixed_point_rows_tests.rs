@@ -240,3 +240,22 @@ fn a_fixed_point_refuses_its_rows_past_the_end_of_the_run() {
     assert!(err.contains("no observation stream can be predicted") && err.contains("t = 31"), "{err}");
     assert!(predictions(&root).is_empty(), "nothing is stored: {err}");
 }
+
+/// A row with no value whose design column is given is predicted at that
+/// design (gh#1430): the survey row at day 14 has `positives` `NA` and
+/// `tested` 400, and its free-forward band is drawn from `binomial(400, p)`,
+/// not from a denominator of zero.
+#[test]
+fn a_row_with_no_value_is_predicted_at_its_design() {
+    let survey = "time\tpositives\ttested\n7\t1\t400\n14\tNA\t400\n21\t8\t400\n";
+    let (_fresh, root, cwd) = rows_workdir(&[("survey.tsv", survey)]);
+    let line = [
+        "predict", "rows.camdl", "--params", "rows_point.toml", "--data", "survey=survey.tsv", "--condition", "none",
+        "--n-draws", "4",
+    ];
+    let out = predict_in(cwd.path(), &root, &line);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let rows = predictive_rows(&the_prediction(&root), "survey");
+    let at_14 = rows.iter().find(|r| r["time"] == "14").unwrap_or_else(|| panic!("{rows:#?}"));
+    assert!(at_14["q95"].parse::<f64>().unwrap() > 0.0, "drawn at tested = 400, not 0: {at_14:?}");
+}
