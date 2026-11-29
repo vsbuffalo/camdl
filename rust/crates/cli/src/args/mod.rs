@@ -1695,6 +1695,18 @@ pub struct PredictFlags {
     #[input(identity, vary = crate::input_fixtures::predict_origin)]
     pub origin: Option<String>,
 
+    /// Whether the rows after the fit's training rows that the prediction
+    /// assimilates change the weights of the posterior draws. `reweight` (the
+    /// default) weights each draw by the likelihood its own filter gives those
+    /// rows, Pareto-smoothed, so a prediction made after them averages over
+    /// the posterior given them as well; `fixed` keeps every draw at equal
+    /// weight, so the rows update each draw's state and nothing else. Where no
+    /// such row has a value it changes no output; the prediction records it
+    /// either way. A parameter point is not reweighted under either.
+    #[arg(long, value_name = "POLICY")]
+    #[input(identity, vary = crate::input_fixtures::predict_parameter_update)]
+    pub parameter_update: Option<crate::fit::prediction_request::ParameterUpdate>,
+
     /// With --horizon: the design values (a column the likelihood reads, such
     /// as a binomial's `n = tested`) of stream SOURCE's targets, from FILE, a
     /// table in the stream's own format with its time (or window) columns and

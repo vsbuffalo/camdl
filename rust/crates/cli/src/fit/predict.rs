@@ -2388,6 +2388,7 @@ pub(crate) fn repose(
         condition: asked.condition,
         horizon: asked.horizon,
         origin: asked.origin,
+        parameter_update: Some(asked.parameter_update),
         n_draws: Some(settings["n_draws"].as_u64().ok_or_else(|| bad("n_draws"))? as usize),
         seed: Some(settings["seed"].as_u64().ok_or_else(|| bad("seed"))?),
         stream: strings(&settings["stream"]),
@@ -6614,10 +6615,10 @@ mod tests {
     const RUN: &str = "1fde5903ef4cf3f8ce25eb0661a8c042e9b6baaaa126997b2ab721793e515481";
     const OTHER_RUN: &str = "2fde5903ef4cf3f8ce25eb0661a8c042e9b6baaaa126997b2ab721793e515481";
     const ENGINE: &str = "0.0.0+test";
-    const DEFAULTS_KEY: &str = "e3787c1a63f338d04df0177951e55428";
-    const FREE_FORWARD_KEY: &str = "24cb946c6e96e88fd0c67d15374163ed";
-    const SCENARIOS_AB_KEY: &str = "58b85a45b1d3d3404f311b9c1ff93a6d";
-    const STREAM_ONSET_KEY: &str = "7053602ca1a43db520ee77d296a1be55";
+    const DEFAULTS_KEY: &str = "2e7ad624406d6544d2da27580ae2e7d6";
+    const FREE_FORWARD_KEY: &str = "5da9159dfc9f5d9bcebe19767ba5701c";
+    const SCENARIOS_AB_KEY: &str = "2fb5f5cf7ca5cf70361eb82a197172fb";
+    const STREAM_ONSET_KEY: &str = "22d6ff12217cfd8a4df0e633f3620f9e";
 
     /// A prediction from a stored fit stores in, and records through, the
     /// store the fit was opened in, so the command reads the invocation
@@ -6817,12 +6818,16 @@ mod tests {
         let k = base.address_key_by(RUN, ENGINE);
         assert_ne!(base.address_key_by(OTHER_RUN, ENGINE), k, "the run");
         assert_ne!(base.address_key_by(RUN, "0.0.1+test"), k, "the engine");
-        use crate::fit::prediction_request::{PredictionRequest, ResolvedPredict};
+        use crate::fit::prediction_request::{ParameterUpdate, PredictionRequest, ResolvedPredict};
         let requests = |r: PredictionRequest| ResolvedPredict::new(vec![r]).unwrap();
         let varied = [
             ("requests", PredictOptions { requests: requests(PredictionRequest::one_step()), ..base.clone() }),
             ("requests", PredictOptions { requests: ResolvedPredict::default_filtered(), ..base.clone() }),
             ("reach", PredictOptions { requests: requests(PredictionRequest::forecast_from(crate::fit::prediction_request::OriginSpec::TrainingEnd, 14.0)), ..base.clone() }),
+            ("parameter_update", PredictOptions {
+                requests: requests(PredictionRequest::free_forward().with_parameters(ParameterUpdate::Fixed)),
+                ..base.clone()
+            }),
             ("n_draws", PredictOptions { n_draws: 7, ..base.clone() }),
             ("seed", PredictOptions { seed: 2, ..base.clone() }),
             ("stream", PredictOptions { stream: vec!["a".into()], ..base.clone() }),

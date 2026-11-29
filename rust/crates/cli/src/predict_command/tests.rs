@@ -311,6 +311,7 @@ fn argv(inv: &PredictInvocation) -> Vec<String> {
                 condition,
                 horizon,
                 origin,
+                parameter_update,
                 design,
                 covariate,
                 n_draws,
@@ -367,6 +368,7 @@ fn argv(inv: &PredictInvocation) -> Vec<String> {
     opt("--condition", condition.map(|c| serde_json::to_value(c).unwrap().as_str().unwrap().to_string()));
     opt("--horizon", horizon.clone());
     opt("--origin", origin.clone());
+    opt("--parameter-update", parameter_update.map(|p| serde_json::to_value(p).unwrap().as_str().unwrap().to_string()));
     for d in design {
         opt("--design", Some(d.clone()));
     }
@@ -1109,11 +1111,11 @@ const PINS: &[((&str, &str), Pins)] =
 
 const ARM64: Pins = &[
     ("all", &[
-        ("observed.json", "6a62562bde426776"),
+        ("observed.json", "beff900e03e43f85"),
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive.json", "376895b6fe31ffba"),
+        ("predictive.json", "78a8810fa9d469fa"),
         ("predictive/daily_cases.tsv", "eaf9fa1f9644f10b"),
         ("predictive/survey.tsv", "18b61c7c610587bb"),
         ("predictive/weekly_cases.tsv", "29f76116d7480d1e"),
@@ -1122,11 +1124,11 @@ const ARM64: Pins = &[
         ("report.json", "3bff15b88041c3e1"),
     ]),
     ("by_chain", &[
-        ("observed.json", "0f8e39813b8d0e96"),
+        ("observed.json", "328bf2a1e0cb5118"),
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive-excl1.json", "17d95a5481bd07d5"),
+        ("predictive-excl1.json", "4d3c9e0a9e4807f9"),
         ("predictive-excl1/daily_cases.tsv", "45b49961ee76784b"),
         ("predictive-excl1/survey.tsv", "6e71e6a6b7aed014"),
         ("predictive-excl1/weekly_cases.tsv", "1583d3a27d711dcb"),
@@ -1136,28 +1138,28 @@ const ARM64: Pins = &[
     ]),
     ("forecast", &[
         ("forecast-samples.tsv", "6a967b3d7a0da464"),
-        ("forecast.json", "7a6cbf46528f023a"),
+        ("forecast.json", "5d04a7c471cfac43"),
         ("forecast/daily_cases.tsv", "5341c4b2397f0319"),
         ("forecast/survey.tsv", "ec4ee1c0b309eac2"),
         ("report.json", "3bff15b88041c3e1"),
     ]),
     ("one_step", &[
-        ("observed.json", "a9c8613c5411729f"),
+        ("observed.json", "2316949b2de52b3e"),
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive.json", "e49fb94262693bf2"),
+        ("predictive.json", "eeba4d47d64af1f3"),
         ("predictive/daily_cases.tsv", "907383ebe50cd063"),
         ("predictive/survey.tsv", "8d9d0737cbe65d88"),
         ("predictive/weekly_cases.tsv", "a20ae01bc288bbf1"),
         ("report.json", "3bff15b88041c3e1"),
     ]),
     ("scenario", &[
-        ("observed.json", "f4a7990612cc05e0"),
+        ("observed.json", "5b36248e7fb2f363"),
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive.json", "1c2395402c4429c2"),
+        ("predictive.json", "4133aeaa04cc888b"),
         ("predictive/daily_cases.tsv", "09a6cdf3a31d2822"),
         ("predictive/survey.tsv", "0b3546b4df57703e"),
         ("predictive/weekly_cases.tsv", "666fd8899f4dfb6d"),
@@ -1166,11 +1168,11 @@ const ARM64: Pins = &[
         ("report.json", "3bff15b88041c3e1"),
     ]),
     ("sweep", &[
-        ("observed.json", "fc515497bdaca855"),
+        ("observed.json", "7e755d706d329520"),
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive.json", "d85728b8d4549603"),
+        ("predictive.json", "2071d978d78b4b86"),
         ("predictive/daily_cases.tsv", "bf3c4cc5c36b2edf"),
         ("predictive/survey.tsv", "08c8999d4ea4e442"),
         ("predictive/weekly_cases.tsv", "10d2211de491789e"),

@@ -1,14 +1,15 @@
 //! What one `camdl predict` computes: one or more prediction requests, each
 //! a choice of what is assimilated into the latent state ([`Conditioning`]),
-//! from which origin each prediction is issued ([`Origins`]) and what is
-//! predicted ([`TargetSelection`]).
+//! from which origin each prediction is issued ([`Origins`]), what is
+//! predicted ([`TargetSelection`]) and whether the rows after the training
+//! rows change the weights of the parameter draws ([`ParameterUpdate`]).
 //!
-//! The command line (`--condition`, `--horizon`, `--origin`) is resolved
-//! once, against the kind of fit the parameters come from, by
-//! [`ResolvedPredict::from_command`], and a forecast's origin against the
-//! end of the fit's training rows by [`ResolvedPredict::at_training_end`]; a
-//! stored prediction's identity is read back by
-//! [`ResolvedPredict::from_settings`]. The engines, the options that
+//! The command line (`--condition`, `--horizon`, `--origin`,
+//! `--parameter-update`) is resolved once, against the kind of fit the
+//! parameters come from, by [`ResolvedPredict::from_command`], and a
+//! forecast's origin against the end of the fit's training rows by
+//! [`ResolvedPredict::at_training_end`]; a stored prediction's identity is
+//! read back by [`ResolvedPredict::from_settings`]. The engines, the options that
 //! key a prediction and `camdl compare` read the resolved value, and nothing
 //! after resolution reads the flags. The defaults and refusals are those of
 //! `docs/camdl-run-spec.md` §2.2.2.
@@ -40,6 +41,26 @@ impl Conditioning {
             Conditioning::Filter => "filter",
         }
     }
+}
+
+/// Whether the conditioning rows after the training rows change the weights
+/// of the parameter draws (`--parameter-update`). Under either value the rows
+/// update each draw's latent state; where no such row has a value the two
+/// make the same prediction, and the identity records the value either way.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum, serde::Serialize, serde::Deserialize)]
+pub enum ParameterUpdate {
+    /// Every draw keeps its weight in the training posterior: the rows after
+    /// the training rows are taken to say nothing about the parameters.
+    #[value(name = "fixed")]
+    #[serde(rename = "fixed")]
+    Fixed,
+    /// Each draw is weighted by the likelihood its own filter gives the rows
+    /// after the training rows, Pareto-smoothed: importance sampling from the
+    /// training posterior towards the posterior given those rows as well.
+    #[default]
+    #[value(name = "reweight")]
+    #[serde(rename = "reweight")]
+    ImportanceReweight,
 }
 
 /// The origin each prediction is issued from: the time leads are measured
@@ -113,7 +134,8 @@ impl Engine {
     }
 }
 
-/// One prediction request: what is assimilated, from which origins, of what.
+/// One prediction request: what is assimilated, from which origins, of what,
+/// and whether the rows after the training rows reweight the draws.
 /// Constructed only through [`PredictionRequest::new`], which admits the
 /// combinations camdl computes.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -122,6 +144,7 @@ pub(crate) struct PredictionRequest {
     conditioning: Conditioning,
     origins: Origins,
     targets: TargetSelection,
+    parameters: ParameterUpdate,
 }
 
 /// A request's fields as a stored identity spells them, before
@@ -131,12 +154,13 @@ struct RequestFields {
     conditioning: Conditioning,
     origins: Origins,
     targets: TargetSelection,
+    parameters: ParameterUpdate,
 }
 
 impl TryFrom<RequestFields> for PredictionRequest {
     type Error = Unsupported;
     fn try_from(f: RequestFields) -> Result<Self, Unsupported> {
-        PredictionRequest::new(f.conditioning, f.origins, f.targets)
+        Ok(PredictionRequest::new(f.conditioning, f.origins, f.targets)?.with_parameters(f.parameters))
     }
 }
 
@@ -189,7 +213,7 @@ impl PredictionRequest {
             (C::None, O::RunStart, T::DataRows)
             | (C::Filter, O::PreviousObservation, T::DataRows)
             | (C::Filter, O::Single(OriginSpec::TrainingEnd | OriginSpec::At(_)), T::Declared { .. }) => {
-                Ok(PredictionRequest { conditioning, origins, targets })
+                Ok(PredictionRequest { conditioning, origins, targets, parameters: ParameterUpdate::default() })
             }
             _ => Err(Unsupported { conditioning, origins, targets }),
         }
@@ -198,7 +222,12 @@ impl PredictionRequest {
     /// The free-forward request: no conditioning, from the start of the run,
     /// of the data's rows.
     pub(crate) fn free_forward() -> Self {
-        PredictionRequest { conditioning: Conditioning::None, origins: Origins::RunStart, targets: TargetSelection::DataRows }
+        PredictionRequest {
+            conditioning: Conditioning::None,
+            origins: Origins::RunStart,
+            targets: TargetSelection::DataRows,
+            parameters: ParameterUpdate::default(),
+        }
     }
 
     /// The one-step request: filtered, each row from the observation before
@@ -208,6 +237,7 @@ impl PredictionRequest {
             conditioning: Conditioning::Filter,
             origins: Origins::PreviousObservation,
             targets: TargetSelection::DataRows,
+            parameters: ParameterUpdate::default(),
         }
     }
 
@@ -218,7 +248,14 @@ impl PredictionRequest {
             conditioning: Conditioning::Filter,
             origins: Origins::Single(origin),
             targets: TargetSelection::Declared { reach },
+            parameters: ParameterUpdate::default(),
         }
+    }
+
+    /// The same request under the parameter-update policy `parameters`; the
+    /// constructors give [`ParameterUpdate::ImportanceReweight`].
+    pub(crate) fn with_parameters(self, parameters: ParameterUpdate) -> Self {
+        PredictionRequest { parameters, ..self }
     }
 
     pub(crate) fn conditioning(&self) -> Conditioning {
@@ -258,7 +295,8 @@ impl PredictionRequest {
 }
 
 /// Everything one `camdl predict` computes: one or more admitted requests, no
-/// two with the same engine, in engine order. A forecast is computed alone.
+/// two with the same engine, in engine order, all under one parameter-update
+/// policy. A forecast is computed alone.
 #[derive(Clone, Debug, PartialEq, serde::Serialize)]
 #[serde(transparent)]
 pub(crate) struct ResolvedPredict {
@@ -272,6 +310,7 @@ pub(crate) struct RequestOptions {
     pub condition: Option<Conditioning>,
     pub horizon: Option<String>,
     pub origin: Option<String>,
+    pub parameter_update: ParameterUpdate,
 }
 
 /// The options of `camdl predict` that choose its requests, as given.
@@ -283,6 +322,8 @@ pub(crate) struct RequestFlags<'a> {
     pub horizon: Option<&'a str>,
     /// `--origin`, as written.
     pub origin: Option<&'a str>,
+    /// `--parameter-update`; absent is [`ParameterUpdate::ImportanceReweight`].
+    pub parameter_update: Option<ParameterUpdate>,
 }
 
 /// How resolution reads the times `--horizon` and `--origin` give into model
@@ -328,7 +369,12 @@ impl<'a> FitKind<'a> {
 impl crate::args::PredictFlags {
     /// The options among these that choose the prediction's requests.
     pub(crate) fn request_flags(&self) -> RequestFlags<'_> {
-        RequestFlags { condition: self.condition, horizon: self.horizon.as_deref(), origin: self.origin.as_deref() }
+        RequestFlags {
+            condition: self.condition,
+            horizon: self.horizon.as_deref(),
+            origin: self.origin.as_deref(),
+            parameter_update: self.parameter_update,
+        }
     }
 }
 
@@ -408,6 +454,9 @@ impl ResolvedPredict {
         if requests.len() > 1 && requests.iter().any(|r| r.engine() == Engine::Forecast) {
             return Err("a forecast is computed alone, not alongside predictions of the data's rows".into());
         }
+        if requests.windows(2).any(|w| w[0].parameters != w[1].parameters) {
+            return Err("a prediction's requests share one parameter-update policy".into());
+        }
         Ok(ResolvedPredict { requests })
     }
 
@@ -418,6 +467,7 @@ impl ResolvedPredict {
     /// [`Self::at_training_end`] then judges against the training rows.
     pub(crate) fn from_command(flags: RequestFlags, fit: &FitKind, times: &dyn ForecastTimes) -> Result<Self, String> {
         let engines = flags.engines(fit)?;
+        let parameters = flags.parameter_update.unwrap_or_default();
         let requests = engines
             .into_iter()
             .map(|e| {
@@ -432,7 +482,8 @@ impl ResolvedPredict {
                         };
                         PredictionRequest::forecast_from(origin, reach)
                     }
-                })
+                }
+                .with_parameters(parameters))
             })
             .collect::<Result<Vec<_>, String>>()?;
         ResolvedPredict::new(requests)
@@ -510,24 +561,31 @@ impl ResolvedPredict {
         self.requests.iter().find_map(PredictionRequest::later_origin)
     }
 
+    /// The parameter-update policy every request is under.
+    pub(crate) fn parameter_update(&self) -> ParameterUpdate {
+        self.requests[0].parameters
+    }
+
     /// Whether some request runs a particle filter.
     pub(crate) fn runs_filter(&self) -> bool {
         self.requests.iter().any(|r| r.conditioning() == Conditioning::Filter)
     }
 
     /// The options of `camdl predict` that resolve to these requests on the
-    /// fit they were resolved against: `--condition`, and `--horizon` and
-    /// `--origin` as bare numbers of model time units. Only the default of a
-    /// chain-binomial fit makes two requests, and no `--condition` asks for
-    /// it again.
+    /// fit they were resolved against: `--condition`, `--horizon` and
+    /// `--origin` as bare numbers of model time units, and
+    /// `--parameter-update`. Only the default of a chain-binomial fit makes
+    /// two requests, and no `--condition` asks for it again.
     pub(crate) fn flags(&self) -> RequestOptions {
+        let parameter_update = self.parameter_update();
         match self.requests.as_slice() {
             [one] => RequestOptions {
                 condition: one.engine().condition(),
                 horizon: one.reach().map(|r| format!("{r}")),
                 origin: one.later_origin().map(|o| format!("{o}")),
+                parameter_update,
             },
-            _ => RequestOptions::default(),
+            _ => RequestOptions { parameter_update, ..RequestOptions::default() },
         }
     }
 
@@ -609,7 +667,16 @@ mod tests {
         horizon: Option<&str>,
         origin: Option<&str>,
     ) -> Result<ResolvedPredict, String> {
-        ResolvedPredict::from_command(RequestFlags { condition, horizon, origin }, fit, &Days)
+        ResolvedPredict::from_command(RequestFlags { condition, horizon, origin, parameter_update: None }, fit, &Days)
+    }
+
+    fn resolve_under(
+        fit: &FitKind,
+        condition: Option<Conditioning>,
+        horizon: Option<&str>,
+        parameter_update: Option<ParameterUpdate>,
+    ) -> Result<ResolvedPredict, String> {
+        ResolvedPredict::from_command(RequestFlags { condition, horizon, origin: None, parameter_update }, fit, &Days)
     }
 
     fn engines(r: &ResolvedPredict) -> Vec<Engine> {
@@ -686,13 +753,13 @@ mod tests {
     #[test]
     fn the_reach_is_read_only_for_an_admitted_forecast() {
         let cb = posterior(ForwardBackend::ChainBinomial);
-        let flags = RequestFlags { condition: None, horizon: Some("4 parsecs"), origin: None };
+        let flags = RequestFlags { condition: None, horizon: Some("4 parsecs"), origin: None, parameter_update: None };
         let err = ResolvedPredict::from_command(flags, &cb, &Refusing(Some("unknown unit 'parsecs'"))).unwrap_err();
         assert_eq!(err, "unknown unit 'parsecs'");
         let ode = posterior(ForwardBackend::Ode);
         let refused = ResolvedPredict::from_command(flags, &ode, &Refusing(None));
         assert!(refused.unwrap_err().contains("ODE"));
-        let word = RequestFlags { condition: None, horizon: Some("one_step"), origin: None };
+        let word = RequestFlags { condition: None, horizon: Some("one_step"), origin: None, parameter_update: None };
         let err = ResolvedPredict::from_command(word, &cb, &Refusing(None)).unwrap_err();
         assert!(err.contains("--condition filter"), "{err}");
     }
@@ -758,21 +825,22 @@ mod tests {
                 condition: options.condition,
                 horizon: options.horizon.as_deref(),
                 origin: options.origin.as_deref(),
+                parameter_update: Some(options.parameter_update),
             };
             let again = ResolvedPredict::from_command(flags, &fit, &Numbers);
             assert_eq!(again.unwrap(), resolved);
         }
         assert_eq!(
             serde_json::to_string(&ResolvedPredict::default_filtered()).unwrap(),
-            r#"[{"conditioning":"none","origins":"run_start","targets":"data_rows"},{"conditioning":"filter","origins":"previous_observation","targets":"data_rows"}]"#
+            r#"[{"conditioning":"none","origins":"run_start","targets":"data_rows","parameters":"reweight"},{"conditioning":"filter","origins":"previous_observation","targets":"data_rows","parameters":"reweight"}]"#
         );
         assert_eq!(
             serde_json::to_string(&resolve(&cb, None, Some("4 weeks")).unwrap()).unwrap(),
-            r#"[{"conditioning":"filter","origins":{"single":"training_end"},"targets":{"declared":{"reach":28.0}}}]"#
+            r#"[{"conditioning":"filter","origins":{"single":"training_end"},"targets":{"declared":{"reach":28.0}},"parameters":"reweight"}]"#
         );
         assert_eq!(
             serde_json::to_string(&resolve_from(&cb, None, Some("4 weeks"), Some("30")).unwrap()).unwrap(),
-            r#"[{"conditioning":"filter","origins":{"single":{"at":30.0}},"targets":{"declared":{"reach":28.0}}}]"#
+            r#"[{"conditioning":"filter","origins":{"single":{"at":30.0}},"targets":{"declared":{"reach":28.0}},"parameters":"reweight"}]"#
         );
     }
 
@@ -798,7 +866,7 @@ mod tests {
                  --horizon DURATION, the reach of its targets past the origin. Add --horizon, or drop --origin."
             );
         }
-        let err = RequestFlags { condition: None, horizon: None, origin: Some("35") }.check().unwrap_err();
+        let err = RequestFlags { condition: None, horizon: None, origin: Some("35"), parameter_update: None }.check().unwrap_err();
         assert!(err.starts_with("--origin \"35\""), "{err}");
 
         let describe = |t: f64| format!("t = {t}");
@@ -817,12 +885,45 @@ mod tests {
         assert_eq!(one_step.clone().at_training_end(42.0, describe).unwrap(), one_step, "no forecast, nothing to judge");
     }
 
+    /// `--parameter-update` is a field of every request, `reweight` when it is
+    /// not given, and the recorded requests hold it under either value, so two
+    /// predictions that differ only in it are two identities. Every request of
+    /// one prediction is under one policy.
+    #[test]
+    fn every_request_records_its_parameter_update() {
+        let cb = posterior(ForwardBackend::ChainBinomial);
+        for (condition, horizon) in [(None, None), (Some(Conditioning::None), None), (Some(Conditioning::Filter), None), (None, Some("4 weeks"))] {
+            let default = resolve_under(&cb, condition, horizon, None).unwrap();
+            let reweight = resolve_under(&cb, condition, horizon, Some(ParameterUpdate::ImportanceReweight)).unwrap();
+            let fixed = resolve_under(&cb, condition, horizon, Some(ParameterUpdate::Fixed)).unwrap();
+            assert_eq!(default, reweight, "reweight is the default");
+            assert_eq!(default.parameter_update(), ParameterUpdate::ImportanceReweight);
+            assert_eq!(fixed.parameter_update(), ParameterUpdate::Fixed);
+            assert!(fixed.requests().iter().all(|r| r.parameters == ParameterUpdate::Fixed), "{fixed:?}");
+            let json = |r: &ResolvedPredict| serde_json::to_string(r).unwrap();
+            assert_ne!(json(&default), json(&fixed), "the two policies are recorded apart");
+            assert!(json(&fixed).contains(r#""parameters":"fixed""#), "{}", json(&fixed));
+            let settings = serde_json::json!({ "requests": fixed });
+            assert_eq!(ResolvedPredict::from_settings(&settings).unwrap(), fixed, "{settings}");
+        }
+        let mixed = ResolvedPredict::new(vec![
+            PredictionRequest::free_forward(),
+            PredictionRequest::one_step().with_parameters(ParameterUpdate::Fixed),
+        ]);
+        assert!(mixed.unwrap_err().contains("one parameter-update policy"));
+        let unrecorded = serde_json::json!({ "requests": [
+            { "conditioning": "filter", "origins": "previous_observation", "targets": "data_rows" },
+        ]});
+        assert!(ResolvedPredict::from_settings(&unrecorded).unwrap_err().contains("parameters"), "a request records its policy");
+    }
+
     /// A stored request camdl does not compute, and a list that repeats a
     /// request or adds data rows to a forecast, are refused when read back.
     #[test]
     fn a_recorded_list_camdl_does_not_compute_is_refused() {
         let at = serde_json::json!({ "requests": [
-            { "conditioning": "filter", "origins": { "single": { "at": 30.0 } }, "targets": "data_rows" },
+            { "conditioning": "filter", "origins": { "single": { "at": 30.0 } }, "targets": "data_rows",
+              "parameters": "reweight" },
         ]});
         assert!(ResolvedPredict::from_settings(&at).unwrap_err().contains("issued from t = 30"));
         assert!(ResolvedPredict::new(vec![]).is_err());

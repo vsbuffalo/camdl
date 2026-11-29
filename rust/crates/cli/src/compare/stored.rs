@@ -99,7 +99,7 @@ impl Request<'_> {
     /// is given, and each input's default applies.
     fn asked(&self) -> Result<Option<Engine>, String> {
         use crate::fit::prediction_request::Conditioning as C;
-        RequestFlags { condition: self.condition, horizon: self.horizon, origin: None }.check()?;
+        RequestFlags { condition: self.condition, horizon: self.horizon, origin: None, parameter_update: None }.check()?;
         Ok(match (self.condition, self.horizon) {
             (_, Some(_)) => Some(Engine::Forecast),
             (Some(C::None), None) => Some(Engine::FreeForward),

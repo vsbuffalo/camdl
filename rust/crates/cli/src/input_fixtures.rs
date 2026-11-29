@@ -356,6 +356,10 @@ pub(crate) fn predict_condition() -> Option<crate::fit::prediction_request::Cond
     Some(crate::fit::prediction_request::Conditioning::Filter)
 }
 
+pub(crate) fn predict_parameter_update() -> Option<crate::fit::prediction_request::ParameterUpdate> {
+    Some(crate::fit::prediction_request::ParameterUpdate::Fixed)
+}
+
 pub(crate) fn predict_horizon() -> Option<String> {
     Some("3 weeks".into())
 }
