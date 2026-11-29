@@ -182,6 +182,16 @@ def kl(p: np.ndarray, q: np.ndarray) -> float:
     return float(np.sum(p[m] * np.log(p[m] / q[m])))
 
 
+def crps_excess(p: np.ndarray, q: np.ndarray) -> float:
+    """E_{y ~ p}[CRPS(q, y)] - E_{y ~ p}[CRPS(p, y)] for distributions on the
+    counts 0, 1, ...: CRPS(F, y) = sum_k (F(k) - 1{y <= k})^2 for an
+    integer-valued y, whose expectation under p is sum_k (F(k) - P(k))^2 +
+    sum_k P(k)(1 - P(k)), P and F the distribution functions of p and q, so
+    the excess is sum_k (F(k) - P(k))^2. It is finite where q gives a count
+    p reaches probability zero."""
+    return float(np.sum((np.cumsum(q) - np.cumsum(p)) ** 2))
+
+
 def log_score_loss(p: np.ndarray, q: np.ndarray) -> float:
     m = p > 0.0
     return float(-np.sum(p[m] * np.log(q[m])))
@@ -377,7 +387,59 @@ def read_runs() -> Runs:
 RUN_ESTIMATORS = ("E3", "E3z", "E4", "E4_0")
 
 
-def score(bridge: Path) -> None:
+def write_crps_excess(runs: "Runs", oracles: dict, seeds: list[int], o: oracle.Oracle, draws_of: dict) -> None:
+    """measured/crps_excess.tsv: the comparisons of criteria 2 and 4 with the
+    expected CRPS excess (`crps_excess`) in place of the KL divergence. It is
+    a measure chosen after the results were seen, and no criterion reads it."""
+    def e0(od: oracle.Oracle, draws: np.ndarray) -> float:
+        return float(np.mean([crps_excess(od.mixture(od.posterior(w - 1), w), od.pred[draws, w - 1, :].mean(axis=0)) for w in SCORED_ORIGINS]))
+
+    def est(dataset: int, name: str, n: int, rep: int) -> float:
+        return runs.error(dataset, name, n, rep, "crps_excess")
+
+    rows = []
+    e0_c = {rep: e0(o, d) for rep, d in draws_of.items()}
+    for n in PARTICLES:
+        for name in ("E3z", "E4", "E4_0"):
+            ok = runs.reps(COMMITTED_SEED, name, n, range(R_COMMITTED))
+            d = interval([est(COMMITTED_SEED, name, n, k) - e0_c[k] for k in ok])
+            mean_est = float(np.mean([est(COMMITTED_SEED, name, n, k) for k in ok])) if ok else math.nan
+            mean_e0 = float(np.mean([e0_c[k] for k in ok])) if ok else math.nan
+            rows.append(["committed", f"{name} - E0", n, len(ok), mean_est, mean_e0, d.mean, d.se, d.lo, d.hi, "NA",
+                         "true" if ok and mean_est < mean_e0 and np.isfinite(d.hi) and d.hi < 0 else "false"])
+    n_d = BAND_PARTICLES
+    e0_d = {(s, k): e0(oracles[s], beta_draws(oracles[s], draw_rng(s, k))) for s in seeds for k in range(R_DATASETS)}
+    e0_mean = float(np.mean([np.mean([e0_d[(s, k)] for k in range(R_DATASETS)]) for s in seeds]))
+    bound = 0.1 * e0_mean
+    for name in ("E3z", "E4", "E4_0", "E4-E4_0"):
+        per = []
+        for s in seeds:
+            if name == "E4-E4_0":
+                ok = [k for k in range(R_DATASETS) if runs.available[(s, "E4", n_d, k)] and runs.available[(s, "E4_0", n_d, k)]]
+                diffs = [est(s, "E4", n_d, k) - est(s, "E4_0", n_d, k) for k in ok]
+            else:
+                ok = runs.reps(s, name, n_d, range(R_DATASETS))
+                diffs = [est(s, name, n_d, k) - e0_d[(s, k)] for k in ok]
+            if ok:
+                per.append(float(np.mean(diffs)))
+        i = interval(per)
+        label = name if name == "E4-E4_0" else f"{name} - E0"
+        rows.append(["datasets", label, n_d, i.n, "NA", e0_mean, i.mean, i.se, i.lo, i.hi, bound,
+                     "true" if np.isfinite(i.hi) and i.hi < bound else "false"])
+    write_table(
+        RESULTS / "crps_excess.tsv",
+        provenance("The comparisons of criteria 2 and 4 with the expected CRPS excess E_{y ~ P*}[CRPS(P^, y)] - E_{y ~ P*}[CRPS(P*, y)] = sum_k (F^(k) - F*(k))^2 in place of the KL divergence.",
+                   ["A measure chosen after the results were seen: no criterion reads it and criteria.tsv does not use it. A replicate's value is its mean over weeks 8-12.",
+                    "scope committed: paired over the committed data set's replicates in which the estimator is available, interval across replicates; estimator_mean, E0_mean over them.",
+                    f"scope datasets: N = {n_d}, per data set the mean over its available replicates, interval across data sets; E0_mean is the mean over data sets of E0's value",
+                    "(over all its replicates) and bound 10% of it. Intervals: 95% Student-t. meets_bar: criterion 2's bar (estimator below E0, interval below 0) for committed rows,",
+                    "criterion 4's (upper end below the bound) for datasets rows; for E3z, E4_0 and E4-E4_0 it is the same arithmetic, not a criterion."]),
+        ["scope", "difference", "particles", "replicates_or_datasets", "estimator_mean", "E0_mean", "mean", "se", "lo95", "hi95", "bound", "meets_bar"],
+        rows,
+    )
+
+
+def score(bridge: Path, with_crps: bool = False) -> None:
     fx = oracle.read_fixed()
     RESULTS.mkdir(exist_ok=True)
     runs = read_runs()
@@ -673,6 +735,9 @@ def score(bridge: Path) -> None:
         ["estimator", "replicates", "replicates_finite", "rows", "unreached_fraction", "pstar_mass_unreached_median", "pstar_mass_unreached_max", "kl_unreached_omitted_mean"],
         unreached)
 
+    if with_crps:
+        write_crps_excess(runs, oracles, seeds, o, draws_of)
+
     # The acceptance criteria, as the proposal fixed them.
     crit = []
     k1 = len(runs.reps(COMMITTED_SEED, "E4", n_d, reps_c))
@@ -876,7 +941,7 @@ def collect(runs: Path) -> None:
                 errors.append([dataset, est, n, rep, w, w - 1 - oracle.TRAINING_WEEKS, kl(p_star, q), log_score_loss(p_star, q),
                                s.kish_ess if s.kind == "reweighted" else S_DRAWS, s.khat, s.r_eff, s.psis_ess,
                                s.reliability if s.kind == "reweighted" else s.kind, s.n_zero,
-                               float(p_star[unreached].sum()), kl(np.where(unreached, 0.0, p_star), q)])
+                               float(p_star[unreached].sum()), kl(np.where(unreached, 0.0, p_star), q), crps_excess(p_star, q)])
     head = "Written by gen/measure.py collect from the harness runs of make reweighting-measure-runs (rust/crates/cli/src/fit/predict/reweighting_harness.rs)."
     regen = "Regenerate: make reweighting-measure-runs (from the repository root)."
     write_table(RESULTS / "runs_status.tsv", [
@@ -890,7 +955,8 @@ def collect(runs: Path) -> None:
         "kish_ess, khat, r_eff, psis_ess, reliability, n_zero: camdl's diagnostics of the weights (reliability is equal or fixed where the weights are not importance weights).",
         "pstar_mass_unreached: P*'s probability of the counts to which P^ gives probability 0, where kl is infinite;",
         "kl_unreached_omitted: the terms of kl over the other counts alone (not a divergence; no criterion reads it).",
-        head, regen], ERROR_COLUMNS + ["n_zero", "pstar_mass_unreached", "kl_unreached_omitted"], errors)
+        "crps_excess: E_{y ~ P*}[CRPS(P^, y)] - E_{y ~ P*}[CRPS(P*, y)] (crps_excess in gen/measure.py; no criterion reads it).",
+        head, regen], ERROR_COLUMNS + ["n_zero", "pstar_mass_unreached", "kl_unreached_omitted", "crps_excess"], errors)
     write_table(RESULTS / "runs_collapses.tsv", [
         "Per replicate in which the E4 prediction succeeded: the number of draws whose filter gave the week zero likelihood.", head, regen],
         RUN_COLLAPSE_COLUMNS, collapses)
@@ -904,6 +970,7 @@ def main(argv: list[str]) -> int:
     sub = ap.add_subparsers(dest="cmd", required=True)
     s = sub.add_parser("score", help="write every other file of measured/")
     s.add_argument("--bridge", type=Path, required=True, help="the reweighting_bridge example binary")
+    s.add_argument("--crps-excess", action="store_true", help="also write measured/crps_excess.tsv")
     j = sub.add_parser("jobs", help="write the harness's jobs file and data files")
     j.add_argument("--out", type=Path, required=True)
     c = sub.add_parser("collect", help="write measured/runs_*.tsv from the harness's files")
@@ -914,7 +981,7 @@ def main(argv: list[str]) -> int:
     elif args.cmd == "collect":
         collect(args.runs)
     else:
-        score(args.bridge)
+        score(args.bridge, args.crps_excess)
     return 0
 
 

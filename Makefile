@@ -857,10 +857,15 @@ reweighting-oracle-datasets:
 # from those and the oracle, with camdl's PSIS and weighted quantiles through
 # the score crate's reweighting_bridge example; criteria.tsv is the verdict.
 RW_BRIDGE := rust/target/release/examples/reweighting_bridge
-.PHONY: reweighting-measure
+.PHONY: reweighting-measure reweighting-measure-crps
 reweighting-measure:
 	cd rust && cargo build --release -p score --example reweighting_bridge
 	$(RW_PY) $(RW_DIR)/gen/measure.py score --bridge $(abspath $(RW_BRIDGE))
+# The same, and measured/crps_excess.tsv: the comparisons of criteria 2 and 4
+# by the expected CRPS excess, a measure no criterion reads.
+reweighting-measure-crps:
+	cd rust && cargo build --release -p score --example reweighting_bridge
+	$(RW_PY) $(RW_DIR)/gen/measure.py score --bridge $(abspath $(RW_BRIDGE)) --crps-excess
 # The runs of camdl's one-step prediction on the exact posterior draws (E3,
 # E3z, E4, E4_0): the 50 replicates of the committed data set at 50 to 5000
 # particles and 10 replicates of each usable data set at 500, through the
