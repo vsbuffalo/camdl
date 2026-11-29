@@ -522,7 +522,10 @@ fn r_var(x: &[f64]) -> f64 {
 /// definition and the reasoning of loo's `loo()` documentation both give
 /// the ratios. Where that likelihood falls off in θ faster than the
 /// training posterior, the reciprocal ratios are heavy-tailed and their ESS
-/// overstates the efficiency of the ratios.
+/// overstates the efficiency of the ratios. On four AR(1) chains of 50
+/// draws with true relative efficiencies 0.175, 0.257 and 0.618, the median
+/// of this estimate was 0.184, 0.305 and 0.716, and that of the reciprocal
+/// form 0.472, 1.087 and 1.091 (`tests/psis_r_eff_calibration.rs`).
 ///
 /// `None` where posterior's `ess_mean` is `NA`: fewer than three iterations
 /// per split chain (chains of fewer than six draws) or every value equal
