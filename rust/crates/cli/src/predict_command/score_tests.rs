@@ -321,6 +321,32 @@ fn a_fixed_points_held_out_rows_are_labelled_as_declared() {
     assert!(tsv_rows(&read(&folder, "scored_rows.tsv")).iter().all(|r| r["role"] == "unknown"));
 }
 
+/// A fixed point given `--holdout-after` is posed again from its stored rows
+/// alone: its outcomes may be given as the rows after the cut on their own
+/// (`--data-held-out`), and that score is the score of the whole file.
+#[test]
+fn a_fixed_points_held_out_rows_may_be_given_alone() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let line = ["predict", "model.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv", "--condition", "none", "--n-draws", "2", "--holdout-after", "20", "--label", "cut"];
+    ok(&predict_in(cwd.path(), &root, &line), "predict");
+    let daily = std::fs::read_to_string(cwd.path().join("daily_cases.tsv")).unwrap();
+    let mut lines = daily.lines();
+    let header = lines.next().unwrap();
+    let tail: String = std::iter::once(header)
+        .chain(lines.filter(|l| l.split('\t').next().unwrap().parse::<f64>().unwrap() > 20.0))
+        .map(|l| format!("{l}\n"))
+        .collect();
+    std::fs::write(cwd.path().join("tail.tsv"), tail).unwrap();
+    ok(&score_in(cwd.path(), &root, &["@cut", "--data-held-out", "daily_cases=tail.tsv"]), "score of the rows after the cut");
+    ok(&score_in(cwd.path(), &root, &["@cut", "--data", "daily_cases=daily_cases.tsv"]), "score of the whole file");
+    let found = scores(&root);
+    assert_eq!(found.len(), 1, "the two spellings give one score: {found:#?}");
+    let rows = tsv_rows(&read(&found[0].0, "scored_rows.tsv"));
+    assert!(rows.iter().any(|r| r["t_stop"] == "30"), "a row after the cut is scored: {rows:?}");
+}
+
 /// A forecast read under `--covariate pop=realised` is labelled conditional
 /// on covariates observed after the origin, and so is its score.
 #[test]

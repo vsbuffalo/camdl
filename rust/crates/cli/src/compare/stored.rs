@@ -453,7 +453,7 @@ fn reposer<'a>(
 ) -> Result<Box<dyn Fn(usize) -> Result<store::Stored<Prediction>, String> + 'a>, String> {
     let seed = settings_of(&p)?["seed"].as_u64().ok_or("internal error: the prediction's options hold no seed")?;
     Ok(Box::new(move |r: usize| {
-        let mut posed = crate::fit::predict::repose(out, store, &p, info, request, &BTreeMap::new(), &|_, _, _| Ok(()))?;
+        let mut posed = crate::fit::predict::repose(out, store, &p, info, request, &|_, _, _| Ok(()))?;
         posed.args.flags.seed = Some(seed + r as u64);
         // The seed alone differs: the prediction holds the rows the stored
         // one was given.

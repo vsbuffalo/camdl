@@ -149,7 +149,7 @@ pub(crate) fn score_prediction(
     // never the scratch file a held-out file is completed into.
     let mut recorded: BTreeMap<String, String> = shown.clone();
     if !held_out.is_empty() {
-        let posed = crate::fit::predict::repose(out, store, prediction, info, request, &BTreeMap::new(), &|_, _, _| Ok(()))?;
+        let posed = crate::fit::predict::repose(out, store, prediction, info, request, &|_, _, _| Ok(()))?;
         let (model_ir, _) = posed.model_and_problem();
         for (spec, given) in crate::stream_file_arg::complete_held_out(
             model_ir,
@@ -166,20 +166,21 @@ pub(crate) fn score_prediction(
         }
     }
     let given: &[String] = &completed;
-    let mut files = BTreeMap::new();
+    let mut names = std::collections::BTreeSet::new();
     for spec in given {
-        let StreamFileArg { name, path } = StreamFileArg::parse("--data", spec)?;
-        if files.insert(name.to_string(), path.to_string()).is_some() {
+        let StreamFileArg { name, .. } = StreamFileArg::parse("--data", spec)?;
+        if !names.insert(name.to_string()) {
             return Err(format!("--data names stream `{name}` twice"));
         }
     }
     // The outcome files are checked against the stored conditioned lines
-    // before the prediction is posed again: a fixed point binds them there.
+    // while the prediction is posed again, before a fixed point's inputs are
+    // stored again or anything is computed.
     let check = |model: &Path, dt: f64, conditioned: &BTreeMap<String, String>| {
         let data = bound_specs(model, conditioned, given, skip_unbound)?;
         bind_outcomes(model, dt, conditioned, &data, None, &recorded).map(|_| ())
     };
-    let reposed = crate::fit::predict::repose(out, store, prediction, info, request, &files, &check)?;
+    let reposed = crate::fit::predict::repose(out, store, prediction, info, request, &check)?;
     let model_ir = reposed.model_and_problem().0;
     let data: Vec<String> = match outcomes {
         Outcomes::Files { .. } => bound_specs(model_ir, &reposed.conditioned, given, skip_unbound)?,

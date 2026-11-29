@@ -2076,6 +2076,7 @@ fn resolve_source(
             out,
             text,
             &args.data,
+            crate::fit::fixed_point::PointRows::Given,
             &args.fixed_point,
             args.flags.forcing_extrapolation.allow_forcing_extrapolation,
             compile,
@@ -2299,20 +2300,17 @@ impl Reposed {
 /// Pose the prediction `stored` again from its identity, its options and its
 /// stored inputs, for `camdl score`. Its run store is `store`; a fixed
 /// point's inputs are stored again under `info` in the store `request`
-/// names, where they are already stored. A fixed point declared fitted
-/// through `--holdout-after` binds the outcome file `outcomes` gives for a
-/// stream source in place of its stored data, which holds no row after the
-/// declaration and so cannot be cut by it; the conditioned lines it yields
-/// must be the stored ones, which the prediction's run id then checks. The
-/// file only poses the cut: the rows the prediction reads are the stored
-/// ones, and its rows after the cut reach the computation only as outcomes.
+/// names, where they are already stored. A fixed point is posed on its
+/// stored conditioned lines under the cut its identity records
+/// ([`crate::fit::fixed_point::PointRows::Stored`]), so no file but the
+/// stored ones is read. `check` is called with the model, the step and the
+/// stored conditioned lines by source before anything is computed.
 pub(crate) fn repose(
     out: &crate::out::Out,
     store: &store::Store,
     stored: &store::Stored<crate::fit_store::Prediction>,
     info: &store::RunInfo,
     request: &store::StoreRequest,
-    outcomes: &BTreeMap<String, String>,
     check: &dyn Fn(&Path, f64, &BTreeMap<String, String>) -> Result<(), String>,
 ) -> Result<Reposed, String> {
     use crate::args::types::{CovariateSpec, ForwardBackend, Grid, SweepSpec};
@@ -2471,24 +2469,15 @@ pub(crate) fn repose(
             for (source, dep) in &id.data {
                 let path = write(&format!("data/{source}.tsv"), &table_bytes(dep)?)?;
                 conditioned.insert(source.clone(), path.clone());
-                // The outcome file, named by the source or by a block of it.
-                let outcome = outcomes.get(source).or_else(|| {
-                    envelope.model.observations.iter().filter(|o| &o.source == source).find_map(|o| outcomes.get(&o.name))
-                });
-                let bound = match (trained_through, outcome) {
-                    (Some(_), Some(file)) => file.clone(),
-                    _ => path,
-                };
                 // `--data` binds leaves: every block reading the source, to
                 // its one file, as the prediction's own `--data` did.
                 for o in envelope.model.observations.iter().filter(|o| &o.source == source) {
-                    data.push(crate::args::types::DataSpec::Named { name: o.name.clone(), path: PathBuf::from(&bound) });
+                    data.push(crate::args::types::DataSpec::Named { name: o.name.clone(), path: PathBuf::from(&path) });
                 }
             }
             check(Path::new(&model_path), numerics["dt"].as_f64().ok_or_else(|| bad("numerics.dt"))?, &conditioned)?;
             let fixed_point = crate::args::FixedPointFlags {
                 params: vec![PathBuf::from(params)],
-                holdout_after: trained_through.map(|t| format!("{:?}", t.get())),
                 backend: Some(backend),
                 dt: Some(numerics["dt"].as_f64().ok_or_else(|| bad("numerics.dt"))?),
                 binomial: (backend == ForwardBackend::ChainBinomial).then_some(binomial),
@@ -2499,6 +2488,7 @@ pub(crate) fn repose(
                 out,
                 &model_path,
                 &data,
+                crate::fit::fixed_point::PointRows::Stored { trained_through: *trained_through },
                 &fixed_point,
                 flags.forcing_extrapolation.allow_forcing_extrapolation,
                 crate::util::CompileSettings::resolve(false, false),

@@ -59,6 +59,18 @@ pub(crate) struct FixedPoint {
     _scratch: tempfile::TempDir,
 }
 
+/// Where a fixed-point prediction's rows come from, and how the cut through
+/// them is known.
+pub(crate) enum PointRows {
+    /// `--data` as given, cut by `--holdout-after` when it is given: every
+    /// row is parsed to find the cut.
+    Given,
+    /// A stored prediction's own rows: `--data` binds each source's stored
+    /// conditioned lines, every one of which trained, and `trained_through`
+    /// is the cut its identity records. The rows after the cut are not read.
+    Stored { trained_through: Option<Finite> },
+}
+
 /// Whether `source`, `camdl predict`'s positional argument, names a model
 /// file rather than a stored fit: a `.camdl` or `.ir.json` path, as
 /// `simulate` and `pfilter` accept.
@@ -67,18 +79,23 @@ pub(crate) fn names_a_model(source: &str) -> bool {
 }
 
 /// Resolve the fixed-point prediction of the model at `model_path` that
-/// `flags` pose, conditioned on the observations `data` (`--data`), storing the compiled model, its quantities and each stream's
+/// `flags` pose, conditioned on the observations `data` (`--data`), read as
+/// `rows` says, storing the compiled model, its quantities and each stream's
 /// conditioned lines in the store `request` names (`--store`, else
 /// `CAMDL_STORE`, else `./camdl-store`), under `info`. `reposed` is the
 /// model source a model file camdl wrote itself from a stored prediction is
 /// recorded with; `None` for a model file the user gave, whose own source is
 /// rendered and stored.
+///
+/// Under [`PointRows::Stored`], `flags` give no `--holdout-after`, and a
+/// stored line after the recorded cut is refused as an internal error.
 #[allow(clippy::result_large_err)] // the store's error carries the paths a person acts on, returned once
 #[expect(clippy::disallowed_methods, reason = "reads the model file `source` names (declared `#[input(identity)]` on `PredictArgs`) and the IR camdlc compiled from it, stored as the `CompiledModel` the prediction's identity holds, and writes scratch copies of the stored conditioned lines for the data loader")]
 pub(crate) fn resolve(
     out: &crate::out::Out,
     model_path: &str,
     data: &[crate::args::types::DataSpec],
+    rows: PointRows,
     flags: &crate::args::FixedPointFlags,
     allow_forcing_extrapolation: bool,
     compile: crate::util::CompileSettings,
@@ -87,6 +104,9 @@ pub(crate) fn resolve(
     reposed: Option<crate::camdl_store::SourceOf>,
 ) -> Result<FixedPoint, String> {
     use crate::args::types::ForwardBackend;
+    if matches!(rows, PointRows::Stored { .. }) && flags.holdout_after.is_some() {
+        return Err("internal error: a stored fixed point's rows are cut already, and were given --holdout-after".into());
+    }
     if data.is_empty() {
         return Err("a prediction from a model file needs its observations: --data PATH (one stream), or \
                     --data NAME=PATH for each stream. The streams it predicts, and the rows its bands are \
@@ -209,9 +229,18 @@ pub(crate) fn resolve(
         crate::fit_store::ModelSourceFile { bytes: source_bytes, camdl: crate::util::model_is_camdl_source(model_path) },
         crate::fit_store::DataOrigin::Files,
     )?;
-    let trained_through = match &resolved.identity.partition.rule {
-        crate::fit_store::PartitionRule::Cutoff { at } => Some(*at),
-        _ => None,
+    let (trained_through, partition) = match rows {
+        PointRows::Given => {
+            let at = match &resolved.identity.partition.rule {
+                crate::fit_store::PartitionRule::Cutoff { at } => Some(*at),
+                _ => None,
+            };
+            (at, resolved.partition().clone())
+        }
+        PointRows::Stored { trained_through } => {
+            let calendar = ir::caltime::CalendarAxis::from_model(&model).map_err(|e| e.to_string())?;
+            (trained_through, declared_partition(resolved.partition(), trained_through, &calendar)?)
+        }
     };
     let mut data = BTreeMap::new();
     let mut conditioned: IndexMap<String, String> = IndexMap::new();
@@ -255,9 +284,35 @@ pub(crate) fn resolve(
         problem: posed,
         model_ir,
         model_name,
-        partition: resolved.partition().clone(),
+        partition,
         _scratch: scratch,
     })
+}
+
+/// The partition a stored fixed point was cut by: `whole`, the partition of
+/// its stored conditioned lines, in which every row trains, recorded under
+/// the cut `trained_through` its identity holds, as the cut recorded it when
+/// the prediction was made. `None` leaves `whole` as it is. Refused as an
+/// internal error when a stored row ends after the cut, or the partition is
+/// not one in which every row trains.
+fn declared_partition(
+    whole: &crate::run_meta::TrainingPartitionRecord,
+    trained_through: Option<Finite>,
+    calendar: &ir::caltime::CalendarAxis,
+) -> Result<crate::run_meta::TrainingPartitionRecord, String> {
+    use crate::run_meta::{PartitionRuleRecord, TimePoint};
+    let Some(at) = trained_through.map(Finite::get) else { return Ok(whole.clone()) };
+    if whole.rule != PartitionRuleRecord::All {
+        return Err(format!("internal error: a stored fixed point's lines were partitioned by {:?}", whole.rule));
+    }
+    if whole.extent.t > at + crate::fit::runner::TIME_TIE_EPS {
+        return Err(format!(
+            "internal error: the stored fixed point's rows end at t = {}, after its recorded --holdout-after, t = {at}",
+            whole.extent.t
+        ));
+    }
+    let date = calendar.date_of(at).map(ir::caltime::RenderedInstant::into_string);
+    Ok(crate::run_meta::TrainingPartitionRecord { rule: PartitionRuleRecord::Cutoff { at: TimePoint { t: at, date } }, ..whole.clone() })
 }
 
 /// `--data`'s bindings, one leaf each, as the source each leaf reads and the
