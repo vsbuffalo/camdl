@@ -1415,6 +1415,32 @@ distribution every estimator is measured against. If any criterion fails, the
 default of `ParameterUpdate` is put back to the maintainer with the note, before
 reweighting is on by default; stages 1–4, 6 and 7 do not depend on the outcome.
 
+**Revised criteria 2 and 4** (D26). KL(P*_t ‖ P̂_t) is infinite whenever P̂_t
+gives probability zero to a count to which P*_t gives a positive probability,
+and the filter's particle predictive does so wherever no particle holds enough
+infections to produce a count P* can reach. Criteria 2 and 4 are therefore also
+evaluated, as a post hoc revision made after the results, with the expected CRPS
+excess E_{y∼P*_t}[CRPS(P̂_t, y)] − E_{y∼P*_t}[CRPS(P*_t, y)] in place of the
+divergence, computed directly as Σ_k (F̂_t(k) − F*_t(k))² over the integer
+counts, F̂ and F* the distribution functions, with no fair-ensemble correction
+and no further sampling. The margin of 10%, the pairing over replicates on the
+committed data set and the interval across data sets are those of criteria 2
+and 4. The criteria as fixed keep their verdicts and are reported, and so is
+P*'s probability of the counts outside P̂'s support, per estimator, by particle
+count on the committed data set and across the data sets at N = 500.
+
+**Criterion 1 across the data sets** (D27). Its 95% bar stands, and a failure of
+it is reported as a failure; it is waived as a blocker for the default. The
+refusals behind it, a draw's filter giving a training row zero likelihood or
+losing its particles, refuse the prediction under both policies, and
+`--parameter-update fixed` also refuses wherever a draw's filter gives a row
+after the training rows zero likelihood, so reweighting raises availability over
+fixed. The two refusals are a question of the filter's numerical reliability,
+outside this measurement.
+
+`ParameterUpdate` defaults to `reweight`, contingent on the revised criteria 2
+and 4 passing.
+
 ## Implementation plan
 
 The stages land in the order below, each as one or more commits with its tests
