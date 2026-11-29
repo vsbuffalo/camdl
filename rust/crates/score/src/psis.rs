@@ -377,6 +377,23 @@ pub fn ess_mean(chains: &[&[f64]]) -> Option<f64> {
     ess(&split_chains(chains))
 }
 
+/// The fewest iterations per split chain at which posterior's `.ess` sums
+/// any autocorrelation: its Geyer loop runs only while the lag index is
+/// below the split-chain length minus 5. With fewer, the autocorrelation
+/// time it returns is 2 whatever the values.
+pub const MIN_SPLIT_CHAIN_LEN: usize = 6;
+
+/// The length of each split chain made from chains of `n` iterations, as
+/// [`split_chains`] makes them: ⌊n/2⌋, the middle draw of an odd chain
+/// dropped, and `n` itself for chains of one draw, which are not split.
+fn split_chain_len(n: usize) -> usize {
+    if n == 1 {
+        1
+    } else {
+        n / 2
+    }
+}
+
 /// Each chain's first and second halves, the first halves of every chain
 /// before the second halves, with the middle draw of an odd-length chain
 /// dropped (posterior's `.split_chains`). Chains of one draw are not split.
@@ -527,17 +544,25 @@ fn r_var(x: &[f64]) -> f64 {
 /// of this estimate was 0.184, 0.305 and 0.716, and that of the reciprocal
 /// form 0.472, 1.087 and 1.091 (`tests/psis_r_eff_calibration.rs`).
 ///
-/// `None` where posterior's `ess_mean` is `NA`: fewer than three iterations
-/// per split chain (chains of fewer than six draws) or every value equal
-/// (see [`ess_mean`], which also gives the one case where the port has no
-/// ESS and posterior has one). Also `None` where a log ratio is `NaN` or
-/// `+∞`, or every log ratio is `−∞`.
+/// `None` where the chains are too short for an estimate: split chains of
+/// fewer than [`MIN_SPLIT_CHAIN_LEN`] iterations, that is chains of fewer
+/// than 12 draws. Below three iterations posterior's `ess_mean` is `NA`.
+/// From three to five it is not `NA` but S / 2 whatever the values: its
+/// sum of autocorrelations stops before the first lag pair (see
+/// [`ess_mean`]), so the autocorrelation time is 2 and `r_eff` is exactly
+/// 0.5. A value that does not depend on the draws is not an estimate of
+/// their dependence, so camdl reports none. Also `None` where `ess_mean` is
+/// `NA` for every value equal, where a log ratio is `NaN` or `+∞`, and where
+/// every log ratio is `−∞`.
 ///
 /// # Panics
 ///
 /// If `chains` does not arrange exactly `log_ratios.len()` draws.
 pub fn relative_eff(log_ratios: &[f64], chains: &DrawChains) -> Option<f64> {
     assert_eq!(chains.n_draws(), log_ratios.len(), "relative_eff: chains and ratios differ");
+    if split_chain_len(chains.by_chain[0].len()) < MIN_SPLIT_CHAIN_LEN {
+        return None;
+    }
     if log_ratios.iter().any(|x| x.is_nan() || *x == f64::INFINITY) {
         return None;
     }

@@ -298,7 +298,10 @@ impl WeightDiagnostics {
     /// The largest k̂ at which the weights are reliable for S₊ draws of
     /// positive ratio, min(1 − 1/log₁₀ S₊, 0.7) (loo's `ps_khat_threshold`;
     /// Vehtari et al. 2024, Algorithm 1). It is 0.5 at S₊ = 100, about 0.57
-    /// at S₊ = 200 and 0.7 from S₊ = 2000 on.
+    /// at S₊ = 200 and 0.7 from S₊ = 2000 on. Below ten positive draws the
+    /// formula's value has no meaning: it is 0 at ten, negative below, and
+    /// −∞ at one draw. There no k̂ is estimated and the fewer-than-ten rule
+    /// decides reliability ([`WhyUnreliable::FewerThanTenDraws`]).
     pub fn threshold(&self) -> f64 {
         self.threshold
     }
@@ -330,6 +333,13 @@ impl WeightDiagnostics {
     /// between draws of a chain, [`kish_ess`](Self::kish_ess) ×
     /// [`r_eff`](Self::r_eff), as loo's `psis_n_eff` computes it and with the
     /// approximation `r_eff` carries. `None` where `r_eff` is.
+    ///
+    /// Where some ratios are zero its two factors have different
+    /// denominators: the Kish ESS is the concentration of the weights of the
+    /// S₊ positive draws, while `r_eff` is the efficiency of the mean of the
+    /// ratios over all S draws, the zeros entering as 0. Their product is
+    /// camdl's approximation; loo, which smooths every draw, has no such
+    /// case.
     pub fn psis_ess(&self) -> Option<f64> {
         self.psis_ess
     }
@@ -409,20 +419,20 @@ mod tests {
     }
 
     /// Fewer than 10 draws are unreliable whatever their ratios, equal ones
-    /// and a single draw included. A chain of fewer than six draws splits
-    /// into halves too short for an ESS, and equal ratios have none, so
-    /// there `r_eff` is not estimable as well.
+    /// and a single draw included. One chain of fewer than 12 draws splits
+    /// into halves too short to estimate an autocorrelation, so there
+    /// `r_eff` is not estimable as well.
     #[test]
     fn fewer_than_ten_draws_are_unreliable_with_no_khat() {
         for n in 1..10 {
-            for (lr, constant) in [(spread(n), n == 1), (vec![-3.0; n], true)] {
+            for lr in [spread(n), vec![-3.0; n]] {
                 let iw = ImportanceWeights::from_log_ratios(lr.clone(), &one_chain(n)).unwrap();
                 let d = iw.diagnostics();
                 assert_eq!(d.khat(), None, "n = {n}, {lr:?}");
-                let mut why = vec![WhyUnreliable::FewerThanTenDraws];
-                if n < 6 || constant {
-                    why.push(WhyUnreliable::RelativeEfficiencyNotEstimable);
-                }
+                let why = vec![
+                    WhyUnreliable::FewerThanTenDraws,
+                    WhyUnreliable::RelativeEfficiencyNotEstimable,
+                ];
                 assert_eq!(d.reliability(), &Reliability::Unreliable(why), "n = {n}, {lr:?}");
                 let sum: f64 = iw.weights().iter().sum();
                 assert!((sum - 1.0).abs() < 1e-14, "n = {n}: weights sum to {sum}");
@@ -552,7 +562,7 @@ mod tests {
     fn zero_ratios_get_weight_exactly_zero_and_the_rules_count_the_positive_draws() {
         for s_pos in 1..=30 {
             let lr = with_zeros(spread(40), 40 - s_pos);
-            let iw = ImportanceWeights::from_log_ratios(lr.clone(), &chains_of(4, 10)).unwrap();
+            let iw = ImportanceWeights::from_log_ratios(lr.clone(), &chains_of(2, 20)).unwrap();
             for (i, (w, x)) in iw.weights().iter().zip(&lr).enumerate() {
                 if *x == f64::NEG_INFINITY {
                     assert_eq!(w.to_bits(), 0.0_f64.to_bits(), "S₊ = {s_pos}: draw {i} has {w:e}");
@@ -579,6 +589,37 @@ mod tests {
                 assert_eq!(d.khat(), None);
             } else {
                 assert!(d.khat().is_some(), "S₊ = {s_pos}: a tail of six or more is fitted");
+            }
+        }
+    }
+
+    /// Chains of 6 to 11 draws split into halves of three to five, where
+    /// posterior's ESS is S / 2 whatever the values: `r_eff` is not
+    /// estimable there, and the tail takes ⌈0.2 S₊⌉. From 12 draws per chain
+    /// it is estimated and depends on the values.
+    #[test]
+    fn chains_too_short_for_an_autocorrelation_have_no_r_eff() {
+        for per_chain in 6..=13 {
+            let s = 4 * per_chain;
+            let mut efficiencies = Vec::new();
+            for lr in [spread(s), spread(s).iter().map(|x| x * x).collect()] {
+                let iw = ImportanceWeights::from_log_ratios(lr, &chains_of(4, per_chain)).unwrap();
+                let d = iw.diagnostics();
+                if per_chain < 12 {
+                    assert_eq!((d.r_eff(), d.psis_ess()), (None, None), "{per_chain} per chain");
+                    assert!(
+                        matches!(d.reliability(), Reliability::Unreliable(w)
+                            if w.last() == Some(&WhyUnreliable::RelativeEfficiencyNotEstimable)),
+                        "{per_chain} per chain: {:?}",
+                        d.reliability()
+                    );
+                    assert_eq!(d.tail_len(), (0.2 * s as f64).ceil() as usize);
+                } else {
+                    efficiencies.push(d.r_eff().expect("r_eff from 12 draws per chain"));
+                }
+            }
+            if per_chain >= 12 {
+                assert_ne!(efficiencies[0], efficiencies[1], "{per_chain} per chain: r_eff is constant");
             }
         }
     }

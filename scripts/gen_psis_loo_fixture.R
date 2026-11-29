@@ -53,7 +53,10 @@
 #                      arranged iterations x chains, a ratio of zero entering
 #                      as 0; NA where posterior returns NA
 #   r_eff              ess_mean / S, checked to equal loo::relative_eff of the
-#                      same values; NA where ess_mean is NA
+#                      same values; NA where ess_mean is NA, and NA where the
+#                      split chains have fewer than six iterations (chains of
+#                      fewer than 12 draws), where posterior's ESS is S / 2
+#                      whatever the values (ess_mean keeps that value)
 #   tail_len           loo:::n_pareto(r_eff, n_smoothed) = ceiling(min(0.2 n,
 #                      3 sqrt(n / r_eff))), or ceiling(0.2 n) where r_eff is NA
 #   pareto_k           k-hat of do_psis_i on the smoothed draws with that tail
@@ -125,6 +128,13 @@ ref_row <- function(case, log_ratios, chain_id = rep(1L, length(log_ratios)),
   r_eff_loo <- loo::relative_eff(ratios, chain_id = chain_id)
   stopifnot(isTRUE(all.equal(r_eff, r_eff_loo)) ||
               (is.na(r_eff) && is.na(r_eff_loo)))
+  # posterior's .ess estimates no autocorrelation for split chains of fewer
+  # than six iterations: it returns NA below three, and from three to five
+  # it returns S / 2 whatever the values. camdl reports neither as an
+  # estimate.
+  n_iter <- s / length(unique(chain_id))
+  split_len <- if (n_iter == 1) 1 else floor(n_iter / 2)
+  if (split_len < 6) r_eff <- NA_real_
 
   smoothed <- if (smoothed_over == "positive") log_ratios > -Inf else rep(TRUE, s)
   lr <- log_ratios[smoothed]

@@ -277,7 +277,7 @@ fn psis_matches_loo() {
 #[test]
 fn ess_mean_and_relative_eff_match_posterior_and_loo() {
     let (mut worst_ess, mut worst_reff) = (0.0_f64, 0.0_f64);
-    let mut with_zeros = 0;
+    let (mut with_zeros, mut without_estimate) = (0, 0);
     for c in all_cases() {
         let chains = DrawChains::new(&c.chain_id).unwrap();
         let got = relative_eff(&c.log_ratios, &chains);
@@ -289,11 +289,24 @@ fn ess_mean_and_relative_eff_match_posterior_and_loo() {
         }
         let refs: Vec<&[f64]> = columns.iter().map(Vec::as_slice).collect();
         worst_ess = worst_ess.max(check_opt(&c.name, "ess_mean", ess_mean(&refs), c.ess_mean));
-        if c.n_zero_ratio > 0 && c.r_eff.is_some() {
-            with_zeros += 1;
+        if c.n_zero_ratio > 0 {
+            match c.r_eff {
+                Some(_) => with_zeros += 1,
+                None => without_estimate += 1,
+            }
+        }
+        // Where posterior has an ESS and camdl reports no r_eff, posterior's
+        // value is its placeholder for short split chains: half the number
+        // of split-chain draws (S / 2, less the middle draws of odd chains).
+        if let (Some(ess), None) = (c.ess_mean, c.r_eff) {
+            let split_draws = c.n_chains * 2 * (c.s / c.n_chains / 2);
+            assert_eq!(ess, split_draws as f64 / 2.0, "{}: posterior's ESS where camdl has none", c.name);
         }
     }
-    assert!(with_zeros >= 40, "only {with_zeros} estimable cases with zeros");
+    // The S = 200 rows with zeros, `r_eff` estimated; the S = 40 rows in
+    // chains of ten and the S = 20 rows in chains of five, not estimable.
+    assert!(with_zeros >= 15, "only {with_zeros} estimable cases with zeros");
+    assert!(without_estimate >= 30, "only {without_estimate} short-chain cases with zeros");
     eprintln!("worst relative error: ess_mean {worst_ess:e}, r_eff {worst_reff:e}");
 }
 
