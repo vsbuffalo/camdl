@@ -60,6 +60,8 @@ pub enum CheckId {
     Lead,
     /// The members' forecasts reach equally far past their origin.
     Reach,
+    /// The members' forecasts are issued from one origin.
+    Origin,
     /// The members' forecasts were made under the same statement of the
     /// covariates after their origin: read as observed there (`realised`),
     /// or not.
@@ -71,7 +73,7 @@ pub enum CheckId {
 
 impl CheckId {
     /// Every check, in declaration order.
-    pub const ALL: [CheckId; 15] = [
+    pub const ALL: [CheckId; 16] = [
         CheckId::Basis,
         CheckId::Conditioning,
         CheckId::TrainingBoundary,
@@ -85,6 +87,7 @@ impl CheckId {
         CheckId::Role,
         CheckId::Lead,
         CheckId::Reach,
+        CheckId::Origin,
         CheckId::Covariates,
         CheckId::ScoredRows,
     ];
@@ -100,6 +103,7 @@ impl CheckId {
             | CheckId::Role
             | CheckId::Lead
             | CheckId::Reach
+            | CheckId::Origin
             | CheckId::Covariates => None,
             CheckId::InSampleAblation => Some(Waiver::InSampleAblation),
             CheckId::Provenance => Some(Waiver::MixedProvenance),
@@ -331,6 +335,9 @@ pub enum Finding {
     /// `Reach`: each member's forecast reach as written (`--horizon`); `None`
     /// for a member that is not a forecast.
     ReachDiffers { groups: Groups<Option<String>> },
+    /// `Origin`: each member's forecast origin in model time; `None` for a
+    /// member that is not a forecast.
+    OriginDiffers { groups: Groups<Option<String>> },
     /// `Covariates`: whether each member's forecast read covariates stated
     /// `realised`.
     CovariatesDiffer { groups: Groups<bool> },
@@ -402,7 +409,9 @@ impl Finding {
             Finding::FilterSettingsDiffer { particles, replicates } =>
                 of(particles).chain(of(replicates)).cloned().collect(),
             Finding::ModeDiffers { groups } | Finding::RoleDiffers { groups } => of(groups).cloned().collect(),
-            Finding::LeadDiffers { groups } | Finding::ReachDiffers { groups } => of(groups).cloned().collect(),
+            Finding::LeadDiffers { groups } | Finding::ReachDiffers { groups } | Finding::OriginDiffers { groups } => {
+                of(groups).cloned().collect()
+            }
             Finding::CovariatesDiffer { groups } => of(groups).cloned().collect(),
             Finding::ScoredValuesDiffer { groups, .. } => of(groups).cloned().collect(),
         };
@@ -461,8 +470,9 @@ mod tests {
             CheckId::Role => 10,
             CheckId::Lead => 11,
             CheckId::Reach => 12,
-            CheckId::Covariates => 13,
-            CheckId::ScoredRows => 14,
+            CheckId::Origin => 13,
+            CheckId::Covariates => 14,
+            CheckId::ScoredRows => 15,
         };
         for (i, c) in CheckId::ALL.iter().enumerate() {
             assert_eq!(position(*c), i, "{c:?}");
@@ -527,6 +537,7 @@ mod tests {
             Finding::RoleDiffers { groups: vec![("held_out".into(), names(&["a"])), ("trained".into(), names(&["b"]))] },
             Finding::LeadDiffers { groups: vec![(None, names(&["a"])), (Some("7".into()), names(&["b"]))] },
             Finding::ReachDiffers { groups: vec![(Some("2 weeks".into()), names(&["a"])), (Some("4 weeks".into()), names(&["b"]))] },
+            Finding::OriginDiffers { groups: vec![(Some("24".into()), names(&["a"])), (Some("30".into()), names(&["b"]))] },
             Finding::CovariatesDiffer { groups: vec![(false, names(&["a"])), (true, names(&["b"]))] },
             Finding::ScoredValuesDiffer { t: 28.0, stream: "cases".into(),
                 groups: vec![(3.0, names(&["a"])), (4.0, names(&["b"]))] },

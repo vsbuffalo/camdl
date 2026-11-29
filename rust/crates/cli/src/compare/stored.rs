@@ -1167,6 +1167,11 @@ fn groups_of(
             d.replicate_elpd = totals.elpd;
             d.replicate_elpd_by_stream = totals.by_stream;
         }
+        // A forecast's rows of one lead share its one origin.
+        let origin = match mode {
+            "forecast" => mine.first().and_then(|r| r.get("origin").cloned()).filter(|o| !o.is_empty()),
+            _ => None,
+        };
         groups.push(Group {
             trace,
             facts: ScoreFacts {
@@ -1174,6 +1179,7 @@ fn groups_of(
                 role: role.to_string(),
                 lead,
                 reach: reach.clone(),
+                origin,
                 realised,
                 stored: true,
                 no_joint,

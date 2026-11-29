@@ -11,7 +11,7 @@
 //!
 //! Within a table every cross-row check runs once ([`preflight`], the checks
 //! of `score::preflight`): rows predicted in different modes, of different
-//! roles or leads, forecasts of different reach or covariate statements, on
+//! roles or leads, forecasts of different reach, origin or covariate statements, on
 //! different predictive bases, conditioned differently (a stored fit's
 //! verified training rows against a fixed point's declared ones), or scoring
 //! different observed values are refused, each naming the field. A table then
@@ -164,9 +164,10 @@ struct Row {
 }
 
 /// What a row's scores are of beyond its trace: the mode its rows were
-/// predicted in, their role and lead, and a forecast's reach and covariate
-/// statement. Two rows on which one of these differs are not differenced
-/// (the checks `Mode`, `Role`, `Lead`, `Reach` and `Covariates`).
+/// predicted in, their role and lead, and a forecast's reach, origin and
+/// covariate statement. Two rows on which one of these differs are not
+/// differenced (the checks `Mode`, `Role`, `Lead`, `Reach`, `Origin` and
+/// `Covariates`).
 #[derive(Debug, Clone, PartialEq)]
 struct ScoreFacts {
     /// `free_forward`, `one_step` or `forecast`.
@@ -179,6 +180,9 @@ struct ScoreFacts {
     /// A forecast's reach in model time units, as `score.json` records it;
     /// `None` outside a forecast.
     reach: Option<String>,
+    /// A forecast's origin in model time, as its scored rows write it;
+    /// `None` outside a forecast.
+    origin: Option<String>,
     /// Whether a forecast read a covariate stated `realised`, observed after
     /// its origin.
     realised: bool,
@@ -226,6 +230,7 @@ impl ScoreFacts {
             .to_string(),
             lead: None,
             reach: None,
+            origin: None,
             realised: false,
             stored: false,
             no_joint: None,
@@ -1060,6 +1065,7 @@ fn evaluate(check: CheckId, rows: &[Row], earlier: &[CheckResult]) -> CheckResul
         CheckId::Role => fact_check(CheckId::Role, rows, |f| f.role.clone(), |groups| Finding::RoleDiffers { groups }),
         CheckId::Lead => fact_check(CheckId::Lead, rows, |f| f.lead.clone(), |groups| Finding::LeadDiffers { groups }),
         CheckId::Reach => fact_check(CheckId::Reach, rows, |f| f.reach.clone(), |groups| Finding::ReachDiffers { groups }),
+        CheckId::Origin => fact_check(CheckId::Origin, rows, |f| f.origin.clone(), |groups| Finding::OriginDiffers { groups }),
         CheckId::Covariates =>
             fact_check(CheckId::Covariates, rows, |f| f.realised, |groups| Finding::CovariatesDiffer { groups }),
         CheckId::ScoredRows => check_scored_rows(rows),
@@ -1727,6 +1733,10 @@ fn finding_text(f: &Finding) -> String {
             origin (reach): {}", groups.iter().map(|(r, n)| format!("{} {}", quoted_and(n),
                 r.as_deref().map_or("none (not a forecast)".to_string(), |r| format!("{r:?}"))))
                 .collect::<Vec<_>>().join("; ")),
+        Finding::OriginDiffers { groups } => format!("the compared forecasts are issued from different origins \
+            (origin): {}", groups.iter().map(|(o, n)| format!("{} {}", quoted_and(n),
+                o.as_deref().map_or("none (not a forecast)".to_string(), |o| format!("t = {o}"))))
+                .collect::<Vec<_>>().join("; ")),
         Finding::CovariatesDiffer { groups } => format!("the compared forecasts state their covariates after the \
             origin differently (covariates): {}", groups.iter().map(|(realised, n)| format!("{} {}", quoted_and(n),
                 if *realised { "read covariates observed after the origin (realised)" }
@@ -1833,6 +1843,9 @@ fn refusal_message(r: &Refusal, rows: &[Row]) -> String {
             finding_text(&r.finding)),
         Finding::ReachDiffers { .. } => format!("error: {}.\n       Forecast every model to the same \
                    --horizon.", finding_text(&r.finding)),
+        Finding::OriginDiffers { .. } => format!("error: {}.\n       Forecasts from different origins \
+                   condition on different rows and predict different periods; forecast every model from the \
+                   same origin (--origin, or the end of the same training rows).", finding_text(&r.finding)),
         Finding::CovariatesDiffer { .. } => format!("error: {}.\n       A forecast that read covariates \
                    observed after its origin is an after-the-fact evaluation, and its scores flatter the \
                    model; state the covariates of every forecast alike (`camdl predict --covariate`).",
@@ -3313,6 +3326,7 @@ fn json_document(rows: &[Row], base_idx: usize, metrics: &[String], checks: &Pre
             entry["role"] = json!(r.facts.role);
             entry["lead"] = json!(r.facts.lead);
             entry["reach"] = json!(r.facts.reach);
+            entry["origin"] = json!(r.facts.origin);
             entry["covariates_realised"] = json!(r.facts.realised);
             if let Some(f) = r.facts.failures {
                 entry["rows_with_failure"] = json!(f.rows);
@@ -5994,10 +6008,11 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
             CheckId::Role => 10,
             CheckId::Lead => 11,
             CheckId::Reach => 12,
-            CheckId::Covariates => 13,
-            CheckId::ScoredRows => 14,
+            CheckId::Origin => 13,
+            CheckId::Covariates => 14,
+            CheckId::ScoredRows => 15,
         };
-        let declared: Vec<usize> = (0..15).collect();
+        let declared: Vec<usize> = (0..16).collect();
         for (name, rows) in fixtures() {
             for waivers in [Waivers::default(), every_waiver()] {
                 let got: Vec<usize> =
@@ -6264,8 +6279,8 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
     }
 
     /// Two rows differing in one fact of their scores are refused, the
-    /// refusal naming the field: the mode, the role, the lead, the reach and
-    /// the covariate statement, whatever is waived; a held-out score of a
+    /// refusal naming the field: the mode, the role, the lead, the reach, the
+    /// origin and the covariate statement, whatever is waived; a held-out score of a
     /// stored fit's verified training rows against a fixed point's declared
     /// ones; and different observed values at one time and stream, which
     /// only `--allow-data-mismatch` lets through.
@@ -6285,6 +6300,7 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
             ("(role)", Box::new(|f| f.role = "held_out".into())),
             ("(lead)", Box::new(|f| f.lead = Some("7".into()))),
             ("(reach)", Box::new(|f| f.reach = Some("2 weeks".into()))),
+            ("(origin)", Box::new(|f| f.origin = Some("30".into()))),
             ("(covariates)", Box::new(|f| f.realised = true)),
         ];
         for (field, change) in &cases {

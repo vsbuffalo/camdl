@@ -436,3 +436,25 @@ fn compare_differences_the_joint_score_and_reports_the_rows_with_failures() {
     );
     assert_eq!(text.matches("compared rows had particles whose simulation step failed").count(), 1, "{text}");
 }
+
+/// Two forecasts of one reach from different origins, the end of `@fit`'s
+/// training rows (day 24) and day 25, are refused, naming the origins.
+#[test]
+fn forecasts_from_different_origins_are_refused() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let later: &[&str] = &["--origin", "25", "--data", "daily_cases=daily_cases.tsv"];
+    for (fit, origin, label) in [("@fit", &[][..], "end"), ("@other", later, "later")] {
+        let line = ["predict", fit, "--horizon", "3 days", "--stream", "daily_cases", "--n-draws", "3", "--particles", "20", "--label", label];
+        ok(&predict_in(cwd.path(), &root, &[&line[..], origin].concat()), "predict");
+        ok(&run(cwd.path(), &root, &[&["score", &format!("@{label}")][..], DATA].concat()), "score");
+    }
+    let out = run(cwd.path(), &root, &["compare", "@end", "@later"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(2), "{err}");
+    assert!(
+        err.contains("the compared forecasts are issued from different origins (origin): '@end' t = 24; '@later' t = 25"),
+        "{err}"
+    );
+}
