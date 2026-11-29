@@ -114,10 +114,7 @@ impl ForwardBackend {
 }
 
 /// What a forecast states the values of a data-table forcing after its
-/// origin are (`--covariate FORCING=STATEMENT`). The words follow the design
-/// values a forecast states: `prospective` as in a prospective design
-/// (`--design`), and `realised` as in `--realised-design`, an ex-post
-/// evaluation.
+/// origin are (`--covariate FORCING=STATEMENT`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum CovariateStatement {

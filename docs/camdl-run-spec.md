@@ -984,14 +984,14 @@ time, each stream's conditioned rows as a stored data table, the record of its
 target rows, the model's quantities, and the same options as a posterior
 prediction's; a held-out row's value is in none of them. `--no-licm` changes the
 compiled model and so re-keys it. A posterior flag (`--by-chain`,
-`--exclude-chains`, `--chains`, `--realised-design`, `--data-held-out`,
-`--model`) is refused with a model file, and a fixed-point flag with a handle.
-`--origin` is refused with a model file, and so is a held-out one-step score of
-a fixed point (§2.2.4): a one-step prediction of a row is conditioned on the
-rows before it, and a fixed point assimilates no row after its cut. A
-window-column stream with no emit schedule has no forecast target, since no
-held-out row's value is kept, and is refused for a forecast. Contrasts, which
-fork from a fit's saved smoothing paths, are skipped with a notice.
+`--exclude-chains`, `--chains`, `--data-held-out`, `--model`) is refused with a
+model file, and a fixed-point flag with a handle. `--origin` is refused with a
+model file, and so is a held-out one-step score of a fixed point (§2.2.4): a
+one-step prediction of a row is conditioned on the rows before it, and a fixed
+point assimilates no row after its cut. A window-column stream with no emit
+schedule has no forecast target, since no held-out row's value is kept, and is
+refused for a forecast. Contrasts, which fork from a fit's saved smoothing
+paths, are skipped with a notice.
 
 Both forms take `--store DIR` (the store a fixed-point prediction is stored in
 and a run handle is looked up in, over `CAMDL_STORE`; a folder handle names its
@@ -1025,11 +1025,10 @@ user's data file after the fit reaches a prediction only as a supplied file,
 whose training rows are checked against the stored ones. A forecast from a
 stored fit reads the problem's `held_out/` files, which hold the held-out rows'
 dates and not their values, for the periods they measure (the targets of a
-window-column stream with no `emit_schedule`), computes no score, and refuses
-`--realised-design`, whose design values are held-out values; outcomes are
-scored by `camdl score` (§2.2.4) and compared by `camdl compare` (Appendix A,
-`camdl compare`). A rerun of `camdl predict` with the same inputs is served from
-the store, without computing the prediction again for every request but a
+window-column stream with no `emit_schedule`), and computes no score; outcomes
+are scored by `camdl score` (§2.2.4) and compared by `camdl compare` (Appendix
+A, `camdl compare`). A rerun of `camdl predict` with the same inputs is served
+from the store, without computing the prediction again for every request but a
 forecast, whose identity holds the target set it computes. `predictive.json`,
 `observed.json` and `forecast.json` record the key under `address_key` and the
 options under `options`. Every manifest of a prediction (`predictive.json`,
@@ -1082,8 +1081,7 @@ The times are dates under a model `origin`, and model time otherwise.
 - `prospective` reads the table as it is: the forecast is conditional on those
   values. The word is the one a prospective design uses (`--design`).
 - `realised` reads the table as it is, and labels the forecast "conditional on
-  covariates observed after the origin": an ex-post evaluation, as a forecast
-  under `--realised-design` is.
+  covariates observed after the origin": an ex-post evaluation.
 - `hold` holds the forcing at its table's value at the origin wherever its
   argument `t − lag` is after the origin. The held value is the table's
   interpolated value at the origin, so for a `linear` table it depends on the
@@ -1622,11 +1620,9 @@ reweighted.
   held-out rows and is not comparable with a tiled stream's; compare such
   targets by `lead`.
 - `design`: `null` when no target reads a design column; otherwise `mode`
-  (`prospective`, from `--design` files; `ex_post`, from the held-out rows'
-  realised values under `--realised-design`), `label` (an ex-post forecast is
-  labelled a conditional score using realised future design, not an
-  unconditional forecast), `streams`, and `files`: each `--design` file's
-  `stream` and the `sha256` of its bytes (the path typed is not recorded).
+  (`prospective`, from `--design` files), `label`, `streams`, and `files`: each
+  `--design` file's `stream` and the `sha256` of its bytes (the path typed is
+  not recorded).
 - `covariates`: absent when the forecast reads no table forcing after its
   origin, passes no `piecewise` breakpoint, and has no table forcing whose
   values before the origin depend on rows after it. Otherwise `interpolation`
@@ -9162,8 +9158,6 @@ camdl predict RUN            RUN: the positional run handle, same grammar as `fi
                               either way; a parameter point is never reweighted
   --design SOURCE=FILE        forecast: a design-reading stream's design values per
                               target, from FILE (prospective; repeatable)
-  --realised-design           forecast: design values from the held-out rows (a
-                              conditional score using realised future design)
   --covariate FORCING=STATEMENT
                               forecast: what a table forcing's values after the
                               origin are: prospective, realised or hold

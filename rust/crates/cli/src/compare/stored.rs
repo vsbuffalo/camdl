@@ -704,7 +704,6 @@ fn predict_args(
             exclude_chains: exclude,
             chains: keep,
             data_held_out: bound(req.data_held_out),
-            realised_design: false,
             model: None,
         },
         fixed_point: crate::args::FixedPointFlags::default(),

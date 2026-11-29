@@ -54,10 +54,6 @@ pub(crate) struct Target {
 pub(crate) enum DesignMode {
     /// Supplied at the origin by a design file: a prospective forecast.
     Prospective,
-    /// The held-out rows' own design values, realised after the origin: an
-    /// ex-post evaluation, a conditional score using realised future design,
-    /// never an unconditional forecast.
-    ExPost,
 }
 
 impl DesignMode {
@@ -66,9 +62,6 @@ impl DesignMode {
         match self {
             DesignMode::Prospective => "a prospective forecast: the design values were supplied at \
                 the forecast origin by a design file",
-            DesignMode::ExPost => "a conditional score using realised future design: the design \
-                values are the held-out rows' own, realised after the forecast origin, so this is \
-                an ex-post evaluation and not an unconditional forecast",
         }
     }
 }
@@ -80,8 +73,6 @@ pub(crate) enum DesignInput<'a> {
     NotSupplied,
     /// The rows of a design file (`--design`), in file order.
     Prospective(&'a [ObservedRow]),
-    /// The stream's held-out rows (`--realised-design`).
-    ExPost,
 }
 
 /// Which file a held-out row is in: the training file (rows past the
@@ -203,7 +194,7 @@ pub(crate) enum StreamRefusal {
     },
     /// A target of a design-reading stream has no value of a design column
     /// in the supplied design (D81): refused, never filled in.
-    MissingDesign { stream: String, column: String, start: f64, end: f64, mode: DesignMode, why: String },
+    MissingDesign { stream: String, column: String, start: f64, end: f64, why: String },
     /// A row of a `--design` file within the reach names no target (D81).
     DesignOffTarget { stream: String, start: f64, end: f64, row: usize },
     /// A target begins before the origin, after the start of the run, at a
@@ -264,18 +255,12 @@ impl std::fmt::Display for StreamRefusal {
                 "stream '{stream}' is refused a forecast: its likelihood reads the data \
                  column(s) [{}], which have no value for a target past the data unless one \
                  is supplied. Pass --design SOURCE=FILE, a file in the stream's own format \
-                 giving the column(s) for each target (a prospective forecast), or \
-                 --realised-design to read them from the held-out rows (a conditional score \
-                 using realised future design, not an unconditional forecast).",
+                 giving the column(s) for each target.",
                 columns.join(", ")),
-            StreamRefusal::MissingDesign { stream, column, start, end, mode, why } => write!(f,
+            StreamRefusal::MissingDesign { stream, column, start, end, why } => write!(f,
                 "stream '{stream}' is refused a forecast: its target [{start}, {end}) has no \
-                 value of the design column '{column}' ({}: {why}). A missing design value is \
-                 not filled in.",
-                match mode {
-                    DesignMode::Prospective => "--design",
-                    DesignMode::ExPost => "--realised-design",
-                }),
+                 value of the design column '{column}' (--design: {why}). A missing design value \
+                 is not filled in."),
             StreamRefusal::DesignOffTarget { stream, start, end, row } => write!(f,
                 "stream '{stream}' is refused a forecast: row {row} of its --design file \
                  covers [{start}, {end}), which is not one of its targets within the reach. \
@@ -431,7 +416,6 @@ impl ForecastPlan {
                         if ts.iter().any(|t| !t.design.is_empty()) {
                             design_modes.push(match s.design {
                                 DesignInput::Prospective(_) => DesignMode::Prospective,
-                                DesignInput::ExPost => DesignMode::ExPost,
                                 DesignInput::NotSupplied => unreachable!(
                                     "a target carries design values only when a design was supplied"),
                             });
@@ -689,7 +673,7 @@ fn stream_targets(
             None => unreachable!("held-out rows within the reach are this source's targets"),
         }
     }
-    let design = target_design(s, &stream, &columns, &measures, &observed, origin, reach)?;
+    let design = target_design(s, &stream, &columns, &measures, origin, reach)?;
     let targets = measures.into_iter().zip(observed).zip(design).enumerate()
         .map(|(h, ((m, observed), design))| Target {
             stream: stream.clone(),
@@ -776,29 +760,25 @@ fn no_target_starts_between_boundaries(
 }
 
 /// D81: each target's design values, `columns` of the stream's likelihood,
-/// from where `s.design` says. A target with no value of a column is
-/// refused, never filled in. A prospective design row within the reach that
-/// names no target is refused, and so are two naming one. Outcomes never
-/// reach the result: an ex-post target reads its held-out row's design as
-/// read ([`ObservedRow::design`]), whatever its outcome.
+/// from the design file `s.design` holds. A target with no value of a column
+/// is refused, never filled in. A design row within the reach that names no
+/// target is refused, and so are two naming one.
 fn target_design(
     s: &PlanStream,
     stream: &str,
     columns: &[String],
     targets: &[Measures],
-    observed: &[Option<HeldOutRow>],
     origin: f64,
     reach: f64,
 ) -> Result<Vec<Vec<(String, f64)>>, StreamRefusal> {
     if columns.is_empty() {
         return Ok(vec![Vec::new(); targets.len()]);
     }
-    let pick = |mode: DesignMode, m: &Measures, row: Option<&ObservedRow>, absent: &str|
+    let pick = |m: &Measures, row: Option<&ObservedRow>, absent: &str|
         -> Result<Vec<(String, f64)>, StreamRefusal>
     {
         let missing = |column: &str, why: String| StreamRefusal::MissingDesign {
-            stream: stream.to_string(), column: column.to_string(), start: m.start(), end: m.end(),
-            mode, why,
+            stream: stream.to_string(), column: column.to_string(), start: m.start(), end: m.end(), why,
         };
         let Some(row) = row else { return Err(missing(&columns[0], absent.to_string())) };
         let mut out = Vec::with_capacity(columns.len());
@@ -826,7 +806,7 @@ fn target_design(
                     }),
                     Some(k) if by_target[k].is_some() => return Err(StreamRefusal::MissingDesign {
                         stream: stream.to_string(), column: columns[0].clone(),
-                        start: targets[k].start(), end: targets[k].end(), mode: DesignMode::Prospective,
+                        start: targets[k].start(), end: targets[k].end(),
                         why: format!("rows {} and {} of the design file both name it, so neither is used",
                             by_target[k].map(|p| p.position).unwrap_or_default(), r.position),
                     }),
@@ -834,17 +814,9 @@ fn target_design(
                 }
             }
             targets.iter().zip(by_target)
-                .map(|(m, row)| pick(DesignMode::Prospective, m, row, "the design file has no row for it"))
+                .map(|(m, row)| pick(m, row, "the design file has no row for it"))
                 .collect()
         }
-        DesignInput::ExPost => targets.iter().zip(observed)
-            .map(|(m, at)| {
-                let row = at.and_then(|at| s.held_out.iter()
-                    .find(|h| h.file == at.file && h.row.position == at.position)
-                    .map(|h| &h.row));
-                pick(DesignMode::ExPost, m, row, "no held-out row measures it")
-            })
-            .collect(),
     }
 }
 
@@ -1282,8 +1254,8 @@ mod tests {
     }
 
     /// A likelihood that reads a data column (a binomial's `n`) is refused a
-    /// forecast when no design supplies it (D81), naming the column and the
-    /// two ways to supply it.
+    /// forecast when no design supplies it (D81), naming the column and
+    /// `--design`.
     #[test]
     fn a_stream_whose_likelihood_reads_a_data_column_is_refused() {
         let o = tested_weekly();
@@ -1293,7 +1265,8 @@ mod tests {
             PlanStream { obs: &o, held_out: &[], design: DesignInput::NotSupplied },
         ]).unwrap_err();
         let msg = err.to_string();
-        assert!(msg.contains("[tested]") && msg.contains("--design") && msg.contains("--realised-design"), "{msg}");
+        assert!(msg.contains("[tested]") && msg.contains("--design SOURCE=FILE"), "{msg}");
+        assert!(!msg.contains("--realised-design"), "{msg}");
     }
 
     fn tested_weekly() -> ObservationModel {
@@ -1339,33 +1312,6 @@ mod tests {
         refused(vec![design[0].clone()], "[28, 35) has no value of the design column 'tested' (--design: the design file has no row for it)");
         refused(vec![design[0].clone(), tested_row(1, 28.0, 35.0, None, None)], "the row's cell is NA");
         refused(vec![design[0].clone(), tested_row(1, 28.0, 31.0, None, Some(5.0))], "row 1 of its --design file covers [28, 31)");
-    }
-
-    /// D81, ex post: each target reads its held-out row's design as read,
-    /// whatever the row's outcome; a target with no held-out row is refused.
-    /// The design digest follows the design values and not the outcomes.
-    #[test]
-    fn an_ex_post_design_reads_the_held_out_rows_and_never_their_outcomes() {
-        let o = tested_weekly();
-        let w: Vec<ObservedRow> = (0..3).map(|i| tested_row(i, 7.0 * i as f64, 7.0 * (i + 1) as f64, Some(2.0), Some(10.0))).collect();
-        let rows = BTreeMap::from([("weekly".to_string(), w.clone())]);
-        let held = |y0: Option<f64>, y1: Option<f64>, n1: f64| vec![
-            HeldOut { file: RowFile::Training, row: tested_row(3, 21.0, 28.0, y0, Some(40.0)) },
-            HeldOut { file: RowFile::Training, row: tested_row(4, 28.0, 35.0, y1, Some(n1)) },
-        ];
-        let plan_of = |h: &[HeldOut], reach: f64| plan_over(&rows, reach, &[
-            PlanStream { obs: &o, held_out: h, design: DesignInput::ExPost },
-        ]);
-        let (a, b, na) = (held(Some(3.0), Some(4.0), 50.0), held(Some(9.0), Some(1.0), 50.0), held(None, Some(4.0), 50.0));
-        let (pa, pb, pna) = (plan_of(&a, 14.0).unwrap(), plan_of(&b, 14.0).unwrap(), plan_of(&na, 14.0).unwrap());
-        assert_eq!(pa.design_mode(), Some(DesignMode::ExPost));
-        assert_eq!(pa.targets(), pb.targets(), "outcomes change no target or design value");
-        assert_eq!(pa.targets(), pna.targets(), "an NA outcome keeps its row's design");
-        assert_eq!(pa.targets_digest(), pb.targets_digest());
-        let changed = plan_of(&held(Some(3.0), Some(4.0), 51.0), 14.0).unwrap();
-        assert_ne!(pa.targets_digest(), changed.targets_digest(), "the design values key the prediction");
-        let err = plan_of(&a, 21.0).unwrap_err().to_string();
-        assert!(err.contains("[35, 42)") && err.contains("no held-out row measures it"), "{err}");
     }
 
     /// A held-out row measuring a target's period gives the target its file

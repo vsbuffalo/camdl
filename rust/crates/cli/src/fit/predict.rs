@@ -2445,7 +2445,6 @@ pub(crate) fn repose(
         }),
         chains: None,
         data_held_out: Vec::new(),
-        realised_design: settings["forecast"]["design_mode"].as_str() == Some("ex_post"),
         model: None,
     };
 
@@ -3077,11 +3076,10 @@ fn run_predict(
         particles: runs_filter.then_some(particles.n),
         ..PredictOptions::of(args, requests, posterior.selection())
     };
-    if (!args.flags.design.is_empty() || args.posterior.realised_design) && forecast_reach.is_none() {
-        return Err(format!(
-            "{} supplies the design values of a forecast's targets, and this predict is not a \
-             forecast; pass --horizon DURATION.",
-            if args.posterior.realised_design { "--realised-design" } else { "--design" }));
+    if !args.flags.design.is_empty() && forecast_reach.is_none() {
+        return Err("--design supplies the design values of a forecast's targets, and this predict is \
+                    not a forecast; pass --horizon DURATION."
+            .to_string());
     }
     refuse_covariate_outside_forecast(args, forecast_reach.is_some())?;
     if forecast_reach.is_none() {
@@ -7288,8 +7286,7 @@ mod tests {
             .address_key_by(RUN, ENGINE)
         };
         let forecast = |design_mode, targets: &str| forecast_with(design_mode, targets, &[]);
-        use crate::fit::forecast_plan::DesignMode::{ExPost, Prospective};
-        assert_ne!(forecast(Some(ExPost), "ab"), forecast(Some(Prospective), "ab"), "the design mode keys the address");
+        use crate::fit::forecast_plan::DesignMode::Prospective;
         assert_ne!(forecast(None, "ab"), forecast(Some(Prospective), "ab"));
         assert_ne!(forecast(None, "ab"), forecast(None, "ac"), "and the target set");
         {

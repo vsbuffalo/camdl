@@ -32,8 +32,7 @@ pub(crate) fn refuse_other_source_flags(args: &PredictArgs) -> Result<(), String
             return Err(format!(
                 "{} read(s) a stored fit's posterior, and {source} is a model file, predicted at one \
                  point: --by-chain, --exclude-chains and --chains name a fit's chains, \
-                 --realised-design reads held-out rows' design values, which a fixed-point prediction \
-                 does not keep, --data-held-out continues a stored fit's training rows, and --model reports a stored fit through another model file. Name a stored fit run (`camdl predict @run`), or drop {}.",
+                 --data-held-out continues a stored fit's training rows, and --model reports a stored fit through another model file. Name a stored fit run (`camdl predict @run`), or drop {}.",
                 given.join(", "),
                 given.join(", ")
             ));
@@ -98,7 +97,7 @@ pub(crate) fn cmd_predict(inv: PredictInvocation) {
         seed,
     ) = flags.into_parts();
     let (allow_forcing_extrapolation,) = forcing_extrapolation.into_parts();
-    let (by_chain, exclude_chains, chains, data_held_out, realised_design, model) = posterior.into_parts();
+    let (by_chain, exclude_chains, chains, data_held_out, model) = posterior.into_parts();
     let (params, param, table, obs, holdout_after, backend, dt, integrator, binomial, allow_degenerate_rates) =
         fixed_point.into_parts();
     let crate::args::PredictInvocationExecution { no_ir_cache, .. } = &execution;
@@ -142,7 +141,7 @@ pub(crate) fn cmd_predict(inv: PredictInvocation) {
             label: None,
             store: None,
         },
-        posterior: PosteriorFlags { by_chain, exclude_chains, chains, data_held_out, realised_design, model },
+        posterior: PosteriorFlags { by_chain, exclude_chains, chains, data_held_out, model },
         fixed_point: FixedPointFlags {
             params,
             param,

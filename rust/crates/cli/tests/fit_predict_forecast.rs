@@ -858,23 +858,6 @@ fn forecast_dirs(dir: &Path) -> Vec<PathBuf> {
     d
 }
 
-/// D81, ex post: a forecast from the held-out rows' realised design is
-/// refused. A stored fit holds the dates of its held-out rows, not their
-/// values, so there is no realised design to read; the refusal says so and
-/// names `--design`, and nothing is stored.
-#[test]
-fn a_realised_design_forecast_is_refused() {
-    let tmp = tempfile::tempdir().unwrap();
-    let dir = tmp.path();
-    fit_survey(dir);
-    let out = run(dir, &["predict", "@fit", "--horizon", "2 weeks", "--n-draws", "2",
-                         "--realised-design"]);
-    assert!(!out.status.success(), "predict --realised-design ran: {}", stderr(&out));
-    assert!(stderr(&out).contains("--realised-design") && stderr(&out).contains("held-out")
-        && stderr(&out).contains("--design SOURCE=FILE"), "{}", stderr(&out));
-    assert!(forecast_dirs(dir).is_empty(), "a refused forecast stores nothing");
-}
-
 /// D81: without a design the survey is refused, naming `--design`, and the
 /// other streams are still forecast (exit status 1, D76). With
 /// `--design survey=FILE` the forecast is prospective, reads the file's
@@ -948,7 +931,18 @@ fn a_design_reading_stream_needs_a_design_and_a_prospective_one_is_its_own_addre
     assert_eq!(out.status.code(), Some(1), "{}", stderr(&out));
     assert!(stderr(&out).contains("--stream asked for stream `survey`")
         && stderr(&out).contains("has no value of the design column 'tested'"), "{}", stderr(&out));
-    // Outside forecast mode the flags are refused.
-    let out = run(dir, &["predict", "@fit", "--condition", "none", "--realised-design"]);
+    // Outside a forecast a design is refused.
+    let out = run(dir, &["predict", "@fit", "--condition", "none", "--design", "survey=design.tsv"]);
     assert!(!out.status.success() && stderr(&out).contains("not a forecast"), "{}", stderr(&out));
+}
+
+/// `--realised-design` is not a flag of `camdl predict`: clap refuses it as
+/// an unknown argument, before anything is read.
+#[test]
+fn realised_design_is_not_a_flag() {
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
+    let out = run(dir, &["predict", "@fit", "--horizon", "2 weeks", "--realised-design"]);
+    assert_eq!(out.status.code(), Some(2), "{}", stderr(&out));
+    assert!(stderr(&out).contains("unexpected argument '--realised-design' found"), "{}", stderr(&out));
 }

@@ -337,7 +337,7 @@ fn argv(inv: &PredictInvocation) -> Vec<String> {
                 label,
                 store,
             },
-        posterior: crate::args::PosteriorFlags { by_chain, exclude_chains, chains, data_held_out, realised_design, model },
+        posterior: crate::args::PosteriorFlags { by_chain, exclude_chains, chains, data_held_out, model },
         fixed_point:
             crate::args::FixedPointFlags {
                 params,
@@ -437,7 +437,6 @@ fn argv(inv: &PredictInvocation) -> Vec<String> {
     flag(*by_chain, "--by-chain");
     flag(*allow_degenerate_rates, "--allow-degenerate-rates");
     flag(*force, "--force");
-    flag(*realised_design, "--realised-design");
     flag(*no_licm, "--no-licm");
     flag(*no_ir_cache, "--no-ir-cache");
     v.extend(["--progress".to_string(), "none".to_string()]);
@@ -677,10 +676,7 @@ impl InputHarness for Harness {
 }
 
 /// The declared inputs the class check does not run, each with the reason.
-const NOT_RUN: &[(&str, &str)] = &[(
-    "args.posterior.realised_design",
-    "a forecast from a stored fit refuses it until held-out scores exist (`a_realised_design_forecast_is_refused`)",
-)];
+const NOT_RUN: &[(&str, &str)] = &[];
 
 /// Every declared input of `camdl predict` keeps the promise its class
 /// makes.
@@ -724,21 +720,6 @@ fn every_predict_argument_is_declared() {
     let declared: std::collections::BTreeSet<String> =
         PredictInvocation::fields().iter().map(|f| f.name.rsplit('.').next().unwrap().to_string()).collect();
     assert_eq!(accepted, declared);
-}
-
-/// A forecast's design values from a stored fit's held-out rows are refused:
-/// the stored problem keeps their dates and not their values.
-#[test]
-fn a_realised_design_forecast_is_refused() {
-    let fresh = tempfile::tempdir().unwrap();
-    let root = fresh.path().join("camdl-store");
-    let cwd = workdir(&root);
-    let inv = predict_from(&["@fit", "--horizon", "2 weeks", "--stream", "survey", "--realised-design", "--n-draws", "4"]);
-    let out = camdl(cwd.path(), &root, &argv(&inv), &[]);
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "--realised-design ran:\n{err}");
-    assert!(err.contains("--realised-design") && err.contains("held-out"), "{err}");
-    assert!(folders(&root).iter().all(|(_, id, _)| id["kind"] != crate::fit_store::Prediction::KIND), "nothing is stored");
 }
 
 /// The forecast of the forced fixture model from a fixed point: the daily
@@ -1583,14 +1564,6 @@ fn the_fixed_point_refusals() {
         ("a parameter with no value", vec!["predict", "model.camdl", "--data", "daily_cases=daily_cases.tsv"], &["no value"]),
         ("an undeclared --param", [FIXED, &["--param", "nosuch=1"]].concat(), &["nosuch"]),
         ("--chains with a model file", [FIXED, &["--chains", "0"]].concat(), &["--chains", "model file"]),
-        (
-            "--realised-design with a model file",
-            vec![
-                "predict", "model.camdl", "--params", "point.toml", "--data", "survey=survey.tsv", "--horizon", "2 weeks",
-                "--realised-design",
-            ],
-            &["--realised-design", "model file"],
-        ),
     ];
     for (what, line, says) in cases {
         let fresh = tempfile::tempdir().unwrap();

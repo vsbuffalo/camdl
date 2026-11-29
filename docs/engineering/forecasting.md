@@ -543,12 +543,9 @@ records them under `covariates.interpolation`. The forecast is not refused.
 Design columns follow the same division. A stream whose likelihood reads a data
 column has no value of it for a target past the data, so the stream is refused a
 forecast unless a design supplies the column. `--design SOURCE=FILE` supplies it
-from a file written at the origin, which makes a prospective forecast.
-`--realised-design` names the held-out rows' own values, which makes an ex-post
-evaluation ([`DesignMode`](rust:cli::fit::forecast_plan::DesignMode)).
-`camdl predict` refuses that flag for a stored fit, which holds no held-out
-values, and for a parameter point given in a file. A target with no design value
-is refused and never filled in.
+from a file written at the origin, which makes a prospective forecast
+([`DesignMode`](rust:cli::fit::forecast_plan::DesignMode)). A target with no
+design value is refused and never filled in.
 
 A separate rule covers a forcing evaluated outside the range on which it is
 defined: a data table before its first or after its last row, or a B-spline
@@ -631,7 +628,7 @@ closure, which give different guarantees (§3.1):
 | A score that changed the prediction it scores                  | an outcome of a target row enters the recomputed prediction only as an `ObsCell::HeldOut` cell, and the recomputation is compared with the stored prediction, byte for byte | shape, command              |
 | A held-out score labelled in-sample                            | `camdl score` refuses a stored prediction whose manifest does not record its training rows                                                                                  | command                     |
 | Realised covariates read after the origin                      | refused until a `--covariate` statement is given; `realised` is then a label                                                                                                | command, then a declaration |
-| Realised design values                                         | refused without `--design` or `--realised-design`; ex-post is then a label                                                                                                  | command, then a declaration |
+| Realised design values                                         | refused without `--design`, which is labelled prospective                                                                                                                   | command, then a declaration |
 | Rows after the origin moving an interpolated forcing before it | a note and a record                                                                                                                                                         | not closed                  |
 | A held-out value in a stored fit                               | the stored fit keeps each held-out row's file, position and period, and not its value                                                                                       | by what is stored           |
 | The model chosen after looking at the held-out rows            | nothing                                                                                                                                                                     | not closed                  |

@@ -186,13 +186,6 @@ pub(crate) fn forecast_backend_refusal(fit: &crate::fit::prediction_request::Fit
 /// backend is checked when the request is resolved
 /// ([`forecast_backend_refusal`]).
 pub(crate) fn refuse_unsupported(args: &crate::args::PredictArgs) -> Result<(), String> {
-    // A stored fit holds its held-out rows' dates and never their values,
-    // which enter only a score; `--realised-design` reads the held-out rows'
-    // design values.
-    if args.posterior.realised_design {
-        return Err("--realised-design reads the design values of the fit's held-out rows, and a stored \
-                    fit holds only their dates. Supply the design with --design SOURCE=FILE.".to_string());
-    }
     let mut asked: Vec<&str> = Vec::new();
     if !args.flags.enable.is_empty() { asked.push("--enable"); }
     if !args.flags.disable.is_empty() { asked.push("--disable"); }
@@ -510,10 +503,9 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
     let selection = job.selection;
     // D81: where a design-reading stream's target design values come from.
     let (design_files, design_digests) = prospective_design(model, &job.args.flags.design, &time_opts)?;
-    let design_of = |name: &str| match (job.args.posterior.realised_design, design_files.get(name)) {
-        (true, _) => DesignInput::ExPost,
-        (false, Some(rows)) => DesignInput::Prospective(rows),
-        (false, None) => DesignInput::NotSupplied,
+    let design_of = |name: &str| match design_files.get(name) {
+        Some(rows) => DesignInput::Prospective(rows),
+        None => DesignInput::NotSupplied,
     };
     let plan_streams: Vec<PlanStream> = streams.iter()
         .filter(|s| selection.includes(&s.name))

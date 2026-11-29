@@ -390,10 +390,7 @@ A stream whose likelihood reads a design column, such as a binomial's
 `n = tested`, needs that column's value at every target. `--design SOURCE=FILE`
 (repeatable) supplies it from a file in the stream's own format holding its time
 (or window) columns and the design columns, with no outcome column: a
-_prospective_ forecast. `--realised-design` reads it from each target's held-out
-row instead: the result is labelled _a conditional score using realised future
-design_, since those values were known only after the origin, and is not an
-unconditional forecast. A target with no value of a design column is refused,
+_prospective_ forecast. A target with no value of a design column is refused,
 never filled in; without either flag such a stream is refused. The target set,
 with the design values the targets read, is part of the output address; the
 held-out outcomes are not. The forecast's files record nothing about held-out
@@ -420,22 +417,21 @@ camdl predict @sir --horizon "8 weeks" --covariate pop=hold         # the value 
 
 `prospective` and `realised` read the table as it is; `realised` labels the
 forecast _conditional on covariates observed after the origin_ in
-`forecast.json`, an after-the-fact evaluation in the sense `--realised-design`
-is. `hold` holds the forcing at the table's interpolated value at the origin
-wherever its argument `t − lag` is after the origin, and leaves every value
-before the origin unchanged; for a `linear` table the held value depends on the
-first row after the origin. `hold` is refused for a cubic-spline table
-(`method = spline`), whose value before the origin depends on its rows after it.
-A forcing with a positive `lag` reads its table at `t − lag`, so it needs a
-statement only once the reach exceeds the lag, and one whose lag is a parameter
-always needs one; a spline table needs one whenever it has a row after the
-origin. An indexed forcing is stated per level by its underscore-joined name
-(`--covariate pop_p0=hold`), as `--sweep` names an indexed parameter. Periodic
-forcings, `piecewise` forcings and `bspline`s need none, and a statement for one
-is refused; a forecast whose reach passes a `piecewise` breakpoint says so in a
-note. The statements are part of the prediction's identity, so the three
-forecasts above are three predictions. The rules are in the run spec, §2.2.2,
-"Forcings read after the origin".
+`forecast.json`, an after-the-fact evaluation. `hold` holds the forcing at the
+table's interpolated value at the origin wherever its argument `t − lag` is
+after the origin, and leaves every value before the origin unchanged; for a
+`linear` table the held value depends on the first row after the origin. `hold`
+is refused for a cubic-spline table (`method = spline`), whose value before the
+origin depends on its rows after it. A forcing with a positive `lag` reads its
+table at `t − lag`, so it needs a statement only once the reach exceeds the lag,
+and one whose lag is a parameter always needs one; a spline table needs one
+whenever it has a row after the origin. An indexed forcing is stated per level
+by its underscore-joined name (`--covariate pop_p0=hold`), as `--sweep` names an
+indexed parameter. Periodic forcings, `piecewise` forcings and `bspline`s need
+none, and a statement for one is refused; a forecast whose reach passes a
+`piecewise` breakpoint says so in a note. The statements are part of the
+prediction's identity, so the three forecasts above are three predictions. The
+rules are in the run spec, §2.2.2, "Forcings read after the origin".
 
 It writes `forecast/<stream>.tsv` (one row per target: `t_start`, `t_stop`,
 `periods_ahead`, `lead`, `quantity`, the mean and the `q05…q95` band),
@@ -584,14 +580,14 @@ copy of the prediction's result files into `DIR`, at their paths in its folder,
 whether the prediction was computed or reused.
 
 The flags that read a posterior (`--by-chain`, `--exclude-chains`, `--chains`,
-`--realised-design`, `--model`) are refused with a model file, and the flags
-that pose a fixed point are refused with a run handle, whose problem holds its
-model, data and numerics. The other refusals are those of a posterior
-prediction: one-step on ODE or Gillespie, a forecast on ODE or Gillespie,
-`--particles` where no filter runs, `--design` and `--covariate` outside a
-forecast. `--origin` and `--data-held-out` are refused with a model file: a
-fixed point is conditioned on its own `--data` through `--holdout-after`, and
-the rows after the cut are kept as target rows without their values.
+`--data-held-out`, `--model`) are refused with a model file, and the flags that
+pose a fixed point are refused with a run handle, whose problem holds its model,
+data and numerics. The other refusals are those of a posterior prediction:
+one-step on ODE or Gillespie, a forecast on ODE or Gillespie, `--particles`
+where no filter runs, `--design` and `--covariate` outside a forecast.
+`--origin` and `--data-held-out` are refused with a model file: a fixed point is
+conditioned on its own `--data` through `--holdout-after`, and the rows after
+the cut are kept as target rows without their values.
 
 ### Score a prediction
 

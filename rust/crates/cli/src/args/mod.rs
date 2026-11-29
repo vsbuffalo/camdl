@@ -1713,7 +1713,7 @@ pub struct PredictFlags {
     /// the design columns; the outcome column is not read. A prospective
     /// forecast (repeatable, one per stream). Every target needs a value of
     /// every design column; a missing one is refused.
-    #[arg(long, value_name = "SOURCE=FILE", conflicts_with = "realised_design")]
+    #[arg(long, value_name = "SOURCE=FILE")]
     #[input(identity, vary = crate::input_fixtures::predict_design)]
     pub design: Vec<String>,
 
@@ -1899,16 +1899,6 @@ pub struct PosteriorFlags {
     #[input(identity, vary = crate::input_fixtures::predict_data_held_out)]
     pub data_held_out: Vec<String>,
 
-    /// With --horizon: read each target's design values from its held-out row,
-    /// realised after the forecast origin. The result is labelled a
-    /// conditional score using realised future design, not an unconditional
-    /// forecast. Every target needs a held-out row with every design value.
-    /// A stored fit keeps its held-out rows' dates and not their values, so
-    /// a forecast from one refuses this flag.
-    #[arg(long)]
-    #[input(identity)]
-    pub realised_design: bool,
-
     /// Report the fit through the model file FILE: its `quantities {}` and
     /// `contrasts {}` are evaluated in place of those of the model file the
     /// fit's invocation recorded. FILE is compiled and refused unless it is
@@ -2045,9 +2035,6 @@ impl PosteriorFlags {
         }
         if !self.data_held_out.is_empty() {
             v.push("--data-held-out");
-        }
-        if self.realised_design {
-            v.push("--realised-design");
         }
         if self.model.is_some() {
             v.push("--model");

@@ -71,10 +71,9 @@ pub(crate) struct ObservedRow {
     /// The auxiliary values the likelihood reads (a binomial denominator, an
     /// offset). Empty for a hole.
     pub aux: Vec<(String, f64)>,
-    /// The same columns as read, kept for a hole too: the row's design.
-    /// An ex-post forecast reads a held-out row's realised design here, so
-    /// whether its outcome is `NA` cannot decide whether its design is known.
-    /// A column whose own cell is `NA` is absent. Not hashed by the row
+    /// The same columns as read, kept for a hole too: the row's design,
+    /// which is known whether or not its outcome is `NA`. A column whose own
+    /// cell is `NA` is absent. Not hashed by the row
     /// digest, which hashes `aux`.
     pub design: Vec<(String, f64)>,
 }

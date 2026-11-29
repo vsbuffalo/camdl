@@ -379,8 +379,7 @@ impl HeldOutValues {
                      from a file holds an observed value or NA", t.stream)),
                 Some(ObsCell::Scalar(_)) if reads_design && plan.design_mode() == Some(DesignMode::Prospective) =>
                     Err("a prospective forecast is not scored: the held-out value was realised \
-                         under its own design, not the design supplied at the origin; score this \
-                         stream with --realised-design".to_string()),
+                         under its own design, not the design supplied at the origin".to_string()),
                 Some(ObsCell::Scalar(v)) => match sim::inference::multi_stream_obs::held_out_value_refusal(
                     obs, t.measures.end(), v, &t.design)
                 {
