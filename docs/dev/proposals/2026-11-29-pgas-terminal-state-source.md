@@ -32,7 +32,8 @@ are those of `main` at 962be48d2.
 - **D3, replicates.** `--replicates R` sets the forward replicates per draw
   under the fit source, separately from `--particles`. The defaults of
   `--replicates` and of `--n-draws` under the fit source are set from the
-  allocation measurement.
+  allocation measurement: 4000 draws and 25 replicates
+  (`docs/dev/notes/2026-11-29-pgas-state-source-measurement.md`).
 - **Identity.** The resolved state source and the ensemble digest enter the
   prediction's identity; how the source was asked for (flag or default) is
   recorded nowhere, so the identity and the immutable manifest agree.

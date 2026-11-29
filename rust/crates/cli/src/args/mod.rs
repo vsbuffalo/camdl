@@ -1730,7 +1730,8 @@ pub struct PredictFlags {
     #[input(identity, vary = crate::input_fixtures::predict_covariate)]
     pub covariate: Vec<crate::args::types::CovariateSpec>,
 
-    /// The draws the bands pool over (default 200): from a stored fit, a cap
+    /// The draws the bands pool over (default 200; 4000 for a forecast from
+    /// a PGAS fit's stored states, --state-source fit): from a stored fit, a cap
     /// on the posterior subsample; from a model file, the number of copies of
     /// the point, each under its own seed. Each prediction pools plenty at a few
     /// hundred draws (one-step over `draws × particles`, free-forward over one
@@ -1764,7 +1765,8 @@ pub struct PredictFlags {
     pub state_source: Option<crate::fit::prediction_request::StateSource>,
 
     /// With --state-source fit: the forward replicates per posterior draw,
-    /// each started from the draw's stored state (default 500). The
+    /// each started from the draw's stored state (default 25, with 4000
+    /// draws unless --n-draws is given). The
     /// replicates reduce the forward-simulation error of each draw; the
     /// error of the posterior sample falls only with --n-draws.
     #[arg(long, value_name = "R")]

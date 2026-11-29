@@ -591,11 +591,17 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
         None => HeldOutValues::from_rows(&plan, &held_out, model)?,
     };
     // The posterior draws, subsampled as the other modes do.
-    let cap = job.args.flags.n_draws.unwrap_or(crate::fit::predict::DEFAULT_PREDICT_DRAWS);
-    let idx = job.posterior.subsample(cap);
     // The state source, resolved once, and under the fit source the stored
-    // states of the selected draws, which the address holds by digest.
+    // states of the selected draws, which the address holds by digest. The
+    // fit source's defaults take more draws and fewer forward trajectories
+    // per draw than the filter's: one state per draw carries more Monte Carlo
+    // error than a filter's swarm, and a draw costs no filtering.
     let source = resolve_state_source(&job, &plan)?;
+    let cap = job.args.flags.n_draws.unwrap_or(match source {
+        StateSource::Filter => crate::fit::predict::DEFAULT_PREDICT_DRAWS,
+        StateSource::Fit => crate::fit::predict::DEFAULT_FIT_STATE_DRAWS,
+    });
+    let idx = job.posterior.subsample(cap);
     let ensemble = match source {
         StateSource::Filter => None,
         StateSource::Fit => Some(crate::fit::origin_ensemble::OriginEnsemble::from_fit(job.posterior, &idx,
@@ -617,6 +623,7 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
         particles: (source == StateSource::Filter).then_some(per_draw),
         replicates: (source == StateSource::Fit).then_some(per_draw),
         origin_ensemble: ensemble.as_ref().map(|e| e.digest().to_string()),
+        n_draws: cap,
         ..forecast_options(job.options, &plan, &covariates)
     };
     let address_key = options.address_key(job.run_id);

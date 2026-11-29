@@ -5223,8 +5223,13 @@ fn band_row(
 pub(crate) const DEFAULT_PREDICT_DRAWS: usize = 200;
 
 /// Default forward replicates per draw of a forecast from a PGAS fit's
-/// stored states (`--replicates`).
-pub(crate) const DEFAULT_PREDICT_REPLICATES: usize = 500;
+/// stored states (`--replicates`), and its default posterior draws
+/// (`--n-draws`): the allocation the state-source measurement selected, the
+/// cheapest whose error is within 10% of the least measured at a budget of
+/// 100 000 trajectories (`docs/dev/notes/2026-11-29-pgas-state-source-measurement.md`).
+/// A cloud of fewer draws runs all of them.
+pub(crate) const DEFAULT_PREDICT_REPLICATES: usize = 25;
+pub(crate) const DEFAULT_FIT_STATE_DRAWS: usize = 4000;
 
 /// The `schema` tag of `predictive.json`.
 pub(crate) const PREDICTIVE_SCHEMA: &str = "camdl.predictive/v12";

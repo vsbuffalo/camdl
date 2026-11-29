@@ -1797,9 +1797,9 @@ mod supplied;
 mod reweight;
 
 
-/// The stored forecast `forecast.json` of the most recent prediction under
-/// `root` whose options have `state_source = source`.
-fn forecast_manifest(root: &Path, source: &str) -> serde_json::Value {
+/// The stored forecast `forecast.json` under `root` whose options have
+/// `state_source = source` and, when given, `replicates`.
+fn forecast_manifest(root: &Path, source: &str, replicates: Option<u64>) -> serde_json::Value {
     let mut stack = vec![root.to_path_buf()];
     while let Some(d) = stack.pop() {
         for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
@@ -1808,7 +1808,9 @@ fn forecast_manifest(root: &Path, source: &str) -> serde_json::Value {
                 stack.push(p);
             } else if p.file_name().is_some_and(|n| n == "forecast.json") {
                 let m: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
-                if m["options"]["state_source"] == source {
+                if m["options"]["state_source"] == source
+                    && replicates.is_none_or(|r| m["options"]["replicates"].as_u64() == Some(r))
+                {
                     return m;
                 }
             }
@@ -1849,7 +1851,7 @@ fn a_forecast_from_a_pgas_fits_states_runs_and_each_request_it_cannot_serve_is_r
 
     let out = run(&with(&["--state-source", "fit", "--replicates", "5"]));
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let m = forecast_manifest(&root, "fit");
+    let m = forecast_manifest(&root, "fit", Some(5));
     assert_eq!(m["state_source"]["source"], "fit");
     assert_eq!(m["state_source"]["draws"]["selected"], 4);
     assert_eq!(m["state_source"]["draws"]["with_state"], m["state_source"]["draws"]["posterior"]);
@@ -1859,7 +1861,14 @@ fn a_forecast_from_a_pgas_fits_states_runs_and_each_request_it_cannot_serve_is_r
     assert_eq!(m["options"]["origin_ensemble"], m["state_source"]["ensemble_digest"]);
     let out = run(&base);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    assert_eq!(forecast_manifest(&root, "filter")["state_source"]["source"], "filter", "the default is the filter");
+    assert_eq!(forecast_manifest(&root, "filter", None)["state_source"]["source"], "filter", "the default is the filter");
+    // The fit source's defaults: 25 replicates of up to 4000 draws, here the
+    // whole cloud.
+    let out = run(&["@pgas", "--horizon", "1 weeks", "--stream", "daily_cases", "--state-source", "fit"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let m = forecast_manifest(&root, "fit", Some(25));
+    assert_eq!(m["options"]["n_draws"], 4000);
+    assert_eq!(m["state_source"]["draws"]["selected"], m["state_source"]["draws"]["posterior"]);
 
     refused(&["@fit", "--horizon", "1 weeks", "--stream", "daily_cases", "--n-draws", "4", "--state-source", "fit"],
         &["--state-source fit cannot be used here", "stores no latent state", "--state-source filter"]);
