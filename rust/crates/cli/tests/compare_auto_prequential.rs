@@ -246,19 +246,19 @@ fn compare_auto_derives_prequential_from_two_pgas_fits() {
     // Stage 4.1 (§3.6): a Bayesian fit's derived predictive is the
     // posterior mixture — provenance says so, with the mixture size.
     let out = run(&bin, &tmp, &["compare", "@a", "@b", "--particles", "300",
-        "--seed", "1", "--draws", "3", "--format", "json"]);
+        "--seed", "1", "--draws", "4", "--format", "json"]);
     assert!(out.status.success(), "mixture compare failed:\nstderr={}",
         String::from_utf8_lossy(&out.stderr));
     let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
     for row in v["rows"].as_array().unwrap() {
         assert_eq!(row["provenance"]["posterior"]["n_draws"],
-            serde_json::json!(3),
+            serde_json::json!(4),
             "a Bayesian fit's row must be stamped posterior: {row}");
-        // The row records what was predicted: 3 draws of the retained cloud,
+        // The row records what was predicted: 4 draws (two per chain) of the retained cloud,
         // over the default 5 replicates.
         let d = &row["derivation"];
-        assert_eq!(d["theta"]["posterior_draws"]["n_used"], 3, "{row}");
-        assert!(d["theta"]["posterior_draws"]["n_available"].as_u64().is_some_and(|n| n >= 3),
+        assert_eq!(d["theta"]["posterior_draws"]["n_used"], 4, "{row}");
+        assert!(d["theta"]["posterior_draws"]["n_available"].as_u64().is_some_and(|n| n >= 4),
             "thinned from the whole retained cloud: {row}");
         assert_eq!(d["replicates"], 5, "{row}");
         assert_eq!(d["particles"], 300, "{row}");

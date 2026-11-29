@@ -529,6 +529,20 @@ impl PosteriorDraws {
         &self.draws
     }
 
+    /// The draws a prediction replays, at most `cap` of them, as indices into
+    /// the cloud in cloud order: [`subsample_by_chain`] over each draw's
+    /// chain, or [`subsample_indices`] over the whole cloud when some draw
+    /// carries no chain. Every engine picks its draws here, so the draws, their
+    /// keys and their chains are picked by the same indices.
+    pub(crate) fn subsample(&self, cap: usize) -> Vec<usize> {
+        let chains: Option<Vec<usize>> =
+            self.keys.as_ref().and_then(|k| k.per_draw.iter().map(|key| key.map(|(c, _)| c)).collect());
+        match chains {
+            Some(chains) => subsample_by_chain(&chains, cap),
+            None => subsample_indices(self.draws.len(), cap),
+        }
+    }
+
     /// Number of draws — always ≥ 1.
     pub fn n_draws(&self) -> usize {
         self.draws.len()
@@ -3883,7 +3897,7 @@ fn run_predict(
             // so both horizons subsample identically. Computed ONCE — the subsample
             // is scenario/sweep-independent.
             let ff_cap = args.flags.n_draws.unwrap_or(DEFAULT_PREDICT_DRAWS);
-            let ff_idx = subsample_indices(posterior.n_draws(), ff_cap);
+            let ff_idx = posterior.subsample(ff_cap);
             let ff_draws: Vec<&IndexMap<String, f64>> =
                 ff_idx.iter().map(|&i| &posterior.draws()[i]).collect();
             ff_n_draws = ff_draws.len();
@@ -5451,6 +5465,41 @@ pub(crate) fn subsample_indices(total: usize, cap: usize) -> Vec<usize> {
     }
 }
 
+/// The subsample of a cloud whose draw `i` came from chain `chain_of[i]`, as
+/// indices in cloud order: every chain present gives the same number of
+/// draws, so the reweighting's smoothing, which reads the draws as chains of
+/// equal length as loo does, accepts every selection.
+///
+/// With K chains, the fewest draws of any chain n_min and q = min(⌊cap / K⌋,
+/// n_min), each chain gives q draws, strided within it as
+/// [`subsample_indices`] strides a cloud: the i-th of chain k's n_k draws in
+/// cloud order is taken for i = ⌊j · n_k / q⌋, j = 0, …, q − 1. The cap − q·K
+/// draws left over are not taken, so `--n-draws 200` over three chains of
+/// 1000 draws replays 198. When q·K is the whole cloud every draw is taken.
+/// With cap below K, each of `cap` chains spread over the chain order (the
+/// ⌊j · K / cap⌋-th, j = 0, …, cap − 1) gives its first draw.
+pub(crate) fn subsample_by_chain(chain_of: &[usize], cap: usize) -> Vec<usize> {
+    let mut by_chain: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+    for (i, &c) in chain_of.iter().enumerate() {
+        by_chain.entry(c).or_default().push(i);
+    }
+    let k = by_chain.len();
+    if k == 0 {
+        return Vec::new();
+    }
+    let cap = cap.max(1);
+    let mut idx: Vec<usize> = if cap < k {
+        let chains: Vec<&Vec<usize>> = by_chain.values().collect();
+        (0..cap).map(|j| chains[j * k / cap][0]).collect()
+    } else {
+        let n_min = by_chain.values().map(Vec::len).min().unwrap_or(0);
+        let q = (cap / k).min(n_min);
+        by_chain.values().flat_map(|rows| subsample_indices(rows.len(), q).into_iter().map(move |j| rows[j])).collect()
+    };
+    idx.sort_unstable();
+    idx
+}
+
 /// The `n_draws`-by-chain map when no one-step horizon ran — a borrowable
 /// empty, so the render path has one type rather than an `Option` per lookup.
 static EMPTY_CHAIN_COUNTS: BTreeMap<usize, usize> = BTreeMap::new();
@@ -6186,11 +6235,10 @@ fn one_step_bands(
     //
     // By index, not by value: the chain each draw came from lives beside the
     // cloud (`PosteriorDraws::keys`) and has to be picked by the *same* indices,
-    // which is exactly what `subsample_indices` exists for. Re-deriving the
-    // stride at a second call site is how the two silently drift apart.
+    // which `PosteriorDraws::subsample` returns.
     let draws = fit.draws().draws();
     let total = draws.len();
-    let idx = subsample_indices(total, n_draws_cap);
+    let idx = fit.draws().subsample(n_draws_cap);
     let chosen: Vec<&IndexMap<String, f64>> = idx.iter().map(|&i| &draws[i]).collect();
     let n_used = chosen.len();
     if n_used < total {
@@ -7383,6 +7431,60 @@ mod tests {
         assert_eq!(subsample_draws(&c, 3).len(), 3);
         // cap 0 floors to one draw (an empty band is unrepresentable).
         assert_eq!(subsample_draws(&c, 0).len(), 1);
+    }
+
+    /// Every chain gives the selection the same number of draws: three chains
+    /// of 100 at `--n-draws 200` give 66 each, 198 in all, where a stride over
+    /// the cloud gave 67, 67 and 66; the chains' rows need not be contiguous.
+    /// The fewest draws of any chain bounds the count; below one draw per
+    /// chain, `cap` chains give one each. Two chains of 400 at 200 pick what
+    /// the stride over the cloud picked.
+    #[test]
+    fn the_draw_selection_gives_every_chain_the_same_number_of_draws() {
+        let per_chain = |chain_of: &[usize], idx: &[usize]| -> BTreeMap<usize, usize> {
+            let mut n = BTreeMap::new();
+            for &i in idx {
+                *n.entry(chain_of[i]).or_insert(0) += 1;
+            }
+            n
+        };
+        let chain_major: Vec<usize> = (0..300).map(|i| i / 100).collect();
+        let idx = subsample_by_chain(&chain_major, 200);
+        assert_eq!(per_chain(&chain_major, &idx), BTreeMap::from([(0, 66), (1, 66), (2, 66)]));
+        assert!(idx.windows(2).all(|w| w[0] < w[1]), "in cloud order");
+        assert_eq!(&idx[..3], &[0, 1, 3], "strided within chain 0: ⌊j · 100 / 66⌋");
+        let stride = per_chain(&chain_major, &subsample_indices(300, 200));
+        assert_eq!(stride, BTreeMap::from([(0, 67), (1, 67), (2, 66)]), "the stride over the cloud");
+
+        let interleaved: Vec<usize> = (0..300).map(|i| i % 3).collect();
+        let idx = subsample_by_chain(&interleaved, 200);
+        assert_eq!(per_chain(&interleaved, &idx), BTreeMap::from([(0, 66), (1, 66), (2, 66)]));
+
+        let short: Vec<usize> = (0..250).map(|i| if i < 200 { i / 100 } else { 2 }).collect();
+        assert_eq!(per_chain(&short, &subsample_by_chain(&short, 200)), BTreeMap::from([(0, 50), (1, 50), (2, 50)]));
+        assert_eq!(subsample_by_chain(&short, 1000).len(), 150, "the shortest chain bounds every chain");
+
+        let four: Vec<usize> = (0..40).map(|i| i / 10).collect();
+        assert_eq!(subsample_by_chain(&four, 2), vec![0, 20], "one draw from each of chains 0 and 2");
+        assert_eq!(subsample_by_chain(&four, 0), vec![0]);
+        assert_eq!(subsample_by_chain(&four, 40), (0..40).collect::<Vec<_>>(), "the whole cloud");
+
+        let two: Vec<usize> = (0..800).map(|i| i / 400).collect();
+        assert_eq!(subsample_by_chain(&two, 200), subsample_indices(800, 200));
+
+        // The cloud picks by its draws' chains, and strides a cloud without them.
+        let posterior = |keys: Option<Vec<Option<(usize, usize)>>>| {
+            let p = PosteriorDraws::new(cloud(300), "pmmh".into(), None, crate::args::types::ForwardBackend::ChainBinomial, ConvergenceStatus::NotAssessed)
+                .unwrap();
+            match keys {
+                Some(per_draw) => p.with_keys(DrawKeys { method_dir: PathBuf::new(), per_draw, rows: (0..300).collect() }).unwrap(),
+                None => p,
+            }
+        };
+        let keyed: Vec<Option<(usize, usize)>> = (0..300).map(|i| Some((i / 100, i % 100))).collect();
+        assert_eq!(posterior(Some(keyed)).subsample(200), subsample_by_chain(&chain_major, 200));
+        assert_eq!(posterior(None).subsample(200), subsample_indices(300, 200));
+        assert_eq!(posterior(Some(vec![None; 300])).subsample(200), subsample_indices(300, 200));
     }
 
     #[test]

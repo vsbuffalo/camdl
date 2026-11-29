@@ -630,7 +630,7 @@ fn the_particle_count_defaults_to_the_fits_and_is_recorded_and_addressed() {
         serde_json::from_str(&std::fs::read_to_string(d.join("forecast.json")).unwrap()).unwrap()
     };
     let forecast = |extra: &[&str]| {
-        let mut args = vec!["predict", "@fit", "--horizon", "1 weeks", "--n-draws", "3"];
+        let mut args = vec!["predict", "@fit", "--horizon", "1 weeks", "--n-draws", "4"];
         args.extend_from_slice(extra);
         let out = run(dir, &args);
         assert!(out.status.success(), "predict: {}", stderr(&out));
@@ -645,7 +645,7 @@ fn the_particle_count_defaults_to_the_fits_and_is_recorded_and_addressed() {
     let diag = &m["filter_diagnostics"];
     assert_eq!(diag["n_particles"], 100);
     let last = diag["last_assimilation"].as_array().unwrap();
-    assert_eq!(last.len(), 3);
+    assert_eq!(last.len(), 4);
     for (a, d) in last.iter().zip(m["draws"].as_array().unwrap()) {
         assert_eq!(a["cloud_row"], d["cloud_row"]);
         assert_eq!(a["t"], 24.0, "the last training row ends at day 24");
@@ -674,7 +674,7 @@ fn the_particle_count_defaults_to_the_fits_and_is_recorded_and_addressed() {
     let m = manifest(other);
     assert_eq!((&m["particles"]["n"], &m["options"]["particles"]), (&serde_json::json!(40), &serde_json::json!(40)));
     let weekly = rows(&other.join("forecast/weekly_cases.tsv"));
-    assert_eq!(weekly[0]["n_samples"], (3 * 40).to_string());
+    assert_eq!(weekly[0]["n_samples"], (4 * 40).to_string());
 
     let out = run(dir, &["predict", "@fit", "--condition", "filter", "--n-draws", "3",
                          "--particles", "40"]);

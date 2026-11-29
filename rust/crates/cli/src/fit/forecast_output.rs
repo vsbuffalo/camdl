@@ -609,7 +609,7 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
 
     // The posterior draws, subsampled as the other modes do.
     let cap = job.args.flags.n_draws.unwrap_or(crate::fit::predict::DEFAULT_PREDICT_DRAWS);
-    let idx = crate::fit::predict::subsample_indices(job.posterior.n_draws(), cap);
+    let idx = job.posterior.subsample(cap);
     if idx.len() < job.posterior.n_draws() {
         out.say(format_args!(
             "predict: forecast — subsampling {} of {} posterior draws (raise with --n-draws)",

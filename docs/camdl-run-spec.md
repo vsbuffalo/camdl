@@ -1370,9 +1370,8 @@ and not in any row's `surviving_mass` or counts. The prediction fails when a
 draw's filter gives a training row zero likelihood or loses every particle to
 computational errors, under `fixed` when a row after T is given zero likelihood,
 and when every draw's weight is zero. Pareto smoothing reads the draws as chains
-of equal length, as loo does; a draw selection (`--n-draws`, `--exclude-chains`)
-that takes unequal numbers of draws from the chains is refused at the first
-reweighted row, naming the counts.
+of equal length, as loo does, and the draw selection gives every chain the same
+number of draws (§11.2).
 
 `weights.tsv` holds one row per origin whose draws are reweighted and per draw:
 the origin, the draw's `chain` and `draw` in the fit's `draws.tsv`, its
@@ -7965,8 +7964,14 @@ with two requests where the backend supports them: free-forward (`condition`
 `none`, one forward replay per draw) and one-step (`condition` `filter`, the
 filter's one-step-ahead predictive; chain-binomial only, left out on an ODE fit
 and refused there when `--condition filter` asks for it). The posterior cloud is
-subsampled to `--n-draws` (default 200) by a strided pick across the whole
-cloud.
+subsampled to at most `--n-draws` (default 200) draws, and every chain gives the
+same number: with K chains, the shortest of n_min draws, each chain gives q =
+min(⌊n / K⌋, n_min), strided within the chain (the ⌊j · n_k / q⌋-th of its n_k
+draws, j = 0, …, q − 1). The n − q·K draws left over are not taken, so
+`--n-draws 200` over three chains replays 198. Below one draw per chain, each of
+n chains spread over the chain order gives its first draw. A cloud whose
+`draws.tsv` names no chain is strided as a whole. Every request of a prediction
+replays the same draws.
 
 ### 11.3 Scenario Prediction Under Posterior Uncertainty
 

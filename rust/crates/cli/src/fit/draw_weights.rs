@@ -163,12 +163,8 @@ impl DrawRatios {
                 self.draws.len(),
                 crate::quantile::fmt_time(last)
             )),
-            Err(WeightsError::UnequalChainLengths { chain, expected, found }) => Err(format!(
-                "the draws reweighted by the rows after the training rows are read as chains of equal length, as \
-                 loo reads them, and the draw selection took {expected} draws from the first chain and {found} from \
-                 chain {chain}. Choose --n-draws so the chains give equal numbers of draws (a multiple of the \
-                 number of chains that divides the posterior's draws evenly), or pass --parameter-update fixed."
-            )),
+            // The draw selection gives every chain the same number of draws
+            // (`PosteriorDraws::subsample`), so unequal chains are a defect.
             Err(e) => Err(format!("internal error: the draws' weights after t = {}: {e:?}", crate::quantile::fmt_time(last))),
         }
     }
@@ -476,15 +472,15 @@ mod tests {
         assert_eq!(WeightsAt::Reweighted(w.clone()).reliable(), Some(false));
     }
 
-    /// Chains that give the selection different numbers of draws are refused
-    /// with the counts and the remedies.
+    /// Chains that give the selection different numbers of draws, which the
+    /// draw selection never makes, are an internal error.
     #[test]
-    fn chains_of_unequal_length_are_refused() {
+    fn chains_of_unequal_length_are_an_internal_error() {
         let draws = (0..5).map(|_| DrawFilter::new(vec![-1.0; 5], None)).collect();
         let chains = [0, 0, 0, 1, 1].map(ChainIndex).to_vec();
         let r = DrawRatios::new(Reweight, Posterior, STOPS.to_vec(), T, AFTER.to_vec(), draws, chains).unwrap();
         let err = r.weights_after(4).unwrap_err();
-        assert!(err.contains("took 3 draws from the first chain and 2 from chain 1") && err.contains("--n-draws"), "{err}");
+        assert!(err.starts_with("internal error") && err.contains("UnequalChainLengths"), "{err}");
     }
 
     /// A zero likelihood at a training stop is no ratio, and an update at a
