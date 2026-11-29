@@ -599,6 +599,20 @@ pub fn run_method(
     // the same sweep only when `thin` divides the post-burn-in count, and a
     // silent cross term otherwise, which is exactly the entry the diagonal must
     // not be.
+    // Each chain's count of retained draws given a restart state and of those
+    // whose path was incoherent and got none, indexed by chain_id and filled
+    // inside the parallel closure (the pattern `chain_nuts` uses).
+    let chain_restarts: std::sync::Mutex<Vec<(usize, usize)>> =
+        std::sync::Mutex::new(vec![(0, 0); n_chains]);
+    // The columns of every chain's `restart_states.tsv`, chain-invariant.
+    let restart_layout = super::restart_states::RestartLayout {
+        params: config.estimated_params.iter().map(|s| s.name.clone()).collect(),
+        compartments: config.compiled.int_local_to_global.iter()
+            .map(|&g| config.compiled.model.compartments[g].name.clone())
+            .collect(),
+        slots: config.build_obs_model().incidence_streams().into_iter().map(|(n, _)| n).collect(),
+    };
+
     let chain_final_draw: std::sync::Mutex<Vec<ChainFinalDraw>> =
         std::sync::Mutex::new((0..n_chains).map(|_| None).collect());
 
@@ -849,6 +863,16 @@ pub fn run_method(
             // within this chain (rayon parallelism is across chains), so a
             // single-threaded RefCell accumulator is sound.
             let saved_draws: RefCell<Vec<PosteriorDraw>> = RefCell::new(Vec::new());
+            // Every retained draw's restart state, as rows of this chain's
+            // `restart_states.tsv`, and the retained draws whose path was
+            // incoherent and has none. The callback replays the observation
+            // model's bins over the path on the substep grid the sampler
+            // scores (`StepPolicy::Snap`, above).
+            let t_start = compiled.model.simulation.t_start;
+            let obs_at_substep = sim::inference::pgas::build_obs_at_substep(&observations, t_start, dt)
+                .map_err(|e| format!("pgas chain {}: {e}", chain))?;
+            let restart_rows: RefCell<String> = RefCell::new(String::new());
+            let restart_counts: std::cell::Cell<(usize, usize)> = std::cell::Cell::new((0, 0));
 
             let progress_cb = |sweep: usize, result: &PGASSweep, traj: &PGASTrajectory| {
                 // Stream trace row via shared TraceWriter
@@ -994,6 +1018,24 @@ pub fn run_method(
                 // field). On an incoherent record (an AS-join corruption the
                 // adapter can't reconcile) the draw is skipped with a status line
                 // rather than silently emitting a backflowing path.
+                // Every retained draw gets a restart state; one whose path is
+                // incoherent gets none and is counted, so a forecast from the
+                // fit's states refuses the fit rather than run on the others.
+                if sweep >= burn_in && (sweep - burn_in).is_multiple_of(thin) {
+                    let (written, skipped) = restart_counts.get();
+                    let row = sim::inference::restart::RestartState::at_end_of(traj, &obs_model, &obs_at_substep, t_start)
+                        .and_then(|r| restart_layout.row(chain_id, sweep, &param_vals, &r));
+                    match row {
+                        Ok(row) => {
+                            restart_rows.borrow_mut().push_str(&row);
+                            restart_counts.set((written + 1, skipped));
+                        }
+                        Err(e) => {
+                            out.milestone("pgas-restart", format!("no restart state for draw {sweep}: {e}"));
+                            restart_counts.set((written, skipped + 1));
+                        }
+                    }
+                }
                 if sweep >= burn_in
                     && writes_path(sweep - burn_in, thin, draw_stride)
                 {
@@ -1164,6 +1206,21 @@ pub fn run_method(
             // Write this chain's posterior latent trajectories: one tidy/long
             // `trajectories.tsv` (all saved draws stacked, leading `chain draw
             // time [date]` id columns) + a `trajectories.json` manifest.
+            // This chain's restart states: appended to its base's file by a
+            // resumed chain, as `trajectories.tsv` is.
+            let restart_name = format!("{}/{}", chain.dir_name(), super::restart_states::RESTART_STATES_TSV);
+            let rows = restart_rows.into_inner();
+            let restart_written = if is_resuming && files.opened(&restart_name) {
+                files.append(&restart_name).and_then(|f| f.write_all(rows.as_bytes()))
+            } else {
+                files.create(&restart_name).and_then(|f| {
+                    f.write_all(restart_layout.header(&traj_model_hash, t_start).as_bytes())?;
+                    f.write_all(rows.as_bytes())
+                })
+            };
+            restart_written.map_err(|e| format!("pgas chain {}: {}", chain, e))?;
+            chain_restarts.lock().unwrap()[chain_id] = restart_counts.get();
+
             let draws = saved_draws.into_inner();
             let tsv_name = format!("{}/trajectories.tsv", chain.dir_name());
             let tsv_path = chain_dir.join("trajectories.tsv");
@@ -1643,7 +1700,9 @@ pub fn run_method(
         })
         .collect();
     let saved_paths = SavedPathCounts::measure(&retained_sweeps, &saved_sweeps);
-    write_summary(files, &all_results, kernel, thin, &traj_plan, &saved_paths,
+    let restarts = chain_restarts.into_inner()
+        .expect("no chain panicked while holding the restart-count lock");
+    write_summary(files, &all_results, kernel, thin, &traj_plan, &saved_paths, &restarts,
         n_trajectories, &diagnostics, withheld.as_ref(), chain_logliks.as_ref(), path_renewal.as_ref(),
         filter_ess.as_ref().map(|fe| &fe.summary), latent_convergence.as_ref())?;
     // The chains' wall time is a property of this execution, not of the
@@ -2279,6 +2338,7 @@ fn write_summary(
     thin: usize,
     traj_plan: &TrajectoryStridePlan,
     saved_paths: &SavedPathCounts,
+    restarts: &[(usize, usize)],
     n_trajectories: usize,
     diagnostics: &MethodConvergence,
     withheld: Option<&score::convergence::ConvergenceError>,
@@ -2323,6 +2383,14 @@ fn write_summary(
             "chain_numbering": super::cross_chain_compat::CHAIN_NUMBERING,
             "n_saved": saved_paths.n_saved,
             "n_forkable": saved_paths.n_forkable,
+        },
+        // Per chain that ran, the retained draws this run gave a restart state
+        // in `restart_states.tsv` and those whose path was incoherent and got
+        // none (a forecast from the fit's states then refuses the fit).
+        super::restart_states::RESTART_STATES_KEY: {
+            "chain_id": results.iter().map(|(c, _, _)| *c).collect::<Vec<usize>>(),
+            "n_written": results.iter().map(|(c, _, _)| restarts[*c].0).collect::<Vec<usize>>(),
+            "n_skipped": results.iter().map(|(c, _, _)| restarts[*c].1).collect::<Vec<usize>>(),
         },
     });
     // Trajectory renewal resolved in time, plus the two derived numbers and

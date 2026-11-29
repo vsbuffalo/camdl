@@ -896,9 +896,11 @@ const MACOS_AARCH64: Pins = &[
         ("summary.json", "f4e782705cc13d16"),
     ]),
     ("pgas", &[
+        ("chain_0/restart_states.tsv", "daa180432ce8529a"),
         ("chain_0/trace.tsv", "3521d6750b3cc250"),
         ("chain_0/trajectories.json", "eeaadccdfd0124cf"),
         ("chain_0/trajectories.tsv", "4f929cad9a282ccc"),
+        ("chain_1/restart_states.tsv", "6661d17f09930b92"),
         ("chain_1/trace.tsv", "c17427750ba594be"),
         ("chain_1/trajectories.json", "eeaadccdfd0124cf"),
         ("chain_1/trajectories.tsv", "5ec1beba0b8ee3b0"),
@@ -908,7 +910,7 @@ const MACOS_AARCH64: Pins = &[
         ("draws.tsv", "79b665a9f1d748eb"),
         ("filter_ess.tsv", "554688ea3f8badab"),
         ("fit_state.toml", "68850cc1f8ddfb4a"),
-        ("pgas_summary.json", "bbdcb6daca32e217"),
+        ("pgas_summary.json", "a5399ca5be3a8b63"),
         ("summary.json", "885c5627560de3b1"),
     ]),
     ("pmmh", &[
@@ -978,9 +980,11 @@ const LINUX: Pins = &[
         ("summary.json", "0d29df6e4d02e087"),
     ]),
     ("pgas", &[
+        ("chain_0/restart_states.tsv", "daa180432ce8529a"),
         ("chain_0/trace.tsv", "3521d6750b3cc250"),
         ("chain_0/trajectories.json", "eeaadccdfd0124cf"),
         ("chain_0/trajectories.tsv", "4f929cad9a282ccc"),
+        ("chain_1/restart_states.tsv", "6661d17f09930b92"),
         ("chain_1/trace.tsv", "c17427750ba594be"),
         ("chain_1/trajectories.json", "eeaadccdfd0124cf"),
         ("chain_1/trajectories.tsv", "5ec1beba0b8ee3b0"),
@@ -990,7 +994,7 @@ const LINUX: Pins = &[
         ("draws.tsv", "79b665a9f1d748eb"),
         ("filter_ess.tsv", "554688ea3f8badab"),
         ("fit_state.toml", "68850cc1f8ddfb4a"),
-        ("pgas_summary.json", "bbdcb6daca32e217"),
+        ("pgas_summary.json", "a5399ca5be3a8b63"),
         ("summary.json", "885c5627560de3b1"),
     ]),
     ("pmmh", &[

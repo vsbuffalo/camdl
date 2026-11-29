@@ -155,7 +155,7 @@ impl PerturbationIdentity {
 
 /// A PGAS method, without its length (`sweeps`).
 #[derive(store::Identity, Clone, Debug)]
-#[identity(tag = "fit_method_pgas", version = 1)]
+#[identity(tag = "fit_method_pgas", version = 2)]
 pub(crate) struct PgasIdentity {
     pub backend: Backend,
     pub chains: u64,

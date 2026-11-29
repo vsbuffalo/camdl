@@ -134,6 +134,7 @@ pub mod report;
 // measured log L-hat spread and the acceptance ceiling it implies (gh#764).
 pub mod pf_noise;
 pub mod pgas;
+pub(crate) mod restart_states; // chain_N/restart_states.tsv: the state a forecast restarts each retained PGAS draw from
 pub(crate) mod output; // where a running method writes its files: the run's own, opened by name
 pub mod trace_writer;
 pub(crate) mod resumed_chain; // a resumed sampler leaf holds the whole chain, and records its segments

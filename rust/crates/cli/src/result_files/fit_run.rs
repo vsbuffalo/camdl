@@ -57,6 +57,12 @@ const TRAJECTORIES: [Column; 4] = [
     Column::Named("time"),
     Column::Each("the step's bounds or date, each compartment, each `flow_<name>` and each projection"),
 ];
+const RESTART_STATES: [Column; 4] = [
+    Column::Named("chain"),
+    Column::Named("draw"),
+    Column::Named("t"),
+    Column::Each("each estimated parameter, each integer compartment, and each interval slot's `bin_<slot>` and `opened_<slot>`"),
+];
 const FILTER_ESS: [Column; 6] = [
     Column::Named("chain"),
     Column::Named("obs"),
@@ -266,6 +272,7 @@ impl ResultFile for McmcFile {
 pub(crate) enum PgasFile {
     Trajectories(u32),
     TrajectoriesMeta(u32),
+    RestartStates(u32),
     CrossChainCompat,
     FilterEss,
     LatentConvergence,
@@ -276,6 +283,7 @@ impl ResultFile for PgasFile {
         match self {
             PgasFile::Trajectories(c) => format!("{}/trajectories", chain_dir(*c)),
             PgasFile::TrajectoriesMeta(c) => format!("{}/trajectories_meta", chain_dir(*c)),
+            PgasFile::RestartStates(c) => format!("{}/restart_states", chain_dir(*c)),
             PgasFile::CrossChainCompat => "cross_chain_compat".into(),
             PgasFile::FilterEss => "filter_ess".into(),
             PgasFile::LatentConvergence => "latent_convergence".into(),
@@ -285,6 +293,7 @@ impl ResultFile for PgasFile {
         match self {
             PgasFile::Trajectories(c) => format!("{}/trajectories.tsv", chain_dir(*c)),
             PgasFile::TrajectoriesMeta(c) => format!("{}/trajectories.json", chain_dir(*c)),
+            PgasFile::RestartStates(c) => format!("{}/{}", chain_dir(*c), crate::fit::restart_states::RESTART_STATES_TSV),
             PgasFile::CrossChainCompat => crate::fit::cross_chain_compat::CROSS_CHAIN_COMPAT_JSON.into(),
             PgasFile::FilterEss => crate::fit::filter_ess::FILTER_ESS_TSV.into(),
             PgasFile::LatentConvergence => crate::fit::latent_convergence::LATENT_CONVERGENCE_TSV.into(),
@@ -292,24 +301,27 @@ impl ResultFile for PgasFile {
     }
     fn format(&self) -> Format {
         match self {
-            PgasFile::Trajectories(_) | PgasFile::FilterEss | PgasFile::LatentConvergence => Format::Tsv,
+            PgasFile::Trajectories(_) | PgasFile::RestartStates(_) | PgasFile::FilterEss
+            | PgasFile::LatentConvergence => Format::Tsv,
             PgasFile::TrajectoriesMeta(_) | PgasFile::CrossChainCompat => Format::Json,
         }
     }
     fn columns(&self) -> &'static [Column] {
         match self {
             PgasFile::Trajectories(_) => &TRAJECTORIES,
+            PgasFile::RestartStates(_) => &RESTART_STATES,
             PgasFile::FilterEss => &FILTER_ESS,
             _ => &[],
         }
     }
     fn commented(&self) -> bool {
-        matches!(self, PgasFile::Trajectories(_))
+        matches!(self, PgasFile::Trajectories(_) | PgasFile::RestartStates(_))
     }
     fn about(&self) -> &'static str {
         match self {
             PgasFile::Trajectories(_) => "One chain's saved posterior paths, stacked, one row per draw and time.",
             PgasFile::TrajectoriesMeta(_) => "What one chain's `trajectories.tsv` holds: its draws, columns and granularity.",
+            PgasFile::RestartStates(_) => "One chain's state at the end of the training rows for every retained draw, which a forecast restarts the draw from.",
             PgasFile::CrossChainCompat => "The log density of each chain's final path under every other chain's parameters.",
             PgasFile::FilterEss => "The conditional filter's effective sample size at every observation, pooled over sweeps.",
             PgasFile::LatentConvergence => "Whether the chains agree about the latent states, per cell of the paths.",
@@ -705,6 +717,7 @@ impl super::ParseFile for FitRunFile {
             FitRunFile::Mcmc(McmcFile::FitState),
             FitRunFile::Pgas(PgasFile::Trajectories(chain)),
             FitRunFile::Pgas(PgasFile::TrajectoriesMeta(chain)),
+            FitRunFile::Pgas(PgasFile::RestartStates(chain)),
             FitRunFile::Pgas(PgasFile::CrossChainCompat),
             FitRunFile::Pgas(PgasFile::FilterEss),
             FitRunFile::Pgas(PgasFile::LatentConvergence),
@@ -986,7 +999,8 @@ impl MethodFiles for Pgas {
         v.extend(mcmc(Sampler::Pgas).into_iter().map(|f| MethodFileRef::Own(PgasOwn::Mcmc(f))));
         v
     }
-    /// Besides each chain's MCMC files: a chain that ran and saved paths
+    /// Besides each chain's MCMC files: a chain that ran has its restart
+    /// states; a chain that ran and saved paths
     /// (`n_trajectories` above zero, and the summary's `n_saved` above
     /// zero) has its paths and their description; the cross-chain table
     /// compares the final paths of two or more chains that ran; the
@@ -1006,6 +1020,9 @@ impl MethodFiles for Pgas {
             own.push(PgasFile::LatentConvergence);
         }
         for c in 0..n_chains {
+            if outcome.end(c) == ChainEnd::Accepted {
+                own.push(PgasFile::RestartStates(c));
+            }
             let saved = outcome.pgas.n_saved.get(&c).copied().unwrap_or(0);
             if self.n_trajectories > 0 && outcome.end(c) == ChainEnd::Accepted && saved > 0 {
                 own.push(PgasFile::Trajectories(c));
