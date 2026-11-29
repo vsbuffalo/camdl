@@ -547,43 +547,38 @@ let empty_context ?(source_dir = "") ?(filename = "<input>") () = {
 (** Ordered levels of a declared dimension, or [None] when [dim] is not in the
     registry at all.
 
-    The [option] is load-bearing (A1 of the aggregation-semantics proposal).
-    This used to answer [[]] for both "no such dimension" and "a declared
-    dimension with no levels", which is how a typoed axis became a silent zero:
-    resolution succeeded on an empty collection and every caller's `if vs = []`
-    branch treated the two identically. Callers now decide per site, and the
-    decision is written down at the site rather than assumed.
+    The [option] tells "no such dimension" from "a declared dimension with no
+    levels". Answering [[]] for both would let a misspelt dimension resolve to
+    an empty collection, so that a sum over it would be a silent zero; each
+    caller decides at its own site what an undeclared dimension means there.
+    It is an [option], not a [result], because the failure has one shape and
+    the caller already knows the name it asked for; the caller reports it
+    through Diagnostics with a code and a location.
 
-    [option] rather than [result]: the failure has one shape, the caller already
-    knows the name it asked for, and a string payload would tempt callers to
-    print it directly instead of going through Diagnostics with a code and a
-    span. It also matches the file's idiom — every sibling lookup is an `_opt`.
-
-    THIS IS THE ONLY LOOKUP INTO [ctx.dim_registry] that reads levels. Reaching
-    into the registry by hand re-creates the collapse above at a place the type
-    checker cannot see, so the invariant is pinned by a source scan —
-    `test_diagnostics.ml`'s "dim_registry is read through one accessor".
-    (`List.mem_assoc` guards — the E212 redeclaration check and the E214
-    stratify check — are membership tests with no default to hide, and stay.)
-
-    Defined here, ahead of every consumer, so no consumer has to reach past it
-    into the registry for ordering reasons. *)
+    This is the only lookup of one dimension's levels by name in
+    [ctx.dim_registry].
+    A hand-written [List.assoc_opt] into the registry would re-create the conflation above where the type checker cannot see
+    it, so a source scan in [test_diagnostics.ml] ("dim_registry is read
+    through one accessor") requires exactly one [assoc_opt] on
+    [dim_registry] in [expander.ml] and [inspect.ml]. [List.mem_assoc]
+    membership tests (the E212 redeclaration check and the E214 stratify
+    check) have no default to hide and are not counted. *)
 let dim_values ctx dim : string list option =
   List.assoc_opt dim ctx.dim_registry
 
 (** [dim_values] with the disposition every enumerating caller wants: an
-    undeclared dimension contributes no levels. Callers that must DIAGNOSE the
-    undeclared case pattern-match [dim_values] directly instead. *)
+    undeclared dimension contributes no levels. Callers that must report the
+    undeclared case match on [dim_values] instead. *)
 let dim_levels_or_empty ctx dim : string list =
   Option.value ~default:[] (dim_values ctx dim)
 
-(** Emit the "'X' is not a declared dimension" face of E263, ONCE per distinct
-    name (gh#490). One undeclared axis is one mistake; it can be seen from
-    several places (the table that declares it, every index into that table,
-    a forcing's `time_dim`), and reporting each would give one typo a
-    diagnostic per use site. The first site to see it wins — pass ordering
-    puts [check_table_dimensions] ahead of expression resolution, so the
-    declaration's span is the one the user gets.
+(** Reports E263 ("'X' is not a declared dimension") once per distinct name.
+    One undeclared dimension is one mistake, met at several places (the table
+    that declares it, every index into that table, a forcing's [time_dim]),
+    and reporting each would give one misspelling a diagnostic per use. The
+    first place to meet it is reported: [check_table_dimensions] runs before
+    expression resolution, so a table declaration's location is the one the
+    user sees.
 
     Returns whether it emitted, so a caller that wants to change its own
     recovery based on "already reported" can ask without a second lookup. *)
@@ -675,23 +670,19 @@ let days_in_month y m =
 
 (** Parse an ISO calendar date `YYYY-MM-DD` into `(year, month, day)`.
 
-    Mirrors the canonical grammar in `rust/crates/ir/src/caltime.rs`
-    `parse_iso_date` (gh#98, C6): the two parsers MUST accept exactly the
-    same set of strings, or a `date()` literal that compiles on the OCaml
-    side produces a different internal time than the Rust runtime computes.
-    Concretely:
-      - leading/trailing whitespace is trimmed,
-      - a trailing zone designator (`Z`, `+HH:MM`, `-HH:MM`) is refused
-        rather than discarded: a bare date already denotes a civil-calendar
-        day with no timezone semantics, so an offset is information camdl
-        does not model and must not silently delete (gh#846),
-      - month is validated in 1..12 and day in 1..days_in_month(y, m)
-        (leap-aware), so `date("2020-02-30")` and `date("2020-13-01")` are
-        rejected rather than silently shifting to a garbage day offset.
+    It mirrors [parse_iso_date] in [rust/crates/ir/src/caltime.rs]: the two
+    parsers must accept the same set of strings, or a [date()] literal
+    compiled here denotes a different internal time from the one the Rust
+    runtime computes for the same string. Leading and trailing whitespace is
+    trimmed. A trailing zone designator ([Z], [+HH:MM], [-HH:MM]) is refused:
+    a bare date denotes a civil-calendar day, camdl has no timezone
+    semantics, and dropping the offset would change what the date says. The
+    month must be in 1..12 and the day in 1..[days_in_month y m] (leap-aware),
+    so [date("2020-02-30")] and [date("2020-13-01")] are refused rather than
+    shifted to another day.
 
-    Returns [Error msg] (a human-readable reason) rather than raising, so
-    callers emit a located diagnostic (E223) instead of a [failwith] stack
-    trace or a silently-absorbed `0.0`. *)
+    Returns [Error msg], a reason for a person to read, so that callers
+    report a located diagnostic (E223). *)
 let parse_iso_date (raw : string) : (int * int * int, string) result =
   let s = String.trim raw in
   (* The date portion is the first 10 chars: YYYY-MM-DD. *)
@@ -700,11 +691,11 @@ let parse_iso_date (raw : string) : (int * int * int, string) result =
   else
     let date_part = String.sub s 0 10 in
     let rest = String.sub s 10 (String.length s - 10) in
-    (* Classify the remainder: empty → a bare civil date; a zone designator →
-       refused, naming the offset (gh#846); anything else (a `T`/space
-       time-of-day, or junk) → rejected. The zone shape is deliberately narrow,
-       so camdl's own fractional-day suffix (`+0.25d`, gh#839) does not match
-       it and keeps its own message. *)
+    (* The remainder is empty for a bare civil date; a zone designator is
+       refused with a message naming the offset; anything else (a time of day
+       after [T] or a space, or other text) is refused as a trailer. The zone
+       shape is narrow so that camdl's fractional-day suffix ([+0.25d]) does
+       not match it and keeps its own message. *)
     let is_zone =
       rest = "Z" || rest = "z" ||
       ((String.length rest = 6)
@@ -762,47 +753,42 @@ let parse_date_to_float origin_str date_str time_unit =
   let (ty, tm, td) =
     match parse_iso_date date_str with Ok v -> v | Error m -> failwith m in
   let delta = days_of_date ty tm td - days_of_date oy om od in
-  (* days_per is defined below; forward-declare not needed since
-     parse_date_to_float is only called after full initialization.
-     Use the same Gregorian constant (365.2425) everywhere. *)
+  (* The same table as [days_per], defined further down, with the Gregorian
+     average year; the two must agree, or a date literal and a unit literal
+     of the same span convert to different model times. *)
   let days = function
     | Days | PerDay -> 1.0
     | Weeks | PerWeek -> 7.0
     | Months | PerMonth -> 365.2425 /. 12.0
     | Years | PerYear -> 365.2425
     | Count | Ratio ->
-      (* Unreachable from the DSL: [checked_time_unit] rejects a non-duration
-         `time_unit` with E228 and recovers to ['Days], so [ctx.time_unit] is
-         always a duration by the time anything calls this. A non-time unit
-         here means a caller passed something other than the model clock. *)
+      (* [checked_time_unit] refuses a non-duration [time_unit] with E228 and
+         recovers to ['days], so [ctx.time_unit] is a duration whenever a
+         model's date is converted. A non-time unit here means a caller
+         passed something other than the model's time unit. *)
       invalid_arg "parse_date_to_float: time_unit must be a time unit"
   in
   float_of_int delta /. days time_unit
 
 (* ── Proleptic-Gregorian calendar arithmetic ─────────────────────────────────
 
-   Used by `add_calendar_months` / `add_calendar_years` expander
-   primitives (Phase 2 of the 2026-05-22 typed-time proposal §4)
-   and by `date_range` for calendar cadences. These functions are
-   *constant-free* in the days-per-month sense: they do real
-   (year, month, day) arithmetic and never touch the 30.4369
-   average-month factor.
+   Used by the [add_calendar_months] and [add_calendar_years] functions of
+   the language and by [date_range] for calendar cadences. They do
+   (year, month, day) arithmetic and never use the average month of
+   365.2425 / 12 days. [is_leap_year] and [days_in_month] are defined above,
+   ahead of [parse_iso_date], which range-checks against them. *)
 
-   (`is_leap_year` / `days_in_month` are defined above, ahead of
-   `parse_iso_date`, which range-checks against them.) *)
-
-(** `add_calendar_months (y, m, d) n` — proleptic-Gregorian
-    month-stepping with month-end clamping. The algorithm from
-    proposal §4:
+(** Steps a date by [n] calendar months in the proleptic Gregorian
+    calendar, clamping the day to the end of the target month:
 
       m' = ((m - 1 + n) mod 12) + 1
       y' = y + (m - 1 + n) div 12
       d' = min(d, days_in_month(y', m'))
 
-    OCaml's built-in [mod] and [/] truncate toward zero; we need
-    Euclidean semantics so a negative `m - 1 + n` wraps correctly
-    (e.g. (m=3, n=-1): (3-1-1)=1, +1=2, fine; (m=1, n=-1):
-    (1-1-1)=-1; euclid_mod (-1) 12 = 11, m' = 12, year decrements). *)
+    with [mod] and [div] Euclidean. OCaml's [mod] and [/] truncate toward
+    zero, which would give a wrong month for a negative [m - 1 + n]: for
+    m = 1 and n = -1, [m - 1 + n] = -1, whose Euclidean remainder by 12 is 11,
+    so m' = 12 and the year decreases by one. *)
 let add_calendar_months_ymd (y, m, d) n =
   let total = m - 1 + n in
   let euclid_div a b =
@@ -819,15 +805,14 @@ let add_calendar_months_ymd (y, m, d) n =
   (y', m', d')
 
 let add_calendar_years_ymd (y, m, d) n =
-  (* Calendar years: same month/day shape, year offset by n, with
-     clamping if the target month is Feb 29 in a non-leap year. *)
+  (* The same month and day [n] years on; 29 February becomes 28 February
+     in a year that is not a leap year. *)
   let y' = y + n in
   let d' = min d (days_in_month y' m) in
   (y', m, d')
 
-(** Format a (y, m, d) triple as an ISO date string. Width-padded
-    to YYYY-MM-DD; years 0..9999 only (anything else is out of
-    scope for camdl). *)
+(** Formats a (year, month, day) triple as [YYYY-MM-DD], zero-padded. Only a
+    year in 0..9999 gives that form; nothing here checks the range. *)
 let format_iso_date (y, m, d) =
   Printf.sprintf "%04d-%02d-%02d" y m d
 
@@ -856,21 +841,17 @@ let split_by sep line =
     reporting. Returns [None] if the file is missing; [Some result] from
     [on_done] otherwise. [on_done] is called after all rows, before close. *)
 let read_csv_rows ctx path ~ref_desc ~ref_hint_example ~on_header ~on_row ~on_done =
-  (* W104: an absolute file path is non-portable — it bakes one machine's
-     filesystem layout into the model, breaking sharing, model-repo reuse, and
-     `camdl mre` bundling (gh#211, gh#307). This is the shared chokepoint for
-     every compile-time file read — `read(...)` tables/dimensions AND a forcing's
-     `data =` time series — so a single check covers them all; [ref_desc] /
-     [ref_hint_example] let each call site name the construct the author actually
-     wrote (so a forcing `data =` path is not misreported as `read()`). We warn
-     (not error) because an absolute path still works locally, so a hard error
-     would block legitimate exploratory work; `-Werror` / `--deny` (gh#56) make
-     it strict for CI. The check is on the path STRING (before the file-existence
-     check below), so it fires whether or not the absolute file happens to exist
-     on this machine — non-portability is a property of the path, not of local
-     presence. We use [Filename.is_relative] (the stdlib portable predicate); a
-     `../`-escaping *relative* path is a legitimate multi-model-repo pattern and
-     is NOT flagged. *)
+  (* W104: an absolute file path ties the model to one machine's file
+     system, so it breaks sharing the model, reusing it from another
+     repository, and bundling it with [camdl mre]. Every compile-time file
+     read ([read(...)] tables and dimensions, and a forcing's [data =] time
+     series) goes through this function, so this one check covers them;
+     [ref_desc] and [ref_hint_example] let each caller name the construct
+     the author wrote. It is a warning because an absolute path still works
+     on the machine that wrote it. The check is on the path as written,
+     before the existence check below, so it fires whether or not the file
+     exists here. A relative path that climbs out with [../] is a legitimate
+     layout for a repository of several models and is not flagged. *)
   if not (Filename.is_relative path) then
     Diagnostics.warning ctx.diags
       ~code:"W104"
@@ -891,9 +872,9 @@ let read_csv_rows ctx path ~ref_desc ~ref_hint_example ~on_header ~on_row ~on_do
       ();
     None
   end else begin
-    (* Record the (as-written, resolved) pair for the read-closure depfile
-       (`camdlc --emit-deps`). Only files that actually exist and get opened
-       are recorded; a missing file fired E200 above. *)
+    (* Record the (as-written, resolved) pair for the dependency file
+       [camdlc --emit-deps] writes. Only files that exist and are opened are
+       recorded; a missing file was reported as E200 above. *)
     ctx.reads <- (path, abs_path) :: ctx.reads;
     let ext = String.lowercase_ascii (Filename.extension path) in
     let sep = match ext with
@@ -908,23 +889,16 @@ let read_csv_rows ctx path ~ref_desc ~ref_hint_example ~on_header ~on_row ~on_do
         '\t'
     in
     let ic = open_in abs_path in
-    (* M8 in the 2026-04-19 review: previously this sequence was
-       `let result = try ... in close_in ic; Some result` — any
-       non-End_of_file exception (I/O errors, failed assertions
-       inside a callback, etc.) propagated past the try-block and
-       close_in was never reached, leaking the file descriptor.
-       Fun.protect guarantees the close runs on any exit path,
-       normal or exceptional. *)
+    (* [Fun.protect] closes the channel on every exit, including an
+       exception other than [End_of_file] raised by an I/O error or by a
+       callback, which would otherwise leak the file descriptor. *)
     let result = Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
-      (* gh#144: scan past any leading `#` comment block (provenance lines
-         such as source URL / fetch date — the repo's data-step convention)
-         and blank lines, treating the FIRST non-comment, non-blank physical
-         line as the header. This mirrors the data-row skip below, which
-         already drops `#` lines among data rows; the only `#` placement
-         that is meaningful is a leading block, so we skip exactly that.
-         [row_num] counts PHYSICAL lines so on_row diagnostics still point at
-         the right line of the file even when the header was preceded by
-         comments. *)
+      (* The header is the first line that is neither blank nor a [#]
+         comment, so a leading block of provenance comments (source URL,
+         fetch date) is allowed; comment and blank lines among the data rows
+         are skipped the same way below. [row_num] counts physical lines, so
+         a row's diagnostic names its line in the file even when comments
+         precede the header. *)
       let row_num = ref 0 in
       let is_comment_or_blank line =
         line = "" || (String.length line > 0 && line.[0] = '#')
@@ -972,9 +946,10 @@ let load_table_data ctx path ~dims ~n_values ~default_val ~cell_kind =
     let dname = match de with
       | TDim d | TDimUnit (d, _) -> d
     in
-    (* An undeclared axis contributes no levels, so the table gets zero cells
-       and the cell-count check below reports the shape mismatch. The axis name
-       itself is diagnosed where it is USED — E263 from [dim_value_index]. *)
+    (* An undeclared dimension contributes no levels, so the table gets zero
+       cells. The name itself is reported as E263 elsewhere, once
+       ([report_undeclared_dim], called by [check_table_dimensions] and
+       [dim_value_index]). *)
     (dname, dim_levels_or_empty ctx dname)
   ) dims in
   let dim_sizes = List.map (fun (_, lvs) -> List.length lvs) dim_info in
@@ -995,13 +970,10 @@ let load_table_data ctx path ~dims ~n_values ~default_val ~cell_kind =
   let dim_names = List.map fst dim_info in
   let on_header header_cols =
     let n_header = List.length header_cols in
-    (* gh#144: the header must carry at least the n_dims index columns so
-       each dimension maps to a column. A shorter header (e.g. a stray
-       single-column line) cannot be zipped against dim_names — the old
-       code truncated header_dims and then tripped `List.combine` on the
-       length mismatch. Diagnose it cleanly here and skip the
-       reorder/name checks below, which assume one header column per
-       dimension. *)
+    (* The header must have at least [n_dims] index columns, one per
+       dimension. A shorter header (such as a stray one-column line) is
+       reported here, and the reorder and name checks below, which pair
+       each dimension with a header column, are skipped. *)
     if n_header < n_dims then
       Diagnostics.error ctx.diags
         ~code:"E221"
@@ -1090,13 +1062,12 @@ let load_table_data ctx path ~dims ~n_values ~default_val ~cell_kind =
             (match float_of_string_opt cell with
              | Some f -> arrays.(j).(idx) <- f
              | None ->
-               (* Date-valued cell: permitted only for an instant/duration
-                  cell-kind table in an anchored model. The ISO date resolves
-                  to internal time via origin + time_unit at compile time —
-                  the same parse_date_to_float used by date() literals and the
-                  --data loader (docs/dates.md, "The one rule"). A bare number
-                  already matched the Some-branch above and is taken as
-                  internal time directly. *)
+               (* A date-valued cell is allowed only in a table whose cells are
+                  instants or durations, in a model with an origin. The ISO
+                  date becomes model time from the origin and [time_unit] by
+                  [parse_date_to_float], the conversion a [date()] literal
+                  uses (docs/dates.md, "The one rule"). A bare number matched
+                  the branch above and is taken as model time. *)
                (match cell_kind, ctx.origin with
                 | Some ("instant" | "duration"), Some origin_str ->
                   (try arrays.(j).(idx) <- parse_date_to_float origin_str cell ctx.time_unit
@@ -1151,11 +1122,9 @@ let load_table_data ctx path ~dims ~n_values ~default_val ~cell_kind =
             ()
         end
       done;
-      (* M6 in 2026-04-19 review: replace any remaining NaN sentinels
-         with 0.0 so that a caller who ignores has_errors can't emit
-         NaN values into the IR. Diagnostics are still attached; the
-         pipeline rejects (returns Error) on E211 before the IR is
-         serialized. *)
+      (* Replace the NaN sentinels of missing cells with 0.0, so that a
+         caller that ignores the errors cannot put NaN into the IR. E211 is
+         still reported, and the driver discards a model with errors. *)
       Array.iter (fun arr ->
         for i = 0 to Array.length arr - 1 do
           if Float.is_nan arr.(i) then arr.(i) <- 0.0
@@ -1182,8 +1151,7 @@ let diag_loc_of_ast_ctx ctx (l : Ast.loc) : Diagnostics.loc =
 (** Map a (possibly expansion-mangled) symbol back to the source loc of its
     base declaration, by the same prefix convention expansion uses (`base`,
     or `base_<stratum>…`). [Diagnostics.no_loc] if no base decl matches (e.g.
-    the symbol is an unknown reference, not a declared name). Generalizes the
-    per-transition [tr_loc] the autodiff pass uses. *)
+    the symbol is an unknown reference, not a declared name). *)
 let find_decl_loc ctx ~(decls : 'a list) ~(name_of : 'a -> string)
     ~(loc_of : 'a -> Ast.loc) (name : string) : Diagnostics.loc =
   match
@@ -1249,7 +1217,7 @@ let table_loc ctx name =
   | None -> Diagnostics.no_loc
 
 (* Scheduled interventions and events share [intervention_decl] and both lower
-   into `model.interventions`, so one lookup spans both blocks (gh#461). *)
+   into [model.interventions], so one lookup spans both blocks. *)
 let interv_loc ctx name =
   match
     find_decl_loc ctx ~decls:(ctx.interv_decls @ ctx.event_decls)
@@ -1263,14 +1231,14 @@ let interv_loc ctx name =
       ~name_of:(fun (rx : reactive_decl) -> rx.rxname)
       ~loc_of:(fun rx -> rx.rxloc) name
 
-(* Resolve a contrast name back to its declaration loc — used by the dimcheck
-   contrast-dimension diagnostic (which runs on the IR and has no source spans).
-   Exact-name match (contrasts are never stratified/expanded). *)
 let quantity_loc ctx name =
   find_decl_loc ctx ~decls:ctx.quantity_decls
     ~name_of:(fun (q : Ast.quantity_decl) -> q.qd_name)
     ~loc_of:(fun q -> q.qd_loc) name
 
+(* A contrast's declaration by its name, for diagnostics on the IR, which has
+   no source locations. The match is exact because a contrast is not
+   expanded over dimensions. *)
 let contrast_loc ctx name =
   match List.find_opt (fun (c : contrast_decl) -> c.cd_name = name) ctx.contrast_decls with
   | Some c -> diag_loc_of_ast_ctx ctx c.cd_loc
@@ -1279,8 +1247,8 @@ let contrast_loc ctx name =
 (* Distinct external data files opened during expansion, as (as-written,
    resolved) pairs in first-seen order. Deduped by resolved path: the same
    file may be read once per stratum level (file-backed indexed forcings,
-   DRead dimensions), but the depfile wants the distinct file set. Powers
-   `camdlc --emit-deps`. *)
+   DRead dimensions), and the dependency file [camdlc --emit-deps] writes
+   lists each file once. *)
 let reads ctx =
   let seen = Hashtbl.create 16 in
   List.filter (fun (_, resolved) ->
@@ -1289,11 +1257,10 @@ let reads ctx =
     (List.rev ctx.reads)
 
 (* SHA-256 of an already-read data file's bytes, memoised on the resolved path
-   ([ctx.file_sha256]). Returns [None] only if the file cannot be re-opened
-   between the read and this call — a race, not a modelling error, so it
-   degrades to "no provenance recorded" rather than failing the compile:
-   losing the path/hash must never cost a user a model that otherwise
-   compiles. *)
+   ([ctx.file_sha256]). Returns [None] when the file cannot be opened again
+   after it was read. That is a change to the file system during the
+   compile, not a modelling error, so the caller records no hash and the
+   compile goes on. *)
 let file_sha256 ctx ~resolved =
   match Hashtbl.find_opt ctx.file_sha256 resolved with
   | Some h -> Some h
@@ -1303,7 +1270,7 @@ let file_sha256 ctx ~resolved =
      | exception Sys_error _ -> None)
 
 let reserved_time_names = ["t"; "t_start"; "t_end"; "dt"]
-let reserved_math_names = ["pi"; "e"]                       (* gh#58 *)
+let reserved_math_names = ["pi"; "e"]
 
 let check_reserved ?(loc = Diagnostics.no_loc) ctx name kind =
   if List.mem name reserved_time_names then
@@ -1320,23 +1287,20 @@ let unit_lit_to_string = function
   | PerDay -> "per_day" | PerWeek -> "per_week" | PerMonth -> "per_month" | PerYear -> "per_year"
   | Count -> "count" | Ratio -> "ratio"
 
-(* gh#464: the top-level `time_unit` is the model's canonical clock, so it must
-   be a duration. The grammar accepts any unit literal, and a rate/count/ratio
-   unit has no day mapping — `days_per` raises [Invalid_argument] on those. That
-   surfaced as a bare, unlocated E001 carrying an OCaml exception string, but
-   only if some later path happened to need a conversion; otherwise the model
-   compiled clean with a nonsensical canonical unit in the IR. Reject it here,
-   at the declaration, where the source location is still in hand.
+(* The top-level [time_unit] is the unit of model time, so it must be a
+   duration. The grammar accepts any unit literal, and a rate, count or ratio
+   unit has no number of days ([days_per] raises [Invalid_argument] on one).
+   Refused here, at the declaration, a mistake is reported with its location;
+   left alone it would compile, with a meaningless time unit in the IR, unless
+   some later conversion raised, which the driver reports as an unlocated
+   E001.
 
-   `'months` / `'years` are accepted at this gate; the separate anchored-mode
-   restriction on inexact calendar units still applies downstream.
+   ['months] and ['years] pass this check; the restriction on calendar units
+   in a model with an origin (E320) applies separately.
 
-   Returns the unit expansion should proceed with. On a bad unit we record the
-   error and recover to ['Days] rather than stopping: `days_per` *raises* on a
-   non-time unit, and that exception is caught far away and rendered as an
-   unlocated E001 carrying the OCaml message — which would shadow the E228 that
-   actually names the mistake. Recovering keeps E228 the reported cause. The
-   compile still fails; E228 is an error. *)
+   Returns the unit expansion continues with. A unit that is not a duration
+   is reported as E228 and replaced by ['days], so that no later conversion
+   raises and the reported cause stays E228. The compile still fails. *)
 let checked_time_unit ctx ~loc u =
   match u with
   | Days | Weeks | Months | Years -> u
@@ -1364,9 +1328,9 @@ let singleton_declaration : declaration -> (string * loc) option = function
   | _ -> None
 
 let collect_declarations ctx decls =
-  (* gh#1201: each singleton declaration fills one field of the context, so a
-     second one would replace the first without a word. It is refused at the
-     second, pointing at the first, and the first is kept. *)
+  (* Each singleton declaration fills one field of the context, so a second
+     one would replace the first without a word. It is refused at the second,
+     pointing at the first, and the first is kept. *)
   let seen : (string, loc) Hashtbl.t = Hashtbl.create 8 in
   let repeated d =
     match singleton_declaration d with
@@ -1448,24 +1412,22 @@ let collect_declarations ctx decls =
 
 (* ── Staged-residence (`via`) lowering pre-pass ──────────────────────────────
 
-   A `via law(...)` transition desugars to EXACTLY the manual stratified-
-   `consecutive` staging a user writes today (the committed golden
-   `ocaml/golden/seir_erlang.camdl` is the target form). This pass runs on the
-   raw AST in [ctx] AFTER [collect_declarations] and BEFORE [resolve_dimensions]
-   / [check_declaration_names], so every downstream phase (stratification,
-   `consecutive` expansion, the bare-name `PopSum` rule, the require-full-index
-   stoichiometry rule, autodiff) sees ordinary compartments + transitions and
-   runs unchanged. `via` adds zero new IR algebra — it is a macro over existing
-   AST nodes (staged-residence proposal, 2026-06-26 §5).
+   A [via law(...)] transition is rewritten to the stratified [consecutive]
+   staging a modeller could write by hand; the golden
+   [ocaml/golden/seir_erlang.camdl] is that form. The pass runs on the syntax
+   tree in [ctx] after [collect_declarations] and before
+   [resolve_dimensions] and [check_declaration_names], so every later step
+   (stratification, [consecutive] expansion, the rule that a bare name sums
+   over strata, the rule that stoichiometry carries every index, autodiff)
+   sees ordinary compartments and transitions. [via] adds no IR construct.
 
-   Scope:
-   - `erlang` and `hyper_erlang` are both lowered; any other law (`coxian`,
-     `fixed`, …) → E243. `hyper_erlang` on an already-stratified source is a
-     later sub-phase → E248.
-   - The source may itself be stratified (age × stage). A BARE reference to the
-     staged source sums over stages for free (PopSum); a PARTIAL-index reference
-     (`I[a]` in an age FOI) is rewritten by the pass into the explicit stage-sum
-     `sum(__s in __stage, I[a, __s])` (proposal §7, [sum_staged_refs]). *)
+   [erlang] and [hyper_erlang] are lowered; any other law ([coxian],
+   [fixed], ...) is E243, and [hyper_erlang] on a stratified source is E248.
+   An [erlang] source may itself be stratified (age by stage). A bare
+   reference to the staged source sums over the stages as any bare name
+   does; a reference with only the population indices ([I[a]] in an
+   age-structured force of infection) is rewritten by [sum_staged_refs] into
+   the explicit sum [sum(__s in __stage, I[a, __s])]. *)
 
 (** The stage dimension the lowering of the [via erlang] transition [trname]
     generates. The `__` prefix keeps it apart from the dimensions a model
@@ -1488,19 +1450,18 @@ let stoich_ref_of_to_expr (e : expr) : (stoich_ref, string) result =
 
 (* ── Unit conversion ─────────────────────────────────────────────────────── *)
 
-(* Number of days represented by each unit literal. Used as the universal
-   intermediate: to convert between any two units, go via days. *)
-(* Gregorian average year = 365.2425 days. Used as the universal intermediate
-   for all unit conversions. Must match parse_date_to_float above. *)
+(* The number of days in each time unit, with the Gregorian average year of
+   365.2425 days and a month of a twelfth of that. Every conversion between
+   units goes through days. [parse_date_to_float] above repeats the table and
+   must agree with it. *)
 let days_per = function
   | Days     -> 1.0              | PerDay   -> 1.0
   | Weeks    -> 7.0              | PerWeek  -> 7.0
   | Months   -> 365.2425 /. 12.0 | PerMonth -> 365.2425 /. 12.0
   | Years    -> 365.2425          | PerYear  -> 365.2425
   | Count | Ratio ->
-    (* `days_per` is the time-scale machinery; non-time units don't
-       have a time-per-unit ratio. Callers must dispatch on the unit
-       kind and avoid calling this on `'count` / `'ratio`. *)
+    (* A unit that is not a time has no number of days; callers dispatch
+       on the unit's kind and do not pass ['count] or ['ratio]. *)
     invalid_arg "days_per: non-time unit has no time scale"
 
 (* Convert a unit literal expression to a float in the model's declared
@@ -1508,10 +1469,8 @@ let days_per = function
      duration:  f 'u  = (f × days_per(u)) / days_per(time_unit)
      rate:      f 'pu = (f / days_per(u)) × days_per(time_unit)
 
-   With time_unit = 'days (the common case) days_per(Days) = 1.0, so the
-   division/multiplication is a no-op and the result is identical to the
-   old hardcoded behaviour.  With time_unit = 'weeks, 80 'days → 80/7 ≈ 11.4
-   and 0.3 'per_day → 0.3 × 7 = 2.1. *)
+   With time_unit = 'weeks, 80 'days → 80/7 ≈ 11.4 and
+   0.3 'per_day → 0.3 × 7 = 2.1. *)
 let unit_to_model_time ctx f u =
   let tu = days_per ctx.time_unit in
   match u with
@@ -1520,16 +1479,15 @@ let unit_to_model_time ctx f u =
   | PerDay | PerWeek | PerMonth | PerYear ->
     f /. days_per u *. tu
   | Count | Ratio ->
-    (* Tier-3 non-time units (GH #8). No time scale; values pass
-       through unchanged. The dimension information is captured via
-       `unit_lit_to_dim` and stored on the `time_function.dim` field
-       for the dim-checker to consume. *)
+    (* ['count] and ['ratio] have no time scale, so the value is unchanged.
+       Their dimension is given by [unit_lit_to_dim] and, for a forcing,
+       stored in [Ir.time_function.dim] for the dimension checker. *)
     f
 
 (* Pure math functions that are safe to evaluate at compile time. *)
 let is_const_func = function
   | "exp" | "log" | "sqrt" | "abs" | "floor" | "ceil" -> true
-  | "sin" | "cos" | "tanh" -> true  (* gh#58 *)
+  | "sin" | "cos" | "tanh" -> true
   | _ -> false
 
 let rec is_const_expr = function
@@ -1537,9 +1495,10 @@ let rec is_const_expr = function
   | EUnOp (_, e) -> is_const_expr e
   | EBinOp (_, l, r) -> is_const_expr l && is_const_expr r
   | EFuncCall (fname, args) when is_const_func fname ->
-    (* Pure math functions are const-foldable iff all args are const.
-       The parser emits EFuncCall for log/exp/sqrt/etc.; EUnOp(Log,_) is
-       dead unless another AST-level pass rewrites them. *)
+    (* A math function of constants is a constant. The parser writes
+       [log], [exp], [sqrt] and the rest as [EFuncCall]; nothing in the
+       compiler builds [EUnOp (Log, _)] or the other math operators
+       ({!Ast.un_op}). *)
     List.for_all (fun (_, e) -> is_const_expr e) args
   | _ -> false
 
@@ -1731,8 +1690,8 @@ let hyper_branch_of_call ctx (tr : transition_decl) (bargs : (string * expr) lis
      | _ -> None)
 
 (* Build the typed, validated [via_spec] from the raw [via_call]. Each failure
-   is a located diagnostic naming the transition; on the error path we return
-   [None] so the caller skips the rewrite (the compile aborts at phase end). *)
+   is a located diagnostic naming the transition, and returns [None], so the
+   caller skips the rewrite; the reported error fails the compile. *)
 let via_spec_of_call ctx (tr : transition_decl) ((law, args) : via_call)
     : via_spec option =
   let err ~code ~message ?hint () =
@@ -1742,8 +1701,8 @@ let via_spec_of_call ctx (tr : transition_decl) ((law, args) : via_call)
   in
   match law with
   | "erlang" ->
-    (* Reject any keyword that is not `stages` / `mean` / `rate` — a `weight`
-       or a misspelling must not be silently dropped (no loose semantics). *)
+    (* Refuse any keyword but [stages], [mean] and [rate], so that a [weight]
+       or a misspelling is not dropped without a word. *)
     let unknown =
       List.filter (fun (k, _) ->
         not (List.mem k [ "stages"; "mean"; "rate" ])) args
@@ -1804,10 +1763,10 @@ let via_spec_of_call ctx (tr : transition_decl) ((law, args) : via_call)
         | Some stages, Some mean -> Some (Erlang { stages; mean })
         | _ -> None))
   | "hyper_erlang" ->
-    (* A finite mixture of Erlang chains, branched at entry. Every argument must
-       be a `branch(...)` call: the law itself takes NO bare keywords (no loose
-       semantics — `hyper_erlang(stages = 3, ...)` is a mistake, the stages
-       belong on a branch). *)
+    (* A finite mixture of Erlang chains, chosen at entry. Every argument must
+       be a [branch(...)] call; the law takes no keywords of its own, so
+       [hyper_erlang(stages = 3, ...)] is refused, since the stages belong on
+       a branch. *)
     let non_branch =
       List.filter (fun (k, e) -> match k, e with
         | "", EFuncCall ("branch", _) -> false
@@ -1825,12 +1784,11 @@ let via_spec_of_call ctx (tr : transition_decl) ((law, args) : via_call)
                 branch(...)); `stages`/`mean`/`weight`/`to` go on each branch, not \
                 on hyper_erlang itself" ()
      | [] ->
-       (* Parse each branch independently (each accumulating its own diagnostics),
-          then apply the cross-branch rules (≥ 2 branches, distinct labels, only
-          the LAST branch may omit `weight`). [filter_map] returns only the
-          well-formed branches; a branch error still fires (the compile aborts at
-          phase end), so we never build a HyperErlang from a partially-valid set:
-          if ANY branch failed we return None. *)
+       (* Each branch is checked on its own, reporting its own diagnostics, and
+          then the rules across branches apply (at least two branches, distinct
+          labels, only the last branch may omit [weight]). If any branch failed,
+          the result is [None], so no [HyperErlang] is built from the branches
+          that were well formed. *)
        let branch_calls = List.map snd args in
        let parsed = List.map (fun e -> match e with
          | EFuncCall ("branch", bargs) -> hyper_branch_of_call ctx tr bargs
@@ -1862,8 +1820,8 @@ let via_spec_of_call ctx (tr : transition_decl) ((law, args) : via_call)
              ~hint:"the labels name the per-branch stage compartments, so they \
                     must be unique" ()); false)
          in
-         (* Only the LAST branch may omit `weight` (⇒ 1 − Σ others). A non-last
-            branch missing `weight`, or the last branch HAVING one, is an error. *)
+         (* Only the last branch may omit [weight], and must: its weight is
+            1 − Σ of the others. *)
          let n = List.length branches in
          let weight_ok =
            List.mapi (fun i b ->
@@ -1888,11 +1846,12 @@ let via_spec_of_call ctx (tr : transition_decl) ((law, args) : via_call)
                  ~hint:"drop `weight` from the last branch" ()); false
            ) branches |> List.for_all (fun x -> x)
          in
-         (* Literal weights must be probabilities in [0, 1], and if EVERY explicit
-            weight is constant-foldable their sum must be ≤ 1 (so the implicit last
-            weight 1 − Σ stays ≥ 0). A `: probability` param weight is bounded by the
-            param system; an unfoldable expression is left to that layer. An
-            out-of-range constant gives a NEGATIVE entry rate / initial population. *)
+         (* A weight that is a compile-time constant must be in [0, 1], and when
+            every explicit weight is constant their sum must be at most 1, so the
+            implicit last weight 1 − Σ is not negative. An out-of-range weight
+            gives a negative entry rate or initial population. A weight that is
+            not constant, such as a [: probability] parameter, is not checked
+            here; its bounds come from the parameter's declaration. *)
          let explicit  = List.filter_map (fun b -> b.hb_weight) branches in
          let folded    = List.map (const_value ctx) explicit in
          let any_out   = List.exists (function Some w -> w < 0.0 || w > 1.0 | None -> false) folded in
@@ -1915,7 +1874,7 @@ let via_spec_of_call ctx (tr : transition_decl) ((law, args) : via_call)
          else None
        end)
   | _ ->
-    (* Any other law (`coxian`, `approx_gamma`, `fixed`, …) is not yet lowered. *)
+    (* Any other law ([coxian], [approx_gamma], [fixed], ...) is not lowered. *)
     err ~code:"E243"
       ~message:(Printf.sprintf
         "transition '%s': staged-residence `via %s(...)` is not yet supported"
@@ -1932,7 +1891,7 @@ let has_source (tr : transition_decl) (comp : string) : bool =
 (** How a staged destination of a W107 is entered, which sets the wording:
     an Erlang chain is entered at its stage 1; a [hyper_erlang] mixture is
     entered at each branch's first stage, split by the branch weights, and has
-    no stage dimension for [stage(...)] to address. [Hyper_erlang cell] carries
+    no stage dimension for [stage(...)] to address. [Hyper_erlang_dest cell] carries
     one branch stage compartment's name, for the hint's example. *)
 type restart_dest =
   | Erlang_dest
@@ -2029,8 +1988,7 @@ let same_index_items (a : index_item list) (b : index_item list) : bool =
        | INamed (d, EIdent (v, _)), INamed (d', EIdent (w, _)) -> d = d' && v = w
        | _ -> false) a b
 
-(* The rate of one stage copy of a competing exit (proposal
-   2026-11-17-unified-staged-residence, "Competing exits").
+(* The rate of one stage copy of a competing exit.
 
    [rate] is the rate as written: the total propensity out of the source cell
    `src[items]`, which is the sum of its stages. Stage `s` gets the share
@@ -2098,22 +2056,22 @@ let competing_stage_rate ~(src : string) ~(items : index_item list)
            EConst 0.0)
   end
 
-(* Rewrite every RATE-POSITION reference to a now-staged compartment [src] so it
-   sums over the freshly-added stage dimension. After staging, `src` gains a
-   trailing stage axis (`I` → `I[…, stage]`); a reference that supplied all
-   [n_pre] of its pre-staging indices but no stage index is partial and would
-   resolve to a non-existent cell (`I_b` when the cells are `I_b_s1 …`). The pass
-   created the stages, so it owns this rewrite (proposal §7, the declined general
-   partial-index case): `I[b]` ⇒ `sum(__s in __stage, I[b, __s])`. A BARE `src`
-   (`EIdent`, no indices) is left alone — the existing bare-name rule already
-   turns it into a `PopSum` over all cells, stages included. An under-indexed
-   reference (fewer than [n_pre] indices) is also left alone: that is the general
-   partial-index notation, still declined, and keeps its existing diagnostic.
+(* Rewrite every reference in a rate position to the staged compartment [src]
+   so that it sums over the stage dimension. Staging gives [src] a trailing
+   stage index ([I] becomes [I[..., stage]]); a reference with all [n_pre] of
+   its population indices and no stage would name a cell that does not exist
+   ([I_b] when the cells are [I_b_s1], ...). The lowering made the stages, so it
+   makes this rewrite: [I[b]] becomes [sum(__s in __stage, I[b, __s])]. A bare
+   [src] ([EIdent], no indices) is left alone, because the bare-name rule turns
+   it into a [PopSum] over all cells, stages included. A reference with fewer
+   than [n_pre] indices is also left alone: partial indexing in general is not
+   part of the language, and that reference keeps its diagnostic.
 
-   [sum_var] is a fresh bound variable (collision-free, derived from the reserved
-   [dim_name]) so the synthesized `sum` cannot capture or be captured by a user
-   index. The walk recurses through every expr node, including nested `sum`
-   bodies (the per-age FOI `sum(b in age, … I[b] …)`) and `let` bodies. *)
+   [sum_var] is a bound variable derived from the reserved [dim_name], so the
+   generated [sum] cannot capture a modeller's index or be captured by one. The
+   walk recurses through every expression node, including nested [sum] bodies
+   (the age-structured force of infection [sum(b in age, ... I[b] ...)]) and
+   [let] bodies. *)
 let rec sum_staged_refs ~src ~n_pre ~dim_name ~sum_var (e : expr) : expr =
   let recur = sum_staged_refs ~src ~n_pre ~dim_name ~sum_var in
   let recur_item = function
@@ -2143,17 +2101,17 @@ let rec sum_staged_refs ~src ~n_pre ~dim_name ~sum_var (e : expr) : expr =
   | EList es          -> EList (List.map recur es)
   | ERange (lo, hi)   -> ERange (recur lo, recur hi)
 
-(* Rewrite every RATE-POSITION reference to a [src] staged by `hyper_erlang` into
-   an explicit Add-chain over ALL its per-branch flat stage compartments. Unlike
-   erlang (one stage dimension → the bare-name `PopSum` rule sums for free),
-   hyper_erlang generates FLAT per-branch compartments (`I__fatal__1`,
-   `I__recover__1`, …) that are NOT one dimension, so a bare `I` no longer
-   resolves to any compartment and must be summed by name here. [cells] is the
-   ordered list of every per-branch stage compartment created for [src]; the
-   rewrite preserves their order so the Add-chain folds left-to-right (matching
-   the OCaml Add-chain order). Only a BARE `EIdent src` is rewritten — the chain
-   transitions reference the flat cells directly (a different name), and a
-   `src`-indexed reference cannot occur (stratified hyper_erlang is deferred). *)
+(* Rewrite every reference in a rate position to a [src] staged by
+   [hyper_erlang] into an explicit sum, [cell_1 + cell_2 + ...], of all its
+   per-branch stage compartments. An [erlang] staging makes one stage
+   dimension, which the bare-name rule sums; [hyper_erlang] makes separate
+   compartments ([I__fatal__1], [I__recover__1], ...) that are not one
+   dimension, so once [src] is replaced a bare [I] names no compartment and is
+   summed by name here. [cells] lists every per-branch stage compartment made
+   for [src], and the sum is folded from the left in that order. Only a bare
+   [EIdent src] is rewritten: the chain transitions name the branch
+   compartments directly, and an indexed [src] does not reach here because
+   [hyper_erlang] on a stratified compartment is refused (E248). *)
 let rec sum_hyper_refs ~src ~(cells : string list) (e : expr) : expr =
   let recur = sum_hyper_refs ~src ~cells in
   let recur_item = function
@@ -2178,28 +2136,24 @@ let rec sum_hyper_refs ~src ~(cells : string list) (e : expr) : expr =
   | EList es          -> EList (List.map recur es)
   | ERange (lo, hi)   -> ERange (recur lo, recur hi)
 
-(** Apply a `via`-lowering rewrite to EVERY expr-bearing declaration container.
+(** Applies a [via]-lowering rewrite to every declaration that holds
+    expressions.
 
-    The two lowerings differ only in [rw] — [sum_staged_refs] for `erlang`,
-    [sum_hyper_refs] for `hyper_erlang` — so the walk over containers is shared
-    rather than written twice. It was written twice, and the two copies drifted:
-    `hyper_erlang` grew the action containers with gh#463 and `erlang` did not,
-    and NEITHER ever covered `quantities {}`. That is proposal
-    `2026-07-31-aggregation-semantics.md` C4a — identical syntax compiling in one
-    block and failing E287 in another. One function means a container added later
-    has exactly one place to be forgotten.
+    The two lowerings differ only in [rw], [sum_staged_refs] for [erlang] and
+    [sum_hyper_refs] for [hyper_erlang], so they share this walk. Two walks
+    could cover different blocks, and the same reference would then compile in
+    one block and fail with E287 in another; with one walk, a block added later
+    has one place to be added.
 
-    Two deliberate exclusions:
-
-    - **Action ENDPOINTS** (`from =` / `to =`, a `set`/`add` target) are not
-      rewritten, only value operands (`fraction` / `count` / a `set`/`add`
-      amount). An endpoint names cells, not a sum: a residence reference there
-      is resolved to its stage cells where the action is lowered
-      ([resolve_action_endpoint], [resolve_action_target]).
-    - **A reactive trigger predicate** ([rxwhen]) is not rewritten. It reads
-      `observed(stream)` against a static threshold and can never carry a
-      compartment reference — every non-trigger construct there is already
-      rejected by E279/E273. *)
+    Two parts of a declaration are not rewritten. An action's endpoints
+    ([from =], [to =], the target of [set] or [add]) name cells, not a sum, so
+    only its value operands ([fraction], [count], the amount of [set] or [add])
+    are rewritten; a residence reference in an endpoint is resolved to its
+    stage cells where the action is lowered ([resolve_action_endpoint],
+    [resolve_action_target]). A reactive trigger's predicate ([rxwhen]) is not
+    rewritten: its comparisons read [observed(...)] against a constant or a
+    parameter, and any other form is refused when the trigger is lowered
+    (E273, E378). *)
 let apply_via_rewrite ctx (rw : expr -> expr) : unit =
   let rw_items items =
     List.map (function IPosn e -> IPosn (rw e)
@@ -2252,22 +2206,25 @@ let apply_via_rewrite ctx (rw : expr -> expr) : unit =
   ctx.reactive_decls <- List.map (fun (rx : reactive_decl) ->
     { rx with rxaction = rw_action rx.rxaction }) ctx.reactive_decls
 
-(* Lower every `via erlang(...)` transition in [ctx] into the manual staged form.
-   Mutates ctx.dim_decls / ctx.stratifies / ctx.transitions / ctx.init_entries,
-   and — when the staged source is itself stratified — every other expr-bearing
-   container via [apply_via_rewrite], to rewrite partial references to the staged
-   compartment into stage-sums ([sum_staged_refs]). The original `via` transition
-   is replaced by the consecutive chain + exit, so no `via` transition survives to
-   reach [expand_transitions_counted] (its E243 placeholder becomes unreachable).
-   Every other transition whose single source is the staged compartment becomes a
-   family over the stage ([competing_stage_rate]), and each compartment staged by
-   `erlang` is recorded in ctx.residences. *)
+(* Lower every [via] transition in [ctx] into the staged form a modeller could
+   write by hand. For [via erlang(...)] it changes [ctx.dim_decls],
+   [ctx.stratifies], [ctx.transitions] and [ctx.init_entries], and, when the
+   staged source is itself stratified, every other declaration that holds
+   expressions through [apply_via_rewrite], so that references with only the
+   population indices become sums over the stages ([sum_staged_refs]); for
+   [via hyper_erlang(...)] it replaces the source compartment by per-branch
+   compartments and rewrites references to it with [sum_hyper_refs]. Each
+   [via] transition is replaced by its chain of stages and its exit, and one
+   that failed its checks is removed, so no [via] transition reaches
+   [expand_transitions_counted], which reports one as an internal error
+   (E001). Every other transition whose single source is an Erlang-staged
+   compartment becomes a family over the stage ([competing_stage_rate]), and
+   each compartment staged by [erlang] is recorded in [ctx.residences]. *)
 let lower_via_transitions ctx =
-  (* Collect the `via` transitions and their typed specs first; bail out early
-     if there are none (the common, golden-neutral path: zero AST touched). A
-     spec that fails validation carries [None]: the transition is still REMOVED
-     (so it never reaches E243), but no chain is synthesized — a diagnostic has
-     already fired and the compile aborts at phase end. *)
+  (* Collect the [via] transitions and their checked laws; a model with none
+     is left untouched. A law that fails its checks carries [None]: the
+     transition is still removed, but no chain is made, and the diagnostic
+     already reported fails the compile. *)
   let via_trs =
     List.filter_map (fun tr ->
       match tr.trdyn with
@@ -2306,8 +2263,7 @@ let lower_via_transitions ctx =
     (* The ordinary `@` transitions out of the staged compartment [src] of the
        `via` transition [tr] that the lowering cannot expand per stage, each
        reported at the transition. A competing exit is expanded when the
-       residence reference `src[<population indices>]` is its single source
-       (proposal 2026-11-17-unified-staged-residence, "Competing exits"). A
+       residence reference [src[<population indices>]] is its single source. A
        transition that names a stage of [src] itself, with the stage index
        written, is not a residence reference and is left as written. Returns
        whether every exit can be expanded. *)
@@ -2516,10 +2472,11 @@ let lower_via_transitions ctx =
       | _ -> ()) to_lower;
 
     (* For each well-formed `via erlang`, synthesize the stage dimension, the
-       stratify entry, the consecutive chain + exit, and redirect inflow/init. We
-       build the SAME AST a user writes manually, so all downstream machinery is
-       identical. Only the fully-valid transitions ([to_lower]) are synthesized;
-       a rejected `via` is removed below without a chain. *)
+       stratify entry, the consecutive chain and its exit, and redirect inflows
+       and initial values. This is the syntax tree a modeller would write by
+       hand, so every later step treats it as it would that. Only the
+       transitions that passed every check ([to_lower]) are lowered; a refused
+       [via] is removed below without a chain. *)
     List.iter (fun (tr, spec) ->
       (match tr.trsrc, tr.trdyn with
        | [ (src, _) ], Via call ->
@@ -2529,13 +2486,12 @@ let lower_via_transitions ctx =
       | [ (src, src_pre_items) ], Erlang { stages; mean } ->
         let k = Pos_int.to_int stages in
         if k = 1 then begin
-          (* stages = 1 is the ordinary exponential dwell (proposal §4): Erlang(1)
-             IS the exponential — not a no-op, but no sub-staging either. Replace
-             the `via` transition in place with the plain exponential exit
-             `src --> dst @ coeff·src`, coeff = `rate` (or `1/mean`). The source
-             stays unstaged (no stage dimension, no inflow/init redirect), so the
-             k=1 member of a `stages = 1,2,3,…` sweep is byte-identical to writing
-             `@ rate` directly. *)
+          (* An Erlang law with one stage is the exponential dwell. The [via]
+             transition is replaced in place by the exponential exit
+             [src --> dst @ coeff * src], with coeff the [rate] or [1 / mean].
+             The source is not staged (no stage dimension, no redirected inflows
+             or initial values), so the one-stage member of a sweep over
+             [stages] is the model with that exit written directly. *)
           let coeff = match mean with
             | Rate r -> r
             | Mean t -> EBinOp (Div, EConst 1.0, t)
@@ -2548,33 +2504,37 @@ let lower_via_transitions ctx =
           ctx.transitions <- List.map (fun (t : transition_decl) ->
             if t.trname = tr.trname then exit_tr else t) ctx.transitions
         end else begin
-        (* The source's index positions BEFORE staging: 0 for an unstratified
-           compartment, 1 for an age-stratified one, … Counted here, before the
-           stage dimension is appended to [ctx.stratifies], so it counts only the
-           PRE-existing strata (the same `sonly` filter [comp_dims] applies). The
-           stage axis is appended LAST, so every staged reference to [src] carries
-           `n_pre` inherited indices + the stage. *)
+        (* The source's indices before staging: 0 for an unstratified
+           compartment, 1 for an age-stratified one, and so on. It is counted
+           before the stage dimension is appended to [ctx.stratifies], so it
+           counts only the population strata (with the [sonly] filter
+           [comp_dims] applies). The stage dimension is appended last, so every
+           staged reference to [src] carries [n_pre] population indices and then
+           the stage. *)
         let n_pre = population_index_count ctx src in
         (* [src_pre_items] (bound by the match) is the via transition's own
-           source indices (e.g. `[a]` from `recovery[a in age] : I[a] --> R[a]`).
-           Inherited by the synthesized chain and exit so each per-stratum
-           residence stays within its stratum; the stage index is appended last. *)
-        (* Stage levels: a reserved dimension `__<trname>_stage = [s1..sk]`. The
-           `__` prefix keeps it out of the user namespace (collision-free). *)
+           source indices ([[a]] from [recovery[a in age] : I[a] --> R[a]]).
+           The generated chain and exit carry them, so each stratum's residence
+           stays within its stratum; the stage index is appended last. *)
+        (* The stage levels form a reserved dimension [__<trname>_stage] with
+           levels [s1] to [sk]; the [__] prefix keeps it apart from the
+           modeller's names. *)
         let dim_name = via_stage_dim tr.trname in
         let stage_levels = via_stage_levels k in
         let stage1 = List.hd stage_levels in
         let stage_last = List.nth stage_levels (k - 1) in
-        (* Fresh stage bound-variable names, derived from the reserved (collision-
-           checked) [dim_name] so they cannot capture or be captured by a user
-           index var — even one the via transition itself carries (`a`). Three
-           distinct vars: the chain's `[(s, s_next) in consecutive(...)]` pair and
-           the rewrite's `sum(s in ...)` variable. *)
+        (* Bound-variable names for the stage, derived from the reserved
+           [dim_name] so they cannot capture or be captured by a modeller's
+           index variable, even one the [via] transition carries ([a]): the
+           chain's [(s, s_next) in consecutive(...)] pair, the [sum] variable of
+           the reference rewrite, and the binder of the stage copies of a
+           competing exit. *)
         let chain_var      = dim_name ^ "_i" in
         let chain_var_next = dim_name ^ "_n" in
         let sum_var        = dim_name ^ "_s" in
         let exit_var       = dim_name ^ "_x" in
-        (* Per-stage rate COEFFICIENT: `Rate ρ ⇒ k·ρ`, `Mean τ ⇒ k/τ`. *)
+        (* The per-stage rate coefficient: k·ρ for [rate = ρ], k/τ for
+           [mean = τ], so the whole dwell has mean τ = 1/ρ. *)
         let k_const = EConst (float_of_int k) in
         let coeff = match mean with
           | Rate r -> EBinOp (Mul, k_const, r)
@@ -2582,8 +2542,8 @@ let lower_via_transitions ctx =
         in
         (* Per-stage propensity `coeff * src[<inherited indices>, stage]`, where
            the stage index is a bound var (the chain) or a concrete level (the
-           exit). For an unstratified source this is exactly the hand-written
-           `3 * sigma * E[s]`; for an age-stratified one, `3 * gamma * I[a, s]`. *)
+           exit). For an unstratified source this is the hand-written
+           [3 * sigma * E[s]]; for an age-stratified one, [3 * gamma * I[a, s]]. *)
         let stage_pop stage_item = EIndex (src, src_pre_items @ [ stage_item ], dummy_loc) in
         let stage_rate stage_item = EBinOp (Mul, coeff, stage_pop stage_item) in
 
@@ -2592,16 +2552,16 @@ let lower_via_transitions ctx =
           { dename = dim_name; desrc = DInline stage_levels; dedoc = None;
             despan = dummy_loc } ];
         (* 2. Stratify the source compartment by the stage dimension. This
-              COMPOSES with any existing stratification of [src] (age × stage),
+              composes with any existing stratification of [src] (age by stage),
               since [comp_dims] reads every applicable stratify decl in order. *)
         ctx.stratifies <- ctx.stratifies @ [ { sdim = dim_name; sonly = Some [ src ]; sspan = dummy_loc } ];
 
-        (* 3. The consecutive chain and the exit. Both INHERIT the via
-              transition's existing index bindings and source-stoich indices and
-              append the stage; the chain advances the stage within the stratum
-              (`I[a, s] --> I[a, s_next]`), the exit drains the last stage to the
-              original destination (`I[a, s_last] --> R[a]`). For an unstratified
-              source these reduce to the Phase-2 chain `E[s] --> E[s_next]`. *)
+        (* 3. The consecutive chain and the exit. Both keep the [via]
+              transition's binders and source indices and append the stage; the
+              chain advances the stage within the stratum
+              ([I[a, s] --> I[a, s_next]]), and the exit drains the last stage to
+              the declared destination ([I[a, s_last] --> R[a]]). For an
+              unstratified source the chain is [E[s] --> E[s_next]]. *)
         let chain_tr = {
           trname    = Printf.sprintf "%s_stage" tr.trname;
           trindices = tr.trindices @ [ IConsec (chain_var, chain_var_next, dim_name) ];
@@ -2622,9 +2582,8 @@ let lower_via_transitions ctx =
           (* trdst, trindices unchanged: the exit keeps the original destination
              (`R[a]`) and index bindings (`[a in age]`). *)
         } in
-        (* 4. Replace the original `via` transition with [chain; exit], and
-              rewrite every other transition by the residence mapping rules
-              (proposal 2026-11-17-unified-staged-residence).
+        (* 4. Replace the [via] transition with [chain; exit], and rewrite
+              every other transition by these rules.
 
               A transition whose single source is the residence reference
               `src[<population indices>]` is a competing exit, or a move
@@ -2691,31 +2650,30 @@ let lower_via_transitions ctx =
             { ie with iindices = ie.iindices @ [ IPosn (EIdent (stage1, dummy_loc)) ] }
           else ie
         ) ctx.init_entries;
-        (* 6. The partial-reference rewrite (the crux for a stratified source).
-              Every RATE-POSITION reference to [src] that supplies its `n_pre`
-              pre-staging indices but no stage index — `I[b]` in the per-age FOI,
-              in `let N_local`, in observations, in `balance` — is rewritten to
-              sum over the stages: `I[b]` ⇒ `sum(__s in __stage, I[b, __s])`. A
-              BARE `src` is left alone (the bare-name rule sums all cells via
-              PopSum). The synthesized chain/exit above already carry the full
-              `n_pre + 1` index, so they are immune to this rewrite (the predicate
-              fires only at exactly `n_pre` indices). Runs over every expr-bearing
-              declaration so no reference to the staged compartment escapes. *)
+        (* 6. Every reference in a rate position to [src] with its [n_pre]
+              population indices and no stage ([I[b]] in an age-structured force
+              of infection, in [let N_local], in observations, in [balance]) is
+              rewritten to sum over the stages:
+              [I[b]] becomes [sum(__s in __stage, I[b, __s])]. A bare [src] is
+              left alone, since the bare-name rule sums all its cells
+              ([PopSum]). The chain and exit above carry [n_pre + 1] indices,
+              and the rewrite applies only at exactly [n_pre], so they are left
+              as they are. *)
         apply_via_rewrite ctx (sum_staged_refs ~src ~n_pre ~dim_name ~sum_var)
         end
 
       | [ (src, src_pre_items) ], HyperErlang { branches } ->
-        (* ── hyper_erlang: a finite mixture of Erlang chains, branched at entry ──
-           Unlike erlang, the branches have different lengths, so this is NOT one
-           stage dimension. We generate FLAT per-branch compartments
-           `<src>__<label>__i` and parallel chains, branch the entry into the
-           per-branch first stages (weighted), and sum every bare-`src` reference
-           over all branch stages by name. Stratified hyper_erlang (an age/space-
-           stratified `src`) is DEFERRED — guarded below with E248. *)
+        (* A [hyper_erlang] law is a finite mixture of Erlang chains, one chosen
+           at entry. The branches may have different lengths, so they are not
+           one stage dimension: the lowering makes separate compartments
+           [<src>__<label>__i] and a chain per branch, splits each inflow into
+           the branches' first stages by weight, and sums every bare [src]
+           reference over all branch stages by name. A stratified [src] is
+           refused (E248). *)
         let loc = diag_loc_of_ast_ctx ctx tr.trloc in
-        (* DEFER stratified hyper_erlang. [src] is stratified iff some stratify
-           decl applies to it; its via transition would also carry `src_pre_items`
-           (the per-stratum index). Either is the deferred case. *)
+        (* [src] is stratified when some stratify declaration applies to it, or
+           when its [via] transition carries [src_pre_items] (a per-stratum
+           index). *)
         let src_is_stratified =
           src_pre_items <> []
           || List.exists (fun (sd : stratify_decl) ->
@@ -2732,9 +2690,9 @@ let lower_via_transitions ctx =
                    mixture with manual per-stage compartments"
             ()
         else begin
-          (* The per-branch weight EXPRESSIONS. Every branch but the last carries
-             an explicit `weight`; the last is `1 − Σ others`, so the mixture is
-             normalized by construction (validation already enforced this). *)
+          (* The per-branch weight expressions. Every branch but the last carries
+             an explicit [weight] (checked in [via_spec_of_call]); the last is
+             1 − Σ of the others, so the weights sum to one by construction. *)
           let explicit_weights =
             List.filter_map (fun b -> b.hb_weight) branches in
           let weight_of_branch (b : hyper_branch) : expr =
@@ -2749,17 +2707,17 @@ let lower_via_transitions ctx =
               EBinOp (Sub, EConst 1.0, sum_others)
           in
           (* The transition's arrow target, if any (the same-endpoint default).
-             None when the no-arrow form was used (`I via hyper_erlang(...)`) —
-             then every branch MUST carry its own `to`. *)
+             None for the form with no arrow ([I via hyper_erlang(...)]), in
+             which every branch must carry its own [to]. *)
           let arrow_target : stoich_ref option =
             match tr.trdst with
             | DstSum [ r ] -> Some r
             | DstSum []    -> None
-            | DstSum _ | DstBranch _ -> None  (* multi/branch arrow rejected below per-branch *)
+            | DstSum _ | DstBranch _ -> None
           in
-          (* Resolve a branch's destination: its own `to`, else the arrow target.
-             Neither → E257 (a compile error; we substitute [src] as a placeholder
-             so synthesis continues and the user sees every error at once). *)
+          (* A branch's destination: its own [to], else the arrow target. With
+             neither, E257 is reported and [src] stands in, so the lowering goes
+             on and the modeller sees every error at once. *)
           let dest_of_branch (b : hyper_branch) : stoich_ref =
             match b.hb_to, arrow_target with
             | Some r, _      -> r
@@ -2773,23 +2731,23 @@ let lower_via_transitions ctx =
                 ~hint:"give the branch a `to = <compartment>`, or put a shared \
                        `--> TO` on the transition arrow"
                 ();
-              (src, [])  (* placeholder; the error aborts the compile *)
+              (src, [])  (* placeholder; the error fails the compile *)
           in
-          (* Per-branch flat stage compartment names: `<src>__<label>__i`. The
-             `__` (double underscore) keeps them clear of single-`_` stratification
-             cells and is collision-checked (these are real comp_decls, so
-             [check_declaration_names] rejects any clash with a user name). *)
+          (* The per-branch stage compartment names, [<src>__<label>__i]. The
+             double underscore keeps them apart from stratification cells, which
+             join with one; they are compartment declarations, so
+             [check_declaration_names] refuses a clash with a modeller's name. *)
           let branch_cells (b : hyper_branch) : string list =
             let k = Pos_int.to_int b.hb_stages in
             List.init k (fun i -> Printf.sprintf "%s__%s__%d" src b.hb_label (i + 1))
           in
-          (* All per-branch stage cells, in branch order then stage order. The
-             bare-`src` reference sums over exactly these (the Add-chain). *)
+          (* All per-branch stage cells, in branch order then stage order; a bare
+             [src] becomes their sum. *)
           let all_cells = List.concat_map branch_cells branches in
 
-          (* 1. Register the flat per-branch stage compartments as new comp_decls
-                (the original [src] decl is removed in step 7). They inherit the
-                source compartment's kind (Integer/Real). *)
+          (* 1. Declare the per-branch stage compartments ([src]'s own
+                declaration is removed in step 7). They take the source
+                compartment's kind (integer or real). *)
           let src_kind =
             match List.find_opt (fun (cd : compartment_decl) -> cd.cname = src)
                     ctx.comp_decls with
@@ -2805,10 +2763,10 @@ let lower_via_transitions ctx =
           ctx.via_cells <-
             List.rev_map (fun cell -> (cell, src)) all_cells @ ctx.via_cells;
 
-          (* 2. Per branch: the chain transitions + the exit. The per-stage rate
-                COEFFICIENT is `Rate ρ ⇒ k·ρ`, `Mean τ ⇒ k/τ` (same shape as
-                erlang, per branch). The chain advances stage i → i+1; the exit
-                drains the last stage to the branch's resolved destination. *)
+          (* 2. Per branch, the chain transitions and the exit. The per-stage
+                rate coefficient is k·ρ for [rate = ρ] and k/τ for [mean = τ], as
+                for [erlang]. The chain advances stage i to i+1; the exit drains
+                the last stage to the branch's destination. *)
           let branch_transitions (b : hyper_branch) : transition_decl list =
             let k = Pos_int.to_int b.hb_stages in
             let k_const = EConst (float_of_int k) in
@@ -2850,34 +2808,35 @@ let lower_via_transitions ctx =
           in
           let synthesized = List.concat_map branch_transitions branches in
 
-          (* 3. The weighted entry DstBranch. Every OTHER transition whose
-                destination is [src] is rewritten to branch into the per-branch
-                FIRST stages, weighted: `onset : E --> I @ r` becomes
-                `onset : E --> { I__b1__1 : w_1, I__b2__1 : w_2, … } @ r`. We emit
-                the AST `DstBranch` and let the EXISTING DstBranch lowering scale
-                each branch rate by its weight (expander §expand_transitions). *)
+          (* 3. The weighted entry. Every other transition whose destination is
+                [src] is rewritten to branch into the per-branch first stages:
+                [onset : E --> I @ r] becomes
+                [onset : E --> { I__b1__1 : w_1, I__b2__1 : w_2, ... } @ r]. The
+                lowering of [DstBranch] in transition expansion scales each
+                branch's rate by its weight. *)
           let entry_branch : (stoich_ref * expr) list =
             List.map (fun b ->
               let first_cell = List.hd (branch_cells b) in
               ((first_cell, []), weight_of_branch b)) branches
           in
           let redirect_entry (t : transition_decl) : destination_form =
-            (* Replace a `DstSum` mention of [src] (the inflow target) with the
+            (* Replace a [DstSum] mention of [src] (the inflow target) with the
                weighted branch. A transition that does not target [src] is left
-               alone. A `DstBranch` inflow into [src] — the branching analogue of
-               the multi-destination case — is likewise rejected with a targeted
-               E224 (below), not passed through to a confusing downstream E503. *)
+               alone. A [DstBranch] inflow into [src] is refused with E224, as a
+               multi-destination one is, rather than reaching E503 for an unknown
+               compartment later. *)
             match t.trdst with
             | DstSum refs when List.exists (fun (c, _) -> c = src) refs ->
               let others = List.filter (fun (c, _) -> c <> src) refs in
               if others = [] then DstBranch entry_branch
               else begin
-                (* A multi-destination inflow `--> src + X` cannot be split across
-                   the mixture's entry branches: weighting src's stages AND keeping
-                   X would double src's drain (X as a weight-1 sibling) and decouple
-                   X from the branch event. Reject it — the single-destination
-                   inflow is the supported pattern. (erlang staging keeps
-                   `--> src + X` as one transition, so this is hyper-only.) *)
+                (* A multi-destination inflow [--> src + X] cannot be split across
+                   the mixture's entry branches: weighting src's stages and also
+                   keeping X would double the drain from the source (X as a
+                   weight-1 sibling) and decouple X from the branch event. Only
+                   single-destination inflows are accepted. Erlang staging keeps
+                   [--> src + X] as one transition, so this applies to
+                   [hyper_erlang] only. *)
                 Diagnostics.error ctx.diags ~code:"E224"
                   ~loc:(diag_loc_of_ast_ctx ctx t.trloc)
                   ~message:(Printf.sprintf
@@ -2889,17 +2848,17 @@ let lower_via_transitions ctx =
                          inflows (`--> src`); move the co-products to a separate \
                          transition, or use manual per-stage compartments"
                   ();
-                (* Siblings dropped so the rejected lowering stays structurally
-                   clean — the E224 error blocks the compile, so it is unused. *)
+                (* The other destinations are dropped so the refused lowering
+                   stays well formed; E224 fails the compile, so it is not used. *)
                 DstBranch entry_branch
               end
             | DstBranch brs when List.exists (fun ((c, _), _) -> c = src) brs ->
-              (* A branching inflow `--> { src : w, … }` into the hyper-staged
-                 source cannot be composed with the mixture's own entry branching.
-                 Reject it with the same E224. Redirect the dangling [src] branch
-                 to the first stage cell so the (rejected) lowering does not ALSO
-                 trip an E503 on the staged-away compartment — the E224 blocks the
-                 compile, so this rewrite is never used. *)
+              (* A branching inflow [--> { src : w, ... }] into the hyper-staged
+                 source cannot be composed with the mixture's own entry
+                 branching, and is refused with the same E224. Its [src] branch
+                 is pointed at the first stage cell so the refused lowering does
+                 not also report E503 for the removed compartment; E224 fails the
+                 compile, so the rewrite is not used. *)
               Diagnostics.error ctx.diags ~code:"E224"
                 ~loc:(diag_loc_of_ast_ctx ctx t.trloc)
                 ~message:(Printf.sprintf
@@ -2916,8 +2875,8 @@ let lower_via_transitions ctx =
             | _ -> t.trdst
           in
 
-          (* 4. Replace the original `via` transition with the synthesized chains,
-                and redirect every OTHER transition's inflow into the staged source
+          (* 4. Replace the [via] transition with the generated chains, and
+                redirect every other transition's inflow into the staged source
                 to the weighted branch. *)
           ctx.via_transitions <-
             List.rev_map (fun (s : transition_decl) -> (s.trname, tr.trname))
@@ -2935,17 +2894,16 @@ let lower_via_transitions ctx =
 
           (* 5. Split `init { src = n }` across the branch first-stages by weight:
                 `init { src = n }` ⇒ `init { I__b1__1 = n*w_1, I__b2__1 = n*w_2, … }`.
-                A plain (unindexed, unbound) init on [src] is the only form a
-                hyper-staged unstratified source can carry. *)
+                [src] is unstratified (E248 refuses the other case), so an
+                unindexed entry with no binders is the form to split. *)
           ctx.init_entries <- List.concat_map (fun (ie : init_entry) ->
             if ie.icomp = src && ie.ibindings = [] && ie.iindices = [] then
               match ie.ivalue with
               | IVExpr v ->
-                (* The user's `I = 10` reads 10 as a count because it is a whole
-                   term of the initial value (2026-11-06 dimension checking
-                   §5.2). Inside the split's product it would be a pure number,
-                   so the split states that: its whole-term literals become
-                   'count literals, the same value. *)
+                (* In the modeller's [I = 10], 10 is a count because it is a
+                   whole term of the initial value. Inside the split's product it
+                   would be a pure number, so the split makes each whole-term
+                   literal a ['count] literal of the same value. *)
                 let rec counted = function
                   | EConst c -> EUnit (c, Count)
                   | EBinOp ((Add | Sub) as op, a, b) -> EBinOp (op, counted a, counted b)
@@ -2958,13 +2916,12 @@ let lower_via_transitions ctx =
                     ivalue  = IVExpr (EBinOp (Mul, counted v, weight_of_branch b)) })
                   branches
               | IVLaw (l, _, lloc) ->
-                (* A DRAWN seed cannot be split by branch weight. Scaling a
-                   Poisson rate would be correct (thinning a Poisson gives
-                   independent Poissons), but the same rewrite applied to a
-                   Binomial or a NegBinomial changes the distribution rather
-                   than partitioning it — and one silently-wrong seed of the
-                   three is one too many. Reject, naming the compartment and
-                   the law. *)
+                (* A drawn initial value is not split by branch weight. Scaling
+                   a Poisson rate would be correct (thinning a Poisson gives
+                   independent Poissons), but the same rewrite of a binomial or
+                   negative binomial changes the distribution instead of
+                   partitioning it. The entry is refused, naming the compartment
+                   and the law. *)
                 Diagnostics.error ctx.diags ~code:"E346"
                   ~loc:(diag_loc_of_ast_ctx ctx lloc)
                   ~message:(Printf.sprintf
@@ -2979,16 +2936,15 @@ let lower_via_transitions ctx =
             else [ ie ]
           ) ctx.init_entries;
 
-          (* 6. Rewrite every bare-`src` rate-position reference into the Add-chain
-                over all branch stage cells (the FOI, lets, balance, observations,
-                and the new init exprs). The synthesized chains reference the flat
-                cells by name, so they are untouched. *)
+          (* 6. Rewrite every bare [src] in a rate position into the sum over
+                all branch stage cells (in the force of infection, [let]s,
+                [balance], observations and the split initial values). The
+                generated chains name the branch cells, so they are unchanged. *)
           apply_via_rewrite ctx (sum_hyper_refs ~src ~cells:all_cells);
 
-          (* 7. Remove the now-replaced base compartment [src] — its flat per-branch
-                cells carry the whole population, and a surviving bare `src`
-                compartment would shadow the Add-chain (and dangle, since no
-                transition fills it). *)
+          (* 7. Remove the compartment [src]: its per-branch cells hold its whole
+                population, and a remaining [src] would be read by a bare name
+                in place of their sum, while no transition fills it. *)
           ctx.comp_decls <- List.filter (fun (cd : compartment_decl) ->
             cd.cname <> src) ctx.comp_decls;
           ctx.hyper_staged <- (src, tr.trname) :: ctx.hyper_staged
@@ -2996,10 +2952,10 @@ let lower_via_transitions ctx =
 
       | _ -> ()  (* unreachable: to_lower only holds single-source via specs *)
     ) to_lower;
-    (* Drop any `via` transition that survived (a failed spec, or a structurally
-       rejected source) so none reaches [expand_transitions_counted]'s E243
-       placeholder — its diagnostic already fired and the compile aborts at
-       phase end. *)
+    (* Drop every [via] transition left (a law that failed its checks, or a
+       refused structure), so none reaches [expand_transitions_counted], which
+       reports a [via] it meets as an internal error. Its own diagnostic has
+       been reported and fails the compile. *)
     ctx.transitions <- List.filter (fun (t : transition_decl) ->
       match t.trdyn with Via _ -> false | Rate _ -> true) ctx.transitions
   end
@@ -3061,11 +3017,10 @@ let resolve_dimensions ctx =
       let levels = match de.desrc with
         | DInline vs -> vs
         | DRead { fn_name; path; col_kw; col } ->
-          (* M11 in 2026-04-19 review: parser accepts any
-             `IDENT(STRING, IDENT = STRING)`, so `load("pop.tsv",
-             column = "patch")` parses identically to `read(...,
-             banana = "patch")`. Validate the function name and
-             keyword here with proper diagnostics. *)
+          (* The parser accepts any [IDENT(STRING, IDENT = STRING)] here, so
+             [load("pop.tsv", column = "patch")] and
+             [read(..., banana = "patch")] parse; the function name and the
+             keyword are checked here. *)
           if fn_name <> "read" then
             Diagnostics.error ctx.diags
               ~code:"E275"
@@ -3085,16 +3040,9 @@ let resolve_dimensions ctx =
               ~hint:"valid keywords: column"
               ();
           let (vs, n_rows, n_dups) = read_dim_column_from_file ctx path col in
-          (* Previously this site printed an "info: dimension '%s': N
-             levels from..." line via Printf.eprintf — M7 in the
-             2026-04-19 review. That bypassed Diagnostics, couldn't
-             be silenced or JSONified, and always fired even in
-             `camdlc compile model.camdl > out.json` where the user
-             wants only JSON on stdout. Suppressed entirely; the same
-             information is surfaced via `camdlc inspect --dims`
-             when a user wants it. If the duplicate count is
-             informative (n_dups > 0), surface as a warning so it
-             rides the proper diagnostics channel. *)
+          (* A dimension read from a file is not reported when it is read;
+             [camdlc inspect] lists each dimension's levels. Duplicate rows,
+             which the read collapses, are worth a warning (W311). *)
           if n_dups > 0 then
             Diagnostics.warning ctx.diags
               ~code:"W311"
@@ -3121,9 +3069,9 @@ let resolve_dimensions ctx =
         ()
   ) ctx.stratifies
 
-(** Dimension tuple (P_exp, T_exp) for a unit literal. Used when a
-    unit literal annotates a tier-3 declaration (tables, forcing
-    functions — GH #8) to drive dimensional analysis. *)
+(** The dimension of a unit literal as exponents of population and time,
+    (P_exp, T_exp), for a unit that annotates a table or a forcing, which
+    the dimension checker then reads. *)
 let unit_lit_to_dim = function
   | Days | Weeks | Months | Years      -> (0, 1)   (* time *)
   | PerDay | PerWeek | PerMonth | PerYear -> (0, -1) (* rate *)
@@ -3146,9 +3094,9 @@ let expand_compartment_name ctx cname =
   let dims = comp_dims ctx cname in
   if dims = [] then [cname]
   else begin
-    (* [dims] are stratify dimensions; an undeclared one is already E214 from
-       [resolve_dimensions], so contributing no levels here only shrinks the
-       cell list of a model that is already failing. *)
+    (* [dims] are stratify dimensions; an undeclared one is E214 in
+       [resolve_dimensions], so giving it no levels here only shrinks the cell
+       list of a model that already fails. *)
     let all_vals = List.map (fun d -> (d, dim_levels_or_empty ctx d)) dims in
     let rec cart = function
       | [] -> [[]]
@@ -3184,25 +3132,23 @@ let expand_indexed_decl_names ctx base dims =
       in
       List.map (fun combo -> String.concat "_" (base :: combo)) (cart level_lists)
 
-(** gh#117: declaration-name validation.
+(** Refuses a name declared twice, in one namespace or in two (E278,
+    spec §26.10).
 
-    `build_lookup_tables` populates every namespace table with
-    [Hashtbl.replace] — silent last-wins. A duplicate within a namespace
-    (`let beta = ...` twice) or the same name across namespaces (a
-    `parameter N` and a `let N`) would resolve to whichever the lookup
-    order happens to favour, silently changing the model's equations.
-    Spec §26.10: such names are an error, "rather than guessing".
+    [build_lookup_tables] fills every namespace table with [Hashtbl.replace],
+    so the last declaration of a name wins. A duplicate within a namespace
+    ([let beta = ...] twice) or the same name in two namespaces (a parameter
+    [N] and a [let N]) would otherwise resolve to whichever the lookup order
+    favours, and change the model's equations without a word.
 
-    This pass enumerates every declared identifier — BOTH the base name
-    AND its fully-expanded/stratified names (reviewer feedback: a
-    base-name-only check leaves a residual hole on expanded names, e.g. a
-    compartment `R0` stratified to `R0_a` colliding with indexed param
-    `R0[g]` expanding to `R0_a`) — across the namespaces that
-    `resolve_ident_name` consults (compartments, parameters, lets,
-    forcings, tables). Any name claimed by two declarations is a hard
-    E278, naming both declarations and their source locations where the
-    AST retains them (compartments/params carry locs; lets/tables/forcings
-    do not, so those are named without a span). *)
+    The check enumerates every declared identifier, both the base name and
+    its expanded cell names, across the namespaces [resolve_ident_name]
+    consults (compartments, parameters, lets, forcings, tables). Comparing
+    base names only would miss a compartment [R0] stratified to [R0_a] and an
+    indexed parameter [R0[g]] that also expands to [R0_a]. Each name claimed
+    by two declarations is reported once, naming every declaration. The
+    compartments and parameters are given their source locations; lets,
+    forcings and tables are named without one. *)
 let check_declaration_names ctx =
   (* Each entry: (identifier, namespace-label, source-loc).  We record one
      entry per *occurrence*; a name with >1 entry is the collision. *)
@@ -3210,8 +3156,9 @@ let check_declaration_names ctx =
   let add name ns loc = entries := (name, ns, loc) :: !entries in
   (* Compartments — the stratified cells, plus (for a stratified compartment)
      the bare base name: a stratified `R` answers to `R` (a PopSum aggregate) as
-     well as `R_north`/`R_south`, so a `let`/param sharing the base must collide.
-     Registering only the cells let the base silently shadow the aggregate. *)
+     well as `R_north`/`R_south`, so a `let` or parameter named like the base
+     collides with it; registering only the cells would let that name shadow
+     the aggregate. *)
   List.iter (fun (cd : compartment_decl) ->
     let loc = diag_loc_of_ast_ctx ctx cd.cloc in
     let cells = expand_compartment_name ctx cd.cname in
@@ -3228,7 +3175,7 @@ let check_declaration_names ctx =
       List.iter (fun n -> add n "parameter" loc)
         (expand_indexed_decl_names ctx p.pname p.pdims)
   ) ctx.param_decls;
-  (* Let bindings — by name (no source loc in the AST). *)
+  (* Let bindings, by name, without a location. *)
   List.iter (fun lb -> add lb.lname "let" Diagnostics.no_loc) ctx.let_bindings;
   (* Forcings / time functions — base + expanded over declared indices. *)
   List.iter (fun (fd : func_decl) ->
@@ -3325,27 +3272,22 @@ let build_lookup_tables ctx =
 let dim_name_of_entry = function
   | TDim d | TDimUnit (d, _) -> d
 
-(** gh#490: every axis a table declares must be a declared dimension.
+(** Refuses a table dimension that is not a declared dimension (E263).
 
-    Before this, an undeclared axis was caught only downstream, at a USE site,
-    and only for some uses — [dim_value_index] reports it when the table is
-    indexed with a level in the bad axis, but a table never indexed on that
-    axis compiled clean. Two consequences fell out of the silence:
+    The other places that meet an undeclared dimension catch only some uses.
+    [dim_value_index] reports it when the table is indexed with a level of
+    that dimension, but a table never indexed on it would compile. The E202
+    cell-count check in [table_source_of_expr] skips a table with a
+    zero-size dimension, so its values would not be checked against a shape
+    either. And a forcing whose [time_dim] is the undeclared dimension would
+    lower to an [Interpolated] forcing with no knots, since
+    [table_backed_knots] makes one knot per level; that reads as 0 everywhere
+    and is refused only by the Rust loader, with no source location.
 
-    - [table_source_of_expr]'s E202 cell-count check skips any table with a
-      zero-size dim, so the value list was never checked against the (wrong)
-      shape either.
-    - A forcing whose `time_dim` is the phantom axis lowered to an
-      `Interpolated` with ZERO knots (gh#491), since [table_backed_knots]
-      builds one knot per level. That interpolates to 0 everywhere, and only
-      the Rust loader rejected it — loudly, but late and with no source span.
-
-    The declaration is where the mistake is fully determined and where the
-    span is exact, so it is diagnosed here and every downstream partial catch
-    becomes redundant (see [report_undeclared_dim] for the dedupe).
-
-    Runs after [resolve_dimensions] — it reads the registry the pass builds —
-    and before any table is resolved. *)
+    The declaration determines the mistake and has its exact location, so it
+    is reported here; [report_undeclared_dim] keeps the other places from
+    reporting it again. Runs after [resolve_dimensions], whose registry it
+    reads, and before any table is resolved. *)
 let check_table_dimensions ctx =
   List.iter (fun td ->
     let loc = diag_loc_of_ast_ctx ctx td.tloc in
@@ -3358,8 +3300,8 @@ let check_table_dimensions ctx =
 
 (** Extract the unit literal from a table's dim list, if any.
     Spec §6.1 permits at most one unit annotation per table (the annotation
-    is logically on the value, not on a particular dim); parser grammar
-    allows multiple, so we enforce the invariant here. *)
+    is on the values, not on a particular dimension); the grammar allows
+    several, so the rule is checked here (E216). *)
 let extract_table_unit ctx ~table_name (dims : table_dim_entry list) =
   let units = List.filter_map (function
     | TDim _ -> None
@@ -3380,10 +3322,9 @@ let extract_table_unit ctx ~table_name (dims : table_dim_entry list) =
     Some (List.hd units)
 
 (** Scale a list of Ir.Const values from `unit` to the model's time unit.
-    Non-Const entries (e.g. Param, BinOp) are passed through unchanged and
-    a diagnostic is emitted — unit conversion of symbolic table values
-    isn't implemented (would require re-materialising as BinOp { Mul, ... }
-    which has knock-on dimcheck consequences). *)
+    A non-constant entry (a [Param], a [BinOp]) is passed through unchanged
+    and reported as E217: converting it would mean wrapping it in a
+    multiplication, which the dimension checker would then have to read. *)
 let scale_table_values ctx ~table_name ~unit values =
   let scale = unit_to_model_time ctx 1.0 unit in
   if scale = 1.0 then values
@@ -3405,42 +3346,40 @@ let scale_table_values ctx ~table_name ~unit values =
   ) values
 
 (** Declared dimension names of table [tname], or [None] when no table declares
-    that name. Same reason as [dim_values] for the [option] (A1): [[]] used to
-    mean both "not a table" and "a table with no dimensions" — and the latter is
-    a real declaration (`tables { pop = read("pop.tsv") }`), so the two must not
-    share a representation at the call sites that dispatch on it. *)
+    that name. The result is an [option] for the same reason as [dim_values]:
+    a table with no dimensions is a real declaration
+    (`tables { pop = read("pop.tsv") }`), so [[]] cannot also stand for "not a
+    table" at the call sites that dispatch on it. *)
 let table_dims ctx tname : string list option =
   match List.find_opt (fun td -> List.mem tname td.tnames) ctx.table_decls with
   | Some td -> Some (List.map dim_name_of_entry td.tdims)
   | None    -> None
 
 (** Return the 0-based index of `value_name` within dimension
-    `dim_name`'s ordered level list, as a float. Emits E263 + returns
+    `dim_name`'s ordered level list, as a float. Emits E263 and returns
     0 when the lookup fails.
 
-    Previously returned 0 silently on a miss (C2 in the 2026-04-19
-    review), so `C_age[typo]` quietly resolved to `C_age[0]` — a
-    stratified contact matrix with a typoed key silently used the
-    wrong entry. Fix: emit a diagnostic naming the bad value and
-    listing the valid levels. We still return 0 so downstream
-    traversal can continue and surface any additional errors in a
-    single pass; the diagnostic blocks compilation at exit.
+    A miss is an error because the alternative, returning 0 silently, makes
+    `C_age[typo]` resolve to `C_age[0]`: a stratified contact matrix with a
+    mistyped key would use the wrong entry. The 0 returned after the
+    diagnostic lets traversal continue and report further errors in the same
+    pass; the diagnostic stops compilation at exit.
 
-    Two failures, two messages (A1). An UNDECLARED axis
-    (`tables { C : age × aeg = … }`, then `C[a, child]`) used to be reported as
-    `'child' is not a level of dimension 'aeg'` with `valid levels: (none)` —
-    true, but it points at the index the user wrote correctly instead of at the
-    axis that does not exist. Naming the undeclared dimension is possible only
-    because [dim_values] distinguishes it from a declared-but-empty one.
+    The two failures get two messages. An undeclared axis
+    (`tables { C : age × aeg = … }`, then `C[a, child]`) is reported as an
+    undeclared dimension rather than as `'child' is not a level of dimension
+    'aeg'`, which would point at the index the user wrote correctly instead of
+    at the axis that does not exist. [dim_values] returning [None] for an
+    undeclared dimension, distinct from a declared one with no levels, is what
+    makes this possible.
 
-    Since gh#490 the undeclared face routes through [report_undeclared_dim], so
-    an axis already named at its table declaration is not re-reported here: the
-    declaration is the better span, and one typo earns one diagnostic. The arm
-    still fires on its own for an undeclared dim no table declares — a shaped
-    `let`'s index dims reach this function too.
+    The undeclared case goes through [report_undeclared_dim], so an axis
+    already reported at its table declaration is not reported again here: the
+    declaration is the better span, and one typo earns one diagnostic. The
+    call still reports on its own for an undeclared dimension that no table
+    declares, since a shaped `let`'s index dimensions reach this function too.
 
-    Levenshtein-distance "did you mean" hinting is possible but not
-    implemented here — the levels list is small enough to eyeball. *)
+    There is no "did you mean" hint; the hint lists every valid level. *)
 let dim_value_index ctx ~loc dim_name value_name =
   match dim_values ctx dim_name with
   | None ->
@@ -3507,7 +3446,7 @@ let ir_un_op = function
   | Ast.Neg   -> Ir.Neg  | Ast.Exp   -> Ir.Exp  | Ast.Log  -> Ir.Log
   | Ast.Sqrt  -> Ir.Sqrt | Ast.Abs   -> Ir.Abs  | Ast.Floor -> Ir.Floor
   | Ast.Ceil  -> Ir.Ceil
-  | Ast.Sin   -> Ir.Sin  | Ast.Cos   -> Ir.Cos  | Ast.Tanh -> Ir.Tanh  (* gh#58 *)
+  | Ast.Sin   -> Ir.Sin  | Ast.Cos   -> Ir.Cos  | Ast.Tanh -> Ir.Tanh
   (* `sum(e)` is the value of [e]; both callers ([resolve_expr] and the quantity
      classifier's [build_scalar_expr]) resolve it to its body before reaching
      here, so there is no IR operator for it to become. *)
@@ -3531,7 +3470,7 @@ let is_expanded_indexed_param_name ctx name =
     [None] when nothing declares it. Consults the base-name namespaces only —
     an expanded cell name (`S_child`) is not what a user writes as a binder.
 
-    Used by E283 (gh#495: a binder may not reuse a declared name) and by the
+    Used by E283 (a binder may not reuse a declared name) and by the
     E287 hint, which must not suggest a binder that would trip that rule.
     Order follows E278's namespace list; a name can only be in one of them,
     since E278 rejects cross-namespace duplicates outright. *)
@@ -3688,8 +3627,8 @@ let flow_members ctx ~(tname : string) (concrete : string) : string list =
       | Some names -> names
       | None -> [ concrete ]
 
-(** Declared dimensions of an observation stream, by name. Like
-    [transition_dims], no accessor existed. *)
+(** Declared dimensions of an observation stream, by name. Returns [] for an
+    unknown name. *)
 let obs_dims ctx oname : string list =
   match List.find_opt (fun (o : obs_decl) -> o.oname = oname) ctx.obs_decls with
   | Some o -> dims_of_index_bindings o.oindices
@@ -3700,51 +3639,38 @@ let index_item_dim = function
   | INamed (d, _) -> Some d
   | IPosn _ | IStage _ -> None
 
-(** Order a reference's index items by the DECLARED dimension vector of the
-    thing being indexed, rather than by source order (gh#459).
+(** Order a reference's index items by the declared dimension vector of the
+    thing being indexed, rather than by source order. The rules are those of
+    named indexing in `docs/camdl-language-spec.md` §5.
 
-    [index_item_to_str] above discards the label on [INamed], so
-    [S\[patch = north, age = child\]] used to lower to the same string list as
-    [S\[north, child\]]. On a compartment declared over [\[age; patch\]] that is
-    the wrong cell. It is usually caught downstream — the mangled name is not a
-    declared compartment and E100 fires — but it is SILENT exactly when two
-    dimensions share a level name, which is ordinary epidemiological vocabulary
-    ([low, high], [pos, neg], [urban, rural]). In that case the reversed
+    [index_item_to_str] above discards the label on [INamed], so without this
+    reordering [S\[patch = north, age = child\]] would lower to the same
+    string list as [S\[north, child\]], the wrong cell on a compartment
+    declared over [\[age; patch\]]. That is usually caught downstream (the
+    mangled name is not a declared compartment and E100 fires), but not when
+    two dimensions share a level name, which is ordinary epidemiological
+    vocabulary ([low, high], [pos, neg], [urban, rural]): then the reversed
     selector names a real cell that is not the one written, and the model
-    compiles clean while reading the wrong compartment.
-
-    The spec has promised order-independence in three places since it was
-    written (§5 "order doesn't matter", §12 "named index (order-independent)",
-    and the recommendation to prefer named indexing precisely because it
-    "survives a later reordering of the dimension declarations"), and also
-    promises the membership check this adds: "the compiler resolves named
-    indices to positional and validates dimension membership".
+    compiles while reading the wrong compartment.
 
     [dims] is the declared dimension vector. Returns the items reordered to
-    match it, so every existing caller can keep doing
-    [List.map (index_item_to_str env)] on the result.
+    match it, so callers can apply [List.map (index_item_to_str env)] to the
+    result.
 
-    Diagnostics, all new:
-    - E332 — a named index whose label is not a dimension of this object.
-      Nothing checked this before: [S\[nosuchdim = m, age = child\]] compiled
-      clean.
+    Diagnostics:
+    - E332 — a named index whose label is not a dimension of this object
+      ([S\[nosuchdim = m, age = child\]]).
     - E333 — the same dimension named twice.
     - E326 — positional and named indices mixed in one reference.
 
-    E326 needs a word, because the spec used to permit the mix
-    ([S\[child, sex = female\]], §5) while recommending against it in the same
-    breath ("for clarity, use one style consistently"). Permitting it forces a
-    rule nobody should have to hold: in [S\[female, age = child\]] on
-    [\[age; sex\]], does [female] mean position 0 (age — an error) or the first
-    dimension left un-named (sex — valid)? Both readings fit the spec's single
-    example. Rather than pick one and document it, the mix is refused: if you
-    reach for a keyword, use keywords throughout. The advisory becomes the rule.
+    The mix is refused because no reading of it is evident: in
+    [S\[female, age = child\]] on [\[age; sex\]], [female] could mean
+    position 0 (age, an error) or the first dimension left unnamed (sex,
+    valid), and either rule would be one more convention a modeller has to
+    hold in mind.
 
-    No model in the repository uses the mixed form, and pre-1.0 breaking changes
-    are expected (VERSIONING.md).
-
-    A reference with no named items is returned untouched and cannot change
-    behaviour, which is what keeps every positional model byte-identical. *)
+    A reference with no named items is returned untouched, so positional
+    references are unaffected by this function. *)
 let resolve_index_order ctx ~loc ~what ~dims (items : index_item list) =
   if List.for_all (fun it -> index_item_dim it = None) items then items
   else begin
@@ -3789,14 +3715,13 @@ let resolve_index_order ctx ~loc ~what ~dims (items : index_item list) =
             ()
         end
         else Hashtbl.replace seen d ()) named;
-    (* On any diagnostic above, hand back the items UNCHANGED. The reference is
+    (* On any diagnostic above, hand back the items unchanged. The reference is
        already rejected and the compile will abort at the end of this phase; the
        only thing reordering could add is a second, misleading error. Deduping
-       `S[sex = a, sex = b]` down to one item, for instance, produced a
+       `S[sex = a, sex = b]` down to one item, for instance, would produce a
        one-index name (`S_a`) and an E100 about a compartment the user never
-       wrote — the same confusing-synthetic-name failure the partial-index guard
-       exists to prevent. Same disposition as `shape_index`'s "fall through with
-       0s so downstream diagnostic-collection continues". *)
+       wrote, the confusing synthetic name the partial-index guard exists to
+       prevent. *)
     if !bad then items
     else
       List.filter_map (fun d ->
@@ -3813,13 +3738,9 @@ let rec flatten_ast_list = function
     env maps loop variable names to concrete level strings. *)
 let shape_index ctx ~loc shape items env =
   let n = List.length shape in
-  (* M20 in 2026-04-19 review: previously this called List.nth items i
-     blindly — when `items` had fewer elements than `shape` (an under-
-     applied shaped let), nth raised Failure("nth") which propagated
-     unhandled through compile_detail_result's generic `exn -> Error`
-     catch, and camdlc printed `Error: Failure("nth")` to the user. A
-     compiler crash masquerading as a mysterious error. Fix: validate
-     lengths up front with a proper diagnostic. *)
+  (* The arity check comes before the [List.nth items i] below: an
+     under-applied shaped let would otherwise raise [Failure "nth"], which
+     reaches the user as a bare exception message instead of a diagnostic. *)
   if List.length items <> n then begin
     Diagnostics.error ctx.diags
       ~code:"E273"
@@ -3840,8 +3761,8 @@ let shape_index ctx ~loc shape items env =
     let item     = List.nth items i in
     let val_name = index_item_to_str env item in
     let idx      = int_of_float (dim_value_index ctx ~loc dim val_name) in
-    (* Stride only. An undeclared/level-less [dim] gives 0, which makes the
-       offset meaningless — but [dim_value_index] on the SAME expression has
+    (* Stride only. An undeclared or level-less [dim] gives 0, which makes the
+       offset meaningless, but [dim_value_index] on the same expression has
        already emitted E263 naming it, and the compile aborts at phase end. *)
     let size     = List.length (dim_levels_or_empty ctx dim) in
     (idx, size)
@@ -3857,11 +3778,11 @@ let shape_index ctx ~loc shape items env =
 (* ── Compile-time integer evaluator (for add_calendar_* and date_range) ───── *)
 
 (** Try to const-evaluate an expression as an integer. Accepts plain
-    `EConst` (if integer-valued), `EUnOp(Neg, ...)`, and arithmetic
-    of integers. Returns [None] if non-constant or non-integer.
-    Phase 2 of the 2026-05-22 typed-time proposal §4: `n` in
-    `add_calendar_months(d, n)` and `count`/`calendar_months`/
-    `calendar_years` in `date_range` must be compile-time integers. *)
+    `EConst` (if integer-valued and below 1e15 in magnitude),
+    `EUnOp(Neg, ...)`, and [+], [-], [*] of integers. Returns [None] if
+    non-constant or non-integer. Used where the language requires a
+    compile-time integer: `n` in `add_calendar_months(d, n)` and
+    `count`/`calendar_months`/`calendar_years` in `date_range`. *)
 let rec try_eval_const_int (e : expr) : int option =
   match e with
   | EConst f when Float.is_integer f && Float.abs f < 1e15 ->
@@ -3883,7 +3804,7 @@ let rec try_eval_const_int (e : expr) : int option =
   | _ -> None
 
 (** Try to const-evaluate an expression as an Instant — a compile-time
-    (y, m, d) calendar triple. Admissible forms per proposal §4:
+    (y, m, d) calendar triple. Admissible forms:
 
     - `date("YYYY-MM-DD")` literal,
     - `origin` identifier (resolves via [ctx.origin]; only in
@@ -3927,11 +3848,11 @@ let rec try_eval_const_instant_ymd ctx (e : expr) : (int * int * int, string) re
 
 (** Detect the literal nested round-trip pattern
     `add_calendar_months(add_calendar_months(d, n), -n)` (and same
-    for `add_calendar_years`). Single-shape syntactic match per
-    proposal §4: let-laundered cases do not trigger.
+    for `add_calendar_years`). A single-shape syntactic match: a round trip
+    through a `let` does not trigger it.
 
-    Returns [Some primitive_name] iff the outer call is a round-trip
-    over the inner call with negated `n`. *)
+    Returns [true] iff [inner] is a call to [primitive_name] whose
+    compile-time integer step is the nonzero negation of [outer_n]. *)
 let detect_round_trip ~primitive_name ~outer_n ~inner =
   match inner with
   | EFuncCall (fn, [("", _); ("", inner_n_expr)]) when fn = primitive_name ->
@@ -3941,8 +3862,7 @@ let detect_round_trip ~primitive_name ~outer_n ~inner =
   | _ -> false
 
 (** Expand a `date_range(...)` AST call to a list of `EConst` exprs
-    in the model's time units (days-from-origin). Phase 2 of the
-    2026-05-22 typed-time proposal §4.
+    in the model's time units (time from origin).
 
     Forms accepted (exactly one cadence kwarg):
     - `date_range(start, end, every = D)` — affine
@@ -4058,7 +3978,7 @@ let expand_date_range_to_consts ctx (args : (string * expr) list) : expr list =
     | Some e ->
       (match try_eval_const_instant_ymd ctx e with
        | Ok _ when not origin_set && Option.is_some every_kw ->
-         (* gh#1123: a `date(...)` or `add_calendar_*` start resolves to
+         (* A `date(...)` or `add_calendar_*` start resolves to
             a calendar triple without consulting `origin`, and the
             `every` cadence has no anchoring check of its own (the
             calendar cadences raise E327 below), so an unanchored model
@@ -4123,17 +4043,16 @@ let expand_date_range_to_consts ctx (args : (string * expr) list) : expr list =
            "date_range: `count` must be a compile-time integer" ();
          None)
   in
-  (* Convert a (y,m,d) to a model-time-unit float, days-from-origin. *)
+  (* Convert a (y,m,d) to its time from origin, in model time units. *)
   let ymd_to_float ymd =
     match ctx.origin with
     | Some origin_str ->
       let iso = format_iso_date ymd in
       (try parse_date_to_float origin_str iso ctx.time_unit
        with Failure msg ->
-         (* M13 (gh#98): no silent `0.0` absorb. A failure here means the
-            `origin` string is malformed (the generated `iso` always
-            parses); surface it as a located E223 instead of computing a
-            garbage day offset. *)
+         (* A failure here means the `origin` string is malformed (the
+            generated `iso` always parses). It is reported as E223 rather
+            than absorbed into a silent 0.0 offset. *)
          Diagnostics.error ctx.diags ~code:"E223" ~loc:Diagnostics.no_loc
            ~message:msg ();
          0.0)
@@ -4147,7 +4066,7 @@ let expand_date_range_to_consts ctx (args : (string * expr) list) : expr list =
   in
   let leq_ymd a b = cmp_ymd a b <= 0 in
   let _ = leq_ymd in
-  (* gh#1118: an `end` before `start` is refused here, once, for every
+  (* An `end` before `start` is refused here, once, for every
      cadence, so the start–end generator below only sees `start ≤ end`
      and its entry 0, `start`, is always kept. `end = start` is not
      reversed. *)
@@ -4155,7 +4074,6 @@ let expand_date_range_to_consts ctx (args : (string * expr) list) : expr list =
     | Some s, Some e -> cmp_ymd e s < 0
     | _ -> false
   in
-  (* Now branch on cadence flavor. *)
   match start_ymd with
   | None -> []
   | Some s_ymd when reversed ->
@@ -4169,14 +4087,14 @@ let expand_date_range_to_consts ctx (args : (string * expr) list) : expr list =
   | Some s_ymd ->
     (* Each cadence is one `offset i`: entry i computed from the start,
        never from the previous entry, whose day may have been clamped
-       to a shorter month's end (gh#1068: Jan 31 → Feb 29 → Mar 31, not
+       to a shorter month's end (Jan 31 → Feb 29 → Mar 31, not
        Mar 29). `None` after an error. The count form, the start–end
-       form and W328 are generated once, below, on top of it (gh#1093). *)
+       form and W328 are generated once, below, on top of it. *)
     let offset =
       if Option.is_some every_kw then begin
         (* Affine cadence. `every` is a duration expr in 'days or
-           'weeks. We need its value in DAYS (calendar arithmetic
-           lives in days, not in model time units). *)
+           'weeks. Its value is needed in days, because calendar
+           arithmetic works in day numbers, not in model time units. *)
         let every_e = Option.get every_kw in
         let days_per_unit = function
           | Days | PerDay -> Some 1.0
@@ -4210,8 +4128,8 @@ let expand_date_range_to_consts ctx (args : (string * expr) list) : expr list =
           None
         | Some step_days_f ->
           (* Step in proleptic-Gregorian day numbers: entry i is
-             `start + i·D` days. We round step_days_f to an integer
-             (sub-day steps are not supported per docs/dates.md). *)
+             `start + i·D` days. step_days_f is rounded to a whole
+             number of days, with no diagnostic for a fractional step. *)
           let step_days = int_of_float (Float.round step_days_f) in
           if step_days <= 0 then begin
             err "E329"
@@ -4286,7 +4204,7 @@ let expand_date_range_to_consts ctx (args : (string * expr) list) : expr list =
                   on a boundary is kept and an end off one raises W328; with
                   `false` the range stops strictly before end, so an
                   on-boundary end — the head of the reversed list — is
-                  dropped (gh#1100). *)
+                  dropped. *)
                if (not aligned) && inclusive_end then
                  warn "W328"
                    (Printf.sprintf
@@ -4319,43 +4237,14 @@ let splice_date_ranges ctx (es : expr list) : expr list =
     | _ -> [e]
   ) es
 
-(* ── Fix B: shared-binding extraction ─────────────────────────────────────── *)
+(* ── Shared-binding extraction ───────────────────────────────────────────── *)
 
-(* Does a `let` body transitively reach a parameter? A parameter disqualifies it
-   from hoisting: the body would have d/dp ≠ 0, but the BindingRef autodiff arm
-   yields 0 — a silent zero gradient. Compartments, time and constants are
-   param-free, so d/dp ≡ 0. A table or a forcing is param-free only when its own
-   definition is: an inline table cell is an arbitrary expression
-   (`rel_inf : age = [1.0, sigma]`) and a forcing coefficient may be a
-   parameter (an estimated seasonal amplitude), so a name of either kind is
-   followed into its definition the way a `let` is.
-
-   A reference to another `let` is disqualifying only if THAT let transitively
-   reaches a parameter, so we recurse into its body rather than reject on sight.
-   Param-freeness is exactly the contract (`validate.ml`'s ParamInBinding), and
-   it is closed under let-reference; a blanket "references a let ⇒ reject" is
-   strictly coarser than the property it guards. It also rejected the textbook
-   mean-field denominator — `let N[h in hh] = S[h] + ...` with
-   `let N_glob = sum(h in hh, N[h])` — because N_glob names N. N_glob then
-   inlined its O(H) sum into all H force-of-infection rates (and their
-   gradients): an O(H²) IR in the number of coupled strata.
-
-   A typed `let` with a constant body (`let omega : rate = 0.01`) is a model
-   constant ([let_constant_kind]): it lowers to [Ir.ConstRef "omega"], which is
-   not a parameter, so a let naming it stays param-free — `let w = 2 * omega`
-   has d/dp ≡ 0 and may be hoisted.
-
-   [visited] guards the recursion against a self-referential let. A revisit is
-   either in-progress (a cycle — the least fixpoint is "no param found here";
-   such a let cannot survive inlining anyway) or already-proven param-free, since
-   a param-bearing body short-circuits to true on first visit. *)
 (* A typed `let` with a constant body is a model constant: it compiles to an
    entry of the IR's `constants` section and every use reads it through
-   [Ir.ConstRef]. It is not a parameter (proposal 2026-10-26-parameter-roles,
-   D9). The single predicate for that lowering — [resolve_expr], hoist
-   eligibility, [expand_constants] and the doc index all ask it, so they cannot
-   drift: when the lift and the doc index disagreed, a documented constant lost
-   its prose (gh#527). Returns the declared kind. *)
+   [Ir.ConstRef]. It is not a parameter. This is the only predicate for that
+   lowering: [resolve_expr], hoist eligibility, [expand_constants] and the doc
+   index all ask it, so they agree on which lets are constants (a constant the
+   doc index missed would lose its prose). Returns the declared kind. *)
 let let_constant_kind (lb : let_binding) : param_type option =
   match lb.lkind with
   | Some pk when is_const_expr lb.lbody -> Some pk
@@ -4386,6 +4275,34 @@ let constant_dims ctx : (string * (int * int)) list =
     | Some _, Some d -> Some (lb.lname, d)
     | _ -> None) ctx.let_bindings
 
+(* Does a `let` body transitively reach a parameter? A parameter disqualifies it
+   from hoisting: the body would have d/dp ≠ 0, but the runtime differentiates a
+   `BindingRef` to 0, so hoisting it would give a silent zero gradient.
+   Compartments, time and constants are param-free, so d/dp ≡ 0. A table or a
+   forcing is param-free only when its own definition is: an inline table cell
+   is an arbitrary expression (`rel_inf : age = [1.0, sigma]`) and a forcing
+   coefficient may be a parameter (an estimated seasonal amplitude), so a name
+   of either kind is followed into its definition the way a `let` is.
+
+   A reference to another `let` is disqualifying only if that let transitively
+   reaches a parameter, so the check recurses into its body rather than
+   rejecting on sight. Param-freeness is exactly the contract (`validate.ml`'s
+   ParamInBinding), and it is closed under let-reference; a blanket "references
+   a let ⇒ reject" is strictly coarser than the property it guards. Such a rule
+   would reject the textbook mean-field denominator, `let N[h in hh] = S[h] +
+   ...` with `let N_glob = sum(h in hh, N[h])`, because N_glob names N; N_glob
+   would then inline its O(H) sum into all H force-of-infection rates (and
+   their gradients), an IR of size O(H²) in the number of coupled strata.
+
+   A typed `let` with a constant body (`let omega : rate = 0.01`) is a model
+   constant ([let_constant_kind]): it lowers to [Ir.ConstRef "omega"], which is
+   not a parameter, so a let naming it stays param-free: `let w = 2 * omega`
+   has d/dp ≡ 0 and may be hoisted.
+
+   [visited] guards the recursion against a self-referential let. A revisit is
+   either in progress (a cycle: the least fixpoint is "no param found here";
+   such a let cannot survive inlining anyway) or already proven param-free,
+   since a param-bearing body short-circuits to true on first visit. *)
 let body_refs_param_or_let ctx (e : expr) : bool =
   let visited = Hashtbl.create 8 in
   let rec go (e : expr) : bool =
@@ -4463,7 +4380,7 @@ let free_index_var_clean (lb : let_binding) : bool =
   ok declared lb.lbody
 
 (* Memoized hoist-eligibility for a `let` (by name). Eligible ⇒ extract once
-   into `model.bindings`; ineligible ⇒ keep inlining (the prior behaviour). *)
+   into `model.bindings`; ineligible ⇒ inline at every use. *)
 let let_is_hoistable ctx (lb : let_binding) : bool =
   match Hashtbl.find_opt ctx.hoist_memo lb.lname with
   | Some b -> b
@@ -4480,7 +4397,7 @@ let let_is_hoistable ctx (lb : let_binding) : bool =
 (* Register a hoisted binding under its concrete (index-mangled) name, once,
    and return the `BindingRef` to substitute at the use site. The body thunk
    is resolved on first registration only; because it resolves nested
-   let-uses first (registering THEIR bindings before this one is prepended),
+   let-uses first (registering their bindings before this one is prepended),
    `hoisted_rev` is reverse-topological and `collect_hoisted_bindings`
    reverses it so each binding's dependencies precede it. *)
 let register_hoisted_binding ctx (concrete : string) (resolve_body : unit -> Ir.expr) : Ir.expr =
@@ -4496,7 +4413,7 @@ let collect_hoisted_bindings ctx : Ir.binding list =
 
 (* ── Guard evaluation ─────────────────────────────────────────────────────── *)
 (* Defined before [resolve_expr] because the restricted-sum `where` filter calls
-   [eval_guard] during expression resolution (gh#185). *)
+   [eval_guard] during expression resolution. *)
 
 let apply_relop op (a : float) (b : float) : bool =
   match op with
@@ -4504,19 +4421,19 @@ let apply_relop op (a : float) (b : float) : bool =
   | RGt -> a > b  | RGe -> a >= b
   | REq -> a = b  | RNe -> a <> b
 
+(* Row-major flat offset of a table cell: per-dimension positions (0-based) and
+   the dimension sizes, folded Horner-style (dimension 0 varies slowest). Shared
+   by the where-predicate cell reader and the table-backed forcing slice so the
+   stride math lives in one place. *)
+let row_major_offset positions sizes =
+  List.fold_left2 (fun acc pos sz -> (acc * sz) + pos) 0 positions sizes
+
 (* Resolve the constant value of a table cell referenced by a `where`
    predicate: table name + index variables (resolved to dimension levels via
    [env], row-major flattened offset). Reads the pre-built [ctx.table_index].
    Emits E284 (predicate not compile-time decidable) and returns None on any
-   failure — unknown/non-constant table, bad arity, unknown level, OOB, or a
+   failure — unknown/non-constant table, bad arity, unknown level, out of bounds, or a
    non-constant (parameterized) cell. *)
-(* Row-major flat offset of a table cell: per-dimension positions (0-based) and
-   the dimension sizes, folded Horner-style (dimension 0 varies slowest). Shared
-   by the where-predicate cell reader and the gh#345 table-backed forcing slice
-   so the stride math lives in one place. *)
-let row_major_offset positions sizes =
-  List.fold_left2 (fun acc pos sz -> (acc * sz) + pos) 0 positions sizes
-
 let eval_tab_cell ctx env tname idxs : float option =
   let err msg =
     Diagnostics.error ctx.diags ~code:"E284" ~loc:Diagnostics.no_loc ~message:msg ();
@@ -4593,13 +4510,6 @@ let rec eval_guard ctx env = function
   | GAnd (g1, g2) -> eval_guard ctx env g1 && eval_guard ctx env g2
   | GOr  (g1, g2) -> eval_guard ctx env g1 || eval_guard ctx env g2
 
-(* Record one instantiation of a restricted reduction (A3). [empty] says whether
-   the guard kept any level at this instantiation; [env] is the enclosing index
-   binding, carried so the warning can name the first affected one. Called only
-   where the PRE-guard domain was non-empty: an unregistered or level-less
-   dimension is a different mistake with a different owner (gh#488), and folding
-   the two into one counter is what made "unknown collection" and "known
-   collection, zero survivors" share a representation in the first place. *)
 let note_site_check ctx ~loc check ~hit ?(found = []) env =
   let key = (loc, site_check_code check) in
   let st =
@@ -4616,15 +4526,22 @@ let note_site_check ctx ~loc check ~hit ?(found = []) env =
     if st.st_first = None then st.st_first <- Some (env, found)
   end
 
+(* Record one instantiation of a restricted reduction. [empty] says whether
+   the guard kept no level at this instantiation; [env] is the enclosing index
+   binding, carried so the warning can name the first affected one. Called only
+   where the pre-guard domain was non-empty: an unregistered or level-less
+   dimension is a different mistake with its own diagnostic, and counting both
+   in one tally would make "unknown collection" and "known collection, zero
+   survivors" indistinguishable. *)
 let note_restricted_reduction ctx ~loc ~var ~dim ~empty env =
   note_site_check ctx ~loc (Empty_reduction { var; dim }) ~hit:empty env
 
-(* v1 generated-quantity temporal-reduction names (proposal 2026-06-25). These
-   are NOT lexer keywords — they lex as IDENT and dispatch by name in the
-   quantity classifier. `max`/`min` are deliberately ABSENT: they stay binary
-   pointwise operators everywhere (resolve_expr lowers a 2-arg `max`/`min` to
-   Ir.BinOp Max/Min); a UNARY `max`/`min` is intercepted as a reduction inside
-   the classifier only. The classifier dispatches on this set; resolve_expr uses
+(* Generated-quantity temporal-reduction names. These are not lexer keywords:
+   they lex as IDENT and dispatch by name in the quantity classifier.
+   `max`/`min` are absent on purpose: they stay binary pointwise operators
+   everywhere (resolve_expr lowers a 2-arg `max`/`min` to Ir.BinOp Max/Min); a
+   unary `max`/`min` is intercepted as a reduction inside the classifier
+   only. The classifier dispatches on this set; resolve_expr uses
    it to reject a reduction name that leaked into a rate / binding (E290). *)
 let is_temporal_reduction_name n = Time_census.reduction_of_name n <> None
 
@@ -4637,9 +4554,9 @@ let indexed_param_dims ctx name =
 
 (* Shared arity check for an indexed reference `Name[i, j, ...]`. The table
    (E202), shaped-let (E273), and compartment (E287) lookups keep their own
-   guards; this is the one check for the let / forcing / parameter branches,
-   which previously dropped (let) or name-mangled (forcing/param) a mismatched
-   index count. Returns true iff the arity matches; on mismatch it emits a
+   guards; this is the one check for the let / forcing / parameter branches.
+   Without it a mismatched index count would be dropped (let) or name-mangled
+   into a wrong cell name (forcing, parameter). Returns true iff the arity matches; on mismatch it emits a
    located E299 and the caller substitutes a placeholder so the pass keeps
    collecting diagnostics. *)
 let check_index_arity ctx ~loc ?axes ~kind ~name ~declared ~provided () : bool =
@@ -4647,14 +4564,14 @@ let check_index_arity ctx ~loc ?axes ~kind ~name ~declared ~provided () : bool =
   else begin
     let plural n = if n = 1 then "index" else "indices" in
     (* [axes] is the declared axis list, when the caller has it. A reference
-       that supplied NO indices at all (A6: a bare reference to an indexed
+       that supplied no indices at all (a bare reference to an indexed
        declaration) is the case where "index it with exactly 1 index" does not
        tell the reader what to type, so show the shape. *)
     let hint =
       match axes with
       | Some (_ :: _ as ds) when provided = 0 ->
-        (* The example must name LEVELS, not dimensions — `N[age]` does not
-           compile, `N[child]` does. Same bar gh#493 set for E287's hint. Fall
+        (* The example must name levels, not dimensions: `N[age]` does not
+           compile, `N[child]` does. E287's hint follows the same rule. Fall
            back to naming the axes only when a level list is unavailable (a
            dimension error is already reported elsewhere). *)
         let levels = List.map (fun d ->
@@ -4682,14 +4599,14 @@ let check_index_arity ctx ~loc ?axes ~kind ~name ~declared ~provided () : bool =
     false
   end
 
-(** The index token the user WROTE, before env substitution. [None] for an
+(** The index token the user wrote, before env substitution. [None] for an
     index item that is not a plain identifier.
 
     The renderers merge only identical diagnostics, so a hint built from the
-    per-instantiation substitution would differ across the 8 instantiations of
+    per-instantiation substitution would differ across the instantiations of
     `infection[a in age, p in patch, r in risk]` and the one mistake would be
-    reported 8 times. What the user wrote is instantiation-invariant, so the
-    8 copies are identical and shown once. *)
+    reported once per instantiation. What the user wrote is
+    instantiation-invariant, so the copies are identical and shown once. *)
 let index_item_source_str item : string option =
   match item with
   | IPosn (EIdent (s, _)) | INamed (_, EIdent (s, _)) -> Some s
@@ -4702,7 +4619,7 @@ let index_item_source_str item : string option =
     dimension, and when exactly one binder is bound into [d]. Both guards
     matter: `age = [low, high]` and `risk = [low, high]` would otherwise let a
     binder be attributed to the wrong axis, and a hint that names the wrong
-    binder is the defect gh#493 is about. *)
+    binder suggests indexing the wrong axis. *)
 let binder_over_dim ctx env d : string option =
   let levels = dim_levels_or_empty ctx d in
   let owns_uniquely lvl =
@@ -4712,15 +4629,15 @@ let binder_over_dim ctx env d : string option =
   | [(binder, _)] -> Some binder
   | _             -> None
 
-(** E287's hint (gh#493). Both suggested forms must COMPILE — a hint whose
+(** E287's hint. Both suggested forms must compile: a hint whose
     suggestion re-triggers the error it is fixing is worse than no hint.
 
-    The old text failed that three ways on `I[a]` where `I : [age, patch,
-    risk]`: it suggested `I[age, patch, risk]` (dimension NAMES where levels or
-    bound index variables belong — `E263: 'age' is not a level of dimension
-    'age'`), it marginalized `age` (the one axis the user DID index, not one of
-    the dropped ones), and its `I[age, s]` gave 2 indices for a 3-axis
-    compartment, re-triggering E287.
+    For `I[a]` where `I : [age, patch, risk]`, that excludes three plausible
+    hints: `I[age, patch, risk]` (dimension names where levels or bound index
+    variables belong, which is `E263: 'age' is not a level of dimension
+    'age'`), a `sum` over `age` (the one axis the user did index, not one of
+    the dropped ones), and `I[age, s]` (two indices for a three-axis
+    compartment, which is E287 again).
 
     Two forms are offered:
 
@@ -4729,8 +4646,8 @@ let binder_over_dim ctx env d : string option =
       `<dim>` when there is none. Inside
       `infection[a in age, p in patch, r in risk]` this is `I[a, p, r]`, which
       is almost always the intended fix.
-    - **marginalize** — one flat `sum` binding EVERY dropped axis (the flat
-      multi-binder form is sugar for the nested one, C2), because binding only
+    - **marginalize** — one flat `sum` binding every dropped axis (the flat
+      multi-binder form is sugar for the nested one), because binding only
       the first would leave the rest unindexed and re-trigger E287.
 
     Marginalize binders avoid every name in scope and every declared global, so
@@ -4767,15 +4684,14 @@ let partial_index_hint ctx env ~base ~items ~dropped : string =
      explicitly with `%s`"
     all_form (if List.length dropped = 1 then "" else "s") sum_form
 
-(** E204 (A4): `I[]` — brackets the user wrote, with nothing in them.
+(** E204: `I[]`, brackets the user wrote with nothing in them.
 
-    Its IR is byte-identical to bare `I`, which is exactly the problem: the
-    brackets look like they select a stratum and select nothing, so a
-    half-finished edit reads as a stratum reference and silently means the
-    total across all strata.
+    Accepted, it would lower to the same IR as bare `I`: the brackets look as
+    if they select a stratum and select nothing, so a half-finished edit would
+    read as a stratum reference and mean the total across all strata.
 
-    NOT shared with the observation projection head, unlike
-    [partial_index_error] below. There, an empty [items] is how a genuine BARE
+    Unlike [partial_index_error] below, this check is not shared with the
+    observation projection head. There, an empty [items] is how a bare
     name arrives (`projected = I`) — the brackets are absent
     rather than empty, and the two are indistinguishable once the head has
     normalized to (base, items). Only the syntactic `EIndex (_, [], _)` on the
@@ -4788,8 +4704,8 @@ let empty_index_error ctx ~loc ~base ~items : bool =
   if items <> [] || not (Hashtbl.mem ctx.comp_tbl base) then false
   else begin
     let stratum_hint =
-      (* Name a REAL level, so the suggested form compiles — the bar gh#493 set
-         for E287's hint. *)
+      (* Name a real level, so the suggested form compiles, as E287's hint
+         does. *)
       match comp_dims ctx base with
       | []     -> ""
       | d :: _ ->
@@ -4809,27 +4725,22 @@ let empty_index_error ctx ~loc ~base ~items : bool =
     true
   end
 
-(** E287: a compartment stratified over 2+ dimensions referenced with SOME but
+(** E287: a compartment stratified over 2+ dimensions referenced with some but
     not all of them indexed has no defined cell. Returns [true] when it
     emitted, so the caller can substitute a placeholder and keep collecting
     diagnostics this pass.
 
-    Omitting ALL dimensions (the bare name `E`) is a different thing — it sums
-    over them — and never reaches here.
+    Omitting all dimensions (the bare name `E`) is a different thing (it sums
+    over them) and never reaches here.
 
-    Shared by the two paths that read a compartment cell (gh#494). The rate
-    path always had this check; the observation-projection head did not, and
-    let the mangled partial name (`I_child`) fall through to the post-expansion
-    unknown-compartment lookup:
-
-      error[E503]: unknown compartment referenced: 'I_child'
-        = hint: check stratification / spelling against the compartments block
-
-    naming an identifier the user never wrote, against `compartments { S, I }`,
-    with the caret on the `observations {` header (Validate keys reference
-    errors to their enclosing construct, since the name it reports does not
-    exist anywhere with a loc). One mistake had a good diagnostic on one path
-    and a misleading one on the other; now there is one check. *)
+    Shared by the two paths that read a compartment cell: rate expressions
+    and the observation-projection head. Without it on the projection path,
+    the mangled partial name (`I_child`) would fall through to the
+    post-expansion unknown-compartment lookup and be reported as
+    `error[E503]: unknown compartment referenced: 'I_child'`, naming an
+    identifier the user never wrote, with the caret on the `observations {`
+    header (Validate keys reference errors to their enclosing construct,
+    since the name it reports has no source location). *)
 let partial_index_error ctx env ~loc ~base ~items : bool =
   let comp_dim_list = comp_dims ctx base in
   let n_dims  = List.length comp_dim_list in
@@ -4891,13 +4802,13 @@ type name_class =
 
 (** Classify a bare name.
 
-    Name resolution order follows spec §26.10: compartments → parameters →
-    lets → forcings. [check_declaration_names] (gh#117) already makes a name
-    live in at most one namespace — a cross-namespace collision is a hard
-    E278 before we get here — so this order never changes the *result* on a
-    valid model; it pins the implementation to the documented precedence so
-    a future gap in the collision check can't silently re-introduce
-    let-wins-over-param resolution.
+    The chain tries compartments → parameters → lets → forcings. Under
+    `docs/camdl-language-spec.md` §26.10 a name lives in exactly one
+    namespace, and [check_declaration_names] reports a cross-namespace
+    collision as E278 before this runs, so the order does not change the
+    result on a valid model. A fixed order means a gap in the collision check
+    would resolve a name to a parameter ahead of a `let`, the same way at
+    every call site.
 
     The two pieces of use-site context the chain depends on are arguments, not
     read from [ctx], so a caller outside expression resolution states them:
@@ -4961,10 +4872,10 @@ type indexed_name_class =
 (** Classify the head of an indexed reference. [base_name] is the head after
     any binder substitution. Emits no diagnostic and builds no IR. *)
 let classify_indexed_name ctx (base_name : string) : indexed_name_class =
-  (* `Some []` — a table declared with no dimensions (`tables { pop =
-     read("pop.tsv") }`) — is NOT a table lookup here: it has no index axes,
-     so it falls through to the name-resolution path exactly as before A1
-     made it distinguishable from `None` ("no such table"). *)
+  (* `Some []`, a table declared with no dimensions (`tables { pop =
+     read("pop.tsv") }`), is not a table lookup here: it has no index axes,
+     so it falls through to the name-resolution path as `None` ("no such
+     table") does. *)
   let tdims = Option.value ~default:[] (table_dims ctx base_name) in
   if tdims <> [] then Indexed_table tdims
   else if Hashtbl.mem ctx.cyclic_lets base_name then Indexed_let_cyclic
@@ -5033,11 +4944,12 @@ end = struct
       A calendar month has no fixed length, so a calendar duration means
       something definite only when it moves a known date. In a model with an
       [origin], one calendar step of a whole number of months, or of years
-      as twelve months, from a date the compiler knows is that calendar date,
-      as [add_calendar_months] computes it. In the example below, [to] is
-      [add_calendar_years(origin, 2)], and the intervention fires on the
-      same day of the month before the date it names. Any other calendar duration in a date position is refused
-      (E321), with a message that names the explicit form to write.
+      as twelve months, from a date the compiler knows resolves to that
+      calendar date, as [add_calendar_months] computes it. In the example
+      below, [to] is [add_calendar_years(origin, 2)], and the intervention
+      fires on the same day of the month before the date it names. Any other
+      calendar duration in a date position is refused (E321), with a message
+      that names the explicit form to write.
 
       The rule is a pure function of a {!reading} of the expression, taken
       from its leaves before any unit is folded, because a folded
@@ -5319,10 +5231,10 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
        rate units a UnitLiteral with dim = T⁻¹; `'count` dim = P. The
        scalar is pre-scaled into the model's time unit. `'ratio` is a bare
        Const: it is dimensionless and has no scale.
-       Fixes GH #9: previously `1 'days` became a bare dimensionless
-       Const, so `(gamma + mu) * 1 'days` type-checked as T⁻¹ and
-       `exp()` of it produced a spurious E301. `'count` was a bare Const
-       too, so `gamma * 5 'count` was a per-capita rate. *)
+       Lowering any other unit to a bare Const would lose its dimension:
+       `(gamma + mu) * 1 'days` would check as T⁻¹ and `exp()` of it would
+       raise a spurious E301, and `gamma * 5 'count` would check as a
+       per-capita rate. *)
     let scaled = unit_to_model_time ctx f u in
     (match u with
      | Ratio -> Ir.Const scaled
@@ -5347,12 +5259,12 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
        The IR and Rust runtime always expect exactly one index. *)
     | Indexed_table tdims ->
     if List.length items <> List.length tdims then begin
-      (* gh#112: table-lookup arity guard. The stride math below maps over
-         the user's `items`, NOT the declared `tdims` — so an under-indexed
-         lookup (`C_age[a]` against `age × age`) silently produced a
-         partial-prefix linear index (a wrong cell), and an over-indexed one
-         read `tdims` out of range. Require exact arity before lowering.
-         Mirrors shape_index's E273 guard for shaped lets. *)
+      (* Table-lookup arity guard. The stride math below maps over the
+         user's `items`, not the declared `tdims`, so without this an
+         under-indexed lookup (`C_age[a]` against `age × age`) would produce
+         a partial-prefix linear index (a wrong cell), and an over-indexed
+         one would read `tdims` out of range. Mirrors shape_index's E273
+         guard for shaped lets. *)
       Diagnostics.error ctx.diags
         ~code:"E202" ~loc:Diagnostics.no_loc
         ~message:(Printf.sprintf
@@ -5387,8 +5299,8 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
       ) (0, 0) per_dim |> fst in
       Ir.TableLookup (base_name, [Ir.Const (float_of_int linear)])
     (* 2. Indexed let binding → inline body with index vars substituted.
-       A `let` on a definition cycle is NOT inlined: descending would recurse
-       without bound (gh#492). [check_let_cycles] has already emitted E201
+       A `let` on a definition cycle is not inlined: descending would recurse
+       without bound. [check_let_cycles] has already emitted E201
        naming the cycle, so the placeholder is never silent. *)
     | Indexed_let_cyclic -> Ir.Const 0.0
     | Indexed_let lb ->
@@ -5412,11 +5324,11 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
         in
         (var_name, val_name)
       ) lb.lindices in
-      (* Fix B: extract a state-only, context-independent per-coordinate let
-         (e.g. N[l], I_lga[l]) into a shared binding once instead of inlining
-         its body at every use. Eligible bodies resolve against inner_env
-         alone (no enclosing-transition dependence). Ineligible lets inline
-         exactly as before. *)
+      (* A state-only, context-independent per-coordinate let (e.g. N[l],
+         I_lga[l]) is extracted once into a shared binding instead of being
+         inlined at every use. Eligible bodies resolve against inner_env
+         alone (no enclosing-transition dependence); ineligible ones are
+         inlined against [inner_env @ env]. *)
       if let_is_hoistable ctx lb && not ctx.suppress_hoist then
         let concrete = String.concat "_" (base_name :: List.map snd inner_env) in
         register_hoisted_binding ctx concrete
@@ -5475,9 +5387,10 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
     | Indexed_cell ->
     (* 4. Compartment with indices → concatenate to concrete name, unless the
        index is partial: `E[a]` when `E` has `[age, latent_stage]` names no
-       cell. Without the guard it fell through to name-mangling (`E_adult`)
-       and was then E100'd against a synthetic compartment the user never
-       wrote. [partial_index_error] is shared with the projection head. *)
+       cell. Without the guard it would fall through to name-mangling
+       (`E_adult`) and be reported as E100 against a synthetic compartment
+       the user never wrote. [partial_index_error] is shared with the
+       projection head. *)
     (match residence_of ctx base_name with
      | Some r when r.res_n_pop > 0 && is_residence_ref r items ->
        (* A residence reference read as a value is the sum over its stages.
@@ -5528,30 +5441,27 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
                then_ = resolve_expr ctx env a;
                else_ = resolve_expr ctx env b }
   | ESum (v, d, guard_opt, body, sum_loc) ->
-    (* A2 (gh#488): resolve the axis BEFORE enumerating, so "no such dimension"
-       and "this dimension exists, the guard selected nothing" never share a
-       representation. Both used to answer `[]`, and an empty reduction is
-       legitimately `Const 0.0` — so a typoed axis deleted the whole term, and
-       in a force of infection that silently removes transmission while the
-       model still runs and produces a plausible flat epidemic.
+    (* Resolve the axis before enumerating, so "no such dimension" and "this
+       dimension exists, the guard selected nothing" do not share a
+       representation. An empty reduction is legitimately `Const 0.0`, so if
+       both answered `[]` a mistyped axis would delete the whole term: in a
+       force of infection that removes transmission while the model still
+       runs and produces a plausible flat epidemic. Whether anything caught
+       it would depend on the expression's shape (`… * sum(b in aeg, I[b]) /
+       100.0` would compile, while dividing by a population would make the
+       folded zero trip E300 by accident), and neither would name the
+       undeclared dimension.
 
-       The silence was expression-shape-dependent, which is worse than uniform
-       silence: `… * sum(b in aeg, I[b]) / 100.0` compiled clean, while
-       dividing by a population made the folded zero trip E300 by accident.
-       Neither named the undeclared dimension, so the accidental catch was not
-       something a modeller could rely on.
+       The code is E263, the same as for an undeclared dimension in index
+       position, because the root cause is the same (an axis name that is not
+       declared) and the span and wording say which position it was written
+       in. A second code for one mistake is what "prefer the error closest to
+       the actual mistake" argues against.
 
-       E263 — the code A1 gave the sentence below in INDEX position — because
-       the root cause is the same (an axis name that is not declared) and the
-       span plus the wording carry which position it was written in. A second
-       code for one mistake is what "prefer the error closest to the actual
-       mistake" argues against, and E260–E276 has no free number adjacent to
-       the `sum` family in any case.
-
-       Returning here without resolving [body] is what makes A2 REPLACE the
-       downstream E263 rather than add a second diagnostic: a stride site
-       inside the body (`C[a,b]`) would otherwise raise its own E263 at a
-       different token for the same typo. *)
+       Returning here without resolving [body] replaces the downstream E263
+       rather than adding a second diagnostic: a stride site inside the body
+       (`C[a,b]`) would otherwise raise its own E263 at a different token for
+       the same typo. *)
     (match dim_values ctx d with
      | None ->
        Diagnostics.error ctx.diags
@@ -5567,25 +5477,26 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
          ();
        Ir.Const 0.0
      | Some _ when declared_global_kind ctx v <> None ->
-       (* gh#495: the binder reuses a DECLARED name. E283 owns binder shadowing
-          but covered only the four BINDING sources (nested binder, transition
-          binder, stream index, enclosing shaped-`let` index); a parameter,
-          compartment, `let`, forcing, or table of the same name fell outside
-          it. The failure was not a quiet rebind but a claim about a level:
+       (* The binder reuses a declared name. [check_no_shadowing] reports E283
+          for the four binding sources (nested binder, transition binder,
+          stream index, enclosing shaped-`let` index); a parameter,
+          compartment, `let`, forcing or table of the same name is reported
+          here. Without this check the failure would not be a quiet rebind
+          but a claim about a level:
 
             parameters { gamma : rate }
             … sum(gamma in age, gamma * I[gamma]) …
 
-          binds each level in for `gamma`, so the body becomes `adult * I_adult`
-          — and `adult`, a level of `age` declared right there in
-          `dimensions {}`, surfaced as `E100: undeclared name 'adult'` with a
-          hint suggesting the user declare a compartment called `adult`.
+          binds each level in for `gamma`, so the body becomes `adult * I_adult`,
+          and `adult`, a level of `age` declared in `dimensions {}`, would
+          surface as `E100: undeclared name 'adult'` with a hint suggesting the
+          user declare a compartment called `adult`.
 
-          Reported HERE rather than in [check_no_shadowing] for the same reason
-          A2 reports the undeclared axis here: returning without resolving the
-          body REPLACES the downstream E100s instead of adding a third
-          diagnostic for one mistake. Doing it in the pre-expansion pass would
-          leave the body to resolve anyway. *)
+          Reported here rather than in [check_no_shadowing] for the same reason
+          the undeclared axis above is: returning without resolving the body
+          replaces the downstream E100s instead of adding a further diagnostic
+          for one mistake. The pre-expansion pass would leave the body to
+          resolve anyway. *)
        let kind = Option.get (declared_global_kind ctx v) in
        Diagnostics.error ctx.diags
          ~code:"E283" ~loc:(diag_loc_of_ast_ctx ctx sum_loc)
@@ -5602,16 +5513,17 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
      | Some vals ->
     (* Restricted sum: a `where` predicate prunes the domain to the levels that
        satisfy it, evaluated at compile time (the sum var bound to each
-       candidate). Survivors-only → O(P·k) by construction (gh#185). *)
+       candidate). Only survivors become terms, so a sum over P patches whose
+       guard keeps k of them is O(P·k) by construction. *)
     let vals = match guard_opt with
       | None   -> vals
       | Some g ->
         let kept = List.filter (fun vv -> eval_guard ctx ((v, vv) :: env) g) vals in
-        (* A3: a predicate that keeps nothing leaves `Const 0.0`, which the
+        (* A predicate that keeps nothing leaves `Const 0.0`, which the
            enclosing arithmetic then folds away with no trace in the IR. Tally
            the instantiation; [flush_site_tallies] emits one aggregated
            W202 per source site at the end of expansion. A declared dimension
-           with no levels reaches here as `Some []` and is NOT tallied — the
+           with no levels reaches here as `Some []` and is not tallied: the
            guard never ran, so it is not guard-induced emptiness. *)
         if vals <> [] then
           note_restricted_reduction ctx ~loc:sum_loc ~var:v ~dim:d
@@ -5623,15 +5535,16 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
       let terms = List.map (fun vv ->
         resolve_expr ctx ((v, vv) :: env) body
       ) vals in
-      (* Fix D, increment 2. If the terms are all Pop/PopSum-additive (e.g. a
-         per-patch total `N = sum(a, S+E+I+R)`), build the Add-chain and let
-         normalize_expr collapse it to a flat PopSum — preserving the
-         IntPopSum/MixedPopSum fold order bit-for-bit (the reassociation trap:
-         a source-order Reduce of a ~100-term mixed sum would flip a draw).
-         Otherwise the terms are Mul-trees (the spatial coupling sum); emit a
-         flat n-ary Reduce instead of a deep left-nested Add chain, which tripped
-         serde's recursion limit past ~50 patches. Both forms evaluate as the
-         same left-fold, so trajectories stay byte-identical (gate-verified). *)
+      (* If the terms are all Pop/PopSum-additive (e.g. a per-patch total
+         `N = sum(a, S+E+I+R)`), build the Add-chain and let normalize_expr
+         collapse it to a flat PopSum, which keeps the runtime's
+         IntPopSum/MixedPopSum fold order: floating-point addition is not
+         associative, and a source-order Reduce of a long mixed sum can round
+         differently and change a random draw. Otherwise the terms are
+         Mul-trees (the spatial coupling sum); emit a flat n-ary Reduce instead
+         of a deep left-nested Add chain, whose depth grows with the number of
+         patches and can exceed serde's recursion limit when the IR is read.
+         Both forms evaluate as the same left fold. *)
       let add_chain =
         List.fold_left (fun acc t ->
           Ir.BinOp { op = Ir.Add; left = acc; right = t }
@@ -5652,10 +5565,9 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
     (match ctx.origin with
      | Some origin_str ->
        (* Validate the date string explicitly so an out-of-range or
-          malformed date gets the named E223 (gh#98, C6/M13) — not the
-          generic E220, and never a silent `0.0` shift. The origin was
-          validated up-front (M14), so the only remaining failure source
-          here is `date_str`. *)
+          malformed date gets the named E223, not the generic E220 and not
+          a silent `0.0` shift. The origin was validated up front, so the
+          only remaining failure source here is `date_str`. *)
        (match parse_iso_date date_str with
         | Error msg ->
           Diagnostics.error ctx.diags ~code:"E223" ~loc:Diagnostics.no_loc
@@ -5673,13 +5585,11 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
              Ir.Const 0.0
            | Invalid_argument _ ->
              (* `parse_date_to_float` raises `Invalid_argument` when
-                `time_unit` is not a calendar unit (`'count` / `'ratio`,
-                both parseable alongside `origin = date(...)`). The data
-                loader already catches this (`load_table_data`); the model
-                `date()` path must too, or the bare exception escapes the
-                expander as an uncaught-`E001` stack-trace (gh#134). A
-                dimensionless `time_unit` has no day mapping, so a `date()`
-                literal cannot be converted to internal time. *)
+                `time_unit` is not a time unit (`'count` / `'ratio`). From
+                the DSL that does not happen: [checked_time_unit] reports such
+                a `time_unit` as E228 and recovers to ['Days]. The arm turns
+                an escaped exception into a diagnostic should a caller pass
+                another unit. *)
              Diagnostics.error ctx.diags ~code:"E223" ~loc:Diagnostics.no_loc
                ~message:(Printf.sprintf
                  "date(\"%s\") cannot be converted: `time_unit = '%s` is a \
@@ -5696,9 +5606,8 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
          ();
        Ir.Const 0.0)
   | EFuncCall (("add_calendar_months" | "add_calendar_years") as fname, args) ->
-    (* Expander-only calendar arithmetic primitives — Phase 2 of the
-       2026-05-22 typed-time proposal §4. Materializes at compile
-       time to `Ir.Const` (days-from-origin in `time_unit` units);
+    (* Expander-only calendar arithmetic primitives. Materializes at
+       compile time to `Ir.Const` (time from origin, in `time_unit` units);
        has no runtime IR node. *)
     (match args with
      | [("", d_expr); ("", n_expr)] ->
@@ -5761,9 +5670,9 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
                      ~message:msg ();
                    Ir.Const 0.0)
               | Error "_unanchored" ->
-                (* Inner `origin` reference in unanchored mode. This
-                   path is unreachable in practice — the outer check
-                   above already errored. Defensive. *)
+                (* Inner `origin` reference in unanchored mode. The outer
+                   `ctx.origin` match above has already taken the anchored
+                   branch, so this arm is not reached. *)
                 Ir.Const 0.0
               | Error msg ->
                 Diagnostics.error ctx.diags
@@ -5804,8 +5713,8 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
        population_rate, per_population. Compiles to `Ir.UncheckedDim`
        with the inner expression resolved recursively and the asserted
        (P, T) dimension packed from the name. The dim-checker uses
-       the declared dim authoritatively and does NOT unify the inner
-       expression's dim — that's the whole point of the escape. *)
+       the declared dim and does not unify the inner expression's dim,
+       which is what makes it an escape. *)
     let dim_of_name n = match n with
       | "dimensionless"    -> Some (0, 0)
       | "population"       -> Some (1, 0)
@@ -5865,11 +5774,12 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
       Ir.dim_p; Ir.dim_t; Ir.reason;
     }
   | EFuncCall (("observed" | "sum_observed") as fname, _) ->
-    (* gh#204: observed()/sum_observed() read policy-visible surveillance
-       history and are valid ONLY inside a reactive trigger predicate (lowered
-       by `lower_obs_quantity`, never through `resolve_expr`). Reaching here
-       means one appeared in a rate / binding / other model expression — reject
-       with a targeted message rather than the generic unknown-function error. *)
+    (* observed()/sum_observed() read policy-visible surveillance history and
+       are valid only inside a reactive trigger predicate (lowered by
+       `lower_obs_quantity`, never through `resolve_expr`). Reaching here
+       means one appeared in a rate, binding or other model expression, which
+       gets a targeted message rather than the generic unknown-function
+       error. *)
     Diagnostics.error ctx.diags ~code:"E278" ~loc:Diagnostics.no_loc
       ~message:(Printf.sprintf
         "'%s(...)' is only valid inside a reactive trigger predicate \
@@ -5879,11 +5789,11 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
       ();
     Ir.Const 0.0
   | EFuncCall (name, _) when is_temporal_reduction_name name ->
-    (* proposal 2026-06-25: temporal reductions fold a whole trajectory and are
-       valid ONLY inside a `quantities { }` block (lowered by the quantity
-       classifier, never through resolve_expr). Reaching here means one appeared
-       in a rate / binding / other per-instant expression. (max/min are exempt —
-       they are legitimate binary operators everywhere.) *)
+    (* Temporal reductions fold a whole trajectory and are valid only inside a
+       `quantities { }` block (lowered by the quantity classifier, never
+       through resolve_expr). Reaching here means one appeared in a rate,
+       binding or other per-instant expression. (max/min are exempt: they are
+       binary operators everywhere.) *)
     Diagnostics.error ctx.diags ~code:"E290" ~loc:Diagnostics.no_loc
       ~message:(Printf.sprintf
         "'%s(...)' is a temporal reduction, valid only inside a `quantities { }` block"
@@ -5898,7 +5808,7 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
     let builtin_un_op = match fname with
       | "exp" -> Some Ir.Exp | "log" -> Some Ir.Log | "sqrt" -> Some Ir.Sqrt
       | "abs" -> Some Ir.Abs | "floor" -> Some Ir.Floor | "ceil" -> Some Ir.Ceil
-      | "sin" -> Some Ir.Sin | "cos" -> Some Ir.Cos | "tanh" -> Some Ir.Tanh  (* gh#58 *)
+      | "sin" -> Some Ir.Sin | "cos" -> Some Ir.Cos | "tanh" -> Some Ir.Tanh
       | _ -> None in
     if Option.is_some builtin_un_op then begin
       let op = Option.get builtin_un_op in
@@ -5921,11 +5831,9 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
         Ir.Const 0.0
     end
     else if fname = "min" || fname = "max" then begin
-      (* Binary min/max -> Ir.BinOp Min/Max. The IR, Rust eval
-         (propensity.rs), dimcheck (Add|Sub|Min|Max|Mod share the
-         same-dimension rule) and autodiff (subgradient: differentiate
-         the active branch) already support these; this only exposes the
-         DSL surface. *)
+      (* Binary min/max -> Ir.BinOp Min/Max. Dimcheck gives them the
+         same-dimension rule of Add and Sub, and autodiff differentiates the
+         active branch (a subgradient). *)
       let op = if fname = "min" then Ir.Min else Ir.Max in
       match args with
       | [("", a); ("", b)] ->
@@ -5970,11 +5878,10 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
       Ir.Const 0.0
     end
   | EList _     ->
-    (* m17 in 2026-04-19 review: list literals are only valid as table
-       values, scheduled `at = [...]` times, or periodic `on = [...]`
-       specs — they have no meaning in a scalar rate expression.
-       Previously silently returned Const 0.0, which meant any use of
-       a list in the wrong context gave `rate = 0` and no diagnostic. *)
+    (* List literals are only valid as table values, scheduled `at = [...]`
+       times, or periodic `on = [...]` specs; they have no meaning in a
+       scalar rate expression. Returning Const 0.0 without the diagnostic
+       would give a list in the wrong context `rate = 0` silently. *)
     Diagnostics.error ctx.diags ~code:"E270" ~loc:Diagnostics.no_loc
       ~message:"list literal not allowed in a scalar expression"
       ~hint:"lists are valid as: table values, `at = [...]` times, \
@@ -5988,11 +5895,11 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
       ();
     Ir.Const 0.0
   | EObsAccess (stream, l) ->
-    (* proposal 2026-06-25 (v1.1): `observations.<stream>` reads the simulated
-       observation series and is valid ONLY inside a `quantities { }` block (the
-       quantity classifier lowers it to Ir.QSObservation, never through
-       resolve_expr). Reaching here means one appeared in a rate / binding /
-       other per-instant expression. *)
+    (* `observations.<stream>` reads the simulated observation series and is
+       valid only inside a `quantities { }` block (the quantity classifier
+       lowers it to Ir.QSObservation, never through resolve_expr). Reaching
+       here means one appeared in a rate, binding or other per-instant
+       expression. *)
     Diagnostics.error ctx.diags ~code:"E290" ~loc:(diag_loc_of_ast_ctx ctx l)
       ~message:(Printf.sprintf
         "observations.%s is only valid in a quantities block" stream)
@@ -6002,7 +5909,7 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
     Ir.Const 0.0
   | ERunMember r ->
     (* A run-rooted `<run>.<ns>.<member>` reference is a contrast operand, valid
-       ONLY inside a `contrasts { }` body (where a dedicated resolver lowers it
+       only inside a `contrasts { }` body (where a dedicated resolver lowers it
        to Ir.CRunMember). Reaching resolve_expr means it appeared in a rate /
        binding / init / other per-instant expression. (`E293` covers the
        distinct case of one written inside a `quantities { }` recipe.) *)
@@ -6030,9 +5937,9 @@ and resolve_ident_name ctx name ~loc =
   (* Per-observation aux data column (§3): inside a likelihood, a declared
      value-column name (other than the scored outcome) is a reference to that
      observation's auxiliary data — e.g. the binomial denominator `n = tested`.
-     It is resolved by name by the Rust binder, NOT by model name resolution.
+     It is resolved by name by the Rust binder, not by model name resolution.
      A column name that also collides with a compartment/parameter/let/forcing
-     is a hard error naming both (§3.1) — never a silent re-bind. *)
+     is a hard error naming both (§3.1) rather than a silent re-bind. *)
   | Name_obs_column ->
     if Hashtbl.mem ctx.expanded_comp_tbl name
        || Hashtbl.mem ctx.comp_tbl name
@@ -6058,23 +5965,23 @@ and resolve_ident_name ctx name ~loc =
     else Ir.PopSum expansions
   | Name_param | Name_param_cell -> Ir.Param name
   (* A `let` on a definition cycle is not inlined: inlining would recurse
-     without bound (gh#492; E201 already emitted by [check_let_cycles]). *)
+     without bound (E201 already emitted by [check_let_cycles]). *)
   | Name_let_cyclic -> Ir.Const 0.0
   | Name_let_indexed_bare lb ->
-    (* A6: an indexed or shaped `let` referenced BARE. Inlining its body here
+    (* An indexed or shaped `let` referenced bare. Inlining its body here
        would leave every binder unbound, so the body's own indexed references
-       mangle the binder into the name — `let N[a in age] = S[a] + I[a] + R[a]`
-       used as bare `N` produced
+       would mangle the binder into the name: `let N[a in age] = S[a] + I[a] +
+       R[a]` used as bare `N` would produce
 
          error[E100]: undeclared name 'I_a'   (and 'R_a', and 'S_a')
 
        three errors, none naming the mistake, all naming identifiers the user
-       never wrote, with the caret on a `let` line that is correct. Report the
-       arity at the USE instead, which is where the mistake is.
+       never wrote, with the caret on a `let` line that is correct. The arity
+       is reported at the use instead, which is where the mistake is.
 
-       This is NOT the same defect as an index binder over an undeclared
-       dimension (`[a in aeg]`, the 2026-08-05 change): same mangled-name
-       symptom, different trigger, different site. That fix left this one. *)
+       An index binder over an undeclared dimension (`[a in aeg]`) has the
+       same mangled-name symptom from a different trigger, and is reported at
+       its own site. *)
     let axes = match lb.lshape with
       | Some shape -> shape
       | None       -> dims_of_index_bindings lb.lindices
@@ -6087,8 +5994,8 @@ and resolve_ident_name ctx name ~loc =
        declared kind and no gradient takes it for a parameter. *)
     Ir.ConstRef name
   | Name_let_hoisted lb ->
-    (* Fix B: a state-only scalar let (e.g. a mixed-compartment total) is
-       extracted into a shared binding once instead of inlined per use. *)
+    (* A state-only scalar let (e.g. a mixed-compartment total) is extracted
+       into a shared binding once instead of inlined per use. *)
     register_hoisted_binding ctx name
       (fun () -> note_typed_let ctx lb (normalize_expr (resolve_expr ctx [] lb.lbody)))
   | Name_let_inlined lb ->
@@ -6096,24 +6003,20 @@ and resolve_ident_name ctx name ~loc =
   | Name_forcing -> Ir.TimeFunc name
   | Name_time -> Ir.Time
   | Name_dt ->
-    (* gh#54: runtime integrator step. Has dimension T (same as `t`).
-       Backend evaluates against `EvalCtx.dt` populated from
-       SMCConfig / ChainBinomialConfig at substep level. *)
+    (* Runtime integrator step. Has dimension T (same as `t`); the runtime
+       reads the step the simulator is taking. *)
     Ir.Dt
   | Name_projected ->
     (* Special keyword in likelihood expressions: refers to the observation projection output. *)
     Ir.Projected
   | Name_pi ->
-    (* gh#58: mathematical constant. Resolves to Ir.Const at expand time —
-       no new IR variant. *)
+    (* Mathematical constant, resolved to Ir.Const at expand time. *)
     Ir.Const Float.pi
   | Name_e -> Ir.Const (Float.exp 1.0)
   | Name_origin ->
-    (* `origin` as a referenceable identifier — Phase 2 of the
-       2026-05-22 typed-time proposal §1.1. Resolves to the t=0
-       point in anchored mode (origin IS the zero); errors in
-       unanchored mode pointing the user at adding an `origin =
-       date(...)` declaration. *)
+    (* `origin` as a referenceable identifier. Resolves to the t=0 point in
+       anchored mode (origin is the zero); in unanchored mode, E327 points the
+       user at adding an `origin = date(...)` declaration. *)
     (match ctx.origin with
      | Some _ -> Ir.Const 0.0
      | None ->
@@ -6194,28 +6097,28 @@ let infer_origin_kind src_opt dst_opt rate =
 
 (* ── Cartesian product of index bindings ─────────────────────────────────── *)
 
-(** Increment A6: a declaration's index binder over an axis that is not a
-    declared dimension. [cartesian_product] used to drop such an axis, so the
-    declaration expanded as if it were UNINDEXED, the binder was never bound,
-    and the body's `S[a]` mangled to the literal `S_a`:
+(** The dimensions named by a declaration's index binders that are not
+    declared dimensions. If [cartesian_product] dropped such an axis, the
+    declaration would expand as if it were unindexed, the binder would never
+    be bound, and the body's `S[a]` would mangle to the literal `S_a`:
 
       infection[a in aeg] : S[a] --> I[a] @ beta * S[a] * I[a]
       → error[E100]: undeclared name 'I_a'
         error[E100]: undeclared name 'S_a'
 
-    Two diagnostics, neither naming the typo, both naming identifiers the user
+    two diagnostics, neither naming the typo, both naming identifiers the user
     never wrote and cannot act on.
 
-    Checked here because [cartesian_product] is the ONE place that sees every
-    index binder of every construct that carries one — transitions, `let`s,
-    init entries, observations, interventions, events, forcings, reactive
-    interventions, quantities. Returning NO instantiations is what makes this
-    REPLACE the E100s rather than join them: the body is never resolved, so
-    nothing mangles. Same shape as A2 (gh#488) for the `sum` binder.
+    Checked in [cartesian_product] because the constructs that carry index
+    binders and expand into instances (transitions, init entries,
+    observations, interventions, events, forcings, reactive interventions,
+    quantities) enumerate their bindings through it.
+    Returning no instantiations replaces the E100s rather than joining them:
+    the body is never resolved, so nothing mangles. The `sum` binder in
+    [resolve_expr] does the same.
 
     Keys on "not declared" ([dim_values … = None]), never on "no levels": a
-    DECLARED axis that happens to have none keeps its old behaviour of dropping
-    out of the product. *)
+    declared axis that has no levels drops out of the product. *)
 let undeclared_binder_dims ctx ibs =
   List.filter_map (fun ib ->
     match ib with
@@ -6420,8 +6323,8 @@ let family_head family indices =
   Printf.sprintf "%s[%s]" family
     (String.concat ", " (List.map render_index_binding indices))
 
-(** gh#482: the shared detection behind every "a family's members must differ"
-    check (E421 for effect families). [members] pairs each expanded member with
+(** The shared detection behind every "a family's members must differ"
+    check (E421 for effect families, E422 for transition families). [members] pairs each expanded member with
     the binding environment that produced it; [key] projects the part of a
     member that determines what it does, leaving out its name. Returns the first
     group of two or more members with equal keys, and the binders whose levels
@@ -6465,7 +6368,7 @@ let find_identical_members ctx ~indices ~errors_before ~key
       Some (group, idle)
   end
 
-(** gh#482: a transition family must expand to members that differ from one
+(** E422: a transition family must expand to members that differ from one
     another. Members with the same stoichiometry, rate and draw method are the
     same flow emitted twice, so the total rate is N times what the declaration
     reads as: `inf[r in round] : S --> I @ beta * S` on unstratified S, I runs at
@@ -6519,7 +6422,7 @@ let check_transition_family_distinct ctx (tr : transition_decl) ~errors_before
     loop variables and then treats any remaining identifier as a literal string,
     so this pass is the only thing standing between a parameter/compartment name
     in a guard and a silently wrong support set. Missing a surface here means a
-    model compiles while expanding the wrong instances (gh#462). *)
+    model compiles while expanding the wrong instances. *)
 let check_guards ctx =
   let check ~loc name indices guard =
     match guard with
@@ -6617,8 +6520,7 @@ let written_expr_to_string ~(subst : (string * string) list) (e : expr) : string
 
 (* Combine signed stoichiometry entries: sum each compartment's deltas, drop any
    that net to zero (a catalyst appearing on both sides), and preserve
-   first-appearance order. Pulled out of [emit_one] so that function reads as a
-   sequence of named steps rather than an inline Hashtbl fold. *)
+   first-appearance order. *)
 let collapse_stoichiometry (entries : (string * int) list) : (string * int) list =
   let order = ref [] in
   let tbl = Hashtbl.create 8 in
@@ -6643,7 +6545,7 @@ let sole_with_sign (stoich : (string * int) list) (sign : int) : string option =
   | [(n, _)] -> Some n
   | _        -> None
 
-(* Lineage analysis (#[lineage], 2026-05-19 proposal). Runs on the
+(* Lineage analysis for a `#[lineage]` transition. Runs on the
    resolved/normalized IR rate so Pop names are fully qualified after
    stratification, and the source set is the expanded source compartments. A
    nonlinear use of a parent count is rejected with E601 pointing at the
@@ -6694,13 +6596,13 @@ let resolve_lineage (ctx : context) (tr : Ast.transition_decl)
   end
 
 (* How far the sum of a destination split's constant weights may sit from 1
-   before E423 rejects it (spec §9.1.2). Absolute, and the same as the
-   hyper_erlang weight check (E225): wide enough for the rounding in
+   before E423 rejects it (spec §9.1.2). Absolute, and the same value as the
+   hyper_erlang weight check (E225) uses: wide enough for the rounding in
    `0.7 + 0.2 + 0.1` (0.9999999999999999) or `1/3` three times, far below any
    weight a model would write on purpose. *)
 let branch_weight_tolerance = 1e-9
 
-(* gh#1205: a destination split `X --> { A : w_A, B : w_B } @ r` emits one
+(* A destination split `X --> { A : w_A, B : w_B } @ r` emits one
    flow per branch at rate w_i · r, so X leaves at (Σ w_i) · r. Constant
    weights must form a probability distribution, and E423 reports the first
    way they fail to, in this order:
@@ -6757,9 +6659,7 @@ let check_branch_weights ctx (tr : transition_decl) =
       end
 
 (** The stage copies of one member of a transition family bound over the
-    compartment set, when that member's source is a staged compartment
-    (proposal 2026-11-17-unified-staged-residence, "Families over
-    compartments").
+    compartment set, when that member's source is a staged compartment.
 
     In `bg[a in age, c in compartments] : c[a] --> @ mu * c[a]` the member
     with `c = E`, where `E` has an Erlang dwell, is a competing exit from `E`:
@@ -6978,14 +6878,11 @@ let expand_transitions_counted ctx =
             EConst 0.0
         in
         (* Extract rate wrappers: overdispersed(rate, σ²) or
-           deterministic(rate). Mismatched arg shapes are a hard
-           error (reported as C1 in the 2026-04-19 review) — before
-           this, any shape other than the exact positional form fell
-           through to `_ -> DrawPoisson`, so users who wrote
-           `overdispersed(rate=foo, sigma=bar)` or `overdispersed(foo)`
-           silently got a pure Poisson draw with no diagnostic.
-           Inference under the wrong noise model produced biased
-           posteriors; this is the "silent wrong answer" class. *)
+           deterministic(rate). Any other argument shape is an error (E260):
+           letting `overdispersed(rate=foo, sigma=bar)` or `overdispersed(foo)`
+           fall through to the final `DrawPoisson` arm would give a pure
+           Poisson draw with no diagnostic, and inference under the wrong
+           noise model gives biased posteriors. *)
         let validate_draw_shape name args n_expected shape_hint =
           Diagnostics.error ctx.diags
             ~code:"E260"
@@ -7025,9 +6922,9 @@ let expand_transitions_counted ctx =
            disambiguate `infect` → `infect_symp` / `infect_asym`. *)
         let emit_one dst_refs raw_rate_for_branch name_suffix =
           let dst_names = List.map (resolve_stoich_ref ctx tr env) dst_refs in
-          (* Fix B: a #[lineage] rate must stay fully inlined so the parent
-             decomposition can read its Pop structure (it cannot see through a
-             BindingRef). Non-lineage transitions still extract the same let. *)
+          (* A #[lineage] rate stays fully inlined so the parent
+             decomposition can read its Pop structure, which it cannot see
+             through a BindingRef. Other transitions hoist the same let. *)
           let rate =
             let prev = ctx.suppress_hoist in
             ctx.suppress_hoist <- tr.trlineage;
@@ -7092,16 +6989,14 @@ let expand_transitions_counted ctx =
             };
             Ir.draw_method     = draw_method;
             Ir.rate_grad       = [];  (* populated later by autodiff pass *)
-            Ir.rate_state_grad = [];  (* populated later by the WrtPop pass (gh#275) *)
+            Ir.rate_state_grad = [];  (* populated later by the WrtPop pass *)
             Ir.lineage         = lineage;
           }
         in
-        (* Dispatch on destination form.
-           - DstSum: one emitted transition per combo (classic path).
-           - DstBranch: one transition per branch, with rate = weight_i
-             * raw_rate. The suffix is derived from the branch's
-             destination compartment (pre-stratification) so the final
-             transition names are stable across index expansion. *)
+        (* DstSum gives one transition per combination; DstBranch gives one
+           per branch, at rate weight_i * raw_rate. A branch's name suffix is
+           its destination compartment's base name, before stratification,
+           so the transition names do not depend on index expansion. *)
         match tr.trdst with
         | DstSum dsts -> [emit_one dsts raw_rate None]
         | DstBranch branches ->
@@ -7129,7 +7024,7 @@ let expand_transitions_counted ctx =
     ctx.emitted_transitions <-
       (tr.trname, List.map (fun (r : Ir.transition) -> r.name) results)
       :: ctx.emitted_transitions;
-    (* Warn if a where guard filtered ALL combinations to zero transitions *)
+    (* Warn if a where guard filtered all combinations to zero transitions *)
     (match tr.trguard with
      | Some g when results = [] && combos <> [] ->
        Diagnostics.warning ctx.diags
@@ -7162,9 +7057,8 @@ let param_kind_to_string = function
   | PInstant     -> "instant"
   | PDuration    -> "duration"
 
-(* AST parameter-kind → typed IR [Ir.param_kind] enum (the gh#191 type-swap).
-   Distinct from [param_kind_to_string], which lowers to the free-string
-   [table.cell_kind] field still kept as a string. *)
+(* AST parameter kind → typed IR [Ir.param_kind]. [param_kind_to_string]
+   serves the IR table's [cell_kind], which is a string. *)
 let ir_param_kind_of_ast : Ast.param_type -> Ir.param_kind = function
   | PRate        -> Ir.Rate
   | PProbability -> Ir.Probability
@@ -7252,15 +7146,14 @@ let resolve_float_expr ctx e =
 
 (* ── Constant-expression dimension ───────────────────────────────────────── *)
 
-(* NET (population, time) dimension of a constant expression, computed by VALUE
-   rather than by AST shape — a bare `1e-8 'days`, a composed `(1e-8) 'days` and
-   `0.5 * 1 'day` all classify identically. `None` means UNKNOWN (a sub-term is
-   not a unit-bearing constant, e.g. a named binding), which is not the same as
-   dimensionless.
+(* The net (population, time) dimension of a constant expression, so a bare
+   `1e-8 'days`, a composed `(1e-8) 'days` and `0.5 * 1 'day` all have
+   dimension T. `None` means unknown (a sub-term is not a unit-bearing
+   constant, e.g. a named binding), which is not the same as dimensionless.
 
-   Needed wherever dimcheck does not reach: the `simulate` block (rk45
-   tolerances, gh#166) and observation-anchor offsets (gh#616), both folded at
-   compile time. One helper so the two cannot drift. *)
+   Used where the dimension checker does not reach, at positions folded at
+   compile time: the `simulate` block's rk45 tolerances, observation-anchor
+   offsets, and the unitless test of [check_instant_misuse]. *)
 let rec const_expr_dim (e : expr) : (int * int) option =
   match e with
   | EConst _       -> Some (0, 0)
@@ -7280,17 +7173,17 @@ let rec const_expr_dim (e : expr) : (int * int) option =
      | _ -> None)
   | _ -> None
 
-(* ── Observation anchors (gh#616) ────────────────────────────────────────── *)
+(* ── Observation anchors ─────────────────────────────────────────────────── *)
 
 (* `last_obs` / `first_obs` are ordinary identifiers everywhere in the DSL (an
-   undeclared one is E100) EXCEPT in three positions: `simulate { to }` (and a
-   preset's), a forcing `breakpoints` entry, and `value_at`'s time argument.
-   This classifier is the whole of that interception — one function, so the
-   three positions cannot accept different grammars. *)
+   undeclared one is E100) except at the positions listed on [anchor_class].
+   [classify_anchor] is the only function that reads them as anchors, so those
+   positions accept one grammar. *)
 
 (** What [classify_anchor] found in an expression at one of the positions
     that accept the observation anchors [first_obs] and [last_obs]:
-    [simulate { to }], the model's or a scenario's; an entry of a forcing's
+    [simulate { from }]; [simulate { to }], the model's or a scenario's; an
+    entry of a forcing's
     [breakpoints]; an end of a forcing's [window]; and the time argument of
     [value_at].
 
@@ -7328,10 +7221,11 @@ let rec mentions_obs_anchor = function
   | EList es -> List.exists mentions_obs_anchor es
   | _ -> false
 
-(* Does the offset expression carry a CALENDAR unit ('months / 'years)? Those
-   are not a constant number of days, and an anchor IS an instant — so
-   `last_obs + 6 'months` is the same Rule-1 violation `date(...) + 6 'months`
-   already is (E321). Refused only under an origin, matching E321's scope. *)
+(* Does the offset expression carry a calendar unit ('months / 'years)? Those
+   are not a constant number of days, and an anchor is an instant whose date
+   is known only at run time, so `last_obs + 6 'months` is refused (E321) as a
+   calendar step from any run-time base is. Refused only under an origin,
+   matching E321's scope. *)
 let rec mentions_calendar_unit = function
   | EUnit (_, (Months | Years)) -> true
   | EUnOp (_, e) -> mentions_calendar_unit e
@@ -7699,7 +7593,7 @@ let classify_anchor ctx ~what ~example ~loc (e : expr) : anchor_class =
     Diagnostics.error ctx.diags ~code ~loc ~message ~hint ();
     AnchorBad
   in
-  (* The offset: a constant duration, folded to model time units NOW so the
+  (* The offset: a constant duration, folded to model time units here so the
      compiled model carries no unit interpretation. *)
   let offset ~anchor ~sign off =
     if ctx.origin <> None && mentions_calendar_unit off then begin
@@ -7747,11 +7641,12 @@ let classify_anchor ctx ~what ~example ~loc (e : expr) : anchor_class =
       ~hint:(Printf.sprintf "write %s" example) ()
   | _ -> AnchorNone
 
-(* Resolve a bound expression to a float. Bounds are compile-time constants —
-   a numeric literal or arithmetic of literals, possibly **negative** (e.g. a
+(* Resolve a bound expression to a float. Bounds are compile-time constants:
+   a numeric literal or arithmetic of literals, possibly negative (e.g. a
    seed time `tau : instant in [-40, 120]` that may fall before the origin).
-   Const-evaluates via `eval_const_expr` so negated/arithmetic literals resolve
-   correctly; falls back to 0.0 for a genuinely non-constant bound. *)
+   Const-evaluates via `eval_const_expr` so negated and arithmetic literals
+   resolve; a bound that does not fold to a constant gives 0.0, with no
+   diagnostic from this function. *)
 let resolve_float_expr_simple ctx e =
   if is_const_expr e then eval_const_expr ctx e
   else
@@ -7814,7 +7709,7 @@ let warn_bare_numeric ctx ~loc (w : bare_warning) e =
       ~hint:w.bw_hint
       ()
 
-(* The `field = value` subject W324 and W325 have always quoted. *)
+(* The `field = value` subject that W324 and W325 quote. *)
 let bare_field ~code ~field ~hint e =
   { bw_code = code; bw_hint = hint;
     bw_subject = Printf.sprintf "`%s = %s`" field (Time_typing.show_short e) }
@@ -7883,7 +7778,7 @@ let fold_closed_ir (ir : Ir.expr) : float option =
    intervention's `at [...]` entry is emitted as a number only when this
    holds, so an entry with the wrong unit (`at [10 'per_day]`) stays an
    expression and the dimension checker reports it (E315) at its source,
-   as it does for a parameter-dependent entry (gh#1200). *)
+   as it does for a parameter-dependent entry. *)
 let closed_time_value (ir : Ir.expr) : float option =
   match fold_closed_ir_dim ir with
   | Some (v, (No_units | Units (0, 1))) -> Some v
@@ -7905,8 +7800,7 @@ module Lower = struct
       [judge], which runs the kind's checks and records in the context's
       [lowered] table whether they refused it; a later lowering of the same
       position reads the record and does not run the checks again. A
-      function
-      returns a value even when its position is refused, a placeholder
+      function returns a value even when its position is refused, a placeholder
       where no value exists, so that a model with several mistakes reports
       them all.
 
@@ -7984,7 +7878,7 @@ module Lower = struct
      decides, read from the unit literals of that closed arithmetic
      ([fold_closed_ir_dim]), the rule an intervention's `at [...]` entry is
      decided by ([closed_time_value]). Without it, the literal's value would be
-     folded as a time whatever its unit (gh#1243). An expression that does not
+     folded as a time whatever its unit. An expression that does not
      fold (a `date_range(...)`, spliced to dates; an observation anchor) is
      left to the checks of its position. *)
   let check_instant_units ctx ~loc ~what (p : Time_pos.instant Time_pos.t) =
@@ -8298,8 +8192,8 @@ module Lower = struct
     (ir lo, ir hi)
 end
 
-(* Is the MODEL's `simulate { to }` anchored?
-   Every site that bakes the horizon into something else classifies the RAW AST
+(* Is the model's `simulate { to }` anchored?
+   Every site that bakes the horizon into something else classifies the raw AST
    for itself, rather than reading state that `expand_simulate` set: OCaml does
    not specify the evaluation order of sibling record fields, so a
    `expand_simulate`-populated flag would be read before or after it is written
@@ -8307,8 +8201,8 @@ end
    such hazard.
 
    `mentions`, not "classifies well-formed": a malformed anchor (`2 * last_obs`)
-   still cannot be baked, and its diagnostic is `expand_simulate`'s to emit — a
-   guard site that re-classified would report the same error five times. *)
+   still cannot be baked, and its diagnostic is `expand_simulate`'s to emit; a
+   guard site that re-classified would report the same error once per site. *)
 let sim_to_is_anchored ctx =
   match ctx.simulate with
   | None -> false
@@ -8318,7 +8212,7 @@ let sim_to_is_anchored ctx =
 let sim_bare field = Some (bare_field ~code:"W324" ~field ~hint:Time_typing.hint_bare_numeric_simulate)
 
 (* The model's `simulate { from }` as a number: [t_start], for the sites that
-   BAKE it into something else (the output schedule's start, an emit
+   bake it into something else (the output schedule's start, an emit
    schedule's start, a recurring schedule's default `from`). NaN when the start
    is an observation anchor (`from = first_obs`): the runtime resolver writes
    the resolved start into every NaN start it finds, so a resolved model is the
@@ -8334,7 +8228,7 @@ let sim_t_start ctx =
       Lower.instant_const ctx ~what:"`simulate.from`" ~context:"simulate.from"
         ?bare:(sim_bare "from") sd.sim_from
 
-(* The model horizon as a compile-time number, for the sites that BAKE it into
+(* The model horizon as a compile-time number, for the sites that bake it into
    something else (a recurring schedule's default end, an emit schedule's end, a
    scenario's W106 comparison). NaN when the horizon is anchored — nothing may
    bake an anchored horizon, and NaN makes every downstream equality guard fail
@@ -8369,9 +8263,9 @@ let note_bounds ctx ~pname pbounds =
 
 (* ── Prior distribution resolution ─────────────────────────────────────── *)
 
-(** Expected keyword arguments for each supported prior distribution.
-    The first element of each pair is the arg name, the second is a
-    value-validator returning [Some error_msg] on failure. *)
+(** The keyword arguments a prior distribution takes, all of them required;
+    [None] for a name that is not a prior distribution. The constraints on
+    their values are {!validate_prior_values}. *)
 let prior_arg_signature = function
   | "uniform"     -> Some ["lower"; "upper"]
   | "normal"      -> Some ["mu"; "sigma"]
@@ -8382,7 +8276,8 @@ let prior_arg_signature = function
   | "exponential" -> Some ["rate"]
   | "log_uniform" -> Some ["lower"; "upper"]
   (* truncated_normal takes only mean/sd; its truncation bounds are read
-     from the parameter's `in [lo, hi]` declaration (one source of truth). *)
+     from the parameter's `in [lo, hi]` declaration, so the two cannot
+     disagree. *)
   | "truncated_normal" -> Some ["mean"; "sd"]
   | _             -> None
 
@@ -8448,10 +8343,9 @@ let check_prior_arg_names ctx ~loc ~qualify (ps : prior_spec) expected_args =
     else
       Hashtbl.add seen k ()
   ) ps.ps_args;
-  (* m19/C4/C10 in 2026-04-19 review: observation likelihoods use
-     `normal(mean=..., sd=...)`; priors use `normal(mu=..., sigma=...)`.
-     Users routinely mix them up. If the typo is one of these, the hint
-     names the correct spelling explicitly. *)
+  (* Observation likelihoods use `normal(mean=..., sd=...)`; priors use
+     `normal(mu=..., sigma=...)`, and the two are easily confused. For those
+     names the hint gives the prior's spelling. *)
   let mean_mu_hint k =
     match k, ps.ps_name with
     | ("mean", ("normal" | "log_normal")) ->
@@ -8583,14 +8477,11 @@ let resolve_prior_spec ?(loc = Diagnostics.no_loc) ?(bounds = None) ctx ~pname (
   end
 
 (** Classify a prior as plain (float-valued args) or hierarchical
-    (expression-valued args, e.g. parameter references). A prior is
-    hierarchical iff:
-    - the declaration has an explicit `| dim` pool clause (ps_pool_over
-      is Some), OR
-    - any argument expression contains a non-constant term (parameter
-      reference) — this allows flat-scalar leaves with hyperparent
-      references, without forcing a pooling dimension.
-    Wave 2 / malaria #3. *)
+    (expression-valued args, e.g. parameter references), and resolve it. A
+    prior is hierarchical iff the declaration has a `| dim` pool clause
+    ([ps_pool_over] is [Some]) or any argument is not a constant expression.
+    The second case lets a scalar parameter take a prior whose arguments
+    name hyperparameters without declaring a pooling dimension. *)
 let classify_and_resolve_prior_spec ?(loc = Diagnostics.no_loc) ?(bounds = None) ctx ~pname
       (ps : prior_spec) : prior_classification =
   (* An `instant` parameter's location arguments are dates: a calendar step
@@ -8618,7 +8509,7 @@ let classify_and_resolve_prior_spec ?(loc = Diagnostics.no_loc) ?(bounds = None)
   (* log_uniform and truncated_normal are constant-only distributions: they
      cannot reference hyperparameters or carry a `| dim` pooling clause.
      Without this guard they would reach [hierarchical_kind_of_name], which
-     [failwith]s — an ICE instead of a diagnostic. *)
+     [failwith]s: an internal compiler error instead of a diagnostic. *)
   else if ps.ps_name = "log_uniform" || ps.ps_name = "truncated_normal" then begin
     Diagnostics.error ctx.diags
       ~code:"E286" ~loc
@@ -8721,11 +8612,10 @@ let classify_and_resolve_prior_spec ?(loc = Diagnostics.no_loc) ?(bounds = None)
   end
 
 (* Map a `parameters {}` declaration (which never carries a `= value`, so
-   the IR value is never Fixed here) to the typed [Ir.param_value]:
-   - any inference config (bounds and/or a prior) → [Estimated] carrying it;
-   - a bare `name : kind` with neither → [Required] (supplied at runtime).
-   The compiler emits transform [Identity] and no init; the fit layer derives
-   the real transform/start per-fit. (Typed-const `let`s are [Fixed], below.) *)
+   the IR value is never [Fixed] here) to the typed [Ir.param_value]:
+   bounds or a prior give [Estimated] carrying them, and a bare
+   `name : kind` with neither gives [Required] (supplied at run time). The
+   compiler emits no init; the fit layer chooses starting points. *)
 let mk_estimated_or_required ~bounds ~prior ~hierarchical : Ir.param_value =
   match bounds, prior, hierarchical with
   | None, None, None -> Ir.Required
@@ -8818,11 +8708,9 @@ let expand_parameters ctx =
           ~hint:"each index axis must be a distinct dimension"
           ();
       let bad_dim = ref false in
-      (* The one site that ALREADY distinguished the three cases by hand, and
-         diagnoses each correctly (E330). A1 changes nothing here except the
-         spelling of the lookup — routing it through the accessor is what makes
-         "every levels lookup goes through [dim_values]" a checkable invariant
-         rather than a claim with an exception. *)
+      (* An unknown dimension and one with no levels are each diagnosed
+         (E330). The lookup goes through [dim_values], as every lookup of a
+         dimension's levels does. *)
       List.iter (fun d ->
         match dim_values ctx d with
         | None ->
@@ -8864,12 +8752,9 @@ let expand_parameters ctx =
   ) ctx.param_decls in
   from_params
 
-(* Typed constant `let`s → the IR's `constants` section, evaluated once here.
-   The same predicate decides which carry their `#'` prose into the doc index
-   — see [let_constant_kind]. *)
-(* A typed constant whose unit literals give it a dimension other than its
-   kind's: `let tau : rate = 30 'days` would otherwise be the number 30.0 of
-   kind rate, the literal's dimension silently dropped (E282). *)
+(* E282 for a typed constant whose unit literals give it a dimension other
+   than its kind's: `let tau : rate = 30 'days` would otherwise be the number
+   30.0 of kind rate, the literal's dimension silently dropped. *)
 let check_constant_units ctx (lb : let_binding) (pk : param_type) =
   let declared = match lb.ldim with Some d -> Some d | None -> Param_annot.kind_dim pk in
   let loc = diag_loc_of_ast_ctx ctx lb.lloc in
@@ -8898,13 +8783,16 @@ let check_constant_units ctx (lb : let_binding) (pk : param_type) =
       ()
   | _ -> ()
 
+(* Typed constant `let`s → the IR's `constants` section, evaluated once here.
+   [let_constant_kind] decides which; the same predicate decides which carry
+   their `#'` prose into the doc index ([build_doc_index]). *)
 let expand_constants ctx : Ir.constant list =
   List.filter_map (fun (lb : let_binding) ->
     match let_constant_kind lb with
     | Some pk ->
       check_constant_units ctx lb pk;
       let v = eval_const_expr ctx lb.lbody in
-      (* gh#1207: a constant whose value is NaN or infinite is the E520
+      (* A constant whose value is NaN or infinite is the E520
          mistake [Validate] reports for an expression; a model constant is
          evaluated here, so it is reported here, at the [let]. *)
       if not (Float.is_finite v) then
@@ -8973,14 +8861,11 @@ let expanded_observations ctx ~(declared : string) : string list =
 
 (* ── Table expansion ─────────────────────────────────────────────────────── *)
 
-(** Extract a string path from the first *positional* argument of a
-    function call. Only positional args are considered — previously
-    (m22 in the 2026-04-19 review) this used List.find_map over all
-    args regardless of keyword, so `read("file.tsv", default =
-    "fallback.tsv")` could surface either string first depending on
-    evaluation order. Positional-only means the path must always be
-    the first arg by position, matching the documented
-    `read(PATH, column = ...)` surface syntax. *)
+(** The file path of a [read(...)] or [external(...)] call: the first
+    positional argument that is a string, or [None] after reporting E200.
+    Keyword arguments are skipped, so in
+    [read("file.tsv", default = "fallback.tsv")] the path is ["file.tsv"],
+    as the documented [read(PATH, column = ...)] syntax reads. *)
 let extract_path_arg ctx func_name args =
   let path_opt = List.find_map (fun (kw, e) ->
     if kw = "" then
@@ -9003,7 +8888,7 @@ let extract_path_arg ctx func_name args =
 let rec flatten_expr_list ctx (dim_entries : table_dim_entry list) = function
   | EList es     ->
     (* Splice date_range(...) calls inside list literals before
-       recursing — Phase 2 of the 2026-05-22 typed-time proposal §4. *)
+       recursing. *)
     let es = splice_date_ranges ctx es in
     List.concat_map (flatten_expr_list ctx dim_entries) es
   | EFuncCall ("date_range", args) ->
@@ -9029,7 +8914,7 @@ let table_source_of_expr ?table_name ctx (dim_entries : table_dim_entry list) e 
        Ir.External { name; shape })
   | _ ->
     let vals = flatten_expr_list ctx dim_entries e in
-    (* gh#112: an inline table flattens to a row-major value list. Verify the
+    (* An inline table flattens to a row-major value list. Verify the
        cell count equals the product of declared dimension sizes — a too-short
        table would otherwise fail late (or read a default) and a too-long one
        would silently carry unused data. Only checked when every declared dim
@@ -9282,7 +9167,7 @@ let refuse_observation_law ctx ~(comp : string) ~(family : string)
 
 (* Lower one `comp ~ D(kw = ...)` init entry to its IR spec.
 
-   [comp] is the EXPANDED cell name, [is_real] its declared kind. Returns
+   [comp] is the expanded cell name, [is_real] its declared kind. Returns
    [None] when a diagnostic has already fired, in which case the entry is
    dropped and the compile is aborted by the error. *)
 let init_law_spec ctx ~(comp : string) ~(is_real : bool) ~(loc : Diagnostics.loc)
@@ -9334,7 +9219,7 @@ let init_law_spec ctx ~(comp : string) ~(is_real : bool) ~(loc : Diagnostics.loc
       ();
     None
   in
-  (* gh#719: the Binomial `p` reads its argument as a PROBABILITY. A count or a
+  (* The Binomial `p` reads its argument as a probability. A count or a
      rate passed there is charged `log(1e-10)` per individual outside the
      compartment — a large finite offset that no non-finite guard catches. The
      declared kind is the check; naming the parameter and its kind is what makes
@@ -9423,7 +9308,7 @@ let expand_init ctx ~(comps : Ir.compartment list) =
     | IVLaw (l, None, lloc) ->
       let loc = diag_loc_of_ast_ctx ctx lloc in
       (* The balance stage recomputes its target from the declared expression
-         after EVERY substep (`lifecycle.rs`), so a draw placed there never
+         after every substep (`lifecycle.rs`), so a draw placed there never
          survives to the first scored state: the model would read as stochastic
          and behave deterministically. *)
       if balance_target = Some ie.icomp then begin
@@ -9442,14 +9327,11 @@ let expand_init ctx ~(comps : Ir.compartment list) =
         init_law_spec ctx ~comp:concrete_name
           ~is_real:(Hashtbl.mem real_comps concrete_name) ~loc ~env l
   in
-  (* gh#114: every emitted init key must name a real expanded compartment.
-     `expand_init` previously emitted a bare/concatenated key with no check,
-     so `init { S = N0 }` against a stratified `S` produced an init entry
-     named `S` (which is not an expanded cell — the real cells are
-     `S_child`, `S_adult`), silently starting those cells at 0. Distinguish
-     the two failure shapes for a precise, located E277. We emit exactly ONE
-     diagnostic per offending entry (reviewer feedback: the prior attempt
-     emitted a no-location E513 then a located E277 for one root cause). *)
+  (* Every emitted init key must name an expanded compartment cell. Without
+     the check, `init { S = N0 }` against a stratified `S` would emit an entry
+     named `S`, which is not a cell (the cells are `S_child`, `S_adult`), and
+     those cells would start at 0 with no diagnostic. One located E277 per
+     offending entry, worded by which of the cases below it is. *)
   let check_membership ie concrete_name =
     if not (Hashtbl.mem ctx.expanded_comp_tbl concrete_name) then begin
       let loc = diag_loc_of_ast_ctx ctx ie.iloc in
@@ -9505,12 +9387,11 @@ let expand_init ctx ~(comps : Ir.compartment list) =
       let concrete_name =
         if ie.iindices = [] then ie.icomp
         else
-          (* gh#459: `init { S[age = b, sex = a] = 100 }` seeds a compartment,
-             so it has to agree with every other reference to that cell about
-             which one it is. This match is a hand-inlined copy of
-             `index_item_to_str` — it carried the same defect and would have
-             survived a fix applied only there, leaving `init` silently seeding
-             the wrong cell while rates and projections read the right one. *)
+          (* `init { S[age = b, sex = a] = 100 }` has to name the cell every
+             other reference to it names, so named indices are put in the
+             compartment's dimension order first. The match below duplicates
+             `index_item_to_str`; if the two disagreed, `init` would seed a
+             different cell from the one rates and projections read. *)
           let items = resolve_index_order ctx ~loc:Diagnostics.no_loc
                         ~what:(Printf.sprintf "compartment '%s'" ie.icomp)
                         ~dims:(comp_dims ctx ie.icomp) ie.iindices in
@@ -9543,11 +9424,9 @@ let expand_init ctx ~(comps : Ir.compartment list) =
       ) combos
     end
   ) ctx.init_entries;
-  (* Every entry is emitted as an expression. Whether it happens to be constant
-     is a runtime build detail, not a shape the IR distinguishes: the old
-     all-const/else split made a MIXED block (one literal beside one
-     parameterized entry) unrepresentable, and made the emitted shape depend on
-     a whole-block property rather than on the entry itself. *)
+  (* Every entry is emitted as its own expression or law; whether an entry is
+     constant is not a shape the IR distinguishes, so a block that mixes a
+     literal with a parameterized entry is represented entry by entry. *)
   Queue.fold (fun acc name ->
     acc @ [(name, Hashtbl.find tbl name)]
   ) [] order
@@ -9575,9 +9454,9 @@ let expand_simulate ctx =
     in
     let start_refused =
       t_start_anchor = None && mentions_obs_anchor (Time_pos.expr sd.sim_from) in
-    (* gh#616: `to = last_obs + 4 'weeks`. The anchor field carries the horizon
-       and `t_end` is baked NaN — NOT a placeholder number. Two placeholders
-       would compare EQUAL, which silently defeats every equality-based horizon
+    (* `to = last_obs + 4 'weeks`. The anchor field carries the horizon
+       and `t_end` is baked NaN, not a placeholder number. Two placeholders
+       would compare equal, which silently defeats every equality-based horizon
        guard (`refuse_scenario_horizon`, the `--to` conflict rule,
        `check_baked_recurring_ends`, the `--obs` preflight); NaN makes each of
        them fail closed. `CompiledModel::new` refuses the model outright until
@@ -9595,13 +9474,13 @@ let expand_simulate ctx =
        horizon check below would only repeat the mistake as E602. *)
     let horizon_refused =
       t_end_anchor = None && mentions_obs_anchor (Time_pos.expr sd.sim_to) in
-    (* gh#453: the horizon must be a forward interval. An empty or reversed
+    (* The horizon must be a forward interval. An empty or reversed
        one gives an empty output grid, so every backend's loop never runs and
        the run exits 0 with a header-only table. The Rust IR loader refuses it
        (`InvalidHorizon`), but only after `camdlc` has reported success, so
        refuse it here, naming both resolved values. An anchored `to` bakes NaN
-       on purpose and is resolved later (gh#616), so it is skipped exactly as
-       the loader skips it. Located at the `to = ...` entry. *)
+       on purpose and is resolved later, so it is skipped as the loader skips
+       it. Located at the `to = ...` entry. *)
     if t_end_anchor = None && t_start_anchor = None
        && not horizon_refused && not start_refused
        && not (Float.is_finite t_start && Float.is_finite t_end
@@ -9624,18 +9503,17 @@ let expand_simulate ctx =
                   order; `to` is the end of the simulated period")
         ()
     end;
-    (* gh#161: `dt` is a model knob. It is unit-aware like from/to —
-       `dt = 0.05 'months` resolves through resolve_float_expr (EUnit →
-       model time units). None when omitted, so the CLI default / --dt
-       override applies. *)
+    (* `dt` is unit-aware like from/to: `dt = 0.05 'months` is folded to
+       model time units ([Lower.length]). None when omitted, so the CLI
+       default or `--dt` applies. *)
     let dt = Option.map (Lower.length ctx ~context:"simulate.dt") sd.sim_dt in
-    (* gh#166: build the tagged integrator. atol/rtol are DIMENSIONLESS adaptive
-       tolerances (ratios, not times). dimcheck does not visit the simulate
-       block, so the dimension is checked here by computing the expression's NET
-       (population, time) dimension — NOT by AST shape: a bare `1e-8 'days`, a
-       composed `(1e-8) 'days`, and `0.5 * 1 'day` are all rejected, while a
-       dimensionless `'ratio` unit is accepted. rk4 takes NO tolerances (the
-       grammar permits `rk4 { ... }`; reject it semantically). *)
+    (* Build the tagged integrator. atol/rtol are dimensionless adaptive
+       tolerances (ratios, not times). The dimension checker does not visit
+       the simulate block, so the net (population, time) dimension is checked
+       here ([const_expr_dim]): `1e-8 'days`, `(1e-8) 'days` and
+       `0.5 * 1 'day` are all rejected, while a dimensionless `'ratio` unit is
+       accepted. rk4 takes no tolerances; the grammar permits `rk4 { ... }`,
+       so it is refused here (E106). *)
     let resolve_tol name = function
       | None -> None
       | Some (e, eloc) ->
@@ -9674,10 +9552,9 @@ let expand_simulate ctx =
       Ir.integrator; Ir.t_end_anchor; Ir.t_start_anchor }
 
 let expand_output ctx =
-  (* The output window's upper bound is no longer stored on the schedule
-     (gh#143): `simulation.t_end` is the sole horizon authority, and the
-     runtime derives output times from `[start, t_end]` at emission. Only
-     `start` is set here — defaulting to `t_start` (see below). *)
+  (* The output schedule stores no upper bound: the runtime derives output
+     times from `[start, simulation.t_end]` at emission, so `t_end` is the
+     only horizon. Only `start` is set here. *)
   let t_start = sim_t_start ctx in
   (* Default the output schedule's start to the requested window origin,
      t_start, so the trajectory covers exactly [t_start, t_end] = [from, to].
@@ -9713,16 +9590,14 @@ let expand_output ctx =
 
 (* ── Intervention expansion ──────────────────────────────────────────────── *)
 
-(** Resolve an AST expression to a bare compartment name. Used for
-    `from =` / `to =` kwargs in transfer actions.
+(** Resolve an AST expression to a bare compartment name, for the
+    `from =` / `to =` arguments of transfer actions.
 
-    Previously returned `"?"` silently when the expression resolved
-    to anything other than `Ir.Pop` (C7 in the 2026-04-19 review).
-    The resulting intervention had `src: "?"` / `dst: "?"` — a
-    compartment name that doesn't exist — and downstream consumers
-    happily carried the garbage. Fix: emit E264 naming the kind of
-    expression we actually got, returning "?" as the continuation
-    so any other errors in the same intervention surface too. *)
+    An expression that resolves to anything other than [Ir.Pop] is reported
+    as E264, naming the kind of expression it is, and gives the placeholder
+    ["?"] so that other errors in the same intervention are still reported.
+    The error fails the compile, so ["?"] never reaches the IR as a
+    compartment name. *)
 let resolve_comp_name ctx env e =
   match resolve_expr ctx env e with
   | Ir.Pop name -> name
@@ -9787,9 +9662,10 @@ let load_interpolated_for_level ctx path ~key_col ~key_val ~time_col ~value_col 
   (* A forcing's time_col is internal time. A bare number is taken directly; an
      ISO date (YYYY-MM-DD) resolves via the model's origin + time_unit — the
      same rule observation-data time columns and instant/duration tables follow
-     (docs/dates.md, "The one rule"). A failure is a located E209, never a
-     silent drop: dropping the time while keeping the value desynced the two
-     arrays and the runtime then interpolated to 0 everywhere (gh#308). *)
+     (docs/dates.md, "The one rule"). A failure is reported as E209 rather
+     than dropped: dropping the time while keeping the value would misalign
+     the two arrays, and the runtime would then interpolate to 0
+     everywhere. *)
   let parse_time_cell row_num cell =
     match float_of_string_opt cell with
     | Some t -> Some t
@@ -9858,12 +9734,12 @@ let expand_time_function_one ctx fname (env : (string * string) list)
      at a position built by the forcing schema (time_census.ml) with the same
      location the census gives it. *)
   let forcing_context = Printf.sprintf "forcing '%s'" fname in
-  (* gh#423: forcing args carry a typed [farg_value] (FStr | FExpr). Each
-     consumer below requires the arm matching its kwarg's role, so a wrong-form
-     value (a bare word where a file column is meant, a quoted string where a
-     model name is meant, a quoted `method`) is a signposted diagnostic naming
-     the fix — never a silent fallback via `dummy_loc`. Reader's rule: quoted =
-     outside the model (file), bare = inside the model or a closed enum. *)
+  (* Forcing args carry a typed [farg_value] (FStr | FExpr). Each consumer
+     below requires the arm matching its kwarg's role, so a wrong-form value
+     (a bare word where a file column is meant, a quoted string where a model
+     name is meant, a quoted `method`) is a diagnostic naming the fix. The
+     reader's rule: quoted is outside the model (a file or column), bare is
+     inside the model or a closed enum. *)
 
   (* Unwrap a model-expression arg (amplitude, period, values, on, lag, …). A
      quoted string in one of these positions is a value-shape error (E412). *)
@@ -9921,11 +9797,10 @@ let expand_time_function_one ctx fname (env : (string * string) list)
       | Some e          -> [resolve_expr ctx env e]
       | None            -> []
   in
-  (* gh#616: `breakpoints = [last_obs, last_obs + 1 'weeks]`. Deliberately a
-     SEPARATE reader from `get_kw_list`, which six keys share (`values`,
-     `coefs`, `times`, …): an anchor is a TIME, so it belongs in a knot list and
-     nowhere else. Routing it through the shared closure would silently make
-     `values = [last_obs]` legal. *)
+  (* `breakpoints = [last_obs, last_obs + 1 'weeks]`. A separate reader from
+     `get_kw_list`, which `values`, `times` and `coefs` share: an anchor is a
+     time, so it belongs in a knot list and nowhere else. Routing it through
+     the shared closure would silently make `values = [last_obs]` legal. *)
   let get_anchor_list key ~what ~example =
     match List.assoc_opt key fargs with
     | None ->
@@ -9991,12 +9866,12 @@ let expand_time_function_one ctx fname (env : (string * string) list)
       3
     end else d
   in
-  (* Proposal 2026-10-27-estimable-bsplines §6.4: `coefs = smooth(level = a,
-     slope = b, scale = tau, modes = z, per = 1 'weeks)`, the whitened
-     penalized curve. `modes` names an indexed parameter family with exactly
-     n_basis - 2 cells, each declared `real` with prior exactly
-     normal(mu = 0, sigma = 1), so the name stays honest; `level`, `slope` and
-     `scale` are scalar expressions; `per` is the reference duration. *)
+  (* `coefs = smooth(level = a, slope = b, scale = tau, modes = z,
+     per = 1 'weeks)`, the whitened penalized curve. `modes` names an indexed
+     parameter family with exactly n_basis - 2 cells, each declared `real`
+     with prior exactly normal(mu = 0, sigma = 1) (E414 otherwise); `level`,
+     `slope` and `scale` are scalar expressions; `per` is the reference
+     duration. *)
   let spline_smooth ~knots_ok ~n_basis ~degree kws =
     let err code msg hint =
       Diagnostics.error ctx.diags ~code ~loc:Diagnostics.no_loc
@@ -10080,9 +9955,9 @@ let expand_time_function_one ctx fname (env : (string * string) list)
         ();
       Ir.Link_identity
   in
-  (* A file selector (a `data =` path or a `*_col =` file column): REQUIRE a
+  (* A file selector (a `data =` path or a `*_col =` file column): requires a
      quoted string (E410 if bare). A bare identifier here would be
-     indistinguishable from a model name — the gh#423 collision this closes. *)
+     indistinguishable from a model name. *)
   let get_file_col key default =
     match List.assoc_opt key fargs with
     | None                          -> default
@@ -10108,7 +9983,7 @@ let expand_time_function_one ctx fname (env : (string * string) list)
         ();
       default
   in
-  (* A model-name arg (`table`, `time_dim`): REQUIRE a bare identifier naming a
+  (* A model-name arg (`table`, `time_dim`): requires a bare identifier naming a
      model construct (E412 if quoted). *)
   let get_model_name key default =
     match List.assoc_opt key fargs with
@@ -10132,10 +10007,10 @@ let expand_time_function_one ctx fname (env : (string * string) list)
         ();
       default
   in
-  (* `method` is a BARE closed enum (gh#423 / spec bug #4a): linear | constant |
-     spline. Reject a quoted string (the pre-gh#423 spelling) AND any value
-     outside the set — the sim's `InterpMethod` accepts only these three, so an
-     unvalidated `method = "banana"` was silently wrong at the sim boundary. *)
+  (* `method` is a bare closed enum: linear | constant | spline. A quoted
+     string and any value outside the set are refused (E411): the sim's
+     `InterpMethod` accepts only these three, so an unvalidated value would
+     be wrong at the sim boundary. *)
   let get_method () =
     match List.assoc_opt "method" fargs with
     | None -> "linear"
@@ -10163,7 +10038,7 @@ let expand_time_function_one ctx fname (env : (string * string) list)
         ();
       "linear"
   in
-  (* gh#345: a table-backed interpolated forcing draws its per-stratum series
+  (* A table-backed interpolated forcing draws its per-stratum series
      from a `tables {}` matrix. `table = temp_data` names the source; `time_dim =
      week` names which dimension is the time axis; the forcing's own index binds
      the stratum. Every table dimension must be either indexed by the forcing or
@@ -10177,9 +10052,9 @@ let expand_time_function_one ctx fname (env : (string * string) list)
     let tdims_opt = table_dims ctx tbl in
     let tdims    = Option.value ~default:[] tdims_opt in
     let stratum  = List.filter_map (function IBind (v, d) -> Some (v, d) | _ -> None) findices in
-    (* A1 splits what `[]` used to conflate: no such table, versus a table with
-       no axes to slice. The second is a real declaration (`tables { pop =
-       read("pop.tsv") }`) and deserves its own sentence. *)
+    (* No such table and a table with no axes to slice are reported
+       separately: the second is a valid declaration elsewhere
+       (`tables { pop = read("pop.tsv") }`) and gets its own message. *)
     if tdims_opt = None then
       (err ~hint:(Printf.sprintf "declare it as `tables { %s : dim \xc3\x97 time = read(...) }`" tbl)
          (Printf.sprintf "forcing '%s': `table = %s` is not a table" fname tbl); [])
@@ -10263,13 +10138,10 @@ let expand_time_function_one ctx fname (env : (string * string) list)
              | None -> Some 0 :: assign rest binders)   (* already reported as E229 *)
         in
         let fixed = assign tdims stratum in
-        (* One knot per level of [time_dim]. An UNDECLARED time_dim yields no
-           levels, so the forcing gets zero knots and the Rust knot-builder
-           rejects it at load (`compiled_model.rs`) instead of the compiler
-           rejecting it here. That is a real gap, and it is a different defect
-           from A1 — the aggregation-semantics proposal §16 lists it as an
-           independent finding that gets its own issue rather than riding along
-           on this change. *)
+        (* One knot per level of [time_dim]. An undeclared time_dim yields no
+           levels, so the forcing gets zero knots and is refused only by the
+           Rust knot-builder at load (`compiled_model.rs`), not by the
+           compiler here. *)
         let pairs = List.mapi (fun j lvl ->
           let positions = List.map (function None -> j | Some i -> i) fixed in
           let off = row_major_offset positions sizes in
@@ -10289,11 +10161,11 @@ let expand_time_function_one ctx fname (env : (string * string) list)
       end
     end
   in
-  (* gh#423 companion: reject unknown forcing kwargs (no loose semantics). The
-     forcing arg handler was the one kwarg surface in the compiler that silently
-     ignored typos — `value_column = C` was dropped and the selector fell back
-     to its default. Each kind's accepted keys are listed below; `lag` applies
-     to every kind. An unknown kind is left to the E408 default arm. *)
+  (* Unknown forcing kwargs are refused (E409): otherwise a typo such as
+     `value_column = C` would be dropped and the selector would fall back to
+     its default. Each kind's accepted keys are
+     [Time_census.Forcing_schema.keys]; `lag` applies to every kind. An
+     unknown kind is left to the E408 default arm. *)
   (match Option.map (List.map fst) (Time_census.Forcing_schema.keys fkind_v) with
    | None -> ()
    | Some keys ->
@@ -10328,7 +10200,7 @@ let expand_time_function_one ctx fname (env : (string * string) list)
     | FInterpolated ->
       let method_ = get_method () in
       (* File-backed form: data = "path" key_col = "X" time_col = "Y" value_col = "Z".
-         All four are file selectors and REQUIRE a quoted string (gh#423). *)
+         All four are file selectors and require a quoted string. *)
       (match List.assoc_opt "data" fargs with
        | Some (FStr path) ->
          let time_col  = get_file_col "time_col"  "time"  in
@@ -10356,10 +10228,10 @@ let expand_time_function_one ctx fname (env : (string * string) list)
          let (times, values) =
            load_interpolated_for_level ctx path ~key_col ~key_val ~time_col ~value_col
          in
-         (* Record WHICH file these knots came from and WHAT was in it. The
+         (* Record which file these knots came from and what was in it. The
             values are inlined below, so the runtime never opens the file
-            again — without this the compiled model, and every fit built on
-            it, is silently mute about its most volatile input. [path] is the
+            again; without this record the compiled model, and every fit
+            built on it, would not identify the data it was built from. [path] is the
             as-written string (portable, comparable), the hash is over the
             file's raw bytes. Recorded only when the file was actually
             opened: a missing file already fired E200 and is not provenance. *)
@@ -10369,7 +10241,7 @@ let expand_time_function_one ctx fname (env : (string * string) list)
             | Some sha256 -> data_source := Some { Ir.path; Ir.sha256 }
             | None        -> ());
          (* An interpolated forcing with no knots silently interpolates to 0
-            everywhere (gh#308). For an indexed forcing that almost always means
+            everywhere. For an indexed forcing that almost always means
             the key filter matched nothing — fail here, naming the stratum, so
             the user is not left with the runtime's opaque "no knots" error. *)
          (if times = [] then
@@ -10400,7 +10272,7 @@ let expand_time_function_one ctx fname (env : (string * string) list)
             config's `[data.tables]`), exactly as `data = "path"` reads them
             here. The same `external("NAME")` form declares a runtime table,
             so one binding mechanism serves both. The columns are recorded
-            now; whether the file has them is checked when it is bound. *)
+            here; whether the file has them is checked when it is bound. *)
          let time_col  = get_file_col "time_col"  "time"  in
          let value_col = get_file_col "value_col" "value" in
          let key = match env with
@@ -10428,7 +10300,7 @@ let expand_time_function_one ctx fname (env : (string * string) list)
               method_;
             })
        | Some (FExpr (EIdent (name, _))) ->
-         (* `data` names an external file; a bare word needs quotes (gh#423). *)
+         (* `data` names an external file; a bare word needs quotes. *)
          Diagnostics.error ctx.diags ~code:"E410" ~loc:Diagnostics.no_loc
            ~message:(Printf.sprintf
              "forcing '%s': data must be a quoted file path — write data = \"%s\"" fname name)
@@ -10456,7 +10328,7 @@ let expand_time_function_one ctx fname (env : (string * string) list)
              method_;
            }
          | Some (FStr _) ->
-           (* `table` names a `tables {}` entry; quotes are for files (gh#423). *)
+           (* `table` names a `tables {}` entry; quotes are for files. *)
            Diagnostics.error ctx.diags ~code:"E412" ~loc:Diagnostics.no_loc
              ~message:(Printf.sprintf
                "forcing '%s': `table` names a model construct — remove the quotes: `table = <name>`" fname)
@@ -10549,14 +10421,11 @@ let expand_time_function_one ctx fname (env : (string * string) list)
                 ();
               []
           in
-          (* Rule 4 of the 2026-05-22 typed-time proposal: in
-             anchored mode, bare-numeric entries inside `on=[...]`
-             are a hard error. The legitimate intent — calendar-
-             aligned breakpoints — wants date(...) entries (or
-             unit-annotated offsets); bare numbers under
-             origin = date(...) are almost never what the user
-             means. Corpus survey shows zero anchored models use
-             `on=[...]` today, so this breaks nothing. *)
+          (* Under an origin, a bare-number entry in `on=[...]` is an error
+             (E323): calendar-aligned ranges are meant to be written with
+             date(...) entries or unit-annotated offsets, and a bare number
+             under origin = date(...) is almost never what the modeller
+             means. *)
           let anchored = ctx.origin <> None in
           let bare_numeric_on_endpoint (e : expr) : bool =
             match e with
@@ -10593,7 +10462,7 @@ let expand_time_function_one ctx fname (env : (string * string) list)
                  steps, 363 for a 364-day period with 7-day steps). *)
               let last =
                 int_of_float (Float.round (float_of_int n_bins *. step_f)) - 1 in
-              (* gh#1135: a reversed range would run the fill loop below zero
+              (* A reversed range would run the fill loop below zero
                  times and leave the forcing 0 in every bin. *)
               if lo > hi then
                 Diagnostics.error ctx.diags ~code:"E406" ~loc:Diagnostics.no_loc
@@ -10607,10 +10476,11 @@ let expand_time_function_one ctx fname (env : (string * string) list)
                      spans the end of the period is two ranges, %d:%d and 0:%d"
                     hi lo lo last hi)
                   ()
-              (* gh#1139 (D66): a range past the end of the period is refused,
-                 not read modulo the period. The fill loop below clamps at the
-                 last bin, so wholly past it switched on no bins and partly
-                 past it was silently cut at the period end. *)
+              (* A range past the end of the period is refused, not read
+                 modulo the period. The fill loop below clamps at the last
+                 bin, so a range wholly past it would switch on no bins and
+                 one partly past it would be silently cut at the period
+                 end. *)
               else if hi > last then begin
                 let effect =
                   if lo > last then "so it would switch on no bins"
@@ -10686,9 +10556,8 @@ let expand_time_function_one ctx fname (env : (string * string) list)
       in
       Ir.Periodic { period = period_expr; values }
     | FFourier ->
-      (* gh#59: harmonics = [(a_1, b_1), (a_2, b_2), ...].
-         Accepts a list-of-pairs encoded as `[(a, b), ...]` in the
-         DSL — the parser produces EList of E2-tuples / lists. *)
+      (* harmonics = [(a_1, b_1), (a_2, b_2), ...]: a list of pairs, each of
+         which reaches here as a two-element EList. *)
       let period_expr = get_kw "period" in
       let harm_arg = match List.assoc_opt "harmonics" fargs with
         | Some fv -> (match expr_of_farg "harmonics" fv with Some e -> e | None -> EList [])
@@ -10719,10 +10588,9 @@ let expand_time_function_one ctx fname (env : (string * string) list)
       in
       Ir.Fourier { period = period_expr; harmonics }
     | FPeriodicSpline ->
-      (* gh#59 v2 (2026-05-12): uniform knots — user gives n_basis count
-         and optional degree (default 3); the evaluator derives knot
-         positions from period/n_basis. See proposal at
-         docs/dev/proposals/2026-05-12-periodic-bspline-algorithm.md. *)
+      (* Uniform knots: the model gives the n_basis count and an optional
+         degree (default 3); the evaluator derives knot positions from
+         period / n_basis. *)
       let period_expr = get_kw "period" in
       let n_basis = match List.assoc_opt "n_basis" fargs with
         | None ->
@@ -10764,8 +10632,8 @@ let expand_time_function_one ctx fname (env : (string * string) list)
       Ir.PeriodicSpline { period = period_expr; n_basis; degree; coefs;
                           link = spline_link () }
     | FBspline ->
-      (* Proposal 2026-10-27-estimable-bsplines §4.3: a clamped B-spline over a
-         window, held at its end values outside it. Two knot forms, exactly one
+      (* A clamped B-spline over a window, held at its end values outside
+         it. Two knot forms, exactly one
          of which is given: `window = [a, b]` with `n_basis` (n_basis − degree
          equal intervals), or explicit `breakpoints` (n_basis implied). Window
          ends and breakpoints read observation anchors like `piecewise`
@@ -10844,20 +10712,20 @@ let expand_time_function_one ctx fname (env : (string * string) list)
         ();
       Ir.Piecewise { breakpoints = []; values = [] }
   in
-  (* GH #8: the forcing's tier-3 unit literal drives both the stored-
-     value scale normalisation and the declared dimension. Scale is 1.0
-     for `'count` / `'ratio` (counts and dimensionless multipliers pass
-     through); non-trivial for rate units (e.g. `'per_year` with
-     `time_unit = 'days` gives 1/365.2425). The dim-checker reads
-     `time_function.dim` authoritatively — no value-based inference. *)
+  (* The forcing's unit literal sets both the scale applied to its stored
+     values and its declared dimension. The scale is 1.0 for `'count` /
+     `'ratio` (counts and dimensionless multipliers pass through) and not 1
+     for rate units (e.g. `'per_year` with `time_unit = 'days` gives
+     1/365.2425). The dimension checker takes the forcing's dimension from
+     `time_function.dim`, not from its values. *)
   let scale = unit_to_model_time ctx 1.0 funit in
   let scale_expr e =
     if scale = 1.0 then e
     else Ir.BinOp { op = Mul; left = e; right = Ir.Const scale }
   in
   (* A spline's unit scale s goes through its coefficients. Identity link:
-     each coefficient times s (as every value-carrying kind). Log link
-     (proposal §4.4): each coefficient plus ln s, so by the partition of unity
+     each coefficient times s (as every value-carrying kind). Log link:
+     each coefficient plus ln s, so by the partition of unity
      the value is s·exp(g) exactly. The shift ln s is a plain number: a
      literal that is a whole term of the sum, so the coefficient beside it is
      what the position constrains, and it must be dimensionless (E301). *)
@@ -10881,11 +10749,11 @@ let expand_time_function_one ctx fname (env : (string * string) list)
     | Ir.Periodic p ->
       Ir.Periodic { p with Ir.values = List.map scale_expr p.values }
     | Ir.Fourier _ ->
-      (* gh#59: fourier harmonics are dimensionless modulators; scale
-         applies to the declared forcing dim, not the coef values. *)
+      (* Fourier harmonics are dimensionless modulators; the scale is not
+         applied to them. *)
       kind
     | Ir.PeriodicSpline ps ->
-      (* gh#59 v2: scale applies to the coefficient values (n_basis/
+      (* The scale applies to the coefficient values (n_basis/
          degree are integers, period is dimensional and unchanged). *)
       Ir.PeriodicSpline { ps with Ir.coefs = List.map (spline_scale ps.link) ps.coefs }
     | Ir.BSpline ({ coefs = Ir.Coefs_explicit cs; _ } as b) ->
@@ -10904,40 +10772,31 @@ let expand_time_function_one ctx fname (env : (string * string) list)
       Ir.BSpline { b with Ir.coefs }
   in
   let dim = unit_lit_to_dim funit in
-  (* gh#314: optional `lag = <duration>` — an evaluation-time shift applied
-     uniformly to every forcing kind (the runtime evaluates the forcing at
-     `t − lag`). The kwarg value is resolved like any other forcing argument,
-     so a unit-annotated literal (`10 'days`) is rescaled into the model's
-     `time_unit` by `resolve_expr` (via `EUnit`/`unit_to_model_time`), and a
-     bare parameter reference (`lag = tau`) is preserved as `Param`. Absent
-     ⇒ `None` ⇒ no shift. The dim-checker validates that `lag` carries a time
-     dimension. *)
+  (* Optional `lag = <duration>`: a shift of evaluation time applied to
+     every forcing kind (the runtime evaluates the forcing at `t − lag`).
+     It is lowered as a length ([Lower.length_expr]), so a unit-annotated
+     literal (`10 'days`) is rescaled into the model's `time_unit` and a bare
+     parameter reference (`lag = tau`) stays a `Param`. Absent means no
+     shift. The dimension checker checks that `lag` is a time. *)
   let lag = match Option.bind (List.assoc_opt "lag" fargs) (expr_of_farg "lag") with
     | None   -> None
     | Some e ->
       Some (Lower.length_expr ctx env ~context:forcing_context
               (Time_census.Forcing_schema.length ~loc:fspan e))
   in
-  (* Return the load-time rescale factor [scale] alongside the expanded forcing:
-     it is the single source of the per-forcing scale (L403 gh#13 needs it to
-     tell an actually-rescaled forcing from a same-unit one, and cannot recover
-     it from [Ir.time_function], which retains only [dim]). *)
+  (* Return the load-time rescale factor [scale] alongside the expanded
+     forcing: lint L403 needs it to tell a rescaled forcing from a same-unit
+     one, and cannot recover it from [Ir.time_function], which keeps only
+     [dim]. *)
   ({ Ir.name = fname; Ir.kind; Ir.dim; Ir.lag;
      Ir.data_source = !data_source }, scale)
 
-(** Expand ODE equations from the DSL's `ode { X = expr }` blocks into
-    IR `ode_equation` records.
+(** The IR ODE equations of the model's `ode { X = expr }` blocks.
 
-    The DSL surface currently takes a bare compartment name (no
-    indices); each `ode_decl` maps 1:1 to an `Ir.ode_equation`. If the
-    parser is later extended with stratified ODEs, this needs a
-    cartesian-product loop like `expand_time_functions`. Reported as
-    C5 in the 2026-04-19 compiler review — previously
-    `Ir.ode_equations` was hardcoded to `[]`, so every `ode {}` block
-    was silently dropped and any `: real` compartment that depended on
-    its ODE stayed frozen at its init value. Post-expansion integrity
-    (`Validate.validate`, M1 in the same review) will error when a
-    `Real` compartment has no emitted equation. *)
+    An `ode` entry names a bare compartment, without indices, so each
+    `ode_decl` becomes one `Ir.ode_equation`. A `real` compartment left
+    without an equation is refused after expansion by `Validate.validate`
+    (E509). *)
 let expand_ode_equations ctx : Ir.ode_equation list =
   List.map (fun (od : ode_decl) ->
     let deriv = normalize_expr (resolve_expr ctx [] od.oderiv) in
@@ -11005,9 +10864,9 @@ let param_range_lower (p : Ir.parameter) : float option =
 (* The sign of [e], a lag. A lag is known to be non-negative when it is a
    finite constant at least 0, a parameter whose declared range starts at 0
    or above, or one of these forms over terms known to be non-negative: a
-   sum, product, quotient or `min` of them, a power whose base is one, a
-   conditional both of whose branches are, a `max` with at least one such
-   argument, `sqrt`, `floor` or `ceil` of one; or `abs`, `exp` or `tanh` of
+   sum, product, quotient or `min` of them, a power whose base is one of them,
+   a conditional both of whose branches are, a `max` with at least one such
+   argument, `sqrt`, `floor`, `ceil` or `tanh` of one; or `abs` or `exp` of
    any term. A `mod` and a table cell chosen when the model runs are not
    analysed. [constants] are the model's typed constants; a shared binding
    is read through [ctx.hoisted_rev]. *)
@@ -11141,9 +11000,9 @@ let lag_kind_text (k : param_type) : string =
    whose sign depends on a parameter is accepted only when the parameter's
    declared range makes it non-negative ([lag_sign]): a constant lag below
    0, or not a finite number, is E424, and any other lag not known to be at
-   least 0 is E425. A
-   value supplied at run time is checked against the declared bounds by the
-   runtime, not here. Each diagnostic is reported once per declaration, so
+   least 0 is E425. A value supplied at run time is checked against the
+   declared bounds by the runtime, not here. Each diagnostic is reported once
+   per declaration, so
    an indexed forcing family does not repeat it for every member. *)
 let check_forcing_lags ctx ~(time_functions : Ir.time_function list)
     ~(parameters : Ir.parameter list) ~(constants : Ir.constant list) =
@@ -11259,9 +11118,8 @@ let check_forcing_lags ctx ~(time_functions : Ir.time_function list)
         once "E425" message ~detail:reads_past ~hint
   ) time_functions
 
-(* The expanded cell a `set`/`add` target denotes (proposal
-   2026-11-01-indexed-set-targets). Both verbs resolve it the same way, and the
-   result then goes through [check_action_target].
+(* The expanded cell a `set`/`add` target denotes. Both verbs resolve it the
+   same way, and the result then goes through [check_action_target].
 
    The target is a compartment name, optionally indexed. Inside an effect family
    the name may be a `c in compartments` binder, which stands for the compartment
@@ -11270,10 +11128,11 @@ let check_forcing_lags ctx ~(time_functions : Ir.time_function list)
    level; a literal level stands for itself), and named items are placed in the
    compartment's declared dimension order by [resolve_index_order].
 
-   An indexed target must index every dimension of its compartment (E265). A
-   `set` does not fan out over an omitted dimension the way a transition does
-   (spec section 9.5): its right-hand side would then be ambiguous, since `c[a]`
-   there could mean the cell being set or the stratum total. Returns the base
+   An indexed target must index every dimension of its compartment (E265; spec
+   §13.1, "Targets of `set` and `add`"). A `set` does not fan out over an
+   omitted dimension the way a transition does: its right-hand side would then
+   be ambiguous, since `c[a]` there could mean the cell being set or the
+   stratum total. Returns the base
    compartment and the concrete cell name, or [None] after reporting that error,
    so the caller emits no action for the instance. *)
 let resolve_action_target ctx ~name ~loc ~verb env comp idxs =
@@ -11285,9 +11144,8 @@ let resolve_action_target ctx ~name ~loc ~verb env comp idxs =
   match residence_of ctx base with
   | Some r when is_residence_ref r idxs ->
     (* A residence reference: the compartment with its population dimensions
-       indexed and no stage (proposal 2026-11-17-unified-staged-residence,
-       "Residence mapping rules"). `add` enters stage 1, as every inflow does;
-       `set` is refused, because a total has no single meaning across the
+       indexed and no stage. `add` enters stage 1, as every inflow does; `set`
+       is refused (E366), because a total has no single meaning across the
        stages. *)
     let pop_dims = List.filter (fun d -> d <> r.res_stage_dim) (comp_dims ctx base) in
     let items = resolve_index_order ctx ~loc
@@ -11340,14 +11198,14 @@ let resolve_action_target ctx ~name ~loc ~verb env comp idxs =
     end else
       Some (base, String.concat "_" (base :: List.map (index_item_to_str env) items))
 
-(* gh#461: a `set`/`add` target must name exactly ONE expanded compartment.
-   `set` previously also accepted a stratified base name and `add` was not
-   checked at all, so `camdlc check` could approve DSL whose IR carries a
-   dangling or ambiguous action target. Spec §13.1: "that name must be a single
-   declared compartment … write the expanded stratum name directly".
+(* Refuses (E265) a `set`/`add` target that is not exactly one expanded
+   compartment cell (spec §13.1, "Targets of `set` and `add`"). Without the
+   check the IR would carry an action whose target names no cell, or a family
+   of them.
 
-   Two failure shapes, two diagnostics — mirroring the `init` membership check
-   (E277) so a family and a typo do not collapse into one vague message. *)
+   A stratified family and an undeclared name get different messages, as in
+   the `init` membership check (E277), so a family and a typo do not collapse
+   into one vague message. *)
 let check_action_target ctx ~name ~loc ~verb ~base ~concrete =
   if not (Hashtbl.mem ctx.expanded_comp_tbl concrete) then begin
     if Hashtbl.mem ctx.comp_tbl base then begin
@@ -11355,7 +11213,7 @@ let check_action_target ctx ~name ~loc ~verb ~base ~concrete =
       | [] ->
         (* No cells: a dimension the compartment is stratified by has no
            levels, typically because its data file could not be read, which
-           is reported where the dimension is read (gh#1228). *)
+           is reported where the dimension is read. *)
         Diagnostics.error ctx.diags ~code:"E265" ~loc
           ~message:(Printf.sprintf
             "intervention '%s' %s '%s', a cell of compartment '%s', which has \
@@ -11420,8 +11278,9 @@ type endpoint = {
           reference that names its stage. *)
 }
 
-(* [None] when the expression is not a compartment reference at all — the
-   caller emits E264, preserving the existing diagnostic for `from = S + R`. *)
+(* The endpoint [e] denotes. [None] when [e] is not a compartment reference,
+   or when resolving it failed; for the first, such as `from = S + R`, the
+   caller reports E264. *)
 let resolve_action_endpoint ctx env ~name:iv_name ~loc (e : expr) : endpoint option =
   let written = match e with
     | EIdent  (s, _)        -> Some (s, [], true)      (* `S`    — the whole family *)
@@ -11465,7 +11324,7 @@ let resolve_action_endpoint ctx env ~name:iv_name ~loc (e : expr) : endpoint opt
                 ep_cells = [ List.filter_map Fun.id cells ] }
        else None
      | _ ->
-       (* The dimensions come from the DECLARATION, and whether they apply
+       (* The dimensions come from the declaration, and whether they apply
           depends on how the endpoint was written, not on how many cells it
           happens to have. `resolve_expr` returns [Ir.Pop] rather than
           [Ir.PopSum] for a family with exactly one cell, so keying on the
@@ -11492,11 +11351,11 @@ let resolve_action_endpoint ctx env ~name:iv_name ~loc (e : expr) : endpoint opt
     from every cell or that count split across them. *)
 type transfer_amount = TFraction of expr | TCount of expr
 
-(* gh#204: the shared action resolver — used by both scheduled
-   interventions/events and reactive policies, so the transfer-kwarg validation
-   (E261/E262) and the action target check (E265) live in ONE place rather than
-   forking across the two fire sources. [name] is the expanded instance name
-   (for diagnostics); [loc] its source location. *)
+(* The IR actions of one action of an expanded intervention instance. Both
+   scheduled interventions and reactive policies lower their actions here, so
+   the transfer-argument checks (E261/E262) and the target checks (E265) are
+   the same for both. [name] is the expanded instance name (for diagnostics);
+   [loc] its source location. *)
 let resolve_intervention_action ctx env ~name ~family ~loc ~binders (action : action_decl) : Ir.action list =
   match action with
   | ATransfer kwargs ->
@@ -11561,10 +11420,10 @@ let resolve_intervention_action ctx env ~name ~family ~loc ~binders (action : ac
     in
     (match endpoint_of "from", endpoint_of "to", amount with
      | Some s_ep, Some d_ep, Some amt ->
-       (* Pair only when both endpoints carry the SAME declared dimensions.
+       (* Pair only when both endpoints carry the same declared dimensions.
           Comparing expanded cell names instead would accept two different
-          dimensions that share level names and transfer across them silently
-          (gh#459's hazard); comparing declarations cannot. *)
+          dimensions that share level names and transfer across them
+          silently. *)
        if s_ep.ep_dims <> d_ep.ep_dims then begin
          let shape ep =
            match ep.ep_dims with
@@ -11611,12 +11470,11 @@ let resolve_intervention_action ctx env ~name ~family ~loc ~binders (action : ac
            ();
          []
        end else if binders <> [] && List.length s_ep.ep_cells > 1 then begin
-         (* A bare endpoint inside an INDEXED family fans out per instance, so
-            every cell receives the transfer once per instance — N× the intended
-            movement. Before bare endpoints expanded at all this was E264, so
-            without this guard the feature converts a hard error into a wrong
-            number. Inside `vacc[a in age]`, a bare `S` means `S[a]`; requiring
-            the modeller to write it keeps the meaning on the page. *)
+         (* A bare endpoint inside an indexed family fans out in every
+            instance, so every cell would receive the transfer once per
+            instance, N times the intended movement. Inside `vacc[a in age]`
+            the modeller presumably means `S[a]` by a bare `S`; requiring it to
+            be written keeps the meaning on the page. *)
          Diagnostics.error ctx.diags ~code:"E239" ~loc
            ~message:(Printf.sprintf
              "intervention family '%s[%s]' expands to one instance per stratum, \
@@ -11635,7 +11493,7 @@ let resolve_intervention_action ctx env ~name ~family ~loc ~binders (action : ac
          (* Equal declared dimensions ⇒ [expand_compartment_name] enumerated
             both in the same order, so zipping is a keyed join over the
             population cells. Each pair is then lowered by the residence
-            mapping rules (proposal 2026-11-17-unified-staged-residence):
+            mapping rules:
 
               one cell          → one cell            plain transfer
               one cell          → staged              plain transfer into stage 1
@@ -11692,12 +11550,11 @@ let resolve_intervention_action ctx env ~name ~family ~loc ~binders (action : ac
          end else
          match amt with
          | TCount _ when List.length pairs > 1 ->
-           (* A count is ABSOLUTE. Fanning it out would move `count` people out
-              of EVERY stratum, multiplying the intended total by the number of
-              cells — 1548× on the spec's own national example. "Split
-              proportionally" is an equally plausible reading. The spec
-              specifies only the `fraction` expansion, so rather than pick one
-              silently, make the modeller say which they meant. *)
+           (* A count is absolute. Fanning it out would move `count` people out
+              of every stratum, multiplying the intended total by the number of
+              cells; "split proportionally" is an equally plausible reading.
+              The spec defines only the `fraction` expansion (§25.10), so the
+              modeller is made to say which was meant. *)
            Diagnostics.error ctx.diags ~code:"E238" ~loc
              ~message:(Printf.sprintf
                "intervention '%s': `count` on a bare stratified transfer is \
@@ -11717,7 +11574,7 @@ let resolve_intervention_action ctx env ~name ~family ~loc ~binders (action : ac
                ~what:(Printf.sprintf "the transfer of '%s'" family)
                ~src:s_ep.ep_base ~dst:d_ep.ep_base ~dst_kind:Erlang_dest;
            (* A fraction is scale-free, so the same value applies to every
-              population cell — exactly the spec §25.10 expansion. *)
+              population cell (spec §25.10). *)
            let amount = match amt with
              | TFraction fe -> `Fraction (resolve_expr ctx env fe)
              | TCount ce    -> `Count (resolve_expr ctx env ce)
@@ -11752,8 +11609,8 @@ let resolve_intervention_action ctx env ~name ~family ~loc ~binders (action : ac
        [Ir.AddAction { Ir.add_compartment = concrete; Ir.add_count = resolve_expr ctx env expr;
                      Ir.add_count_grad = [] }])
 
-(** gh#482: an indexed effect family (scheduled intervention, event, or reactive
-    policy) must expand to instances that differ from one another. Two instances
+(** Refuses (E421) an indexed effect family (scheduled intervention, event, or
+    reactive policy) whose instances do not differ from one another. Two instances
     with the same actions and the same fire source both fire, so the action is
     applied once per instance — `sia[r in round] : transfer(count = n, …)` whose
     body never mentions `r` moves 2n from a model that reads as n.
@@ -11813,8 +11670,7 @@ let expand_scheduled_actions ctx decls ~(kind : Ir.intervention_kind) =
   List.concat_map (fun iv ->
     let iv_loc = diag_loc_of_ast_ctx ctx iv.ivloc in
     if iv.ivaction = [] then begin
-      (* A scheduled intervention or event must carry at least one action.
-         Empty was previously an implicit `ATransfer []` that misfired as E261. *)
+      (* A scheduled intervention or event must carry at least one action. *)
       let noun = match kind with Ir.Scenario -> "intervention" | Ir.Event -> "event" in
       Diagnostics.error ctx.diags ~code:"E296" ~loc:iv_loc
         ~message:(Printf.sprintf "%s '%s' has no action" noun iv.ivname)
@@ -11843,23 +11699,20 @@ let expand_scheduled_actions ctx decls ~(kind : Ir.intervention_kind) =
           (* `date_range(...)` calls are spliced into their expanded list of
              `EConst` entries before resolving, inside
              [Lower.instant_list_expr]. *)
-          (* gh#69: parametric `at [...]` lists must reach the runtime
-             with their parameter references intact. Resolve every
-             entry, then: if every entry is a compile-time constant,
-             emit `Ir.AtTimes` with the values in model time units;
-             otherwise emit `Ir.AtTimesExpr` with the resolved IR
-             expressions, which the Rust runtime evaluates once per
-             simulation start against the current `params` vector.
-             Mixed constant + parametric lists go through `AtTimesExpr`
-             uniformly.
+          (* Parametric `at [...]` lists must reach the runtime with their
+             parameter references intact. Resolve every entry, then: if every
+             entry is a compile-time constant, emit `Ir.AtTimes` with the
+             values in model time units; otherwise emit `Ir.AtTimesExpr` with
+             the resolved IR expressions, which the Rust runtime evaluates once
+             per simulation start against the current `params` vector. Mixed
+             constant + parametric lists go through `AtTimesExpr` uniformly.
 
-             gh#1200: an entry is a compile-time constant whatever its
-             spelling — a bare number, a unit literal (`10 'days`), or
-             instant arithmetic closed over constants (`origin + 2
-             'weeks`, `date(...)`), provided its unit literals make it a
-             time ([closed_time_value]). Testing for `Ir.Const` alone
-             sent unit-literal lists down the parametric path, which the
-             exact-alignment timeline refuses. *)
+             An entry is a compile-time constant whatever its spelling: a bare
+             number, a unit literal (`10 'days`), or instant arithmetic closed
+             over constants (`origin + 2 'weeks`, `date(...)`), provided its
+             unit literals make it a time ([closed_time_value]). Testing for
+             `Ir.Const` alone would send unit-literal lists down the
+             parametric path, which the exact-alignment timeline refuses. *)
           let resolved =
             Lower.instant_list_expr ctx env ~context:(label ^ " at-time") ?bare:at_bare ps in
           let folded = List.map closed_time_value resolved in
@@ -11880,10 +11733,10 @@ let expand_scheduled_actions ctx decls ~(kind : Ir.intervention_kind) =
             | Some p -> recur_instant ~what:"a schedule's `from`" ~field:"from" p
             | None   -> t_start
           in
-          (* gh#616: a recurring schedule with no explicit `to` DEFAULTS its end
-             to the model horizon — which an anchored horizon cannot supply at
-             compile time. Refused here, and refused BEFORE the E241
-             (`from <= to`) check below: with the baked end at NaN, `start >
+          (* A recurring schedule with no explicit `to` takes the model horizon
+             as its end, which an anchored horizon cannot supply at compile
+             time. Refused here (E336), and the E241 (`from <= to`) check below
+             is skipped in that case: with the baked end at NaN, `start >
              end_` is false and E241 would not fire at all; were it a number,
              E241 would fire and blame the intervention's `from`, sending the
              author to fix a field that is not the problem. *)
@@ -11929,10 +11782,9 @@ let expand_scheduled_actions ctx decls ~(kind : Ir.intervention_kind) =
           end;
           Ir.Recurring { Ir.start; Ir.period; Ir.end_; Ir.at_day = None }
         | SEveryAtDay { every; at_day = day } ->
-          (* gh#616: this schedule form has NO `to` key in its grammar, so the
-             general advice ("give the schedule its own end") is unachievable —
-             it gets its own message rather than an E336 the author cannot act
-             on. Its end always comes from the model horizon. *)
+          (* This schedule form has no `to` key in its grammar and its end is
+             always the model horizon, so E336's advice ("give the schedule its
+             own end") cannot be followed; it gets its own message (E337). *)
           if sim_to_is_anchored ctx then
             Diagnostics.error ctx.diags
               ~code:"E337" ~loc:iv_loc
@@ -11967,17 +11819,18 @@ let expand_scheduled_actions ctx decls ~(kind : Ir.intervention_kind) =
     end
   ) decls
 
-(* ── Reactive interventions (gh#204) ─────────────────────────────────────────
+(* ── Reactive interventions ──────────────────────────────────────────────────
    Lower a reactive policy to an `Ir.intervention` with `fire = Reactive`. The
    trigger predicate is a dedicated ADT (not the shared expr): observed() /
-   sum_observed() are recognised ONLY here, never in a rate. *)
+   sum_observed() are lowered only here; in a rate or any other model
+   expression `resolve_expr` refuses them (E278). *)
 
 let cmp_of_binop = function
   | Lt -> Ir.CmpLt | Le -> Ir.CmpLe | Gt -> Ir.CmpGt
   | Ge -> Ir.CmpGe | Eq -> Ir.CmpEq | Neq -> Ir.CmpNeq
   | _  -> Ir.CmpEq   (* unreachable: caller checks the op is a comparison *)
 
-(* When the observed quantity is on the RIGHT (`2 <= observed(x)`), flip the
+(* When the observed quantity is on the right (`2 <= observed(x)`), flip the
    operator so the lowered form is always `quantity <op> threshold`. *)
 let flip_cmp = function
   | Ir.CmpLt -> Ir.CmpGt | Ir.CmpGt -> Ir.CmpLt
@@ -12130,16 +11983,14 @@ let rec lower_trigger ctx env ~name ~loc ~ast_loc (p : trig_pred) : Ir.trigger_e
 let expand_reactive ctx decls =
   List.concat_map (fun (rx : reactive_decl) ->
     let rx_loc = diag_loc_of_ast_ctx ctx rx.rxloc in
-    (* gh#616: a reactive policy's monitoring walk is bounded by the emit
-       schedule's COMPILER-BAKED end (reactive.rs:111-117), not by the run
-       horizon. The runtime's extension guard recognises "this end came from the
-       model horizon" by comparing `r.end == old_end`, which goes quiet the
-       moment the baked end is NaN. So under an anchored horizon the dynamics
-       would run to the resolved end while the policy silently stopped reacting
-       — no error, no warning, a plausible trajectory with the intervention
-       missing from its tail. Refused at compile time instead; the deeper fix
-       (the reactive walk takes the RUN horizon, the gh#143 move the observation
-       walk already made) is the follow-up named in the gh#626 proposal. *)
+    (* A reactive policy's monitoring walk is bounded by the end of the emit
+       schedules of the streams it reads, which the compiler bakes from the
+       model horizon, not by the run horizon (`schedule_emit_times` in
+       rust/crates/sim/src/reactive.rs). Under an anchored horizon that end is
+       not known at compile time and is baked as NaN, so the dynamics would run
+       to the resolved end while the policy stopped reacting: no error, no
+       warning, and a plausible trajectory with the intervention missing from
+       its tail. Refused at compile time (E338). *)
     if sim_to_is_anchored ctx then
       Diagnostics.error ctx.diags
         ~code:"E338" ~loc:rx_loc
@@ -12200,7 +12051,7 @@ let expand_reactive ctx decls =
             ();
           true
       in
-      (* once = true disables forever; cooldown rate-limits a REPEATING policy.
+      (* once = true disables forever; cooldown rate-limits a repeating policy.
          The two are contradictory — reject rather than silently ignore one. *)
       if once && cooldown <> None then
         Diagnostics.error ctx.diags ~code:"E276" ~loc:rx_loc
@@ -12232,11 +12083,11 @@ let expand_interventions ctx =
   @ expand_scheduled_actions ctx ctx.event_decls ~kind:Ir.Event
   @ expand_reactive ctx ctx.reactive_decls
 
-(* gh#204: every observation stream a reactive trigger reads must be a declared
-   observation. Run as a post-pass once both interventions and observations are
-   expanded (the expanded stream names — incl. stratified `weekly_cases_north` —
-   are the source of truth), so an indexed trigger that resolves to a name no
-   observation produces is caught. *)
+(* Every observation stream a reactive trigger reads must be a declared
+   observation (E279). Run as a post-pass once both interventions and
+   observations are expanded, and compared against the expanded stream names
+   (including stratified ones such as `weekly_cases_north`), so an indexed
+   trigger that resolves to a name no observation produces is caught. *)
 let rec trigger_stream_refs (t : Ir.trigger_expr) : string list =
   match t with
   | Ir.TECmp (Ir.TQObserved { stream; _ }, _, _) -> [stream]
@@ -12265,7 +12116,7 @@ let validate_reactive_streams ctx (model : Ir.model) =
 (* Render an expression as the modeller would write it, for hints that must
    quote their own operand back (a migration a reader can paste). Precedence
    follows the grammar: comparison < additive < multiplicative < power <
-   unary. Only used on the SURFACE AST — before `via` lowering adds stage sums
+   unary. Only used on the surface AST, before `via` lowering adds stage sums
    the modeller never wrote. *)
 let surface_src (e : expr) : string =
   let num f =
@@ -12444,7 +12295,7 @@ let reads_flow ctx (e : expr) : bool =
   in
   go [] e
 
-(* The dimensions an expression collapses (D3): the axis of every `sum(v in d,
+(* The dimensions an expression collapses (E358): the axis of every `sum(v in d,
    ...)` it contains, plus every declared stratum a bare compartment name pools,
    reached through `let` bodies (visiting set as above). A set, not a multiset:
    two parallel sums over one axis (`sum(a in age, I[a]) + sum(a in age, R[a])`)
@@ -12482,11 +12333,11 @@ type bare_pool =
       (** A [let] [name] whose body pools compartment [via] by a bare
           name, over [dims]. *)
 
-(* The bare pools in [e], on the SURFACE AST, so the only axes a compartment has
-   are the strata declared in `dimensions {}` — residence structure created by
-   `via` does not exist yet and so can never be reported (§3: "you may omit
-   residence structure from an index; you may not omit a population stratum").
-   Hand-rolled staging declared in `dimensions {}` is a population stratum.
+(* The bare pools in [e], on the surface AST, so the only axes a compartment has
+   are the strata declared in `dimensions {}`: residence structure created by
+   `via` does not exist yet and so is never reported. Residence structure may be
+   omitted from an index; a population stratum may not. Hand-rolled staging
+   declared in `dimensions {}` is a population stratum.
 
    - `sum(e)` with no binder ([Total]) states the pooling: nothing under it is
      reported.
@@ -12518,9 +12369,8 @@ let rec bare_pools ctx memo visiting (e : expr) : bare_pool list =
 (* The tag on a `let` binding: the first compartment its body pools by a bare
    name, directly or through a nested binding. Memoized per binding name in
    [memo], so it is a property of the binding — computed from its body alone,
-   once — and never of whichever use site reached it first (§10: "the tag lives
-   on the binding, not the expression"). The visiting set stops a
-   self-referential `let`, which E201 reports later. *)
+   once — and never of whichever use site reached it first. The visiting set
+   stops a self-referential `let`, which E201 reports later. *)
 and let_pools ctx memo visiting name : (string * string list) option =
   match Hashtbl.find_opt memo name with
   | Some r -> r
@@ -12539,9 +12389,8 @@ and let_pools ctx memo visiting name : (string * string list) option =
     r
 
 (* Drop every [Total] marker. Run on every expression container right after
-   the surface checks — the only readers of the marker — so everything
-   downstream sees exactly the AST it saw before the marker existed, and
-   `sum(I)` keeps lowering exactly as `I` does. *)
+   the surface checks, the only readers of the marker, so nothing downstream
+   sees it and `sum(I)` lowers exactly as `I` does. *)
 let rec strip_totals (e : expr) : expr =
   let item = function
     | IPosn x -> IPosn (strip_totals x)
@@ -12576,7 +12425,8 @@ let rec first_name_loc (e : expr) : loc option =
   | EList es -> first es
   | EIdent _ | EIndex _ | EConst _ | EUnit _ | EObsAccess _ | ERunMember _ -> None
 
-(* The compartment cells a resolved expression reads (D2): every `Pop` and
+(* The compartment cells a resolved expression reads, for the `prevalence`
+   subset check (E357): every `Pop` and
    `PopSum` name, reached through hoisted `let` bindings ([BindingRef]) with a
    visiting set, deduplicated in first-read order. *)
 let ir_cells ctx (e : Ir.expr) : string list =
@@ -12608,12 +12458,11 @@ let ir_cells ctx (e : Ir.expr) : string list =
    reader of the diagnostic can find the entry. *)
 let prevalence_change_date = "2026-11-06"
 
-(* E280 on the state side (aggregation-semantics §10): where a value is scored
-   against data, pooling a declared population stratum by a bare name must be
-   stated. The transition side (`incidence(tr)` on a stratified family) has been
-   E280 since the 2026-06-10 observation data-entry proposal; this is the same
-   rule, so the same code. Model dynamics are untouched: in a force of
-   infection a bare `I` IS the definition, while in an observation
+(* E280 on the state side: where a value is scored against data, pooling a
+   declared population stratum by a bare name must be stated. The transition
+   side (`incidence(tr)` on a stratified family) is the same rule, so it has
+   the same code. Model dynamics are untouched: in a force of infection a bare
+   `I` is the definition, while in an observation
    `rho * (I_child + I_adult)` asserts one reporting rate across strata, and the
    alternative is a different model. *)
 let check_bare_pooling ctx (od : obs_decl) (found : bare_pool list) =
@@ -12694,17 +12543,18 @@ let check_bare_pooling ctx (od : obs_decl) (found : bare_pool list) =
   ) found
 
 (* Checks over what the modeller wrote in an observation's `projected`, run on
-   the SURFACE AST: before `via` lowering, so the only structure that exists is
+   the surface AST: before `via` lowering, so the only structure that exists is
    declared structure and a stage sum the compiler would add cannot be mistaken
-   for one the modeller wrote. Each is syntactic, so it runs once per stream —
-   one diagnostic per mistake, not one per stream row (§9, D5). The one
-   value-level check, the subset check (D2), needs resolved cells and runs in
-   the projection dispatch, tallied per site.
+   for one the modeller wrote. Each is syntactic, so it runs once per stream:
+   one diagnostic per mistake, not one per stream row. The one value-level
+   check, the `prevalence` subset check (E357), needs resolved cells and runs in the
+   projection dispatch, tallied per site.
 
-   - D6: the removed one- and multi-argument forms, with the migration inline.
-   - D4: a flow read in `of` or `among`.
-   - D3: the two sides collapse different dimensions.
-   - E (§10, E280): a bare name pooling a declared population stratum. *)
+   - E356: the removed one- and multi-argument forms, with the migration inline.
+   - E359: a flow read in `of` or `among`.
+   - E358: the two sides collapse different dimensions.
+   - E100: `prevalence(...)` inside a larger expression.
+   - E280: a bare name pooling a declared population stratum. *)
 let check_observation_surface ctx =
   let memo = Hashtbl.create 16 in
   let pools e = bare_pools ctx memo [] e in
@@ -12828,18 +12678,18 @@ let check_observation_surface ctx =
 (* ── Observation model expansion ─────────────────────────────────────────── *)
 
 (* Does this projection accumulate a flow over an interval, or read state at an
-   instant? Only the former has a window to state. Mirrors the Rust
-   `Projection::temporal_kind` — the single source of the distinction on each
-   side; a stream's `covers` must agree with it. *)
+   instant? Only the former has a window to state. The Rust IR crate draws the
+   same distinction in `Projection::temporal_kind`; the two must agree, and a
+   stream's `covers` must agree with them. *)
 let projection_accumulates (p : Ir.projection) =
   match p with
   | Ir.CumulativeFlow _ | Ir.CumulativeFlowSum _ | Ir.FlowRatio _ -> true
   | Ir.CurrentPop _ | Ir.CurrentPopSum _ | Ir.DerivedExpr _ -> false
 
 (* Lower `covers = <form>(<time column>[, <span>])`, or a `window_start` /
-   `window_stop` pair, to [Ir.covers] (gh#833).
+   `window_stop` pair, to [Ir.covers].
 
-   All calendar arithmetic happens HERE: the four uniform forms collapse to an
+   All calendar arithmetic happens here: the four uniform forms collapse to an
    offset and a span, both already in the model's axis units, so the runtime
    never needs to know how long a day is on this axis. `one_day` below is one
    civil day expressed in axis units — 1.0 on a `'days` axis, 1/7 on `'weeks`.
@@ -12855,14 +12705,14 @@ let lower_covers ctx (od : obs_decl) (columns : obs_column list)
   (* Is the stream's projection *known* to read state at an instant? A refused
      projection only looks like one, because the placeholder E341 leaves behind
      is a constant — so E348 would tell the reader to drop a `covers` line that
-     is not the problem, on top of the error that is (gh#875). This is E273's
+     is not the problem, on top of the error that is. This is E273's
      convention: an error's own placeholder does not feed the checks downstream
      of it. The covers form's own checks (E347/E349) never read the projection,
      so they still run. *)
   let reads_an_instant = (not accumulates) && not projection_refused in
   let has_role r = List.exists (fun c -> c.oc_role = r) columns in
   let windowed = has_role ColWindowStart && has_role ColWindowStop in
-  (* A window pair on a stream that reads an instant: the columns ARE the
+  (* A window pair on a stream that reads an instant: the columns are the
      declaration, so this is the same error as a `covers =` line there. *)
   if windowed && reads_an_instant then begin
     Diagnostics.error ctx.diags ~code:"E348" ~loc:od_loc
@@ -12883,7 +12733,7 @@ let lower_covers ctx (od : obs_decl) (columns : obs_column list)
        labelled by the day it describes, `[D−7, D)` in one labelled by the
        boundary its bin closes at (pomp's accumulators, camdl's own
        `simulate --obs`), and a week either way for weekly data. A rule that
-       guesses is silently wrong for someone (gh#833). *)
+       guesses is silently wrong for someone. *)
     Diagnostics.error ctx.diags ~code:"E350" ~loc:od_loc
       ~message:(Printf.sprintf
         "observation '%s' accumulates a flow over an interval but does not say \
@@ -12938,11 +12788,11 @@ let lower_covers ctx (od : obs_decl) (columns : obs_column list)
       (* One civil day in axis units. *)
       let one_day = 1.0 /. days_per ctx.time_unit in
       (* The span is a compile-time constant duration. A width that varies row
-         to row is NOT spelled here: `window_start`/`window_stop` already
+         to row is not spelled here: `window_start`/`window_stop` already
          states both boundaries outright, and a duration column would be a
-         second way to say the same thing — one that needs its own convention
-         about whether the labelled day is included, which is the off-by-one
-         class this work removes. *)
+         second way to say the same thing, one that needs its own convention
+         about whether the labelled day is included and so reopens the
+         off-by-one question the explicit forms settle. *)
       let span_of p =
         Lower.covers_width ctx ~obs_name:od.oname ~form:cv.ocv_form ~cv_loc p
       in
@@ -12959,13 +12809,13 @@ let lower_covers ctx (od : obs_decl) (columns : obs_column list)
       | "starting_on", Some e ->
         Option.map (fun s -> Ir.CoversFrom (0.0, s)) (span_of e)
       | "ending_on", Some e ->
-        (* `ending_on` INCLUDES the labelled day; `closing_at` EXCLUDES it.
-           "week ending D" means D is the LAST INCLUDED day, so the period
+        (* `ending_on` includes the labelled day; `closing_at` excludes it.
+           "week ending D" means D is the last included day, so the period
            closes one day after the label and opens `span` before that:
            ending_on(11 Jul, 7 'days) = [5 Jul, 12 Jul). *)
         Option.map (fun s -> Ir.CoversUntil (one_day, s)) (span_of e)
       | "closing_at", Some e ->
-        (* `closing_at` EXCLUDES the labelled instant; `ending_on` INCLUDES
+        (* `closing_at` excludes the labelled instant; `ending_on` includes
            the labelled day. The label is the boundary at which the window
            closes: closing_at(11 Jul, 7 'days) = [4 Jul, 11 Jul). This is the
            reading of a file whose rows are labelled by their closing
@@ -13000,10 +12850,9 @@ let lower_covers ctx (od : obs_decl) (columns : obs_column list)
 let expand_observations ctx ~(transitions : Ir.transition list) =
   List.concat_map (fun od ->
     let od_loc = diag_loc_of_ast_ctx ctx od.oloc in
-    (* m12 in 2026-04-19 review: each of schedule / projection /
-       likelihood is required. Previously the parser filled in
-       Poisson(rate=1) / every=1 / incidence(name) defaults, so an
-       empty block compiled to a silently-meaningless likelihood. *)
+    (* `projected`, the `~` measurement and `columns { }` are required, with
+       no defaults: a default projection or likelihood would compile an empty
+       block to a likelihood that means nothing. *)
     let missing_field name =
       Diagnostics.error ctx.diags
         ~code:"E266"
@@ -13017,7 +12866,7 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
           | _ -> "required field")
         ()
     in
-    (* `emit_schedule` is OPTIONAL (§2.5): simulate-only, ignored in fit. *)
+    (* `emit_schedule` is optional (§2.5): simulate-only, ignored in fit. *)
     let sched_v = od.oschedule in
     let proj_v = match od.oprojection with
       | Some p -> p
@@ -13047,9 +12896,8 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
     let () =
       (* Exactly one set of temporal columns — either a `: time` column or a
          complete `window_start`/`window_stop` pair, never both and never half
-         a pair (gh#833). The single-time-column rule generalizes rather than
-         relaxes: a stream still names exactly one time axis, but a windowed
-         stream names it as two boundaries. *)
+         a pair. A stream names exactly one time axis; a windowed stream names
+         it as two boundaries. *)
       let time_cols = List.filter (fun c -> c.oc_role = ColTime) columns_v in
       let starts = List.filter (fun c -> c.oc_role = ColWindowStart) columns_v in
       let stops  = List.filter (fun c -> c.oc_role = ColWindowStop) columns_v in
@@ -13178,14 +13026,13 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
        `resolve_ident_name`, §5.1 of the language spec). Emit CurrentPopSum
        when the base name is a declared compartment with >1 expansions. *)
     let prevalence_projection ?(items = []) ?(loc = od_loc) base idx_vals =
-      (* gh#494: a PARTIAL index names no cell, and until this check the
-         mangled name (`I_child`) fell through to the post-expansion
-         unknown-compartment lookup, surfacing as `E503: unknown compartment
-         referenced: 'I_child'` — an identifier the user never wrote, with the
-         caret on the `observations {` header. The rate path already rejected
-         the identical mistake with E287 at the index; both now share one
-         check. `items` is empty on the bare-name arms, where a partial index
-         is not representable. *)
+      (* A partial index names no cell. Without this check the mangled name
+         (`I_child`) would reach the post-expansion unknown-compartment lookup
+         and surface as `E503: unknown compartment referenced: 'I_child'`, an
+         identifier the user never wrote, with the caret on the `observations {`
+         header. [partial_index_error] reports E287 at the index, as the rate
+         path does for the same mistake. `items` is empty on the bare-name
+         arms, where a partial index is not representable. *)
       if partial_index_error ctx env ~loc ~base ~items then
         Ir.DerivedExpr (Ir.Const 0.0)
       else
@@ -13200,7 +13047,7 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
          | [single] -> Ir.CurrentPop single
          | many     -> Ir.CurrentPopSum many)
       else
-        Ir.CurrentPop concrete  (* Unknown — let the Rust side emit a clean diagnostic. *)
+        Ir.CurrentPop concrete  (* Unknown: post-expansion `Validate` reports it (E503). *)
     in
     (* Whether the only expansion of transition [base] is the stage copies the
        `via` lowering made: it was declared with no index and one destination.
@@ -13236,15 +13083,15 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
         let n_strata = match stage_expansion ctx base with
           | Some r -> List.length many / List.length r.res_stage_levels
           | None -> List.length many in
-        (* Cross-strata aggregation rule (§5.2). A bare incidence projection
-           over a STRATIFIED transition family sums all its strata, and that
-           decision must be explicit — whether or not the stream is indexed.
-           An indexed stream does not route a bare family through the
+        (* Cross-strata aggregation rule (E280, spec §12.1). A bare incidence
+           projection over a stratified transition family sums all its strata,
+           and that decision must be explicit, whether or not the stream is
+           indexed. An indexed stream does not route a bare family through the
            `EIndex` branch: only `incidence(tr[p])` does. So on
            `cases[p in patch] { projected = incidence(infection) }` every row
-           reaches this arm and would be scored against the pooled total
-           (gh#677). The explicit `sum(p in dim, ...)` forms parse as ESum and
-           resolve through `ProjDerived`, never here. *)
+           reaches this arm and would be scored against the pooled total. The
+           explicit `sum(p in dim, ...)` forms parse as ESum and resolve
+           through `ProjDerived`, never here. *)
         if od.oindices <> [] then begin
           (* The family's own binders, in declared order. *)
           let fam = match List.find_opt (fun tr -> tr.trname = base)
@@ -13301,12 +13148,12 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
               base pooled)
             ()
         end else begin
-          (* Build the suggested forms from the transition's OWN binders, so the
+          (* Build the suggested forms from the transition's own binders, so the
              hint names the real dimensions rather than a `<dim>` placeholder.
              `incidence(...)` is head-position sugar, not an expression function
              (`rho * sum(a in age, incidence(tr[a]))` is E100 "undeclared
-             function"), so the reporting rate goes in the LIKELIHOOD, not in
-             the projection — the hint must show forms that actually compile. *)
+             function"), so the reporting rate goes in the likelihood, not in
+             the projection: the hint must show forms that compile. *)
           let binders = match List.find_opt (fun tr -> tr.trname = base)
                                 ctx.transitions with
             | Some tr -> List.filter_map
@@ -13355,33 +13202,34 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
         end;
         Ir.CumulativeFlowSum many
     in
-    (* EXPLICIT cross-strata incidence aggregation (§5.2):
+    (* Explicit cross-strata incidence aggregation (spec §12.1):
        `sum(a in dim, incidence(tr[a]))` is the pooled-column form the
-       aggregation gate (E280) directs the modeller to. It lowers to a
-       CumulativeFlowSum over the per-level transitions — the SAME value the
-       (rejected) bare `incidence(tr)` produced, but stated explicitly.
+       aggregation check (E280) directs the modeller to. It lowers to a
+       CumulativeFlowSum over the per-level transitions, the value a bare
+       `incidence(tr)` would denote, stated explicitly.
 
-       Peel ALL the `sum(...)` wrappers, not one: a family stratified over k
-       dimensions needs k NESTED sums, and peeling a single level left the inner
-       `sum` sitting where an `EFuncCall` was expected, so the whole projection
-       fell through to the generic expression resolver — where `incidence` is
-       head-position sugar rather than a declared function, giving E100. On a
-       multi-dimensional family that made E280's own escape hatch inexpressible.
+       Every `sum(...)` wrapper is peeled, recursively: a family stratified
+       over k dimensions needs k nested sums. Peeling one level would leave the
+       inner `sum` where an `EFuncCall` is expected, so the projection would
+       fall through to the generic expression resolver, where `incidence` is
+       head-position sugar rather than a declared function, giving E100; on a
+       multi-dimensional family E280's own suggested form would not compile.
 
        `where` guards prune the domain exactly as `resolve_expr`'s ESum arm does
-       (dim_values filtered through eval_guard). The old single-level match bound
-       the guard slot to `_` and then enumerated every level, so a restricted sum
-       silently pooled the strata the modeller had excluded.
+       (dim_values filtered through eval_guard). Enumerating every level and
+       ignoring the guard would silently pool the strata the modeller had
+       excluded.
 
        Returns None for anything that is not an incidence aggregation, which
        falls through to the generic DerivedExpr resolver unchanged. *)
     let rec flow_terms e local_env =
         match e with
         | ESum (v, d, guard_opt, body, sum_loc) ->
-          (* A2 (gh#488), second site. This walk resolves `sum(...)` itself and
-             never calls [resolve_expr], so the check there does not cover it —
-             and an undeclared axis here is the most damaging form of the bug.
-             It yields `Some []`, which the caller lowers to
+          (* An undeclared sum axis (E263). This walk resolves `sum(...)` itself
+             and never calls [resolve_expr], so the check in [resolve_expr]'s
+             ESum arm does not cover it, and an undeclared axis here is the most
+             damaging place for it to go unreported. It yields `Some []`, which
+             the caller lowers to
              `DerivedExpr (Const 0.0)`: a projection that is a literal zero,
              indistinguishable in the IR from a legitimate empty restricted
              sum, so a fit scores every observation against an expected count
@@ -13421,12 +13269,10 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
             match acc, flow_terms body ((v, vv) :: local_env) with
             | Some rest, Some fs -> Some (fs @ rest)
             | _ -> None) vals (Some [])
-        (* B1a: `incidence(a) + incidence(b)` — two flows reported as one
-           column. Unit-weighted addition needs no new IR: the concatenated
-           flow list lowers to the `CumulativeFlowSum` node that already
-           exists, so this is a frontend change with no schema bump. A WEIGHTED
-           term (`rho * incidence(a)`) is a different object — it needs
-           `WeightedFlowSum` — and stays refused by [incidence_misuse] below. *)
+        (* `incidence(a) + incidence(b)`: two flows reported as one column. The
+           concatenated flow list lowers to `CumulativeFlowSum`. A weighted
+           term (`rho * incidence(a)`) has no IR form and is refused by
+           [incidence_misuse] below. *)
         | EBinOp (Add, l, r) ->
           (match flow_terms l local_env, flow_terms r local_env with
            | Some ls, Some rs -> Some (ls @ rs)
@@ -13441,7 +13287,7 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
              Some (flow_members ctx ~tname:tr
                      (String.concat "_"
                         (tr :: List.map (index_item_to_str local_env) idxs)))
-           (* A bare transition name is admissible only when it names ONE flow.
+           (* A bare transition name is admissible only when it names one flow.
               A stratified family reached bare would silently pool its strata —
               the very thing E280 exists to refuse — so it is left to
               [incidence_misuse], which names both explicit spellings. *)
@@ -13459,7 +13305,7 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
       | ESum _ | ESumStages _ | EBinOp (Add, _, _) -> flow_terms top env
       | _ -> None
     in
-    (* One side of a ratio of flows (proposal 2026-09-09): anything the walker
+    (* One side of a ratio of flows: anything the walker
        above accepts, including a bare `incidence(tr)`, which
        [explicit_incidence_sum]'s top dispatch leaves to the `EFuncCall` arm
        because on its own it lowers to `CumulativeFlow` rather than a sum. *)
@@ -13488,12 +13334,12 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
     in
     (* Set at [incidence_misuse]'s one emit site, read by [lower_covers]: the
        projection it returns is a placeholder, not the modeler's expression, so
-       nothing downstream may classify the stream from it (gh#875). A `ref`
+       nothing downstream may classify the stream from it. A `ref`
        rather than a re-test of the same condition, so the flag cannot drift
        from the diagnostic it stands for. *)
     let projection_refused = ref false in
     (* An expression that mentions `incidence` but is not a unit-weighted sum of
-       flows. Names what IS supported and both workarounds, rather than letting
+       flows. Names what is supported and both workarounds, rather than letting
        it fall through to E100. *)
     let incidence_misuse e =
       Diagnostics.error ctx.diags ~code:"E341" ~loc:od_loc
@@ -13518,23 +13364,23 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
       projection_refused := true;
       Ir.DerivedExpr (Ir.Const 0.0)
     in
-    (* gh#678. A union of flows must be DISJOINT — each event is counted once.
-       The check runs on CONCRETE transition names, after `resolve_index_order`
+    (* A union of flows must be disjoint (E342): each event is counted once.
+       The check runs on concrete transition names, after `resolve_index_order`
        has normalized named indices to declared order and `index_item_to_str`
        has substituted the stream's binder, because that is where two
-       different-LOOKING terms become one transition:
+       different-looking terms become one transition:
 
          · `die[patch = north, age = child]` and `die[child, north]` normalize
            to the same `die_child_north`;
          · inside `cases[a in age]`, `incidence(die[a]) + incidence(die[child])`
-           collides on the CHILD row only — the adult row is correct, so half
+           collides on the child row only; the adult row is correct, so half
            the series looks fine.
 
        A syntactic check on what the modeller wrote cannot see either.
 
-       This does NOT contradict spec §13, which preserves multiplicity in a
-       STATE expression: `I[child] + I[child]` is identical source text, visibly
-       deliberate, and doubling a stock is expressible arithmetic. A flow is not
+       A state expression keeps multiplicity: `I[child] + I[child]` is identical
+       source text, visibly deliberate, and doubling a stock is expressible
+       arithmetic. A flow is not
        a value in the expression language — it is accumulated over the reporting
        window — so a repeated flow in a unit-weighted union has no reading other
        than a mistake. The boundary is: state expressions keep multiplicity,
@@ -13562,19 +13408,18 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
                  index the second by the stream's binder"
           ()
     in
-    (* Proposal 2026-09-09, "making the instant spelling loud". A projection
-       that divides transition rates — `mu_c * I / (mu_c * I + mu_f * H)` —
-       compiles as a state expression read at the row's instant, and it is the
-       spelling a modeller reaches for once E341 refuses the flows. It is a
-       different quantity from the window fraction the data measures (7 to 27
-       percent off on the proposal's simulated epidemic, worst at the peak),
-       and nothing at fit time says so. The comparison is structural equality
-       of the lowered expressions: each additive term on either side of the
-       division against every lowered transition's rate, both produced by
-       [resolve_expr] before constant folding and LICM run. A match means the
-       term IS a transition's rate, so there is no false positive; a rate
-       written differently in the two places is not matched, which is the
-       documented residue. `prevalence(of = <expr>, among = <expr>)` is the
+    (* A projection that divides transition rates, `mu_c * I / (mu_c * I + mu_f
+       * H)`, compiles as a state expression read at the row's instant, and it
+       is the spelling a modeller reaches for once E341 refuses the flows. It
+       is a different quantity from the window fraction the data measures, and
+       nothing at fit time would say so; this check reports it (E352). The
+       comparison is structural equality of the lowered expressions: each
+       additive term on either side of the division against every lowered
+       transition's rate, both produced by [resolve_expr] before constant
+       folding and LICM run. A match means the term is a transition's rate, so
+       there is no false positive; a rate written differently in the two places
+       is not matched, which is the documented residue. `prevalence(of =
+       <expr>, among = <expr>)` is the
        explicit instant spelling and takes its own arm below, so it never
        reaches this check. *)
     let rec additive_terms (e : Ir.expr) : Ir.expr list =
@@ -13661,19 +13506,13 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
           else String.concat "_" (name :: idx_vals) in
         flow_projection (flow_members ctx ~tname:name concrete)
       | ProjDerived (EFuncCall ("incidence", args)) ->
-        (* `incidence(...)` names exactly ONE flow. Reading its argument with
-           `List.assoc_opt ""` returned the FIRST positional argument and threw
-           the rest away, so `incidence(die_community, die_facility)` compiled
-           clean — exit 0, no diagnostic — to `CumulativeFlow "die_community"`
-           and the model fitted a likelihood against half its death stream
-           (gh#669). The mistake was reachable rather than theoretical: the
-           sibling head `prevalence(R, D)` then summed its positional
-           arguments, so learning the convention on one head and applying it
-           to the other bought silence.
-
-           Collect every positional argument and accept exactly one. Whether several flows should sum is a
-           DSL surface question still open on gh#669; until it is answered the
-           multi-argument form is rejected, never reinterpreted. *)
+        (* `incidence(...)` names exactly one flow. Every positional argument
+           is collected and exactly one accepted: reading only the first would
+           compile `incidence(die_community, die_facility)` with no diagnostic
+           to `CumulativeFlow "die_community"`, and a fit would score a
+           likelihood against half its death stream. The multi-argument form is
+           refused (E203), not reinterpreted as a sum; a union of flows is
+           written with `+`. *)
         let positional =
           List.filter_map (fun (k, e) -> if k = "" then Some e else None) args in
         (* Render an argument the way the modeller wrote it, so the diagnostics
@@ -13689,14 +13528,14 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
         let arg_loc = function
           | EIdent (_, l) | EIndex (_, _, l) -> diag_loc_of_ast_ctx ctx l
           | _ -> od_loc in
-        (* `incidence` accepts NO keyword arguments, and the arity check below
-           counts only positionals — so `incidence(recovery, foo = 1)` used to
-           ride through with the keyword unexamined. That is the same bug class
-           as the multi-argument drop this arm was written to close: a construct
-           that looks like it configures something and configures nothing
-           (gh#669). Reject before the arity match, so the diagnostic names the
-           keyword rather than blaming the flow count, and point at the keyword's own
-           argument rather than the `observations {` header. *)
+        (* `incidence` accepts no keyword arguments, and the arity check below
+           counts only positionals, so without this check
+           `incidence(recovery, foo = 1)` would pass with the keyword
+           unexamined: a construct that looks like it configures something and
+           configures nothing. Refused (E251) before the arity match, so the
+           diagnostic names the keyword rather than blaming the flow count, and
+           points at the keyword's own argument rather than the
+           `observations {` header. *)
         List.iter (fun (k, e) ->
           if k <> "" then
             Diagnostics.error ctx.diags ~code:"E251" ~loc:(arg_loc e)
@@ -13719,11 +13558,10 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
              (flow_members ctx ~tname:n
                 (String.concat "_" (n :: List.map (index_item_to_str env) idxs)))
          | [] ->
-           (* Without this E250 the projection kept
-              the sentinel name `"?"` and surfaced downstream as
-              `E507: unknown transition referenced in observation: '?'`, keyed
-              to the `observations {` header — a diagnostic naming nothing the
-              modeller wrote. *)
+           (* Without this E250 the projection would keep the sentinel name
+              `"?"` and surface downstream as `E507: unknown transition
+              referenced in observation: '?'`, keyed to the `observations {`
+              header: a diagnostic naming nothing the modeller wrote. *)
            Diagnostics.error ctx.diags ~code:"E250" ~loc:od_loc
              ~message:(Printf.sprintf
                "observation '%s': `incidence(...)` needs a transition to project"
@@ -13766,9 +13604,9 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
            Ir.DerivedExpr (Ir.Const 0.0)
          | _ -> Ir.CumulativeFlow "?")
       | ProjDerived (EFuncCall ("prevalence", args)) ->
-        (* `prevalence(of = X, among = Y)` IS `X / Y` — the same resolution,
-           so the same IR — plus the checks plain division does not get
-           (proposal 2026-07-31-aggregation-semantics §5.2, §9). Every refused
+        (* `prevalence(of = X, among = Y)` is `X / Y`, with the same resolution
+           and so the same IR, plus the checks plain division does not get
+           (spec §12.1). Every refused
            shape was reported by [check_observation_surface], which runs the
            same classifier on the surface AST; here it only leaves the
            placeholder, flagged so nothing downstream classifies the stream
@@ -13780,13 +13618,13 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
            when reads_flow ctx of_ || reads_flow ctx among -> refused ()
          | Prev_proportion { of_; among } ->
            let resolved = resolve_expr ctx env (EBinOp (Div, of_, among)) in
-           (* D2, the subset check: every cell the numerator reads must be one
-              the denominator reads. Vacuous when the denominator reads no cell
-              — a parameter, a constant or a table is a legitimate
+           (* The subset check (E357): every cell the numerator reads must be
+              one the denominator reads. Vacuous when the denominator reads no
+              cell — a parameter, a constant or a table is a legitimate
               denominator. Set-based, so it does not bound the ratio by one
               (`of = I[child] + I[child]` passes), and an explicit cell
-              enumeration in `among` defeats it (§13). Evaluated per stream
-              row, reported once per site. *)
+              enumeration in `among` defeats it (spec §12.1). Evaluated per
+              stream row, reported once per site. *)
            (match resolved with
             | Ir.BinOp { op = Ir.Div; left; right } ->
               let num = ir_cells ctx left and den = ir_cells ctx right in
@@ -13806,7 +13644,7 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
            `projected = I_total` with `let I_total = I_child + I_adult`)
            must inline the let body via the canonical resolver, not fall
            through to `CumulativeFlow "I_total"` — that name is neither a
-           transition nor a compartment, so it would E507 (gh#164/#165). *)
+           transition nor a compartment, so it would E507. *)
         if Hashtbl.mem ctx.let_tbl name then
           derived e
         else if Hashtbl.mem ctx.expanded_comp_tbl name then
@@ -13818,7 +13656,7 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
         else
           Ir.CumulativeFlow name
       | ProjDerived (EIndex (name, idxs, idx_l) as e) ->
-        (* gh#459: this arm is polymorphic — `name` may be a let family, an
+        (* This arm is polymorphic — `name` may be a let family, an
            expanded compartment, a compartment, or a transition, and the
            dispatch happens below. The dimension lookup has to follow the same
            order, or a named index would be ordered against the wrong object's
@@ -13841,9 +13679,7 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
            canonical resolver — symmetric to the bare-`EIdent` arm above.
            let_tbl is keyed by base name; without this check an indexed let
            ref falls through to `CumulativeFlow` and E507s as if it named a
-           transition (a covariate-driven mean projection is inexpressible
-           only because of this omission — the likelihood family is
-           irrelevant here). *)
+           transition. *)
         if Hashtbl.mem ctx.let_tbl name then
           derived e
         else if Hashtbl.mem ctx.expanded_comp_tbl concrete then
@@ -13855,8 +13691,8 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
           flow_projection (flow_members ctx ~tname:name concrete)
       | ProjDerived (EBinOp (Div, l, r) as e) when mentions_incidence e ->
         (* `num / den` where both sides are unit-weighted flow sums: the
-           fraction of the window's events that were of the numerator's kind
-           (proposal 2026-09-09). Each side goes through the same walker a
+           fraction of the window's events that were of the numerator's kind.
+           Each side goes through the same walker a
            projection's `+`/`sum` already does, so indexing, `where` pruning,
            the stream binder and E280 behave identically inside a ratio. A flow
            named twice within a side is E342 as in a plain union; the same flow
@@ -13902,18 +13738,17 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
            Ir.DerivedExpr (Ir.Const 0.0)
          | None          -> derived e)
     in
-    (* Likelihood kwarg resolution with strict diagnostics. Unlike the
-       silent 0.0 default of old, we emit a real error for:
-         E250 — missing required kwarg (or only positional args supplied)
-         E251 — unknown kwarg name (typo / wrong distribution)
-       Mirrors E231/E233 on priors. *)
+    (* Likelihood argument resolution. A missing required argument, or a
+       positional one, is E250; an unknown argument name (a typo, or an
+       argument of another distribution) is E251. Mirrors E231/E233 on
+       priors. *)
     let lik_name = lik_family_name lik_v in
     let required_kwargs = match lik_v with
       | LikNegBinomial _  -> ["mean"; "r"]
       | LikPoisson _      -> ["rate"]
       | LikNormal _       -> ["mean"; "sd"]
       | LikBinomial _     -> ["n"; "p"]
-      (* Two accepted parameterizations (gh#402): raw (alpha, beta) or the
+      (* Two accepted parameterizations: raw (alpha, beta) or the
          (mean, concentration) sugar that lowers to them. The construction site
          below enforces exclusivity (E252) and the per-form required args (E250). *)
       | LikBetaBinomial _ -> ["n"; "alpha"; "beta"; "mean"; "concentration"]
@@ -13977,7 +13812,7 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
           ();
         Ir.Const 0.0
     in
-    (* Each differentiable argument is a [diffable] with an EMPTY grad here; the
+    (* Each differentiable argument is a [diffable] with an empty grad here; the
        obs/σ² autodiff driver (a later pass) populates the grads. `n` is a bare
        expr — θ-independent, no grad. *)
     let diff e : Ir.diffable = { Ir.expr = e; Ir.grad = []; Ir.proj_grad = None } in
@@ -14005,11 +13840,10 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
              sugar: beta_binomial(n, mean, concentration)
                     -> alpha = mean * concentration
                        beta  = (1 - mean) * concentration
-           The sugar lowers here, so the obs-autodiff already threads d/dtheta
-           through alpha/beta (the concentration included: d alpha/d conc = mean).
-           No IR/schema change. NOTE (see gh#402): we deliberately do NOT invent a
-           dispersion-scale transform/prior — that is the modeler's parameterization
-           choice (Stan does the same); reciprocal-dispersion is a docs convention. *)
+           The sugar lowers here, so the obs-autodiff threads d/dtheta through
+           alpha/beta (the concentration included: d alpha/d conc = mean). No
+           dispersion-scale transform or prior is introduced: that is the
+           modeler's parameterization choice. *)
         let n = resolve_kw kwargs "n" in
         let has k = List.mem_assoc k kwargs in
         let raw   = has "alpha" || has "beta" in
@@ -14103,14 +13937,15 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
     ) combos
   ) ctx.obs_decls
 
-(* ── Generated quantities (proposal 2026-06-25) ───────────────────────────────
+(* ── Generated quantities ──────────────────────────────────────────────────────
    The quantity classifier: per cell, decide whether a body is a temporal
    reduction, a bare series, or reduction arithmetic over earlier scalar
-   quantities, and lower it to an [Ir.quantity_body]. Strata expand OUTER (like
-   observations); the body is classified+resolved INNER with the per-cell env.
+   quantities, and lower it to an [Ir.quantity_body]. Strata expand outer (like
+   observations); the body is classified and resolved inner, with the per-cell
+   env.
 
    A quantity name never enters ordinary name resolution, so a reference to a
-   prior quantity in a body would otherwise hit E100 — the classifier detects
+   prior quantity in a body would otherwise hit E100. The classifier detects
    quantity references up front (via [all_q_names]) and routes them through
    [ScalarExpr]/[QRef] instead. *)
 
@@ -14122,9 +13957,9 @@ let expand_observations ctx ~(transitions : Ir.transition list) =
 type quantity_shape = QShScalar | QShSeries
 
 (* Classify one cell of a quantity declaration. [cell_stratum] is this cell's
-   (dim, level) tag; [all_q_names] is every quantity NAME in the file (for
+   (dim, level) tag; [all_q_names] is every quantity name in the file (for
    forward-reference detection); [declared] is the list of already-expanded
-   PRIOR quantity leaves as (name, stratum, shape). Returns the lowered body and
+   prior quantity leaves as (name, stratum, shape). Returns the lowered body and
    its shape, or [None] after emitting a diagnostic. *)
 let classify_quantity_body ctx env
     (cell_stratum : (string * string) list)
@@ -14136,10 +13971,11 @@ let classify_quantity_body ctx env
     Diagnostics.error ctx.diags ~code:"E289" ~loc:qd_loc ~message:msg ?hint ();
     None
   in
-  (* Located E288 for a directly-typed `dt` leaf anywhere in a State body — `dt`
-     is the integrator step, meaningless when a quantity is read at output
-     cadence. (ir::validate is the authoritative backstop for the transitive
-     case; here we give the friendly located diagnostic for the direct case.) *)
+  (* Located E288 for a `dt` written directly anywhere in a State body: `dt` is
+     the integrator step, which has no value when a quantity is read at output
+     cadence. A `dt` reached through a `let` is left to the IR validator
+     (`rust/crates/ir/src/validate.rs`), which refuses a `dt` leaf in a
+     quantity. *)
   let rec find_dt = function
     | EIdent ("dt", l) -> Some l
     | EBinOp (_, a, b) -> (match find_dt a with Some l -> Some l | None -> find_dt b)
@@ -14166,7 +14002,7 @@ let classify_quantity_body ctx env
       false
     | None -> true
   in
-  (* Does an expression reference any quantity name (prior OR forward)? Drives
+  (* Does an expression reference any quantity name, prior or forward? Drives
      the State-vs-Derived split and rejects a reduction applied to a scalar. *)
   let rec refs_quantity = function
     | EIdent (n, _) -> List.mem n all_q_names
@@ -14183,7 +14019,7 @@ let classify_quantity_body ctx env
     | EConst _ | EUnit _ | EObsAccess _ | ERunMember _ -> false
   in
   (* Does an expression contain an `observations.<stream>` access anywhere? An
-     EObsAccess is meaningful ONLY as the whole quantity body or as the SOLE
+     EObsAccess is meaningful only as the whole quantity body or as the sole
      argument of a temporal reduction; nested in arithmetic, mixed with state,
      or used as a Derived/QRef operand it is malformed (E289). *)
   let rec contains_obs_access = function
@@ -14201,7 +14037,7 @@ let classify_quantity_body ctx env
     | EConst _ | EUnit _ | EIdent _ | ERunMember _ -> false
   in
   (* Validate an `observations.<stream>` source at compile time: the stream must
-     name a DECLARED observation, and (v1.1) it must be unstratified. Emits a
+     name a declared observation, and it must be unstratified. Emits a
      located E289 and returns false on failure. *)
   let check_obs_stream stream sloc : bool =
     let loc = diag_loc_of_ast_ctx ctx sloc in
@@ -14230,7 +14066,7 @@ let classify_quantity_body ctx env
   let reduced_state reduce inner =
     match inner with
     | EObsAccess (stream, sloc) ->
-      (* v1.1: reduce the simulated observation series y_sim of `stream`. The
+      (* Reduce the simulated observation series y_sim of `stream`. The
          reduction wraps a QSObservation source exactly as it wraps a State one. *)
       if check_obs_stream stream sloc then
         Some (Ir.QBReduced { source = Ir.QSObservation stream;
@@ -14254,13 +14090,11 @@ let classify_quantity_body ctx env
                              reduce = Some reduce },
               QShScalar)
   in
-  (* Build a reduction-arithmetic ScalarExpr: leaves are prior scalar QRefs,
-     params, or consts. A series QRef, forward QRef, cross-stratum QRef, or a
-     mixed-in compartment/let is E289. *)
   (* Shared hint for the "series value mixed into reduction arithmetic" errors
-     (compartment or `let`). Corrects the common misconception that lets are out
-     of scope in quantities: they are in scope in *series* quantities; the clash
-     here is a shape mismatch (whole-trajectory scalar vs per-instant series). *)
+     (compartment or `let`). It corrects the misconception that lets are out of
+     scope in quantities: they are in scope in series quantities, and the clash
+     here is a shape mismatch (whole-trajectory scalar against per-instant
+     series). *)
   let series_mix_hint =
     "`let` bindings and compartments ARE in scope in series quantities (a \
      quantity with no top-level reduction); they only clash here, mixed with a \
@@ -14268,6 +14102,9 @@ let classify_quantity_body ctx env
      constant (e.g. `let R0 = beta / gamma`), keep it a `let` so the whole \
      expression stays a series."
   in
+  (* Build a reduction-arithmetic ScalarExpr: leaves are prior scalar QRefs,
+     params, or consts. A series QRef, forward QRef, cross-stratum QRef, or a
+     mixed-in compartment or `let` is E289. *)
   let scalar_leaf name =
     let matches = List.filter (fun (n, _, _) -> n = name) declared in
     if matches <> [] then
@@ -14316,13 +14153,12 @@ let classify_quantity_body ctx env
     | EIdent (name, _) -> scalar_leaf name
     | EIndex (name, items, _) ->
       if List.mem name all_q_names then begin
-        (* Indexed prior-scalar QRef. Pragmatic check: the explicit index levels
-           must all belong to this cell's stratum (cross-stratum is rejected);
-           the QRef then carries the cell stratum. *)
-        (* The membership test below is order-INSENSITIVE, so ordering was
-           never wrong here — but the dimension label was still discarded, so
-           `q[nosuchdim = x]` passed unchecked. Routed through the resolver for
-           its validation half (E332/E333/E326). *)
+        (* Indexed prior-scalar QRef. The explicit index levels must all
+           belong to this cell's stratum (cross-stratum is rejected); the QRef
+           then carries the cell stratum. The membership test is
+           order-insensitive, so [resolve_index_order] is called for its
+           validation of the dimension labels (E326, E332, E333): without it,
+           `q[nosuchdim = x]` would pass unchecked. *)
         let items = resolve_index_order ctx ~loc:Diagnostics.no_loc
                       ~what:(Printf.sprintf "quantity '%s'" name)
                       ~dims:(List.map fst cell_stratum) items in
@@ -14361,9 +14197,9 @@ let classify_quantity_body ctx env
         (Printf.sprintf
           "observations.%s cannot appear in reduction arithmetic" stream)
     | ERunMember { run; member; _ } ->
-      (* Unreachable: the body-level `find_run_member` guard rejects any
-         run-rooted reference (E293) before classification reaches here. Kept
-         for exhaustiveness. *)
+      (* Unreachable: the body-level [find_run_member] check rejects any
+         run-rooted reference (E293) before classification reaches here. The
+         arm keeps the match exhaustive. *)
       err (Printf.sprintf
         "`%s....%s` is a contrast operand, not valid in a quantities recipe" run member)
     | ESum _ | ESumStages _ | EList _ | ERange _ ->
@@ -14372,12 +14208,12 @@ let classify_quantity_body ctx env
   let classify_non_reduction body =
     match body with
     | EObsAccess (stream, sloc) ->
-      (* v1.1: an observation source must be reduced. A bare observation SERIES
-         has its own observation-time axis (the stream's `emit_schedule`/fit
+      (* An observation source must be reduced. A bare observation series has
+         its own observation-time axis (the stream's `emit_schedule` or fit
          leaves), distinct from the trajectory snapshot grid, so it cannot be
-         rendered against the same time column as a state series. Reduce it.
-         (`check_obs_stream` first, so a typo'd/stratified stream gets the more
-         specific diagnostic.) *)
+         rendered against the same time column as a state series.
+         [check_obs_stream] runs first, so a misspelt or stratified stream gets
+         the more specific diagnostic. *)
       if check_obs_stream stream sloc then
         err ~hint:(Printf.sprintf
           "wrap it in a temporal reduction, e.g. `max(observations.%s)`, \
@@ -14412,9 +14248,9 @@ let classify_quantity_body ctx env
     err (Printf.sprintf "reduction '%s' takes %s" fn expected)
   in
   (* A run-rooted `<run>.<ns>.<member>` reference is a *contrast* operand; in a
-     `quantities { }` recipe the run is implicit, so the prefix must be dropped
-     (cross-context diagnostic, proposal 2026-06-25). Detect one anywhere in the
-     body and emit the located fix before the ordinary classification runs. *)
+     `quantities { }` recipe the run is implicit, so the prefix must be
+     dropped. Detect one anywhere in the body and emit the located fix before
+     the ordinary classification runs. *)
   let rec find_run_member = function
     | ERunMember { run; ns; member; loc } -> Some (run, ns, member, loc)
     | EIndex (_, items, _) ->
@@ -14436,7 +14272,7 @@ let classify_quantity_body ctx env
    | Some (run, ns_v, member, rloc) ->
      let ns = (match ns_v with NsQuantities -> "quantities" | NsObservations -> "observations") in
      (* The corrected in-recipe form differs by namespace: a quantity is
-        referenced BARE (`quantities.foo` does not parse), whereas an observation
+        referenced bare (`quantities.foo` does not parse), whereas an observation
         series keeps its `observations.` prefix (`observations.afp` parses). *)
      let dropped, suggested = match ns_v with
        | NsQuantities   -> Printf.sprintf "%s.quantities." run, member
@@ -14497,13 +14333,13 @@ let classify_quantity_body ctx env
           reduced_state (Ir.RValue (Ir.VCountBelow (resolve_expr ctx env th))) x
         | None -> wrong_arity fn "two arguments, e.g. count_below(I, thresh)")
      | "value_at" ->
-       (* value_at(SERIES, TIME): the series value at the last output time
-          <= TIME, censored outside the trajectory window (proposal
-          2026-08-17). TIME is a constant time expression, or the bare
-          `last_obs` anchor — symbolic in the IR, resolved at evaluation
-          time, so the compiled model stays data-independent. `last_obs` is
-          intercepted HERE and nowhere else: outside this position it stays
-          an unknown identifier and cannot reach the model dynamics. *)
+       (* value_at(series, time): the series value at the last output time
+          <= time, censored outside the trajectory window. The time is a
+          constant time expression, or an observation anchor such as
+          `last_obs - 1 'weeks`, which stays symbolic in the IR and is resolved
+          at evaluation time, so the compiled model stays data-independent.
+          Outside the positions [classify_anchor] accepts, `last_obs` is an
+          ordinary identifier, so it cannot reach the model dynamics. *)
        (match two, Time_census.reduction_time_args ~loc:qd_ast_loc fn args with
         | Some (x, _), [time] ->
           (match Lower.instant_expr ctx env
@@ -14556,9 +14392,9 @@ let classify_quantity_body ctx env
   | _ -> classify_non_reduction body)
 
 (* Expand the `quantities { }` blocks into fully-expanded [Ir.quantity] leaves.
-   Strata expand OUTER (cartesian_product over the decl's index bindings);
-   the body is classified INNER per cell. A declaration's own cells are
-   registered as PRIOR only AFTER the whole declaration is expanded, so a
+   Strata expand outer (cartesian_product over the decl's index bindings);
+   the body is classified inner, per cell. A declaration's own cells are
+   registered as prior only after the whole declaration is expanded, so a
    stratified decl's sibling cells are not visible to one another's QRefs. *)
 let expand_quantities ctx =
   let all_q_names =
@@ -14596,8 +14432,6 @@ let expand_quantities ctx =
     | None ->
       Hashtbl.add seen name ();
       let combos = cartesian_product ~loc:qd_loc qd.qd_indices ctx in
-      (* Classify each cell; defer registering into [declared] until the whole
-         declaration is done (sibling cells are not prior to one another). *)
       let cells = List.filter_map (fun env ->
         let cell_stratum = stratum_of_bindings qd.qd_indices env in
         match
@@ -14606,7 +14440,7 @@ let expand_quantities ctx =
         with
         | Some (q_body, shape) ->
           Some ({ Ir.q_name = name; Ir.q_stratum = cell_stratum; Ir.q_body;
-                  (* Resolved dimension (#5) is filled by the dimcheck write-back
+                  (* The resolved dimension is filled by the dimcheck write-back
                      in [Compiler.finish_compile]; the expander has no dimension
                      inference, so it leaves it unset here. *)
                   Ir.q_dimension = None },
@@ -14619,7 +14453,7 @@ let expand_quantities ctx =
       List.map fst cells
   ) ctx.quantity_decls
 
-(* ── Counterfactual contrasts (proposal 2026-06-25) ───────────────────────────
+(* ── Counterfactual contrasts ──────────────────────────────────────────────────
    Resolve each `contrasts { }` entry: two-sided name resolution of every
    run-rooted operand (run ∈ declared scenarios ∪ {fitted}; member ∈ the named
    sub-namespace) and lowering of the arithmetic body to [Ir.contrast_expr].
@@ -14666,8 +14500,8 @@ let expand_contrasts ctx : Ir.contrast list =
         | NsObservations -> Ir.NsObservations in
       Some (Ir.CRunMember { run; ns = ir_ns; member })
   in
-  (* Lower the contrast arithmetic body. v1 grammar: run-rooted operands combined
-     by `+ - * /`. A bare const, comparison, unary op, or any other form is a
+  (* Lower the contrast arithmetic body: run-rooted operands combined by
+     `+ - * /`. A bare const, comparison, unary op, or any other form is a
      located error (a contrast operand must be a run-rooted reference). *)
   let rec lower_body cd_loc (e : expr) : Ir.contrast_expr option =
     match e with
@@ -14686,8 +14520,8 @@ let expand_contrasts ctx : Ir.contrast list =
       None
   in
   (* Contrast names must be unique: each lowers to one `contrasts/<name>.tsv`, so
-     a duplicate would silently clobber its sibling. Reject the collision with a
-     located error (mirrors the quantity name-collision check, E289). *)
+     a duplicate would silently overwrite its sibling. The collision is a
+     located error, as the quantity name collision is (E289). *)
   let seen : (string, unit) Hashtbl.t = Hashtbl.create 16 in
   List.filter_map (fun (cd : contrast_decl) ->
     if Hashtbl.mem seen cd.cd_name then begin
@@ -14710,8 +14544,10 @@ let expand_contrasts ctx : Ir.contrast list =
 
 (* ── Hierarchical-prior cycle / self-reference check ─────────────────────── *)
 
-(** Collect the set of parameter names referenced anywhere inside an
-    AST expression. Used by the cycle detector. *)
+(** The parameter names (members of [known_params]) referenced by bare name
+    anywhere inside an AST expression, prepended to [acc] with repeats. The
+    base name of an indexed reference is not collected. Used by
+    [check_hierarchical_cycles]. *)
 let rec collect_param_refs known_params acc = function
   | EConst _ | EUnit _ -> acc
   | EIdent (name, _) when List.mem name known_params -> name :: acc
@@ -14740,33 +14576,32 @@ let rec collect_param_refs known_params acc = function
   | EObsAccess _ -> acc
   | ERunMember _ -> acc
 
-(** E201 (gh#492): a `let` defined in terms of itself, directly or through
+(** Reports E201 for a `let` defined in terms of itself, directly or through
     another binding.
 
-    A `let` is INLINED at its use site — `resolve_ident_name` for a bare
-    reference, `resolve_expr`'s EIndex arm for an indexed one — by looking the
-    name up and resolving the body. Neither carried a visiting set, so
-    `let a = a + 1.0` recursed without bound: `camdlc` spun until killed with
-    ZERO bytes on stdout and stderr. No diagnostic, no partial output; a user
-    hits it as "camdlc hung".
+    A `let` is inlined at its use site by looking the name up and resolving
+    its body, and resolution carries no visiting set, so a cyclic `let`
+    (`let a = a + 1.0`) would recurse without bound: the compiler would not
+    terminate and would print nothing.
 
-    Detected up front rather than by threading a visiting set through
-    resolution, for two reasons. The full cycle is only nameable from the
-    graph — a visiting set knows it re-entered `a` but not that it went
-    `a → b → a`, and for the mutual case the other half is exactly what the
-    reader needs. And a pre-pass makes the guard total: every `let` is on the
-    graph, so no resolution path can reach an un-checked cycle and recurse.
+    The check is a pre-pass over the reference graph rather than a visiting
+    set threaded through resolution, for two reasons. The full cycle can be
+    named only from the graph: a visiting set records that it re-entered `a`,
+    but not that it went `a → b → a`, and for a mutual cycle the other half is
+    what the reader needs. And every `let` is on the graph, so no resolution
+    path can reach an unchecked cycle.
 
-    Nodes ON a cycle are recorded in [ctx.cyclic_lets]; the two inlining sites
-    substitute a placeholder for those instead of descending. A `let` that
-    merely REFERENCES a cyclic one is not itself cyclic — it inlines the
-    placeholder and terminates.
+    Nodes on a cycle are recorded in [ctx.cyclic_lets]. The name classifiers
+    ([classify_name], [classify_indexed_name]) give those a cyclic class, for
+    which resolution substitutes the placeholder [Ir.Const 0.0] instead of
+    descending. A `let` that only references a cyclic one is not itself
+    cyclic: it inlines the placeholder and terminates.
 
     Only the body's own name references are edges. Index items (`C[a, child]`)
     are index tokens resolved by [index_item_to_str], never inlined, so a name
     appearing there is not a definition-cycle edge.
 
-    Roots are walked in DECLARATION order, not `Hashtbl.iter` order, so the
+    Roots are walked in declaration order, not `Hashtbl.iter` order, so the
     reported cycle starts at the binding the user wrote first and the message
     is deterministic. *)
 let check_let_cycles ctx =
@@ -14830,9 +14665,10 @@ let check_let_cycles ctx =
   in
   List.iter (fun (lb : let_binding) -> dfs lb.lname []) ctx.let_bindings
 
-(** Check hierarchical prior reference graph for self-references and
-    cycles. Wave 2 / malaria #3 Gate 2 — risks C1, C2. Legitimate deep
-    chains (risk C3) pass cleanly. *)
+(** Reports E236 for a parameter whose prior refers to itself, directly or
+    through the priors of other parameters. An edge is a parameter named in a
+    prior's arguments ([collect_param_refs]); a chain of hyperpriors of any
+    depth without a cycle is accepted. *)
 let check_hierarchical_cycles ctx =
   let known_params = List.filter_map (function
     | PScalar  { pname; _ } -> Some pname
@@ -14854,12 +14690,11 @@ let check_hierarchical_cycles ctx =
       Hashtbl.replace adj pname (List.sort_uniq compare refs)
   ) ctx.param_decls;
 
-  (* DFS-based cycle detection. Emits E236 with a clear message. *)
   let visited  = Hashtbl.create 16 in
   let on_stack = Hashtbl.create 16 in
   let rec dfs node path =
     if Hashtbl.mem on_stack node then begin
-      (* Cycle detected — path contains the cycle. *)
+      (* [path] is innermost-first and contains the cycle back to [node]. *)
       let cycle_nodes =
         let rec take_from acc = function
           | [] -> List.rev acc
@@ -14894,11 +14729,11 @@ let check_hierarchical_cycles ctx =
 
 (* ── Origin / shadowing checks ────────────────────────────────────────────── *)
 
-(** M14 (gh#98): validate the top-level `origin = date("...")` string up
-    front, before any `origin_rata_die` / date conversion derives values
-    from it. A malformed or out-of-range origin previously produced a
-    nonsense `origin_rata_die` (and garbage internal-time conversions for
-    every `date()` literal) with no diagnostic. Emit a named E223. *)
+(** Validates the top-level `origin = date("...")` string, reporting E223 for
+    one that is malformed or names a date that does not exist. It runs before
+    `origin_rata_die` or any `date()` conversion derives a value from the
+    origin, which would otherwise be computed from the bad date without a
+    diagnostic. *)
 let check_origin ctx =
   match ctx.origin with
   | None -> ()
@@ -14913,8 +14748,8 @@ let check_origin ctx =
          ())
 
 (** Drain the per-site tallies: one diagnostic per source site whose check fired
-    at some instantiation. Runs after every resolution in the phase, so the
-    counts are final — a site that fires for 37 of 400 instantiations reports
+    at some instantiation. Runs after every resolution in the expander, so the
+    counts are final: a site that fires for 37 of 400 instantiations reports
     both numbers, and a site that never fires reports nothing. *)
 let flush_site_tallies ctx =
   List.iter (fun ((l, _), st) ->
@@ -15004,12 +14839,13 @@ let rec guard_mentions v = function
   | GAnd (g1, g2) | GOr (g1, g2) -> guard_mentions v g1 || guard_mentions v g2
 
 (** Does binder [v] occur free in [e]? Descent stops at an inner `sum` that
-    rebinds [v] — that occurrence belongs to the inner binder. (E283 forbids
-    the shadowing outright, so in practice this arm is defensive; it keeps the
-    predicate honest as a free-variable test rather than a text search.)
+    rebinds [v]: that occurrence belongs to the inner binder. E283 forbids
+    the shadowing, so the arm matters only for a program that is already in
+    error; it keeps the predicate a free-variable test rather than a text
+    search.
 
     An index variable reaches an expression two ways: as `EIdent v` and as the
-    BASE of an indexed reference, since `resolve_expr`'s EIndex arm resolves
+    base of an indexed reference, since `resolve_expr`'s EIndex arm resolves
     the base through [env] (`sum(c in compartments, c[a])`). Both count. *)
 let rec expr_mentions v (e : expr) : bool =
   match e with
@@ -15020,7 +14856,7 @@ let rec expr_mentions v (e : expr) : bool =
   | EBinOp (_, l, r)  -> expr_mentions v l || expr_mentions v r
   | EUnOp (_, e)      -> expr_mentions v e
   | ESum (bv, _, g, b, _) ->
-    (* the inner binder's own guard is still in the OUTER scope *)
+    (* the inner binder's own guard is still in the outer scope *)
     (match g with Some g -> guard_mentions v g | None -> false)
     || (bv <> v && expr_mentions v b)
   | ESumStages (bv, _, b, _) -> bv <> v && expr_mentions v b
@@ -15034,20 +14870,20 @@ let rec expr_mentions v (e : expr) : bool =
 (** E283: reject a `sum` bound variable that shadows an enclosing index or
     bound variable.
 
-    E334 (A5) rides along in the same walk: a binder that the reduction never
-    uses. `sum(a in age, I)` evaluates a body that does not depend on `a` once
-    per level and adds the results — |age| copies of one term, which on a
-    two-level dimension is exactly a silent doubling (proposal §4.4). The walk
-    already visits every binder with its own loc, so this needs no second pass.
+    The same walk reports E334, a binder that the reduction never uses.
+    `sum(a in age, I)` evaluates a body that does not depend on `a` once per
+    level and adds the results: |age| copies of one term, which on a
+    two-level dimension is a silent doubling. The walk already visits every
+    binder with its own loc, so this needs no second pass.
 
-    "Uses" means the guard OR the body. A binder used only by the predicate is
-    a real idiom — `sum(q in patch where dist[p,q] < 50 and q != p, 1.0)`
-    counts in-radius neighbours — and stays legal.
+    "Uses" means the guard or the body. A binder used only by the predicate is
+    a real idiom (`sum(q in patch where dist[p,q] < 50 and q != p, 1.0)`
+    counts in-radius neighbours) and stays legal.
 
-    A SHADOWING binder never reaches the E334 arm: E283 fires first and the
+    A shadowing binder never reaches the E334 arm: E283 fires first and the
     walk moves on, so one mistake gets one diagnostic. That ordering is pinned
     by a regression test. Resolution is first-match-wins (`resolve_expr`'s ESum arm
-    prepends `(v, _) :: env`), so a shadowing `sum` silently rebinds — e.g.
+    prepends `(v, _) :: env`), so a shadowing `sum` silently rebinds: e.g.
     `sum(p in patch, …)` inside `infection[p in patch]` becomes a global sum
     over all patches instead of the per-stratum term, with no diagnostic. This
     is a silent-wrong result, so it is a hard error. Checked across every
@@ -15055,12 +14891,12 @@ let rec expr_mentions v (e : expr) : bool =
     init, observations, interventions, events, and forcing args. (ODE equations
     and the balance expr have no index binder, so they are exempt.)
 
-    The sibling face — a binder that reuses a DECLARED GLOBAL name (gh#495) —
-    is reported by `resolve_expr`'s ESum arm instead, not here: it has to
-    replace the body's downstream E100s rather than add a third diagnostic for
-    one mistake, and only the resolution site can decline to resolve the body.
+    A binder that reuses a declared global name is reported by
+    `resolve_expr`'s ESum arm instead: that diagnostic replaces the body's
+    downstream E100s rather than adding another diagnostic for one mistake,
+    and only the resolution site can decline to resolve the body.
 
-    The loc is the `sum` binder's own, which `ESum` has carried since A3. *)
+    The loc is the `sum` binder's own. *)
 let check_no_shadowing ctx =
   let report ~loc decl v =
     Diagnostics.error ctx.diags
@@ -15102,7 +14938,7 @@ let check_no_shadowing ctx =
       else if not (expr_mentions v b
                    || (match g with Some g -> guard_mentions v g | None -> false))
       then report_unused ~loc:sum_loc decl v d;
-      (* E217 over the sum's `where` predicate (gh#239). [check_guards] walks
+      (* E217 over the sum's `where` predicate. [check_guards] walks
          only declaration guards; without this, a parameter or compartment
          name here is read by [eval_guard] as a literal level name, matches
          nothing, and silently drops the terms it was meant to select. *)
@@ -15174,12 +15010,13 @@ let check_no_shadowing ctx =
     List.iter (fun (_, fv) -> match farg_expr_opt fv with Some e -> walk decl seed e | None -> ()) fd.fargs
   ) ctx.func_decls
 
-(** W105: a transition indexed by two levels of the SAME dimension where one of
-    those index variables appears only in the rate (not the source/destination
-    stoichiometry) is the per-(p,q) coupling antipattern — it generates P²−P
-    transitions, each with its own flow accumulator. The intended form is one
-    transition per stratum with a summed rate, `sum(q in dim where …, …)`. Warn
-    (the per-pair form is legal — someone may genuinely want per-pair flows). *)
+(** Warns W105 for the per-(p,q) coupling pattern: a transition indexed by
+    two variables over the same dimension, one of which appears in the rate
+    but in neither the source nor the destination stoichiometry. Such a
+    transition expands to one transition per pair (P²−P with a `p != q`
+    guard), each with its own flow accumulator. The form usually intended is
+    one transition per stratum with a summed rate, `sum(q in dim where …,
+    …)`. It is a warning because a model may want per-pair flows. *)
 let check_quadratic_coupling ctx =
   let rec mentions v = function
     | EConst _ | EUnit _ -> false
@@ -15189,7 +15026,7 @@ let check_quadratic_coupling ctx =
     | EBinOp (_, l, r) -> mentions v l || mentions v r
     | EUnOp (_, e) -> mentions v e
     | ESum (sv, _, g, b, _) ->
-      if sv = v then false   (* inner sum rebinds v (E283 forbids); stop *)
+      if sv = v then false   (* inner sum rebinds v (E283); stop *)
       else (match g with Some g -> guard_mentions v g | None -> false) || mentions v b
     | ESumStages (sv, _, b, _) -> sv <> v && mentions v b
     | ECond (p, t, f) -> mentions v p || mentions v t || mentions v f
@@ -15250,8 +15087,8 @@ let check_quadratic_coupling ctx =
     values, intervention and event actions, forcing values, [balance] and
     quantity bodies. Last, it judges each [timepoints] entry as an instant.
 
-    Every rule here is about the calendar, so none of them fires in a
-    model with no [origin]. *)
+    E320, E321 and E360 are rules about the calendar, and none of them fires
+    in a model with no [origin]. *)
 let check_surface_time_typing ctx =
   let anchored = ctx.origin <> None in
 
@@ -15294,8 +15131,7 @@ let check_surface_time_typing ctx =
 
   (* ── parameter bounds & priors ──────────────────────────────────────── *)
   (* A bound's classifier does not leak to uses of the parameter, but a
-     bound that itself contains
-     `date(...) + <calendar>` is malformed. *)
+     bound that itself contains `date(...) + <calendar>` is malformed. *)
   List.iter (fun pd ->
     let ploc = match pd with PScalar s -> s.ploc | PIndexed s -> s.ploc in
     let loc = diag_loc_of_ast_ctx ctx ploc in
@@ -15321,10 +15157,10 @@ let check_surface_time_typing ctx =
   ) ctx.param_decls;
 
   (* ── let bindings: walk their body so a let used in a non-Add context
-       still surfaces an in-body calendar+instant. The laundered case
-       `let d = 6 'months; date(...) + d` is caught at the use site via
-       `classify`'s let-table lookup; this walk catches
-       `let bad = date("2020-02-24") + 6 'months` itself. ── *)
+       still surfaces an in-body calendar+instant. The case
+       `let d = 6 'months; date(...) + d` is caught at the use site, where
+       [Time_typing.classify] follows the name into [let_tbl]; this walk
+       catches `let bad = date("2020-02-24") + 6 'months` itself. ── *)
   List.iter (fun (lb : let_binding) ->
     walk ~loc:(diag_loc_of_ast_ctx ctx lb.lloc)
       ~context:(Printf.sprintf "let binding '%s'" lb.lname) lb.lbody
@@ -15407,7 +15243,7 @@ let check_expression_positions ctx (decls : declaration list) =
 type resolved_scen = {
   rs_name    : string;
       (** The scenario's name. *)
-  rs_label   : string option;             (* None = use rs_name as default *)
+  rs_label   : string option;
       (** The display label; [None] uses the name. A child without one
           takes its parent's. *)
   rs_enable  : string list;
@@ -15416,14 +15252,14 @@ type resolved_scen = {
           child's list is warning W310. *)
   rs_disable : string list;
       (** Interventions to switch off; merged like [rs_enable]. *)
-  rs_set     : (string * expr) list;     (* still exprs — resolved after merge *)
-      (** Parameter values to set, the parent's entries first, so a later
-          entry for the same parameter wins. *)
+  rs_set     : (string * expr) list;
+      (** Parameter values to set, as unresolved expressions; the parent's
+          entries come first, so a later entry for the same parameter wins. *)
   rs_scale   : (string * expr) list;
       (** Parameter multipliers, ordered like [rs_set]. *)
   rs_compose : string list;
       (** Other scenarios applied with this one; merged like [rs_enable]. *)
-  rs_t_end   : Time_pos.instant Time_pos.t option;  (* lowered after merge *)
+  rs_t_end   : Time_pos.instant Time_pos.t option;
       (** The scenario's [simulate { to }]: an instant position, lowered by
           [Lower.instant_horizon] after the merge, so it may be an
           observation anchor. A child without one takes its parent's. *)
@@ -15462,15 +15298,15 @@ let scenario_loc ctx name =
   | Some sd -> diag_loc_of_ast_ctx ctx sd.scspan
   | None -> Diagnostics.no_loc
 
-(** Merge parent fields under the child's. For each field, apply the
-    rule documented in the plan:
-    - label / t_end: child overrides parent (if child specified)
-    - set / scale: child keys override parent keys on collision; union otherwise
-    - enable / disable / compose: append parent first, then child, dedup
-      while preserving first-occurrence order. Emits a loud info! log
-      when this actually changes the resolved list vs the child's own
-      list (surfaces the footgun).
-    Does not resolve expressions — that happens in the final pass. *)
+(** Merges a parent scenario's fields under the child's:
+    - label and end time: the child's, if it gives one, else the parent's;
+    - set and scale: the parent's entries followed by the child's, so on a
+      repeated key the child's entry wins when the list is resolved;
+    - enable, disable and compose: the parent's list followed by the child's,
+      with repeats removed, keeping the first occurrence. Warning W310 is
+      emitted when this differs from the child's own list.
+    Expressions are not resolved here; [expand_scenarios] resolves them after
+    the merge. *)
 let merge_fields ctx ~child ~parent ~parent_name =
   (* Append-and-dedup: parent first, then child; keep first occurrence. *)
   let dedup_concat parent_list child_list =
@@ -15484,13 +15320,9 @@ let merge_fields ctx ~child ~parent ~parent_name =
   let merged_enable  = dedup_concat parent.rs_enable  child.rs_enable  in
   let merged_disable = dedup_concat parent.rs_disable child.rs_disable in
   let merged_compose = dedup_concat parent.rs_compose child.rs_compose in
-  (* Loud log when the append changed things: child-only enables did NOT
-     capture the full picture. Only fires when the parent contributed
-     something beyond the child's own list. *)
-  (* Loud warning (Diagnostics has no Info level) when the append-dedup
-     actually changed the resolved list — surfaces the footgun where a
-     child declares `enable = [X]` intending "only X" but the parent
-     contributes more entries. *)
+  (* A warning (Diagnostics has no info level) when the parent contributed
+     entries beyond the child's own list: a child that declares
+     `enable = [X]` meaning "only X" also enables its parent's entries. *)
   let changed name cl ml =
     if ml <> cl then
       Diagnostics.warning ctx.diags ~code:"W310"
@@ -15514,8 +15346,8 @@ let merge_fields ctx ~child ~parent ~parent_name =
     rs_disable = merged_disable;
     (* Keep both parent's and child's set entries in order so that the
        child's expression can reference the parent's resolved value.
-       Duplicate keys are resolved by HashMap overwrite during the
-       final resolution pass (later entry wins). *)
+       A repeated key is resolved by [Hashtbl.replace] in [expand_scenarios]'
+       [resolve_fold] (the later entry wins). *)
     rs_set     = parent.rs_set   @ child.rs_set;
     rs_scale   = parent.rs_scale @ child.rs_scale;
     rs_compose = merged_compose;
@@ -15523,8 +15355,10 @@ let merge_fields ctx ~child ~parent ~parent_name =
     rs_parent  = None;  (* post-resolve *)
   }
 
-(** Collect a scenario_decl's own fields into a ResolvedScen, without
-    resolving parent or expressions. *)
+(** A scenario's own fields as a {!resolved_scen}, before its parent is
+    merged and with its expressions unresolved. A field given more than once
+    is concatenated in source order, except label, end time and parent,
+    where the last one given is kept. *)
 let collect_own_fields (sd : scenario_decl) : resolved_scen =
   let label    = ref None in
   let enable   = ref [] in
@@ -15555,9 +15389,11 @@ let collect_own_fields (sd : scenario_decl) : resolved_scen =
     rs_parent = !parent;
   }
 
-(** Resolve parent chain for one scenario. DFS with visiting set for
-    cycle detection (E353) and depth counter for code-smell cap (E355).
-    Returns the fully-merged resolved_scen (expressions still unresolved). *)
+(** Follows one scenario's [extends] chain and merges each ancestor under it
+    ({!merge_fields}). Reports E353 for a cycle, E354 for an unknown parent
+    and E355 for a chain deeper than [max_depth]; each stops the descent at
+    that scenario. Returns the merged scenario, its expressions still
+    unresolved. *)
 let resolve_parents ctx (decl_map : (string * scenario_decl) list) (own : resolved_scen)
     : resolved_scen =
   let max_depth = 5 in
@@ -15617,21 +15453,19 @@ let expand_scenarios ctx : Ir.preset list =
     List.map (fun sd -> (sd.scname, sd)) ctx.scenario_decls
   in
 
-  (* gh#115 / 2026-05-26 upstream OCaml-compiler review Critical #5:
-     scenario field names (enable / disable / compose / set / scale)
-     were never validated against declared interventions / scenarios /
-     parameters. A typo silently disabled nothing and ran as baseline
-     — a direct wrong counterfactual when the scenario is selected at
-     run time. Build the validation sets once and check every scenario
-     before the IR build below. *)
+  (* Every name a scenario's enable, disable, compose, set or scale field
+     gives is checked against the declared interventions, scenarios and
+     parameters. A misspelt name would otherwise disable nothing and run the
+     baseline, a wrong counterfactual when the scenario is selected at run
+     time. The name sets are built once, before the IR build below. *)
   let intervention_names : (string, unit) Hashtbl.t =
     (* Accept both the family name ("sia") and every fully-expanded
        per-instance name ("sia_kano", "sia_lagos"). The runtime filter
        `resolve_enable_list` (rust/crates/cli/src/util.rs) accepts both an
        exact instance name and a family base_name, so a scenario that
-       enables/disables a single expanded instance is legal — gh#130. The
-       instance names mirror `expand_scheduled_actions` exactly: same
-       cartesian product, same guard, same `ivname ^ "_" ^ parts`. *)
+       enables or disables a single expanded instance is legal. The instance
+       names must match those [expand_scheduled_actions] builds: the same
+       cartesian product, the same guard, the same `ivname ^ "_" ^ parts`. *)
     let t = Hashtbl.create (List.length ctx.interv_decls) in
     List.iter (fun (iv : intervention_decl) ->
       Hashtbl.replace t iv.ivname ();
@@ -15798,16 +15632,13 @@ let expand_scenarios ctx : Ir.preset list =
     (* Left-to-right fold with overwrite-on-duplicate. Each expression
        is substituted using every prior binding (so a child's
        `beta = beta * 1.5` reads the parent's resolved beta), then
-       resolved to f64. When the same key appears twice — always the
-       case when a child overrides a parent's set — the later value
-       wins in the final output. First-seen order is preserved. *)
+       resolved to a float. When the same key appears twice, as it does
+       whenever a child overrides a parent's set, the later value wins in
+       the final output. First-seen order is preserved. *)
     let resolve_fold vs =
-      (* m23 in 2026-04-19 review: previously this rebuilt `bindings`
-         via Hashtbl.fold on every iteration, making the fold O(N²).
-         Maintain bindings incrementally — `subst` only reads the
-         latest value per key, which is what Hashtbl.replace already
-         provides when we pass the full bindings list with most recent
-         entries first. *)
+      (* [bindings] is kept most-recent-first, so the [List.assoc] in [subst]
+         reads the latest value of each key without rebuilding the list on
+         every step. *)
       let map = Hashtbl.create (List.length vs) in
       let order = ref [] in
       let bindings = ref [] in
@@ -15828,10 +15659,11 @@ let expand_scenarios ctx : Ir.preset list =
     in
     let set_vals   = resolve_fold resolved.rs_set in
     let scale_vals = resolve_fold resolved.rs_scale in
-    (* gh#616: a scenario may anchor its own horizon
-       (`scenarios { s { simulate { to = last_obs + 8 'weeks } } }`). Same
-       contract as the model's: the anchor field carries it, `preset_t_end` is
-       baked NaN so equality guards fail closed, and the resolver substitutes. *)
+    (* A scenario may anchor its own horizon
+       (`scenarios { s { simulate { to = last_obs + 8 'weeks } } }`), under
+       the same contract as the model's: the anchor field carries it,
+       `preset_t_end` is baked NaN so equality guards fail closed, and the
+       resolver substitutes. *)
     let lowered_t_end =
       Option.map (fun p ->
         Lower.instant_horizon ctx ~what:"a scenario's `to`"
@@ -15849,36 +15681,34 @@ let expand_scenarios ctx : Ir.preset list =
       | Some (Lower.At f) -> Some f
     in
     (* W106: under an explicit `at = [...]` output list, `output_times` emits
-       exactly the listed times `<= t_end`. So a scenario's `to` is a NO-OP
-       precisely when it selects the same entries the model horizon would —
+       exactly the listed times `<= t_end`. So a scenario's `to` has no effect
+       precisely when it selects the same entries the model horizon would,
        i.e. when no listed time falls between the two horizons. Then the
        trajectory and every `quantities {}` reduction (which reduce over
-       snapshots) are identical with and without the override, and the author
-       has written something inert (gh#561 proposal §3.3).
+       snapshots) are identical with and without the override.
 
-       The comparison is against the MODEL horizon, not against `max(at)`.
+       The comparison is against the model horizon, not against `max(at)`.
        "Past the last listed time" is a different and wrong test: with
        `simulate { to = 80 }`, `at = [0,30,60,90]` and a scenario `to = 200`,
-       the override DOES select the entry at 90 that 80 excludes, so it changes
-       both the trajectory and `final(...)` — warning there, and advising the
-       author to drop it, would silently change their answer. This form also
-       catches the mirror case the old test missed: a `to` that truncates
-       without dropping any listed time.
+       the override selects the entry at 90 that 80 excludes, so it changes
+       both the trajectory and `final(...)`; warning there, and advising the
+       author to drop it, would silently change their answer. The test also
+       covers a `to` that truncates without dropping any listed time.
 
        Suppressed entirely when any observation stream carries an
-       `emit_schedule`: observation emission follows the RUN horizon (gh#561),
-       so even a snapshot-inert `to` still moves the emitted series and any
-       `observations.<stream>` quantity over it — "changes nothing" would be
+       `emit_schedule`: observation emission follows the run horizon, so even
+       a snapshot-inert `to` still moves the emitted series and any
+       `observations.<stream>` quantity over it. "Changes nothing" would be
        false, and the advice to drop the `to` would silently change those
-       numbers (measured 31% on an `integral(observations.cases)`). *)
+       numbers. *)
     let obs_axis_moves =
       List.exists (fun (o : obs_decl) -> o.oschedule <> None) ctx.obs_decls
     in
-    (* gh#616: skipped when EITHER horizon is anchored. W106 asks "does this
+    (* Skipped when either horizon is anchored. W106 asks "does this
        scenario's `to` select the same `at` entries the model horizon would?",
-       and neither side of that comparison is known at compile time once an
-       anchor is involved — a NaN comparison would answer "differs" and the
-       warning would be noise, or worse, advice to delete a live override. *)
+       and once an anchor is involved that is not known at compile time: a
+       comparison with the baked NaN would not answer it, and a warning could
+       advise deleting an override that changes the result. *)
     let horizon_anchored = sim_to_is_anchored ctx || t_end_anchor_val <> None in
     (match t_end_val, at_list with
      | Some te, Some ats when te <> t_end && not obs_axis_moves
@@ -15910,30 +15740,26 @@ let expand_scenarios ctx : Ir.preset list =
     }
   ) ctx.scenario_decls
 
-(* ── Top-level expand ─────────────────────────────────────────────────────── *)
-
 (* ── Model structure ─────────────────────────────────────────────────────── *)
 
-(** Recover the pre-expansion base name of an expanded transition name by
-    prefix-matching against the known set from ctx. Relies on the compiler
-    invariant that expanded names are {base}_{stratum_parts} with '_'. *)
-(* Longest-prefix wins — M15 in the 2026-04-19 review. If a model
-   declares both `foo` and `foo_bar`, then matches against expanded
-   name `foo_bar_child`, `List.find_opt` would return whichever was
-   declared first; if `foo` came first, the expanded name was
-   misattributed to base `foo` (when it actually belongs to
-   `foo_bar`). model_structure fields downstream
-   (transmission_transitions, infectious_compartments) then carried
-   wrong bases. Fix: sort candidates by base-name length descending
-   before find_opt, so the longest matching prefix wins. *)
+(** The declared transition an expanded transition name came from, found by
+    prefix match against the declared names. Relies on the compiler
+    invariant that expanded names are {base}_{stratum_parts} with '_'.
+
+    The longest matching base wins. A model that declares both `foo` and
+    `foo_bar` has expanded names such as `foo_bar_child` that match both;
+    taking the first match in declaration order would attribute them to
+    `foo`, and [model_structure]'s [transmission_transitions] and
+    [infectious_compartments] would carry the wrong bases. *)
 let find_base_trname ctx ename =
   List.sort (fun a b ->
     compare (String.length b.trname) (String.length a.trname)) ctx.transitions
   |> List.find_opt (fun td -> is_expansion_of ~base:td.trname ename)
   |> Option.map (fun td -> td.trname)
 
-(** Same invariant: compartment expanded names are {base}_{dim_values}.
-    Same longest-prefix-wins fix as find_base_trname above. *)
+(** The declared compartment an expanded compartment name came from, by the
+    same longest-prefix match as {!find_base_trname}: expanded compartment
+    names are {base}_{dim_values}. *)
 let find_base_compname ctx expanded_name =
   List.sort (fun a b ->
     compare (String.length b.cname) (String.length a.cname)) ctx.comp_decls
@@ -15941,19 +15767,19 @@ let find_base_compname ctx expanded_name =
   |> Option.map (fun cd -> cd.cname)
 
 let build_model_structure ctx expanded_trs =
-  (* NOT a `[]` default and NOT a silent drop (A1). `model_structure` is what
-     `lineage/deme.rs` reconstructs expanded cell names from: a missing
-     dimension hits its defensive `None => break` and leaves every cell of the
-     affected family at `DemeId(0)` — silently mis-attributed in the
-     `#[lineage]` line list. Both fields are also hashed into run identity, so
-     dropping one re-keys the model's cached fits. So refuse to build a
-     structure we know is wrong.
+  (* A stratify dimension with no levels is an error here, not a `[]` default
+     or a silent drop. `model_structure` is what
+     `rust/crates/sim/src/lineage/deme.rs` reconstructs expanded cell names
+     from: a missing dimension hits its defensive `None => break` and leaves
+     every cell of the affected family at deme 0, silently mis-attributed in
+     the `#[lineage]` line list. Both fields are also hashed into run
+     identity, so dropping one re-keys the model's cached fits.
 
      The message is byte-identical to [resolve_dimensions]' E214, which fires
      from the declaration for the same defect: the two collapse to one
-     diagnostic under `Diagnostics`' sort_uniq, so the user sees one error for
-     one mistake — and this site still errors on its own if that check ever
-     stops covering it. *)
+     diagnostic under the [List.sort_uniq] in [Diagnostics], so the user sees
+     one error for one mistake, and this site still errors on its own if that
+     check stops covering it. *)
   let dimensions = List.filter_map (fun sd ->
     match dim_values ctx sd.sdim with
     | Some vs -> Some { Ir.dim_name = sd.sdim; Ir.dim_values = vs }
@@ -15975,16 +15801,13 @@ let build_model_structure ctx expanded_trs =
      denominator, so compartments that appear only in N = S+I+R
      (denominator) are excluded but compartments inside Sub/Min/Max/
      Pow/UnOp are included. For `beta * S * max(I - Q, 0) / N` this
-     yields {S, I, Q}, not {S} — M16 in the 2026-04-19 review.
-     Prior version fell through to `acc` for Sub/Min/Max/Pow/Mod/
-     UnOp/TimeFunc/TableLookup, missing infectious compartments
-     hidden behind any of those forms. *)
+     yields {S, I, Q}, not {S}. *)
   let rec collect_numerator_pops acc = function
     | Ir.Pop n -> n :: acc
     | Ir.PopSum ns -> ns @ acc
     | Ir.BinOp { op = Ir.Div; left; _ } ->
-      (* Deliberately do NOT descend into the right operand — that's
-         the denominator and its pops aren't numerator contributions. *)
+      (* The right operand is the denominator; its pops are not numerator
+         contributions. *)
       collect_numerator_pops acc left
     | Ir.BinOp b ->
       collect_numerator_pops (collect_numerator_pops acc b.left) b.right
@@ -16015,7 +15838,7 @@ let build_model_structure ctx expanded_trs =
          Hashtbl.add seen_tr b ();
          transmission_transitions := b :: !transmission_transitions
        | _ -> ());
-      (* Infectious compartments = pops referenced in rate that are NOT the source. *)
+      (* Infectious compartments = pops referenced in rate that are not the source. *)
       let src_base = Option.bind source_compartment (find_base_compname ctx) in
       let rate_pops = collect_numerator_pops [] t.rate in
       List.iter (fun pop_name ->
@@ -16071,11 +15894,12 @@ let strip_neg = function
   | Ir.UnOp { op = Ir.Neg; arg } -> arg
   | e -> e
 
-(* Detect `exp(arg)` where arg = -(RATE * Const) under some normalization:
-     - UnOp Neg around a Mul of RATE and Const
-     - Mul where one operand is `-RATE` (Neg around param-bearing) and the
-       other is a Const (or a unit literal).
-   RATE must contain a Param or Pop (i.e. not be purely constant). *)
+(* Detect `exp(arg)` where arg = -(RATE * Const) in either of two forms:
+     - UnOp Neg around a Mul of RATE and Const;
+     - Mul where one operand is negated and the other is a Const (or a unit
+       literal).
+   RATE must contain a parameter, model constant or population
+   ([expr_contains_param_or_pop]), i.e. not be a pure literal. *)
 let exp_arg_matches_neg_rate_times_const arg =
   let try_mul l r =
     (* Try: l is rate-bearing (possibly negated) and r is constant. *)
@@ -16152,59 +15976,57 @@ let lint_l401 ctx (expanded_trs : Ir.transition list) =
   ) expanded_trs
 
 (* ── L403 lint: manual re-conversion of an already-rescaled rate forcing ──
-   (gh#13)
 
    A forcing declared with a per-time tier-3 unit literal (`'per_day`,
    `'per_week`, `'per_month`, `'per_year`) has its stored values rescaled to
-   the model `time_unit` at expand time (see `scale_expr` / `unit_to_model_time`
-   above and spec §7 "Required unit literal"). So `birthrate(t)` already
-   returns a value in the model time unit — e.g. a `'per_year` forcing under
-   `time_unit = 'days` is a PER-DAY value at every reference site.
+   the model `time_unit` at expand time ([unit_to_model_time]; spec §7
+   "Required unit literal"). So `birthrate(t)` already returns a value in the
+   model time unit: a `'per_year` forcing under `time_unit = 'days` is a
+   per-day value at every reference site.
 
    A user who reads the `'per_year` annotation as a passive type tag and
-   "converts" manually — `birthrate(t) * pop(t) / 365.25` — divides a SECOND
-   time, producing a rate ~365× too small. The dim-checker cannot catch it:
-   dividing a rate (T⁻¹) by a bare dimensionless constant preserves the
-   dimension, and the dim system tracks (P_exp, T_exp) but not the time-SCALE,
-   so per-year and per-day are the same dimension. The rescale is silent at
-   every reference site — there is no signal at the use site. This lint is that
-   signal (make-loud; the real fix, a scale-aware dim system, is out of scope).
+   converts manually, `birthrate(t) * pop(t) / 365.25`, divides a second
+   time, producing a rate about 365× too small. The dim-checker cannot catch
+   it: dividing a rate (T⁻¹) by a bare dimensionless constant preserves the
+   dimension, and the dim system tracks (P_exp, T_exp) but not the time
+   scale, so per-year and per-day are the same dimension. Nothing at the use
+   site shows the rescale; this lint reports it. A scale-aware dim system
+   would catch the mistake by construction and is not attempted here.
 
-   The lint fires ONLY for a forcing that was ACTUALLY rescaled at load: its
-   declared dim is a rate (T⁻¹) AND its unit differs from the model `time_unit`,
-   so its rescale factor `s = unit_to_model_time ctx 1.0 funit ≠ 1.0`. A
-   same-unit rate forcing — e.g. a `'per_day` forcing under `time_unit = 'days`,
-   where `s = 1` and NO conversion happened at load — is left alone: dividing it
-   by a constant is not the double-conversion bug. The matched divisor is checked
-   against THIS forcing's OWN double-convert magnitude `m = 1/s`, not a generic
-   set of calendar constants — so a structural divisor that merely collides with
-   a calendar constant (`import_rate('per_year)(t) / 12`, where `/12` is 12
-   provinces, not months) does NOT fire.
+   The lint fires only for a forcing that was rescaled at load: its declared
+   dim is a rate (T⁻¹) and its unit differs from the model `time_unit`, so its
+   rescale factor `s = unit_to_model_time ctx 1.0 funit ≠ 1.0`. A same-unit
+   rate forcing (a `'per_day` forcing under `time_unit = 'days`, where `s = 1`
+   and no conversion happened at load) is left alone: dividing it by a
+   constant is not the double conversion. The matched divisor is checked
+   against this forcing's own double-conversion magnitude `m = 1/s`, not a
+   generic set of calendar constants, so a structural divisor that happens to
+   equal a calendar constant (`import_rate('per_year)(t) / 12`, where `/12`
+   is 12 provinces, not months) does not fire.
 
    Shape matched (post-expansion, per transition rate / hoisted binding body):
-     - `Div` whose DENOMINATOR is a BARE `Const` c (NOT a unit literal —
+     - `Div` whose denominator is a bare `Const` c (not a unit literal:
        `1 'years` / `365 'days` is a UnitLiteral, and writing the divisor
-       as a unit literal is exactly the recommended fix, so it must NOT fire)
-       with c ≈ m for the rate forcing referenced in the NUMERATOR subtree;
-     - `Mul` by the RECIPROCAL of m — a bare `Const c` with c ≈ 1/m = s, or an
-       unfolded `Const 1 / Const m` — where the OTHER operand references that
-       rate forcing. (The lint runs inside `expand_detail`, BEFORE constant
+       as a unit literal is the recommended fix, so it must not fire)
+       with c ≈ m for the rate forcing referenced in the numerator subtree;
+     - `Mul` by the reciprocal of m (a bare `Const c` with c ≈ 1/m = s, or an
+       unfolded `Const 1 / Const m`) where the other operand references that
+       rate forcing. (The lint runs inside `expand_detail`, before constant
        folding, so `1/365.25` is still `Div{Const 1, Const 365.25}`, not a single
        folded `Const`.)
 
    The magnitude `m` is the forcing's own `1/s` (a `'per_year` forcing under
-   `time_unit = 'days` has `s = 1/365.2425`, so `m ≈ 365.2425`), matched within a
-   0.5% relative band. A genuine residual ambiguity remains for a `'per_week`
-   forcing ÷ 7 or a `'per_month` forcing ÷ 30.44, which is indistinguishable from
-   a real double-convert — accepted.
+   `time_unit = 'days` has `s = 1/365.2425`, so `m ≈ 365.2425`), matched within
+   the relative band [l403_tol]. A `'per_week` forcing divided by 7, or a
+   `'per_month` forcing divided by 30.44, for a reason other than a time
+   conversion is indistinguishable from a double conversion and also fires.
 
-   Warning, not a hard error, for 0.2.0: the magnitude match is a heuristic, and
-   a hard error needs the per-site suppression escape hatch (gh#55
-   `#[allow(...)]` / gh#56 `--allow=`) which does not exist yet. Promote to an
-   error once that lands. See docs/dev/warning-catalog.md §L403. *)
+   A warning rather than an error, because the magnitude match is a
+   heuristic and camdl has no per-site way to suppress a diagnostic. See
+   docs/dev/warning-catalog.md §L403. *)
 
-(* Bare numeric constant ONLY. A unit-annotated divisor (`1 'years`,
-   `365 'days`) is a `UnitLiteral` and IS the recommended fix, so it must
+(* Bare numeric constant only. A unit-annotated divisor (`1 'years`,
+   `365 'days`) is a `UnitLiteral` and is the recommended fix, so it must
    not match. (`'ratio` literals lower to a bare `Const` and are correctly
    indistinguishable from a bare number here.) Distinct from L401's
    `as_const`, which deliberately also reads unit literals. *)
@@ -16212,16 +16034,17 @@ let as_bare_const = function
   | Ir.Const c -> Some c
   | _ -> None
 
-(* 0.5% relative band — conservative, keeps false positives near zero. *)
+(* Relative band within which a constant matches a forcing's magnitude: 0.5%,
+   narrow enough that only a deliberate conversion constant matches. *)
 let l403_tol = 0.005
 
 (* c ≈ [expected] within the relative band (the `Div`-denominator case).
-   [expected] is the referenced forcing's OWN double-convert magnitude m = 1/s,
-   NOT a member of a generic conversion-constant set. *)
+   [expected] is the referenced forcing's own double-conversion magnitude
+   m = 1/s, not a member of a generic conversion-constant set. *)
 let l403_div_magnitude_match c expected =
   c > 0.0 && expected > 0.0 && Float.abs (c -. expected) <= l403_tol *. expected
 
-(* A multiplicative factor equal to the RECIPROCAL of the forcing's magnitude
+(* A multiplicative factor equal to the reciprocal of the forcing's magnitude
    [expected] (m = 1/s), i.e. the forcing's own rescale factor s. Two forms:
      - bare `Const c` with c ≈ 1/expected       (folded / hand-written reciprocal);
      - `Const a / Const m`, a ≈ 1, m ≈ expected  (unfolded `1/365.25`, since the
@@ -16262,7 +16085,7 @@ let rec l403_rate_forcing_in is_rate_forcing = function
   | Ir.PerEvalRef _ -> failwith "PerEvalRef before LICM (gh#272 compiler invariant)"
 
 (* Detect the L403 shape rooted at [e]. [mags] maps each already-rescaled rate
-   forcing (dim (0,-1), rescale factor s ≠ 1) to its OWN double-convert magnitude
+   forcing (dim (0,-1), rescale factor s ≠ 1) to its own double-conversion magnitude
    m = 1/s; a forcing absent from [mags] is not a candidate (a non-rate forcing,
    or a same-unit rate forcing that was never rescaled). Returns
    [Some (forcing_name, magnitude)] for the diagnostic. *)
@@ -16316,15 +16139,16 @@ let rec walk_expr_for_l403 mags ~on_match e =
 let lint_l403 ctx (transitions : Ir.transition list)
     (bindings : Ir.binding list) (time_functions : Ir.time_function list)
     (forcing_scales : (string * float) list) =
-  (* Candidate forcings, mapped to their OWN double-convert magnitude m = 1/s.
-     A forcing qualifies only when BOTH hold:
-       1. its declared dimension is a rate (T⁻¹) — a `'ratio` / `'count` /
-          duration forcing is not a rate, so dividing it is not this bug; AND
-       2. its load-time rescale factor s ≠ 1.0 — i.e. its unit differs from the
-          model `time_unit`, so a conversion ACTUALLY happened when its stored
-          values were baked. A same-unit rate forcing (`'per_day` under
-          `time_unit = 'days`) has s = 1.0 (round-trip exact for every current
-          unit) and is excluded: there was no first conversion to double. *)
+  (* Candidate forcings, mapped to their own double-conversion magnitude
+     m = 1/s. A forcing qualifies only when both hold:
+       1. its declared dimension is a rate (T⁻¹): a `'ratio` / `'count` /
+          duration forcing is not a rate, so dividing it is not this mistake;
+       2. its load-time rescale factor s ≠ 1.0, i.e. its unit differs from the
+          model `time_unit`, so a conversion happened when its stored values
+          were baked. A same-unit rate forcing (`'per_day` under
+          `time_unit = 'days`) has s = 1.0 exactly, since
+          `1.0 /. d *. d = 1.0` for each day count `d` in [days_per], and is
+          excluded: there was no first conversion to double. *)
   let mags = Hashtbl.create 8 in
   List.iter (fun (tf : Ir.time_function) ->
     match tf.Ir.dim with
@@ -16373,20 +16197,16 @@ let lint_l403 ctx (transitions : Ir.transition list)
     ) bindings
   end
 
-(** Compute the identity-tracked subgraph (2026-05-19 proposal,
-    §"Identity-tracked subgraph (inferred)").
+(** The compartments whose individuals carry identities for `#[lineage]`.
 
-    1. Seed: destinations of `#[lineage]` events ∪ parent-pool
-       compartments of `#[lineage]` events.
-    2. Close under: for every transition c1 → c2, if c1 is tracked, add c2.
-    3. Result: every compartment whose individuals should carry IDs.
-
-    Forward reachability over the transition graph, closed under cycles
-    (SIRS R→S waning: once R is tracked, R→S pulls S in; the worklist
-    fixpoint terminates because the tracked set is bounded by the
-    compartment set). Returns the tracked compartments in stable
-    (compartment-declaration) order. Empty when there are no `#[lineage]`
-    transitions — the lineage subsystem is then statically inert. *)
+    The seed is the destination and the parent-pool compartments of every
+    `#[lineage]` transition. The set is then closed under the transition
+    graph: for every transition c1 → c2, if c1 is tracked, c2 is too. Cycles
+    are handled (SIRS waning R→S: once R is tracked, R→S adds S), and the
+    fixpoint iteration terminates because the tracked set is bounded by the
+    compartment set. Returns the tracked compartments in compartment
+    declaration order; the list is empty when no transition is `#[lineage]`,
+    and the lineage subsystem then does nothing. *)
 let compute_identity_tracked
     (compartments : Ir.compartment list)
     (transitions  : Ir.transition list) : string list =
@@ -16469,8 +16289,8 @@ let via_stage_sites ctx : (string * stage_site) list =
     | _ -> None) ctx.transitions
 
 (** Replace every [stage(...)] reference and [stages(...)] binder by the form
-    the rest of the compiler reads, and refuse the spellings they replace
-    (proposal 2026-11-17-unified-staged-residence, "Explicit stages").
+    the rest of the compiler reads, and refuse a modeller-written index into,
+    or binder over, a generated stage dimension.
 
     For a compartment whose [via erlang] law has more than one stage,
     [stage(E[a], 2)] becomes the reference [E[a, s2]] into the stage
@@ -16973,72 +16793,70 @@ let lower_stage_forms ctx : unit =
     refuse_axis ~loc:sd.sspan ~written:(Printf.sprintf "stratify(by = %s)" sd.sdim)
       sd.sdim) ctx.stratifies
 
+(* ── Top-level expand ─────────────────────────────────────────────────────── *)
+
 let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (decls : declaration list)
     : Ir.model * context * model_summary =
   let ctx = empty_context ~source_dir ~filename () in
   collect_declarations ctx decls;
-  (* Staged-residence (`via`) lowering — an AST→AST pre-pass that rewrites every
-     `via erlang(...)` transition into the manual stratified-`consecutive` form
-     (stage the source, emit the chain + exit, redirect inflow/init, scale the
-     rate). Runs BEFORE resolve_dimensions / check_declaration_names so the
-     synthesized stage dimension, stratify entry, and chain transitions go
-     through the ordinary stratification + consecutive machinery unchanged. After
-     this pass no `via` transition survives (the E243 placeholder in
-     [expand_transitions_counted] is unreachable). *)
-  (* Checks over the observation projections as written (aggregation-semantics
-     proposal §9). Runs BEFORE the `via` lowering below, so the only structure
-     these checks can see is declared structure, never a stage sum the
-     compiler is about to add. *)
+  (* Checks over the observation projections as written. They run before the
+     `via` lowering below, so the only structure they can see is declared
+     structure, never a stage sum the compiler is about to add. *)
   check_observation_surface ctx;
   apply_via_rewrite ctx strip_totals;
   (* `stage(...)` and `stages(...)`, and the refusal of a generated stage
      dimension named by the modeller. Runs on the declarations as written,
      before the `via` lowering writes any stage index of its own. *)
   lower_stage_forms ctx;
+  (* Staged-residence (`via`) lowering: an AST-to-AST pass that rewrites every
+     `via erlang(...)` transition into the manual stratified-`consecutive` form
+     (stage the source, emit the chain and exit, redirect inflow and init,
+     scale the rate). It runs before resolve_dimensions and
+     check_declaration_names, so the synthesized stage dimension, stratify
+     entry and chain transitions go through the ordinary stratification and
+     consecutive machinery unchanged. After this pass no `via` transition
+     survives (the E243 placeholder in [expand_transitions_counted] is
+     unreachable). *)
   lower_via_transitions ctx;
-  (* M14 (gh#98): validate origin date up front, before origin_rata_die /
-     date() conversion derives values from it. *)
+  (* The origin is validated before origin_rata_die or any date() conversion
+     derives a value from it. *)
   check_origin ctx;
-  (* Pass 1: resolve dimensions {} block, build dim_registry *)
   resolve_dimensions ctx;
-  (* gh#490: E263 for a table axis that is not a declared dimension. Runs
-     here — right after the registry exists, ahead of every use site — so the
+  (* E263 for a table axis that is not a declared dimension. It runs right
+     after the dimension registry exists, ahead of every use site, so the
      diagnostic lands on the declaration and [report_undeclared_dim] can stand
      the downstream index-site report down. *)
   check_table_dimensions ctx;
-  (* gh#117: reject duplicate-within-namespace and cross-namespace
-     declaration names (both base AND fully-expanded/stratified names),
-     naming both declarations. Runs after resolve_dimensions (so expanded
-     names are known) and before build_lookup_tables (so the silent
-     Hashtbl.replace last-wins never gets a chance to mask a collision). *)
+  (* Duplicate declaration names, within one namespace and across namespaces,
+     base and fully expanded, each reported naming both declarations. Runs
+     after resolve_dimensions (so expanded names are known) and before
+     build_lookup_tables, whose [Hashtbl.replace] would otherwise keep the
+     last declaration and hide the collision. *)
   check_declaration_names ctx;
-  (* Build O(1) lookup tables for resolve_expr *)
   build_lookup_tables ctx;
-  (* gh#492: E201 for a `let` defined in terms of itself. Must run before ANY
-     expression is resolved — a cyclic `let` inlined at a use site recurses
-     without bound, and the compiler hangs with no output at all. Needs
-     `let_tbl`, so it sits directly after [build_lookup_tables]. *)
+  (* E201 for a `let` defined in terms of itself. It must run before any
+     expression is resolved, since a cyclic `let` inlined at a use site
+     recurses without bound. It needs `let_tbl`, so it sits directly after
+     [build_lookup_tables]. *)
   check_let_cycles ctx;
-  (* W103 shadowing check: let bindings vs stratum values *)
+  (* W103: let bindings named like stratum values *)
   check_shadowing ctx;
   (* E283: a sum/binder var must not shadow an enclosing index/bound var *)
   check_no_shadowing ctx;
-  (* W105: warn on the per-(p,q) coupling antipattern (O(P^2) transitions) *)
+  (* W105: the per-(p,q) coupling pattern *)
   check_quadratic_coupling ctx;
-  (* E236: hierarchical-prior cycle / self-reference detection (#3 gate 2) *)
+  (* E236: hierarchical-prior cycle / self-reference detection *)
   check_hierarchical_cycles ctx;
-  (* E217: check that guard expressions only reference dim levels / loop vars *)
+  (* E217: guard expressions reference only dim levels and loop vars *)
   check_guards ctx;
-  (* Phase 1 of the 2026-05-22 typed-time proposal:
-     Surface-level time-typing rules (Rule 1: Instant + CalendarDuration;
-     Rule 2: time_unit + origin; Rule 5: bare-numeric in time positions;
-     Rule 7: calendar cadences in recurring schedules). Runs before
-     resolve_expr drops unit-literal provenance from the AST. *)
+  (* Surface time-typing (E320, E321, E360) and the time positions inside
+     ordinary expressions. Runs before resolve_expr drops unit-literal
+     provenance from the AST. *)
   check_surface_time_typing ctx;
   check_expression_positions ctx decls;
   (* Save original transitions before desugaring *)
   ctx.orig_transitions <- ctx.transitions;
-  (* Resolve tables BEFORE transition expansion: tables are compile-time
+  (* Resolve tables before transition expansion: tables are compile-time
      constants (they depend only on dimensions, not transitions), and a
      restricted-sum `where` predicate needs their values during resolve_expr.
      Indexed into ctx.table_index for the predicate; reused for Ir.tables. *)
@@ -17055,10 +16873,10 @@ let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (de
   (* The remaining sections, each bound in a fixed order before the record is
      built. Most of these calls append to [ctx.hoisted_rev] (the hoisted
      bindings, in the order the IR lists them) and to [ctx.diags], so the
-     order they run in is part of the output. OCaml does not specify the
-     order in which a record's fields are evaluated; this order is the one
-     the compiler used when they were record fields (the last field first),
-     kept so the IR and the diagnostics are unchanged. *)
+     order they run in is part of the output: reordering them reorders the
+     IR's bindings and the diagnostics. They are bound here, not evaluated as
+     record fields, because OCaml does not specify the order in which a
+     record's fields are evaluated. *)
   let contrasts = expand_contrasts ctx in
   let quantities = expand_quantities ctx in
   let doc_index = build_doc_index ctx in
@@ -17083,16 +16901,15 @@ let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (de
   let interventions = expand_interventions ctx in
   let ode_equations = expand_ode_equations ctx in
   (* Pre-resolve the origin to its proleptic-Gregorian day number so the
-     runtime never re-parses the origin string (2026-05-22 §6.2). The
-     integer is derived (never hand-edited) and uses the same `days_of_date`
-     the date() literal path uses, so it cannot drift from caltime. *)
+     runtime never re-parses the origin string. It is computed with the same
+     [days_of_date] that the date() literal path uses, so the two agree. *)
   let origin_rata_die =
     match ctx.origin with
     | None -> None
     | Some s ->
-      (* The origin was range-validated up-front by `check_origin` (M14,
-         gh#98); on the clean path this always parses. If it didn't, the
-         E223 already fired — fall back to None rather than emit garbage. *)
+      (* [check_origin] has validated the origin, so on a model without
+         errors this parses. If it does not, E223 has already been reported,
+         and the field is left [None] rather than computed from a bad date. *)
       (match parse_iso_date s with
        | Ok (y, m, d) -> Some (days_of_date y m d)
        | Error _ -> None)
@@ -17114,7 +16931,7 @@ let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (de
     Ir.parameters;
     Ir.constants;
     Ir.bindings           = [];   (* filled below from ctx.hoisted_rev once all resolution is done *)
-    Ir.per_eval_bindings  = [];   (* gh#272 LICM: empty until the LICM pass runs (post-autodiff) *)
+    Ir.per_eval_bindings  = [];   (* filled by the LICM pass, which runs after autodiff *)
     Ir.initial_conditions;
     Ir.ic_grad            = [];
     Ir.output;
@@ -17127,21 +16944,21 @@ let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (de
     Ir.quantities;
     Ir.contrasts;
   } in
-  (* Fix B: every section is bound above, so every resolve_expr call
-     (transitions, ode, observations, balance) has run and ctx.hoisted_rev
-     holds all extracted bindings in reverse-topological order. *)
+  (* Every section is bound above, so every resolve_expr call (transitions,
+     ode, observations, balance) has run and ctx.hoisted_rev holds all
+     extracted bindings in reverse-topological order. *)
   let model = { model with Ir.bindings = collect_hoisted_bindings ctx } in
-  (* L403 (gh#13): flag a manual re-conversion of an already-rescaled per-time
-     forcing (`birthrate(t) / 365.25`). Runs after bindings are collected so it
+  (* L403: a manual re-conversion of an already-rescaled per-time forcing
+     (`birthrate(t) / 365.25`). Runs after bindings are collected so it
      can also walk hoisted-`let` bodies, where the `forcing * pop / const` idiom
      often lands. *)
   lint_l403 ctx model.Ir.transitions model.Ir.bindings
     model.Ir.time_functions forcing_scales;
-  (* gh#204: reject reactive triggers that read an undeclared observation stream
-     (post-pass: both interventions and observations are now expanded). *)
+  (* Reactive triggers that read an undeclared observation stream. Runs here,
+     where both interventions and observations are expanded. *)
   validate_reactive_streams ctx model;
-  (* A3/D5: every resolution in this phase has now run, so the per-site check
-     counts are final. Drain them into one diagnostic per site. *)
+  (* Every resolution in the expander has run, so the per-site check counts
+     are final. Drain them into one diagnostic per site. *)
   flush_site_tallies ctx;
   let summary = {
     base_compartment_count     = List.length ctx.comp_decls;
