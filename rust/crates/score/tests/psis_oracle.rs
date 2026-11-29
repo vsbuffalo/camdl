@@ -254,7 +254,7 @@ fn expected_reasons(c: &Case) -> Vec<WhyUnreliable> {
 fn tail_length_and_threshold_match_loo() {
     for c in all_cases() {
         assert_eq!(tail_length(c.n_smoothed, c.r_eff), c.tail_len, "{}: tail length", c.name);
-        assert_eq!(khat_threshold(c.n_smoothed), c.khat_threshold, "{}: threshold", c.name);
+        check(&c.name, "threshold", khat_threshold(c.n_smoothed), c.khat_threshold);
     }
 }
 
@@ -366,7 +366,7 @@ fn importance_weights_match_loo_on_the_positive_ratios() {
         assert_eq!(d.r_eff_unavailable(), c.ess_path.err(), "{}: why no r_eff", c.name);
         worst_ess = worst_ess.max(check_opt(&c.name, "psis_ess", d.psis_ess(), c.psis_ess));
         worst_ess = worst_ess.max(check(&c.name, "kish_ess", d.kish_ess(), c.kish_ess));
-        assert_eq!(d.threshold(), c.khat_threshold, "{}: threshold", c.name);
+        check(&c.name, "threshold", d.threshold(), c.khat_threshold);
         match d.khat() {
             Some(k) => {
                 assert!(c.n_smoothed >= 10, "{}: k̂ reported for fewer than ten", c.name);
