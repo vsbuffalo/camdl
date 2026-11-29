@@ -890,6 +890,21 @@ fn a_design_reading_stream_needs_a_design_and_a_prospective_one_is_its_own_addre
         and nothing says when they were known.")
         && stderr(&out).contains("--design-provenance survey=realised"), "{}", stderr(&out));
     assert_eq!(forecast_dirs(dir).len(), 1, "a refused forecast writes nothing");
+    // A provenance for a source no --design supplies, and two provenances of
+    // one source, are refused.
+    for (extra, want) in [
+        (&["--design-provenance", "survey=prospective", "--design-provenance", "daily_cases=realised"][..],
+         "--design-provenance daily_cases=realised states when source `daily_cases`'s design values were known, \
+          and no --design supplies them."),
+        (&["--design-provenance", "survey=prospective", "--design-provenance", "survey=realised"][..],
+         "--design-provenance names source `survey` twice; state it once."),
+    ] {
+        let line = [&["predict", "@fit", "--horizon", "2 weeks", "--n-draws", "2", "--design", "survey=design.tsv"][..],
+            extra].concat();
+        let out = run(dir, &line);
+        assert!(!out.status.success() && stderr(&out).contains(want), "{extra:?}: {}", stderr(&out));
+    }
+    assert_eq!(forecast_dirs(dir).len(), 1, "a refused forecast writes nothing");
     let out = run(dir, &["predict", "@fit", "--horizon", "2 weeks", "--n-draws", "2",
                          "--design", "survey=design.tsv", "--design-provenance", "survey=prospective"]);
     assert!(out.status.success(), "predict: {}", stderr(&out));

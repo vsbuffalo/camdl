@@ -920,6 +920,10 @@ fn a_realised_design_labels_the_forecast_and_its_score() {
     ok(&predict_in(cwd.path(), &root, &line), "predict");
     let stored = predictions(&root);
     assert_eq!(stored.len(), 1);
+    // The resolved provenance is in the prediction's identity: the canonical
+    // options its `settings` holds.
+    let identity = stored[0].1.to_string();
+    assert!(identity.contains(r#"\"design\":{\"survey\":\"realised\"}"#), "{identity}");
     let fc: serde_json::Value = serde_json::from_str(&read(&stored[0].0, "forecast.json")).unwrap();
     assert_eq!(fc["labels"], serde_json::json!([crate::fit::input_labels::REALISED_DESIGN]), "{fc:#}");
     assert_eq!(fc["options"]["forecast"]["design"], serde_json::json!({ "survey": "realised" }));
