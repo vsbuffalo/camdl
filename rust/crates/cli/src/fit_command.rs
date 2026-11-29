@@ -528,6 +528,22 @@ fn run_fit(mut out: Out, cx: FitCommand<'_>) -> Vec<String> {
         ).ok();
         if let Some(w) = &window {
             w.partition_lines.say();
+            // A rate that reads a forcing past its range at every step is
+            // refused here, before the problem is stored or any method runs,
+            // rather than when the run ends. The filters step from the start
+            // of the run to the training extent, evaluating each rate at the
+            // start of a step, so the last step reads at the extent less one
+            // step. What this cannot see, the engine still refuses as the run
+            // meets it.
+            if !forcing.allowed() {
+                let t_start = w.model.simulation.t_start;
+                let extent = w.training_partition.extent();
+                let read = crate::forcing_extrapolation::outside_over_span(
+                    &w.model, &w.compiled, t_start, extent - w.if2_config.dt);
+                if let Some(o) = read.first() {
+                    out.fail(crate::forcing_extrapolation::fit_span_refusal(o, t_start, extent));
+                }
+            }
         }
         let stored_problem: Stored<FitProblem> = match crate::camdl_store::begin::<FitProblem>(store, &posed_problem.identity, &attributes, info, Reuse::IfCompleted, crate::fit_store::problem_files(&posed_problem)) {
             Ok(Begin::Reused(stored)) => stored,

@@ -290,6 +290,123 @@ pub fn report(o: &OutsideRange) {
     installed.unwrap_or_else(|| ForcingPolicy::new(false)).say(o);
 }
 
+/// The forcings of `compiled` (whose declarations are `model`'s) that a run
+/// over the model times `[t_start, t_end]` evaluates outside their range
+/// whatever its state: those a transition rate reads on every evaluation,
+/// outside the branches of a conditional, at a constant lag or none, so that
+/// a rate evaluated at each step from `t_start` to `t_end` reads the
+/// arguments `[t_start − ℓ, t_end − ℓ]`. A command checks this before it
+/// computes, so a run past a forcing's table is refused before it starts
+/// rather than after it ends.
+///
+/// The judgement is of a subset of the evaluations a run makes, so the
+/// engine's record of the times it evaluated ([`sim::forcing_range`]) stays
+/// the authority: a forcing read only under a condition, only by an
+/// observation, an initial condition or an effect, through a binding, or at a
+/// lag that is a parameter is left to it. Nothing listed here is a forcing
+/// the run would not evaluate outside its range.
+pub fn outside_over_span(
+    model: &ir::Model,
+    compiled: &sim::CompiledModel,
+    t_start: f64,
+    t_end: f64,
+) -> Vec<OutsideRange> {
+    let mut read = std::collections::BTreeSet::new();
+    for t in &model.transitions {
+        read_on_every_evaluation(&t.rate, &mut read);
+    }
+    model
+        .time_functions
+        .iter()
+        .filter(|decl| read.contains(decl.name.as_str()))
+        .filter_map(|decl| {
+            let tf = &compiled.time_func_cache[*compiled.time_func_index.get(decl.name.as_str())?];
+            let lag = match &tf.lag {
+                None => 0.0,
+                Some(sim::resolved_expr::ResolvedExpr::Const(l)) => *l,
+                Some(_) => return None,
+            };
+            Some(tf.range.as_ref()?.outside_over(t_start - lag, t_end - lag))
+        })
+        .flatten()
+        .collect()
+}
+
+/// The forcings `e` reads whenever it is evaluated: every reference outside
+/// the branches of a conditional (its predicate is always evaluated).
+fn read_on_every_evaluation<'a>(e: &'a ir::expr::Expr, out: &mut std::collections::BTreeSet<&'a str>) {
+    use ir::expr::Expr;
+    match e {
+        Expr::TimeFunc(w) => {
+            out.insert(w.time_func.name.as_str());
+        }
+        Expr::BinOp(w) => {
+            read_on_every_evaluation(&w.bin_op.left, out);
+            read_on_every_evaluation(&w.bin_op.right, out);
+        }
+        Expr::UnOp(w) => read_on_every_evaluation(&w.un_op.arg, out),
+        Expr::Cond(w) => read_on_every_evaluation(&w.cond.pred, out),
+        Expr::TableLookup(w) => {
+            for i in &w.table_lookup.indices {
+                read_on_every_evaluation(i, out);
+            }
+        }
+        Expr::Reduce(w) => {
+            for t in &w.reduce {
+                read_on_every_evaluation(t, out);
+            }
+        }
+        Expr::UncheckedDim(w) => read_on_every_evaluation(&w.unchecked_dim.inner, out),
+        // A gradient expression's basis function, a binding and every leaf:
+        // none is a forcing read on every evaluation of a rate here.
+        Expr::ForcingBasis(_)
+        | Expr::BindingRef(_)
+        | Expr::PerEvalRef(_)
+        | Expr::Const(_)
+        | Expr::UnitLiteral(_)
+        | Expr::ConstRef(_)
+        | Expr::Param(_)
+        | Expr::Pop(_)
+        | Expr::PopSum(_)
+        | Expr::Time(_)
+        | Expr::Dt(_)
+        | Expr::Projected(_)
+        | Expr::ObsAnchor(_)
+        | Expr::ObsColumnRef(_) => {}
+    }
+}
+
+/// The error for a fit whose training rows run from `t_start` to `extent`
+/// and whose rates read a forcing outside its range there, said before the
+/// fit computes anything.
+pub fn fit_span_refusal(o: &OutsideRange, t_start: f64, extent: f64) -> String {
+    let fix = match o.side {
+        sim::forcing_range::Side::After => format!(
+            "end the training rows by t = {} (`[data] holdout_after`)",
+            o.hi
+        ),
+        sim::forcing_range::Side::Before => format!("start the run at or after t = {}", o.lo),
+    };
+    format!(
+        "error: forcing `{}` is defined on t = {} to t = {} ({}){}, and the fit's rates read it at every step from \
+         the start of the run, t = {}, to the end of its training rows, t = {}: the fit would evaluate it {}.\n  \
+         camdl does not extend a forcing past its range silently, so the fit is refused before it runs. Extend {} \
+         to cover the training rows, {}, or pass --allow-forcing-extrapolation (in a fit config, `[config] \
+         allow_forcing_extrapolation = true`) to hold its value at t = {}.",
+        o.forcing,
+        o.lo,
+        o.hi,
+        o.range_phrase(),
+        o.lag_clause(),
+        t_start,
+        extent,
+        o.side_phrase(),
+        o.range_phrase(),
+        fix,
+        o.held_end(),
+    )
+}
+
 /// The error for a run that evaluated a forcing outside its range without
 /// the override.
 pub fn refusal(o: &OutsideRange) -> String {

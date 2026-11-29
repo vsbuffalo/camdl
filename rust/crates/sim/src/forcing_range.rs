@@ -167,6 +167,22 @@ impl DefinedRange {
         }
     }
 
+    /// Each side of the range that an evaluation at some argument in
+    /// `[lo, hi]` would fall on, in the order before, after, judged as
+    /// [`Self::note`] judges one evaluation. Records nothing: it is the
+    /// judgement of evaluations not yet made, for a command that checks a
+    /// span before it runs.
+    pub fn outside_over(&self, lo: f64, hi: f64) -> Vec<OutsideRange> {
+        let mut sides = Vec::new();
+        if lo < self.lo - output_tol(self.lo) {
+            sides.push(self.outside_range(Side::Before));
+        }
+        if hi > self.hi + output_tol(self.hi) {
+            sides.push(self.outside_range(Side::After));
+        }
+        sides
+    }
+
     /// Each side of the range on which this forcing has been evaluated, in
     /// the order before, after: what this compiled forcing has recorded.
     pub fn held(&self) -> Vec<OutsideRange> {

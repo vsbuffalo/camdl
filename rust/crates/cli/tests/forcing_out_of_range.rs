@@ -792,9 +792,34 @@ fn simulate_replays_a_fit_under_its_configs_override() {
     assert_eq!(run_ids(&tmp.path().join("cas")), after, "the fit's override and the flag are one computation");
 }
 
+/// A fit whose rate reads a forcing at every step, and whose training rows
+/// run past the forcing's last data point, is refused before it runs: the
+/// error names the forcing, its range and the training rows' extent, and
+/// neither the fit's problem nor a run of it is stored.
+#[test]
+fn a_fit_past_a_forcing_read_at_every_step_is_refused_before_it_runs() {
+    let tmp = tempfile::tempdir().unwrap();
+    let m = model(tmp.path(), "linear", &ROWS_TO_50);
+    let o = fit_run(tmp.path(), &m, "");
+    let err = stderr(&o);
+    assert!(!o.status.success(), "{err}");
+    assert!(err.contains("forcing `mult` is defined on t = 0 to t = 50") && err.contains("t = 70"), "{err}");
+    assert!(err.contains("refused before it runs") && err.contains("--allow-forcing-extrapolation"), "{err}");
+    assert!(!err.contains("── method"), "no method ran:\n{err}");
+    let stored: Vec<_> = statuses(&store_of(tmp.path()))
+        .into_iter()
+        .filter(|(_, v)| v["kind"] == "fit" || v["kind"] == "fit_run")
+        .map(|(p, _)| p)
+        .collect();
+    assert!(stored.is_empty(), "no fit problem or run is stored: {stored:?}\n{err}");
+}
+
 /// A refused fit does not leave its claim open: the method's `run.json` is
 /// marked `failed`, with the refusal as its failure, and no lock is left
-/// behind, for each method that holds a claim while it runs.
+/// behind, for each method that holds a claim while it runs. The rate reads
+/// `mult` inside a conditional that is true at every step, which the check
+/// before the run does not judge, so the run itself meets the forcing past
+/// its range while it holds its claim.
 #[test]
 fn a_refused_fit_marks_its_claim_failed() {
     refused_fit_marks_its_claim_failed(1);
@@ -831,6 +856,11 @@ fn refused_fit_marks_its_claim_failed(chains: usize) -> Vec<(&'static str, PathB
     for algorithm in ["pgas", "pmmh"] {
         let tmp = tempfile::tempdir().unwrap();
         let m = model(tmp.path(), "linear", &ROWS_TO_50);
+        let conditional = std::fs::read_to_string(&m)
+            .unwrap()
+            .replace("@ mult * beta * S * (I / N)", "@ (if t < 1000 'days then mult else 1.0) * beta * S * (I / N)");
+        assert!(conditional.contains("if t < 1000 'days"), "the rate was rewritten");
+        std::fs::write(&m, conditional).unwrap();
         let toml = fit_toml(tmp.path(), &m, "");
         let src = std::fs::read_to_string(&toml).unwrap().replace("algorithm = \"pgas\"", &format!("algorithm = \"{algorithm}\""));
         let src = if algorithm == "pmmh" { src.replace("sweeps = 4", "iterations = 4") } else { src };
