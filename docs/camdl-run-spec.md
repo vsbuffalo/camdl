@@ -1636,22 +1636,25 @@ reweighted.
   (`prospective`, from `--design` files), `label`, `streams`, and `files`: each
   `--design` file's `stream` and the `sha256` of its bytes (the path typed is
   not recorded).
-- `covariates`: absent when the forecast reads no table forcing after its
-  origin, passes no `piecewise` breakpoint, and has no table forcing whose
-  values before the origin depend on rows after it. Otherwise `interpolation`
-  (absent when empty), one `{forcing, method, cut, rows_after_cut}` entry per
-  table forcing whose values before the origin depend on `rows_after_cut` rows
-  after it, as a fit's `forcing_interpolation` records ("Table forcings across a
-  cut", §2.2.1), whatever its statement; `forcings`, one entry per `--covariate`
-  statement with the `forcing`, its `statement`, its `method`, its `table`
-  (`source`, the `data = "path"` as written in the model or `null`;
-  `rows_sha256`, the SHA-256 of its rows as the forecast reads them; the times
-  of its `first` and `end` rows), its `lag` (`null`, a number, or, for a
-  parameter lag, `{"kind": "parameter", "draws": {"min", "max"}}`, its range
-  over the draws) and, under `hold`, `held` (`after`, the origin as a value of
-  the table's argument, `on`, which says so, `"the table's argument, t − lag"`,
-  and the `value` carried); `notes`, one per `piecewise` forcing whose
-  breakpoints the reach passes; and, when any statement is `realised`, `label`:
+- `covariates`: absent when no table forcing has a statement and there is no
+  note. Otherwise `forcings`, one entry per `--covariate` statement with the
+  `forcing`, its `statement`, its `method`, its `table` (`source`, the
+  `data = "path"` as written in the model or `null`; `rows_sha256`, the SHA-256
+  of its rows as the forecast reads them; the times of its `first` and `end`
+  rows), its `lag` (`null`, a number, or, for a parameter lag,
+  `{"kind": "parameter", "draws": {"min", "max"}}`, its range over the draws),
+  `rows_after_origin`, the rows of its table after the origin that each phase
+  depends on (`fit`, `conditioning` and `forward`, each with its `rows` as
+  `{t, date}`, a phase that depends on none absent, and under the fit of a
+  parameter lag `lag_judged_at`), `parameters` when the fit phase depends on
+  such a row
+  (`"the fit's parameters depend on rows of this table after the
+  origin; no statement removes that"`)
+  and, under `hold`, `held` (`after`, the origin as a value of the table's
+  argument, `on`, which says so, `"the table's argument, t − lag"`, and the
+  `value` carried); `notes`, one per `piecewise` forcing whose breakpoints the
+  reach passes and one per table forcing on which only the fit depends after the
+  origin; and, when any statement is `realised`, `label`:
   `"conditional on covariates observed after the origin"`.
 - `chain_selection`, under a chain selection: the block `predictive.json`
   carries.

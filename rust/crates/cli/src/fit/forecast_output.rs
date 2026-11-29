@@ -566,10 +566,17 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
     // Each parameter lag's range over the draws the forecast runs: the
     // forecast's own computations are judged at their lags.
     let draw_lags = crate::fit::forecast_covariates::draw_lags(job.compiled, &param_sets)?;
-    // The table forcings the forecast reads after its origin, each with its
+    // The table forcings whose rows after the origin the fit, the filter
+    // before the origin or the simulation after it depends on, each with its
     // statement; refused here, before any filter runs, when one has none.
-    let mut covariates = Covariates::resolve(
-        &classify(model, job.compiled, plan.origin(), plan.origin() + plan.horizon(), &draw_lags),
+    let span = crate::fit::forecast_covariates::ForecastSpan {
+        t_start: model.simulation.t_start,
+        extent: plan_extent,
+        origin: plan.origin(),
+        reach_end: plan.origin() + plan.horizon(),
+    };
+    let covariates = Covariates::resolve(
+        &classify(model, job.compiled, span, &draw_lags),
         &job.args.flags.covariate,
         &ReachContext {
             origin: plan.origin(),
@@ -577,23 +584,6 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
             calendar: job.calendar,
         },
     )?;
-    // The table forcings whose values before the origin, which the filter
-    // reads, depend on rows after it: a label beside any statement, said
-    // once. It enters no key and changes no value.
-    {
-        let origin = plan.origin();
-        let cut = crate::run_meta::TimePoint {
-            t: origin,
-            date: job.calendar.date_of(origin).map(ir::caltime::RenderedInstant::into_string),
-        };
-        let at = cut.date.clone().unwrap_or_else(|| format!("t = {}", crate::quantile::fmt_time(origin)));
-        for d in crate::fit::forecast_covariates::pre_cut_dependence(
-            model, job.compiled, origin, model.simulation.t_start, Some(&draw_lags))
-        {
-            out.say(format_args!("predict: note: {}", d.note(&at, "the forecast origin")));
-            covariates.interpolation.push(d.record(cut.clone()));
-        }
-    }
     // Each target's held-out value (D79), bound as a held-out cell: the
     // filter's scoring likelihood evaluates it and nothing else reads it, so
     // the predictions below do not depend on it.

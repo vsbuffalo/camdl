@@ -804,16 +804,21 @@ fn a_forecast_reading_a_table_forcing_after_its_origin_needs_a_statement() {
     // pop(24) on the segment from (20, 1.2) to (30, 0.7).
     let held = manifests["pop=hold"]["covariates"]["forcings"][0]["held"]["value"].as_f64().unwrap();
     assert!((held - 1.0).abs() < 1e-12, "hold carries pop's value at the origin: {held}");
-    // `pop`'s rows are at 0, 20, 30 and 63: the origin, day 24, falls between
-    // two rows, so its values before the origin depend on the row at 30, and
-    // every forecast records it beside its statement.
+    // `pop`'s rows are at 0, 20, 30 and 63: the origin, day 24, the end of
+    // the training rows, falls between two rows, so the fit and the filter
+    // before the origin depend on the row at 30, and the forecast over two
+    // weeks on the rows at 30 and 63; every forecast records each phase's
+    // rows beside its statement, and that the parameters depend on one.
     for (statement, doc) in &manifests {
-        let interp = &doc["covariates"]["interpolation"];
-        assert_eq!(interp[0]["forcing"], "pop", "{statement}: {:#}", doc["covariates"]);
-        assert_eq!(interp[0]["method"], "linear");
-        assert_eq!(interp[0]["rows_after_cut"], 1);
-        assert_eq!(interp[0]["cut"]["t"], 24.0);
-        assert_eq!(interp.as_array().unwrap().len(), 1, "{statement}: `week` is periodic and has no table");
+        let pop = &doc["covariates"]["forcings"][0];
+        let rows = |phase: &str| -> Vec<f64> {
+            pop["rows_after_origin"][phase]["rows"].as_array().unwrap().iter().map(|r| r["t"].as_f64().unwrap()).collect()
+        };
+        assert_eq!(rows("fit"), vec![30.0], "{statement}: {pop:#}");
+        assert_eq!(rows("conditioning"), vec![30.0], "{statement}: {pop:#}");
+        assert_eq!(rows("forward"), vec![30.0, 63.0], "{statement}: {pop:#}");
+        assert!(pop["parameters"].as_str().unwrap().contains("no statement removes that"), "{statement}: {pop:#}");
+        assert!(doc["covariates"].get("interpolation").is_none(), "{statement}");
     }
     // The filter before the origin is the same under every statement, so
     // each draw's last assimilation has the same effective sample size.
@@ -823,6 +828,51 @@ fn a_forecast_reading_a_table_forcing_after_its_origin_needs_a_statement() {
             "{statement}: the filtering before the origin moved"
         );
     }
+}
+
+/// The forced fixture model with `pop` read at `t − 10 days`, forecast from
+/// day 24 over one week: the forecast reads `pop`'s table only up to day 21,
+/// before the origin, where its value is interpolated toward the row at day
+/// 30, after it. The forecast is refused until stated, naming where it reads
+/// the table; stated, it records the row under the forward phase, and no
+/// `interpolation` block. Its first row moves to day −10 so that the run's
+/// start, which reads the table at −10, is inside it.
+#[test]
+fn a_forecast_reading_a_forcing_only_before_its_origin_is_refused_until_stated() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let lagged = forced_model()
+        .replace("[0 'days, 20 'days", "[-10 'days, 20 'days")
+        .replace("    method = linear\n  }", "    method = linear\n    lag    = 10 'days\n  }");
+    assert!(lagged.contains("lag    = 10 'days"), "the forced fixture moved");
+    std::fs::write(cwd.path().join("forced_lag.camdl"), lagged).unwrap();
+    let line = |extra: &[&'static str]| {
+        let mut v = vec![
+            "predict", "forced_lag.camdl", "--params", "point.toml", "--data", "daily_cases=daily_cases.tsv",
+            "--holdout-after", "24", "--horizon", "1 week", "--n-draws", "4", "--particles", "20",
+        ];
+        v.extend_from_slice(extra);
+        v
+    };
+    let out = predict_in(cwd.path(), &root, &line(&[]));
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(!out.status.success(), "ran with no statement:\n{err}");
+    for want in [
+        "forcing `pop` is read before the forecast origin in a way that depends on its rows after it, and nothing says how.",
+        "reads its table at t − lag only up to t = 21, before the origin, and reads there values interpolated toward its row at t = 30",
+    ] {
+        assert!(err.contains(want), "missing {want:?} in:\n{err}");
+    }
+    assert!(predictions(&root).is_empty(), "nothing is stored");
+    let out = predict_in(cwd.path(), &root, &line(&["--covariate", "pop=prospective"]));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let stored = predictions(&root);
+    assert_eq!(stored.len(), 1);
+    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(stored[0].0.join("forecast.json")).unwrap()).unwrap();
+    let pop = &doc["covariates"]["forcings"][0];
+    assert_eq!(pop["rows_after_origin"], serde_json::json!({ "forward": { "rows": [{ "t": 30.0, "date": null }] } }), "{pop:#}");
+    assert!(doc["covariates"].get("interpolation").is_none(), "{:#}", doc["covariates"]);
 }
 
 /// A fit of the forced fixture model, its rows after day 24 held out: the

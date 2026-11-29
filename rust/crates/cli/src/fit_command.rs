@@ -574,8 +574,8 @@ fn run_fit(mut out: Out, cx: FitCommand<'_>) -> Vec<String> {
             Some(w) => {
                 let cut = partition.extent.clone();
                 let at = cut.date.clone().unwrap_or_else(|| format!("t = {}", crate::quantile::fmt_time(cut.t)));
-                let found = crate::fit::forecast_covariates::pre_cut_dependence(
-                    &w.model, &w.compiled, cut.t, w.model.simulation.t_start, None);
+                let found = crate::fit::forecast_covariates::fit_dependence(
+                    &w.model, &w.compiled, cut.t, w.model.simulation.t_start);
                 for d in &found {
                     out.say(format_args!("note: {}", d.note(&at, "the training extent")));
                 }

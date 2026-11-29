@@ -174,7 +174,58 @@ pub(crate) fn draw_lags(compiled: &sim::CompiledModel, param_sets: &[Vec<f64>]) 
     Ok(out)
 }
 
-/// A table forcing the forecast reads after its origin.
+/// A computation of a forecast that reads a forcing's table: the fit that
+/// computed its parameters, over the training rows from the start of the run
+/// to the training extent; the filter through the conditioning rows to the
+/// origin; and the simulation from the origin to the end of the reach.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum Phase {
+    Fit,
+    Conditioning,
+    Forward,
+}
+
+/// The phases whose dependence on a row after the origin requires a
+/// statement. The fit's dependence is recorded and, absent from this list,
+/// noted.
+const STATED_PHASES: &[Phase] = &[Phase::Conditioning, Phase::Forward];
+
+/// The rows of a table after the forecast origin that each phase depends on,
+/// by their times; a phase that depends on none is absent.
+#[derive(Debug, Clone, PartialEq, Default)]
+pub(crate) struct AfterOrigin(BTreeMap<Phase, Vec<f64>>);
+
+impl AfterOrigin {
+    /// The rows after the origin `phase` depends on; empty for none.
+    pub(crate) fn rows(&self, phase: Phase) -> &[f64] {
+        self.0.get(&phase).map_or(&[], Vec::as_slice)
+    }
+
+    /// Whether some phase whose dependence requires a statement depends on a
+    /// row after the origin.
+    pub(crate) fn needs_statement(&self) -> bool {
+        STATED_PHASES.iter().any(|p| !self.rows(*p).is_empty())
+    }
+
+    fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+}
+
+/// The times that bound a forecast's three phases: the start of the run, the
+/// training extent (the end of the last training row), the origin, and the
+/// end of the reach.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ForecastSpan {
+    pub t_start: f64,
+    pub extent: f64,
+    pub origin: f64,
+    pub reach_end: f64,
+}
+
+/// A table forcing some phase of the forecast reads in a way that depends on
+/// its rows after the origin.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct TableRead {
     pub method: TableMethod,
@@ -190,6 +241,11 @@ pub(crate) struct TableRead {
     pub rows_sha256: String,
     /// The forcing's value at the origin, the value `hold` carries forward.
     pub value_at_origin: f64,
+    /// The rows after the origin each phase depends on.
+    pub after_origin: AfterOrigin,
+    /// The rows the value at the origin depends on, the rows `hold` would
+    /// carry forward.
+    pub value_at_origin_rows: Vec<f64>,
 }
 
 /// Why a forcing needs no statement.
@@ -223,22 +279,28 @@ pub(crate) struct Reading {
 
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ReadKind {
-    /// The forecast reads the table after the origin: a statement is required.
+    /// A phase of the forecast depends on a row of the table after the
+    /// origin; a statement is required when one of [`STATED_PHASES`] does
+    /// ([`AfterOrigin::needs_statement`]).
     Table(TableRead),
     NoStatement(Unread),
 }
 
-/// Each forcing of `compiled` (whose declarations are `model`'s), as a
-/// forecast from `origin` to `reach_end` reads it, a parameter lag judged at
-/// its range over the draws, `draw_lags` ([`draw_lags`]). Every declared
-/// forcing is classified, whether or not a rate reads it.
+/// Each forcing of `compiled` (whose declarations are `model`'s), as the
+/// phases of a forecast over `span` read it. Each phase over model times
+/// `[a, b]` reads the table's arguments `[a − ℓ_max, b − ℓ_min]`, and
+/// [`rows_read`] gives the rows the values there depend on. The conditioning
+/// and forward phases judge a parameter lag at its range over the draws the
+/// forecast runs, `draw_lags` ([`draw_lags`]); the fit phase judges it at 0
+/// ([`LagBound::AtLeastZero`]). Every declared forcing is classified, whether
+/// or not a rate reads it.
 pub(crate) fn classify(
     model: &ir::Model,
     compiled: &sim::CompiledModel,
-    origin: f64,
-    reach_end: f64,
+    span: ForecastSpan,
     draw_lags: &BTreeMap<String, (f64, f64)>,
 ) -> Vec<Reading> {
+    let ForecastSpan { t_start, extent, origin, reach_end } = span;
     model
         .time_functions
         .iter()
@@ -272,23 +334,38 @@ pub(crate) fn classify(
                 }
                 CompiledTimeFuncKind::CubicSpline(s) => table(TableMethod::Spline, &s.xs, &s.ys, s.eval(origin)),
             };
-            // A table is read after the origin when the values the run takes
-            // after the origin depend on one of its rows after the origin
-            // ([`rows_read`] over the arguments of the model times from the
-            // origin to the end of the reach). When none does, the reason is
-            // the first that applies: the table has no row after the origin;
-            // the last argument read is at or before the origin; or, for a
-            // step table, its next row is past the last argument.
+            // A table is read in a way that depends on its rows after the
+            // origin when the values some phase takes depend on one. When no
+            // phase's do, the reason is the first that applies: the table has
+            // no row after the origin; the last argument read is at or before
+            // the origin; or, for a step table, its next row is past the last
+            // argument.
             let kind = match kind {
                 ReadKind::Table(t) => {
                     let times = table_times(&tf.kind);
-                    let (_, max) = lag.range();
-                    let window = ArgumentWindow { lo: origin - max, hi: reach_arg };
-                    let read_after = rows_read(t.method, times, window).into_iter().any(after_origin);
+                    let (min, max) = lag.range();
+                    let (fit_min, fit_max) = LagBound::of(tf, &decl.name, None).range();
+                    let after = |window: ArgumentWindow| -> Vec<f64> {
+                        rows_read(t.method, times, window).into_iter().filter(|&x| after_origin(x)).collect()
+                    };
+                    let after_origin_by_phase = AfterOrigin(
+                        [
+                            (Phase::Fit, after(ArgumentWindow { lo: t_start - fit_max, hi: extent - fit_min })),
+                            (Phase::Conditioning, after(ArgumentWindow { lo: t_start - max, hi: origin - min })),
+                            (Phase::Forward, after(ArgumentWindow { lo: origin - max, hi: reach_arg })),
+                        ]
+                        .into_iter()
+                        .filter(|(_, rows)| !rows.is_empty())
+                        .collect(),
+                    );
                     match times.iter().copied().find(|&x| after_origin(x)) {
-                        _ if read_after => {
-                            ReadKind::Table(TableRead { lag, source: decl.data_source.as_ref().map(|d| d.path.clone()), ..t })
-                        }
+                        _ if !after_origin_by_phase.is_empty() => ReadKind::Table(TableRead {
+                            lag,
+                            source: decl.data_source.as_ref().map(|d| d.path.clone()),
+                            after_origin: after_origin_by_phase,
+                            value_at_origin_rows: rows_read(t.method, times, ArgumentWindow { lo: origin, hi: origin }),
+                            ..t
+                        }),
                         None => ReadKind::NoStatement(Unread::TableEndsByOrigin { end: t.end }),
                         Some(_) if !after_origin(reach_arg) => ReadKind::NoStatement(Unread::WithinLag { lag }),
                         Some(next) => ReadKind::NoStatement(Unread::NoStepInReach { next }),
@@ -372,24 +449,21 @@ pub(crate) struct PreCutDependence {
 }
 
 /// Each table forcing of `compiled` (whose declarations are `model`'s) whose
-/// values at model times from `t_start` up to `cut` depend on table rows after
-/// `cut`. The cut is a fit's training extent or a forecast's origin; a fit or
-/// forecast with such a forcing uses, before its cut, information from after
-/// it. The judgement is [`rows_read`] over the arguments `t − lag` those model
-/// times read, `[t_start − ℓ_max, cut − ℓ_min]`, a lag that is a parameter
-/// taken at its range over the draws `draw_lags` gives (a forecast's), and
-/// with `draw_lags` `None` (a fit's) as a lag of 0, the value whose arguments
-/// reach closest to the cut. A negative lag, which only IR built directly
+/// values at model times from `t_start` up to `cut`, a fit's training extent,
+/// depend on table rows after `cut`: a fit with such a forcing uses, before
+/// its cut, information from after it. The judgement is [`rows_read`] over the
+/// arguments `t − lag` those model times read, `[t_start − ℓ, cut − ℓ]`, a lag
+/// that is a parameter taken as 0 ([`LagBound::AtLeastZero`]), as a forecast's
+/// fit phase is ([`classify`]). A negative lag, which only IR built directly
 /// carries (the compiler refuses one, E424), reads arguments after the cut
 /// from model times before it.
 ///
 /// A label only: this changes no value and refuses nothing.
-pub(crate) fn pre_cut_dependence(
+pub(crate) fn fit_dependence(
     model: &ir::Model,
     compiled: &sim::CompiledModel,
     cut: f64,
     t_start: f64,
-    draw_lags: Option<&BTreeMap<String, (f64, f64)>>,
 ) -> Vec<PreCutDependence> {
     let after = |t: f64| t > cut + TIME_TIE_EPS;
     model
@@ -406,7 +480,7 @@ pub(crate) fn pre_cut_dependence(
             if t_start > cut + TIME_TIE_EPS {
                 return None;
             }
-            let (min, max) = LagBound::of(tf, &decl.name, draw_lags).range();
+            let (min, max) = LagBound::of(tf, &decl.name, None).range();
             let window = ArgumentWindow { lo: t_start - max, hi: cut - min };
             let n = rows_read(method, times, window).into_iter().filter(|&x| after(x)).count();
             (n > 0).then(|| PreCutDependence { forcing: decl.name.clone(), method, rows_after_cut: n })
@@ -415,7 +489,7 @@ pub(crate) fn pre_cut_dependence(
 }
 
 impl PreCutDependence {
-    /// The note a fit or forecast prints, naming the cut as `cut_name`.
+    /// The note a fit prints, naming the cut as `cut_name`.
     pub(crate) fn note(&self, cut_at: &str, cut_name: &str) -> String {
         format!(
             "forcing `{}` ({} table): values before the cut ({cut_at}, {cut_name}) depend on {} row{} after it",
@@ -426,7 +500,7 @@ impl PreCutDependence {
         )
     }
 
-    /// The record a fit's `fit.meta.json` and a forecast's `forecast.json` hold.
+    /// The record a fit's `fit.meta.json` holds.
     pub(crate) fn record(&self, cut: crate::run_meta::TimePoint) -> crate::run_meta::ForcingInterpolationRecord {
         crate::run_meta::ForcingInterpolationRecord {
             forcing: self.forcing.clone(),
@@ -460,6 +534,8 @@ fn table(method: TableMethod, times: &[f64], values: &[f64], value_at_origin: f6
         source: None,
         rows_sha256: crate::hashing::sha256_hex(rows.as_bytes()),
         value_at_origin,
+        after_origin: AfterOrigin::default(),
+        value_at_origin_rows: Vec::new(),
     })
 }
 
@@ -510,9 +586,6 @@ pub(crate) struct Covariates {
     /// In the model's order of forcings.
     pub stated: Vec<Stated>,
     pub notes: Vec<String>,
-    /// The table forcings whose values before the origin depend on rows
-    /// after it ([`pre_cut_dependence`]), whatever their statement.
-    pub interpolation: Vec<crate::run_meta::ForcingInterpolationRecord>,
 }
 
 impl Covariates {
@@ -541,16 +614,23 @@ impl Covariates {
             if given.insert(s.forcing.as_str(), s.statement).is_some() {
                 return Err(format!("--covariate names forcing `{}` twice; state it once.", s.forcing));
             }
+            let no_statement = |why: String| {
+                format!(
+                    "--covariate {}={}: forcing `{}` needs no statement: {why}. A statement is given only \
+                     for a table whose rows after the origin the forecast depends on; drop it.",
+                    s.forcing,
+                    s.statement.as_str(),
+                    s.forcing,
+                )
+            };
             match &r.kind {
-                ReadKind::NoStatement(why) => {
-                    return Err(format!(
-                        "--covariate {}={}: forcing `{}` needs no statement: {}. A statement is \
-                         given only for a table the forecast reads after its origin; drop it.",
-                        s.forcing,
-                        s.statement.as_str(),
-                        s.forcing,
-                        describe_unread(why, ctx)
-                    ))
+                ReadKind::NoStatement(why) => return Err(no_statement(describe_unread(why, ctx))),
+                ReadKind::Table(t) if !t.after_origin.needs_statement() => {
+                    return Err(no_statement(format!(
+                        "the forecast's own computations depend on no row of its table after the origin, \
+                         and the fit's parameters depend on {}, which no statement changes",
+                        rows_named(t.after_origin.rows(Phase::Fit), ctx)
+                    )))
                 }
                 ReadKind::Table(t) if s.statement == CovariateStatement::Hold => {
                     if let Some(why) = hold_refusal(t) {
@@ -567,7 +647,9 @@ impl Covariates {
         let missing: Vec<String> = readings
             .iter()
             .filter_map(|r| match &r.kind {
-                ReadKind::Table(t) if !given.contains_key(r.forcing.as_str()) => Some(refusal(&r.forcing, t, ctx)),
+                ReadKind::Table(t) if t.after_origin.needs_statement() && !given.contains_key(r.forcing.as_str()) => {
+                    Some(refusal(&r.forcing, t, ctx))
+                }
                 _ => None,
             })
             .collect();
@@ -577,8 +659,10 @@ impl Covariates {
         let stated = readings
             .iter()
             .filter_map(|r| match &r.kind {
-                ReadKind::Table(t) => Some(Stated { forcing: r.forcing.clone(), statement: given[r.forcing.as_str()], table: t.clone() }),
-                ReadKind::NoStatement(_) => None,
+                ReadKind::Table(t) if t.after_origin.needs_statement() => {
+                    Some(Stated { forcing: r.forcing.clone(), statement: given[r.forcing.as_str()], table: t.clone() })
+                }
+                ReadKind::Table(_) | ReadKind::NoStatement(_) => None,
             })
             .collect();
         let notes = readings
@@ -587,10 +671,16 @@ impl Covariates {
                 ReadKind::NoStatement(Unread::Piecewise { in_reach, last }) if !in_reach.is_empty() => {
                     Some(piecewise_note(&r.forcing, in_reach, *last, ctx))
                 }
+                ReadKind::Table(t) if !t.after_origin.needs_statement() => Some(format!(
+                    "forcing `{}`: the fit's parameters depend on {} of its table, after the forecast origin; \
+                     the forecast's own computations depend on none, and no statement changes the parameters",
+                    r.forcing,
+                    rows_named(t.after_origin.rows(Phase::Fit), ctx)
+                )),
                 _ => None,
             })
             .collect();
-        Ok(Covariates { stated, notes, interpolation: Vec::new() })
+        Ok(Covariates { stated, notes })
     }
 
     /// The statements as the prediction's identity holds them, by forcing.
@@ -627,7 +717,7 @@ impl Covariates {
     /// nothing to say, so a forecast that reads no table forcing after its
     /// origin writes no block.
     pub(crate) fn manifest(&self, origin: f64, point: impl Fn(f64) -> serde_json::Value) -> Option<serde_json::Value> {
-        if self.stated.is_empty() && self.notes.is_empty() && self.interpolation.is_empty() {
+        if self.stated.is_empty() && self.notes.is_empty() {
             return None;
         }
         let forcings: Vec<serde_json::Value> = self
@@ -645,7 +735,13 @@ impl Covariates {
                         "end": point(s.table.end),
                     },
                     "lag": s.table.lag.manifest(),
+                    "rows_after_origin": s.table.after_origin.manifest(s.table.lag, &point),
                 });
+                if !s.table.after_origin.rows(Phase::Fit).is_empty() {
+                    f["parameters"] = serde_json::json!(
+                        "the fit's parameters depend on rows of this table after the origin; no statement removes that"
+                    );
+                }
                 if s.statement == CovariateStatement::Hold {
                     // The hold is on the table's argument: the forcing is held
                     // for every model time t with t − lag after the origin.
@@ -659,9 +755,6 @@ impl Covariates {
             })
             .collect();
         let mut doc = serde_json::json!({ "forcings": forcings, "notes": self.notes });
-        if !self.interpolation.is_empty() {
-            doc["interpolation"] = serde_json::to_value(&self.interpolation).expect("a record serializes");
-        }
         if self.conditional_on_realised() {
             doc["label"] = serde_json::json!(REALISED_COVARIATES);
         }
@@ -692,19 +785,90 @@ impl Covariates {
     }
 }
 
-/// The refusal of a forecast that reads the table of `forcing` after its
-/// origin with no statement.
+impl AfterOrigin {
+    /// `rows_after_origin` of a forcing's `forecast.json` entry: per phase
+    /// that depends on a row after the origin, the rows, and for the fit
+    /// phase of a parameter lag the lag it is judged at.
+    fn manifest(&self, lag: LagBound, point: impl Fn(f64) -> serde_json::Value) -> serde_json::Value {
+        let mut doc = serde_json::Map::new();
+        for (phase, rows) in &self.0 {
+            let mut entry = serde_json::json!({ "rows": rows.iter().map(|&t| point(t)).collect::<Vec<_>>() });
+            if *phase == Phase::Fit && lag.is_parameter() {
+                entry["lag_judged_at"] = serde_json::json!("0, the smallest lag the model allows");
+            }
+            let key = serde_json::to_value(phase).expect("a phase serializes");
+            doc.insert(key.as_str().expect("a phase is a string").to_string(), entry);
+        }
+        serde_json::Value::Object(doc)
+    }
+}
+
+/// Rows named by their times, as a message writes them: `its row at X` or
+/// `its rows at X, Y`.
+fn rows_named(rows: &[f64], ctx: &ReachContext) -> String {
+    let at: Vec<String> = rows.iter().map(|&t| ctx.at(t)).collect();
+    match at.len() {
+        1 => format!("its row at {}", at[0]),
+        _ => format!("its rows at {}", at.join(", ")),
+    }
+}
+
+/// The refusal of a forecast that depends on rows of the table of `forcing`
+/// after its origin with no statement. The headline says where the table is
+/// read: after the origin, when the forward simulation's last argument
+/// `t − lag` is after it; before it otherwise, the forward simulation reading
+/// only arguments before the origin, or only the filter before the origin or
+/// the fit depending on such a row.
 fn refusal(forcing: &str, t: &TableRead, ctx: &ReachContext) -> String {
     let source = t.source.as_ref().map(|s| format!(" `{s}`")).unwrap_or_default();
-    let mut msg = format!(
-        "forcing `{forcing}` is read after the forecast origin and nothing says how.\n  \
-         origin {}, reach {} (to {}); its table{source} has rows to {}.\n",
-        ctx.at(ctx.origin),
-        ctx.span(ctx.reach_end - ctx.origin),
-        ctx.at(ctx.reach_end),
-        ctx.at(t.end),
-    );
+    let forward = t.after_origin.rows(Phase::Forward);
+    let conditioning = t.after_origin.rows(Phase::Conditioning);
+    let fit = t.after_origin.rows(Phase::Fit);
+    let last_argument = t.lag.last_argument(ctx.reach_end);
+    let depend = |rows: &[f64]| match t.method {
+        _ if rows.first() == Some(&t.first) && t.method != TableMethod::Spline => {
+            format!("its first row's value, at {}, which the table holds before it", ctx.at(t.first))
+        }
+        TableMethod::Linear => format!("values interpolated toward {}, after the origin", rows_named(rows, ctx)),
+        TableMethod::Constant => format!("{}, after the origin", rows_named(rows, ctx)),
+        TableMethod::Spline => format!("a cubic spline whose every value depends on {}, after the origin", rows_named(rows, ctx)),
+    };
+    let mut msg = if last_argument > ctx.origin + TIME_TIE_EPS {
+        format!(
+            "forcing `{forcing}` is read after the forecast origin and nothing says how.\n  \
+             origin {}, reach {} (to {}); its table{source} has rows to {}.\n",
+            ctx.at(ctx.origin),
+            ctx.span(ctx.reach_end - ctx.origin),
+            ctx.at(ctx.reach_end),
+            ctx.at(t.end),
+        )
+    } else {
+        let mut m = format!(
+            "forcing `{forcing}` is read before the forecast origin in a way that depends on its rows after \
+             it, and nothing says how.\n  origin {}, reach {} (to {}); its table{source} has rows to {}.\n",
+            ctx.at(ctx.origin),
+            ctx.span(ctx.reach_end - ctx.origin),
+            ctx.at(ctx.reach_end),
+            ctx.at(t.end),
+        );
+        if !forward.is_empty() {
+            m += &format!(
+                "  The forecast reads its table at t − lag only up to {}, before the origin, and reads there {}.\n",
+                ctx.at(last_argument),
+                depend(forward)
+            );
+        } else if !conditioning.is_empty() {
+            m += &format!("  The filter before the origin reads {}.\n", depend(conditioning));
+        } else {
+            m += "  The forecast's own computations depend on no row of its table after the origin.\n";
+        }
+        m
+    };
+    if !fit.is_empty() {
+        msg += &format!("  The fit's parameters depend on {} as well; no statement removes that.\n", rows_named(fit, ctx));
+    }
     match t.lag {
+        _ if last_argument <= ctx.origin + TIME_TIE_EPS && !t.lag.is_parameter() => {}
         LagBound::None => {}
         LagBound::Constant(l) => msg += &format!(
             "  It has a lag of {}, so the forecast reads its table at t − lag, after the origin up to {}.\n",
@@ -841,12 +1005,17 @@ mod tests {
         readings_at(forcings, origin, reach_end, (0.0, 20.0))
     }
 
-    /// The readings of a forecast whose every parameter lag ranges over
-    /// `lags` across its draws.
+    /// The readings of a forecast from the end of its training rows at
+    /// `origin`, the run starting at day 0, whose every parameter lag ranges
+    /// over `lags` across its draws.
     fn readings_at(forcings: Vec<TimeFunction>, origin: f64, reach_end: f64, lags: (f64, f64)) -> Vec<Reading> {
+        readings_over(forcings, ForecastSpan { t_start: 0.0, extent: origin, origin, reach_end }, lags)
+    }
+
+    fn readings_over(forcings: Vec<TimeFunction>, span: ForecastSpan, lags: (f64, f64)) -> Vec<Reading> {
         let (m, c) = model(forcings);
         let draws = parameter_lags(&m, lags);
-        classify(&m, &c, origin, reach_end, &draws)
+        classify(&m, &c, span, &draws)
     }
 
     /// `lags` for every forcing of `m` whose lag is not a constant.
@@ -1036,7 +1205,7 @@ mod tests {
         let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
         let c = ctx(&cal, 24.0, 14.0);
         let err = Covariates::resolve(&r, &[], &c).unwrap_err();
-        assert!(err.contains("forcing `pop` is read after the forecast origin") && err.contains("`hold` is not offered"), "{err}");
+        assert!(err.contains("forcing `pop` is read before the forecast origin in a way that depends on its rows after it") && err.contains("`hold` is not offered"), "{err}");
         assert!(Covariates::resolve(&r, &[spec("pop=hold")], &c).unwrap_err().contains("cubic spline"));
         assert!(Covariates::resolve(&r, &[spec("pop=prospective")], &c).is_ok());
     }
@@ -1111,15 +1280,23 @@ mod tests {
         dependence_at(forcings, cut, LagBound::AtLeastZero)
     }
 
-    /// As [`dependence`], every parameter lag judged at `bound`: a range over
-    /// draws, or `AtLeastZero`.
+    /// As [`dependence`], every parameter lag judged at `bound`: for
+    /// `AtLeastZero` the fit's judgement, and for a range over draws the
+    /// forecast's conditioning phase from an origin at the cut.
     fn dependence_at(forcings: Vec<TimeFunction>, cut: f64, bound: LagBound) -> Vec<(String, usize)> {
-        let (m, c) = model(forcings);
-        let draws = match bound {
-            LagBound::Draws { min, max } => Some(parameter_lags(&m, (min, max))),
-            _ => None,
-        };
-        pre_cut_dependence(&m, &c, cut, 0.0, draws.as_ref()).into_iter().map(|d| (d.forcing, d.rows_after_cut)).collect()
+        let (m, c) = model(forcings.clone());
+        match bound {
+            LagBound::Draws { min, max } => readings_over(forcings, ForecastSpan { t_start: 0.0, extent: 0.0, origin: cut, reach_end: cut }, (min, max))
+                .into_iter()
+                .filter_map(|r| match r.kind {
+                    ReadKind::Table(t) if !t.after_origin.rows(Phase::Conditioning).is_empty() => {
+                        Some((r.forcing, t.after_origin.rows(Phase::Conditioning).len()))
+                    }
+                    _ => None,
+                })
+                .collect(),
+            _ => fit_dependence(&m, &c, cut, 0.0).into_iter().map(|d| (d.forcing, d.rows_after_cut)).collect(),
+        }
     }
 
     /// A linear table with rows at 0, 20, 40, 60 and 100 and a lag that is a
@@ -1239,6 +1416,82 @@ mod tests {
         assert_eq!(rows_read(Spline, &times, w(25.0, 26.0)), times.to_vec());
         assert_eq!(rows_read(Linear, &times, w(30.0, 20.0)), Vec::<f64>::new(), "an empty window reads nothing");
         assert_eq!(rows_read(Linear, &times, w(40.0 + TIME_TIE_EPS / 2.0, 40.0 + TIME_TIE_EPS / 2.0)), vec![40.0], "within the tie of a row");
+    }
+
+    /// A linear table with rows at 0, 20, 40, 60 and 100, a forecast from day
+    /// 30 to day 38 after training rows ending at day 24: the fit (to day 24)
+    /// and the filter (to day 30) each interpolate toward the day-40 row, and
+    /// the simulation after the origin reads it; each phase's rows are
+    /// recorded, with the line saying the parameters depend on them. From an
+    /// origin at the row at 20, after training rows ending there, only the
+    /// simulation after the origin depends on a later row.
+    #[test]
+    fn each_phases_rows_after_the_origin_are_recorded() {
+        let linear = || vec![forcing("pop", table(InterpMethod::Linear), None)];
+        let r = readings_over(linear(), ForecastSpan { t_start: 0.0, extent: 24.0, origin: 30.0, reach_end: 38.0 }, (0.0, 0.0));
+        let ReadKind::Table(t) = kind_of(&r, "pop") else { panic!("the table is read") };
+        for phase in [Phase::Fit, Phase::Conditioning, Phase::Forward] {
+            assert_eq!(t.after_origin.rows(phase), [40.0], "{phase:?}");
+        }
+        let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
+        let c = Covariates::resolve(&r, &[spec("pop=prospective")], &ctx(&cal, 30.0, 8.0)).unwrap();
+        let block = c.manifest(30.0, |t| serde_json::json!({ "t": t })).unwrap();
+        let pop = &block["forcings"][0];
+        assert_eq!(pop["rows_after_origin"]["fit"]["rows"], serde_json::json!([{ "t": 40.0 }]), "{pop:#}");
+        assert!(pop["rows_after_origin"]["fit"].get("lag_judged_at").is_none(), "no parameter lag");
+        assert!(pop["parameters"].is_string(), "{pop:#}");
+        assert!(block.get("interpolation").is_none());
+        let at_row = readings_over(linear(), ForecastSpan { t_start: 0.0, extent: 20.0, origin: 20.0, reach_end: 28.0 }, (0.0, 0.0));
+        let ReadKind::Table(t) = kind_of(&at_row, "pop") else { panic!("the table is read") };
+        assert_eq!(t.after_origin.rows(Phase::Forward), [40.0]);
+        assert!(t.after_origin.rows(Phase::Fit).is_empty() && t.after_origin.rows(Phase::Conditioning).is_empty());
+        let block = Covariates::resolve(&at_row, &[spec("pop=prospective")], &ctx(&cal, 20.0, 8.0)).unwrap()
+            .manifest(20.0, |t| serde_json::json!({ "t": t }))
+            .unwrap();
+        assert!(block["forcings"][0].get("parameters").is_none());
+        assert_eq!(block["forcings"][0]["rows_after_origin"].as_object().unwrap().len(), 1, "only the forward phase");
+    }
+
+    /// A lag of 10 days over a reach of 7 days from day 24: the forecast
+    /// reads the table only up to day 21, between the rows at 20 and 40, so
+    /// it depends on the day-40 row after the origin while reading no
+    /// argument after it, and the refusal says so.
+    #[test]
+    fn a_table_read_only_before_the_origin_names_where_it_depends_on_a_later_row() {
+        let r = readings(vec![forcing("pop", table(InterpMethod::Linear), Some(10.0))], 24.0, 31.0);
+        let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
+        let err = Covariates::resolve(&r, &[], &ctx(&cal, 24.0, 7.0)).unwrap_err();
+        for want in [
+            "forcing `pop` is read before the forecast origin in a way that depends on its rows after it, and nothing says how.",
+            "The forecast reads its table at t − lag only up to t = 21, before the origin, and reads there values interpolated toward its row at t = 40, after the origin.",
+        ] {
+            assert!(err.contains(want), "missing {want:?} in:\n{err}");
+        }
+        assert!(!err.contains("It has a lag"), "{err}");
+    }
+
+    /// A parameter lag of 15 days at every draw, a forecast from day 50,
+    /// the end of the training rows, over 5 days, of a linear table with
+    /// rows at 0, 20, 40, 60 and 100: the filter and the simulation read
+    /// arguments only up to day 40, a row, and depend on no row after the
+    /// origin. The fit, judged at a lag of 0, interpolates toward the day-60
+    /// row, so its parameters depend on it: no statement is needed, a note
+    /// says so, and a statement is refused naming the row.
+    #[test]
+    fn a_forecast_whose_fit_alone_depends_on_a_later_row_is_noted() {
+        let lagged =
+            || vec![TimeFunction { lag: Some(Expr::param("gamma")), ..forcing("pop", table(InterpMethod::Linear), None) }];
+        let r = readings_at(lagged(), 50.0, 55.0, (15.0, 15.0));
+        let ReadKind::Table(t) = kind_of(&r, "pop") else { panic!("the fit's dependence is recorded") };
+        assert_eq!(t.after_origin.rows(Phase::Fit), [60.0]);
+        assert!(t.after_origin.rows(Phase::Conditioning).is_empty() && t.after_origin.rows(Phase::Forward).is_empty());
+        let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
+        let c = ctx(&cal, 50.0, 5.0);
+        let resolved = Covariates::resolve(&r, &[], &c).unwrap();
+        assert!(resolved.key().is_empty());
+        assert!(resolved.notes.iter().any(|n| n.contains("`pop`") && n.contains("its row at t = 60")), "{:?}", resolved.notes);
+        let err = Covariates::resolve(&r, &[spec("pop=realised")], &c).unwrap_err();
+        assert!(err.contains("needs no statement") && err.contains("its row at t = 60"), "{err}");
     }
 
     /// Holding applies to the compiled model each forcing stated `hold`, at
