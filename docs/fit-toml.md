@@ -100,10 +100,11 @@ on N rows after it", the cut being the training extent), and records it in
 value: to keep the held-out period out of the fit, end the table at the extent,
 or use `method = constant`, whose value at a time depends only on rows at or
 before it. A forcing with a `lag` is judged at `t − lag`, and a lag that is a
-parameter as a lag of 0. A forecast from the fit whose fit depends in this way
-on a row after the forecast's origin is refused until that forcing has a
-`--covariate` statement. The rules are the run spec's, §2.2.1, "Table forcings
-across a cut", and §2.2.2, "Forcings read after the origin".
+parameter as a lag of 0. A forecast from the fit judges the fit's dependence at
+the lags of its draws, and one whose fit depends in this way on a row after the
+forecast's origin is refused until that forcing has a `--covariate` statement.
+The rules are the run spec's, §2.2.1, "Table forcings across a cut", and §2.2.2,
+"Forcings read after the origin".
 
 camdl can judge only the rows it is given. A table processed before camdl reads
 it can carry information from after its last row: values smoothed or

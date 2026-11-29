@@ -16,11 +16,11 @@
 //! origin `o` with reach `h` reads arguments up to `o + h − ℓ`, and reads none
 //! after `o` while `h ≤ ℓ`. A negative lag would read arguments after `o` from
 //! model times before it; the compiler refuses one (E424), so only IR built
-//! directly carries it. A lag that is a parameter differs between draws, and a
-//! forecast is judged at the lags of the draws it runs ([`LagBound::Draws`]):
-//! over them it reads arguments up to `o + h − ℓ_min`. A fit, whose posterior
-//! depends on the likelihood at every lag the prior allows, is judged at 0
-//! ([`LagBound::AtLeastZero`]). A cubic spline's value at every argument
+//! directly carries it. A lag that is a parameter differs between draws, and
+//! each phase of a forecast, the fit's included, is judged at the lags of the
+//! draws it runs ([`LagBound::Draws`]): over them it reads arguments up to
+//! `o + h − ℓ_min`. A fit's own record, made before it has draws, judges a
+//! parameter lag at 0 ([`LagBound::AtLeastZero`]). A cubic spline's value at every argument
 //! depends on every row, so a spline table with a row after the origin is read
 //! after it whatever the lag.
 //!
@@ -280,11 +280,10 @@ pub(crate) enum ReadKind {
 /// Each forcing of `compiled` (whose declarations are `model`'s), as the
 /// phases of a forecast over `span` read it. Each phase over model times
 /// `[a, b]` reads the table's arguments `[a − ℓ_max, b − ℓ_min]`, and
-/// [`rows_read`] gives the rows the values there depend on. The conditioning
-/// and forward phases judge a parameter lag at its range over the draws the
-/// forecast runs, `draw_lags` ([`draw_lags`]); the fit phase judges it at 0
-/// ([`LagBound::AtLeastZero`]). Every declared forcing is classified, whether
-/// or not a rate reads it.
+/// [`rows_read`] gives the rows the values there depend on. Each phase judges
+/// a parameter lag at its range over the draws the forecast runs,
+/// `draw_lags` ([`draw_lags`]), the values its computations used. Every
+/// declared forcing is classified, whether or not a rate reads it.
 pub(crate) fn classify(
     model: &ir::Model,
     compiled: &sim::CompiledModel,
@@ -335,13 +334,12 @@ pub(crate) fn classify(
                 ReadKind::Table(t) => {
                     let times = table_times(&tf.kind);
                     let (min, max) = lag.range();
-                    let (fit_min, fit_max) = LagBound::of(tf, &decl.name, None).range();
                     let after = |window: ArgumentWindow| -> Vec<f64> {
                         rows_read(t.method, times, window).into_iter().filter(|&x| after_origin(x)).collect()
                     };
                     let after_origin_by_phase = AfterOrigin(
                         [
-                            (Phase::Fit, after(ArgumentWindow { lo: t_start - fit_max, hi: extent - fit_min })),
+                            (Phase::Fit, after(ArgumentWindow { lo: t_start - max, hi: extent - min })),
                             (Phase::Conditioning, after(ArgumentWindow { lo: t_start - max, hi: origin - min })),
                             (Phase::Forward, after(ArgumentWindow { lo: origin - max, hi: reach_arg })),
                         ]
@@ -444,8 +442,9 @@ pub(crate) struct PreCutDependence {
 /// depend on table rows after `cut`: a fit with such a forcing uses, before
 /// its cut, information from after it. The judgement is [`rows_read`] over the
 /// arguments `t − lag` those model times read, `[t_start − ℓ, cut − ℓ]`, a lag
-/// that is a parameter taken as 0 ([`LagBound::AtLeastZero`]), as a forecast's
-/// fit phase is ([`classify`]). A negative lag, which only IR built directly
+/// that is a parameter taken as 0 ([`LagBound::AtLeastZero`]): the fit has no
+/// draws yet to judge it at, as a forecast's fit phase does ([`classify`]). A
+/// negative lag, which only IR built directly
 /// carries (the compiler refuses one, E424), reads arguments after the cut
 /// from model times before it.
 ///
@@ -703,7 +702,7 @@ impl Covariates {
                         "end": point(s.table.end),
                     },
                     "lag": s.table.lag.manifest(),
-                    "rows_after_origin": s.table.after_origin.manifest(s.table.lag, &point),
+                    "rows_after_origin": s.table.after_origin.manifest(&point),
                 });
                 if !s.table.after_origin.rows(Phase::Fit).is_empty() {
                     f["parameters"] = serde_json::json!(
@@ -753,15 +752,11 @@ impl Covariates {
 
 impl AfterOrigin {
     /// `rows_after_origin` of a forcing's `forecast.json` entry: per phase
-    /// that depends on a row after the origin, the rows, and for the fit
-    /// phase of a parameter lag the lag it is judged at.
-    fn manifest(&self, lag: LagBound, point: impl Fn(f64) -> serde_json::Value) -> serde_json::Value {
+    /// that depends on a row after the origin, the rows.
+    fn manifest(&self, point: impl Fn(f64) -> serde_json::Value) -> serde_json::Value {
         let mut doc = serde_json::Map::new();
         for (phase, rows) in &self.0 {
-            let mut entry = serde_json::json!({ "rows": rows.iter().map(|&t| point(t)).collect::<Vec<_>>() });
-            if *phase == Phase::Fit && lag.is_parameter() {
-                entry["lag_judged_at"] = serde_json::json!("0, the smallest lag the model allows");
-            }
+            let entry = serde_json::json!({ "rows": rows.iter().map(|&t| point(t)).collect::<Vec<_>>() });
             let key = serde_json::to_value(phase).expect("a phase serializes");
             doc.insert(key.as_str().expect("a phase is a string").to_string(), entry);
         }
@@ -1443,7 +1438,6 @@ mod tests {
         let block = c.manifest(30.0, |t| serde_json::json!({ "t": t })).unwrap();
         let pop = &block["forcings"][0];
         assert_eq!(pop["rows_after_origin"]["fit"]["rows"], serde_json::json!([{ "t": 40.0 }]), "{pop:#}");
-        assert!(pop["rows_after_origin"]["fit"].get("lag_judged_at").is_none(), "no parameter lag");
         assert!(pop["parameters"].is_string(), "{pop:#}");
         assert!(block.get("interpolation").is_none());
         let at_row = readings_over(linear(), ForecastSpan { t_start: 0.0, extent: 20.0, origin: 20.0, reach_end: 28.0 }, (0.0, 0.0));
@@ -1475,38 +1469,27 @@ mod tests {
         assert!(!err.contains("It has a lag"), "{err}");
     }
 
-    /// A parameter lag of 15 days at every draw, a forecast from day 50,
-    /// the end of the training rows, over 5 days, of a linear table with
-    /// rows at 0, 20, 40, 60 and 100: the filter and the simulation read
-    /// arguments only up to day 40, a row, and depend on no row after the
-    /// origin. The fit, judged at a lag of 0, interpolates toward the day-60
-    /// row, so its parameters depend on it, and the forecast is refused until
-    /// stated, the refusal saying that only the fit depends on the row.
+    /// A forecast from day 50, the end of the training rows, over 5 days, of
+    /// a linear table with rows at 0, 20, 40, 60 and 100 read under a
+    /// parameter lag, every phase judged at the draws' lags. At a lag of 15
+    /// days at every draw the fit, the filter and the simulation read
+    /// arguments only up to day 40, a row, and no statement is needed. With a
+    /// draw at 5 days each reads toward the day-60 row, the fit as the
+    /// others, and the refusal says the fit's parameters depend on it.
     #[test]
-    fn a_forecast_whose_fit_alone_depends_on_a_later_row_needs_a_statement() {
+    fn the_fit_phase_is_judged_at_the_draws_lags() {
         let lagged =
             || vec![TimeFunction { lag: Some(Expr::param("gamma")), ..forcing("pop", table(InterpMethod::Linear), None) }];
         let r = readings_at(lagged(), 50.0, 55.0, (15.0, 15.0));
-        let ReadKind::Table(t) = kind_of(&r, "pop") else { panic!("the fit's dependence is recorded") };
-        assert_eq!(t.after_origin.rows(Phase::Fit), [60.0]);
-        assert!(t.after_origin.rows(Phase::Conditioning).is_empty() && t.after_origin.rows(Phase::Forward).is_empty());
-        let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
-        let c = ctx(&cal, 50.0, 5.0);
-        let err = Covariates::resolve(&r, &[], &c).unwrap_err();
-        for want in [
-            "forcing `pop` is read before the forecast origin in a way that depends on its rows after it",
-            "The forecast's own computations depend on no row of its table after the origin.",
-            "The fit's parameters depend on its row at t = 60 as well; no statement removes that.",
-        ] {
-            assert!(err.contains(want), "missing {want:?} in:\n{err}");
+        assert!(matches!(kind_of(&r, "pop"), ReadKind::NoStatement(Unread::WithinLag { .. })), "{:?}", kind_of(&r, "pop"));
+        let r = readings_at(lagged(), 50.0, 55.0, (5.0, 15.0));
+        let ReadKind::Table(t) = kind_of(&r, "pop") else { panic!("a draw at 5 days reads the day-60 row") };
+        for phase in [Phase::Fit, Phase::Conditioning, Phase::Forward] {
+            assert_eq!(t.after_origin.rows(phase), [60.0], "{phase:?}");
         }
-        let stated = Covariates::resolve(&r, &[spec("pop=realised")], &c).unwrap();
-        assert_eq!(stated.key(), BTreeMap::from([("pop".to_string(), CovariateStatement::Known(Availability::Realised))]));
-        let block = stated.manifest(50.0, |t| serde_json::json!({ "t": t })).unwrap();
-        assert_eq!(
-            block["forcings"][0]["rows_after_origin"],
-            serde_json::json!({ "fit": { "rows": [{ "t": 60.0 }], "lag_judged_at": "0, the smallest lag the model allows" } })
-        );
+        let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
+        let err = Covariates::resolve(&r, &[], &ctx(&cal, 50.0, 5.0)).unwrap_err();
+        assert!(err.contains("The fit's parameters depend on its row at t = 60 as well; no statement removes that."), "{err}");
     }
 
     /// A linear table with rows at 0, 20, 40, 60 and 100, forecast from day

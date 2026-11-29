@@ -517,12 +517,11 @@ computations, its phases: the fit that computed its draws, over the training
 rows; the filter through the conditioning rows to the origin; and the simulation
 from the origin to the end of the reach. Each phase over model times `[a, b]`
 reads the table's arguments `[a − ℓ_max, b − ℓ_min]` for a lag `ℓ`
-([`rows_read`](rust:cli::fit::forecast_covariates::rows_read)); the filter and
-the simulation judge a lag that is a parameter at the lags of the draws the
-forecast runs, and the fit at 0, because the posterior depends on the likelihood
-at every lag the prior allows. A forecast any of whose phases depends on a row
-of a table after its origin is refused before any filter runs, until each such
-forcing has a statement
+([`rows_read`](rust:cli::fit::forecast_covariates::rows_read)); each phase, the
+fit's included, judges a lag that is a parameter at the lags of the draws the
+forecast runs, the values the computations used. A forecast any of whose phases
+depends on a row of a table after its origin is refused before any filter runs,
+until each such forcing has a statement
 ([`CovariateStatement`](rust:cli::args::types::CovariateStatement)):
 
 - `--covariate NAME=prospective` says the values were fixed or assumed at the

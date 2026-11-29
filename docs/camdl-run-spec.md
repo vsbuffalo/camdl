@@ -744,11 +744,10 @@ the fit and for its own computations, and refuses it until stated (§2.2.2,
   depends on its first row;
 - a lag, which is never negative (language spec §7, "Lagged forcing"), moves the
   arguments read before the cut earlier. A lag that is a parameter is judged by
-  a fit as a lag of 0, the value whose arguments reach closest to the cut: the
-  posterior depends on the likelihood at every lag the prior allows, whatever
-  lags its draws have. A forecast judges it at the lags of the draws it runs,
-  reading the arguments from the run's start minus the largest of them to the
-  cut minus the smallest.
+  a fit, which has no draws yet, as a lag of 0, the value whose arguments reach
+  closest to the cut. A forecast judges it, in the fit's phase as in its own, at
+  the lags of the draws it runs, reading the arguments from the run's start
+  minus the largest of them to the cut minus the smallest.
 
 The note reads "forcing `pop` (linear table): values before the cut (t = 24, the
 training extent) depend on 1 row after it". A fit records it in `fit.meta.json`
@@ -1084,12 +1083,12 @@ over the training rows to the training extent, read the table at their own
 arguments, and a forecast either of whose values depend on a row after the
 origin needs a statement too (a linear table whose origin or training extent
 falls strictly between two rows; a table whose first row is after the origin,
-held before it under `--allow-forcing-extrapolation`). The fit judges a lag that
-is a parameter at 0, the smallest lag the compiler allows (E425), because its
-posterior depends on the likelihood at every lag the prior allows. A forecast
-that depends on a table forcing's rows after its origin is refused until the
-user states what those values are, with `--covariate FORCING=STATEMENT`
-(repeatable, one per forcing):
+held before it under `--allow-forcing-extrapolation`). Every phase judges a lag
+that is a parameter at the lags of the draws the forecast runs; a fit's own
+record (`forcing_interpolation`), made before it has draws, judges one at 0. A
+forecast that depends on a table forcing's rows after its origin is refused
+until the user states what those values are, with
+`--covariate FORCING=STATEMENT` (repeatable, one per forcing):
 
 ```
 error: forcing `pop` is read after the forecast origin and nothing says how.
@@ -1680,9 +1679,8 @@ reweighted.
   `{"kind": "parameter", "draws": {"min", "max"}}`, its range over the draws),
   `rows_after_origin`, the rows of its table after the origin that each phase
   depends on (`fit`, `conditioning` and `forward`, each with its `rows` as
-  `{t, date}`, a phase that depends on none absent, and under the fit of a
-  parameter lag `lag_judged_at`), `parameters` when the fit phase depends on
-  such a row
+  `{t, date}`, a phase that depends on none absent), `parameters` when the fit
+  phase depends on such a row
   (`"the fit's parameters depend on rows of this table after the
   origin; no statement removes that"`)
   and, under `hold`, `held` (`after`, the origin as a value of the table's
