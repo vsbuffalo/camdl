@@ -110,8 +110,8 @@ its columns. The method and the results are in
 `docs/dev/notes/2026-11-28-reweighting-measurement.md`. camdl's one-step
 predictions from the exact posterior draws come from the harness
 `rust/crates/cli/src/fit/predict/reweighting_harness.rs`; `measured/runs_*.tsv`
-hold what they gave, and the other files are computed from those and the
-oracle. `measured/criteria.tsv` evaluates the proposal's acceptance criteria.
+hold what they gave, and the other files are computed from those and the oracle.
+`measured/criteria.tsv` evaluates the proposal's acceptance criteria.
 
 ## Regenerating
 
