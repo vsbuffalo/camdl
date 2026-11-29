@@ -1,0 +1,27 @@
+# How many of the 50 replicates of the committed data set each estimator produced a prediction in (runs_status.tsv).
+# Written by gen/measure.py score from the oracle (gen/oracle.py), data/, ref/ and measured/runs_*.tsv.
+# S = 200 draws of beta from the exact p(beta | y_1:6) per replicate; weights by camdl's score crate (examples/reweighting_bridge.rs).
+# kl: KL(P*_week || P^_week) in nats over the 21 counts; log_score_loss: E_{y ~ P*_week}[-log P^_week(y)] in nats.
+# E4 fails when camdl's prediction under reweight is refused; E4_0 when it is refused under fixed; E3z with E4; E3 also where some draw's ratio is zero.
+# Regenerate: make reweighting-measure (from the repository root).
+particles	estimator	replicates_available	replicates	fraction
+50	E3	0	50	0
+50	E3z	40	50	0.8
+50	E4	40	50	0.8
+50	E4_0	0	50	0
+200	E3	0	50	0
+200	E3z	50	50	1
+200	E4	50	50	1
+200	E4_0	0	50	0
+500	E3	0	50	0
+500	E3z	50	50	1
+500	E4	50	50	1
+500	E4_0	0	50	0
+2000	E3	0	50	0
+2000	E3z	50	50	1
+2000	E4	50	50	1
+2000	E4_0	0	50	0
+5000	E3	1	50	0.02
+5000	E3z	50	50	1
+5000	E4	50	50	1
+5000	E4_0	1	50	0.02

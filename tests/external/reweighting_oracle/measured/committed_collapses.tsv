@@ -1,26 +1,25 @@
-# Draws whose camdl pfilter collapsed (every particle scored -inf, so the likelihood estimate is 0), committed data set, 50 replicates x 200 draws per particle count.
-# Written by gen/measure.py score from the oracle (gen/oracle.py), data/, ref/ and measured/filter_increments.tsv.
+# Draws whose filter gave a week zero likelihood (every live particle scored the observed count -inf), committed data set, over the replicates in which E4 succeeded.
+# Written by gen/measure.py score from the oracle (gen/oracle.py), data/, ref/ and measured/runs_*.tsv.
 # S = 200 draws of beta from the exact p(beta | y_1:6) per replicate; weights by camdl's score crate (examples/reweighting_bridge.rs).
 # kl: KL(P*_week || P^_week) in nats over the 21 counts; log_score_loss: E_{y ~ P*_week}[-log P^_week(y)] in nats.
-# collapse_week: the week it collapsed at, or any. draws, fraction: how many draws, of all replicates' draws. replicates: how many replicates have at least one such draw.
+# week: the week, or any. replicates_seen: replicates in which E4 succeeded, whose draws are counted; draws, fraction_of_draws: of their 200 draws each;
+# replicates: how many of them hold such a draw. A replicate in which E4 failed records no draw.
 # Regenerate: make reweighting-measure (from the repository root).
-particles	collapse_week	draws	fraction_of_draws	replicates
-50	3	20	0.002	16
-50	4	1	0.0001	1
-50	7	422	0.0422	50
-50	9	4505	0.4505	50
-50	10	1	0.0001	1
-50	12	3	0.0003	3
-50	any	4952	0.4952	50
-200	7	57	0.0057	32
-200	9	2286	0.2286	50
-200	12	1	0.0001	1
-200	any	2344	0.2344	50
-500	7	14	0.0014	12
-500	9	1191	0.1191	50
-500	any	1205	0.1205	50
-2000	7	3	0.0003	3
-2000	9	415	0.0415	50
-2000	any	418	0.0418	50
-5000	9	190	0.019	50
-5000	any	190	0.019	50
+particles	week	replicates_seen	draws	fraction_of_draws	replicates
+50	7	40	302	0.03775	40
+50	9	40	3595	0.449375	40
+50	10	40	1	0.000125	1
+50	12	40	7	0.000875	5
+50	any	40	3905	0.488125	40
+200	7	50	46	0.0046	29
+200	9	50	2263	0.2263	50
+200	12	50	1	0.0001	1
+200	any	50	2310	0.231	50
+500	7	50	10	0.001	9
+500	9	50	1226	0.1226	50
+500	any	50	1236	0.1236	50
+2000	7	50	1	0.0001	1
+2000	9	50	432	0.0432	50
+2000	any	50	433	0.0433	50
+5000	9	50	200	0.02	49
+5000	any	50	200	0.02	49

@@ -1,0 +1,12 @@
+# The excess of E3z's error over E2's on the same draws, committed data set: the filter's estimation of the ratios, by particle count.
+# Written by gen/measure.py score from the oracle (gen/oracle.py), data/, ref/ and measured/runs_*.tsv.
+# S = 200 draws of beta from the exact p(beta | y_1:6) per replicate; weights by camdl's score crate (examples/reweighting_bridge.rs).
+# kl: KL(P*_week || P^_week) in nats over the 21 counts; log_score_loss: E_{y ~ P*_week}[-log P^_week(y)] in nats.
+# replicates: those in which E3z is available at that count; lo95, hi95: the 95% Student-t interval of the mean.
+# Regenerate: make reweighting-measure (from the repository root).
+particles	replicates	excess_mean	excess_se	excess_lo95	excess_hi95
+50	40	9.68318e-05	3.33051e-05	2.94659e-05	0.000164198
+200	50	-1.7884e-05	1.22942e-05	-4.25901e-05	6.82215e-06
+500	50	1.77587e-05	1.03228e-05	-2.98581e-06	3.85032e-05
+2000	50	1.45388e-06	4.95739e-06	-8.50837e-06	1.14161e-05
+5000	50	3.3136e-06	4.06559e-06	-4.8565e-06	1.14837e-05

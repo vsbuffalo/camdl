@@ -1,0 +1,14 @@
+# The acceptance criteria of the proposal's reweighting measurement, as fixed on 2026-11-29, evaluated on the tables of this directory.
+# Written by gen/measure.py score from the oracle (gen/oracle.py), data/, ref/ and measured/runs_*.tsv.
+# S = 200 draws of beta from the exact p(beta | y_1:6) per replicate; weights by camdl's score crate (examples/reweighting_bridge.rs).
+# kl: KL(P*_week || P^_week) in nats over the 21 counts; log_score_loss: E_{y ~ P*_week}[-log P^_week(y)] in nats.
+# Accuracy is conditional on the estimator's success. Intervals: 95% Student-t. An infinite error makes a mean infinite and its interval undefined (nan).
+# Regenerate: make reweighting-measure (from the repository root).
+criterion	what	result	statistic	bar	verdict
+1a	E4 availability, committed data set, N = 500	50 of 50	1	>= 0.95	pass
+1b	E4 availability, 50 data sets x 10 replicates, N = 500	440 of 500	0.88	>= 0.95	fail
+2	E4 - E0, committed data set, N = 500, over the 50 replicates where E4 succeeded	E4 inf, E0 0.0192325, F 0.0181595; difference inf, 95% interval [NA, NA]	inf	E4 < E0 and interval below 0	fail
+3	excess(E3z - E2) at N = 50 minus at N = 5000, committed data set, 40 replicates defined at both	9.70584e-05, 95% interval [3.16725e-05, 0.000162444]	9.70584e-05	interval above 0	pass
+4	E4 - E0 across data sets, N = 500, 49 of 50 data sets with a successful replicate	mean inf, 95% interval [NA, NA]; bound 10% of E0's mean error 0.00588955 = 0.000588955	NA	upper end < 0.000588955	fail
+4, beside	E3z - E0 across data sets, N = 500	mean -0.00561035, 95% interval [-0.00893591, -0.00228479]	-0.00228479	reported, no bar	NA
+secondary	E4 - E4_0 across data sets, N = 500, conditional on both succeeding	34 data sets with a replicate where both succeed, 24 of them undefined (both errors infinite); over the other 10: mean -0.000237736, 95% interval [-0.000406928, -6.85438e-05]	-0.000237736	reported, no bar	NA
