@@ -1,22 +1,21 @@
-//! `camdl pfilter` against an INDEXED, LONG-FORM observation family — the same
+//! `camdl pfilter` against an indexed, long-form observation family, the same
 //! stratified-survey shape `camdl fit run` and `camdl profile` handle. This pins
-//! that pfilter binds the family through the shared by-source seam, not by exact
-//! leaf name.
+//! that pfilter binds the family by its `source`, as they do, not by exact leaf
+//! name.
 //!
 //! The `sir_two_patch_long_obs` fixture declares a stratified header
 //! `cases[p in patch]` (patches urban, rural) → two IR leaves `cases_urban`,
 //! `cases_rural`, each carrying a `stratum = [("patch", <level>)]` selector, all
-//! sharing `source = "cases"`. A SINGLE long-form file `(time, patch, cases)`
+//! sharing `source = "cases"`. A single long-form file `(time, patch, cases)`
 //! binds to the family root; the long-form loader routes each row to the leaf
-//! whose stratum matches the row's `patch` value BY NAME.
+//! whose stratum matches the row's `patch` value by name.
 //!
 //! Two binding paths:
-//!   - CLI `--data cases=FILE` — `resolve_data_specs` expands `cases` to leaf
-//!     names, which already bound before the seam consolidation.
-//!   - fit-toml `[data.observations] cases = FILE` — `effective_observations`
-//!     returns the raw key `cases`, which pfilter exact-matched against the IR
-//!     stream names (`cases_urban`/`cases_rural`) → "no observation block named
-//!     'cases'". The seam resolves the family root by `source` to both leaves.
+//!   - CLI `--data cases=FILE`: `resolve_data_specs` expands `cases` to leaf
+//!     names.
+//!   - fit-toml `[data.observations] cases = FILE`: the key is the family root
+//!     `cases`, which matches no IR stream name (`cases_urban`/`cases_rural`)
+//!     exactly, and is resolved by `source` to both leaves.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -46,9 +45,9 @@ fn write(path: &Path, contents: &str) {
 }
 
 /// A long-form `(time, patch, cases)` file with urban and rural rows
-/// interleaved at the SAME times. If a stream is fed both patches' rows
-/// (the wide-loader bug) it sees duplicate times → the strictly-increasing
-/// check rejects it; a correctly SLICED stream sees each time exactly once.
+/// interleaved at the same times. A stream fed both patches' rows (as a wide
+/// loader would) sees duplicate times and the strictly-increasing check
+/// rejects it; a stream sliced to its patch sees each time exactly once.
 fn write_long_form(path: &Path) {
     write(path,
         "time\tpatch\tcases\n\
@@ -64,8 +63,7 @@ fn params_file(tmp: &Path) -> PathBuf {
 }
 
 /// CLI binding path: `--data cases=FILE` on the long-form file. The family root
-/// `cases` expands to leaf names; each leaf is sliced to its own patch. This
-/// already worked before the seam consolidation — a regression guard.
+/// `cases` expands to leaf names; each leaf is sliced to its own patch.
 #[test]
 fn pfilter_cli_family_binding_slices_per_stratum() {
     let bin = skip_if_missing_binary();
@@ -99,11 +97,11 @@ fn pfilter_cli_family_binding_slices_per_stratum() {
         "expected finite negative loglik, got {ll}");
 }
 
-/// Fit-toml binding path (garki's exact path): `[data.observations] cases =
-/// FILE`, NO `--data`. Before the seam consolidation `effective_observations`
-/// returned the raw key `cases` and pfilter exact-matched it against the IR
-/// stream names (`cases_urban`/`cases_rural`) → "no observation block named
-/// 'cases'". The seam resolves the family root by `source` to both leaves.
+/// Fit-toml binding path (the one the garki fits use): `[data.observations]
+/// cases = FILE`, no `--data`. Matching the key `cases` exactly against the IR
+/// stream names (`cases_urban`/`cases_rural`) would refuse it with "no
+/// observation block named 'cases'"; the family root resolves by `source` to
+/// both leaves.
 #[test]
 fn pfilter_fit_toml_family_root_resolves_to_strata() {
     let bin = skip_if_missing_binary();

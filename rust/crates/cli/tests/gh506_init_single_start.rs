@@ -1,13 +1,13 @@
 //! gh#506: an IF2 method must start where `[estimate].start` says.
 //!
-//! The defect was at a CALLSITE, not inside a unit-testable function:
-//! `fit/mod.rs` asked `FitRunConfig::build` for `random_starts` whenever the
-//! stage had no upstream `starts_from` — i.e. on every scout stage — and that
-//! overwrote every `EstimatedParam::initial` with a uniform draw in
-//! `[lower, upper]`. `FitRunConfig::build(…, random_starts = false)` was
-//! already correct in isolation, so no unit test on it could have caught this.
-//! Hence an end-to-end pin: run a real fit and read the starting values back
-//! out of the artifact the fit itself writes.
+//! The defect was in a caller, not inside a unit-testable function.
+//! `FitRunConfig::build(…, random_starts = true)` overwrites every
+//! `EstimatedParam::initial` with a uniform draw in `[lower, upper]`, and
+//! `random_starts = false` keeps the declared start; both are correct in
+//! isolation, so no unit test on `build` catches a caller that asks for random
+//! starts on a fit with no upstream start. Hence an end-to-end pin: run a real
+//! fit and read the starting values back out of the artifact the fit itself
+//! writes.
 //!
 //! `chain_starts.tsv` is the right artifact to assert on. It is the sidecar
 //! `fit run` writes for exactly this audit question ("where did each chain
@@ -15,7 +15,7 @@
 //! `estimated_params` the chains are, so it cannot agree with the test while
 //! disagreeing with the run.
 //!
-//! Kept cheap on purpose — 1 chain, 20 particles, 1 iteration. The starting
+//! Kept cheap: 1 chain, 20 particles, 1 iteration. The starting
 //! point is fixed before the first filter pass, so nothing here depends on the
 //! fit converging, or even on it being a good fit.
 
@@ -89,9 +89,9 @@ fn init_single_starts_every_chain_at_the_declared_start() {
         "time\tweekly_cases\n7\t1\n14\t2\n21\t3\n28\t4\n35\t5\n").unwrap();
 
     // beta's declared start sits well inside [0.01, 0.5] and far from both
-    // bounds, so a uniform draw landing on it by chance is a ~2% event per
-    // run at the 1e-9 tolerance below — and the seed is fixed, so it either
-    // always passes or always fails, never flakes.
+    // bounds, so a uniform draw on the bounds lands within the 1e-9 tolerance
+    // below with probability about 4e-9; and the seed is fixed, so the
+    // outcome is the same on every run.
     let fit_toml = dir.join("fit.toml");
     std::fs::write(&fit_toml, format!(r#"
 [model]

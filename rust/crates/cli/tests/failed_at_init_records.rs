@@ -106,8 +106,7 @@ fn events(leaf: &Path) -> Vec<serde_json::Value> {
 
 /// The band the run's acceptance diagnostics apply is published as values on
 /// the event log's `begin` line, so a reader has it although no acceptance
-/// finding fired — none can, on a run whose chains never started. It was
-/// only ever in a finding's message ("outside healthy range [15%, 50%]").
+/// finding fired; none can, on a run whose chains never started.
 #[test]
 fn the_begin_event_publishes_the_acceptance_band() {
     let (_stderr, leaf, _tmp) = failed_run();

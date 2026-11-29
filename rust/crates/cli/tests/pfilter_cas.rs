@@ -5,8 +5,8 @@
 //! point. Plus the identity guard: distinct scored points are distinct
 //! results.
 //!
-//! Skipped when the release binary or `camdlc` isn't present (mirrors the
-//! rest of the integration suite).
+//! A missing release binary fails a test. Most tests return without checking
+//! anything when `camdlc.exe` is not built.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -123,10 +123,9 @@ fn camdl_read(bin: &Path, out_root: &Path, args: &[&str]) -> String {
 }
 
 /// Write → read → visible: a pfilter eval writes a content-addressed leaf, and
-/// `show`/`cat`/`list` surface the loglik + scored point. Non-vacuous — it
-/// runs a real particle filter and parses the recorded result back out;
-/// `find_pfilter_leaf` asserts a leaf actually exists (an early-return on the
-/// missing-binary guard would find none and panic, not pass silently).
+/// `show`/`cat`/`list` surface the loglik + scored point. It runs a real
+/// particle filter and parses the recorded result back out;
+/// `find_pfilter_leaf` asserts the result exists.
 #[test]
 fn pfilter_eval_round_trips_through_reader() {
     let bin = camdl_bin();
@@ -189,7 +188,7 @@ fn distinct_points_distinct_leaves() {
     let (leaf_a, rid_a) = find_pfilter_leaf_first(&out_root);
     // A different beta → a distinct leaf.
     assert!(run_pfilter(&bin, &out_root, &ir, &data, 0.5).status.success());
-    // Re-running the first point must NOT create a third leaf (stable).
+    // Re-running the first point must not create a third leaf.
     assert!(run_pfilter(&bin, &out_root, &ir, &data, 0.3).status.success());
 
     let leaves = all_pfilter_leaves(&out_root);
@@ -201,9 +200,8 @@ fn distinct_points_distinct_leaves() {
     let _ = leaf_a;
 }
 
-/// Priority-zero identity guard (the n_trajectories collision class, M3.2):
 /// `--replicates N` averages N PF runs into the stored loglik, so the
-/// replicate count changes the stored value and MUST be in the key. Two runs
+/// replicate count changes the stored value and must be in the run id. Two runs
 /// identical except `--replicates 1` vs `3` must land at distinct content-
 /// addressed leaves — the same path would silently return a wrong-count
 /// loglik (the second run cache-colliding the first).

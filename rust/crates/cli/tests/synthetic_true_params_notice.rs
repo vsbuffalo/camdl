@@ -1,9 +1,8 @@
 //! `[synthetic] true_params` is tier 5 of the run spec §1.3 chain for the
 //! forward run that draws a synthetic dataset, so it replaces a value the
 //! `[synthetic] scenario` sets. The notice for that replacement names the
-//! source that did it. It used to say `--param/--fixed replaced beta = 0.8
-//! (from scenario ...)`, naming flags `fit run` does not take and the user
-//! never gave.
+//! source that did it, not `--param/--fixed`, flags `fit run` does not take
+//! and the user never gave.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

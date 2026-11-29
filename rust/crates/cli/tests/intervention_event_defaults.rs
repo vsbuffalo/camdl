@@ -1,12 +1,11 @@
-//! Explicit tests of intervention / event default activation, for both
-//! `simulate` and `fit` entry points. Encodes the spec contract:
+//! Default activation of interventions and events, for the `simulate` and
+//! `fit` entry points (`docs/camdl-language-spec.md` §13.4, §13.5):
 //!
-//!   §14 / §14.4 (camdl-language-spec.md):
-//!     - events (`always_active = true`)  → on by default
-//!     - interventions (`always_active = false`) → off by default
+//!   - events (IR `kind = "event"`) → on by default
+//!   - interventions (IR `kind = "scenario"`) → off unless enabled
 //!
-//! All tests shell out to the built `camdl` binary and observe
-//! behaviour via trajectory output / cached run files.
+//! All tests shell out to the built `camdl` binary. The `simulate` tests read
+//! the trajectory; the `fit` tests read `fit run`'s stderr.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -31,10 +30,9 @@ fn skip_if_missing_binary() -> PathBuf {
 /// 50% of S → V at t=10. No transitions → S never decays via natural
 /// dynamics, so any change is observable as a pure state jump.
 fn mixed_model_ir() -> String {
-    // gh#audit-C8. Wrap in IR envelope so the binary's
-    // envelope-aware deserializer (ir::from_str) accepts it.
-    // `__IR_VERSION__` → the build's IR_VERSION (envelope-checked on load), so a
-    // schema bump never staleness-breaks this fixture.
+    // Wrapped in the IR envelope, which `ir::from_str` requires.
+    // `__IR_VERSION__` → the build's IR_VERSION (checked on load), so a schema
+    // bump does not break this fixture.
     r#"{
       "ir_version": "__IR_VERSION__",
       "validated_by": "test-fixture",
@@ -108,9 +106,8 @@ fn s_at(traj: &str, t: f64) -> i64 {
 }
 
 /// Run `camdl simulate` and return the trajectory TSV. The trajectory is the
-/// `-o PATH` mirror (the CAS leaf is the system of record; the trajectory is
-/// never written to stdout — Item C). A unique `-o` file + isolated
-/// `--store` are appended so concurrent test runs never share a store root.
+/// `-o PATH` mirror of the stored run. A unique `-o` file and an isolated
+/// `--store` are appended so concurrent test runs do not share a store root.
 fn run_simulate(args: &[&str]) -> String {
     let bin = skip_if_missing_binary();
     let tmp = tempfile::tempdir().unwrap();
@@ -145,7 +142,7 @@ fn simulate_default_event_fires_intervention_does_not() {
     // at t=10 because it's toggleable and not enabled. So:
     //   t=4  → S = 1000  (pre-event)
     //   t=5  → S = 1100  (event fired)
-    //   t=10 → S = 1100  (intervention NOT fired)
+    //   t=10 → S = 1100  (intervention not fired)
     //   t=15 → S = 1100
     assert_eq!(s_at(&traj, 4.0), 1000, "pre-event");
     assert_eq!(s_at(&traj, 5.0), 1100, "event must fire by default");
@@ -155,11 +152,9 @@ fn simulate_default_event_fires_intervention_does_not() {
 
 #[test]
 fn simulate_enable_activates_toggleable_intervention() {
-    // Contract asserted here: the intervention DID fire when enabled.
-    // The exact arithmetic of the transfer is backend-specific (see
-    // task #85 — chain_binomial currently double-fires interventions,
-    // an orthogonal pre-existing bug). Testing "did it fire at all" is
-    // sufficient for the default-activation contract under test.
+    // Asserts only that the intervention fired when enabled, not the size
+    // of the transfer: whether it fired is the default-activation contract
+    // under test.
     let _ = skip_if_missing_binary();
     let tmp = tempfile::tempdir().unwrap();
     let ir = write_ir(&tmp);
@@ -218,7 +213,8 @@ fn simulate_wildcard_enable_activates_all_interventions() {
         "--enable", "*",
         "--seed", "1", "--backend", "chain_binomial", "--dt", "1.0",
     ]);
-    // Wildcard fires all toggleable interventions AND events still fire.
+    // The wildcard enables every toggleable intervention, and events still
+    // fire.
     assert_eq!(s_at(&traj, 5.0), 1100, "event fires");
     assert!(s_at(&traj, 10.0) < 1100, "wildcard enable activates sia");
 }
@@ -227,9 +223,8 @@ fn simulate_wildcard_enable_activates_all_interventions() {
 
 #[test]
 fn fit_toml_v2_accepts_scenario_field() {
-    // Spec-contract: the v2 fit.toml schema must accept
-    // `scenario = "..."` as a top-level field. If we regress the
-    // serde wiring, TOML parsing fails with "unknown field".
+    // fit.toml accepts `scenario = "..."` as a top-level field; a config
+    // struct without it fails TOML parsing with "unknown field".
     let bin = skip_if_missing_binary();
     let tmp = tempfile::tempdir().unwrap();
     let fit_path = tmp.path().join("fit.toml");
@@ -246,9 +241,9 @@ observations = {}
 [fixed]
 "#).unwrap();
 
-    // `fit run` will fail on the missing model but only AFTER TOML parse.
-    // If serde rejects `scenario`, stderr contains "unknown field"; we
-    // assert that it does NOT.
+    // `fit run` fails on the missing model, but only after the TOML parse.
+    // If serde rejects `scenario`, stderr contains "unknown field"; the test
+    // asserts that it does not.
     let out = Command::new(&bin).env_remove("CLICOLOR_FORCE")
         .args(["fit", "run", &fit_path.to_string_lossy()])
         .output().expect("spawn");

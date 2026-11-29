@@ -232,8 +232,7 @@ fn profile_rw_sd_auto_does_not_estimate_a_model_constant() {
 
 /// A sweep value outside the parameter's bounds is refused, naming the
 /// parameter, the offending values and the bounds — the model's declared
-/// bounds, narrowed by the fit config's `[estimate]` bounds. A `--starts` value
-/// outside them already was; the sweep ran.
+/// bounds, narrowed by the fit config's `[estimate]` bounds.
 #[test]
 fn profile_refuses_sweep_values_outside_bounds() {
     let tmp = tempdir("sweep_bounds");
@@ -281,8 +280,7 @@ fn roles(prov: &serde_json::Value) -> std::collections::BTreeMap<String, String>
 }
 
 /// A profile records each parameter's role as the profile gave it: the swept
-/// parameter `focal`, the ones IF2 moves `estimated`, the rest `fixed`. It
-/// recorded every parameter of a CLI-only profile as `fixed`.
+/// parameter `focal`, the ones IF2 moves `estimated`, the rest `fixed`.
 #[test]
 fn profile_records_focal_and_estimated_roles() {
     let tmp = tempdir("roles");
@@ -349,8 +347,8 @@ simulate { from = 0 'days  to = 6 'days }
 
 /// `profile --fit` honours the fit config's `[[simplex_groups]]`: IF2 must
 /// perturb the members jointly so every cell's optimum stays on the simplex.
-/// The profile's IF2 config was built with no groups, so each member moved on
-/// its own and the cells' optima summed to 1.85 and 1.44.
+/// An IF2 config built without the groups moves each member on its own, and
+/// the cells' optima leave the simplex.
 #[test]
 fn profile_keeps_the_fit_configs_simplex_groups() {
     let tmp = tempdir("simplex");
@@ -470,11 +468,9 @@ simulate { from = 0 'days  to = 6 'days }
 /// Under PMMH, PGAS and MH the log prior sums over the estimated parameters
 /// only, so an estimated hyperparameter whose leaf is held contributes its own
 /// prior and nothing else: the held leaf's p(gamma | mu_g) is missing and the
-/// hyperparameter's posterior equals its prior (reproduced: a PMMH run with
-/// gamma held at 0.1 gave mu_g a posterior mean of 0.00 and sd of 1.00, the
-/// N(0, 1) prior, where including the leaf gives a mean near -2.28). Refused at
-/// config validation until the held leaves' terms are included. IF2 reads no
-/// prior and is unaffected.
+/// hyperparameter's posterior equals its prior. Refused at config validation
+/// until the held leaves' terms are included. IF2 reads no prior and is
+/// unaffected.
 #[test]
 fn bayesian_fit_refuses_an_estimated_hyperparameter_over_held_leaves() {
     let tmp = tempdir("hier");

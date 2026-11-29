@@ -1,10 +1,11 @@
 //! gh#589: observations must not be quantized to the trajectory recording grid.
 //!
-//! Observations are projected from the RECORDED trajectory, so an emit time
-//! falling between snapshots silently reads the earlier snapshot: a flow reports
-//! its whole interval on one boundary and zeros elsewhere, a stock steps. The
-//! emitted file still carries the requested timestamps, so the corruption is
-//! invisible — and `--obs` output is normally fitted.
+//! Observations are projected from the recorded trajectory, so an emit time
+//! falling between snapshots would read the earlier snapshot: a flow would
+//! report its whole interval on one boundary and zeros elsewhere, and a stock
+//! would step. The emitted file would still carry the requested timestamps, so
+//! the corruption would not show, and `--obs` output is normally fitted. Such
+//! an emit schedule is refused.
 //!
 //! Incident: `docs/dev/incidents/2026-08-12-obs-quantized-to-output-grid.md`.
 
@@ -90,7 +91,7 @@ fn misaligned_emit_schedule_is_refused_and_writes_nothing() {
         stderr.contains("not a recorded output time"),
         "the error must say which emit time is off the grid, got:\n{stderr}"
     );
-    // Refused BEFORE emitting: a corrupt file that looks authoritative is worse
+    // Refused before emitting: a corrupt file that looks authoritative is worse
     // than no file.
     assert!(!obs.exists(), "no observation file may be written when refused");
 }
@@ -137,7 +138,7 @@ fn aligned_and_coarser_emit_schedules_are_accepted() {
         vals.len()
     );
 
-    // Coarser observations than recording is the SAFE direction — weekly emit
+    // Coarser observations than recording is the safe direction: weekly emit
     // times land exactly on daily snapshots. This is the configuration the
     // recovery suite relies on, so it must keep working.
     let tmp2 = tempfile::tempdir().unwrap();

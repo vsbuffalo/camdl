@@ -1,16 +1,15 @@
 //! End-to-end: a declared observation window (gh#833) actually moves the
 //! scoring boundary, through the real CLI data path.
 //!
-//! The claim this pins is the one the whole arc exists to make. `covers =
-//! day(time)` says row `D` covers `[D, D+1)`; `closing_at(time, 1 'days)` says
+//! `covers = day(time)` says row `D` covers `[D, D+1)`; `closing_at(time, 1 'days)` says
 //! row `D` covers `[D−1, D)`. Stated as equivalences, which are stronger than
 //! "the number changed" and do not depend on any particular fixture's
 //! sensitivity:
 //!
 //!   day(time) on labels 3,4,5,…   ==   closing_at(time, 1 'days) on labels 4,5,6,…
 //!
-//! Both declare the periods [3,4), [4,5), … so the logliks agree EXACTLY, and
-//! `closing_at` on the SAME file as `day` does not — the shift is real.
+//! Both declare the periods [3,4), [4,5), … so the logliks agree exactly, and
+//! `closing_at` on the same file as `day` does not.
 //!
 //! The committed fixture already declares `closing_at(time, 1 'days)`; the
 //! variants are made by editing that declaration in the IR as JSON, so this
@@ -143,7 +142,7 @@ fn write_counts(path: &Path, shift: f64) {
 }
 
 /// Daily one-day windows [D, D+1) for D in 3..43, with the row for
-/// `[skip, skip+1)` OMITTED — a stated gap, legal under the per-row form.
+/// `[skip, skip+1)` omitted: a stated gap, legal under the per-row form.
 fn write_window_counts(path: &Path, skip: u32) {
     let mut s = String::from("win_start\twin_stop\tcases\n");
     for k in 0..40u32 {
@@ -204,9 +203,9 @@ fn write_dated_windows(path: &Path) {
 /// score identically, bit for bit; if a boundary landed anywhere else the
 /// periods would differ and so would the number.
 ///
-/// Before this, the dated file did not load at all: its start column was put
-/// through the value parser on the way to the time conversion, and `f64` has
-/// no reading for `2020-02-27`.
+/// A loader that put the start column through the value parser on the way to
+/// the time conversion would refuse the dated file outright: `f64` has no
+/// reading for `2020-02-27`.
 #[test]
 fn a_dated_windowed_file_is_read_over_the_periods_its_dates_name() {
     let camdl = camdl_bin();
@@ -287,8 +286,8 @@ fn pfilter_loglik(camdl: &Path, model: &Path, data: &Path) -> f64 {
 ///
 /// Both declare [3,4), [4,5), …: the same bins, the same first period opening at
 /// 3 (the warm-up before it simulated but not scored), so the numbers agree
-/// EXACTLY. This pins the one-bucket SHIFT (row D under `day` closes at D+1)
-/// and the LEADING EDGE at once, with no conditioning knob anywhere — the
+/// exactly. This pins the one-bucket shift (row D under `day` closes at D+1)
+/// and the leading edge at once, with no conditioning setting: the
 /// declaration itself says where scoring begins.
 #[test]
 fn a_declared_day_window_scores_one_bucket_later_and_opens_at_its_own_start() {
@@ -307,7 +306,7 @@ fn a_declared_day_window_scores_one_bucket_later_and_opens_at_its_own_start() {
          bit for bit — they declare the same periods (day={day}, closing={closing})",
     );
 
-    // Non-vacuous: the two forms on the SAME file declare different periods.
+    // Non-vacuous: the two forms on the same file declare different periods.
     let closing_same_file = pfilter_loglik(&camdl, &closing_model(&tmp), &labelled_by_day);
     assert_ne!(
         day, closing_same_file,
@@ -317,10 +316,7 @@ fn a_declared_day_window_scores_one_bucket_later_and_opens_at_its_own_start() {
 
 /// `closing_at(time, 1 'days)` and `day(time)` on one file labelled 1,2,3,…
 /// declare different periods — `[t−1, t)` against `[t, t+1)` — and score
-/// differently. The migration recorded in the proposal rests on the closing
-/// form being what every in-repo file meant; that it reproduced the numbers
-/// those files were fitted under was checked against the pinned inference
-/// baselines and the pomp fixtures when the migration landed.
+/// differently.
 #[test]
 fn closing_at_and_day_on_one_file_declare_different_periods() {
     let camdl = camdl_bin();
@@ -361,9 +357,9 @@ fn an_incidence_stream_with_no_declaration_is_refused_by_the_loader() {
         "names the stream and the rule:\n{stderr}");
 }
 
-/// Proposal Testing item 4 through the real loader and filter. A stream stating
-/// its windows per row, with the window [10,11) simply absent, is a declared
-/// GAP: the flow over (10,11) belongs to no bin and is discarded. Stated as an
+/// Through the real loader and filter: a stream stating its windows per row,
+/// with the window [10,11) absent, is a declared gap, and the flow over
+/// (10,11) belongs to no bin and is discarded. Stated as an
 /// equivalence with a uniform declaration and an `NA` row:
 ///
 ///   windowed, [10,11) omitted  ==  closing_at(time, 1 day) on labels 4..43,
@@ -372,7 +368,7 @@ fn an_incidence_stream_with_no_declaration_is_refused_by_the_loader() {
 /// Under the uniform form the NA row is a hole: no likelihood term, but it
 /// closes the bin at 11 without scoring it — discarding exactly (10,11). Both
 /// sides open at 3, score at 4..10 and 12..43, and discard the same span, so
-/// the numbers agree EXACTLY.
+/// the numbers agree exactly.
 #[test]
 fn a_stated_gap_under_window_columns_discards_exactly_that_span() {
     let camdl = camdl_bin();

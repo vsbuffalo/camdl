@@ -2,10 +2,9 @@
 //! `let` binding by saying what it is.
 //!
 //! The compiler inlines a `let` into the expressions that use it, so the IR
-//! has no expression for one by name. `dev eval` used to answer a request for
-//! a let with "unknown expression", as if the name were a typo, while its own
-//! module doc claimed it evaluated let bindings. It now names the let, prints
-//! its source line, and says why it cannot be evaluated.
+//! has no expression for one by name. `dev eval` names the let, prints its
+//! source line, and says why it cannot be evaluated, so a let is not reported
+//! as an "unknown expression", as if the name were a typo.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

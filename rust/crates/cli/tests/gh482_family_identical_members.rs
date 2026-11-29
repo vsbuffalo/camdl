@@ -1,14 +1,14 @@
-//! gh#482: an indexed intervention family whose members are identical applied
+//! gh#482: an indexed intervention family whose members are identical applies
 //! its action once per member. `sia[r in round] : transfer(count = n, …)`, with
-//! a body that never mentions `r`, compiled with no diagnostic and moved 2n
-//! individuals (S = 900, V = 100 at t = 11 with n = 50). The compiler now
-//! refuses it with E421; this test pins the text a user sees through the CLI,
-//! and a positive control pins that the unindexed form still moves n.
+//! a body that never mentions `r`, would move 2n individuals (S = 900,
+//! V = 100 at t = 11 with n = 50). The compiler refuses it with E421; this
+//! test pins the text a user sees through the CLI, and a positive control pins
+//! that the unindexed form moves n.
 //!
 //! The transition analogue, `inf[r in round] : S --> I @ beta * S` on
-//! unstratified S, I, emitted two identical transitions and ran at 2 beta S
-//! (ODE, beta = 0.05: S(10) = 368 = 1000 e^-1.0, against 607 = 1000 e^-0.5
-//! unindexed). It is now E422, pinned the same way.
+//! unstratified S, I, would emit two identical transitions and run at
+//! 2 beta S (ODE, beta = 0.05: S(10) = 368 = 1000 e^-1.0, against
+//! 607 = 1000 e^-0.5 unindexed). It is refused with E422, pinned the same way.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

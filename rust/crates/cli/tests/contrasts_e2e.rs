@@ -1,18 +1,18 @@
-//! gh#322 stage C — end-to-end counterfactual `contrasts {}`: a PGAS chain_binomial
+//! gh#322 — end-to-end counterfactual `contrasts {}`: a PGAS chain_binomial
 //! fit of a model with an SIA intervention + two scenarios + a contrast →
-//! `camdl predict` auto-emits `contrasts/<name>.tsv` (the two-arm CRN replay reducer).
-//! There is no `over [..]` window: the fork is DERIVED (the last saved snapshot
-//! before the toggled intervention fires).
+//! `camdl predict` auto-emits `contrasts/<name>.tsv` (the two-arm CRN replay
+//! reducer). There is no `over [..]` window: the fork is derived (the last
+//! saved snapshot before the toggled intervention fires).
 //!
 //! Asserts (1) a scalar "deaths averted" contrast has the band columns and a
 //! positive median (the SIA mechanically averts deaths); (1b) the arms fork from
 //! the smoothed X(fork) — the derived fork is reported and lands on an evolved
-//! snapshot, NOT init at t=0; (2) a CRN sanity contrast of two scenarios toggling
+//! snapshot, not init at t=0; (2) a CRN sanity contrast of two scenarios toggling
 //! a no-op (0%-transfer) intervention from the same X(fork) is identically zero;
-//! (3) a point-estimate (IF2) fit emits NO contrast file (the LatentPath/posterior
+//! (3) a point-estimate (IF2) fit emits no contrast file (the LatentPath/posterior
 //! gate); (4) a series−scalar contrast is a located shape-mismatch error.
 //!
-//! docs/dev/proposals/2026-06-25-counterfactual-contrasts.md (stage C).
+//! docs/dev/proposals/2026-06-25-counterfactual-contrasts.md.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -62,8 +62,8 @@ fn find_chain_traj(root: &Path) -> Option<PathBuf> {
 }
 
 /// The derived fork time the reducer reported for `contrast` on stderr (the
-/// `fork at t=<T>` note), proving the fork was DERIVED — not the old window, and
-/// not init at t=0.
+/// `fork at t=<T>` note), showing the fork was derived and is not init at
+/// t=0.
 fn reported_fork_time(stderr: &str, contrast: &str) -> Option<f64> {
     let needle = format!("contrast '{contrast}' — fork at t=");
     let after = stderr.split(&needle).nth(1)?;
@@ -89,7 +89,7 @@ fn saved_s_at(traj: &Path, t: f64) -> Option<f64> {
     None
 }
 
-/// SIRD + SIA. The SIA (60% S→V) fires at week 4 (= 28 d); the fork is DERIVED as
+/// SIRD + SIA. The SIA (60% S→V) fires at week 4 (= 28 d); the fork is derived as
 /// the last saved snapshot strictly before 28 d, so both arms share X(fork) and
 /// diverge only when the SIA fires. `no_sia`/`with_sia` toggle the real SIA. For
 /// the CRN check, `noop` is a 0%-transfer intervention at the same time (firing it
@@ -240,7 +240,7 @@ fn fit_predict_emits_deaths_averted_contrast_with_positive_median() {
     let results = tmp.join("results");
 
     // (1) deaths averted: the SIA removes 60% of susceptibles at week 4, so the
-    // counterfactual `with_sia` arm has FEWER deaths → `no_sia − with_sia > 0`.
+    // counterfactual `with_sia` arm has fewer deaths → `no_sia − with_sia > 0`.
     let averted = find_artifact(&results, "contrasts", "averted")
         .expect("contrasts/averted.tsv must be auto-emitted by predict");
     let (q50, mean, n_used) = scalar_band(&averted);
@@ -251,8 +251,8 @@ fn fit_predict_emits_deaths_averted_contrast_with_positive_median() {
     );
     assert!(mean > 0.0, "mean averted positive, got {mean}");
 
-    // (1b) the arms fork from the smoothed X(fork), NOT init at t=0. The fork is
-    // DERIVED: the reducer reports it, and it lands strictly inside (0, 28) — the
+    // (1b) the arms fork from the smoothed X(fork), not init at t=0. The fork is
+    // derived: the reducer reports it, and it lands strictly inside (0, 28) — the
     // last saved snapshot before the SIA fires at day 28. (Were it forking from
     // init at t=0, there would be no derived-fork note / the fork would be 0.)
     let fork = reported_fork_time(&stderr, "averted")
@@ -261,7 +261,7 @@ fn fit_predict_emits_deaths_averted_contrast_with_positive_median() {
         fork > 0.0 && fork < 28.0,
         "fork must be derived strictly between t=0 and the SIA fire (t=28), got {fork}"
     );
-    // The saved smoothed state at the fork is EVOLVED (S below init S0 = N0−I0 =
+    // The saved smoothed state at the fork is evolved (S below init S0 = N0−I0 =
     // 9990): a growing epidemic by day {fork}. If the reducer forked from init, it
     // would inject S0 = 9990 at the fork instead of this evolved state.
     let traj = find_chain_traj(&results).expect("the fit must save a chain trajectory");
@@ -273,7 +273,7 @@ fn fit_predict_emits_deaths_averted_contrast_with_positive_median() {
     );
 
     // (2) CRN sanity: two scenarios toggling a 0%-transfer no-op intervention,
-    // forked from the SAME X(fork) with the SAME per-draw seed, are byte-identical
+    // forked from the same X(fork) with the same per-draw seed, are byte-identical
     // → the contrast is identically zero.
     let crn = find_artifact(&results, "contrasts", "crn_zero")
         .expect("contrasts/crn_zero.tsv must be emitted");
@@ -400,10 +400,10 @@ fn series_minus_scalar_contrast_is_a_located_shape_error() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// A parameter-only counterfactual (`fitted` vs a `scale` scenario) toggles NO
-/// intervention, so there is nothing to derive a fork from. With the window gone,
-/// the reducer can no longer guess a fork — it must skip-with-note (gh#327) and
-/// write no file, never silently mis-fork from init.
+/// A parameter-only counterfactual (`fitted` vs a `scale` scenario) toggles no
+/// intervention, so there is nothing to derive a fork from. With no window to
+/// fork at, the reducer must skip-with-note (gh#327) and write no file, never
+/// silently mis-fork from init.
 const PARAM_ONLY_MODEL: &str = r#"
 time_unit = 'days
 origin     = date("2020-01-01")
@@ -483,10 +483,10 @@ fn parameter_only_contrast_skips_with_a_located_note_and_no_file() {
 
 // ── (gh#325) ODE deterministic forking is a named deferral ────────────────────
 
-/// An ODE/MH-fit model with a `contrasts {}` block. The fit IS forkable (ODE is
+/// An ODE/MH-fit model with a `contrasts {}` block. The fit is forkable (ODE is
 /// `Deterministic`: X recomputes from θ), so the reducer passes the latent-state
 /// gate — but ODE forking is not wired in this build, so the contrast is
-/// skip-with-noted (gh#325) and NO file is written. Poisson observations; both
+/// skip-with-noted (gh#325) and no file is written. Poisson observations; both
 /// estimated params carry a `~` prior (MH requires priors for every estimate).
 const ODE_MODEL: &str = r#"
 time_unit = 'days
@@ -594,8 +594,8 @@ I0 = 10
 
 // ── (gh#326) observation-sourced operands are a named deferral ─────────────────
 
-/// Two contrasts on one chain_binomial fit: a STATE-sourced `total = final(D)`
-/// contrast that emits, and an OBS-sourced `<run>.observations.weekly_cases`
+/// Two contrasts on one chain_binomial fit: a state-sourced `total = final(D)`
+/// contrast that emits, and an observation-sourced `<run>.observations.weekly_cases`
 /// contrast that is skip-with-noted (gh#326). Predict still succeeds; only the
 /// state-sourced file is written.
 const OBS_MODEL: &str = r#"
@@ -685,7 +685,7 @@ fn obs_sourced_contrast_skips_with_gh326_state_sourced_emits() {
 // ── Stratified-quantity contrast → per-stratum output ─────────────────────────
 
 /// A patch-stratified SIRD+V. Scalar parameters (so the fit.toml is the flat
-/// form), but the COMPARTMENTS are stratified, so the quantity
+/// form), but the compartments are stratified, so the quantity
 /// `final_D[p in patch]` expands to one leaf per patch. The SIA fires on patch
 /// `a` only, so `no_sia − with_sia` is a per-patch contrast: positive for `a`
 /// (deaths averted), near zero for `b`. The output carries a `patch` dim column
@@ -805,13 +805,13 @@ k   = 10.0
 
 // ── gh#561: the arms reading refuses a per-scenario horizon ──────────────────
 //
-// A per-scenario `simulate { to }` is honoured on the `simulate` path — a MENU
+// A per-scenario `simulate { to }` is honoured on the `simulate` path — a menu
 // of runs, each answering its own question (see `tests/scenario_horizon.rs`).
-// A contrast DIFFERENCES its operands, so unequal windows compare the windows
-// rather than the counterfactual, and `camdl predict` emits at the OBSERVED times
+// A contrast differences its operands, so unequal windows compare the windows
+// rather than the counterfactual, and `camdl predict` emits at the observed times
 // so it cannot move its window at all. Both refuse rather than silently ignore.
 
-/// `MODEL` reduced to one contrast, with a horizon declared on ONE of its two
+/// `MODEL` reduced to one contrast, with a horizon declared on one of its two
 /// arms — so the arms disagree (model horizon 80, `with_sia` asks for 200).
 const MODEL_RAGGED_CONTRAST_ARMS: &str = r#"
 time_unit = 'days
@@ -858,7 +858,7 @@ contrasts {
 simulate { from = 0 'days  to = 80 'days }
 "#;
 
-/// The case a pairwise arm-vs-arm guard misses: BOTH arms declare the same
+/// The case a pairwise arm-vs-arm guard misses: both arms declare the same
 /// non-model horizon. This is the natural authoring pattern — the fit window in
 /// `simulate {}`, the projection window on the arms — so it is the one that
 /// matters most.
@@ -908,13 +908,13 @@ simulate { from = 0 'days  to = 80 'days }
 "#;
 
 /// gh#561: the guard must compare each arm against the horizon the replay
-/// ACTUALLY uses (`model.simulation.t_end`), not the arms against each other.
+/// actually uses (`model.simulation.t_end`), not the arms against each other.
 ///
 /// With both arms at `to = 200` and a model horizon of 80, a pairwise check
 /// sees 200 == 200 and passes — and `run_end = model.simulation.t_end` then
 /// replays both to 80. The deaths-averted number is `final(D)` at day 80 for a
 /// question the author posed at day 200, with nothing in the artifact saying
-/// so: gh#561's own silent drop surviving inside its fix.
+/// so: the silent drop gh#561 reports, reached past a pairwise check.
 #[test]
 fn contrast_arms_agreeing_on_a_non_model_horizon_are_refused() {
     let bin = skip_if_missing_binary();
@@ -1004,7 +1004,7 @@ fn contrast_arms_with_different_horizons_are_refused() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// The same shape with NO `contrasts {}` block, so the `camdl predict` guard is
+/// The same shape with no `contrasts {}` block, so the `camdl predict` guard is
 /// exercised in isolation — with a contrast present the (correct) contrast-arm
 /// refusal fires first and would mask it.
 const MODEL_SCENARIO_HORIZON_NO_CONTRAST: &str = r#"
@@ -1057,7 +1057,7 @@ fn fit_predict_scenario_with_its_own_horizon_is_refused() {
     std::fs::create_dir_all(&tmp).unwrap();
     std::fs::write(tmp.join("model.camdl"), MODEL_SCENARIO_HORIZON_NO_CONTRAST).unwrap();
     std::fs::write(tmp.join("weekly_cases.tsv"), DATA).unwrap();
-    // PGAS, not IF2: `camdl predict` gates on a posterior cloud BEFORE it reaches
+    // PGAS, not IF2: `camdl predict` gates on a posterior cloud before it reaches
     // the scenario overlay, so an optimizer fit would fail on that gate instead
     // and never exercise this guard.
     std::fs::write(tmp.join("fit.toml"), fit_toml(PGAS)).unwrap();
@@ -1187,7 +1187,7 @@ simulate { from = 0 'days  to = 80 'days }
 /// gh#694: declaring `contrasts {}` must not cost the model its observation
 /// anchors. `camdl predict` holds the fit's data and resolves `last_obs` for the
 /// ordinary `quantities/` sidecar; the contrast arms evaluate the same quantity
-/// list, so an anchored quantity NO contrast references must not fail the
+/// list, so an anchored quantity no contrast references must not fail the
 /// command — and the resolved value must be the one the data implies, not
 /// merely a non-error.
 #[test]
@@ -1219,7 +1219,7 @@ fn anchored_quantity_no_contrast_references_still_predicts() {
         )
     };
 
-    // The anchor resolved, and resolved to the END OF DATA (t = 56): the band is
+    // The anchor resolved, and resolved to the end of the data (t = 56): the band is
     // cell-for-cell the literal-date quantity's. Anchoring anywhere else — the
     // horizon (t = 80), the fork, first_obs — moves at least one quantile.
     let last = quantity("at_last_obs");
@@ -1235,7 +1235,7 @@ fn anchored_quantity_no_contrast_references_still_predicts() {
          does — the data ends at t = 56"
     );
 
-    // first_obs (t = 7) and last_obs (t = 56) must resolve SEPARATELY: D is
+    // first_obs (t = 7) and last_obs (t = 56) must resolve separately: D is
     // non-decreasing, so the earlier read is strictly smaller. Equal medians
     // would mean both anchors collapsed onto one time.
     let first = quantity("at_first");
@@ -1259,7 +1259,7 @@ fn anchored_quantity_no_contrast_references_still_predicts() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// The same fixture with the contrast taken OVER the anchored quantity, so the
+/// The same fixture with the contrast taken over the anchored quantity, so the
 /// arms themselves must resolve `last_obs` — the ordinary `quantities/` path
 /// resolving it is not enough.
 const ANCHORED_CONTRAST_MODEL: &str = r#"
@@ -1311,14 +1311,14 @@ contrasts {
 simulate { from = 0 'days  to = 80 'days }
 "#;
 
-/// gh#694: a contrast whose operands ARE the anchored quantity. The SIA fires at
+/// gh#694: a contrast whose operands are the anchored quantity. The SIA fires at
 /// t = 28 and the data ends at t = 56, so the anchor is inside both arms'
 /// `[fork, 80]` replay window — every draw must yield a value (n_used > 0), and
 /// the SIA must still show as deaths averted by the end of the data.
 ///
 /// The literal-time twin is the value oracle: the arms replay identically for
 /// every contrast (same fork, same per-draw seeds), so a `last_obs` operand and
-/// a `date("2020-02-26")` operand must produce the SAME file. Resolving the
+/// a `date("2020-02-26")` operand must produce the same file. Resolving the
 /// anchor anywhere else — the horizon, the fork — moves it.
 #[test]
 fn contrast_over_an_anchored_quantity_resolves_in_both_arms() {
@@ -1378,9 +1378,9 @@ fn contrast_over_an_anchored_quantity_resolves_in_both_arms() {
 
 /// The one case an anchor genuinely cannot be read in an arm. The SIA fires at
 /// t = 28, so the arms replay `[fork = 21, 80]`, while `first_obs` is t = 7 —
-/// BEFORE the fork, outside the window the arms simulated. It right-censors,
+/// before the fork, outside the window the arms simulated. It right-censors,
 /// exactly as an out-of-window literal time does. (A bare `last_obs` cannot
-/// land there: the fork is the last SAVED snapshot before the toggle, and the
+/// land there: the fork is the last saved snapshot before the toggle, and the
 /// saved smoothed paths stop at the end of the data, so `fork ≤ last_obs`
 /// always.)
 const EARLY_ANCHOR_MODEL: &str = r#"
@@ -1428,7 +1428,7 @@ contrasts {
 simulate { from = 0 'days  to = 80 'days }
 "#;
 
-/// gh#694: the narrow case that keeps a diagnostic. An anchor resolving OUTSIDE
+/// gh#694: the narrow case that keeps a diagnostic. An anchor resolving outside
 /// the arms' replay window is right-censored (the existing censor-not-clamp
 /// contract), not refused — but the reader is told, per contrast and by name,
 /// why the band came back empty. Predict still succeeds and every other

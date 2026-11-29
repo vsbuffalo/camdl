@@ -24,7 +24,8 @@
 //!   3. `fit_state.toml` carries no `n_good_chains` (every chain ran).
 //!   4. Both chains wrote `chain_<n>/trace.tsv` with post-burn-in rows.
 //!
-//! Skipped when the release binary or camdlc isn't present.
+//! A missing release binary fails the test; it returns without checking
+//! anything when `camdlc.exe` is not built.
 
 mod fit_store_support;
 
@@ -230,10 +231,8 @@ fn pmmh_redraws_a_pathological_drawn_start_and_runs_every_chain() {
          elapsed: {:?}\nstdout:\n{}\nstderr:\n{}",
         elapsed, stdout, stderr);
 
-    // Sanity check: the run did not hang. Watchdog wall-clock is 120s
-    // per PF call; this whole fit (incl. one watchdog-bailed PF +
-    // ~40 iter on the good chain @ 30 particles) should be well
-    // under that.
+    // Sanity check: the run did not hang. This fit (refused starts, then
+    // 40 iterations per chain at 30 particles) is far inside the bound.
     assert!(elapsed.as_secs() < 240,
         "fit must complete well under the 120s-per-call watchdog \
          budget; took {:?}.\nstderr:\n{}", elapsed, stderr);

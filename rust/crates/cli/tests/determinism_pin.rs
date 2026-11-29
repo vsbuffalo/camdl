@@ -1,24 +1,19 @@
-//! Determinism PIN tests — the tripwire for the `run_job` engine behind
-//! `simulate` (proposal: 2026-05-28-simulate-batch-coherence-and-obs-ensembles.md).
+//! Pins the random-number behaviour of `simulate` (the `engine::run_job`
+//! engine) that the `ir/golden` single-run determinism suites do not cover
+//! (`.claude/rules/sim-and-inference.md`, "RNG and paired-seed coupling"):
 //!
-//! These lock the parts of `simulate`'s current RNG behaviour that the
-//! existing `ir/golden` single-run determinism suites do NOT cover, and that
-//! a careless engine reroute would silently break (CLAUDE.md §"RNG and
-//! paired-seed coupling"):
+//!   1. Scenario coupling by common random numbers: the scenario is not an
+//!      input to the cell seed (`engine::process_seed_for` takes the explicit
+//!      seeds, the base seed, the point index and the replicate), so an
+//!      `enable`/`disable` scenario shares the baseline's randomness byte for
+//!      byte until the intervention fires. Folding the scenario into the seed would turn a scenario
+//!      comparison into a comparison of independent noise, with no error.
+//!   2. Seed coherence: "seed N" means the same trajectory whether run alone
+//!      (`--seed N`) or inside a multi-run (`--seeds …,N,…`).
+//!   3. Determinism: an identical invocation gives byte-identical output.
 //!
-//!   1. Scenario CRN coupling — scenario index is deliberately absent from
-//!      the seed mix (`main.rs:833-841`), so an `enable`/`disable` scenario
-//!      shares the baseline's randomness byte-for-byte until the intervention
-//!      fires. A reroute that folded scenario into the seed would destroy
-//!      this (scenario comparisons become noise — silent-wrong-answer class).
-//!   2. Seed coherence — "seed N" must mean the same trajectory whether run
-//!      alone (`--seed N`) or inside a multi-run (`--seeds …,N,…`).
-//!   3. Determinism — identical invocation ⇒ byte-identical output.
-//!
-//! All three MUST be green on the current (pre-reroute) code. They are the
-//! reference the unified engine must reproduce. If a reroute turns one red,
-//! the draw order / seed derivation diverged — stop and find the cause; do
-//! NOT relax the assertion.
+//! If one turns red, the draw order or the seed derivation has changed; find
+//! the cause rather than relaxing the assertion.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -99,7 +94,6 @@ fn rows_by_t(tsv: &str) -> BTreeMap<i64, String> {
     let t_col = t_column(lines[0]);
     let mut out = BTreeMap::new();
     for l in lines.iter().skip(1) {
-        // skip header
         let row = trajectory_part(l, t_col);
         let t: i64 = row.split('\t').next().unwrap().parse().unwrap();
         out.insert(t, row);
@@ -125,7 +119,7 @@ fn run_sim(bin: &Path, model: &Path, extra: &[&str], out: &Path) {
         "simulate {:?} failed: {}", extra, String::from_utf8_lossy(&o.stderr));
 }
 
-/// PIN 1 — scenario CRN coupling. Baseline and `--enable vacc_campaign` at the
+/// Pin 1: scenario coupling by common random numbers. Baseline and `--enable vacc_campaign` at the
 /// same seed must be byte-identical for every t before the intervention fires
 /// (t<15) and must diverge afterward (proving the intervention is real, not a
 /// no-op that makes the test pass vacuously).
@@ -165,8 +159,8 @@ fn crn_coupling_pre_intervention_byte_identical() {
          CRN coupling. Fix the fixture.");
 }
 
-/// PIN 2 — seed coherence. `--seeds 1,2,3` is a multi-run; its replicate N
-/// (1-based, positional with the seed list) must reproduce the standalone
+/// Pin 2: seed coherence. `--seeds 7,8,9` is a multi-run; its replicate N
+/// (0-based, positional with the seed list) must reproduce the standalone
 /// `--seed <that value>` trajectory exactly. "Seed 2" must mean one thing.
 #[test]
 fn explicit_seeds_match_single_runs() {
@@ -210,9 +204,9 @@ fn explicit_seeds_match_single_runs() {
          incoherence the unification must not introduce.");
 }
 
-/// PIN 3 — determinism. The same multi-run invocation twice must produce
-/// byte-identical output (data region). Catches any nondeterminism a reroute
-/// might introduce (e.g. iteration over a HashMap, time-seeded fallback).
+/// Pin 3: determinism. The same multi-run invocation twice must produce
+/// byte-identical output (data region). Catches nondeterminism such as
+/// iteration over a HashMap or a time-seeded fallback.
 #[test]
 fn same_invocation_is_byte_identical() {
     let bin = skip_if_missing_binary();

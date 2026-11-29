@@ -1,12 +1,13 @@
 //! gh#728: `*_summary.json` says which contract its numbers were written
 //! under.
 //!
-//! Two keys of this artifact changed *meaning* without changing name.
-//! `rhat` was the classic Gelman–Rubin statistic and is now
-//! `max(rank-normalized split-R̂, folded split-R̂)`; `ess` was a sum of
-//! per-chain Geyer estimates, suppressed to NaN above R̂ 1.1, and is now the
-//! cross-chain bulk-ESS, never suppressed. Nothing in an untagged file
-//! separates the two: a summary with no nulls is either kind. A viewer that
+//! Two keys of this artifact have held two meanings under one name. `rhat`
+//! has been the classic Gelman–Rubin statistic and is
+//! `max(rank-normalized split-R̂, folded split-R̂)` under the current contract;
+//! `ess` has been a sum of per-chain Geyer estimates, suppressed to NaN above
+//! R̂ 1.1, and is the cross-chain bulk-ESS, never suppressed, under the
+//! current one. Nothing in an untagged file separates the two: a summary with
+//! no nulls is either kind. A viewer that
 //! labels a column "R̂" must be able to tell which estimator it holds.
 //!
 //! The run store reads a run only while each stored file matches the digest
@@ -123,7 +124,7 @@ fn a_fit_summary_declares_its_schema_and_a_reader_requires_it() {
 
     // gh#901, the rename the v2 tag is about: the algorithm is named under
     // `method`, the word the store levels, the fit config and the CLI use.
-    // Two-sided, so the rename cannot be half-reverted — the old key must be
+    // Two-sided, so the rename cannot be half-reverted: the old key must be
     // gone from the file, not merely joined by a new one.
     assert_eq!(
         summary["method"], "pgas",

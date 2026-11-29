@@ -1,4 +1,4 @@
-//! gh#204 PR2 slice 5: `reactive_log.tsv` is a declared CAS artifact.
+//! gh#204: `reactive_log.tsv` is a declared run-store artifact.
 //!
 //! A run with an active reactive policy writes its firing log into the run's
 //! Sim leaf, declared in the `run.json` exact-set (never an optional-on-cache-
@@ -6,7 +6,7 @@
 //! with no active reactive policy writes no log artifact — the `Option` on the
 //! trajectory makes "active, never crossed" and "no policy" distinct.
 //!
-//! Uses the COMMITTED compiler-generated golden with params on the CLI.
+//! Uses the committed compiler-generated golden with params on the CLI.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -108,7 +108,7 @@ fn reactive_log_is_a_declared_artifact_and_mirrors() {
     assert_eq!(leaf_logs.len(), 1, "exactly one Sim leaf holds reactive_log.tsv");
     let leaf_bytes = std::fs::read(&leaf_logs[0]).unwrap();
 
-    // ...and it is DECLARED in the run.json exact-set (not optional-on-cache-hit).
+    // ...and it is declared in the run.json exact-set (not optional-on-cache-hit).
     let run_jsons = find_all(r.cas.path(), "run.json");
     assert!(
         run_jsons.iter().any(|p| {
@@ -123,7 +123,7 @@ fn reactive_log_is_a_declared_artifact_and_mirrors() {
     let mirror_bytes = std::fs::read(&r.mirror).expect("--reactive-log mirror written");
     assert_eq!(mirror_bytes, leaf_bytes, "the mirror must equal the leaf artifact");
 
-    // The header is the proposal's 6-column schema, and the policy fired.
+    // The header is the 6-column schema, and the policy fired.
     let text = String::from_utf8(leaf_bytes).unwrap();
     let mut lines = text.lines();
     assert_eq!(

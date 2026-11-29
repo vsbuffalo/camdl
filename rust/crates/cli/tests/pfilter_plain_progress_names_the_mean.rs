@@ -1,9 +1,9 @@
 //! Under `--progress plain`, the last progress line of `pfilter --replicates
 //! N` names the mean log-likelihood the run reports: the running mean of every
-//! finite replicate. A replicate's value was added to the running mean after
-//! its count was ticked, so the line printed at the last count could leave the
-//! last replicate out. One thread runs the replicates in order, so it always
-//! did here.
+//! finite replicate. The defect pinned: a replicate's value added to the
+//! running mean after its count is ticked, so the line printed at the last
+//! count leaves the last replicate out. One thread (`--parallel 1`) runs the
+//! replicates in order, so that defect shows on every run here.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -76,9 +76,9 @@ fn the_last_plain_progress_line_names_the_reported_mean() {
 
 /// Under `--progress plain` the last progress line of a run that ticks one
 /// bar from several threads is its total, `pfilter N/N`, printed once. The
-/// plain line is throttled, so a run shorter than the interval printed only
-/// its first line, and a log ended on a count that suggested the run stopped
-/// there.
+/// plain line is throttled; without a final line, a run shorter than the
+/// interval prints only its first line, and the log ends on a count that
+/// suggests the run stopped there.
 #[test]
 fn the_last_plain_progress_line_is_the_total() {
     let tmp = tempfile::tempdir().unwrap();

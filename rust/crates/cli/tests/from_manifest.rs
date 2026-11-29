@@ -275,7 +275,8 @@ fn from_manifest_checks_the_store_against_the_manifest() {
     assert!(err.contains("does not describe the stored file `draws`"), "names the file: {err}");
     assert!(err.contains(&stored) && err.contains(&other), "names both digests: {err}");
 
-    // A file the store holds and the manifest does not list is unchecked.
+    // A file the store holds and the manifest does not list cannot be checked
+    // against it, and is refused.
     let mut m = p.manifest("build/post.json");
     let run = m["results"].as_array_mut().unwrap().iter_mut().find(|r| r["kind"] == "fit_run").unwrap();
     run["files"].as_object_mut().unwrap().remove("draws");

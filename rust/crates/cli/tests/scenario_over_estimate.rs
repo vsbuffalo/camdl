@@ -1,18 +1,16 @@
 //! A parameter is either estimated or given a value, never both.
 //!
-//! Two contradictions in a fit config are refused:
+//! Three contradictions in a fit config are refused:
 //!
 //! - **a scenario that sets or scales a parameter `[estimate]` lists** — the
 //!   fit config's `scenario =`, or `--scenario` on `profile --fit` — on `fit run`
-//!   and `profile --fit`, composed presets included. Before this, the estimate
-//!   silently overwrote the scenario's value.
-//! - **a name in both `[fixed]` and `[estimate]`** of one fit config. `fit run`
-//!   refused it already; `profile --fit` used to warn and let
-//!   `[fixed]` win.
-//!
+//!   and `profile --fit`, composed presets included. Running it would let the
+//!   estimate silently overwrite the scenario's value.
+//! - **a name in both `[fixed]` and `[estimate]`** of one fit config, on
+//!   `fit run` and `profile --fit`.
 //! - **`[fixed] from_scenario` naming a scenario that sets or scales a
 //!   parameter `[estimate]` lists** — on every command that reads the fit
-//!   config. The import used to skip the estimated parameters (gh#37).
+//!   config (gh#37).
 //!
 //! Two layered overrides are not refused: `--fixed` over a name in
 //! `[estimate]`, which holds that parameter in the stored problem, and a
@@ -295,8 +293,8 @@ fn profile_refuses_a_name_in_both_fixed_and_estimate() {
 
 /// `profile --fit` refuses a scenario (`--scenario` or the fit config's own)
 /// that sets or scales a nuisance parameter `[estimate]` lists, as `fit run`
-/// does. Before, the scenario only moved the estimate's starting value and
-/// run.json recorded the parameter as estimated with `source: scenario`.
+/// does. Otherwise the scenario would only move the estimate's starting value,
+/// and the record would show the parameter as estimated with `source: scenario`.
 #[test]
 fn profile_refuses_a_scenario_that_sets_an_estimated_parameter() {
     let tmp = tempfile::tempdir().unwrap();

@@ -1,12 +1,11 @@
 //! gh#589: a misaligned stream must not leave a partial obs child behind.
 //!
-//! The store's obs writer (`cas_sink::write_obs_into_cas`) validated and
-//! wrote in the same iteration, and writes `obs.json` only after every
-//! stream. Adding the alignment guard made that loop body fallible partway
-//! through a multi-file write, so an aligned stream followed by a misaligned
-//! one would leave the first stream's `.tsv` on disk with no provenance file.
-//! Validation is hoisted; this pins that it stays hoisted, on the multi-cell
-//! `simulate` path that writes the subtree under every leaf.
+//! The store's obs writer writes one file per stream and `obs.json` only
+//! after every stream. If it checked each stream's alignment as it wrote it,
+//! an aligned stream followed by a misaligned one would leave the first
+//! stream's `.tsv` on disk with no provenance file. This pins that every
+//! stream is checked before any is written, on the multi-cell `simulate` path
+//! that writes the subtree under every leaf.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -81,9 +80,8 @@ fn a_misaligned_stream_leaves_no_partial_obs_child() {
         "the misaligned `daily` stream must be reported, got:\n{stderr}"
     );
 
-    // The load-bearing assertion: NO stream file may survive. A
-    // validate-as-you-write loop would have emitted `weekly.tsv` before
-    // failing on `daily`, leaving a partial obs by-product.
+    // No stream file may survive. A validate-as-you-write loop would emit
+    // `weekly.tsv` before failing on `daily`, leaving a partial obs by-product.
     let mut leftovers = Vec::new();
     for e in walk(&tmp.path().join("out")).into_iter().chain(walk(&tmp.path().join("synth"))) {
         let name = e.file_name().unwrap().to_string_lossy().to_string();

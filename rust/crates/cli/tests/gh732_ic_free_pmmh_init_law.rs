@@ -1,22 +1,23 @@
-//! gh#732 — `ic_free` under plain PMMH is decided by the MODEL, end to end.
+//! gh#732: whether `ic_free` is admitted under plain PMMH depends on the
+//! model, checked end to end.
 //!
 //! `ic_free = true` conditions the initial state on y₁ by weighting and
 //! resampling at the first observation. That only means anything if the
-//! particles DIFFER in x₀; with one shared initial state the first reweight
-//! scores every particle identically and the run silently drops y₁ instead of
-//! conditioning on it.
+//! particles differ in x₀; with one shared initial state the first reweight
+//! scores every particle identically and the run drops y₁, with no error,
+//! instead of conditioning on it.
 //!
-//! The bootstrap particle filter now draws x₀ per particle, so the property
+//! The bootstrap particle filter draws x₀ per particle, so the property
 //! holds exactly when the model's `init { }` declares a law. Two configs that
 //! differ in nothing else pin both sides:
 //!
-//! * `init { I ~ poisson(rate = I0); S = N0 - I }` — the fit RUNS.
-//! * `init { I = I0;                 S = N0 - I }` — the fit is REFUSED, at
+//! * `init { I ~ poisson(rate = I0); S = N0 - I }`: the fit runs.
+//! * `init { I = I0;                 S = N0 - I }`: the fit is refused, at
 //!   config load, naming the model as the reason and the law as the fix.
 //!
-//! This has to be end to end. Three separate checks decide the cell —
-//! `methods::validate_ic_free` (unit-tested per cell), the per-particle-spread
-//! precondition in `FitRunConfig::build`, and the filter itself — and a
+//! This has to be end to end. Three separate checks decide the cell
+//! (`methods::validate_ic_free`, unit-tested per cell; the per-particle-spread
+//! precondition in `FitRunConfig::build`; and the filter itself), and a
 //! disagreement between them shows up as an unsatisfiable config or a run that
 //! should have been refused, neither of which any one unit test can see.
 
@@ -34,7 +35,7 @@ fn camdlc_bin() -> PathBuf {
 }
 
 /// A closed SIR with weekly reported cases. `init_i` is spliced in as the
-/// `init { }` entry for `I`, and is the ONLY difference between the two
+/// `init { }` entry for `I`, and is the only difference between the two
 /// variants under test.
 fn model_src(init_i: &str) -> String {
     format!(
@@ -193,7 +194,7 @@ impl Case {
     }
 }
 
-/// The cell this change OPENS: a declared `init { }` law gives the bootstrap
+/// The admitted cell: a declared `init { }` law gives the bootstrap
 /// swarm spread at t=0, so `ic_free` + plain `pmmh` is admitted and runs to
 /// completion.
 #[test]
@@ -206,11 +207,10 @@ fn ic_free_pmmh_runs_when_the_model_draws_its_initial_state() {
         "ic_free + pmmh on a model whose init {{ }} declares a law must run \
          (gh#732). stderr:\n{stderr}"
     );
-    // Non-vacuity: the run really conditioned rather than quietly turning
-    // ic_free off, and the startup banner names the SOURCE of the t=0 spread
-    // it is relying on. That line used to report only `perturb_only_at_t0`
-    // parameters, so a fit whose spread came from the model read
-    // `spread from perturb_only_at_t0 params: []` — the opposite of the truth.
+    // Non-vacuity: the run conditioned rather than turning ic_free off, and
+    // the startup banner names the source of the t=0 spread it relies on. A
+    // banner that reported only `perturb_only_at_t0` parameters would show an
+    // empty list for a fit whose spread comes from the model's init law.
     assert!(
         stderr.contains("ic-free inference"),
         "the run should report that it conditioned on y₁; stderr:\n{stderr}"
@@ -221,7 +221,7 @@ fn ic_free_pmmh_runs_when_the_model_draws_its_initial_state() {
     );
 }
 
-/// The cell that stays SHUT, and the reason it is a model question: the same
+/// The refused cell, and the reason it is a model question: the same
 /// fit against a deterministic `init { }` is refused at config load — before
 /// any particle-filter time is spent — with a message that names the model as
 /// the cause and the law as the fix.

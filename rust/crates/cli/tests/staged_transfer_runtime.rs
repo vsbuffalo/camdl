@@ -123,7 +123,7 @@ fn row_at(dir: &Path, run: &Run<'_>, t: f64) -> Row {
     let tsv = std::fs::read_to_string(dir.join(format!("{}.tsv", run.tag))).unwrap();
     let mut lines = tsv.lines().filter(|l| !l.starts_with('#'));
     // The combined table opens with the coordinate columns (`replicate`,
-    // `scenario`, `seed`); the trajectory's own columns start at `t`.
+    // `scenario`, `seed`); the trajectory's own columns start at `time`.
     let header: Vec<&str> = lines.next().expect("header").split('\t').collect();
     let t_col = header.iter().position(|h| *h == "time").expect("a `time` column");
     assert_eq!(&header[..t_col], ["replicate", "scenario", "seed"], "{}: coordinate columns", run.tag);

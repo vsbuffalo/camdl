@@ -4,10 +4,11 @@
 //! A saved state (`pfilter --save-final-state`) holds compartment counts only.
 //! It does not hold what each stream has counted since its current period
 //! began, so a restart inside a period cannot produce that period's row: the
-//! part of the count before the restart is not in the file. A stream with a
-//! uniform `covers` form used to drop the row without a word, and the
-//! forecaster's first week went missing; a `window_start`/`window_stop` stream
-//! wrote a short first window instead. Both are refused by name here
+//! part of the count before the restart is not in the file. The defects
+//! pinned: a stream with a uniform `covers` form dropped the row without a
+//! word, so the forecaster's first week went missing (gh#1081), and a
+//! `window_start`/`window_stop` stream wrote a short first window instead
+//! (gh#1085). Both are refused by name
 //! (`docs/engineering/forecasting.md` §1.6), and the
 //! message points at `camdl predict --horizon`, which carries the period
 //! under way.
@@ -260,7 +261,7 @@ fn assert_refused_at(r: &Restart, period: &str, at: &str) {
     );
 }
 
-/// The headline (gh#1081): a restart at day 25 is inside the week of days 21
+/// gh#1081: a restart at day 25 is inside the week of days 21
 /// to 27. That week's row was dropped silently and the series began at the
 /// row labelled 35.
 #[test]

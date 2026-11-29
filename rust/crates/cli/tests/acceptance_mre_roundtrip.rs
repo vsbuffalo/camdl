@@ -1,18 +1,17 @@
 //! Integration round-trip for `camdl mre fit` and `camdl mre simulate` (gh#212).
 //!
-//! Pack the committed fixture into a bundle, unpack it in an ISOLATED temp dir
+//! Pack the committed fixture into a bundle, unpack it in an isolated temp dir
 //! with no path back to the repo, run it there, and assert it reproduces the
 //! in-place run by `run_id`.
 //!
 //! `run_id` is a content hash of (model, data, config). Equality proves the
-//! bundle's input closure is byte-identical and COMPLETE — in particular the
+//! bundle's input closure is byte-identical and complete, in particular the
 //! model's compile-time `read()` covariate table (`model/pop.tsv`), which
 //! appears nowhere in `fit.toml` and is the file a hand-built bundle forgets.
 //! A missing or altered read() file would shift the IR digest and diverge the
-//! `run_id`; this test would catch it. (It is also the red→green proof for the
-//! single-file `[data]` obs-extraction fix that made the bundled fit run at
-//! all — without it both runs error with "model declares no observation
-//! streams" and the test fails at the in-place run.)
+//! `run_id`; this test would catch it. The fixture's fit.toml names a single
+//! `[data] file`, so the test also covers extracting the observation streams
+//! from one file: if that fails, the test fails at the in-place run.
 //!
 //! CLI-level: shells out to the built release `camdl` (which spawns `camdlc`),
 //! so it runs under `make test` / `make test-rust` (camdlc on PATH). It
@@ -139,7 +138,7 @@ fn mre_bundle_reproduces_fit_by_run_id() {
     let ids_a = store_run_ids(&out_a);
     assert!(!ids_a.is_empty(), "in-place run produced no identity.json");
 
-    // 3. unpack the bundle into an ISOLATED dir (no path back to the repo)
+    // 3. unpack the bundle into an isolated dir (no path back to the repo)
     let iso = work.path().join("iso");
     std::fs::create_dir_all(&iso).unwrap();
     let untar = Command::new("tar")
@@ -186,7 +185,7 @@ fn mre_simulate_bundle_reproduces_by_run_id() {
     let fixture = fixture_dir();
     let work = tempfile::tempdir().expect("tempdir");
     let bundle = work.path().join("s.tar.gz");
-    // An ABSOLUTE --obs-only path: it must NOT survive into the reproduce
+    // An absolute --obs-only path: it must not survive into the reproduce
     // command (output destinations are the maintainer's choice, and an absolute
     // one would break relocation).
     let abs_obs = work.path().join("obs.tsv");
@@ -237,7 +236,7 @@ fn mre_simulate_bundle_reproduces_by_run_id() {
     let ids_a = store_run_ids(&out_a);
     assert!(!ids_a.is_empty(), "in-place run produced no identity.json");
 
-    // 3. unpack into an ISOLATED dir (no path back to the repo)
+    // 3. unpack into an isolated dir (no path back to the repo)
     let iso = work.path().join("iso");
     std::fs::create_dir_all(&iso).unwrap();
     let untar = Command::new("tar")
@@ -250,7 +249,7 @@ fn mre_simulate_bundle_reproduces_by_run_id() {
     assert!(untar.status.success(), "untar failed");
     let bundle_root = iso.join("s"); // bundle_name = stem of `s.tar.gz`
 
-    // the reproduce command must carry NO absolute output path
+    // the reproduce command must carry no absolute output path
     let manifest = std::fs::read_to_string(bundle_root.join("manifest.toml")).unwrap();
     assert!(
         !manifest.contains(abs_obs.to_str().unwrap()),

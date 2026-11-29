@@ -1,11 +1,10 @@
 //! gh#636: `pfilter --save-prequential` / `--trace` accept NA holes.
 //!
 //! Multi-stream data whose streams start on different dates (leading NA
-//! holes) is the NORMAL case; the old guard refused both outputs outright,
-//! forcing fixed-θ diagnostics down to a single stream — which changes the
-//! answer. Holes are now first-class: per-stream scores skip missing
-//! (stream, time) cells, the joint covers present streams only, the trace
-//! prints NA where nothing is present.
+//! holes) is the normal case. Refusing both outputs on a hole would force
+//! fixed-θ diagnostics down to a single stream, which changes the answer.
+//! Per-stream scores skip missing (stream, time) cells, the joint covers
+//! present streams only, and the trace prints NA where nothing is present.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

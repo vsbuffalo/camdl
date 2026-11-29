@@ -1,17 +1,7 @@
-//! Acceptance test for finding #5 / minor-2 (CLI review): obs-only output
-//! must support multi-cadence streams via an explicit directory flag, and the
-//! single-file multi-cadence error must point the user at the dir options.
-//!
-//! Proposal: docs/dev/proposals/2026-05-28-simulate-batch-coherence-and-obs-ensembles.md
-//!
-//! Verified (at time of writing):
-//!   - `--obs-only-dir` does NOT exist (`args/mod.rs` has obs/obs_dir/obs_only
-//!     only), though run-spec §3.1.1 lists it (`ObsOutput::OnlyDir`).
-//!   - The multi-cadence single-file error (`main.rs:608-619`) names only
-//!     `--obs-dir`.
-//!
-//! Both assertions below are RED until Stage 3 lands `ObsOutput::OnlyDir`
-//! and updates the error text.
+//! Observation-only output supports streams of different cadences through a
+//! directory flag, `--obs-only-dir` (`ObsOutput::OnlyDir`,
+//! `docs/camdl-run-spec.md` §3.1.1), and the error that refuses such streams
+//! in one wide `--obs` file names both directory flags.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -31,8 +21,8 @@ fn skip_if_missing_binary() -> PathBuf {
     bin
 }
 
-/// SIR with TWO observation streams at different cadences (weekly + biweekly)
-/// — the shape that cannot be honestly serialized into one wide TSV.
+/// SIR with two observation streams at different cadences (weekly and
+/// biweekly), which one wide TSV cannot represent.
 fn write_sir_two_cadence_obs(path: &Path) {
     let src = r#"
 time_unit = 'days
@@ -87,8 +77,8 @@ fn write_params(path: &Path) {
         "beta = 0.6\ngamma = 0.2\nrho = 0.5\nN0 = 10000\nI0 = 10\n").unwrap();
 }
 
-/// #5(A) — `--obs-only-dir DIR` writes one TSV per stream and suppresses the
-/// trajectory (ObsOutput::OnlyDir).
+/// `--obs-only-dir DIR` writes one TSV per stream and suppresses the
+/// trajectory (`ObsOutput::OnlyDir`).
 #[test]
 fn obs_only_dir_writes_one_file_per_stream() {
     let bin = skip_if_missing_binary();
@@ -130,9 +120,9 @@ fn obs_only_dir_writes_one_file_per_stream() {
         "--obs-only-dir must suppress trajectory output");
 }
 
-/// #5(B) — the multi-cadence single-file error must name BOTH `--obs-dir` and
-/// `--obs-only-dir` so the user can discover the directory escape hatch
-/// regardless of which obs mode they were reaching for.
+/// The multi-cadence single-file error names both `--obs-dir` and
+/// `--obs-only-dir`, so a user finds the directory form whichever
+/// observation output they wanted.
 #[test]
 fn multi_cadence_single_file_error_names_both_dir_flags() {
     let bin = skip_if_missing_binary();

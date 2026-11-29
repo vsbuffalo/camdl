@@ -60,7 +60,7 @@ fn run_simulate(bin: &Path, tmp: &Path, extra: &[&str]) -> PathBuf {
 #[test]
 fn model_dt_is_the_default_step() {
     // No --dt passed → the model's `simulate { dt = 0.5 }` is the effective
-    // step. Pre-fix the CLI ignored the model knob and used dt=1.0.
+    // step.
     let bin = skip_if_missing();
     let tmp = tempfile::tempdir().unwrap();
     let output = run_simulate(&bin, tmp.path(), &[]);

@@ -1,7 +1,7 @@
 //! A typed `let` with a constant body (`let omega : rate = 0.01`) is a model
 //! constant, not a parameter: it compiles to the IR's `constants` section and
 //! is read through a `const_ref` node (proposal
-//! `docs/dev/proposals/2026-10-26-parameter-roles.md`, D2 and D9).
+//! `docs/dev/proposals/2026-10-26-parameter-roles.md`).
 //!
 //! End to end through the compiler and the release binary: the constant is
 //! absent from the IR's parameters, a value flag that names it is refused as an
@@ -136,7 +136,7 @@ fn every_value_flag_that_names_a_constant_is_refused_with_its_hint() {
                       "--sweep", "omega=0.01,0.02"]),
         "simulate --sweep omega",
     );
-    // Even at its declared value (D9).
+    // Even at its declared value.
     std::fs::write(dir.join("fit.toml"), "store = \"res\"\n\
         [model]\ncamdl = \"model.camdl\"\n\
         [data.observations]\nweekly_cases = \"weekly_cases.tsv\"\n\
@@ -187,7 +187,8 @@ fn an_expression_over_a_constant_evaluates_to_its_value() {
 // if it equals the model's declared value; anything else naming a constant is
 // refused.
 
-/// The tamper hash `write_mle_params` writes into `content_hash`.
+/// The tamper hash `fit::provenance::mle_params_tamper_hash` writes into
+/// `content_hash`.
 fn tamper_hash(values: &[(&str, f64)]) -> String {
     use sha2::{Digest, Sha256};
     let mut v: Vec<&(&str, f64)> = values.iter().collect();

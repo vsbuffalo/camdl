@@ -10,13 +10,13 @@
 //!    number, so the comparison is between the two search strategies on one
 //!    likelihood rather than against a constant that could drift.
 //!
-//! 2. **Refusal.** A model whose ODE gradient cannot be taken — here a
-//!    scheduled intervention, whose discrete state jump the smooth
-//!    sensitivity flow cannot cross — is refused at config validation: exit
-//!    non-zero, the gate's reason, the `nl-sbplx` line, and no leaf written.
+//! 2. **Refusal.** A model whose ODE gradient cannot be taken (here a
+//!    scheduled fixed-count transfer, whose jump `min(count, source)` is not
+//!    differentiable) is refused at config validation: exit non-zero, the
+//!    gate's reason, the `nl-sbplx` line, and no leaf written.
 //!
-//! Both shell out to the release binary, skipped silently when it or
-//! `camdlc.exe` is not built (mirrors `nuts_ode_recovery` / `ode_dt_check`).
+//! Both shell out to the release binary, and return early, passing, when it or
+//! `camdlc.exe` is not built (as `ode_dt_check` does).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -79,7 +79,7 @@ fn find_all(root: &Path, name: &str) -> Vec<PathBuf> {
 
 const TRUE_BETA: f64 = 0.9;
 const TRUE_GAMMA: f64 = 0.3;
-/// The recovery tolerance, applied to BOTH algorithms: whatever `nl-sbplx`
+/// The recovery tolerance, applied to both algorithms: whatever `nl-sbplx`
 /// must meet on this fixture, `nl-lbfgs` must meet too.
 const TOL: f64 = 0.1;
 
@@ -114,8 +114,8 @@ simulate { from = 0 'days  to = 60 'days }
 "#;
 
 /// The same SIR with a scheduled intervention. `interventions { }` is
-/// toggleable and defaults off, so the fit below enables it — the effect has
-/// to be IN the fitted trajectory for the gradient gate to have anything to
+/// toggleable and defaults off, so the fit below enables it: the effect has
+/// to be in the fitted trajectory for the gradient gate to have anything to
 /// refuse.
 const SIR_WITH_SIA: &str = r#"
 time_unit = 'days
@@ -298,7 +298,7 @@ N0 = 10000
 
     // Same likelihood, same data, same starts — so the two searches must end
     // at the same optimum. A gradient that is not the likelihood's gradient
-    // would still converge to SOMETHING, and this is what tells the
+    // would still converge to something, and this is what tells the
     // difference: it would be a different optimum from the derivative-free
     // search on the same surface.
     let spread = (logliks[0].1 - logliks[1].1).abs();
@@ -336,11 +336,11 @@ N0 = 10000
     );
 }
 
-/// A scheduled effect the sensitivity cannot cross is refused before any leaf
-/// (gh#275 §1g). The SIA as a fixed-FRACTION transfer is carried now (the
-/// sensitivity jumps with the state; `cli/tests/nl_lbfgs_events.rs` fits such a
-/// model), so the refusal here is the same campaign as a fixed-COUNT transfer,
-/// whose jump `min(count, source)` is not differentiable.
+/// A scheduled effect the sensitivity cannot cross is refused before any leaf.
+/// A fixed-fraction transfer is differentiable (the sensitivity jumps with the
+/// state; `cli/tests/nl_lbfgs_events.rs` fits such a model), so the refusal
+/// here is the same campaign as a fixed-count transfer, whose jump
+/// `min(count, source)` is not differentiable.
 #[test]
 fn nl_lbfgs_on_a_scheduled_intervention_is_refused_before_any_leaf() {
     let bin = camdl_bin();

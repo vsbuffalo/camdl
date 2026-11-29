@@ -1,24 +1,21 @@
-//! gh#764 + fix 3 of the PMMH proposal-adaptation proposal.
+//! gh#764: two properties of a finished PMMH method.
 //!
-//! Two properties of a finished PMMH method, both of which fail against the
-//! preflight this replaces:
+//!  1. The measured likelihood noise is in the method artifact, so a user
+//!     whose chains do not move can report the noise level without re-running
+//!     an expensive fit. `fit_state.toml` carries `[pf_noise]` with the spread
+//!     of a single `log L̂` (`sigma`), the spread of the difference that enters
+//!     the Metropolis ratio (`s`), and the particle and pair counts they were
+//!     measured at. `sigma` scales as `1/√N`, so a spread without its particle
+//!     count cannot be read.
 //!
-//!  1. The measured likelihood noise is **in the method artifact**. It was
-//!     computed at preflight, printed to stderr and dropped, so a downstream
-//!     team asked why their chains would not move could not tell us their
-//!     noise level without re-running an expensive fit. `fit_state.toml` now
-//!     carries `[pf_noise]` with the spread of a single `log L̂` (`sigma`),
-//!     the spread of the difference that enters the Metropolis ratio (`s`),
-//!     and the particle and pair counts they were measured at — `sigma` scales
-//!     as `1/√N`, so a spread without its particle count is unreadable.
+//!  2. The preflight computes the acceptance ceiling `2·Φ(-s/2)` and says
+//!     which side of this run's own target `0.234 + 0.206/d` it sits on. A
+//!     fixed band such as `PF variance OK (target: 1-3)` for any spread in
+//!     `[0.5, 5.0]` would pass a range mostly past the point where the
+//!     Robbins-Monro scale adaptation loses its root; the test asserts that
+//!     text is absent.
 //!
-//!  2. The preflight **computes the acceptance ceiling** `2·Φ(-s/2)` and says
-//!     which side of this run's own target `0.234 + 0.206/d` it sits on. The
-//!     check it replaces printed a green `PF variance OK (target: 1-3)` for
-//!     any spread in `[0.5, 5.0]`, a range mostly past the point where the
-//!     Robbins-Monro scale adaptation loses its root.
-//!
-//! Skipped when the release binary / camdlc is missing.
+//! Skipped when the release binary or camdlc is missing.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -131,9 +128,8 @@ starts       = "single"
 
 /// Read `key = value` out of the `[pf_noise]` table of a `fit_state.toml`.
 ///
-/// Parsed by hand rather than through the `cli` types on purpose: the point of
-/// the issue is that the value is readable from a finished run directory by
-/// someone who is not running our code.
+/// Parsed by hand, not through the `cli` types: the value must be readable
+/// from a finished run directory by someone who is not running camdl's code.
 fn pf_noise_field(state_toml: &str, key: &str) -> Option<f64> {
     state_toml.lines()
         .skip_while(|l| l.trim() != "[pf_noise]")
@@ -218,7 +214,7 @@ fn pmmh_persists_the_measured_noise_and_reports_the_acceptance_ceiling() {
     assert!(s > sigma,
         "independent evaluations: s = {s} cannot be below sigma = {sigma}");
 
-    // ── (2) Fix 3: the ceiling is computed and sided, not banded ──
+    // ── (2) the ceiling is computed and sided, not banded ──
     assert!(stderr.contains("acceptance ceiling"),
         "the preflight must report the acceptance ceiling:\n{stderr}");
     // The printed ceiling is 2*Phi(-s/2) of the s that was stored — the report

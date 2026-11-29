@@ -11,7 +11,7 @@
 //! prequential for any such fit.
 //!
 //! The fit.toml is edited after the fit completes (a comment appended), so the
-//! live config no longer matches the stored one byte-for-byte and the stored
+//! live config does not match the stored one byte-for-byte and the stored
 //! problem is what must be read.
 
 mod fit_store_support;
@@ -69,7 +69,7 @@ simulate {
 
 const DATA: &str = "time\tweekly_cases\n7\t16\n14\t166\n21\t626\n28\t1303\n35\t1260\n42\t1023\n49\t327\n56\t91\n";
 
-/// Every path relative and reaching UP out of the config's own directory: the
+/// Every path relative and reaching up out of the config's own directory: the
 /// model, the data stream, and the run store all sit beside `fits/`, not
 /// inside it. `rho` is fixed per-fit so the two configs are genuinely distinct.
 fn portable_fit_toml(rho: f64) -> String {

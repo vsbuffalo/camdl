@@ -1,19 +1,20 @@
 //! Every command that rebuilds "the fitted model" from a fit applies the fit
 //! config's own `scenario` / `enable` / `disable`.
 //!
-//! `fit run` scores the model with the fit's selection applied — toggleable
-//! interventions are off unless enabled (spec §14.4) — so a fit config with
+//! `fit run` scores the model with the fit's selection applied (interventions
+//! are inactive unless enabled, language spec §13.4), so a fit config with
 //! `enable = ["vax"]` estimates under `vax`. The commands that replay that fit
 //! must replay the same model: `camdl predict`'s `fitted` arm and one-step
 //! filter, the contrast arms, `simulate --draws posterior --fit`, `pfilter
-//! --fit`, and the prequential `compare` derives. Each once rebuilt the model
-//! from the archived IR with no selection, so `vax` was silently off (or, in
-//! the one-step filter, every declared intervention silently on).
+//! --fit`, and the prequential `compare` derives. The defect these tests pin
+//! is a command that rebuilds the model from the archived IR with no
+//! selection, so that `vax` is silently off (or, in the one-step filter,
+//! every declared intervention silently on).
 //!
 //! The model's `vax` moves 90% of S to R at t = 2 and `vax2` moves half of S
 //! at t = 3; both are toggleable. Every assertion compares two runs that must
-//! be the same model (or must not), not a printed message — except the
-//! refusal and the skipped-contrast note, whose wording is the contract.
+//! be the same model (or must not), not a printed message, except the two
+//! refusals, whose wording is the contract.
 
 mod fit_store_support;
 
@@ -271,9 +272,9 @@ fn simulate_posterior_replays_the_fits_selection() {
     ok(run(tmp.path(), &["fit", "run", &fit.to_string_lossy()]), "fit run");
     let leaf = draws_leaf(tmp.path(), "f");
     // The same draws outside any fit: no fit selection to apply, so the model
-    // runs as written. Run FIRST, into the same store: its cells have the
+    // runs as written. Run first, into the same store: its cells have the
     // parameters and seeds of the fit's implicit arm, and differ only in the
-    // fit's selection — which must therefore key the fit's cells apart, or
+    // fit's selection, which must therefore key the fit's cells apart, or
     // the store serves this run's vax-off trajectories for them.
     let bare = tmp.path().join("bare");
     std::fs::create_dir_all(&bare).unwrap();

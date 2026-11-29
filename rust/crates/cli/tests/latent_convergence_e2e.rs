@@ -21,7 +21,8 @@
 //! * the block is additive — everything the summary carried before is still
 //!   there.
 //!
-//! Skipped when the release binary or camdlc isn't present.
+//! Returns without checking anything when `camdlc.exe` is not built; a missing
+//! release binary fails the test.
 
 mod fit_store_support;
 
@@ -289,10 +290,8 @@ fn pgas_method_publishes_latent_path_convergence_that_matches_its_own_paths() {
                 }
                 // The R̂ ingredients are published too, and must be consistent
                 // with the vectors: a frozen chain count of 0 here.
-                // Seed 17: on this fixture a `mixed` cell with a frozen chain
-                // is a matter of seed (seeds 11-20 gave 0-42 such cells both
-                // before and after support-keyed transforms); 17 gives none
-                // under either.
+                // On this fixture whether a `mixed` cell has a frozen chain
+                // depends on the seed; seed 17 gives none.
                 assert_eq!(col(&header, row, "n_frozen_chains"), "0",
                     "a mixed cell with a frozen chain is possible but not on this fixture");
             }
@@ -373,13 +372,13 @@ fn pgas_method_publishes_latent_path_convergence_that_matches_its_own_paths() {
 
     // ── `fit summary` recomputes the same block from the paths on disk ────
     // The five reduction rows (`bin` through `R̂ max`), compared trimmed. The
-    // summary heads its section differently — the rows sit under a `latent
-    // paths` rule rather than under the block's own title — but the NUMBERS
+    // summary heads its section differently (the rows sit under a `latent
+    // paths` rule rather than under the block's own title), but the numbers
     // are recomputed from the saved paths and must be the method's own. That
-    // agreement is the property; the title never was.
+    // agreement is the property under test, not the title.
     fn profile_lines(text: &str) -> Vec<String> {
         // Anchor on `frozen-disagree`, not on `bin`: the path-renewal profile
-        // prints its own `bin` row first, so a `bin` anchor reads the WRONG
+        // prints its own `bin` row first, so a `bin` anchor reads the wrong
         // block out of stderr and compares it against the right one. The
         // trailing space excludes the glossary sentence, which opens
         // `frozen-disagree:` with a colon.
@@ -389,7 +388,7 @@ fn pgas_method_publishes_latent_path_convergence_that_matches_its_own_paths() {
             .map(|l| l.trim().to_string())
             .collect()
     }
-    // The leaf, not the fit.toml: the run was made with `--seed 11`, which the
+    // The leaf, not the fit.toml: the run was made with `--seed 17`, which the
     // file alone does not make, so the file does not name it (gh#896).
     let s = Command::new(&bin).env_remove("CLICOLOR_FORCE")
         .arg("fit").arg("summary").arg(&method)

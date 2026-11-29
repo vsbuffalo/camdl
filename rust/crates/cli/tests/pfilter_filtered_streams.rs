@@ -13,10 +13,12 @@
 //!   `p(A₀ | y₁) ∝ Poisson(A₀; λ) · Poisson(y₁; ρ A₀)`, computed here by
 //!   summation. On later days the flow is 0 on every particle, a point mass.
 //! - The `predictive` median and mean are the one-step `state_q50` and
-//!   `state_mean` that `--trace` already reports, row by row.
+//!   `state_mean` that `--trace` reports, row by row.
 //! - The flag changes nothing else: the log-likelihood and every other output
-//!   file are byte-identical with and without it. (Run identity is the
-//!   `presentation_save_filtered_streams` case in `pfilter_input_classes.rs`.)
+//!   file are byte-identical with and without it. (How the flag enters run
+//!   identity is checked by `every_pfilter_input_keeps_its_class` in
+//!   `cli/src/pfilter_store/tests.rs`, under the field
+//!   `args.save_filtered_streams`.)
 //!
 //! Skipped when the release `camdl` or `camdlc.exe` is missing.
 

@@ -182,7 +182,7 @@ fn assert_held_out_refusal(stderr: &str) {
          in-sample alternative:\n{stderr}");
 }
 
-/// gh#585 (Stage 3.2): `pfilter --score-from TIME` assimilates the full
+/// gh#585: `pfilter --score-from TIME` assimilates the full
 /// series but scores the trace only at t > TIME, recording the boundary
 /// (`score_from`, and `t0` as its index twin). The total log-likelihood is
 /// unchanged — only the trace is windowed.
@@ -247,7 +247,7 @@ fn pfilter_score_from_windows_the_trace_not_the_likelihood() {
     let steps = tail_trace["steps"].as_array().unwrap();
     assert_eq!(steps.len(), 2, "only the two post-boundary steps are scored");
     assert_eq!(steps[0]["t"], serde_json::json!(28.0));
-    // Assimilation makes the windowed scores CONDITIONAL on the earlier
+    // Assimilation makes the windowed scores conditional on the earlier
     // observations: the scored step must be identical to the same step of
     // the full trace (same filter, same seed, same draws).
     assert_eq!(steps[0]["log_score"],
@@ -336,7 +336,8 @@ dt = 1.0
     assert!(stderr.contains("holdout:") && stderr.contains("withheld"),
         "the fit banner must print the training window:\n{stderr}");
 
-    // The §3.7.3(b) proof: fit.meta.json carries the applied window.
+    // fit.meta.json carries the applied window, the non-leakage record of
+    // `docs/dev/proposals/2026-08-29-honest-predictive-evaluation.md` §3.7.3(b).
     let meta_path = find_fit_meta(&dir.join("results"))
         .expect("fit run wrote a fit.meta.json under results/");
     let meta: serde_json::Value =
@@ -505,8 +506,8 @@ fn compare_refuses_a_partial_holdout_and_scores_its_training_rows_in_sample() {
 /// gh#585: every method records the applied training window, not only IF2 and
 /// pfilter. Each method's runner trains on the truncated series (they all build
 /// their config through `FitRunConfig::build`, which applies the declaration),
-/// so a PMMH, PGAS, MH or NLopt fit that left the record out was refused by
-/// `compare` as if its θ had seen the held-out rows — the record is the only
+/// and a PMMH, PGAS, MH or NLopt fit that left the record out would be refused
+/// by `compare` as if its θ had seen the held-out rows: the record is the only
 /// thing `compare` accepts as the proof that it did not.
 #[test]
 fn every_method_records_the_training_window() {

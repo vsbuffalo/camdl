@@ -1,9 +1,10 @@
 //! The automatic step is a default in the transformed coordinate, one per
-//! map (support-keyed transforms proposal D8). Every map with a finite end
-//! has one: an unbounded `rate` (`eta`, θ = eᶻ on [0, ∞)) and a positive
-//! kind boxed `[0, hi]` (`zeta : rate in [0, 2]`, the interval map, whose
-//! step under the walled log map was about 1e-148, so IF2 never moved it)
-//! both run and move. The identity map of an unbounded `real` (`delta`) has
+//! map (`docs/dev/proposals/2026-10-29-support-keyed-transforms.md`). Every
+//! map with a finite end has one: an unbounded `rate` (`eta`, θ = eᶻ on
+//! [0, ∞)) and a positive kind boxed `[0, hi]` (`zeta : rate in [0, 2]`, the
+//! interval map) both run and move. The box from zero is the case to watch:
+//! a log map with a wall at the upper bound gives it a step of about 1e-148,
+//! and IF2 then never moves it. The identity map of an unbounded `real` (`delta`) has
 //! no scale to take a step from: such a fit is refused, naming the parameter
 //! and the two remedies; a step written in `[method.perturbation]` runs.
 

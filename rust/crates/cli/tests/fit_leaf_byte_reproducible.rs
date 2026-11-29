@@ -122,16 +122,16 @@ fn walk(dir: &Path, f: &mut dyn FnMut(&Path)) {
     }
 }
 
-/// Every result folder at or under the run folder `leaf` (the run and any
-/// result folder inside it), by its path relative to `leaf`: its run id,
-/// status, and the files its `run.json` checksums other than the execution
-/// records [`EXECUTION_RECORDS`], as `file -> (bytes, sha256)`.
 /// The provenance files that record an execution rather than its result, and
 /// so may differ between two executions of one computation.
 const EXECUTION_RECORDS: [&str; 2] = ["execution.json", "opt_trace.tsv"];
 
 type Leaves = BTreeMap<String, (String, String, BTreeMap<String, (u64, String)>)>;
 
+/// Every result folder at or under the run folder `leaf` (the run and any
+/// result folder inside it), by its path relative to `leaf`: its run id,
+/// status, and the files its `run.json` checksums other than the execution
+/// records [`EXECUTION_RECORDS`], as `file -> (bytes, sha256)`.
 fn leaves(leaf: &Path) -> Leaves {
     let mut out = Leaves::new();
     walk(leaf, &mut |p| {

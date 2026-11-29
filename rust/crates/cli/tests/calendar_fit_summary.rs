@@ -1,7 +1,5 @@
-//! §9.10 integration regression for the 2026-05-22 calendar-time feature:
-//! an `instant`-kind estimand (the seed time `tau`) is reported as a
-//! **calendar date** in `camdl fit summary` when the model declares an
-//! `origin`.
+//! An `instant`-kind estimand (the seed time `tau`) is reported as a
+//! calendar date in `camdl fit summary` when the model declares an `origin`.
 //!
 //! Model: `crates/sim/tests/fixtures/seed_timing_dated.ir.json` — the
 //! seed-timing SIR with `origin = date("2020-02-24")` and `tau : instant`.
@@ -10,11 +8,10 @@
 //! the summary carries an ISO date alongside its numeric estimate, in
 //! both the JSON and text formats.
 //!
-//! Shells out to the built `camdl` binary; silent-skip when it is absent
-//! so the suite stays runnable in rust-only CI and before a build (same
-//! convention as `fit_experiment_management.rs` / `seed_timing_e2e.rs`).
-//! `CAMDL_SKIP_VERSION_CHECK=1` avoids a stale globally installed
-//! `camdlc` making the test flaky.
+//! Shells out to the built `camdl` binary; a missing release binary fails
+//! the test, and a missing fixture returns early. `CAMDL_SKIP_VERSION_CHECK=1`
+//! keeps a globally installed `camdlc` from another commit from refusing
+//! the run.
 
 mod fit_store_support;
 
@@ -66,8 +63,8 @@ fn tempdir(tag: &str) -> TempDir {
 
 /// Synthetic *dated* daily case data. The time column carries ISO dates
 /// (`origin = 2020-02-24`), exercising the dated loader; counts trace a
-/// small rise-and-fall so the fit has something to chew on. Values are
-/// arbitrary — only that the fit runs and `tau` is estimated matters.
+/// small rise and fall. The values are arbitrary: the test needs only that
+/// the fit runs and estimates `tau`.
 fn write_dated_data(dir: &Path) -> PathBuf {
     let data = "time\tcases\n\
         2020-03-15\t3\n\
@@ -85,17 +82,15 @@ fn write_dated_data(dir: &Path) -> PathBuf {
     path
 }
 
-/// Tiny IF2 fit.toml estimating `tau` (the instant estimand). 2 chains,
-/// 4 iterations, 300 particles — sub-second, structural not statistical.
+/// Tiny IF2 fit.toml estimating `tau` (the instant estimand): 2 chains,
+/// 4 iterations, 300 particles. The check is structural, not statistical.
 ///
-/// Particle count is load-bearing for the test passing, not just for speed:
-/// the gh#110 PF-degeneracy watchdog makes a chain whose effective sample
-/// size collapses a hard `PFDegenerate` error, and IF2 aborts the whole
-/// `fit run` when any chain errors. On this 10-point dataset a starved
-/// filter degenerates at obs window 2 — empirically at ≤100 particles, but
-/// not at ≥200 (it is particle starvation, not a structural impossibility).
-/// 300 keeps a comfortable margin while still running sub-second. Do not
-/// lower it to "speed up the test": that reintroduces the degeneracy.
+/// The particle count is what keeps the test passing, not only a speed
+/// choice: the particle-filter degeneracy watchdog stops a chain whose
+/// effective sample size collapses, and on this 10-point dataset a filter
+/// with too few particles degenerates early (particle starvation, not a
+/// structural impossibility). Lowering the count to speed up the test brings
+/// the degeneracy back.
 fn write_fit_toml(dir: &Path, ir: &Path, data: &Path, store: &Path) -> PathBuf {
     let fit_toml = dir.join("fit.toml");
     let body = format!(
@@ -182,11 +177,10 @@ fn exec_summary(camdl: &Path, fit_dir: &Path, format: &str) -> String {
     String::from_utf8_lossy(&out.stdout).into_owned()
 }
 
-/// §9.10: `tau` (instant-kind) is reported as a calendar date once the
-/// model carries `origin`. Asserts the date appears in JSON
-/// (`estimate_date` sibling field on the `tau` parameter) and text
-/// (a parenthesised ISO date in the `tau` row), and that the
-/// non-instant `beta` is NOT date-annotated.
+/// `tau` (instant-kind) is reported as a calendar date when the model
+/// carries `origin`. Asserts the date appears in JSON (`estimate_date`
+/// sibling field on the `tau` parameter) and text (a parenthesised ISO date
+/// in the `tau` row), and that the non-instant `beta` has no date.
 #[test]
 fn instant_estimand_renders_as_calendar_date() {
     let camdl = camdl_bin();
@@ -231,7 +225,7 @@ fn instant_estimand_renders_as_calendar_date() {
                     saw_tau_date = true;
                 }
                 Some("beta") => {
-                    // Non-instant param: must NOT be date-annotated.
+                    // Non-instant param: no date.
                     assert!(
                         p.get("estimate_date").is_none(),
                         "beta is not an instant — must omit estimate_date: {p}"

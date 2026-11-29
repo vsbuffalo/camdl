@@ -6,15 +6,14 @@
 //! find, with the stream it searched. The file's header gives the matching
 //! rule.
 //!
-//! The point is the reporting rework (proposal
+//! Output moves between printers, merges and gains labels, and a fact that
+//! silently stops being printed is the failure this guards against (proposal
 //! `docs/dev/proposals/2026-11-08-cli-reporting.md`, "How we know nothing was
-//! dropped"): output moves between printers, merges and gains labels, and a
-//! fact that silently stops being printed is the failure it guards against. A
-//! change to what is shown is an edit to `facts.tsv` in the same commit, so it
-//! is reviewed as one.
+//! dropped"). A change to what is shown is an edit to `facts.tsv` in the same
+//! commit, so it is reviewed as one.
 //!
-//! The runs are small (about ten seconds in all) and fixed-seed, so every
-//! recorded value is deterministic.
+//! The runs are small and fixed-seed, so every recorded value is
+//! deterministic.
 
 mod fit_store_support;
 

@@ -1,5 +1,5 @@
-//! gh#604 — a `[data.observations]` key that names no observation source must
-//! be diagnosed as a BINDING error, before anything reads a byte of data.
+//! gh#604: a `[data.observations]` key that names no observation source is
+//! diagnosed as a binding error, before any data file is read.
 //!
 //! The motivating case is TOML scoping. `scenario` is a top-level fit.toml
 //! key; written below the `[data.observations]` header it becomes
@@ -7,19 +7,20 @@
 //! `scenario` to the "path" `baseline`. The scenario it was meant to select is
 //! then unset.
 //!
-//! The guard that catches this (`fit::runner::check_bound_sources`) existed but
-//! was unreachable on the `fit run` path: the fit-level identity digests open
-//! every bound path first, so the run died on `cannot read data file
-//! 'scenario'` — a missing-file diagnosis for a binding fault, pointing the
-//! user at the filesystem instead of at the header their key sits under.
+//! The guard is `fit::stream_bindings::check_bound_sources`. It has to run
+//! before the fit-level identity digests open every bound path; otherwise the
+//! run stops on `cannot read data file 'scenario'`, a missing-file diagnosis
+//! for a binding fault, which points the user at the filesystem instead of at
+//! the header their key sits under.
 //!
-//! Gates three properties:
+//! The three tests check that:
 //!   1. the misplaced top-level key reports as a binding error naming the
 //!      declared sources, and says the key must sit above the first `[table]`;
-//!   2. a mistyped stream name whose value IS a readable file gets the binding
-//!      error WITHOUT the TOML-scoping hint (different fault, different fix);
+//!   2. a mistyped stream name whose value is a readable file gets the binding
+//!      error without the TOML-scoping hint (a different fault, with a
+//!      different fix);
 //!   3. a well-formed binding to a missing file still reports as a missing
-//!      file — the guard keys on the NAME, and does not swallow real I/O
+//!      file: the guard keys on the name, and does not swallow real I/O
 //!      errors.
 
 use std::path::{Path, PathBuf};
@@ -124,7 +125,7 @@ fn misplaced_top_level_key_reports_as_a_binding_error() {
     let stderr = run_fit(&fit);
 
     // The fault is named, and named as a binding fault in the table the user
-    // typed it in — not as a missing file.
+    // typed it in, not as a missing file.
     assert!(
         stderr.contains("[data.observations]") && stderr.contains("'scenario'"),
         "must name the offending table and key; got:\n{stderr}"
@@ -145,7 +146,7 @@ fn misplaced_top_level_key_reports_as_a_binding_error() {
     );
 }
 
-/// (2) A mistyped stream name bound to a file that DOES exist. Same binding
+/// (2) A mistyped stream name bound to a file that does exist. Same binding
 /// error, but the TOML-scoping hint would be wrong here, so it must be absent.
 #[test]
 fn mistyped_stream_name_omits_the_toml_scoping_hint() {

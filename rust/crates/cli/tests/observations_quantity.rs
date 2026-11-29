@@ -1,7 +1,7 @@
-//! `observations.<stream>` quantity source (v1.1): a quantity reduces the
+//! `observations.<stream>` quantity source: a quantity reduces the
 //! simulated observation series (`y_sim`) a run drew, not latent state.
 //!
-//! The load-bearing invariant pinned here is **no redraw**: an
+//! The invariant pinned here is **no redraw**: an
 //! `observations.<stream>` reduction folds the *same* per-draw `y_sim` the run
 //! published. We assert it directly — `max(observations.reports)` from
 //! `--quantities-out` must equal the maximum of the `reports` column that
@@ -89,8 +89,8 @@ fn scalar_f(qdir: &Path, name: &str) -> f64 {
         .unwrap_or_else(|e| panic!("{name}: parse value: {e}"))
 }
 
-/// The emitted y_sim values for `stream` from a `--obs` TSV. The format is wide
-/// — `time` then one column per stream named after the stream.
+/// The emitted y_sim values for `stream` from a `--obs` TSV, read from the
+/// column named after the stream (the format is wide: one column per stream).
 fn obs_values(obs_path: &Path, stream: &str) -> Vec<f64> {
     let txt = std::fs::read_to_string(obs_path).expect("read obs tsv");
     let mut lines = txt.lines();
@@ -115,7 +115,7 @@ fn observation_reductions_reduce_the_same_y_sim_as_obs() {
     let qdir = tmp.path().join("q");
     let obs_path = tmp.path().join("obs.tsv");
 
-    // One run emits BOTH the obs series and the quantities — same trajectory,
+    // One run emits both the obs series and the quantities: same trajectory,
     // same obs_seed — so the quantity reduces exactly what `--obs` writes.
     let out = run(&[
         "simulate",
@@ -161,8 +161,8 @@ fn observation_reductions_reduce_the_same_y_sim_as_obs() {
         "integral mismatch: quantity={total} hand-computed={want_integral}",
     );
 
-    // first_above(observations.reports, thr): the first obs TIME whose y_sim
-    // exceeds the threshold — a time on the weekly grid, not a snapshot time.
+    // first_above(observations.reports, thr): the first obs time whose y_sim
+    // exceeds the threshold, a time on the weekly grid, not a snapshot time.
     let thr = 20.0;
     let want_onset = emitted
         .iter()

@@ -1,8 +1,9 @@
-//! `camdl simulate --quantities-out <dir>` — generated quantities (proposal
-//! 2026-06-25) emitted from the simulate path, reusing the predict machinery.
+//! `camdl simulate --quantities-out <dir>`: generated quantities
+//! (`docs/dev/proposals/2026-06-25-generated-quantities.md`) emitted from the
+//! simulate path, reusing the predict machinery.
 //!
-//! A single fixed-params run writes POINT values (a bare `value` column); a
-//! multi-cell `--draws` run writes BANDED quantiles. Without `--quantities-out`,
+//! A single fixed-params run writes point values (a bare `value` column); a
+//! multi-cell `--draws` run writes banded quantiles. Without `--quantities-out`,
 //! a model that declares quantities still simulates fine — the quantities are
 //! skipped with a one-line note (not a hard error). Quantities are a regenerated
 //! sidecar, never part of the content-addressed run identity.
@@ -100,10 +101,10 @@ fn run(bin: &Path, args: &[&str]) -> std::process::Output {
         .expect("spawn camdl")
 }
 
-/// gh#574. `--stdout` streams the trajectory and returned before the
-/// quantities writer ran, so `--stdout --quantities-out qdir` wrote nothing to
-/// `qdir`, exit 0. The two outputs cannot collide — one is stdout, the other a
-/// directory — so both are honoured.
+/// gh#574. The defect: `--stdout` streamed the trajectory and returned before
+/// the quantities writer ran, so `--stdout --quantities-out qdir` wrote nothing
+/// to `qdir`, exit 0. The two outputs cannot collide (one is stdout, the other
+/// a directory), so both are honoured.
 #[test]
 fn simulate_stdout_still_writes_the_quantities_sidecar() {
     let bin = skip_if_missing();
@@ -164,7 +165,7 @@ fn simulate_point_run_writes_quantities_sidecar() {
     let prev_txt = std::fs::read_to_string(&prev)
         .unwrap_or_else(|_| panic!("missing {}", prev.display()));
     let mut plines = prev_txt.lines();
-    // This run passes `--scenario baseline`, so it HAS a scenario axis and the
+    // This run passes `--scenario baseline`, so it has a scenario axis and the
     // design coordinate leads every row (gh#562).
     assert_eq!(
         plines.next().unwrap(),
@@ -260,7 +261,7 @@ fn simulate_draws_run_writes_banded_quantities() {
         String::from_utf8_lossy(&out.stderr)
     );
 
-    // Series quantity → banded header (n_draws + the quantile band), NOT a point
+    // Series quantity → banded header (n_draws + the quantile band), not a point
     // `value`.
     let prev = qdir.join("quantities").join("prevalence.tsv");
     let prev_txt = std::fs::read_to_string(&prev)
@@ -292,17 +293,17 @@ fn simulate_draws_run_writes_banded_quantities() {
     );
 }
 
-/// gh#562: each scenario gets its OWN band.
+/// gh#562: each scenario gets its own band.
 ///
 /// Scenario is a design coordinate — it says which world was simulated — while
 /// draws are sampling coordinates within one world. A quantile summarises the
-/// second kind only. Pooling them averaged a baseline and its counterfactual
-/// into one ribbon describing neither, in a file whose shape was
+/// second kind only. Pooling them averages a baseline and its counterfactual
+/// into one ribbon describing neither, in a file whose shape is
 /// indistinguishable from a correct posterior band.
 ///
-/// The load-bearing assertion is `n_draws == 5` per scenario, NOT 10. A test
-/// that only checked for the `scenario` column would pass against a version
-/// that emits the column and still pools.
+/// The assertion that detects pooling is `n_draws == 5` per scenario, not 10.
+/// A test that only checked for the `scenario` column would pass against a
+/// version that emits the column and still pools.
 #[test]
 fn simulate_bands_each_scenario_separately() {
     let bin = skip_if_missing();
@@ -354,7 +355,7 @@ fn simulate_bands_each_scenario_separately() {
         "one group per scenario"
     );
 
-    // THE assertion: 5 draws per scenario, not 5 x 2 pooled.
+    // The pooling check: 5 draws per scenario, not 5 x 2 pooled.
     for r in &rows {
         assert_eq!(
             r[2], "5",
@@ -396,7 +397,7 @@ fn simulate_bands_each_scenario_separately() {
 /// The runtime synthesizes a scenario named `baseline` internally to give the
 /// grid a non-empty axis (`main.rs`), and `baseline` is an ordinary name a model
 /// may declare — this fixture declares one. Emitting it would stamp
-/// `scenario = baseline` on rows where the `baseline` preset was NOT applied: a
+/// `scenario = baseline` on rows where the `baseline` preset was not applied: a
 /// design coordinate naming a world the run did not simulate.
 #[test]
 fn simulate_without_scenario_emits_no_scenario_column() {
@@ -430,7 +431,7 @@ fn simulate_without_scenario_emits_no_scenario_column() {
 
 /// A repeated `--scenario` name is rejected at parse, in both spellings.
 ///
-/// Without this, `simulate` accumulates two cells into ONE scenario bucket and
+/// Without this, `simulate` accumulates two cells into one scenario bucket and
 /// fails with "point-mode quantities require exactly one realization" only
 /// after the whole grid has simulated and committed leaves — a late, confusing
 /// failure for an input that is never what the user meant. `camdl predict` has
@@ -504,7 +505,7 @@ fn simulate_without_quantities_out_skips_with_a_note() {
         stderr.contains("--quantities-out"),
         "a note must point the user at --quantities-out, got:\n{stderr}"
     );
-    // And NO quantities directory was written.
+    // And no quantities directory was written.
     assert!(
         !tmp.path().join("q").exists(),
         "no quantities sidecar without the flag"

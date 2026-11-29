@@ -5,9 +5,10 @@
 //! The fixture makes every θ unscorable, not just the start: the epidemic is
 //! seeded with zero infecteds, so the projected prevalence is 0 at every
 //! observation time, and a Poisson observation of a positive count at rate 0
-//! has log-likelihood `-inf` whatever `beta` is. NLopt's objective floor
-//! (`NONFINITE_FLOOR`) used to come back as the chain's log-likelihood, a
-//! finite `-1e100`, which the whole-fit check would have passed as an anchor.
+//! has log-likelihood `-inf` whatever `beta` is. Inside the optimizer a
+//! non-finite objective is replaced by the finite floor `NONFINITE_FLOOR`
+//! (`sim::inference::deterministic`); reported as the chain's log-likelihood,
+//! that floor would pass the whole-fit check as a finite anchor.
 //!
 //! End-to-end via the built `camdl` binary; skipped when the release binary or
 //! `camdlc.exe` is missing.

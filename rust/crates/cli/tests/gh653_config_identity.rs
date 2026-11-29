@@ -5,12 +5,12 @@
 //! runs the store holds: the parsed TOML is identical, so `fit run` on the
 //! edited config is a cache hit on the same run.
 //!
-//! The two halves of this test are equally load-bearing. A meaning-preserving
-//! edit (comment reflow, table reorder, `10.0` written `10.00`) must reuse the
-//! stored run. A meaning-changing edit (a different particle count, different
-//! data) must compute a new run: canonicalising too aggressively would hand
-//! back the posterior of a different fit, which is worse than the bug being
-//! fixed. Data files are identified by their content, so the same lines at a
+//! The test has two halves, and each guards a different failure. A
+//! meaning-preserving edit (comment reflow, table reorder, `10.0` written
+//! `10.00`) must reuse the stored run. A meaning-changing edit (a different
+//! particle count, different data) must compute a new run: canonicalising too
+//! aggressively would hand back the posterior of a different fit, which is
+//! worse than recomputing. Data files are identified by their content, so the same lines at a
 //! different path are the same problem, and changed lines are a new one.
 
 mod fit_store_support;
@@ -187,7 +187,7 @@ fn a_reflowed_config_reuses_its_completed_run() {
     let theta_a = theta(&bin, &tmp, "@a");
     assert!(theta_a.contains("beta"), "θ̂ carries the estimated parameters:\n{theta_a}");
 
-    // ── The fix: a meaning-preserving edit reuses the stored run ──
+    // ── A meaning-preserving edit reuses the stored run ──
     std::fs::write(tmp.join("a.toml"), REFLOWED).unwrap();
     let stderr = fit_run(&bin, &tmp, &[]);
     assert!(

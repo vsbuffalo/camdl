@@ -17,8 +17,8 @@ mod fit_store_support;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 
-/// The release binary; skip (pass vacuously) when it isn't built — the gate
-/// runner builds `--release` first, so a skip in plain `cargo test` is fine.
+/// The release binary. A test fails, naming `make build-rust`, when it is
+/// missing; `make test` builds it first.
 fn bin() -> PathBuf {
     let p = Path::new(env!("CARGO_MANIFEST_DIR"))
         .join("../../target/release/camdl");
@@ -120,8 +120,8 @@ fn run_fit(bin: &Path, fit_toml: &Path, threads: usize) -> std::process::Output 
         .expect("camdl fit run must spawn")
 }
 
-/// Like `run_fit` but caps the pool via the `--parallel` FLAG (gh#162) rather
-/// than the RAYON_NUM_THREADS env — exercises the flag's wiring end to end.
+/// Like `run_fit`, but caps the thread pool with the `--parallel` flag
+/// instead of `RAYON_NUM_THREADS`, so the flag's wiring is exercised end to end.
 fn run_fit_parallel(bin: &Path, fit_toml: &Path, parallel: usize) -> std::process::Output {
     Command::new(bin).env_remove("CLICOLOR_FORCE")
         .arg("fit").arg("run").arg(fit_toml)
@@ -205,7 +205,7 @@ fn chained_method_reuse_only_rekeys_the_downstream() {
     assert!(stderr3.to_lowercase().contains("cache hit"),
         "an unchanged file must be a cache hit; stderr:\n{stderr3}");
 
-    // Run 4: edit ONLY the downstream's config (iterations 4 → 8).
+    // Run 4: edit only the downstream's config (iterations 4 → 8).
     let post8 = write_posterior_toml(tmp.path(), &out, &data, &scout_leaf, 8);
     let r4 = run_fit(&bin, &post8, 1);
     assert!(r4.status.success(), "edited posterior run failed: {}", String::from_utf8_lossy(&r4.stderr));
@@ -266,7 +266,7 @@ fn a_method_leaf_names_its_algorithm_once() {
 }
 
 /// Property 2: the same fit at 1 vs 8 rayon threads yields bit-identical θ̂
-/// (CAS fits run watchdog-None; the engine is parallel-invariant).
+/// (stored fits run without a watchdog, and the engine is parallel-invariant).
 #[test]
 fn fit_theta_hat_identical_across_parallelism() {
     let bin = bin();
@@ -296,10 +296,9 @@ fn fit_theta_hat_identical_across_parallelism() {
          (CAS fits are watchdog-None and the engine is parallel-invariant)");
 }
 
-/// gh#162: the `--parallel` FLAG itself caps the pool (not just the
-/// RAYON_NUM_THREADS env), and θ̂ is bit-identical at `--parallel 1` vs
-/// `--parallel 4` — confirming the flag is a thread budget, never a numerical
-/// knob. (Property 2 covers the env path; this covers the flag path.)
+/// gh#162: θ̂ is bit-identical at `--parallel 1` and `--parallel 4`, so the
+/// flag sets a thread budget and does not change the estimate. Property 2
+/// covers `RAYON_NUM_THREADS`; this covers the flag.
 #[test]
 fn fit_theta_hat_identical_across_parallel_flag() {
     let bin = bin();

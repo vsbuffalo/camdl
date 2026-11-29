@@ -12,8 +12,11 @@
 //! - **Refusals**, each naming the external input: no binding, a binding the
 //!   model does not declare, a missing column, no rows for a stratum, a table
 //!   file with the wrong number of cells.
-//! - **Identity.** The bound file's bytes are a run input: the same bytes under
-//!   another path give the same run id, and one added byte gives a new one.
+//! - **Identity.** What a bound file holds is a run input, its path is not:
+//!   the same bytes under another path give the same run id, and one changed
+//!   value gives a new one. A simulation's id follows the compiled model, so a
+//!   comment line added to the file leaves it unchanged; a fit's id follows
+//!   the bound file's bytes, so the same comment line gives a new fit.
 //! - **Fit configs.** `[data.tables]` binds the same inputs for `fit run`,
 //!   `pfilter --fit` and `profile --fit`, with `--table` laid
 //!   over it; two calendars are two fits with two log-likelihoods; a fit
@@ -275,7 +278,8 @@ fn bound_bytes_not_path_are_the_identity() {
     assert_ne!(a, c, "one changed value in a bound file is a different run");
     // A bound table reaches a cell through the compiled model it is written
     // into, so bytes that leave the model unchanged (a comment line) leave the
-    // run unchanged ("A model rewritten from data").
+    // run unchanged (`docs/dev/proposals/2026-11-20-run-store-api.md`, "A
+    // model rewritten from data").
     assert_eq!(a, d, "a comment line in a bound file changes no value and so no run");
 }
 
@@ -344,8 +348,7 @@ impl Fixture {
     }
 
     /// Any `camdl` subcommand in the cleared environment, in the fixture
-    /// directory, with the run store `camdl-store/` there and the profile
-    /// store `results/` there.
+    /// directory, with the run store `camdl-store/` there.
     fn camdl(&self, args: &[&str]) -> Output {
         Command::new(&self.camdl)
             .current_dir(&self.dir)

@@ -1,11 +1,12 @@
-//! Regression: `camdl fit run` (PGAS) must persist EVERY post-burn-in, thinned
-//! posterior draw to `draws.tsv` — exactly `(n_sweeps − burn_in)` retained,
-//! sub-sampled by `thin`. The sim-side recorder already applies burn-in + thin
-//! when it builds the returned sweeps; the draws.tsv writer used to apply them a
-//! SECOND time (indexing the already-retained list by position), silently
-//! dropping the first `burn_in` retained draws — half the posterior at `thin=1`,
-//! and ALL of it once `thin` ≥ the retained count. R̂/ESS, computed over the full
-//! retained set, then disagreed with the truncated `draws.tsv`.
+//! Regression: `camdl fit run` (PGAS) must persist every post-burn-in, thinned
+//! posterior draw to `draws.tsv`: the `(n_sweeps − burn_in)` sweeps after
+//! burn-in, sub-sampled by `thin`. The sim-side recorder already applies
+//! burn-in + thin when it builds the returned sweeps; the regression applied
+//! them a second time in the draws.tsv writer (indexing the already-retained
+//! list by position), dropping the first `burn_in` retained draws without a
+//! message: half the posterior in the `thin = 1` case below, and all of it in
+//! the `thin = 2` case. R̂/ESS, computed over the full retained set, then
+//! disagreed with the truncated `draws.tsv`.
 //!
 //! Incident: docs/dev/incidents/2026-06-28-pgas-draws-double-thinning.md
 
@@ -60,7 +61,7 @@ simulate { from = 0 'days  to = 80 'days }
 
 const DATA: &str = "time\tweekly_cases\n7\t16\n14\t166\n21\t626\n28\t1303\n35\t1260\n42\t1023\n49\t327\n56\t91\n";
 
-/// The number of draws the sim-side recorder retains — the SAME filter
+/// The number of draws the sim-side recorder retains, by the same filter
 /// (`sweep >= burn_in && (sweep − burn_in) % thin == 0` over one chain), so the
 /// expectation is correct even when `thin` does not divide `n_sweeps − burn_in`.
 fn expected_draws(n_sweeps: usize, burn_in: usize, thin: usize, n_chains: usize) -> usize {
@@ -141,13 +142,13 @@ thin = {thin}
 #[test]
 fn pgas_draws_tsv_keeps_every_retained_draw_thin1() {
     // 1 chain, 30 sweeps, burn_in 10, thin 1 → 20 retained. The double-apply
-    // dropped the first 10 retained draws → 10 (this is the red→green case).
+    // dropped the first 10 retained draws → 10.
     assert_draws_count("thin1", 1, 30, 10, 1);
 }
 
 #[test]
 fn pgas_draws_tsv_keeps_every_retained_draw_thin2() {
     // 1 chain, 30 sweeps, burn_in 10, thin 2 → 10 retained (sweeps 10,12,…,28).
-    // The double-apply skipped index < burn_in(10) → ALL 10 dropped → 0.
+    // The double-apply skipped index < burn_in(10) → all 10 dropped → 0.
     assert_draws_count("thin2", 1, 30, 10, 2);
 }

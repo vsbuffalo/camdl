@@ -1,12 +1,9 @@
 //! End-to-end runtime tests for scenario `set = {...}` and `scale = {...}`.
 //!
-//! Audit gap P1.1/P1.2 from `docs/dev/reviews/2026-04-21-spec-claims-vs-tests.md`:
-//! the OCaml compiler tests verify the preset's `set`/`scale` fields are
-//! stored in the IR correctly (`test_compiler.ml:761`), but nothing tested
-//! that the Rust runtime actually applies them. `util.rs:753` does the
-//! multiplication; if that line were removed, every scenario-scale
-//! sensitivity analysis would silently run at baseline values — the same
-//! silent-wrong-answer class as the 2026-04-21 table-unit incident.
+//! The OCaml compiler tests check that a preset's `set`/`scale` fields are
+//! stored in the IR; these tests check that the Rust runtime applies them. A
+//! runtime that skipped the multiplication would run every scenario-scale
+//! sensitivity analysis at baseline values, with nothing said.
 //!
 //! Strategy: pure-death model with `@ mu * S`. At a fixed seed, the
 //! trajectory of S depends on mu. Baseline and a scenario that modifies
@@ -143,11 +140,12 @@ fn terminal_s_from_traj(path: &Path) -> f64 {
 
 #[test]
 fn scenario_set_beats_generated_draw_on_same_param() {
-    // Precedence on the SAME parameter, without the explicit-file collision:
-    // a UNIFORM draw (generated, not a user file) on mu, under the `slow`
-    // scenario (set mu=0.01). The scenario must win → high terminal S (slow
-    // decay), regardless of what mu the uniform draw sampled. Generated draws
-    // do NOT trigger the collision error — the scenario simply wins (spec §1.3).
+    // Precedence on the same parameter, without the explicit-file collision:
+    // a uniform draw (generated, not a user file) on mu, under the `slow`
+    // scenario (set mu=0.01). The scenario wins → high terminal S (slow
+    // decay), whatever mu the uniform draw sampled. A generated draw does not
+    // trigger the collision error; the scenario overrides it
+    // (`docs/camdl-run-spec.md` §1.3, tier 4 over tier 3.5).
     let bin = skip_if_missing_binary();
     let tmp = tempfile::tempdir().unwrap();
     let model = tmp.path().join("pd.camdl");
@@ -189,8 +187,8 @@ fn scenario_set_beats_generated_draw_on_same_param() {
 
 #[test]
 fn draws_file_colliding_with_scenario_is_hard_error() {
-    // A user-authored --draws FILE whose column a scenario also sets is a HARD
-    // ERROR naming the parameter, the scenario, and the file (spec §1.3 /
+    // A user-authored --draws file whose column a scenario also sets is an
+    // error naming the parameter, the scenario, and the file (spec §1.3 /
     // run-spec "draws and sweeps are different operations").
     let bin = skip_if_missing_binary();
     let tmp = tempfile::tempdir().unwrap();
@@ -350,15 +348,13 @@ fn scenario_scale_multiplies_mu_value() {
 // ── gh#194: pfilter rejects --scenario + --params instead of silently ─────────
 // scoring the likelihood at the scenario's θ ───────────────────────────────────
 //
-// On `simulate` (tests above) the scenario's `set`/`scale` deliberately
-// overrides the `--params` baseline — that's the documented "baseline +
-// counterfactual" semantics. On `pfilter` there is no such semantics: the user
-// pins θ via --params to score ONE likelihood, and a scenario that also sets θ
-// (resolver tier 4 > the --params tier 3) would silently win, scoring at the
-// scenario's θ rather than the user's. Before gh#194 that combination ran
-// silently and produced a likelihood at the wrong θ. It is now a hard
-// parse-layer conflict: the run must abort with a clear "cannot be used with"
-// error before any filtering starts.
+// On `simulate` (tests above) the scenario's `set`/`scale` overrides the
+// `--params` baseline: the documented "baseline + counterfactual" semantics.
+// On `pfilter` there is no such semantics: the user pins θ via --params to
+// score one likelihood, and a scenario that also sets θ (resolver tier 4 over
+// the --params tier 3) would win without a word, scoring at the scenario's θ
+// rather than the user's. The combination is a clap argument conflict, so the
+// run aborts with "cannot be used with" before any filtering starts.
 #[test]
 fn pfilter_scenario_with_params_aborts_not_silently_overrides() {
     let bin = skip_if_missing_binary();

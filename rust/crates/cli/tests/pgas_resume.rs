@@ -1,15 +1,17 @@
-//! Integration test for `camdl fit run --resume` against PGAS.
+//! Integration tests for `camdl fit run --resume` against PGAS, and for the
+//! PGAS trace and progress line.
 //!
-//! Verifies:
+//! The resume tests check that:
 //!
-//! 1. A first PGAS run writes `chain_<n>/resume_state.bin` containing
-//!    completed_sweeps == n_sweeps and the method's identity hash.
-//! 2. A second invocation with `--resume --sweeps N>n_sweeps`
-//!    succeeds and continues the chain (does not re-run burn-in).
-//! 3. Changing an *identity* field (e.g. `chains`) between the two
+//! 1. A first PGAS run writes `chain_<n>/resume_state.bin`.
+//! 2. A second invocation with `--resume` and more sweeps succeeds, announces
+//!    that it resumes, and writes a distinct run that depends on the base,
+//!    leaving the base untouched.
+//! 3. Changing an *identity* field (`chains`, or `dt`) between the two
 //!    invocations causes resume to be refused.
 //!
-//! Skipped when the release binary or camdlc isn't present.
+//! Each test returns without running when camdlc is not built; a missing
+//! release binary fails it.
 
 mod fit_store_support;
 
@@ -155,7 +157,7 @@ fn snapshot(dir: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
     out
 }
 
-/// gh#147 (M3.2): `--resume <base ref>` reads the base leaf read-only and
+/// gh#147: `--resume <base ref>` reads the base leaf read-only and
 /// writes a distinct resumed leaf keyed on the new target_length with a dep on
 /// the base. Covers: the base run is byte-identical before/after; the resumed
 /// run gets a distinct run_id; the resumed leaf deps on the prior; and a
@@ -212,17 +214,16 @@ fn pgas_resume_writes_distinct_leaf_with_base_untouched_and_dep() {
 }
 
 /// gh#261: the PGAS per-sweep trace's log-likelihood column holds the
-/// COMPLETE-DATA conditional value (IVP + transition + observation density
+/// complete-data conditional value (IVP + transition + observation density
 /// along the conditioned path), not a marginal/PF likelihood. The header must
 /// name it as such (`log_complete_data_ll`), never a bare `log_likelihood` a
 /// reader would mistake for a `camdl pfilter` marginal loglik.
 ///
 /// gh#667: the same header must carry the `transition_ll` / `obs_ll`
-/// decomposition. `fit summary` compares chains on `obs_ll` — because
-/// `log_complete_data_ll` is evaluated at each chain's OWN latent path and is
-/// not comparable across chains — so these two are not optional diagnostics
-/// any more; a header without `obs_ll` costs the per-chain outlier table its
-/// input.
+/// decomposition. `fit summary` compares chains on `obs_ll`, because
+/// `log_complete_data_ll` is evaluated at each chain's own latent path and is
+/// not comparable across chains; a header without `obs_ll` costs the per-chain
+/// outlier table its input.
 #[test]
 fn pgas_trace_loglik_column_names_complete_data() {
     let bin = camdl_bin();
@@ -254,8 +255,8 @@ fn pgas_trace_loglik_column_names_complete_data() {
          readable as an entropy effect; header was: {header}");
 
     // …and a data row carries finite values for both, so the columns are not
-    // merely declared. The first sweep suffices — a PGAS sweep always scores
-    // its conditioned path against the data.
+    // merely declared. The first sweep suffices: a PGAS sweep scores its
+    // conditioned path against the data.
     let hdr_idx = |name: &str| cols.iter().position(|c| *c == name).unwrap();
     let row: Vec<&str> = text.lines().nth(1).expect("at least one trace row").split('\t').collect();
     for name in ["obs_ll", "transition_ll"] {
@@ -312,8 +313,8 @@ fn pgas_trace_emits_nuts_diagnostics() {
     assert!((0.0..=1.0).contains(&accept_stat), "accept_stat must be a probability; got {accept_stat}");
     assert!(n_divergent <= 1, "per-sweep n_divergent is 0 or 1 (one NUTS step); got {n_divergent}");
     // `energy = H0 = -log_p + KE` is legitimately `+inf` when a sweep starts
-    // from a degenerate (-inf log-posterior) point — a faithful diagnostic, not
-    // a bug. NaN would be the bug.
+    // from a degenerate (-inf log-posterior) point, and that is a correct
+    // diagnostic; NaN would be a defect.
     assert!(!energy.is_nan(), "energy must not be NaN; got {energy}");
 }
 
@@ -404,7 +405,7 @@ fn pgas_plain_progress_feed_marks_complete_data() {
     assert!(stderr.contains("ll(complete)="),
         "PGAS plain-progress feed must carry the complete-data prefix \
          `ll(complete)=`, not a bare `ll=`:\n{stderr}");
-    // GH #14: the line is the line, not a log record.
+    // gh#14: the line is written as itself, not as a log record.
     assert!(!stderr.contains("camdl::progress") && !stderr.contains(" INFO "),
         "plain progress carries no log timestamp or module path:\n{stderr}");
 }

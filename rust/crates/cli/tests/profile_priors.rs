@@ -14,7 +14,8 @@
 //!   4. `same_model_flat_fit_vs_prior_fit_different_cas_dir`: the same with a
 //!      fit file that declares no priors as one of the variants.
 //!
-//! Skipped when the `camdlc` compiler isn't present.
+//! Each test returns without checking anything when `camdlc.exe` is not
+//! built; a missing release binary fails it.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -51,8 +52,8 @@ fn tempdir(tag: &str) -> Tmp {
 
 /// Build a tiny SIR-with-Poisson-cases fixture. Two estimated params
 /// (`beta`, `gamma`); `N0` is fixed via the toml or CLI as needed.
-/// No `~` priors in the model file so the resolver's flat-fallback
-/// case fires when `--fit` is absent.
+/// No `~` priors in the model file, so a parameter whose fit file declares
+/// no prior resolves to the flat fallback.
 fn write_fixture(dir: &Path) -> (PathBuf, PathBuf) {
     let camdlc = camdlc_bin().expect("camdlc.exe present");
     // `start.toml` gives the parameters values for the test that passes

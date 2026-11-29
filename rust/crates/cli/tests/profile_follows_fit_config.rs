@@ -662,7 +662,7 @@ fn the_run_writes_one_table_row_per_cell() {
     assert_eq!(doc["likelihood_objective"], "full");
 }
 
-/// Parameter-roles §4.2: `--fixed` naming a parameter the fit config lists in
+/// `docs/dev/proposals/2026-10-26-parameter-roles.md` §4.2: `--fixed` naming a parameter the fit config lists in
 /// `[estimate]` poses a conditional problem: the parameter is held at the
 /// value in every cell and leaves the stored problem's `[estimate]`, so the
 /// stored problem differs from that of the profile without `--fixed`. A

@@ -1,8 +1,8 @@
 //! `camdl profile --table NAME=FILE` supplies a model table, as it does on
 //! `simulate` and `pfilter`: a model that declares an `external()` table is
 //! profiled with the file's values, and two files give two computations.
-//! The flag was accepted and never read, so such a model could not be
-//! profiled at all (the run refused for want of the table it was given).
+//! A flag accepted and not read would leave such a model unprofilable: the
+//! run refuses for want of the table it was given.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

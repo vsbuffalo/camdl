@@ -9,12 +9,10 @@
 //!  "state": {"running": {"phase": "burn_in", "step": 276, "total": 2000}}}
 //! ```
 //!
-//! A fit that refused 23 of its 24 chains at their starts would write exactly
-//! that, byte-for-byte what a healthy 24-chain fit writes, for hours. Refusal is not
-//! rare in the downstream national models — eight consecutive arms got between
-//! 1 and 16 of the 24 chains they paid for — and a chain is refused at its
-//! START, so the count is knowable in the first minutes, not only afterwards
-//! in `fit_state.toml` and `diagnostics.json`.
+//! A fit that refused all but one of its chains at their starts would write
+//! exactly that, byte for byte what a healthy fit writes, for as long as it
+//! runs. A chain is refused at its start, so the count is knowable in the first
+//! minutes, not only afterwards in `fit_state.toml` and `diagnostics.json`.
 //!
 //! The fixture: `iota = 1e-4` at `S = 1000` gives an expected importation count
 //! of 0.6 over the window, so the unconditional reference draw is all-zero
@@ -143,7 +141,7 @@ fn progress_json_names_the_refused_chains_and_counts_them() {
     assert!(progress["pid"].is_u64(), "{progress:#}");
     assert_eq!(progress["state"], "done", "{progress:#}");
 
-    // The new block.
+    // The per-chain block.
     let chains = &progress["chains"];
     assert!(
         !chains.is_null(),
@@ -210,9 +208,9 @@ fn progress_json_names_the_refused_chains_and_counts_them() {
 
     // gh#781: and the rows of `chain_starts.tsv`, which is where a reader goes
     // next — "which vector did chain N run from?". The ids are the same ids,
-    // so the lookup is a match on the number the refusal printed; before
-    // gh#781 that column counted from zero and the row a reader landed on
-    // described a neighbouring chain's start, with nothing to say so.
+    // so the lookup is a match on the number the refusal printed; an offset
+    // between the two would land a reader on a neighbouring chain's start,
+    // with nothing to say so.
     let starts = std::fs::read_to_string(leaf.join("chain_starts.tsv")).unwrap();
     let mut body = starts.lines().filter(|l| !l.starts_with('#') && !l.trim().is_empty());
     let cols: Vec<&str> = body.next().expect("chain_starts.tsv header").split('\t').collect();

@@ -1,26 +1,27 @@
-//! End to end: `nl-lbfgs` on an ODE model with scheduled events (gh#275 §1g).
+//! End to end: `nl-lbfgs` on an ODE model with scheduled events (the jump
+//! sensitivity of `docs/dev/proposals/2026-06-26-ode-nuts-gradient-spine.md`
+//! §1g).
 //!
 //! An age-structured SEIR whose only effects are yearly school-entry transfers
 //! (a fraction of every young compartment moves to its old counterpart, four
-//! transfers at one instant, mid-step at `dt = 1`) plus an importation — the
-//! shape of the report that motivated the feature, which `nl-lbfgs` refused
-//! for "scheduled interventions or events". The two estimated parameters, the
-//! transfer fraction and the importation size, enter the likelihood ONLY
-//! through the event jumps: the pure §1g case, every bit of their gradient is
-//! the jump term.
+//! transfers at one instant, mid-step at `dt = 1`) plus an importation. The two
+//! estimated parameters, the transfer fraction and the importation size, enter
+//! the likelihood only through the event jumps: the pure §1g case, in which
+//! all of their gradient is the jump term.
 //!
 //!   (1) `nl-lbfgs` runs, and converges to the same optimum as the
-//!       derivative-free `nl-sbplx` from the same start (to tolerance), in far
-//!       fewer objective evaluations — the counts are printed;
+//!       derivative-free `nl-sbplx` from the same start (to tolerance), in
+//!       fewer objective evaluations; the counts are printed;
 //!   (2) the same model with the importation written as a fixed-count transfer
 //!       is refused at config validation, before any chain runs or any leaf is
-//!       written, naming the event and the construct — and the refusal is not
+//!       written, naming the event and the construct, and the refusal is not
 //!       dressed as "no finite log-likelihood ... starting values".
 //!
-//! The numerical correctness of the gradient is proved by the FD oracles
-//! (`sim::inference::ode_grad::tests`, `sim/tests/event_jump_sensitivity.rs`);
-//! this is the CLI-surface cell (config → gate → fit → outputs). Skipped when
-//! the release binaries are missing.
+//! The numerical correctness of the gradient is checked against finite
+//! differences (`sim::inference::ode_grad::tests`,
+//! `sim/tests/event_jump_sensitivity.rs`); this is the CLI-surface cell
+//! (config → gate → fit → outputs). The tests return without running when the
+//! release binary or camdlc is missing.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

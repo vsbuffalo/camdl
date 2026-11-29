@@ -1,11 +1,11 @@
-//! gh#538 / proposal 2026-08-17 — `value_at` end-to-end through the real
+//! gh#538: `value_at` end-to-end through the real
 //! binary, on the two surfaces that resolve (or refuse) the `last_obs` anchor:
 //!
 //!   1. `camdl predict` resolves `last_obs` from the fit's bound data and bands
 //!      the quantity (n_censored = 0);
-//!   2. a `value_at` anchored past the horizon censors EVERY draw (the
-//!      censor-not-clamp contract, end-to-end — clamping would silently report
-//!      the projection at t_end, the misreading `value_at` exists to prevent);
+//!   2. a `value_at` anchored past the horizon censors every draw (the
+//!      censor-not-clamp contract: clamping would report the projection at
+//!      t_end without a word, the misreading `value_at` exists to prevent);
 //!   3. `simulate --quantities-out` on a `last_obs` model hard-errors naming
 //!      the quantity (a forward run has no observed data to anchor to).
 //!
@@ -15,7 +15,7 @@
 //! empty case rather than the anchor arithmetic. The no-paths behaviour is
 //! pinned separately, in `gh722_quantity_smoothing_path.rs`.
 //!
-//! The `.camdl` source is compiled in-process by the `camdlc` the gate puts on
+//! `camdl` compiles the `.camdl` source with the `camdlc` the gate puts on
 //! PATH (`make test-rust` prepends the freshly-built compiler).
 
 mod fit_store_support;
@@ -265,15 +265,15 @@ fn predict_resolves_last_obs_and_censors_past_horizon() {
         n_v > 0 && n_c == 0,
         "last_obs - 1 'weeks = t 21 is in-window: n_value={n_v} n_censored={n_c}"
     );
-    // `first_obs` = t 7, in-window — the anchor the data-free gate used to miss.
+    // `first_obs` = t 7, in-window.
     let (n_v, n_c, size_at_first) = read("at_first_obs");
     assert!(
         n_v > 0 && n_c == 0,
         "first_obs = t 7 is in-window: n_value={n_v} n_censored={n_c}"
     );
 
-    // `cum_inc = I + R` is non-decreasing, so reading EARLIER must not read
-    // LARGER. This is what fails if the offset is dropped or its sign flipped:
+    // `cum_inc = I + R` is non-decreasing, so an earlier read is not larger.
+    // This is what fails if the offset is dropped or its sign flipped:
     // all three anchors would then land on the same time and compare equal.
     assert!(
         size_at_first <= size_a_week_earlier && size_a_week_earlier <= size_at_last,
@@ -325,9 +325,9 @@ fn simulate_refuses_last_obs_naming_the_quantity() {
         stderr.contains("outbreak_size") && stderr.contains("last_obs"),
         "the error must name the quantity and the anchor: {stderr}"
     );
-    // gh#616: EVERY anchored quantity must be named, not just a bare `last_obs`
-    // one. The gate was keyed on that single form, so an offset or `first_obs`
-    // quantity slipped past it and came back censored instead of refused.
+    // gh#616: every anchored quantity is named, not just a bare `last_obs`
+    // one. A gate keyed on that single form lets an offset or `first_obs`
+    // quantity past, and it comes back censored instead of refused.
     for q in ["a_week_earlier", "at_first_obs", "four_weeks_on"] {
         assert!(
             stderr.contains(q),

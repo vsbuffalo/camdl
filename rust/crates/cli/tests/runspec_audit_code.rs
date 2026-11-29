@@ -1,4 +1,4 @@
-//! Three defects found by auditing docs/camdl-run-spec.md against the code.
+//! Three claims of `docs/camdl-run-spec.md` that the code must hold.
 //!
 //! * IF2's `mle_params.toml` `[provenance]` states the uncertainty of the
 //!   log-likelihood it records: the re-score's Monte Carlo standard error and

@@ -1,17 +1,17 @@
 //! A replay of a fit's parameters runs on the simulator they were estimated
 //! on: the fit's backend, its integration step, and (ODE) its integrator.
 //!
-//! Before this, `simulate --draws posterior --fit <fit>` ran on the
-//! command's own defaults: a chain-binomial fit at `[config] dt = 0.5` was
-//! replayed at dt 1, and an ODE fit on chain_binomial, both at exit 0 with no
-//! notice. The store path names the simulator a run used
+//! A replay on the command's own defaults would run a chain-binomial fit at
+//! `[config] dt = 0.5` at dt 1, and an ODE fit on chain_binomial, both at exit
+//! 0 with no notice. The store path names the simulator a run used
 //! (`<backend>-dt<dt>-…`), so it is what these tests read. Each `simulate`
 //! runs in a copy of the run store that holds the fit, so that its cells are
 //! the only ones there, and names the fit run by its run-id prefix.
 //!
 //! The reader is `fit::fitted_model::stored_fit_simulator` (and
 //! `fit_config_simulator` for a fit config); the flags-over-fit rule is
-//! `replay_simulator`, unit-tested beside it.
+//! `Simulator::resolve` with `Basis::Replay` in `cli/src/simulator.rs`,
+//! unit-tested there.
 
 use std::path::{Path, PathBuf};
 mod fit_store_support;

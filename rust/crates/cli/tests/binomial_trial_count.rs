@@ -1,18 +1,18 @@
 //! A binomial trial count `n` is checked against the observed counts when the
 //! data is loaded, whenever `n` is decidable from the file alone.
 //!
-//!   * `a_literal_n_below_a_count_is_refused_by_pfilter` — `n = 50` against a
-//!     count of 90 was bound and scored `-inf` (printed as the loglik, exit 0);
-//!     it is now refused with the row, the time and both values.
-//!   * `an_expression_n_below_a_count_is_refused_by_pfilter` — the same for
+//!   * `a_literal_n_below_a_count_is_refused_by_pfilter`: `n = 50` against a
+//!     count of 90 is refused with the row, the time and both values. Bound
+//!     unchecked, it would score `-inf`, printed as the loglik with exit 0.
+//!   * `an_expression_n_below_a_count_is_refused_by_pfilter`: the same for
 //!     `n = tested * 2`.
-//!   * `a_fractional_expression_n_is_refused_by_pfilter` — `n = tested / 2`
-//!     with an odd `tested` would silently score `round(n)` trials.
-//!   * `a_run_time_n_below_a_count_makes_pfilter_name_the_guard` and its
-//!     replicates variant — `n = I` is only known per trajectory, so a count
-//!     above it scores `-inf` for every particle; pfilter used to print a bare
-//!     `-inf` and exit 0, and now exits 3 (`FILTER_FAILED`) naming the stream,
-//!     the time, the observed value and the guard.
+//!   * `a_fractional_expression_n_is_refused_by_pfilter`: `n = tested / 2`
+//!     with an odd `tested` would otherwise silently score `round(n)` trials.
+//!   * `a_run_time_n_below_a_count_makes_pfilter_name_the_guard`, which also
+//!     covers replicates: `n = I` is only known per trajectory, so a count
+//!     above it scores `-inf` for every particle. pfilter exits 3
+//!     (`FILTER_FAILED`) naming the stream, the time, the observed value and
+//!     the guard, and prints no bare `-inf` as the answer.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

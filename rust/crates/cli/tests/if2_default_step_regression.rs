@@ -1,5 +1,5 @@
-//! Regression pins for IF2's default steps in z (support-keyed transforms
-//! proposal D8). The defaults — 1/20 on the interval and log-interval maps,
+//! Regression pins for IF2's default steps in z
+//! (`docs/dev/proposals/2026-10-29-support-keyed-transforms.md`). The defaults — 1/20 on the interval and log-interval maps,
 //! 1/5 on the half-bounded ones — are starting heuristics chosen for
 //! robustness to poor initialisation, not optimal values; these tests pin the
 //! behaviour that chose them, on the closed SIR of
@@ -121,7 +121,7 @@ fn the_one_sided_default_step_reaches_the_basin_from_a_far_start() {
 /// Far coordinate, interval map: γ : rate in [0, 0.5] started at 0.45, three
 /// times the truth, with β near it. The default step, 1/20 in z, finishes
 /// within 0.45 nats of the maximum in 30 iterations; 1/50 has not
-/// arrived (about −59.2) and the old midpoint-equivalent 2/3 overshoots
+/// arrived (about −59.2) and the midpoint-equivalent step 2/3 overshoots
 /// (about −80).
 #[test]
 fn the_interval_default_step_finishes_at_the_maximum_from_a_far_coordinate() {
@@ -140,7 +140,7 @@ fn the_interval_default_step_finishes_at_the_maximum_from_a_far_coordinate() {
 
 /// Spread starts, the default condition: `lhs` over the wide box lb : real in
 /// [−8, 2], with the transmission rate exp(lb). The default step, 1/20 in z,
-/// reaches the basin in 60 iterations; the old midpoint-equivalent 2/3 leaves
+/// reaches the basin in 60 iterations; the midpoint-equivalent step 2/3 leaves
 /// the swarm tens of nats short.
 #[test]
 fn the_boxed_default_steps_reach_the_basin_from_spread_starts() {

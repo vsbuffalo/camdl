@@ -163,7 +163,7 @@ pub fn files_under(dir: &Path) -> BTreeMap<String, Vec<u8>> {
     out
 }
 
-/// Every file named `name` under `dir`.
+/// Every file under `dir` whose path relative to `dir` ends with `name`.
 pub fn named(dir: &Path, name: &str) -> Vec<PathBuf> {
     files_under(dir).into_keys().filter(|k| k.ends_with(name)).map(|k| dir.join(k)).collect()
 }

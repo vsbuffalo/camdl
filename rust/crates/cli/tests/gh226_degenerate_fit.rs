@@ -1,13 +1,13 @@
-//! gh#226 — a degenerate (all-`-inf`) fit must fail loudly, not complete with
-//! exit 0 and a silently degenerate posterior.
+//! gh#226: a degenerate (all-`-inf`) fit fails with a non-zero exit, rather
+//! than completing with exit 0 and a silently degenerate posterior.
 //!
-//! DRIVER-level end-to-end coverage for the whole-fit backstop wired into the
-//! three fit drivers (`pmmh::run_method`, IF2's
+//! Driver-level end-to-end coverage for the whole-fit backstop in the three
+//! fit drivers (`pmmh::run_method`, IF2's
 //! `runner::run_chains_with_per_chain_params`, `pgas::run_method`). The
 //! sim-level tests (`sim/tests/gh226_inf_loglik_backstop.rs`) pin the shared
-//! `no_finite_anchor` predicate and the raw `run_pmmh` result, but they do NOT
-//! prove the DRIVER now returns `Err` and the *process* exits non-zero. This
-//! test drives `camdl fit run` end-to-end and asserts exactly that.
+//! `no_finite_anchor` predicate and the raw `run_pmmh` result, but not that
+//! the driver returns `Err` and the process exits non-zero. This test drives
+//! `camdl fit run` end-to-end and asserts that.
 //!
 //! ## The impossible-data mechanism
 //!
@@ -25,18 +25,17 @@
 //! windows. With two windows the watchdog never fires (and `dead_count` stays 0
 //! — no per-particle step error — so `AllParticlesDead` never fires either), so
 //! the filter returns `Ok(-inf)` rather than `Err(PFDegenerate)`. That is
-//! precisely the gh#226 path: a *finite-structure* result whose loglik is
-//! `-inf`, which the old drivers accepted (writing a degenerate fit_state and
-//! exiting 0) and which the backstop must now reject.
+//! the gh#226 path: a *finite-structure* result whose loglik is `-inf`, which
+//! a driver without the backstop accepts (writing a degenerate fit_state and
+//! exiting 0).
 //!
 //! ## Acceptance (per method: pmmh / if2 / pgas)
-//!   1. `camdl fit run` exits NON-ZERO.
+//!   1. `camdl fit run` exits non-zero.
 //!   2. a `diagnostics.json` under the run store carries an
 //!      `initial_loglik_infinite` entry (the snake_case serde tag of
 //!      `DiagnosticKind::InitialLoglikInfinite`).
 //!
-//! Silent-skip when the release binary / camdlc is not built (mirrors
-//! `pmmh_bad_init_skip` / `fit_sparse_holes`).
+//! Skipped, passing, when the release binary or camdlc is not built.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -241,8 +240,8 @@ fn assert_degenerate_fit_is_rejected(method: &str) {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
 
-    // Acceptance 1: NON-ZERO exit. The old drivers accepted the degenerate
-    // `-inf` result and exited 0.
+    // Acceptance 1: a non-zero exit. A driver without the backstop accepts
+    // the degenerate `-inf` result and exits 0.
     assert!(!out.status.success(),
         "[{method}] a degenerate all-(-inf) fit must exit NON-ZERO (gh#226); \
          got success.\nstdout:\n{stdout}\nstderr:\n{stderr}");

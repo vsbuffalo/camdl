@@ -2,9 +2,10 @@
 //! played in the fit, and `predictive.json` names both information sets
 //! (`docs/engineering/forecasting.md` §1.3, §1.4).
 //!
-//! The one-step band filters through every row of the bound files, held-out
-//! rows included, while the parameters came from the training rows alone.
-//! Each row of `predictive/<stream>.tsv` therefore carries a `role`:
+//! The parameters came from the training rows alone, and the one-step band
+//! filters through the training rows the fit stored; a held-out row's value
+//! is not stored, so the band stops before it. Each row of
+//! `predictive/<stream>.tsv` carries a `role`:
 //! `trained` (in the fit's training prefix of its stream), `held_out` (a row
 //! of the bound file after that prefix) or `future` (a free-forward row past
 //! the last row of the bound file: the prediction read no data row for that

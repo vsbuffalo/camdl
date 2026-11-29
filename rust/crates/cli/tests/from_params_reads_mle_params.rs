@@ -3,9 +3,9 @@
 //! An IF2 fit writes its maximum-likelihood estimate to `mle_params.toml`:
 //! one numeric key per parameter, then a `[provenance]` table of fit metadata
 //! (backend, dt, camdl version, log-likelihood). Every `--params` consumer
-//! skips that table. `from_params` refused it ("key `provenance` has
-//! non-numeric value"), so a PGAS or pfilter run could not start from an
-//! IF2 estimate written by camdl itself.
+//! skips that table, and `from_params` must too: a reader that refuses it
+//! ("key `provenance` has non-numeric value") stops a PGAS or pfilter run
+//! from starting at an IF2 estimate camdl itself wrote.
 //!
 //! End-to-end via the built `camdl` binary. A missing release binary or
 //! `camdlc.exe` fails the test (run `make build`) rather than passing it

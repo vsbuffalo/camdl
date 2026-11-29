@@ -127,7 +127,7 @@ fn fit_segment_name(dir: &Path) -> PathBuf {
 }
 
 /// A chain-binomial fit runs at the model's declared step, not the
-/// `[config] dt` default of 1.0 it used to. Asserted on the step actually
+/// `[config] dt` default of 1.0. Asserted on the step actually
 /// walked, not on a config value: PGAS's reference trajectory has one substep
 /// per step over the 20 observed days, so 40 at dt = 0.5 (20 at dt = 1.0); and
 /// the fit's identity keys on the step it ran at, so leaving `[config] dt`
@@ -150,7 +150,7 @@ fn a_chain_binomial_fit_runs_at_the_models_dt() {
     );
     let omitted = fit_segment_name(&tmp.0);
 
-    // The same directory and model, now spelling the agreeing step: the fit
+    // The same directory and model, this time spelling the agreeing step: the fit
     // identity is unchanged, so no second stored fit appears.
     let (ok, err) = fit_run(&write_fit(&tmp.0, &ir, "[config]\ndt = 0.5\n", PGAS));
     assert!(ok, "{err}");

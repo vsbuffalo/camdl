@@ -8,10 +8,10 @@
 //!   actually see rather than on a regular grid.
 //! - `[synthetic]` writes its replicates through the same emitter, one file per
 //!   stream under the declared column names, which is what lets a windowed
-//!   model run a parameter-recovery study at all: the single wide `ds_NN.tsv`
-//!   this replaced could not carry two temporal boundaries.
+//!   model run a parameter-recovery study: a single wide table with one shared
+//!   time column cannot carry two temporal boundaries.
 //!
-//! The load-bearing assertion in both is the round trip: the generated file
+//! The assertion that matters in both is the round trip: the generated file
 //! re-loads under the model that produced it, with the periods it was written
 //! with.
 
@@ -222,11 +222,10 @@ fn design_from_writes_the_bound_rows_windows_and_holes() {
         "the periods scored on the generated file are the periods the fit binds");
 }
 
-/// A `[synthetic]` fit on a windowed model runs end to end. Before the
-/// per-stream emitter this was refused outright — the single wide `ds_NN.tsv`
-/// has one shared time column and cannot carry `window_start`/`window_stop` —
-/// so the self-consistency test the docs call the highest-return step could not
-/// be run on such a model at all.
+/// A `[synthetic]` fit on a windowed model runs end to end. Its dataset is one
+/// file per stream: a single wide table has one shared time column and cannot
+/// carry `window_start`/`window_stop`, and without this the self-consistency
+/// test could not be run on such a model.
 #[test]
 fn a_synthetic_fit_on_a_windowed_model_completes() {
     if camdlc().is_none() { return; }
@@ -606,10 +605,11 @@ fn design_from_refuses_a_covariate_stream_by_name_and_writes_nothing() {
 }
 
 /// `--design-from` writes one dataset from `--params`/`--param` or one per
-/// `--draws` row; it applies no scenario. A `--scenario` beside it was dropped
-/// silently — the dataset was the unscenario'd model's, under a command line
-/// that named the scenario — so the combination is refused at parse time, like
-/// the other flags the dataset path does not honour, and nothing is written.
+/// `--draws` row; it applies no scenario. A `--scenario` beside it would be
+/// dropped silently (the dataset would be the model's without the scenario,
+/// under a command line that named it), so the combination is refused at parse
+/// time, like the other flags the dataset path does not honour, and nothing is
+/// written.
 #[test]
 fn design_from_refuses_a_scenario_and_writes_nothing() {
     if camdlc().is_none() { return; }
@@ -722,8 +722,8 @@ fn plain_simulate_obs_refuses_a_covariate_stream_by_name_and_writes_nothing() {
 }
 
 /// gh#829 through a generated quantity. A quantity that reduces
-/// `observations.survey` reduces the same draws `--obs` would emit, so it drew
-/// `tested` as 0 and reported a quantity over zeros. It is refused by name.
+/// `observations.survey` reduces the same draws `--obs` would emit, so it would
+/// draw `tested` as 0 and report a quantity over zeros. It is refused by name.
 #[test]
 fn a_quantity_over_a_covariate_stream_is_refused_by_name() {
     if camdlc().is_none() { return; }
@@ -783,9 +783,9 @@ fn multi_cell_obs_refuses_a_covariate_stream_by_name_and_writes_nothing() {
 }
 
 /// The same refusal on the `[synthetic]` path, which reaches it through the
-/// declared design rather than a bound one. Before this it drew the covariate
-/// as 0 from an empty aux slice — the gh#829 shape, on the very workflow that
-/// exists to test whether a model is identified.
+/// declared design rather than a bound one. Without the refusal it would draw
+/// the covariate as 0 from an empty aux slice (the gh#829 defect) on the
+/// workflow that exists to test whether a model is identified.
 #[test]
 fn a_synthetic_fit_refuses_a_covariate_stream_by_name() {
     if camdlc().is_none() { return; }
@@ -824,7 +824,9 @@ fn a_synthetic_fit_refuses_a_covariate_stream_by_name() {
         "no dataset is written for a stream that cannot be drawn: {written:?}");
 }
 
-// ── A ratio stream's denominator comes from the model (proposal 2026-09-09) ──
+// ── A ratio stream's denominator comes from the model ───────────────────────
+//
+// `docs/dev/proposals/2026-09-09-proportion-of-flows-over-a-window.md`.
 
 /// `(label, kivu_cases, cases_split)` rows of the share file, as written.
 fn share_rows(path: &Path) -> Vec<(String, String, String)> {
@@ -847,9 +849,8 @@ fn share_rows(path: &Path) -> Vec<(String, String, String)> {
 /// keeps its hole in the count and still carries a denominator. The file
 /// re-loads under the model that wrote it.
 ///
-/// Before the emitter wrote the column this stream was refused by name, like
-/// the survey's `tested` — which stays refused: surveillance effort is not a
-/// quantity the model generates.
+/// The survey's `tested` column stays refused: surveillance effort is not a
+/// quantity the model generates, while a ratio's denominator flow is.
 #[test]
 fn design_from_writes_a_ratio_streams_denominator_from_the_model() {
     let tmp = tempdir("real_shaped_ratio");
@@ -953,9 +954,8 @@ cooling    = 0.7
 
 /// A `[synthetic]` fit on a ratio stream with a data-column denominator
 /// completes: the dataset it writes carries the denominator from the model, and
-/// the fit reads it back. Before the emitter wrote the column this was refused
-/// by name (gh#829), on the very workflow that exists to test whether a
-/// community share is identified.
+/// the fit reads it back. A ratio stream's denominator is a model flow, so it
+/// is outside the gh#829 refusal of data-only columns.
 #[test]
 fn a_synthetic_fit_on_a_ratio_stream_completes() {
     let tmp = tempdir("synthetic_ratio");

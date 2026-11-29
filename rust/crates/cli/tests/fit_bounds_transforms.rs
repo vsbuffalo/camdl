@@ -1,39 +1,37 @@
 //! End-to-end tests that a fit keeps an estimated parameter inside its search
 //! box, and refuses the box configurations it cannot honour.
 //!
-//! Every fixture is a closed SIR whose estimated parameter `c` appears nowhere
-//! in the dynamics or the observation model, so the likelihood is flat in `c`
-//! and its posterior is its prior `normal(0, 1)` restricted to the box. A
-//! sampler that does not enforce the box puts the prior's mass outside the box
-//! outside it (32% for `[-1, 1]`); one that enforces it puts none there.
+//! Most fixtures are a closed SIR whose estimated parameter `c` appears
+//! nowhere in the dynamics or the observation model, so the likelihood is flat
+//! in `c` and its posterior is its prior restricted to the box. A sampler that
+//! does not enforce the box puts the prior's mass outside the box there (32%
+//! of a `normal(0, 1)` for `[-1, 1]`); one that enforces it puts none there.
 //!
-//!   1. `a_transform_key_in_estimate_is_refused_at_load` — `[estimate]` has
-//!      no `transform` key; a config that carries one, even the map the
-//!      parameter would get anyway, is refused under PMMH, MH and IF2 naming
-//!      the key, and no draw is written.
-//!   2. `a_kindless_estimated_parameter_is_refused` — a parameter with no
+//!   1. `a_kindless_estimated_parameter_is_refused`: a parameter with no
 //!      `param_kind` (IR predating the field) has no known support, so
 //!      estimating it is refused under PMMH, MH and IF2, naming it.
-//!   3. `duration_box_straddling_zero_reaches_its_negative_half` (gh#967) — a
-//!      `duration` declared `in [-1, 1]` got the log transform, which cannot
-//!      represent a negative value; MH must now put about half its draws
-//!      below zero.
-//!   4. `prior_drawn_starts_lie_inside_the_box` — `starts = "from_prior"`
-//!      drew `normal(0, 1)` starts with no regard to the box `[0, 1]`.
-//!   6. `log_normal_on_a_positive_sub_box_is_the_truncated_log_normal`
-//!      (support-keyed transforms §12.2) — a `rate` with no declared range,
-//!      `~ log_normal(-1, 0.5)`, fit box [0.05, 1], under MH: the parameter
-//!      takes `LogInterval`, and the draws must be the log-normal truncated
-//!      to the box.
-//!   5. `hierarchical_leaf_box_that_cuts_the_prior_is_refused` — a
+//!   2. `duration_box_straddling_zero_reaches_its_negative_half` (gh#967): a
+//!      `duration` declared `in [-1, 1]` must not get the log transform, which
+//!      cannot represent a negative value; MH puts about half its draws below
+//!      zero.
+//!   3. `prior_drawn_starts_lie_inside_the_box`: `starts = "from_prior"`
+//!      under PMMH and IF2 draws `normal(0, 1)` starts inside the box `[0, 1]`.
+//!   4. `hierarchical_leaf_box_that_cuts_the_prior_is_refused`: a
 //!      `normal(mu, 1)` leaf boxed to `[1, 2]` biases `mu` under PMMH and MH,
 //!      and is refused before sampling; IF2 reads no prior and runs; a
 //!      `log_normal` leaf on a `rate` with the half-infinite box `[0, ∞)` runs.
-//!   6. `kind_support_that_cuts_a_hierarchical_prior_is_refused` — a
+//!   5. `kind_support_that_cuts_a_hierarchical_prior_is_refused`: a
 //!      `normal(mu, 1)` leaf on a kind with a finite support end (`rate`,
 //!      `positive`, `count`, `duration`, `probability`) and no box anywhere
 //!      is refused under PMMH and MH, including the leaves of a pooled
 //!      `a[patch] ~ ... | patch` prior; PGAS refuses it as hierarchical.
+//!   6. `log_normal_on_a_positive_sub_box_is_the_truncated_log_normal`
+//!      (`docs/dev/proposals/2026-10-29-support-keyed-transforms.md` §12.2): a
+//!      `rate` with no declared range, `~ log_normal(-1, 0.5)`, fit box
+//!      [0.05, 1], under MH: the parameter takes `LogInterval`, and the draws
+//!      must be the log-normal truncated to the box.
+//!   7. `a_start_on_a_bound_is_refused_by_the_transformed_samplers_only`: IF2
+//!      refuses a start exactly on a bound; `nl-sbplx` runs from it.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -437,9 +435,8 @@ fn kind_support_that_cuts_a_hierarchical_prior_is_refused() {
     assert!(find_all(&results, "draws.tsv").is_empty(), "pgas: refused before sampling");
 }
 
-/// Proposal §12.2, the companion of the interim fix's refusal of the box
-/// [−1, 1]: the same prior, `c : rate ~ log_normal(-1, 0.5)` with no declared
-/// range, on the fit box [0.05, 1], under MH. `c` takes `LogInterval` and
+/// `c : rate ~ log_normal(-1, 0.5)` with no declared range, on the fit box
+/// [0.05, 1], under MH (support-keyed transforms proposal §12.2). `c` takes `LogInterval` and
 /// reads ln θ from its own coordinate, so the posterior (the likelihood is
 /// flat in `c`) is the log-normal truncated to [0.05, 1]. Its mean and
 /// standard deviation, by quadrature, must match the draws to 4 Monte Carlo
@@ -513,7 +510,7 @@ fn log_normal_on_a_positive_sub_box_is_the_truncated_log_normal() {
     assert!((got_sd - sd).abs() < 4.0 * se_sd, "sd {got_sd} vs {sd} (MCSE {se_sd})");
 }
 
-/// Proposal D3: a start exactly on a bound is refused by the methods that
+/// A start exactly on a bound is refused by the methods that
 /// move in the transformed coordinate, with an interior value to use; IF2
 /// refuses it before any chain runs. `nl-sbplx`, which optimises on the
 /// natural scale from the start as given, runs from it.

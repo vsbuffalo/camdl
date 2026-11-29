@@ -1,18 +1,15 @@
-//! Regression test for `camdl compile -o FILE` / `--output FILE`
-//! (closes GH #23). Pre-fix, `camdlc` had no output flag — IR JSON
-//! went to stdout only. Fixed in `ocaml/bin/camdlc.ml`.
+//! gh#23: `camdl dev compile -o FILE` / `--output FILE` writes the IR JSON
+//! to the file. `camdl dev compile` passes its arguments to `camdlc`, which
+//! implements the flag (`ocaml/bin/camdlc.ml`).
 //!
 //! The test compiles a tiny .camdl source three ways and asserts:
 //!
-//! 1. Stdout path (no flag) still works and produces non-empty JSON.
-//! 2. `-o FILE` writes the same bytes the stdout path would have
-//!    written.
+//! 1. Stdout path (no flag) produces non-empty JSON.
+//! 2. `-o FILE` writes the same bytes the stdout path writes.
 //! 3. `--output FILE` (long form) produces byte-identical output to
 //!    `-o FILE`.
 //!
-//! Silent-skip if the binaries can't be located (e.g. running the
-//! test outside the repo's build layout). Same convention as
-//! `fit_experiment_management.rs`.
+//! A missing release binary fails the test.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -39,8 +36,8 @@ fn tempdir(tag: &str) -> PathBuf {
     p
 }
 
-/// Tiny SIR source. The same shape `fit_experiment_management::build_fixture`
-/// uses, copy-inlined here so this test file stays self-contained.
+/// Tiny SIR source, the same shape `fit_experiment_management::build_fixture`
+/// uses, inlined so this test file stands alone.
 const TINY_SIR: &str = r#"
 time_unit = 'days
 compartments { S, I, R }
@@ -129,6 +126,5 @@ fn camdl_compile_dash_o_writes_to_file_byte_identical_to_stdout() {
         long_bytes, dash_o_bytes,
         "--output FILE must produce byte-identical output to -o FILE");
 
-    // Cleanup.
     let _ = std::fs::remove_dir_all(&tmp);
 }

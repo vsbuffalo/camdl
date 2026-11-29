@@ -133,7 +133,7 @@ thin = 1
 "#;
     std::fs::write(tmp.join("fit.toml"), fit_toml(pgas, "results")).unwrap();
 
-    // Run the fit with a label, then predict (free-forward keeps it fast).
+    // Run the fit with a label, then predict.
     let out = run(&bin, &tmp, &["fit", "run", "fit.toml", "--label", "foo", "--seed", "1"]);
     assert!(
         out.status.success(),

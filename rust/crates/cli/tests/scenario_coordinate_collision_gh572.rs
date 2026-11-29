@@ -1,6 +1,8 @@
 //! gh#572: a scenario that touches a parameter a user-authored coordinate
 //! varies — a `--sweep` / `--sweep-file` point set, or a `--draws <file.tsv>`
-//! — is refused before any cell runs (proposal 2026-06-27 §4).
+//! — is refused before any cell runs
+//! (`docs/dev/proposals/2026-06-27-sealed-fit-packets-handles-and-override-algebra.md`
+//! §4).
 //!
 //! Precedence would let the scenario win: its `set` overrides, and its `scale`
 //! rescales, every swept value, so the grid would not vary that parameter and
@@ -122,8 +124,8 @@ fn assert_refused(out: &Output, what: &str, lines: &[&str]) {
 }
 
 /// `simulate --sweep` and `simulate --sweep --dry-run` both refuse the grid
-/// with the same diagnostic, and nothing is written to the store (proposal
-/// 2026-10-24-batch-to-simulate §6 test 5).
+/// with the same diagnostic, and nothing is written to the store
+/// (`docs/dev/proposals/2026-10-24-batch-to-simulate.md` §6, test 5).
 fn assert_simulate_sweep_refuses(scenario: &str, lines: &[&str]) {
     let fx = Fixture::new();
     for flags in [&["--dry-run"][..], &[][..]] {
@@ -306,7 +308,7 @@ fn draws_file_column_the_scenario_scales_is_refused() {
     );
 }
 
-/// The negative control, and the identity invariant PR #941 pinned. Generated
+/// The negative control, and an identity invariant. Generated
 /// draws under a scenario that sets the parameter they vary stay allowed. On a
 /// one-parameter model with one explicit seed, all three draws resolve to the
 /// same θ (`mu = 0.01`, the scenario's) and the same seed: one computation,
@@ -314,7 +316,7 @@ fn draws_file_column_the_scenario_scales_is_refused() {
 /// three draws are three computations.
 ///
 /// This is where the "a cell's `params` level is the parameters the engine
-/// ran" invariant (gh#583) is still reachable end to end: a sweep under such
+/// ran" invariant (gh#583) is reachable end to end: a sweep under such
 /// a scenario is refused by this issue's guard.
 #[test]
 fn generated_draws_under_a_scenario_are_allowed_and_key_the_values_that_ran() {

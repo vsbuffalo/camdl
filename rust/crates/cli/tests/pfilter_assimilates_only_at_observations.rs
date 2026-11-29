@@ -1,4 +1,4 @@
-//! D72, end to end: `camdl pfilter` with a second stream bound to a file whose
+//! End to end: `camdl pfilter` with a second stream bound to a file whose
 //! only row is `NA` gives the same filter as the run without it.
 //!
 //! The `daily` stream's single row (`11  NA`) declares the period [10, 11), so

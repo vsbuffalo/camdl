@@ -2,16 +2,15 @@
 //! method that fails says so instead of going stale.
 //!
 //! `progress.json` is the one artifact a watcher can read while a method runs,
-//! and the gh#278 contract is that a consumer decides liveness from its
-//! freshness. Two things broke that. `Heartbeat::mcmc` was constructed in
-//! exactly one place, `pgas.rs`, so PMMH, `mh`, IF2 and the NLopt MLEs
-//! wrote no file at all and a five-hour fit was indistinguishable from a
-//! dead one. And PGAS wrote its terminal state from the end of its happy path,
-//! so every other exit left the last periodic `running` record on disk — which
-//! `RunLiveness` reserves for an *uncaught* death (SIGKILL, panic), not for a
-//! refusal camdl printed a sentence for.
+//! and a consumer decides liveness from its freshness (`io::progress::liveness`,
+//! the gh#278 contract). A method that writes no file makes a long fit
+//! indistinguishable from a dead one. A method that writes its terminal state
+//! only at the end of its successful path leaves the last periodic `running`
+//! record on disk at every other exit, which `RunLiveness` reads as an
+//! *uncaught* death (SIGKILL, panic), not as a refusal camdl printed a
+//! sentence for.
 //!
-//! The two claims here are the two halves of that: a completed run of each
+//! The two claims here answer those two failures: a completed run of each
 //! method ends `done`, and a failed PGAS run ends `failed` carrying the reason
 //! the command printed.
 
@@ -154,10 +153,9 @@ burn_in    = 2
 thin       = 1
 starts     = "single"
 "#,
-        // 50 particles and a 200-particle clean evaluation: at 20 and 50 the
-        // final θ̂ scored −∞ on 1 seed in 6 (measured on the transform before
-        // and after support-keyed transforms alike), a budget failure that
-        // says nothing about the progress record under test.
+        // 50 particles and a 200-particle clean evaluation: with a smaller
+        // clean evaluation the final θ̂ can score −∞ on some seeds, a budget
+        // failure that says nothing about the progress record under test.
         "if2" => r#"algorithm  = "if2"
 backend    = "chain_binomial"
 chains     = 1
@@ -178,10 +176,10 @@ max_evals = 40
 [method.dt_check]
 enabled = false
 "#,
-        // The gradient NLopt method counts the SAME step — one objective
-        // evaluation — so the heartbeat has to bump on the `det_grad` branch
-        // too. A method absent from this list is exactly the silent gap gh#900
-        // was about.
+        // The gradient NLopt method counts the same step, one objective
+        // evaluation, so the heartbeat has to bump on the `det_grad` branch
+        // too. A method absent from this list is the silent gap gh#900 was
+        // about.
         "nl-lbfgs" => r#"algorithm = "nl-lbfgs"
 backend   = "ode"
 chains    = 1

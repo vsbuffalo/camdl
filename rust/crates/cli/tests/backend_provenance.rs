@@ -1,7 +1,6 @@
-//! End-to-end tests for the backend-provenance guardrail.
-//!
-//! See `docs/dev/proposals/2026-04-19-backend-provenance-guardrail.md`
-//! and the originating incident
+//! End-to-end tests of how `simulate --params` uses the `[provenance]` block
+//! a fit writes into its params file: the tamper check on the values, and the
+//! backend and step the replay runs on. The defect this guards against is
 //! `docs/dev/incidents/2026-04-19-backend-default-mismatch.md`.
 
 use std::path::{Path, PathBuf};
@@ -48,8 +47,8 @@ fn tamper_hash(params: &[(&str, f64)]) -> String {
 /// Write a minimal mle_params.toml with a `[provenance]` block claiming
 /// the fit used `backend` at `dt=1.0`. Top-level params come first
 /// (required by TOML so they stay at the file's top level, not scoped
-/// under the [provenance] table) — matches what `write_mle_params`
-/// produces in production, down to the content hash over `mu`.
+/// under the [provenance] table), as `fit::provenance::mle_params_text`
+/// writes them, down to the content hash over `mu`.
 fn write_fake_mle(path: &Path, backend: &str, dt: f64) {
     let contents = format!(r#"mu = 0.05
 
@@ -203,7 +202,7 @@ fn simulate_unchanged_on_standalone_params_file() {
     let bin = skip_if_missing();
     let tmp = tempfile::tempdir().unwrap();
     let standalone = tmp.path().join("p.toml");
-    // No [provenance] block — should behave as pre-guardrail.
+    // No [provenance] block: nothing to auto-match and no note.
     std::fs::write(&standalone, "mu = 0.05\n").unwrap();
 
     let out = Command::new(&bin).env_remove("CLICOLOR_FORCE")
@@ -223,11 +222,7 @@ fn simulate_unchanged_on_standalone_params_file() {
 
 #[test]
 fn simulate_from_mle_params_writes_a_valid_sim_record() {
-    // simulate `--params <mle.toml>` must run and write one valid sim
-    // RunRecord. (The sim → fit *lineage* edge — recording which fit produced
-    // the params as a `dep` ArtifactRef on the fit's run_id — lands in M3,
-    // when fits migrate to RunRecord. In M2 the consumed params are captured
-    // by value in the params-level digest, not by a from_fit pointer.)
+    // simulate `--params <mle.toml>` must run and write one valid sim cell.
     let bin = skip_if_missing();
     let tmp = tempfile::tempdir().unwrap();
     let mle = tmp.path().join("mle.toml");
@@ -275,13 +270,10 @@ n_particles = 500
 // ── Behavior tests: read run.json and assert the *resolved* backend ──
 //
 // The tests above (auto-match, warn, silent) check the stderr text of
-// each code path, which is useful as a UX regression guard but not
-// sufficient: a bug where the info log says "auto-matched to
-// chain_binomial" but the code silently proceeds with Gillespie would
-// pass those tests. The tests below fix that by running `simulate`,
-// reading the resulting run.json, and asserting the
-// `kind.backend` (+ `kind.dt`) fields match what we expect under the
-// three-way matching rule.
+// each code path. A bug where the info log says "auto-matched to
+// chain_binomial" but the run proceeds with Gillespie would pass them. The
+// tests below run `simulate` and assert the `config.backend` and
+// `config.dt` recorded in the sim cell's `identity.json`.
 //
 // Two fixtures (one chain_binomial, one gillespie in provenance) so a
 // bug hard-coding chain_binomial in the auto-match path is caught —
@@ -323,8 +315,8 @@ fn run_simulate_cas(
 #[test]
 fn run_json_records_chain_binomial_when_provenance_says_chain_binomial() {
     // Fixture A: provenance says chain_binomial. No --backend passed.
-    // Expected: run.json records backend=chain_binomial (auto-match
-    // actually took effect, not just the log text).
+    // The cell's config records ChainBinomial: the auto-match took effect,
+    // not only the log text.
     let bin = skip_if_missing();
     let tmp = tempfile::tempdir().unwrap();
     let mle = tmp.path().join("mle_cbin.toml");
@@ -351,10 +343,9 @@ fn run_json_records_gillespie_when_provenance_says_gillespie() {
 
 #[test]
 fn run_json_records_auto_matched_dt_not_just_backend() {
-    // Provenance has dt=0.5 (non-default). Regression guard: a bug
-    // where we auto-match backend but NOT dt would make run.json
-    // record dt=1.0 (CLI default) despite the fit having used 0.5.
-    // Subtly wrong behavior, silent, hard to spot without this check.
+    // Provenance has dt=0.5 (non-default). A bug that auto-matched the
+    // backend but not dt would record dt=1.0 (the CLI default) although the
+    // fit used 0.5, and would say nothing.
     let bin = skip_if_missing();
     let tmp = tempfile::tempdir().unwrap();
     let mle = tmp.path().join("mle_dt05.toml");
@@ -368,10 +359,10 @@ fn run_json_records_auto_matched_dt_not_just_backend() {
 #[test]
 fn explicit_backend_overrides_provenance_in_run_json() {
     // Provenance says chain_binomial; user explicitly passes
-    // --backend gillespie. The user's choice must win (the warning
-    // fires, but the run proceeds with gillespie). Regression
-    // guard: a bug where the auto-match path always overrides
-    // --backend would silently ignore the user's explicit choice.
+    // --backend gillespie. The user's choice must win (the note
+    // fires, but the run proceeds with gillespie). A bug where the
+    // auto-match path always overrides --backend would silently ignore
+    // the user's explicit choice.
     let bin = skip_if_missing();
     let tmp = tempfile::tempdir().unwrap();
     let mle = tmp.path().join("mle.toml");
@@ -457,9 +448,8 @@ fn an_integrator_off_the_fits_ode_less_backend_is_refused() {
 #[test]
 fn standalone_params_use_chain_binomial_default_in_run_json() {
     // Standalone params file (no [provenance] block) + no --backend:
-    // run.json must record chain_binomial (the CLI default, matching
-    // `camdl fit`'s default — see the 2026-04-19 incident). Regression
-    // guard on the "no leakage from prior runs" invariant.
+    // the cell must record chain_binomial (the CLI default, matching
+    // `camdl fit`'s default; see the incident named in the module doc).
     let bin = skip_if_missing();
     let tmp = tempfile::tempdir().unwrap();
     let standalone = tmp.path().join("p.toml");
@@ -487,11 +477,10 @@ fn explicit_dt_overrides_provenance_in_run_json() {
     assert_eq!(backend, "ChainBinomial");
 }
 
-// ── Producer side (gh#241 C3): `camdl fit` must record the METHOD's backend
-//    in mle_params.toml, not the global `[config].backend`. The tests above
-//    check the consumer (simulate reading a hand-written mle); this checks the
-//    fit WRITES the right backend, so a `simulate --params` replay matches the
-//    dynamics that produced θ̂.
+// ── Producer side (gh#241): `camdl fit` records the `[method]`'s backend in
+//    mle_params.toml. The tests above check the consumer (simulate reading a
+//    hand-written file); this checks the fit writes the backend it ran on, so
+//    a `simulate --params` replay matches the dynamics that produced θ̂.
 
 fn seed_timing_model() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR"))
@@ -509,11 +498,7 @@ fn fit_records_method_backend_in_mle() {
         2020-03-19\t27\n2020-03-20\t31\n2020-03-21\t28\n2020-03-22\t20\n\
         2020-03-23\t13\n2020-03-24\t8\n").unwrap();
 
-    // The provenance must record the backend the METHOD actually fit on. (Before
-    // gh#241 the producer copied the global `[config].backend` instead — a bug;
-    // gh#241 PR E then relocated that field to `[synthetic].backend`, so a
-    // global forward backend no longer exists to mis-record. This pins that the
-    // recorded backend tracks the method.)
+    // The provenance must record the backend the method actually fit on.
     let fit_toml = tmp.path().join("fit.toml");
     let body = format!(
         r#"store = "{out}"
@@ -569,8 +554,8 @@ cooling = 0.7
     // The round trip the hand-written fixtures above cannot make: the file a
     // real fit writes passes `simulate --params`' tamper check. Its estimates
     // carry ten decimals, so this pins that the declared `content_hash` is
-    // over the values as written (a hash over the unrounded estimate refused
-    // every real fit's file).
+    // over the values as written (a hash over the unrounded estimate would
+    // refuse every real fit's file).
     let sim = Command::new(&bin).env_remove("CLICOLOR_FORCE")
         .args(["simulate", &seed_timing_model().to_string_lossy(),
                "--params", &mle.to_string_lossy(),

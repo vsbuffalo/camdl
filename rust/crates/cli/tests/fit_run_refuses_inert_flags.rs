@@ -190,9 +190,9 @@ fn an_inert_method_key_is_refused_at_fit_run() {
     assert!(!tmp.0.join("out").exists(), "refused before any work");
 }
 
-/// An ODE method integrates at the model's declared dt (`runner::ode_step_dt`),
+/// An ODE method integrates at the model's declared dt (`dt_rule::effective_dt`),
 /// so a `[config] dt` written in the file that differs would be ignored:
-/// refused. One that agrees, or a model that declares none, runs.
+/// refused. One that agrees runs.
 #[test]
 fn an_ode_fit_refuses_a_config_dt_the_model_overrides() {
     let tmp = tempdir("cfg_dt");

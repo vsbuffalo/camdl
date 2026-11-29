@@ -3,13 +3,13 @@
 //! `camdl predict` applies a read-side chain selection to the free-forward
 //! posterior cloud, and must apply it to the `(θ, X)` joint the contrast
 //! reducer forks from too; otherwise `contrasts/<name>.tsv` bands over the very
-//! chain `predictive.json`'s `chain_selection` records as excluded — the
-//! artifact and its manifest disagreeing, silently, on a number a policy
+//! chain `predictive.json`'s `chain_selection` records as excluded, and the
+//! artifact and its manifest disagree, with no error, on a number a policy
 //! question is answered from.
 //!
 //! The measurements here are the issue's own: with a two-chain PGAS fit,
 //!
-//!   * the contrast artifact under `--exclude-chains 2` must DIFFER from the
+//!   * the contrast artifact under `--exclude-chains 1` must differ from the
 //!     artifact of the same run without the flag;
 //!   * the contrast's `n_used` must equal the free-forward rows' `n_draws` —
 //!     both bands over one cloud;
@@ -266,11 +266,11 @@ fn predict(bin: &Path, tmp: &Path, extra: &[&str]) -> std::process::Output {
     run(bin, tmp, &args)
 }
 
-/// The headline: a contrast must band over the cloud the run's own manifest
-/// describes. Before the fix, `contrasts/averted.tsv` was byte-identical with
-/// and without `--exclude-chains 1` while `predictive.json` recorded chain 1 as
-/// excluded — the artifact and the manifest disagreeing about which draws
-/// produced the number.
+/// A contrast must band over the cloud the run's own manifest describes. The
+/// defect: `contrasts/averted.tsv` was byte-identical with and without
+/// `--exclude-chains 1` while `predictive.json` recorded chain 1 as excluded,
+/// so the artifact and the manifest disagreed about which draws produced the
+/// number.
 #[test]
 fn contrast_bands_over_the_retained_chains_only() {
     let bin = skip_if_missing_binary();
@@ -312,7 +312,7 @@ fn contrast_bands_over_the_retained_chains_only() {
         String::from_utf8_lossy(&out.stderr)
     );
     let stderr = String::from_utf8_lossy(&out.stderr).into_owned();
-    // The subset contrast is written at its OWN address (gh#795), so it can
+    // The subset contrast is written at its own address (gh#795), so it can
     // never replace the pooled one — which must still hold (a)'s bytes.
     let sub_averted = contrast_path(&seg, "averted", Some("1"));
     let sub_bytes = std::fs::read(&sub_averted)
@@ -324,7 +324,7 @@ fn contrast_bands_over_the_retained_chains_only() {
         "the pooled contrast must survive a chain-subset run"
     );
 
-    // The artifact must MOVE. Byte-identity here is the whole bug: it means the
+    // The artifact must change. Byte-identity here is the defect: it means the
     // excluded chain's draws were forked into the band regardless.
     assert_ne!(
         sub_bytes, full_bytes,
@@ -350,8 +350,8 @@ fn contrast_bands_over_the_retained_chains_only() {
         ff[0]
     );
 
-    // The manifest and the data now agree: the manifest names chain 1 as
-    // excluded, and the contrast really did drop it.
+    // The manifest and the data agree: the manifest names chain 1 as
+    // excluded, and the contrast dropped it.
     let sel = manifest_chain_selection(&seg, Some("1"))
         .expect("a selected run stamps chain_selection");
     assert_eq!(sel["excluded"], serde_json::json!([1]), "manifest: {sel}");
@@ -368,7 +368,7 @@ fn contrast_bands_over_the_retained_chains_only() {
     );
 
     // (c) Negative control: with no selection the artifact returns to exactly
-    //     the bytes of (a). The fix touches the selected path only.
+    //     the bytes of (a); a chain selection changes only the selected path.
     let out = predict(&bin, &tmp, &[]);
     assert!(
         out.status.success(),

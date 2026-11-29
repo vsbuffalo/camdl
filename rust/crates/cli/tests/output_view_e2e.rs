@@ -1,11 +1,9 @@
-//! gh#156 e2e: the trajectory output view — `--output-every` / `--no-flows` /
-//! `--columns`. Exercises the real `simulate` write path (the `--stdout`
-//! mirror, which drains the same filtered `StreamSink` buffer the CAS leaf and
-//! `-o` mirror use).
+//! gh#156: the trajectory output view (`--output-every`, `--no-flows`,
+//! `--columns`), checked through the `--stdout` output of the real `simulate`
+//! command.
 //!
-//! Silent-skip if the release `camdl` binary is not built (same convention as
-//! the other e2e tests; gh#105) so a plain `cargo test` without a release build
-//! does not fail.
+//! Each test returns early, passing, when the release `camdl` binary is not
+//! built, so a plain `cargo test` without a release build does not fail.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

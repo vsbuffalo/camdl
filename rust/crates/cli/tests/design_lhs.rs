@@ -83,8 +83,8 @@ impl Fixture {
 
     fn path(&self, name: &str) -> PathBuf { self.dir.path().join(name) }
 
-    /// A fit config estimating `estimate` (the body of its `[estimate]`
-    /// table) with `mu` and `N0` fixed unless `estimate` names them.
+    /// A fit config whose `[estimate]` table has the body `estimate` and whose
+    /// `[fixed]` table has the body `fixed`.
     fn fit_toml(&self, name: &str, estimate: &str, fixed: &str) -> String {
         let p = self.path(name);
         std::fs::write(&p, format!(r#"

@@ -1,25 +1,24 @@
 //! gh#90: integration tests for the polymorphic `--data` flag on
 //! `camdl pfilter` and `camdl profile`.
 //!
-//! The symptom: pre-gh#90, `camdl pfilter` / `camdl profile` against
-//! a multi-block model silently scored exactly one observation block
-//! (the one named by `--obs` or — for single-block models — the only
-//! one). Other blocks' parameters fell back to priors and contributed
-//! zero to the likelihood. Users got a plausible-looking but
-//! methodologically wrong result.
+//! The defect: `camdl pfilter` / `camdl profile` against a multi-block
+//! model silently scored exactly one observation block (the one named by
+//! `--obs` or, for single-block models, the only one). Other blocks'
+//! parameters fell back to priors and contributed zero to the likelihood, a
+//! plausible-looking but methodologically wrong result.
 //!
-//! These tests pin the post-gh#90 behaviour:
+//! These tests pin:
 //!
-//! 1. Single-stream `--data PATH` regression on a single-block model
-//!    keeps the legacy behaviour (the polymorphic flag accepts the
-//!    single-PATH form without an `=`).
+//! 1. Single-stream `--data PATH` on a single-block model: the polymorphic
+//!    flag accepts the single-PATH form without an `=`.
 //! 2. Multi-stream `--data NAME=PATH` (repeatable) on a multi-block
 //!    model: every named stream is bound, the joint loglik sums
-//!    across all bound streams, and NO unbound-streams warning fires.
+//!    across all bound streams, and no unbound-streams warning fires.
 //! 3. `--data PATH --obs NAME` on a multi-block model: the unbound-
 //!    streams warning fires naming each silently-zero block.
 //! 4. CLI `--data` overrides the `--fit` toml's `[data.observations]`
-//!    map: emit an info line that the CLI flags won.
+//!    map, with an info line saying the CLI flags won; without CLI `--data`
+//!    the toml's map binds every stream.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -68,10 +67,8 @@ fn synth_obs(bin: &Path, model: &Path, tmp: &Path, extra_args: &[&str]) -> PathB
 
 #[test]
 fn pfilter_single_stream_data_path_regression_on_single_block_model() {
-    // Pre-gh#90 form `--data PATH` (no NAME=) must still work on a
-    // single-block model. This is the legacy compatibility path —
-    // any breakage here would silently break every existing
-    // pfilter invocation in the wild.
+    // The form `--data PATH` (no NAME=) works on a single-block model,
+    // the common pfilter invocation.
     let bin = skip_if_missing_binary();
     let tmp = tempfile::tempdir().unwrap();
     let obs = synth_obs(&bin, &single_block_model(), tmp.path(), &[]);
@@ -103,7 +100,7 @@ fn pfilter_multi_stream_named_pairs_joint_scoring() {
     // gh#90 primary trap. Multi-block model, 5 streams; `--data
     // NAME=PATH` repeats bind every stream. The joint loglik should
     // be substantially more negative than a single-stream cell, and
-    // NO unbound-streams warning should fire.
+    // no unbound-streams warning should fire.
     let bin = skip_if_missing_binary();
     let tmp = tempfile::tempdir().unwrap();
     let obs = synth_obs(&bin, &multi_block_model(), tmp.path(),
@@ -140,9 +137,9 @@ fn pfilter_multi_stream_named_pairs_joint_scoring() {
     }
 
     // Compare against the single-stream variant: joint loglik should
-    // be at least ~3× (in magnitude) the single-stream loglik. This
-    // is the same shape as the gh#38 family-root test in
-    // profile_multi_stream.rs.
+    // be at least ~3× (in magnitude) the single-stream loglik; scoring one
+    // stream gives a ratio near 1. This is the same shape as the gh#38
+    // family-root test in profile_multi_stream.rs.
     let single_out = Command::new(&bin).env_remove("CLICOLOR_FORCE").env("CAMDL_STORE", isolated_store())
         .env("CAMDL_SKIP_VERSION_CHECK", "1")
         .args([
@@ -259,7 +256,7 @@ fn pfilter_multi_block_no_data_with_no_obs_errors_actionable() {
 
 #[test]
 fn pfilter_cli_data_overrides_fit_toml_when_both_supplied() {
-    // CLI `--data` ALWAYS wins over a `--fit` toml's `[data.observations]`
+    // CLI `--data` wins over a `--fit` toml's `[data.observations]`
     // section. An info line should announce the precedence so the
     // user knows which path took effect.
     let bin = skip_if_missing_binary();

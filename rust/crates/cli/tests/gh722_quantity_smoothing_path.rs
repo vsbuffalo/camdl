@@ -1,5 +1,5 @@
 //! gh#722 — a `value_at` anchored inside the observed record is read off the
-//! CONDITIONED smoothing path, not off the free-forward replay.
+//! conditioned smoothing path, not off the free-forward replay.
 //!
 //! The reported failure: `outbreak_size = value_at(N0 - S, last_obs)` came back
 //! with a median of 4,058 cumulative infections against 5,157 observed confirmed
@@ -11,19 +11,19 @@
 //! The fixture reproduces the mechanism with `I0 = 1`: at `R0 = beta/gamma =
 //! 1.75` the branching-process extinction probability is ≈ 1/R0 ≈ 0.57, so most
 //! free-forward replays fizzle at one infection while every conditioned path
-//! carries the epidemic the data record. The pre-fix and post-fix medians differ
-//! by an order of magnitude.
+//! carries the epidemic the data record. The replay median and the conditioned
+//! median differ by an order of magnitude.
 //!
 //! What is pinned here:
 //!
 //!   * `in_window_value_at_reads_the_conditioned_path` — the headline. The
-//!     band equals, quantile for quantile, an INDEPENDENT reduction of the saved
+//!     band equals, quantile for quantile, an independent reduction of the saved
 //!     `trajectories.tsv` this test performs itself; the forkable subset is
 //!     reported (`n_value` / `n_censored`, `n_conditioned_draws`) rather than
 //!     substituted; and the manifest tags each quantity with the object its
 //!     numbers came from.
 //!   * The negative controls ride in the same run, so they cannot drift from
-//!     it: a `value_at` PAST `last_obs`, a `time_of_max` and a `final` must all
+//!     it: a `value_at` past `last_obs`, a `time_of_max` and a `final` must all
 //!     still take the replay. The saved path stops at `last_obs`, so a quantity
 //!     wrongly routed to it would come back fully censored — `n_value = 0` is
 //!     the sharp failure signal.
@@ -80,13 +80,13 @@ fn run(bin: &Path, dir: &Path, args: &[&str]) -> std::process::Output {
         .expect("spawn camdl")
 }
 
-/// A closed SIR seeded with ONE infective, observed weekly to t = 70 with
+/// A closed SIR seeded with one infective, observed weekly to t = 70 with
 /// perfect ascertainment (`poisson(rate = projected)`, no reporting fraction),
 /// and a model horizon of t = 140.
 ///
 /// `cum_infections` is the quantity under test; the other three are the
 /// negative controls, chosen to cover each way a quantity can fail to be an
-/// in-window `value_at`: anchored PAST the record, a time reduction, and a
+/// in-window `value_at`: anchored past the record, a time reduction, and a
 /// whole-path reduction.
 const MODEL: &str = r#"
 time_unit = 'days
@@ -129,7 +129,7 @@ const DATA: &str = "time\tweekly_cases\n\
      7\t22\n14\t58\n21\t192\n28\t433\n35\t1123\n42\t1911\n49\t1818\n56\t1129\n63\t660\n70\t293\n";
 
 /// `n_trajectories = 20` per chain against 30 post-burn-in draws per chain, so
-/// the saved subset is a PROPER subset (40 of 80): the reported forkable count
+/// the saved subset is a proper subset (40 of 80): the reported forkable count
 /// is exercised rather than trivially equal to the cloud.
 const FIT_TOML: &str = r#"store = "results"
 [model]
@@ -160,7 +160,7 @@ n_trajectories = 20
 /// path, and the filter degenerates), so this one observes small counts through
 /// an overdispersed `neg_binomial`.
 ///
-/// `cum_at_35` is anchored one week PAST the last observation (t = 35 < t_end
+/// `cum_at_35` is anchored one week past the last observation (t = 35 < t_end
 /// = 40) — the in-window/out-of-window pair on one fit.
 const MODEL_NO_PATHS: &str = r#"
 time_unit = 'days
@@ -219,8 +219,8 @@ thin = 5
 const LAST_OBS: f64 = 70.0;
 const N0: f64 = 10_000.0;
 
-/// Linear-interpolated quantile, the type-7 rule `crate::quantile` uses. The
-/// oracle has to reduce the saved paths the SAME way the bander reduces the
+/// Linear-interpolated quantile, the type-7 rule `cli::quantile::quantile`
+/// uses. The oracle has to reduce the saved paths the same way the bander reduces the
 /// draws, or an exact comparison is meaningless.
 fn quantile(xs: &[f64], q: f64) -> f64 {
     let mut v = xs.to_vec();
@@ -331,7 +331,7 @@ fn in_window_value_at_reads_the_conditioned_path() {
     assert_eq!(saved.len(), 40, "20 saved paths per chain x 2 chains");
 
     let row = banded_row(&seg, "cum_infections");
-    // The forkable subset is REPORTED: the band is over the 40 draws that have
+    // The forkable subset is reported: the band is over the 40 draws that have
     // a conditioned path, and the other 40 are censored — not silently given
     // the replay's answer, which is the defect itself one draw at a time.
     assert_eq!(row["n_draws"], "80", "the cloud the cell replayed");
@@ -348,11 +348,11 @@ fn in_window_value_at_reads_the_conditioned_path() {
         );
     }
 
-    // ── Non-vacuity, without needing the pre-fix binary ─────────────────────
+    // ── Non-vacuity ─────────────────────────────────────────────────────────
     //
     // Cumulative infections are non-decreasing in t, so for any single replay
     // the value at last_obs is <= the value at last_obs + 4 weeks. The free-
-    // forward `cum_at_horizon` band is therefore an UPPER bound, quantile by
+    // forward `cum_at_horizon` band is therefore an upper bound, quantile by
     // quantile, on what `cum_infections` would read on the replay. Most replays
     // fizzle at one infection (I0 = 1, R0 = 1.75), so that upper bound is tiny —
     // and `cum_infections` is thousands. The two cannot be the same object.
@@ -409,9 +409,9 @@ fn in_window_value_at_reads_the_conditioned_path() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// A fit that stored NO smoothed latent path — every PMMH/PF fit today — has
+/// A fit that stored no smoothed latent path (every PMMH or PF fit) has
 /// nothing conditioned to read an in-window `value_at` on. It reports the
-/// quantity as fully censored and names it on stderr; it does NOT publish the
+/// quantity as fully censored and names it on stderr; it does not publish the
 /// free-forward number, which is the reported defect verbatim.
 ///
 /// The cost is real and deliberate: such a fit loses these quantities rather

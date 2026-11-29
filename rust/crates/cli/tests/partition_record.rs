@@ -1,10 +1,9 @@
 //! Every `fit run` and `profile` records its partition — which
 //! parameters it fixed, estimated or swept, and what declared each — and the
-//! legacy `estimated` / `fixed` fields of its record are generated from it
-//! (proposal `docs/dev/proposals/2026-10-26-parameter-roles.md`, Stage 1,
-//! §7.2, D4).
+//! `estimated` / `fixed` fields of its record are generated from it (proposal
+//! `docs/dev/proposals/2026-10-26-parameter-roles.md`, §7.2).
 //!
-//! Stage 1 changes no computed result: these tests read records only.
+//! These tests read records only.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -144,7 +143,7 @@ fn json(path: &Path) -> Value {
     serde_json::from_str(&std::fs::read_to_string(path).unwrap()).unwrap()
 }
 
-/// The legacy fields a record's `partition` generates: estimated names in
+/// The `estimated` and `fixed` fields a record's `partition` generates: estimated names in
 /// order, and every held value.
 fn legacy_of(partition: &Value) -> (Value, Value) {
     let mut estimated = Vec::new();
@@ -189,8 +188,9 @@ fn fit_run_records_its_partition_and_generates_the_legacy_fields() {
     assert_eq!(rho["via"], "inline");
     assert_eq!(rho["value"], 0.6);
     assert_eq!(rho["value_from"]["source"], "fit_toml_fixed");
-    // A typed constant is not a parameter: it is in no partition and no
-    // legacy field, and the fit ran without a `[fixed]` entry for it (gh#965).
+    // A typed constant is not a parameter: it is in neither the partition nor
+    // the `fixed` field, and the fit ran without a `[fixed]` entry for it
+    // (gh#965).
     assert!(part["parameters"].get("omega").is_none(), "{part:#}");
     assert!(meta["fixed"].get("omega").is_none(), "{meta:#}");
     let (estimated, fixed) = legacy_of(part);
@@ -280,7 +280,7 @@ fn a_profile_records_its_cli_fixed_values_as_cli_fixed_declarations() {
     assert_eq!(estimated, serde_json::json!(["gamma"]));
 }
 
-/// The legacy `estimated` list keeps the order of `[estimate]`, not the
+/// The `estimated` list keeps the order of `[estimate]`, not the
 /// model's.
 #[test]
 fn fit_run_keeps_the_estimated_order_of_the_fit_config() {

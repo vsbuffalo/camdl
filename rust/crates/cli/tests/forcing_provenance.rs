@@ -1,9 +1,9 @@
-//! ir/VERSION 0.33: a forcing declared `data = "path"` records WHICH file its
-//! knots came from and WHAT was in it.
+//! A forcing declared `data = "path"` records which file its knots came from
+//! and what was in it.
 //!
 //! The knots are read by `camdlc` and inlined into the IR, so the runtime
-//! never opens the file — which is why, before this, a completed fit could not
-//! name the one input most likely to change underneath it.
+//! never opens the file; without this record a completed fit could not name
+//! the input most likely to change underneath it.
 //!
 //! Three things are pinned here, and the first is the cross-language contract:
 //!
@@ -15,14 +15,14 @@
 //!    equivalence test, so this reads the committed golden IR and re-hashes
 //!    the same file here.
 //!
-//! 2. **A live compile records it**, with the path AS WRITTEN (relative,
+//! 2. **A live compile records it**, with the path as written (relative,
 //!    including its directory — not a basename and not the resolved absolute
 //!    path, which would bake one machine's layout into the IR).
 //!
 //! 3. **The hash tracks the bytes, and the knots track the values.** Editing
 //!    only a comment line in the data file moves the recorded hash and leaves
-//!    the inlined knots identical — which is the whole reason the hash is
-//!    provenance and not run identity (`ir::model_hash`:
+//!    the inlined knots identical, which is why the hash is provenance and
+//!    not run identity (`ir::model_hash`:
 //!    `ir_forcing_data_source_excluded_from_hash`).
 
 use std::path::{Path, PathBuf};
@@ -103,9 +103,8 @@ fn ocaml_digest_agrees_with_sha2_over_the_committed_golden() {
     );
 }
 
-/// A forcing that reads no file records no provenance — the field appends only
-/// when present, which is what keeps every other model's IR byte-identical
-/// across this schema bump.
+/// A forcing that reads no file records no provenance: the IR carries the
+/// `data_source` field only when the forcing reads a file.
 #[test]
 fn a_forcing_with_no_data_file_records_nothing() {
     let model = load(&repo_root().join("ocaml/golden/seir_seasonal_patch.ir.json"));
@@ -231,8 +230,8 @@ fn a_live_compile_records_the_file_and_tracks_its_bytes() {
     );
     assert_eq!(ds.sha256, sha256_hex(&plain_bytes));
 
-    // The same data, with a provenance comment block ahead of the header — the
-    // repo's own data-step convention (gh#144), which the loader skips. The
+    // The same data, with a provenance comment block ahead of the header (the
+    // repository's own data-step convention), which the loader skips. The
     // bytes differ; not one compiled value does.
     let tmp2 = tempfile::tempdir().unwrap();
     let (commented, commented_bytes) = compile_with_header(
@@ -258,13 +257,13 @@ fn a_live_compile_records_the_file_and_tracks_its_bytes() {
 }
 
 /// The identity claim end to end, through the real compiler rather than a
-/// hand-built `DataSource`: two models whose ONLY difference is where the
-/// forcing file sits — same bytes, different `data =` path, different absolute
-/// location — must produce the SAME model content hash. Someone who moves a
+/// hand-built `DataSource`: two models whose only difference is where the
+/// forcing file sits (same bytes, different `data =` path, different absolute
+/// location) must produce the same model content hash. Someone who moves a
 /// data directory, or copies a model into a second checkout, must keep their
 /// cached fits.
 ///
-/// The two `data =` paths have to DIFFER for this to assert anything. With the
+/// The two `data =` paths have to differ for this to assert anything. With the
 /// same relative path in both places the recorded provenance is identical, so
 /// the hashes would match even if `data_source` were folded into identity, and
 /// the test would pass for a reason unrelated to its claim.

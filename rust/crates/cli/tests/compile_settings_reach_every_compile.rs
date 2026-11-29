@@ -2,8 +2,7 @@
 //! compiler emits, so every compile a command makes must run under it when it
 //! is given, and none when it is not. Each command takes its compile settings
 //! as a value from `main` (`util::CompileSettings`) and passes them to every
-//! compile it makes; nothing reads a process-wide setting (proposal
-//! 2026-11-17, phase 3).
+//! compile it makes; nothing reads a process-wide setting.
 //!
 //! Each case runs a command with a logging `camdlc` shim first on `PATH`: the
 //! shim records, for every compiler invocation but the version probe and
@@ -13,9 +12,10 @@
 //! least once, every compile under `--no-licm` was told, and no compile
 //! without it was. The IR cache is off, so every compile reaches the shim.
 //!
-//! `simulate`, `fit run`, `pfilter` and `profile` are covered by
-//! their input-class tests (`keyed_no_licm`), which show the run identity
-//! move with the flag.
+//! `simulate`, `fit run`, `pfilter` and `profile` are covered by their
+//! input-class tests (the `tests.rs` of `sim_store`, `fit_command`,
+//! `pfilter_store` and `profile_store`), which vary `--no-licm` as one of the
+//! command's inputs.
 
 mod fit_store_support;
 mod script_support;

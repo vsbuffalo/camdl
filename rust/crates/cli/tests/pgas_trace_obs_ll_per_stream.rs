@@ -1,13 +1,12 @@
 //! gh#742: the PGAS trace carries `obs_ll` resolved by observation stream.
 //!
-//! `chain_<n>/trace.tsv` gains one `obs_ll_<stream>` column per declared stream
-//! alongside the existing `obs_ll`, so a multi-stream fit can be asked which
-//! stream it is straining against without re-running the filter — which for a
-//! national model is minutes per chain and gives a different realisation unless
-//! the seed is pinned.
+//! `chain_<n>/trace.tsv` carries one `obs_ll_<stream>` column per declared
+//! stream beside `obs_ll`, so a multi-stream fit can be asked which stream it
+//! is straining against without re-running the filter, which is slow for a
+//! large model and gives a different realisation unless the seed is pinned.
 //!
-//! What this pins that the in-crate `sim` test cannot: the columns are LABELLED,
-//! ALIGNED and POPULATED on disk. The `sim` test
+//! What this pins that the in-crate `sim` test cannot: the columns are labelled,
+//! aligned and populated on disk. The `sim` test
 //! (`pgas_obs_ll_per_stream.rs`) checks the decomposition at full `f64`
 //! precision in memory; here the values have been through the trace writer's
 //! 4-decimal formatting, so agreement is asserted to that precision. A trace
@@ -15,10 +14,10 @@
 //! different order from the header, mislabels every diagnostic on the row —
 //! silently, since every column is numeric.
 //!
-//! The multi-stream fixture is deliberately MULTI-CADENCE: `cases` weekly
+//! The multi-stream fixture is deliberately multi-cadence: `cases` weekly
 //! against `confirmations` daily. Every sweep evaluates the whole likelihood, so
 //! both columns must carry a number on every row — the weekly stream does not go
-//! blank on the days it has no observation, because the row is a SWEEP, not an
+//! blank on the days it has no observation, because the row is a sweep, not an
 //! observation time.
 //!
 //! Skipped when camdlc isn't present; the release binary is required (gh#105).
@@ -227,7 +226,7 @@ fn multi_cadence_trace_decomposes_obs_ll_by_stream() {
     let text = trace_of_post_leaf(&tmp.path().join("results"));
     let (cols, rows) = parse(&text);
 
-    // `obs_ll` stays — `fit summary` ranks PGAS chains on it (gh#667) — and each
+    // `obs_ll` is kept — `fit summary` ranks PGAS chains on it (gh#667) — and each
     // declared stream gains its own column beside it.
     for c in ["obs_ll", "obs_ll_cases", "obs_ll_confirmations"] {
         assert!(
@@ -236,7 +235,7 @@ fn multi_cadence_trace_decomposes_obs_ll_by_stream() {
             cols.join("\t"),
         );
     }
-    // Exactly one column per DECLARED stream, not one per stream × observation
+    // Exactly one column per declared stream, not one per stream × observation
     // time and not one per union index.
     let per_stream: Vec<&String> = cols.iter()
         .filter(|c| c.starts_with("obs_ll_"))
@@ -265,7 +264,7 @@ fn multi_cadence_trace_decomposes_obs_ll_by_stream() {
         let cases = parse_at(i_cases, "obs_ll_cases");
         let conf = parse_at(i_conf, "obs_ll_confirmations");
 
-        // Every column is populated on every row: a sweep evaluates the WHOLE
+        // Every column is populated on every row: a sweep evaluates the whole
         // likelihood, so the weekly stream contributes its own sum even though
         // most days carry no `cases` observation. A blank, an `NA`, or a zero
         // here would mean the weekly stream's terms were dropped.

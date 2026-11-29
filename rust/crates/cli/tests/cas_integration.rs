@@ -12,9 +12,8 @@ use sim_store_cells::SimCell;
 
 mod fit_store_support;
 
-/// Path to the release-built binary. Tests assume a prior
-/// `cargo build --release -p cli`, which happens automatically before
-/// `cargo test` in CI. Skips the test if the binary is absent.
+/// Path to the release-built binary. `skip_if_missing_binary` fails the test,
+/// naming `make build-rust`, when it is absent; `make test` builds it first.
 fn binary() -> PathBuf {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let bin = Path::new(&manifest)
@@ -232,15 +231,14 @@ fn cas_different_seed_new_cache_entry() {
 }
 
 /// gh#135 regression. Two structurally different models under identical
-/// params/backend/dt/seed must NOT collide to one stored cell: the
+/// params/backend/dt/seed must not collide to one stored cell: the
 /// model's digest (the whole-IR structural hash) has to separate them.
 ///
 /// The two models share a basename (`model.ir.json`) so the path's
-/// model-stem prefix is identical — the ONLY thing that can separate
-/// them is the model-level hash. They differ only in the `recovery`
-/// transition's rate (×2), a structural field folded into the model
-/// digest but NOT a parameter value, so `base_params_canonical` is
-/// identical between them.
+/// model-stem prefix is identical, and only the model-level hash can
+/// separate them. They differ only in the `recovery` transition's rate
+/// (×2), a structural field folded into the model digest and not a
+/// parameter value, so the parameter values they record are identical.
 #[test]
 fn cas_different_models_do_not_collide() {
     let bin = skip_if_missing_binary();
@@ -318,10 +316,8 @@ fn cas_different_models_do_not_collide() {
 
 #[test]
 fn cas_multi_seeds_writes_one_leaf_per_seed() {
-    // Storing is the default and a
-    // multi-cell run writes one leaf per cell. `--seeds 1:3` is
-    // three seed-slots → three leaves with
-    // three distinct seed-level segments.
+    // A multi-cell run writes one cell per seed: `--seeds 1:3` is three
+    // cells with three distinct run ids.
     let bin = skip_if_missing_binary();
     let tmp = tempfile::tempdir().unwrap();
     let output = tmp.path().join("output");
@@ -339,7 +335,7 @@ fn cas_multi_seeds_writes_one_leaf_per_seed() {
     let cells = live_cells(&output);
     assert_eq!(cells.len(), 3, "three seeds must produce three cells");
 
-    // Three distinct run_ids (the seed is in the key — count-in-the-key).
+    // Three distinct run_ids: the seed is part of the run id.
     let mut run_ids: Vec<String> = cells.iter().map(|c| c.run_id.clone()).collect();
     run_ids.sort();
     run_ids.dedup();
@@ -351,11 +347,11 @@ fn cas_multi_seeds_writes_one_leaf_per_seed() {
     assert_eq!(seeds, [1, 2, 3], "got {seeds:?}");
 }
 
-/// Count-in-the-key: `--replicates N` (no `--draws`) writes N distinct leaves,
-/// one per stochastic replicate, each with its own XOR-mixed seed and a
-/// distinct `run_id`. A lone run writes exactly one leaf. This guards the
-/// engine wiring that maps `--replicates` onto the rep dimension for the
-/// `Point` param-source (regression: it previously collapsed to one run).
+/// `--replicates N` (no `--draws`) writes N distinct cells, one per
+/// stochastic replicate, each with its own XOR-mixed seed and a distinct
+/// `run_id`, because the seed is part of the run id. A lone run writes exactly
+/// one cell. This guards the wiring that maps `--replicates` onto the
+/// replicate dimension for a single parameter point.
 #[test]
 fn cas_replicates_write_one_leaf_each_and_single_run_writes_one() {
     let bin = skip_if_missing_binary();
@@ -388,14 +384,12 @@ fn cas_replicates_write_one_leaf_each_and_single_run_writes_one() {
     assert_eq!(live_cells(&out1).len(), 1, "a lone simulate run must write exactly one cell");
 }
 
-/// The load-bearing invariant: the multi-cell path (`simulate --seeds …`,
-/// whose sink wraps the shared `CasSink`) and the single-cell path
-/// (`simulate --seed N`) write leaves at the SAME store paths with the SAME
-/// `run_id`s and BYTE-IDENTICAL `traj.tsv` for the same (model, config,
-/// params, scenario, process_seed) cells. Both resolve identity through one
-/// `CasSink`, so divergence here means the two paths resolved identity
-/// differently — a silent-wrong-answer class bug (a lone run's leaf would
-/// never be a hit for the same cell of an ensemble, or vice versa).
+/// The multi-cell path (`simulate --seeds …`) and the single-cell path
+/// (`simulate --seed N`) write cells at the same store paths, with the same
+/// `run_id`s and byte-identical `traj.tsv`, for the same (model, config,
+/// params, scenario, seed) cells. A divergence means the two paths resolve
+/// identity differently: a lone run's cell would never be a cache hit for the
+/// same cell of an ensemble, or the reverse.
 #[test]
 fn multi_cell_and_single_cell_leaves_are_byte_identical() {
     let bin = skip_if_missing_binary();
@@ -464,7 +458,7 @@ fn model_dirs(sims: &Path) -> Vec<String> {
     v
 }
 
-/// gh#583 item E. Every run of the same cell of a `.camdl` SOURCE model must
+/// gh#583 item E. Every run of the same cell of a `.camdl` source model must
 /// land on the same store path. The model directory is named for the source
 /// stem, never for the compiled IR the source resolved to — the IR cache's
 /// content hash, or `camdl_<pid>` with the cache off — which would put the
@@ -587,8 +581,8 @@ fn list_shows_cached_runs() {
     assert!(stdout.contains("baseline"), "list should show scenario name");
 }
 
-/// `--starts from_mle=<hash>` resolves a short prefix of a method leaf's
-/// `run_id` to that leaf (Hardening #9's resolver behaviour).
+/// `--starts from_mle=<hash>` resolves a short prefix of a fit run's
+/// `run_id` to that run, and refuses a handle that names no stored result.
 #[test]
 fn starts_from_resolves_short_hash() {
     let bin = skip_if_missing_binary();
@@ -811,7 +805,7 @@ fn sweep_point_is_recorded_in_run_json_and_listed() {
 
     // The golden sir_basic IR directly (no .camdl → camdlc step), the
     // non-swept params pinned by a params file. No `--scenario`: sir_basic's
-    // `baseline` PRESET sets beta, so a beta sweep under it is refused
+    // `baseline` preset sets beta, so a beta sweep under it is refused
     // (`scenario_coordinate_collision_gh572.rs`); the implicit arm leaves beta
     // to the sweep.
     let params_path = tmp.path().join("params.toml");
@@ -897,10 +891,8 @@ fn sweep_dry_run_prints_the_grid_and_writes_nothing() {
 
 #[test]
 fn simulate_batch_flag_rejected_cleanly() {
-    // `simulate FILE --batch OTHER` used to silently misinterpret the
-    // first positional as the batch TOML path. With the flag removed,
-    // the single-run parser errors cleanly on the unknown flag rather
-    // than panicking or silently doing the wrong thing.
+    // `simulate` has no `--batch` flag: the parser refuses it as an
+    // unexpected argument, without panicking or reading the file.
     let bin = skip_if_missing_binary();
     let tmp = tempfile::tempdir().unwrap();
     let batch_path = tmp.path().join("foo.toml");
@@ -1034,7 +1026,7 @@ fn out_of_band_leaf_is_found_via_walk_fallback() {
     let tmp = tempfile::tempdir().unwrap();
     let output = tmp.path().join("output");
 
-    // Store one sim, then a SECOND (seed 2) in a later invocation.
+    // Store one sim, then a second (seed 2) in a later invocation.
     for seed in ["1", "2"] {
         Command::new(&bin).env_remove("CLICOLOR_FORCE")
             .args(["simulate", &golden_sir_basic().to_string_lossy(),
@@ -1058,7 +1050,7 @@ fn out_of_band_leaf_is_found_via_walk_fallback() {
         "must not report 'no match' for a later cell");
 }
 
-/// A cell whose folder was removed must NOT resolve to the dead path; `show`
+/// A cell whose folder was removed must not resolve to the missing path; `show`
 /// reports a clean "no match" instead of pointing at the missing cell.
 #[test]
 fn removed_leaf_does_not_resolve_to_dead_path() {
@@ -1144,9 +1136,9 @@ fn ensemble_round_trip_deps_cat_and_list() {
         "combined TSV must contain replicates 0,1,2, got {reps:?}");
 }
 
-/// Item C: `simulate` (single AND multi-cell) with NO `-o` writes NOTHING to
-/// stdout — the stored cells are the system of record. The `-o` export still
-/// works, and the cells exist either way.
+/// `simulate`, single- and multi-cell, writes nothing to stdout without `-o`:
+/// the result is in the stored cells. With `-o` the export is written to the
+/// file, stdout stays empty, and the export equals `cat @LABEL`.
 #[test]
 fn simulate_writes_nothing_to_stdout_without_output_flag() {
     let bin = skip_if_missing_binary();
@@ -1240,8 +1232,8 @@ simulate { from = 0 'days  to = 60 'days }
 }
 
 /// `simulate --event-log` records the event log as a by-product of the cell,
-/// `<cell>/event_log/event_log-<hash>/event_log.tsv`. The recorder is passive
-/// (Tier 2a), so the cell's run_id, `traj.tsv` bytes and own files are those of
+/// `<cell>/event_log/event_log-<hash>/event_log.tsv`. The recorder is passive,
+/// so the cell's run_id, `traj.tsv` bytes and own files are those of
 /// a plain `simulate` at the same seed. `--event-log PATH` also writes PATH as
 /// a byte-identical export (symmetric with `-o` for the trajectory).
 #[test]
@@ -1294,7 +1286,7 @@ fn event_log_lands_in_the_sim_leafs_child() {
         "--event-log PATH export must be byte-identical to the stored event_log.tsv");
 }
 
-/// A `--label` passed to `simulate` names the invocation EVEN WHEN its cell is
+/// A `--label` passed to `simulate` names the invocation even when its cell is
 /// already stored: `cat @LABEL` renders the run's table. A label-less rerun
 /// does not take the label away.
 #[test]
@@ -1319,7 +1311,7 @@ fn simulate_label_applies_on_cached_leaf() {
     let cell = sole_cell(&out);
     assert!(!cat_label().status.success(), "no --label → `@added later` names nothing");
 
-    // 2. re-run SAME params WITH --label: the stored cell is reused and the
+    // 2. re-run the same params with --label: the stored cell is reused and the
     //    label names the run.
     run(Some("added later"));
     assert_eq!(sole_cell(&out).dir, cell.dir, "the labelled rerun reuses the stored cell");
@@ -1329,7 +1321,7 @@ fn simulate_label_applies_on_cached_leaf() {
         String::from_utf8_lossy(&cat.stderr));
     let table = cat.stdout;
 
-    // 3. label-less rerun must PRESERVE the existing label (absence ≠ clear).
+    // 3. a label-less rerun keeps the existing label (absence ≠ clear).
     run(None);
     let cat = cat_label();
     assert!(cat.status.success(), "a label-less rerun must not wipe an existing label");
@@ -1351,7 +1343,7 @@ fn list_collapses_ensemble_members_and_accepts_root_flag() {
         .status().expect("spawn").success());
 
     // JSONL: one record per line on stdout. Parse each line and inspect the
-    // TOP-LEVEL `kind`.
+    // top-level `kind`.
     let count_kind = |args: &[&str], kind: &str| -> usize {
         let out = Command::new(&bin).env_remove("CLICOLOR_FORCE").args(args).output().expect("spawn");
         String::from_utf8_lossy(&out.stdout).lines()
@@ -1421,7 +1413,7 @@ fn stdout_streams_trajectory_and_skips_the_store() {
 
 /// Progress rendering is passive: a multi-cell `simulate` produces a
 /// byte-identical trajectory whether progress is `none` or `pretty`. The bars
-/// must never perturb the RNG / draw order (the engine's determinism contract).
+/// must not perturb the RNG or the draw order.
 #[test]
 fn progress_mode_does_not_change_trajectories() {
     let bin = skip_if_missing_binary();

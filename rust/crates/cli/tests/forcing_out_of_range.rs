@@ -1,16 +1,15 @@
 //! A time function evaluated outside the range on which it is defined is an
 //! error unless the run is given `--allow-forcing-extrapolation` (or, in a fit
 //! config, `[config] allow_forcing_extrapolation = true`). Under the override
-//! the end value is held exactly as before, one warning per function names its
-//! range and the span held, and the override is recorded in `run.json`.
+//! the end value is held, one warning per function names its range and the
+//! span held, and the run records the override.
 //!
 //! One model per kind that has a range: an `interpolated` forcing read
 //! linearly, as a cubic spline and piecewise-constant (`method = linear |
 //! spline | constant`), and a `bspline` over a window. Each forcing's data, or
 //! window, ends at t = 50 while the run goes to t = 100.
 //!
-//! Spec: docs/engineering/forecasting.md §1.7 (D44, D48); proposal
-//! docs/dev/proposals/2026-11-15-temporal-architecture-migration.md Stage 0(f).
+//! Spec: docs/engineering/forecasting.md §1.7.
 
 mod fit_store_support;
 
@@ -461,10 +460,10 @@ fn a_fit_toml_handle_does_not_stand_for_a_flag_made_fit() {
 /// `profile`), given a fit made with `--allow-forcing-extrapolation` on the
 /// command line: named by its leaf, the fit's stored config holds the
 /// override, so the command runs past the forcing's range and records the
-/// override (`pfilter` also the forcing it held) (gh#1235, gh#1268). Neither is the same stored computation as the file
-/// under the flag: a filter run given a stored fit depends on its problem,
-/// and `profile` keys the config's text as read, which for a stored fit is
-/// its `problem.toml`. Named by its
+/// override (`pfilter` also the forcing it held) (gh#1235, gh#1268). Neither
+/// is the same stored computation as the file under the flag: a filter run
+/// given a stored fit depends on its problem, and `profile` keys the config's
+/// text as read, which for a stored fit is its `problem.toml`. Named by its
 /// `fit.toml`, the problem is the file's, which does not hold the override
 /// (gh#896), so the same command is refused at the forcing rather than run as
 /// the flag-made fit.
@@ -854,8 +853,8 @@ fn refused_fit_marks_its_claim_failed(chains: usize) -> Vec<(&'static str, PathB
     leaves
 }
 
-/// Every record under `root`: an old-store leaf's `run.json`, and for a
-/// result folder in the run store its `run.json` with the `run_id` and `kind`
+/// Every record under `root`: a `run.json` with no `identity.json` beside it
+/// as it is, and for a result folder in the run store its `run.json` with the `run_id` and `kind`
 /// of its `identity.json` and, as `inputs`, its `provenance.json` (a filter
 /// run's) or `run_inputs.json` (a fit run's).
 fn statuses(root: &Path) -> Vec<(PathBuf, serde_json::Value)> {
@@ -914,12 +913,12 @@ fn the_override_holds_with_one_warning_per_function() {
     }
 }
 
-/// The held values are the values the forcing had before this check existed:
-/// for the linear and piecewise-constant reads, a hold at the last data point
-/// is the same function as data extended by one more row carrying the last
-/// value, so the two trajectories are byte-identical. (A cubic spline or a
-/// B-spline changes shape inside its range when a point is added, so they
-/// have no such oracle; the hold itself is untouched code.)
+/// The held value is the forcing's value at the end of its range: for the
+/// linear and piecewise-constant reads, a hold at the last data point is the
+/// same function as data extended by one more row carrying the last value, so
+/// the two trajectories are byte-identical. (A cubic spline or a B-spline
+/// changes shape inside its range when a point is added, so they have no such
+/// oracle.)
 #[test]
 fn the_held_trajectory_is_the_extended_data_trajectory() {
     for kind in ["linear", "constant"] {
@@ -988,13 +987,13 @@ fn the_override_is_in_the_run_identity() {
 
 }
 
-/// The distinct `run_id`s of the committed `run.json`s under `cas`.
 /// The `identity.json` beside a run store's `run.json`, if it is one.
 fn run_store_identity(run_json: &Path) -> Option<serde_json::Value> {
     let b = std::fs::read_to_string(run_json.with_file_name("identity.json")).ok()?;
     serde_json::from_str(&b).ok()
 }
 
+/// The distinct `run_id`s of the committed `run.json`s under `cas`.
 fn run_ids(cas: &Path) -> std::collections::BTreeSet<String> {
     let mut out = std::collections::BTreeSet::new();
     let mut stack = vec![cas.to_path_buf()];

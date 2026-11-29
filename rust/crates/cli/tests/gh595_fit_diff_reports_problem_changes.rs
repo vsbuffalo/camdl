@@ -1,11 +1,11 @@
 //! gh#595: `camdl fit diff` must report every change to the fit problem —
 //! parameters added to or dropped from `[estimate]` / `[fixed]`, a changed
 //! `[fixed]` value, a different model, different data — not only the
-//! `[estimate]`↔`[fixed]` moves its hand-written comparison knew about.
+//! `[estimate]`↔`[fixed]` moves.
 //!
-//! Before the fix, a config that added a new `[estimate]` parameter, dropped a
+//! The defect: a config that added a new `[estimate]` parameter, dropped a
 //! `[fixed]` one and pointed at a different model was reported as
-//! "(no parameter changes)": a positive claim, and false.
+//! "(no parameter changes)", a positive claim that was false.
 //!
 //! End-to-end via the release `camdl` binary; skipped when it or `camdlc.exe`
 //! is missing.

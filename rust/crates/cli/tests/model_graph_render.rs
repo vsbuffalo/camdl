@@ -1,13 +1,12 @@
 //! Integration test: `camdl render --format graph` emits the structured flow
 //! graph (`model.graph.json`) a viewer (camdl-scope) draws the compartmental
-//! diagram from without recompiling — the sidecar `fit run` archives beside
-//! `model.render.json`.
-//!
-//! Proposal: docs/dev/proposals/2026-07-20-model-diagram-and-identifiability.md
+//! diagram from without recompiling, and which a stored model source holds
+//! beside `model.render.json`.
 //!
 //! Shells out to the built `camdl` binary and exercises the real
 //! compile → render-graph path (`camdl render` delegating to `camdlc render
-//! --format graph`, the same emitter `util::render_model_graph_json` reads).
+//! --format graph`, the same emitter the store's model source reads through
+//! `util::camdlc_render`).
 //! The model is an age-stratified SIR carrying every feature the emitter must
 //! surface: an `age` plate, a mean-field pool read through `let` bindings, a
 //! `consecutive(age)` aging edge, a birth inflow (empty source), and a death

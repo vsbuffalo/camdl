@@ -1,33 +1,31 @@
 //! Sparse/holes through the `camdl fit` path.
 //!
 //! `camdl fit` (IF2, PGAS, PMMH, ODE-MLE, and the post-fit PFilter method) must
-//! LOAD a holed series (a value-column `NA` = a missing observation) and route
-//! the holes — as `None` cells — through the already hole-correct scoring seam
-//! (`MultiStreamObsModel`). A hole contributes NO likelihood term, but its
-//! observation time stays in the grid so the incidence accumulator still resets
-//! at it (pomp `accumvars` fixed-bin semantics).
+//! load a holed series (a value-column `NA` = a missing observation) and route
+//! the holes, as `None` cells, through the scoring in `MultiStreamObsModel`. A
+//! hole contributes no likelihood term, but its observation time stays in the
+//! grid so the incidence accumulator still resets at it (pomp `accumvars`
+//! fixed-bin semantics).
 //!
-//! Before the loader change, `camdl fit` rejected `NA` at load with the
-//! dense-loader error ("missing value `NA` ... not supported on this path");
-//! the tests below are RED against that code and GREEN once the fit runner
-//! loads via the cells loader and threads the cells into `build_obs_model`.
+//! A fit runner that loaded data through the dense loader would refuse `NA` at
+//! load ("missing value `NA` ... not supported on this path").
 //!
 //! Coverage:
 //!   * `fit_if2_on_holed_series_runs_and_is_finite` — `camdl fit` (IF2) on a
 //!     series with an interior hole loads, runs, and produces a finite best
-//!     loglik (was: hard error at load).
+//!     loglik.
 //!   * `fit_pfilter_method_loglik_matches_standalone_pfilter_on_holes` — the
-//!     fit's internal PFilter-method loglik on the holed series at FIXED params
-//!     equals `camdl pfilter` on the SAME holed data at the same
-//!     params/seed/particles. Same machinery → exact match. Pins that the fit
-//!     path routes holes through the same hole-correct code, not a parallel
+//!     fit's internal PFilter-method loglik on the holed series at fixed params
+//!     equals `camdl pfilter` on the same holed data at the same
+//!     params/seed/particles, to the precision the two write. Pins that the fit
+//!     path routes holes through the same scoring code, not a parallel
 //!     reimplementation.
 //!   * `dense_fit_pfilter_method_matches_standalone_pfilter` — dense parity: a
 //!     no-hole series scores identically through the fit path and standalone
 //!     pfilter (the cell loader's all-`Some` output is the dense path).
 //!
-//! Silent-skip if the release binary / camdlc is not built (mirrors
-//! `incidence_t0` / `fit_priors`).
+//! A missing release binary or `camdlc.exe` fails the test, naming the make
+//! target that builds it.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -148,7 +146,7 @@ cooling = 0.9
     (p, out_root)
 }
 
-/// Write a PFilter-method fit.toml at FIXED params (start = the truth so the
+/// Write a PFilter-method fit.toml at fixed params (start = the truth so the
 /// PF runs at the same params the standalone `camdl pfilter` is given). One
 /// replicate, prequential off (a holed series + prequential is rejected;
 /// here we just want the bare filter loglik).
@@ -190,7 +188,7 @@ fn run_fit(bin: &Path, fit_toml: &Path, seed: &str) -> std::process::Output {
 
 /// Read the single replicate's loglik from the PFilter method's `logliks.tsv`.
 fn read_pfilter_method_loglik(out_root: &Path) -> f64 {
-    // .../fits/<fit>/01-check-<hash>/seed_<S>-<hash>/logliks.tsv
+    // The first `logliks.tsv` found under the store.
     let mut found = None;
     for entry in walk(out_root) {
         if entry.file_name().is_some_and(|n| n == "logliks.tsv") {
@@ -255,7 +253,7 @@ fn fit_if2_on_holed_series_runs_and_is_finite() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
 
-    // Must NOT fail at load with the dense-loader's NA rejection.
+    // Must not fail at load with the dense-loader's NA rejection.
     assert!(out.status.success(),
         "camdl fit (IF2) on a holed series must load + run, not error.\n\
          stdout:\n{stdout}\nstderr:\n{stderr}");
@@ -263,7 +261,7 @@ fn fit_if2_on_holed_series_runs_and_is_finite() {
         !stderr.contains("not supported on this path") && !stderr.contains("only handled by"),
         "fit must not reject the hole with the dense-loader error:\n{stderr}");
 
-    // The reported best loglik must be finite (a hole omits a term; it does NOT
+    // The reported best loglik must be finite (a hole omits a term; it does not
     // turn the loglik into -inf/NaN). The line is e.g.
     // "best chain: 1 (loglik=-13.31 ± 0.02)" — parse the token after `loglik=`.
     let combined = format!("{stdout}\n{stderr}");

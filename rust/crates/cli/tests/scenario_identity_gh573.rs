@@ -2,13 +2,14 @@
 //! *effective* delta — composed `enable`/`disable`/`set` plus `scale` — not of
 //! the preset's own literal fields.
 //!
-//! Before the fix the `scenario` identity level hashed only a preset's own
-//! `enable`/`disable`/`params`, while the value resolver applied composed
-//! fields and `scale`. Two presets differing only in `scale`, or only in what
-//! they `compose`, received one `run_id` and produced two trajectories.
+//! The value resolver applies composed fields and `scale`. A `scenario`
+//! identity level that hashed only a preset's own `enable`/`disable`/`params`
+//! would give two presets differing only in `scale`, or only in what they
+//! `compose`, one `run_id` for two different trajectories.
 //!
-//! CLI-level on purpose: the defect was in the wiring (which fields reached
-//! the hasher), so a hasher-only test would stay green while it was broken.
+//! The test runs the command line because the defect was in the wiring
+//! (which fields reached the hasher), so a hasher-only test would stay green
+//! while it was broken.
 //! Both store paths are covered — several `--scenario` arms in one invocation
 //! (the multi-cell sink) and one arm per invocation (the single-cell path),
 //! which build their scenario delta at separate sites.
@@ -168,7 +169,7 @@ fn simulate_each(scenarios: &[&str]) -> (BTreeMap<String, Leaf>, BTreeMap<String
     (leaves_by_scenario(&out), mirrors)
 }
 
-/// The premise and the claim for a pair that must NOT share an address: the
+/// The premise and the claim for a pair that must not share an address: the
 /// trajectories differ, so the `run_id`s must too.
 fn assert_distinct(leaves: &BTreeMap<String, Leaf>, a: &str, b: &str) {
     assert_ne!(

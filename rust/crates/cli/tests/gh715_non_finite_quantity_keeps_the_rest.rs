@@ -1,15 +1,14 @@
 //! gh#715: one non-finite draw in one `quantities` entry must not destroy the
 //! whole predictive artifact.
 //!
-//! The reported case: `growth = value_at(I, last_obs) / value_at(I, last_obs -
-//! 2 'weeks)` divides by an empty compartment on 3 of 200 draws — an ordinary
-//! member of that posterior, not a corrupt run — and `camdl predict` wrote
-//! **nothing at all**: no `predictive/`, no `observed/`, no bands for any of
-//! four observation streams, and none of the other 21 quantities. That cost
-//! four of five arms of a model comparison their entire posterior predictive.
+//! In the reported case, `growth = value_at(I, last_obs) / value_at(I, last_obs -
+//! 2 'weeks)` divided by an empty compartment on a few draws (ordinary members
+//! of that posterior, not a corrupt run), and `camdl predict` wrote nothing at
+//! all: no `predictive/`, no `observed/`, no bands for any observation stream,
+//! and none of the other quantities.
 //!
-//! Refusing to quantile a `NaN`/±∞ is right; taking the artifact down with it
-//! is not. Same rule as the free-forward tail (proposal
+//! A `NaN` or ±∞ is refused a quantile, and the rest of the artifact is still
+//! written. The rule is the free-forward tail's (proposal
 //! `docs/dev/proposals/2026-09-08-workflow-first-fit-config.md` §3.5): the entry
 //! that produced the non-finite value is recorded as a failure with the draw
 //! index and the quantity name, every other quantity and every stream artifact

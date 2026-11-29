@@ -1,19 +1,17 @@
-//! Warm-up observability golden invariant (PMMH).
+//! Warm-up rows in the PMMH trace, and none in the posterior.
 //!
 //! The streaming per-chain `trace.tsv` must carry warm-up rows (`step <
-//! burn_in`) so a live tail sees the chain moving during burn-in, WHILE the
-//! canonical posterior (`draws.tsv`) stays exactly the post-burn-in, thinned
-//! tail. This pins the additive-observability contract:
+//! burn_in`) so a live tail sees the chain moving during burn-in, while the
+//! posterior (`draws.tsv`) stays exactly the post-burn-in, thinned tail:
 //!
-//!   1. `trace.tsv` DOES contain `step < burn_in` rows (the fix) AND
-//!      post-burn-in rows.
-//!   2. `draws.tsv` holds exactly the post-burn-in trace rows — one per
+//!   1. `trace.tsv` contains `step < burn_in` rows and post-burn-in rows.
+//!   2. `draws.tsv` holds exactly the post-burn-in trace rows, one per
 //!      `step >= burn_in` trace row (warm-up filtered back out of the
 //!      posterior), and its estimated-parameter values match those rows
 //!      verbatim (the draws reader copies the trace's own strings).
 //!
-//! Before the emission fix, PMMH wrote no warm-up rows, so assertion (1) fails
-//! (red). Skipped when the release binary / camdlc is missing.
+//! The defect pinned: PMMH wrote no warm-up rows, so assertion (1) failed. The
+//! test returns without running when the release binary or camdlc is missing.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -196,7 +194,7 @@ fn pmmh_trace_carries_warmup_but_draws_excludes_it() {
         }
     }
 
-    // (1) The fix: warm-up rows ARE present (red before the emission change).
+    // (1) Warm-up rows are present.
     assert!(warmup_rows > 0,
         "trace.tsv must contain warm-up rows (step < {BURN_IN}) for live burn-in observability");
     assert!(!post_params.is_empty(), "trace.tsv must also contain post-burn-in rows");

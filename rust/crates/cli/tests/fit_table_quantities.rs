@@ -1,20 +1,19 @@
-//! End-to-end acceptance for `camdl fit table --quantity <NAME>` — Phase 2b of
-//! the predictive-ergonomics work. A `fit table` column surfaces the posterior
-//! median (q50) of a scalar generated quantity per fit, read from
-//! `quantities/<NAME>.tsv` of the run's prediction or DERIVED on demand by spawning
-//! `camdl predict --condition none` for fits that carry a posterior cloud.
+//! End-to-end acceptance for `camdl fit table --quantity <NAME>`. A `fit table`
+//! column shows the posterior median (q50) of a scalar generated quantity per
+//! fit, read from `quantities-model/<NAME>.tsv` of the run's stored prediction,
+//! or derived on demand by spawning `camdl predict --condition none` for a fit
+//! that carries a posterior cloud.
 //!
 //! Properties under test:
-//!   (a) derive-on-demand: a PGAS fit that was NOT predicted gets its `peak`
-//!       column filled (the table ran predict), and the derived TSV now exists;
+//!   (a) derive-on-demand: a PGAS fit that was not predicted gets its `peak`
+//!       column filled (the table ran predict), and the derived TSV exists;
 //!   (b) read-existing: a subsequent table read returns the same q50 the derive
-//!       wrote into `quantities/peak.tsv`;
-//!   (c) an IF2 (optimizer) fit renders `—` — predict refuses a point-estimate
-//!       fit, and the table doesn't crash;
+//!       wrote into `quantities-model/peak.tsv`;
+//!   (c) an IF2 (optimizer) fit renders `—`: predict refuses a point-estimate
+//!       fit, and the table does not fail;
 //!   (d) the default `fit table` (no `--quantity`) emits no quantity column.
 //!
-//! Phase 2b of
-//! docs/dev/proposals/2026-06-27-sealed-fit-packets-handles-and-override-algebra.md
+//! Design: docs/dev/proposals/2026-06-27-sealed-fit-packets-handles-and-override-algebra.md
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -58,7 +57,7 @@ fn skip_if_missing_binary() -> PathBuf {
     bin
 }
 
-/// A closed SIR with a weekly NegBinomial observation and a single SCALAR
+/// A closed SIR with a weekly NegBinomial observation and a single scalar
 /// generated quantity `peak = max(I / N)`.
 const MODEL: &str = r#"
 time_unit = 'days
@@ -182,9 +181,9 @@ burn_in = 20
 thin = 1
 "#;
 
-// `mh` is the deterministic Metropolis-Hastings — an ODE Bayesian sampler (no
+// `mh` is the deterministic Metropolis-Hastings, an ODE Bayesian sampler (no
 // particle filter, hence no `particles` key). It writes a posterior `draws.tsv`
-// just like PGAS/PMMH, so the artifact gate must accept it.
+// as PGAS and PMMH do, so the derive gate must accept it.
 const MH: &str = r#"[method]
 algorithm = "mh"
 backend = "ode"
@@ -196,11 +195,10 @@ thin = 1
 
 #[test]
 fn quantity_fills_for_mh_fit_not_just_a_method_allowlist() {
-    // gh#322 review (should-fix): the derive gate used a method allowlist
-    // (`pgas|pmmh`) that silently dropped `mh` — a Bayesian sampler that ALSO
-    // writes `draws.tsv`. Routed through the artifact authority
-    // (`resolve_posterior_draws`: does a method have draws.tsv?), an mh fit's
-    // quantity is DERIVED, not rendered `—`.
+    // gh#322: the derive gate is whether the method wrote a `draws.tsv`
+    // (`resolve_posterior_draws`), not a method-name list. A list such as
+    // `pgas|pmmh` drops `mh`, which also writes `draws.tsv`, and renders `—`
+    // for a quantity that exists; an mh fit's quantity is derived.
     let bin = skip_if_missing_binary();
     let tmp = std::env::temp_dir().join(format!("camdl_table_q_mh_{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&tmp);
@@ -247,7 +245,7 @@ fn quantity_derives_on_demand_then_reads_existing() {
     std::fs::write(tmp.join("weekly_cases.tsv"), DATA).unwrap();
     std::fs::write(tmp.join("fit.toml"), fit_toml(PGAS, "results")).unwrap();
 
-    // A PGAS fit, NOT predicted.
+    // A PGAS fit, not predicted.
     let out = run(&bin, &tmp, &["fit", "run", "fit.toml", "--seed", "1"]);
     assert!(
         out.status.success(),

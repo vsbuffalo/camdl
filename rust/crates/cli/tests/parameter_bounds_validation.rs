@@ -1,12 +1,10 @@
 //! End-to-end CLI tests for parameter bounds + finite-value validation
 //! (gh#31).
 //!
-//! Before this fix, `camdl simulate` silently accepted parameter values
-//! outside the `[bounds: lo, hi]` declared in the model — only the
-//! prior-sampling path bounds-checked. The simulation ran, the output
-//! looked plausible, and the user got no signal that they violated the
-//! model author's declared validity range. For policy-informing
-//! software, that's a silent-wrong-answer class bug.
+//! A parameter value outside the `in [lo, hi]` the model declares must stop
+//! `camdl simulate` before it runs. Accepted, it produces output that looks
+//! plausible and gives the user no signal that they violated the model
+//! author's declared validity range.
 //!
 //! This test file covers the validation matrix from the issue:
 //!
@@ -323,11 +321,11 @@ fn multiple_oob_params_reported_in_one_error() {
 
 // ─── `probability` is bounded by its type, not only by `in [...]` (gh#763) ───
 //
-// The value check and the fit's search box must be the SAME interval. While
-// they disagreed, a `probability` outside [0, 1] passed validation and was
-// then silently clamped by the logit — a plausible-looking wrong answer
-// rather than an error. `real` has no such support and must stay unbounded,
-// which `finite_value_on_unbounded_param_accepted` above pins on `vacc_eff`.
+// The value check and the fit's search box must be the same interval. If they
+// differ, a `probability` outside [0, 1] passes validation and is then clamped
+// by the logit without a message: a plausible-looking wrong answer rather than
+// an error. `real` has no such support and must stay unbounded, which
+// `unbounded_param_with_finite_value_is_accepted` above pins on `vacc_eff`.
 
 /// Same shape as `write_bounded_model`, but `report : probability` declares
 /// no `in [...]` — its only constraint is the type.
@@ -408,7 +406,7 @@ fn probability_inside_the_unit_interval_is_accepted() {
     write_untyped_probability_model(&model);
     write_probability_params(&params);
 
-    // Non-vacuity: the new rejection must not swallow legitimate values,
+    // Non-vacuity: the type-range rejection must not swallow legitimate values,
     // including both endpoints.
     for v in ["0", "0.25", "1"] {
         let (status, stderr) = run_simulate(
@@ -503,7 +501,8 @@ fn negative_value_for_a_nonnegative_kind_errors() {
         "a negative lag from a params file must be refused; stderr:\n{stderr}");
 }
 
-/// The [0, ∞) of these kinds is closed at 0 (spec §4.4), a `real` has no
+/// The [0, ∞) of these kinds is closed at 0 (`docs/camdl-language-spec.md`
+/// §4.1, §4.4), a `real` has no
 /// lower end, and declared bounds replace the kind's range.
 #[test]
 fn zero_real_and_declared_bounds_are_accepted() {

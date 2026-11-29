@@ -1,17 +1,15 @@
-//! Run-identity parity between simulate's run path and its identity path
-//! (audit 2026-08-23 #1/#2; proposal
-//! docs/dev/proposals/2026-08-23-run-identity-and-store-contract.md Phase 1).
+//! A simulation cell's run id is computed from the inputs the cell ran with
+//! (`docs/dev/proposals/2026-08-23-run-identity-and-store-contract.md`).
 //!
-//! `resolve_run_model` applies `--integrator` and `--param-vec` to the model
-//! that is RUN; `build_simulate_cas_sink` builds the model that is HASHED in
-//! a second load. Before the fix the second load skipped both overrides, so
-//! two runs with different settings shared one `run_id` — the second was
-//! silently served the first's trajectory (pre-S1), or died with
-//! DivergentRecompute (post-S1). These tests pin that each override splits
-//! the leaves: two settings, two CAS leaves, both runs succeeding.
+//! `util::resolve_run_model` applies `--integrator` and `--param-vec` to the
+//! model that is run. An identity computed from the model without those
+//! overrides would give two runs with different settings one `run_id`, and
+//! the second would be served the first's trajectory. These tests check that
+//! each override, and each way of supplying parameter values, gives the leaves
+//! the run ids of what ran: two settings, two leaves, both runs succeeding.
 //!
-//! Shells out to the built `camdl` binary; skipped silently when the release
-//! binary or `camdlc.exe` isn't present (rust-only CI / pre-build).
+//! The tests run the release `camdl` binary and return early, passing, when
+//! it or `camdlc.exe` is missing.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -107,10 +105,10 @@ fn integrator_override_splits_the_cas_leaves() {
         "rk4 and rk45 runs must land in two distinct CAS leaves");
 }
 
-/// `--force` must actually replace the stored artifact. It never did: the
-/// cell was recomputed and the fresh bytes were discarded at commit as an
-/// already-completed no-op, so the leaf kept its original content. The store
-/// now has an overwrite door (displace-then-recompute, incumbent quarantined).
+/// `--force` replaces the stored artifact: the store moves the incumbent leaf
+/// into `.quarantine` and recomputes. The defect was a recompute whose fresh
+/// bytes were discarded at commit as an already-completed no-op, so the leaf
+/// kept its original content.
 #[test]
 fn force_replaces_the_stored_leaf() {
     let bin = camdl_bin();
@@ -142,8 +140,8 @@ fn force_replaces_the_stored_leaf() {
         assert!(o.status.success(), "simulate failed: {}", String::from_utf8_lossy(&o.stderr));
     };
 
-    // The observable is the quarantine: forcing DISPLACES the incumbent (and
-    // preserves it) before recomputing. Content is not an observable here —
+    // The observable is the quarantine: forcing moves the incumbent aside
+    // (and keeps it) before recomputing. Content is not an observable here:
     // the rebuild is deterministic, so the bytes are identical either way;
     // and tampering with the leaf would prove nothing, since the exact-set
     // check (size + mtime) already reclaims a modified leaf without --force.
@@ -226,15 +224,14 @@ fn param_vec_values_split_the_cas_leaves() {
         "two different --param-vec files must land in two distinct CAS leaves");
 }
 
-/// gh#583 (item C, the params half). The identity rebuilt a cell's parameter
-/// map in a walk of its own — `--params`, `--param-vec`, `--param`, then the
-/// draw row layered on top — while the engine resolves them through the
-/// resolver, where a draw/sweep point sits BELOW `--param`. So a draws file
-/// with a `beta` column, run once plain and once with `--param beta=…`, hashed
-/// both to one `run_id` (the draw's β won in the identity) while simulating
-/// two different β (the `--param` won in the run): the second run died with
-/// DivergentRecompute, and before S1 it would have been served the first's
-/// trajectory. Identity now hashes the values the resolver hands the engine.
+/// gh#583 (the params half). The identity hashes the parameter values the
+/// resolver hands the engine, where a draw or sweep point sits below
+/// `--param`. The defect was an identity that rebuilt a cell's parameter map
+/// in a walk of its own (`--params`, `--param-vec`, `--param`, then the draw
+/// row layered on top), so a draws file with a `beta` column, run once plain
+/// and once with `--param beta=…`, hashed both runs to one `run_id` (the
+/// draw's β won in the identity) while simulating two different β (the
+/// `--param` won in the run).
 #[test]
 fn param_that_shadows_a_draw_splits_the_cas_leaves() {
     let bin = camdl_bin();
@@ -279,7 +276,7 @@ fn param_that_shadows_a_draw_splits_the_cas_leaves() {
         "the shadowed leaf's params label must carry the β it ran: {labels:?}");
 }
 
-/// gh#583 item I. A stored cell records the resolved parameter values it ran
+/// gh#583. A stored cell records the resolved parameter values it ran
 /// in its identity record (here: the draw's γ and N0, and the `--param` β
 /// that won over the draw's), and `camdl show` prints them.
 #[test]
@@ -342,7 +339,7 @@ init { S = 990  I = 10 }
 simulate { from = 0 'days  to = 10 'days }
 "#;
 
-/// gh#583 item B. `--dates` adds `date` columns to the combined TSV it
+/// gh#583. `--dates` adds `date` columns to the combined TSV it
 /// exports, but `--dates` is in no cell's identity: it is presentation. The
 /// cells are stored date-free, so a plain rerun is a hit on the cells a
 /// `--dates` run stored, and only the exported table is dated.
@@ -417,14 +414,13 @@ init { S = 990  I = 10 }
 simulate { from = 0 'days  to = 10 'days }
 "#;
 
-/// gh#583 (the multi-cell half). The lone-run and the multi-cell paths each
-/// build their `CasSink` at their own site; before the fix one hashed the
+/// gh#583 (the multi-cell half). The lone-run and the multi-cell paths both
+/// hash the resolved values of the cell's own `SimRun`, so they meet on one
+/// leaf. The defect was two walks, neither the resolver's: one hashed the
 /// params file's raw entries as the cell's parameters and the other the model
-/// defaults overlaid by the same file — two walks, neither the resolver's. On
-/// a model with a defaulted parameter the same cell (same model, params file,
-/// seed) got two `params` levels, so each path re-simulated what the other
-/// had stored. Both now hash the resolved values of the cell's own `SimRun`,
-/// so they meet on one leaf.
+/// defaults overlaid by the same file, so on a model with a defaulted
+/// parameter the same cell (same model, params file, seed) got two `params`
+/// levels, and each path re-simulated what the other had stored.
 #[test]
 fn single_and_multi_cell_runs_share_a_leaf_over_a_defaulted_parameter() {
     let bin = camdl_bin();

@@ -1,5 +1,5 @@
-//! End-to-end tests for the smooth-importation seed mechanism (mechanism B of
-//! the 2026-05-20 seed-timing-inference proposal), exercised through the CLI.
+//! End-to-end tests for the smooth-importation seed mechanism, exercised
+//! through the CLI.
 //!
 //! Model: `crates/sim/tests/fixtures/seed_timing.ir.json` — a SIR seeded by a
 //! logistic importation pulse `lambda / (1 + exp(-(t - tau)/w))` into the
@@ -8,16 +8,15 @@
 //! Coverage:
 //!   1. Dynamics respond to `tau` on chain-binomial, and the Gillespie backend
 //!      refuses the model, whose seed rate reads `t` and so changes between
-//!      events (incident 2026-05-20-gillespie-bare-time-frozen-propensity).
+//!      events (`docs/dev/incidents/2026-05-20-gillespie-bare-time-frozen-propensity.md`).
 //!   2. The seed inflow is Import-rooted in the realized line list (the §8
 //!      lineage contract): a source-less inflow into a tracked compartment is
 //!      minted with `parent = Import`, with no `#[lineage]` annotation.
 //!   3. A particle-filter likelihood profile over `tau` is peaked at the true
 //!      seed time — `tau` is identifiable (E1: seed size fixed).
 //!
-//! Silent-skip if the release `camdl` binary is not built (same convention as
-//! `lineage_e2e.rs`). `CAMDL_SKIP_VERSION_CHECK=1` avoids a stale globally
-//! installed `camdlc` making the test flaky.
+//! A missing release `camdl` binary fails the test. `CAMDL_SKIP_VERSION_CHECK=1`
+//! keeps a stale globally installed `camdlc` from failing it.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -69,8 +68,8 @@ const BASE_PARAMS: &[&str] = &[
 ];
 
 /// Parse a trajectory TSV (skipping `#` comment lines): returns (peak_I,
-/// onset_t, total_seed_inflow). Columns: t S I R flow_infection flow_recovery
-/// flow_seed.
+/// onset_t, total_seed_inflow), reading the `time`, `I` and `flow_seed`
+/// columns by name.
 fn traj_summary(path: &Path) -> (i64, Option<f64>, i64) {
     let text = std::fs::read_to_string(path).unwrap();
     let mut header: Vec<&str> = vec![];
@@ -253,7 +252,7 @@ fn likelihood_profile_identifies_seed_time() {
     let ll_30 = pfilter_loglik(&camdl, &data, 30.0, "2000", "5");
     let ll_45 = pfilter_loglik(&camdl, &data, 45.0, "2000", "5");
 
-    // True tau beats an early guess by a wide margin (profile ~10 nats; assert 3).
+    // True tau beats an early guess by more than 3 nats.
     assert!(
         ll_30 > ll_15 + 3.0,
         "loglik should favour true tau=30 over tau=15: {ll_30:.2} vs {ll_15:.2}"

@@ -38,10 +38,10 @@ fn camdl_bin() -> PathBuf {
     p
 }
 
-/// The dune-built compiler. The fixture model is compiled with THIS binary
-/// (a stale `camdlc` on PATH predates the stratified-observation header), and
-/// the fit runs against the resulting `.ir.json`, so no `CAMDLC` override is
-/// needed at fit time.
+/// The dune-built compiler. The fixture model is compiled with this binary,
+/// not a `camdlc` on PATH that may be from another commit, and the fit runs
+/// against the resulting `.ir.json`, so no `CAMDLC` override is needed at fit
+/// time.
 fn camdlc_bin() -> PathBuf {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").expect("CARGO_MANIFEST_DIR");
     let p = Path::new(&manifest).join("../../../ocaml/_build/default/bin/camdlc.exe");

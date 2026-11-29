@@ -1,15 +1,14 @@
-//! gh#105: the e2e test helpers must FAIL LOUD when the release `camdl`
-//! binary is missing, not silently `return` (which reports a green pass
-//! for a test that never ran). This is correct now that `make test`
-//! builds the release binary first (gh#178) — a bare `cargo test` with no
-//! build SHOULD fail loudly rather than silently pass.
+//! gh#105: an end-to-end test whose release `camdl` binary is missing
+//! fails with a message naming the path and the fix, rather than returning
+//! early and reporting a pass for a test that never ran. `make test` builds
+//! the release binary first, so only a bare `cargo test` without a build
+//! reaches the guard.
 //!
-//! This file pins the *contract* of that guard: the assertion that every
-//! helper now performs — present path → returns it; missing path → panics
-//! with a message naming the path and the fix. The ~30 e2e helpers
-//! (`camdl_bin()` / `skip_if_missing_binary()`) inline this same
-//! `assert!`, so this is the canonical regression test for its message
-//! and behaviour.
+//! The guard is not shared code: each test file's helper (`camdl_bin()`,
+//! `skip_if_missing_binary()`, …) carries its own copy of this `assert!`,
+//! and the copies' messages differ. This file pins the behaviour of the
+//! copy below (a present path is returned, a missing path panics naming
+//! `make build-rust` and gh#105); it does not check the other copies.
 
 use std::path::{Path, PathBuf};
 
@@ -36,8 +35,8 @@ fn present_binary_is_returned() {
 #[test]
 #[should_panic(expected = "make build-rust")]
 fn missing_binary_fails_loud_not_silent() {
-    // A guaranteed-nonexistent path: the guard must PANIC (fail loud), the
-    // pre-gh#105 behaviour being a silent `return` that falsely reports ok.
+    // A path that does not exist: the guard panics instead of returning, so
+    // the test fails instead of reporting a pass.
     let missing = PathBuf::from("/nonexistent/camdl/target/release/camdl");
     assert!(!missing.exists(), "test precondition: path must not exist");
     let _ = require_release_binary(&missing);
@@ -46,8 +45,8 @@ fn missing_binary_fails_loud_not_silent() {
 #[test]
 #[should_panic(expected = "gh#105")]
 fn missing_binary_message_cites_the_issue() {
-    // The message must cite gh#105 so a future reader knows why the skip
-    // was removed.
+    // The message cites gh#105, which explains why a missing binary fails
+    // the test.
     let missing = PathBuf::from("/nonexistent/camdl/target/release/camdl");
     let _ = require_release_binary(&missing);
 }

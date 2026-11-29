@@ -1,14 +1,14 @@
 //! End-to-end: `burnin_dt` (coarse warm-up step) on `mh`-on-`ode` (gh#396
-//! follow-on). Authors a slow SEIR with a PREVALENCE (state-scored) stream and an
+//! follow-on). Authors a slow SEIR with a prevalence (state-scored) stream and an
 //! unscored warm-up window `[0, 50)`, then:
 //!   (1) a `burnin_dt = 5` fit runs and recovers the true `beta`;
-//!   (2) `burnin_dt` on an INCIDENCE stream is refused (its first bin accumulates
+//!   (2) `burnin_dt` on an incidence stream is refused (its first bin accumulates
 //!       flow from t_start, which the coarse warm-up would bias);
-//!   (3) `burnin_dt < dt` is refused (a coarse step must be LARGER than dt).
+//!   (3) `burnin_dt < dt` is refused (a coarse step must be larger than dt).
 //!
-//! The numerical correctness of the coarse gradient is proved by the FD oracle
+//! The coarse gradient is checked against finite differences by
 //! `ode_grad::tests::det_grad_matches_finite_difference_under_coarse_burnin_dt`;
-//! this is the CLI-surface cell (config parse → gate → coarse fit → output).
+//! these tests cover the command line (config parse → check → coarse fit → output).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -36,7 +36,7 @@ fn tempdir(tag: &str) -> TempDir {
 
 /// A slow SEIR (`beta = 0.15`, `R0 = 1.5`) so the epidemic is still ramping across
 /// the scored window and the coarse `dt = 5` steps stay within RK4 stability. The
-/// observation stream is PREVALENCE (`projected = I`, state-scored) — the cell
+/// observation stream is prevalence (`projected = I`, state-scored), the kind
 /// `burnin_dt` supports. Stream name == column name (`prev`) so `simulate
 /// --obs-only`'s header matches the model's declared column.
 const PREV_MODEL: &str = r#"
@@ -176,9 +176,9 @@ fn burnin_dt_below_dt_is_rejected() {
 //
 // The `mh` path scores through `compute_ode_loglik` → `run_ode` (value-only), with
 // the region-aware `CoarseBurnin::nominal` step rule and the up-front
-// `validate_burnin_dt` check. These cells prove the coarse warm-up carries through
-// the deterministic-likelihood surface — the cell the garki fits (all `mh`+`ode`)
-// actually use.
+// `validate_burnin_dt` check. These tests check that the coarse warm-up carries
+// through the deterministic-likelihood path, the one the garki fits (all
+// `mh`+`ode`) use.
 
 fn fit_toml_mh(out_dir: &Path, ir: &Path, data: &Path, stream: &str, burnin_line: &str) -> String {
     format!(r#"

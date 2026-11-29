@@ -2,7 +2,7 @@
 //! allow_degenerate_rates = true`) changes what every simulating command
 //! computes: a rate that divides by an empty compartment is `0` under it and a
 //! `NumericalCollapse` error without it. So each command must both *apply* it
-//! and *key* it (proposal 2026-11-17, phase 1c):
+//! and *key* it:
 //!
 //! - `profile` takes the flag (through the shared `InferenceCore`) and the
 //!   fit-config field, and must apply them to every cell;
@@ -10,8 +10,7 @@
 //!   with it and a run without it share one stored leaf; with `--fit` it must
 //!   also apply the fit config's field (gh#1235);
 //! - commands that replay a stored fit (`camdl predict`, `compare`) must replay
-//!   it under the fit's own setting, as they already do for forcing
-//!   extrapolation.
+//!   it under the fit's own setting, as they do for forcing extrapolation.
 //!
 //! The fixture's infection rate is `beta * S * S / (S + I)`: once the epidemic
 //! has run its course `S + I` is 0, and the rate divides by zero.
@@ -153,8 +152,8 @@ fn profile_fixture(tag: &str) -> Tmp {
 
 /// Without the setting every particle of every cell reaches `S + I = 0` and
 /// dies, so the cell has no finite log-likelihood; with it, the rate is 0 there
-/// and the cell scores. Before the fix `profile` read the flag and never
-/// applied it, so both runs printed `NaN`.
+/// and the cell scores. A `profile` that read the flag without applying it
+/// would print `NaN` for both runs.
 #[test]
 fn profile_applies_allow_degenerate_rates() {
     let tmp = profile_fixture("profile_flag");
@@ -211,9 +210,9 @@ fn pfilter_leaves(dir: &Path) -> Vec<(String, f64)> {
 
 /// Over ten days some particles reach `S + I = 0` and some do not, so the
 /// filter scores both with and without the flag, to different values. They are
-/// two computations and must be two leaves. Before the fix the flag was not in
-/// pfilter's identity: the second run printed its own loglik and reported the
-/// first's leaf as "cached", so the store held one value for both.
+/// two computations and must be two leaves. Without the flag in pfilter's
+/// identity, the second run would print its own loglik and report the first's
+/// leaf as cached, so the store would hold one value for both.
 #[test]
 fn pfilter_keys_allow_degenerate_rates() {
     let tmp = tempdir("pfilter");
@@ -269,12 +268,11 @@ fn partial_collapse_fixture(tag: &str) -> Tmp {
 }
 
 /// `pfilter --fit` scores under the fit config's `[config]
-/// allow_degenerate_rates`, as `fit run` did. Only some particles collapse, so
-/// the filter scores either way — without the setting it drops the collapsed
-/// particles and returns a different finite log-likelihood, with no error.
-/// Before the fix `pfilter` applied only the CLI flag: the run under the
-/// setting's config returned the value of the run without it, and shared its
-/// leaf.
+/// allow_degenerate_rates`, as `fit run` does (gh#1235). Only some particles
+/// collapse, so the filter scores either way: without the setting it drops the
+/// collapsed particles and returns a different finite log-likelihood, with no
+/// error. A `pfilter` that applied only the CLI flag would return, under the
+/// setting's config, the value of the run without it, and share its leaf.
 #[test]
 fn pfilter_applies_the_fit_configs_allow_degenerate_rates() {
     let tmp = partial_collapse_fixture("pfilter_config");
@@ -343,9 +341,8 @@ thin = 1
 }
 
 /// `camdl predict` replays the fit's model forward from each draw. The fit was
-/// made under `allow_degenerate_rates`, so the replay must be too; before the
-/// fix it ran without it and the free-forward horizon failed with
-/// `NumericalCollapse`.
+/// made under `allow_degenerate_rates`, so the replay must be too; a replay
+/// without it fails on the free-forward horizon with `NumericalCollapse`.
 #[test]
 fn fit_predict_replays_the_fits_allow_degenerate_rates() {
     let (tmp, leaf) = degenerate_fit("predict");
@@ -357,8 +354,8 @@ fn fit_predict_replays_the_fits_allow_degenerate_rates() {
 
 /// `compare` scores a chain-binomial fit by a particle filter at its posterior
 /// draws, run as a `camdl pfilter` child. Every particle collapses without the
-/// fit's `allow_degenerate_rates`, so before the fix the child failed with
-/// `AllParticlesDead` and the fit could not be scored.
+/// fit's `allow_degenerate_rates`, so a child run without it fails with
+/// `AllParticlesDead` and the fit cannot be scored.
 #[test]
 fn compare_replays_the_fits_allow_degenerate_rates() {
     let (tmp, leaf) = degenerate_fit("compare");
@@ -391,9 +388,9 @@ fn run_ids(root: &Path) -> std::collections::BTreeSet<String> {
 /// posterior draw. The fit was made under `allow_degenerate_rates`, and every
 /// trajectory at its draws reaches `S + I = 0`, so the replay must run under
 /// the fit's setting: it is the same computation as the replay given
-/// `--allow-degenerate-rates`, so the flagged run adds no run id. Before the
-/// fix the replay read only simulate's own flag and failed with
-/// `NumericalCollapse` (gh#1235).
+/// `--allow-degenerate-rates`, so the flagged run adds no run id. A replay
+/// that read only simulate's own flag fails with `NumericalCollapse`
+/// (gh#1235).
 #[test]
 fn simulate_posterior_replays_the_fits_allow_degenerate_rates() {
     let (tmp, leaf) = degenerate_fit("simulate_posterior");
@@ -422,9 +419,9 @@ fn simulate_posterior_replays_the_fits_allow_degenerate_rates() {
 /// `--allow-degenerate-rates` covers rates evaluated while a model runs. A
 /// forcing's structural value (here an `interpolated` knot value) is computed
 /// once, when the model is built, and one written as `1 / 0` has no value: the
-/// run is refused with or without the flag, naming the forcing and the value.
-/// Before the fix the knot was `0` under both, and the run succeeded with the
-/// forcing zeroed (gh#1359).
+/// run is refused with or without the flag, naming the forcing and the value,
+/// rather than succeeding with the knot, and so the forcing, set to `0`
+/// (gh#1359).
 ///
 /// The model is a compiled golden with the knot rewritten, so the test reads
 /// what the runtime does with that IR whatever the compiler accepts.

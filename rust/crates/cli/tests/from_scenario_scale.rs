@@ -2,9 +2,9 @@
 //! simulate --scenario s` runs at: the scenario's `set` values with its
 //! `scale` factors applied, through composed presets.
 //!
-//! The import used to copy the `set` values only, so a fit under a scenario
-//! that scales a parameter it sets held that parameter at the unscaled value
-//! (gamma = 0.15 where simulate ran at 0.3), with nothing said. A scenario
+//! An import that copied the `set` values only would hold a parameter the
+//! scenario both sets and scales at its unscaled value (gamma = 0.15 where
+//! simulate runs at 0.3), with nothing said. A scenario
 //! that scales a parameter it does not set has no value for the factor to
 //! multiply on the import side, and is refused.
 

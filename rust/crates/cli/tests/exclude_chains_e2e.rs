@@ -283,7 +283,7 @@ fn summary_subset_shows_header_recomputes_and_warns() {
     assert!(rhat.is_finite() && (rhat - full_rhat).abs() > 1e-6,
         "subset R̂ recomputed: subset {rhat}, full cloud {full_rhat}");
 
-    // The loud, non-quietable warning fired to stderr.
+    // The warning about the biased selection goes to stderr.
     assert!(
         stderr.contains("--exclude-chains dropped chain(s) 3") && stderr.to_lowercase().contains("bias"),
         "summary must warn about the biased selection, got:\n{stderr}"
@@ -303,8 +303,8 @@ fn summary_subset_shows_header_recomputes_and_warns() {
 
 #[test]
 fn summary_full_cloud_is_unchanged_regression() {
-    // No selection: the summary is byte-identical to before this feature — no
-    // header change, no chain_selection field, no warning.
+    // No selection: no exclusion header in the text summary and no
+    // chain_selection field in the JSON one.
     let bin = skip_if_missing_binary();
     let (tmp, seg) = setup(&bin, "summaryfull");
     let seg_str = seg.to_string_lossy().into_owned();
@@ -324,18 +324,18 @@ fn summary_full_cloud_is_unchanged_regression() {
 
 #[test]
 fn predict_subset_recomputes_convergence_agreeing_with_summary() {
-    // gh#409: a chain-subset predictive band must carry the R̂ / ESS of the
-    // RETAINED chains, not the stored full-cloud summary (which includes the
-    // dropped chains). The buggy path copied the stored value into every row of
-    // `predictive/*.tsv` — labelling a band drawn from the clean chains with the
+    // gh#409: a chain-subset predictive band carries the R̂ / ESS of the
+    // retained chains, not the stored full-cloud summary (which includes the
+    // dropped chains). The defect copied the stored value into every row of
+    // `predictive/*.tsv`, labelling a band drawn from the clean chains with the
     // polluted full-cloud R̂ (a "did not converge" verdict about a subset that
-    // did). `fit summary` already recomputes over the subset; `camdl predict` must
-    // AGREE — that divergence IS the bug.
+    // did), while `fit summary` recomputed over the subset. The two commands
+    // must agree.
     let bin = skip_if_missing_binary();
     let (tmp, seg) = setup(&bin, "predict_subset_rhat");
     let seg_str = seg.to_string_lossy().into_owned();
 
-    // The stored full-cloud summary: the values the buggy path copies.
+    // The stored full-cloud summary: the values the defect copied.
     let summary = fit_store_support::json(&seg.join("pgas_summary.json"));
     let max_of = |m: &serde_json::Value, f: fn(f64, f64) -> f64, init: f64| m.as_object()
         .expect("a per-parameter table").values().map(|v| v.as_f64().unwrap()).fold(init, f);
@@ -343,7 +343,7 @@ fn predict_subset_recomputes_convergence_agreeing_with_summary() {
     let stored_ess_min = max_of(&summary["ess"], f64::min, f64::INFINITY);
 
     // Full cloud (no selection): the band carries the stored full-cloud summary.
-    // That is CORRECT for the full cloud and must stay put — the regression guard.
+    // That is correct for the full cloud and must stay so.
     let out = run(&bin, &tmp, &["predict", &seg_str, "--condition", "none"]);
     assert!(out.status.success(), "full predict failed:\n{}", String::from_utf8_lossy(&out.stderr));
     let (full_rhat_s, full_ess_s) = free_forward_convergence_cells(
@@ -360,8 +360,7 @@ fn predict_subset_recomputes_convergence_agreeing_with_summary() {
         "full-cloud band keeps the stored min ESS {stored_ess_min}, got {full_ess}"
     );
 
-    // Exclude chain 3: the band must be RELABELLED with the
-    // recomputed subset R̂ / ESS.
+    // Exclude chain 3: the band carries the recomputed subset R̂ / ESS.
     let out = run(
         &bin,
         &tmp,
@@ -375,7 +374,7 @@ fn predict_subset_recomputes_convergence_agreeing_with_summary() {
     let excl_ess: f64 = excl_ess_s.parse().expect("recomputed ess_min cell parses");
 
     // (1) Recomputed, not copied: the subset values differ from the stored
-    //     full-cloud ones. On the buggy code they are equal (RED).
+    //     full-cloud ones. Under the defect they are equal.
     assert!(
         excl_rhat.is_finite() && (excl_rhat - stored_rhat).abs() > 1e-6,
         "subset R̂ must be recomputed, not the stored full-cloud R̂ {stored_rhat}: got {excl_rhat}"
@@ -385,8 +384,7 @@ fn predict_subset_recomputes_convergence_agreeing_with_summary() {
         "subset min ESS must be recomputed, not the stored {stored_ess_min}: got {excl_ess}"
     );
 
-    // (2) predict and summary AGREE on the same fit + selection — the divergence
-    //     that IS the bug is closed. summary recomputes over the same subset.
+    // (2) predict and summary agree on the same fit and selection.
     let sout = run(&bin, &tmp, &["fit", "summary", &seg_str, "--exclude-chains", "3", "--no-color"]);
     assert!(sout.status.success(), "summary --exclude-chains failed:\n{}", String::from_utf8_lossy(&sout.stderr));
     let sstdout = String::from_utf8_lossy(&sout.stdout);

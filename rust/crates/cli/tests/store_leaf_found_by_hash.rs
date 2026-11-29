@@ -3,21 +3,19 @@
 //! §6 test 11).
 //!
 //! A leaf's `run_id` is its five level hashes alone; its directory is
-//! `{label}-{hash8}` per level, and the label is provenance. Before
-//! a lookup by hash, both reuse checks and the write seam built the path
-//! from the *current* labels, so a leaf whose label had changed while its
-//! content had not — a renamed model file (the model level's label is the
-//! file stem), or an arm relabelled from `baseline` — was a miss although the
-//! store held it, and a re-run stored the same identity a second time under
-//! the new name.
+//! `{label}-{hash8}` per level, and the label is provenance. A reuse check or
+//! write that built the path from the *current* labels would miss a leaf
+//! whose label changed while its content did not (a renamed model file, since
+//! the model level's label is the file stem, or a relabelled arm) although
+//! the store holds it, and a re-run would store the same identity a second
+//! time under the new name.
 //!
 //! The proposal also lists a renamed scenario preset among the label-only
 //! changes. It is not one: a preset's `name` enters the whole-IR model digest
 //! (`ir::model_hash`, `impl ContentAddressed for Preset` writes `name`), so
 //! renaming a preset re-keys the model level and every leaf of that model is
-//! a genuine miss. The relabelled-arm case below exercises what that case
-//! was meant to: a scenario directory whose label changed under a fixed
-//! identity.
+//! a genuine miss. The relabelled-arm case below covers the label-only case:
+//! a scenario directory whose label changed under a fixed identity.
 //!
 //! Shells out to the release `camdl` binary.
 
@@ -224,10 +222,10 @@ fn run_ids_under(fx: &Fixture, out: &str) -> Vec<String> {
 /// The model file's name is a label, not identity. Two byte-identical models
 /// under different file names are the same model, so their runs get the same
 /// `run_id`s — whether the second compile is served from the IR cache (which
-/// keys on content, not on the file name) or compiled afresh. When the model's
-/// name was hashed, the answer depended on the cache: a fresh compile of
-/// `b.camdl` named its model `b` and re-keyed, while a warm cache served
-/// `b.camdl` the IR compiled for `a.camdl` and with it `a`'s identity.
+/// keys on content, not on the file name) or compiled afresh. Were the
+/// model's name hashed, the answer would depend on the cache: a fresh compile
+/// of `b.camdl` would name its model `b` and re-key, while a warm cache would
+/// serve `b.camdl` the IR compiled for `a.camdl` and with it `a`'s identity.
 #[test]
 fn identical_models_under_two_file_names_share_run_ids_with_cache_on_and_off() {
     for cache in [IrCache::On, IrCache::Off] {

@@ -7,7 +7,8 @@
 //! hit or a miss under the exact rule: a hit requires the leaf's own files and,
 //! when observations are requested, the exact `obs/<hash8>-<obs_seed>/`
 //! subtree with every stream file and its `obs.json`. A leaf holding another
-//! cadence's subtree is a miss. A `--quantities-out` run simulates every cell.
+//! cadence's subtree is a miss. A `--quantities-out` run simulates every cell
+//! stored without its quantities.
 //!
 //! Shells out to the release `camdl` binary.
 
@@ -84,7 +85,9 @@ impl Fixture {
 
     fn path(&self, name: &str) -> PathBuf {
         self.dir.path().join(name)
-    }    /// A three-replicate run of the fixture into `out`, plus `extra`.
+    }
+
+    /// A three-replicate run of the fixture into `out`, plus `extra`.
     fn simulate(&self, extra: &[&str]) -> Output {
         self.simulate_with("3", "out", extra)
     }
@@ -262,7 +265,7 @@ fn an_observation_request_re_simulates_cells_lacking_the_exact_subtree() {
     let two_day: Vec<Vec<String>> = fx.sim_leaves().iter().map(|l| obs_subtrees(l)).collect();
     assert!(two_day.iter().all(|s| s.len() == 1), "one subtree per leaf: {two_day:?}");
 
-    // The model's own daily cadence addresses a DIFFERENT subtree: a leaf
+    // The model's own daily cadence addresses a different subtree: a leaf
     // holding the 2-day one is a miss, not a hit on "some obs directory".
     let dry = fx.simulate(&["--obs-only-dir", "synth1", "--dry-run"]);
     assert_ok(&dry, "dry run, daily cadence");
@@ -314,15 +317,15 @@ fn a_quantities_run_recomputes_every_cell() {
     assert_eq!(std::fs::read(fx.path("q2").join("quantities").join("peak.tsv")).unwrap(), table, "the table rendered from the store is the computed one");
 }
 
-/// The pre-existing defect commit `c42f5665` fixed, pinned on its own: a leaf
-/// first committed without observations declared no `obs` child in its
-/// `run.json`; a later observation run deduped at commit (record unchanged)
-/// and wrote `obs/<A>/` beside it, so the leaf failed the exact-set check as
-/// `Stale(OrphanFiles)`, and the next observation run at another cadence
-/// reclaimed the directory — wiping `obs/<A>/` before writing `obs/<B>/`.
+/// A regression pinned on its own: a leaf first committed without
+/// observations declared no `obs` child in its `run.json`; a later
+/// observation run deduped at commit (record unchanged) and wrote `obs/<A>/`
+/// beside it, so the leaf failed the check that its files are exactly those
+/// its record declares, and the next observation run at another cadence
+/// reclaimed the directory, wiping `obs/<A>/` before writing `obs/<B>/`.
 /// Sequence: obs-free run; obs run at cadence A; obs run at cadence B; both
 /// subtrees must still be present and both declared under `children.obs`.
-/// Red on the binary before the fix (one subtree survives), green after.
+/// Under the defect one subtree survives.
 #[test]
 fn an_earlier_cadences_subtree_survives_a_later_one() {
     let fx = Fixture::new();

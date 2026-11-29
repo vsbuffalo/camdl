@@ -3,10 +3,11 @@
 //! `fit summary` can only show what a run showed if the run wrote it down
 //! (proposal `docs/dev/proposals/2026-11-08-cli-reporting.md`, "Every fact the
 //! run-end view prints is recorded"). This runs the stuck-chain fixture and
-//! its resumed continuation and checks each new record against the line the
-//! same run printed: the opening block (`run_inputs.json` `header`), the
-//! noise check's mean (`fit_state.toml` `pf_noise.ll_mean`), the per-chain
-//! warm-up, the sampling plan and the cost (`pmmh_summary.json`).
+//! its resumed continuation and checks each record against the line the same
+//! run printed: the opening block (`run_inputs.json` `header`), the noise
+//! check's mean (`fit_state.toml` `pf_noise.ll_mean`), the per-chain warm-up
+//! and the sampling plan (`pmmh_summary.json`), and the cost
+//! (`execution.json`).
 
 mod fit_store_support;
 

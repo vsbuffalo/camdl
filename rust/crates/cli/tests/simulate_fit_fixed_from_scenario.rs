@@ -1,10 +1,10 @@
 //! `simulate --draws <file>|prior --fit fit.toml` takes every parameter the
 //! draws lack from the config's `[fixed]` block. A block written as
 //! `from_scenario = "held"` names a model scenario whose `set` values are the
-//! fixed values; it needs the model to resolve. Both paths resolved `[fixed]`
-//! without it, so the scenario's values were dropped and the run was refused
-//! with "parameter 'N0' has no value … nothing supplies it" — for a parameter
-//! the config does supply.
+//! fixed values, so resolving it needs the model. A path that resolves
+//! `[fixed]` without the model drops the scenario's values and refuses the
+//! run with "parameter 'N0' has no value … nothing supplies it", for a
+//! parameter the config does supply. The test runs both draw sources.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};

@@ -1,22 +1,19 @@
-//! gh#881: a declared `[estimate].start` that the method's `init` mode discards
-//! is announced for every method kind, not just IF2.
+//! gh#881: a declared `[estimate].start` that the method's `starts` rule
+//! discards is announced for every method kind, not just IF2.
 //!
-//! `init::ignores_base_point` had one production call site, inside the
-//! `Algorithm::IF2 { … }` arm of the `fit run` dispatch. PMMH, PGAS, MH, NUTS and
-//! the NLopt methods take their own arm and never reached it, so they threw the
-//! declared start away in silence. In gh#876 the modeller declared
-//! `start = 0.0001` — the true value — ran a `pmmh` method under the default
-//! `starts = "uniform_unconstrained"`, fit from starts 33-41% away from it, and
-//! had every chain refused; the note would have said why.
+//! The defect was at the call site: the check (`ChainStarts::ignores_base_point`
+//! in `fit/starts.rs`, whose rules its own unit tests pin) was reached only from
+//! the IF2 arm of the `fit run` dispatch, so PMMH, PGAS, MH, NUTS and the NLopt
+//! methods discarded the declared start in silence. In gh#876 the modeller
+//! declared `start = 0.0001`, the true value, ran a `pmmh` method under the
+//! default starts rule, fit from starts 33-41% away from it, and had every
+//! chain refused; the note would have said why. Only running the dispatch can
+//! tell whether the check is reached, so this is end to end.
 //!
-//! The defect is at the call site, not inside `ignores_base_point`, which was
-//! already right about every mode (`fit::init::tests`). Only running the
-//! dispatch can tell whether the check is reached, so this is end to end.
-//!
-//! Deliberately cheap: 2 chains, a few hundred particles at most, a handful of
-//! iterations, 5 observations — under a second for all three. The note is
-//! printed before the method runs, so nothing here depends on the fit
-//! converging or on it being a good fit.
+//! The fits are kept small (2 chains, a few hundred particles at most, a
+//! handful of iterations, 5 observations). The note is printed before the
+//! method runs, so nothing here depends on the fit converging or on it being a
+//! good fit.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -121,8 +118,8 @@ fn note_count(stderr: &str) -> usize {
     stderr.matches(NOTE).count()
 }
 
-/// The gh#881 regression proper. A `pmmh` method under the default `init`
-/// discards `[estimate].start`, and must say so — it said nothing.
+/// The gh#881 regression proper. A `pmmh` method under the default starts
+/// rule discards `[estimate].start`, and must say so.
 #[test]
 fn a_pmmh_method_says_that_it_discarded_the_declared_start() {
     let run = run_fit(
@@ -142,16 +139,16 @@ fn a_pmmh_method_says_that_it_discarded_the_declared_start() {
     assert!(run.stderr.contains("beta"),
         "and the parameter whose start was discarded.\nstderr:\n{}", run.stderr);
     // PMMH still reads the declared start: the pre-run likelihood check is
-    // evaluated there, and the initial proposal scale is set at it. Calling it
-    // "unused" was false.
+    // evaluated there, and the initial proposal scale is set at it, so the note
+    // does not call it unused.
     assert!(run.stderr.contains(
         "It still sets the point of the pre-run likelihood check and the scale of the \
          initial proposal."),
         "the note says what the start still does under pmmh.\nstderr:\n{}", run.stderr);
 }
 
-/// The path the check used to live on must keep printing it — and print it
-/// once, not twice, now that the check is hoisted above the dispatch.
+/// IF2 prints the note exactly once: the check runs once, above the method
+/// dispatch, so the IF2 arm must not print a second copy.
 #[test]
 fn the_if2_path_still_says_it_exactly_once() {
     let run = run_fit(
@@ -188,7 +185,7 @@ fn init_single_keeps_the_declared_start_and_says_nothing() {
          silent.\nstderr:\n{}", run.stderr);
 }
 
-/// The default `starts` rule (proposal §8, item 20) is said at startup with
+/// The default `starts` rule is said at startup with
 /// its reason: `from_prior` when every estimated parameter has a prior the
 /// chains can be drawn from, `uniform_unconstrained` naming the parameters
 /// without one otherwise. The two fixtures differ only in `beta`'s prior.

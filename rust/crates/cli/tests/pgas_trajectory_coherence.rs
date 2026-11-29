@@ -1,16 +1,18 @@
-//! gh#264 / gh#270 + latent-trajectory-output consolidation (2026-06-09): the
-//! saved PGAS posterior trajectories must be (a) a single directionally-coherent
-//! path — `S` monotone non-increasing, each step's `−ΔS` equal to the infection
-//! flow, the AGGREGATE `Σ flow_infection == S₀ − S_final` (gh#270: requires the
+//! gh#264 / gh#270: the saved PGAS posterior trajectories must be (a) a single
+//! directionally-coherent path — `S` monotone non-increasing, each step's `−ΔS`
+//! equal to the infection flow, the aggregate `Σ flow_infection == S₀ − S_final`
+//! (gh#270: requires the
 //! path to carry its `t_start` initial row), population conserved — and (b)
 //! emitted in the shared
-//! tidy/long `trajectories.tsv` format: a `# camdl-trajectories v1` header,
+//! tidy/long `trajectories.tsv` format of
+//! `docs/dev/proposals/2026-06-09-latent-trajectory-output-consolidation.md`
+//! §4b: a `# camdl-trajectories v1` header,
 //! leading `chain  draw  time` id columns, int/real compartments,
 //! `flow_<transition>`, then `inc_<stream>` columns whose values are the
 //! observation model's `FlowSum` projection of the substep flows (the gh#48
-//! safe path) — NOT a finite-difference of compartment counts.
+//! safe path), not a finite difference of compartment counts.
 //!
-//! This is the END-TO-END guard: it runs a tiny PGAS fit and audits the
+//! This is the end-to-end guard: it runs a tiny PGAS fit and audits the
 //! written `trajectories.tsv` + `trajectories.json`. (The
 //! `SubstepRecord → Snapshot` adapter and the `inc_<stream>` projection are
 //! unit-tested in
@@ -19,7 +21,8 @@
 //! `coherent_counts_after_removes_as_join_backflow`. This test covers the
 //! writer wiring + the two-line posterior-band load.)
 //!
-//! Skipped when the release binary or camdlc isn't present.
+//! Fails when the release binary is missing; returns early, passing, when
+//! camdlc is not built.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -78,9 +81,9 @@ fn saved_pgas_trajectories_are_coherent_and_tidy() {
 
     // Tiny SIR — S leaves only via infection, so a coherent path has S
     // monotone non-increasing and −ΔS == flow_infection at every step. The
-    // `cases` stream uses an INCIDENCE projection (incidence(infection)), so a
+    // `cases` stream uses an incidence projection (incidence(infection)), so a
     // per-substep `inc_cases` column appears and must equal flow_infection (the
-    // FlowSum of the infection flow), NOT a count diff like ΔI = infection −
+    // FlowSum of the infection flow), not a count diff like ΔI = infection −
     // recovery.
     let src = r#"
 time_unit = 'days
@@ -179,7 +182,7 @@ n_trajectories = 4
     // (3) Per-draw coherence + the inc_<stream>-is-the-projection property.
     // Group rows by (chain, draw); within a draw audit S-monotonicity,
     // population conservation, −ΔS == flow_infection, and
-    // inc_cases == flow_infection (FlowSum of the infection flow — NOT
+    // inc_cases == flow_infection (FlowSum of the infection flow, not
     // ΔI = infection − recovery, which a count-diff would give).
     let rows: Vec<Vec<f64>> = lines
         .map(|line| line.split('\t')
@@ -212,7 +215,7 @@ n_trajectories = 4
             // inc_cases is the FlowSum projection of the infection flow.
             assert_eq!(inc, inf,
                 "inc_cases must equal flow_infection (FlowSum projection), got inc={inc} inf={inf}");
-            // ... and (in this model) is NOT a count-diff ΔI = infection −
+            // ... and (in this model) is not a count-diff ΔI = infection −
             // recovery. Only assert the distinction when recovery actually fired,
             // else the two coincide trivially.
             if rec > 0 {
@@ -237,7 +240,7 @@ n_trajectories = 4
             prev_t = Some(r[ti]);
             total_rows += 1;
         }
-        // gh#270: the AGGREGATE must reconcile, not just consecutive steps. The
+        // gh#270: the aggregate must reconcile, not just consecutive steps. The
         // path includes its t_start initial row, so the first written S is the
         // true S₀ and every infection — including the first substep's — has its
         // S decrement recorded. Without the t_start row this fails by exactly

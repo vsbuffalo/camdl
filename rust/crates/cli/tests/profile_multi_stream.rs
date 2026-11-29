@@ -143,23 +143,15 @@ fn run_profile(
             "--starts", &starts_arg(data_path),
             "--fit", &write_fit_file(data_path, &streams.join("_"), streams).to_string_lossy(),
             "--sweep", "R0=lin(15,25,2)",
-            // 500, not 100. The sweep straddles the truth (R0 = 20 in the
-            // `true_params` scenario that generated the data), so the R0 = 15 cell is scored well off the
-            // optimum, and a 100-particle bootstrap filter on this 5-patch
-            // spatial SEIR loses the whole swarm there and returns −inf. That
-            // serialises as `"best_loglik": null` (JSON has no −inf), so the
-            // grid point vanishes from `collect_logliks` and the test fails
+            // The sweep straddles the truth (R0 = 20 in the `true_params`
+            // scenario that generated the data), so the R0 = 15 cell is scored
+            // well off the optimum, and a 100-particle bootstrap filter on this
+            // 5-patch spatial SEIR loses the whole swarm there and returns −inf.
+            // That serialises as `"best_loglik": null` (JSON has no −inf), so
+            // the grid point vanishes from `collect_logliks` and the test fails
             // with "expected 2 grid points" rather than on anything it means
-            // to check.
-            //
-            // The cell is NOT genuinely ruled out — it is under-sampled.
-            // Measured on this fixture, R0 = 15's loglik by particle count:
-            //     100 → null  (−inf; the swarm dies after ~8 ms)
-            //     500 → −1876.13
-            //    2000 → −1610.70
-            // 500 is the smallest of those that scores every cell. This gives
-            // the fixture enough particles to answer the question; every
-            // assertion below is unchanged.
+            // to check. The cell is under-sampled at 100 particles, not ruled
+            // out; 500 scores every cell.
             "--particles", "500", "--iterations", "1", "--n-starts", "1",
             "--rw-sd", "auto",
             "--output", &out_tsv.to_string_lossy(),
@@ -168,7 +160,7 @@ fn run_profile(
         .status()
         .expect("spawn camdl profile");
     assert!(status.success(), "profile run failed binding {:?}", streams);
-    let _ = out_tsv; // --output is accepted; the rollup TSV is the deferred M4 view.
+    let _ = out_tsv; // --output is accepted; the rollup TSV it names is not read here.
     collect_logliks(output_root)
 }
 

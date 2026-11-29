@@ -95,7 +95,7 @@ fn simulate(dir: &Path, tag: &str, src: &str, backend: &str, dt: &str, seed: u64
     let tsv = std::fs::read_to_string(out).unwrap();
     let mut lines = tsv.lines().filter(|l| !l.starts_with('#'));
     // The `-o` table opens with the cell's coordinate columns (`replicate`,
-    // `scenario`, `seed`); the trajectory starts at `t`.
+    // `scenario`, `seed`); the trajectory starts at `time`.
     let full_header: Vec<&str> = lines.next().expect("header").split('\t').collect();
     let t_col = full_header.iter().position(|h| *h == "time").expect("a `time` column");
     let header: Vec<String> = full_header[t_col..].iter().map(|h| h.to_string()).collect();

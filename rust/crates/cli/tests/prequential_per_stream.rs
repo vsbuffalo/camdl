@@ -1,4 +1,4 @@
-//! gh#269: `camdl pfilter --save-prequential` must emit a PER-STREAM
+//! gh#269: `camdl pfilter --save-prequential` must emit a per-stream
 //! (per-district) score breakdown alongside the joint score.
 //!
 //! `{STEM}.tsv` holds the joint score per step (`t`, `log_score`, `ess`) and

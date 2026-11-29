@@ -9,9 +9,10 @@
 //!   `set`, a scenario `scale` of a base value, a scenario inherited through
 //!   `extends`, a one-point `--sweep`, a one-row `--sweep-file`, a one-row
 //!   `--draws FILE` — must give byte-identical trajectory and observation
-//!   output under one seed. Where a route legitimately differs (a design
-//!   coordinate adds columns; a scenario is its own identity level) the
-//!   difference is stated and pinned rather than ignored.
+//!   output under one seed, and the same cell identity. Where a route's
+//!   output legitimately differs (a design coordinate adds columns; the
+//!   `scenario` column names the arm) the columns are checked for the value
+//!   the route asked for and then removed before the comparison.
 //! - **Each verb reports through the resolver.** A replacement of one tier's
 //!   value by another's prints the resolver's notice, once, and is recorded
 //!   in the verb's `run.json` (or, for `fit run`, `fit.meta.json`)
@@ -19,7 +20,7 @@
 //!   would print nothing.
 //!
 //! The tier matrix itself (every pair, severity, the record) is unit-tested in
-//! `params_resolver.rs`; these tests prove the verbs reach it.
+//! `params_resolver.rs`; these tests check that the verbs reach it.
 
 mod fit_store_support;
 
@@ -242,8 +243,7 @@ struct RouteRun {
 /// (`replicate`, `scenario`, and for a sweep `point_id` and `sweep:beta`, for a
 /// draws file `draw`, then `seed`), after checking they say what the route
 /// asked for: replicate 0, the route's scenario arm (its derived label without
-/// one),
-/// point 0, beta 0.3, draw 0, seed 7.
+/// one), point 0, beta 0.3, draw 0, seed 7.
 fn strip_design_columns(table: &str, arm: &str) -> String {
     let mut out = String::new();
     let mut n_coords = None;
@@ -443,7 +443,8 @@ fn pfilter_reports_a_later_params_file_over_an_earlier_one() {
         { "replaced": { "source": "fixed_file", "value": 0.15, "path": "base.toml" },
           "by": { "source": "fixed_file", "value": 0.3, "path": "p.toml" } },
     ]));
-    // gamma: base.toml's 0.1, then p.toml's equal 0.1 — not an override.
+    // gamma: base.toml's 0.1, then p.toml's equal 0.1, which is not an
+    // override.
     assert_eq!(prov["gamma"]["value"], 0.1);
     assert!(prov["gamma"].get("overrides").is_none(), "{}", prov["gamma"]);
     assert_eq!(leaf["notices"], serde_json::json!([{
@@ -806,7 +807,7 @@ fn simulate_from_a_posterior_param_and_scenario_set_give_one_output() {
     assert_eq!(t_param, t_scen, "trajectories differ");
     assert_eq!(o_param, o_scen, "observations differ");
     // k is observation-only: the trajectory is the fitted one, and the
-    // observations move — so the comparison above is not vacuous.
+    // observations move, so the comparison above is not vacuous.
     assert_eq!(t_param, t_none);
     assert_ne!(o_param, o_none, "k=12 left the observations unchanged");
     assert_eq!(n_param,

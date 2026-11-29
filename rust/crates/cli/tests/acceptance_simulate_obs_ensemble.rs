@@ -1,12 +1,12 @@
-//! Acceptance test for finding #4 (CLI review): an *ensemble* of synthetic
-//! observations must land in the store so a posterior-predictive / fan-chart
-//! view on the observable is possible.
+//! An *ensemble* of synthetic observations lands in the store, so a
+//! posterior-predictive or fan-chart view of the observable is possible.
 //!
-//! Proposal: docs/dev/proposals/2026-05-28-simulate-batch-coherence-and-obs-ensembles.md
+//! Proposal: docs/dev/proposals/archive/post-alpha/2026-05-28-simulate-batch-coherence-and-obs-ensembles.md
 //!
-//! The store's obs location is designed in `cas/mod.rs:11-25`:
-//!   seed_{n}/obs/{obs_hash}-{obs_seed}/<stream>.tsv
-//! These tests pin that contract on the multi-cell `simulate` path: after a
+//! The store keeps a cell's observations as a by-product inside the cell
+//! (layout in the module doc of `cli/src/sim_store.rs`):
+//!   seed_<seed>-…/obs/<streams>-…/<stream>.tsv
+//! These tests pin that layout on the multi-cell `simulate` path: after a
 //! `--seeds` run with an observation flag, every seed leaf carries an `obs/`
 //! subtree with at least one stream TSV — and asking for observations over a
 //! store whose trajectories were computed without them writes them, rather
@@ -131,13 +131,12 @@ fn simulate(bin: &Path, model: &Path, params: &Path, output: &Path, seeds: &str,
 }
 
 /// Asking for observations over a store whose trajectories were already
-/// computed WITHOUT them must still produce observations.
+/// computed without them still produces observations.
 ///
-/// The obs subtree is a child, written only by `merge_cell`, so a cached
-/// trajectory used to skip the cell and take its obs with it: a run with an
-/// observation flag over an obs-free store reported every cell cached and
-/// wrote no observations at all, silently. The user asked for a thing, got
-/// nothing, and the output said "cached".
+/// The observations are a by-product inside the cell, so a run that skipped a
+/// cell because its trajectory was cached would skip its observations too:
+/// over an obs-free store it would report every cell cached and write no
+/// observations, with no message saying so.
 #[test]
 fn requesting_obs_over_an_obs_free_store_still_writes_observations() {
     let bin = skip_if_missing_binary();
@@ -160,8 +159,8 @@ fn requesting_obs_over_an_obs_free_store_still_writes_observations() {
             "the obs-free run must not have written an obs subtree");
     }
 
-    // Now ask for observations. Every trajectory is a cache hit, so the cells
-    // would have been skipped — and their observations never written.
+    // Now ask for observations. Every trajectory is a cache hit; the
+    // observations must be written regardless.
     let synth = tmp.path().join("synth");
     let second = simulate(&bin, &model, &params, &output, "1,2",
         &["--obs-dir", &synth.to_string_lossy()]);
@@ -179,9 +178,8 @@ fn requesting_obs_over_an_obs_free_store_still_writes_observations() {
     }
 }
 
-/// #4 — obs ensemble in the store. A `--seeds` run over 3 seeds with an
-/// observation flag must deposit, under every seed leaf, an
-/// `obs/<...>/<stream>.tsv`.
+/// A `--seeds` run over 3 seeds with an observation flag deposits, under
+/// every seed leaf, an `obs/<...>/<stream>.tsv`.
 #[test]
 fn a_multi_seed_run_writes_the_observation_ensemble_into_the_store() {
     let bin = skip_if_missing_binary();

@@ -1,7 +1,7 @@
 //! IF2's "no finite log-likelihood" backstop runs on each chain's *final*
 //! estimate, after the perturbations, not on the start. When the start is
-//! feasible and the perturbed swarm is not, the refusal must say so — the
-//! perturbation is too large — and name each parameter's step, instead of
+//! feasible and the perturbed swarm is not, the refusal must say so (the
+//! perturbation is too large) and name each parameter's step, instead of
 //! blaming the start ("Initial log-likelihood is -inf at starting
 //! parameters", which a `pfilter` at the start contradicts).
 //!
@@ -10,10 +10,9 @@
 //! count scores −∞. Infection is at rate a²·S·I/N, symmetric in `a`, and the
 //! start a = 0.9 is the truth. A step of about 0.7 in `a`'s transformed
 //! coordinate spreads the swarm over both signs, and its mean lands near
-//! a = 0, where
-//! the epidemic dies: every chain's final estimate scores −∞ (measured at
-//! seeds 2, 4 and 6; it is a property of the realisation, not of every seed),
-//! while the start is finite (log-likelihood −101.9).
+//! a = 0, where the epidemic dies: at the seed the test uses every chain's
+//! final estimate scores −∞ (a property of the realisation, not of every
+//! seed), while the start is finite.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

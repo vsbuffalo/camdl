@@ -1,17 +1,18 @@
-//! §4.2 by-name level matching — end-to-end smoke for the LONG-FORM
-//! stratified-observation data path (2026-06-10 observation data-entry).
+//! By-name level matching: an end-to-end smoke test of the long-form
+//! stratified-observation data path
+//! (`docs/dev/proposals/2026-06-10-observation-data-entry-dsl.md` §4.2).
 //!
 //! The `sir_two_patch_long_obs` fixture declares a stratified observation
 //! header `cases[p in patch]` (patches urban, rural). It expands to two IR
 //! leaves (`cases_urban`, `cases_rural`), each carrying a structured
-//! `stratum = [{dim:"patch", level:<lv>}]` selector. A SINGLE long-form data
+//! `stratum = [{dim:"patch", level:<lv>}]` selector. A single long-form data
 //! file `(time, patch, cases)` is bound via the family-root form
 //! `--data cases=FILE`, and the long-form loader routes each row to the leaf
-//! whose stratum matches the row's `patch` value BY NAME.
+//! whose stratum matches the row's `patch` value by name.
 //!
 //! This pins three properties end-to-end through the real binary:
 //!   1. the family binds + scores a finite loglik (rows routed by name);
-//!   2. an `NA` value is a HOLE — skipped, not scored;
+//!   2. an `NA` value is a hole: skipped, not scored;
 //!   3. the hole's loglik differs from scoring an observed 0 at the same
 //!      cell (so a hole is genuinely absent, never a false zero).
 
@@ -68,7 +69,7 @@ fn long_form_family_binds_routes_and_skips_hole() {
     let params = tmp.path().join("params.toml");
     write(&params, "beta = 0.05\ngamma = 0.1\nrho = 0.6\nk = 5.0\n");
 
-    // Long-form file: interleaved patch rows. Rural at t=14 is a HOLE (`NA`).
+    // Long-form file: interleaved patch rows. Rural at t=14 is a hole (`NA`).
     let holed = tmp.path().join("cases_holed.tsv");
     write(&holed,
         "time\tpatch\tcases\n\
@@ -79,7 +80,7 @@ fn long_form_family_binds_routes_and_skips_hole() {
     let (ok, stdout, stderr) = run_pfilter(&bin, &long_obs_model(), &holed, &params);
     assert!(ok, "long-form pfilter failed:\nstdout={stdout}\nstderr={stderr}");
 
-    // Both leaves of the family bound from the ONE file (routed by name).
+    // Both leaves of the family bound from the one file (routed by name).
     assert!(stderr.contains("cases_urban") && stderr.contains("cases_rural"),
         "both stratum leaves must bind from the long-form file: {stderr}");
 
@@ -100,7 +101,7 @@ fn long_form_family_binds_routes_and_skips_hole() {
     let ll_zero: f64 = stdout2.trim().parse()
         .unwrap_or_else(|_| panic!("loglik parse: {stdout2:?}"));
 
-    // A hole is NOT an observed zero — the hole skips its term, so the two
+    // A hole is not an observed zero — the hole skips its term, so the two
     // logliks must differ. (Same seed/particles/params; the only change is
     // hole vs observed-0 at the rural t=14 cell.)
     assert!((ll_hole - ll_zero).abs() > 1e-6,

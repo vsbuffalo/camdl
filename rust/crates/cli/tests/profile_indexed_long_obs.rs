@@ -1,21 +1,21 @@
-//! `camdl profile` against an INDEXED, LONG-FORM observation family — the
-//! shape a real stratified survey fit uses (e.g. malaria prevalence indexed by
+//! `camdl profile` against an indexed, long-form observation family: the
+//! shape a stratified survey fit uses (e.g. malaria prevalence indexed by
 //! village × age, one long TSV `(time, village, age, n_positive, n_examined)`).
 //!
 //! The `sir_two_patch_long_obs` fixture declares a stratified header
-//! `cases[p in patch]` (patches urban, rural) → two IR leaves `cases_urban`,
-//! `cases_rural`, each carrying a `stratum = [("patch", <level>)]` selector, all
-//! sharing `source = "cases"`. A SINGLE long-form file `(time, patch, cases)`
-//! binds to the family root; the long-form loader routes each row to the leaf
-//! whose stratum matches the row's `patch` value BY NAME.
+//! `cases[p in patch]` (patches urban, rural), which compiles to two IR
+//! streams `cases_urban` and `cases_rural`, each carrying a
+//! `stratum = [("patch", <level>)]` selector and both with
+//! `source = "cases"`. One long-form file `(time, patch, cases)` binds to the
+//! family root, and the long-form loader routes each row to the stream whose
+//! stratum matches the row's `patch` value by name.
 //!
-//! `camdl fit run` handles this (source-based binding + per-stratum slicing via
-//! `load_observations`). Before this fix `camdl profile` did NOT: it bound by
-//! exact stream NAME (so the fit-toml `[data.observations] cases = FILE` form
-//! failed to resolve the family root `cases` to its leaves) and it loaded via a
-//! wide-column reader (so the CLI `--data cases=FILE` form fed BOTH patches'
-//! rows into EACH stream — a silent-wrong per-stream scoring). These tests pin
-//! both binding paths end-to-end through the real binary.
+//! A profile binds by source and slices per stratum, as `camdl fit run` does
+//! (`fit::runner::load_observations`). Binding by exact stream name would fail
+//! to resolve the family root `cases` to its streams, and a wide-column reader
+//! would feed both patches' rows into each stream, scoring each stream wrongly
+//! without an error. One test runs the fit-toml binding through the binary;
+//! the other checks that the command-line `--data` form is refused.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -45,10 +45,9 @@ fn write(path: &Path, contents: &str) {
 }
 
 /// A long-form `(time, patch, cases)` file with urban and rural rows
-/// interleaved at the SAME times. If a stream is fed both patches' rows
-/// (the pre-fix wide-loader bug) it sees duplicate times → the strictly
-/// increasing check rejects it; a correctly SLICED stream sees each time
-/// exactly once.
+/// interleaved at the same times. A stream fed both patches' rows (a wide
+/// loader) sees duplicate times, which the strictly-increasing check
+/// rejects; a correctly sliced stream sees each time exactly once.
 fn write_long_form(path: &Path) {
     write(path,
         "time\tpatch\tcases\n\
@@ -131,12 +130,10 @@ k = 5.0
     assert!(collect_logliks(&out_root).is_empty(), "a refused profile must store no point");
 }
 
-/// Fit-toml binding path (garki's exact path): `[data.observations] cases =
-/// FILE`. Pre-fix `effective_observations` returned the raw key
-/// `cases` and profile exact-matched it against the IR stream names
-/// (`cases_urban`/`cases_rural`) → "bound stream 'cases' has no matching IR
-/// observation block". Post-fix the family root resolves by `source` to both
-/// leaves.
+/// The fit-toml binding path, `[data.observations] cases = FILE`. The family
+/// root resolves by `source` to both streams; an exact match of the key
+/// `cases` against the IR stream names (`cases_urban`, `cases_rural`) would
+/// fail with "bound stream 'cases' has no matching IR observation block".
 #[test]
 fn profile_fit_toml_family_root_resolves_to_strata() {
     let bin = skip_if_missing_binary();

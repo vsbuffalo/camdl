@@ -1,44 +1,24 @@
-//! Integration tests for the `camdl fit run` prior-resolution surface
-//! (gh#75 — extending the gh#73 precedence chain to fit run).
+//! Where `camdl fit run` takes each estimated parameter's prior from
+//! (gh#75, which extended the gh#73 precedence chain to `fit run`): the fit
+//! TOML's `prior`, else the model's `~`, else a refusal. An explicit
+//! `prior = { flat = {} }` is a prior of its own. Each test drives the release
+//! binary and checks what the run records in `fit.meta.json`
+//! (`resolved_priors`, one entry per parameter naming its source) or what it
+//! prints:
 //!
-//! Each test drives the release binary end-to-end and asserts
-//! observable behaviour:
+//!   - priors only in the model, only in the fit TOML, or split between them;
+//!   - no prior anywhere: the run is refused before anything is stored, and
+//!     the error names each parameter and the three remedies;
+//!   - an explicit flat prior: accepted, recorded as `flat_explicit`, with no
+//!     warning;
+//!   - a change to the model's `~` prior makes a different fit problem;
+//!   - gh#763: an undeclared `probability` carries `[0, 1]` into the fit;
+//!   - gh#369: a fit-TOML prior that displaces a model prior is warned about
+//!     and recorded.
 //!
-//!   1. `fit_run_with_model_ir_priors_only_succeeds` — load-bearing.
-//!      Model file declares `~` priors on every estimable parameter;
-//!      fit TOML declares none. `camdl fit run` exits 0 and writes
-//!      a fit dir. Before gh#75 this was rejected at validation; this
-//!      test pins the fix.
-//!
-//!   2. `fit_run_with_fit_toml_priors_only_succeeds` — regression
-//!      guard for the pre-existing behaviour where the fit TOML
-//!      supplies every prior.
-//!
-//!   3. `fit_run_with_mixed_priors_succeeds_and_sources_correctly` —
-//!      one param from fit TOML, one from model IR, both apply; the
-//!      run's `FitMeta.resolved_priors` array names each parameter's
-//!      source.
-//!
-//!   4. `fit_run_with_no_priors_anywhere_fails_at_config_load` —
-//!      neither source has priors; the run exits non-zero before any
-//!      fit work happens and the error message names every offending
-//!      parameter and lists three remedies (model `~`, fit-toml
-//!      `prior`, explicit `prior = { flat = {} }`).
-//!
-//!   5. `fit_run_with_explicit_flat_prior_succeeds_without_warning`
-//!      — fit TOML supplies `prior = { flat = {} }` for every
-//!      estimated parameter; the fit succeeds; provenance records
-//!      `flat_explicit` for each parameter; no warning emitted.
-//!
-//!   6. `fit_run_priors_cache_invalidates_on_model_ir_prior_change` —
-//!      run fit twice against a model whose `~` prior changes between
-//!      runs; assert the two runs belong to different fit problems.
-//!
-//! Tests skip silently when the release binary or the `camdlc`
-//! compiler isn't present (mirrors the rest of the integration
-//! suite). The fixture is a tiny SIR with Poisson observations; the
-//! fits use PMMH with a small particle / sweep count so they finish
-//! in seconds.
+//! A missing release binary fails the test; a missing `camdlc` makes it
+//! return early and pass. The fixture is a small SIR with Poisson
+//! observations, fitted by PMMH with few particles and iterations.
 
 mod fit_store_support;
 
@@ -75,12 +55,9 @@ fn tempdir(tag: &str) -> Tmp {
     Tmp(base)
 }
 
-/// Build a tiny SIR-with-Poisson-cases fixture. The DSL source has a
-/// configurable `~` prior block — pass `with_tilde_priors = true` to
-/// emit `~ log_normal(...)` declarations for every estimable param,
-/// `false` for the priors-only-in-fit-toml case, and use
-/// `tilde_priors_variant` to produce a *different* set of `~` priors
-/// to exercise the CAS-hash-invalidation test.
+/// Write and compile a small SIR model with Poisson case counts, whose `~`
+/// priors on `beta` and `gamma` are chosen by `kind`, and its data file.
+/// Returns the compiled IR's path and the data's.
 fn write_fixture(dir: &Path, kind: TildeMode) -> (PathBuf, PathBuf) {
     let camdlc = camdlc_bin().expect("camdlc.exe present");
     let prior_lines = match kind {
@@ -269,11 +246,8 @@ fn run_fit(bin: &Path, fit_toml: &Path) -> std::process::Output {
 
 // ─── Tests ───────────────────────────────────────────────────────────────────
 
-/// Load-bearing test for gh#75: priors live ONLY in the model file.
-/// Before gh#75 the validator at config_v2.rs rejected this with
-/// "method 'posterior' (method=pmmh) requires priors, but missing for:
-/// beta, gamma". After gh#75 the fit succeeds and the resolver pulls
-/// the priors from the model IR.
+/// gh#75: priors only in the model file. The fit runs, and the resolver takes
+/// both priors from the model IR.
 #[test]
 fn fit_run_with_model_ir_priors_only_succeeds() {
     let bin = camdl_bin();
@@ -348,10 +322,8 @@ fn fit_meta_records_each_prior_with_its_arguments_and_bounds() {
     }
 }
 
-/// Regression guard: when the fit TOML supplies a prior for every
-/// estimated parameter, the run succeeds and `resolved_priors`
-/// records `fit_toml` as the source for each. This was the
-/// pre-gh#75 behaviour and stays unchanged.
+/// When the fit TOML supplies a prior for every estimated parameter, the run
+/// succeeds and `resolved_priors` records `fit_toml` as the source for each.
 #[test]
 fn fit_run_with_fit_toml_priors_only_succeeds() {
     let bin = camdl_bin();
@@ -408,16 +380,16 @@ fn fit_run_with_mixed_priors_succeeds_and_sources_correctly() {
         "gamma should be sourced from model_ir (`~` syntax)");
 }
 
-/// Validation error: neither source declares priors. Must exit
-/// non-zero BEFORE the fit dir is populated, and the error must
-/// (a) name every offending parameter and (b) list the three
-/// remedies: model `~`, fit-toml `prior`, explicit `prior = { flat = {} }`.
+/// Neither source declares priors. The run exits non-zero before anything is
+/// stored, and the error (a) names every offending parameter and (b) lists
+/// the three remedies: model `~`, fit-toml `prior`, explicit
+/// `prior = { flat = {} }`.
 #[test]
 fn fit_run_with_no_priors_anywhere_fails_at_config_load() {
     let bin = camdl_bin();
     if camdlc_bin().is_none() { return }
     let tmp = tempdir("nothing");
-    // No `~` priors in the model AND no prior= in the fit TOML.
+    // No `~` priors in the model and no `prior =` in the fit TOML.
     let (ir, data) = write_fixture(tmp.path(), TildeMode::None);
     let fit_toml = write_fit_toml(tmp.path(), &ir, &data, FitTomlMode::NoPriors, "nothing");
 
@@ -468,13 +440,9 @@ fn fit_run_with_explicit_flat_prior_succeeds_without_warning() {
         String::from_utf8_lossy(&out.stderr));
 
     let stderr = String::from_utf8_lossy(&out.stderr);
-    // No "flat priors" warning when the user opted in explicitly.
-    // The pre-gh#73 surface emitted `warning: ... flat priors ...` from
-    // `format_flat_fallback_warning`; that text exact-matches "flat priors"
-    // and is what we must NOT see. (We grep for the precise phrase rather
-    // than "flat" alone because unrelated diagnostics — fit-temp-dir paths
-    // containing `fit_priors`, post-fit warnings about `mle_params.toml` —
-    // legitimately exist in stderr without indicating a prior-warning fire.)
+    // No "flat priors" warning when the user opted in explicitly. The search
+    // is for the phrase, not for "flat" alone, so that other text in stderr
+    // does not match.
     assert!(!stderr.contains("flat priors"),
         "explicit flat opt-in must not trigger the gh#73 \
          flat-priors warning text; got stderr:\n{}", stderr);
@@ -502,11 +470,9 @@ fn fit_run_with_explicit_flat_prior_succeeds_without_warning() {
         "gamma source must be flat_explicit");
 }
 
-/// CAS-hash invalidation: changing the model IR's `~` prior must
-/// produce a different fit dir. The problem keys on its stored compile of
-/// the model, so an IR-prior edit re-keys the fit;
-/// this test pins that the same chain continues to hold once the
-/// resolver wires the IR-prior into the fit cache key path.
+/// Changing the model's `~` prior makes a different fit problem. The problem
+/// is keyed on its stored compile of the model, so a stored fit under the old
+/// prior is not reused.
 #[test]
 fn fit_run_priors_cache_invalidates_on_model_ir_prior_change() {
     let bin = camdl_bin();
@@ -546,22 +512,22 @@ fn fit_run_priors_cache_invalidates_on_model_ir_prior_change() {
 // `docs/camdl-language-spec.md` §4.1 states `probability : ∈ [0, 1]`, and §4.2
 // calls a written-out `in [0.0, 1.0]` "redundant but explicit". It was not
 // redundant: an undeclared `probability` resolved to the inference bounds
-// `[0, ∞)`, which broke the fit two ways at once —
+// `[0, ∞)`, which broke the fit two ways at once:
 //
 //   * a `beta` prior was refused, "requires bounds [0, 1], got [0, inf]";
 //   * with no prior, the transform table read `logit [0, inf]`, the auto
 //     `rw_sd` `(hi − lo)/6` was `inf`, and chain 1 died with
 //     `NonFiniteParameter { name: "rho", value: NaN }`.
 //
-// Three layers decide this cell — `derive_transform_with_bounds`, the IF2 search box in
-// `build_if2_params_from_specs`, and `validate_prior_transform_compat` — so it
-// is pinned end to end: a disagreement between them shows up as a refused
-// config or a NaN chain, and no single unit test sees both.
+// Three functions decide this case (`derive_transform_with_bounds`, the IF2
+// search box in `build_if2_params_from_specs`, and
+// `validate_prior_transform_compat`), so it is pinned end to end: a
+// disagreement between them shows up as a refused config or a NaN chain, and
+// no single unit test sees both.
 
 /// A closed SIR reporting cases through `rho`. `rho_bounds` is spliced in as
-/// `rho`'s range clause and is the ONLY thing that varies between arms: `""`
-/// is the gh#763 shape (the type alone), `"in [0, 1]"` is the control that
-/// always worked.
+/// `rho`'s range clause and is the only thing that varies between arms: `""`
+/// is the gh#763 shape (the type alone), `"in [0, 1]"` is the control.
 fn write_probability_fixture(dir: &Path, rho_bounds: &str) -> (PathBuf, PathBuf) {
     let camdlc = camdlc_bin().expect("camdlc.exe present");
     let src = format!(r#"
@@ -679,8 +645,8 @@ fn beta_prior_on_an_undeclared_probability_is_accepted() {
 }
 
 /// Arm 2 of gh#763: with no prior at all, IF2 searches the unit interval. The
-/// transform row is the observable — it printed `logit [0, inf]` with
-/// `rw_sd=inf` before, and the chain then died on a NaN.
+/// transform row is the observable: under the defect it printed
+/// `logit [0, inf]` with `rw_sd=inf`, and the chain then died on a NaN.
 #[test]
 fn if2_on_an_undeclared_probability_searches_the_unit_interval() {
     let bin = camdl_bin();
@@ -704,9 +670,9 @@ fn if2_on_an_undeclared_probability_searches_the_unit_interval() {
         "the chain must not die on a NaN parameter; output:\n{log}");
 }
 
-/// The control the issue names: writing the "redundant but explicit"
-/// `in [0, 1]` must land on exactly the same transform row as omitting it, so
-/// the spec's claim that the clause is redundant is now true.
+/// The control gh#763 names: writing the "redundant but explicit" `in [0, 1]`
+/// gives exactly the same transform row as omitting it, as the spec's claim
+/// that the clause is redundant requires.
 #[test]
 fn declaring_the_unit_interval_explicitly_changes_nothing() {
     let bin = camdl_bin();
@@ -736,7 +702,7 @@ fn declaring_the_unit_interval_explicitly_changes_nothing() {
 }
 
 /// gh#369: a fit.toml `[estimate.beta].prior` for a parameter the model
-/// already gives a `~` prior wins silently no more — `fit run` warns once,
+/// already gives a `~` prior does not win silently: `fit run` warns once,
 /// naming the parameter, both priors, and which one is used. `gamma` has a
 /// model prior and no fit-toml prior, so it is not named.
 #[test]
@@ -768,8 +734,8 @@ fn fit_run_warns_when_fit_toml_prior_overrides_model_prior() {
     assert!(!block.contains("gamma:"),
         "`gamma` has no fit-toml prior and must not be named; got:\n{}", block);
 
-    // Recorded after the fact: the sidecar's `resolved_priors` entry for
-    // `beta` carries the model prior the fit.toml displaced.
+    // The sidecar's `resolved_priors` entry for `beta` records the model
+    // prior the fit.toml displaced.
     let fit_dir = find_fit_dir(&tmp.path().join("results"));
     let resolved = read_resolved_priors(&fit_dir);
     let entry = |param: &str| resolved.iter()

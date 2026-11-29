@@ -1,32 +1,33 @@
 //! gh#607 — PGAS skip-and-continue on a chain start with zero posterior
 //! density.
 //!
-//! `run_pgas` used to warn on a non-finite initial complete-data
-//! log-likelihood and sample anyway, seeding the chain with `-inf`. On a
-//! 40,000-sweep production fit one such chain held acceptance 0.000 and
-//! `n_divergent` 1.000 for the whole run and contributed ONE distinct
+//! The regression: PGAS warned on a non-finite initial complete-data
+//! log-likelihood and sampled anyway, seeding the chain with `-inf`. Such a
+//! chain never reached a state of finite posterior density: on a production
+//! fit it accepted no proposal for the whole run and contributed a single
 //! parameter vector to the pooled posterior.
 //!
 //! The refusal is deferred by one Gibbs sweep, because a `-inf` at `(θ₀, X₀)`
 //! is usually the observation term and the `X|θ,y` move can replace an unlucky
-//! `X₀` at the same `θ₀`. This fixture is built so that it CANNOT: the
+//! `X₀` at the same `θ₀`. This fixture is built so that it cannot: the
 //! impossibility is a property of `θ₀` alone, so no trajectory rescues it and
 //! the chain is refused after its probation sweep.
 //!
 //! ## The impossible-start mechanism
 //!
-//! The fixture seeds infection ONLY through an importation term `iota * S`
+//! The fixture seeds infection only through an importation term `iota * S`
 //! (the `I` compartment starts empty), and observes `cases ~ poisson(rate =
 //! projected)` with `projected = I`.
 //!
-//! - `iota = 0` ⇒ the infection rate is 0 at every substep FOR EVERY PARTICLE,
+//! - `iota = 0` (in practice `IMPOSSIBLE_IOTA`, below) ⇒ the infection rate is
+//!   0 at every substep for every particle,
 //!   so `I` stays 0 on every trajectory the conditional SMC can draw,
 //!   `I` is 0 at every observation time, and `poisson_logpmf(k>0,
 //!   λ=0)` is exactly `NEG_INFINITY` (`obs_loglik.rs`). No RNG dependence: the
 //!   chain-binomial draw is `Binomial(S, p)` with `p` clamped to
 //!   `BINOM_PROB_EPS`, so the trajectory is all-zero with probability
-//!   1 − O(1e-9), and the *transition* term stays finite (measured: 0.0000) —
-//!   the refusal is on the observation term, exactly the production case.
+//!   1 − O(1e-9), and the *transition* term stays finite: the refusal is on
+//!   the observation term, as in the production case.
 //! - `iota = 0.2` ⇒ ~180 importations on day 1 against `S = 1000`, so
 //!   `I > 0` at every observation time and the Poisson term is
 //!   finite whatever the counts.
@@ -54,7 +55,7 @@
 //!    an `initial_loglik_infinite` diagnostic, rather than a degenerate
 //!    posterior written at exit 0.
 //! 3. `healthy_fit_keeps_every_chain` — the negative control. Both rows
-//!    healthy ⇒ NO `bad_init`, no `rejected` row, both chains present in
+//!    healthy ⇒ no `bad_init`, no `rejected` row, both chains present in
 //!    `draws.tsv`, and `fit_state.toml` carries no `n_good_chains` key, so a
 //!    healthy fit's output is unchanged by the guard.
 //! 4. `a_start_the_trajectory_move_can_rescue_is_not_refused` — the other half
@@ -137,13 +138,13 @@ simulate { from = 0 'days  to = 6 'days }
     (ir_path, data_path)
 }
 
-/// A two-row draws file: each chain draws one row as its start.
 /// The impossible row's `iota`: 1e-300 importations per susceptible per day,
 /// which never produces an event, so `I` stays 0 as at `iota = 0`.
 /// Not 0 itself, which is `iota`'s lower bound: a start exactly on a bound is
-/// refused before the filter runs (support-keyed transforms proposal D3).
+/// refused before the filter runs.
 const IMPOSSIBLE_IOTA: f64 = 1e-300;
 
+/// A two-row draws file: each chain draws one row as its start.
 fn write_draws(dir: &Path, iotas: (f64, f64)) -> PathBuf {
     let draws = format!(
         "# gh#607 PGAS chain-start refusal test fixture\n\
@@ -159,7 +160,7 @@ fn write_draws(dir: &Path, iotas: (f64, f64)) -> PathBuf {
 fn write_fit_toml(dir: &Path, ir: &Path, data: &Path, draws: &Path) -> (PathBuf, PathBuf) {
     let out_root = dir.join("results");
     // `iota`'s prior is uniform over its whole bound range, so `iota = 0` is
-    // INSIDE the prior's support: the refusal below must come from the
+    // inside the prior's support: the refusal below must come from the
     // observation term, not from a start the prior already excludes.
     let toml = format!(r#"
 store = "{out}"
@@ -343,7 +344,7 @@ fn run_fit_seeded(
 /// its reason, and the chain runs from the first draw the sampler accepts.
 #[test]
 fn a_refused_start_is_redrawn_and_the_chain_runs() {
-    // One impossible row (iota = 0) beside one healthy row.
+    // One impossible row (`IMPOSSIBLE_IOTA`) beside one healthy row.
     let Some(run) = run_fit("redraw", (IMPOSSIBLE_IOTA, 0.2)) else { return };
 
     assert!(run.ok,
@@ -365,7 +366,7 @@ fn a_refused_start_is_redrawn_and_the_chain_runs() {
     for r in &rejected {
         assert_eq!(r.iota, IMPOSSIBLE_IOTA, "only the impossible row is rejected: {r:?}");
         // The reason names which term was non-finite — `observation` is a
-        // bad start, `transition` would be a step_one/density bug (gh#80) —
+        // bad start, `transition` would be a step_one/density bug —
         // and that the chain was given its probation sweep before the redraw.
         assert!(r.reason.contains("observation -inf")
                 && r.reason.contains("still non-finite after the first trajectory update"),
@@ -450,10 +451,8 @@ fn all_chains_refused_is_an_error() {
         "the all-refused path must also carry `initial_loglik_infinite` — the \
          signal the gh#226 backstop taught consumers to look for.\nstderr:\n{}",
         run.stderr);
-    // gh#885: and it says WHY an unscoreable start happens and what to do,
-    // from the one string all three all-chains-refused errors carry — before
-    // this, PGAS's message named neither, and pointed at the observation model
-    // and the bounds with no reason attached.
+    // gh#885: and it says why an unscoreable start happens and what to do,
+    // from the one string all three all-chains-refused errors carry.
     assert!(run.stderr.contains("standardised distance grows with the square root")
             && run.stderr.contains("`starts = \"from_prior\"`")
             && run.stderr.contains("widening the parameter bounds"),
@@ -462,12 +461,10 @@ fn all_chains_refused_is_an_error() {
     assert!(run.stderr.contains("refused at their starting point"),
         "the error must say what happened.\nstderr:\n{}", run.stderr);
 
-    // gh#891: and `progress.json` says it too. This is the worst case a fit
-    // can have — nothing ran — and it used to be the case whose progress file
-    // said the least: the method returned without a terminal write, so the last
-    // periodic `running` (up to five seconds stale, possibly from before any
-    // chain reported) stayed on disk and an agent polling the file saw
-    // `running` for ever.
+    // gh#891: and `progress.json` says it too. Nothing ran, so without a
+    // terminal write the last periodic `running` record (possibly from before
+    // any chain reported) would stay on disk, and an agent polling the file
+    // would see `running` for ever.
     let progress: serde_json::Value = serde_json::from_str(
         &std::fs::read_to_string(leaf.join("progress.json"))
             .expect("a method that ran at all writes progress.json"),
@@ -494,18 +491,18 @@ fn all_chains_refused_is_an_error() {
     }
 }
 
-/// gh#607, the OTHER half of the predicate. A chain whose start is `-inf` only
-/// because its reference trajectory was an unlucky draw must NOT be refused:
+/// gh#607, the other half of the predicate. A chain whose start is `-inf` only
+/// because its reference trajectory was an unlucky draw must not be refused:
 /// the `X|θ,y` move rescues it at the same `θ₀`, and refusing it would throw
 /// away a working chain.
 ///
-/// The fixture makes the rescue the ONLY thing that can help. `iota` is tiny
+/// The fixture makes the rescue the only thing that can help. `iota` is tiny
 /// but non-zero (1e-4), so at `S = 1000` the expected importation count over
 /// the 6-day window is 0.6: the *reference* draw is all-zero (hence `-inf`)
-/// with probability ≈ e^(-0.6) ≈ 0.55, while at least one of the 40 conditional
-/// SMC particles imports with probability ≈ 1 − e^(-24) — so a trajectory that
-/// explains the data exists at this very `θ₀` and CSMC finds it. Both rows use
-/// it, so both chains must survive.
+/// with probability ≈ e^(-0.6) ≈ 0.55, while at least one of the 20 conditional
+/// SMC particles (`particles = 20`) imports with probability ≈ 1 − e^(-12), so
+/// a trajectory that explains the data exists at this `θ₀` and CSMC finds it.
+/// Both rows use it, so both chains must survive.
 #[test]
 fn a_start_the_trajectory_move_can_rescue_is_not_refused() {
     let Some(run) = run_fit("rescued", (1e-4, 1e-4)) else { return };
@@ -531,7 +528,7 @@ fn a_start_the_trajectory_move_can_rescue_is_not_refused() {
         "both rescued chains must contribute draws; got {chains:?}");
 }
 
-/// gh#607 negative control. The guard must be INERT when nothing is wrong: a
+/// gh#607 negative control. The guard must be inert when nothing is wrong: a
 /// healthy multi-chain fit keeps every chain, writes no `bad_init`, and leaves
 /// `n_good_chains` unset so its `fit_state.toml` is unchanged.
 #[test]

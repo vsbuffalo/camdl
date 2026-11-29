@@ -1,8 +1,9 @@
 //! gh#106: `CAMDL_TRACE_STEPS=1` must trace *every* intervention/event
-//! action arm, not just `Action::Add`. Before the fix only the Add arm
-//! emitted a trace line; FractionTransfer / AbsoluteTransfer / Set (in
-//! `inject_event_deltas`) and the whole `apply_intervention` path were
-//! silent.
+//! action arm, not just `Action::Add`. The regression left an event's
+//! `FractionTransfer`, `AbsoluteTransfer` and `Set` actions, and every action
+//! of a scheduled intervention, without a trace line. The tests below exercise
+//! two of those arms: an event's `Set` and an intervention's
+//! `FractionTransfer`.
 //!
 //! These tests shell out to the built `camdl` binary and capture stderr
 //! (the trace channel). The control case asserts that without the env
@@ -16,12 +17,12 @@ fn binary() -> PathBuf {
     Path::new(&manifest).join("../../target/release/camdl")
 }
 
-/// A model exercising two previously-silent arms:
+/// A model exercising two arms the regression left silent:
 ///   - an `always_active` event `pin` that `set`s S to 900 at t=3
-///     (routes through `inject_event_deltas` → Action::Set)
+///     (an event phase in `sim::effects`, `Action::Set`)
 ///   - a toggleable intervention `sia` that `fraction_transfer`s 50%
-///     of S → V at t=10 (routes through `apply_intervention` →
-///     Action::FractionTransfer; fires only when `--enable`'d)
+///     of S → V at t=10 (`sim::effects::apply_intervention_effects`,
+///     `Action::FractionTransfer`; fires only when `--enable`'d)
 ///
 /// No transitions, so state moves only via these actions.
 fn trace_model_ir() -> String {
@@ -146,13 +147,13 @@ fn trace_steps_emits_set_event_and_fraction_transfer_intervention() {
         true,
     );
 
-    // Set arm (inject_event_deltas), always_active event `pin` at t=3.
+    // Set arm (an event phase), always_active event `pin` at t=3.
     assert!(
         stderr.contains("EVENT 'pin'") && stderr.contains("set S ="),
         "Set arm must emit a trace line under CAMDL_TRACE_STEPS=1; stderr:\n{}",
         stderr
     );
-    // FractionTransfer arm (apply_intervention), toggleable `sia` at t=10.
+    // FractionTransfer arm (`apply_intervention_effects`), toggleable `sia` at t=10.
     assert!(
         stderr.contains("INTERVENTION 'sia'") && stderr.contains("transfer S -> V"),
         "FractionTransfer arm must emit a trace line under CAMDL_TRACE_STEPS=1; stderr:\n{}",

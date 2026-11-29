@@ -1,11 +1,10 @@
 //! The fitting sense of "stage" stays gone from the fit, run-identity and I/O
 //! crates.
 //!
-//! `[stages]` became one `[method]` per fit.toml, and the code, the store, the
-//! run.json `kind` and the run-identity types were renamed to say method. This
-//! test fails if one of the old identifiers comes back in `cli` or
-//! `io` (source and tests), so a revert or a copy from an old branch cannot
-//! reintroduce the vocabulary quietly.
+//! A fit.toml has one `[method]`, and the code, the store, the run.json `kind`
+//! and the run-identity types say method. This test fails if an identifier of
+//! the earlier vocabulary appears in `cli` or `io` (source and tests), so a
+//! revert or a copy from an older branch cannot bring it back unnoticed.
 //!
 //! It matches whole identifiers from an explicit list, not the word "stage":
 //! disease stages (Erlang sub-stages, a model's `stage` dimension), the atomic

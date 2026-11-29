@@ -1,27 +1,27 @@
 //! gh#872: an IF2 method writes `chain_starts.tsv` once, in the format every
 //! other method kind writes.
 //!
-//! Two functions used to write that file into the same method directory: the
-//! provenance-carrying writer the PGAS and PMMH methods also use, and then a
-//! second, IF2-only one that overwrote it. The survivor had no `source`
-//! column, so an IF2 method's `chain_starts.tsv` could not say whether the
-//! chains were independently initialised — the audit question the file exists
-//! to answer (gh#871) — and the two writers numbered chains differently, so
-//! one parser could not read both and an off-by-one was available to anyone
-//! who tried.
+//! The regression is two functions writing that file into the same method
+//! directory: the provenance-carrying writer the PGAS and PMMH methods also
+//! use, and a second, IF2-only one that overwrote it. The survivor had no
+//! `source` column, so an IF2 method's `chain_starts.tsv` could not say
+//! whether the chains were independently initialised (the audit question the
+//! file exists to answer, gh#871), and the two writers numbered chains
+//! differently, so one parser could not read both and a reader joining them
+//! met an off-by-one.
 //!
 //! The pin is end-to-end and comparative: run one fit with an IF2 method and a
 //! PGAS method and require the two files to have the same columns and the same
 //! chain numbering. Asserting the IF2 column names literally would restate the
-//! writer; asserting them against another method kind states the invariant that
-//! was broken, and would catch a future divergence from either side.
+//! writer; asserting them against another method kind states the invariant,
+//! and catches a divergence from either side.
 //!
 //! The per-chain source labels are checked against the values they describe,
 //! so the format assertion cannot pass over a file whose provenance is wrong:
 //! `uniform_unconstrained` draws each chain its own point, and the two betas
 //! must therefore differ.
 //!
-//! Cheap on purpose — 2 chains, 20 particles, 1 IF2 iteration, 4 PGAS sweeps.
+//! Cheap on purpose: 2 chains, 20 particles, 1 IF2 iteration, 4 PGAS sweeps.
 //! Starting points are fixed before either sampler updates anything, so
 //! nothing here depends on either method converging.
 
@@ -229,7 +229,8 @@ starts    = \"uniform_unconstrained\"
         "the IF2 method's header is {header:?} and does not name the rule that \
          supplied the starts, or its kind.");
 
-    // The control for the point-start demotion (proposal 2026-09-08 §3.4):
+    // The control for the point-start demotion
+    // (`docs/dev/proposals/2026-09-08-workflow-first-fit-config.md` §3.4):
     // both leaves record a spread start, and the PGAS leaf's R̂ is assessed.
     for method in ["if2", "pgas"] {
         let leaf = chain_starts_for_method(&results, method);

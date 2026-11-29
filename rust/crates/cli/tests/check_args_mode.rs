@@ -1,18 +1,17 @@
 //! Pins the contract of the hidden `camdl __check-args -- <argv...>`
 //! parse-only mode that backs `make test-cli-docs`.
 //!
-//! The mode runs ONLY clap parsing against the real `Cli` command tree —
-//! no file I/O, no compilation, no simulation — and exits:
-//!   0  the surface parses (subcommand + flags + arg shape are real), OR
-//!      clap wants help/version, OR a required positional is merely missing
+//! The mode runs only clap parsing against the real `Cli` command tree (no
+//! file I/O, no compilation, no simulation) and exits:
+//!   0  the surface parses (subcommand + flags + arg shape are real), or
+//!      clap wants help/version, or a required positional is merely missing
 //!      (an input concern, not surface drift).
-//!   2  surface DRIFT: unknown subcommand / unrecognized flag / unexpected
+//!   2  surface drift: unknown subcommand / unrecognized flag / unexpected
 //!      positional / bad arg count / invalid enum value.
 //!
-//! This is the binary-level half of the non-vacuous drift gate: it proves the
-//! exit-code contract directly, independent of the shell extractor in
-//! `scripts/check_cli_docs.sh` (whose `--selftest` proves the same contract
-//! through the doc-extraction path).
+//! These tests check the exit-code contract on the binary directly,
+//! independent of the shell extractor in `scripts/check_cli_docs.sh`, whose
+//! `--selftest` checks the same contract through the doc-extraction path.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -40,13 +39,13 @@ fn check(args: &[&str]) -> i32 {
     out.status.code().expect("process exited with a code")
 }
 
-// ── Valid surface → exit 0 (EXPECTED input failures are NOT drift) ───────────
+// ── Valid surface → exit 0 (expected input failures are not drift) ───────────
 
 #[test]
 fn valid_surface_with_missing_inputs_is_ok() {
     // Every one of these references a real subcommand + real flags; the only
     // thing "wrong" is that the files don't exist. The parse-only check never
-    // touches the filesystem, so these MUST parse clean.
+    // touches the filesystem, so these must parse clean.
     assert_eq!(check(&["simulate", "/no/such/model.camdl", "--seed", "1"]), 0);
     assert_eq!(check(&["fit", "run", "/no/such/fit.toml", "--seed", "1"]), 0);
     assert_eq!(check(&["fit", "summary", "/no/such/dir"]), 0);
@@ -81,7 +80,7 @@ fn subcommand_alias_resolves() {
     assert_eq!(check(&["sim", "m.camdl", "--seed", "1"]), 0);
 }
 
-// ── Surface DRIFT → exit 2 (the NON-VACUOUS negative test) ───────────────────
+// ── Surface drift → exit 2 (the negative tests) ──────────────────────────────
 
 #[test]
 fn unknown_subcommand_is_drift() {
@@ -129,8 +128,8 @@ fn flag_on_wrong_subcommand_is_drift() {
 // On pfilter a scenario's `set`/`scale` block resolves at a higher precedence
 // than `--params`, so combining them would silently score the likelihood at
 // the scenario's θ rather than the user's pinned θ. The combination is a hard
-// clap-level conflict; clap rejects it at the parse layer (exit 2), so the
-// silent-wrong-θ run can never start.
+// clap-level conflict; clap rejects it at the parse layer (exit 2), before
+// any run starts.
 
 #[test]
 fn pfilter_scenario_with_params_file_is_conflict() {
@@ -179,7 +178,7 @@ fn pfilter_params_without_scenario_is_ok() {
 #[test]
 fn pfilter_params_with_enable_is_ok() {
     // `--enable`/`--disable` toggle interventions, not parameter values, so
-    // "pin θ + toggle an intervention" stays coherent and must NOT conflict
+    // "pin θ + toggle an intervention" stays coherent and must not conflict
     // with --params. Only --scenario (which sets θ) conflicts.
     assert_eq!(
         check(&["pfilter", "m.camdl", "--params", "p.toml", "--enable", "sia",
@@ -190,7 +189,7 @@ fn pfilter_params_with_enable_is_ok() {
 
 #[test]
 fn pfilter_params_and_param_together_is_ok() {
-    // The conflict is scenario-vs-explicit-θ, NOT params-vs-param. A file plus
+    // The conflict is scenario-vs-explicit-θ, not params-vs-param. A file plus
     // a singular override is a legitimate layering and must stay accepted.
     assert_eq!(
         check(&["pfilter", "m.camdl", "--params", "p.toml", "--param", "beta=0.3",

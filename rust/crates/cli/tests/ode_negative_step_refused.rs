@@ -5,9 +5,9 @@
 //! with rate 0.2 per day, so the product `dt * stages * rate` is 1.6 at
 //! `dt = 1` and 0.16 at `dt = 0.1`. One RK4 step of a linear chain starting in
 //! stage 1 places the degree-4 Taylor terms of `exp(-1.6)` in stages 1 to 5,
-//! and two of them are negative; setting those stages to zero kept the flow
-//! already credited downstream, and the cohort grew to 3.2e9 by day 8. At
-//! `dt = 1` the run must now fail and say why; at `dt = 0.1` it must run and
+//! and two of them are negative. Setting those stages to zero would keep the
+//! flow already credited downstream, so the closed cohort would grow. At
+//! `dt = 1` the run must fail and say why; at `dt = 0.1` it must run and
 //! conserve the cohort.
 
 use std::path::{Path, PathBuf};

@@ -1,16 +1,16 @@
 //! `camdl profile --fit fit.toml` must apply the fit config's own scenario.
 //!
-//! The profile verb read `[estimate]`, `[fixed]` and `[data]` from the fit
-//! config but never its top-level `scenario` / `enable` / `disable`, so a
-//! config naming a scenario profiled the unmodified model. It now combines
-//! the config's selection with `--scenario` / `--enable` / `--disable` by one
-//! rule (`util::combine_fit_scenario`): either alone selects, both must name
-//! the same scenario, anything else is refused.
+//! A profile that read `[estimate]`, `[fixed]` and `[data]` from the fit
+//! config but not its top-level `scenario` / `enable` / `disable` would
+//! profile the unmodified model under a config naming a scenario. `profile`
+//! combines the config's selection with `--scenario` / `--enable` /
+//! `--disable` by one rule (`util::combine_fit_scenario`): either alone
+//! selects, both must name the same scenario, anything else is refused.
 //!
 //! Scenario `Z` sets `N0 = 5000`. Runs under a scenario use a fit config whose
 //! `[fixed]` does not pin `N0`, so the scenario supplies it; the no-scenario
 //! run pins `[fixed] N0 = 1000`. The assertions read the resolved `N0` each
-//! cell's `run.json` records, and the cell log-likelihoods. Only `beta` is
+//! cell's `provenance.json` records, and the cell log-likelihoods. Only `beta` is
 //! given a random-walk scale, so `N0` is neither estimated nor focal. A config
 //! that pins `N0` to another value under a scenario that sets it names two
 //! values for one parameter and is refused (run spec §1.3).

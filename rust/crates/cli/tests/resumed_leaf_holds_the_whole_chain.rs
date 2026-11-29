@@ -253,8 +253,8 @@ thin       = 1
 fn a_resumed_pgas_leaf_holds_the_whole_chain() {
     let (_guard, work) = workdir("pgas");
     // A warm-up long enough for NUTS's step size to adapt: at `burn_in = 10`
-    // the frozen step size made every post-burn-in NUTS step diverge and θ
-    // never moved.
+    // the step size adaptation ends on can make every post-burn-in NUTS step
+    // diverge, so θ does not move.
     let (n1, n2) = (150, 250);
     for (stem, n) in [("base", n1), ("longer", n2), ("fresh", n2)] {
         std::fs::write(work.join(format!("{stem}.toml")), format!("{MODEL}[method]
@@ -306,8 +306,8 @@ n_trajectories = 4
     // when the resumed leaf's best chain is that chain its rate combines the
     // base's with the new segment's by count; the new segment's rate it
     // implies is then a rate, in [0, 1]. (The combination's arithmetic is
-    // pinned exactly by the `count_weighted` unit test; the new segment's own
-    // rate is not in any file.)
+    // pinned exactly by the unit test of `fit::pgas::count_weighted`; the new
+    // segment's own rate is not in any file.)
     let chain = state_number(&resumed, "best_chain") as usize;
     if state_number(&base, "best_chain") as usize == chain {
         let n_base = chain_draw_rows(&base, chain).len() as f64;

@@ -1,10 +1,9 @@
 //! A count family scores non-negative integers; a data cell that is not one is
 //! refused at load, naming the file, the column, the line and the value.
 //!
-//! Before the loader checked, the likelihood code coerced the cell instead
-//! (`y.round().max(0.0)`): a `-4` in a Poisson column scored exactly as an
-//! observed `0`, and a `4.4` exactly as a `4`, with exit 0 and a finite
-//! log-likelihood. Every observation path reads its cells through the same
+//! The likelihood code coerces its argument (`y.round().max(0.0)`), so without
+//! the loader's check a `-4` in a Poisson column scores exactly as an observed
+//! `0`, and a `4.4` exactly as a `4`, with exit 0 and a finite log-likelihood. Every observation path reads its cells through the same
 //! two parsers in `pfilter.rs` (the by-name column parser and the long-form
 //! row parser), so these tests drive them through the commands that matter —
 //! `pfilter` and `fit run` — for every count family, the binomial
@@ -141,7 +140,7 @@ fn pfilter_refuses_a_non_count_in_every_count_family() {
     }
 }
 
-/// The binomial outcome AND its trial count `n = tested`: both are counts, and
+/// The binomial outcome and its trial count `n = tested`: both are counts, and
 /// a negative trial count was clamped to zero trials the same way.
 #[test]
 fn pfilter_refuses_a_non_count_in_a_binomial_outcome_or_trial_count() {

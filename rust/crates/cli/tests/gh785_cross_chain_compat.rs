@@ -4,22 +4,23 @@
 //! latent path — is what separates augmentation locking (each PGAS chain
 //! pinned to the path its own parameters produced) from the marginal posterior
 //! genuinely having several modes. The in-crate unit tests pin what the numbers
-//! MEAN; this pins what a downstream reader (`camdl-scope`) actually finds:
+//! mean; this pins what a downstream reader (`camdl-scope`) actually finds:
 //!
 //! * the file exists for a PGAS method, with the documented keys;
 //! * `chains` numbers the chains as the `chain_N/` directories beside it do, and
 //!   describes `M`'s actual rows;
-//! * the DIAGONAL agrees with what the sampler itself recorded for that chain's
+//! * the diagonal agrees with what the sampler itself recorded for that chain's
 //!   final sweep — `transition_ll + initial_state_ll` in `chain_N/trace.tsv`.
 //!   Without that, the matrix could drift from the sampler's own numbers and
 //!   nothing would say so;
 //! * both derived numbers are the stated functions of `M`;
-//! * the file is ABSENT for a PMMH method. PMMH accepts on a marginal likelihood
+//! * the file is absent for a PMMH method. PMMH accepts on a marginal likelihood
 //!   estimate and stores no latent path, so there is nothing to score. An empty
 //!   matrix would read as "measured, found nothing" — a different and false
 //!   claim.
 //!
-//! Skipped when the release binary or camdlc isn't present.
+//! Each test returns early, passing, when camdlc is not built, and fails when
+//! the release binary is missing.
 
 mod fit_store_support;
 
@@ -56,7 +57,7 @@ fn tempdir(tag: &str) -> Tmp {
     Tmp(base)
 }
 
-/// A tiny SIR with a DECLARED initial-state law (`I ~ poisson(rate = I0)`), so
+/// A tiny SIR with a declared initial-state law (`I ~ poisson(rate = I0)`), so
 /// `log p(x₀ | θ)` is a live term of the matrix rather than a constant zero —
 /// the case gh#785 calls out as where the augmentation coupling actually lives.
 fn write_fixture(dir: &Path) -> (PathBuf, PathBuf) {
@@ -166,7 +167,7 @@ fn run_fit(bin: &Path, fit: &Path) {
 }
 
 /// One chain's `trace.tsv` as a header plus one row of fields per sweep. The
-/// callback that writes it fires on EVERY sweep, so the last row is the final
+/// callback that writes it fires on every sweep, so the last row is the final
 /// sweep — the one the matrix's diagonal is computed at.
 fn trace(method: &Path, chain: usize) -> (Vec<String>, Vec<Vec<String>>) {
     let path = method.join(format!("chain_{chain}/trace.tsv"));
@@ -205,8 +206,8 @@ fn last_sweep_path_term(header: &[String], rows: &[Vec<String>]) -> f64 {
 /// one? The diagonal assertion is only capable of catching a mispaired `(θ, x)`
 /// on a chain whose θ actually moved — on a frozen chain every sweep's θ is the
 /// same vector and any pairing gives the same number. Asserted rather than
-/// assumed, so a fixture that silently freezes turns the assertion vacuous
-/// LOUDLY.
+/// assumed, so a fixture that silently freezes fails the test instead of
+/// leaving the diagonal assertion vacuous.
 fn theta_moved_after_burn_in(header: &[String], rows: &[Vec<String>]) -> bool {
     let first = &rows[BURN_IN];
     let last = rows.last().unwrap();
@@ -302,7 +303,7 @@ fn pgas_writes_the_cross_chain_compatibility_matrix() {
         "asymmetry must be max |M[i][j] − M[j][i]| = {asym}; got {reported_asym}");
 }
 
-/// PMMH stores no latent path, so the artifact must be ABSENT — not an empty
+/// PMMH stores no latent path, so the artifact must be absent, not an empty
 /// matrix, which a consumer would read as "measured, found nothing".
 #[test]
 fn pmmh_writes_no_cross_chain_compatibility_matrix() {

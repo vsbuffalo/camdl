@@ -182,7 +182,7 @@ fn single(dir: &Path, args: &[&str]) -> Single {
 
 const COMMON: [&str; 5] = ["--fit", "fit.toml", "--particles", "200", "--seed"];
 
-/// Test 2: every row's `loglik`, `loglik_sd` and `run_id` equal the single
+/// Every row's `loglik`, `loglik_sd` and `run_id` equal the single
 /// call at that row's values, for one replicate and for three.
 #[test]
 fn each_row_equals_the_single_call_at_its_values() {
@@ -227,7 +227,7 @@ fn each_row_equals_the_single_call_at_its_values() {
     }
 }
 
-/// Test 3: a design run again finds every point stored; a design whose first
+/// A design run again finds every point stored; a design whose first
 /// row was scored by a single call computes only the other rows.
 #[test]
 fn stored_points_are_reused() {
@@ -253,7 +253,7 @@ fn stored_points_are_reused() {
     assert_eq!(rows, first);
 }
 
-/// Test 4: the table does not depend on the thread schedule.
+/// The table does not depend on the thread schedule.
 #[test]
 fn the_table_is_byte_identical_across_thread_counts() {
     let mut tables = Vec::new();
@@ -306,7 +306,7 @@ fn assert_point_1_failed(rows: &[Row], err: &str, cause: &str) {
     assert!(err.contains("1 of 3 design points failed"), "{err}");
 }
 
-/// Test 5, first way of failing: every replicate scores `-inf`. At
+/// The first way a point fails: every replicate scores `-inf`. At
 /// `gamma = 50` every particle's `I` is 0 by the last observation, of 2
 /// cases, which a Poisson with rate 0 scores `-inf`. The collapse falls on the
 /// last observation, so the filter returns `-inf` rather than an error.
@@ -320,7 +320,7 @@ fn a_point_that_scores_minus_inf_is_a_row() {
     assert_point_1_failed(&rows, &err, "the log-likelihood is -inf at these parameters");
 }
 
-/// Test 5, second way of failing: the filter returns an error. With the
+/// The second way a point fails: the filter returns an error. With the
 /// first observation at t = 6 the swarm at `gamma = 50` is empty for every
 /// window, and the filter stops with `PFDegenerate { EssCollapsed }`.
 #[test]
@@ -341,7 +341,7 @@ fn a_point_where_the_filter_stops_with_an_error_is_a_row() {
     assert!(err.contains("every one of the 2 design points failed"), "{err}");
 }
 
-/// Test 6: the refusals beside `--sweep-file`.
+/// The refusals beside `--sweep-file`.
 #[test]
 fn what_is_refused_beside_a_design() {
     let dir = tempfile::tempdir().unwrap();
@@ -394,7 +394,7 @@ fn rows_are_written_under_the_files_point_ids() {
     assert_eq!(rows[2]["sweep:beta"], "0.93");
 }
 
-/// Test 7: `camdl design lhs` writes a design over the fit's `[estimate]`
+/// `camdl design lhs` writes a design over the fit's `[estimate]`
 /// parameter, and `pfilter --sweep-file` scores it with the fit's `[fixed]`
 /// value for the other. Every design point is a row, under the design's id and
 /// at the design's value, and a scored row equals the single call there.

@@ -1,24 +1,23 @@
 //! gh#268: `camdl pfilter --save-prequential` must record the real observed
 //! value as each step's `y_obs`, not a hardcoded `0.0`.
 //!
-//! The bug: the prequential time axis was built as `Observation { time, value:
-//! 0.0 }` (a never-scored placeholder) and that zero was read into the
-//! prequential trace's `y_obs`. The predictive samples are then scored against
-//! zeros — silent garbage `log_score`/`crps`/`pit`, inherited by `camdl
-//! compare`. Regressed by PR #218 (the sparse/multi-cadence union axis), so it
-//! affects single-stream AND multi-stream models.
+//! The defect: the prequential time axis is built as `Observation { time,
+//! value: 0.0 }` (a never-scored placeholder), and reading that zero into the
+//! prequential trace's `y_obs` scores the predictive samples against zeros:
+//! wrong `log_score`/`crps`/`pit` with no error, inherited by `camdl compare`.
+//! It affects single-stream and multi-stream models alike.
 //!
 //! These tests pin: each stream's `y_obs` at each step equals that stream's
 //! bound observed value (`{STEM}.streams.tsv`; a step has no observed value
 //! of its own).
 //!
-//! gh#648 is the same bug at the OTHER call site. `fit run`'s PFilter method
-//! built its `y_obs` from `FitRunConfig.observations` — the canonical union
-//! TIME axis, whose `value` is documented as a never-scored placeholder 0.0
-//! (`fit/runner.rs`) — while `camdl pfilter --save-prequential` went through
-//! the observation model's observed values. The gh#268 fix landed at one site and missed
-//! the other. `fit_run_prequential_equals_pfilter_prequential` below pins the
-//! two against each other.
+//! gh#648 is the same defect at the other call site: `fit run`'s PFilter
+//! method building its `y_obs` from `FitRunConfig.observations`, the canonical
+//! union time axis, whose `value` is a never-scored placeholder 0.0
+//! (`fit/runner.rs`), while `camdl pfilter --save-prequential` reads the
+//! observation model's observed values.
+//! `fit_run_prequential_equals_pfilter_prequential` below pins the two
+//! against each other.
 
 use score::trace::PrequentialTrace;
 use std::collections::BTreeMap;
@@ -331,19 +330,17 @@ fn read_trace(path: &Path) -> PrequentialTrace {
 }
 
 /// gh#648: `fit run`'s PFilter method and `camdl pfilter --save-prequential`
-/// must produce the SAME prequential trace at the same model / data / θ /
+/// must produce the same prequential trace at the same model / data / θ /
 /// particles / seed. They call the same `bootstrap_filter` and the same
-/// `build_trace`; only the `y_obs` they score against differed, because
-/// `fit run` read the union time axis's placeholder value (always 0.0)
-/// instead of `obs_model.joint_observed()`.
+/// `build_trace`; the defect is in the `y_obs` they score against, `fit run`
+/// reading the union time axis's placeholder value (always 0.0) instead of
+/// `obs_model.joint_observed()`.
 ///
-/// Symptom before the fix, on this fixture: `fit run` reported
-/// `mean_crps=474.243` and `PIT 90% cov=0.00` where `camdl pfilter` reported
-/// `93.321` and `0.88` — CRPS reading the forecast LEVEL rather than the
-/// forecast ERROR, and PIT pinned at 0 so a calibrated model read as totally
-/// miscalibrated. `elpd` was identical (-49.06) in both, because `elpd` never
-/// reads `y_obs` — so one file carried a correct elpd beside a wrong CRPS with
-/// nothing to signal that they disagreed.
+/// Under the defect CRPS reads the forecast level rather than the forecast
+/// error, and PIT is pinned at 0, so a calibrated model reads as
+/// miscalibrated. `elpd` agrees between the two, because `elpd` never reads
+/// `y_obs`, so one file carries a correct elpd beside a wrong CRPS with
+/// nothing to signal that they disagree.
 #[test]
 fn fit_run_prequential_equals_pfilter_prequential() {
     let bin = skip_if_missing_binary();
@@ -458,11 +455,10 @@ fn fit_run_prequential_equals_pfilter_prequential() {
         serde_json::from_str(&std::fs::read_to_string(dir.join("manual.json")).unwrap()).unwrap();
     assert_eq!(a, b, "the two prequential traces must be identical");
 
-    // gh#650: the two paths must also write ONE prequential.tsv schema.
-    // `fit run` used to emit a narrow v1 header (`t y_obs log_score crps pit
-    // ess`) while pfilter wrote the gh#269 tidy/long schema under the same
-    // filename; both now route through the shared writer, and with identical
-    // traces the files must be byte-identical.
+    // gh#650: the two paths must also write one prequential.tsv schema (the
+    // regression: `fit run` writing a narrow header, `t y_obs log_score crps
+    // pit ess`, where pfilter writes the gh#269 tidy/long schema under the
+    // same filename). With identical traces the files must be byte-identical.
     let fit_tsv = fit_json.with_extension("tsv");
     let tsv_a = std::fs::read_to_string(&fit_tsv)
         .expect("fit run wrote prequential.tsv beside prequential.json");

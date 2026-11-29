@@ -1,8 +1,7 @@
 //! `camdl status`, `verify`, `clean` and `reindex` against run stores built by
 //! real `pfilter` and `simulate` runs: completed results, a run that failed, a
 //! run killed while it filtered, a cell killed while it was staged or while
-//! its claim was being built, and a
-//! result `--force` moved to quarantine.
+//! its claim was being built, and a result `--force` moved to quarantine.
 //!
 //! Drives the release binary; each test has a store of its own under a
 //! temporary directory.

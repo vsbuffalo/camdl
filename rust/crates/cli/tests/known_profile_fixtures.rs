@@ -1,7 +1,7 @@
 //! The K1 and K2 known-profile fixtures (`tests/external/known_profiles/`)
 //! compile, and their exact answers are committed beside them in the shape
 //! the profile tests read (proposal
-//! `docs/dev/proposals/2026-10-26-parameter-roles.md` §11.1, Stage 1).
+//! `docs/dev/proposals/2026-10-26-parameter-roles.md` §11.1).
 //!
 //! The answers are computed by `gen/known_profiles.py` from the committed
 //! data, independently of camdl; this test needs neither Python nor the

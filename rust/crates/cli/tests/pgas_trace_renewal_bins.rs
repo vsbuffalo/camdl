@@ -1,23 +1,24 @@
 //! gh#688: the PGAS trace carries renewal resolved in time.
 //!
-//! `chain_<n>/trace.tsv` gains `renewal_b0 … renewal_b9` — `trajectory_renewal`
+//! `chain_<n>/trace.tsv` carries `renewal_b0 … renewal_b9`: `trajectory_renewal`
 //! split into tenths of the substep series. Averaged down each column over
 //! post-burn-in sweeps they are the update-rate-against-t plot that Lindsten,
 //! Jordan & Schön (2014, *JMLR* 15:2145-2184, Fig. 1) and Chopin & Singh (2015,
 //! *Bernoulli* 21:1855-1883) recommend in place of a rule for choosing the
 //! particle count, of which there is none.
 //!
-//! What this pins that the in-crate tests cannot: the columns are LABELLED and
-//! ALIGNED on disk. A trace whose header and value rows disagree in width, or
+//! What this pins that the in-crate tests cannot: the columns are labelled and
+//! aligned on disk. A trace whose header and value rows disagree in width, or
 //! whose values are written in a different order from the header, mislabels
-//! every diagnostic on the row — silently, since every column is numeric.
+//! every diagnostic on the row, silently, since every column is numeric.
 //!
 //! The fixture runs 6 days at dt = 1, i.e. 6 substeps over 10 bins, so four
-//! bins necessarily hold no substep and must render `NA` rather than `0.0` —
+//! bins necessarily hold no substep and must render `NA` rather than `0.0`:
 //! "no substep fell here" and "no substep here was renewed" are different
 //! diagnoses.
 //!
-//! Skipped when the release binary or camdlc isn't present.
+//! The test returns without running when camdlc is not built; a missing
+//! release binary fails it.
 
 mod fit_store_support;
 
@@ -54,8 +55,8 @@ fn tempdir(tag: &str) -> Tmp {
     Tmp(base)
 }
 
-/// A tiny SIR + Poisson-obs model, 6 days at dt = 1, so PGAS runs end-to-end in
-/// seconds and the substep series is shorter than the bin count.
+/// A tiny SIR + Poisson-obs model, 6 days at dt = 1, so PGAS runs end-to-end
+/// quickly and the substep series is shorter than the bin count.
 fn write_fixture(dir: &Path) -> (PathBuf, PathBuf) {
     let camdlc = camdlc_bin().expect("camdlc.exe present");
     let src = r#"
@@ -153,8 +154,8 @@ fn pgas_trace_carries_renewal_resolved_in_time() {
     let cols: Vec<&str> = header.split('\t').collect();
 
     // The renewal profile and the ancestor-sampling counters are on the same
-    // row on purpose: the profile says WHERE the reference path is stuck, the
-    // acceptance rate says WHY.
+    // row: the profile says where the reference path is stuck, the acceptance
+    // rate says why.
     for c in ["trajectory_renewal", "as_accept", "as_proposed"] {
         assert!(cols.contains(&c), "PGAS trace must keep the `{c}` column; header was: {header}");
     }
@@ -196,7 +197,7 @@ fn pgas_trace_carries_renewal_resolved_in_time() {
 
         let renewal: f64 = f[i_renewal].parse().expect("trajectory_renewal parses");
         // 6 substeps over 10 bins: exactly the bins holding a substep report a
-        // number, and each holds exactly one, so their mean IS the aggregate.
+        // number, and each holds exactly one, so their mean is the aggregate.
         let mut present = Vec::new();
         for (b, &i) in bin_idx.iter().enumerate() {
             if f[i] == "NA" { continue; }
@@ -223,7 +224,7 @@ fn pgas_trace_carries_renewal_resolved_in_time() {
 
         // gh#864: the acceptance profile on the same row. A bin is measured
         // only where an ancestor move was actually proposed, so on this
-        // 6-substep fixture most bins read `NA` — and `NA` there is "the move
+        // 6-substep fixture most bins read `NA`, and `NA` there is "the move
         // was never offered in this bin", not an acceptance rate of 0.
         let n_proposed: usize = f[i_as_proposed].parse().expect("as_proposed parses");
         let mut n_measured = 0usize;

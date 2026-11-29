@@ -4,10 +4,10 @@
 //! and Parquet) → `lineage realize` (→ line list) → `lineage tree` → Newick →
 //! assert tree properties.
 //!
-//! Silent-skip if the release `camdl` binary is not built or the colocated
-//! `camdlc` version mismatches (same convention as `compile_output_flag.rs`).
-//! Sets `CAMDL_SKIP_VERSION_CHECK=1` so a stale globally-installed `camdlc`
-//! doesn't make the test flaky in a dev tree.
+//! Fails when the release `camdl` binary is not built, and skips a test when
+//! `camdl dev compile` fails (camdlc unavailable). Sets
+//! `CAMDL_SKIP_VERSION_CHECK=1` so a stale globally-installed `camdlc` doesn't
+//! make the test flaky in a dev tree.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -356,9 +356,9 @@ fn lineage_end_to_end_tsv_and_parquet() {
     );
     assert!(ev_pq.exists(), "Parquet event log not written");
 
-    // 3. Trajectory byte-identity (Tier 2a) at the CLI level: a run WITHOUT
+    // 3. Trajectory byte-identity at the CLI level: a run without
     //    --event-log must produce the same trajectory bytes (the recorder draws
-    //    no identities, so the simulation is literally unchanged).
+    //    no identities, so the simulation is unchanged).
     let traj_base = tmp.join("traj_base.tsv");
     let traj_base_s = traj_base.to_str().unwrap();
     let base = run(
@@ -405,10 +405,10 @@ fn lineage_end_to_end_tsv_and_parquet() {
     );
     assert!(ll_pq.exists(), "Parquet line list not written by realize");
 
-    // 3c. The offline projections (tree/sojourn/cohort) are NOT
+    // 3c. The offline projections (tree/sojourn/cohort) are not
     //     content-addressed, so `--output PATH` is the only sink: invoked
-    //     without it they MUST exit non-zero with a clear error and write
-    //     NOTHING to stdout (no Newick/TSV stream dumped to a pipe).
+    //     without it they must exit non-zero with a clear error and write
+    //     nothing to stdout (no Newick/TSV stream dumped to a pipe).
     for (sub, extra) in [
         ("tree", vec!["--scheme", "flat:1.0"]),
         ("sojourn", vec!["--compartment", "1"]),

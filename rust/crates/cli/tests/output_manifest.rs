@@ -1,6 +1,6 @@
 //! `--manifest PATH`: the output manifest of `simulate`, `pfilter`, `fit run`,
-//! `predict`, `score` and `profile` (run spec §2.10), read as a workflow tool
-//! reads it.
+//! `predict`, `score`, `profile` and `compare` (run spec §2.10), read as a
+//! workflow tool reads it.
 //!
 //! Drives the release binary on a three-compartment SIR model; each test has
 //! a working directory and run store of its own.

@@ -64,8 +64,8 @@ fn fit(method: &str, extra: &[&str]) -> (Output, tempfile::TempDir) {
 }
 
 /// Run `camdl <args>` in a directory holding the model, the data and a
-/// fit.toml estimating `free` (with no bounds and an explicit step in its method's table); the
-/// other unbounded parameter is held.
+/// fit.toml estimating `free` (with no bounds and an explicit step in its
+/// method's table); the other unbounded parameter is held.
 fn run(free: &str, method: &str, args: &[&str]) -> (Output, tempfile::TempDir) {
     let held = if free == "delta" { "eta = 0.1" } else { "delta = 0.0" };
     // The step: 0.1 natural at the start, in z (the identity map for delta,

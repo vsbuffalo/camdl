@@ -3,8 +3,7 @@
 //! Each method's entry holds the verdict camdl decides (a consumer reads it
 //! rather than recomputing it from R̂), the checks the run made before
 //! sampling, the per-chain warm-up and the findings `diagnostics.json`
-//! records — and every method has an entry: an NLopt or pfilter fit used to
-//! fall through `build_summary_doc`'s match and be omitted.
+//! records. Every method has an entry, NLopt and pfilter fits included.
 
 mod fit_store_support;
 

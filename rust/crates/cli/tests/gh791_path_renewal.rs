@@ -1,31 +1,32 @@
 //! gh#791: `pgas_summary.json` carries the per-bin trajectory-renewal profile.
 //!
-//! `trajectory_renewal` is a weighted mean over ten time bins whose LATE terms
-//! are high in most runs — the traceback's lineages have not yet coalesced when
+//! `trajectory_renewal` is a weighted mean over ten time bins whose late terms
+//! are high in most runs: the traceback's lineages have not yet coalesced when
 //! it reaches the late states, so the tail of the path renews freely. A run
-//! whose conditional-SMC genealogy has coalesced, so the EARLY path is held at
+//! whose conditional-SMC genealogy has coalesced, so the early path is held at
 //! the reference, therefore still averages a healthy-looking third. The per-bin
-//! data already existed in `trace.tsv` (`renewal_b0 … renewal_b9`, gh#688);
-//! nothing summarised it.
+//! data is in `trace.tsv` (`renewal_b0 … renewal_b9`, gh#688); the summary's
+//! `path_renewal` block publishes it.
 //!
-//! The in-crate unit tests pin what the two derived numbers MEAN. This pins
-//! what a downstream reader (`camdl-scope`) actually finds on disk:
+//! The in-crate unit tests pin what the two derived numbers mean. This pins
+//! what a downstream reader (`camdl-scope`) finds on disk:
 //!
 //! * the `path_renewal` block exists for a PGAS method, with the documented
-//!   keys, and states what a bin spans — `bins[0] = 0.04` is uninterpretable
-//!   without that, and today the fact lives only in a source comment;
-//! * the published profile IS the mean down the `renewal_b<n>` columns of the
+//!   keys, and states what a bin spans (`bins[0] = 0.04` is uninterpretable
+//!   without that);
+//! * the published profile is the mean down the `renewal_b<n>` columns of the
 //!   chains' `trace.tsv`, over the retained post-burn-in sweeps. Without this
 //!   the block could drift from the sampler's own record and nothing would say
 //!   so;
 //! * `prefix` and `gradient` are the stated functions of `bins`, recomputable
 //!   by a consumer holding only the JSON;
-//! * the ancestor-sampling acceptance rate is in the SAME block — the two are
-//!   only legible read side by side;
-//! * everything the summary carried before is still there, spelled the same.
-//!   The block is additive; `camdl-scope` reads this file.
+//! * the ancestor-sampling acceptance rate is in the same block, because the
+//!   two are only legible read side by side;
+//! * the summary keys `camdl-scope` reads are present, spelled as it reads
+//!   them.
 //!
-//! Skipped when the release binary or camdlc isn't present.
+//! The test returns without running when camdlc is not built; a missing
+//! release binary fails it.
 
 mod fit_store_support;
 
@@ -69,7 +70,7 @@ fn tempdir(tag: &str) -> Tmp {
 const N_BINS: usize = 10;
 
 /// 40 days at dt = 1, so every one of the ten bins holds four substeps and the
-/// profile has no `null` in it — the case where the check below is strongest.
+/// profile has no `null` in it, the case where the check below is strongest.
 const T_END: usize = 40;
 const SWEEPS: usize = 40;
 const BURN_IN: usize = 10;
@@ -315,7 +316,7 @@ fn pgas_summary_carries_the_per_bin_renewal_profile() {
     let r = Command::new(&bin).env_remove("CLICOLOR_FORCE")
         .arg("fit").arg("run").arg(&fit).arg("--seed").arg("11")
         .output().expect("spawn camdl");
-    // A coalesced profile is a DIAGNOSTIC and must never fail a run.
+    // A coalesced profile is a diagnostic and must not fail a run.
     assert!(r.status.success(),
         "fit run failed: {}", String::from_utf8_lossy(&r.stderr));
 
@@ -325,7 +326,7 @@ fn pgas_summary_carries_the_per_bin_renewal_profile() {
         serde_json::from_str(&std::fs::read_to_string(&summary_path).unwrap())
             .expect("parse pgas_summary.json");
 
-    // ── Nothing that was already there moved (camdl-scope reads this) ─────
+    // ── The keys camdl-scope reads are present ────────────────────────────
     for key in ["method", "n_chains", "acceptance_rates", "thin", "trajectories",
                 "rhat", "ess", "ess_tail"] {
         assert!(v.get(key).is_some(),
@@ -356,7 +357,7 @@ fn pgas_summary_carries_the_per_bin_renewal_profile() {
         }
     }
 
-    // ── The block IS the mean down the trace columns ──────────────────────
+    // ── The block is the mean down the trace columns ──────────────────────
     // The trace writes four decimals, so the tolerance is the rounding.
     let (from_trace, agg_from_trace, n_sweeps) = profile_from_traces(&method);
     assert_eq!(pr["n_sweeps"].as_u64(), Some(n_sweeps as u64),
@@ -522,8 +523,8 @@ fn pgas_summary_carries_the_per_bin_renewal_profile() {
     }
 
     // ── The aggregate is not replaced ─────────────────────────────────────
-    // `trajectory_renewal` is what downstream tools read today, and it stays
-    // where they read it.
+    // Downstream tools read `trajectory_renewal` and the per-bin columns from
+    // `trace.tsv`, so they stay there.
     let (header, _) = trace(&method, 0);
     for c in ["trajectory_renewal", "renewal_b0", "renewal_b9", "as_accept",
               "as_accept_b0", "as_accept_b9",

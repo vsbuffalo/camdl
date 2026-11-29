@@ -150,12 +150,11 @@ fn leaves(root: &Path) -> std::collections::BTreeMap<String, String> {
     out
 }
 
-/// The perturbation magnitudes are part of the method, so they belong in the
-/// key. `--rw-sd` is a REQUIRED flag whose values drive the IF2 sampler, yet
-/// only the estimated *set* was keyed (incidentally, via the priors blob) —
-/// the magnitudes were not. So `--rw-sd "beta=0.05"` after `--rw-sd
-/// "beta=0.5"` was served the FIRST run's profile, cell for cell, under a
-/// "cached — resuming" line (2026-08-23 audit).
+/// The perturbation magnitudes are part of the method, so they belong in each
+/// point's run id. `--rw-sd` values drive the IF2 sampler; a key that held
+/// only the set of estimated parameters, without the magnitudes, would serve
+/// a profile at `--rw-sd "N0=50.0"` the stored points of an earlier run at
+/// `--rw-sd "N0=5.0"`, cell for cell, as a cache hit.
 #[test]
 fn distinct_rw_sd_gets_distinct_points() {
     let bin = camdl_bin();

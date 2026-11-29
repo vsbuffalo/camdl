@@ -1,8 +1,8 @@
 //! The label of `simulate`'s scenario folder. A named scenario is labelled by
 //! its name; every other arm is labelled from the `--enable`, `--disable` and
-//! `--param` that built it (run spec §5.5, "Labels and records"): `(none)` for a
-//! plain run, `(none)+vaccination` for `--enable vaccination`. A
-//! label is never part of a cell's identity: the arm's identity is the
+//! `--param` that built it (run spec §5.5, "Labels and records"): `(none)`
+//! for a plain run, `(none)+vaccination` for `--enable vaccination`. A label
+//! is never part of a cell's identity: the arm's identity is the
 //! interventions it keeps and the values it runs, so a preset-named arm with
 //! the same effect is the same cell, and a cell stored under another label is
 //! found by identity and reused.
@@ -201,7 +201,7 @@ fn arms_differing_by_enable_are_told_apart_in_the_table_and_the_listing() {
     assert!(rows.iter().any(|r| r.contains("(none)") && !r.contains("(none)+")), "{listing}");
 }
 
-/// Test 10 / test 3 — the label is not identity: the preset `vax` and
+/// The label is not identity: the preset `vax` and
 /// `--enable vaccination` resolve to one delta, so the same cells (one
 /// `run_id` set, found across the two labels, nothing simulated twice).
 #[test]
@@ -229,8 +229,8 @@ fn a_preset_and_the_flags_that_spell_it_share_leaves() {
     assert!(flag_leaves.iter().all(|(_, _, l)| l == "_none__vaccination"));
 }
 
-/// Test 10 — a cell stored under a scenario folder with another label
-/// (`baseline-<h12>`, as an earlier binary labelled every ad-hoc arm) is a hit
+/// A cell stored under a scenario folder with another label
+/// (`baseline-<h12>`) is a hit
 /// for the relabelled run: nothing is simulated and no `(none)` copy
 /// appears. The shape is reproduced on disk by renaming the scenario
 /// folder.

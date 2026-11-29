@@ -1,10 +1,11 @@
-//! gh#686: `camdl pfilter --replicates N` (N > 1) returned before the writers
-//! of every per-run output, so `--pf-health`, `--trace` and the other
-//! single-run files were silently not written, at exit 0. A stale file from an
-//! earlier run then reads as this run's. The combination is now refused.
+//! gh#686: `camdl pfilter --replicates N` with N > 1 refuses every per-run
+//! output flag (`--pf-health`, `--trace` and the other single-run files). The
+//! defect was a replicate path that returned before those writers ran and
+//! exited 0 without the files, so a stale file from an earlier run read as
+//! this run's.
 //!
-//! End-to-end via the release `camdl` binary; skipped when it or `camdlc.exe`
-//! is missing.
+//! The tests run the release `camdl` binary and return early, passing, when it
+//! or `camdlc.exe` is missing.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -92,7 +93,7 @@ fn replicates_with_a_per_run_output_is_refused() {
         eprintln!("skip: camdlc.exe missing (run `make build`)");
         return;
     };
-    // Every per-run output the replicate path used to drop.
+    // Every per-run output flag.
     for (flag, value) in [
         ("--pf-health", "health.tsv"),
         ("--trace", "trace.tsv"),

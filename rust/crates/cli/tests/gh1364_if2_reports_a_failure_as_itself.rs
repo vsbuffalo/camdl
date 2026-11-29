@@ -102,16 +102,18 @@ n_replicates = 1
 a = 0.6666666666666666
 "#;
 
-/// The start a = 0.9 is feasible (the filter scores it about −23 at 2,000
-/// particles), and at the clean evaluation's particle count the filter
-/// refuses it for the compute budget, a structural error. A step of 2/3 in
-/// `a`'s transformed coordinate spreads the swarm over both signs, so its
-/// mean lands near a = 0, where the prevalence is below the observed counts:
-/// the final estimate scores −∞ in the first three windows and the filter
-/// stops there, before the window that exceeds the budget (measured at seeds
-/// 2 and 3; at seed 4 the final estimate is feasible and the clean evaluation
-/// itself reports the budget). The driver then scores the start, and the
-/// budget error is what it must report.
+/// The start a = 0.9 is feasible (the filter gives it a finite
+/// log-likelihood at 2,000 particles), and at the clean evaluation's particle
+/// count the filter refuses it for the compute budget, a structural error. A
+/// step of 2/3 in `a`'s transformed coordinate spreads the swarm over both
+/// signs, so its mean lands near a = 0, where the prevalence is below the
+/// observed counts: the final estimate scores −∞ in the first three windows
+/// and the filter stops there, before the window that exceeds the budget.
+/// That path depends on the seed: the test uses seed 2, and at some other
+/// seeds the final estimate is feasible and the clean evaluation itself
+/// reports the budget, which the second assertion on the fit's stderr
+/// detects. The driver then scores the start, and the budget error is what
+/// it must report.
 #[test]
 fn a_start_the_filter_cannot_run_at_is_reported_as_that_error() {
     let camdlc = camdlc_bin();

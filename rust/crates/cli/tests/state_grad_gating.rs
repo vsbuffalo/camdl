@@ -1,22 +1,24 @@
-//! gh#439 A2: the runtime drives state-Jacobian emission by method.
+//! gh#439: the runtime chooses by method whether the compiler emits the
+//! state Jacobian.
 //!
-//! The WrtPop state-Jacobian (`rate_state_grad` / `projection_state_grad`) is
-//! read only by `nl-lbfgs` on the `ode` backend (the ODE
-//! forward-sensitivity gradient). Every other path — `simulate`, IF2, PMMH, PF,
-//! PGAS, `mh` — compiles lean (`camdlc --no-state-grad`), dropping a map that
-//! reaches 95%+ of the IR on mean-field-coupled models.
+//! The WrtPop state Jacobian (`rate_state_grad` / `projection_state_grad`) is
+//! read only by `nl-lbfgs` on the `ode` backend (the ODE forward-sensitivity
+//! gradient). Every other path (`simulate`, IF2, PMMH, PF, PGAS, `mh`)
+//! compiles lean (`camdlc --no-state-grad`), dropping a map that can be most
+//! of the IR on mean-field-coupled models.
 //!
-//! This checks three things end-to-end against the real `camdlc` / `camdl`:
-//!   1. lean vs full emission — `--no-state-grad` empties `rate_state_grad`, the
-//!      default emits it on a state-dependent model;
-//!   2. run_id-neutrality — a lean and a full compile of the SAME model share the
-//!      SAME model identity (`content_hash`), the precondition A2 relies on
-//!      (model hash SV=2). If this fails, the gradient-independent-identity fix is
-//!      incomplete and A2 would re-key the store;
-//!   3. the `camdl simulate` runtime path actually compiles lean (the cached IR
-//!      it produces carries no state-Jacobian).
+//! This checks three things end to end against the real `camdlc` / `camdl`:
+//!   1. lean and full emission: `--no-state-grad` empties `rate_state_grad`,
+//!      and the default emits it on a state-dependent model;
+//!   2. run-id neutrality: a lean and a full compile of the same model share
+//!      the same model identity (`content_hash`, which excludes the gradient
+//!      maps). If they differed, compiling `simulate` lean would re-key the
+//!      store;
+//!   3. the `camdl simulate` runtime path compiles lean (the cached IR it
+//!      produces carries no state Jacobian).
 //!
-//! Skipped when the release binary or camdlc isn't built.
+//! The tests return early, passing, when the release binary or camdlc is not
+//! built.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -88,9 +90,9 @@ fn all_transitions_state_grad_empty(m: &ir::Model) -> bool {
     m.transitions.iter().all(|t| t.rate_state_grad.is_empty())
 }
 
-/// (1) lean vs full emission and (2) run_id-neutrality, proved directly against
-/// camdlc — no runtime dispatch involved, so a failure localises to the compiler
-/// gate or the identity hash, not the CLI wiring.
+/// (1) lean and full emission and (2) run-id neutrality, checked directly
+/// against camdlc with no runtime dispatch involved, so a failure localises to
+/// the compiler gate or the identity hash, not the CLI wiring.
 #[test]
 fn lean_and_full_emission_and_run_id_neutral() {
     use ir::model_hash::ContentAddressed;
@@ -114,10 +116,9 @@ fn lean_and_full_emission_and_run_id_neutral() {
         "--no-state-grad must leave every transition's rate_state_grad empty"
     );
 
-    // A2 precondition: dropping the gradient maps must NOT change model identity
-    // (model hash SV=2, `content_hash` excludes the gradient maps). If these differ,
-    // making `simulate` compile lean would re-key the CAS store — the whole point
-    // of the identity fix that unblocked A2 is that it does not.
+    // Dropping the gradient maps must not change the model identity
+    // (`content_hash` excludes them). If these differed, compiling `simulate`
+    // lean would re-key the store.
     assert_eq!(
         full.content_hash(),
         lean.content_hash(),
@@ -129,7 +130,7 @@ fn lean_and_full_emission_and_run_id_neutral() {
 
 /// (3) The `camdl simulate` runtime path compiles lean. We point the IR cache at
 /// a fresh dir, run one simulate, then read the single cached IR back and assert
-/// it carries no state-Jacobian — i.e. the runtime passed `--no-state-grad`.
+/// it carries no state Jacobian, i.e. the runtime passed `--no-state-grad`.
 #[test]
 fn simulate_runtime_compiles_lean() {
     let Some((bin, camdlc)) = skip_if_unbuilt() else {

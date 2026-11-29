@@ -1,15 +1,18 @@
-//! Integration tests for the gh#74 Option B per-cell convergence
-//! diagnostic columns emitted by `camdl profile`.
+//! Integration tests for the gh#74 per-cell convergence diagnostic columns
+//! of `camdl profile`.
 //!
-//! Diagnostic columns are appended to the profile output TSV after the
-//! pre-existing schema. Consumers must read by column name, not column
-//! index. Algorithm-specific columns are present in every row; rows
+//! The tests that read these columns from `summary.tsv` are ignored: the
+//! per-cell rollup that writes them is deferred (gh#154). The one test that
+//! runs checks the per-start `[diagnostics]` each profile point stores.
+//!
+//! Diagnostic columns follow the profile output TSV's other columns.
+//! Consumers must read by column name, not column index. Algorithm-specific columns are present in every row; rows
 //! produced by an algorithm that has no value for a given column write
 //! `NaN` (capital N — matches camdl's TSV convention).
 //!
-//! Each test drives the release binary end-to-end, identical pattern
-//! to `profile_priors.rs`. Skipped when the release binary or the
-//! `camdlc` compiler isn't present.
+//! Each test drives the release binary end-to-end, as `profile_priors.rs`
+//! does. A test fails when the release binary is missing, and returns early,
+//! passing, when the `camdlc` compiler is not built.
 //!
 //! Schema asserted in these tests:
 //!
@@ -345,19 +348,14 @@ fn profile_starts_n_completed_reflects_diverged_chains() {
     // complete (the PF returns very negative but still finite
     // logliks even under stress), so the end-to-end binary path can
     // only assert that the column populates with the K-or-less
-    // count and never goes above K. The aggregator-level test
-    // `aggregate_handles_diverged_chains` covers the < K case in
-    // the unit suite where we can construct a `completed = false`
-    // start record by hand.
+    // count and never goes above K.
     //
-    // Why we don't do better via the binary path: divergence as
-    // gh#74 defines it ("a start that completed without divergence")
-    // requires the per-cell inference to *return* a non-finite final
-    // loglik. For IF2 it requires the IF2 engine itself to error or
-    // the clean-PF re-eval to return -Inf. That is rare on a small SIR fixture even with 2-particle
-    // filters and extreme sweep values, so the integration test
-    // exercises the "common path" (K everywhere) and the unit test
-    // covers the < K case.
+    // Divergence as gh#74 defines it ("a start that completed without
+    // divergence") requires the per-cell inference to *return* a non-finite
+    // final loglik. For IF2 it requires the IF2 engine itself to error or
+    // the clean-PF re-eval to return -Inf. That is rare on a small SIR
+    // fixture even with 2-particle filters and extreme sweep values, so
+    // this test exercises the common path (K everywhere).
     let bin = camdl_bin();
     if camdlc_bin().is_none() { return }
     let tmp = tempdir("diverged");
@@ -423,8 +421,8 @@ fn collect_leaf_mle(store: &Path) -> Vec<String> {
 /// The cross-start aggregate rollup is deferred (gh#154), but the raw
 /// per-start diagnostic data it aggregates is still written: each
 /// `ProfilePoint` leaf's `mle.toml` carries a `[diagnostics]` block tagged
-/// with the algorithm. This pins write→disk of that block — the input the
-/// deferred M4 reindex re-aggregates — so the raw data can't silently vanish.
+/// with the algorithm. This pins write→disk of that block, the input a
+/// cross-start rollup would aggregate, so the raw data can't silently vanish.
 #[test]
 fn profile_leaf_mle_carries_per_start_diagnostics() {
     let bin = camdl_bin();

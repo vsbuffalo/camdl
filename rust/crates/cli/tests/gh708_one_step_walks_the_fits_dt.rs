@@ -1,4 +1,4 @@
-//! gh#708: the one-step band is filtered on the step the FIT walked.
+//! gh#708: the one-step band is filtered on the step the fit walked.
 //!
 //! Under the one dt rule (`dt_rule`) a fit walks the model's declared
 //! `simulate { dt }` when there is one, else its `[config] dt`. `camdl predict`
@@ -136,8 +136,8 @@ fn the_one_step_band_is_filtered_on_the_dt_the_fit_used() {
     let _ = std::fs::remove_dir_all(&tmp);
 
     // One directory per arm: the fits are content-addressed on the model, so
-    // they would land in different leaves anyway; separate roots keep the
-    // `find` helpers unambiguous.
+    // they would land in different leaves anyway; separate roots keep
+    // `fit_store_support::the_run` unambiguous.
     let mut predictive: Vec<PathBuf> = Vec::new();
     let mut draws: Vec<String> = Vec::new();
     for (arm, sim_dt, config_dt) in [("model", Some("0.2"), None), ("config", None, Some("0.2"))] {

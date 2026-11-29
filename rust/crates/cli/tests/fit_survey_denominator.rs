@@ -1,25 +1,25 @@
-//! Stage 2: per-observation survey denominators (`binomial(n = tested)`)
-//! through the `camdl fit` / `camdl pfilter` paths.
+//! Per-observation survey denominators (`binomial(n = tested)`) through
+//! `camdl fit` and `camdl pfilter`.
 //!
-//! A survey-positivity stream scores `pos ~ binomial(n = tested, p = ...)` where
-//! `tested` is a DECLARED AUX VALUE COLUMN bound per observation from the data
-//! file (NOT a parameter / cell shape — there is no `Counted` variant). The aux
-//! value is read by name through `Expr::ObsColumnRef`. (2026-06-10 observation
-//! data-entry §3, §6.1.)
+//! A survey-positivity stream scores `pos ~ binomial(n = tested, p = ...)`,
+//! where `tested` is a declared value column bound per observation from the
+//! data file, not a parameter or a cell shape. The scorer reads it by name
+//! through `Expr::ObsColumnRef`
+//! (`docs/dev/proposals/2026-06-10-observation-data-entry-dsl.md` §3, §6.1).
 //!
-//! Coverage:
-//!   * `fit_survey_positivity_runs_and_is_finite` — a binomial-positivity stream
-//!     with a per-row `tested` denominator loads, binds the aux column, and
-//!     produces a finite loglik. The headline end-to-end Stage-2 path.
-//!   * `value_exceeds_denominator_is_a_located_data_error` — a transposed row
-//!     (`pos > tested`) is rejected at bind with a row number — a DATA error
-//!     caught at load, not a fit-time `-Inf` (`value ≤ n`, §3.2).
-//!   * `missing_denominator_is_a_hole_not_nan` — a row whose `tested` is `NA`
-//!     becomes a hole (no term scored; `binomial(n = NaN)` is unconstructible),
-//!     so the fit still runs finite. Present-together-or-hole (§6.1).
+//! The tests check that:
+//!   * a stream with a per-row `tested` denominator loads, binds the column
+//!     and gives a finite log-likelihood;
+//!   * a transposed row (`pos > tested`) is refused at bind with its row, as a
+//!     data error rather than a fit-time `-Inf` (`value ≤ n`, §3.2);
+//!   * a row whose `tested` is `NA` becomes a hole (no term scored), so the
+//!     fit runs finite (present-together-or-hole, §6.1);
+//!   * gh#812: a `0 of 0` row runs, is reported, and scores exactly as an `NA`
+//!     row under pfilter, IF2, the prequential record and PGAS, for the
+//!     binomial and the beta-binomial; a positive count against zero trials
+//!     is still refused.
 //!
-//! Silent-skip if the release binary / camdlc is not built (mirrors
-//! `fit_sparse_holes`).
+//! A missing release binary or `camdlc` fails the test.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -57,8 +57,9 @@ fn tempdir(tag: &str) -> Tmp {
 
 /// SIR with a prevalence-observed binomial-positivity survey stream. The survey
 /// observes `pos` positives out of `tested` (a per-observation data column),
-/// with positivity `p = I / N0` (the true prevalence). Prevalence (not
-/// incidence) → no origin-window concern; this is about the aux binding.
+/// with positivity `p = I / N0` (the true prevalence). The projection is a
+/// prevalence, not an incidence, so no accumulation window is involved; the
+/// tests are about binding the denominator column.
 fn write_model(dir: &Path) -> PathBuf {
     write_model_scoring(dir, "pos ~ binomial(n = tested, p = projected / N0)")
 }
@@ -108,7 +109,7 @@ fn write_survey_data(dir: &Path) -> PathBuf {
     p
 }
 
-/// A survey with a TRANSPOSED row at t=3 (`pos = 90 > tested = 5`): a data
+/// A survey with a transposed row at t=3 (`pos = 90 > tested = 5`): a data
 /// error the `value <= n` bind check must catch with a located row number.
 fn write_transposed_data(dir: &Path) -> PathBuf {
     let p = dir.join("survey_bad.tsv");
@@ -117,8 +118,8 @@ fn write_transposed_data(dir: &Path) -> PathBuf {
     p
 }
 
-/// A survey with a MISSING denominator at t=2 (`tested = NA`): the row becomes a
-/// hole (present-together-or-hole) — no term scored, not `binomial(n = NaN)`.
+/// A survey with a missing denominator at t=2 (`tested = NA`): the row becomes a
+/// hole (present-together-or-hole), with no term scored, not `binomial(n = NaN)`.
 fn write_missing_denom_data(dir: &Path) -> PathBuf {
     let p = dir.join("survey_hole.tsv");
     std::fs::write(&p,
@@ -126,9 +127,10 @@ fn write_missing_denom_data(dir: &Path) -> PathBuf {
     p
 }
 
-/// A survey with a ZERO denominator at t=2 (`pos = 0, tested = 0`): nobody was
-/// examined that day. gh#812 — a well-defined, non-identifying observation, not
-/// a malformed row. The fit must RUN and the row must contribute exactly zero.
+/// A survey with a zero denominator at t=2 (`pos = 0, tested = 0`): nobody was
+/// examined that day. Under gh#812 this is a well-defined, non-identifying
+/// observation, not a malformed row: the fit runs and the row contributes
+/// exactly zero.
 fn write_zero_denom_data(dir: &Path) -> PathBuf {
     let p = dir.join("survey_zero.tsv");
     std::fs::write(&p,
@@ -145,8 +147,8 @@ fn write_zero_as_na_data(dir: &Path) -> PathBuf {
     p
 }
 
-/// A zero denominator carrying a POSITIVE count (`pos = 3, tested = 0`): still
-/// an error. No trials cannot yield a success.
+/// A zero denominator carrying a positive count (`pos = 3, tested = 0`): still
+/// an error, since no trials cannot yield a success.
 fn write_zero_denom_positive_count(dir: &Path) -> PathBuf {
     let p = dir.join("survey_zero_bad.tsv");
     std::fs::write(&p,
@@ -236,8 +238,8 @@ fn value_exceeds_denominator_is_a_located_data_error() {
     let out = run_fit(&camdl, &toml, "1");
     let stderr = String::from_utf8_lossy(&out.stderr);
 
-    // A transposed row (pos > tested) is a DATA error caught at bind, with a
-    // row number — not a silent fit-time -Inf.
+    // A transposed row (pos > tested) is a data error caught at bind, with a
+    // row number, not a silent fit-time -Inf.
     assert!(!out.status.success(),
         "a survey row with pos > tested must be rejected at bind, not run:\n{stderr}");
     assert!(stderr.contains("exceeds denominator") || stderr.contains("value ≤ n")
@@ -260,8 +262,9 @@ fn missing_denominator_is_a_hole_not_nan() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
 
-    // A missing `tested` makes the row a hole (no term), NOT `binomial(n = NaN)`
-    // that would poison the loglik. The fit must still run finite.
+    // A missing `tested` makes the row a hole (no term), not a
+    // `binomial(n = NaN)` that would make the log-likelihood NaN. The fit must
+    // still run finite.
     assert!(out.status.success(),
         "a survey row with a missing (NA) denominator must become a hole, not \
          error or NaN.\nstdout:\n{stdout}\nstderr:\n{stderr}");
@@ -274,11 +277,11 @@ fn missing_denominator_is_a_hole_not_nan() {
 /// gh#812: a zero denominator is a well-defined observation, and a fit carrying
 /// one must run.
 ///
-/// `n = 0` means nobody was examined that day — routine in surveillance data
-/// (weekends, stockouts, a lab that did not run). With no trials there is
-/// exactly one possible outcome, so the term is exactly zero for every
-/// parameter value: non-identifying, not invalid. camdl's kernel already
-/// computed this correctly; only a bind-time guard refused it.
+/// `n = 0` means nobody was examined that day, which is routine in
+/// surveillance data (weekends, stockouts, a lab that did not run). With no
+/// trials there is exactly one possible outcome, so the term is exactly zero
+/// for every parameter value: non-identifying, not invalid. The defect was a
+/// bind-time guard that refused the row.
 #[test]
 fn a_zero_denominator_runs_and_warns_rather_than_refusing() {
     let camdl = camdl_bin();
@@ -304,12 +307,12 @@ fn a_zero_denominator_runs_and_warns_rather_than_refusing() {
          than zero-effort:\n{stderr}");
 }
 
-/// gh#812 and D77: a zero-effort row (`0` of `0`) and a missing row (`NA`) are
-/// the same run.
+/// gh#812: a zero-effort row (`0` of `0`) and a missing row (`NA`) are the
+/// same run.
 ///
-/// With no trials there is one possible outcome, so the row's likelihood is
-/// exactly 0 for every particle. The observation model treats such a row as
-/// missing (D77): it is no assimilation event, so the filter does not weight,
+/// With no trials there is one possible outcome, so the row's log-likelihood
+/// is exactly 0 for every particle. The observation model treats such a row as
+/// missing: it is no assimilation event, so the filter does not weight,
 /// resample or open a collapse-check window there, and IF2 does not perturb or
 /// cool for it. Same seed, the two pfilter runs print the same log-likelihood
 /// and write the same trace, and the two IF2 fits store the same parameter path
@@ -324,7 +327,7 @@ fn a_zero_denominator_scores_exactly_as_a_hole_does() {
 
 /// The same for a beta-binomial survey: its kernel also scores `n = 0` as
 /// exactly 0 before it reads the shape parameters, and the binder makes the
-/// row a hole for both families (D77).
+/// row a hole for both families.
 #[test]
 fn a_beta_binomial_zero_denominator_scores_exactly_as_a_hole_does() {
     let tmp = tempdir("zero_vs_na_bb");
@@ -386,7 +389,7 @@ fn assert_zero_effort_row_is_a_hole(tmp: &Tmp, ir: &Path) {
     assert_eq!(z_fit_ll, n_fit_ll, "IF2: the fitted log-likelihood must be the same");
 }
 
-/// D77: the one-step-ahead predictive record treats a `0 of 0` row as missing,
+/// The one-step-ahead predictive record treats a `0 of 0` row as missing,
 /// exactly as `NA`. `--save-prequential` writes the same three files for both
 /// data sets, and neither holds a row at t = 2, so the step count `compare`
 /// reads (`n_scored`) is the same too.
@@ -418,11 +421,12 @@ fn a_zero_denominator_drops_out_of_the_prequential_record_as_a_hole_does() {
         "the `0 of 0` row at t = 2 is missing, so it has no predictive row:\n{}", zero[1]);
 }
 
-/// D77 does not change PGAS: a `0 of 0` row and an `NA` row give the same
-/// draws, trace, trajectories and filter ESS. The conditional SMC sweep never
-/// asked whether a row is an assimilation event; it scores every row, and both
-/// rows score exactly 0 for every particle, so the equal-weight rule it already
-/// had (gh#718) skips the resample and the ancestor-sampling move at either.
+/// Under PGAS a `0 of 0` row and an `NA` row give the same draws, trace,
+/// trajectories and filter ESS. The conditional SMC sweep does not ask whether
+/// a row is an assimilation event; it scores every row, and both rows score
+/// exactly 0 for every particle, so its equal-weight rule
+/// (`log_weights_all_equal` in `sim::inference::pgas`) skips the resample and
+/// the ancestor-sampling move at either.
 #[test]
 fn a_zero_denominator_is_a_hole_under_pgas() {
     let camdl = camdl_bin();

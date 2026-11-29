@@ -1,12 +1,11 @@
 //! The fit config's `[fixed]` is tier 2 of the run spec §1.3 chain, below
 //! `--params` (tier 3) and a draw row (tier 3.5), on both `--fit` draws paths.
 //!
-//! `simulate --draws prior --fit F --params P` already resolved it there (the
-//! config's `[fixed]` rides on `SimRun::fit_fixed`). `--draws FILE --fit F`
-//! used to copy `[fixed]` into every row of the file for each column the file
-//! lacks, so the values resolved at tier 3.5 and discarded `--params`: with
-//! `[fixed] N0 = 1000` and `--params` giving `N0 = 2000`, the prior path ran at
-//! 2000 and the file path at 1000.
+//! The config's `[fixed]` reaches each cell on `SimRun::fit_fixed`. Copying
+//! `[fixed]` into every row of a draws file, for each column the file lacks,
+//! would resolve those values at tier 3.5 and discard `--params`: with
+//! `[fixed] N0 = 1000` and `--params` giving `N0 = 2000`, the prior path would
+//! run at 2000 and the file path at 1000.
 
 use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
@@ -131,8 +130,8 @@ fn params_outranks_the_fit_fixed_on_both_draws_paths() {
         "--draws FILE: --params (tier 3) over [fixed] (tier 2), as the prior path");
 }
 
-/// What the file path's backfill was for: a draws file that lacks a fixed
-/// parameter's column still gets the fit's `[fixed]` value rather than nothing,
+/// A draws file that lacks a fixed parameter's column still gets the fit's
+/// `[fixed]` value rather than nothing,
 /// and a column the file does carry outranks both `[fixed]` and `--params`.
 #[test]
 fn the_fit_fixed_still_reaches_a_column_the_draws_file_lacks() {

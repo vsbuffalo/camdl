@@ -1,16 +1,15 @@
-//! gh#174, restated under gh#833 — an incidence row whose period opens before
-//! the run must fail with a clear, named error, NOT a silent `-Inf` or a bare
-//! `PFDegenerate`.
+//! gh#174, restated under gh#833: an incidence row whose period opens before
+//! the run fails with an error naming the period, not a silent `-Inf` or a
+//! bare `PFDegenerate`.
 //!
-//! Before declarations existed, a row at the model origin was a zero-width
-//! window: the accumulator held 0 and a positive count scored `-Inf`, which
-//! surfaced as a degenerate particle filter indistinguishable from a bad
-//! parameter point. The stream in `seed_timing.ir.json` now declares
-//! `covers = closing_at(time, 1 'days)`, so a row labelled 0 covers `[-1, 0)`
-//! — time the run never simulated — and the loader refuses it before the
-//! filter runs, naming the period and `t_start`.
+//! A positive count scored against an accumulator that holds 0 gives `-Inf`,
+//! which surfaces as a degenerate particle filter indistinguishable from a bad
+//! parameter point. The stream in `seed_timing.ir.json` declares
+//! `covers = closing_at(time, 1 'days)`, so a row labelled 0 covers `[-1, 0)`,
+//! time the run never simulated, and the loader refuses it before the filter
+//! runs, naming the period and `t_start`.
 //!
-//! Silent-skip if the release binary is not built (mirrors dated_data_loader).
+//! A missing release binary fails the test.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -67,9 +66,9 @@ fn pfilter(camdl: &Path, model: &Path, data: &Path) -> std::process::Output {
         .expect("camdl must invoke")
 }
 
-/// A positive incidence count at model time 0 must produce a hard, named
-/// error — not a silent `-Inf` loglik and not a generic `PFDegenerate` bail
-/// (which looks like a bad parameter point).
+/// A positive incidence count at model time 0 produces a named error, not a
+/// silent `-Inf` loglik and not a generic `PFDegenerate` bail (which looks
+/// like a bad parameter point).
 #[test]
 fn positive_incidence_at_origin_is_named_error() {
     let camdl = camdl_bin();
@@ -78,7 +77,7 @@ fn positive_incidence_at_origin_is_named_error() {
 
     // First row at time 0 (= t_start = the model origin) with a positive
     // count; the remaining rows are consecutive days, as the stream's
-    // `closing_at(time, 1 'days)` declares, so the ONLY defect is the row
+    // `closing_at(time, 1 'days)` declares, so the only defect is the row
     // whose period `[-1, 0)` opens before the run.
     let data = tmp.join("t0.tsv");
     std::fs::write(&data, "time\tcases\n0\t11\n40\t11\n41\t75\n42\t212\n43\t73\n").unwrap();
@@ -87,13 +86,12 @@ fn positive_incidence_at_origin_is_named_error() {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let stderr = String::from_utf8_lossy(&out.stderr);
 
-    // It must FAIL, not print `-inf` and exit 0.
+    // It fails, rather than printing `-inf` and exiting 0.
     assert!(
         !out.status.success(),
         "a positive incidence obs at time 0 must be a hard error, not a \
          silent success. stdout:\n{stdout}\nstderr:\n{stderr}"
     );
-    // It must NOT silently emit a `-inf` loglik to stdout.
     assert!(
         !stdout.lines().any(|l| l.trim().eq_ignore_ascii_case("-inf")),
         "must not print a bare `-inf` loglik; got stdout:\n{stdout}"
@@ -104,7 +102,7 @@ fn positive_incidence_at_origin_is_named_error() {
         stderr.contains("opens at -1") && stderr.contains("t_start = 0"),
         "error must name the period that opens before the run and t_start; got:\n{stderr}"
     );
-    // And it must NOT masquerade as a particle-filter degeneracy.
+    // And it does not surface as a particle-filter degeneracy.
     let combined = format!("{stdout}\n{stderr}").to_lowercase();
     assert!(
         !combined.contains("pfdegenerate") && !combined.contains("esscollapsed"),
@@ -118,7 +116,7 @@ fn positive_incidence_at_origin_is_named_error() {
 /// A row labelled before the run is refused for what it measures, not for its
 /// label: the refusal names the period that opens before `t_start`, the same
 /// one a row labelled at the origin earns. A label is only the row's name, so
-/// the before-origin decision reads the period (D59).
+/// the before-origin decision reads the period.
 #[test]
 fn a_period_row_labelled_before_the_run_is_refused_by_its_period() {
     let camdl = camdl_bin();

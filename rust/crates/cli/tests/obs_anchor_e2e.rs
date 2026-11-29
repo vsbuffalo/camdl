@@ -1,15 +1,16 @@
-//! gh#616 — a model's own observation anchors, end to end through the binary.
+//! gh#616: a model's own observation anchors, end to end through the binary.
 //!
-//! Two things are proven here, and the first is the load-bearing one:
+//! Two properties are checked here; the first is the one a wrong answer would
+//! come from:
 //!
 //!  1. **A resolved anchor re-keys the run.** A model whose forcing fork is
 //!     `breakpoints = [last_obs]` runs a *different* forcing under two data
-//!     vintages, so the two runs must not share a `run_id` — otherwise the CAS
+//!     vintages, so the two runs must not share a `run_id`; otherwise the CAS
 //!     serves the first vintage's trajectory for the second. The model's
-//!     `simulate { to }` is a LITERAL here on purpose: the config level (the
+//!     `simulate { to }` is a literal here on purpose: the config level (the
 //!     window `SimConfig::t_end`) is then byte-identical between the two runs, and
-//!     the only thing that can distinguish them is the substituted model. That
-//!     makes this test the empirical proof that resolving into the hashed
+//!     the only thing that can distinguish them is the substituted model. The
+//!     test therefore checks that resolving the anchors into the hashed
 //!     `base_model` is sufficient, with no extra hashed identity level.
 //!
 //!  2. The anchored horizon actually moves the run, is announced on stderr, and
@@ -30,12 +31,12 @@ fn bin() -> PathBuf {
     p
 }
 
-/// The same model with a LITERAL fork and horizon — no anchors anywhere. Used
+/// The same model with a literal fork and horizon, and no anchors anywhere. Used
 /// to produce a filtered-state file whose window is fixed independently of the
 /// anchored twin under test. Same compartments and observation block, so the
 /// state file's columns line up with that twin.
 fn write_plain_model(dir: &Path) -> PathBuf {
-    // Built from the shared body, NOT by calling `write_model` — that writes
+    // Built from the shared body, not by calling `write_model`: that writes
     // `anchored.camdl`, which the caller has already populated with the model
     // under test.
     let body =
@@ -46,7 +47,7 @@ fn write_plain_model(dir: &Path) -> PathBuf {
     p
 }
 
-/// As [`write_model`], plus a scenario carrying its OWN horizon. Used for the
+/// As [`write_model`], plus a scenario carrying its own horizon. Used for the
 /// model-vs-scenario horizon conflict.
 fn write_model_with_scenario(dir: &Path, sim_to: &str, scenario_to: &str) -> PathBuf {
     let base = model_body(sim_to);
@@ -59,7 +60,7 @@ fn write_model_with_scenario(dir: &Path, sim_to: &str, scenario_to: &str) -> Pat
     p
 }
 
-/// As [`write_model_with_scenario`], but the scenario pins EVERY parameter.
+/// As [`write_model_with_scenario`], but the scenario pins every parameter.
 /// `--scenario` and `--params` are mutually exclusive on `pfilter`, so a
 /// scenario run has to carry the whole parameter vector itself.
 fn write_model_with_full_scenario(dir: &Path, sim_to: &str, scenario_to: &str) -> PathBuf {
@@ -75,7 +76,8 @@ fn write_model_with_full_scenario(dir: &Path, sim_to: &str, scenario_to: &str) -
 }
 
 /// SIR whose transmission is scaled by a piecewise forcing forked at the end of
-/// the observed record. `simulate { to }` is a LITERAL — see the module doc.
+/// the observed record, with `simulate { to }` set to `sim_to`. The re-keying
+/// tests pass a literal; the module doc says why.
 fn model_body(sim_to: &str) -> String {
     format!(
         r#"time_unit = 'days
@@ -138,7 +140,7 @@ fn write_data(path: &Path, n_rows: usize) {
 }
 
 /// A minimal fit toml. Only `[data.observations]` is consulted when resolving
-/// anchors; the rest is the schema-required minimum. A POSTERIOR method (pmmh),
+/// anchors; the rest is the schema-required minimum. A posterior method (pmmh),
 /// deliberately tiny, because `camdl predict` draws bands and refuses an
 /// optimizer-only fit.
 fn write_fit_toml(dir: &Path, model: &Path, data: &Path) -> PathBuf {
@@ -215,14 +217,14 @@ fn run_ids(cas_root: &Path) -> Vec<String> {
     out
 }
 
-/// THE no-collision test. Same model, same literal horizon, same params, same
-/// seed, same fit toml, same data PATH — only the file's contents move
+/// The no-collision test. Same model, same literal horizon, same params, same
+/// seed, same fit toml, same data path: only the file's contents move
 /// `last_obs`, which moves the forcing fork. The two runs must key differently.
 ///
-/// Mutation-checked: dropping the `base_model` substitution in
-/// `build_simulate_cas_sink` (leaving only `resolve_run_model`'s, i.e. resolving
-/// on the model that runs but not the one that is hashed) collapses this to one
-/// `run_id` and the test goes red.
+/// The model that is hashed (`base_model` in `main.rs`) and the model that
+/// runs both come from `util::load_run_model`, which substitutes the anchors.
+/// If the hashed model were not substituted, the two vintages would share one
+/// `run_id` and this test would fail.
 #[test]
 fn two_data_vintages_do_not_share_a_run_id() {
     let bin = bin();
@@ -284,7 +286,7 @@ fn two_data_vintages_do_not_share_a_run_id() {
     assert_ne!(t1, t2, "a fork at t=28 and a fork at t=56 must differ");
 }
 
-/// Negative control for the test above: with the SAME data twice, the second
+/// Negative control for the test above: with the same data twice, the second
 /// run must hit the cache — one `run_id`, not two. Without this, a resolver that
 /// simply randomised the digest would pass the no-collision test.
 #[test]
@@ -321,9 +323,8 @@ fn the_same_data_twice_keeps_one_run_id() {
     assert_eq!(ids.len(), 1, "unchanged data must re-key to the SAME run: {ids:?}");
 }
 
-/// An anchored MODEL with no `--fit` is refused by name — the same posture an
-/// anchored `--to` already has, and the reason a data-free command can never
-/// run one by accident.
+/// An anchored model with no `--fit` is refused by name, as an anchored `--to`
+/// is, so a data-free command does not run one by accident.
 #[test]
 fn an_anchored_model_without_fit_is_refused() {
     let bin = bin();
@@ -352,7 +353,7 @@ fn an_anchored_model_without_fit_is_refused() {
     );
 }
 
-/// An anchored HORIZON resolves and actually extends the run: data ends at
+/// An anchored horizon resolves and extends the run: data ends at
 /// t = 28, so `last_obs + 4 'weeks` runs to exactly t = 56.
 #[test]
 fn an_anchored_horizon_resolves_and_sets_the_grid() {
@@ -398,17 +399,15 @@ fn an_anchored_horizon_resolves_and_sets_the_grid() {
     assert_eq!(max_t, 56.0, "last_obs(28) + 4 'weeks = 56 must be the output horizon");
 }
 
-/// The proposal's red test for the sentinel decision, end to end.
+/// An unresolved horizon is NaN, not a placeholder number, and it is resolved
+/// before the scenario-horizon guard runs.
 ///
 /// Model horizon `last_obs + 4 'weeks`, scenario horizon `last_obs + 8 'weeks`.
-/// `camdl predict` emits at the OBSERVED times, so it cannot honour a scenario's
-/// own window — and must SAY so rather than silently drop it. That refusal is
-/// `refuse_scenario_horizon`, which works by comparing the two horizons for
-/// equality. With the first draft's placeholder `t_end` both sides would have
-/// carried the SAME placeholder number, compared equal, and the scenario's
-/// eight-week window would have been discarded without a word. Resolving before
-/// the guard — and NaN, not a placeholder, until then — is what makes this
-/// refuse.
+/// `camdl predict` emits at the observed times, so it cannot honour a scenario's
+/// own window, and must say so rather than drop it. That refusal is
+/// `refuse_scenario_horizon`, which compares the two horizons for equality. If
+/// both sides carried the same placeholder number they would compare equal,
+/// and the scenario's eight-week window would be discarded without a word.
 #[test]
 fn predict_refuses_a_scenario_horizon_that_differs_after_resolution() {
     let bin = bin();
@@ -462,7 +461,7 @@ fn predict_refuses_a_scenario_horizon_that_differs_after_resolution() {
             stderr.contains("forecast") && stderr.contains("horizon"),
             "[{via}] the refusal must name the scenario and the horizon:\n{stderr}"
         );
-        // Both horizons resolved to real, DIFFERENT numbers before the
+        // Both horizons resolved to real, different numbers before the
         // comparison: t = 56 (model, +4 weeks) and t = 84 (scenario, +8 weeks).
         // If either were still NaN, or both a shared placeholder, this number
         // could not appear.
@@ -481,21 +480,20 @@ fn predict_refuses_a_scenario_horizon_that_differs_after_resolution() {
 
 /// gh#616 × gh#641: an anchored model forecast from a saved filtered state.
 ///
-/// This is the combination someone will actually reach for — "forecast eight
-/// weeks past the data, starting from where the filter left off" — and the two
-/// features touch the same two fields. `resolve_run_model` substitutes the
-/// anchors FIRST (a preset's `t_end` is NaN until it does, and
-/// `apply_scenario_horizon` reads it), then `--init-state` moves `t_start`
-/// forward to the state file's origin.
+/// This is the combination a forecaster reaches for ("forecast eight weeks past
+/// the data, starting from where the filter left off"), and the two features
+/// touch the same two fields. `util::load_run_model`, which
+/// `resolve_run_model` calls, substitutes the anchors first (a preset's
+/// `t_end` is NaN until it does, and `apply_scenario_horizon` reads it), then
+/// `--init-state` moves `t_start` forward to the state file's origin.
 ///
 /// The ordering matters for one check in particular. The resolver refuses a
-/// forcing knot at or before `t_start`, and it deliberately asks that of the
-/// MODEL's window, not of the forecast origin: the natural setup here has the
-/// fork AT `last_obs` and the filter's final state also at `last_obs`, so knot
-/// == forecast origin. Validating knots against the moved `t_start` would
-/// refuse the single most obvious use of the pair. Nothing is lost by allowing
-/// it — a forecast that begins at the fork simply runs with the post-fork
-/// forcing throughout, which is what it should do.
+/// forcing knot at or before `t_start`, and it asks that of the model's
+/// window, not of the forecast origin: the natural setup here has the fork at
+/// `last_obs` and the filter's final state also at `last_obs`, so knot ==
+/// forecast origin. Validating knots against the moved `t_start` would refuse
+/// the most obvious use of the pair. A forecast that begins at the fork runs
+/// with the post-fork forcing throughout, which is the intended result.
 #[test]
 fn an_anchored_model_forecasts_from_a_filtered_state() {
     let bin = bin();
@@ -508,7 +506,7 @@ fn an_anchored_model_forecasts_from_a_filtered_state() {
     let toml = write_fit_toml(tmp.path(), &anchored, &data);
     let state = tmp.path().join("final.tsv");
 
-    // The state file comes from the UNANCHORED twin (pfilter resolves no
+    // The state file comes from the unanchored twin (pfilter resolves no
     // anchors); it records counts plus the origin, not the model that made it.
     let pf = Command::new(&bin).env_remove("CLICOLOR_FORCE").env("CAMDL_STORE", isolated_store())
         .arg("pfilter")
@@ -576,16 +574,16 @@ fn an_anchored_model_forecasts_from_a_filtered_state() {
     assert_eq!(tmax, 56.0, "and ends at the anchored horizon");
 }
 
-/// The other side of the same interaction: an anchor that resolves BEHIND the
+/// The other side of the same interaction: an anchor that resolves behind the
 /// forecast origin is refused, not run backwards. gh#641 owns this check
 /// (`origin >= t_end`), and it works here only because the anchor was resolved
-/// to a real number before it ran — against NaN the comparison is false and the
-/// run would have proceeded with an inverted window.
+/// to a real number before it ran: against NaN the comparison is false and the
+/// run would proceed with an inverted window.
 #[test]
 fn an_anchor_resolving_before_the_forecast_origin_is_refused() {
     let bin = bin();
     let tmp = tempfile::tempdir().unwrap();
-    // Horizon `last_obs - 1 'weeks` = 21, which is BEHIND the origin (28).
+    // Horizon `last_obs - 1 'weeks` = 21, which is behind the origin (28).
     let anchored = write_model(tmp.path(), "last_obs - 1 'weeks");
     let plain = write_plain_model(tmp.path());
     let params = params_file(tmp.path());
@@ -630,17 +628,12 @@ fn an_anchor_resolving_before_the_forecast_origin_is_refused() {
     );
 }
 
-/// gh#616 regression, reported from the ebola project: an anchored
-/// `simulate { to }` resolved and PRINTED correctly, but `--obs` then refused
-/// with `baseline -> t = NaN`. The `--obs` pre-flight did a FRESH load of the
-/// compiled IR, which still carries the unresolved-horizon marker, so every
-/// horizon it read was NaN — and the differing-horizons refusal fired on a
-/// SINGLE scenario, and on a model with no `scenarios {}` block at all. It
-/// blocked the prior-predictive gate for every anchored model, which is
-/// fail-closed in their workflow, so an anchored model could not be fitted.
-///
-/// The same model with a typed date succeeded, which is what localised it to
-/// the pre-flight rather than to anchoring.
+/// gh#616 regression: an anchored `simulate { to }` resolved and printed
+/// correctly, but `--obs` then refused with `baseline -> t = NaN`. A `--obs`
+/// pre-flight that loads the compiled IR afresh reads the unresolved-horizon
+/// marker, so every horizon it reads is NaN, and the differing-horizons
+/// refusal fires on a single scenario, and on a model with no `scenarios {}`
+/// block at all. That blocks a prior-predictive check of every anchored model.
 #[test]
 fn an_anchored_horizon_can_write_observations() {
     let bin = bin();
@@ -672,7 +665,7 @@ fn an_anchored_horizon_can_write_observations() {
         !stderr.contains("NaN"),
         "no horizon check may see the unresolved marker:\n{stderr}"
     );
-    // The emitted axis must reach the RESOLVED horizon (last_obs 28 + 14 = 42),
+    // The emitted axis must reach the resolved horizon (last_obs 28 + 14 = 42),
     // not the pre-substitution placeholder.
     let txt = std::fs::read_to_string(&obs).expect("obs file written");
     let mut lines = txt.lines().filter(|l| !l.trim().is_empty() && !l.starts_with('#'));
@@ -689,9 +682,9 @@ fn an_anchored_horizon_can_write_observations() {
 // `pfilter` and `profile` both bind observation streams before they
 // score anything, so each resolves a model's anchors from its own bindings
 // rather than refusing at `CompiledModel::new`. `pfilter --fit` is the cheapest
-// probe of a fitted model at fixed θ, and without this an anchored model could
-// be neither probed nor gated — the two things you reach for first when a fit
-// looks wrong.
+// probe of a fitted model at fixed θ; without anchor resolution here an
+// anchored model could be neither probed nor gated, the two checks a modeller
+// runs first when a fit looks wrong.
 
 /// Every line the anchor resolver prints for the shared fixture, given data
 /// ending at t = 28 and a horizon of `last_obs + 4 'weeks`.
@@ -710,7 +703,7 @@ fn assert_both_anchors_announced(stderr: &str, via: &str) {
     );
 }
 
-/// The reported gap: `pfilter --fit` on an anchored model. It must run and
+/// `pfilter --fit` on an anchored model. It must run and
 /// report a finite log-likelihood, with the resolved window announced.
 #[test]
 fn pfilter_resolves_an_anchored_model_and_reports_a_finite_loglik() {
@@ -747,7 +740,7 @@ fn pfilter_resolves_an_anchored_model_and_reports_a_finite_loglik() {
 }
 
 /// The same for `profile`, whose bindings come from the `--fit` toml's
-/// `[data.observations]` (no `--data` flag) — the form the report used.
+/// `[data.observations]` (no `--data` flag).
 #[test]
 fn profile_resolves_an_anchored_model() {
     let bin = bin();
@@ -778,9 +771,9 @@ fn profile_resolves_an_anchored_model() {
     );
 }
 
-/// An anchored model with NO data bound is still refused, by name. `--data` was
-/// already required here; what the message must add is that the model cannot
-/// resolve its horizon at all without one, and which construct needs it.
+/// An anchored model with no data bound is refused, by name. The message must
+/// say that the model cannot resolve its horizon without data, and which
+/// construct needs it.
 #[test]
 fn pfilter_refuses_an_anchored_model_with_no_data_bound() {
     let bin = bin();
@@ -812,13 +805,13 @@ fn pfilter_refuses_an_anchored_model_with_no_data_bound() {
     );
 }
 
-/// The gh#561 refusal survives, and now compares RESOLVED numbers.
+/// The gh#561 scenario-horizon refusal compares resolved numbers.
 ///
 /// Both directions are asserted, because either alone would pass for a broken
 /// guard: refusing everything passes the first, and refusing nothing passes the
-/// second. Before the model was resolved here, the model horizon was NaN and
-/// `h != NaN` held for every scenario — so the guard fired on a scenario whose
-/// window it could in fact honour exactly.
+/// second. With an unresolved model horizon (NaN), `h != NaN` holds for every
+/// scenario, so the guard would fire on a scenario whose window it can honour
+/// exactly.
 #[test]
 fn pfilter_scenario_horizon_guard_compares_resolved_numbers() {
     let bin = bin();
@@ -843,7 +836,7 @@ fn pfilter_scenario_horizon_guard_compares_resolved_numbers() {
     };
 
     // (a) Genuinely different windows: model +4 'weeks = 56, scenario
-    //     +8 'weeks = 84. Refused, quoting BOTH resolved numbers.
+    //     +8 'weeks = 84. Refused, quoting both resolved numbers.
     let differs = tmp.path().join("differs");
     std::fs::create_dir_all(&differs).unwrap();
     write_model_with_full_scenario(&differs, "last_obs + 4 'weeks", "last_obs + 8 'weeks");
@@ -854,9 +847,9 @@ fn pfilter_scenario_horizon_guard_compares_resolved_numbers() {
         "the refusal must quote both RESOLVED horizons (56 and 84):\n{stderr}"
     );
 
-    // (b) The negative control: the SAME two anchors written differently but
-    //     resolving to the SAME time (56). That is the no-op precedent — the
-    //     guard must not fire, and the filter must run.
+    // (b) The negative control: two anchors written differently but
+    //     resolving to the same time (56). That is a no-op, so the guard must
+    //     not fire, and the filter must run.
     let equal = tmp.path().join("equal");
     std::fs::create_dir_all(&equal).unwrap();
     write_model_with_full_scenario(&equal, "last_obs + 4 'weeks", "last_obs + 28 'days");
@@ -879,7 +872,7 @@ fn pfilter_scenario_horizon_guard_compares_resolved_numbers() {
 fn profile_records_a_distinct_model_identity_per_data_vintage() {
     let bin = bin();
     let tmp = tempfile::tempdir().unwrap();
-    let model = write_model(tmp.path(), "120 'days"); // LITERAL horizon: only the fork moves
+    let model = write_model(tmp.path(), "120 'days"); // literal horizon: only the fork moves
     let data = tmp.path().join("cases.tsv");
     let toml = write_fit_toml(tmp.path(), &model, &data);
     let root = tmp.path().join("store");
@@ -945,8 +938,8 @@ fn profile_records_a_distinct_model_identity_per_data_vintage() {
 /// integrates at (the one dt rule), because the reader refuses an observation
 /// that is not a multiple of that step. A model with no declared `dt` and a
 /// written `[config] dt = 0.5` fits at 0.5, so data at half-day times
-/// (7.5, 14.5, ...) must
-/// anchor; read at the model's default 1.0 it was refused.
+/// (7.5, 14.5, ...) must anchor; read at the default step 1.0 it would be
+/// refused.
 #[test]
 fn anchors_resolve_at_the_step_the_fit_runs_at() {
     let bin = bin();
@@ -999,9 +992,6 @@ fn anchors_resolve_at_the_step_the_fit_runs_at() {
     );
 }
 
-/// A run store of its own for one command, so tests that run the same filter
-/// at once do not meet in a shared root (a filter run another live process
-/// holds is refused).
 /// Every profile point folder under the store `root`: a folder whose
 /// `identity.json` has `"kind": "profile_point"`. Entries whose name starts
 /// with `.` are skipped.
@@ -1043,6 +1033,9 @@ fn run_folder(root: &std::path::Path, run_id: &str) -> std::path::PathBuf {
     panic!("no run {run_id} under {}", root.display())
 }
 
+/// A run store of its own for one command, so tests that run the same filter
+/// at once do not meet in a shared root (a filter run another live process
+/// holds is refused).
 fn isolated_store() -> std::path::PathBuf {
     static N: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
     std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(

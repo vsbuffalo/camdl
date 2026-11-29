@@ -4,16 +4,17 @@
 //! A method started from a stored fit with `starts = { from_mle = "@prime" }`
 //! puts every chain at the upstream point estimate. A writer handed the
 //! method's declared `init` instead would record N independent per-chain draws
-//! (`uniform_unconstrained:chain-0` …) beside N identical values. `chain_starts.tsv` is the artifact an auditor reads to
-//! answer "were these chains started apart?" — the question behind any R̂ that
+//! (`uniform_unconstrained:chain-0` …) beside N identical values.
+//! `chain_starts.tsv` is the artifact an auditor reads to answer "were these chains started apart?" — the question behind any R̂ that
 //! looks too good — so a wrong answer there is durable and looks authoritative.
 //!
 //! The defect was at a call site, as in gh#506 and gh#513:
 //! `write_chain_starts_tsv` was correct given its arguments, and the method
 //! dispatcher passed the wrong one. So the pin is end-to-end — run a real
 //! two-file chain (the second file names the first by `@label`) and read the
-//! file the second fit wrote. This is also the proposal's collapse test: the
-//! point start is recorded as a point.
+//! file the second fit wrote. It also checks that the point start is recorded
+//! as a point (`docs/dev/proposals/2026-09-08-workflow-first-fit-config.md`,
+//! §3.4).
 //!
 //! The premise is asserted alongside the claim, because either alone can pass
 //! vacuously: the recorded source must not name the declared `init` and must
@@ -213,8 +214,8 @@ starts    = {{ from_mle = \"@prime\" }}
     assert!(header.contains("starts=from_mle @prime") && header.contains("kind=point"),
         "the file header must name the rule the starts came from and its kind: {header:?}");
 
-    // Proposal 2026-09-08 §3.4 — the honesty of the point start, in the leaf
-    // and on the summary. `fit_state.toml` records the kind; `fit summary`
+    // The point start in the leaf and on the summary
+    // (`docs/dev/proposals/2026-09-08-workflow-first-fit-config.md`, §3.4). `fit_state.toml` records the kind; `fit summary`
     // says where the chains began and reports R̂ as not assessed, with the
     // rule that made it so, rather than the pass two chains that began
     // together would otherwise earn.

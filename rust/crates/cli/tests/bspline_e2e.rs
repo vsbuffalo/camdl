@@ -1,6 +1,6 @@
-//! The `bspline` forcing kind end to end (proposal
-//! 2026-10-27-estimable-bsplines §4.3, §4.4, §9 Stage 2): through `camdlc` for
-//! the unit handling, and through the `camdl` binary for observation anchors in
+//! The `bspline` forcing kind end to end (design:
+//! `docs/dev/proposals/2026-10-27-estimable-bsplines.md` §4.3, §4.4): through
+//! `camdlc` for the unit handling, and through the `camdl` binary for observation anchors in
 //! the window and a run past the window (refused, or held under
 //! `--allow-forcing-extrapolation`).
 
@@ -237,7 +237,7 @@ fn simulate(dir: &Path, model: &Path, fit: Option<&Path>, extra: &[&str]) -> (bo
     (o.status.success(), String::from_utf8_lossy(&o.stderr).into_owned(), root)
 }
 
-/// The forcings every committed run.json under `cas` records as held.
+/// The forcings that the `provenance.json` files under `cas` record as held.
 fn recorded_holds(cas: &Path) -> Vec<String> {
     let mut out = Vec::new();
     let mut stack = vec![cas.to_path_buf()];
@@ -393,8 +393,8 @@ fn pgas_fit(tmp: &Path, tag: &str, model: &Path, estimate: &str, fixed: &str) ->
 }
 
 /// An unbounded `real` with a proper prior and no `start` runs under the
-/// default `starts = from_prior`: the placeholder start is a prior draw (it
-/// was refused as "has no value" before). Explicit log-link coefficients.
+/// default `starts = from_prior`: the placeholder start is a prior draw, and
+/// the fit is not refused with "has no value". Explicit log-link coefficients.
 #[test]
 fn pgas_runs_unbounded_coefficients_without_starts() {
     let tmp = tempfile::tempdir().unwrap();

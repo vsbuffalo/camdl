@@ -1,28 +1,27 @@
-//! Spatial polio AFP + ES multi-cadence fixture — forward-sim smoke.
-//!
-//! Fixture for the multi-stream multi-cadence union-axis lift
+//! Spatial polio AFP + ES multi-cadence fixture: simulation, loading and
+//! fitting of two observation streams on different cadences
 //! (docs/dev/proposals/2026-06-10-multi-stream-multi-cadence-union-axis.md §6).
 //!
-//! The model `tests/fixtures/polio_afp_es_2patch.camdl` declares TWO per-patch
-//! stratified observation streams on DIFFERENT cadences:
+//! The model `tests/fixtures/polio_afp_es_2patch.camdl` declares two per-patch
+//! stratified observation streams on different cadences:
 //!   - `afp[p in patch]` — monthly (every 30 d) incidence of the `paralysis`
 //!     flow, neg_binomial, low/zero-heavy counts;
 //!   - `es[p in patch]`  — biweekly (every 14 d) prevalence of `I_shed`, poisson.
 //!
-//! What this pins (Phase 2b opens the gate — `bind` merges the per-stream
-//! schedules to the union axis and the per-stream incidence reset scores each
-//! stream over its own cadence):
-//!   1. the model SIMULATES and `--obs-only-dir` emits one long-form TSV per
+//! What this pins (`bind` merges the per-stream schedules to the union axis
+//! and the per-stream incidence reset scores each stream over its own
+//! cadence):
+//!   1. the model simulates and `--obs-only-dir` emits one long-form TSV per
 //!      observation `source` (`time, patch, <scored>`), AFP on a 30-day grid and
 //!      ES on a 14-day grid (two distinct cadences);
-//!   2. each source's file LOADS through the §4.2 long-form router and scores a
+//!   2. each source's file loads through the §4.2 long-form router and scores a
 //!      finite loglik (rows routed to their leaf by the `patch` column);
-//!   3. binding BOTH sources at once (AFP monthly + ES biweekly) now FITS — the
-//!      heterogeneous-cadence gate is open; the union axis carries both cadences
-//!      and the filter scores a finite loglik over all four stratum leaves;
+//!   3. binding both sources at once (AFP monthly + ES biweekly) is accepted:
+//!      the union axis carries both cadences and the filter scores a finite
+//!      loglik over all four stratum leaves;
 //!   4. the recover-known-params end-to-end fit (`camdl fit run` IF2 scout on the
 //!      committed multi-cadence data) recovers the well-identified transmission +
-//!      reporting params within a Monte-Carlo tolerance.
+//!      reporting params within a Monte-Carlo tolerance (ignored by default).
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -47,10 +46,10 @@ fn fixture(rel: &str) -> PathBuf {
     Path::new(&manifest).join("../../../tests/fixtures").join(rel)
 }
 
-/// The dune-built compiler. We compile the `.camdl` fixture to IR with THIS
-/// binary (not whatever `camdlc` is on PATH — a stale `~/.local/bin/camdlc`
-/// predates the §4.2 stratified-observation header and rejects the model),
-/// then run `camdl` on the `.ir.json`. Mirrors `fit_sparse_holes.rs`.
+/// The dune-built compiler. The `.camdl` fixture is compiled to IR with this
+/// binary, not whatever `camdlc` is on PATH (a `~/.local/bin/camdlc` built
+/// from another commit can reject the model), then `camdl` runs on the
+/// `.ir.json`.
 fn camdlc_bin() -> PathBuf {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     let p = Path::new(&manifest).join("../../../ocaml/_build/default/bin/camdlc.exe");
@@ -129,7 +128,7 @@ fn generate_data(bin: &Path, ir: &Path, dir: &Path) -> (PathBuf, PathBuf) {
     assert_eq!(afp_u, afp_r, "AFP leaves must share one cadence");
     assert_eq!(es_u, es_r, "ES leaves must share one cadence");
     // AFP is an incidence stream declared `closing_at(time, 30 'days)`: its row
-    // at the origin would cover the month BEFORE the run and is not written
+    // at the origin would cover the month before the run and is not written
     // (gh#833), so the first row closes at 30. ES reads an instant and keeps
     // its origin row.
     assert_eq!(afp_u[0], 30.0);
@@ -207,12 +206,11 @@ fn binding_both_cadences_now_fits() {
     let ir = compile_model(tmp.path());
     let (afp, es) = generate_data(&bin, &ir, tmp.path());
 
-    // Property 3 (Phase 2b — the opened gate): AFP (monthly) + ES (biweekly)
-    // bound TOGETHER now load and score. `bind` merges the two cadences to the
-    // union observation axis; the per-stream incidence reset closes each stream's
-    // bin on its own schedule. The old heterogeneous-cadence rejection ("must
-    // share identical observation times") is gone — this pins the opened gate.
-    // (proposal 2026-06-10-multi-stream-multi-cadence-union-axis.md §3.3, Phase 2b.)
+    // Property 3: AFP (monthly) + ES (biweekly) bound together load and
+    // score. `bind` merges the two cadences to the union observation axis; the
+    // per-stream incidence reset closes each stream's bin on its own schedule.
+    // No heterogeneous-cadence rejection ("must share identical observation
+    // times") is raised (proposal §3.3).
     let (ok, out, err) = run_pfilter(
         &bin,
         &ir,
@@ -255,23 +253,22 @@ fn read_mle_param(mle_toml: &str, key: &str) -> Option<f64> {
     None
 }
 
-/// Recover-known-params end-to-end fit — the Phase 2b proof that the
-/// heterogeneous multi-cadence path FITS, not just loads.
+/// Recover-known-params end-to-end fit: the heterogeneous multi-cadence path
+/// fits, not just loads.
 ///
 /// Runs the IF2 method of `polio_afp_es/fit.toml` on the committed
 /// multi-cadence data (AFP monthly + ES biweekly long-form files) and
 /// asserts the fitted point estimate (`mle_params.toml`, the best chain) lands
-/// near the truth for the WELL-IDENTIFIED parameters: the two transmission rates
+/// near the truth for the well-identified parameters: the two transmission rates
 /// (R0_urban, R0_rural) and the AFP reporting fraction (rho).
 ///
 /// Scope + tolerance (flagged deliberately): this runs the IF2 file only (the
-/// PGAS posterior in `pgas.toml` is the slow part and is not needed to prove
-/// the gate is open). From a SINGLE synthetic realization (gen_data.sh seed 1)
-/// the IF2's
-/// likelihood surface is multimodal, so the shedding / spatial-coupling / ES
-/// parameters (delta, kappa, gamma, lambda) are only weakly identified and are
-/// NOT asserted — asserting them would be a flaky test that fails for the wrong
-/// reason. R0 (±25%) and rho (±20%) are the robustly identifiable signals; the
+/// PGAS posterior in `pgas.toml` is the slow part and is not needed to show
+/// the path fits). From a single synthetic realization (gen_data.sh seed 1)
+/// the IF2 likelihood surface is multimodal, so the shedding / spatial-coupling
+/// / ES parameters (delta, kappa, gamma, lambda) are only weakly identified and
+/// are not asserted: asserting them would be a flaky test that fails for the
+/// wrong reason. R0 (±25%) and rho (±20%) are the robustly identifiable signals; the
 /// θ̂ is content-addressed and seed-pinned, so the check is deterministic.
 #[test]
 #[ignore = "costly: ~85s 4-chain, 2000-particle, 50-iteration IF2 scout recovery \
@@ -290,8 +287,7 @@ fn synthetic_fit_recovers_params() {
         .current_dir(tmp.path())
         .env("CAMDL_STORE", std::path::Path::new(&tmp.path().join("results")).join("camdl-store"))
         .env("CAMDL_SKIP_VERSION_CHECK", "1")
-        // Compile the model with the dune-built camdlc (a stale PATH camdlc
-        // predates the stratified-observation header), mirroring compile_model.
+        // Compile the model with the dune-built camdlc, as compile_model does.
         .env("CAMDLC", camdlc_bin())
         .args(["fit", "run", &fit_toml.to_string_lossy()])
         .output()

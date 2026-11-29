@@ -5,8 +5,8 @@
 //! 2^13, so the resume re-seat consumed the output at T* and the run was refused
 //! with a message blaming the cadence. This is the issue's reproduction, scaled
 //! down: a model with `from = 8000` on a 7-day emit grid, filtered to the last
-//! observation at 8182 (T* = 8189, which always worked) and at 8189
-//! (T* = 8196, which was refused). Shells out to the release binary, so it
+//! observation at 8182 (T* = 8189, below 2^13) and at 8189 (T* = 8196, above
+//! it, the restart the absolute tolerance refused). Shells out to the release binary, so it
 //! exercises the real simulate → pfilter → state file → simulate path.
 
 use std::path::{Path, PathBuf};
@@ -151,7 +151,7 @@ fn init_state_restarts_on_grid_above_8192() {
     assert!(out.status.success(), "data gen failed: {}", String::from_utf8_lossy(&out.stderr));
     let data = obs.join("cases.tsv");
 
-    // T* = 8189 (below the old threshold) and T* = 8196 (above it): both are on
+    // T* = 8189 (below 2^13) and T* = 8196 (above it): both are on
     // the 7-day grid from 8000, so both must restart, at T*.
     for (last, t_star) in [(8182.0, 8189.0), (8189.0, 8196.0)] {
         let (out, traj) = restart_after(&bin, dir, &data, last);

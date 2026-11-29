@@ -1,22 +1,16 @@
-//! gh#67 — events { add(C, n) at [t] } must fire under every backend, not just
-//! chain_binomial. Before this commit: ODE and gillespie silently dropped
-//! events because they call `apply_interventions_at` (which skips
-//! `always_active` items per the `if iv.always_active { continue }` guard in
-//! `sim/intervention.rs:99`) but never call the sister `inject_event_deltas`.
-//! chain_binomial alone wires `inject_event_deltas` into its per-substep loop
-//! (chain_binomial.rs:417), so events fire correctly there.
+//! gh#67: `events { add(C, n) at [t] }` fires under every backend. The
+//! regression it guards is the ODE and Gillespie backends dropping events
+//! silently while chain-binomial applied them.
 //!
 //! This test runs a small SIR seeded with I=1 (non-absorbing from t=0) plus a
 //! single event `add(I, 100) at [10]`. It samples I just before and just after
 //! the scheduled event and asserts that the post-event count jumped by at least
-//! the event payload. Pre-fix the three broken backends never apply the +100, so
-//! the jump is purely the transition dynamics and far below 100; the test fails
-//! on those.
+//! 90. With the dynamics this slow, a backend that drops the event shows a
+//! jump of about zero.
 //!
-//! (The absorbing-from-t=0 + scheduled-event case this test used to step around
-//! — gh#70, gillespie back-filling the event into pre-event output rows — is now
-//! fixed and asserted directly in
-//! `sim/tests/cross_backend_lifecycle_agreement.rs::full_trajectory_no_pre_event_leak_or_time_reversal`.)
+//! The case of a model absorbing from t=0 with a scheduled event (gh#70,
+//! Gillespie back-filling the event into pre-event output rows) is asserted in
+//! `sim/tests/cross_backend_lifecycle_agreement.rs::full_trajectory_no_pre_event_leak_or_time_reversal`.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -67,7 +61,7 @@ fn col_at(traj_path: &Path, col_name: &str, target_t: f64) -> Option<f64> {
         if line.starts_with('#') || line.is_empty() { continue; }
         let cols: Vec<&str> = line.split('\t').collect();
         if header.is_empty() { header = cols; continue; }
-        // The `t` column follows the cell's coordinate columns.
+        // The `time` column follows the cell's coordinate columns.
         let t_idx = header.iter().position(|h| *h == "time")?;
         let t: f64 = cols[t_idx].parse().ok()?;
         if (t - target_t).abs() < 1e-6 {
@@ -96,9 +90,8 @@ fn run_simulate(camdl: &Path, model: &Path, backend: &str, traj: &Path) {
         "simulate ({backend}) failed: {}", String::from_utf8_lossy(&out.stderr));
 }
 
-/// gh#67: every backend must fire the `add(I, 100) at [10]` event. Pre-fix,
-/// ode/gillespie never apply the +100 so I stays in the single
-/// digits (slow dynamics) across the entire run.
+/// gh#67: every backend fires the `add(I, 100) at [10]` event. A backend that
+/// drops it leaves I in the single digits (slow dynamics) across the run.
 #[test]
 fn events_fire_under_every_backend() {
     let camdl = camdl_bin();
@@ -114,8 +107,8 @@ fn events_fire_under_every_backend() {
         let i_post = col_at(&traj, "I", 11.0).expect("row t=11 has I");
         let jump = i_post - i_pre;
 
-        // Pre-fix jump for ode/gillespie is ≈ 0 (slow dynamics,
-        // event silently dropped). Post-fix jump ≥ 100 (the event payload).
+        // A dropped event gives a jump of about 0 (slow dynamics); an applied
+        // one gives about the payload, 100.
         assert!(jump >= 90.0,
             "{backend}: event `add(I, 100) at [10]` should jump I by ≥100 \
              between t=9 and t=11 (saw {pre} → {post}, jump={j}) — \

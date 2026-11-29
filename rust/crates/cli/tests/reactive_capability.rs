@@ -1,16 +1,15 @@
-//! gh#204 runtime contract for reactive interventions.
+//! gh#204: the runtime contract for reactive interventions.
 //!
-//! PR1 represented + rejected them everywhere. PR2 makes **forward
-//! chain-binomial** run the reactive agenda, so:
-//!   - inactive (not enabled) → runs the baseline (policy dropped, like any
-//!     toggleable intervention);
-//!   - active on chain-binomial → RUNS (the agenda fires the policy);
-//!   - active on gillespie/ode (forward) → still rejected with the
-//!     `REACTIVE_INTERVENTIONS` capability error (PR3);
-//!   - the inference path is covered separately (fit/methods.rs) — still
-//!     withheld there (PR4).
+//! Forward chain-binomial simulation runs the reactive agenda, so:
+//!   - inactive (not enabled) → runs the baseline (the policy is dropped, like
+//!     any toggleable intervention);
+//!   - active on chain-binomial → runs (the agenda fires the policy);
+//!   - active on gillespie (forward) → rejected with the
+//!     `REACTIVE_INTERVENTIONS` capability error;
+//!   - the inference path, which rejects an active reactive policy on every
+//!     backend, is tested in `cli/src/fit/methods.rs`.
 //!
-//! Uses the COMMITTED compiler-generated golden (kept in sync by
+//! Uses the committed compiler-generated golden (kept in sync by
 //! `make check-reactive-golden`) with params supplied on the CLI.
 
 use std::path::{Path, PathBuf};
@@ -79,7 +78,7 @@ fn reactive_inactive_run_is_accepted() {
     );
 }
 
-/// `--enable sia` on chain-binomial → the reactive agenda RUNS the policy (PR2).
+/// `--enable sia` on chain-binomial → the reactive agenda runs the policy.
 #[test]
 fn reactive_active_on_chain_binomial_runs() {
     let _ = skip_if_missing_binary();
@@ -91,7 +90,7 @@ fn reactive_active_on_chain_binomial_runs() {
     );
 }
 
-/// `--enable sia` on gillespie → still rejected (no reactive agenda there yet).
+/// `--enable sia` on gillespie → rejected (gillespie has no reactive agenda).
 #[test]
 fn reactive_active_on_gillespie_is_rejected() {
     let _ = skip_if_missing_binary();

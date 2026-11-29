@@ -1,4 +1,4 @@
-//! Which rows a fit trains on, and what it records (D38, D40).
+//! Which rows a fit trains on, and what it records.
 //!
 //! A row trains if the end of what it measures is at or before the
 //! `holdout_after` cutoff; under `[data.holdout]` every row of the training
@@ -9,7 +9,7 @@
 //! training row, so rows appended after the cutoff move no anchor.
 //!
 //! Spec: docs/engineering/forecasting.md §1.1, §1.8, §3.3; proposal
-//! docs/dev/proposals/2026-11-15-temporal-architecture-migration.md Stage 2,
+//! docs/dev/proposals/2026-11-15-temporal-architecture-migration.md,
 //! fixtures F2 and F3.
 
 use std::path::{Path, PathBuf};

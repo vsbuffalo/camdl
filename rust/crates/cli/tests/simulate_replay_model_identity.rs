@@ -5,8 +5,7 @@
 //! — so a different model must be refused before anything runs. Without this
 //! check, `simulate edited.camdl --draws posterior --fit <fit>` with the
 //! recovery rate tripled would replay the posterior through the edited
-//! dynamics at exit 0 (peak I 10–258 per draw against 1296–3673 through the
-//! fitted model).
+//! dynamics at exit 0.
 //!
 //! The comparison is the one `camdl predict --model` uses
 //! (`fit::fitted_model::compare_to_fitted`): quantities and contrasts are

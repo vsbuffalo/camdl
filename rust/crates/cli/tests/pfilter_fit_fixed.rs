@@ -162,7 +162,7 @@ fn pfilter_fit_scores_a_parameter_set_only_in_fixed() {
     assert_eq!(fit_id, flag_id, "the two evaluations are one stored leaf");
 }
 
-/// A lower tier still wins over `[fixed]`: `--param gamma` replaces the
+/// A later tier still wins over `[fixed]`: `--param gamma` replaces the
 /// fit's value, and the run says so.
 #[test]
 fn a_param_flag_overrides_fixed_and_is_reported() {

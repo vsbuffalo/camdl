@@ -6,10 +6,9 @@
 //! (`make test-docs`). The data spec's examples cannot be: each is a TSV file
 //! that only means something under the stream declaration printed beside it,
 //! and the claim to check is that it *loads with the periods the prose says it
-//! has* — a run through the real reader, not a compile. The consequence of not
-//! checking was concrete: the documented dated window form failed to load in
-//! every code path, and the first person to try it was a modeller following
-//! this document.
+//! has*, which takes a run through the real reader, not a compile. A
+//! documented form that no code path loads is found by the first modeller who
+//! follows the document.
 //!
 //! ## How an example is marked
 //!
@@ -42,8 +41,8 @@
 //!
 //! Inside the guarded sections, every `camdl` and every `tsv` fence must carry
 //! a `data-example` marker. An unmarked example is a gate failure, not a
-//! silent skip — otherwise the harness quietly stops covering the document as
-//! the document grows.
+//! silent skip; otherwise the harness stops covering the document as the
+//! document grows, and nothing reports it.
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
@@ -317,7 +316,7 @@ fn periods_the_document_states(ex: &Example, cal: &Calendar) -> Vec<(f64, f64)> 
     // states its period and scores nothing, so it contributes no term. So does
     // a binomial or beta-binomial row of `0` of `0` whose trial count names a
     // column (`n = <column>`): with no trials it carries no information, and
-    // it is fitted exactly as the row written `NA` (D77).
+    // it is fitted exactly as the row written `NA`.
     let tilde = ex
         .declaration
         .lines()

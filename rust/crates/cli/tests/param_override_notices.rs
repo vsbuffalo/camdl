@@ -4,8 +4,8 @@
 //!
 //! The rule (docs/camdl-run-spec.md §1.3): no tier may replace a value a lower
 //! tier supplied, with a different value, without the user being told. The
-//! case that motivated it: a params file gives `I0 = 5`, a scenario sets
-//! `I0 = 3`, and the run used 3 with no message.
+//! case it guards: a params file gives `I0 = 5`, a scenario sets `I0 = 3`,
+//! and the run uses 3 with no message.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;

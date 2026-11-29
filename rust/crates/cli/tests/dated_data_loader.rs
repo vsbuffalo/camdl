@@ -1,16 +1,17 @@
-//! End-to-end tests for the dated-data loader (2026-05-22 calendar-time,
-//! phase 2). Exercised through the `camdl` CLI so the whole boundary —
-//! column detection, date→internal-time conversion, the distinct-substep
-//! check, and the origin-missing / mixed-column errors — runs in the
-//! production data path, not just the unit-tested core.
+//! End-to-end tests for the dated-data loader, run through the `camdl` CLI so
+//! the whole boundary (column detection, date-to-internal-time conversion, the
+//! distinct-substep check, and the origin-missing and mixed-column errors)
+//! runs in the production data path, not only the unit-tested core. Section
+//! numbers (§) are those of the calendar-time proposal,
+//! `docs/dev/proposals/archive/post-alpha/2026-05-22-calendar-time.md`, §9.
 //!
 //! The model is a copy of `crates/sim/tests/fixtures/seed_timing.ir.json`
 //! with an `origin` injected at runtime (the committed fixture has none, so
 //! the same file also serves the origin-missing test).
 //!
-//! Silent-skip if the release `camdl` binary is not built (mirrors
-//! seed_timing_e2e.rs). `CAMDL_SKIP_VERSION_CHECK=1` avoids a stale globally
-//! installed `camdlc` making the test flaky.
+//! The tests fail when the release `camdl` binary is not built.
+//! `CAMDL_SKIP_VERSION_CHECK=1` keeps a globally installed `camdlc` from
+//! another commit from failing the run.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -106,16 +107,11 @@ fn dated_loglik_matches_numeric() {
     let model = model_with_origin(&tmp, "2020-02-28");
 
     // The data must land inside the seeded epidemic (the model seeds at
-    // tau=30, so it predicts ~0 cases before day 33). Earlier this fixture
-    // placed the data at days 2..23 — before seeding — where every count is
-    // near-impossible, the particle filter's ESS collapses, and the loglik
-    // is -inf. That made the byte-identity check *vacuous*: -inf == -inf
-    // holds even if the date→day-number conversion were wrong. The gh#110
-    // degeneracy watchdog (2026-05-26) then turned that silent -inf into a
-    // hard PFDegenerate error, surfacing the latent problem. Placing the
-    // data in the epidemic window (days 40..55) gives a finite, time-
-    // sensitive loglik (~-53.1 at 500 particles), so the test now actually
-    // exercises the conversion.
+    // tau=30, so it predicts ~0 cases before day 33). Data before seeding
+    // makes every count near-impossible, the filter degenerates, and two
+    // -inf logliks would compare equal even if the date-to-day-number
+    // conversion were wrong. Inside the epidemic window the loglik is finite
+    // and depends on the times, so equality tests the conversion.
     //
     // origin = 2020-02-28. Dates → day-numbers (consecutive days, as the
     // stream's `closing_at(time, 1 'days)` declares):
@@ -135,10 +131,10 @@ fn dated_loglik_matches_numeric() {
 }
 
 /// An observation file with a header but no data rows must produce a
-/// clean, actionable error — not a panic. Regression: a header-only TSV
-/// built a `MultiStreamObsModel` with empty `obs_times`, and the bootstrap
-/// filter then indexed `obs_times[0]` in `mean()`, panicking with
-/// `index out of bounds: the len is 0 but the index is 0`.
+/// clean, actionable error, not a panic. A header-only TSV that reached the
+/// filter would build a `MultiStreamObsModel` with empty `obs_times`, which
+/// the bootstrap filter indexes at position 0 (the regression this pins
+/// panicked with `index out of bounds: the len is 0 but the index is 0`).
 #[test]
 fn empty_observation_file_errors_cleanly() {
     let camdl = camdl_bin();
@@ -155,7 +151,7 @@ fn empty_observation_file_errors_cleanly() {
     // The clean error names the problem and is actionable.
     assert!(stderr.to_lowercase().contains("no observation"),
         "error should explain there are no observations; got:\n{stderr}");
-    // And it must NOT be the old index-out-of-bounds panic.
+    // And it must not be an index-out-of-bounds panic.
     assert!(!stderr.contains("index out of bounds") && !stderr.to_lowercase().contains("panic"),
         "must be a clean error, not a panic; got:\n{stderr}");
 
@@ -387,8 +383,9 @@ fn dates_flag_requires_origin() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// §7 backward-compat: a run *without* `--dates` is byte-identical to the
-/// pre-feature behaviour — no `date` column anywhere.
+/// §9.0 backward compatibility: a run without `--dates` on a model with an
+/// origin writes no `date` column (the text `date` appears nowhere in the
+/// observation table).
 #[test]
 fn no_dates_flag_is_unchanged() {
     let camdl = camdl_bin();
@@ -421,7 +418,7 @@ fn timezone_offset_in_a_time_cell_is_refused() {
     let model = model_with_origin(&tmp, "2020-02-28");
 
     // The bare-date sibling of every case below loads and scores fine
-    // (dates land in the seeded epidemic window, tau=30), so a failure here
+    // (dates land in the seeded epidemic window, tau=30), so a failure below
     // is attributable to the offset alone and not to a degenerate filter.
     // origin = 2020-02-28; 2020-04-06 -> day 38, -07 -> 39, -08 -> 40
     // (consecutive days, as the stream's `closing_at(time, 1 'days)` declares).

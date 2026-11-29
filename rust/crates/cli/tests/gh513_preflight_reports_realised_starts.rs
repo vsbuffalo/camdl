@@ -1,19 +1,19 @@
 //! gh#513: the preflight transforms table must report the start each chain
 //! actually ran from, not the one written in the config.
 //!
-//! The defect was at a CALLSITE — `print_preflight` read
-//! `config.estimated_params` while the chains ran from a per-chain override —
-//! so, exactly as in gh#506, no unit test on the extracted helper can catch it.
-//! A mutation check makes that concrete: reverting `print_preflight` to
-//! `&config.estimated_params[..]` fully reintroduces gh#513, and every unit
-//! test over `preflight_specs` still passes. Hence an end-to-end pin.
+//! The defect was in a caller: `print_preflight` read
+//! `config.estimated_params` while the chains ran from a per-chain override,
+//! so, as in gh#506, no unit test on the extracted helper can catch it.
+//! Pointing `print_preflight` back at `&config.estimated_params[..]`
+//! reintroduces gh#513 while every unit test over `preflight_specs` still
+//! passes. Hence an end-to-end pin.
 //!
-//! The assertion is a CONSISTENCY one rather than a hardcoded draw: the value
+//! The assertion is one of consistency, not a hardcoded draw: the value
 //! the table prints must equal the value `chain_starts.tsv` records for
 //! chain 0. Pinning the literal LHS draw would break the day the sampler's
 //! stream changes for an unrelated reason, and would not actually state the
 //! invariant, which is that the two artifacts describe the same run. The
-//! declared start is asserted ABSENT separately, so a table that silently fell
+//! declared start is asserted absent separately, so a table that silently fell
 //! back to the config cannot pass by coincidence.
 //!
 //! `starts = "lhs"` is the mode that separates the two: it stratifies over
@@ -21,7 +21,7 @@
 //! from `[estimate].start`. Under `single`, or `uniform`'s chain 0, the two
 //! coincide and the test would prove nothing.
 //!
-//! Cheap on purpose — 2 chains, 20 particles, 1 iteration. Starting points are
+//! Cheap: 2 chains, 20 particles, 1 iteration. Starting points are
 //! fixed before the first filter pass, so nothing depends on the fit
 //! converging.
 

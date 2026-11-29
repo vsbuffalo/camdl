@@ -1,12 +1,8 @@
-//! Regression: a multi-cell `camdl simulate` compiles the `.camdl` source
-//! EXACTLY ONCE, not once per cell (replicate / seed / draw / scenario).
-//!
-//! Before the compile-once hoist, `simulate --replicates 3` routed every
-//! engine cell through `util::run_simulation` → `resolve_ir_path`, so camdlc
-//! was spawned four times (one validation/CAS load + one per replicate). On a
-//! TTY the repeated compile spinners stomped each other; on a large stratified
-//! model it was an N× compile cost. The fix resolves `.camdl` → IR once up
-//! front and threads the compiled path into the job + every cell.
+//! A multi-cell `camdl simulate` compiles the `.camdl` source once, not once
+//! per cell (replicate, seed, draw or scenario). `simulate` resolves the
+//! source to IR once and passes the compiled path to every cell; a cell that
+//! compiled again would repeat the compile cost per cell on a large model and
+//! draw a compile spinner per cell on a terminal.
 //!
 //! The test wraps the real camdlc in a counting shim placed ahead on PATH and
 //! asserts the wrapper is invoked once for a three-replicate run. A lone run is
@@ -44,8 +40,8 @@ fn skip_if_unbuilt() -> Option<(PathBuf, PathBuf)> {
     Some((bin, cc))
 }
 
-/// A minimal SIR with parameter defaults so a bare `simulate` resolves every
-/// value without `--param` or a scenario.
+/// A minimal SIR. Its parameters have no values in the model; the run
+/// supplies them with `--param`.
 fn write_sir(path: &Path) {
     let src = r#"
 time_unit = 'days
@@ -79,9 +75,9 @@ simulate { from = 0 'days  to = 20 'days }
 /// Build a counting wrapper for camdlc: each *compile* invocation appends a
 /// line to `counter_file`, then execs the real camdlc with all args. A bare
 /// `--camdl-version` probe (the existence check `find_camdlc` runs once per
-/// process) and a `camdlc render` (which emits no IR) are NOT counted — only
-/// real model compiles are. Returns the dir
-/// containing the wrapper (to prepend to PATH).
+/// process) and a `camdlc render` (which emits no IR) are not counted; only
+/// model compiles are. Returns the directory containing the wrapper (to
+/// prepend to PATH).
 fn counting_camdlc_shim(dir: &Path, real: &Path, counter_file: &Path) -> PathBuf {
     let shim = dir.join("camdlc");
     let script = format!(
@@ -140,11 +136,10 @@ fn run_and_count_compiles(bin: &Path, real: &Path, replicates: usize) -> (usize,
         // built camdlc whose git hash need not match the test binary's, and
         // the probe would otherwise spawn camdlc an extra (uncounted) time.
         .env("CAMDL_SKIP_VERSION_CHECK", "1")
-        // Disable the compiled-IR cache: this test measures the WITHIN-process
-        // compile-once hoist, so each resolve_ir_path call must actually
-        // compile. With the cache on, a regressed (per-cell) hoist would hit
-        // the cache after the first compile and still count 1 — masking the
-        // regression. The cache has its own test (ir_cache.rs).
+        // Disable the compiled-IR cache: this test counts compiles within one
+        // process, so each `resolve_ir_path` call must compile. With the cache
+        // on, a per-cell compile would hit the cache after the first and still
+        // count 1. The cache has its own test (ir_cache.rs).
         .env("CAMDL_NO_IR_CACHE", "1")
         .env("PATH", &new_path)
         .output()
@@ -153,8 +148,8 @@ fn run_and_count_compiles(bin: &Path, real: &Path, replicates: usize) -> (usize,
     (count(&counter), out)
 }
 
-/// A three-replicate ensemble must compile the model exactly once — not once
-/// per replicate. This is the core regression guard.
+/// A three-replicate ensemble compiles the model once, not once per
+/// replicate.
 #[test]
 fn multicell_simulate_compiles_camdl_once() {
     let Some((bin, real)) = skip_if_unbuilt() else { return; };

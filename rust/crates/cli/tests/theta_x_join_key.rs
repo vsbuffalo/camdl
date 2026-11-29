@@ -1,12 +1,11 @@
-//! gh#322, (θ,X) step 1: a PGAS fit's `draws.tsv` carries leading `(chain, draw)`
-//! key columns, and those keys are JOINABLE to the smoothed
-//! `chain_N/trajectories.tsv` (which keys on the same `(chain, draw)`). This is
-//! the foundation the keyed-joint `(θ, X)` join (step 2) is built on.
+//! gh#322: a PGAS fit's `draws.tsv` carries leading `(chain, draw)` key
+//! columns, and those keys join to the smoothed `chain_N/trajectories.tsv`,
+//! which keys on the same `(chain, draw)`. The keyed joint `(θ, X)` output is
+//! built on that join.
 //!
-//! Also pins the no-break property: the shared draws loader strips the key, so
-//! `camdl predict` (whose schema validator rejects a non-parameter draws column)
-//! still runs — covered by the existing `fit_predict_e2e` suite, which now runs
-//! against a keyed `draws.tsv`.
+//! The shared draws loader strips the key, so `camdl predict` (whose schema
+//! validator rejects a non-parameter draws column) still reads a keyed
+//! `draws.tsv`; the `fit_predict_e2e` tests cover that.
 //!
 //! docs/dev/proposals/2026-06-28-keyed-joint-param-trajectory-output.md §4
 
@@ -157,7 +156,7 @@ fn draws_tsv_key_joins_to_trajectories() {
     );
 
     // (2) every saved trajectory's (chain, draw) key joins to a draws.tsv row —
-    // the inner join (step 2) is non-empty and loses no saved path.
+    // the inner join is non-empty and loses no saved path.
     let draws_keys = keys_from(&draws_tsv);
     let traj_keys: BTreeSet<(i64, i64)> =
         traj_tsvs.iter().flat_map(|p| keys_from(p)).collect();
@@ -169,7 +168,7 @@ fn draws_tsv_key_joins_to_trajectories() {
         unjoined.len()
     );
 
-    // (3) the `draw` values are sweep NUMBERS, not 0..n positions: with burn_in=20
+    // (3) the `draw` values are sweep numbers, not 0..n positions: with burn_in=20
     // thin=1, the retained sweeps are 20..=59, so the per-chain draw set starts at
     // 20 (proves draw = the recorded sweep index, joinable to trajectories).
     let min_draw = draws_keys.iter().map(|(_, d)| *d).min().unwrap();
@@ -178,7 +177,7 @@ fn draws_tsv_key_joins_to_trajectories() {
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// step 2: `fit summary` surfaces the keyed-joint forkable count. For this small
+/// `fit summary` surfaces the keyed-joint forkable count. For this small
 /// fit every retained draw also has a saved trajectory (n_trajectories default
 /// 200 ≥ the ~80 retained draws), so the partial join is full: forkable == total.
 #[test]

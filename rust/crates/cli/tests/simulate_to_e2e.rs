@@ -7,10 +7,10 @@
 //! named refusal (a forward simulation binds no observed data); with
 //! `--fit <toml>` the anchor resolves against the fit's [data.observations]
 //! and the run ends at exactly `last_obs + offset`; a scenario carrying its
-//! own DIFFERENT horizon is a named conflict (never silently discard a
-//! declared horizon, gh#561), while an equal horizon is the allowed no-op;
-//! an inverted horizon is refused up front (no validator used to check
-//! `t_end > t_start` — the failure was a silent header-only TSV).
+//! own different horizon is a named conflict (a declared horizon is not
+//! discarded without a word, gh#561), while an equal horizon is the allowed
+//! no-op; an inverted horizon is refused up front, where an unchecked
+//! `t_end <= t_start` would write a header-only TSV and exit 0.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -245,7 +245,7 @@ fn inverted_horizon_is_refused() {
         "the refusal must name the ordering:\n{stderr}");
 }
 
-/// Scenario with a DIFFERENT declared horizon + `--to`: the named conflict.
+/// Scenario with a different declared horizon + `--to`: the named conflict.
 /// (`sir_demography`'s `endemic` declares t_end = 3650 vs model 365.)
 #[test]
 fn scenario_horizon_conflict_is_refused() {
@@ -269,7 +269,7 @@ fn scenario_horizon_conflict_is_refused() {
             && stderr.contains("label-only"),
         "the conflict must name both sources and the fix:\n{stderr}");
 
-    // The no-op precedent: --to EQUAL to the scenario's declared horizon is
+    // The no-op precedent: --to equal to the scenario's declared horizon is
     // allowed (the same rule refuse_scenario_horizon applies to presets that
     // restate the run horizon). Params may fail later; the horizon check must
     // not be what refuses it.

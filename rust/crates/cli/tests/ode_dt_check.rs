@@ -2,16 +2,15 @@
 //! (gh#52, gh#227) — `dt_check::run_richardson_ladder_ode`, wired into the
 //! `nl-sbplx`/`nl-bobyqa` (ODE-MLE) and `mh` (ODE-MH) methods.
 //!
-//! The bug this guards: before gh#227 the ODE inference methods wrote
-//! `dt_check: None` — the post-fit dt-convergence audit silently never ran, so
-//! a discretization-dependent MLE/MAP (coarse dt creating a fake basin that
-//! synthetic recovery shares and can't detect) shipped with no warning. This
-//! test asserts the audit now RUNS on the ODE path and writes a verdict to
-//! `fit_state.toml`, and that `--no-dt-check` suppresses it.
+//! The bug this guards (gh#227): the ODE inference methods wrote
+//! `dt_check: None`, so the post-fit dt-convergence audit never ran and a
+//! discretization-dependent MLE/MAP (coarse dt creating a false basin that
+//! synthetic recovery shares and cannot detect) shipped with no warning. This
+//! test asserts the audit runs on the ODE path (`nl-sbplx`) and writes a
+//! verdict to `fit_state.toml`, and that `--no-dt-check` suppresses it.
 //!
-//! End-to-end via the built `camdl` binary; skipped silently when the release
-//! binary or `camdlc.exe` isn't present so the suite stays runnable in
-//! rust-only CI and before a build.
+//! End-to-end via the built `camdl` binary. The tests return early, passing,
+//! when the release binary or `camdlc.exe` is not present.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -163,8 +162,7 @@ chains = 1
 fn ode_dt_check_runs_and_writes_verdict() {
     let Some(text) = run_nlsbplx_fit("on", &[]) else { return };
     // The dt-check ran: fit_state.toml carries a [dt_check] block with a
-    // non-skipped verdict. (Before gh#227 this block was absent —
-    // `dt_check: None` on every ODE method.)
+    // non-skipped verdict.
     assert!(text.contains("[dt_check]"),
         "fit_state.toml has no [dt_check] block — the ODE dt-check did not run \
          (regression: gh#227 wiring). Contents:\n{text}");
@@ -177,7 +175,7 @@ fn ode_dt_check_runs_and_writes_verdict() {
 #[test]
 fn ode_dt_check_suppressed_by_no_dt_check_flag() {
     // --no-dt-check is keyed into the method's identity via
-    // CliMethodOverrides (gh#540 seam; gh#726 for the nl-* dt_check field).
+    // `CliMethodOverrides::no_dt_check`.
     let Some(text) = run_nlsbplx_fit("off", &["--no-dt-check"]) else { return };
     // --no-dt-check → enabled=false → Skipped → the block is omitted entirely
     // (mirrors the IF2 path's "skipped omits the block" semantics).

@@ -1,13 +1,13 @@
 //! gh#990: every user-facing chain index counts from 0.
 //!
-//! camdl numbers every index a user sees from 0 — `draws.tsv`'s `chain`
-//! column always did, `simulate`'s `replicate` / `draw` / `point_id` do, and
-//! with gh#990 the fit side does too: the `chain_N/` directories, the
-//! per-chain tables of `fit summary` (text and json), `chain_starts.tsv`'s
-//! `chain_id`, `fit_state.toml`'s `best_chain` and `chain_eval_ids`,
-//! `--exclude-chains`, and the `chain` column `camdl predict --by-chain` adds.
-//! One base means there is nothing to convert, so the class of off-by-one that
-//! gh#781, gh#823, gh#910 and gh#972 each fixed at one site cannot recur.
+//! camdl numbers every index a user sees from 0: `draws.tsv`'s `chain`
+//! column, `simulate`'s `replicate` / `draw` / `point_id`, and on the fit
+//! side the `chain_N/` directories, the per-chain tables of `fit summary`
+//! (text and json), `chain_starts.tsv`'s `chain_id`, `fit_state.toml`'s
+//! `best_chain` and `chain_eval_ids`, `--exclude-chains`, and the `chain`
+//! column `camdl predict --by-chain` adds. With one base there is no
+//! conversion between surfaces to get wrong; a conversion of that kind was
+//! the off-by-one of gh#781, gh#823, gh#910 and gh#972.
 //!
 //! Pinned here on real two-chain stored runs, one IF2 and one PGAS, from the
 //! committed SEIR golden IR. Cheap on purpose: nothing depends on convergence,
@@ -186,7 +186,7 @@ fn chain_start_ids(leaf: &Path) -> BTreeSet<usize> {
     body.map(|l| l.split('\t').nth(id).unwrap().parse().unwrap()).collect()
 }
 
-/// The first column of `draws.tsv`, deduplicated — the 0-based join key.
+/// The first column of `draws.tsv`, deduplicated: the 0-based join key.
 fn draws_chains(leaf: &Path) -> BTreeSet<usize> {
     let text = std::fs::read_to_string(leaf.join("draws.tsv")).unwrap();
     let mut lines = text.lines().filter(|l| !l.trim().is_empty());

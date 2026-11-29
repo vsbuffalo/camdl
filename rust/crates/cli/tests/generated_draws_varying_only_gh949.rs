@@ -59,8 +59,8 @@ scenarios {
 quantities { final_R = final(R) }
 "#;
 
-/// Both arms set `c`; the no-prior parameter the old generator filled from the
-/// LAST listed scenario.
+/// Both arms set `c`; with the defect, the no-prior parameter in the rows came
+/// from the last listed scenario.
 const VAX: &str = r#"
 time_unit = 'days
 compartments { S, I, R }
@@ -178,7 +178,7 @@ fn header(tsv: &str) -> Vec<String> {
 }
 
 /// Test 1. The arm that does not set `c` must run at the `--params` value
-/// (c = 0), not at the value the other arm sets — and must equal a run of that
+/// (c = 0), not at the value the other arm sets, and must equal a run of that
 /// arm alone.
 #[test]
 fn an_arm_that_sets_nothing_does_not_inherit_another_arms_value() {
@@ -234,8 +234,8 @@ fn draws_out_is_independent_of_scenario_order_and_omits_unsampled_columns() {
 }
 
 /// Test 4. `--draws uniform` leaves the unbounded `c` to `--params`: the run
-/// equals the same draws with `c` pinned by `--param` (tier 5, which always
-/// won), and `--draws-out` has no `c` column.
+/// equals the same draws with `c` pinned by `--param` (the top tier), and
+/// `--draws-out` has no `c` column.
 #[test]
 fn uniform_draws_leave_an_unbounded_parameter_to_params() {
     let f = Fixture::new();
@@ -266,10 +266,10 @@ fn uniform_draws_leave_an_unbounded_parameter_to_params() {
 }
 
 /// Test 5 (negative control). The sampled parameters still vary across draws
-/// and are exported, for both measures. Deliberately written to pass before
-/// the fix too (an invocation the old code accepted, and no assertion on the
-/// absent columns — tests 3 and 4 own those): the fix must not stop a
-/// measure's own parameters from varying.
+/// and are exported, for both measures. It passes with or without the defect
+/// (the invocation is one the defective code accepted, and it makes no
+/// assertion on the absent columns, which tests 3 and 4 own): the fix must not
+/// stop a measure's own parameters from varying.
 #[test]
 fn sampled_parameters_still_vary_and_are_exported() {
     let f = Fixture::new();

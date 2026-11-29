@@ -107,8 +107,8 @@ simulate { from = 0 'days  to = 10 'days }
     );
     std::fs::write(&ir_path, &output.stdout).unwrap();
 
-    // Tiny synthetic data — 10 weekly cases. Doesn't matter for
-    // structural tests; we just need the runner to write a method tree.
+    // Ten daily counts. The tests are structural; the data only has to let
+    // the runner store a run.
     let data_path = dir.join("cases.tsv");
     std::fs::write(
         &data_path,
@@ -241,7 +241,7 @@ fn fit_summary_reads_a_stored_fit_run() {
         "summary JSON `methods` is empty — the summary found no method result in {}",
         fit_dir.display()
     );
-    // gh#901: the old spelling is gone, not kept beside the new one.
+    // gh#901: the summary carries no `stages` array beside `methods`.
     assert!(
         json.get("stages").is_none(),
         "summary JSON must not still carry a `stages` array: {}",
@@ -332,14 +332,14 @@ fn summary_table_row_equals_table_first_row() {
 
     // `age_seconds` is the one field that legitimately differs between
     // the two `camdl` invocations: it is `now − created_at` recomputed
-    // from the wall clock in each separate process (`build_row` in
+    // from the wall clock in each separate process (`build_row_of` in
     // fit/table_row.rs computes `now_unix - created`, and `now_unix` is
     // `SystemTime::now()` captured independently by `fit summary` and by
     // `fit table`). When the two calls land on opposite sides of a
     // one-second boundary the value differs by 1. `created_at` (the
     // fit's fixed creation time) is identical on both sides, and
-    // `age_seconds` is the ONLY wall-clock-derived field in the row —
-    // every other field is read from disk-persisted fit artifacts.
+    // `age_seconds` is the only wall-clock-derived field in the row;
+    // every other field is read from the stored run.
     // Normalize it to a canonical value in both rows before comparing
     // (asserting first that the field is present, so its presence and
     // shape are still checked) so the byte-equality assertion covers
@@ -567,13 +567,12 @@ fn fit_label_rejects_empty_label_at_cli() {
     assert!(fit_store_support::runs(&store).is_empty(), "a refused label stores no run");
 }
 
-// ── Issue #22: toml-relative path resolution ──────────────────────
+// ── gh#22: toml-relative path resolution ──────────────────────────
 
-/// `camdl fit run` must resolve relative `[model]` and
-/// `[data.observations]` paths against the toml's directory, not
-/// the user's CWD. Pre-fix, invoking the binary from a different
-/// CWD than the toml's directory broke file lookup; post-fix, the
-/// invocation is location-independent (Cargo / pyproject convention).
+/// `camdl fit run` resolves relative `[model]` and `[data.observations]`
+/// paths against the toml's directory, not the user's working directory,
+/// so the invocation does not depend on where it is run from (the Cargo and
+/// pyproject convention).
 ///
 /// Test setup creates a directory tree like:
 /// ```
@@ -583,8 +582,9 @@ fn fit_label_rejects_empty_label_at_cli() {
 ///   data/cases.tsv
 /// ```
 /// then invokes `camdl fit run fits/he2010.fit.toml` from `<tmp>/proj/`
-/// (i.e. NOT from inside `fits/`). The fit must succeed — pre-fix it
-/// would have failed with "cannot read model at '../models/sir.ir.json'".
+/// (not from inside `fits/`). The fit must succeed; resolved against the
+/// working directory it would fail with "cannot read model at
+/// '../models/sir.ir.json'".
 #[test]
 fn fit_run_resolves_toml_relative_paths_from_any_cwd() {
     let camdl = camdl_bin();
@@ -639,11 +639,10 @@ cooling    = 0.7
     );
     std::fs::write(&fit_toml, body).unwrap();
 
-    // Invoke from `proj/` — NOT from `proj/fits/`. Pre-fix this would
-    // have failed because `../models/sir.ir.json` resolved against
-    // `proj/` (CWD) and pointed to `models/sir.ir.json` in `proj`'s
-    // *parent*. Post-fix, it resolves against `proj/fits/` (the toml's
-    // dir) and correctly lands in `proj/models/sir.ir.json`.
+    // Invoke from `proj/`, not `proj/fits/`. Resolved against `proj/` (the
+    // working directory), `../models/sir.ir.json` would point into `proj`'s
+    // parent; resolved against `proj/fits/` (the toml's directory) it lands
+    // in `proj/models/sir.ir.json`.
     let out = std::process::Command::new(&camdl).env_remove("CLICOLOR_FORCE")
         .current_dir(&proj)
         .arg("fit").arg("run")

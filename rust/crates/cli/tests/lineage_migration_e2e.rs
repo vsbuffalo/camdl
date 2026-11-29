@@ -1,4 +1,5 @@
-//! Paired pathogen-vs-human migration test (2026-05-21 migration proposal).
+//! Paired pathogen-vs-human migration test
+//! (`docs/dev/proposals/archive/post-alpha/2026-05-21-human-vs-pathogen-migration.md`).
 //!
 //! Two 2-patch SIR models that couple patches differently:
 //!   - `pathogen_migration` — cross-patch force of infection (people don't move),
@@ -7,11 +8,11 @@
 //! They produce **structurally opposite genealogies**, which this test pins:
 //!   - cross-deme transmission fraction: pathogen > 0, human = 0;
 //!   - migration events: human > 0, pathogen = 0;
-//!   - and the regression guard: scoring the human model by *birth* deme (the
-//!     pre-fix behaviour) spuriously shows cross-deme transmissions — the
-//!     deme-trajectory fix is what keeps the human signal at 0.
+//!   - and the regression guard: scoring the human model by *birth* deme
+//!     spuriously shows cross-deme transmissions; scoring by the deme at the
+//!     transmission event (the deme trajectory) keeps the human signal at 0.
 //!
-//! Shells the release `camdl` for simulate + realize (silent-skip if unbuilt),
+//! Shells the release `camdl` for simulate + realize (fails if it is unbuilt),
 //! then reads the TSV line list and computes the statistics in-process.
 
 use std::path::{Path, PathBuf};
@@ -105,10 +106,10 @@ fn pathogen_and_human_migration_have_opposite_genealogies() {
     assert!(migration_event_count(&h).unwrap() > 0, "human migration must have migration events");
     assert_eq!(migration_event_count(&p).unwrap(), 0, "pathogen migration must have no migration events");
 
-    // Regression guard: scoring the human model by *birth* deme (the pre-fix
-    // IndividualSummary behaviour) spuriously reports cross-deme transmissions,
-    // because a migrant born in a and transmitting in b looks like an a→b edge.
-    // The deme-trajectory fix is what keeps the event-time signal (fh) at 0.
+    // Regression guard: scoring the human model by *birth* deme spuriously
+    // reports cross-deme transmissions, because a migrant born in a and
+    // transmitting in b looks like an a→b edge. Scoring by the deme on the
+    // individual's deme trajectory at the event keeps `fh` at 0.
     let (summaries, _) = summarize(&h).unwrap();
     let (mut n, mut cross_birth) = (0u64, 0u64);
     for e in &h {

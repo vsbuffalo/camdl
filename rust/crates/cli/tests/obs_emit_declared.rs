@@ -1,4 +1,4 @@
-//! gh#833, ruling 3: `simulate --obs-dir` writes what the loader reads.
+//! gh#833: `simulate --obs-dir` writes what the loader reads.
 //!
 //! The emitter follows the stream's declaration: the value goes under the
 //! scored column's name (gh#830), the time under the declared `: time` column,
@@ -7,7 +7,7 @@
 //! a schedule starting at `t_start` that drops the leading row: its period
 //! `[t_start − Δ, t_start)` was never simulated.
 //!
-//! Proposal Testing item 7 is the round trip: a windowed model's emitted file
+//! The round trip: a windowed model's emitted file
 //! re-loads under the same model with exactly the periods that were written,
 //! read back off the prequential trace's per-stream `coverage`.
 
@@ -158,7 +158,7 @@ fn the_value_goes_under_the_scored_column_not_the_stream_name() {
         "the header names the scored column, which is what the loader reads");
 }
 
-/// Proposal Testing item 7. A windowed model emits `win_start`/`win_stop`
+/// A windowed model emits `win_start`/`win_stop`
 /// under its declared names; `pfilter` reads the file back under the same
 /// model, and the periods it scores — recorded per step as `coverage` in the
 /// prequential trace — are exactly the windows that were written.
@@ -201,10 +201,11 @@ fn a_windowed_stream_round_trips_through_its_own_emitted_file() {
 
 // ── The real-shaped fixture (gh#878) ────────────────────────────────────────
 //
-// `tests/fixtures/real_shaped/` is a model with an `origin` and four streams
-// shaped the way published surveillance is. Two of them the emitter writes
-// readably; two it does not, and those are pinned below as ignored tests
-// against the issues that own them.
+// `tests/fixtures/real_shaped/` is a model with an `origin` and five streams
+// (one of them a stratified family) shaped the way published surveillance is.
+// Three are round-tripped below: `cases`, `in_care` and the `province_cases`
+// family. `survey`'s round trip is pinned as an ignored test against gh#830;
+// `kivu_share` has no round-trip test here.
 
 /// The compiler, built by `build-ocaml`, which both `make test-rust` and
 /// `make test-fast` depend on.

@@ -1,20 +1,20 @@
 //! gh#656: `--emit-every`, a per-stream override of a model's emission cadence.
 //!
-//! `emit_schedule` decides at what times a FORWARD simulation emits synthetic
-//! observations. It never enters a likelihood — a fit against real data scores
-//! at its data file's own times — so one model can serve a daily and a weekly
-//! emission without a regex rewrite of its source.
+//! `emit_schedule` decides at what times a forward simulation emits synthetic
+//! observations. It does not enter a likelihood (a fit against real data scores
+//! at its data file's own times), so one model can serve a daily and a weekly
+//! emission without a rewrite of its source.
 //!
-//! The load-bearing half of this file is IDENTITY. The override is applied at
-//! the consumption sites, never by rematerializing the compiled IR the way
+//! Half of this file tests run identity. The override is applied where the
+//! emission times are read, not by rematerializing the compiled IR as
 //! `--output-every` does, so:
 //!
-//!   - two cadences address two DISTINCT obs artifacts (they carry different
+//!   - two cadences address two distinct obs artifacts (they carry different
 //!     times, so sharing one address would serve one for the other);
 //!   - the same cadence twice addresses the same one;
-//!   - the trajectory leaf's `run_id` — the model identity a `fit` against REAL
-//!     data shares — does NOT move, so a cosmetic emission change cannot orphan
-//!     a completed fit (the gh#653 harm, which an IR rewrite would reintroduce).
+//!   - the trajectory leaf's `run_id`, the model identity a `fit` against real
+//!     data shares, does not move, so a change to emission alone does not
+//!     orphan a completed fit (gh#653; an IR rewrite would move it).
 
 mod fit_store_support;
 
@@ -202,7 +202,7 @@ fn the_bare_form_sets_every_streams_cadence() {
 
     // The prevalence stream reads an instant at every emit time, the origin
     // included. The incidence stream's row at the origin would cover the
-    // week BEFORE the run and is not written (gh#833): `--emit-every 7`
+    // week before the run and is not written (gh#833): `--emit-every 7`
     // re-widens its declared one-day window to the week it now spans.
     assert_eq!(
         obs_times(&dir.join("prevalent.tsv")),
@@ -373,10 +373,9 @@ fn the_dsl_tick_spelling_is_refused_with_a_plain_number_hint() {
 /// Two cadences are two artifacts, and one cadence twice is one artifact.
 ///
 /// The obs by-product is addressed `obs/<streams>-<hash>` under the sim cell,
-/// and its hash folds the override. Drop that fold
-/// and the two cadences collide on one directory — the second run silently
-/// overwriting the first's weekly file with daily rows under an address that
-/// still claims to be the first's.
+/// and its hash folds the override. Without that fold the two cadences
+/// collide on one directory: the second run overwrites the first's weekly
+/// file under an address that still claims to be the first's.
 #[test]
 fn distinct_cadences_are_distinct_obs_artifacts_and_the_same_cadence_collides() {
     if skip_if_missing_binary() {
@@ -436,11 +435,11 @@ fn distinct_cadences_are_distinct_obs_artifacts_and_the_same_cadence_collides() 
 
 /// The model identity does not move.
 ///
-/// A `fit` against REAL data keys on its stored compile of the model, as a
-/// simulation cell does. Lowering `--emit-every`
-/// into the IR — the way `--output-every` does — would move that digest, so a
-/// purely cosmetic change to emitted output would orphan a completed fit. It
-/// must not: same leaf, same `run_id`, with and without the flag.
+/// A `fit` against real data keys on its stored compile of the model, as a
+/// simulation cell does. Lowering `--emit-every` into the IR, as
+/// `--output-every` is lowered, would move that digest, so a change to
+/// emitted output alone would orphan a completed fit. Same leaf, same
+/// `run_id`, with and without the flag.
 #[test]
 fn the_flag_does_not_move_the_model_identity_a_real_data_fit_keys_on() {
     if skip_if_missing_binary() {
@@ -554,10 +553,9 @@ fn fit_bases(out: &Path) -> Vec<PathBuf> {
     v
 }
 
-/// On a fit with no `[synthetic]` block the flag can do nothing — a fit against
-/// real data scores at its data file's own times. Refuse, naming why, rather
-/// than accepting a flag whose effect is nil. And nothing may be created: a
-/// completed real-data fit keeps its identity.
+/// On a fit with no `[synthetic]` block the flag can do nothing: a fit against
+/// real data scores at its data file's own times. The run is refused, naming
+/// why, and nothing is created: a completed real-data fit keeps its identity.
 #[test]
 fn fit_run_without_a_synthetic_block_refuses_the_flag_and_re_keys_nothing() {
     if skip_if_missing_binary() || camdlc().is_none() {
@@ -568,7 +566,7 @@ fn fit_run_without_a_synthetic_block_refuses_the_flag_and_re_keys_nothing() {
     let out_dir = tmp.path().join("out");
 
     // A real-data fit: two daily streams over the model window. Times start at
-    // t = 1 — `cases` is an incidence stream, and t = 0 has no preceding
+    // t = 1: `cases` is an incidence stream, and t = 0 has no preceding
     // accumulation interval.
     let mut data = String::from("time\tcases\tprevalent\n");
     for t in 1..=28 {
@@ -626,10 +624,9 @@ prevalent = "{data}"
 }
 
 /// `[synthetic]` is the one fit path the cadence reaches: it changes the data
-/// that is then FITTED. So the generated file's times change, and — because the
-/// fit hashes each training stream's bytes — the fit re-keys onto a new
-/// problem and run.
-/// That is correct: the data changed.
+/// that is then fitted. So the generated file's times change, and because the
+/// fit hashes each training stream's bytes, the fit re-keys onto a new
+/// problem and run, as it should when the data changed.
 #[test]
 fn a_synthetic_fit_re_keys_because_the_generated_data_changed() {
     if skip_if_missing_binary() || camdlc().is_none() {
@@ -668,9 +665,9 @@ sim_seeds = [1]
     let out_dir = tmp.path().join("out");
     let toml = fit_for("a", &out_dir);
 
-    // The override names the INSTANT stream: a state read has no window, so
+    // The override names the instant stream: a state read has no window, so
     // any cadence is one the model reads back. The incidence stream declares
-    // `closing_at(time, 1 'days)`, so re-spacing IT would write rows the same
+    // `closing_at(time, 1 'days)`, so re-spacing it would write rows the same
     // model cannot read (see the refusal test below).
     for every in ["prevalent=1", "prevalent=7"] {
         let out = run_fit(&toml, &["--emit-every", every]);
@@ -720,7 +717,7 @@ sim_seeds = [1]
 /// gh#833: a `[synthetic]` dataset is fitted by the model that generated it,
 /// so re-spacing a stream whose declared window has another width would write
 /// rows the model reads as gapped. Refused, naming the declaration and the one
-/// that would emit the requested cadence — not rescaled behind the user's back.
+/// that would emit the requested cadence; the window is not rescaled.
 #[test]
 fn a_synthetic_fit_refuses_an_emit_every_that_contradicts_the_declared_window() {
     if skip_if_missing_binary() || camdlc().is_none() {

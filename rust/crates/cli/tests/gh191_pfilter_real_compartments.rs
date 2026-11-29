@@ -1,14 +1,15 @@
-//! gh#191 — the chain_binomial INFERENCE producer carries no real state and
-//! never advances a reservoir, so a real-coupled (REAL_COMPARTMENTS) model
-//! would be fit with its reservoir frozen at init: silently mis-fit. The
-//! capability gate (`fit::methods::check_model_capabilities`) rejects it, and
-//! `camdl fit`/`profile` route through that gate — but the standalone
-//! `camdl pfilter` command bypassed it. This test pins that `pfilter` now gates
-//! the same way (and does NOT over-reject a real-compartment-free model).
+//! gh#191: the chain-binomial inference path carries no real-valued state and
+//! never advances a reservoir, so a model coupled to real compartments
+//! (`REAL_COMPARTMENTS`) would be fitted with its reservoir frozen at its
+//! initial value, a silent misfit. The capability gate
+//! (`fit::methods::check_model_capabilities`) refuses such a model; `camdl
+//! fit` and `profile` go through it, and this test checks that the standalone
+//! `camdl pfilter` does too, without refusing a model that has no real
+//! compartments.
 //!
-//! The gate fires right after the model compiles, BEFORE `--data`/observation
-//! resolution, so a params-only invocation reaches it. Shells out to the
-//! release binary to exercise the full CLI path.
+//! The gate runs right after the model compiles, before `--data` and the
+//! observations are resolved, so an invocation with parameters alone reaches
+//! it. The test runs the release binary.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -33,9 +34,9 @@ fn golden(name: &str) -> PathBuf {
     Path::new(&manifest).join(format!("../../../ocaml/golden/{name}.ir.json"))
 }
 
-/// `sir_reservoir_mixed` has real compartments (W1..W5); `pfilter` must reject
-/// it with the gh#191 REAL_COMPARTMENTS message rather than silently filtering
-/// with the reservoir frozen.
+/// `sir_reservoir_mixed` has real compartments (W1..W5); `pfilter` must refuse
+/// it with the gh#191 `REAL_COMPARTMENTS` message rather than filter with the
+/// reservoir frozen.
 #[test]
 fn pfilter_rejects_real_coupled_model() {
     let bin = skip_if_missing();
@@ -64,9 +65,9 @@ fn pfilter_rejects_real_coupled_model() {
     );
 }
 
-/// Control: `sir_basic` has no real compartments, so the gh#191 gate must NOT
-/// fire. (The invocation still errors later — no `--data`/observations — but
-/// that error must not be the REAL_COMPARTMENTS rejection.)
+/// Control: `sir_basic` has no real compartments, so the gh#191 gate must not
+/// fire. The invocation may still fail later, for want of `--data`, but not
+/// with the `REAL_COMPARTMENTS` refusal.
 #[test]
 fn pfilter_does_not_over_reject_real_free_model() {
     let bin = skip_if_missing();

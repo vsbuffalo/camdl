@@ -1,6 +1,7 @@
 //! gh#571: a tier-5 value — `simulate --param NAME=VALUE`, or `--fixed
-//! NAME=VALUE` on `profile`, which writes it into the stored problem's `[fixed]` — on a parameter a selected scenario
-//! `set`s or `scale`s is refused before anything runs.
+//! NAME=VALUE` on `profile`, which writes it into the stored problem's
+//! `[fixed]` — on a parameter a selected scenario `set`s or `scale`s is refused
+//! before anything runs.
 //!
 //! Precedence puts tier 5 above the scenario (run spec §1.3), so the flag
 //! would replace the scenario's value in every cell: three scenarios that set

@@ -33,8 +33,8 @@
 //! output rows instead, located by its first row.
 //!
 //! The markers live in the fence info string, never in an HTML comment before
-//! the fence, so `dprint fmt` is safe on the page (CLAUDE.md, "Markdown"; the
-//! same arrangement as `data_spec_examples.rs`).
+//! the fence, so `dprint fmt` is safe on the page (`.claude/rules/markdown.md`;
+//! the same arrangement as `data_spec_examples.rs`).
 //!
 //! ## Fail-closed
 //!

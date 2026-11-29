@@ -1,6 +1,6 @@
 //! `camdl simulate --sweep PARAM=GRID` / `--sweep-file FILE`: the design axis
-//! (proposal `docs/dev/proposals/2026-10-24-batch-to-simulate.md` §3, §6
-//! tests 1, 2, 4, 5, 6).
+//! (proposal `docs/dev/proposals/2026-10-24-batch-to-simulate.md` §3; "Test N"
+//! below is test N of its §6).
 //!
 //! Shells out to the release `camdl` binary.
 
@@ -27,8 +27,9 @@ fn skip_if_missing_binary() -> PathBuf {
 /// SIR with one reported-cases stream whose reporting fraction `rho` is read
 /// by the observation model only — the dynamics never see it. Sweeping `rho`
 /// with observation output disabled therefore changes nothing but the leaf's
-/// identity, which is what makes it the D-B pin: two design points at one
-/// replicate share a process seed iff their trajectories are byte-identical.
+/// identity, which makes it the pin for the proposal's shared-seed rule (§3):
+/// two design points at one replicate share a process seed iff their
+/// trajectories are byte-identical.
 const MODEL: &str = r#"
 time_unit = 'days
 
@@ -137,7 +138,7 @@ fn params_label(cell: &sim_store_cells::SimCell) -> String {
     cell.params_dir_name()
 }
 
-/// Test 1 — the D-B pin. `--sweep rho=0.5,0.9 --replicates 2` writes four
+/// Test 1 — the shared-seed pin. `--sweep rho=0.5,0.9 --replicates 2` writes four
 /// leaves labelled `rho=0.5` and `rho=0.9`; the two points share a process seed
 /// per replicate, and because `rho` is read by the observation model only
 /// (observation output disabled here) their trajectories are byte-identical
@@ -183,8 +184,9 @@ fn sweep_file_rows_are_design_points() {
     assert_eq!(labels, vec!["beta_0.3_rho_0.5", "beta_0.3_rho_0.9"]);
 }
 
-/// Decision D-C of the coordinate-kind proposal: a sweep file's own `point_id`
-/// column names the points. Its ids are the written ones — in the combined
+/// As the coordinate-kind proposal
+/// (`docs/dev/proposals/2026-09-27-coordinate-kind-design-vs-sample.md`)
+/// decides, a sweep file's own `point_id` column names the points. Its ids are the written ones — in the combined
 /// table and the observation tables — while the rows keep their position for
 /// everything else, and the cells stay labelled by value.
 #[test]
@@ -545,7 +547,7 @@ fn parallel_runs_are_byte_identical_to_the_serial_run() {
 }
 
 /// Test 3 (first half) — `--sweep rho=0.2,0.3` and `--sweep rho=0.3,0.2`
-/// are the same cell set (under D-B every point shares the seed) but two
+/// are the same cell set (every point shares the seed) but two
 /// combined files: the design's order is the table's order.
 #[test]
 fn sweep_value_order_orders_the_combined_table_not_the_cells() {

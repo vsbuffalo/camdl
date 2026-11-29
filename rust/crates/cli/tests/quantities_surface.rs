@@ -1,5 +1,6 @@
-//! Comprehensive surface + correctness test for generated quantities
-//! (proposal 2026-06-25), driven by the committed fixture
+//! Surface and correctness test for generated quantities
+//! (`docs/dev/proposals/2026-06-25-generated-quantities.md`), driven by the
+//! committed fixture
 //! `tests/fixtures/quantities/quantities_showcase.camdl`.
 //!
 //! Two tests over one deterministic run (chain_binomial, ChaCha8, seed 1,
@@ -8,11 +9,11 @@
 //! * `simulate_emits_the_full_quantity_surface` — every reduction kind, both
 //!   shapes, stratification, reduction arithmetic, censoring, and the manifest,
 //!   pinned against captured golden values + relational invariants.
-//! * `quantities_match_independent_recomputation` — the CORRECTNESS check:
+//! * `quantities_match_independent_recomputation` — the correctness check:
 //!   re-derives every reduction from the emitted trajectory + obs series by an
 //!   independent fold and asserts it equals the evaluator's output. This catches
 //!   a fold-logic bug that captured-value pins (which only catch drift) would
-//!   not. The obs reductions reduce the SAME `y_sim` the run drew (no redraw),
+//!   not. The obs reductions reduce the same `y_sim` the run drew (no redraw),
 //!   so they must equal a fold over the emitted `--obs` series.
 
 use std::path::{Path, PathBuf};
@@ -112,7 +113,7 @@ fn simulate_emits_the_full_quantity_surface() {
     assert_eq!(scalar(&qdir, "last_lo"), "200");
     assert_eq!(scalar(&qdir, "outbreak_dur"), "83");
     assert_eq!(scalar(&qdir, "half_dur"), "41.5");
-    // v1.1 observation source — captured golden values
+    // Observation source: captured golden values
     assert_eq!(scalar(&qdir, "peak_cases"), "85");
     assert_eq!(scalar(&qdir, "total_cases"), "4221");
     assert_eq!(scalar(&qdir, "cases_onset"), "28");
@@ -173,10 +174,10 @@ fn simulate_emits_the_full_quantity_surface() {
 }
 
 // ── Independent recomputation oracle ─────────────────────────────────────────
-// These mirror `sim::quantity`'s fold semantics EXACTLY (read off the evaluator):
+// These mirror `sim::quantity`'s fold semantics exactly (read off the evaluator):
 // max/min over finite values, mean over all, strict-inequality counts/crossings,
 // argmax first-on-ties, trapezoid integral. The test asserts the quantity output
-// equals an independent fold of the SAME emitted series — so a fold-logic bug
+// equals an independent fold of the same emitted series, so a fold-logic bug
 // surfaces here even when the captured value happens to look plausible.
 
 fn max_finite(s: &[f64]) -> f64 {
@@ -296,8 +297,9 @@ fn quantities_match_independent_recomputation() {
     assert_eq!(scalar_opt(&qdir, "never"), None, "never");
 
     // value_at: LOCF read — the value at the last output time <= the anchor;
-    // censored past the window (proposal 2026-08-17). Recomputed with an
-    // INDEPENDENT scan (not partition_point) over the emitted trajectory.
+    // censored past the window (`docs/dev/proposals/2026-08-17-value-at-quantity-reducer.md`).
+    // Recomputed with an independent scan (not partition_point) over the
+    // emitted trajectory.
     let locf = |series: &[f64], times: &[f64], anchor: f64| -> Option<f64> {
         let mut out = None;
         for i in 0..times.len() {
@@ -316,17 +318,17 @@ fn quantities_match_independent_recomputation() {
     assert_eq_f("outbreak_dur", scalar_f(&qdir, "outbreak_dur"), fadeout - onset);
     assert_eq_f("half_dur", scalar_f(&qdir, "half_dur"), (fadeout - onset) / 2.0);
 
-    // ── Observation source: reduce the SAME y_sim the run published ──────────
-    // The obs reductions must equal a fold over the emitted `--obs` series — the
-    // load-bearing "no redraw" invariant, at the whole-surface level.
+    // ── Observation source: reduce the same y_sim the run published ──────────
+    // The obs reductions must equal a fold over the emitted `--obs` series: the
+    // "no redraw" invariant, at the whole-surface level.
     let (oh, orows) = read_tsv(&obs);
     let ot = column(&oh, &orows, "time");
     let cases = column(&oh, &orows, "cases");
     assert_eq_f("peak_cases", scalar_f(&qdir, "peak_cases"), max_finite(&cases));
     assert_eq_f("total_cases", scalar_f(&qdir, "total_cases"), trapezoid(&cases, &ot));
     assert_eq!(scalar_opt(&qdir, "cases_onset"), cross_time(&cases, &ot, thr, true, true), "cases_onset");
-    // value_at over the obs source reads on the STREAM's own time axis
-    // (every 14 days), so the anchor 28 lands exactly on its second emission.
+    // value_at over the obs source reads on the stream's own time axis
+    // (every 14 days), so the anchor 28 lands on one of its emission times.
     let locf_obs = {
         let mut out = None;
         for i in 0..ot.len() {

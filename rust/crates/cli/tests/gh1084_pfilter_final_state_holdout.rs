@@ -3,9 +3,8 @@
 //!
 //! gh#1084: the filter ran through every bound row, held-out ones included,
 //! and saved the swarm at the last of them, a forecast origin that already
-//! conditions on the rows a forecast from it is scored against. That fix
-//! refused the run. gh#1138 (maintainer decision D67 a) replaces the refusal:
-//! the run binds only the training rows, cut by the rule the fit's partition
+//! conditions on the rows a forecast from it is scored against. gh#1138: the
+//! run binds only the training rows, cut by the rule the fit's partition
 //! uses, saves the state at their end and says so. The saved state is the one
 //! a run bound to a training-only file saves.
 //!
@@ -255,8 +254,8 @@ fn an_anchored_cutoff_resolves_over_the_fit_files() {
 
 /// `NA` rows past the cutoff are not training rows: the fit's partition drops
 /// them, and so does the cut, so the state is saved at the training extent
-/// rather than propagated through the unobserved tail. (Before gh#1138 the
-/// state was saved at the last `NA` row, t = 10.)
+/// rather than propagated through the unobserved tail (gh#1138: the defect
+/// saved the state at the last `NA` row, t = 10).
 #[test]
 fn trailing_na_rows_past_the_cutoff_are_cut() {
     let tmp = tempfile::tempdir().unwrap();
@@ -303,7 +302,7 @@ fn a_bare_time_cutoff_does_not_read_the_fit_files() {
     assert!(stderr(&out).contains("read to resolve holdout_after"), "{}", stderr(&out));
 }
 
-/// Control: with no holdout the state is saved at the last row, as before.
+/// Control: with no holdout the state is saved at the last row.
 #[test]
 fn without_a_holdout_the_state_is_saved_at_the_last_row() {
     let tmp = tempfile::tempdir().unwrap();

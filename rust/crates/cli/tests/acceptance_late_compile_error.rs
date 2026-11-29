@@ -1,21 +1,19 @@
-//! Acceptance test (gh#181): a POST-EXPANSION compile error must exit cleanly.
+//! Regression test for gh#181: a compile error found after expansion exits
+//! cleanly, like one found before it.
 //!
-//! Before the fix, `Compiler.compile` returned `(Ir.model, string) result` but
-//! *raised* `Compile_error` on late-phase errors (Validate E5xx, autodiff
-//! E600). `camdlc.ml`'s top level has no exception handler, so the raise
-//! escaped: the user saw their rendered diagnostic followed by
-//! `Fatal error: exception Diagnostics.Compile_error(...)` and the process
-//! exited 2. Front-end (lex/parse/expand) errors took the clean `Error`-return
-//! path and exited 1 — so the exit code depended on *which phase* rejected the
-//! model. Repro at the time: `camdlc dangling.camdl` → exit 2 + Fatal-error
-//! line.
+//! The compiler rejects a model in two places: the front end (lexing, parsing,
+//! expansion) and the checks on the expanded model (Validate's E5xx, autodiff's
+//! E600). Both must return the rendered diagnostic as an error value, so that
+//! `camdlc` exits 1. A late error raised as `Compile_error` instead escapes
+//! `camdlc.ml`'s top level, which has no exception handler: the user sees the
+//! diagnostic followed by `Fatal error: exception Diagnostics.Compile_error(...)`
+//! and the process exits 2, so the exit code depends on which phase rejected
+//! the model.
 //!
-//! The fix makes `compile` non-raising: late errors return `Error (rendered)`
-//! exactly like front-end errors, so `camdlc` exits 1 with no Fatal-error line.
-//! The OCaml unit guard is `test_compile_outcome_late_error_is_value_not_raise`
-//! in `ocaml/test/test_compiler.ml`; this pins the same property at the binary
-//! level, which no in-process OCaml test can (it's about the CLI's
-//! uncaught-exception behaviour).
+//! The OCaml unit test `test_compile_outcome_late_error_is_value_not_raise` in
+//! `ocaml/test/test_compiler.ml` checks that `compile` returns rather than
+//! raises; this test checks the exit code and stderr of the binary, which no
+//! in-process OCaml test can observe.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -38,8 +36,7 @@ fn skip_if_missing_binary() -> PathBuf {
 /// Non-stratified SEIR whose observation projects a transition that does not
 /// exist (`infektion`, a typo for `infection`). A bare unknown name in
 /// `incidence(...)` survives expansion as a dangling `CumulativeFlow` and is
-/// caught post-expansion by Validate as E507 — the late path that used to
-/// raise.
+/// caught after expansion by Validate as E507, on the late path.
 fn write_dangling_incidence_model(path: &Path) {
     let src = r#"
 time_unit = 'days
@@ -86,7 +83,7 @@ fn late_compile_error_exits_clean_no_fatal_trace() {
     let model = tmp.path().join("dangling.camdl");
     write_dangling_incidence_model(&model);
 
-    // `camdl compile` delegates verbatim to `camdlc`, passing the exit code
+    // `camdl dev compile` delegates verbatim to `camdlc`, passing the exit code
     // through. CAMDL_SKIP_VERSION_CHECK so a stale ~/.local/bin camdlc can't
     // turn this into a version-mismatch failure instead of the E507 we want.
     let out = Command::new(&bin).env_remove("CLICOLOR_FORCE")
@@ -97,7 +94,7 @@ fn late_compile_error_exits_clean_no_fatal_trace() {
 
     let stderr = String::from_utf8_lossy(&out.stderr);
 
-    // It must still REJECT the model (the dangling reference is a real error)...
+    // It must still reject the model (the dangling reference is a real error)...
     assert!(
         !out.status.success(),
         "a dangling observation reference must be rejected. stderr:\n{stderr}"
@@ -107,7 +104,7 @@ fn late_compile_error_exits_clean_no_fatal_trace() {
         stderr.contains("E507"),
         "expected the E507 diagnostic for the dangling transition, got:\n{stderr}"
     );
-    // ...and crucially: a CLEAN exit 1, not the exit-2 uncaught-exception path,
+    // ...and exit 1, not the exit-2 uncaught-exception path,
     // and no OCaml Fatal-error trace tacked onto the diagnostic.
     assert!(
         !stderr.contains("Fatal error"),

@@ -1,11 +1,10 @@
-//! gh#833, ruling 2 / proposal Testing item 9: a trajectory row states the
-//! period its flow columns were accumulated over, as `t_start`/`t_stop` beside
-//! `t`, and that period is the interval the value really covers — on all three
+//! gh#833: a trajectory row states the period its flow columns were
+//! accumulated over, as `t_start`/`t_stop` beside `time`, and that period is the interval the value really covers — on all three
 //! forward backends, through the real CLI writers.
 //!
 //! What "really covers" means here, checkable from the file alone: the
-//! periods tile the run contiguously (`t_stop` is the row's `t`, `t_start` the
-//! previous row's), the initial-condition row is the empty `[t₀, t₀)` with
+//! periods tile the run contiguously (`t_stop` is the row's `time`, `t_start`
+//! the previous row's), the initial-condition row is the empty `[t₀, t₀)` with
 //! zero flows, and the flows summed over the tiled periods reconcile with the
 //! state change over the same span — `Σ flow_infection = S(t₀) − S(t_end)`
 //! for a closed SIR whose `S` leaves only by infection. Under `--dates`, the
@@ -92,7 +91,7 @@ fn assert_periods_tile_and_reconcile(backend: &str, stdout: &str, flow_tol: f64)
         assert_eq!(num(first, f), 0.0, "[{backend}] no interval precedes t₀, so its flows are zero");
     }
 
-    // Every later row closes at its own t and opens where the previous closed:
+    // Every later row closes at its own time and opens where the previous closed:
     // the periods tile the run with no gap and no overlap.
     for w in rows.windows(2) {
         let (prev, row) = (&w[0], &w[1]);

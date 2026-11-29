@@ -1,12 +1,12 @@
-//! gh#166 (PR #231 review): end-to-end `camdl simulate --integrator` override.
+//! gh#166: the `camdl simulate --integrator` override, end to end.
 //!
-//! Asserts the CLI flag actually reaches the integrator: `--integrator rk45`
-//! produces a DIFFERENT trajectory than `--integrator rk4` on the same model,
-//! the default (no flag) matches `rk4`, and `--integrator rk45` PRESERVES a
-//! model-declared tolerance (method-only override — documented precedence).
+//! The flag reaches the integrator: `--integrator rk45` gives a different
+//! trajectory from `--integrator rk4` on the same model, no flag matches
+//! `rk4`, and `--integrator rk45` keeps a model-declared tolerance (the flag
+//! overrides the method only).
 //!
-//! Shells out to the built `camdl` binary; skipped silently when the release
-//! binary or `camdlc.exe` isn't present (rust-only CI / pre-build).
+//! The ODE tests run the release `camdl` binary and return early, passing,
+//! when it or `camdlc.exe` is missing.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -85,7 +85,7 @@ fn simulate_integrator_override_changes_trajectory() {
         return;
     }
     let tmp = tempdir("override");
-    // Model declares NO integrator → defaults to rk4.
+    // The model declares no integrator, so it defaults to rk4.
     let ir = compile_sir(tmp.path(), &camdlc().unwrap(), "simulate { from = 0 'days  to = 60 'days }");
     let params = tmp.path().join("p.toml");
     std::fs::write(&params, "beta = 0.5\ngamma = 0.25\nN0 = 10000\n").unwrap();
@@ -110,7 +110,7 @@ fn simulate_integrator_rk45_preserves_declared_tolerance() {
         return;
     }
     let tmp = tempdir("preserve");
-    // Model DECLARES a tight rk45 tolerance.
+    // The model declares a tight rk45 tolerance.
     let ir = compile_sir(
         tmp.path(),
         &camdlc().unwrap(),
@@ -119,15 +119,15 @@ fn simulate_integrator_rk45_preserves_declared_tolerance() {
     let params = tmp.path().join("p.toml");
     std::fs::write(&params, "beta = 0.5\ngamma = 0.25\nN0 = 10000\n").unwrap();
 
-    // `--integrator rk45` is method-only: it must PRESERVE the model's declared
-    // tolerance, so the output equals the no-override run.
+    // `--integrator rk45` overrides the method only: it keeps the model's
+    // declared tolerance, so the output equals the no-override run.
     let declared = simulate_stdout(&bin, &ir, &params, None);
     let overridden = simulate_stdout(&bin, &ir, &params, Some("rk45"));
     assert_eq!(
         declared, overridden,
         "`--integrator rk45` must preserve the model-declared tolerance (method-only override)"
     );
-    // Overriding to rk4 drops the adaptive integrator → different trajectory.
+    // Overriding to rk4 drops the adaptive integrator: a different trajectory.
     let to_rk4 = simulate_stdout(&bin, &ir, &params, Some("rk4"));
     assert_ne!(declared, to_rk4, "`--integrator rk4` must override the declared rk45");
 }

@@ -1,5 +1,6 @@
 //! The compiled-IR cache: a `.camdl` compiled once is reused across separate
-//! `camdl` invocations (keyed on the model content + the camdlc/IR version),
+//! `camdl` invocations (keyed on the model content, the camdlc binary's
+//! identity, the IR schema version and the compiler switches),
 //! so camdlc is skipped on a cache hit. Verified with a counting camdlc shim
 //! on PATH and a per-test `CAMDL_IR_CACHE_DIR` (so the real user cache is
 //! never touched). Editing the model, or `--no-ir-cache`, must recompile.
@@ -129,11 +130,11 @@ fn ir_compiled_once_then_reused_across_runs() {
 }
 
 /// A different camdlc binary must not be served IR another compiler wrote.
-/// The key used to fold in the *runtime's* git hash, not the compiler's, so
-/// under `CAMDL_SKIP_VERSION_CHECK=1` (every test harness and the documented
-/// ad-hoc workflow) a rebuilt camdlc was handed its predecessor's IR -- and a
-/// rebuilt-but-uncommitted camdlc shares a git hash with its predecessor
-/// anyway. Two shims stand in for two compiler builds.
+/// The runtime's git hash does not identify the compiler: under
+/// `CAMDL_SKIP_VERSION_CHECK=1` (every test harness and the documented ad-hoc
+/// workflow) the compiler can be any build, and a rebuilt but uncommitted
+/// camdlc shares a git hash with its predecessor. Two shims, at different
+/// paths, stand in for two compiler builds.
 #[test]
 fn a_different_camdlc_binary_does_not_share_a_cache_entry() {
     let Some((bin, real)) = skip_if_unbuilt() else { return; };
@@ -227,16 +228,16 @@ fn editing_a_read_loaded_file_invalidates_the_cache() {
         "re-run after the edit hits the cache (now keyed to the new pop.tsv)");
 }
 
-/// gh#260: correctness under the GLOBAL shared cache. Two byte-identical
+/// gh#260: correctness under the global shared cache. Two byte-identical
 /// `.camdl` files (→ identical cache key) in different directories with
-/// DIFFERENT `pop.tsv` contents must not share an IR entry — the read()-inputs
+/// different `pop.tsv` contents must not share an IR entry: the read()-inputs
 /// are re-resolved against the *current* model's directory and re-hashed, so B
 /// recompiles rather than serving A's IR built from A's populations.
 #[test]
 fn same_model_different_read_data_do_not_share_a_cache_entry() {
     let Some((bin, real)) = skip_if_unbuilt() else { return; };
     let tmp = tempfile::tempdir().unwrap();
-    let shared_cache = tmp.path().join("ircache"); // ONE global cache for both
+    let shared_cache = tmp.path().join("ircache"); // one global cache for both
     let counter = tmp.path().join("compiles.log");
     let shim = counting_shim(tmp.path(), &real, &counter);
 
@@ -247,7 +248,7 @@ fn same_model_different_read_data_do_not_share_a_cache_entry() {
     std::fs::write(&model_a, SIR_PATCHES).unwrap();
     std::fs::write(dir_a.join("pop.tsv"), POP_TSV_A).unwrap();
 
-    // Context B: BYTE-IDENTICAL model, a DIFFERENT pop.tsv.
+    // Context B: byte-identical model, a different pop.tsv.
     let dir_b = tmp.path().join("b");
     std::fs::create_dir_all(&dir_b).unwrap();
     let model_b = dir_b.join("patches.camdl");
@@ -291,17 +292,17 @@ fn toggling_constant_fold_invalidates_the_cache() {
     let shim = counting_shim(tmp.path(), &real, &counter);
     let cache = tmp.path().join("ircache");
 
-    // Fold ON (the default): compile + cache.
+    // Fold on (the default): compile + cache.
     run_simulate(&bin, &shim, &model, &cache, &tmp.path().join("o1"), false);
     assert_eq!(compiles(&counter), 1, "fold-on: first run compiles once");
 
-    // Same model, but CAMDL_NO_CONSTANT_FOLD now set → camdlc emits a DIFFERENT
+    // Same model, but CAMDL_NO_CONSTANT_FOLD set → camdlc emits a different
     // (unfolded) IR. The flag is in the cache key, so this must recompile, not
     // serve the folded variant.
     run_simulate_fold_off(&bin, &shim, &model, &cache, &tmp.path().join("o2"));
     assert_eq!(compiles(&counter), 2, "toggling CAMDL_NO_CONSTANT_FOLD recompiles (flag in key)");
 
-    // The two variants are SEPARATE entries, not an overwrite: fold-off reuses
+    // The two variants are separate entries, not an overwrite: fold-off reuses
     // its own entry, and fold-on still hits its original one.
     run_simulate_fold_off(&bin, &shim, &model, &cache, &tmp.path().join("o3"));
     assert_eq!(compiles(&counter), 2, "fold-off reuses its own cache entry");
@@ -324,7 +325,7 @@ fn no_ir_cache_flag_bypasses_the_cache() {
     assert_eq!(compiles(&counter), 2, "--no-ir-cache must recompile every run");
 }
 
-/// Spawn `simulate <model>` WITHOUT waiting — for the concurrency test. The
+/// Spawn `simulate <model>` without waiting, for the concurrency test. The
 /// returned `Child` is `wait()`ed by the caller after all peers are launched,
 /// so the processes genuinely race on the cold cache.
 fn spawn_simulate(bin: &Path, shim_dir: &Path, model: &Path, cache_dir: &Path, out: &Path, seed: &str)
@@ -347,11 +348,12 @@ fn spawn_simulate(bin: &Path, shim_dir: &Path, model: &Path, cache_dir: &Path, o
         .spawn().expect("spawn")
 }
 
-/// gh#214: N concurrent `simulate` of the SAME model on a COLD cache must
-/// compile camdlc exactly ONCE (single-flight), not N times. Before the fix
-/// every worker missed the cache and spawned its own ~11 GB camdlc → OOM storm;
-/// the reproduction counted N invocations. With the single-flight lock one
-/// worker compiles and publishes the IR while the rest wait and serve it.
+/// gh#214: N concurrent `simulate` of the same model on a cold cache must
+/// compile camdlc exactly once (single-flight), not N times. Without the lock
+/// every worker misses the cache and spawns its own camdlc, and N
+/// simultaneous compiles of a large model can exhaust memory. With the
+/// single-flight lock one worker compiles and publishes the IR while the rest
+/// wait and serve it.
 ///
 /// The assertion is on the camdlc *invocation count* (via the counting shim),
 /// which is timing-independent — it does not depend on how the N processes
@@ -364,7 +366,7 @@ fn concurrent_simulate_compiles_camdlc_once() {
     std::fs::write(&model, SIR).unwrap();
     let counter = tmp.path().join("compiles.log");
     let shim = counting_shim(tmp.path(), &real, &counter);
-    // COLD cache: a dir that does not yet exist — every worker misses.
+    // Cold cache: a dir that does not yet exist, so every worker misses.
     let cache = tmp.path().join("ircache");
 
     const N: usize = 6;
@@ -402,14 +404,15 @@ fn concurrent_simulate_compiles_camdlc_once() {
 
 // ─── gh#888: the emitted `ir_version` must agree with the key it is filed under ──
 //
-// The cache key folds the IR schema version the *runtime* expects, never the one
-// the compiler actually emitted. With the camdlc↔camdl handshake skipped
-// (`CAMDL_SKIP_VERSION_CHECK=1` — every test harness, every ad-hoc worktree
-// run) a stale camdlc emitting an older document had its output filed under the
-// current schema's key. Every later read of that model then hard-errored on the
-// version mismatch instead of missing the cache, and only a manual `rm` cleared
-// it. Both halves are pinned below: the mismatched document is never written,
-// and a pre-existing poisoned entry recompiles rather than erroring forever.
+// The cache key folds the IR schema version the *runtime* expects, not the one
+// the compiler emitted. With the camdlc↔camdl handshake skipped
+// (`CAMDL_SKIP_VERSION_CHECK=1`: every test harness, every ad-hoc worktree
+// run) a stale camdlc emitting an older document would have its output filed
+// under the current schema's key. Every later read of that model would then
+// hard-error on the version mismatch instead of missing the cache, until the
+// entry was deleted by hand. Both halves are pinned below: the mismatched
+// document is never written, and a pre-existing poisoned entry recompiles
+// rather than erroring.
 
 /// The IR schema version this checkout declares — the version `camdl` expects a
 /// document to carry. Read from `ir/VERSION`, the same file both toolchains bake
@@ -479,8 +482,8 @@ fn declared_version_of(entry: &Path) -> String {
 }
 
 /// Rewrite the `ir_version` an IR document on disk declares, leaving the rest of
-/// the document (and its `.deps` sidecar) untouched — the shape of a poisoned
-/// entry as observed on 2026-09-09.
+/// the document (and its `.deps` sidecar) untouched: the shape of a poisoned
+/// entry a stale compiler leaves.
 fn poison_entry(entry: &Path, fake: &str) {
     let json = std::fs::read_to_string(entry).unwrap();
     let was = declared_version_of(entry);
@@ -528,9 +531,9 @@ fn stale_compiler_output_is_refused_and_never_cached() {
 
 /// gh#888, half two: an entry already on disk whose declared `ir_version`
 /// disagrees with the key it is filed under must read as a cache miss —
-/// recompiled and replaced — not as a hard error. Before the fix this state was
-/// terminal: every run of that model failed until someone deleted the file by
-/// hand.
+/// recompiled and replaced, not as a hard error. A hard error would make the
+/// state terminal: every run of that model would fail until someone deleted
+/// the file by hand.
 #[test]
 fn a_poisoned_cache_entry_recompiles_instead_of_erroring_forever() {
     let Some((bin, real)) = skip_if_unbuilt() else { return; };

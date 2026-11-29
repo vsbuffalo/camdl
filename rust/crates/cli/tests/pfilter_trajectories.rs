@@ -1,9 +1,9 @@
 //! End-to-end tests for `camdl pfilter --save-paths` and
 //! `--save-filtering`.
 //!
-//! Covers the two-commit PF-latent-trajectories feature from
-//! `docs/dev/proposals/2026-04-19-pf-latent-trajectories.md`. Shells
-//! out to the release binary so we exercise the full CLI → PF → TSV
+//! The design is
+//! `docs/dev/proposals/archive/pre-alpha/2026-04-19-pf-latent-trajectories.md`.
+//! Shells out to the release binary so we exercise the full CLI → PF → TSV
 //! writer path.
 
 use std::path::{Path, PathBuf};
@@ -24,8 +24,7 @@ fn skip_if_missing() -> PathBuf {
     b
 }
 
-/// A pure-death model with a Poisson observation on N. Small fixture
-/// that finishes in ~tens of ms with 500 particles × 5 obs.
+/// A pure-death model with a Poisson observation on N.
 fn golden_pure_death() -> PathBuf {
     let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
     Path::new(&manifest).join("../../../ir/golden/pure_death.ir.json")
@@ -105,8 +104,8 @@ fn save_filtering_writes_n_times_t_particles() {
 #[test]
 fn save_filtering_emits_mandatory_info_log() {
     // The info log explaining "this is not a smoothing path" fires
-    // unconditionally. Load-bearing because the alternative — users
-    // treating filtering marginals as sample paths — is silent.
+    // unconditionally, because the misuse it warns of (treating filtering
+    // marginals as sample paths) produces no error of its own.
     let bin = skip_if_missing();
     let tmp = tempfile::tempdir().unwrap();
     let (data, params) = write_fixture(tmp.path());
@@ -130,7 +129,7 @@ fn save_filtering_emits_mandatory_info_log() {
 #[test]
 fn save_paths_does_not_emit_filtering_caveat() {
     // Sanity-check the inverse: --save-paths without --save-filtering
-    // should NOT print the filtering-marginals info log (it's a
+    // should not print the filtering-marginals info log (it's a
     // --save-filtering-specific warning).
     let bin = skip_if_missing();
     let tmp = tempfile::tempdir().unwrap();

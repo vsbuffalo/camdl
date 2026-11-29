@@ -2,12 +2,12 @@
 //! start refuses it.
 //!
 //! IF2 skips a chain whose particle filter degenerates mid-run (the PF
-//! degeneracy watchdog) and carries on with the rest. The fit used to record
-//! nothing of it: `fit_state.toml` had no `n_good_chains`, `chain_starts.tsv`
-//! still marked the lost chain `accepted`, and a fit left with one chain read
-//! as `not_assessed` ("one chain: nothing to compare between chains") — which
-//! a `from_mle` warm start accepts. A deliberately one-chain fit is still
-//! `not_assessed` and still accepted.
+//! degeneracy watchdog) and carries on with the rest. The fit records the
+//! loss: `fit_state.toml` holds `n_good_chains`, `chain_starts.tsv` marks
+//! each lost chain `skipped` rather than `accepted`, and `fit summary` does
+//! not read a fit left with one chain as `not_assessed` ("one chain: nothing
+//! to compare between chains"), a verdict that a `from_mle` warm start
+//! accepts. A deliberately one-chain fit is `not_assessed` and accepted.
 //!
 //! The fixture is chosen to lose chains: four particles on a ten-day SIR, six
 //! chains under `starts = "lhs"`. With so few particles the filter's ESS sits
@@ -188,7 +188,7 @@ fn an_if2_fit_that_lost_chains_is_incomplete_and_refused_as_a_warm_start() {
 }
 
 /// A fit that asked for one chain lost nothing: it is `not_assessed`, and a
-/// warm start accepts it as before.
+/// warm start accepts it.
 #[test]
 fn a_deliberate_one_chain_if2_fit_is_not_assessed_and_accepted() {
     let tmp = tempfile::tempdir().unwrap();

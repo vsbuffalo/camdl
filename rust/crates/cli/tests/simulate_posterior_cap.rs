@@ -1,9 +1,10 @@
-//! gh#630 (ebola F35): `simulate --draws posterior` must never silently replay
-//! the full posterior cloud. `camdl predict` caps at a strided 200 and says why;
-//! simulate's `--n-draws` used to apply only to `--draws uniform/prior`, so a
-//! 60k-draw cloud replayed in full (hours of forward solves, a 21 MB
-//! --draws-out). Pinned here: `--n-draws N` caps the posterior replay to a
-//! strided N (observable via --draws-out row count and the stderr line).
+//! gh#630: `simulate --draws posterior` does not replay the full posterior
+//! cloud without saying so. Like `camdl predict`, it caps the replay at a
+//! strided `fit::predict::DEFAULT_PREDICT_DRAWS` draws and says so on stderr,
+//! because a large cloud is many forward solves and a large `--draws-out`.
+//! Pinned here: `--n-draws N` caps the posterior replay to a strided N
+//! (observable via the --draws-out row count and the stderr line), and a cloud
+//! under the cap replays in full.
 
 mod fit_store_support;
 
@@ -124,9 +125,9 @@ thin = 1
     assert_eq!(rows, 5,
         "--draws-out must carry exactly the capped draw set, got {rows} rows");
 
-    // Without --n-draws, a 20-draw cloud is UNDER the default cap (200): all
-    // 20 replay, and no subsampling line prints — the cap is a ceiling, not a
-    // resample.
+    // Without --n-draws, a 20-draw cloud is under the default cap
+    // (`DEFAULT_PREDICT_DRAWS`): all 20 replay, and no subsampling line prints;
+    // the cap is a ceiling, not a resample.
     let out = run(&bin, &tmp, &[
         "simulate", "model.camdl",
         "--draws", "posterior",

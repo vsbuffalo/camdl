@@ -1,22 +1,14 @@
-//! Acceptance test for finding minor-1 (CLI review): a comma-separated
-//! `set = { a = 1, b = 2 }` block produces a bare `E001` syntax error that
-//! points at the second key with no hint about the separator.
+//! A comma-separated `set = { a = 1, b = 2 }` block in a scenario is a syntax
+//! error (`E001`) whose message says that entries are separated by newlines,
+//! not commas.
 //!
-//! Proposal: docs/dev/proposals/2026-05-28-simulate-batch-coherence-and-obs-ensembles.md
-//!
-//! Verified cause (at time of writing): `parser.mly:847` parses the block as
-//! `list(scenario_kv_item)`; menhir `list(...)` has no separator and
-//! `scenario_kv_item` (`parser.mly:880-883`) is `IDENT [ [idx,…] ] EQ expr`.
-//! Entries are newline-separated by convention; a COMMA matches no production.
-//!
-//! Decision (proposal): keep newline separation (commas are reserved for
-//! `[...]` lists and `(...)` arg lists), but emit a hint. This is the
-//! "error messages are a feature" mandate.
-//!
-//! CLI-level: compile the model through the binary and assert the improved
-//! error surfaces. The implementing agent should ALSO add the OCaml unit test
-//! `compile_expect_error_code ~code:"E001" ~contains:"newline"` in
-//! `ocaml/test/test_compiler.ml` (red→green) per the TDD discipline.
+//! The parser reads the block as a menhir `list(scenario_kv_item)` in
+//! `ocaml/lib/compiler/parser.mly`, which has no separator, so a comma matches
+//! no production. Commas stay reserved for `[...]` lists and `(...)` argument
+//! lists; the error carries the hint instead. The compiler-side test of the
+//! same message is `test_scenario_set_comma_separator_hint` in
+//! `ocaml/test/test_compiler.ml`; this one checks that the hint reaches a user
+//! of the `camdl` binary.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -85,9 +77,8 @@ fn comma_in_set_block_errors_with_separator_hint() {
     // It is (and should remain) an E001 syntax error...
     assert!(stderr.contains("E001"),
         "expected E001 syntax error, got: {}", stderr);
-    // ...but it must now explain the separator. Accept either phrasing of the
-    // hint so the implementing agent has latitude on wording, as long as it
-    // mentions newline separation.
+    // ...and it names the separator. Any wording passes that mentions both
+    // newlines and commas.
     let lc = stderr.to_lowercase();
     assert!(lc.contains("newline") && lc.contains("comma"),
         "the E001 error for a comma in a set{{}} block must hint that entries \

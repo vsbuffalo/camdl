@@ -1,6 +1,6 @@
 //! A stored simulation cell can be dated without the model source: its
 //! `run.json` names the compiled model it ran, and that stored model carries
-//! the calendar axis (`docs/camdl-run-spec.md` §2.2.2; M1, gh#838).
+//! the calendar axis (`docs/camdl-run-spec.md` §2.2.2; gh#838).
 //! A fit run's `fit.meta.json` carries the axis itself.
 //!
 //! Shells out to the release `camdl` binary.
@@ -144,8 +144,7 @@ fn camdl(dir: &Path, args: &[&str]) -> std::process::Output {
         .expect("spawn camdl")
 }
 
-/// Every record carries the axis, not only a simulation's (D59): a fit
-/// run's `fit.meta.json` records it.
+/// A fit run's record carries the axis too: its `fit.meta.json` records it.
 #[test]
 fn a_fit_records_its_calendar_in_fit_meta() {
     let dir = tempfile::tempdir().unwrap();

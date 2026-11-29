@@ -8,9 +8,11 @@
 //!   on. The fit completes and no retained draw has `I0` above the feasible
 //!   limit.
 //! * `I ~ poisson(rate = I0)` with `N0 - S0 = I0 = 5` — some particles draw
-//!   `I > 5` and start with `R < 0`. That is a structural error: the fit and
-//!   `pfilter` stop, and the message names the compartment, its value, the
-//!   random initial law, and the fix.
+//!   `I > 5` and start with `R < 0`. Discarding only those draws would
+//!   condition the initial-state distribution the model declares, so this is
+//!   reported as a structural error: the fit and `pfilter` stop, and the
+//!   message names the compartment, its value, the random initial law, and the
+//!   fix.
 //!
 //! `R` is in no rate, so nothing but the negative-count checks can catch it.
 
@@ -182,8 +184,8 @@ fn traces(root: &Path) -> Vec<PathBuf> {
 /// count, so only `I0 < 10.5` keeps `R = 1000 - 990 - I` non-negative. The fit
 /// completes, and the chain never sits at an infeasible `I0`: those proposals
 /// scored −∞ and were rejected. `I0` just above 10.5 gives `R = -1`, which the
-/// first step's recoveries can lift back to zero — the case a check of the
-/// post-transition state alone let through.
+/// first step's recoveries can lift back to zero, which a check of the
+/// post-transition state alone would let through.
 #[test]
 fn a_parameter_only_negative_start_is_a_rejected_theta() {
     let case = Case::new();

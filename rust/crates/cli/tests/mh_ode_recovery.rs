@@ -1,19 +1,18 @@
-//! Safety guard for `algorithm = "mh"` on `backend = "ode"` — deterministic
-//! Metropolis-Hastings over the ODE marginal likelihood (Phase 1 of
-//! docs/dev/proposals/2026-06-15-ode-gradient-inference.md).
+//! `algorithm = "mh"` on `backend = "ode"`: Metropolis-Hastings over the
+//! deterministic ODE likelihood
+//! (`docs/dev/proposals/2026-06-15-ode-gradient-inference.md`).
 //!
-//! End-to-end: author a small SIR, simulate synthetic prevalence observations
-//! at a KNOWN beta on the ODE backend, then run an `mh`+`ode` fit starting far
-//! from the truth and assert the posterior recovers it. This guards the whole
-//! mh-on-ode path — the `Algorithm::Mh` config variant, the dispatch arm, and the
-//! deterministic `compute_ode_loglik` eval seam in `pmmh::run_method` — against
-//! "wiring broken / degenerate / silently-wrong" regressions. "Works as
-//! expected" = the chain moves from the start toward the truth and produces a
-//! finite, in-bounds posterior.
+//! Each recovery test writes a small SIR, simulates synthetic observations at
+//! a known beta on the ODE backend, runs an `mh` + `ode` fit from a start far
+//! from the truth, and checks that the posterior mean is finite, in bounds
+//! and moved toward the truth. That covers the whole path: the
+//! `Algorithm::Mh` config variant, the dispatch arm, and the ODE likelihood
+//! (`sim::inference::ode_loglik::compute_ode_loglik`) that `pmmh::run_method`
+//! calls for `mh`. A chain that never moves, or degenerates to a bound, fails
+//! the band.
 //!
-//! Shells out to the built `camdl` binary; skipped silently when the release
-//! binary or `camdlc.exe` isn't present so the suite stays runnable in
-//! rust-only CI and before a build.
+//! The tests run the release `camdl` binary and return early, passing, when it
+//! or `camdlc.exe` is missing.
 
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -42,17 +41,15 @@ fn tempdir(tag: &str) -> TempDir {
 }
 
 const TRUE_BETA: f64 = 0.8;
-// Far BELOW truth (0.8), not above. A start above truth (e.g. 1.8, R0=6) burns
-// the epidemic out — I(t) reaches exactly 0 well before the data ends, so
-// prevalence-observed data with ongoing late cases scores -inf at every θ. That
-// is a genuinely degenerate fit: the chain starts at -inf and can never move
-// (log_alpha = finite - (-inf) = +inf, rejected), which gh#226's backstop now
-// correctly rejects. 0.4 (R0=1.33) is a sustained-but-weak epidemic that keeps
-// prevalence > 0, so the init loglik is finite and the chain genuinely climbs
-// toward 0.8 — a real recovery test, still far from truth.
+// Below the truth (0.8), not above. A start above it (e.g. 1.8, R0 = 6) burns
+// the epidemic out: I(t) reaches exactly 0 well before the data end, so
+// prevalence data with late cases scores -inf at the start, and the fit
+// refuses a chain that starts at -inf (gh#226). 0.4 (R0 = 1.33) is a
+// sustained but weak epidemic that keeps prevalence above 0, so the starting
+// log-likelihood is finite and the chain climbs toward 0.8 from far away.
 const START_BETA: f64 = 0.4;
 /// Warm-up steps discarded from the posterior. Interpolated into the fit.toml
-/// below AND passed to `beta_samples`, so the two can't drift.
+/// below and passed to `beta_samples`, so the two agree.
 const BURN_IN: usize = 400;
 
 /// SIR with a weakly-informative `~` prior on beta; gamma + N0 fixed. R0 ≈ 2.7
@@ -127,9 +124,9 @@ fn find_traces(dir: &Path) -> Vec<PathBuf> {
 
 /// Post-burn-in beta samples from a trace.tsv. Columns are
 /// `step, log_likelihood, log_posterior, accepted, <params...>`; the beta and
-/// step columns are resolved by header name, not position. The trace now also
-/// carries warm-up rows (`step < burn_in`, for live burn-in observability), so
-/// filter those out — the posterior mean is over the post-burn-in tail only.
+/// step columns are resolved by header name, not position. The trace also
+/// carries warm-up rows (`step < burn_in`), which are filtered out: the
+/// posterior mean is over the post-burn-in tail only.
 fn beta_samples(trace: &Path, burn_in: usize) -> Vec<f64> {
     let text = std::fs::read_to_string(trace).unwrap();
     let mut lines = text.lines().filter(|l| !l.starts_with('#'));
@@ -147,19 +144,21 @@ fn beta_samples(trace: &Path, burn_in: usize) -> Vec<f64> {
     }).collect()
 }
 
-/// Shared end-to-end recovery harness: author the SIR with the given observation
-/// `projected`, simulate synthetic data at TRUE_BETA on the ODE backend, run an
-/// `mh`+`ode` fit from START_BETA, and return (posterior beta mean, out dir,
-/// tmp). The tmp guard must be kept alive by the caller. Returns `None` when the
-/// release binary / camdlc is missing (so the test skips).
+/// The recovery harness: write the SIR with the given observation
+/// `projected`, simulate synthetic data at `TRUE_BETA` on the ODE backend, run
+/// an `mh` + `ode` fit from `START_BETA`, and return (posterior beta mean, out
+/// dir, tmp guard, the fit's stderr). The caller keeps the tmp guard alive.
+/// Returns `None` when the release binary or camdlc is missing, so the test
+/// returns early.
 fn recover_beta(tag: &str, projected: &str) -> Option<(f64, PathBuf, TempDir, String)> {
     recover_beta_integ(tag, projected, "")
 }
 
 /// As `recover_beta`, but with an explicit `simulate {}` integrator clause
-/// (e.g. `integrator = rk45 { atol = 1e-8  rtol = 1e-6 }`). The clause is honored
-/// for BOTH the synthetic data-gen and the fit (`compute_ode_loglik` reads the
-/// model's declared integrator), so this drives rk45 through the whole fit path.
+/// (e.g. `integrator = rk45 { atol = 1e-8  rtol = 1e-6 }`). The clause applies
+/// to both the synthetic data generation and the fit (`compute_ode_loglik`
+/// reads the model's declared integrator), so this drives rk45 through the
+/// whole fit path.
 fn recover_beta_integ(
     tag: &str,
     projected: &str,
@@ -236,17 +235,17 @@ fn mh_ode_recovers_known_beta() {
 
     assert!(mean.is_finite() && (0.05..=5.0).contains(&mean),
         "posterior beta mean {mean} not finite/in-bounds");
-    // Moved from the start (1.8) toward the truth (0.8): a generous band that
-    // catches a stuck/degenerate/silently-wrong chain without being flaky.
+    // Moved from the start (`START_BETA`) toward the truth (0.8): a generous
+    // band that catches a stuck or degenerate chain without being flaky.
     assert!((0.45..=1.35).contains(&mean),
         "mh+ode did not recover beta: posterior mean {mean:.3} (truth {TRUE_BETA}, \
          start {START_BETA}). Expected the chain to move from {START_BETA} toward \
          {TRUE_BETA}; a mean near {START_BETA} means it never moved, near a bound \
          means it degenerated.");
 
-    // gh#52, gh#227: the deterministic ODE dt-check ran at the MAP and wrote a
-    // verdict to fit_state.toml. Before gh#227 the mh path wrote `dt_check:
-    // None` — the audit silently never ran on ODE-MH. Guard that it does.
+    // gh#52, gh#227: the deterministic ODE dt-check runs on the mh path and
+    // writes a verdict to fit_state.toml. The defect was an mh path that wrote
+    // `dt_check: None`, so the check never ran.
     let states = find_named(&out, "fit_state.toml");
     assert!(!states.is_empty(), "no fit_state.toml produced under {}", out.display());
     let any_dt_check = states.iter()
@@ -257,9 +256,9 @@ fn mh_ode_recovers_known_beta() {
          not run on the mh path (regression: gh#227 wiring).");
 
     // gh#901: the convergence summary names the method that wrote it. `mh`
-    // shares the PMMH runner and gets its own `mh_summary.json`, and that
-    // runner hardcoded the label `pmmh` — so the file named `mh` said `pmmh`
-    // inside. Now that the key is `method`, a wrong value is a contradiction.
+    // shares the PMMH runner and gets its own `mh_summary.json`; the defect was
+    // a runner that wrote the label `pmmh` into it. The key is `method`, so a
+    // wrong value contradicts the file's name.
     let summaries = find_named(&out, "mh_summary.json");
     assert!(!summaries.is_empty(),
         "an mh method leaf must write mh_summary.json under {}", out.display());
@@ -270,10 +269,10 @@ fn mh_ode_recovers_known_beta() {
     assert!(v.get("stage").is_none(),
         "and must not carry the old `stage` key (gh#901):\n{text}");
 
-    // gh#909: the lines a user reads name `mh` too. The runner printed
-    // "pmmh complete in … (N PF evaluations …)" on a path that runs no
-    // particle filter, and its opening line, error prefixes and
-    // `diagnostics.json` entries said `pmmh` as well.
+    // gh#909: the lines a user reads name `mh` too. The defect was a runner
+    // that printed "pmmh complete in … (N PF evaluations …)" on a path that
+    // runs no particle filter, and named `pmmh` in its opening line, error
+    // prefixes and `diagnostics.json` entries as well.
     let done = stderr.lines().find(|l| l.contains(" complete in "))
         .unwrap_or_else(|| panic!("no completion line on stderr:\n{stderr}"));
     assert!(done.starts_with("mh complete in ") && done.contains("ODE likelihood evaluations")
@@ -291,12 +290,12 @@ fn mh_ode_recovers_known_beta() {
     }
 }
 
-/// gh#166 Phase B (B7): the same recovery, but the observation projects
-/// `incidence(infection)` — so the fit scores through the AUGMENTED per-interval
-/// flow that `compute_ode_loglik` sums from `snapshot.flows`. Recovering beta
-/// from incidence data end-to-end proves the augmented (high-order) flow is what
-/// the ODE-inference likelihood now consumes, and that the incidence-scoring
-/// shape (sum per-interval flows, fold, score) still works.
+/// gh#166: the same recovery, but the observation projects
+/// `incidence(infection)`, so the fit scores through the augmented
+/// per-interval flow that `compute_ode_loglik` sums from `snapshot.flows`.
+/// Recovering beta from incidence data checks that the ODE likelihood
+/// consumes the augmented flow, and that incidence scoring (sum the
+/// per-interval flows, fold, score) works.
 #[test]
 fn mh_ode_recovers_known_beta_from_incidence() {
     let Some((mean, _out, _tmp, _)) = recover_beta("incidence", "incidence(infection)") else { return };
@@ -309,11 +308,11 @@ fn mh_ode_recovers_known_beta_from_incidence() {
          augmented incidence is not flowing correctly through compute_ode_loglik.");
 }
 
-/// gh#166 (PR #231 review): no test ran rk45 through `camdl fit`. Same recovery,
-/// but the model DECLARES `integrator = rk45 { ... }`, so both the synthetic
-/// data-gen and the `compute_ode_loglik` fit seam run the adaptive integrator.
-/// Recovering beta end-to-end proves rk45 is honored on the inference path (it
-/// reads `model.simulation.integrator`), not just in forward `simulate`.
+/// gh#166: rk45 through `camdl fit`. The same recovery, but the model declares
+/// `integrator = rk45 { ... }`, so both the synthetic data generation and
+/// `compute_ode_loglik` run the adaptive integrator. Recovering beta checks
+/// that the inference path honours the declared integrator (it reads
+/// `model.simulation.integrator`), not only forward `simulate`.
 #[test]
 fn mh_ode_recovers_known_beta_rk45() {
     let Some((mean, _out, _tmp, _)) = recover_beta_integ(
@@ -332,8 +331,8 @@ fn mh_ode_recovers_known_beta_rk45() {
 
 /// `mh` scores the deterministic ODE skeleton, so every record of its
 /// log-likelihood names that class, `ode_marginal`: `fit_state.toml`, and the
-/// report `fit summary` builds from the leaf, as the chains' progress already
-/// does (`LoglikType::from(FitAlgorithm::Mh)`). A filter's `marginal` would
+/// report `fit summary` builds from the leaf, as the chains' progress does
+/// (`LoglikType::from(FitAlgorithm::Mh)`). A filter's `marginal` would
 /// read as comparable to a PMMH or pfilter estimate on the chain-binomial
 /// model, which it is not.
 #[test]

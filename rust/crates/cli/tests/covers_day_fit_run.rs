@@ -9,10 +9,9 @@
 //! with the model only under `closing_at`, where a row's stop is its label;
 //! under `day(time)` it is one boundary short and never scores the last row,
 //! and under a form with an offset it scores every row at the wrong boundary.
-//! The two `day` e2e tests before this one went through `pfilter`, which steps
-//! from the observation model itself; these go through the PGAS method of
-//! `fit run`, whose schedule the driver builds — the path where the two lists
-//! were built separately.
+//! The other `day` end-to-end tests go through `pfilter`, which steps from the
+//! observation model itself; these go through the PGAS method of `fit run`,
+//! whose schedule the driver builds.
 //!
 //! The observable: the method's `filter_ess.tsv` has one row per observation
 //! boundary the driver scored, with its time, and the saved path in
@@ -244,8 +243,8 @@ fn pgas_fit_run_scores_every_day_row_at_the_boundary_its_period_closes() {
     assert_pgas_walks_the_declared_boundaries(&day_form());
 }
 
-/// The two named forms have run through the loader's unit tests but, until
-/// here, never through a fitting driver.
+/// The two named forms through a fitting driver; elsewhere they are tested in
+/// the loader's unit tests.
 #[test]
 fn pgas_fit_run_walks_starting_on_and_ending_on_periods() {
     if camdlc_bin().is_none() { return }
