@@ -1124,6 +1124,28 @@ fn an_optimizer_run_is_predicted_at_its_winner_with_verified_conditioning() {
     assert_eq!(manifest["conditioning"]["hold_out_tail"]["train_end"], serde_json::json!(24.0), "{manifest:#}");
 }
 
+/// The note on a one-step prediction's held-out rows counts the rows it
+/// predicts, as the band file holds them: the conditioning rows and the
+/// target row after them, not the conditioning rows alone.
+#[test]
+fn the_held_out_note_counts_the_rows_the_band_holds() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let out = predict_in(cwd.path(), &root, &[
+        "predict", "@fit", "--condition", "filter", "--stream", "daily_cases", "--n-draws", "2", "--particles", "20",
+        "--data", "daily_cases=daily_cases.tsv",
+    ]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    let (folder, _) = predictions(&root).into_iter().next().expect("a prediction");
+    let band = tsv_rows(&std::fs::read_to_string(folder.join("predictive/daily_cases.tsv")).unwrap());
+    let held = band.iter().filter(|r| r["role"] == "held_out").count();
+    assert!(held > 0, "{band:?}");
+    let note = format!("{held} of {} rows in 'daily_cases'", band.len());
+    assert!(err.contains(&note), "the note says `{note}`:\n{err}");
+}
+
 /// The bytes each prediction computes, pinned: the digest of each
 /// result file, with the fit run's id written `<run>`, and the lines that
 /// name the build dropped (`engine_version`, and `address_key`, which hashes

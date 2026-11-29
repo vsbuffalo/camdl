@@ -4917,10 +4917,13 @@ fn run_predict(
     )?);
 
     // gh#1079: a one-step band at a held-out row is not a forecast of it.
+    // The counts are of the band's rows, the rows predicted: the conditioning
+    // rows the filter walked (`filtered`) and the target row after them.
     if let Some(o) = &one_step {
-        let held: Vec<String> = o.filtered.iter()
-            .filter(|f| f.held_out_rows > 0)
-            .map(|f| format!("{} of {} rows in '{}'", f.held_out_rows, f.rows, f.stream))
+        let held: Vec<String> = o.streams.iter()
+            .map(|s| (s, s.rows.iter().filter(|r| r.role == RowRole::HeldOut).count()))
+            .filter(|(_, held)| *held > 0)
+            .map(|(s, held)| format!("{held} of {} rows in '{}'", s.rows.len(), s.source))
             .collect();
         if !held.is_empty() {
             // The streams the filter walked: under `--stream`, not every
