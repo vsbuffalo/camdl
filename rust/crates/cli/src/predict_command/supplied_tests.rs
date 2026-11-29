@@ -102,7 +102,8 @@ fn only_the_rows_a_one_step_prediction_assimilates_enter_its_identity() {
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
-    let (none, _) = predicted(cwd.path(), &root, ONE_STEP, &[]);
+    let (none, none_folder) = predicted(cwd.path(), &root, ONE_STEP, &[]);
+    assert_eq!(draw_weights(&none_folder), serde_json::Value::Null, "no row after the training rows conditions a prediction");
     let (base, base_folder) =
         predicted(cwd.path(), &root, &one_step(&["--data", "weekly_cases=weekly.tsv"]), &[("weekly.tsv", weekly_with(9, "0"))]);
     assert_ne!(base, none, "the supplied rows enter the identity");
@@ -239,6 +240,14 @@ fn weekly_one_step(folder: &Path) -> BTreeMap<String, BTreeMap<String, String>> 
         .collect()
 }
 
+/// What the one-step section of the prediction in `folder` says of its draw
+/// weights; `null` when it says nothing.
+fn draw_weights(folder: &Path) -> serde_json::Value {
+    let manifest: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(folder.join("predictive.json")).unwrap()).unwrap();
+    manifest["conditioning_rows"]["filter"]["draw_weights"].clone()
+}
+
 /// The band cells of a row.
 fn band_of(row: &BTreeMap<String, String>) -> Vec<String> {
     ["q05", "q25", "q50", "q75", "q95"].iter().map(|q| row[*q].clone()).collect()
@@ -273,6 +282,15 @@ fn a_one_step_prediction_predicts_its_supplied_rows_from_the_rows_before_them() 
     let times: Vec<String> = tsv_rows(&observed).into_iter().map(|r| r["time"].clone()).collect();
     assert_eq!(times, ["7", "14", "21", "28", "35", "42", "49", "56"], "the conditioning rows, and not week 9");
     let files = result_files(&base_folder);
+    // Weeks 5 to 9 are predicted after week 4, a row with a value after the
+    // training rows, with the posterior's equal weights: the manifest says
+    // the parameters were not updated by it.
+    let weights = draw_weights(&base_folder);
+    assert_eq!(weights["weights"], "fixed", "{weights:#}");
+    assert!(
+        weights["statement"].as_str().unwrap().contains("the parameters were not updated by the conditioning rows after the training rows"),
+        "{weights:#}"
+    );
 
     let (_, changed_folder) = predicted(cwd.path(), &root, &line, &[("weekly.tsv", weekly_with(9, "0").replace("\n28\t127\n", "\n28\t140\n"))]);
     let changed = weekly_one_step(&changed_folder);

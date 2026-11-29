@@ -16,27 +16,68 @@ use crate::fit::training_partition::RowPrefix;
 
 /// The weights of the parameter draws at one origin.
 ///
-/// Every value admitted now gives each draw the same weight. A draw weighting
-/// that depends on rows after the training rows is another variant: one for a
-/// prediction asked not to reweight, one carrying importance weights.
+/// Every value admitted now gives each draw the same weight. A weighting of
+/// the draws by the conditioning rows after the training rows, importance
+/// weights, would be another variant.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum WeightsAt {
-    /// Draws from a posterior, each at weight `1/M`: no row after the
-    /// training rows has updated them.
+    /// Draws from a posterior, each at weight `1/M`: no conditioning row
+    /// after the training rows has a value (there is none, or every one is
+    /// `NA`), so there was nothing to update the parameters by.
     Equal,
+    /// Draws from a posterior, each at weight `1/M`, after conditioning rows
+    /// with values after the training rows: those rows updated each draw's
+    /// state and not its weight, so the parameters were not updated by them.
+    Fixed,
     /// One parameter point, repeated once per draw: there is no distribution
-    /// over the parameters to weight.
+    /// over the parameters to weight, and conditioning rows after the
+    /// training rows update the state only.
     Point,
 }
 
 impl WeightsAt {
-    /// The weights of draws from a parameter source of kind `treatment`.
-    pub(crate) fn of(treatment: TreatmentKind) -> Self {
-        match treatment {
-            TreatmentKind::Posterior => WeightsAt::Equal,
-            TreatmentKind::PlugIn => WeightsAt::Point,
+    /// The weights of draws from a parameter source of kind `treatment` at an
+    /// origin where some conditioning row after the training rows holds a
+    /// value (`updated_after_training`) or none does.
+    pub(crate) fn of(treatment: TreatmentKind, updated_after_training: bool) -> Self {
+        match (treatment, updated_after_training) {
+            (TreatmentKind::Posterior, false) => WeightsAt::Equal,
+            (TreatmentKind::Posterior, true) => WeightsAt::Fixed,
+            (TreatmentKind::PlugIn, _) => WeightsAt::Point,
         }
     }
+
+    /// What a manifest says of predictions with these weights, when there is
+    /// something to say: that the parameters were not updated by rows the
+    /// state was conditioned on. `None` for [`WeightsAt::Equal`] and
+    /// [`WeightsAt::Point`].
+    pub(crate) fn statement(self) -> Option<&'static str> {
+        match self {
+            WeightsAt::Fixed => Some(
+                "the parameters were not updated by the conditioning rows after the training rows: those rows \
+                 conditioned each draw's state, and every posterior draw keeps an equal weight",
+            ),
+            WeightsAt::Equal | WeightsAt::Point => None,
+        }
+    }
+
+    /// The name a manifest gives these weights.
+    pub(crate) fn label(self) -> &'static str {
+        match self {
+            WeightsAt::Equal => "equal",
+            WeightsAt::Fixed => "fixed",
+            WeightsAt::Point => "point",
+        }
+    }
+}
+
+/// What a manifest records of the draw weights of predictions some of which
+/// were made after conditioning rows with values after the training rows,
+/// with draw weights `weights`: the weights and the statement of what they
+/// mean. `None` when none of `weights` has a statement.
+pub(crate) fn weights_manifest(weights: impl IntoIterator<Item = WeightsAt>) -> Option<serde_json::Value> {
+    let stated = weights.into_iter().find(|w| w.statement().is_some())?;
+    Some(serde_json::json!({ "weights": stated.label(), "statement": stated.statement() }))
 }
 
 /// What one prediction was made from.
@@ -87,7 +128,6 @@ impl PredictedFrom {
         self.conditioning_end
     }
 
-    #[cfg_attr(not(test), allow(dead_code))] // every admitted value weights draws alike; the tests read it
     pub(crate) fn weights(&self) -> WeightsAt {
         self.weights
     }

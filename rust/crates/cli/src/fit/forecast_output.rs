@@ -696,7 +696,7 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
         fc.plan.sources().len(), fc.n_draws, fc.n_particles, forecasts.len()));
     let scored = match job.binding {
         Some(b) => {
-            let weights = crate::fit::predicted_from::WeightsAt::of(job.posterior.treatment());
+            let weights = crate::fit::predicted_from::WeightsAt::of(job.posterior.treatment(), false);
             let mut scored = scored_targets(&forecasts, &held_out_values, model, weights);
             scored.notes.extend(unmatched_outcomes(&plan, b));
             scored

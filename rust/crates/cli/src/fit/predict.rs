@@ -4148,7 +4148,7 @@ fn run_predict(
                     // Every free-forward row, past the data included, is
                     // predicted from the start of the run with no row
                     // assimilated.
-                    let ff_from = PredictedFrom::unconditioned(model.simulation.t_start, WeightsAt::of(treatment_kind));
+                    let ff_from = PredictedFrom::unconditioned(model.simulation.t_start, WeightsAt::of(treatment_kind, false));
                     ff_cells.push(FreeForwardCell {
                         sweep: sweep_pt.clone(),
                         scenario: scenario_name.clone(),
@@ -4485,10 +4485,13 @@ fn run_predict(
             // `held_out_rows` lie after the fit's training prefix. The counts
             // say whether held-out rows were filtered through; no prose
             // restates them.
-            conditioning_rows.insert(
-                Conditioning::Filter.as_str().to_string(),
-                serde_json::json!({ "conditioning": "filtered", "streams": &o.filtered }),
-            );
+            let mut entry = serde_json::json!({ "conditioning": "filtered", "streams": &o.filtered });
+            // Present only where some row was predicted after conditioning
+            // rows with values after the training rows.
+            if let Some(w) = &o.weights {
+                entry["draw_weights"] = w.clone();
+            }
+            conditioning_rows.insert(Conditioning::Filter.as_str().to_string(), entry);
         }
         let mut manifest = serde_json::json!({
             // The tag names the column contract the file was written under;
@@ -5490,6 +5493,10 @@ struct OneStepBands {
     /// With outcomes bound, every row the pass predicted whose outcome is
     /// known, the rows after the conditioning ones included; empty otherwise.
     scored: crate::fit::scoring::Scored,
+    /// What `predictive.json` says of the draw weights, when some row was
+    /// predicted after conditioning rows with values after the training rows
+    /// ([`crate::fit::predicted_from::weights_manifest`]).
+    weights: Option<serde_json::Value>,
 }
 
 /// One draw's one-step record that a score reads, `[stop][stream][particle]`:
@@ -5902,10 +5909,13 @@ fn one_step_bands(
     let PooledOneStep { stream_names, obs_times, n_pooled, .. } = &pool;
     let (stream_names, obs_times, n_pooled) = (stream_names.clone(), obs_times.clone(), *n_pooled);
     let from_stop = one_step_predicted_from(
-        &obs_streams.iter().map(|s| (s.name.as_str(), s.rows.as_slice())).collect::<Vec<_>>(),
+        &obs_streams
+            .iter()
+            .map(|s| (s.name.as_str(), s.rows.as_slice(), training_rows.partition.rows(&s.name)))
+            .collect::<Vec<_>>(),
         &obs_times,
         compiled.model.simulation.t_start,
-        WeightsAt::of(fit.draws().treatment()),
+        fit.draws().treatment(),
     )?;
     // The chains that can be banded on their own, and the draw count each will
     // report. Empty without `--by-chain`, and empty on an unkeyed cloud.
@@ -6034,7 +6044,8 @@ fn one_step_bands(
         Some(_) => one_step_scored(&obs_streams, &leaf_of_name, &stream_names, &obs_times, &from_stop, &records, training_rows)?,
         None => crate::fit::scoring::Scored::default(),
     };
-    Ok(OneStepBands { streams, n_pooled, n_pooled_by_chain, filtered, scored })
+    let weights = crate::fit::predicted_from::weights_manifest(from_stop.iter().map(PredictedFrom::weights));
+    Ok(OneStepBands { streams, n_pooled, n_pooled_by_chain, filtered, scored, weights })
 }
 
 /// The refusal of an outcome row of `leaf` (of stream source `source`) that
@@ -6184,18 +6195,20 @@ fn one_step_scored(
 /// ending before the stop, `NA` rows included: every row ending at an earlier
 /// stop has been through the filter, and a row with value `NA` was a stop at
 /// which nothing was assimilated. The conditioning end is the end of the
-/// latest of them with a value. In a score the rows after the prediction's
-/// own carry their outcomes and are assimilated after they are predicted, so
-/// they condition the rows after them.
+/// latest of them with a value. Each entry of `streams` gives, third, how
+/// many of the stream's first rows are its training rows: the draws of a
+/// posterior (`treatment`) weigh [`WeightsAt::Fixed`] at a stop after a
+/// conditioning row with a value after them, and [`WeightsAt::Equal`]
+/// before.
 fn one_step_predicted_from(
-    streams: &[(&str, &[crate::fit::observed_rows::ObservedRow])],
+    streams: &[(&str, &[crate::fit::observed_rows::ObservedRow], usize)],
     obs_times: &[f64],
     t_start: f64,
-    weights: WeightsAt,
+    treatment: TreatmentKind,
 ) -> Result<Vec<PredictedFrom>, String> {
     use crate::fit::runner::TIME_TIE_EPS;
     use crate::fit::training_partition::{row_digest, RowDigest, RowPrefix};
-    let boundaries = ObservationBoundaries::new(t_start, streams.iter().flat_map(|(_, rows)| rows.iter()));
+    let boundaries = ObservationBoundaries::new(t_start, streams.iter().flat_map(|(_, rows, _)| rows.iter()));
     // Per stream, the digest of each prefix length met, so a weekly stream's
     // prefix is hashed once across the daily stops that share it.
     let mut digests: Vec<BTreeMap<usize, RowDigest>> = vec![BTreeMap::new(); streams.len()];
@@ -6204,7 +6217,8 @@ fn one_step_predicted_from(
         .map(|&t| {
             let mut conditioning = Vec::with_capacity(streams.len());
             let mut conditioning_end: Option<f64> = None;
-            for (k, (name, rows)) in streams.iter().enumerate() {
+            let mut updated = false;
+            for (k, (name, rows, n_training)) in streams.iter().enumerate() {
                 let n = rows.iter().take_while(|r| r.measures.end() < t - TIME_TIE_EPS).count();
                 let digest = match digests[k].get(&n) {
                     Some(d) => *d,
@@ -6215,10 +6229,13 @@ fn one_step_predicted_from(
                     }
                 };
                 conditioning.push(RowPrefix { stream: name.to_string(), rows: n, digest });
-                for r in rows[..n].iter().filter(|r| matches!(r.cell, Some(sim::inference::ObsCell::Scalar(_)))) {
+                let valued = |r: &&crate::fit::observed_rows::ObservedRow| matches!(r.cell, Some(sim::inference::ObsCell::Scalar(_)));
+                for r in rows[..n].iter().filter(valued) {
                     conditioning_end = Some(conditioning_end.map_or(r.measures.end(), |e| e.max(r.measures.end())));
                 }
+                updated |= rows.get(*n_training..n).is_some_and(|after| after.iter().any(|r| valued(&r)));
             }
+            let weights = WeightsAt::of(treatment, updated);
             Ok(PredictedFrom::new(boundaries.latest_before(t).time(), conditioning, conditioning_end, weights))
         })
         .collect()
@@ -6461,7 +6478,7 @@ mod tests {
         let at = |from: &[PredictedFrom], times: &[f64], t: f64| from[times.iter().position(|&s| s == t).unwrap()].clone();
 
         let weekly = rows_ending(&weeks, 7.0, &[Some(3.0); 6]);
-        let from = one_step_predicted_from(&[("weekly", &weekly)], &weeks, 0.0, WeightsAt::Equal).unwrap();
+        let from = one_step_predicted_from(&[("weekly", &weekly, 6)], &weeks, 0.0, TreatmentKind::Posterior).unwrap();
         let feb15 = at(&from, &weeks, 42.0);
         assert_eq!((feb15.origin(), feb15.conditioning_end(), feb15.lead(42.0)), (35.0, Some(35.0), 7.0), "weekly only");
         assert_eq!(feb15.conditioning()[0].rows, 5, "the five weeks before 15 February");
@@ -6470,7 +6487,7 @@ mod tests {
         assert_eq!(jan11.conditioning()[0].rows, 0);
 
         let daily = rows_ending(&days, 1.0, &[Some(1.0); 42]);
-        let both = one_step_predicted_from(&[("daily", &daily), ("weekly", &weekly)], &days, 0.0, WeightsAt::Equal).unwrap();
+        let both = one_step_predicted_from(&[("daily", &daily, 42), ("weekly", &weekly, 6)], &days, 0.0, TreatmentKind::Posterior).unwrap();
         let feb15 = at(&both, &days, 42.0);
         assert_eq!((feb15.origin(), feb15.conditioning_end(), feb15.lead(42.0)), (41.0, Some(41.0), 1.0), "daily and weekly");
         let rows: Vec<(&str, usize)> = feb15.conditioning().iter().map(|p| (p.stream.as_str(), p.rows)).collect();
@@ -6479,7 +6496,7 @@ mod tests {
         let mut with_na = vec![Some(3.0); 6];
         with_na[4] = None;
         let weekly_na = rows_ending(&weeks, 7.0, &with_na);
-        let from = one_step_predicted_from(&[("weekly", &weekly_na)], &weeks, 0.0, WeightsAt::Equal).unwrap();
+        let from = one_step_predicted_from(&[("weekly", &weekly_na, 6)], &weeks, 0.0, TreatmentKind::Posterior).unwrap();
         let feb15 = at(&from, &weeks, 42.0);
         assert_eq!(
             (feb15.origin(), feb15.conditioning_end(), feb15.lead(42.0)),
@@ -6490,6 +6507,39 @@ mod tests {
         let digest = crate::fit::training_partition::row_digest(&weekly_na[..5]).unwrap();
         assert_eq!(feb15.conditioning()[0].digest, digest);
         assert_eq!(feb15.weights(), WeightsAt::Equal);
+    }
+
+    /// Weekly rows to 15 February, the first three of them training rows: a
+    /// posterior's draws weigh equally before any row after the training
+    /// rows has been assimilated, and `Fixed` once one with a value has, the
+    /// parameters left as fitted. A conditioning row after the training rows
+    /// whose value is `NA` updates nothing, so the stop after it is still
+    /// `Equal`. A parameter point is `Point` at every stop.
+    #[test]
+    fn one_step_draw_weights_are_fixed_after_a_valued_row_past_the_training_rows() {
+        let weeks: Vec<f64> = (1..=6).map(|w| 7.0 * f64::from(w)).collect();
+        let weights = |values: &[Option<f64>], treatment: TreatmentKind| -> Vec<WeightsAt> {
+            let weekly = rows_ending(&weeks, 7.0, values);
+            one_step_predicted_from(&[("weekly", &weekly, 3)], &weeks, 0.0, treatment)
+                .unwrap()
+                .iter()
+                .map(PredictedFrom::weights)
+                .collect()
+        };
+        use WeightsAt::{Equal, Fixed, Point};
+        assert_eq!(weights(&[Some(3.0); 6], TreatmentKind::Posterior), [Equal, Equal, Equal, Equal, Fixed, Fixed]);
+        let mut na = vec![Some(3.0); 6];
+        na[3] = None;
+        assert_eq!(weights(&na, TreatmentKind::Posterior), [Equal, Equal, Equal, Equal, Equal, Fixed], "week 4 is NA");
+        assert_eq!(weights(&[Some(3.0); 6], TreatmentKind::PlugIn), [Point; 6]);
+        // With two streams, a valued row after one stream's training rows
+        // fixes the stops after it, though every weekly row after the
+        // training rows is NA.
+        let weekly = rows_ending(&weeks, 7.0, &[Some(3.0), Some(3.0), Some(3.0), None, None, None]);
+        let daily = rows_ending(&[20.0, 30.0], 1.0, &[Some(1.0); 2]);
+        let both = one_step_predicted_from(&[("daily", &daily, 1), ("weekly", &weekly, 3)], &[7.0, 14.0, 20.0, 21.0, 28.0, 30.0, 35.0, 42.0], 0.0, TreatmentKind::Posterior).unwrap();
+        let w: Vec<WeightsAt> = both.iter().map(PredictedFrom::weights).collect();
+        assert_eq!(w, [Equal, Equal, Equal, Equal, Equal, Equal, Fixed, Fixed], "daily's row at 30 is after its training row");
     }
 
     /// A stop at which a declared period only starts is no observation
@@ -6504,13 +6554,13 @@ mod tests {
         let weekly = rows_ending(&[10.0], 7.0, &[Some(3.0)]);
         let daily = rows_ending(&[4.0, 5.0, 9.0], 1.0, &[Some(1.0); 3]);
         let stops = [3.0, 4.0, 5.0, 9.0, 10.0];
-        let from = one_step_predicted_from(&[("daily", &daily), ("weekly", &weekly)], &stops, 0.0, WeightsAt::Point).unwrap();
+        let from = one_step_predicted_from(&[("daily", &daily, 3), ("weekly", &weekly, 1)], &stops, 0.0, TreatmentKind::PlugIn).unwrap();
         let origins: Vec<f64> = from.iter().map(PredictedFrom::origin).collect();
         assert_eq!(origins, [0.0, 0.0, 4.0, 5.0, 9.0], "the period start at 3 is the origin of nothing");
-        let alone = one_step_predicted_from(&[("weekly", &weekly)], &[3.0, 10.0], 0.0, WeightsAt::Point).unwrap();
+        let alone = one_step_predicted_from(&[("weekly", &weekly, 1)], &[3.0, 10.0], 0.0, TreatmentKind::PlugIn).unwrap();
         assert_eq!(alone[1].origin(), 0.0);
         assert_eq!(alone[1].weights(), WeightsAt::Point);
-        let tied = one_step_predicted_from(&[("daily", &daily)], &[5.0 + 1e-12], 0.0, WeightsAt::Point).unwrap();
+        let tied = one_step_predicted_from(&[("daily", &daily, 3)], &[5.0 + 1e-12], 0.0, TreatmentKind::PlugIn).unwrap();
         assert_eq!(tied[0].origin(), 4.0, "a row ending within the tie tolerance ends at the stop");
     }
 
