@@ -641,23 +641,49 @@ refused; nothing falls back to equal weights. `Reliable` means a diagnostic was
 computed and passed: a diagnostic that could not be computed marks the weights
 unreliable. The rows below apply in order.
 
-| Case                                                                                                                                                                      | What happens                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| No conditioning row after the training rows, or none of them has a value (every one is `NA`, so no row carries likelihood information and camdl knows no update occurred) | `Equal`, recorded as such; `weights_reliable` is empty                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| A parameter point                                                                                                                                                         | `Point`, recorded as such; the conditioning rows update the state only                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
-| A draw's filter collapses (its estimate is 0 at some stop)                                                                                                                | the prediction fails, as d_ouxfbolt5b decided. A zero estimate is a possible value of an unbiased estimator, so weight 0 would not by itself bias the reweighting. The prediction fails for two other reasons: after a collapse the draw's filter has no particle with positive weight, so it defines no prediction at any later origin, and dropping such draws conditions every later prediction on the filter having succeeded, which depends on θ; and a collapse marks a filter whose estimate at that draw has very high variance |
-| A non-finite or NaN log ratio by any other route                                                                                                                          | refused as an internal error naming the draw                                                                                                                                                                                                                                                                                                                                                                                                                                                                                            |
-| Fewer than 10 draws                                                                                                                                                       | `Reweighted`, k̂ not estimated, `Unreliable(FewerThanTenDraws)`, whether or not the realised ratios are equal: with one draw they are equal trivially                                                                                                                                                                                                                                                                                                                                                                                    |
-| The tail cannot be fitted (too short, too few distinct values, every realised ratio equal)                                                                                | `Reweighted`, unsmoothed, `Unreliable(KhatNotEstimable)`. Equal realised ratios in a finite sample do not show that the ratio is constant in θ                                                                                                                                                                                                                                                                                                                                                                                          |
-| k̂ above the threshold                                                                                                                                                     | `Reweighted`, `Unreliable(KhatAboveThreshold)`; above 1 the message adds that the mean may not exist                                                                                                                                                                                                                                                                                                                                                                                                                                    |
+| Case                                                                                                                                                                      | What happens                                                                                                                                                                                                                                                          |
+| ------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| No conditioning row after the training rows, or none of them has a value (every one is `NA`, so no row carries likelihood information and camdl knows no update occurred) | `Equal`, recorded as such; `weights_reliable` is empty                                                                                                                                                                                                                |
+| A parameter point                                                                                                                                                         | `Point`, recorded as such; the conditioning rows update the state only                                                                                                                                                                                                |
+| A draw's filter gives a conditioning row after the training rows zero likelihood (every live particle gives the observed value density zero)                              | under `reweight`, the draw has weight exactly 0 at every later origin and the prediction continues (d_p5kcs5vtuw); the invariants are below. Under `fixed`, the prediction fails, as d_ouxfbolt5b decided: the draw keeps its weight and has no state to predict from |
+| A draw's filter collapses on a training row, or loses every particle to a computational error                                                                             | the prediction fails: the first means the filter could not reconstruct the state the training rows condition, the second is not a likelihood estimate                                                                                                                 |
+| Every draw's weight is zero                                                                                                                                               | the prediction is refused                                                                                                                                                                                                                                             |
+| A non-finite or NaN log ratio by any other route                                                                                                                          | refused as an internal error naming the draw                                                                                                                                                                                                                          |
+| Fewer than 10 draws                                                                                                                                                       | `Reweighted`, k̂ not estimated, `Unreliable(FewerThanTenDraws)`, whether or not the realised ratios are equal: with one draw they are equal trivially                                                                                                                  |
+| The tail cannot be fitted (too short, too few distinct values, every realised ratio equal)                                                                                | `Reweighted`, unsmoothed, `Unreliable(KhatNotEstimable)`. Equal realised ratios in a finite sample do not show that the ratio is constant in θ                                                                                                                        |
+| k̂ above the threshold                                                                                                                                                     | `Reweighted`, `Unreliable(KhatAboveThreshold)`; above 1 the message adds that the mean may not exist                                                                                                                                                                  |
 
-Since a collapse fails the prediction, no draw's weight is exactly zero and the
-weights are always normalisable once the ratios are finite. Every predictive and
-scored row carries `weights_reliable` (`true`, `false`, or empty under `Equal`
-and `Point`); `weights.tsv` and the manifest carry each origin's diagnostics and
-reasons; each summary row carries `n_unreliable`; and `camdl compare` reports,
-for each model and each compared table, how many rows rest on unreliable
-weights. `compare` does not refuse them.
+**A zero likelihood estimate** (d_p5kcs5vtuw). A zero is an admissible value of
+the particle filter's likelihood estimate, and the importance weight it gives,
+zero, is the method's own; it is not a draw dropped by hand. On the
+measurement's data set, 12% of draws had a zero estimate at 500 particles, at a
+row their particles could not reach, though the exact likelihood is positive for
+each. These invariants hold:
+
+- **Only later predictions change.** A collapse while assimilating a row sets
+  the draw's weight for the predictions made after that row. The draw's
+  predictive samples and density for the row itself were recorded before the row
+  was assimilated and stay in that row's mixture.
+- **Only a zero likelihood after the training rows.** A zero on a training row,
+  and a draw that loses its particles to computational errors, fail the
+  prediction.
+- **Zero stays zero.** A collapsed draw has weight exactly 0 at every later
+  origin. Pareto smoothing is applied to the draws with a positive ratio and
+  cannot give a collapsed draw weight.
+- **All zero is refused.**
+- **Collapsed draws are reported on their own.** Each origin's diagnostics carry
+  the number and the fraction of collapsed draws, separately from the surviving
+  mass of particles, and they enter the reliability marker.
+
+How the relative efficiency that Pareto smoothing takes is computed when a ratio
+is zero is stated under "Dependence between draws".
+
+The weights are normalisable whenever some ratio is positive. Every predictive
+and scored row carries `weights_reliable` (`true`, `false`, or empty under
+`Equal` and `Point`); `weights.tsv` and the manifest carry each origin's
+diagnostics and reasons; each summary row carries `n_unreliable`; and
+`camdl compare` reports, for each model and each compared table, how many rows
+rest on unreliable weights. `compare` does not refuse them.
 
 **One mixture for every summary** (d_nlsrdwr7no, d_hooi2ncozn, answered). The
 predictive distribution of a row is the empirical mixture of the draws and their
@@ -1194,7 +1220,21 @@ of the 6 origins:
 | E4x       | exchange ratios, Pareto-smoothed | the filter's particles | E4x − E4: the 1/N bias against the variance of a quotient of two estimates; PMMH configuration only, reported without a criterion |
 
 E3, E4 and E4₀ are run at particle counts N of 50, 200, 500 (the default), 2000
-and 5000.
+and 5000. A filter ratio is zero from the row at which a draw's filter collapses
+(above, "A zero likelihood estimate"); on the committed data set this happens in
+every replicate, in 49.5%, 23.4%, 12.1%, 4.2% and 1.9% of draws at those
+particle counts.
+
+**How E4 is produced** (d_4syc4j4j2v). `camdl predict` takes its parameters from
+a stored fit or one point, and gains no draws-file input for the measurement.
+The harness runs camdl's own filter, smoothing, mixture and scoring components
+on the 200 exact draws, through the same code the command calls, with as little
+orchestration of its own as it can. An equivalence test then takes one PMMH fit
+and checks that `camdl predict` and the harness, given the same draws and the
+same numerical inputs, agree on each origin's raw ratios, smoothed weights,
+collapsed draws, diagnostics, predictive bands and scores. The measurement thus
+validates the algorithm camdl ships while keeping MCMC error out of the
+comparison.
 
 **Error.** At each origin, the error of an estimator is the Kullback–Leibler
 divergence KL(P*_t ‖ P̂_t), computed over the observation's finite support (the
