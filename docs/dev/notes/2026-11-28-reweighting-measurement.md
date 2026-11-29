@@ -177,7 +177,7 @@ takes; E3 also where some draw's ratio is zero.
 **Reproducing.** From the repository root:
 
 ```bash
-make reweighting-measure-runs   # jobs, the harness in 8 shards, collect → measured/runs_*.tsv (28.6 minutes here)
+make reweighting-measure-runs   # jobs, the harness in 8 shards, collect → measured/runs_*.tsv (about 25 minutes here)
 make reweighting-measure        # → every other table of measured/, criteria.tsv included (about 1 minute)
 ```
 
