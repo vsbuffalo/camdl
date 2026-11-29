@@ -797,7 +797,7 @@ fn a_forecast_reading_a_table_forcing_after_its_origin_needs_a_statement() {
     }
     assert_eq!(
         manifests["pop=realised"]["covariates"]["label"],
-        crate::fit::forecast_covariates::REALISED_LABEL,
+        crate::fit::input_labels::REALISED_COVARIATES,
         "a realised statement labels the forecast"
     );
     assert!(manifests["pop=prospective"]["covariates"].get("label").is_none());

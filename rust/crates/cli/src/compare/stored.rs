@@ -55,10 +55,6 @@ use crate::fit_store::{OpenedFit, ParameterSourceRecord, Prediction, Score};
 
 use super::{DataIdentity, Loaded, RecordedData, RowFailures, RowStreams, ScoreFacts, UnreliableRows};
 
-/// The label `score.json` gives a forecast read under a `realised` covariate
-/// statement.
-const REALISED_LABEL: &str = "conditional on covariates observed after the origin";
-
 /// The predictions compare makes of each input when `--replicates` is not
 /// given: enough for a filter-noise SE, and so the within-filter-noise check,
 /// by default.
@@ -1127,7 +1123,7 @@ fn groups_of(
         Some(v) => serde_json::from_value(v.clone()).map_err(|e| format!("score.json: forcings_held: {e}"))?,
         None => Vec::new(),
     };
-    let realised = manifest["labels"].as_array().is_some_and(|l| l.iter().any(|x| x == REALISED_LABEL));
+    let realised = crate::fit::input_labels::carries(&manifest, crate::fit::input_labels::REALISED_COVARIATES);
     let reach = manifest["reach"].as_f64().map(crate::quantile::fmt_time);
     let mut notes: Vec<String> =
         manifest["notes"].as_array().map(|n| n.iter().filter_map(|x| x.as_str().map(str::to_string)).collect()).unwrap_or_default();

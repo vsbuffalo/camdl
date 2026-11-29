@@ -1249,7 +1249,7 @@ fn manifest(
     }
     let mut labels_out: Vec<&str> = Vec::new();
     if labels.realised() {
-        labels_out.push("conditional on covariates observed after the origin");
+        labels_out.push(crate::fit::input_labels::REALISED_COVARIATES);
     }
     // A held-out row's role is as sure as the extent it was read against.
     if labels.training_extent == crate::fit_store::TrainingExtent::Declared && held_out {

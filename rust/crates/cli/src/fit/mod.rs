@@ -105,6 +105,7 @@ pub(crate) mod conditioning_rows; // a prediction's bound rows: what it assimila
 pub(crate) mod forecast_plan; // what a fixed-origin forecast predicts: its origin, reach and targets
 pub(crate) mod supplied_rows; // the rows `predict --data` supplies, bound and held as the identity holds them
 pub(crate) mod observation_boundaries; // the times at which some row of some stream ends, and the run's start
+pub(crate) mod input_labels; // the labels of a prediction that read an input observed after its origin
 pub(crate) mod forecast_covariates; // the table forcings a forecast reads after its origin, and their statements
 pub(crate) mod forecast_driver; // the fixed-origin forecast: one bootstrap filter per posterior draw
 pub(crate) mod forecast_arms; // the scenario and sweep arms of a forecast, each differing only after the origin

@@ -381,7 +381,7 @@ fn a_realised_covariate_labels_the_score() {
     let manifest: serde_json::Value = serde_json::from_str(&read(&folder, "score.json")).unwrap();
     assert_eq!(manifest["covariates"], serde_json::json!({"pop": "realised"}), "{manifest:#}");
     assert!(
-        manifest["labels"].as_array().unwrap().contains(&serde_json::json!("conditional on covariates observed after the origin")),
+        crate::fit::input_labels::carries(&manifest, crate::fit::input_labels::REALISED_COVARIATES),
         "{manifest:#}"
     );
     // The same forecast stated prospective carries no such label.

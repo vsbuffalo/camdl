@@ -36,11 +36,8 @@ use sim::compiled_model::CompiledTimeFuncKind;
 use sim::resolved_expr::ResolvedExpr;
 
 use crate::args::types::{CovariateSpec, CovariateStatement};
+use crate::fit::input_labels::REALISED_COVARIATES;
 use sim::time::TIME_TIE_EPS;
-
-/// What the label of a forecast reading covariates observed after its origin
-/// says, on its manifest and (later) on every score of it.
-pub(crate) const REALISED_LABEL: &str = "conditional on covariates observed after the origin";
 
 /// How a table forcing passes between its rows (`interpolated`'s `method`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize)]
@@ -562,7 +559,7 @@ impl Covariates {
             doc["interpolation"] = serde_json::to_value(&self.interpolation).expect("a record serializes");
         }
         if self.conditional_on_realised() {
-            doc["label"] = serde_json::json!(REALISED_LABEL);
+            doc["label"] = serde_json::json!(REALISED_COVARIATES);
         }
         Some(doc)
     }
@@ -576,7 +573,7 @@ impl Covariates {
                     CovariateStatement::Prospective => {
                         "read as it is: its values after the origin were fixed or assumed at the origin".to_string()
                     }
-                    CovariateStatement::Realised => format!("read as it is: the forecast is {REALISED_LABEL}"),
+                    CovariateStatement::Realised => format!("read as it is: the forecast is {REALISED_COVARIATES}"),
                     CovariateStatement::Hold => {
                         format!(
                             "held at {}, the table's value at the origin, wherever its argument t − lag is after the origin",
@@ -781,7 +778,7 @@ mod tests {
             assert_eq!(block["forcings"][0]["statement"], statement.as_str());
             let realised = statement == CovariateStatement::Realised;
             assert_eq!(c.conditional_on_realised(), realised);
-            assert_eq!(block.get("label").and_then(|l| l.as_str()), realised.then_some(REALISED_LABEL), "{s}");
+            assert_eq!(block.get("label").and_then(|l| l.as_str()), realised.then_some(REALISED_COVARIATES), "{s}");
             assert_eq!(block["forcings"][0].get("held").is_some(), statement == CovariateStatement::Hold);
         }
     }
