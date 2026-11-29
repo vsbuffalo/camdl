@@ -1916,14 +1916,23 @@ pub(crate) fn predict(
 }
 
 /// The refusals of a fixed-point prediction that its flags alone decide, made
-/// before anything is compiled or stored: a request the backend cannot run,
-/// `--particles` where no filter runs and `--design` outside a forecast. The
+/// before anything is compiled or stored: `--origin`, a request the backend
+/// cannot run, `--particles` where no filter runs and `--design` outside a
+/// forecast. The
 /// predictor makes the same checks again once the request is resolved, for
 /// both sources. `--binomial` and `--integrator` on a backend that has no use
 /// for them are refused by the simulator's resolution (`crate::simulator`).
 fn refuse_fixed_point_flags(args: &crate::args::PredictArgs) -> Result<(), String> {
     use crate::args::types::ForwardBackend;
     use crate::fit::prediction_request::{Engine, FitKind};
+    if let Some(origin) = &args.flags.origin {
+        return Err(format!(
+            "--origin {origin:?} forecasts from a time after the training rows, through rows supplied after them, \
+             and a fixed point given with a model file conditions only on its own --data through --holdout-after, \
+             and reads no row after it. Forecast a fixed point from the end of its training rows (drop --origin), \
+             or forecast from a later origin with a stored fit."
+        ));
+    }
     let backend = args.fixed_point.backend.unwrap_or(ForwardBackend::ChainBinomial);
     let engines = args.flags.request_flags().engines(&FitKind::fixed_point(backend))?;
     let forecast = engines.contains(&Engine::Forecast);
@@ -2339,10 +2348,11 @@ pub(crate) fn repose(
 
     // The requests the prediction recorded, as the options that ask for them
     // again of the same fit; the recomputation's run id checks that they did.
-    let (condition, horizon) = crate::fit::prediction_request::ResolvedPredict::from_settings(&settings)?.flags();
+    let asked = crate::fit::prediction_request::ResolvedPredict::from_settings(&settings)?.flags();
     let mut flags = crate::args::PredictFlags {
-        condition,
-        horizon,
+        condition: asked.condition,
+        horizon: asked.horizon,
+        origin: asked.origin,
         n_draws: Some(settings["n_draws"].as_u64().ok_or_else(|| bad("n_draws"))? as usize),
         seed: Some(settings["seed"].as_u64().ok_or_else(|| bad("seed"))?),
         stream: strings(&settings["stream"]),
@@ -2965,9 +2975,11 @@ fn run_predict(
     // gated by a backend witness ([`FilterableFit`]), which resolution has
     // already checked: `one_step_fit` is `Some` exactly when it runs.
     use crate::fit::prediction_request::{Engine, FitKind, ResolvedPredict};
-    let requests = ResolvedPredict::from_command(args.flags.request_flags(), &FitKind::of(&posterior), |h| {
-        crate::fit::forecast_plan::parse_reach(h, &model.time_unit, model.origin.as_deref())
-    })?;
+    let requests = ResolvedPredict::from_command(
+        args.flags.request_flags(),
+        &FitKind::of(&posterior),
+        &crate::fit::forecast_plan::ModelTimes::of(&model),
+    )?;
     let want_free_forward = requests.has(Engine::FreeForward);
     let forecast_reach = requests.forecast_reach();
     let one_step_fit: Option<FilterableFit> = requests
@@ -3280,6 +3292,19 @@ fn run_predict(
     // predictive row's `role` is read off it, and a fit that recorded none is
     // refused here, before anything is computed.
     let training_rows = TrainingRows::read(&model, &compiled, &config, dt, &partition, &held_out)?;
+    // A forecast's origin judged against the end of the training rows:
+    // `--origin` at the training end is the forecast from it, with its
+    // identity, and an origin before it is refused.
+    let options = PredictOptions {
+        requests: options.requests.clone().at_training_end(training_rows.partition.extent(), |t| {
+            match calendar.date_of(t) {
+                Some(d) => format!("t = {} ({})", crate::quantile::fmt_time(t), d.into_string()),
+                None => format!("t = {}", crate::quantile::fmt_time(t)),
+            }
+        })?,
+        ..options
+    };
+    let later_origin = options.requests.later_origin();
     let training_files: BTreeMap<String, String> = {
         let data = config
             .data_spec()
@@ -3304,10 +3329,13 @@ fn run_predict(
     };
     // The rows `--data` and `--data-held-out` supply, divided by the
     // requests into the rows they assimilate and the rows they only predict,
-    // as the identity holds them.
+    // as the identity holds them. A forecast from a later origin is bound
+    // even with no file, so that its origin is judged against the rows.
     let supplied = match (restored, &source) {
         (Some(rows), _) => rows.clone(),
-        (None, PredictSource::Posterior(_)) if !args.data.is_empty() || !args.posterior.data_held_out.is_empty() => {
+        (None, PredictSource::Posterior(_))
+            if !args.data.is_empty() || !args.posterior.data_held_out.is_empty() || later_origin.is_some() =>
+        {
             crate::fit::supplied_rows::bind(&fit_rows, &args.data, &args.posterior.data_held_out, &options.requests)?
         }
         _ => crate::fit::supplied_rows::SuppliedRows::default(),
@@ -3378,7 +3406,7 @@ fn run_predict(
                 baseline: no_overlay,
                 binding,
                 conditioning: split.as_ref().map(|s| &s.conditioning),
-                origin: None,
+                origin: later_origin,
             },
         )?;
         written.extend(target_row_files);
@@ -6624,7 +6652,7 @@ mod tests {
         let varied = [
             ("requests", PredictOptions { requests: requests(PredictionRequest::one_step()), ..base.clone() }),
             ("requests", PredictOptions { requests: ResolvedPredict::default_filtered(), ..base.clone() }),
-            ("reach", PredictOptions { requests: requests(PredictionRequest::forecast(14.0)), ..base.clone() }),
+            ("reach", PredictOptions { requests: requests(PredictionRequest::forecast_from(crate::fit::prediction_request::OriginSpec::TrainingEnd, 14.0)), ..base.clone() }),
             ("n_draws", PredictOptions { n_draws: 7, ..base.clone() }),
             ("seed", PredictOptions { seed: 2, ..base.clone() }),
             ("stream", PredictOptions { stream: vec!["a".into()], ..base.clone() }),

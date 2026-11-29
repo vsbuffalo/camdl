@@ -1,6 +1,6 @@
-//! `camdl predict --horizon`: the fixed-origin forecast of a fit,
-//! from the end of its training rows out to `--horizon`
-//! (`docs/engineering/forecasting.md` §1.2, §3.5; migration plan, Stage 5).
+//! `camdl predict --horizon`: the fixed-origin forecast of a fit, from the
+//! end of its training rows, or from the later time `--origin` names, out to
+//! `--horizon` (`docs/engineering/forecasting.md` §1.2, §3.5).
 //!
 //! Reads the fit's recorded training partition (verified against the data),
 //! builds the [`ForecastPlan`], runs the [`fixed_origin_forecast`] driver over
@@ -682,21 +682,33 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
         forecasts.push(ArmForecast { label: arm.label, difference: arm.difference, fc });
     }
 
+    // The draws' weights at the origin: a posterior's are fixed when a row
+    // with a value after the training rows conditions the state, since no
+    // row updates the parameters.
+    let weights = crate::fit::predicted_from::WeightsAt::of(
+        job.posterior.treatment(), plan.conditioning().valued_after_training());
     let mut written = write_tables(&forecasts, model, job.schema, &out_dir, &draw_refs)?;
     written.push(write_manifest(&forecasts, &job, ManifestInputs {
         record: &record, skipped: &skipped,
         draw_refs: &draw_refs, design_files: &design_digests, out_dir: &out_dir, address_key: &address_key,
-        options: &options, covariates: &covariates,
+        options: &options, covariates: &covariates, weights,
     })?);
     let fc = &forecasts[0].fc;
     out.say(format_args!(
-        "predict: forecast from t = {} (the end of the training rows) to t = {}: {} \
+        "predict: forecast from t = {} ({}) to t = {}: {} \
          target(s) on {} stream(s), {} draws × {} particles, {} arm(s)",
-        fc.plan.origin(), fc.plan.origin() + fc.plan.horizon(), fc.plan.targets().len(),
+        fc.plan.origin(),
+        match job.origin {
+            Some(_) => "--origin, after the training rows",
+            None => "the end of the training rows",
+        },
+        fc.plan.origin() + fc.plan.horizon(), fc.plan.targets().len(),
         fc.plan.sources().len(), fc.n_draws, fc.n_particles, forecasts.len()));
+    if let Some(statement) = weights.statement() {
+        out.say(format_args!("predict: forecast from t = {}: {statement}", fc.plan.origin()));
+    }
     let scored = match job.binding {
         Some(b) => {
-            let weights = crate::fit::predicted_from::WeightsAt::of(job.posterior.treatment(), false);
             let mut scored = scored_targets(&forecasts, &held_out_values, model, weights);
             scored.notes.extend(unmatched_outcomes(&plan, b));
             scored
@@ -775,14 +787,17 @@ fn streams_left_out(
     Ok(skipped)
 }
 
-/// One note per stream with outcome rows after the conditioning rows that
-/// hold a value and measure no target of `plan` (a row past the horizon, or
-/// one whose period no target shares), saying how many are not scored. A row
-/// holding `NA` is not counted: it is not scored in any mode.
+/// One note per stream with outcome rows after the origin that hold a value
+/// and measure no target of `plan` (a row past the horizon, or one whose
+/// period no target shares), saying how many are not scored. A row holding
+/// `NA` is not counted: it is not scored in any mode. A row ending at or
+/// before the origin is a conditioning row of the forecast, which the
+/// outcomes must agree with, and is not counted either.
 fn unmatched_outcomes(plan: &ForecastPlan, outcomes: &crate::fit::scoring::OutcomeBinding) -> Vec<String> {
     outcomes.rows.keys()
         .filter_map(|stream| {
             let n = outcomes.after_conditioning(stream).iter()
+                .filter(|r| r.measures.end() > plan.origin() + crate::fit::runner::TIME_TIE_EPS)
                 .filter(|r| matches!(r.cell, Some(sim::inference::ObsCell::Scalar(_))))
                 .filter(|r| !plan.targets().iter()
                     .any(|t| &t.stream == stream && crate::fit::forecast_plan::same_span(&r.measures, &t.measures)))
@@ -1116,13 +1131,15 @@ struct ManifestInputs<'a> {
     options: &'a crate::fit::predict::PredictOptions,
     /// The statements of the table forcings read after the origin.
     covariates: &'a Covariates,
+    /// The draws' weights at the origin.
+    weights: crate::fit::predicted_from::WeightsAt,
 }
 
 /// `forecast.json`: what the forecast predicted and what conditioned it.
 fn write_manifest(arms: &[ArmForecast], job: &ForecastJob, m: ManifestInputs) -> Result<PathBuf, String> {
     let ManifestInputs {
         record, skipped, draw_refs, design_files, out_dir, address_key, options,
-        covariates,
+        covariates, weights,
     } = m;
     let fc = &arms[0].fc;
     let point = |t: f64| serde_json::json!({
@@ -1261,6 +1278,12 @@ fn write_manifest(arms: &[ArmForecast], job: &ForecastJob, m: ManifestInputs) ->
     // none.
     if let Some(block) = covariates.manifest(fc.plan.origin(), point) {
         doc["covariates"] = block;
+    }
+    // What the draws' weights at the origin mean, when the state was
+    // conditioned on rows with values after the training rows; absent
+    // otherwise.
+    if let Some(block) = crate::fit::predicted_from::weights_manifest([weights]) {
+        doc["conditioning_rows"]["draw_weights"] = block;
     }
     // D86: the same `chain_selection` block `predictive.json` carries, absent
     // when the full cloud was used.

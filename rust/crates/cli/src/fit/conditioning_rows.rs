@@ -42,7 +42,9 @@
 //! latest end among every stream's training rows: the draws' weights after T
 //! are the filter's likelihood increments after T, which do not account for a
 //! row ending at or before it. A row a request reads must end by the end of the
-//! run (`simulate { to }`).
+//! run (`simulate { to }`). A third keeps a forecast's origin a time the filter
+//! already stops at: an origin after T must be the end of some bound row of
+//! some stream, `NA` rows included, and not after the last of them.
 //!
 //! The values a score evaluates predictions against are [`EvaluationOutcomes`],
 //! a separate type that converts into neither part and holds no observation
@@ -378,6 +380,43 @@ fn refuse_at_or_before_extent(partition: &TrainingPartition, bound: &RowsByStrea
     Ok(())
 }
 
+/// Refuse a forecast among `readings` whose origin is after `extent`, the
+/// training extent, unless some row of `bound`, of any stream, ends at it:
+/// naming the observation boundaries on either side, or the last row's end
+/// when the origin is after every row. The forecast filters every bound
+/// stream, so these are the boundaries of all of them, and an origin at one
+/// is a stop the filter makes whether or not the forecast is made from it.
+fn refuse_origin_off_the_rows(bound: &RowsByStream, readings: &[Reading], extent: f64, run_start: f64) -> Result<(), String> {
+    let boundaries = ObservationBoundaries::new(run_start, bound.values().flatten());
+    for reading in readings {
+        let Reading::Forecast { origin } = *reading else { continue };
+        if ends_at_or_before(origin, extent) || boundaries.is_boundary(origin) {
+            continue;
+        }
+        return Err(match boundaries.earliest_after(origin) {
+            None => format!(
+                "--origin t = {} is after the end of the last row of the data the forecast is given, t = {}: a \
+                 forecast's state is conditioned on the rows up to its origin, and no row reaches it. Supply the \
+                 rows up to the origin with --data STREAM=FILE or --data-held-out STREAM=FILE, or give an origin at \
+                 or before t = {}.",
+                fmt_time(origin),
+                fmt_time(boundaries.last_row_end().unwrap_or(extent)),
+                fmt_time(boundaries.last_row_end().unwrap_or(extent))
+            ),
+            Some(after) => format!(
+                "--origin t = {} is not a time at which a row of the data the forecast is given ends; the \
+                 observation boundaries on either side are {} and t = {}. A forecast's origin is the end of some \
+                 row of some stream, a row whose value is NA included, so that the particle filter already stops \
+                 there; give one of those times.",
+                fmt_time(origin),
+                boundaries.latest_before(origin),
+                fmt_time(after)
+            ),
+        });
+    }
+    Ok(())
+}
+
 /// Refuse a row of `bound` that one of `readings` reads and that ends after
 /// `run_end`. A request that predicts the data's rows reads every row of the
 /// streams in `predicted`; a forecast reads the rows through its origin.
@@ -451,6 +490,12 @@ impl ConditioningRows {
     /// The conditioning rows of `stream` after its training rows.
     pub(crate) fn after_training(&self, stream: &str) -> &[ObservedRow] {
         self.streams.get(stream).map_or(&[], |p| &p.rows[p.training..])
+    }
+
+    /// Whether some stream's conditioning rows after its training rows hold
+    /// a value: a row whose value is `NA` assimilates nothing.
+    pub(crate) fn valued_after_training(&self) -> bool {
+        self.streams.values().any(|p| p.rows[p.training..].iter().any(|r| matches!(r.cell, Some(ObsCell::Scalar(_)))))
     }
 
     /// Each stream's conditioning rows as a row count and row digest, sorted
@@ -611,7 +656,8 @@ impl store::Content for TargetRowRecord {
 ///
 /// Refused, in this order: a stream whose rows do not begin with its training
 /// rows; a row after the training rows, of any stream, that ends at or before
-/// the training extent; and a row some request reads that ends after
+/// the training extent; a forecast origin after the training extent at which
+/// no bound row ends; and a row some request reads that ends after
 /// `run_end`.
 pub(crate) fn split(
     predict: &ResolvedPredict,
@@ -645,6 +691,7 @@ fn split_readings(
         check_training_prefix(partition, training, stream, rows)?;
     }
     refuse_at_or_before_extent(partition, &bound)?;
+    refuse_origin_off_the_rows(&bound, readings, partition.extent(), run_start)?;
     refuse_after_run(&bound, readings, predicted, run_end)?;
     // The one-step filter's stops: the row ends of the streams it binds.
     let boundaries = ObservationBoundaries::new(
@@ -845,13 +892,61 @@ mod tests {
             .is_ok());
     }
 
+    /// A forecast from origin 56, after the training rows, conditions on the
+    /// rows through it; an origin at no row end is refused naming the
+    /// boundaries on either side, and one after the last row naming its end.
+    /// With two streams an origin at the end of either one's row is a
+    /// boundary, a row whose value is `NA` included.
+    #[test]
+    fn a_later_origin_is_a_time_some_bound_row_ends() {
+        let training = by_stream(&[("cases", weeks(1, 6))]);
+        let partition = partition_of(&training);
+        let at = |origin: f64| {
+            ResolvedPredict::new(vec![PredictionRequest::forecast_from(OriginSpec::At(origin), 14.0)]).unwrap()
+        };
+        let s = split(&at(56.0), &partition, &training, by_stream(&[("cases", weeks(1, 10))]), &every(&training), RUN_START, RUN_END)
+            .unwrap();
+        assert_eq!(positions(s.conditioning.after_training("cases")), vec![6, 7], "weeks 7 and 8");
+
+        let err = split(&at(52.5), &partition, &training, by_stream(&[("cases", weeks(1, 10))]), &every(&training), RUN_START, RUN_END)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "--origin t = 52.5 is not a time at which a row of the data the forecast is given ends; the observation \
+             boundaries on either side are t = 49 and t = 56. A forecast's origin is the end of some row of some \
+             stream, a row whose value is NA included, so that the particle filter already stops there; give one of \
+             those times."
+        );
+        let err = split(&at(77.0), &partition, &training, by_stream(&[("cases", weeks(1, 10))]), &every(&training), RUN_START, RUN_END)
+            .unwrap_err();
+        assert_eq!(
+            err,
+            "--origin t = 77 is after the end of the last row of the data the forecast is given, t = 70: a \
+             forecast's state is conditioned on the rows up to its origin, and no row reaches it. Supply the rows \
+             up to the origin with --data STREAM=FILE or --data-held-out STREAM=FILE, or give an origin at or \
+             before t = 70."
+        );
+        let err = split(&at(56.0), &partition, &training, training.clone(), &every(&training), RUN_START, RUN_END).unwrap_err();
+        assert!(err.contains("after the end of the last row of the data the forecast is given, t = 42"), "{err}");
+
+        // A daily stream's row ending at 52 makes 52 a boundary for both;
+        // an NA row's end is one too.
+        let training = by_stream(&[("cases", weeks(1, 6)), ("daily", vec![row(0, 41.0, 42.0, Some(1.0))])]);
+        let partition = partition_of(&training);
+        let daily = vec![row(0, 41.0, 42.0, Some(1.0)), row(1, 51.0, 52.0, None)];
+        let s = split(&at(52.0), &partition, &training, by_stream(&[("cases", weeks(1, 10)), ("daily", daily)]), &every(&training), RUN_START, RUN_END)
+            .unwrap();
+        assert_eq!(positions(s.conditioning.after_training("cases")), vec![6], "week 7 ends at 49, before 52");
+        assert_eq!(positions(s.conditioning.after_training("daily")), vec![1], "the NA row ending at 52");
+    }
+
     /// A forecast from the end of the training rows has its origin at the
     /// training extent: its conditioning rows are the training rows.
     #[test]
     fn a_forecast_from_the_training_end_conditions_on_the_training_rows() {
         let training = by_stream(&[("cases", weeks(1, 6))]);
         let partition = partition_of(&training);
-        let forecast = ResolvedPredict::new(vec![PredictionRequest::forecast(28.0)]).unwrap();
+        let forecast = ResolvedPredict::new(vec![PredictionRequest::forecast_from(crate::fit::prediction_request::OriginSpec::TrainingEnd, 28.0)]).unwrap();
         let s = split(&forecast, &partition, &training, by_stream(&[("cases", weeks(1, 10))]), &every(&training), RUN_START, RUN_END).unwrap();
         assert_eq!(positions(s.conditioning.rows("cases")), (0..6).collect::<Vec<_>>());
         assert!(s.targets.rows("cases").is_empty());
@@ -870,7 +965,7 @@ mod tests {
         assert!(err.contains("training extent, t = 42"), "{err}");
         assert!(err.contains("'cases'"), "names the stream whose training reaches it: {err}");
         // Every request refuses it, a forecast included.
-        let forecast = ResolvedPredict::new(vec![PredictionRequest::forecast(28.0)]).unwrap();
+        let forecast = ResolvedPredict::new(vec![PredictionRequest::forecast_from(crate::fit::prediction_request::OriginSpec::TrainingEnd, 28.0)]).unwrap();
         let bound = by_stream(&[("cases", weeks(1, 8)), ("hosp", weeks(1, 6))]);
         assert!(split(&forecast, &partition, &training, bound, &every(&training), RUN_START, RUN_END).is_err());
         // A row ending a tie's width after the extent is still at it.

@@ -360,6 +360,12 @@ pub(crate) fn predict_horizon() -> Option<String> {
     Some("3 weeks".into())
 }
 
+/// The end of day 30 of the fixture fit's daily cases, a row after its
+/// training rows, where the base forecasts from day 28.
+pub(crate) fn predict_origin() -> Option<String> {
+    Some("30".into())
+}
+
 /// A design file of the survey stream whose first target's number tested
 /// differs from the base's `design.tsv`.
 pub(crate) fn predict_design() -> Vec<String> {

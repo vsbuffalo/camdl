@@ -3,10 +3,12 @@
 //! from which origin each prediction is issued ([`Origins`]) and what is
 //! predicted ([`TargetSelection`]).
 //!
-//! The command line (`--condition`, `--horizon`) is resolved once, against
-//! the kind of fit the parameters come from, by
-//! [`ResolvedPredict::from_command`]; a stored prediction's identity is read
-//! back by [`ResolvedPredict::from_settings`]. The engines, the options that
+//! The command line (`--condition`, `--horizon`, `--origin`) is resolved
+//! once, against the kind of fit the parameters come from, by
+//! [`ResolvedPredict::from_command`], and a forecast's origin against the
+//! end of the fit's training rows by [`ResolvedPredict::at_training_end`]; a
+//! stored prediction's identity is read back by
+//! [`ResolvedPredict::from_settings`]. The engines, the options that
 //! key a prediction and `camdl compare` read the resolved value, and nothing
 //! after resolution reads the flags. The defaults and refusals are those of
 //! `docs/camdl-run-spec.md` §2.2.2.
@@ -60,7 +62,8 @@ pub(crate) enum Origins {
 pub(crate) enum OriginSpec {
     /// The end of the last training row, `NA` rows included.
     TrainingEnd,
-    /// A time after the training rows at which some row ends, in model time.
+    /// A time after the end of the training rows at which some row of the
+    /// rows the forecast conditions on ends, in model time (`--origin`).
     At(f64),
 }
 
@@ -83,8 +86,8 @@ pub(crate) enum Engine {
     /// One particle filter per draw, predicting each row before assimilating
     /// it.
     OneStep,
-    /// One particle filter per draw through the training rows, then forward
-    /// to the targets.
+    /// One particle filter per draw through the rows up to the origin, then
+    /// forward to the targets.
     Forecast,
 }
 
@@ -167,9 +170,6 @@ impl std::fmt::Display for Unsupported {
             (Conditioning::None, Origins::Single(_), TargetSelection::Declared { .. }) => {
                 f.write_str(": a forecast is made from the state the training rows condition")
             }
-            (Conditioning::Filter, Origins::Single(OriginSpec::At(_)), _) => {
-                f.write_str(": a forecast is made from the end of the training rows")
-            }
             _ => Ok(()),
         }
     }
@@ -177,8 +177,8 @@ impl std::fmt::Display for Unsupported {
 
 impl PredictionRequest {
     /// Admits the combinations camdl computes, free-forward, one-step and a
-    /// forecast from the end of the training rows, and refuses every other
-    /// one with a message naming it.
+    /// forecast from one origin, the end of the training rows or a later
+    /// one, and refuses every other one with a message naming it.
     pub(crate) fn new(
         conditioning: Conditioning,
         origins: Origins,
@@ -188,7 +188,7 @@ impl PredictionRequest {
         match (conditioning, origins, targets) {
             (C::None, O::RunStart, T::DataRows)
             | (C::Filter, O::PreviousObservation, T::DataRows)
-            | (C::Filter, O::Single(OriginSpec::TrainingEnd), T::Declared { .. }) => {
+            | (C::Filter, O::Single(OriginSpec::TrainingEnd | OriginSpec::At(_)), T::Declared { .. }) => {
                 Ok(PredictionRequest { conditioning, origins, targets })
             }
             _ => Err(Unsupported { conditioning, origins, targets }),
@@ -212,11 +212,11 @@ impl PredictionRequest {
     }
 
     /// The forecast of the declared periods within `reach` model time units
-    /// of the end of the training rows, filtered through them.
-    pub(crate) fn forecast(reach: f64) -> Self {
+    /// of `origin`, filtered through the rows up to it.
+    pub(crate) fn forecast_from(origin: OriginSpec, reach: f64) -> Self {
         PredictionRequest {
             conditioning: Conditioning::Filter,
-            origins: Origins::Single(OriginSpec::TrainingEnd),
+            origins: Origins::Single(origin),
             targets: TargetSelection::Declared { reach },
         }
     }
@@ -246,6 +246,15 @@ impl PredictionRequest {
             TargetSelection::DataRows => None,
         }
     }
+
+    /// A forecast's origin when it is later than the end of the training
+    /// rows, in model time; `None` for any other request.
+    pub(crate) fn later_origin(&self) -> Option<f64> {
+        match self.origins {
+            Origins::Single(OriginSpec::At(o)) => Some(o),
+            Origins::Single(OriginSpec::TrainingEnd) | Origins::RunStart | Origins::PreviousObservation => None,
+        }
+    }
 }
 
 /// Everything one `camdl predict` computes: one or more admitted requests, no
@@ -256,6 +265,15 @@ pub(crate) struct ResolvedPredict {
     requests: Vec<PredictionRequest>,
 }
 
+/// The options of `camdl predict` that ask for some requests again
+/// ([`ResolvedPredict::flags`]): `--condition`, `--horizon` and `--origin`.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub(crate) struct RequestOptions {
+    pub condition: Option<Conditioning>,
+    pub horizon: Option<String>,
+    pub origin: Option<String>,
+}
+
 /// The options of `camdl predict` that choose its requests, as given.
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct RequestFlags<'a> {
@@ -263,6 +281,17 @@ pub(crate) struct RequestFlags<'a> {
     pub condition: Option<Conditioning>,
     /// `--horizon`, as written.
     pub horizon: Option<&'a str>,
+    /// `--origin`, as written.
+    pub origin: Option<&'a str>,
+}
+
+/// How resolution reads the times `--horizon` and `--origin` give into model
+/// time, under the fit's model.
+pub(crate) trait ForecastTimes {
+    /// `--horizon`, a duration: the forecast's reach in model time units.
+    fn reach(&self, horizon: &str) -> Result<f64, String>;
+    /// `--origin`, a model time or a date under the model's `origin`.
+    fn origin(&self, origin: &str) -> Result<f64, String>;
 }
 
 /// What resolution reads of the source of a prediction's parameters: the
@@ -299,7 +328,7 @@ impl<'a> FitKind<'a> {
 impl crate::args::PredictFlags {
     /// The options among these that choose the prediction's requests.
     pub(crate) fn request_flags(&self) -> RequestFlags<'_> {
-        RequestFlags { condition: self.condition, horizon: self.horizon.as_deref() }
+        RequestFlags { condition: self.condition, horizon: self.horizon.as_deref(), origin: self.origin.as_deref() }
     }
 }
 
@@ -307,7 +336,16 @@ impl RequestFlags<'_> {
     /// Whether these options are a combination some fit can admit: the
     /// refusals that do not depend on the fit.
     pub(crate) fn check(&self) -> Result<(), String> {
-        let Some(h) = self.horizon else { return Ok(()) };
+        let Some(h) = self.horizon else {
+            return match self.origin {
+                Some(o) => Err(format!(
+                    "--origin {o:?} moves a forecast's origin, and no forecast is asked for: a forecast is asked \
+                     for by --horizon DURATION, the reach of its targets past the origin. Add --horizon, or drop \
+                     --origin."
+                )),
+                None => Ok(()),
+            };
+        };
         let word = h.trim().replace('_', "-");
         if matches!(word.as_str(), "free-forward" | "one-step" | "forecast") {
             return Err("--horizon sets a forecast's reach (a duration such as \"4 weeks\"); a free-forward \
@@ -374,15 +412,12 @@ impl ResolvedPredict {
     }
 
     /// The requests `flags` make of a fit of kind `fit`, or the refusal named
-    /// in `docs/camdl-run-spec.md` §2.2.2. `reach` reads `--horizon` into
-    /// model time units; it is called only for a forecast the fit admits.
-    pub(crate) fn from_command(
-        flags: RequestFlags,
-        fit: &FitKind,
-        reach: impl FnOnce(&str) -> Result<f64, String>,
-    ) -> Result<Self, String> {
+    /// in `docs/camdl-run-spec.md` §2.2.2. `times` reads `--horizon` and
+    /// `--origin` into model time; it is called only for a forecast the fit
+    /// admits. A forecast given `--origin` is issued from that time, which
+    /// [`Self::at_training_end`] then judges against the training rows.
+    pub(crate) fn from_command(flags: RequestFlags, fit: &FitKind, times: &dyn ForecastTimes) -> Result<Self, String> {
         let engines = flags.engines(fit)?;
-        let mut reach = Some(reach);
         let requests = engines
             .into_iter()
             .map(|e| {
@@ -390,13 +425,50 @@ impl ResolvedPredict {
                     Engine::FreeForward => PredictionRequest::free_forward(),
                     Engine::OneStep => PredictionRequest::one_step(),
                     Engine::Forecast => {
-                        let parse = reach.take().expect("one forecast request");
-                        PredictionRequest::forecast(parse(flags.horizon.expect("a forecast is asked by --horizon"))?)
+                        let reach = times.reach(flags.horizon.expect("a forecast is asked by --horizon"))?;
+                        let origin = match flags.origin {
+                            Some(o) => OriginSpec::At(times.origin(o)?),
+                            None => OriginSpec::TrainingEnd,
+                        };
+                        PredictionRequest::forecast_from(origin, reach)
                     }
                 })
             })
             .collect::<Result<Vec<_>, String>>()?;
         ResolvedPredict::new(requests)
+    }
+
+    /// These requests with a forecast's origin judged against `extent`, the
+    /// end of the fit's training rows. An origin within [`TIME_TIE_EPS`] of
+    /// it is the end of the training rows, so `--origin` at the training end
+    /// asks for the forecast, and the identity, that no `--origin` asks for.
+    /// An origin before it is refused, each time written as `describe`
+    /// writes it: a forecast from there would condition its state on fewer
+    /// rows than the parameters were fitted to.
+    ///
+    /// [`TIME_TIE_EPS`]: crate::fit::runner::TIME_TIE_EPS
+    pub(crate) fn at_training_end(self, extent: f64, describe: impl Fn(f64) -> String) -> Result<Self, String> {
+        use crate::fit::runner::TIME_TIE_EPS;
+        let requests = self
+            .requests
+            .into_iter()
+            .map(|r| match r.origins {
+                Origins::Single(OriginSpec::At(o)) if (o - extent).abs() <= TIME_TIE_EPS => {
+                    Ok(PredictionRequest { origins: Origins::Single(OriginSpec::TrainingEnd), ..r })
+                }
+                Origins::Single(OriginSpec::At(o)) if o < extent => Err(format!(
+                    "--origin {} is before the end of the fit's training rows, {}: a forecast from it would \
+                     condition its state on fewer rows than the parameters were fitted to. A forecast is issued \
+                     from the end of the training rows, or from a later time at which a row of the data ends; \
+                     give an origin at or after {}.",
+                    describe(o),
+                    describe(extent),
+                    describe(extent)
+                )),
+                _ => Ok(r),
+            })
+            .collect::<Result<Vec<_>, String>>()?;
+        Ok(ResolvedPredict { requests })
     }
 
     /// The requests a stored prediction's identity `settings` records under
@@ -432,19 +504,30 @@ impl ResolvedPredict {
         self.requests.iter().find_map(PredictionRequest::reach)
     }
 
+    /// The origin of the forecast, when the prediction is one issued later
+    /// than the end of the training rows.
+    pub(crate) fn later_origin(&self) -> Option<f64> {
+        self.requests.iter().find_map(PredictionRequest::later_origin)
+    }
+
     /// Whether some request runs a particle filter.
     pub(crate) fn runs_filter(&self) -> bool {
         self.requests.iter().any(|r| r.conditioning() == Conditioning::Filter)
     }
 
     /// The options of `camdl predict` that resolve to these requests on the
-    /// fit they were resolved against: `--condition`, and `--horizon` as a
-    /// bare number of model time units. Only the default of a chain-binomial
-    /// fit makes two requests, and no `--condition` asks for it again.
-    pub(crate) fn flags(&self) -> (Option<Conditioning>, Option<String>) {
+    /// fit they were resolved against: `--condition`, and `--horizon` and
+    /// `--origin` as bare numbers of model time units. Only the default of a
+    /// chain-binomial fit makes two requests, and no `--condition` asks for
+    /// it again.
+    pub(crate) fn flags(&self) -> RequestOptions {
         match self.requests.as_slice() {
-            [one] => (one.engine().condition(), one.reach().map(|r| format!("{r}"))),
-            _ => (None, None),
+            [one] => RequestOptions {
+                condition: one.engine().condition(),
+                horizon: one.reach().map(|r| format!("{r}")),
+                origin: one.later_origin().map(|o| format!("{o}")),
+            },
+            _ => RequestOptions::default(),
         }
     }
 
@@ -477,11 +560,56 @@ mod tests {
         FitKind { backend, treatment: TreatmentKind::PlugIn, leaf: "if2", method: Some(FitAlgorithm::If2) }
     }
 
-    fn resolve(fit: &FitKind, condition: Option<Conditioning>, horizon: Option<&str>) -> Result<ResolvedPredict, String> {
-        ResolvedPredict::from_command(RequestFlags { condition, horizon }, fit, |h| {
+    /// Reads `4 weeks` as 28 and an origin as a number, and refuses every
+    /// other horizon.
+    struct Days;
+
+    impl ForecastTimes for Days {
+        fn reach(&self, h: &str) -> Result<f64, String> {
             assert_eq!(h, "4 weeks");
             Ok(28.0)
-        })
+        }
+        fn origin(&self, o: &str) -> Result<f64, String> {
+            o.parse::<f64>().map_err(|e| e.to_string())
+        }
+    }
+
+    /// Reads every time as a bare number, as the options a stored request
+    /// gives back spell them.
+    struct Numbers;
+
+    impl ForecastTimes for Numbers {
+        fn reach(&self, h: &str) -> Result<f64, String> {
+            h.parse::<f64>().map_err(|e| e.to_string())
+        }
+        fn origin(&self, o: &str) -> Result<f64, String> {
+            o.parse::<f64>().map_err(|e| e.to_string())
+        }
+    }
+
+    /// Refuses every time with `why`, or panics when `why` is `None`.
+    struct Refusing(Option<&'static str>);
+
+    impl ForecastTimes for Refusing {
+        fn reach(&self, _: &str) -> Result<f64, String> {
+            Err(self.0.expect("no time is read").to_string())
+        }
+        fn origin(&self, _: &str) -> Result<f64, String> {
+            Err(self.0.expect("no time is read").to_string())
+        }
+    }
+
+    fn resolve(fit: &FitKind, condition: Option<Conditioning>, horizon: Option<&str>) -> Result<ResolvedPredict, String> {
+        resolve_from(fit, condition, horizon, None)
+    }
+
+    fn resolve_from(
+        fit: &FitKind,
+        condition: Option<Conditioning>,
+        horizon: Option<&str>,
+        origin: Option<&str>,
+    ) -> Result<ResolvedPredict, String> {
+        ResolvedPredict::from_command(RequestFlags { condition, horizon, origin }, fit, &Days)
     }
 
     fn engines(r: &ResolvedPredict) -> Vec<Engine> {
@@ -502,7 +630,7 @@ mod tests {
             assert_eq!(resolve(&fit, Some(Conditioning::Filter), None).unwrap().requests(), [PredictionRequest::one_step()]);
             for condition in [None, Some(Conditioning::Filter)] {
                 let fc = resolve(&fit, condition, Some("4 weeks")).unwrap();
-                assert_eq!(fc.requests(), [PredictionRequest::forecast(28.0)]);
+                assert_eq!(fc.requests(), [PredictionRequest::forecast_from(OriginSpec::TrainingEnd, 28.0)]);
                 assert_eq!(fc.forecast_reach(), Some(28.0));
                 assert!(fc.runs_filter());
             }
@@ -558,27 +686,29 @@ mod tests {
     #[test]
     fn the_reach_is_read_only_for_an_admitted_forecast() {
         let cb = posterior(ForwardBackend::ChainBinomial);
-        let flags = RequestFlags { condition: None, horizon: Some("4 parsecs") };
-        let err = ResolvedPredict::from_command(flags, &cb, |_| Err("unknown unit 'parsecs'".into())).unwrap_err();
+        let flags = RequestFlags { condition: None, horizon: Some("4 parsecs"), origin: None };
+        let err = ResolvedPredict::from_command(flags, &cb, &Refusing(Some("unknown unit 'parsecs'"))).unwrap_err();
         assert_eq!(err, "unknown unit 'parsecs'");
         let ode = posterior(ForwardBackend::Ode);
-        let refused = ResolvedPredict::from_command(flags, &ode, |_| panic!("an ODE forecast reads no reach"));
+        let refused = ResolvedPredict::from_command(flags, &ode, &Refusing(None));
         assert!(refused.unwrap_err().contains("ODE"));
-        let word = RequestFlags { condition: None, horizon: Some("one_step") };
-        let err = ResolvedPredict::from_command(word, &cb, |_| panic!("a mode word is not a reach")).unwrap_err();
+        let word = RequestFlags { condition: None, horizon: Some("one_step"), origin: None };
+        let err = ResolvedPredict::from_command(word, &cb, &Refusing(None)).unwrap_err();
         assert!(err.contains("--condition filter"), "{err}");
     }
 
     /// The combinations admitted are free-forward, one-step and a forecast
-    /// from the training end; every other one is refused naming it.
+    /// from the training end or a later origin; every other one is refused
+    /// naming it.
     #[test]
-    fn only_the_three_computed_combinations_are_admitted() {
+    fn only_the_four_computed_combinations_are_admitted() {
         use {Conditioning as C, Origins as O, TargetSelection as T};
         let declared = T::Declared { reach: 7.0 };
         let admitted = [
             (C::None, O::RunStart, T::DataRows),
             (C::Filter, O::PreviousObservation, T::DataRows),
             (C::Filter, O::Single(OriginSpec::TrainingEnd), declared),
+            (C::Filter, O::Single(OriginSpec::At(30.0)), declared),
         ];
         for (c, o, t) in admitted {
             assert!(PredictionRequest::new(c, o, t).is_ok(), "{c:?} {o:?} {t:?}");
@@ -601,8 +731,8 @@ mod tests {
             "camdl does not compute a prediction of the declared periods within 7 time units issued from the end \
              of the training rows with no conditioning: a forecast is made from the state the training rows condition"
         );
-        let later = PredictionRequest::new(C::Filter, O::Single(OriginSpec::At(30.0)), declared).unwrap_err();
-        assert!(later.to_string().contains("issued from t = 30"), "{later}");
+        let later = PredictionRequest::new(C::Filter, O::Single(OriginSpec::At(30.0)), T::DataRows).unwrap_err();
+        assert!(later.to_string().contains("of the data's rows issued from t = 30"), "{later}");
     }
 
     /// The requests a prediction records read back as the same requests, and
@@ -612,20 +742,24 @@ mod tests {
         let cb = posterior(ForwardBackend::ChainBinomial);
         let ode = posterior(ForwardBackend::Ode);
         let cases = [
-            (cb, None, None),
-            (cb, Some(Conditioning::None), None),
-            (cb, Some(Conditioning::Filter), None),
-            (cb, None, Some("4 weeks")),
-            (ode, None, None),
+            (cb, None, None, None),
+            (cb, Some(Conditioning::None), None, None),
+            (cb, Some(Conditioning::Filter), None, None),
+            (cb, None, Some("4 weeks"), None),
+            (cb, None, Some("4 weeks"), Some("30.5")),
+            (ode, None, None, None),
         ];
-        for (fit, condition, horizon) in cases {
-            let resolved = resolve(&fit, condition, horizon).unwrap();
+        for (fit, condition, horizon, origin) in cases {
+            let resolved = resolve_from(&fit, condition, horizon, origin).unwrap();
             let settings = serde_json::json!({ "requests": resolved });
             assert_eq!(ResolvedPredict::from_settings(&settings).unwrap(), resolved, "{settings}");
-            let (condition, horizon) = resolved.flags();
-            let again = ResolvedPredict::from_command(RequestFlags { condition, horizon: horizon.as_deref() }, &fit, |h| {
-                h.parse::<f64>().map_err(|e| e.to_string())
-            });
+            let options = resolved.flags();
+            let flags = RequestFlags {
+                condition: options.condition,
+                horizon: options.horizon.as_deref(),
+                origin: options.origin.as_deref(),
+            };
+            let again = ResolvedPredict::from_command(flags, &fit, &Numbers);
             assert_eq!(again.unwrap(), resolved);
         }
         assert_eq!(
@@ -636,6 +770,51 @@ mod tests {
             serde_json::to_string(&resolve(&cb, None, Some("4 weeks")).unwrap()).unwrap(),
             r#"[{"conditioning":"filter","origins":{"single":"training_end"},"targets":{"declared":{"reach":28.0}}}]"#
         );
+        assert_eq!(
+            serde_json::to_string(&resolve_from(&cb, None, Some("4 weeks"), Some("30")).unwrap()).unwrap(),
+            r#"[{"conditioning":"filter","origins":{"single":{"at":30.0}},"targets":{"declared":{"reach":28.0}}}]"#
+        );
+    }
+
+    /// `--origin` asks for a forecast from that time, and without `--horizon`
+    /// is refused, naming the reason. Judged against the end of the training
+    /// rows, an origin within the tie tolerance of it is the forecast from
+    /// the end of the training rows, one after it stays, and one before it is
+    /// refused, saying so.
+    #[test]
+    fn an_origin_asks_for_a_forecast_from_it_and_is_judged_against_the_training_end() {
+        let cb = posterior(ForwardBackend::ChainBinomial);
+        let later = resolve_from(&cb, None, Some("4 weeks"), Some("35")).unwrap();
+        assert_eq!(later.requests(), [PredictionRequest::forecast_from(OriginSpec::At(35.0), 28.0)]);
+        assert_eq!(later.later_origin(), Some(35.0));
+        let filter = resolve_from(&cb, Some(Conditioning::Filter), Some("4 weeks"), Some("35")).unwrap();
+        assert_eq!(filter, later);
+
+        for condition in [None, Some(Conditioning::Filter), Some(Conditioning::None)] {
+            let err = resolve_from(&cb, condition, None, Some("35")).unwrap_err();
+            assert_eq!(
+                err,
+                "--origin \"35\" moves a forecast's origin, and no forecast is asked for: a forecast is asked for by \
+                 --horizon DURATION, the reach of its targets past the origin. Add --horizon, or drop --origin."
+            );
+        }
+        let err = RequestFlags { condition: None, horizon: None, origin: Some("35") }.check().unwrap_err();
+        assert!(err.starts_with("--origin \"35\""), "{err}");
+
+        let describe = |t: f64| format!("t = {t}");
+        let at_end = later.clone().at_training_end(35.0 + 1e-10, describe).unwrap();
+        assert_eq!(at_end, resolve(&cb, None, Some("4 weeks")).unwrap(), "the forecast from the training end");
+        assert_eq!(at_end.later_origin(), None);
+        assert_eq!(later.clone().at_training_end(28.0, describe).unwrap(), later, "an origin after the training end stays");
+        let err = later.at_training_end(42.0, describe).unwrap_err();
+        assert_eq!(
+            err,
+            "--origin t = 35 is before the end of the fit's training rows, t = 42: a forecast from it would condition \
+             its state on fewer rows than the parameters were fitted to. A forecast is issued from the end of the \
+             training rows, or from a later time at which a row of the data ends; give an origin at or after t = 42."
+        );
+        let one_step = ResolvedPredict::default_filtered();
+        assert_eq!(one_step.clone().at_training_end(42.0, describe).unwrap(), one_step, "no forecast, nothing to judge");
     }
 
     /// A stored request camdl does not compute, and a list that repeats a
@@ -643,12 +822,12 @@ mod tests {
     #[test]
     fn a_recorded_list_camdl_does_not_compute_is_refused() {
         let at = serde_json::json!({ "requests": [
-            { "conditioning": "filter", "origins": { "single": { "at": 30.0 } }, "targets": { "declared": { "reach": 7.0 } } },
+            { "conditioning": "filter", "origins": { "single": { "at": 30.0 } }, "targets": "data_rows" },
         ]});
         assert!(ResolvedPredict::from_settings(&at).unwrap_err().contains("issued from t = 30"));
         assert!(ResolvedPredict::new(vec![]).is_err());
         assert!(ResolvedPredict::new(vec![PredictionRequest::one_step(), PredictionRequest::one_step()]).is_err());
-        assert!(ResolvedPredict::new(vec![PredictionRequest::free_forward(), PredictionRequest::forecast(7.0)]).is_err());
+        assert!(ResolvedPredict::new(vec![PredictionRequest::free_forward(), PredictionRequest::forecast_from(OriginSpec::TrainingEnd, 7.0)]).is_err());
         let reordered = ResolvedPredict::new(vec![PredictionRequest::one_step(), PredictionRequest::free_forward()]).unwrap();
         assert_eq!(reordered, ResolvedPredict::default_filtered(), "the requests are put in engine order");
         assert!(ResolvedPredict::from_settings(&serde_json::json!({ "mode": "all" })).is_err());

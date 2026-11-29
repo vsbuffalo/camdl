@@ -994,6 +994,43 @@ pub(crate) fn same_span(a: &Measures, b: &Measures) -> bool {
     (a.start() - b.start()).abs() <= TIME_TIE_EPS && (a.end() - b.end()).abs() <= TIME_TIE_EPS
 }
 
+/// How a forecast reads `--horizon` and `--origin` under a model with time
+/// unit `time_unit` and calendar `origin` (its `origin = date(...)`, when it
+/// declares one).
+pub(crate) struct ModelTimes<'a> {
+    pub time_unit: &'a str,
+    pub origin: Option<&'a str>,
+}
+
+impl<'a> ModelTimes<'a> {
+    /// The times of `model`.
+    pub(crate) fn of(model: &'a ir::Model) -> Self {
+        ModelTimes { time_unit: &model.time_unit, origin: model.origin.as_deref() }
+    }
+}
+
+impl super::prediction_request::ForecastTimes for ModelTimes<'_> {
+    fn reach(&self, horizon: &str) -> Result<f64, String> {
+        parse_reach(horizon, self.time_unit, self.origin)
+    }
+
+    /// A model time or a date, read by the time grammar every command shares
+    /// ([`super::runner::parse_time_spec`]). An observation anchor is
+    /// refused: the origin is judged against the rows, and an anchor would be
+    /// resolved from them.
+    fn origin(&self, raw: &str) -> Result<f64, String> {
+        use super::runner::TimeSpec;
+        match super::runner::parse_time_spec("--origin", raw, self.origin, self.time_unit)? {
+            TimeSpec::Absolute(t) if t.is_finite() => Ok(t),
+            TimeSpec::Absolute(t) => Err(format!("--origin \"{raw}\": {t} is not a time")),
+            TimeSpec::Anchored(_) => Err(format!(
+                "--origin \"{raw}\": an observation anchor is not accepted here; give the forecast's origin as a \
+                 number in the model's time unit, or as a date under the model's `origin`"
+            )),
+        }
+    }
+}
+
 /// Parse the forecast's reach, `--horizon DURATION`: `N UNIT` with a plain unit
 /// word (days, weeks, months, years), or a bare number in model time units.
 /// Without an origin months and years are fixed spans; under a calendar
@@ -1594,6 +1631,22 @@ mod tests {
             .contains("\"365 days\" (≈ 1 year)"));
         assert_eq!(parse_reach("4 weeks", "days", Some("2020-01-01")).unwrap(), 28.0);
         assert_eq!(parse_reach("1 months", "days", None).unwrap(), 365.2425 / 12.0);
+    }
+
+    /// `--origin` is a model time, or a date under a calendar origin, read
+    /// by the shared time grammar; an observation anchor, and a date with no
+    /// calendar origin, are refused.
+    #[test]
+    fn an_origin_is_read_as_a_model_time_or_a_date() {
+        use super::super::prediction_request::ForecastTimes;
+        let dated = ModelTimes { time_unit: "days", origin: Some("2025-01-05") };
+        assert_eq!(dated.origin("2025-02-04").unwrap(), 30.0);
+        assert_eq!(dated.origin("30.5").unwrap(), 30.5);
+        assert_eq!(dated.reach("1 weeks").unwrap(), 7.0);
+        let err = dated.origin("last_obs").unwrap_err();
+        assert!(err.contains("an observation anchor is not accepted here"), "{err}");
+        let plain = ModelTimes { time_unit: "days", origin: None };
+        assert!(plain.origin("2025-02-04").unwrap_err().contains("declares no"));
     }
 
     /// A weekly stream `name` with no `emit_schedule`.

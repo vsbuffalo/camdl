@@ -433,3 +433,167 @@ fn a_score_of_a_prediction_with_an_edited_target_record_is_refused() {
     let out = score(cwd.path(), &root, &["@os", "--data", "weekly_cases=weekly_cases.tsv"]);
     assert!(!out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
 }
+
+/// A forecast of `@fit`'s daily cases a week past `extra`'s origin.
+fn later(extra: &[&'static str]) -> Vec<&'static str> {
+    let forecast = ["predict", "@fit", "--horizon", "1 weeks", "--stream", "daily_cases", "--n-draws", "4", "--particles", "20"];
+    [&forecast[..], extra].concat()
+}
+
+/// The daily cases with day `day`'s count replaced by `count`.
+fn daily_with(day: u32, count: &str) -> String {
+    let daily = std::fs::read_to_string(Path::new(FORECAST).join("daily_cases.tsv")).unwrap();
+    daily
+        .lines()
+        .map(|l| match l.split_once('\t') {
+            Some((t, _)) if t == day.to_string() => format!("{t}\t{count}\n"),
+            _ => format!("{l}\n"),
+        })
+        .collect()
+}
+
+/// The daily cases after the training rows alone, days 25 to 63.
+fn daily_held_out() -> String {
+    let daily = std::fs::read_to_string(Path::new(FORECAST).join("daily_cases.tsv")).unwrap();
+    daily
+        .lines()
+        .enumerate()
+        .filter(|(i, l)| *i == 0 || l.split_once('\t').is_some_and(|(t, _)| t.parse::<u32>().unwrap() > 24))
+        .map(|(_, l)| format!("{l}\n"))
+        .collect()
+}
+
+/// A forecast from day 30, after `@fit`'s training rows (through day 24),
+/// given the daily cases: the filter runs through days 25 to 30 and reads no
+/// row after them. Changing day 35's count leaves the run id unchanged and,
+/// computed again, every file; changing day 27's changes the run id and the
+/// forecast. Its targets are the days after 30, with leads from 30, and its
+/// manifest records the origin and the conditioning rows through it, and says
+/// the parameters were not updated by them. The held-out rows alone, given by
+/// `--data-held-out`, give the run id of the whole file.
+#[test]
+fn a_forecast_from_a_later_origin_conditions_on_the_rows_through_it_and_reads_none_after() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let line = later(&["--origin", "30", "--data", "daily_cases=daily.tsv"]);
+    let (base, folder) = predicted(cwd.path(), &root, &line, &[("daily.tsv", daily_with(35, "0"))]);
+    let files = result_files(&folder);
+    let manifest: serde_json::Value = serde_json::from_slice(&files["forecast.json"]).unwrap();
+    assert_eq!(manifest["origin"]["t"], 30.0, "{manifest:#}");
+    assert_eq!(manifest["conditioning_rows"]["through"]["t"], 30.0, "{manifest:#}");
+    let daily = manifest["conditioning_rows"]["streams"].as_array().unwrap().iter().find(|s| s["stream"] == "daily_cases").unwrap();
+    assert_eq!(daily["rows"], 30, "days 1 to 30");
+    assert_eq!(manifest["conditioning_rows"]["draw_weights"]["weights"], "fixed", "{manifest:#}");
+    let table = tsv_rows(std::str::from_utf8(&files["forecast/daily_cases.tsv"]).unwrap());
+    let ends: Vec<&str> = table.iter().map(|r| r["t_stop"].as_str()).collect();
+    assert_eq!(ends, ["31", "32", "33", "34", "35", "36", "37"]);
+    assert_eq!((table[0]["lead"].as_str(), table[0]["periods_ahead"].as_str()), ("1", "1"));
+
+    let (after, _) = predicted(cwd.path(), &root, &line, &[("daily.tsv", daily_with(35, "99"))]);
+    assert_eq!(after, base, "a row after the origin is not in the identity");
+    let (_, again) = predicted(cwd.path(), &root, &[&line[..], &["--force"]].concat(), &[]);
+    assert_eq!(result_files(&again), files, "a row after the origin changes no file");
+
+    let (between, between_folder) = predicted(cwd.path(), &root, &line, &[("daily.tsv", daily_with(27, "40"))]);
+    assert_ne!(between, base, "a row between the training end and the origin is in the identity");
+    assert_ne!(
+        result_files(&between_folder)["forecast/daily_cases.tsv"],
+        files["forecast/daily_cases.tsv"],
+        "and it moves the forecast"
+    );
+
+    let (held, _) = predicted(
+        cwd.path(),
+        &root,
+        &later(&["--origin", "30", "--data-held-out", "daily_cases=held.tsv"]),
+        &[("held.tsv", daily_held_out())],
+    );
+    let (whole, _) = predicted(cwd.path(), &root, &later(&["--origin", "30", "--data", "daily_cases=daily_cases.tsv"]), &[]);
+    assert_eq!(held, whole, "the held-out rows alone give the identity of the whole file");
+}
+
+/// `--origin` at the end of the training rows, day 24, is the forecast from
+/// the end of the training rows, with the same run id as the forecast asked
+/// for without it, and says nothing of the draw weights.
+#[test]
+fn an_origin_at_the_training_end_is_the_forecast_from_it() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let (plain, folder) = predicted(cwd.path(), &root, &later(&[]), &[]);
+    let (at_end, _) = predicted(cwd.path(), &root, &later(&["--origin", "24"]), &[]);
+    let (given, _) = predicted(cwd.path(), &root, &later(&["--origin", "24", "--data", "daily_cases=daily_cases.tsv"]), &[]);
+    assert_eq!((at_end.as_str(), given.as_str()), (plain.as_str(), plain.as_str()));
+    let manifest: serde_json::Value = serde_json::from_slice(&std::fs::read(folder.join("forecast.json")).unwrap()).unwrap();
+    assert_eq!(manifest["conditioning_rows"]["draw_weights"], serde_json::Value::Null, "{manifest:#}");
+}
+
+/// Each refusal of `--origin` reaches the user with its message: without
+/// `--horizon`; before the end of the training rows; at no row's end; after
+/// the last row given; rows that do not begin with the training rows; and on
+/// a fixed point given with a model file. Nothing is stored.
+#[test]
+fn an_origin_the_forecast_cannot_be_made_from_is_refused() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let err = refused(cwd.path(), &root, &[ONE_STEP, &["--origin", "30"]].concat(), &[]);
+    assert!(err.contains("--origin \"30\" moves a forecast's origin, and no forecast is asked for"), "{err}");
+
+    let err = refused(cwd.path(), &root, &later(&["--origin", "20", "--data", "daily_cases=daily_cases.tsv"]), &[]);
+    assert!(err.contains("--origin t = 20 is before the end of the fit's training rows, t = 24"), "{err}");
+
+    let err = refused(cwd.path(), &root, &later(&["--origin", "30.5", "--data", "daily_cases=daily_cases.tsv"]), &[]);
+    assert!(
+        err.contains("--origin t = 30.5 is not a time at which a row of the data the forecast is given ends")
+            && err.contains("on either side are t = 30 and t = 31"),
+        "{err}"
+    );
+
+    let err = refused(cwd.path(), &root, &later(&["--origin", "30"]), &[]);
+    assert!(err.contains("--origin t = 30 is after the end of the last row of the data the forecast is given, t = 24"), "{err}");
+
+    let err = refused(cwd.path(), &root, &later(&["--origin", "30", "--data", "daily_cases=d.tsv"]), &[("d.tsv", daily_with(3, "50"))]);
+    assert!(err.contains("row 3 of 'daily_cases' (time 3) has value 50 in the rows given and value 6"), "{err}");
+
+    let err = refused(cwd.path(), &root, &[&FIXED[..6], &["--n-draws", "4", "--horizon", "1 weeks", "--origin", "30"]].concat(), &[]);
+    assert!(err.contains("--origin \"30\" forecasts from a time after the training rows") && err.contains("stored fit"), "{err}");
+    assert!(predictions(&root).is_empty(), "nothing is stored");
+}
+
+/// A score of a forecast from day 30 evaluates its targets' outcomes, each
+/// with origin 30, and refuses an outcome file whose rows through the origin
+/// differ from the rows the forecast conditioned on.
+#[test]
+fn a_score_of_a_later_origin_forecast_evaluates_its_targets() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    predicted(cwd.path(), &root, &later(&["--origin", "30", "--data", "daily_cases=daily_cases.tsv", "--label", "lo"]), &[]);
+    std::fs::write(cwd.path().join("d27.tsv"), daily_with(27, "40")).unwrap();
+    let out = score(cwd.path(), &root, &["@lo", "--data", "daily_cases=d27.tsv"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("row 27 of 'daily_cases' (time 27)"), "{err}");
+
+    let out = score(cwd.path(), &root, &["@lo", "--data", "daily_cases=daily_cases.tsv"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    // Days 38 to 63 are past the reach; days 25 to 30, which the forecast
+    // conditioned on, are not counted among the rows it does not score.
+    assert!(
+        err.contains("score: 26 outcome row(s) of 'daily_cases' past the prediction's data are not scored in forecast mode"),
+        "{err}"
+    );
+    let found: Vec<PathBuf> = folders(&root)
+        .into_iter()
+        .filter(|(_, id, _)| id["kind"] == crate::fit_store::Score::KIND)
+        .map(|(p, _, _)| p)
+        .collect();
+    assert_eq!(found.len(), 1, "{found:?}");
+    let rows = tsv_rows(&std::fs::read_to_string(found[0].join("scored_targets.tsv")).unwrap());
+    assert_eq!(rows.len(), 7, "days 31 to 37");
+    assert!(rows.iter().all(|r| r["origin"] == "30" && r["stream"] == "daily_cases"), "{rows:?}");
+    assert_eq!(rows[0]["lead"], "1");
+}

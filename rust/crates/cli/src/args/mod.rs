@@ -1674,6 +1674,17 @@ pub struct PredictFlags {
     #[input(identity, vary = crate::input_fixtures::predict_horizon)]
     pub horizon: Option<String>,
 
+    /// Forecast from TIME rather than from the end of the fit's training
+    /// rows: a number in the model's time unit, or a date under the model's
+    /// `origin`. TIME must be the end of some row of the rows the forecast
+    /// conditions on, which `--data` or `--data-held-out` supplies past the
+    /// training rows; the filter runs through every row ending at or before
+    /// it and reads no row after it. Requires `--horizon`; refused for a
+    /// fixed point given with a model file.
+    #[arg(long, value_name = "TIME")]
+    #[input(identity, vary = crate::input_fixtures::predict_origin)]
+    pub origin: Option<String>,
+
     /// Forecast mode: the design values (a column the likelihood reads, such
     /// as a binomial's `n = tested`) of stream SOURCE's targets, from FILE, a
     /// table in the stream's own format with its time (or window) columns and
