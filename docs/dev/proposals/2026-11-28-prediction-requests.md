@@ -1,6 +1,6 @@
 # Prediction requests: conditioning, origins, targets and parameter weights
 
-Status: Accepted
+Status: Implemented (962be48d2)
 
 Builds on: `2026-11-23-prediction-and-scores.md` (implemented), whose deferred
 item "Forecasts from many origins" this document prepares for without
