@@ -50,9 +50,9 @@ pub enum CheckId {
     SharedData,
     /// The members were scored with the same particle and replicate counts.
     FilterSettings,
-    /// The members' rows were predicted in one mode: free-forward, one-step
-    /// or forecast.
-    Mode,
+    /// The members' rows were predicted by one kind of request:
+    /// free-forward, one-step or forecast.
+    Request,
     /// The members' rows have one role against their training rows:
     /// trained, held out, future or unknown.
     Role,
@@ -83,7 +83,7 @@ impl CheckId {
         CheckId::Pairing,
         CheckId::SharedData,
         CheckId::FilterSettings,
-        CheckId::Mode,
+        CheckId::Request,
         CheckId::Role,
         CheckId::Lead,
         CheckId::Reach,
@@ -99,7 +99,7 @@ impl CheckId {
             | CheckId::Conditioning
             | CheckId::TrainingBoundary
             | CheckId::Pairing
-            | CheckId::Mode
+            | CheckId::Request
             | CheckId::Role
             | CheckId::Lead
             | CheckId::Reach
@@ -325,8 +325,8 @@ pub enum Finding {
     /// `FilterSettings`: the particle and replicate counts of the members that
     /// record them. A dimension in which the members agree has one group.
     FilterSettingsDiffer { particles: Groups<usize>, replicates: Groups<usize> },
-    /// `Mode`: the mode each member's rows were predicted in.
-    ModeDiffers { groups: Groups<String> },
+    /// `Request`: the kind of request each member's rows were predicted by.
+    RequestDiffers { groups: Groups<String> },
     /// `Role`: the role of each member's rows.
     RoleDiffers { groups: Groups<String> },
     /// `Lead`: the lead of each member's forecast rows; `None` for rows that
@@ -408,7 +408,7 @@ impl Finding {
                 .collect(),
             Finding::FilterSettingsDiffer { particles, replicates } =>
                 of(particles).chain(of(replicates)).cloned().collect(),
-            Finding::ModeDiffers { groups } | Finding::RoleDiffers { groups } => of(groups).cloned().collect(),
+            Finding::RequestDiffers { groups } | Finding::RoleDiffers { groups } => of(groups).cloned().collect(),
             Finding::LeadDiffers { groups } | Finding::ReachDiffers { groups } | Finding::OriginDiffers { groups } => {
                 of(groups).cloned().collect()
             }
@@ -466,7 +466,7 @@ mod tests {
             CheckId::Pairing => 6,
             CheckId::SharedData => 7,
             CheckId::FilterSettings => 8,
-            CheckId::Mode => 9,
+            CheckId::Request => 9,
             CheckId::Role => 10,
             CheckId::Lead => 11,
             CheckId::Reach => 12,
@@ -533,7 +533,7 @@ mod tests {
             },
             Finding::FilterSettingsDiffer { particles: vec![(200, names(&["b"])), (1000, names(&["a"]))],
                 replicates: vec![(5, names(&["a", "b"]))] },
-            Finding::ModeDiffers { groups: vec![("forecast".into(), names(&["a"])), ("one_step".into(), names(&["b"]))] },
+            Finding::RequestDiffers { groups: vec![("forecast".into(), names(&["a"])), ("one_step".into(), names(&["b"]))] },
             Finding::RoleDiffers { groups: vec![("held_out".into(), names(&["a"])), ("trained".into(), names(&["b"]))] },
             Finding::LeadDiffers { groups: vec![(None, names(&["a"])), (Some("7".into()), names(&["b"]))] },
             Finding::ReachDiffers { groups: vec![(Some("2 weeks".into()), names(&["a"])), (Some("4 weeks".into()), names(&["b"]))] },

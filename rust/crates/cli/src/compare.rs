@@ -10,7 +10,7 @@
 //! bases.
 //!
 //! Within a table every cross-row check runs once ([`preflight`], the checks
-//! of `score::preflight`): rows predicted in different modes, of different
+//! of `score::preflight`): rows predicted by different kinds of request, of different
 //! roles or leads, forecasts of different reach, origin or covariate statements, on
 //! different predictive bases, conditioned differently (a stored fit's
 //! verified training rows against a fixed point's declared ones), or scoring
@@ -163,15 +163,15 @@ struct Row {
     facts: ScoreFacts,
 }
 
-/// What a row's scores are of beyond its trace: the mode its rows were
-/// predicted in, their role and lead, and a forecast's reach, origin and
+/// What a row's scores are of beyond its trace: the request its rows were
+/// predicted by, their role and lead, and a forecast's reach, origin and
 /// covariate statement. Two rows on which one of these differs are not
-/// differenced (the checks `Mode`, `Role`, `Lead`, `Reach`, `Origin` and
+/// differenced (the checks `Request`, `Role`, `Lead`, `Reach`, `Origin` and
 /// `Covariates`).
 #[derive(Debug, Clone, PartialEq)]
 struct ScoreFacts {
-    /// `free_forward`, `one_step` or `forecast`.
-    mode: String,
+    /// The kind of request: `free_forward`, `one_step` or `forecast`.
+    request: String,
     /// `trained`, `held_out`, `future` or `unknown`.
     role: String,
     /// A forecast's lead, as `scored_targets.tsv` writes it; `None` outside
@@ -230,7 +230,7 @@ impl ScoreFacts {
     /// and its conditioning says its rows' role.
     fn of_trace(trace: &PrequentialTrace) -> ScoreFacts {
         ScoreFacts {
-            mode: match trace.basis {
+            request: match trace.basis {
                 PredictiveBasis::Filtered => "one_step",
                 PredictiveBasis::OdeFreeForward { .. } | PredictiveBasis::SimulatedFreeForward => "free_forward",
             }
@@ -740,7 +740,7 @@ fn no_joint_refusal(rows: &[Row]) -> Option<String> {
         format!(
             "error: a joint score of the streams observed together is not defined for {}: a {} score holds each \
              stream's own score and no joint one there.\n       Compare one stream at a time with --streams {}.",
-            missing.join(", "), rows[0].facts.mode, streams.join(","))
+            missing.join(", "), rows[0].facts.request, streams.join(","))
     })
 }
 
@@ -1075,7 +1075,7 @@ fn evaluate(check: CheckId, rows: &[Row], earlier: &[CheckResult]) -> CheckResul
         }
         CheckId::SharedData => check_shared_data(rows),
         CheckId::FilterSettings => check_filter_settings(rows),
-        CheckId::Mode => fact_check(CheckId::Mode, rows, |f| f.mode.clone(), |groups| Finding::ModeDiffers { groups }),
+        CheckId::Request => fact_check(CheckId::Request, rows, |f| f.request.clone(), |groups| Finding::RequestDiffers { groups }),
         CheckId::Role => fact_check(CheckId::Role, rows, |f| f.role.clone(), |groups| Finding::RoleDiffers { groups }),
         CheckId::Lead => fact_check(CheckId::Lead, rows, |f| f.lead.clone(), |groups| Finding::LeadDiffers { groups }),
         CheckId::Reach => fact_check(CheckId::Reach, rows, |f| f.reach.clone(), |groups| Finding::ReachDiffers { groups }),
@@ -1736,8 +1736,8 @@ fn finding_text(f: &Finding) -> String {
                 [dimension("particles", particles), dimension("replicates", replicates)]
                     .into_iter().flatten().collect::<Vec<_>>().join("; "))
         }
-        Finding::ModeDiffers { groups } => format!("the compared scores' rows were predicted in different modes \
-            (mode): {}", groups.iter().map(|(m, n)| format!("{} {m}", quoted_and(n))).collect::<Vec<_>>().join("; ")),
+        Finding::RequestDiffers { groups } => format!("the compared scores' rows were predicted by different \
+            kinds of request (request): {}", groups.iter().map(|(m, n)| format!("{} {m}", quoted_and(n))).collect::<Vec<_>>().join("; ")),
         Finding::RoleDiffers { groups } => format!("the compared scores' rows have different roles (role): {}",
             groups.iter().map(|(r, n)| format!("{} {r}", quoted_and(n))).collect::<Vec<_>>().join("; ")),
         Finding::LeadDiffers { groups } => format!("the compared scores' rows are at different leads (lead): {}",
@@ -1845,7 +1845,7 @@ fn refusal_message(r: &Refusal, rows: &[Row]) -> String {
                    so every prediction it makes matches them, or pass \
                    --allow-mismatched-filter-settings to render anyway.",
             finding_note(&r.finding, Waiver::MismatchedFilterSettings)),
-        Finding::ModeDiffers { .. } => format!("error: {}.\n       A free-forward, a one-step and a \
+        Finding::RequestDiffers { .. } => format!("error: {}.\n       A free-forward, a one-step and a \
                    forecast score answer different questions; compare scores of one prediction (--condition, or --horizon).",
             finding_text(&r.finding)),
         Finding::RoleDiffers { .. } => format!("error: {}.\n       Scores of rows the parameters were \
@@ -3350,7 +3350,7 @@ fn json_document(rows: &[Row], base_idx: usize, metrics: &[String], checks: &Pre
         // What a stored score's rows are of; a prequential.json's row says it
         // through `basis` and `conditioning`.
         if r.facts.stored {
-            entry["mode"] = json!(r.facts.mode);
+            entry["request"] = json!(r.facts.request);
             entry["role"] = json!(r.facts.role);
             entry["lead"] = json!(r.facts.lead);
             entry["reach"] = json!(r.facts.reach);
@@ -6036,7 +6036,7 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
             CheckId::Pairing => 6,
             CheckId::SharedData => 7,
             CheckId::FilterSettings => 8,
-            CheckId::Mode => 9,
+            CheckId::Request => 9,
             CheckId::Role => 10,
             CheckId::Lead => 11,
             CheckId::Reach => 12,
@@ -6328,7 +6328,7 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
         assert!(outcome_of(&base(), &Waivers::default()).is_ok(), "two equal rows compare");
         type Change = Box<dyn Fn(&mut ScoreFacts)>;
         let cases: Vec<(&str, Change)> = vec![
-            ("(mode)", Box::new(|f| f.mode = "free_forward".into())),
+            ("(request)", Box::new(|f| f.request = "free_forward".into())),
             ("(role)", Box::new(|f| f.role = "held_out".into())),
             ("(lead)", Box::new(|f| f.lead = Some("7".into()))),
             ("(reach)", Box::new(|f| f.reach = Some("2 weeks".into()))),
@@ -6370,7 +6370,7 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
         assert!(!plain.contains("role") && !plain.contains("wis") && !plain.contains("cov50"), "{plain}");
         for (k, r) in rows.iter_mut().enumerate() {
             r.facts = ScoreFacts {
-                mode: "forecast".into(), role: "future".into(), lead: Some("7".into()),
+                request: "forecast".into(), role: "future".into(), lead: Some("7".into()),
                 reach: Some("1 weeks".into()), stored: true, ..r.facts.clone()
             };
             for s in &mut r.trace.steps {

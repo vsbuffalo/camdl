@@ -44,7 +44,7 @@ use crate::quantile::{fmt_time, fmt_value};
 const INTERVALS: (f64, f64) = (0.5, 0.9);
 
 /// The `schema` tag of `score.json`.
-pub(crate) const SCORE_SCHEMA: &str = "camdl.score/v7";
+pub(crate) const SCORE_SCHEMA: &str = "camdl.score/v8";
 
 /// `camdl score PREDICTION`.
 pub(crate) fn cmd_score(inv: crate::args::ScoreInvocation) {
@@ -1274,7 +1274,7 @@ fn manifest(
         "parameters": labels.parameters,
         "conditioning": labels.conditioning,
         "training_extent": labels.training_extent,
-        "modes": modes,
+        "requests": modes,
         "reach": reach,
         "particles": particles,
         "seed": s["seed"],
@@ -1296,7 +1296,7 @@ fn manifest(
         "labels": labels_out,
         "survival": survival_record(scored),
         "scored": digests.iter().map(|((stream, mode), (n, text))| serde_json::json!({
-            "stream": stream, "mode": mode, "rows": n, "digest": crate::hashing::sha256_hex(text.as_bytes()),
+            "stream": stream, "request": mode, "rows": n, "digest": crate::hashing::sha256_hex(text.as_bytes()),
         })).collect::<Vec<_>>(),
         "joint_streams": joint_streams,
         "notes": notes,

@@ -2051,7 +2051,7 @@ ending at one time are scored separately although they share one predicted
 state. That total is `joint_summary_rows.tsv`'s `log_score_sum`. In a forecast
 each target is predicted from the rows through the origin alone.
 
-- `score.json` (schema tag `camdl.score/v7`): the prediction's run id;
+- `score.json` (schema tag `camdl.score/v8`): the prediction's run id;
   `parameters` (`posterior`; `winner`, an optimizer run's winning point, whose
   conditioning is verified from the run's training rows; or `fixed_point`, a
   point given by a file); `conditioning`, what the parameters were fitted to
@@ -2059,7 +2059,7 @@ each target is predicted from the rows through the origin alone.
   held-out rows or a score of outcome rows past the fit's data; `in_sample`
   otherwise; `hold_out_declared` for a fixed point's `--holdout-after`,
   `unknown` without one); `training_extent`, as `predictive.json` records it
-  (§2.2.2); per request, under `modes` keyed `free_forward`, `one_step` or
+  (§2.2.2); per request, under `requests` keyed `free_forward`, `one_step` or
   `forecast`, the provenance, the basis (`filtered`, `ode_free_forward`,
   `simulated_free_forward`) and the draws and samples per draw; the reach, the
   particle count and the seed; the rules' settings; the forecast's covariate
@@ -2073,9 +2073,9 @@ each target is predicted from the rows through the origin alone.
   the joint score (`log_score`) and which are of the predictive given survival
   (`mean`, the quantiles, `crps`, the WIS columns, `pit`, `in_50`, `in_90`,
   `log_score_given_survival`), with `rows_with_failure` and `min_surviving_mass`
-  over the scored rows; under `scored`, per stream and request (its `mode`), the
-  rows scored and their digest; the sets of streams the joint rows are of; the
-  notes; and `forcings_held`, each forcing the computation held outside its
+  over the scored rows; under `scored`, per stream and request (its `request`),
+  the rows scored and their digest; the sets of streams the joint rows are of;
+  the notes; and `forcings_held`, each forcing the computation held outside its
   range under `--allow-forcing-extrapolation`, which `score` also prints on
   stderr.
 
@@ -9578,15 +9578,16 @@ table on its row.
 
 Two scores are differenced only when they agree on what they are of. A table
 whose rows differ in any of these is refused (exit 2), the refusal naming the
-field, and no flag waives it: the request (`mode`: `free_forward`, `one_step` or
-`forecast`), the role (`role`), a forecast's lead (`lead`), its reach in model
-time units (`reach`) and its origin in model time (`origin`), whether a forecast
-read a covariate stated `realised` (`covariates`), the predictive basis, and the
-conditioning, so a stored fit's verified held-out rows (`hold_out_tail`) are not
-differenced against a fixed point's declared ones (`hold_out_declared`). Inputs
-holding different numbers of leads are refused, naming each input's leads. Rows
-that scored different observed values of a stream at one time are refused
-(`scored rows`) unless `--allow-data-mismatch` is given.
+field, and no flag waives it: the request (`request`: `free_forward`, `one_step`
+or `forecast`), the role (`role`), a forecast's lead (`lead`), its reach in
+model time units (`reach`) and its origin in model time (`origin`), whether a
+forecast read a covariate stated `realised` (`covariates`), the predictive
+basis, and the conditioning, so a stored fit's verified held-out rows
+(`hold_out_tail`) are not differenced against a fixed point's declared ones
+(`hold_out_declared`). Inputs holding different numbers of leads are refused,
+naming each input's leads. Rows that scored different observed values of a
+stream at one time are refused (`scored rows`) unless `--allow-data-mismatch` is
+given.
 
 Columns: `role` and, for a forecast, `lead`, for rows read from stored scores;
 `T_score`, `elpd`, `Δelpd`, `LR` (= exp(Δelpd), the likelihood ratio against the
@@ -9633,16 +9634,16 @@ The JSON keeps every field: `overrides`, `optimism_caveat`,
 `filter_settings_mismatch` and `filter_settings_unchecked`, and
 `filter_noise_unassessed`, plus per-row `provenance`, `conditioning`,
 `derivation`, `lag1_autocorr_delta_elpd`, `mc_se_elpd`, `warnings` and
-`pit_cov90_warning`, a row read from a stored score adds `mode`, `role`, `lead`,
-`reach`, `origin` and `covariates_realised`, and per-row `per_stream` (one entry
-per stream: `stream`, `n`, `mean_crps`, `crps_nonfinite`, `delta_mean_crps`,
-`pit_cov90`, `pit_nonfinite`, `pit_cov90_warning`, and from a stored score
-`mean_wis`, `delta_mean_wis` and `cov50`) with `per_stream_unavailable` naming
-why it is empty. A comparison of more than one table (a forecast's leads) is
-`{ "tables": [...] }`, each table the document above. The row-level `mean_crps`,
-`delta_mean_crps`, `pit_cov90` and `pit_cov90_warning` are the single-stream
-case's values and `null` otherwise. It is the machine surface and loses nothing
-by repeating itself.
+`pit_cov90_warning`, a row read from a stored score adds `request`, `role`,
+`lead`, `reach`, `origin` and `covariates_realised`, and per-row `per_stream`
+(one entry per stream: `stream`, `n`, `mean_crps`, `crps_nonfinite`,
+`delta_mean_crps`, `pit_cov90`, `pit_nonfinite`, `pit_cov90_warning`, and from a
+stored score `mean_wis`, `delta_mean_wis` and `cov50`) with
+`per_stream_unavailable` naming why it is empty. A comparison of more than one
+table (a forecast's leads) is `{ "tables": [...] }`, each table the document
+above. The row-level `mean_crps`, `delta_mean_crps`, `pit_cov90` and
+`pit_cov90_warning` are the single-stream case's values and `null` otherwise. It
+is the machine surface and loses nothing by repeating itself.
 
 Two further refusals are overridable. A row read from a stored score records the
 SHA-256 of the rows its prediction conditioned on, per source (a stored fit's

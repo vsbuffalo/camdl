@@ -1049,7 +1049,7 @@ fn an_optimizer_run_is_predicted_at_its_winner_with_verified_conditioning() {
     let score = folders(&root).into_iter().find(|(_, id, _)| id["kind"] == crate::fit_store::Score::KIND).unwrap().0;
     let manifest: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(score.join("score.json")).unwrap()).unwrap();
     assert_eq!(manifest["parameters"], "winner", "{manifest:#}");
-    assert_eq!(manifest["modes"]["one_step"]["provenance"], "plug_in", "{manifest:#}");
+    assert_eq!(manifest["requests"]["one_step"]["provenance"], "plug_in", "{manifest:#}");
     assert_eq!(manifest["conditioning"]["hold_out_tail"]["train_end"], serde_json::json!(24.0), "{manifest:#}");
 }
 

@@ -106,7 +106,7 @@ fn the_ode_score_is_the_observation_density_at_the_trajectory() {
     ok(&score_in(cwd.path(), &root, &["@ode_point", "--data", "daily_cases=daily_cases.tsv"]), "score");
     let folder = the_score(&root);
     let manifest: serde_json::Value = serde_json::from_str(&read(&folder, "score.json")).unwrap();
-    assert_eq!(manifest["modes"]["free_forward"]["basis"], serde_json::json!({"ode_free_forward": {"samples_per_draw": 1}}));
+    assert_eq!(manifest["requests"]["free_forward"]["basis"], serde_json::json!({"ode_free_forward": {"samples_per_draw": 1}}));
     let rows = tsv_rows(&read(&folder, "scored_rows.tsv"));
 
     let sim = predict_in(cwd.path(), &root, &["simulate", "model.camdl", "--params", "point.toml", "--backend", "ode", "-o", "traj.tsv"]);
@@ -899,8 +899,8 @@ fn the_two_layouts_share_a_core_and_carry_their_own_columns() {
     }
 
     let manifest: serde_json::Value = serde_json::from_str(&read(&targets, "score.json")).unwrap();
-    assert_eq!(manifest["schema"], "camdl.score/v7");
-    assert!(manifest["modes"]["forecast"].is_object(), "score.json records the mode: {manifest:#}");
+    assert_eq!(manifest["schema"], "camdl.score/v8");
+    assert!(manifest["requests"]["forecast"].is_object(), "score.json records the request: {manifest:#}");
 }
 
 /// Each row of `stream` in a score's `file`, as `(t_stop, origin, lead,

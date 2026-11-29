@@ -189,7 +189,7 @@ pub(super) fn prepare(text: &str, req: &Request) -> Result<Prepared, String> {
 pub(super) fn preflight(inputs: &[(&str, &Prepared)], req: &Request) -> Result<(), String> {
     // A prediction whose draws were reweighted by the rows after the training
     // rows and one whose draws were not answer different questions after
-    // those rows, as scores of different modes do; compare differences
+    // those rows, as scores of different kinds of request do; compare differences
     // neither pair.
     if inputs.windows(2).any(|w| w[0].1.policy != w[1].1.policy) {
         let each: Vec<String> = inputs
@@ -489,7 +489,7 @@ fn reposer<'a>(
 fn deterministic(s: &store::Stored<Score>, mode: Engine) -> Result<bool, String> {
     let manifest: serde_json::Value = serde_json::from_slice(&crate::camdl_store::read_stored(s, "score.json")?)
         .map_err(|e| format!("{}: score.json: {e}", s.folder().display()))?;
-    let basis = &manifest["modes"][mode.label()]["basis"];
+    let basis = &manifest["requests"][mode.label()]["basis"];
     Ok(basis == "ode_free_forward" || basis.get("ode_free_forward").is_some())
 }
 
@@ -997,7 +997,7 @@ fn groups_of(
     text: &str,
 ) -> Result<Vec<Group>, String> {
     let manifest = score_manifest(s)?;
-    let modes: Vec<&str> = manifest["modes"].as_object().map(|m| m.keys().map(String::as_str).collect()).unwrap_or_default();
+    let modes: Vec<&str> = manifest["requests"].as_object().map(|m| m.keys().map(String::as_str).collect()).unwrap_or_default();
     let mode = match req.asked()? {
         Some(m) => m.label(),
         None => ["one_step", "free_forward", "forecast"].into_iter().find(|m| modes.contains(m)).unwrap_or("one_step"),
@@ -1062,7 +1062,7 @@ fn groups_of(
             roles.join(", ")
         ));
     }
-    let mode_record = &manifest["modes"][mode];
+    let mode_record = &manifest["requests"][mode];
     let provenance: Provenance =
         serde_json::from_value(mode_record["provenance"].clone()).map_err(|e| format!("score.json: provenance: {e}"))?;
     let basis: PredictiveBasis =
@@ -1199,7 +1199,7 @@ fn groups_of(
         groups.push(Group {
             trace,
             facts: ScoreFacts {
-                mode: mode.to_string(),
+                request: mode.to_string(),
                 role: role.to_string(),
                 lead,
                 reach: reach.clone(),
@@ -1369,7 +1369,7 @@ mod tests {
     /// in the single-file layout does, is refused rather than read.
     #[test]
     fn a_score_of_another_layout_is_refused() {
-        let current = serde_json::json!({ "schema": crate::score_command::SCORE_SCHEMA, "modes": {} });
+        let current = serde_json::json!({ "schema": crate::score_command::SCORE_SCHEMA, "requests": {} });
         assert!(parse_score_manifest(&serde_json::to_vec(&current).unwrap(), "s").is_ok());
         let old = serde_json::json!({ "schema": "camdl.score/v1", "modes": {} });
         let e = parse_score_manifest(&serde_json::to_vec(&old).unwrap(), "s").unwrap_err();
