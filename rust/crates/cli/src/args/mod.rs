@@ -1750,6 +1750,27 @@ pub struct PredictFlags {
     #[input(identity, vary = crate::input_fixtures::predict_particles)]
     pub particles: Option<usize>,
 
+    /// With --horizon: how each posterior draw's latent state at the forecast
+    /// origin is computed. `filter`: a bootstrap particle filter per draw
+    /// through the conditioning rows, of --particles particles. `fit`: the
+    /// restart state a PGAS fit stored with each draw, simulated forward in
+    /// --replicates replicates; refused for any other fit, for a forecast
+    /// from a later --origin or with rows conditioned on after the training
+    /// rows, with scenario or sweep arms, and for a PGAS fit missing a state
+    /// for any draw. Omitted: `filter`. The source used is part of the output
+    /// directory's key and is recorded in the manifest.
+    #[arg(long, value_name = "SOURCE")]
+    #[input(identity, vary = crate::input_fixtures::predict_state_source)]
+    pub state_source: Option<crate::fit::prediction_request::StateSource>,
+
+    /// With --state-source fit: the forward replicates per posterior draw,
+    /// each started from the draw's stored state (default 500). The
+    /// replicates reduce the forward-simulation error of each draw; the
+    /// error of the posterior sample falls only with --n-draws.
+    #[arg(long, value_name = "R")]
+    #[input(identity, vary = crate::input_fixtures::predict_replicates)]
+    pub replicates: Option<usize>,
+
     /// RNG seed for the y_rep observation sampling (default 1).
     #[arg(long)]
     #[input(identity)]

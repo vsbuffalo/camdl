@@ -125,7 +125,7 @@ fn a_forecast_starts_at_the_training_extent_and_counts_each_streams_own_periods(
 
     let manifest: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(fdir.join("forecast.json")).unwrap()).unwrap();
-    assert_eq!(manifest["schema"], "camdl.forecast/v11");
+    assert_eq!(manifest["schema"], "camdl.forecast/v12");
     let fit_run = fit_store_support::the_run(&dir.join("results"));
     let identity = fit_store_support::json(&fit_run.join("identity.json"));
     // The engine stamp is spelled as the run's `identity.json` spells it: the

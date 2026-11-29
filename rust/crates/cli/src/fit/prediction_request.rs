@@ -63,6 +63,76 @@ pub enum ParameterUpdate {
     ImportanceReweight,
 }
 
+/// How a forecast computes each posterior draw's latent state at its origin
+/// (`--state-source`). Both condition on the same rows, the forecast's
+/// conditioning rows; they differ in the numerical method.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, clap::ValueEnum, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StateSource {
+    /// A bootstrap particle filter per draw through the conditioning rows.
+    #[value(name = "filter")]
+    Filter,
+    /// The restart state the fit's sampler drew with each draw (PGAS),
+    /// simulated forward in `--replicates` replicates.
+    #[value(name = "fit")]
+    Fit,
+}
+
+/// The state source a forecast resolves to when `--state-source` is not
+/// given and the fit source is admissible.
+pub(crate) const DEFAULT_STATE_SOURCE: StateSource = StateSource::Filter;
+
+/// Why a forecast cannot run from the fit's stored states, when it cannot.
+/// Each reason is a fact of the request, known before any state is read.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) enum FitSourceBar {
+    /// The fit stores no latent state with its draws: the reason, as a
+    /// clause naming the fit.
+    NoStates(String),
+    /// The forecast is from an origin after the training rows.
+    LaterOrigin,
+    /// The forecast conditions on rows after the training rows.
+    ConditionedRows,
+    /// The forecast has scenario or sweep arms.
+    Arms,
+    /// A target begins before the origin, which needs the flow over part of
+    /// the training rows; a stored state holds that only when the target
+    /// begins where its stream's bin opened.
+    TargetUnderWay { stream: String, start: f64 },
+}
+
+impl FitSourceBar {
+    fn reason(&self) -> String {
+        match self {
+            FitSourceBar::NoStates(why) => why.clone(),
+            FitSourceBar::LaterOrigin => "the forecast is from an origin after the training rows, and the \
+                fit's states are conditioned on the training rows alone".into(),
+            FitSourceBar::ConditionedRows => "the forecast conditions on rows after the training rows, and the \
+                fit's states are conditioned on the training rows alone".into(),
+            FitSourceBar::Arms => "the forecast has scenario or sweep arms, whose agreement with the fitted \
+                model before the origin is checked on the filters' records".into(),
+            FitSourceBar::TargetUnderWay { stream, start } => format!(
+                "the target of '{stream}' beginning at t = {start} begins before the origin, and a stored state \
+                 holds the flow since its stream's bin opened, which need not be that time"),
+        }
+    }
+}
+
+/// The state source of a forecast: `flag` when given, else
+/// [`DEFAULT_STATE_SOURCE`] where the fit source is admissible and `filter`
+/// where it is not. `bar` is the first reason the fit source is not
+/// admissible, `None` when it is. An explicit `fit` that is not admissible is
+/// refused; no source is substituted for the one asked for.
+pub(crate) fn resolve_state_source(flag: Option<StateSource>, bar: Option<&FitSourceBar>) -> Result<StateSource, String> {
+    match (flag, bar) {
+        (Some(StateSource::Fit), Some(bar)) => Err(format!(
+            "--state-source fit cannot be used here: {}. Forecast with --state-source filter.", bar.reason())),
+        (Some(s), _) => Ok(s),
+        (None, Some(_)) => Ok(StateSource::Filter),
+        (None, None) => Ok(DEFAULT_STATE_SOURCE),
+    }
+}
+
 /// The origin each prediction is issued from: the time leads are measured
 /// from.
 #[derive(Clone, Copy, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
@@ -606,6 +676,29 @@ impl ResolvedPredict {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The state source: the flag when given, the default where the fit
+    /// source is admissible, the filter where it is not, and an explicit
+    /// `fit` that is not admissible refused with its reason and the way out.
+    #[test]
+    fn the_state_source_is_never_substituted_for_the_one_asked_for() {
+        let bars = [
+            FitSourceBar::NoStates("the 'pmmh' fit stores no latent state".into()),
+            FitSourceBar::LaterOrigin,
+            FitSourceBar::ConditionedRows,
+            FitSourceBar::Arms,
+            FitSourceBar::TargetUnderWay { stream: "weekly".into(), start: 21.0 },
+        ];
+        for bar in &bars {
+            let err = resolve_state_source(Some(StateSource::Fit), Some(bar)).unwrap_err();
+            assert!(err.contains(&bar.reason()) && err.contains("--state-source filter"), "{err}");
+            assert_eq!(resolve_state_source(None, Some(bar)), Ok(StateSource::Filter));
+            assert_eq!(resolve_state_source(Some(StateSource::Filter), Some(bar)), Ok(StateSource::Filter));
+        }
+        assert_eq!(resolve_state_source(None, None), Ok(DEFAULT_STATE_SOURCE));
+        assert_eq!(resolve_state_source(Some(StateSource::Fit), None), Ok(StateSource::Fit));
+        assert_eq!(resolve_state_source(Some(StateSource::Filter), None), Ok(StateSource::Filter));
+    }
 
     const POSTERIOR: &str = "pmmh";
 

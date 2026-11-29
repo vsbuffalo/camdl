@@ -16,13 +16,22 @@
 //! No draw is dropped (D53): a filter that fails, collapses, or loses a
 //! particle after the origin fails the forecast with the draw, the time and
 //! the cause.
+//!
+//! Each draw's state at the origin has one of two sources
+//! ([`OriginInputs`]). Under the filter source the filter runs from the start
+//! of the run through the conditioning rows. Under the fit source the filter
+//! starts after the origin's stop from replicates of the restart state the
+//! PGAS fit stored with the draw (`SwarmStart::At`), and propagates, fires
+//! effects and reads targets after the origin exactly as the filter source
+//! does.
 
 use std::sync::Arc;
 
 use sim::inference::multi_stream_obs::{MultiStreamObsModel, StreamSpec};
 use sim::inference::obs_attempt::ObsCellState;
 use sim::inference::traits::{ObservationModel, SMCConfig};
-use sim::inference::{bootstrap_filter_recording_at, BoundObs, ChainBinomialProcess, Period, PrequentialStops, StreamTimes};
+use sim::inference::particle_filter::{bootstrap_filter_from, SwarmCheckpoint, SwarmStart};
+use sim::inference::{bootstrap_filter_recording_at, BoundObs, ChainBinomialProcess, Period, PrequentialStops, ProcessModel, StreamTimes};
 
 use super::forecast_plan::ForecastPlan;
 use super::observed_rows::Measures;
@@ -30,45 +39,60 @@ use super::runner::ObsStream;
 use sim::time::TIME_TIE_EPS;
 use super::training_partition::{row_digest, RowPrefix};
 
-/// The rows the latent state at the forecast origin was conditioned on
-/// (`docs/engineering/forecasting.md` §1.3).
+/// The rows the latent state at the forecast origin is conditioned on
+/// (`docs/engineering/forecasting.md` §1.3), whichever source computed it.
 ///
-/// Its field is private to this module, and its one constructor is
-/// [`conditioning`], which builds it from the rows handed to the particle
-/// filter after checking that they are the plan's conditioning rows and that
-/// none ends after the origin. A value of this type outside this module
-/// therefore always describes a filter run that happened, on those rows.
+/// Its fields are private to this module, and its one constructor is
+/// [`conditioning`], which builds it from the rows handed to the driver after
+/// checking that they are the plan's conditioning rows and that none ends
+/// after the origin.
 #[derive(Debug, Clone, PartialEq)]
-pub(crate) struct StateConditioning(Kind);
-
-#[derive(Debug, Clone, PartialEq)]
-enum Kind {
-    /// A particle filter ran through these rows of each stream, ending at
-    /// `through`; the latest of them with a value ends at `valued_through`.
-    Filtered { through: f64, valued_through: Option<f64>, rows: Vec<RowPrefix> },
+pub(crate) struct StateConditioning {
+    through: f64,
+    valued_through: Option<f64>,
+    rows: Vec<RowPrefix>,
 }
 
 impl StateConditioning {
-    /// The end of the last row the filter ran through, in model time.
+    /// The end of the last conditioning row, in model time.
     pub(crate) fn through(&self) -> f64 {
-        let Kind::Filtered { through, .. } = &self.0;
-        *through
+        self.through
     }
 
-    /// The rows of each stream the filter ran through: per stream, the
-    /// number of its first rows and their digest.
+    /// The conditioning rows of each stream: per stream, the number of its
+    /// first rows and their digest.
     pub(crate) fn rows(&self) -> &[RowPrefix] {
-        let Kind::Filtered { rows, .. } = &self.0;
-        rows
+        &self.rows
     }
 
     /// The end of the latest of those rows that holds a value, in model
     /// time; `None` when every one is `NA`. A trailing `NA` row ends the
-    /// rows the filter ran through, [`Self::through`], and not this.
+    /// conditioning rows, [`Self::through`], and not this.
     pub(crate) fn conditioning_end(&self) -> Option<f64> {
-        let Kind::Filtered { valued_through, .. } = &self.0;
-        *valued_through
+        self.valued_through
     }
+}
+
+/// Where each draw's state at the origin comes from, with the parameter
+/// vectors of the draws, one per draw, in the driver's order.
+pub(crate) enum OriginInputs<'a> {
+    /// Each draw's filter runs from `t_start` through the conditioning rows.
+    Filter { param_sets: &'a [Vec<f64>] },
+    /// Each draw starts after the origin from replicates of the restart state
+    /// the fit stored with it; `ensemble.draws()[d]` is draw `d`.
+    Fit { param_sets: &'a [Vec<f64>], ensemble: &'a crate::fit::origin_ensemble::OriginEnsemble },
+}
+
+/// How the state at the origin was computed, with what each source reports.
+#[derive(Debug, Clone, PartialEq)]
+pub(crate) enum StateComputed {
+    /// A filter per draw: its particle count and, per draw, its last
+    /// assimilation (D85), `None` when no stop before the origin held an
+    /// observed value.
+    Filter { n_particles: usize, last_assimilation: Vec<Option<LastAssimilation>> },
+    /// The fit's stored states: the ensemble's draw counts and digest, and
+    /// the replicates simulated from each draw's state.
+    Fit { counts: crate::fit::origin_ensemble::EnsembleCounts, digest: String, replicates: usize },
 }
 
 /// What the driver computed.
@@ -77,6 +101,8 @@ pub(crate) struct Forecast {
     pub plan: ForecastPlan,
     pub state: StateConditioning,
     pub n_draws: usize,
+    /// The forward trajectories per draw: the filter's particles under the
+    /// filter source, the replicates of the draw's state under the fit source.
     pub n_particles: usize,
     /// The binomial sampler the filters drew with.
     pub binomial: sim::rng::BinomialAlgorithm,
@@ -103,9 +129,8 @@ pub(crate) struct Forecast {
     /// the record two scenario arms must share (D50). Empty unless
     /// [`DriverConfig::trace_pre_origin`] asked for it.
     pub pre_origin: Vec<PreOriginTrace>,
-    /// Per draw, its filter's last assimilation (D85): `None` when no stop
-    /// before the origin held an observed value.
-    pub last_assimilation: Vec<Option<LastAssimilation>>,
+    /// How each draw's state at the origin was computed.
+    pub computed: StateComputed,
     /// Per draw, the particles' states and log-weights at the last stop at
     /// or before the origin, before resampling, when the caller asked for
     /// the expected observations (they come from the same ancestry record).
@@ -392,19 +417,34 @@ impl HeldOutValues {
 /// value ([`HeldOutValues::none`] for a forecast that is not scored);
 /// `compiled` is
 /// the fitted model with its run extent reaching the plan's latest target end
-/// (D49); `param_sets` holds one parameter vector per posterior draw.
+/// (D49); `origin` holds one parameter vector per posterior draw and where
+/// each draw's state at the origin comes from.
 pub(crate) fn fixed_origin_forecast(
     plan: ForecastPlan,
     training: &[ObsStream],
     held_out: &HeldOutValues,
     compiled: Arc<sim::CompiledModel>,
-    param_sets: &[Vec<f64>],
+    origin_inputs: OriginInputs<'_>,
     config: DriverConfig,
 ) -> Result<Forecast, ForecastFailure> {
     let origin = plan.origin();
     if held_out.len() != plan.targets().len() {
         return Err(setup(format!(
             "internal error: {} held-out values for {} targets", held_out.len(), plan.targets().len())));
+    }
+    let (param_sets, ensemble) = match origin_inputs {
+        OriginInputs::Filter { param_sets } => (param_sets, None),
+        OriginInputs::Fit { param_sets, ensemble } => (param_sets, Some(ensemble)),
+    };
+    if let Some(e) = ensemble {
+        if e.draws().len() != param_sets.len() {
+            return Err(setup(format!(
+                "internal error: {} stored states for {} parameter sets", e.draws().len(), param_sets.len())));
+        }
+        if config.trace_pre_origin || config.record_expected {
+            return Err(setup(
+                "internal error: a forecast from the fit's states compares no arms and records no ancestry"));
+        }
     }
     let expected = plan.conditioning().prefixes().map_err(setup)?;
     let state = conditioning(&plan, training, &expected)?;
@@ -424,6 +464,14 @@ pub(crate) fn fixed_origin_forecast(
         .map(|t| declared_read(&obs_model, &names, &t.stream, t.measures.end()))
         .collect::<Result<_, _>>()?;
     let after_origin: Vec<usize> = (0..n_union).filter(|&i| union_times[i] > origin + TIME_TIE_EPS).collect();
+    // Under the fit source: the stop the stored states are at, and the
+    // interval slots the replicated swarm fills.
+    let origin_stop = match ensemble {
+        None => None,
+        Some(_) => Some((0..n_union).rev().find(|&i| (union_times[i] - origin).abs() <= TIME_TIE_EPS)
+            .ok_or_else(|| setup(format!("internal error: no stop of the observation axis at the origin t = {origin}")))?),
+    };
+    let slots: Vec<String> = obs_model.incidence_streams().into_iter().map(|(n, _)| n).collect();
 
     crate::fit::methods::check_model_capabilities(
         crate::run_meta::InferenceBackend::ChainBinomial, &compiled).map_err(setup)?;
@@ -487,8 +535,19 @@ pub(crate) fn fixed_origin_forecast(
             };
             fail(time, format!("the particle filter stopped: {e}"))
         };
-        let run = |model: &MultiStreamObsModel| {
-            bootstrap_filter_recording_at(&process, model, params, &smc, draw_seed(config.base_seed, d), &record_at)
+        // Under the fit source, the draw's stored state as the forecast's
+        // observation model holds it after the origin's stop, replicated.
+        let checkpoint = match (ensemble, origin_stop) {
+            (Some(e), Some(stop)) => Some(fit_checkpoint(
+                &e.draws()[d], stop, &obs_model, &plan, &slots, process.n_transitions(), &config,
+                draw_seed(config.base_seed, d),
+            ).map_err(|why| fail(Some(origin), why))?),
+            _ => None,
+        };
+        let run = |model: &MultiStreamObsModel| match (&checkpoint, origin_stop) {
+            (Some(c), Some(stop)) => bootstrap_filter_from(&process, model, params, &smc, draw_seed(config.base_seed, d),
+                &record_at, SwarmStart::At { stop, checkpoint: c }, None).map(|(r, _)| r),
+            _ => bootstrap_filter_recording_at(&process, model, params, &smc, draw_seed(config.base_seed, d), &record_at),
         };
         // A zero likelihood at stop `c`: the draw's weight is zero from it on
         // when the draws are reweighted and `c` lies after T; otherwise the
@@ -603,12 +662,55 @@ pub(crate) fn fixed_origin_forecast(
             o.push((anc.states[last].clone(), anc.log_weights[last].clone()));
         }
     }
+    let computed = match ensemble {
+        None => StateComputed::Filter { n_particles: n, last_assimilation },
+        Some(e) => StateComputed::Fit { counts: e.counts(), digest: e.digest().to_string(), replicates: n },
+    };
     Ok(Forecast {
         plan, state, n_draws: param_sets.len(), n_particles: n, binomial: config.binomial, draws,
         held_out_log_liks, not_scored: held_out.not_scored.clone(), expected, pre_origin,
-        last_assimilation, origin_states,
+        computed, origin_states,
         ratios: OriginRatios { stops: union_times[..n_before].to_vec(), updates, filters },
     })
+}
+
+/// The swarm draw `draw` starts from under the fit source: `config.n_particles`
+/// replicates of its stored state, rebased onto the forecast's observation
+/// model at the origin's stop `stop` (the targets can open a period there that
+/// the fit's model kept open), with the random streams a fresh filter at
+/// `seed` holds. Refused when a target that begins before the origin reads a
+/// slot whose bin opened at another time: the bin would count flow from
+/// outside the target.
+#[allow(clippy::too_many_arguments)]
+fn fit_checkpoint(
+    draw: &crate::fit::origin_ensemble::OriginDraw,
+    stop: usize,
+    obs_model: &MultiStreamObsModel,
+    plan: &ForecastPlan,
+    slots: &[String],
+    n_transitions: usize,
+    config: &DriverConfig,
+    seed: u64,
+) -> Result<SwarmCheckpoint, String> {
+    let state = draw.state.clone().with_resets_of(obs_model, stop)
+        .map_err(|e| format!("the restart state stored for {}: {e}", draw.draw.describe()))?;
+    for t in plan.targets() {
+        let Measures::Period(p) = t.measures else { continue };
+        if p.start() >= plan.origin() - TIME_TIE_EPS {
+            continue;
+        }
+        let of_stream = |slot: &str| slot == t.stream
+            || slot.strip_prefix(t.stream.as_str()).is_some_and(|r| r == "_numerator" || r == "_denominator");
+        if let Some(bin) = state.bins.iter().find(|b| of_stream(&b.slot) && (b.opened_at - p.start()).abs() > TIME_TIE_EPS) {
+            return Err(format!(
+                "the target of '{}' beginning at t = {} began before the origin t = {}, and the state the fit \
+                 stored for {} holds that stream's flow since t = {}; a forecast from the fit's states reads such \
+                 a target only from a bin that opened where it begins. Forecast with --state-source filter",
+                t.stream, p.start(), plan.origin(), draw.draw.describe(), bin.opened_at));
+        }
+    }
+    SwarmCheckpoint::replicate(&state, config.n_particles, slots, n_transitions, seed, config.binomial)
+        .map_err(|e| format!("the restart state stored for {}: {e}", draw.draw.describe()))
 }
 
 /// The [`PreOriginTrace`] of one draw's filter over the stops `before`.
@@ -710,7 +812,7 @@ fn conditioning(plan: &ForecastPlan, training: &[ObsStream], expected: &[RowPref
             "internal error: a conditioning row ends at {through}, after the origin {}",
             plan.origin())));
     }
-    Ok(StateConditioning(Kind::Filtered { through, valued_through, rows }))
+    Ok(StateConditioning { through, valued_through, rows })
 }
 
 /// Each training stream's spec with its targets appended as rows carrying no

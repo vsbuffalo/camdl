@@ -21,7 +21,8 @@ use std::sync::Arc;
 use crate::fit::failures::{SkipReason, SkippedStream};
 use crate::fit::forecast_arms::{build_arms, ArmInputs, ArmLabel, Difference};
 use crate::fit::predict_streams::StreamSelection;
-use crate::fit::forecast_driver::{extend_run, fixed_origin_forecast, DriverConfig, Forecast, HeldOutValues};
+use crate::fit::forecast_driver::{extend_run, fixed_origin_forecast, DriverConfig, Forecast, HeldOutValues, OriginInputs, StateComputed};
+use crate::fit::prediction_request::{FitSourceBar, StateSource};
 use crate::fit::forecast_covariates::{classify, Covariates, ReachContext};
 use crate::fit::forecast_plan::{DesignInput, ForecastPlan, HeldOut, PlanStream, RowFile};
 use crate::fit::observed_rows::{Measures, ObservedRow};
@@ -54,7 +55,7 @@ impl DrawRef {
 }
 
 /// The `schema` tag of `forecast.json`.
-pub(crate) const FORECAST_SCHEMA: &str = "camdl.forecast/v11";
+pub(crate) const FORECAST_SCHEMA: &str = "camdl.forecast/v12";
 
 /// The file [`write_manifest`] writes in a forecast's directory.
 pub(crate) const FORECAST_MANIFEST: &str = "forecast.json";
@@ -589,9 +590,35 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
         Some(b) => HeldOutValues::from_outcomes(&plan, b, model)?,
         None => HeldOutValues::from_rows(&plan, &held_out, model)?,
     };
+    // The posterior draws, subsampled as the other modes do.
+    let cap = job.args.flags.n_draws.unwrap_or(crate::fit::predict::DEFAULT_PREDICT_DRAWS);
+    let idx = job.posterior.subsample(cap);
+    // The state source, resolved once, and under the fit source the stored
+    // states of the selected draws, which the address holds by digest.
+    let source = resolve_state_source(&job, &plan)?;
+    let ensemble = match source {
+        StateSource::Filter => None,
+        StateSource::Fit => Some(crate::fit::origin_ensemble::OriginEnsemble::from_fit(job.posterior, &idx,
+            &crate::fit::origin_ensemble::Expected {
+                origin: plan.origin(),
+                model_hash: &ir::model_hash::model_ir_hash(model).to_hex(),
+                t_start: model.simulation.t_start,
+                compartments: job.compiled.int_local_to_global.len(),
+            })?),
+    };
+    let per_draw = match source {
+        StateSource::Filter => job.particles.n,
+        StateSource::Fit => job.args.flags.replicates.unwrap_or(crate::fit::predict::DEFAULT_PREDICT_REPLICATES),
+    };
     // The address (D81, D86): the options with the design inputs that
     // determine the predictions. The held-out outcomes are not among them.
-    let options = forecast_options(job.options, &plan, &covariates);
+    let options = crate::fit::predict::PredictOptions {
+        state_source: Some(source),
+        particles: (source == StateSource::Filter).then_some(per_draw),
+        replicates: (source == StateSource::Fit).then_some(per_draw),
+        origin_ensemble: ensemble.as_ref().map(|e| e.digest().to_string()),
+        ..forecast_options(job.options, &plan, &covariates)
+    };
     let address_key = options.address_key(job.run_id);
     let out_dir = job.out_dir.to_path_buf();
     if let Some(mode) = plan.design_mode() {
@@ -621,9 +648,6 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
     covariates.apply_holds(&mut compiled, plan.origin())?;
     let compiled = Arc::new(compiled);
 
-    // The posterior draws, subsampled as the other modes do.
-    let cap = job.args.flags.n_draws.unwrap_or(crate::fit::predict::DEFAULT_PREDICT_DRAWS);
-    let idx = job.posterior.subsample(cap);
     if idx.len() < job.posterior.n_draws() {
         out.say(format_args!(
             "predict: forecast — subsampling {} of {} posterior draws (raise with --n-draws)",
@@ -669,7 +693,7 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
         dt: job.dt,
     })?;
     let config = DriverConfig {
-        n_particles: job.particles.n,
+        n_particles: per_draw,
         dt: job.dt,
         base_seed: job.seed,
         record_expected: false,
@@ -689,7 +713,11 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
             true => s,
             false => format!("{s} (forecast arm {})", arm.label.describe()),
         };
-        let fc = fixed_origin_forecast(plan.clone(), &streams, &held_out_values, arm.compiled.clone(), &arm.param_sets, config)
+        let origin_inputs = match &ensemble {
+            None => OriginInputs::Filter { param_sets: &arm.param_sets },
+            Some(e) => OriginInputs::Fit { param_sets: &arm.param_sets, ensemble: e },
+        };
+        let fc = fixed_origin_forecast(plan.clone(), &streams, &held_out_values, arm.compiled.clone(), origin_inputs, config)
             .map_err(|f| name_arm(f.describe(|d| match job.posterior.treatment() {
                 crate::fit::predict::TreatmentKind::PlugIn => format!("copy {} of the fixed point", draw_refs[d].cloud_row),
                 crate::fit::predict::TreatmentKind::Posterior => draw_refs[d].describe(),
@@ -731,14 +759,19 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
     let fc = &forecasts[0].fc;
     out.say(format_args!(
         "predict: forecast from t = {} ({}) to t = {}: {} \
-         target(s) on {} stream(s), {} draws × {} particles, {} arm(s)",
+         target(s) on {} stream(s), {} draws × {} {}, {} arm(s)",
         fc.plan.origin(),
         match job.origin {
             Some(_) => "--origin, after the training rows",
             None => "the end of the training rows",
         },
         fc.plan.origin() + fc.plan.horizon(), fc.plan.targets().len(),
-        fc.plan.sources().len(), fc.n_draws, fc.n_particles, forecasts.len()));
+        fc.plan.sources().len(), fc.n_draws, fc.n_particles,
+        match source {
+            StateSource::Filter => "particles",
+            StateSource::Fit => "replicates of the fit's stored state",
+        },
+        forecasts.len()));
     if let Some(statement) = weights.statement() {
         out.say(format_args!("predict: forecast from t = {}: {statement}", fc.plan.origin()));
     }
@@ -751,6 +784,44 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
         None => crate::fit::scoring::Scored::default(),
     };
     Ok(ForecastRun { out_dir, written, skipped, options, scored })
+}
+
+/// The state source of `job`'s forecast of `plan`: `--state-source` when
+/// given, else the default where the fit source is admissible and `filter`
+/// where it is not ([`crate::fit::prediction_request::resolve_state_source`]).
+/// `--replicates` is refused under the filter source and `--particles` under
+/// the fit source: each sets the trajectories per draw of one source.
+fn resolve_state_source(job: &ForecastJob, plan: &ForecastPlan) -> Result<StateSource, String> {
+    use crate::fit::predict::TreatmentKind;
+    let bar = if job.posterior.treatment() == TreatmentKind::PlugIn {
+        Some(FitSourceBar::NoStates("a fixed point carries no latent state".into()))
+    } else if job.posterior.method != Some(crate::run_meta::FitAlgorithm::Pgas) {
+        Some(FitSourceBar::NoStates(format!(
+            "the '{}' fit stores no latent state with its draws; only a PGAS fit does", job.posterior.name)))
+    } else if job.origin.is_some() {
+        Some(FitSourceBar::LaterOrigin)
+    } else if plan.conditioning().prefixes()?.iter().any(|p| !plan.conditioning().after_training(&p.stream).is_empty()) {
+        Some(FitSourceBar::ConditionedRows)
+    } else if job.scenarios.len() > 1 || !job.sweep_points.is_empty() {
+        Some(FitSourceBar::Arms)
+    } else {
+        plan.targets().iter().find_map(|t| match t.measures {
+            Measures::Period(p) if p.start() < plan.origin() - sim::time::TIME_TIE_EPS =>
+                Some(FitSourceBar::TargetUnderWay { stream: t.stream.clone(), start: p.start() }),
+            _ => None,
+        })
+    };
+    let source = crate::fit::prediction_request::resolve_state_source(job.args.flags.state_source, bar.as_ref())?;
+    match (source, job.args.flags.replicates, job.args.flags.particles) {
+        (StateSource::Filter, Some(_), _) => Err(
+            "--replicates sets the forward replicates of each draw's stored state under --state-source fit; \
+             this forecast's states come from a filter per draw, whose count --particles sets".into()),
+        (StateSource::Fit, _, Some(_)) => Err(
+            "--particles sets the filter's particles under --state-source filter; a forecast from the fit's \
+             states runs no filter before its origin, and --replicates sets its forward replicates per draw".into()),
+        (StateSource::Fit, Some(0), _) => Err("--replicates must be at least 1".into()),
+        _ => Ok(source),
+    }
 }
 
 /// The draws' weights at a forecast's origin and the record a manifest keeps
@@ -1291,7 +1362,6 @@ fn write_manifest(arms: &[ArmForecast], job: &ForecastJob, m: ManifestInputs) ->
         "training_rows": record,
         "training_extent": job.training_extent,
         "conditioning_rows": {
-            "conditioning": "filtered",
             "through": point(fc.state.through()),
             "streams": fc.state.rows().iter().map(|p| serde_json::json!({
                 "stream": p.stream, "rows": p.rows, "digest": p.digest.to_hex(),
@@ -1316,26 +1386,22 @@ fn write_manifest(arms: &[ArmForecast], job: &ForecastJob, m: ManifestInputs) ->
             "chain": r.key.map(|k| k.0),
             "draw": r.key.map(|k| k.1),
         })).collect::<Vec<_>>(),
+        // The forward trajectories per draw: particles or replicates.
         "n_particles": fc.n_particles,
-        // The filters' particle count per draw, as `{"n": N}`.
-        "particles": job.particles,
-        // D85: per draw, in the order of `draws`, the effective sample size
-        // of its filter's weights at its last assimilation before the origin,
-        // before resampling, with that time and ESS/N. Every arm shares it.
-        // It characterises the Monte Carlo reliability of the state the
-        // forecast starts from; it is not a count of distinct ancestors and
-        // says nothing of the forecast's accuracy.
-        "filter_diagnostics": {
-            "n_particles": fc.n_particles,
-            "last_assimilation": fc.last_assimilation.iter().zip(draw_refs).map(|(a, r)| serde_json::json!({
-                "cloud_row": r.cloud_row,
-                "t": a.map(|a| a.time),
-                "ess": a.map(|a| a.ess),
-                "ess_over_n": a.map(|a| a.ess / fc.n_particles as f64),
-            })).collect::<Vec<_>>(),
-            "distinct_parents_at_final_resampling": serde_json::Value::Null,
-            "distinct_parents_note": "not recorded: the bootstrap filter returns its resampling \
-                indices only when it records the full ancestry, which the forecast does not",
+        // How each draw's state at the origin was computed: a filter per
+        // draw, or the restart state the fit stored with it.
+        "state_source": match &fc.computed {
+            StateComputed::Filter { n_particles, .. } => serde_json::json!({
+                "source": StateSource::Filter,
+                "particles": n_particles,
+            }),
+            StateComputed::Fit { counts, digest, replicates } => serde_json::json!({
+                "source": StateSource::Fit,
+                "draws": counts,
+                "replicates_per_draw": replicates,
+                "ensemble_digest": digest,
+                "restart_states": format!("chain_*/{}", crate::fit::restart_states::RESTART_STATES_TSV),
+            }),
         },
         "binomial": fc.binomial,
         // What `forecast-samples.tsv` holds, and what the bands are over.
@@ -1376,6 +1442,27 @@ fn write_manifest(arms: &[ArmForecast], job: &ForecastJob, m: ManifestInputs) ->
             "files": design_files,
         })),
     });
+    // D85: under the filter source, per draw, in the order of `draws`, the
+    // effective sample size of its filter's weights at its last assimilation
+    // before the origin, before resampling, with that time and ESS/N. Every
+    // arm shares it. It characterises the Monte Carlo reliability of the
+    // state the forecast starts from; it is not a count of distinct ancestors
+    // and says nothing of the forecast's accuracy.
+    if let StateComputed::Filter { n_particles, last_assimilation } = &fc.computed {
+        doc["particles"] = serde_json::json!(job.particles);
+        doc["filter_diagnostics"] = serde_json::json!({
+            "n_particles": n_particles,
+            "last_assimilation": last_assimilation.iter().zip(draw_refs).map(|(a, r)| serde_json::json!({
+                "cloud_row": r.cloud_row,
+                "t": a.map(|a| a.time),
+                "ess": a.map(|a| a.ess),
+                "ess_over_n": a.map(|a| a.ess / *n_particles as f64),
+            })).collect::<Vec<_>>(),
+            "distinct_parents_at_final_resampling": serde_json::Value::Null,
+            "distinct_parents_note": "not recorded: the bootstrap filter returns its resampling \
+                indices only when it records the full ancestry, which the forecast does not",
+        });
+    }
     // The table forcings read after the origin, their statements and the
     // notes on piecewise forcings the reach passes; absent when there are
     // none.

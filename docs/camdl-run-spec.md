@@ -1492,7 +1492,7 @@ follows:
 | an eligible stream fails while it is produced                     | 1    |
 
 The manifest — `predictive.json` for free-forward and one-step predictions,
-`forecast.json` (`camdl.forecast/v11`) for a forecast — lists `produced` (leaf
+`forecast.json` (`camdl.forecast/v12`) for a forecast — lists `produced` (leaf
 names) and `skipped` (`{"stream", "reason"}`), so a consumer reads completeness
 off the artifact rather than the exit status. A stream asked for that cannot be
 produced refuses the request, so no written artifact lists one. A forecast also
@@ -1546,16 +1546,30 @@ when the draws are reweighted.
   was `extended`. Interventions are planned to `run_end`; nothing else is
   extended.
 - `training_rows`: the fit's training partition, as `predictive.json` records
-  it. `conditioning_rows`: the rows the state at the origin was filtered
-  through, as `conditioning` (`filtered`), `through` (the origin, as
-  `{t, date}`) and, per stream, the `rows` and their `digest`. For a forecast
-  from the end of the training rows the two hold the same rows; from a later
-  `--origin` the conditioning rows continue through the origin.
-  `conditioning_rows.draw_weights` is the record of the draws' weights at the
-  origin that a one-step prediction's `draw_weights` is (§2.2.2): the policy,
-  whether rows after the training rows updated them, the file of the weights,
-  `labels` (under `fixed`, that the parameters were not updated) and the
-  reweighted origin's diagnostics.
+  it. `conditioning_rows`: the rows the state at the origin is conditioned on,
+  as `through` (the origin, as `{t, date}`) and, per stream, the `rows` and
+  their `digest`. For a forecast from the end of the training rows the two hold
+  the same rows; from a later `--origin` the conditioning rows continue through
+  the origin. `conditioning_rows.draw_weights` is the record of the draws'
+  weights at the origin that a one-step prediction's `draw_weights` is (§2.2.2):
+  the policy, whether rows after the training rows updated them, the file of the
+  weights, `labels` (under `fixed`, that the parameters were not updated) and
+  the reweighted origin's diagnostics.
+- `state_source`: how each draw's latent state at the origin was computed
+  (`--state-source`). `{"source": "filter", "particles": N}`: a bootstrap filter
+  of N particles per draw through the conditioning rows. Under it the manifest
+  also carries `particles` and `filter_diagnostics` (below).
+  `{"source": "fit",
+  "draws": {posterior, with_state, selected}, "replicates_per_draw": R,
+  "ensemble_digest", "restart_states"}`:
+  each selected draw's forward simulation starts, in R replicates, from the
+  restart state its PGAS fit stored with it (`chain_*/restart_states.tsv`);
+  `with_state` equals `posterior`, since a fit missing a state for any draw is
+  refused. `ensemble_digest` is the SHA-256 of the origin and every selected
+  draw's key, parameter values and state, which the output address holds as
+  `options.origin_ensemble`. The source used is recorded, not how it was asked
+  for: `--state-source` equal to the default addresses the same output as no
+  flag. `n_particles` is the trajectories per draw under either source.
 - `samples`: what `forecast-samples.tsv` holds. Each posterior draw contributes
   `per_draw` joint samples (5), evenly strided over its `of_particles`
   particles; each sample is one particle's trajectory across every target. The
@@ -1615,20 +1629,20 @@ when the draws are reweighted.
   index in every arm. A per-sample difference across arms, `A[s] − B[s]`, is not
   a supported quantity: its spread is set by how the arms' random numbers are
   coupled. Only the difference of means in `forecast-contrasts.tsv` is.
-- `particles`: `{"n", "source"}`, the filters' particle count per draw and where
-  it came from: `flag` (`--particles`), `fit_pmmh` (the PMMH fit's own count) or
-  `default` (500). `predictive.json` carries the same block when the one-step
-  band ran. Whenever a filter runs, the output address keys the count `n` (as
-  `options.particles`) and not its source, so `--particles` equal to the default
-  addresses the same output as no flag.
-- `filter_diagnostics`: per draw, in the order of `draws`, the effective sample
-  size of the filter's weights at its last assimilation at or before the origin,
-  before resampling (`ess`), its time `t`, and `ess_over_n`. Every arm shares
-  it. It characterises the Monte Carlo reliability of the state the forecast
-  starts from; it is not a count of distinct ancestors and says nothing of the
-  forecast's accuracy. The number of distinct parents at the final resampling is
-  not recorded (`null`): the filter returns its resampling indices only when it
-  records its full ancestry.
+- `particles`, under the filter source: `{"n", "source"}`, the filters' particle
+  count per draw and where it came from: `flag` (`--particles`), `fit_pmmh` (the
+  PMMH fit's own count) or `default` (500). `predictive.json` carries the same
+  block when the one-step band ran. Whenever a filter runs, the output address
+  keys the count `n` (as `options.particles`) and not its source, so
+  `--particles` equal to the default addresses the same output as no flag.
+- `filter_diagnostics`, under the filter source: per draw, in the order of
+  `draws`, the effective sample size of the filter's weights at its last
+  assimilation at or before the origin, before resampling (`ess`), its time `t`,
+  and `ess_over_n`. Every arm shares it. It characterises the Monte Carlo
+  reliability of the state the forecast starts from; it is not a count of
+  distinct ancestors and says nothing of the forecast's accuracy. The number of
+  distinct parents at the final resampling is not recorded (`null`): the filter
+  returns its resampling indices only when it records its full ancestry.
 - `coupling` and `contrasts`, with more than one arm. `coupling.method` is
   `shared_seed_per_particle_streams`: draw _m_ runs with the same seed in every
   arm and each particle with its own stream from it. `contrasts` names

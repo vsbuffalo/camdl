@@ -93,6 +93,8 @@ pub(crate) fn cmd_predict(inv: PredictInvocation) {
         covariate,
         n_draws,
         particles,
+        state_source,
+        replicates,
         seed,
     ) = flags.into_parts();
     let (allow_forcing_extrapolation,) = forcing_extrapolation.into_parts();
@@ -130,6 +132,8 @@ pub(crate) fn cmd_predict(inv: PredictInvocation) {
             covariate,
             n_draws,
             particles,
+            state_source,
+            replicates,
             seed,
             output: None,
             manifest: None,

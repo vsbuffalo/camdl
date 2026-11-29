@@ -395,6 +395,15 @@ pub(crate) fn predict_particles() -> Option<usize> {
     Some(30)
 }
 
+/// The fit's stored states, on a forecast of the PGAS run `@pgas`.
+pub(crate) fn predict_state_source() -> Option<crate::fit::prediction_request::StateSource> {
+    Some(crate::fit::prediction_request::StateSource::Fit)
+}
+
+pub(crate) fn predict_replicates() -> Option<usize> {
+    Some(7)
+}
+
 /// One of the fixture run's two chains.
 pub(crate) fn predict_chain_ids() -> Option<String> {
     Some("1".into())

@@ -187,7 +187,7 @@ impl Setup {
               n_particles: usize, seed: u64) -> Result<Forecast, ForecastFailure>
     {
         let params = vec![self.params(); n_draws];
-        fixed_origin_forecast(plan.clone(), &self.streams, &HeldOutValues::none(&plan), compiled, &params, DriverConfig {
+        fixed_origin_forecast(plan.clone(), &self.streams, &HeldOutValues::none(&plan), compiled, OriginInputs::Filter { param_sets: &params }, DriverConfig {
             n_particles, dt: 1.0, base_seed: seed, record_expected: true, trace_pre_origin: true,
             binomial: sim::rng::BinomialAlgorithm::Btpe, training_extent: f64::INFINITY, reweight: false,
         })
@@ -619,7 +619,7 @@ fn a_forecast_handed_fewer_streams_than_the_fit_bound_is_refused() {
     let plan = s.plan(7.0, &["daily_cases"]);
     let daily: Vec<ObsStream> = s.streams.iter().filter(|x| x.name == "daily_cases").cloned().collect();
     let err = fixed_origin_forecast(plan.clone(), &daily, &HeldOutValues::none(&plan), s.extended(&plan),
-        &[s.params()], DriverConfig {
+        OriginInputs::Filter { param_sets: &[s.params()] }, DriverConfig {
             n_particles: 50, dt: 1.0, base_seed: 1, record_expected: false, trace_pre_origin: false,
             binomial: sim::rng::BinomialAlgorithm::Btpe, training_extent: f64::INFINITY, reweight: false,
         }).unwrap_err();
@@ -640,7 +640,7 @@ fn the_forecast_draws_with_the_sampler_it_is_given() {
     let run = |binomial| {
         let plan = s.plan(7.0, &["weekly_cases"]);
         let compiled = s.extended(&plan);
-        fixed_origin_forecast(plan.clone(), &s.streams, &HeldOutValues::none(&plan), compiled, &[s.params(), s.params()], DriverConfig {
+        fixed_origin_forecast(plan.clone(), &s.streams, &HeldOutValues::none(&plan), compiled, OriginInputs::Filter { param_sets: &[s.params(), s.params()] }, DriverConfig {
             n_particles: 100, dt: 1.0, base_seed: 3, record_expected: false, trace_pre_origin: false, binomial, training_extent: f64::INFINITY, reweight: false,
         }).unwrap()
     };
@@ -718,7 +718,7 @@ fn a_single_arm_forecast_is_the_same_under_the_narrowed_stop_list() {
     let s = fixture_setup(24, "narrowed");
     let plan = s.plan(14.0, &["weekly_cases", "daily_cases"]);
     let run = |trace_pre_origin| {
-        fixed_origin_forecast(plan.clone(), &s.streams, &HeldOutValues::none(&plan), s.extended(&plan), &vec![s.params(); 3], DriverConfig {
+        fixed_origin_forecast(plan.clone(), &s.streams, &HeldOutValues::none(&plan), s.extended(&plan), OriginInputs::Filter { param_sets: &vec![s.params(); 3] }, DriverConfig {
             n_particles: 200, dt: 1.0, base_seed: 7, record_expected: true, trace_pre_origin,
             binomial: sim::rng::BinomialAlgorithm::Btpe, training_extent: f64::INFINITY, reweight: false,
         }).unwrap()
@@ -727,7 +727,7 @@ fn a_single_arm_forecast_is_the_same_under_the_narrowed_stop_list() {
     assert_eq!(narrow.draws, every.draws);
     assert_eq!(narrow.expected, every.expected);
     assert_eq!(narrow.origin_states, every.origin_states);
-    assert_eq!(narrow.last_assimilation, every.last_assimilation);
+    assert_eq!(narrow.computed, every.computed);
     assert!(narrow.draws.iter().flatten().any(|&y| y > 0.0), "a vacuous comparison of zeros");
     assert_eq!((narrow.pre_origin.len(), every.pre_origin.len()), (0, 3));
 
@@ -782,7 +782,7 @@ impl Setup {
     }
 
     fn run_held(&self, plan: &ForecastPlan, values: &HeldOutValues, seed: u64) -> Forecast {
-        fixed_origin_forecast(plan.clone(), &self.streams, values, self.extended(plan), &vec![self.params(); 3],
+        fixed_origin_forecast(plan.clone(), &self.streams, values, self.extended(plan), OriginInputs::Filter { param_sets: &vec![self.params(); 3] },
             DriverConfig {
                 n_particles: 200, dt: 1.0, base_seed: seed, record_expected: true, trace_pre_origin: true,
                 binomial: sim::rng::BinomialAlgorithm::Btpe, training_extent: f64::INFINITY, reweight: false,
@@ -810,7 +810,7 @@ fn held_out_values_change_only_the_forecasts_held_out_log_likelihoods() {
             assert_eq!(a.draws, other.draws, "seed {seed}: predictive draws");
             assert_eq!(a.expected, other.expected, "seed {seed}: expected observations");
             assert_eq!(a.origin_states, other.origin_states, "seed {seed}: states at the origin");
-            assert_eq!(a.last_assimilation, other.last_assimilation);
+            assert_eq!(a.computed, other.computed);
             assert_eq!(a.pre_origin, other.pre_origin, "seed {seed}: the filter before the origin");
         }
         assert!(a.draws.iter().flatten().any(|&y| y > 0.0), "a vacuous comparison of zeros");
@@ -1212,4 +1212,112 @@ fn an_evaluated_outcome_scores_as_an_assimilated_one_where_particles_are_dead() 
     let (k, dead, by_assimilating, by_evaluating) = found.expect("some k leaves a particle dead at day 24's stop");
     assert!(by_assimilating.is_finite(), "k = {k}, {dead} dead: {by_assimilating}");
     assert_eq!(by_assimilating, by_evaluating, "k = {k}, {dead} particle(s) dead: the row's one-step log score");
+}
+
+// ── The fit source ───────────────────────────────────────────────────────────
+
+/// An ensemble of `states.len()` draws at the truth, draw `m` with the
+/// restart state `states[m]`, written as a PGAS fit writes them and read
+/// back through [`crate::fit::origin_ensemble::OriginEnsemble::from_fit`].
+fn ensemble_of(s: &Setup, states: &[sim::inference::restart::RestartState], tag: &str)
+    -> crate::fit::origin_ensemble::OriginEnsemble
+{
+    use crate::fit::restart_states::RestartLayout;
+    let dir = crate::test_support::unique_temp_dir(&format!("forecast_fit_{tag}"));
+    std::fs::create_dir_all(dir.join("chain_0")).unwrap();
+    let layout = RestartLayout {
+        params: vec!["beta".into()],
+        compartments: vec!["S".into(), "I".into(), "R".into()],
+        slots: states[0].bins.iter().map(|b| b.slot.clone()).collect(),
+    };
+    let hash = ir::model_hash::model_ir_hash(&s.model).to_hex();
+    let mut text = layout.header(&hash, 0.0);
+    let beta = TRUTH[0].1;
+    for (m, st) in states.iter().enumerate() {
+        text += &layout.row(0, m, &[beta], st).unwrap();
+    }
+    std::fs::write(dir.join("chain_0/restart_states.tsv"), text).unwrap();
+    let draws = vec![indexmap::IndexMap::from([("beta".to_string(), beta)]); states.len()];
+    let posterior = crate::fit::predict::PosteriorDraws::new(draws, "pgas".into(), None,
+        crate::args::types::ForwardBackend::ChainBinomial, crate::fit::predict::ConvergenceStatus::NotAssessed)
+        .unwrap()
+        .with_keys(crate::fit::predict::DrawKeys {
+            method_dir: dir.clone(),
+            per_draw: (0..states.len()).map(|m| Some((0, m))).collect(),
+            rows: (0..states.len()).collect(),
+        })
+        .unwrap();
+    let idx: Vec<usize> = (0..states.len()).collect();
+    crate::fit::origin_ensemble::OriginEnsemble::from_fit(&posterior, &idx, &crate::fit::origin_ensemble::Expected {
+        origin: states[0].t, model_hash: &hash, t_start: 0.0, compartments: 3,
+    }).unwrap()
+}
+
+fn restart(t: f64, weekly: (u64, f64)) -> sim::inference::restart::RestartState {
+    use sim::inference::restart::{OpenBin, RestartState};
+    RestartState {
+        t,
+        counts: vec![700, 120, 180],
+        bins: vec![
+            OpenBin { slot: "daily_cases".into(), opened_at: t, count: 0 },
+            OpenBin { slot: "weekly_cases".into(), opened_at: weekly.1, count: weekly.0 },
+        ],
+    }
+}
+
+impl Setup {
+    fn run_fit(&self, plan: &ForecastPlan, ensemble: &crate::fit::origin_ensemble::OriginEnsemble, replicates: usize)
+        -> Result<Forecast, ForecastFailure>
+    {
+        let params = vec![self.params(); ensemble.draws().len()];
+        fixed_origin_forecast(plan.clone(), &self.streams, &HeldOutValues::none(plan), self.extended(plan),
+            OriginInputs::Fit { param_sets: &params, ensemble }, DriverConfig {
+                n_particles: replicates, dt: 1.0, base_seed: 3, record_expected: false, trace_pre_origin: false,
+                binomial: sim::rng::BinomialAlgorithm::Btpe, training_extent: plan.origin(), reweight: false,
+            })
+    }
+}
+
+/// At the end of the training rows (day 21, a weekly row's end) the
+/// forecast's weekly target opens a period, so the forecast's observation
+/// model resets the weekly bin there, which the fit's model kept open since
+/// its last period began at 14. The flow the fit's state holds in that bin
+/// must not reach the forecast: two states that differ only in it forecast
+/// bit for bit the same, and the weekly target's draws are those of one
+/// week's infections.
+#[test]
+fn the_fit_source_resets_a_bin_the_targets_open_at_the_origin() {
+    let s = fixture_setup(21, "fit_rebase");
+    let plan = s.plan(14.0, &["daily_cases", "weekly_cases"]);
+    assert_eq!(plan.origin(), 21.0);
+    assert!(plan.targets().iter().any(|t| t.stream == "weekly_cases"));
+    let full = s.run_fit(&plan, &ensemble_of(&s, &vec![restart(21.0, (5000, 14.0)); 3], "full"), 40).unwrap();
+    let empty = s.run_fit(&plan, &ensemble_of(&s, &vec![restart(21.0, (0, 14.0)); 3], "empty"), 40).unwrap();
+    assert_eq!(full.draws.len(), plan.targets().len());
+    for (k, t) in plan.targets().iter().enumerate() {
+        let bits = |f: &Forecast| f.draws[k].iter().map(|x| x.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(&full), bits(&empty), "target {} ending at {}", t.stream, t.measures.end());
+        assert_eq!(full.draws[k].len(), 3 * 40);
+    }
+    let w = index_of(&plan, "weekly_cases", 28.0);
+    let max = full.draws[w].iter().cloned().fold(0.0, f64::max);
+    assert!(max < 1000.0, "the weekly target counts one week's infections of 120 infected, not the bin: {max}");
+    assert!(matches!(full.computed, StateComputed::Fit { replicates: 40, .. }));
+}
+
+/// From day 24 the weekly target [21, 28) began before the origin, and the
+/// fit's state holds the weekly flow since 14: the fit source refuses it,
+/// naming the stream and the way out, and does not substitute a filter.
+#[test]
+fn the_fit_source_refuses_a_target_begun_before_the_origin_on_a_bin_opened_elsewhere() {
+    let s = fixture_setup(24, "fit_under_way");
+    let plan = s.plan(7.0, &["daily_cases", "weekly_cases"]);
+    assert_eq!(plan.origin(), 24.0);
+    let under_way = plan.targets().iter().find(|t| t.stream == "weekly_cases").expect("a weekly target");
+    assert!(matches!(under_way.measures, Measures::Period(p) if p.start() == 21.0));
+    let err = s.run_fit(&plan, &ensemble_of(&s, &[restart(24.0, (30, 14.0))], "under_way"), 10).unwrap_err();
+    assert!(err.cause.contains("'weekly_cases' beginning at t = 21") && err.cause.contains("since t = 14")
+        && err.cause.contains("--state-source filter"), "{}", err.cause);
+    // A bin that opened where the target begins is read.
+    s.run_fit(&plan, &ensemble_of(&s, &[restart(24.0, (30, 21.0))], "opened_at_start"), 10).unwrap();
 }

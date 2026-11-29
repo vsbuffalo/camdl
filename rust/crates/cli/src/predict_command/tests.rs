@@ -181,8 +181,9 @@ fn fixed_point_files() -> Vec<(&'static str, String)> {
 }
 
 /// The binaries under test, the fixture directory, and the store holding
-/// `@fit` and `@other`, `@hoisted`, a fit of [`hoisted_model`], and `@ode`,
-/// an MH fit on the ODE backend, made once.
+/// `@fit` and `@other`, `@hoisted`, a fit of [`hoisted_model`], `@ode`, an
+/// MH fit on the ODE backend, and `@pgas`, a PGAS fit of `@fit`'s problem,
+/// made once.
 struct Fixture {
     camdl: PathBuf,
     camdlc: PathBuf,
@@ -221,6 +222,13 @@ fn fixture() -> &'static Fixture {
                 + "[method]\nalgorithm = \"mh\"\nbackend = \"ode\"\nchains = 2\niterations = 40\nburn_in = 10\n",
         )
         .unwrap();
+        std::fs::write(
+            dir.join("fit_pgas.toml"),
+            FIT.split("[method]").next().unwrap().to_string()
+                + "[method]\nalgorithm = \"pgas\"\nbackend = \"chain_binomial\"\nchains = 2\nparticles = 20\n\
+                   sweeps = 30\nburn_in = 10\n",
+        )
+        .unwrap();
         std::fs::write(dir.join("reported.camdl"), model().replace("peak_I = max(I)", "peak_R = max(R)")).unwrap();
         std::fs::write(dir.join("design.tsv"), "time\ttested\n28\t60\n35\t70\n").unwrap();
         std::fs::write(dir.join("design2.tsv"), "time\ttested\n28\t61\n35\t70\n").unwrap();
@@ -247,6 +255,9 @@ fn fixture() -> &'static Fixture {
         let args: Vec<String> = ["fit", "run", "fit_ode.toml", "--label", "ode", "--progress", "none"].map(String::from).into();
         let out = camdl_with(&fx, &fx.dir, &fx.store, &args, &[]);
         assert!(out.status.success(), "the fixture's fit @ode: {}", String::from_utf8_lossy(&out.stderr));
+        let args: Vec<String> = ["fit", "run", "fit_pgas.toml", "--label", "pgas", "--progress", "none"].map(String::from).into();
+        let out = camdl_with(&fx, &fx.dir, &fx.store, &args, &[]);
+        assert!(out.status.success(), "the fixture's fit @pgas: {}", String::from_utf8_lossy(&out.stderr));
         fx
     })
 }
@@ -316,6 +327,8 @@ fn argv(inv: &PredictInvocation) -> Vec<String> {
                 covariate,
                 n_draws,
                 particles,
+                state_source,
+                replicates,
                 seed,
                 output,
                 manifest,
@@ -377,6 +390,8 @@ fn argv(inv: &PredictInvocation) -> Vec<String> {
     }
     opt("--n-draws", n_draws.map(|x| x.to_string()));
     opt("--particles", particles.map(|x| x.to_string()));
+    opt("--state-source", state_source.map(|x| serde_json::to_value(x).unwrap().as_str().unwrap().to_string()));
+    opt("--replicates", replicates.map(|x| x.to_string()));
     opt("--seed", seed.map(|x| x.to_string()));
     opt("--exclude-chains", exclude_chains.clone());
     opt("--chains", chains.clone());
@@ -528,6 +543,12 @@ impl Harness {
                 "--particles", "20",
             ]),
             "covariate" => predict_from(&forced_forecast(&["--covariate", "pop=prospective"])),
+            // The PGAS run's forecast from the end of its training rows, under
+            // the default source and under the fit's states.
+            "state_source" => predict_from(&["@pgas", "--horizon", "1 weeks", "--stream", "daily_cases", "--n-draws", "4"]),
+            "replicates" => predict_from(&[
+                "@pgas", "--horizon", "1 weeks", "--stream", "daily_cases", "--n-draws", "4", "--state-source", "fit",
+            ]),
             _ if name.starts_with("args.fixed_point.") => match field {
                 "table" => predict_from(&[
                     "patch.camdl", "--params", "patch.toml", "--table", "w=w1.tsv", "--data", "cases=patch_cases.tsv",
@@ -1138,7 +1159,7 @@ const ARM64: Pins = &[
     ]),
     ("forecast", &[
         ("forecast-samples.tsv", "f15f0650c3b36849"),
-        ("forecast.json", "f4f25abf44a58566"),
+        ("forecast.json", "d902c49a24b981c0"),
         ("forecast/daily_cases.tsv", "95367675861520b8"),
         ("forecast/survey.tsv", "ceeea5e2a882fadc"),
         ("report.json", "3bff15b88041c3e1"),
@@ -1775,3 +1796,80 @@ mod supplied;
 #[path = "reweight_tests.rs"]
 mod reweight;
 
+
+/// The stored forecast `forecast.json` of the most recent prediction under
+/// `root` whose options have `state_source = source`.
+fn forecast_manifest(root: &Path, source: &str) -> serde_json::Value {
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).into_iter().flatten().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if p.file_name().is_some_and(|n| n == "forecast.json") {
+                let m: serde_json::Value = serde_json::from_slice(&std::fs::read(&p).unwrap()).unwrap();
+                if m["options"]["state_source"] == source {
+                    return m;
+                }
+            }
+        }
+    }
+    panic!("no forecast with state_source {source} under {}", root.display())
+}
+
+/// `--state-source fit` on the PGAS fit `@pgas` runs each draw from its own
+/// stored state, records the source, the draw counts and the replicates, and
+/// keys them in its address; the default is the filter. Every request the fit
+/// source cannot serve is refused with its reason, and nothing is substituted
+/// for the source asked for: another method's fit, a later origin, scenario
+/// arms, a target begun before the origin, `--replicates` under the filter,
+/// `--particles` under the fit's states, and either flag outside a forecast.
+/// (A PGAS fit missing a stored state is refused by `OriginEnsemble::from_fit`,
+/// whose tests cover it; a stored run missing the file is refused by the store.)
+#[test]
+fn a_forecast_from_a_pgas_fits_states_runs_and_each_request_it_cannot_serve_is_refused() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let run = |line: &[&str]| {
+        let mut v = vec!["predict"];
+        v.extend_from_slice(line);
+        predict_in(cwd.path(), &root, &v)
+    };
+    let base = ["@pgas", "--horizon", "1 weeks", "--stream", "daily_cases", "--n-draws", "4"];
+    let with = |extra: &[&'static str]| -> Vec<&'static str> { base.iter().copied().chain(extra.iter().copied()).collect() };
+    let refused = |line: &[&str], want: &[&str]| {
+        let out = run(line);
+        let err = String::from_utf8_lossy(&out.stderr).into_owned();
+        assert!(!out.status.success(), "{line:?} ran:\n{err}");
+        for w in want {
+            assert!(err.contains(w), "{line:?}: missing {w:?} in:\n{err}");
+        }
+    };
+
+    let out = run(&with(&["--state-source", "fit", "--replicates", "5"]));
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let m = forecast_manifest(&root, "fit");
+    assert_eq!(m["state_source"]["source"], "fit");
+    assert_eq!(m["state_source"]["draws"]["selected"], 4);
+    assert_eq!(m["state_source"]["draws"]["with_state"], m["state_source"]["draws"]["posterior"]);
+    assert_eq!((m["state_source"]["replicates_per_draw"].as_u64(), m["n_particles"].as_u64()), (Some(5), Some(5)));
+    assert_eq!(m["options"]["replicates"], 5);
+    assert!(m["options"].get("particles").is_none() && m.get("filter_diagnostics").is_none(), "{m}");
+    assert_eq!(m["options"]["origin_ensemble"], m["state_source"]["ensemble_digest"]);
+    let out = run(&base);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_eq!(forecast_manifest(&root, "filter")["state_source"]["source"], "filter", "the default is the filter");
+
+    refused(&["@fit", "--horizon", "1 weeks", "--stream", "daily_cases", "--n-draws", "4", "--state-source", "fit"],
+        &["--state-source fit cannot be used here", "stores no latent state", "--state-source filter"]);
+    refused(&["@pgas", "--horizon", "1 weeks", "--origin", "28", "--data", "daily_cases=daily_cases.tsv", "--stream",
+        "daily_cases", "--n-draws", "4", "--state-source", "fit"], &["an origin after the training rows"]);
+    refused(&with(&["--scenario", "vax", "--state-source", "fit"]), &["scenario or sweep arms"]);
+    refused(&["@pgas", "--horizon", "1 weeks", "--stream", "weekly_cases", "--n-draws", "4", "--state-source", "fit"],
+        &["'weekly_cases' beginning at t = 21 begins before the origin"]);
+    refused(&with(&["--replicates", "5"]), &["--replicates sets the forward replicates"]);
+    refused(&with(&["--state-source", "fit", "--particles", "20"]), &["--particles sets the filter's particles"]);
+    refused(&with(&["--state-source", "fit", "--replicates", "0"]), &["--replicates must be at least 1"]);
+    refused(&["@pgas", "--condition", "none", "--n-draws", "4", "--state-source", "fit"], &["--state-source sets", "not a forecast"]);
+}

@@ -194,16 +194,16 @@ pub(crate) enum StateSource {
 draw under `fit`; both are accepted only with `--horizon`. Resolution, in
 `forecast_output::run_forecast`, before anything is filtered:
 
-| Fit                          | Forecast                                                                                    | flag     | Resolves to                                                                             |
-| ---------------------------- | ------------------------------------------------------------------------------------------- | -------- | --------------------------------------------------------------------------------------- |
-| PGAS                         | from the training end, no conditioning row after it, no scenario or sweep arm               | none     | the default (`fit` once the measurement passes, `filter` before)                        |
-| PGAS                         | same                                                                                        | `fit`    | `Fit`; refused when any selected draw lacks a valid restart state (re-fit, or `filter`) |
-| PGAS                         | `--origin` after the training end, rows conditioned on after it, or a scenario or sweep arm | `fit`    | refused, naming the reason and `--state-source filter`                                  |
-| PGAS                         | same                                                                                        | none     | `Filter`                                                                                |
-| any                          | any                                                                                         | `filter` | `Filter`                                                                                |
-| PMMH, MH, IF2, a fixed point | any                                                                                         | `fit`    | refused: the method stores no latent state                                              |
-| PMMH, MH, IF2, a fixed point | any                                                                                         | none     | `Filter`                                                                                |
-| ODE                          | any                                                                                         | any      | as today (refused, `forecast_backend_refusal`)                                          |
+| Fit                          | Forecast                                                                                                     | flag     | Resolves to                                                                             |
+| ---------------------------- | ------------------------------------------------------------------------------------------------------------ | -------- | --------------------------------------------------------------------------------------- |
+| PGAS                         | from the training end, no conditioning row after it, no arm, no target begun before the origin               | none     | the default (`fit` once the measurement passes, `filter` before)                        |
+| PGAS                         | same                                                                                                         | `fit`    | `Fit`; refused when any selected draw lacks a valid restart state (re-fit, or `filter`) |
+| PGAS                         | `--origin` after the training end, rows conditioned on after it, an arm, or a target begun before the origin | `fit`    | refused, naming the reason and `--state-source filter`                                  |
+| PGAS                         | same                                                                                                         | none     | `Filter`                                                                                |
+| any                          | any                                                                                                          | `filter` | `Filter`                                                                                |
+| PMMH, MH, IF2, a fixed point | any                                                                                                          | `fit`    | refused: the method stores no latent state                                              |
+| PMMH, MH, IF2, a fixed point | any                                                                                                          | none     | `Filter`                                                                                |
+| ODE                          | any                                                                                                          | any      | as today (refused, `forecast_backend_refusal`)                                          |
 
 `--replicates` under the filter source is refused (`--particles` sets that
 source's count), as is `--particles` under the fit source. Scenario and sweep
@@ -214,7 +214,15 @@ pre-origin filter to compare, and a shared starting state does not establish
 that an arm agrees with the fitted model before the origin. Supplied rows that
 are only targets (`--data-held-out`) are admitted; rows the forecast would
 condition on are not, since the stored states are conditioned on the training
-rows alone.
+rows alone. A target that begins before the origin needs the flow since its
+start, which a stored state holds only when the target begins where its slot's
+bin opened; such a request resolves to `filter` by default and an explicit `fit`
+is refused. The driver checks the same condition per draw (check 6 below).
+
+A stored state is the fit's model's state after the stop; the forecast's model
+can reset a slot at that stop (a target period opens there) that the fit's model
+kept open, so the driver rebases each state onto the forecast's model
+(`RestartState::with_resets_of`) before replicating it.
 
 ### The restart state the fit stores
 

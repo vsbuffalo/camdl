@@ -2412,6 +2412,11 @@ pub(crate) fn repose(
         enable: strings(&settings["enable"]),
         disable: strings(&settings["disable"]),
         particles: settings["particles"].as_u64().map(|n| n as usize),
+        state_source: match &settings["state_source"] {
+            serde_json::Value::Null => None,
+            v => Some(serde_json::from_value(v.clone()).map_err(|_| bad("state_source"))?),
+        },
+        replicates: settings["replicates"].as_u64().map(|n| n as usize),
         ..Default::default()
     };
     flags.forcing_extrapolation.allow_forcing_extrapolation =
@@ -3074,6 +3079,15 @@ fn run_predict(
             if args.posterior.realised_design { "--realised-design" } else { "--design" }));
     }
     refuse_covariate_outside_forecast(args, forecast_reach.is_some())?;
+    if forecast_reach.is_none() {
+        let asked: Vec<&str> = [(args.flags.state_source.is_some(), "--state-source"), (args.flags.replicates.is_some(), "--replicates")]
+            .into_iter().filter_map(|(set, f)| set.then_some(f)).collect();
+        if !asked.is_empty() {
+            return Err(format!(
+                "{} sets how a forecast's latent states at its origin are computed, and this predict is not a \
+                 forecast; pass --horizon DURATION.", asked.join(" and ")));
+        }
+    }
     // gh#616: `camdl predict` HAS the fit's data, so it resolves the model's
     // observation anchors rather than refusing them — and it must do so HERE,
     // before the horizon guard below and before any compile. Inheriting an
@@ -5208,6 +5222,10 @@ fn band_row(
 /// fit is thousands of ~seconds-each solves (gh#387).
 pub(crate) const DEFAULT_PREDICT_DRAWS: usize = 200;
 
+/// Default forward replicates per draw of a forecast from a PGAS fit's
+/// stored states (`--replicates`).
+pub(crate) const DEFAULT_PREDICT_REPLICATES: usize = 500;
+
 /// The `schema` tag of `predictive.json`.
 pub(crate) const PREDICTIVE_SCHEMA: &str = "camdl.predictive/v12";
 
@@ -5259,6 +5277,20 @@ pub(crate) struct PredictOptions {
     /// addresses the same output as no flag.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub particles: Option<usize>,
+    /// A forecast's state source, as resolved: absent outside a forecast. How
+    /// it was asked for (the flag or the default) is not recorded, so the two
+    /// address one output.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub state_source: Option<crate::fit::prediction_request::StateSource>,
+    /// Under the fit source, the forward replicates per draw; `particles` is
+    /// then absent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub replicates: Option<usize>,
+    /// Under the fit source, the digest of the selected draws' keys,
+    /// parameter values and stored restart states
+    /// ([`crate::fit::origin_ensemble::OriginEnsemble::digest`]).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub origin_ensemble: Option<String>,
     /// What a forecast's plan contributes to its predictions' inputs: the
     /// target set (with each target's design values) and the design mode.
     /// Absent outside forecast mode. Held-out outcomes never enter it.
@@ -5321,6 +5353,9 @@ impl PredictOptions {
             excluded_chains: None,
             allow_forcing_extrapolation: false,
             particles: None,
+            state_source: None,
+            replicates: None,
+            origin_ensemble: None,
             forecast: None,
             supplied_rows: None,
         }
@@ -5356,6 +5391,9 @@ impl PredictOptions {
             excluded_chains: excluded_chain_ids(excluded),
             allow_forcing_extrapolation: args.flags.forcing_extrapolation.allow_forcing_extrapolation,
             particles: None,
+            state_source: None,
+            replicates: None,
+            origin_ensemble: None,
             forecast: None,
             supplied_rows: None,
         }
