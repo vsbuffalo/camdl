@@ -1623,11 +1623,16 @@ reweighted.
   `[data.holdout]` file) select which targets have an observed value; nothing
   filters them. The filter carries each value it can score as a held-out cell,
   which its scoring likelihood evaluates per particle at the target's end and
-  which enters no weight, resampling or state. A value the data checks refuse,
-  and in a prospective forecast every value of a design-reading stream, is not
-  scored, never refusing the prediction. Which outcome row matched which target,
-  the outcome rows' digests and the log-likelihoods belong to the score artifact
-  (§2.2.4).
+  which enters no weight, resampling or state. A value the data checks refuse is
+  not scored, never refusing the prediction; so is a value of a design-reading
+  stream whose design was stated `prospective` when its outcome row was observed
+  under other design values than the forecast read (a forecast of positives out
+  of 400 planned tests is not scored against an outcome out of the 250
+  performed, whose log score can be minus infinity), the reason naming the
+  target and both values. Such a forecast is scored against outcome rows whose
+  design values equal its own, and one stated `realised` against every outcome
+  row. Which outcome row matched which target, the outcome rows' digests and the
+  log-likelihoods belong to the score artifact (§2.2.4).
 - `targets`: each target's `stream`, `start` and `end`, `periods_ahead` (how
   many of its stream's periods it is ahead of the origin, from 1), `lead` (its
   end minus the origin), and `design`, the design values the prediction read

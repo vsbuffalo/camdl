@@ -376,16 +376,21 @@ impl HeldOutValues {
                 Some(ObsCell::HeldOut(_)) => return Err(format!(
                     "internal error: the {named} of '{}' was read as a held-out cell; a row read \
                      from a file holds an observed value or NA", t.stream)),
-                Some(ObsCell::Scalar(_))
-                    if reads_design && plan.design().get(&t.stream) == Some(&crate::args::types::Availability::Prospective) =>
-                    Err("a prospective forecast is not scored: the held-out value was realised \
-                         under its own design, not the design supplied at the origin".to_string()),
-                Some(ObsCell::Scalar(v)) => match sim::inference::multi_stream_obs::held_out_value_refusal(
-                    obs, t.measures.end(), v, &t.design)
-                {
-                    None => Ok(v),
-                    Some(why) => Err(format!("its {named} cannot be scored: {why}")),
-                },
+                Some(ObsCell::Scalar(v)) => {
+                    // A design planned at the origin is scored only against an
+                    // outcome observed under the same design.
+                    let planned = reads_design
+                        && plan.design().get(&t.stream) == Some(&crate::args::types::Availability::Prospective);
+                    match planned.then(|| design_mismatch(t, &row, &obs.source)).flatten() {
+                        Some(why) => Err(why),
+                        None => match sim::inference::multi_stream_obs::held_out_value_refusal(
+                            obs, t.measures.end(), v, &t.design)
+                        {
+                            None => Ok(v),
+                            Some(why) => Err(format!("its {named} cannot be scored: {why}")),
+                        },
+                    }
+                }
             };
             match screened {
                 Ok(v) => { values.push(Some(v)); not_scored.push(None); }
@@ -860,6 +865,46 @@ pub(crate) fn extend_run(model: &mut ir::Model, plan: &ForecastPlan) {
     if end > model.simulation.t_end {
         model.simulation.t_end = end;
     }
+}
+
+/// Why the target `t` of a forecast whose design was planned at the origin
+/// is not scored against the outcome row `row`, if it is not: a forecast of
+/// the outcome under a different design is a forecast of another quantity,
+/// so the row must have every design value the target read, equal. `source`
+/// is the stream's source, as `--design` names it.
+fn design_mismatch(
+    t: &super::forecast_plan::Target,
+    row: &super::observed_rows::ObservedRow,
+    source: &str,
+) -> Option<String> {
+    use crate::quantile::{fmt_time, fmt_value};
+    let span = match t.measures {
+        super::observed_rows::Measures::Period(p) => format!("[{}, {})", fmt_time(p.start()), fmt_time(t.measures.end())),
+        super::observed_rows::Measures::Instant(x) => format!("t = {}", fmt_time(x)),
+    };
+    let read = |c: &str, v: f64| format!("{c} = {}", fmt_value(v));
+    let differs: Vec<(String, String)> = t
+        .design
+        .iter()
+        .filter_map(|(c, planned)| match row.design.iter().find(|(k, _)| k == c) {
+            Some((_, observed)) if observed.to_bits() == planned.to_bits() => None,
+            Some((_, observed)) => Some((read(c, *planned), read(c, *observed))),
+            None => Some((read(c, *planned), format!("no value of {c}"))),
+        })
+        .collect();
+    (!differs.is_empty()).then(|| {
+        let planned: Vec<&str> = differs.iter().map(|(p, _)| p.as_str()).collect();
+        let observed: Vec<&str> = differs.iter().map(|(_, o)| o.as_str()).collect();
+        format!(
+            "the forecast of '{}' for {span} read {} from its design, planned at the origin, and the outcome row \
+             was observed with {}. A forecast under other design values is not scored against it. To score the \
+             forecast under the design that was performed, predict with --design {source}=FILE \
+             --design-provenance {source}=realised.",
+            t.stream,
+            planned.join(", "),
+            observed.join(", ")
+        )
+    })
 }
 
 #[cfg(test)]
