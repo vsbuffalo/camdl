@@ -423,9 +423,11 @@ samples, and the log score, CRPS, WIS, PIT and coverage.
 state, and the draws keep equal weights. It exists to compare against the
 reweighted prediction when the diagnostics mark weights unreliable, and it is
 the "camdl today" baseline of the measurement. A prediction under `fixed`
-records `WeightsAt::Fixed` at every origin with conditioning rows after the
-training rows, so it is never mistaken for one where there was nothing to
-reweight by; its manifest and its score's manifest say that the parameters were
+records `WeightsAt::Fixed` at every origin after a conditioning row with a value
+after the training rows, one-step and later-origin forecast alike, so it is
+never mistaken for one where there was nothing to reweight by; `Fixed` is
+recorded under `fixed` only, and the same origin under `reweight` is
+`Reweighted`; its manifest and its score's manifest say that the parameters were
 not updated, and a held-out one-step score under `fixed` is labelled as not the
 prequential score, since its per-row log scores do not sum to log p(held-out |
 training). The policy is part of the prediction's identity, so the two
@@ -445,13 +447,15 @@ pub(crate) enum WeightsAt {
     /// or every one is `NA`), so no parameter update occurred: the posterior's
     /// equal weights.
     Equal,
-    /// Conditioning rows after the training rows, under `--parameter-update
-    /// fixed`: equal weights by request, not because nothing was learned.
+    /// Conditioning rows with values after the training rows, under
+    /// `--parameter-update fixed`: equal weights by request, not because
+    /// nothing was learned. Never recorded under `reweight`, where the same
+    /// origin is `Reweighted`.
     Fixed,
     /// One parameter point: there is no distribution to reweight; conditioning
     /// rows after the training rows update the state only.
     Point,
-    Reweighted(ImportanceWeights),
+    Reweighted(Arc<ImportanceWeights>),
 }
 
 pub(crate) struct ImportanceWeights {
@@ -624,18 +628,25 @@ the zeros held at 0 is the estimate over the positive draws, so they are the
 sample whose tail is fitted. loo's `psis()` run on all S draws, zeros included,
 gives zero-ratio draws positive weight when the tail of the M largest values
 reaches into them and the fit succeeds: with S = 200 and M = 40, between 161 and
-169 zeros, where at 169 nine such draws carry 8.5% of the weight (run on loo
-2.10.1). Partitioning the zeros out is camdl's; each smoothing is loo's `psis()`
-on the positive ratios, and the test vectors include that window.
+169 zeros, where at 169 nine such draws carry 8.2% of the weight (loo 2.10.1:
+`zero_ratio_weight` 0.0816 in the `zeros_s200_n0_169_loo_all` case of
+`rust/crates/score/tests/fixtures/psis_loo_ref.tsv`). Partitioning the zeros out
+is camdl's; each smoothing is loo's `psis()` on the positive ratios, and the
+test vectors include that window.
 
 **Dependence between draws.** The draws are a subsample of MCMC chains
-(`--n-draws`, default 200), and successive draws are correlated. The relative
-efficiency `r_eff` that the tail length and the reported `psis_ess` take is the
-efficiency of the ratios: `r_eff` = `ess_mean`(exp(log_ratios − max log_ratios))
-/ S, over all S draws arranged by chain, a zero ratio entering as 0, with
-`ess_mean` ported from the pinned posterior release and tested against it;
-camdl's rank-normalised `ess_bulk` is not used. The values lie in [0, 1], so no
-draw is dropped and a zero is unproblematic.
+(`--n-draws`, default 200), and successive draws are correlated. loo reads the
+draws as chains of equal length, so the selection gives every chain the same
+number: with K chains, the shortest of n_min draws, each gives q = min(⌊n/K⌋,
+n_min), strided within the chain, and the n − q·K left over are not taken
+(`--n-draws 200` over three chains replays 198); a stride over the whole cloud
+would give 67, 67 and 66, which the smoothing refuses. The relative efficiency
+`r_eff` that the tail length and the reported `psis_ess` take is the efficiency
+of the ratios: `r_eff` = `ess_mean`(exp(log_ratios − max log_ratios)) / S, over
+all S draws arranged by chain, a zero ratio entering as 0, with `ess_mean`
+ported from the pinned posterior release and tested against it; camdl's
+rank-normalised `ess_bulk` is not used. The values lie in [0, 1], so no draw is
+dropped and a zero is unproblematic.
 
 This departs from the wording of loo's `psis()` documentation, which asks for
 the efficiency of the reciprocal ratios, and follows its reasoning. That wording
@@ -659,19 +670,35 @@ independence.
 has it (the paper has the floor), and the reported `psis_ess`; it does not enter
 the threshold. With S₊ of 225 or fewer the tail length is ⌈0.2 S₊⌉ for any
 `r_eff` up to 1, so at the default 200 draws it changes only `psis_ess`. Where
-`r_eff` cannot be estimated (fewer than three draws in a split chain, or
-constant ratios) it is reported as not estimable, with the reason, and is never
-replaced by 1; the tail then takes ⌈0.2 S₊⌉, and the weights are marked
-`Unreliable(RelativeEfficiencyNotEstimable)`. Two effective sample sizes are
-reported, with names and documentation that keep them apart from each other and
-from the fit's MCMC ESS of a parameter: `kish_ess` = 1/Σ w̃², the concentration
-of the normalised smoothed weights (Eq. 8), which does not see the dependence
-between draws; and `psis_ess` = `kish_ess` × `r_eff`, as `psis_n_eff` computes
-it, absent where `r_eff` is. loo keeps one `r_eff` for each observation and
-pairs it with that observation's own summary; camdl uses one per origin for
-every summary of that origin, a coarser approximation, and the specification
-says so. Each origin reports the number and fraction of zero-ratio draws, S₊, k̂
-and its threshold, the tail length, `r_eff`, `kish_ess` and `psis_ess`.
+`r_eff` cannot be estimated it is reported as not estimable, with the reason,
+and is never replaced by 1; the tail then takes ⌈0.2 S₊⌉, and the weights are
+marked `Unreliable(RelativeEfficiencyNotEstimable)`. posterior's `.ess` gives no
+estimate in five cases (`R/convergence.R` of posterior 1.8.1), and camdl treats
+each as not estimable: fewer than three draws in a split chain, so fewer than
+six per chain, where it returns `NA`; split chains of three to five draws,
+chains of 6 to 11, where its autocorrelation loop never runs and it returns a
+placeholder of half the split-chain draws whatever the values; ratios that are
+constant or not finite, where it returns `NA`; a first lag pair at or below 0 (a
+lag-one autocorrelation of −1 or below), which returns the same placeholder; and
+an autocorrelation time below its bound 1/log₁₀ N, which it caps, returning N
+log₁₀ N. With the draws a chain gives the selection, `r_eff` is therefore never
+estimable below 12 draws per chain. Two effective sample sizes are reported,
+with names and documentation that keep them apart from each other and from the
+fit's MCMC ESS of a parameter: `kish_ess` = 1/Σ w̃², the concentration of the
+normalised smoothed weights (Eq. 8), which does not see the dependence between
+draws; and `psis_ess` = `kish_ess` × `r_eff`, as `psis_n_eff` computes it,
+absent where `r_eff` is. The two factors have different denominators: `kish_ess`
+is computed from the weights of all S draws, and since a zero-ratio draw has
+weight 0 it counts only the S₊ draws of positive ratio and is at most S₊, while
+`r_eff` is an effective sample size over all S draws, zeros included, divided by
+S. Their product is an effective sample size that discounts the S₊ smoothed
+draws by an efficiency measured on all S, which is not the same as an efficiency
+of the positive ratios alone when many ratios are zero; camdl reports it so and
+does not reconcile the two. loo keeps one `r_eff` for each observation and pairs
+it with that observation's own summary; camdl uses one per origin for every
+summary of that origin, a coarser approximation, and the specification says so.
+Each origin reports the number and fraction of zero-ratio draws, S₊, k̂ and its
+threshold, the tail length, `r_eff`, `kish_ess` and `psis_ess`.
 
 **Unreliable and degenerate weights** (d_3upkutfrd2, d_bucqarwh7l, answered). A
 prediction with finite, normalisable weights is kept, and marked unreliable
@@ -798,8 +825,18 @@ summary, weighted or not:
 - WIS and coverage, from the weighted quantiles;
 - the predictive mean;
 - the joint samples: `forecast-samples.tsv` keeps its `chain` and `draw` columns
-  and gains `weight` (v for that sample), and its header says the rows are
-  weighted; it is not resampled.
+  and gains `weight`, the sample's draw weight w̃_m divided by the number of
+  samples the draw gives, so the weights of an arm's samples sum to one; it is
+  not resampled. Each forecast table row carries `weights_reliable`, and
+  `forecast.json` the origin's diagnostics under
+  `conditioning_rows.draw_weights`, as a one-step prediction's manifest does.
+
+A chain's own band (`--by-chain`, one-step rows only) under reweighting is the
+mixture of that chain's draws at their pooled weights w̃_m, restricted to the
+chain and renormalised to sum to one over it, so each chain's band is of the
+same weights the pooled band uses. A chain all of whose draws have weight zero
+at a row writes no band row of its own there. The weights are not smoothed per
+chain: the Pareto smoothing and its diagnostics are those of the pooled draws.
 
 The weighted rules equal today's rules at equal weights in exact arithmetic and
 differ from them in floating point, by a relative 1e-16 to 4e-12 as measured on
@@ -1190,7 +1227,11 @@ Each item below is an addition to the types above, not a change to them.
 - **One-step origins.** The four rows of the origin example table, from fixtures
   with one and with two streams, and an `NA` row.
 - **Unchanged output.** Every existing prediction, under the new flags, writes
-  the same bands as before (compared against a binary built before stage 1).
+  the same band values, means and scores as before (compared against a binary
+  built before stage 1). The files are not byte-identical: the predictive and
+  forecast tables gain `weights_reliable`, `forecast-samples.tsv` gains
+  `weight`, and the manifests their `draw_weights` records, each under a bumped
+  schema tag.
 - **Conditioning isolation.** With held-out weeks 7 to 10 bound to a one-step
   prediction: changing week 10 leaves the run id and every band unchanged;
   changing week 7 changes the run id and the bands of weeks 8 to 10 and leaves
@@ -1213,9 +1254,9 @@ Each item below is an addition to the types above, not a change to them.
   constant ratios, one dominant ratio, ratios of `−∞`, large spreads, and S of
   5, 10, 100 and 1000.
 - **Weighted rules.** Each weighted rule reduces exactly to today's rule at
-  equal weights, so unweighted outputs do not change; each is checked against a
-  direct computation on a small weighted sample; every summary of a reweighted
-  row comes from one mixture.
+  equal weights, so the values of unweighted outputs do not change; each is
+  checked against a direct computation on a small weighted sample; every summary
+  of a reweighted row comes from one mixture.
 - **Turning it off.** Under `--parameter-update fixed`, every row of the "which
   predictions it changes" table has equal weights, rows with conditioning rows
   after the training rows record `Fixed`, the run id differs from the `reweight`
