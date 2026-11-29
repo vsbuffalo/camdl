@@ -247,6 +247,10 @@ pub enum NotCheckedReason {
     TraceBeforeSchema5,
     /// The trace's producer wrote no derivation block.
     NoDerivationBlock,
+    /// No particle filter produced the member's predictions (a forecast
+    /// from a fit's stored states, `--state-source fit`), so it has no
+    /// filter settings to compare with those of members a filter produced.
+    NoFilter,
 }
 
 /// A member a check covered on weaker evidence.
@@ -586,6 +590,7 @@ mod tests {
                 why: "the fit recorded no hash for it".into() },
             NotCheckedReason::TraceBeforeSchema5,
             NotCheckedReason::NoDerivationBlock,
+            NotCheckedReason::NoFilter,
         ];
         results.push(CheckResult {
             check: CheckId::SharedData,

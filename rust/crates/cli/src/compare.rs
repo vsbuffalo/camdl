@@ -1534,18 +1534,28 @@ fn hash_groups(items: Vec<(Option<String>, String)>) -> (pf::Groups<Option<Strin
 /// by the filters. Overridable: comparing a cheap explicit trace against a
 /// derived row is a legitimate ask once the reader knows. Only rows that
 /// record their settings take part; the others are listed as not checked.
+///
+/// The settings compared are a filter's, so when some rows were produced by
+/// a filter, a row no filter produced (particles 0: a forecast from a fit's
+/// stored states) takes no part and is listed as not checked, with a note
+/// that its Δelpd against a filtered row also measures how each origin state
+/// was computed. Rows of which none ran a filter are compared as recorded.
 fn check_filter_settings(rows: &[Row]) -> CheckResult {
     let recorded: Vec<(&str, &score::trace::Derivation)> = rows.iter()
         .filter_map(|r| r.trace.derivation.as_ref().map(|d| (r.name.as_str(), d)))
         .collect();
+    let (filtered, unfiltered): (Vec<_>, Vec<_>) = recorded.iter().partition(|(_, d)| d.particles > 0);
+    let compared = if filtered.is_empty() { &unfiltered } else { &filtered };
     let counts = |of: fn(&score::trace::Derivation) -> usize| pf::partition(
-        recorded.iter().map(|(name, d)| (of(d), name.to_string())).collect(),
+        compared.iter().map(|(name, d)| (of(d), name.to_string())).collect(),
         |a, b| a.cmp(b), |a, b| a == b);
     let particles = counts(|d| d.particles);
     let replicates = counts(|d| d.replicates);
     let failure = (particles.len() > 1 || replicates.len() > 1)
         .then_some(Finding::FilterSettingsDiffer { particles, replicates });
-    let mut not_checked: Vec<Unchecked> = rows.iter()
+    let unfiltered_unchecked = (!filtered.is_empty()).then_some(&unfiltered).into_iter().flatten()
+        .map(|(name, _)| Unchecked { member: name.to_string(), reason: NotCheckedReason::NoFilter });
+    let mut not_checked: Vec<Unchecked> = unfiltered_unchecked.chain(rows.iter()
         .filter(|r| r.trace.derivation.is_none())
         .map(|r| Unchecked {
             member: r.name.clone(),
@@ -1554,12 +1564,12 @@ fn check_filter_settings(rows: &[Row]) -> CheckResult {
             } else {
                 NotCheckedReason::NoDerivationBlock
             },
-        })
+        }))
         .collect();
     pf::sort_by_member(&mut not_checked, |u| &u.member);
     CheckResult {
         check: CheckId::FilterSettings,
-        outcome: outcome(failure, recorded.len() >= 2),
+        outcome: outcome(failure, compared.len() >= 2),
         not_checked,
         qualified: Vec::new(),
         waiver: CheckId::FilterSettings.waiver(),
@@ -1947,6 +1957,10 @@ fn filter_settings_unchecked_note(checks: &Preflight, rows: &[Row]) -> Option<St
             NotCheckedReason::NoDerivationBlock => format!(
                 "filter settings not recorded for '{}' (its producer wrote no derivation block); \
                  not checked", u.member),
+            NotCheckedReason::NoFilter => format!(
+                "'{}' was predicted without a particle filter (its origin states are the fit's, \
+                 --state-source fit), so its filter settings are not compared; its Δelpd against a \
+                 filtered prediction also measures how each origin state was computed", u.member),
             other => format!("filter settings not recorded for '{}' ({other:?}); not checked",
                 u.member),
         }).collect();
@@ -4173,6 +4187,36 @@ mod tests {
                 .is_some_and(|s| s.contains("replicates 1")), "{v}");
         assert_eq!(v["rows"][1]["derivation"]["replicates"], serde_json::json!(1),
             "each row carries its own block: {v}");
+    }
+
+    /// A row no filter produced (particles 0, a forecast from a fit's stored
+    /// states) is not refused against a filtered row for its particle count:
+    /// it takes no part in the comparison of filter settings and is named as
+    /// not checked, with what its Δelpd also measures. Filtered rows are
+    /// still compared among themselves, and rows of which none ran a filter
+    /// are compared as recorded.
+    #[test]
+    fn a_row_no_filter_produced_is_not_compared_on_filter_settings() {
+        let mut rows = vec![
+            row_at("fit", &[7.0, 14.0], &[-6.0, -6.0]),
+            row_at("filter", &[7.0, 14.0], &[-5.0, -6.0]),
+        ];
+        rows[0].trace.derivation = Some(derivation(0, 1));
+        rows[1].trace.derivation = Some(derivation(2000, 1));
+        let result = check_filter_settings(&rows);
+        assert!(!matches!(result.outcome, CheckOutcome::Failed { .. }), "{result:?}");
+        let note = filter_settings_unchecked_note(&Preflight { results: vec![result] }, &rows).expect("named");
+        assert!(note.contains("'fit' was predicted without a particle filter") && !note.contains("'filter'"), "{note}");
+        assert!(note.contains("how each origin state was computed"), "{note}");
+
+        rows.push(row_at("cheap", &[7.0, 14.0], &[-5.0, -6.0]));
+        rows[2].trace.derivation = Some(derivation(200, 1));
+        assert!(matches!(check_filter_settings(&rows).outcome, CheckOutcome::Failed { .. }), "filtered rows differ");
+
+        rows.truncate(2);
+        rows[1].trace.derivation = Some(derivation(0, 1));
+        let result = check_filter_settings(&rows);
+        assert!(!matches!(result.outcome, CheckOutcome::Failed { .. }) && result.not_checked.is_empty(), "{result:?}");
     }
 
     /// A trace older than schema 5 records no filter settings. It is never
