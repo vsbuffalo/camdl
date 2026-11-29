@@ -368,11 +368,12 @@ impl RequestKinds {
 #[identity(tag = "predict_options", version = 1)]
 pub(crate) struct PredictOptions {
     pub requests: RequestKinds,
-    /// Every option that changes what is written — the reach, the draws, the
+    /// Every option that changes what is written (the reach, the draws, the
     /// seed, the streams, the scenario and sweep arms, the chain selection,
-    /// the particle count, a forecast's targets and design mode — as canonical JSON of the options
-    /// `camdl predict` resolved. A new option is in it unless it is named as
-    /// left out there.
+    /// the particle count, a forecast's targets, design provenance and
+    /// covariate statements), as canonical JSON of the options `camdl
+    /// predict` resolved. A new option is in it unless it is named as left
+    /// out there.
     pub settings: String,
     /// The design files a forecast reads its targets' design values from
     /// (`--design SOURCE=FILE`), by stream source; empty without one.

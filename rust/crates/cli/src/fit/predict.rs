@@ -5413,8 +5413,9 @@ pub(crate) struct PredictOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
     pub origin_ensemble: Option<String>,
     /// What a forecast's plan contributes to its predictions' inputs: the
-    /// target set (with each target's design values) and the design mode.
-    /// Absent outside forecast mode. Held-out outcomes never enter it.
+    /// target set (with each target's design values), the design provenance
+    /// and the covariate statements. Absent outside a forecast. Held-out
+    /// outcomes never enter it.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub forecast: Option<ForecastKey>,
     /// [`crate::fit::supplied_rows::SuppliedRows::address`]: a digest of the
