@@ -1,5 +1,5 @@
-//! When each scheduled effect fires: the one authority every simulation and
-//! inference path derives its firing key from.
+//! When each scheduled effect fires. Every backend and inference path builds
+//! an [`EffectPlan`] per run and applies the batches it reports due.
 //!
 //! An *effect* is an `interventions {}` entry or an `events {}` entry; both
 //! lower to one IR `Intervention`. Which instant an effect acts at is a function
@@ -23,10 +23,10 @@
 //! saved state, which is already post-effect ([`Origin::Resumed`]).
 //!
 //! The plan says *what is due*; applying a batch is
-//! [`crate::effects::apply_event_phases`] followed by the stage-4 tail
+//! [`crate::effects::apply_event_phases`] followed by the intervention and
+//! balance stages of `docs/camdl-language-spec.md` §13.10
 //! ([`crate::lifecycle::apply_post_advance`] on the integer backends,
-//! [`crate::effects::apply_interventions_continuous`] on the ODE). See
-//! `docs/dev/proposals/2026-10-04-effect-fire-time-authority.md` §4–§5.
+//! [`crate::effects::apply_interventions_continuous`] on the ODE).
 
 use std::collections::BTreeMap;
 
@@ -46,8 +46,8 @@ pub enum FireClock {
 }
 
 /// Whether the run's starting state has seen the effects at `t_start`. An
-/// `init {}` state has not; a resumed state (a contrast fork, gh#322, or a
-/// forecast from a saved state, gh#641) already has.
+/// `init {}` state has not; a resumed state (a contrast fork, or a forecast
+/// from a saved state) already has.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Origin {
     Init,
@@ -253,8 +253,8 @@ impl EffectPlan {
         let mut notes = Vec::new();
         for (iv_idx, times) in fire_times.iter().enumerate() {
             // One intervention fires once per step, however many of its
-            // declared times share it (gh#198): a discrete-time model has one
-            // boundary per step.
+            // declared times share it: a discrete-time model has one boundary
+            // per step.
             let mut keys: Vec<u64> = Vec::new();
             let name = &model.model.interventions[iv_idx].name;
             // The earliest declared time the nearest-step rule moved and where
@@ -372,7 +372,7 @@ impl EffectPlan {
         }
     }
 
-    /// The firing instants after `t_start`, ascending — the boundary list a
+    /// The firing instants after `t_start`, ascending: the boundary list a
     /// [`crate::schedule::Schedule`] lands on, index-aligned with
     /// [`EffectPlan::batch`].
     pub fn effect_times(&self) -> EffectTimes {
@@ -396,7 +396,7 @@ impl EffectPlan {
 }
 
 /// Refuse a fit whose data run past the model's simulation end. A fit scores
-/// the model the backend simulates over `[t_start, simulation.t_end]` (D2);
+/// the model the backend simulates over `[t_start, simulation.t_end]`;
 /// an observation after `t_end` would be scored against a state `simulate`
 /// never produces, with the effects due there unplanned. One check for every
 /// inference path: the particle filter, PMMH and IF2 through
@@ -443,7 +443,8 @@ mod tests {
         }
     }
 
-    // Previous implementation retained only as an equivalence oracle.
+    // An insert-and-sort scan kept as the equivalence oracle for
+    // `build_exact`'s sort-once batch collection.
     fn build_exact_scan(fire_times: &[Vec<f64>], t_start: f64, t_end: f64) -> EffectPlan {
         let mut at_origin = Vec::new();
         let mut pairs: Vec<(f64, usize)> = Vec::new();

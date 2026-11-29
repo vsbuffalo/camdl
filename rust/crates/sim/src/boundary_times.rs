@@ -1,29 +1,26 @@
-//! Role-typed, validated boundary-time lists for schedule construction (gh#233
-//! Layer 2.5).
+//! Validated lists of the times at which a run stops, one type per role.
 //!
-//! The three boundary axes are all `Vec<f64>` but mean different things — output
-//! (record a snapshot), effect (fire an intervention/event), observation (score
-//! the likelihood + reset the accumulator). Passing the wrong one to a `Schedule`
-//! constructor compiles and silently produces a plausible-but-wrong trajectory;
-//! wrapping each axis in its own type makes that swap a COMPILE error. Named
-//! constructor parameters do not help here — Rust has no argument labels.
+//! The three boundary axes are all `Vec<f64>` but mean different things: output
+//! (record a snapshot), effect (fire an intervention or event) and observation
+//! (score the likelihood and reset the accumulator). Passing the wrong one to a
+//! `Schedule` constructor would compile and produce a plausible but wrong
+//! trajectory; a type per axis makes that swap a compile error. Rust has no
+//! argument labels, so named constructor parameters would not catch it.
 //!
-//! Validation is **per-axis**, not a single generic policy, because ORDER matters
-//! differently per axis:
+//! Validation differs by axis because order means something different on each:
 //!
-//! - **Independent producer lists** (output times) carry no parallel index data,
-//!   so they may be freely SORTED into canonical order — [`SortedFiniteTimes`].
-//! - **Index-aligned / ordered lists** (an effect plan's firing instants, whose
-//!   `times[i]` aligns with the plan's `batch(i)`; and observation times,
-//!   indexed by obs position) must NOT be sorted — reordering would desync the
-//!   parallel batches (firing the wrong batch) or the obs index. Observation
-//!   times are validated **order-preserving**: a non-monotone input is
-//!   REJECTED, never silently reordered; the plan's instants are built sorted
-//!   and distinct ([`crate::effect_plan::EffectPlan`]).
+//! - Output times carry no parallel index data, so they are sorted into
+//!   ascending order ([`SortedFiniteTimes`]).
+//! - An effect plan's firing instants (`times[i]` belongs to the plan's
+//!   `batch(i)`) and observation times (indexed by observation position) must
+//!   not be sorted: reordering would fire the wrong batch or misalign the
+//!   observation index. Observation times are checked in place, and an input
+//!   that is not strictly increasing is rejected. The plan's instants are built
+//!   sorted and distinct by [`crate::effect_plan::EffectPlan`].
 //!
-//! The wrappers live only at the construction boundary: the mode constructors on
+//! The wrappers exist only at the construction boundary: the mode constructors on
 //! [`crate::schedule::Schedule`] unwrap them to `Vec<f64>` immediately, so nothing
-//! threads through the hot loop or the per-particle cursor.
+//! wrapped reaches the hot loop or the per-particle cursor.
 
 use crate::compiled_model::CompiledModel;
 use crate::error::SimError;
@@ -51,9 +48,9 @@ fn reject_non_increasing(times: &[f64], axis: &str) -> Result<(), SimError> {
     Ok(())
 }
 
-/// A finite, ascending list of times produced by SORTING an INDEPENDENT list (one
-/// with no parallel index data). Use ONLY for such lists; never for an effect
-/// plan's instants or observation times (see the module header).
+/// A finite, ascending list of times, made by sorting a list that has no parallel
+/// index data. Not for an effect plan's instants or observation times, whose
+/// order must be kept (see the module header). Duplicates are kept.
 #[derive(Clone, Debug)]
 pub struct SortedFiniteTimes(Vec<f64>);
 
@@ -75,7 +72,8 @@ impl SortedFiniteTimes {
 pub struct OutputTimes(Vec<f64>);
 
 impl OutputTimes {
-    /// Produce + validate + role-tag from the model's output schedule.
+    /// The output times the model's output schedule enumerates up to
+    /// `simulation.t_end`, checked finite and sorted.
     pub fn from_model(model: &CompiledModel) -> Result<Self, SimError> {
         Ok(OutputTimes(
             SortedFiniteTimes::new(crate::output::output_times(
@@ -90,14 +88,16 @@ impl OutputTimes {
         self.0
     }
 
-    /// Retain only output times at or after `min_time`. Used by the ODE gradient
-    /// path (`integrate_obs_sensitivity`) to drop the dense *unscored* burn-in
-    /// output boundaries under a coarse `burnin_dt`, so a big warm-up step is not
-    /// clipped back to the fine output grid. Neutral for scoring: no observation
-    /// lies before the cutoff, and the per-interval incidence those boundaries
-    /// accumulate is additive (same total at the first obs, modulo the intended
-    /// coarse discretization). The caller bakes the obs-coincidence tolerance into
-    /// `min_time` so an output sitting a ULP below its coincident obs is kept.
+    /// Keeps only output times at or after `min_time`. The ODE backend uses it
+    /// under a coarse `burnin_dt` (in the forward run and in
+    /// `integrate_obs_sensitivity`) to drop the dense unscored burn-in output
+    /// boundaries, so a coarse warm-up step is not clipped back to the fine
+    /// output grid. Scoring is unaffected: no observation lies before the
+    /// cutoff, and the incidence those boundaries would have split is additive,
+    /// so the total at the first observation is the same apart from the coarse
+    /// discretization itself. The caller subtracts the observation-coincidence
+    /// tolerance (`OBS_COINCIDENCE_EPS`) from `min_time` so an output that falls
+    /// just below its coincident observation is kept.
     pub(crate) fn retained_from(self, min_time: f64) -> Self {
         OutputTimes(self.0.into_iter().filter(|&t| t >= min_time).collect())
     }
@@ -121,11 +121,11 @@ impl EffectTimes {
     }
 }
 
-/// Observation boundary times (where the inference filters score the likelihood
-/// and reset the accumulator). Indexed by observation position, so the order is
-/// PRESERVED: a non-strictly-increasing input is rejected, never reordered
-/// (sorting would break the obs-index alignment, and coincident obs are an
-/// upstream error the loader already rejects).
+/// Observation boundary times, where the inference filters score the likelihood
+/// and reset the accumulator. Indexed by observation position, so the order is
+/// kept: an input that is not strictly increasing is rejected, not reordered.
+/// Sorting would break the alignment with the observation index, and
+/// coincident observations are an upstream error the loader already rejects.
 #[derive(Clone, Debug)]
 pub struct ObsTimes(Vec<f64>);
 
@@ -136,8 +136,8 @@ impl ObsTimes {
         Ok(ObsTimes(times))
     }
 
-    /// The last (largest) observation time, if any — the natural `t_end` for an
-    /// inference window. `None` for an empty list.
+    /// The last (largest) observation time, the natural `t_end` for an
+    /// inference window; `None` for an empty list.
     pub(crate) fn last(&self) -> Option<f64> {
         self.0.last().copied()
     }
@@ -155,7 +155,7 @@ mod tests {
     fn sorted_finite_rejects_non_finite_and_sorts() {
         assert!(SortedFiniteTimes::new(vec![1.0, f64::NAN, 2.0]).is_err(), "NaN rejected");
         assert!(SortedFiniteTimes::new(vec![1.0, f64::INFINITY]).is_err(), "inf rejected");
-        // Sorts (independent list); does NOT dedup.
+        // Sorts (independent list); does not dedup.
         let s = SortedFiniteTimes::new(vec![3.0, 1.0, 2.0, 2.0]).unwrap();
         assert_eq!(s.into_vec(), vec![1.0, 2.0, 2.0, 3.0]);
     }
@@ -164,8 +164,8 @@ mod tests {
     fn obs_times_preserve_order_and_reject_non_increasing() {
         // Order preserved (already increasing).
         assert_eq!(ObsTimes::new(vec![1.0, 2.5, 7.3]).unwrap().into_vec(), vec![1.0, 2.5, 7.3]);
-        // Out-of-order is REJECTED, not silently sorted (that would desync the
-        // obs index).
+        // Out-of-order is rejected, not sorted (that would misalign the obs
+        // index).
         assert!(ObsTimes::new(vec![3.0, 1.0, 2.0]).is_err(), "non-increasing rejected, not sorted");
         // Coincident obs rejected (strictly increasing); non-finite rejected.
         assert!(ObsTimes::new(vec![1.0, 1.0]).is_err(), "duplicate obs rejected");

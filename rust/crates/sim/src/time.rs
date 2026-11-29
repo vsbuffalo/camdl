@@ -1,29 +1,23 @@
 //! Time-axis validation and substep counting.
 //!
-//! An effect's firing step is not computed here: it is
+//! An effect's firing step is not computed here. It is
 //! [`crate::effect_plan::fire_step`], on the run's own grid from `t_start` at
-//! the run's `dt` — one authority for every path. (gh#53 was a fire step baked
-//! at compile time from `model.simulation.dt` while the integrator ran another
-//! `dt`; the plan is built per run from the dt-invariant fire times.)
+//! the run's `dt`, so the step always uses the `dt` the integrator runs at,
+//! whatever `model.simulation.dt` says.
 
 use crate::SimError;
 
-/// Validate an integrator step `dt` BEFORE it is used to map times to
-/// step indices or to drive a substep loop. Returns a named
-/// [`SimError::Validation`] for a non-finite or non-positive `dt`.
+/// Checks an integrator step `dt` before it maps times to step indices or
+/// drives a substep loop. Returns [`SimError::Validation`] for a non-finite or
+/// non-positive `dt`.
 ///
-/// This is the RELEASE-build guard for gh#126: a bad (or
-/// parameter-proposed) `dt` of `0`, a negative, or `NaN`/`±∞` would
-/// otherwise put the integrator in an infinite loop (`dt <= 0` never
-/// advances time) or silently corrupt every step index (`NaN as i64 ==
-/// 0`). The `debug_assert!`s in [`interval_steps`] catch the same thing in
-/// dev builds, but they are
-/// compiled out of `--release`; this check runs unconditionally and is
-/// called once at each backend's entry point so the failure is a
-/// controlled setup error, not a stalled worker or a silent wrong
-/// answer. See `docs/dev/notes/2026-06-08-static-typing-as-bug-prevention.md`
-/// §6 (parse-don't-validate: relocate the check from a panic/debug-only
-/// assert to an always-on validation-time error at the boundary).
+/// A `dt` of `0`, a negative, or `NaN`/`±∞` would otherwise put the
+/// integrator in an infinite loop (`dt <= 0` never advances time) or corrupt
+/// every step index (`NaN as i64 == 0`). The `debug_assert!`s in
+/// [`interval_steps`] are compiled out of `--release`; this check runs in
+/// every build, through `CompiledModel::validate_schedule` at each backend's
+/// entry and through `EffectPlan::build` on a grid clock, so the failure is a
+/// setup error rather than a stalled worker or a wrong answer.
 pub fn validate_dt(dt: f64) -> Result<(), SimError> {
     if !dt.is_finite() {
         return Err(SimError::Validation(format!(
@@ -38,17 +32,15 @@ pub fn validate_dt(dt: f64) -> Result<(), SimError> {
     Ok(())
 }
 
-/// Validate a `Regular` output schedule's step BEFORE it drives the
-/// `output_times` enumeration loop. Returns a named
-/// [`SimError::Validation`] for a non-finite or non-positive step.
+/// Checks a `Regular` output schedule's step before it drives the
+/// `output_times` enumeration loop. Returns [`SimError::Validation`] for a
+/// non-finite or non-positive step.
 ///
-/// gh#257: `output_times` enumerates `start, start+step, …` with a
-/// `while t <= t_end { t += step }` loop. A `step` of `0` (or a
-/// negative, or `NaN`/`±∞`) never advances `t` past the bound, so the
-/// loop runs forever and the worker stalls with a half-written
-/// trajectory. Mirrors [`validate_dt`]: an always-on release check at
-/// the schedule boundary, so a bad (or parameter-proposed) step is a
-/// controlled setup error, not a hung process.
+/// `output_times` enumerates `start, start+step, …` with a
+/// `while t <= t_end { t += step }` loop. A `step` of `0`, a negative, or
+/// `NaN`/`±∞` never advances `t` past the bound, so the loop would run
+/// forever. Called in every build from `CompiledModel::new`, so a bad step is
+/// a setup error rather than a hung process.
 pub fn validate_output_step(step: f64) -> Result<(), SimError> {
     if !step.is_finite() {
         return Err(SimError::Validation(format!(
@@ -64,17 +56,15 @@ pub fn validate_output_step(step: f64) -> Result<(), SimError> {
     Ok(())
 }
 
-/// Validate a `Recurring` intervention schedule's period BEFORE it
-/// drives the fire-time enumeration loop. Returns a named
-/// [`SimError::Validation`] for a non-finite or non-positive period.
+/// Checks a `Recurring` intervention schedule's period before it drives the
+/// fire-time enumeration loop. Returns [`SimError::Validation`] for a
+/// non-finite or non-positive period.
 ///
-/// gh#257: `intervention_fire_times` enumerates
-/// `start, start+period, …` with a `while t <= end { t += period }`
-/// loop. A `period` of `0` (or a negative, or `NaN`/`±∞`) never
-/// advances `t` past `end`, so the loop runs forever. Mirrors
-/// [`validate_dt`]: an always-on release check at the schedule
-/// boundary so a bad (or parameter-proposed) period is a controlled
-/// setup error, not a hung process.
+/// `intervention_fire_times` enumerates `start, start+period, …` with a
+/// `while t <= end { t += period }` loop. A `period` of `0`, a negative, or
+/// `NaN`/`±∞` never advances `t` past `end`, so the loop would run forever,
+/// pushing fire times without bound. Called in every build from
+/// `CompiledModel::new`, before that enumeration runs.
 pub fn validate_recurrence_period(period: f64) -> Result<(), SimError> {
     if !period.is_finite() {
         return Err(SimError::Validation(format!(
@@ -90,12 +80,12 @@ pub fn validate_recurrence_period(period: f64) -> Result<(), SimError> {
     Ok(())
 }
 
-/// Validate a list of scheduled fire times: every time must be finite.
-/// A non-finite fire time (`NaN`/`±∞`, e.g. from a parametric `at [...]`
-/// schedule expression that went through zero) would map to a garbage
-/// step index (`NaN as i64 == 0`) and silently fire an intervention at
-/// the wrong step. gh#126: reject it at schedule resolution with a named
-/// error instead.
+/// Checks that every scheduled fire time is finite.
+///
+/// A non-finite fire time (`NaN`/`±∞`, for example from a parametric
+/// `at [...]` expression that divided by zero) would map to a meaningless
+/// step index (`NaN as i64 == 0`) and fire an intervention at the wrong step.
+/// Returns [`SimError::Validation`] naming the offending entry.
 pub fn validate_fire_times(times: &[f64]) -> Result<(), SimError> {
     for (i, &t) in times.iter().enumerate() {
         if !t.is_finite() {
@@ -107,14 +97,16 @@ pub fn validate_fire_times(times: &[f64]) -> Result<(), SimError> {
     Ok(())
 }
 
-/// Number of `dt`-sized substeps spanning the interval `[t0, t1]`.
-/// This is a *count* (relative substep span), not a step index; an
-/// effect's firing step is [`crate::effect_plan::fire_step`]. Used for
-/// substep-loop bounds and observation-spacing arithmetic in the
-/// PGAS / PMMH inner loops.
+/// Number of `dt`-sized substeps spanning `[t0, t1]`, rounded to the nearest
+/// whole count.
 ///
-/// `t1 ≥ t0` and `dt > 0` are caller responsibilities (debug_asserts).
-/// Returns `usize` because every consumer wants a loop bound.
+/// A count relative to `t0`, not an absolute step index; an effect's firing
+/// step is [`crate::effect_plan::fire_step`]. Used for substep-loop bounds in
+/// PGAS and for the substep offset of an observation from `t_start` in
+/// `cli::caltime_load`.
+///
+/// Requires finite `t0 ≤ t1` and `dt > 0`; only `debug_assert!`s check this,
+/// so a caller must validate `dt` with [`validate_dt`] first.
 #[inline]
 pub fn interval_steps(t0: f64, t1: f64, dt: f64) -> usize {
     debug_assert!(t1.is_finite() && t0.is_finite(),
@@ -159,13 +151,11 @@ mod tests {
 
     // ── validate_dt / validate_fire_times (gh#126) ──────────────────
     //
-    // These checks must fire in RELEASE builds too — a bad (or
-    // parameter-proposed) dt/schedule must be REJECTED with a named
-    // error at construction, not pass silently because the only guard
-    // was a `debug_assert!` compiled out of `--release`. We assert the
-    // rejection unconditionally (no `cfg!(debug_assertions)` gate), so a
-    // regression to debug-only would fail this test in `cargo test
-    // --release`.
+    // These checks must fire in release builds too: a bad dt or schedule is
+    // rejected with a named error at construction, not passed because the
+    // only guard was a `debug_assert!` compiled out of `--release`. The
+    // rejection is asserted unconditionally (no `cfg!(debug_assertions)`
+    // gate), so a regression to debug-only fails under `cargo test --release`.
 
     #[test]
     fn validate_dt_rejects_nonpositive_in_release() {
@@ -214,10 +204,10 @@ mod tests {
     }
 
     // gh#257: the same infinite-loop hazard as `dt <= 0`, at two other
-    // schedule-driving loops — `output_times` (`t += step`) and the
+    // schedule-driving loops: `output_times` (`t += step`) and the
     // `Recurring` fire-time enumeration (`t += period`). A non-positive
-    // output step or recurrence period must be rejected with a named
-    // Validation error at the boundary, not silently loop forever.
+    // output step or recurrence period is rejected with a named Validation
+    // error at the boundary.
 
     #[test]
     fn validate_output_step_rejects_nonpositive() {

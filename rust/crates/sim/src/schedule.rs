@@ -1,42 +1,43 @@
-//! The merged timeline spine — one `Schedule` answering "where does the
-//! integrator stop next, and what is due there" for every stepping idiom:
+//! The run's timeline: one `Schedule` that answers "where does the integrator
+//! stop next, and what is due there" for every stepping idiom.
 //!
-//!   - **snap** (chain-binomial forward, PGAS) — a full `dt` every substep, never
+//!   - **snap** (chain-binomial forward, PGAS): a full `dt` every substep, never
 //!     clipped to an output or effect time; outputs are emitted at grid times.
-//!   - **exact** (ODE, the inference filters) — the step is clipped so the
-//!     integrator lands exactly on each output / effect / observation boundary.
-//!   - **clip** (Gillespie) — a proposed exponential time is clipped back to the
+//!   - **exact** (ODE, the inference filters): the step is clipped so the
+//!     integrator lands exactly on each output, effect and observation boundary.
+//!   - **clip** (Gillespie): a proposed exponential time is clipped back to the
 //!     next boundary.
 //!
-//! WHEN an effect fires is not decided here: it is the run's
+//! When an effect fires is not decided here: it is the run's
 //! [`EffectPlan`](crate::effect_plan::EffectPlan), on the backend's clock. The
 //! exact and clip idioms hand the schedule the plan's firing instants as their
 //! effect boundaries and apply the plan's batch at each landing
 //! ([`Schedule::arrive`], [`Schedule::substeps`]); the snap idiom fires the
 //! plan's batch for each substep inside `step_one` and reads no effect cursor.
 //!
-//! ## The CRN invariant (the one regression that breaks silently)
+//! ## The common-random-numbers invariant
 //!
 //! `Schedule` is immutable and `Sync`; the per-particle [`Cursor`] is `Copy`.
-//! [`Schedule::next_boundary`] is a PURE function of `(Schedule, cursor, t)` with
-//! no interior mutability, so N particles in a parallel swarm walk an IDENTICALLY
-//! ordered boundary sequence — paired-seed / CRN coupling depends on this, and a
-//! shared-mutable cursor would corrupt it without failing any all-on-grid golden.
-//! Pinned by [`tests::n_cursors_identical_sequence`].
+//! [`Schedule::next_boundary`] is a pure function of `(Schedule, cursor, t)` with
+//! no interior mutability, so N particles in a parallel swarm walk an identically
+//! ordered boundary sequence. Paired-seed (common random numbers, CRN) coupling
+//! depends on this, and a shared mutable cursor would break it without failing
+//! any golden whose boundaries all lie on the grid. Pinned by
+//! [`tests::n_cursors_identical_sequence`].
 
 use crate::boundary_times::{EffectTimes, ObsTimes, OutputTimes};
 use crate::error::SimError;
 use smallvec::SmallVec;
 
-/// Why a [`TimelineStop`] matters — one stop can carry several reasons (an
-/// output time that is ALSO an observation and a scheduled-effect boundary).
-/// The driver handles a stop's reasons in one declared canonical order rather
-/// than each backend re-deriving "what is due" at the landing.
+/// Why the integrator stops at a [`TimelineStop`]. One stop can carry several
+/// reasons, for example an output time that is also an observation and a
+/// scheduled-effect boundary; [`Schedule::arrive`] handles them in one fixed
+/// order for every exact backend.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum StopReason {
     /// A trajectory snapshot is due here ([`Schedule::output_times`]).
     Output,
-    /// A scheduled effect (intervention / always-active event) fires here
+    /// A scheduled effect (an intervention or an event) fires here
     /// ([`Schedule::effect_times`]).
     ScheduledEffect,
     /// An inference filter scores the likelihood here ([`Schedule::obs_times`]).
@@ -45,12 +46,10 @@ pub enum StopReason {
     End,
 }
 
-/// The next boundary the integrator must land on, and every reason it matters.
-/// Returned by [`Schedule::next_stop`]: `t = min(t_end, next_output, next_effect,
-/// next_obs)` and `reasons` lists each kind whose own next time equals that `t`
-/// (within the schedule's tolerances). The driver consumes the reasons in one
-/// canonical order; effect application then reads a known due batch (see
-/// [`EffectBatch`]) instead of re-deriving due-ness.
+/// The next boundary the integrator must land on, and every reason it stops
+/// there. Returned by [`Schedule::next_stop`]: `t = min(t_end, next_output,
+/// next_effect, next_obs)`, and `reasons` lists each kind whose own next time
+/// equals that `t` within the schedule's tolerances.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TimelineStop {
     pub t: f64,
@@ -58,11 +57,10 @@ pub struct TimelineStop {
 }
 
 impl TimelineStop {
-    /// Whether `reason` is one of the reasons this stop matters. The driver's
-    /// dispatch (`apply_stop`/`Walk::arrive`) reads reasons via `has`/`is_end`
-    /// rather than indexing the vector, so the vector's order stays a listing
-    /// detail and the application order (effects before output) is fixed by the
-    /// dispatch, not by the vector (gh#233).
+    /// Whether `reason` is one of this stop's reasons. [`Schedule::arrive`] and
+    /// the backends read reasons through `has` and `is_end`, never by position,
+    /// so the order of `reasons` carries no meaning and the application order
+    /// (effects before output) is fixed by `arrive`.
     pub fn has(&self, reason: StopReason) -> bool {
         self.reasons.contains(&reason)
     }
@@ -74,20 +72,22 @@ impl TimelineStop {
     }
 }
 
-/// The interventions/events due to fire at one substep, pre-split by lifecycle
-/// stage so application carries a known list instead of re-deriving due-ness.
-/// Indices are into `model.model.interventions`, in DECLARATION ORDER (the
-/// firing order the discrete backends already used). Filled from a plan batch by
-/// [`crate::effects::split_due_batch`]; consumed by the PROPOSE / INTERVENE
-/// stages.
+/// The interventions and events due at one substep, split by the lifecycle
+/// stage at which each fires. Indices are into `model.model.interventions`, in
+/// declaration order. Filled from a plan batch by
+/// [`crate::effects::split_due_batch`].
 ///
-/// - `event_idx` — `always_active` interventions (events): fire at PROPOSE,
-///   resolved against the start-of-step snapshot and fused with the kernel draw.
-/// - `intervention_idx` — scheduled (`!always_active`) interventions: fire at
-///   INTERVENE, applied sequentially on the post-advance state.
+/// - `event_idx`: entries of `events {}` (kind `Event`). They fire with the
+///   step's transition draw: `effects::apply_event_phases` resolves their
+///   inflows against the start-of-step snapshot and their transfers and `set`s
+///   against the post-transition state.
+/// - `intervention_idx`: entries of `interventions {}`. They fire after the
+///   advance and the events, applied one after another on the resulting state
+///   (`lifecycle::apply_post_advance`).
 ///
-/// Caller-provided + reused across substeps (the inference hot path runs one per
-/// particle per substep) — [`EffectBatch::clear`] resets it without freeing.
+/// The caller owns the batch and reuses it across substeps (the inference hot
+/// path fills one per particle per substep); [`EffectBatch::clear`] resets it
+/// without freeing.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct EffectBatch {
     pub event_idx: SmallVec<[usize; 4]>,
@@ -116,13 +116,15 @@ pub enum StepPolicy {
     /// on the step the effect plan keys them to.
     Snap,
     /// ode: clip the step so the integrator lands exactly on the next
-    /// output/effect boundary. Also the policy the inference filters run
-    /// chain's `step_one` under.
+    /// output, effect or observation boundary. Also the policy of Gillespie's
+    /// schedule and of the inference filters, which run chain-binomial's
+    /// `step_one` under it.
     Exact,
 }
 
-/// Per-particle walk position over a shared [`Schedule`]. `Copy` — each particle
-/// holds its own; the schedule is never mutated.
+/// One particle's position in a shared [`Schedule`]: the index of its next
+/// unconsumed output, effect and observation time. `Copy`, so each particle
+/// holds its own and the schedule is never mutated.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Cursor {
     pub output_idx: usize,
@@ -130,16 +132,13 @@ pub struct Cursor {
     pub obs_idx: usize,
 }
 
-/// The three time tolerances, defined ONCE here (the spine owns time) and reused
-/// everywhere — distinguished by MEANING, not just value. Replacing the bare
-/// literals the backends used to spell by hand (gh#233). NOTE three same-valued
-/// constants that are deliberately NOT these (different axes, do not merge):
-/// `chain_binomial::RATE_EPSILON` (a *rate* floor), the `clamp(1e-15, 1-1e-15)`
-/// *probability* guard, and `pgas::GRID_STEP_EPS` (a 1e-12 negligible-step floor
-/// whose discrepancy with `MIN_STEP_EPS` is a separate, deliberate decision).
-///
 /// The relative coincidence tolerance on the output-time axis; see
 /// [`output_tol`], the only place it is read.
+///
+/// This module defines the time tolerances (`OUTPUT_EPS`, [`EFFECT_EPS`],
+/// [`GRID_TOL`], [`MIN_STEP_EPS`]), each named by what its comparison means.
+/// `chain_binomial::RATE_EPSILON` has the value of `MIN_STEP_EPS` but is a
+/// floor on a rate, not on a time step; the two are not interchangeable.
 const OUTPUT_EPS: f64 = 1e-12;
 
 /// How far apart two computations of one output time at magnitude `t` may be
@@ -148,37 +147,42 @@ const OUTPUT_EPS: f64 = 1e-12;
 /// output or emitted-observation time inside the horizon" comparison adds
 /// this, so the code that enumerates the recording axis, the code that
 /// enumerates the observation-emit axis (`obs_schedule_times` in the CLI) and
-/// the code that emits along them cannot disagree at the boundary (gh#606).
+/// the code that emits along them agree at the boundary.
 ///
 /// It is relative because the rounding error of a time is: one ulp of `t` lies
 /// between `|t|·2^-53` and `|t|·2^-52`, so an absolute `1e-12` falls below one
 /// ulp above `2^13 = 8192`, and there a `T* − 2·eps` re-seat rounds back to
-/// `T*` (gh#964). `1e-12·|t|` is 4500 to 9000 ulps at every magnitude — far
-/// above the error of a time computed by a few roundings, far below any real
-/// spacing between outputs. The floor of 1 keeps the tolerance at `1e-12` for
+/// `T*`. For `|t| ≥ 1`, `1e-12·|t|` is 4500 to 9000 ulps: far above the error of
+/// a time computed by a few roundings, far below any real spacing between
+/// outputs. The floor of 1 keeps the tolerance at `1e-12` for
 /// `|t| ≤ 1`.
 pub fn output_tol(t: f64) -> f64 {
     OUTPUT_EPS * t.abs().max(1.0)
 }
-/// "An effect / observation time has been reached" / due: `next_effect <= t + EFFECT_EPS`.
+/// Absolute tolerance for "an effect or observation time has been reached": it
+/// is due at `t` when `next_effect <= t + EFFECT_EPS`. The effect plan also
+/// treats fire times within `EFFECT_EPS` of one another as one instant.
 pub const EFFECT_EPS: f64 = 1e-10;
 /// Relative tolerance on the `dt` grid anchored at `t_start`, in units of `dt`:
 /// a time `t` is on the grid when `(t - t_start)/dt` is within `GRID_TOL` of an
 /// integer, and the grid key of an effect time adds it before flooring so a
-/// float-rounded tie still goes to the later step. `1e-9` matches the
-/// schedule-arithmetic epsilon used elsewhere (the `Recurring` loop bound in
-/// `intervention_fire_times` uses `period * 1e-9`); it is tight enough to catch
-/// a genuine off-grid time (a biweekly ES cadence at `t_start + k·dt + dt/2`)
-/// and loose enough not to flag a float-rounded on-grid one.
+/// float-rounded tie still goes to the later step. `1e-9` matches the relative
+/// slack on the `Recurring` loop bound in `intervention_fire_times`
+/// (`period * 1e-9`); it is tight enough to catch a genuine off-grid time (one
+/// at `t_start + k·dt + dt/2`) and loose enough not to flag a float-rounded
+/// on-grid one.
 pub const GRID_TOL: f64 = 1e-9;
-/// Step FLOOR: a remaining gap this small means the integrator has ARRIVED at the
-/// boundary — dispatch, don't step. Distinct in meaning from the two *due* tests
-/// above even though numerically smaller. (ode `h_max` arrival, chain loop-break,
-/// gillespie RK4-skip guard.)
+/// Step floor: a remaining gap this small means the integrator has arrived at
+/// the boundary, so the caller dispatches what is due instead of stepping. A
+/// different test from the due tolerances `output_tol` and [`EFFECT_EPS`]. Read
+/// by the ODE `h_max` arrival test, the chain-binomial loop break, the Gillespie
+/// RK4 skip and the end of a [`Substeps`] window.
 pub const MIN_STEP_EPS: f64 = 1e-15;
 
-/// Immutable, `Sync`, shared by every particle. Construction sorts the boundary
-/// times once; [`Cursor`] walks them. See the module header for the invariant.
+/// One run's boundary times (output, effect, observation) with its `dt`,
+/// `t_end` and step policy. Immutable and `Sync`, shared by every particle; each
+/// particle's [`Cursor`] walks it. The times arrive already sorted (see
+/// [`Schedule::new`]). See the module header for the invariant.
 #[derive(Clone, Debug)]
 pub struct Schedule {
     dt: f64,
@@ -189,29 +193,26 @@ pub struct Schedule {
     /// Sorted, ascending. Scheduled effect (intervention / always-active event)
     /// boundary times.
     effect_times: Vec<f64>,
-    /// Sorted, ascending. Observation times — the boundaries the INFERENCE
-    /// drivers step exactly to (where they score the likelihood). A first-class
-    /// boundary kind alongside output/effect (the proposal's `Boundary::Observation`),
-    /// realized as a parallel list. Empty for the forward backends (`next_obs = ∞`),
-    /// so adding it leaves every forward Schedule byte-identical. Populate via
-    /// [`Schedule::with_obs`].
+    /// Sorted, ascending. Observation times: the boundaries the inference
+    /// drivers step exactly to and score the likelihood at. Empty for the
+    /// forward backends, where `next_obs` is `∞` and never the minimum.
+    /// Populated by [`Schedule::with_obs`].
     obs_times: Vec<f64>,
 }
 
 impl Schedule {
-    /// The raw, untyped constructor: the integrator `dt`, the run window
-    /// `[t_start, t_end]`, the policy, and the sorted output /
-    /// effect time vectors. Times are assumed already sorted ascending (the
-    /// producers guarantee it); debug-asserted. Observation boundaries default to
-    /// empty — add them with [`Schedule::with_obs`] for the inference drivers.
+    /// The untyped constructor: the integrator `dt`, the run's `t_end`, the
+    /// policy, and the output and effect time vectors. The producers sort the
+    /// times ascending; only a `debug_assert!` checks it here. Observation
+    /// boundaries start empty; [`Schedule::with_obs`] adds them.
     ///
-    /// Crate-internal (gh#233 Layer 2.5c): external callers select a `StepPolicy`
-    /// and order the boundary axes by hand here, which is the axis-swap /
-    /// skipped-policy footgun the typed mode constructors
-    /// ([`Schedule::exact_forward`] / [`snap_forward`](Schedule::snap_forward) /
-    /// [`ssa_forward`](Schedule::ssa_forward) /
-    /// [`exact_inference`](Schedule::exact_inference)) close. PGAS still builds
-    /// here directly until it gets its own typed constructor (the PGAS phase).
+    /// Crate-internal because a caller here picks the `StepPolicy` and the order
+    /// of two `Vec<f64>` arguments by hand, and a swap compiles. The typed mode
+    /// constructors ([`Schedule::exact_forward`],
+    /// [`snap_forward`](Schedule::snap_forward),
+    /// [`ssa_forward`](Schedule::ssa_forward),
+    /// [`exact_inference`](Schedule::exact_inference)) fix both. PGAS's exact
+    /// substep-grid builder calls this directly, with no output or effect times.
     pub(crate) fn new(
         dt: f64,
         t_end: f64,
@@ -224,43 +225,44 @@ impl Schedule {
         Schedule { dt, t_end, policy, output_times, effect_times, obs_times: Vec::new() }
     }
 
-    /// Attach observation boundaries (sorted ascending). The inference drivers step
-    /// EXACTLY to each (where they score); folded into the `substep` boundary min.
-    /// Crate-internal (gh#233 Layer 2.5c): inference paths reach it through
-    /// [`Schedule::exact_inference`].
+    /// Attaches observation boundaries (sorted ascending; only a `debug_assert!`
+    /// checks it). Under `Exact` they enter the boundary minimum, so the
+    /// inference drivers step exactly to each and score there. Crate-internal:
+    /// inference paths reach it through [`Schedule::exact_inference`] and PGAS's
+    /// substep-grid builder.
     pub(crate) fn with_obs(mut self, obs_times: Vec<f64>) -> Self {
         debug_assert!(obs_times.windows(2).all(|w| w[0] <= w[1]), "obs_times not sorted");
         self.obs_times = obs_times;
         self
     }
 
-    /// Forward EXACT schedule (ODE): the integrator `dt`; the stepper lands on
-    /// each output/effect boundary. Mode-named so the caller never selects a
-    /// `StepPolicy` by hand, and role-typed so the two boundary lists cannot be
-    /// swapped (gh#233 Layer 2.5). The role wrappers are unwrapped here — the hot
-    /// loop sees only `Vec<f64>`.
+    /// The forward ODE schedule: the stepper lands on each output and effect
+    /// boundary. Named by mode so the caller never selects a `StepPolicy` by
+    /// hand, and typed by role so the two boundary lists cannot be swapped. The
+    /// role wrappers are unwrapped here, so the hot loop sees only `Vec<f64>`.
     pub fn exact_forward(dt: f64, t_end: f64, output: OutputTimes, effects: EffectTimes) -> Self {
         Self::new(dt, t_end, StepPolicy::Exact, output.into_vec(), effects.into_vec())
     }
 
-    /// Forward SNAP schedule (chain_binomial): a full `dt` per substep; effects
-    /// fire in the kernel from the effect plan's per-substep batch, not on
-    /// boundary landings.
+    /// The forward chain-binomial schedule: a full `dt` per substep. Effects fire
+    /// in the kernel from the effect plan's per-substep batch, not on boundary
+    /// landings; under `Snap`, [`Schedule::substep`] never clips to an effect
+    /// time.
     pub fn snap_forward(dt: f64, t_end: f64, output: OutputTimes, effects: EffectTimes) -> Self {
         Self::new(dt, t_end, StepPolicy::Snap, output.into_vec(), effects.into_vec())
     }
 
-    /// Forward SSA schedule (gillespie): `iv_resolution_dt` stands in for the
-    /// step (gillespie has none of its own); boundaries are clipped exactly, so
-    /// the policy is `Exact`.
+    /// The forward Gillespie (stochastic simulation algorithm, SSA) schedule.
+    /// Gillespie has no step of its own, so `iv_resolution_dt` fills the `dt`
+    /// slot; boundaries are clipped exactly, so the policy is `Exact`.
     pub fn ssa_forward(iv_resolution_dt: f64, t_end: f64, output: OutputTimes, effects: EffectTimes) -> Self {
         Self::new(iv_resolution_dt, t_end, StepPolicy::Exact, output.into_vec(), effects.into_vec())
     }
 
-    /// EXACT inference schedule (bootstrap PF / IF2): no output
-    /// snapshots (inference scores observations, it does not record a trajectory),
-    /// scheduled-effect boundaries from `effects`, observation boundaries from
-    /// `obs`. Built via [`crate::intervention::ExactInferenceTimeline::build`],
+    /// The schedule of the bootstrap particle filter and IF2: no output
+    /// snapshots (inference scores observations and records no trajectory),
+    /// effect boundaries from `effects`, observation boundaries from `obs`.
+    /// Called by [`crate::intervention::ExactInferenceTimeline::build`],
     /// which runs the exact-inference guards first.
     pub fn exact_inference(dt: f64, t_end: f64, effects: EffectTimes, obs: ObsTimes) -> Self {
         Self::new(dt, t_end, StepPolicy::Exact, Vec::new(), effects.into_vec())
@@ -279,44 +281,38 @@ impl Schedule {
         self.obs_times.get(cursor.obs_idx).copied().unwrap_or(f64::INFINITY)
     }
 
-    /// The substep size to advance from `t`. The SINGLE source of truth for the
-    /// time→step mapping, computed the way the original backends did —
-    /// `dt.min(boundary - t)`, NOT `(t + dt).min(boundary) - t`. The two are equal
-    /// in exact arithmetic but NOT bit-identical for large fractional `t`
-    /// (`(t + dt) - t != dt` once `t` is large relative to `dt`). The forward
-    /// integer-count draws are insensitive to that ULP, but the chain-binomial
-    /// transition density (`shape = dt/σ²`) PGAS evaluates is continuous and
-    /// sensitive — so the inference loglik would move. Returning the step size
-    /// directly keeps every consumer bit-exact for all `t`.
+    /// The substep size to advance from `t`: `dt.min(boundary - t)`, never
+    /// `(t + dt).min(boundary) - t`. The two are equal in exact arithmetic but
+    /// differ in the last bit for large fractional `t` (`(t + dt) - t != dt` once
+    /// `t` is large relative to `dt`). The forward integer-count draws are
+    /// insensitive to that ulp, but the chain-binomial transition density PGAS
+    /// evaluates (`shape = dt/σ²`) is continuous in `dt`, so the inference
+    /// log-likelihood would move. Returning the step size directly keeps every
+    /// consumer bit-exact for all `t`.
     ///
-    /// PURE in `(self, cursor, t)` — does not mutate the cursor (the backend
-    /// advances it via [`Cursor::pass_output`] / [`Cursor::pass_effect`] after
-    /// handling what is due, using [`Schedule::output_due_at`] /
-    /// [`Schedule::effect_due_at`]). Returns `None` once `t >= t_end`.
+    /// Pure in `(self, cursor, t)`: the cursor is not advanced here. Returns
+    /// `None` once `t >= t_end`.
     ///
-    /// - `Exact`: clip to the next boundary —
-    ///   `dt.min(min(t_end, next_output, next_effect) - t)`. A zero/negative
-    ///   result means `t` is already AT a boundary (the backend handles it
-    ///   without stepping).
-    /// - `Snap`: never clip to an output/effect — `dt.min(t_end - t)`.
+    /// - `Exact`: clip to the next boundary,
+    ///   `dt.min(min(t_end, next_output, next_effect, next_obs) - t)`. A zero or
+    ///   negative result means `t` is already at a boundary, which the caller
+    ///   handles without stepping.
+    /// - `Snap`: never clip to an output or effect, `dt.min(t_end - t)`.
     pub fn substep(&self, cursor: &Cursor, t: f64) -> Option<f64> {
         // Exactly `dt.min(next_boundary - t)`; see [`Schedule::next_boundary`]
-        // for the raw landing target. The two share one boundary computation so
-        // the fixed-step substep and the adaptive ODE stepper's `h_max` cannot
-        // drift (pinned by `next_boundary_agrees_with_substep`).
+        // for the raw landing target. Pinned by `next_boundary_agrees_with_substep`.
         self.next_boundary(cursor, t).map(|boundary| self.dt.min(boundary - t))
     }
 
     /// The next boundary time the integrator must stop on under this policy,
-    /// WITHOUT the per-step `dt` clip — the raw landing target. `Exact`: the min
-    /// over `(t_end, next_output, next_effect, next_obs)`. `Snap`: `t_end`
-    /// (effects fire inside the step, from the effect plan). `None`
-    /// once `t >= t_end` (the cursor has walked past the window).
+    /// before the per-step `dt` clip. `Exact`: the minimum of `t_end`,
+    /// `next_output`, `next_effect` and `next_obs`. `Snap`: `t_end` (effects fire
+    /// inside the step, from the effect plan). `None` once `t >= t_end`.
     ///
-    /// Internal helper for [`Schedule::substep`] (= `dt.min(next_boundary - t)`);
-    /// gh#233 Layer 4. The forward backends reach the same boundary min through
-    /// [`Schedule::next_stop`] (with reasons) and read `stop.t`; the adaptive ODE
-    /// stepper takes `h_max = stop.t - t`. PURE in `(self, cursor, t)`.
+    /// Helper for [`Schedule::substep`]. The ODE and Gillespie backends reach the
+    /// same minimum through [`Schedule::next_stop`], which also gives the
+    /// reasons; the ODE stepper takes `h_max = stop.t - t`. Pure in
+    /// `(self, cursor, t)`.
     fn next_boundary(&self, cursor: &Cursor, t: f64) -> Option<f64> {
         if t >= self.t_end {
             return None;
@@ -331,23 +327,24 @@ impl Schedule {
         })
     }
 
-    /// The next boundary the integrator must stop on AND every reason it
-    /// matters. `t = min(t_end, next_output, next_effect, next_obs)` for the
-    /// cursor; `reasons` lists each kind whose next time equals that `t` within
-    /// the schedule's tolerances (so a single stop can be simultaneously
-    /// `Output + Observation + ScheduledEffect`, and `End` whenever the min is
-    /// `t_end`). Returns `None` once the cursor has walked past `t_end`.
+    /// The next boundary the integrator must stop on, and every reason it stops
+    /// there. `t = min(t_end, next_output, next_effect, next_obs)` for the
+    /// cursor, whatever the policy; `reasons` lists each kind whose next time
+    /// equals that `t` within the schedule's tolerances, so one stop can be
+    /// `Output`, `ScheduledEffect` and `Observation` at once, and is `End`
+    /// whenever the stop is within `output_tol(t_end)` of `t_end`. Returns `None`
+    /// once `t` is past `t_end` by more than `output_tol(t_end)`.
     ///
-    /// PURE in `(self, cursor, t)` — does not mutate the cursor; the driver
-    /// advances each per-kind cursor (`pass_output` / `pass_effect` / `pass_obs`)
-    /// after consuming the corresponding reason. The reason set is built against
-    /// the SAME `output_tol` / `EFFECT_EPS` tolerances the `*_due_at` predicates
-    /// use, so "is this kind a reason for the stop" agrees with "is this kind due
-    /// at the landing."
+    /// The time `t` is read only for that `None` test. An effect due exactly at
+    /// `t` with the cursor still on it is reported, not skipped (no `> t`
+    /// filter as in [`Schedule::clip`]), because the consumer,
+    /// [`Schedule::arrive`], applies and passes it in one step.
     ///
-    /// Added per the scheduling-spine §B. The backend boundary loops fully adopt
-    /// it in Step 3; here it is a correct, unit-tested primitive that the drivers
-    /// can drop in where clean.
+    /// Pure in `(self, cursor, t)`; the cursor advances in `arrive` (effects and
+    /// outputs) and through [`Cursor::pass_obs`] (observations). The reasons
+    /// use the same `output_tol` and `EFFECT_EPS` tests as `output_due_at` and
+    /// `effect_due_at`, so "is this kind a reason for the stop" agrees with "is
+    /// this kind due at the landing".
     pub fn next_stop(&self, cursor: &Cursor, t: f64) -> Option<TimelineStop> {
         if t > self.t_end + output_tol(self.t_end) {
             return None;
@@ -379,13 +376,12 @@ impl Schedule {
     /// boundary if one falls before it, else passes it through. The boundary is
     /// `min(t_end, next_output, next_effect-strictly-after-t)`.
     ///
-    /// The `> t` filter on the effect (but NOT the output) is deliberate and
-    /// matches the SSA's boundary semantics: an effect exactly at `t` has already
-    /// been applied this iteration and must not re-fire, whereas an output exactly
-    /// at `t` is still recorded. (Reproduces gillespie.rs's `next_iv` `> t` guard
-    /// vs `next_out_t` raw — the asymmetry is observable only when a reaction
-    /// lands exactly on a boundary time.) Returns the clipped time and whether it
-    /// hit a boundary (vs a reaction firing at `t_proposed`).
+    /// The `> t` filter applies to the effect and not the output: an effect
+    /// exactly at `t` has already been applied this iteration and must not fire
+    /// again, whereas an output exactly at `t` is still to be recorded. The
+    /// asymmetry is observable only when a reaction lands exactly on a boundary
+    /// time. Returns the clipped time and whether it hit a boundary (as opposed
+    /// to a reaction firing at `t_proposed`).
     pub fn clip(&self, cursor: &Cursor, t: f64, t_proposed: f64) -> ClipResult {
         let eff = self.effect_time(cursor).filter(|&e| e > t).unwrap_or(f64::INFINITY);
         let boundary = self.t_end.min(self.next_output(cursor)).min(eff);
@@ -402,21 +398,21 @@ impl Schedule {
     }
 
     /// Whether an effect is due at `t` for `cursor` (the `<= t + EFFECT_EPS` test).
-    /// Internal to the boundary primitives (`arrive`, `substeps`); not a brick
-    /// callers hand-assemble a boundary loop from (gh#233 Layer 4).
+    /// Private to the primitives that apply effects (`arrive`, `Substeps`), so a
+    /// backend cannot assemble its own effect loop from it.
     fn effect_due_at(&self, cursor: &Cursor, t: f64) -> bool {
         self.next_effect(cursor) <= t + EFFECT_EPS
     }
 
     /// The current (next un-emitted) output time for `cursor`, or `None` past the
-    /// end. Internal to `drain_outputs` (gh#233 Layer 4).
+    /// end. Read only by `drain_outputs`.
     fn output_time(&self, cursor: &Cursor) -> Option<f64> {
         self.output_times.get(cursor.output_idx).copied()
     }
 
     /// The current (next un-applied) effect time for `cursor`, or `None` past the
-    /// end. Internal to `clip` / `substeps` (the exact effect re-anchor); gh#233
-    /// Layer 4.
+    /// end. Read by `clip` and by `Substeps` (the re-anchor at the exact effect
+    /// time).
     fn effect_time(&self, cursor: &Cursor) -> Option<f64> {
         self.effect_times.get(cursor.effect_idx).copied()
     }
@@ -432,45 +428,42 @@ impl Schedule {
     }
 
     /// The start time of the `s`-th substep within a window beginning at
-    /// `window_start`: `window_start + s*dt`. The SINGLE source of truth for the
-    /// time passed to rate / forcing evaluation. Computed by multiplication (one
-    /// rounding, O(1) error) rather than accumulation (`t += dt`, O(s) drift), so
-    /// the same model samples time-inhomogeneous forcing at identical times in the
-    /// forward simulator and in PGAS — which already uses `t_start + s*dt`. SNAP
-    /// steppers anchor `window_start = t_start` (global grid); EXACT steppers
-    /// re-anchor `window_start` to each boundary/obs they clip to.
+    /// `window_start`: `window_start + s*dt`, the time passed to rate and forcing
+    /// evaluation. Computed by multiplication (one rounding, O(1) error), not by
+    /// accumulation (`t += dt`, error growing with `s`), so the same model samples
+    /// time-inhomogeneous forcing at identical times in the forward simulator and
+    /// in PGAS, whose grid is `t_start + s*dt`. Snap steppers anchor
+    /// `window_start = t_start` (the global grid); exact steppers re-anchor
+    /// `window_start` at each boundary they clip to.
     /// See docs/dev/proposals/2026-06-05-substep-time-sdt-convention.md.
     pub fn substep_time(&self, window_start: f64, s: u64) -> f64 {
         window_start + s as f64 * self.dt
     }
 
-    /// The inner substep walk a fixed-step inference filter performs within ONE
-    /// observation window: starting from `t_start`, yield `(t0, step_dt,
-    /// fired_effect)` for each substep up to the boundary `cursor` points at (its
-    /// current obs). The step size is [`Schedule::substep`]; `t0` is **drift-free**
-    /// (`substep_time(window_start, s)`, re-anchored at each effect landing) — the
-    /// canonical substep-time convention the bootstrap PF / IF2 and PGAS now
-    /// share (gh#233 finished the deferred task #14 here).
+    /// The substep walk a fixed-step inference filter performs within one
+    /// observation window: starting from `t_start`, yields `(t0, step_dt,
+    /// fired_effect)` for each substep up to the observation `cursor` points at.
+    /// The step size is [`Schedule::substep`]; `t0` is
+    /// `substep_time(window_start, s)`, re-anchored at each effect landing, so
+    /// it does not drift.
     ///
-    /// This is the single shared primitive behind those inner loops AND the PGAS
-    /// grid (the consolidation seam — one walk, two consumers). Each driver keeps
-    /// its OWN body over the iterator — death-on-recoverable-error, the IF2
-    /// θ-perturbation, the PGAS grid materialization — because
-    /// those genuinely differ; only the walk is shared. `cursor` is taken by value
-    /// (`Copy`): the iterator walks within the window the caller positioned it at
-    /// and never mutates the caller's cursor, so the CRN invariant (N particles,
-    /// identical boundary sequence) is preserved.
+    /// The bootstrap particle filter, IF2 and PGAS's exact substep grid all walk
+    /// their windows with this iterator. Each keeps its own loop body (killing a
+    /// particle on a recoverable error, the IF2 θ-perturbation, materializing the
+    /// PGAS grid), because those differ; only the walk is shared. `cursor` is
+    /// taken by value (`Copy`): the iterator walks within the window the caller
+    /// positioned it at and never mutates the caller's cursor, so N particles see
+    /// an identical boundary sequence.
     pub fn substeps(&self, cursor: Cursor, t_start: f64) -> Substeps<'_> {
         Substeps { schedule: self, cursor, window_start: t_start, s: 0 }
     }
 
     /// The time the observation window ending at `cursor`'s current obs reaches
-    /// when walked from `t_start` — i.e. where [`Schedule::substeps`] leaves the
-    /// clock. The filters advance their single-threaded reference `t` to the
-    /// window end after the parallel per-particle walk; this is that advance,
-    /// defined ONCE in terms of the same iterator (so it cannot drift from the
-    /// per-particle walk — the divergence hazard of a second hand-rolled copy).
-    /// Returns `t_start` for an empty window (no substep due).
+    /// when walked from `t_start`: where [`Schedule::substeps`] leaves the clock.
+    /// The filters advance their single-threaded reference `t` to the window end
+    /// after the parallel per-particle walk. Computing it from the same iterator
+    /// makes it bit-identical to where each particle's walk ended. Returns
+    /// `t_start` for an empty window (no substep due).
     pub fn window_end(&self, cursor: Cursor, t_start: f64) -> f64 {
         self.substeps(cursor, t_start).last().map_or(t_start, |(t0, step_dt, _)| t0 + step_dt)
     }
@@ -487,12 +480,10 @@ impl Schedule {
 
     /// Emit a snapshot at every output time due at or before `until`, advancing
     /// the output cursor. `record(ot)` builds + pushes the per-backend snapshot at
-    /// output time `ot` (the only thing that differs across backends — i64 counts
-    /// vs ODE's f64 state). The "drain the passed output times" walk all four
-    /// forward backends hand-rolled (mid-loop and final flush) is defined ONCE
-    /// here. Pass `until = t` for the mid-loop drain (≡ the old
-    /// `while output_due_at(cursor, t)`), `until = f64::INFINITY` for the final
-    /// flush (≡ the old `while let Some(ot) = output_time(cursor)`).
+    /// output time `ot`, the part that differs across backends (integer counts
+    /// or the ODE's `f64` state). Pass `until = t` for the drain inside the step
+    /// loop and `until = f64::INFINITY` for the final flush of every remaining
+    /// output time. An output is due when `ot <= until + output_tol(until)`.
     pub fn drain_outputs(&self, cursor: &mut Cursor, until: f64, mut record: impl FnMut(f64)) {
         while let Some(ot) = self.output_time(cursor) {
             if ot > until + output_tol(until) {
@@ -503,46 +494,41 @@ impl Schedule {
         }
     }
 
-    /// The ONE shared boundary-dispatch seam (gh#233 Layer 2). Apply everything
-    /// due at a [`TimelineStop`] landed at time `t`, in the canonical order, and
-    /// advance the cursor past every consumed boundary. This is the logic that
-    /// diverged per-backend in gh#70 (a stranded output cursor → time ran
-    /// backward); routing every exact backend through it makes the divergence
-    /// unrepresentable.
+    /// Applies everything due at a [`TimelineStop`] landed at time `t`, and
+    /// advances the cursor past every consumed boundary. The ODE and Gillespie
+    /// backends dispatch every boundary through it, so they apply effects and
+    /// record outputs in the same order. A backend that dispatched by hand could
+    /// leave its output cursor behind, and time would run backward in the
+    /// recorded trajectory.
     ///
-    /// Order and batching are fixed HERE, not by the caller and not by the
-    /// `stop.reasons` vector order:
+    /// The order is fixed here, not by the caller or the order of `stop.reasons`:
     ///
-    /// 1. **Effects before output** — a snapshot recorded at this boundary must
-    ///    reflect the post-effect state (the cross-backend lifecycle invariant).
-    /// 2. **Every effect boundary due at `t`, each once** — `while
-    ///    effect_due_at` applies the batch of each effect boundary within
-    ///    `EFFECT_EPS` of `t` in turn (`apply_effects(state, t, effect_idx)`) and
-    ///    advances past it. The boundaries are an
-    ///    [`EffectPlan`](crate::effect_plan::EffectPlan)'s firing instants, which
-    ///    are already distinct, so this is normally one batch; a ULP landing that
-    ///    reaches the next instant too still applies each batch once.
-    /// 3. **All coincident outputs** — `drain_outputs` records every output due
-    ///    at `t`, including one coincident with `t_end`. The caller checks
-    ///    [`TimelineStop::is_end`] AFTER `arrive` returns, so the terminal output
-    ///    is always recorded before the loop breaks.
+    /// 1. Effects before output, so a snapshot recorded at this boundary shows
+    ///    the post-effect state on every backend.
+    /// 2. Every effect boundary due at `t`, each once: the batch of each effect
+    ///    boundary within `EFFECT_EPS` of `t` is applied in turn
+    ///    (`apply_effects(state, t, effect_idx)`) and passed. The boundaries are
+    ///    an [`EffectPlan`](crate::effect_plan::EffectPlan)'s firing instants,
+    ///    which are distinct, so this is normally one batch; a landing that also
+    ///    reaches the next instant within the tolerance still applies each batch
+    ///    once.
+    /// 3. All coincident outputs: `drain_outputs` records every output due at
+    ///    `t`, including one at `t_end`. The caller checks
+    ///    [`TimelineStop::is_end`] after `arrive` returns, so the terminal output
+    ///    is recorded before the loop breaks.
     ///
-    /// The two genuinely per-backend operations are injected as closures over the
-    /// caller's `state`, so the backend dynamics stay outside this seam. `state`
-    /// is passed THROUGH (not captured), because both closures mutate it and two
-    /// closures cannot each capture `&mut state` — `arrive` owns the single `&mut`
-    /// and hands it to each in turn:
-    /// - `apply_effects(state, t, effect_idx)` — fire the batch of effect
-    ///   boundary `effect_idx` (an index into the plan the schedule was built
-    ///   from; discrete counts vs the ODE's continuous f64 state); may fail (e.g.
-    ///   a negative count).
-    /// - `record(state, ot)` — build and push the snapshot at output time `ot`
-    ///   (i64 `Flows::Int` vs the ODE's `Flows::Real`).
+    /// The two per-backend operations are closures over the caller's `state`,
+    /// which is passed through rather than captured: both closures mutate it,
+    /// and two closures cannot each capture `&mut state`, so `arrive` holds the
+    /// one `&mut` and hands it to each in turn.
+    /// - `apply_effects(state, t, effect_idx)` fires the batch of effect boundary
+    ///   `effect_idx`, an index into the plan the schedule was built from. It may
+    ///   fail (for example on a negative count); the error is returned before
+    ///   any output is recorded and with the cursor still on that boundary.
+    /// - `record(state, ot)` builds and pushes the snapshot at output time `ot`.
     ///
-    /// PURE in its boundary reads (`effect_due_at`, `output_time` are pure in
-    /// `(self, cursor, t)`); the only schedule-side mutation is the cursor advance,
-    /// so the CRN invariant is preserved (N particles passing the same reasons
-    /// advance identically).
+    /// The only mutation of schedule state is the cursor advance, so N
+    /// particles passing the same reasons advance identically.
     pub fn arrive<S>(
         &self,
         cursor: &mut Cursor,
@@ -553,10 +539,9 @@ impl Schedule {
         mut record: impl FnMut(&mut S, f64),
     ) -> Result<(), SimError> {
         if stop.has(StopReason::ScheduledEffect) {
-            // Apply and clear every boundary landed on (robust to a ULP landing:
-            // within EFFECT_EPS of `t`). This always advances past the effect
-            // that made this a ScheduledEffect stop, so the caller's loop cannot
-            // stall.
+            // Apply and pass every boundary within EFFECT_EPS of `t`. This
+            // passes the effect that made this a ScheduledEffect stop, so the
+            // caller's loop does not stall on it.
             while self.effect_due_at(cursor, t) {
                 apply_effects(state, t, cursor.effect_idx)?;
                 cursor.pass_effect();
@@ -570,19 +555,18 @@ impl Schedule {
 /// Iterator over one observation window's substeps; see [`Schedule::substeps`].
 /// Yields `(t0, step_dt, fired_effect)`, terminating at the cursor's current
 /// observation boundary (where the clipped step shrinks to [`MIN_STEP_EPS`]).
-/// `fired_effect` is `Some(effect_idx)` when this substep LANDS on a
-/// scheduled-effect boundary — the caller fires the effect plan's
-/// `batch(effect_idx)` there (gh#216).
+/// `fired_effect` is `Some(effect_idx)` when this substep lands on a
+/// scheduled-effect boundary; the caller fires the effect plan's
+/// `batch(effect_idx)` there.
 ///
-/// **Drift-free** (gh#233 finishing the substep-time convention, task #14): `t0 =
-/// substep_time(window_start, s)` (one multiply, O(1) rounding), NOT accumulation
-/// (`t += step_dt`, O(s) drift). `window_start` re-anchors to each EXACT
-/// effect-boundary time the walk lands on (and to the window's `t_start` at
-/// construction); `s` is the within-anchor index. This is the SAME walk PGAS
-/// materializes ([`crate::inference::pgas`]), so the bootstrap PF / IF2
-/// proposal and the PGAS transition density sample
-/// time-inhomogeneous forcing at identical times — there is one walk, not two.
-/// See docs/dev/proposals/2026-06-05-substep-time-sdt-convention.md.
+/// `t0 = substep_time(window_start, s)` (one multiply, O(1) rounding), not an
+/// accumulation (`t += step_dt`, error growing with `s`). `window_start`
+/// re-anchors to the exact time of each effect boundary the walk lands on (and
+/// is the window's `t_start` at construction); `s` is the index since the
+/// anchor. PGAS materializes its exact substep grid with this iterator
+/// ([`crate::inference::pgas`]), so the bootstrap filter and IF2 proposals and
+/// the PGAS transition density sample time-inhomogeneous forcing at identical
+/// times. See docs/dev/proposals/2026-06-05-substep-time-sdt-convention.md.
 pub struct Substeps<'a> {
     schedule: &'a Schedule,
     cursor: Cursor,
@@ -595,25 +579,21 @@ impl Iterator for Substeps<'_> {
 
     fn next(&mut self) -> Option<Self::Item> {
         let t0 = self.schedule.substep_time(self.window_start, self.s);
-        // The window terminates when the clipped step shrinks to the negligible
-        // floor — i.e. `t0` has reached the obs boundary the cursor points at,
-        // which `substep` clips to. MIN_STEP_EPS is the SINGLE negligible-step
-        // floor (gh#233 unified pgas::GRID_STEP_EPS = 1e-12 down to it), so the
-        // PF walk and the PGAS grid terminate identically.
+        // The window ends when the clipped step shrinks to MIN_STEP_EPS, that
+        // is, when `t0` has reached the observation the cursor points at. The
+        // filters and the PGAS grid all end their windows through this test, so
+        // they end them identically.
         let step_dt = match self.schedule.substep(&self.cursor, t0) {
             Some(d) if d > MIN_STEP_EPS => d,
             _ => return None,
         };
         let t_next = t0 + step_dt;
-        // Did this substep land on a scheduled-effect boundary? Surface its
-        // effect_idx (so the caller fires the due batch), ADVANCE the effect
-        // cursor (`pass_effect`) so the NEXT substep clips past it, and RE-ANCHOR
-        // the drift-free clock at the schedule's EXACT effect time (not `t_next`,
-        // which may be 1 ULP off). Without the advance + re-anchor, once
-        // `effect_times` is populated the walk would clip every later step to this
-        // same boundary and stall on a run of zero-length substeps (proposal
-        // §3.3); re-anchoring at the exact effect time is also what keeps this
-        // walk bit-identical to the PGAS grid.
+        // If this substep landed on a scheduled-effect boundary: report its
+        // effect_idx (so the caller fires the due batch), pass the effect
+        // cursor so the next substep is clipped to the following boundary, and
+        // re-anchor the clock at the schedule's exact effect time (`t_next` may
+        // be an ulp off). Without the pass, every later step would be clipped to
+        // this same boundary and the walk would stall on zero-length substeps.
         let fired = if self.schedule.effect_due_at(&self.cursor, t_next) {
             let eff_t = self.schedule.effect_time(&self.cursor).expect("effect due ⇒ present");
             let idx = self.cursor.effect_idx;
@@ -635,9 +615,9 @@ impl Cursor {
         self.output_idx += 1;
     }
 
-    /// Advance past the current effect. Internal: the effect cursor is advanced
-    /// only inside `arrive` / the `Substeps` walk, which own effect application
-    /// (gh#233 Layer 4) — a backend never advances it by hand.
+    /// Advance past the current effect. Private: only `arrive` and the
+    /// `Substeps` walk advance the effect cursor, together with applying the
+    /// effect, so a backend cannot pass an effect without firing it.
     fn pass_effect(&mut self) {
         self.effect_idx += 1;
     }
@@ -765,7 +745,7 @@ mod tests {
 
     #[test]
     fn snap_steps_full_dt_over_off_grid_effect() {
-        // Same model under Snap: the step is NOT clipped to 2.5; effects never
+        // Same model under Snap: the step is not clipped to 2.5; effects never
         // surface as schedule boundaries (the backend's step_one fires them).
         let s = snap(1.0, 5.0, vec![], vec![2.5]);
         let cur = Cursor::default();
@@ -775,7 +755,7 @@ mod tests {
     #[test]
     fn exact_and_snap_diverge_on_off_grid() {
         // The corner-case divergence, at the schedule layer: the two policies
-        // produce DIFFERENT substep sequences for an off-grid effect.
+        // produce different substep sequences for an off-grid effect.
         let e = walk(&exact(1.0, 5.0, vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], vec![2.5]));
         let n = walk(&snap(1.0, 5.0, vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0], vec![2.5]));
         assert_ne!(e, n, "off-grid snap vs exact must differ (the pinned divergence)");
@@ -806,7 +786,7 @@ mod tests {
     #[test]
     fn substep_is_bit_exact_dt_min_not_t_to_minus_t() {
         // The robustness property: at large fractional t the substep is
-        // dt.min(boundary - t) EXACTLY, NOT the FP-fragile (t+dt).min(boundary) - t.
+        // dt.min(boundary - t) exactly, not the FP-fragile (t+dt).min(boundary) - t.
         // Forward integer draws are insensitive to the ULP, but the PGAS continuous
         // transition density (shape = dt/σ²) is not — so the inference loglik would
         // move. This test pins the fix.
@@ -826,11 +806,11 @@ mod tests {
 
     #[test]
     fn next_boundary_agrees_with_substep() {
-        // The single-source-of-truth invariant: `substep` is exactly
-        // `dt.min(next_boundary - t)` for BOTH policies, bit-for-bit, at every
-        // walk position. The adaptive ODE stepper consumes `next_boundary` as its
-        // raw `h_max`; if it drifted from `substep`, fixed-RK4 (which clips
-        // `dt.min(h_max)`) would stop moving the goldens silently.
+        // `substep` is exactly `dt.min(next_boundary - t)` for both policies,
+        // bit-for-bit, at every walk position. The ODE stepper takes the same
+        // boundary minimum as its `h_max` (through `next_stop`); if the two
+        // drifted, fixed RK4 (which takes `dt.min(h_max)`) would change results
+        // without failing a golden.
         for s in [
             exact(1.0, 12.0, vec![0.0, 3.0, 7.0, 12.0], vec![2.5, 9.0]),
             snap(0.7, 13.3, vec![0.0, 2.0, 4.0], vec![3.5]),
@@ -869,7 +849,7 @@ mod tests {
         assert_ne!(acc.to_bits(), sdt.to_bits(), "accumulation must drift from s*dt by s=10000");
         // and s*dt equals the true grid point exactly (1000.0):
         assert_eq!(sdt, 1000.0);
-        // window re-anchoring (EXACT steppers): offset by the window start.
+        // window re-anchoring (exact steppers): offset by the window start.
         assert_eq!(s.substep_time(2.5, 3), 2.5 + 3.0 * dt);
     }
 
@@ -881,9 +861,8 @@ mod tests {
         let cur = Cursor::default();
         assert_eq!(s.substep(&cur, 0.0).unwrap(), 1.0, "full dt before the obs");
         assert_eq!(s.substep(&cur, 7.0).unwrap(), 7.3 - 7.0, "clips exactly to the obs at 7.3");
-        // AT the obs, the clipped step is zero — the boundary is reached (this is
-        // how the Substeps walk terminates the window; obs_due_at was deleted with
-        // PGAS's hand-rolled loop, its only caller).
+        // At the obs, the clipped step is zero: the boundary is reached. This is
+        // how the Substeps walk ends the window.
         assert_eq!(s.substep(&cur, 7.3).unwrap(), 0.0, "at the obs, the step clips to zero");
         // Forward (no obs): byte-identical — next_obs is ∞, boundary unchanged.
         let f = exact(1.0, 5.0, vec![], vec![2.5]);
@@ -909,14 +888,14 @@ mod tests {
     #[test]
     fn clip_excludes_effect_exactly_at_t_but_not_output() {
         // The SSA asymmetry: a reaction landing exactly on an effect time (t=3.0,
-        // effect at 3.0) must NOT clip back to it (already applied) — the > t
+        // effect at 3.0) must not clip back to it (already applied) — the > t
         // filter excludes it, so the proposed 4.0 passes through (next is out=5.0).
         let s = exact(1.0, 100.0, vec![5.0], vec![3.0]);
         let cur = Cursor::default();
         let r = s.clip(&cur, 3.0, 4.0);
         assert_eq!(r.t, 4.0);
         assert!(!r.hit_boundary);
-        // An OUTPUT exactly at t is NOT excluded (no > t filter): output at 3.0,
+        // An output exactly at t is not excluded (no > t filter): output at 3.0,
         // t=3.0, proposed 4.0 → clips to 3.0.
         let s2 = exact(1.0, 100.0, vec![3.0], vec![]);
         let r2 = s2.clip(&cur, 3.0, 4.0);
@@ -926,7 +905,7 @@ mod tests {
 
     #[test]
     fn next_stop_simultaneous_output_and_observation() {
-        // A time that is BOTH an output and an observation boundary: the stop
+        // A time that is both an output and an observation boundary: the stop
         // carries both reasons (and ScheduledEffect if an effect also lands).
         let s = Schedule::new(1.0, 12.0, StepPolicy::Exact, vec![5.0], vec![5.0])
             .with_obs(vec![5.0]);
@@ -958,7 +937,7 @@ mod tests {
     #[test]
     fn next_stop_end_only() {
         // No outputs/effects/obs remaining before t_end: the next stop is the
-        // End boundary, with ONLY the End reason.
+        // End boundary, with only the End reason.
         let s = exact(1.0, 5.0, vec![], vec![]);
         let cur = Cursor::default();
         let stop = s.next_stop(&cur, 4.0).unwrap();
@@ -968,7 +947,7 @@ mod tests {
 
     #[test]
     fn next_stop_end_coincides_with_output() {
-        // An output exactly at t_end: the stop carries Output AND End.
+        // An output exactly at t_end: the stop carries Output and End.
         let s = exact(1.0, 5.0, vec![5.0], vec![]);
         let cur = Cursor::default();
         let stop = s.next_stop(&cur, 4.0).unwrap();
@@ -999,26 +978,26 @@ mod tests {
         assert_eq!(stop.reasons.as_slice(), &[StopReason::ScheduledEffect]);
     }
 
-    // ───────────── gh#233 Layer 1: the raw `next_stop` contract ─────────────
-    // These pin the contract the backend rewiring (Layers 2/7) will depend on:
-    // `next_stop` is RAW (no `> t` filter), reports a coincident reason batch,
+    // ───────────── gh#233: the raw `next_stop` contract ─────────────
+    // `next_stop` is raw (no `> t` filter), reports a coincident reason batch,
     // and the `has`/`is_end` helpers read it. The application order (effects
-    // before output) is a dispatch property pinned in Layer 2 (`apply_stop`),
-    // not here — `next_stop` only reports WHAT is due, not how it is applied.
+    // before output) is a property of `arrive`, pinned by the next section;
+    // `next_stop` only reports what is due, not how it is applied.
 
     #[test]
     fn next_stop_is_raw_effect_at_t_is_reported_not_filtered() {
-        // THE load-bearing contract (gate angle 1): an effect due exactly at the
-        // query `t`, with the cursor still pointing at it, is REPORTED (raw),
-        // not skipped. This is what makes the arrive-and-consume backends correct:
-        // when the integrator arrives on an effect boundary the cursor has not
-        // yet passed, `next_stop` must surface it so dispatch applies it.
+        // An effect due exactly at the query `t`, with the cursor still pointing
+        // at it, is reported (raw), not skipped. The arrive-and-consume backends
+        // depend on this: when the integrator arrives on an effect boundary the
+        // cursor has not yet passed, `next_stop` must surface it so dispatch
+        // applies it.
         //
         // A `> t` filter (like `clip`'s) would instead drop the effect at `t` and
-        // return the NEXT boundary — stepping past the effect unapplied (silent
-        // wrong). `clip` needs that filter only because it is peek-without-consume;
-        // `next_stop`'s consumer couples apply+pass, so raw is correct. This test
-        // fails the instant a `> t` filter is added to the effect candidate.
+        // return the next boundary, stepping past the effect unapplied with no
+        // error. `clip` needs that filter only because it peeks without
+        // consuming; `next_stop`'s consumer applies and passes together, so raw
+        // is correct. This test fails as soon as a `> t` filter is added to the
+        // effect candidate.
         let s = exact(1.0, 100.0, vec![5.0], vec![3.0]);
         let cur = Cursor::default(); // effect_idx 0 → effect_times[0] == 3.0, unconsumed
         let stop = s.next_stop(&cur, 3.0).expect("a stop is due at t == effect time");
@@ -1057,7 +1036,7 @@ mod tests {
         assert!(stop.has(StopReason::Output), "coincident terminal output is reported");
     }
 
-    // ───────────── gh#233 Layer 2: the `arrive` dispatch seam ─────────────
+    // ───────────── gh#233: the `arrive` dispatch seam ─────────────
     // The shared boundary dispatch (where gh#70 lived): effects before output,
     // the full coincident-effect cursor batch, all coincident outputs drained,
     // terminal output recorded before the caller breaks on End, and errors
@@ -1066,9 +1045,9 @@ mod tests {
     #[test]
     fn arrive_applies_effects_before_output() {
         // The cross-backend lifecycle invariant: a snapshot at a boundary reflects
-        // the POST-effect state, so `arrive` must fire effects before recording.
+        // the post-effect state, so `arrive` must fire effects before recording.
         // `state` is the threaded log both closures mutate.
-        let s = exact(1.0, 12.0, vec![5.0], vec![5.0]); // output AND effect at t=5
+        let s = exact(1.0, 12.0, vec![5.0], vec![5.0]); // output and effect at t=5
         let mut cur = Cursor::default();
         let stop = s.next_stop(&cur, 4.0).unwrap();
         let mut log: Vec<String> = Vec::new();
@@ -1088,8 +1067,9 @@ mod tests {
 
     #[test]
     fn arrive_applies_each_due_effect_boundary_once() {
-        // Two effect boundaries due at the SAME t=5 (a plan's instants are
-        // distinct, so this is the ULP-landing case): `arrive` applies each
+        // Two effect boundaries due at the same t=5 (a plan's instants are
+        // distinct, so this stands for the landing within tolerance of two
+        // instants): `arrive` applies each
         // boundary's batch once, in index order, and advances past both.
         let s = exact(1.0, 12.0, vec![], vec![5.0, 5.0]);
         let mut cur = Cursor::default();
@@ -1104,11 +1084,10 @@ mod tests {
 
     #[test]
     fn arrive_leaves_a_same_step_effect_for_its_own_instant() {
-        // Two DISTINCT effect instants within one dt (2.3, 2.4 at dt=1). The
-        // exact backends fire each at its own instant (D2): landing on 2.3
-        // applies 2.3's batch only and leaves 2.4 for its own landing. (The
-        // gh#198 step-keyed skip that passed 2.4 here is gone: it fired an effect
-        // at 2.4 early, at 2.3.)
+        // Two distinct effect instants within one dt (2.3, 2.4 at dt=1). The
+        // exact backends fire each at its own instant: landing on 2.3 applies
+        // 2.3's batch only and leaves 2.4 for its own landing. gh#198: a
+        // step-keyed skip passed 2.4 here, firing it early, at 2.3.
         let s = exact(1.0, 12.0, vec![], vec![2.3, 2.4]);
         let mut cur = Cursor::default();
         let stop = s.next_stop(&cur, 2.0).unwrap();
@@ -1154,7 +1133,7 @@ mod tests {
     #[test]
     fn arrive_records_terminal_output_at_t_end() {
         // End + coincident Output: arrive records the terminal row; the caller's
-        // is_end() break happens AFTER, so the terminal output is never dropped.
+        // is_end() break happens after, so the terminal output is never dropped.
         let s = exact(1.0, 5.0, vec![5.0], vec![]);
         let mut cur = Cursor::default();
         let stop = s.next_stop(&cur, 4.0).unwrap();
@@ -1166,7 +1145,7 @@ mod tests {
     #[test]
     fn arrive_propagates_apply_effects_error_before_recording() {
         // If effect application fails (e.g. a negative count), arrive returns the
-        // error WITHOUT recording output or advancing the cursor (the `?` short-
+        // error without recording output or advancing the cursor (the `?` short-
         // circuits) — the failing particle's boundary is not half-applied.
         let s = exact(1.0, 12.0, vec![5.0], vec![5.0]);
         let mut cur = Cursor::default();
@@ -1188,17 +1167,17 @@ mod tests {
     #[test]
     fn substeps_fire_signal_and_cursor_advance_no_stall() {
         // gh#216: with effect_times populated, the Substeps iterator must surface
-        // a fire signal at the effect landing AND advance the effect cursor so the
-        // walk progresses (no zero-substep stall, proposal §3.3). dt=1, one obs at
+        // a fire signal at the effect landing and advance the effect cursor so the
+        // walk progresses (no zero-substep stall). dt=1, one obs at
         // 4, one on-grid effect at 2: substeps 0→1→2(fire)→3→4.
         let s = Schedule::new(1.0, 4.0, StepPolicy::Exact, vec![], vec![2.0])
             .with_obs(vec![4.0]);
         let cur = Cursor { obs_idx: 0, effect_idx: s.effect_idx_at(0.0), ..Default::default() };
-        // `take` bounds the walk so the MUTATION check (omitting `pass_effect` in
+        // `take` bounds the walk so the mutation check (omitting `pass_effect` in
         // `next`) fails the length assertion cleanly instead of hanging on an
         // unbounded run of zero-length substeps clipped to the un-passed effect.
         let walk: Vec<(f64, f64, Option<usize>)> = s.substeps(cur, 0.0).take(50).collect();
-        // Four substeps, terminating at obs 4 (NOT stalling on the effect at 2).
+        // Four substeps, terminating at obs 4 (not stalling on the effect at 2).
         assert_eq!(walk.len(), 4, "walk must reach obs 4 in four unit substeps, not stall");
         let fired: Vec<(f64, Option<usize>)> =
             walk.iter().map(|&(t0, dt, f)| (t0 + dt, f)).collect();
@@ -1221,7 +1200,7 @@ mod tests {
 
     #[test]
     fn n_cursors_identical_sequence() {
-        // THE CRN invariant: N independent cursors over one immutable Schedule
+        // The CRN invariant: N independent cursors over one immutable Schedule
         // walk a byte-identical boundary sequence (next_boundary is pure; the
         // cursor is the only per-particle state).
         let s = exact(0.7, 13.3, vec![0.0, 2.0, 4.0, 6.0, 8.0, 10.0, 12.0], vec![3.5, 7.1, 11.0]);
@@ -1234,7 +1213,7 @@ mod tests {
 
     #[test]
     fn substeps_iterator_matches_the_drift_free_manual_walk() {
-        // The shared inner walk is drift-free (gh#233 task #14): t0 =
+        // The shared inner walk is drift-free (gh#233): t0 =
         // substep_time(window_start, s), step_dt = substep(cur, t0), terminating
         // when the clipped step shrinks to MIN_STEP_EPS. With no effects there is
         // no re-anchor, so the reference is a pure s*dt grid per window. The
@@ -1247,7 +1226,7 @@ mod tests {
         for obs_idx in 0..3 {
             let cur = Cursor { obs_idx, ..Default::default() };
             let obs_time = s.obs_time(&cur).unwrap();
-            // Manual drift-free walk (the loop the iterator replaces).
+            // Manual drift-free walk, the reference the iterator must match.
             let mut manual = Vec::new();
             let mut step = 0u64;
             loop {
@@ -1271,7 +1250,7 @@ mod tests {
             assert_eq!(iter, manual, "iterator must reproduce the drift-free manual walk for window {obs_idx}");
             assert!(!manual.is_empty());
             // window_end is the catch-up advance: byte-identical to the manual
-            // walk's last t0 + step_dt (the divergence the 3 filters' re-walk risked).
+            // walk's last t0 + step_dt.
             let &(lt0, ld) = manual.last().unwrap();
             let manual_end = f64::from_bits(lt0) + f64::from_bits(ld);
             assert_eq!(s.window_end(cur, window_start).to_bits(), manual_end.to_bits(),

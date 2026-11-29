@@ -1,7 +1,6 @@
 //! What a simulated observation file carries for one stream: which rows, under
-//! which temporal columns, each drawn over which period (gh#833, ruling 3 of
-//! the observation-time proposal), and — for a dataset simulated on a fit's own
-//! observation design — which rows are holes (gh#831).
+//! which temporal columns, each drawn over which period, and — for a dataset
+//! simulated on a fit's own observation design — which rows are holes.
 //!
 //! The emitter follows the stream's own declaration, so the file it writes is
 //! the file the loader reads back. There are two ways a stream's rows are
@@ -24,7 +23,7 @@
 //!   one, E350).
 //!
 //! - **From a fit's bound data** ([`plan_bound_rows`]), the design-preserving
-//!   case gh#831 asks for. The rows are the ones the loader gave the fit: each
+//!   case. The rows are the ones the loader gave the fit: each
 //!   observed label, each row's own period — including per-row
 //!   `window_start`/`window_stop` widths the model has no rule to generate —
 //!   and each `NA` hole, which stays a row carrying its period and no value. A
@@ -33,9 +32,9 @@
 //!   depends on: simulating on a regular grid would give the synthetic fit more
 //!   information than the real fit has.
 //!
-//! A stream whose likelihood reads a data column is refused by name (gh#829),
-//! with one exception: a `binomial`/`beta_binomial` `n` over a ratio-of-flows
-//! projection (proposal 2026-09-09). That denominator is a quantity the model
+//! A stream whose likelihood reads a data column is refused by name, with one
+//! exception: a `binomial`/`beta_binomial` `n` over a ratio-of-flows
+//! projection. That denominator is a quantity the model
 //! generates — the ratio's own denominator flow over the row, the events that
 //! were classified — so the emitter writes the column from the model, rounded
 //! to the count it is, and draws `k ~ binomial(n, ratio)`; the file re-loads
@@ -67,8 +66,8 @@ pub(crate) enum TemporalColumns {
 /// How an emitted file spells its temporal cells.
 ///
 /// A file bound as a design was published in one of two representations, and
-/// the design-preserving writer gives it back in the one it came in as
-/// (gh#882): a stream whose cells were ISO dates is re-emitted as ISO dates
+/// the design-preserving writer gives it back in the one it came in as: a
+/// stream whose cells were ISO dates is re-emitted as ISO dates
 /// through the model's `origin` and `time_unit`, and one whose cells were
 /// numbers keeps the numbers. Rows planned from the model's own declaration
 /// have no input file to have been written in, and stay numeric.
@@ -138,10 +137,11 @@ pub(crate) struct EmitRow {
 pub(crate) struct EmitPlan {
     pub columns: TemporalColumns,
     /// How the temporal column(s) are spelled — the representation the bound
-    /// file used (gh#882).
+    /// file used.
     pub format: TemporalFormat,
-    /// The scored column's name — the header the value goes under (gh#830:
-    /// it was the stream's name, which is not what the loader reads).
+    /// The scored column's name: the header the value goes under, and the
+    /// column the loader reads the value from. It can differ from the
+    /// stream's name.
     pub scored: String,
     pub rows: Vec<EmitRow>,
 }
@@ -159,7 +159,7 @@ impl EmitPlan {
 /// and at most `t_end` (`obs_emit_schedule_times`).
 ///
 /// `override_step` is the `--emit-every` cadence for this stream when the flag
-/// names it (gh#656), in axis units. A uniform `covers` form's span is then
+/// names it, in axis units. A uniform `covers` form's span is then
 /// re-widened to that cadence: the rows are re-spaced, and a row still covers
 /// the whole span back to its neighbour — a daily stream emitted weekly writes
 /// weekly totals, not one day in seven. Where the label sits on its window is
@@ -175,8 +175,8 @@ pub(crate) fn plan_emission(
     let scored = obs.scored.clone();
     let eps = crate::OBS_SNAP_EPS;
     let within_run = |start: f64, stop: f64| start >= t_start - eps && stop <= t_end + eps;
-    // A LABEL outside the run is a declared emission the run cannot produce
-    // (an `at [...]` time before `simulate.from`, gh#589), which stays the
+    // A label outside the run is a declared emission the run cannot produce
+    // (an `at [...]` time before `simulate.from`), which stays the
     // projection's hard error — such a row is kept here so the guard sees it.
     // Only a row whose label the run does reach, but whose period spills past
     // an end of it, is quietly not written.
@@ -219,7 +219,7 @@ pub(crate) fn plan_emission(
             rows
         }
         // Per-row windows: contiguous, closing at each emit time. The first
-        // opens at `t_start`; an emit time AT `t_start` would be a zero-width
+        // opens at `t_start`; an emit time at `t_start` would be a zero-width
         // window, which is not a period, and is not written.
         (TemporalKind::Interval, Some(Covers::WindowColumns)) => {
             let mut prev = t_start;
@@ -245,7 +245,7 @@ pub(crate) fn plan_emission(
 ///
 /// `model_start` is the model's own `simulate.from`. It has to travel with the
 /// origin: the model a restarted cell runs with has its `simulation.t_start`
-/// rewritten to the origin (`util::resolve_loaded_run`, gh#641), so an emitter
+/// rewritten to the origin (`util::resolve_loaded_run`), so an emitter
 /// that read the start off that model would see the restart time and conclude
 /// that no period began before it. It is read from the resolved model, after
 /// a `from = first_obs` anchor has been substituted
@@ -260,8 +260,8 @@ pub(crate) struct Restart {
 }
 
 /// The uniform `covers` form a stream's rows are emitted under: the declared
-/// one, re-widened to `override_step` when `--emit-every` names the stream
-/// (gh#656). `None` for a stream with no declaration; `WindowColumns` is
+/// one, re-widened to `override_step` when `--emit-every` names the stream.
+/// `None` for a stream with no declaration; `WindowColumns` is
 /// returned unchanged.
 fn emitted_covers(obs: &ObservationModel, override_step: Option<f64>) -> Option<Covers> {
     match (&obs.covers, override_step) {
@@ -272,16 +272,15 @@ fn emitted_covers(obs: &ObservationModel, override_step: Option<f64>) -> Option<
 }
 
 /// Refuse a restart (`simulate --init-state`) that begins inside one of
-/// `obs`'s reporting periods (gh#1081, gh#1085;
-/// `docs/engineering/forecasting.md` §1.6).
+/// `obs`'s reporting periods (`docs/engineering/forecasting.md` §1.6).
 ///
 /// A saved state holds compartment counts and nothing else: not what a stream
 /// has counted since its current period began. The row for a period under way
-/// at `origin` therefore cannot be written from it. Before this check a
-/// uniform `covers` stream dropped that row without a word ([`plan_emission`]
-/// keeps a row only when the run covers its whole period), and a
-/// `window_start`/`window_stop` stream wrote a short first window from the
-/// restart to the next emit time.
+/// at `origin` therefore cannot be written from it. Without this check a
+/// uniform `covers` stream would drop that row without a word
+/// ([`plan_emission`] keeps a row only when the run covers its whole period),
+/// and a `window_start`/`window_stop` stream would write a short first window
+/// from the restart to the next emit time.
 ///
 /// The periods examined are the ones a run from `model_start` (the model's
 /// `simulate.from`) to `t_end` writes: for a uniform form, each schedule
@@ -359,8 +358,8 @@ pub(crate) fn refuse_period_under_way(
     ))
 }
 
-/// Plan the rows a stream's **bound data** occupies — the design-preserving
-/// plan gh#831 asks for.
+/// Plan the rows a stream's **bound data** occupies: the design-preserving
+/// plan.
 ///
 /// `times` is the loader's own [`StreamTimes`] for the stream, `labels` the
 /// values of its label column (the `: time` column, or `window_stop`), and
@@ -368,7 +367,7 @@ pub(crate) fn refuse_period_under_way(
 /// as `resolve_and_load_obs_streams` builds them.
 ///
 /// `format` is how the bound file spelled its temporal cells, so the emitted
-/// one spells them the same way (gh#882).
+/// one spells them the same way.
 ///
 /// Nothing here is re-derived: the periods are the ones the fit will score
 /// over, per-row window widths included, and a hole stays a row so the file
@@ -423,8 +422,7 @@ pub(crate) struct StreamPlan {
 }
 
 /// The design a fit's bound data fixes: per stream, the rows the loader gives
-/// the fit (gh#831), under the temporal representation that fit's own files
-/// used (gh#882).
+/// the fit, under the temporal representation that fit's own files used.
 ///
 /// `files` maps each stream's `source` to the data file bound to it — the
 /// `effective` map the caller already resolved. The files are re-read here for
@@ -472,7 +470,7 @@ pub(crate) fn plans_for_bound_streams(
 /// How the file bound to `obs` spelled its temporal cells, read off the rows
 /// it loaded ([`crate::fit::observed_rows::rows_were_dated`]), so the
 /// boundaries are written back in the representation the modeller published
-/// them in (gh#882). Dated only when the file's cells were dates *and* the
+/// them in. Dated only when the file's cells were dates *and* the
 /// model carries the `origin` that renders them — without an anchor there is
 /// no date to write, and the loader could not have read one either.
 fn bound_temporal_format(
@@ -501,7 +499,7 @@ fn bound_temporal_format(
 /// Three refusals:
 ///
 /// - a stream whose likelihood reads a data column
-///   ([`check_data_columns_supplied`], gh#829). The exception is the column
+///   ([`check_data_columns_supplied`]). The exception is the column
 ///   [`model_denominator_column`] names: a ratio stream's `n`, which the model
 ///   generates.
 /// - a stratified (long-form) stream. Its family's leaves share one `source`
@@ -558,7 +556,7 @@ pub(crate) enum ColumnSupply {
 /// When the data is what is being generated there is no file to read such a
 /// column from, and the sampler resolves a missing column to 0: a synthetic
 /// file claiming zero positives out of zero tests, which is then scored as a
-/// real observation when it is fitted back (gh#829). Every writer that draws
+/// real observation when it is fitted back. Every writer that draws
 /// observations calls this before it simulates, so the refusal reads the same
 /// wherever it fires.
 pub(crate) fn check_data_columns_supplied(
@@ -609,8 +607,7 @@ pub(crate) fn check_data_columns_supplied(
 /// projection is a ratio of flows, and which is the only column the likelihood
 /// reads. The ratio's denominator flow over the row is what `n` counts — the
 /// events that were classified — so the model generates it, unlike a survey's
-/// `tested`, which is surveillance effort the model has no term for (gh#829;
-/// proposal 2026-09-09). Returns the column's name and the denominator's
+/// `tested`, which is surveillance effort the model has no term for. Returns the column's name and the denominator's
 /// transition names.
 pub(crate) fn model_denominator_column(obs: &ObservationModel) -> Option<(String, Vec<String>)> {
     use ir::expr::Expr;
@@ -633,11 +630,11 @@ pub(crate) fn model_denominator_column(obs: &ObservationModel) -> Option<(String
 pub(crate) enum ObservationDesign<'a> {
     /// The rows a fit's bound data occupies, from [`design_from_bound_streams`]
     /// — every observed label, each row's own period, every `NA` hole, exactly
-    /// as the loader bound them (gh#831).
+    /// as the loader bound them.
     Bound(&'a [StreamPlan]),
     /// The rows the model's own `emit_schedule` declares — the design for a run
     /// with no data bound. Planned after the run, because the first window
-    /// opens at the run's start. `emit` is the `--emit-every` override (gh#656).
+    /// opens at the run's start. `emit` is the `--emit-every` override.
     Declared { emit: Option<&'a crate::emit_every::EmitEvery> },
 }
 
@@ -677,7 +674,7 @@ pub(crate) fn simulate_dataset(
     let plans: Vec<StreamPlan> = match design {
         ObservationDesign::Bound(plans) => plans.to_vec(),
         ObservationDesign::Declared { emit } => {
-            // gh#656: refuse an override that names no stream, names a fit-only
+            // Refuse an override that names no stream, names a fit-only
             // stream, or targets an `at [...]` list — before any data is
             // written, so a mis-typed label never yields a silently unchanged
             // dataset.
@@ -706,7 +703,7 @@ pub(crate) fn simulate_dataset(
         }
     };
 
-    // The stream's declaration as THIS run resolved it (a scenario can change
+    // The stream's declaration as this run resolved it (a scenario can change
     // the model the trajectory came from), matched to the plan by name.
     let declaration = |name: &str| -> Result<&ObservationModel, String> {
         model.observations.iter().find(|o| o.name == name).ok_or_else(|| format!(
@@ -714,11 +711,11 @@ pub(crate) fn simulate_dataset(
              simulated does not declare"))
     };
 
-    // Project every stream before creating any file: a partial dataset beside a
-    // failure is worse than none (gh#589 review).
+    // Project every stream before creating any file, so a failure leaves no
+    // partial dataset behind.
     let mut projected: Vec<Vec<f64>> = Vec::with_capacity(plans.len());
     // The rows' model denominators, for a ratio stream whose likelihood `n` is
-    // a data column (proposal 2026-09-09): the denominator flow over each row,
+    // a data column: the denominator flow over each row,
     // rounded to the count it is, written under the declared column and handed
     // to the sampler as that row's aux. `None` for every other stream.
     let mut denominators: Vec<Option<(String, Vec<f64>)>> = Vec::with_capacity(plans.len());
@@ -755,10 +752,10 @@ pub(crate) fn simulate_dataset(
         let sampler = sim::inference::obs_model::compile_obs_sample_pf(
             obs, compiled.clone(), &params,
         ).map_err(|e| e.to_string())?;
-        // gh#6: the compartment state where the row is scored, so likelihood arg
+        // The compartment state where the row is scored, so likelihood argument
         // expressions (`p = projected / N`) resolve. The aux slice is the row's
         // model denominator for a ratio stream and empty otherwise — a stream
-        // needing any other data column was refused above (gh#829). A row
+        // needing any other data column was refused above. A row
         // whose denominator is 0 projects NaN and draws 0 of 0, which scores 0
         // when fitted back.
         let values: Vec<f64> = sp.plan.rows.iter().enumerate()
@@ -930,8 +927,8 @@ pub(crate) fn format_obs_value(v: f64) -> String {
 }
 
 /// The `(column header, level)` cells a long-form row carries for one stratum
-/// leaf: each declared `: dim` column, filled from this leaf's own `stratum`
-/// (gh#884). Empty for an unstratified stream.
+/// leaf: each declared `: dim` column, filled from this leaf's own `stratum`.
+/// Empty for an unstratified stream.
 ///
 /// A stratified family shares one `source` and one long-format file, and the
 /// loader routes each row to its leaf by these values — so a file written

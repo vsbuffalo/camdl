@@ -14,9 +14,6 @@
 //!     which the integrator snaps to within `dt`. This is the usual case
 //!     under `months` and `years`, whose average lengths are not whole
 //!     numbers of days.
-//!
-//! A numeric column is parsed as the numbers it contains, with no calendar
-//! involved.
 
 use sim::time::interval_steps;
 
@@ -325,8 +322,8 @@ pub fn convert_time_column(
 ///
 /// Two distinct observation times that fall on the same integrator substep
 /// would silently merge two observations, so that is an error under every
-/// time unit. Identical times
-/// (several streams observed at one point) are allowed.
+/// time unit. Identical times (several streams observed at one point) are
+/// allowed.
 pub fn check_substeps_and_grid(
     times: &[f64],
     rows: &[usize],

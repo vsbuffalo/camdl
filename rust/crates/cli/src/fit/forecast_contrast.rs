@@ -1,4 +1,4 @@
-//! The difference between two forecast arms (D83).
+//! The difference between two forecast arms.
 //!
 //! A scenario forecast publishes each arm's full predictive distribution and,
 //! per target, the difference of the predictive means

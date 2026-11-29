@@ -8,7 +8,7 @@
 //!   - [`Mode::Banded`] — one column per draw is reduced to a quantile band
 //!     (`n_draws` / `q05…q95`, plus the censoring trio for a `Time` scalar). The
 //!     predict path and `simulate --draws` use this.
-//!   - [`Mode::Point`] — a single fixed-params run is ONE realization, so a leaf
+//!   - [`Mode::Point`] — a single fixed-params run is one realization, so a leaf
 //!     writes a bare `value` (a series writes `time … value`; a scalar writes
 //!     `… value`; a censored `Time` scalar writes `value = NA`). No banding.
 //!
@@ -44,35 +44,34 @@ pub(crate) enum Mode {
 /// parameter, in sorted-name order). A leading `scenario` column precedes the
 /// `sweep:<param>` columns, which precede everything else.
 ///
-/// `simulate` passes [`DesignCoords::none`] (no scenario column, no sweep
-/// columns), keeping its output byte-identical.
+/// `simulate` passes the scenario only when its run has a scenario axis, and
+/// the sweep only for a swept run, so a plain run gets neither column.
 #[derive(Clone, Copy)]
 pub(crate) struct DesignCoords<'a> {
     /// The scenario this design cell belongs to. `None` means the run has **no
-    /// scenario axis** — not "do not label these cells". The distinction is the
-    /// whole of gh#562: the old `none()` constructor meant the latter, and was
-    /// passed by a caller that had pooled several scenarios, so the renderer
-    /// labelled a mixture as if it were one arm. Every caller now derives this
-    /// from the cell it is rendering.
+    /// scenario axis**, not "do not label these cells": a caller that pooled
+    /// several scenarios into one cell and passed `None` would have the
+    /// renderer present a mixture as if it were one arm. Every caller derives
+    /// this from the cell it is rendering.
     pub scenario: Option<&'a str>,
     pub sweep: &'a [(String, f64)],
 }
 
 /// Which object a design cell's quantities were folded over, per leaf, plus how
-/// many of its draws had a conditioned path to fold (gh#722).
+/// many of its draws had a conditioned path to fold.
 ///
-/// `camdl predict` always supplies one so EVERY manifest entry says which object
+/// `camdl predict` always supplies one so every manifest entry says which object
 /// its numbers came from — the fitted arm's `value_at(N0 - S, last_obs)` is a
 /// conditioned read and a scenario arm's is a free-forward replay, and the two
 /// sit in one file under a `scenario` column. `simulate` supplies `None` (it
-/// has no fit behind it), keeping its manifest byte-identical.
+/// has no fit behind it), and its manifest entries carry no `evaluated_on`.
 #[derive(Clone, Copy)]
 pub(crate) struct EvaluatedOn<'a> {
     /// Per leaf, in `quantities` order.
     pub paths: &'a [sim::quantity::QuantityPath],
     /// Draws in this design cell whose saved smoothing path was opened. The
     /// honest denominator for a `smoothed` leaf: the rest are censored, and the
-    /// forkable subset is REPORTED, never silently substituted.
+    /// forkable subset is reported, never silently substituted.
     pub n_conditioned: usize,
 }
 
@@ -88,12 +87,11 @@ enum BandResult {
 /// One logical quantity that could not be banded because at least one draw's
 /// value is not finite.
 ///
-/// Recorded rather than raised (gh#715). A `NaN`/±∞ is an upstream bug and the
-/// band must not be published — but it is a bug in ONE reporting expression,
-/// and taking twenty other quantities and four observation streams down with it
-/// destroys a predictive object that was otherwise complete. The entry drops
-/// out, its failure is named with the draw that produced it, and the run exits
-/// 1 (proposal 2026-09-08 §3.5).
+/// Recorded rather than raised. A `NaN`/±∞ is an upstream bug and the band
+/// must not be published, but it is a bug in one reporting expression, and
+/// taking the other quantities and observation streams down with it destroys
+/// a predictive object that was otherwise complete. The entry drops out, its
+/// failure is named with the draw that produced it, and the run exits 1.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct NonFiniteQuantity {
     /// The logical quantity's declared name — the entry a reader must fix.
@@ -113,7 +111,7 @@ pub(crate) struct NonFiniteQuantity {
 impl NonFiniteQuantity {
     /// The sentence this failure carries into `report.json` and onto stderr.
     ///
-    /// The FACT only, with no claim about what was kept: what happens next
+    /// The fact only, with no claim about what was kept: what happens next
     /// differs by caller — `camdl predict` writes everything else and says so,
     /// `simulate` writes nothing — and a shared sentence asserting either one
     /// would be false in the other's output.
@@ -180,7 +178,7 @@ impl QShape {
             QuantityBody::Reduced { reduce: Some(TemporalReduce::Time(_)), .. } => {
                 QShape::ScalarCensorable
             }
-            // value_at censors out-of-window (proposal 2026-08-17) — it needs
+            // value_at censors out-of-window — it needs
             // the censoring trio like a Time scalar, not the plain path.
             QuantityBody::Reduced {
                 reduce: Some(TemporalReduce::Value(ValueReduce::ValueAt(_))), ..
@@ -219,10 +217,10 @@ fn reduce_name(r: &ir::quantity::TemporalReduce) -> &'static str {
 }
 
 /// The manifest `source` tag — what a quantity folds over. Preserves the IR's
-/// State-vs-Observation distinction (gh#317): a `Reduced` quantity can reduce
-/// latent state (`"state"`) OR a simulated observation stream (`"observations"`,
-/// the v1.1 `observations.<stream>` source), and a downstream consumer must be
-/// able to tell them apart. Collapsing both to `"state"` was the bug.
+/// State-vs-Observation distinction: a `Reduced` quantity can reduce latent
+/// state (`"state"`) or a simulated observation stream (`"observations"`, the
+/// `observations.<stream>` source), and a downstream consumer must be able to
+/// tell them apart, because only the second carries observation noise.
 fn manifest_source(body: &ir::quantity::QuantityBody) -> &'static str {
     use ir::quantity::{QuantityBody, QuantitySource};
     match body {
@@ -234,7 +232,7 @@ fn manifest_source(body: &ir::quantity::QuantityBody) -> &'static str {
 
 /// The leading design-overlay columns (`scenario`, then `sweep:<param>` per
 /// swept parameter) shared by the banded and point headers. Empty `coords`
-/// (the `simulate` path) push nothing → a byte-identical header.
+/// push nothing.
 fn push_design_header_cols(cols: &mut Vec<String>, coords: DesignCoords) {
     if coords.scenario.is_some() {
         cols.push("scenario".to_string());
@@ -259,7 +257,7 @@ fn push_design_row_cells(cells: &mut Vec<String>, coords: DesignCoords) {
 /// `(shape, stratified, convergence)`. Every shape carries `n_draws` + the
 /// quantile columns; a series prepends `time`; a stratified leaf inserts its
 /// `<dims…>`; a censorable scalar inserts the censoring trio; a caller that
-/// supplied a chain partition gets `rhat`/`ess` after `n_draws` (gh#794). The
+/// supplied a chain partition gets `rhat`/`ess` after `n_draws`. The
 /// `camdl predict` design overlay (`scenario`, then `sweep:<param>`) leads
 /// everything else.
 fn quantity_header(
@@ -336,15 +334,14 @@ fn collect_qrefs(se: &ir::quantity::ScalarExpr, out: &mut Vec<String>) {
 /// leading `scenario` column to every TSV header + row and a `scenario` field to
 /// every manifest entry; a non-empty sweep prepends one `sweep:<param>` column
 /// per swept parameter (after the scenario column) and a `sweep` object to the
-/// manifest entry (the same way the predictive TSV tags its rows). The
-/// `simulate --quantities-out` caller passes [`DesignCoords::none`] (pools all
-/// cells into one band) and omits both — today's behaviour, unchanged.
+/// manifest entry (the same way the predictive TSV tags its rows). Empty
+/// `coords` add neither.
 ///
 /// `chains` is the chain each draw came from, in `quant_draws` order. `Some`
-/// adds a per-row `rhat` / `ess` pair to a banded header (gh#794): the R-hat
-/// and bulk-ESS of THIS row's reported value, reduced over the same draws the
+/// adds a per-row `rhat` / `ess` pair to a banded header: the R-hat and
+/// bulk-ESS of this row's reported value, reduced over the same draws the
 /// band pools but grouped by chain. `None` — the `simulate` path, which has no
-/// chains behind it — adds no columns at all, so that output is byte-identical.
+/// chains behind it — adds no columns at all.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn render_quantities(
     quantities: &[ir::quantity::Quantity],
@@ -380,7 +377,7 @@ pub(crate) fn render_quantities(
     }
 
     // Transitive censorability: a quantity is censorable if it is a `Time`
-    // reduction, OR a `Derived` whose reduction arithmetic references (via QRef)
+    // reduction, or a `Derived` whose reduction arithmetic references (via QRef)
     // a censorable quantity. So `outbreak_dur = fadeout - takeoff` (a Derived
     // over two `first_above`/`last_above` scalars) reports n_censored when an
     // operand never fired, rather than silently dropping those draws under a
@@ -409,8 +406,8 @@ pub(crate) fn render_quantities(
 
     let mut outputs: Vec<(String, String)> = Vec::new();
     let mut manifest_entries: Vec<serde_json::Value> = Vec::new();
-    // gh#715: entries that could not be banded. Collected, not raised — the
-    // loop below carries on to the next quantity.
+    // Entries that could not be banded. Collected, not raised — the loop
+    // below carries on to the next quantity.
     let mut failures: Vec<NonFiniteQuantity> = Vec::new();
 
     for name in &order {
@@ -434,7 +431,7 @@ pub(crate) fn render_quantities(
         }
         out.push('\n');
 
-        // A failure in ANY stratum leaf drops the whole logical quantity: the
+        // A failure in any stratum leaf drops the whole logical quantity: the
         // leaves share one file, and a file holding the strata that happened to
         // band reads as a table over every stratum.
         let mut refused: Option<NonFiniteQuantity> = None;
@@ -480,14 +477,14 @@ pub(crate) fn render_quantities(
             "source": source,
             "index_dims": dims,
             "reduce": reduce_val,
-            // The dim → unit renderer is a later phase; the field is present now.
+            // Always null: no dimension-to-unit rendering exists.
             "unit": serde_json::Value::Null,
             "censoring": censoring,
         });
         // The `camdl predict` design overlay: one manifest entry per (quantity,
         // scenario, sweep-cell), tagged so a consumer can group/join by scenario
-        // and sweep coordinate. Omitted for the simulate path (`DesignCoords::none`),
-        // keeping its manifest byte-identical.
+        // and sweep coordinate. Each tag is omitted when `coords` has no value
+        // for it.
         if let Some(s) = coords.scenario {
             entry["scenario"] = serde_json::Value::String(s.to_string());
         }
@@ -501,7 +498,7 @@ pub(crate) fn render_quantities(
             }
             entry["sweep"] = serde_json::Value::Object(sweep_obj);
         }
-        // gh#722: which object this cell's numbers came from. Every leaf in a
+        // Which object this cell's numbers came from. Every leaf in a
         // group shares a body shape, so the first leaf's routing is the group's
         // — the same rule `shape` above is read by. `n_conditioned` rides only
         // on a `smoothed` entry, where it is the band's real denominator.
@@ -530,11 +527,11 @@ pub(crate) fn render_quantities(
 }
 
 /// What one render produced: the file text per logical quantity, the manifest
-/// describing them, and the entries that refused (gh#715).
+/// describing them, and the entries that refused.
 ///
 /// The three travel together because a consumer must not write the files
 /// without reading the failures — a table whose refused entry is simply absent
-/// looks like a model that declares nineteen quantities, not twenty.
+/// looks like a model that declares one quantity fewer.
 #[derive(Debug)]
 pub(crate) struct RenderedQuantities {
     pub files: Vec<(String, String)>,
@@ -558,16 +555,14 @@ pub(crate) struct RenderedQuantities {
 /// absorb only predict's inner (per-scenario) stacking and leave the outer
 /// per-sweep-point pass duplicated, moving the logic up a frame rather than
 /// removing it.
-///
-/// Proposal: `docs/dev/proposals/2026-08-11-scenario-banding-in-simulate.md` §3.5.
 pub(crate) struct StackedQuantities {
     /// Quantity name → its accumulated file text (header + every cell's rows).
     bodies: IndexMap<String, String>,
     /// One manifest entry per (quantity, design cell), each tagged with its
     /// coordinates so a consumer can group by them.
     manifest_entries: Vec<serde_json::Value>,
-    /// Quantity name → the first design cell's refusal (gh#715). A quantity
-    /// that refused in ANY cell is dropped from the whole file set: one cell's
+    /// Quantity name → the first design cell's refusal. A quantity
+    /// that refused in any cell is dropped from the whole file set: one cell's
     /// rows under a header naming every cell is a table that lies about its
     /// own scope.
     failures: IndexMap<String, NonFiniteQuantity>,
@@ -629,19 +624,16 @@ impl StackedQuantities {
 
     /// The stacked files plus one merged manifest.
     ///
-    /// The manifest carries the calendar block. `camdl predict` previously built
-    /// its own merged document with `schema` + `quantities` only, so a consumer
-    /// of a predict quantities manifest could not map the numeric `time` column
-    /// to dates without re-parsing the model — the one thing the block exists to
-    /// prevent (proposal §6).
+    /// The manifest carries the calendar block, so a consumer can map the
+    /// numeric `time` column to dates without re-parsing the model.
     pub(crate) fn finish(
         self,
         calendar: &ir::caltime::CalendarAxis,
     ) -> Result<RenderedQuantities, String> {
-        // A quantity that refused in ANY cell is dropped everywhere, including
+        // A quantity that refused in any cell is dropped everywhere, including
         // the cells that had already stacked cleanly, and its manifest entries
         // go with it — a manifest naming a file nobody wrote is worse than no
-        // entry at all (gh#715).
+        // entry at all.
         let refused: Vec<String> = self.failures.keys().cloned().collect();
         let manifest_entries: Vec<serde_json::Value> = self
             .manifest_entries
@@ -670,11 +662,11 @@ impl StackedQuantities {
     }
 }
 
-/// Append this row's `rhat` / `ess` cells when a chain partition was supplied
-/// (gh#794), and nothing at all when it was not — so a caller with no chains
-/// behind it (`simulate`) renders a byte-identical row.
+/// Append this row's `rhat` / `ess` cells when a chain partition was supplied,
+/// and nothing at all when it was not (`simulate`, which has no chains behind
+/// it).
 ///
-/// A quantity has ONE value per draw, so unlike a predictive row there is only
+/// A quantity has one value per draw, so unlike a predictive row there is only
 /// one reduction to report. What that value carries depends on the quantity: a
 /// `state` or `derived` quantity is a deterministic function of the trajectory
 /// and the parameters, so its R-hat is the undiluted kind; a quantity whose
@@ -694,7 +686,7 @@ fn push_row_convergence(
 }
 
 /// The finite values of a scalar quantity's draws, with the chain ids of the
-/// SAME draws — the two filtered in one pass so they cannot drift apart.
+/// same draws — the two filtered in one pass so they cannot drift apart.
 fn finite_with_chains(
     vals: &[sim::quantity::QuantityDrawValue],
     chains: Option<&crate::fit::row_convergence::ChainOfDraw>,
@@ -751,7 +743,7 @@ fn render_banded_leaf(
                     QuantityResult::Scalar(_) => f64::NAN,
                 })
                 .collect();
-            // gh#715: a non-finite value is this QUANTITY's failure, not the
+            // A non-finite value is this quantity's failure, not the
             // run's. Report which draw and stop rendering the entry; the
             // caller drops it and writes everything else.
             if let Some((draw, n_non_finite)) = first_non_finite(&col) {
@@ -782,7 +774,7 @@ fn render_banded_leaf(
                 QuantityResult::Series(_) => QuantityDrawValue::Value(f64::NAN),
             })
             .collect();
-        // gh#715, the scalar half. `band_with_censoring` bands the values it
+        // The scalar half of the same check. `band_with_censoring` bands the values it
         // was handed, so the non-finite check happens before it, over the
         // per-draw list, where the draw index is still known.
         {
@@ -794,7 +786,7 @@ fn render_banded_leaf(
                 })
                 .collect();
             if let Some((finite_idx, n_non_finite)) = first_non_finite(&finite) {
-                // Map back to the DRAW index: `finite` skipped the censored
+                // Map back to the draw index: `finite` skipped the censored
                 // draws, so its positions are not the cloud's.
                 let draw = vals
                     .iter()
@@ -822,7 +814,7 @@ fn render_banded_leaf(
         push_design_row_cells(&mut cells, coords);
         cells.extend(levels.iter().cloned());
         cells.push(total.to_string());
-        // The reduction runs over the SAME draws the band was built from — the
+        // The reduction runs over the same draws the band was built from — the
         // finite ones — with each draw's chain carried alongside, so a censored
         // draw drops out of the value list and its chain id with it. Dropping
         // one side only would pair a value with another draw's chain.

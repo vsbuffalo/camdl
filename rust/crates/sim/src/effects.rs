@@ -1,27 +1,21 @@
-//! Pure effect resolution + trivial application.
+//! Resolution and application of the actions of scheduled effects
+//! (`interventions {}` and `events {}` entries) to compartment state, in the
+//! order of `docs/camdl-language-spec.md` §13.10.
 //!
-//! The within-substep effect system has two orthogonal axes: **representation**
-//! (integer `i64` vs continuous `f64` compartments) and **purity** (resolving an
-//! effect — reading a snapshot, computing a delta, no side effect — vs applying
-//! it). This module separates both:
+//! On the integer backends an action is resolved and then applied, in two
+//! separate steps. [`resolve_intervention`] reads an immutable [`StateRef`]
+//! and writes typed [`IntDelta`]/[`RealDelta`] entries into an
+//! [`EffectDeltas`]; it does all the arithmetic (rounding, clamps, the
+//! snapshot subtraction of a `set`, the choice of arena) and mutates nothing.
+//! [`apply_effects`] adds the deltas into a [`StateMut`] and does no other
+//! arithmetic. The `Ref`/`Mut` split keeps a resolver from mutating state, and
+//! the delta type carries its arena, so applying needs no branch on it.
 //!
-//!   - [`resolve_intervention`] is PURE: it reads an immutable [`StateRef`] and
-//!     emits typed [`IntDelta`]/[`RealDelta`] entries into an [`EffectDeltas`].
-//!     All the bug-prone arithmetic — rounding mode, clamps, snapshot
-//!     subtraction, arena dispatch — lives here, once, testable as plain data.
-//!   - [`apply_effects`] is TRIVIAL: it writes the deltas into a [`StateMut`].
-//!     No arithmetic, no branch on representation, so it cannot carry a bug.
-//!
-//! Representation collapses into the delta *type* (no runtime `match` at apply
-//! time); purity collapses into the `Ref`/`Mut` *types* (a resolver cannot
-//! mutate). The per-action rules reproduce the historical behaviour exactly:
-//! `round` for add/set/absolute-transfer, `floor` for fraction-transfer, the
-//! `frac ∈ [0,1]` and `.min(src)` clamps; the real arena applies exact `f64`.
-//!
-//! Two historical asymmetries are unified here (both byte-identical on every
-//! current model, since no fixture exercises either): events targeting a real
-//! compartment now apply instead of being dropped, and a negative `add`
-//! resolves to a hard error on every path, not just the intervention path.
+//! On the integer arena `add`, `set` and `transfer(count = …)` round their
+//! amount and `transfer(fraction = …)` floors the amount it moves; a fraction
+//! is clamped to `[0, 1]` and a transfer to what its source holds. The real
+//! arena and the ODE's continuous state ([`ContinuousArena`]) apply exact
+//! `f64`. A negative `add` is a hard error on every path.
 
 use crate::{
     compiled_model::CompiledModel,
@@ -32,15 +26,15 @@ use crate::{
 };
 use ir::intervention::{Action, GroupedAmount, GroupedTransfer, Intervention};
 
-/// Immutable read view over the two compartment arenas. A resolver takes this
-/// and *cannot* mutate state — the purity half of the seam, type-enforced.
+/// Immutable read view over the two compartment arenas. A resolver takes this,
+/// so it cannot mutate state.
 #[derive(Clone, Copy)]
 pub struct StateRef<'a> {
     pub int: &'a IntState,
     pub real: &'a RealState,
 }
 
-/// Mutable apply target — the other half of the purity seam.
+/// The two compartment arenas, as the target resolved deltas are applied to.
 pub struct StateMut<'a> {
     pub int: &'a mut IntState,
     pub real: &'a mut RealState,
@@ -78,8 +72,8 @@ impl EffectDeltas {
     }
 }
 
-/// Apply resolved deltas in order. Trivial — no arithmetic, no representation
-/// branch; a delta either lands in `int` or `real` by its own type.
+/// Apply resolved deltas in order, adding each to its compartment. A delta's
+/// type says which arena it lands in.
 pub fn apply_effects(d: &EffectDeltas, s: StateMut<'_>) {
     for IntDelta { idx, delta } in &d.int {
         s.int.counts[*idx] += *delta;
@@ -89,30 +83,21 @@ pub fn apply_effects(d: &EffectDeltas, s: StateMut<'_>) {
     }
 }
 
-/// Whether the actions came from a scheduled intervention (post-advance,
-/// applied in place) or an always-active event (pre-advance snapshot, fused
-/// with the draw). Used only for the `CAMDL_TRACE_STEPS` label today.
+/// Whether the actions came from an `interventions {}` entry (applied in place
+/// after the event phases) or an `events {}` entry (resolved in the event
+/// phases, [`EventPhase`]). Used only for the `CAMDL_TRACE_STEPS` label.
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum EffectKind {
     Intervention,
     Event,
 }
 
-/// gh#217: which read-state an always-active EVENT action resolves against
-/// within a chain_binomial substep. The two phases let `step_one` apply inflow
-/// and draining event actions against different states without re-resolving the
-/// whole batch twice:
-///
-///   - [`EventPhase::Snapshot`] selects INFLOW-only actions (`Add`): resolved
-///     against the start-of-step snapshot, like the transition draw, and summed
-///     into the state with the transition deltas.
-///   - [`EventPhase::Residual`] selects DRAINING / assignment actions
-///     (`FractionTransfer`, `AbsoluteTransfer`, `GroupedTransfer`, `Set`):
-///     resolved against the
-///     POST-TRANSITION residual state, so a draining transfer moves a fraction
-///     of what survived the interval — matching ODE / Gillespie.
-///
-/// Action variant → phase is a pure classification; see [`action_phase`].
+/// Which state an event action resolves against at an effect instant
+/// (`docs/camdl-language-spec.md` §13.10). [`apply_event_phases`] applies the
+/// `Snapshot` actions to the start-of-step state, then the step's transitions
+/// where the backend has them, then the `Residual` actions, so a draining
+/// transfer moves a share of what the inflows and the transitions leave in its
+/// source. An action's phase is [`action_phase`].
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum EventPhase {
     /// Inflow `Add` only, resolved against the start-of-step snapshot.
@@ -122,18 +107,15 @@ pub enum EventPhase {
     Residual,
 }
 
-/// Classify one event action by the read-state it must resolve against (gh#217).
+/// The event phase an action resolves in.
 ///
-/// `Add` is an INFLOW construct (cannot over-draw) → [`EventPhase::Snapshot`].
-/// `FractionTransfer` / `AbsoluteTransfer` / `GroupedTransfer` drain their
-/// `from` side and `Set` overwrites the post-dynamics value →
-/// [`EventPhase::Residual`].
+/// `Add` is an inflow and resolves in [`EventPhase::Snapshot`]. The transfers
+/// drain their `from` side and `Set` overwrites the value the inflows and
+/// transitions leave, so they resolve in [`EventPhase::Residual`].
 ///
-/// NOTE (follow-up, out of scope for gh#217): a NEGATIVE-amount `Add` used as a
-/// drain is classified `Snapshot` here like any other `Add`. Such an `Add` is
-/// rejected today as a config bug (`InterventionAddNegative`), so it cannot
-/// silently over-draw; if negative `Add`-as-drain is ever supported it must move
-/// to `Residual`.
+/// Every `Add` counts as an inflow because a negative `add` is refused
+/// (`InterventionAddNegative`). An `Add` accepted with a negative amount would
+/// be a drain, and would belong in `Residual`.
 fn action_phase(action: &Action) -> EventPhase {
     match action {
         Action::Add(_) => EventPhase::Snapshot,
@@ -153,11 +135,10 @@ impl EffectKind {
     }
 }
 
-/// The scheduled-intervention path: resolve + apply each action **sequentially**
-/// against the live post-advance state, so action `i+1` sees action `i`'s effect
-/// (the historical `apply_intervention` semantics — distinct from the event
-/// path, which resolves every action against one frozen pre-advance snapshot).
-/// Byte-identical to the prior in-place apply.
+/// Apply the actions of one scheduled intervention to the integer backends'
+/// state sequentially: each action is resolved against the state the previous
+/// one left, so action `i + 1` sees action `i`'s effect. In an event phase, by
+/// contrast, every action reads one shared state.
 #[allow(clippy::too_many_arguments)]
 pub fn apply_intervention_effects(
     model: &CompiledModel,
@@ -208,8 +189,7 @@ fn resolve_target(model: &CompiledModel, name: &str) -> Result<Arena, SimError> 
 // ── Grouped transfers ───────────────────────────────────────────────────────
 //
 // A grouped transfer moves individuals out of the stages of one cell of a
-// staged compartment (proposal 2026-11-17-unified-staged-residence, "The
-// grouped transfer action"). The stages are one population, so its amount
+// staged compartment. The stages are one population, so its amount
 // applies to their total `N = Σ n_i`:
 //
 //   integer cells, fraction f (clamped to [0, 1])   M = floor(N · f)
@@ -257,7 +237,8 @@ fn allocate_by_occupancy(counts: &[i64], m: i64) -> Option<Vec<i64>> {
         remainders.push(exact % total);
     }
     // Σ remainders = left · N and each is below N, so at least `left` stages
-    // have a non-zero remainder: the extra individuals all land on one.
+    // have a non-zero remainder, and each extra individual goes to a distinct
+    // stage whose exact share is not whole.
     let left = (m - shares.iter().map(|&s| s as i128).sum::<i128>()) as usize;
     let mut order: Vec<usize> = (0..counts.len()).collect();
     // Stable, so equal remainders keep stage order: the earlier stage first.
@@ -353,9 +334,9 @@ fn grouped_amounts_f64(gt: &GroupedTransfer, v: f64, n: &[f64]) -> Result<Vec<f6
 }
 
 /// Resolve one action against `snap`: evaluate its amount expression, finite-
-/// check it, trace it, and append the typed delta(s) to `out`. The single
-/// per-action path shared by the intervention (sequential) and event (parallel)
-/// resolvers. PURE w.r.t. state — no mutation, no RNG.
+/// check it, trace it, and append the typed delta(s) to `out`. Shared by the
+/// sequential intervention path and the event phases on the integer arena.
+/// Mutates no state and draws no random numbers.
 #[allow(clippy::too_many_arguments)]
 fn resolve_one(
     model: &CompiledModel,
@@ -380,16 +361,12 @@ fn resolve_one(
     resolve_action(model, action, v, snap, t, out)
 }
 
-/// Resolve the actions of one intervention/event matching `phase` against the
-/// SAME `snap`, appending the typed deltas to `out` (the parallel idiom — every
-/// resolved action sees the same `snap`). PURE.
+/// Resolve the actions of one intervention or event against the same `snap`,
+/// appending the typed deltas to `out`. Mutates no state.
 ///
-/// gh#217: `phase` filters by action read-state. The EVENT path resolves
-/// `Snapshot` (inflow `Add`) against the start-of-step snapshot and `Residual`
-/// (draining transfer / `Set`) against the post-transition residual in two
-/// passes with different `snap`. `Some(p)` resolves only actions whose
-/// [`action_phase`] is `p`; `None` resolves every action (the intervention path,
-/// which has no two-phase split — interventions apply post-advance regardless).
+/// `Some(p)` resolves only the actions whose [`action_phase`] is `p`: the
+/// event path calls it once per phase, each time with that phase's state.
+/// `None` resolves every action.
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_intervention(
     model: &CompiledModel,
@@ -414,17 +391,15 @@ pub fn resolve_intervention(
     Ok(())
 }
 
-/// Split a flat list of due effect indices — one batch of the run's
-/// [`EffectPlan`](crate::effect_plan::EffectPlan), declaration order — into the
-/// lifecycle-stage halves of an [`EffectBatch`]: always-active EVENTS fire at
-/// PROPOSE (`event_idx`, fused with the kernel draw against the start-of-step
-/// snapshot); scheduled interventions fire at INTERVENE (`intervention_idx`,
-/// applied on the post-advance state). Indices are into
-/// `model.model.interventions`, declaration order preserved.
+/// Split one batch of the run's
+/// [`EffectPlan`](crate::effect_plan::EffectPlan) (indices into
+/// `model.model.interventions`, declaration order) into the two halves of an
+/// [`EffectBatch`]: `events {}` entries into `event_idx`, applied by
+/// [`apply_event_phases`], and `interventions {}` entries into
+/// `intervention_idx`, applied after them. Each half keeps declaration order.
 ///
-/// The ONE place the kind→stage routing lives, for every path that applies a
-/// plan batch: the forward backends, the origin batch, the inference filters
-/// and the PGAS producers.
+/// Every path that applies a plan batch splits it here: the forward backends,
+/// the origin batch, the inference filters and the PGAS producers.
 pub fn split_due_batch(
     model: &CompiledModel,
     due: &[usize],
@@ -440,22 +415,15 @@ pub fn split_due_batch(
     }
 }
 
-/// Resolve a known batch of always-active events into typed deltas, for the
-/// actions matching `phase`. The EVENT path's apply half: each event in
-/// `event_idx` resolves its `phase` actions against `read` at the boundary
-/// `t_end`. PURE — [`DiscreteArena`] applies `out` with [`apply_effects`].
+/// Resolve the `phase` actions of the due events `event_idx` against
+/// `read_int`/`read_real` at the effect instant `t_end`, into typed deltas in
+/// `out`. Mutates no state; [`DiscreteArena`] applies `out` with
+/// [`apply_effects`]. The order of the two phases is [`apply_event_phases`].
 ///
-/// gh#217: events are resolved in two phases by [`EventPhase`], in the order
-/// [`apply_event_phases`] fixes: `Snapshot` (inflow `Add`) against the
-/// start-of-step snapshot, then `Residual` (draining transfers / `Set`) against
-/// the post-inflow, post-transition state.
+/// `event_idx` is the event half of a plan batch ([`split_due_batch`]), in
+/// declaration order; this function does not check which events are due.
 ///
-/// `event_idx` (the event half of a plan batch, via [`split_due_batch`]) lists
-/// exactly the firing always-active interventions in declaration order — this
-/// function does not re-check due-ness; it applies the list it was handed.
-///
-/// `dt` is `dt_actual` — the realized substep length driving the rate / amount
-/// evaluation (the `EvalCtx.dt` the resolved intervention exprs see).
+/// `dt` is the step the amount expressions see as `EvalCtx.dt`.
 #[allow(clippy::too_many_arguments)]
 pub fn resolve_event_batch(
     model: &CompiledModel,
@@ -556,8 +524,8 @@ fn refuse_coincident_sets(model: &CompiledModel, event_idx: &[usize], t: f64) ->
                     if entry.sets.is_empty() {
                         first_set_order.push(comp);
                     }
-                    // Match Vec::dedup on the old ordered, per-target set list:
-                    // only consecutive equal names collapse.
+                    // Only consecutive repeats of one event's name collapse,
+                    // as in the scan the oracle test compares against.
                     if entry.sets.last().copied() != Some(name) {
                         entry.sets.push(name);
                     }
@@ -846,7 +814,7 @@ impl EventArena for DiscreteArena<'_> {
 /// integer backends, [`apply_interventions_continuous`] for the ODE). With
 /// `add(X, 10)` and `set X = 5` at one instant this gives X = 5 on every
 /// backend whatever the declaration order, and a drain declared beside an
-/// inflow moves a share of the post-inflow count (gh#985, gh#217).
+/// inflow moves a share of the post-inflow count.
 ///
 /// `dt` is the backend's step for amount evaluation (`EvalCtx.dt`). The drain
 /// phase is skipped, along with its resolve, when no event is due.
@@ -875,12 +843,12 @@ pub fn apply_event_phases<A: EventArena>(
     Ok(())
 }
 
-/// Apply the plan's origin batch to the starting state (D1): the effects at
+/// Apply the plan's origin batch to the starting state: the effects at
 /// `t_start`, before the first step and before the `t_start` row is recorded or
 /// scored. It is §13.10 without the transition stage — [`apply_event_phases`]
 /// with no advance hook (inflow events from the starting state, then drains and
 /// `set` on the post-inflow state), then `interventions` with the scheduled
-/// interventions of the batch, the backend's stage-4 tail
+/// interventions of the batch, which runs the backend's later stages
 /// ([`apply_origin_batch_discrete`] for the integer backends,
 /// [`apply_interventions_continuous`] for the ODE).
 ///
@@ -908,7 +876,7 @@ pub fn apply_origin_batch<A: EventArena>(
 }
 
 /// [`apply_origin_batch`] on the integer state of chain-binomial, Gillespie and
-/// every inference particle: the stage-4 tail is
+/// every inference particle: the stages after the events are
 /// [`crate::lifecycle::apply_post_advance`] (interventions, `balance`, the
 /// non-negativity check). `balance` is the model's on the chain-binomial
 /// paths, `None` on Gillespie (which refuses `balance {}` models).
@@ -932,14 +900,13 @@ pub fn apply_origin_batch_discrete(
 
 // ── Continuous (ODE) effect application ─────────────────────────────────────
 //
-// ODE holds its INTEGER compartments as f64 (`int_vals`) and integrates them
-// with RK4. The discrete resolver above rounds the integer arena to i64; routing
-// ODE through it would discard the fractional state the integrator accumulated
-// at every effect boundary (the historical `to_states` round-trip). The
-// continuous path below applies effects to the f64 vectors EXACTLY — same action
-// structure, but no rounding and no `.floor()` — reading integer compartments as
-// f64 via `int_float_override` (the same mechanism `eval_propensities` uses for
-// ODE rates). The discrete backends keep the i64 resolver untouched.
+// The ODE holds its integer-kind compartments as f64 (`int_vals`) and
+// integrates them with RK4. The discrete resolver above rounds the integer
+// arena to i64; routing the ODE through it would discard the fractional state
+// the integrator has accumulated, at every effect instant. The continuous path
+// below applies the same actions to the f64 vectors exactly, with no rounding
+// and no `.floor()`, reading integer compartments as f64 through
+// `int_float_override`, the mechanism the ODE's rate evaluation uses.
 
 /// Evaluate one action's amount expression against f64 compartment values (the
 /// ODE read path: integer compartments via `int_float_override`).
@@ -958,8 +925,8 @@ fn eval_amount_f64(
     let ctx = EvalCtx {
         model, int_s: &placeholder, real_s: &rs, params, t, dt,
         projected: None, aux: None, int_float_override: Some(int_f64),
-        // gh#272: intervention action exprs are never rewritten by LICM, so no
-        // PerEvalRef appears here — the prologue is irrelevant.
+        // Intervention action expressions are not rewritten by the compiler's
+        // loop-invariant code motion, so no `PerEvalRef` appears here.
         per_eval: None,
     };
     eval_resolved(&model.resolved.intervention_exprs[iv_idx][action_idx], &ctx)
@@ -987,10 +954,9 @@ fn action_changes_f64(
 ) -> Result<(), SimError> {
     match action {
         Action::Add(aa) => {
-            // Guard the RAW value, not the rounded one (gh#199): `(-0.3).round()`
-            // is `-0.0`, which is not `< 0.0`, so the rounded guard let a negative
-            // add in (-0.5, 0) reach `*= v` — a silent subtraction from the
-            // continuous reservoir each firing.
+            // Guard the raw value, not a rounded one: `(-0.3).round()` is `-0.0`,
+            // which is not `< 0.0`, so a rounded guard would let an add in
+            // (-0.5, 0) through as a subtraction from the compartment.
             if v < 0.0 {
                 return Err(SimError::NegativeCount {
                     compartment: aa.compartment.clone(),
@@ -1003,9 +969,8 @@ fn action_changes_f64(
         }
         Action::Set(sa) => {
             let target = resolve_target(model, &sa.compartment)?;
-            // gh#196: reject a negative real `set` on the ODE path too,
-            // matching the discrete resolver. Check the explicit value,
-            // not the integrated state (RK4 undershoot is cleaned to 0).
+            // A negative `set` of a real compartment is refused on its value,
+            // as in the discrete resolver; see `set_real_negative_err`.
             if matches!(target, Arena::Real(_)) && v < 0.0 {
                 return Err(set_real_negative_err(&sa.compartment, v, 0.0));
             }
@@ -1149,7 +1114,7 @@ pub struct ContinuousArena<'a> {
 }
 
 /// The forward-sensitivity block that rides with the ODE's continuous arena
-/// through an effect instant (gh#275 §1g). `state` is `S = ∂x_int/∂θ`, an
+/// through an effect instant. `state` is `S = ∂x_int/∂θ`, an
 /// `n_int × d` row-major block over the integer compartments
 /// (`d = param_model_idx.len()`); `param_model_idx` maps each sensitivity
 /// column to its model parameter index, the key the compiler-emitted
@@ -1541,8 +1506,7 @@ pub fn apply_interventions_continuous(
 
 /// The pure arithmetic core: one action + its resolved `f64` value + the
 /// snapshot → typed deltas. No model state is read except the snapshot and the
-/// arena map. Mirrors the historical `apply_intervention` / `inject_event_deltas`
-/// rounding exactly for the integer arena.
+/// arena map. The integer arena's rounding rules are in the module doc.
 fn resolve_action(
     model: &CompiledModel,
     action: &Action,
@@ -1553,12 +1517,10 @@ fn resolve_action(
 ) -> Result<(), SimError> {
     match action {
         Action::Add(aa) => {
-            // A negative add is always a config bug (you cannot add a negative
-            // number of individuals) — hard error on every path. Guard the RAW
-            // resolved value, not the rounded one: a raw amount in (-0.5, 0)
-            // rounds to -0.0 (=> 0), so a rounded guard let it slip through as a
-            // silent no-op on an int target or a silent subtraction on a real
-            // one (gh#199).
+            // A negative add is a configuration error on every path. Guard the
+            // raw value, not the rounded one: an amount in (-0.5, 0) rounds to
+            // -0.0, so a rounded guard would let it through as a no-op on an
+            // integer target and as a subtraction on a real one.
             if v < 0.0 {
                 return Err(SimError::NegativeCount {
                     compartment: aa.compartment.clone(),
@@ -1579,11 +1541,8 @@ fn resolve_action(
                 delta: (v.round() as i64) - snap.int.counts[i],
             }),
             Arena::Real(i) => {
-                // gh#196: a `set` to a negative value is a config bug on the
-                // real arena too. The integer arena catches this via the
-                // post-INTERVENE scan; the real arena is not scanned (ODE's
-                // tiny RK4 undershoot, cleaned by `.max(0.0)`, would
-                // false-positive). Check the explicit set VALUE here instead.
+                // A negative `set` of a real compartment is refused on its
+                // value; see `set_real_negative_err`.
                 if v < 0.0 {
                     return Err(set_real_negative_err(&sa.compartment, v, t));
                 }
@@ -1670,11 +1629,11 @@ fn resolve_action(
     Ok(())
 }
 
-/// gh#196: a `set` driving a REAL compartment below zero. The integer arena
-/// catches its negatives in the post-INTERVENE scan, but the real arena is not
-/// scanned (ODE's `.max(0.0)` RK4-undershoot cleanup would false-positive a
-/// state scan), so the check lives at the action site on the explicit value —
-/// symmetric with the `add(<0)` guard. `attempted_value` is rounded for the
+/// A `set` of a real compartment to a negative value. The integer arena's
+/// negatives are caught by the scan after the intervention stage; the real
+/// arena is not scanned (on the ODE a state scan would also catch the small
+/// RK4 undershoots the integrator clamps with `.max(0.0)`), so the check is
+/// made at the action site on the value set, as for a negative `add`. `attempted_value` is rounded for the
 /// shared i64 diagnostic field; the message names the compartment and time.
 fn set_real_negative_err(compartment: &str, v: f64, t: f64) -> SimError {
     SimError::NegativeCount {
@@ -1685,8 +1644,8 @@ fn set_real_negative_err(compartment: &str, v: f64, t: f64) -> SimError {
     }
 }
 
-/// A transfer whose endpoints land in different arenas (one integer, one real)
-/// is not representable — error instead of the historical silent no-op.
+/// A transfer whose endpoints are in different arenas (one integer, one
+/// real), which a transfer cannot represent.
 fn mixed_arena_err(src: &str, dst: &str) -> SimError {
     SimError::Validation(format!(
         "transfer '{src}' -> '{dst}': source and destination must be the same \
@@ -1803,7 +1762,8 @@ mod tests {
     // One effect whose actions are declared drain/`set` first and inflow last,
     // so a pass in declaration order would get each case wrong. S=100, I=0.
 
-    // Frozen pre-optimization scan: compare decisions AND diagnostic order.
+    // A direct scan kept as the oracle for `refuse_coincident_sets`: the
+    // indexed check must match its decisions and the order of its diagnostics.
     fn scan_coincident_sets(model: &CompiledModel, event_idx: &[usize], t: f64) -> Result<(), SimError> {
         // (compartment, event name, is_set) for every drain-and-`set` action.
         let touches = || {
@@ -2116,11 +2076,11 @@ mod tests {
     }
 
     /// gh#199: a negative add amount in the open interval (-0.5, 0) must hard-
-    /// error, not slip past the guard. The historical guard tested the ROUNDED
+    /// error, not slip past the guard. The historical guard tested the rounded
     /// value (`v.round() as i64`), and `(-0.3).round()` is `-0.0` → `0`, so
     /// `count < 0` was false and the negative add was silently accepted (a
     /// no-op on an int target, a silent subtraction on a real target). The fix
-    /// guards the RAW resolved value. `-0.3` is the canonical hole representative
+    /// guards the raw resolved value. `-0.3` is the canonical hole representative
     /// (the existing `add_negative_is_hard_error_on_any_path` uses `-1.0`, which
     /// rounds to `-1` and so never exercises this interval).
     #[test]
@@ -2185,8 +2145,8 @@ mod tests {
         assert_eq!(real_vals[0], 50.0, "the reservoir must be untouched when the add is rejected");
     }
 
-    /// gh#199 boundary: a positive add that ROUNDS to zero (`0.4` → `round` = 0)
-    /// is a legitimate quantize-to-zero no-op, NOT a config bug — the raw-value
+    /// gh#199 boundary: a positive add that rounds to zero (`0.4` → `round` = 0)
+    /// is a legitimate quantize-to-zero no-op, not a config bug — the raw-value
     /// guard must reject only `v < 0`, leaving `[0, 0.5)` accepted. Pins that the
     /// fix does not over-reject.
     #[test]
@@ -2291,7 +2251,7 @@ mod tests {
         assert_eq!(d.real, vec![RealDelta { idx: 0, delta: 12.5 - 50.0 }]);
     }
 
-    /// gh#196: a `set` driving a REAL compartment below zero is a config bug,
+    /// gh#196: a `set` driving a real compartment below zero is a config bug,
     /// symmetric with `set(int, <0)` (caught by the post-advance scan) and
     /// `add(<0)` (caught at the action site). The real arena's `set` had no
     /// negativity check, so `set(W, -5)` was silently accepted. The discrete
@@ -2343,7 +2303,7 @@ mod tests {
 
     #[test]
     fn multi_action_intervention_applies_every_action() {
-        // gh#460: a bare stratified `transfer` lowers to ONE intervention carrying
+        // gh#460: a bare stratified `transfer` lowers to one intervention carrying
         // one FractionTransfer per cell. Every committed golden and every other
         // test in this module has a single-action intervention, so nothing
         // exercised the loop that applies the rest — a regression that dropped
@@ -2442,7 +2402,7 @@ mod tests {
     // contract rounds integer compartments for display): the continuous apply
     // must carry the fractional integrator state exactly.
 
-    /// A fraction-transfer on a FRACTIONAL integer compartment moves the exact
+    /// A fraction-transfer on a fractional integer compartment moves the exact
     /// fraction — no `.floor()`, unlike the discrete path. S = 704.69, transfer
     /// 0.5 → both ends = 352.345.
     #[test]
@@ -2472,15 +2432,15 @@ mod tests {
         assert_eq!(int_vals[0], 70.4); // exact, not round(70.4)=70
     }
 
-    // ── Real-source transfers (the two L1 arithmetic holes) ─────────────────
+    // ── Real-source transfers ───────────────────────────────────────────────
     // The `model_with` helper has a single real compartment (W). A transfer
-    // needs two same-arena endpoints, so these use a dedicated model with TWO
+    // needs two same-arena endpoints, so these use a dedicated model with two
     // real reservoirs W1, W2 (no integer transfer endpoints) to pin the real
     // arms of `apply_action_f64`: AbsoluteTransfer = `v.min(src)` (no round),
     // FractionTransfer = `src*frac` (no floor). Both exercised through the same
     // scheduled-intervention path as the existing continuous tests.
 
-    /// A small model with two REAL reservoirs W1, W2 (local real 0, 1) plus the
+    /// A small model with two real reservoirs W1, W2 (local real 0, 1) plus the
     /// integer S/I scaffold so it compiles. The single scheduled intervention
     /// carries `actions`, fired at t=1 by `apply_boundary_effects_continuous`.
     fn model_two_real(actions: Vec<Action>) -> CompiledModel {
@@ -2548,7 +2508,7 @@ mod tests {
         CompiledModel::new(m).unwrap()
     }
 
-    /// AbsoluteTransfer on a REAL source: exact `v.min(src)`, NO round.
+    /// AbsoluteTransfer on a real source: exact `v.min(src)`, no rounding.
     /// W1=10.0, W2=0.0. Two interventions can't share a model here (the helper
     /// has one), so we run two separate models:
     ///   - transfer 3.5: x = min(3.5, 10.0) = 3.5 → W1=6.5, W2=3.5 (exact, no round)
@@ -2640,9 +2600,9 @@ mod tests {
         assert_eq!(real_vals[1], 10.0, "W2 received the clamped 10.0, not 20.0");
     }
 
-    /// FractionTransfer whose SOURCE is a real compartment: exact `src*frac`,
+    /// FractionTransfer whose source is a real compartment: exact `src*frac`,
     /// NO floor. W1=10.0, frac=0.337 → x = 10.0*0.337 (the exact f64 product,
-    /// ≈3.3699999999999997, NOT the discrete floor(3.37)=3). Assert against the
+    /// ≈3.3699999999999997, not the discrete floor(3.37)=3). Assert against the
     /// same f64 product, not the decimal literal, so the test is bit-exact.
     #[test]
     fn continuous_fraction_transfer_real_source_is_exact() {
@@ -2662,12 +2622,12 @@ mod tests {
     }
 
     // ── split_due_batch: the kind→stage routing ─────────────────────────────
-    // One model with an always-active EVENT and a scheduled INTERVENTION, both
+    // One model with an `events {}` entry and a scheduled intervention, both
     // firing at t=1.
 
-    /// S/I/W scaffold with TWO interventions, declared in this order:
-    ///   [0] `evt`  — always_active EVENT, fires at t=1
-    ///   [1] `camp` — scheduled INTERVENTION, fires at t=1
+    /// S/I/W scaffold with two interventions, declared in this order:
+    ///   [0] `evt`  — an `events {}` entry, fires at t=1
+    ///   [1] `camp` — scheduled intervention, fires at t=1
     /// Both have a single trivial `set` action so the model compiles.
     fn model_event_and_intervention() -> CompiledModel {
         let mk = |name: &str, always: bool| Intervention {
@@ -2740,11 +2700,10 @@ mod tests {
 
     #[test]
     fn split_due_batch_routes_by_kind_and_clears_on_reuse() {
-        // The shared seam every Exact-inference caller routes through (gh#216
-        // events arm): a flat due list — the timeline cursor's per-boundary batch
-        // — splits into the lifecycle halves by KIND, events at PROPOSE
-        // (event_idx) / scheduled interventions at INTERVENE (intervention_idx).
-        // iv 0 is the always-active event, iv 1 the scheduled intervention.
+        // Every path that applies a plan batch splits it here (gh#216): a flat
+        // due list splits by kind, events into `event_idx` and scheduled
+        // interventions into `intervention_idx`. iv 0 is the event, iv 1 the
+        // scheduled intervention.
         let m = model_event_and_intervention();
         let mut batch = crate::schedule::EffectBatch::default();
 
@@ -2752,7 +2711,7 @@ mod tests {
         assert_eq!(batch.event_idx.as_slice(), &[0], "always-active event → event_idx");
         assert_eq!(batch.intervention_idx.as_slice(), &[1], "scheduled → intervention_idx");
 
-        // Reused per substep on the hot path: a second call CLEARS first, so a
+        // Reused per substep on the hot path: a second call clears first, so a
         // stale half can't leak into the next boundary.
         split_due_batch(&m, &[1], &mut batch);
         assert!(batch.event_idx.is_empty(), "clear() reset the event half");
@@ -2764,7 +2723,7 @@ mod tests {
 
     #[test]
     fn a_plan_batch_splits_in_declaration_order() {
-        // Two always-active events and two scheduled interventions, interleaved
+        // Two events and two scheduled interventions, interleaved
         // in declaration order, all firing at the same instant. The plan's batch
         // and each stage's list must come out in declaration order.
         let mk = |name: &str, always: bool| Intervention {

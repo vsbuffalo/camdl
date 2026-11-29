@@ -1,24 +1,24 @@
 mod args;
 #[cfg(test)]
-mod test_support;   // collision-free unique_temp_dir for unit tests (gh#153)
+mod test_support;   // collision-free unique_temp_dir for unit tests
 #[cfg(test)]
 mod engine_fingerprint; // ENGINE_ID's fingerprint, also compiled into build.rs; tested here
 mod util;
-mod params_resolver;  // unified parameter-value resolver (2026-05-25 CLI UX rev 2)
+mod params_resolver;  // the value of every parameter of a run, from the sources the run names
 mod external_inputs;  // binds external("NAME") tables and forcings to files
 mod hashing;
 mod canonical_json; // canonical JSON text and the finiteness gate for values an identity holds as text
 mod resolve;        // the model identity string a fit's provenance records
 mod run_meta;       // cross-cutting run-metadata value types (FitAlgorithm, Backend, provenance records, FitSidecar)
 mod posterior_draws; // resolve a fit run's canonical posterior draws (--draws posterior, predict)
-mod chain_index;    // the chain number, counted from 0: the one index base every fit surface names (gh#990)
+mod chain_index;    // the chain number, counted from 0, as every fit surface names it
 mod chain_selection; // read-side --exclude-chains: the one chain filter over a posterior cloud
-mod quantile; // shared quantile reduction + numeric formatting (proposal 2026-08-11 §3.6)
+mod quantile; // shared quantile reduction + numeric formatting
 mod quantity_output; // generated-quantities banding + tidy-TSV rendering (shared by predict + simulate)
-mod obs_anchor;     // gh#616: runtime resolution of a model's observation anchors
+mod obs_anchor;     // runtime resolution of a model's observation anchors
 mod forcing_extrapolation; // a forcing evaluated outside its range: refuse, or hold under the override
-mod obs_emit;       // gh#833: what `simulate --obs` writes per stream, and over which period
-mod emit_every;     // gh#656: `--emit-every`, the per-stream emission-cadence override
+mod obs_emit;       // what `simulate --obs` writes per stream, and over which period
+mod emit_every;     // `--emit-every`, the per-stream emission-cadence override
 mod run_paths;      // canonical output-path helpers
 mod cas;
 mod browse;
@@ -32,8 +32,8 @@ mod sim_config;    // ResolvedSimConfig: simulate's one resolved configuration; 
 mod eval;
 mod dt_rule;      // the one integration-step rule: the model's declared dt, else the written one
 mod simulator;    // Simulator: a run's backend, step, integrator and sampler, built by one resolver
-mod pfilter;        // used internally by fit runner for data loading
-mod prequential_out; // the one prequential.tsv/.json writer (gh#650)
+mod pfilter;        // `camdl pfilter`, and the observation-data loaders fit, profile and simulate share
+mod prequential_out; // the prequential.tsv/.json writer
 mod pfilter_store;  // camdl pfilter on the run store: its identity, result and by-products
 mod fit_store;      // a fit on the run store: the problem, its runs and their predictions
 mod fit_command;    // camdl fit run on the run store: the problems, the runs on each, the method under each claim
@@ -49,7 +49,7 @@ mod output_manifest; // --manifest: the JSON file listing what a command stored,
 mod resolve_file;    // a stored file from a handle or a manifest and a name: what `path`, `cat` and `show` share
 mod input_fixtures; // the second values and fixtures of the input-class checks
 mod pfilter_config; // ResolvedPfilterConfig: pfilter's one resolved configuration; identity and filter derive from it
-mod caltime_load;   // dated-data loader: column detection + date→internal-time (2026-05-22)
+mod caltime_load;   // dated-data loader: column detection + date→internal-time
 mod design;         // `camdl design lhs`: a Latin-hypercube design as a `--sweep-file` TSV
 mod docs;           // `camdl docs <topic>` — embedded, version-locked usage docs
 mod fit;
@@ -64,9 +64,9 @@ mod out;           // the stream layer: notices, progress, milestones, colour
 mod sim_store;       // camdl simulate on the run store: its cells, their by-products and the combined tables
 mod sim_command;     // the store half of camdl simulate: identities, the batch, the engine under each claim, the exports
 mod lineage;        // three-layer lineage: --event-log record + realize + tree
-mod mre;            // `camdl mre` — minimal-reproducible-example bundles (gh#212)
+mod mre;            // `camdl mre` — minimal-reproducible-example bundles
 mod input_class;    // every input of a converted command and its class, checked against clap
-mod env;            // part E: every environment variable camdl reads, read once, classified
+mod env;            // every environment variable camdl reads, read once, classified
 pub mod version;
 
 /// Terminal formatting helpers. Pure ANSI SGR codes, no dependencies.
@@ -92,8 +92,9 @@ use std::collections::HashMap;
 
 // ─── CLI ──────────────────────────────────────────────────────────────────────
 //
-// Compile/Check/Inspect delegate to camdlc via Passthrough (raw argv forwarding).
-// All other commands use fully typed Args structs from args/mod.rs.
+// The compiler commands (check, inspect, render, dev compile, dev doctest)
+// forward their raw argv to camdlc through `Passthrough`; every other command
+// takes typed arguments from `args`.
 
 #[derive(Parser)]
 #[command(
@@ -453,35 +454,34 @@ struct Passthrough {
 
 /// Hidden parse-only mode: `camdl __check-args -- <argv...>`.
 ///
-/// Runs ONLY clap argument parsing against the real `Cli` command tree — no
-/// file I/O, no compilation, no simulation. It answers exactly one question:
-/// "does the documented invocation `camdl <argv...>` reference a subcommand /
-/// flag / argument shape that this binary's CLI surface actually has?"
+/// Runs only clap argument parsing against the real `Cli` command tree: no
+/// file I/O, no compilation, no simulation. It answers one question: does the
+/// documented invocation `camdl <argv...>` name a subcommand, flag and
+/// argument shape this binary's CLI has? `make test-cli-docs` runs it over the
+/// invocations in the docs.
 ///
 /// Exit codes:
-///   0 — the args parse (the surface is real), OR clap wants to display help
-///       or version for them (`--help`/`--version` are valid surface). The doc
-///       command is structurally sound; any runtime failure (missing file,
-///       bad value) is NOT our concern here.
+///   0 — the args parse, or clap wants to display help or version for them
+///       (`--help`/`--version` are valid surface). A runtime failure the
+///       invocation would meet (missing file, bad value) is not checked.
 ///   2 — clap rejected the surface: unknown subcommand, unrecognized flag,
 ///       unexpected positional, or a too-few/too-many arg-count violation.
-///       This is DRIFT — the doc names something the CLI does not expose.
+///       The doc names something the CLI does not expose.
 ///
-/// This is parser-truth, not stderr string-matching: the same typed clap
-/// parser the real CLI uses decides, so the gate can never disagree with the
-/// binary about what's a valid command surface.
+/// The same typed clap parser the real CLI uses decides, rather than a match
+/// on stderr text, so the check and the binary agree about which command
+/// surface is valid.
 ///
-/// `compile` / `check` / `inspect` forward verbatim to camdlc via the
-/// `Passthrough` arg (`trailing_var_arg` + `allow_hyphen_values`). clap
-/// therefore accepts ANY tail after them (e.g. `camdl compile m.camdl
-/// --set b=0.3 --json-errors`), so this check necessarily passes those
-/// through as OK — their flags belong to camdlc, not camdl, and are out of
-/// scope for camdl-surface drift detection. Documented as a known limitation.
+/// The commands that forward to camdlc (`check`, `inspect`, `render`,
+/// `dev compile`, `dev doctest`) take a `Passthrough` argument
+/// (`trailing_var_arg` + `allow_hyphen_values`), so clap accepts any tail after
+/// them (e.g. `camdl dev compile m.camdl --set b=0.3 --json-errors`) and this
+/// check passes it. Their flags belong to camdlc and are not checked here.
 ///
-/// Intercepted at the very top of `main`, before `Cli::parse`, so the
-/// `__check-args` token never reaches the real subcommand dispatch and the
-/// inner argv is validated against the unmodified `Cli` tree (program name
-/// `camdl` is synthesized as argv[0]).
+/// Intercepted at the top of `main`, before `Cli::parse`, so the
+/// `__check-args` token never reaches subcommand dispatch and the inner argv
+/// is validated against the unmodified `Cli` tree (program name `camdl` is
+/// synthesized as argv[0]).
 fn run_check_args_mode() -> Option<i32> {
     use clap::CommandFactory;
     let raw: Vec<String> = std::env::args().collect();
@@ -506,16 +506,15 @@ fn run_check_args_mode() -> Option<i32> {
         Err(e) => {
             use clap::error::ErrorKind;
             match e.kind() {
-                // Help/version requests are NOT drift — the flags are real and
-                // the surface is valid. clap models them as "errors" only
-                // because it short-circuits parsing to render the text.
+                // Help/version requests are valid surface. clap reports them
+                // as errors only because it short-circuits parsing to render
+                // the text.
                 ErrorKind::DisplayHelp
                 | ErrorKind::DisplayVersion
                 | ErrorKind::DisplayHelpOnMissingArgumentOrSubcommand => Some(0),
-                // A missing *required* argument means the surface itself is
-                // valid (the subcommand/flags were recognized) — the user just
-                // didn't supply a positional. That's an input concern (EXPECTED),
-                // not surface drift, so we do not flag it.
+                // A missing required argument means the subcommand and flags
+                // were recognized and a documented example omitted a
+                // positional, which is an input concern, not surface drift.
                 ErrorKind::MissingRequiredArgument => Some(0),
                 // Everything else clap rejects at the parse layer is surface
                 // drift: unknown subcommand, unrecognized flag, unexpected
@@ -534,22 +533,21 @@ fn main() {
     }
 
     let cli = Cli::parse();
-    // The environment is read once (`env`), and the engine is told its
-    // evaluator switches before any command runs a model.
+    // The environment is read once (`env`), and the engine's step-trace
+    // switch (`CAMDL_TRACE_STEPS`) is set before any command runs a model.
     env::install_engine_switches(&env::get().vars);
 
     // The log filter: explicit --verbosity, else RUST_LOG, else `warn`.
-    // Plain progress lines do not pass through `log` (`out::LiveHandle`,
-    // GH #14's option 2), so `--progress` no longer bumps it.
+    // Plain progress lines are written through `out::LiveHandle`, not `log`,
+    // so `--progress` does not change the filter.
     let effective_verbosity: log::LevelFilter = cli.global.verbosity.unwrap_or(log::LevelFilter::Warn);
 
     env_logger::Builder::from_env(
         env_logger::Env::default().default_filter_or(effective_verbosity.as_str())
     ).init();
 
-    // Progress output policy (GH #14). Must run after env_logger so that
-    // plain-mode log lines from callbacks reach the configured filter.
-    // `--no-progress` is the discoverable shorthand for `--progress none` and
+    // Progress output policy, resolved once (`auto` against whether stderr is
+    // a terminal). `--no-progress` is the shorthand for `--progress none` and
     // wins when both are given.
     out::progress::init(if cli.global.no_progress { args::types::ProgressMode::None } else { cli.global.progress });
     // What the engine meets mid-run and records once (`sim::run_notes`) is
@@ -657,26 +655,25 @@ fn delegate(subcommand: &str, args: &[String], compile: util::CompileSettings) {
     });
 }
 
-// Per-(point, replicate) seed derivation lives in one place,
-// `util::mix_cell_seed` (with `util::SEED_MIX_OBS` for the obs stream);
-// `engine::run_job` routes through it. The constants
-// below are for the *other*, unrelated RNG streams owned by this module.
+// A simulate cell's seed comes from `util::mix_cell_seed` (and its
+// observation RNG from `util::SEED_MIX_OBS`), which `engine::run_job` calls.
+// The constants below are the masks XORed into the seed of the two other RNG
+// streams this module owns: the `--draws uniform` and `--draws prior` draws.
 const SEED_MIX_UNIFORM: u64 = 0xd4a5_b1ce;      // uniform draws RNG
 const SEED_MIX_PRIOR: u64  = 0x0014_b1ce;      // prior draws RNG
 
 /// Where `--init-state` draws its ensemble of forecast-origin states.
 ///
-/// The two sources are different objects, not two spellings of one: a file is a
-/// particle swarm at a SINGLE θ (so it pairs with replicates and refuses
-/// `--draws`), while `fit` is one state PER POSTERIOR DRAW (so it requires
-/// `--draws posterior` and pairs with the draw axis). Parsing the flag into
-/// this type at the boundary is what keeps those two row axes from being one
-/// `usize` that a call site can pass the wrong index into.
+/// A file is a particle swarm at a single θ, so it pairs with replicates and
+/// refuses `--draws`; `fit` is one state per posterior draw, so it requires
+/// `--draws posterior` and pairs with the draw axis. Parsing the flag into
+/// this type at the boundary keeps those two row axes from being one `usize`
+/// that a call site can pass the wrong index into.
 #[derive(Debug, Clone, PartialEq)]
 enum InitStateSourceArg {
-    /// A `camdl pfilter --save-final-state` TSV (gh#641).
+    /// A `camdl pfilter --save-final-state` TSV.
     File(std::path::PathBuf),
-    /// The `--fit` run's paired `(θ_i, X_i(T))` posterior (gh#697).
+    /// The `--fit` run's paired `(θ_i, X_i(T))` posterior.
     Fit,
 }
 
@@ -693,20 +690,19 @@ impl InitStateSourceArg {
     }
 }
 
-/// Resolve `--init-state fit --draws posterior`: ONE join producing both the θ
-/// cloud and the origin ensemble it is paired with (gh#697).
+/// Resolves `--init-state fit --draws posterior`: one join producing both the
+/// θ cloud and the origin ensemble it is paired with.
 ///
-/// Returns `(θ rows, origin ensemble)` in the SAME order, which is what makes
-/// draw *i*'s state and draw *i*'s parameters impossible to mis-pair: they come
-/// out of one `Vec<ForecastDraw>` and are split only at the very end, into two
-/// structures the engine indexes with the same `point_idx`.
+/// Returns `(θ rows, origin ensemble)` in the same order. Draw *i*'s state and
+/// draw *i*'s parameters come out of one `Vec<ForecastDraw>` and are split only
+/// at the end, into two structures the engine indexes with the same
+/// `point_idx`, so they cannot be mis-paired.
 ///
-/// The forkable subset is used and REPORTED, never silently substituted for the
-/// posterior: only draws with a saved latent path have an `X_i(T)` to fork, and
-/// a cloud quietly banded over a fraction of the posterior looks exactly like
-/// the full one. A fit with no saved paths is refused by name — never a fall
-/// back to `init {}`, which would look like a forecast and be a free-forward
-/// replay.
+/// Only draws with a saved latent path have an `X_i(T)` to fork. The forkable
+/// subset is used and its size is reported, because a cloud banded over a
+/// fraction of the posterior looks exactly like the full one. A fit with no
+/// saved paths is refused; falling back to `init {}` would look like a
+/// forecast and be a free-forward replay.
 fn resolve_paired_posterior(
     out: &crate::out::Out,
     fit_ref: &str,
@@ -718,9 +714,9 @@ fn resolve_paired_posterior(
         out.fail(format!("error: {}", e));
     });
     let columns = io::trajectories::TrajColumnSpec::from_model(&model, &[]);
-    // The draws authority for this fit, carrying the `--chains` /
-    // `--exclude-chains` selection, so the paired cloud is filtered at the one
-    // seam every reader shares (gh#695).
+    // This fit's posterior draws, carrying the `--chains` / `--exclude-chains`
+    // selection, so the paired cloud is filtered by the same
+    // `PosteriorDrawsRef` every other draws reader uses.
     let pref = crate::posterior_draws::resolve_posterior_draws(fit_ref, None)
         .unwrap_or_else(|e| {
             out.fail(format!("error: {}", e));
@@ -765,8 +761,10 @@ fn resolve_paired_posterior(
         ens.draws_path.display(),
     ));
 
-    // Same strided cap as the unpaired posterior path (never front-biased): a
-    // large forkable subset is still hours of forward solves.
+    // The same strided cap as the unpaired posterior path
+    // (`fit::predict::subsample_draws`), so the subset is spread across the
+    // cloud rather than taken from its front: a large forkable subset is still
+    // many forward solves.
     let cap = n_draws.unwrap_or(crate::fit::predict::DEFAULT_PREDICT_DRAWS);
     if let Some(asked) = n_draws {
         if asked > n_forkable {
@@ -790,11 +788,11 @@ fn resolve_paired_posterior(
         ens.draws
     };
 
-    // The identity input: a content digest over the ensemble ACTUALLY used —
-    // origin time, and every selected draw's key + restored values, in
-    // selection order. Content, not the fit's run_id: keying on provenance
-    // means enumerating every knob that changes the selection, and a missed one
-    // is two different clouds sharing a cache entry.
+    // The identity input is a content digest over the ensemble actually used:
+    // the origin time, and every selected draw's key and restored values, in
+    // selection order. Keying on the fit's run_id instead would mean
+    // enumerating every knob that changes the selection, and a missed one would
+    // be two different clouds sharing a cache entry.
     let origin_t = store::Finite::new(ens.origin_t).unwrap_or_else(|e| {
         out.fail(format!("error: --init-state fit: non-finite forecast origin ({e})"));
     });
@@ -940,24 +938,22 @@ fn run_simulate(inv: args::SimulateInvocation) {
             Some(n) => n,
         },
     };
-    // ── Extract typed args into locals that match the rest of the function ─
     let ir_path          = a.model.to_string_lossy().into_owned();
-    // Compile `.camdl` → IR EXACTLY ONCE for the whole command. Every
-    // downstream load (obs preflight, --draws generation, the CAS-sink base
-    // model, and every engine cell) reads this resolved `.ir.json` instead of
-    // re-invoking camdlc per unit. Without this, a multi-cell run (--replicates
-    // / --seeds / --draws / multiple --scenario) compiled once per cell: the
-    // repeated camdlc spinners stomp each other on a TTY (orphaned/overwritten
-    // bar), and a large stratified model paid the ~20s compile N times.
-    // `_ir_tmp` is the temp-file path (None for a plain `.ir.json` input); held
-    // alive for the whole function so it isn't reaped mid-run.
-    // `ir_path` (the original `.camdl`) is preserved for display + provenance
+    // The `.camdl` is compiled to IR once for the whole command. Every later
+    // load (obs preflight, --draws generation, the CAS-sink base model, and
+    // every engine cell) reads this resolved `.ir.json`, so a multi-cell run
+    // (--replicates / --seeds / --draws / several --scenario) does not invoke
+    // camdlc once per cell, each with its own compile cost and its own
+    // terminal spinner.
+    // `_ir_tmp` is the temp-file path (None for a plain `.ir.json` input), held
+    // alive for the whole function so it is not removed mid-run.
+    // `ir_path` (the original `.camdl`) is kept for display and provenance
     // (dry-run model line, CAS `model_path`/`model_stem`); `ir_path_compiled`
-    // is the resolved IR used for all compilation.
-    // `simulate` never reads the state-Jacobian, so compile lean
-    // (`needs_state_grad = false`, gh#439 A2 — `--no-state-grad`).
+    // is the resolved IR every cell loads.
+    // `simulate` never reads the state Jacobian, so it compiles without it
+    // (`needs_state_grad = false`).
     // `ir_path_given` is the model as named, before any run-time rewrite: a
-    // replay of a stored fit compares THIS against the fit's archived model,
+    // replay of a stored fit compares this against the fit's archived model,
     // since `--output-every` below changes the output schedule the model
     // identity hashes, and is a property of this run, not of the model.
     let (ir_path_given, _ir_tmp) =
@@ -965,21 +961,21 @@ fn run_simulate(inv: args::SimulateInvocation) {
             .unwrap_or_else(|e| {
                 out.fail(format!("error: {}", e));
             });
-    // gh#156: `--output-every` rewrites the compiled IR's output schedule once,
-    // so BOTH the engine (loads by path) and the CAS identity (`base_model`,
-    // also loaded from this path) see the overridden cadence. `_every_tmp`
+    // `--output-every` rewrites the compiled IR's output schedule once, so both
+    // the engine (loads by path) and the CAS identity (`base_model`, also
+    // loaded from this path) see the overridden cadence. `_every_tmp`
     // holds the rewritten temp alive for the function scope.
     let (ir_path_compiled, _every_tmp) =
         util::rematerialize_with_output_every(&ir_path_given, a.output_view.every)
             .unwrap_or_else(|e| {
                 out.fail(format!("error: {}", e));
             });
-    // gh#156: resolve + validate the trajectory output view (`--no-flows` /
-    // `--columns`) against the compiled model, once. Folded into the CAS
+    // The trajectory output view (`--no-flows` / `--columns`) is resolved and
+    // validated against the compiled model once. It is folded into the CAS
     // identity (`config` level) and used by both trajectory writers.
-    // gh#656: `--emit-every` is resolved and validated in the same pass, against
-    // the same model — an unknown stream label, a fit-only stream, or an
-    // `at [...]` schedule is refused BEFORE anything runs. The model copy is
+    // `--emit-every` is resolved and validated in the same pass, against the
+    // same model, so an unknown stream label, a fit-only stream, or an
+    // `at [...]` schedule is refused before anything runs. The model copy is
     // scoped to this block so a large stratified IR is not held for the whole
     // command.
     let (output_cols, emit_every) = match std::fs::read_to_string(&ir_path_compiled)
@@ -999,13 +995,11 @@ fn run_simulate(inv: args::SimulateInvocation) {
             out.fail(format!("error: {}", e));
         }
     };
-    // Default is chain_binomial so `simulate` and `fit` agree at the
-    // same MLE params (see docs/dev/incidents/2026-04-19-backend-default-mismatch.md).
     let seed             = a.seed;
     // The engine's Rayon branch runs on the global pool, which defaults to
-    // every core, so the pool is capped here (mirrors fit/pfilter/profile);
-    // `build_global` is one-shot per process and an
-    // already-initialised Err is ignored as those verbs do.
+    // every core, so the pool is capped here, as fit, pfilter and profile do.
+    // `build_global` succeeds once per process; the error from a pool already
+    // built is ignored, as those commands ignore it.
     if execution.threads > 1 {
         let _ = rayon::ThreadPoolBuilder::new().num_threads(execution.threads).build_global();
     }
@@ -1068,7 +1062,7 @@ fn run_simulate(inv: args::SimulateInvocation) {
 
     let want_obs = obs_path.is_some() || obs_dir.is_some();
 
-    // gh#656: `--emit-every` only reaches emitted synthetic observations — the
+    // `--emit-every` only reaches emitted synthetic observations: the
     // `--obs*` writers, the CAS obs subtree they enable, and an obs-sourced
     // quantity. A run that emits none would silently ignore it, so refuse and
     // name what would make it do something.
@@ -1089,7 +1083,7 @@ fn run_simulate(inv: args::SimulateInvocation) {
     // If using --seeds, replicates tracks seed count
     let replicates = if seeds_spec_given { seeds.len() } else { replicates };
 
-    // Validate mutually exclusive σ flags
+    // The scenario flags are mutually exclusive.
     if !scenario_names.is_empty() && (!adhoc_enable.is_empty() || !adhoc_disable.is_empty()) {
         out.say("error: --scenario and --enable/--disable are mutually exclusive.");
         out.say("  --scenario selects a named scenario from the model file.");
@@ -1104,17 +1098,18 @@ fn run_simulate(inv: args::SimulateInvocation) {
         scenario_names.iter().map(|s| Some(s.clone())).collect()
     };
 
-    // ── gh#626: resolve `--to` (obs-anchored horizon override) once, up front.
+    // ── `--to` (the horizon override, possibly anchored to observations) is
+    // resolved once, up front.
     // Anchored forms (`last_obs + 8 weeks`) fold over the fit's bound
     // observation data; absolute forms (number, date) resolve data-free. The
     // resolved value overrides every cell's `simulation.t_end` (applied in
     // `util::resolve_loaded_run` after the scenario horizon) and is keyed into
     // run identity from the model each cell runs (`SimConfig::t_end`).
     //
-    // gh#616: the MODEL may also be anchored (`simulate { to = last_obs + 4
-    // 'weeks }`, a scenario's, or a forcing's `breakpoints`). Those resolve from
-    // the same bound data as `--to`, through the same fold, so the observed
-    // window is resolved ONCE here and used for both. The model is then
+    // The model may also be anchored (`simulate { to = last_obs + 4 'weeks }`,
+    // a scenario's, or a forcing's `breakpoints`). Those resolve from the same
+    // bound data as `--to`, through the same fold, so the observed window is
+    // resolved once here and used for both. The model is then
     // substituted in place, so every up-front check below (the horizon
     // ordering, the `--to` conflict rule) reads resolved numbers rather than the
     // NaN the compiler baked.
@@ -1185,9 +1180,10 @@ fn run_simulate(inv: args::SimulateInvocation) {
         } else {
             None
         };
-    // The locally-substituted model the up-front checks read. The RUN and the
+    // The locally substituted model the up-front checks read. The run and the
     // CAS `base_model` are substituted separately, at their own loads, with this
-    // same window — see `obs_anchor`'s module doc for why that is the seam.
+    // same window; `obs_anchor`'s module doc says why the substitution happens
+    // at each load.
     let mut t_start_override: Option<f64> = None;
     let model_to = {
         let mut m = model_raw;
@@ -1214,10 +1210,9 @@ fn run_simulate(inv: args::SimulateInvocation) {
     // the row) for `--sweep-file` — and the resolved design the ensemble record
     // carries. A swept name must be a declared parameter, named once; a
     // `--param` on a swept parameter is refused here because `--param`
-    // outranks every tier, so the sweep would not vary that parameter (the
-    // gh#571 shape). A scenario that sets or scales a swept parameter is
-    // refused by the engine's coordinate guard (gh#572), on the run and on the
-    // dry run alike.
+    // outranks every tier, so the sweep would not vary that parameter. A
+    // scenario that sets or scales a swept parameter is refused by the
+    // engine's coordinate guard, on the run and on the dry run alike.
     let design: Option<(Vec<(usize, crate::sweep::DesignPoint)>, crate::sweep::ResolvedDesign)> =
         if !a.sweep.is_empty() {
             crate::sweep::check_swept_names(&a.sweep, &model_to).unwrap_or_else(|e| {
@@ -1292,9 +1287,9 @@ fn run_simulate(inv: args::SimulateInvocation) {
                     w.at(anchored)
                 }
             };
-            // NO existing validator checks horizon ordering (ir::validate never
-            // reads t_end); an inverted horizon would otherwise be a silent
-            // header-only TSV.
+            // `ir::validate` checks the model's declared horizon
+            // (`InvalidHorizon`), not this override; an inverted horizon would
+            // otherwise be a silent header-only TSV.
             if resolved <= model_to.simulation.t_start {
                 out.fail(format!(
                     "error: --to \"{raw}\" resolves to t = {resolved}, which is at or \
@@ -1303,10 +1298,10 @@ fn run_simulate(inv: args::SimulateInvocation) {
                     model_to.simulation.t_start
                 ));
             }
-            // Conflict rule (gh#561: never silently discard a declared
-            // horizon): a scenario whose composed horizon differs from BOTH
-            // the model's t_end and the resolved --to is refused. Equal to
-            // the resolved --to is the no-op precedent and allowed.
+            // A declared horizon is not discarded silently: a scenario whose
+            // composed horizon differs from both the model's t_end and the
+            // resolved --to is refused. One equal to the resolved --to is
+            // allowed, since --to changes nothing for it.
             for sname in scenario_list.iter().flatten() {
                 let h = crate::params_resolver::effective_horizon(&model_to, Some(sname))
                     .unwrap_or_else(|e| { out.fail(format!("error: {}", e)); });
@@ -1326,10 +1321,9 @@ fn run_simulate(inv: args::SimulateInvocation) {
     };
     // ── `--init-state`: which ensemble of forecast origins ──────────────────
     //
-    // Parsed HERE, ahead of the `--fit requires --draws` ergonomics check
-    // below, so a user who writes `--init-state fit` without the posterior it
-    // pairs against is told which flag completes the pairing rather than the
-    // generic thing.
+    // Parsed ahead of the `--fit requires --draws` check below, so a user who
+    // writes `--init-state fit` without the posterior it pairs against is told
+    // which flag completes the pairing, not the generic message.
     let init_state_arg = InitStateSourceArg::parse(a.init_state.as_deref());
     if matches!(init_state_arg, Some(InitStateSourceArg::Fit))
         && draws_path.as_deref() != Some("posterior")
@@ -1346,11 +1340,9 @@ fn run_simulate(inv: args::SimulateInvocation) {
         );
     }
 
-    // `--fit` without `--draws` is only meaningful when something needs the
-    // fit's DATA rather than its posterior: an anchored `--to` (gh#626) or an
-    // anchored model (gh#616). Otherwise keep the old ergonomics.
-    // A config's `[simulate] from` is also a use of the fit's config without
-    // its posterior.
+    // `--fit` without `--draws` is meaningful only when something needs the
+    // fit's data or config rather than its posterior: an anchored `--to`, an
+    // anchored model, or a config's `[simulate] from`.
     let start_from_config = start_override.as_ref().is_some_and(|s| s.source != "--from");
     if a.fit.is_some() && a.draws.is_none() && !to_was_anchored && !model_is_anchored
         && !start_from_config
@@ -1458,7 +1450,7 @@ fn run_simulate(inv: args::SimulateInvocation) {
     // `--draws posterior` names a run; its handle is resolved once, here.
     let posterior_fit_ref: Option<String> = match (draws_path.as_deref(), fit_path_for_draws.as_ref()) {
         (Some("posterior"), Some(fit_handle)) => {
-            // gh#896: the draws are one run's. `--fit` is a fit handle
+            // The draws are one run's. `--fit` is a fit handle
             // (`@label`, a leaf or problem-folder directory, a run-id prefix,
             // a fit.toml) resolved to the run it names; a folder holding
             // several runs with posterior draws is refused with them listed
@@ -1553,7 +1545,7 @@ fn run_simulate(inv: args::SimulateInvocation) {
         }
     }
     // The evaluator settings: the flags, or, on a replay of a fit, the fit's
-    // `[config]` settings with the flags folded in (gh#1235). Read into the
+    // `[config]` settings with the flags folded in. Read into the
     // resolved configuration below, which keys them and derives what runs.
     let flag_settings = crate::fit::fitted_model::FittedSettings {
         allow_degenerate_rates: a.allow_degenerate_rates,
@@ -1633,15 +1625,15 @@ fn run_simulate(inv: args::SimulateInvocation) {
         set_vec_entries,
         table_files,
         scenario_name: None, // set per-scenario in the loop
-        t_end_override, // gh#626: keys the CAS identity below; cells get it via the job
+        t_end_override, // keys the CAS identity below; cells get it via the job
         t_start_override, // `--from` / `[simulate] from`, moved into each cell's model
         // `simulate` records the model's own output schedule; only `camdl predict`
         // has forecast-row boundaries to add.
         required_output_times: Vec::new(),
-        // gh#641: assigned PER CELL by `engine::build_cell_sim_run` (replicate i
+        // Assigned per cell by `engine::build_cell_sim_run` (replicate i
         // restores particle row i); the base run carries none.
         init_state: None,
-        obs_anchors,    // gh#616: the run's resolved observed window
+        obs_anchors,    // the run's resolved observed window
         adhoc_enable,
         adhoc_disable,
         scenario_inline_name: None,
@@ -1661,17 +1653,15 @@ fn run_simulate(inv: args::SimulateInvocation) {
     //
     // Resolved once, up front, like `--to`: every cell shares one ensemble of
     // origin states and the time they sit at, and a grid index picks the row
-    // (`InitStateRowAxis` — replicate for a file, draw for a fit). The readers
-    // own the structural checks (compartments by name, the origin time); the
-    // checks HERE are the ones that need the rest of the invocation to be
-    // known.
+    // (`InitStateRowAxis`: replicate for a file, draw for a fit). The readers
+    // make the structural checks (compartments by name, the origin time); the
+    // checks here are the ones that need the rest of the invocation.
     //
-    // The fit source (gh#697) is resolved LATER, in the `--draws posterior`
-    // arm below: its ensemble and its θ cloud are the same join, so building
-    // them together is what makes draw i's state and draw i's parameters
-    // impossible to mis-pair. This block does its model-level refusals now, so
-    // a user hears about a reactive policy or the wrong backend before waiting
-    // on a fit read.
+    // The fit source is resolved later, in the `--draws posterior` arm below:
+    // its ensemble and its θ cloud are the same join, built together so draw
+    // i's state and draw i's parameters cannot be mis-paired. This block makes
+    // its model-level refusals now, so a user hears about a reactive policy or
+    // the wrong backend before waiting on a fit read.
     let mut init_state_source: Option<std::sync::Arc<crate::sim_job::InitStateSource>> = None;
     if init_state_arg.is_some() {
         let (model_is, _) = util::load_ir(&ir_path_compiled).unwrap_or_else(|e| {
@@ -1708,7 +1698,7 @@ fn run_simulate(inv: args::SimulateInvocation) {
             let states = io::read_final_states(path, &columns).unwrap_or_else(|e| {
                 out.fail(format!("error: --init-state: {e}"));
             });
-            // `--save-final-state` is p(x_T | y_{1:T}) at ONE θ. Pairing those
+            // `--save-final-state` is p(x_T | y_{1:T}) at one θ. Pairing those
             // rows with unrelated posterior draws would form an incoherent
             // (θ, x_T) product and read as a legitimate forecast cloud.
             if draws_path.is_some() {
@@ -1723,9 +1713,9 @@ fn run_simulate(inv: args::SimulateInvocation) {
                      own θ."
                 );
             }
-            // Replicate i restores row i. Not "the first N rows": a
-            // post-resampling swarm is ancestor-ordered, so a prefix is not an
-            // exchangeable subsample of the filtering distribution.
+            // Replicate i restores row i, and the counts must match: a
+            // post-resampling swarm is ancestor-ordered, so its first N rows
+            // are not an exchangeable subsample of the filtering distribution.
             let want = if seeds_spec_given { seeds.len() } else { replicates };
             if want != states.len() {
                 out.fail(format!(
@@ -1753,22 +1743,19 @@ fn run_simulate(inv: args::SimulateInvocation) {
         }
     }
 
-    // ── Pre-flight: validate obs model availability ─────────────────────────
-    // We need the model to check observation blocks, but we don't want to
-    // run simulation twice. Do a dry load to validate, then run in the loop.
+    // ── Pre-flight: the observation streams `--obs*` will write ─────────────
+    // Checked against the model before any cell runs.
     if want_obs {
-        // gh#616 follow-up: use the ANCHOR-SUBSTITUTED model, not a fresh load of
-        // the compiled IR. A fresh load still carries the unresolved-horizon
-        // marker, so every horizon this block reads was NaN for an anchored
-        // model — and the differing-horizons refusal below then fired on a
-        // single scenario (`baseline -> t = NaN`), or on a model with no
-        // `scenarios {}` block at all, blocking `--obs` for every anchored
-        // model. The substitution happened above; this block must see it.
+        // The anchor-substituted model, not a fresh load of the compiled IR. A
+        // fresh load carries the unresolved-horizon marker, so every horizon
+        // this block reads would be NaN for an anchored model, and the
+        // differing-horizons refusal below would fire on a single scenario
+        // (`baseline -> t = NaN`) or on a model with no `scenarios {}` block.
         let model_check = &model_to;
         if model_check.observations.is_empty() {
             out.fail("error: --obs/--obs-dir requested but model has no observations blocks");
         }
-        // gh#829: both the mirror file and the store's per-leaf `obs/` subtree
+        // Both the mirror file and the store's per-leaf `obs/` subtree
         // draw every stream with no data columns, so a stream whose likelihood
         // reads one is refused here — before a cell runs, so nothing is written.
         // `--design-from` is not this writer: it draws only the streams the fit
@@ -1783,19 +1770,19 @@ fn run_simulate(inv: args::SimulateInvocation) {
                 }
             }
         }
-        // gh#561: the combined --obs/--obs-dir writers cache one obs-time axis
-        // for the whole grid (`obs_times_cache`, filled at run_idx == 0) and
-        // the wide writer hard-codes one row count per cell — so scenarios with
-        // DIFFERENT effective horizons cannot share them. Whichever scenario
-        // ran first would set every cell's axis: a shorter sibling would then
+        // The combined --obs/--obs-dir writers plan one obs-time axis for the
+        // whole grid, from the first planned cell (`obs_plans` in
+        // `sim_command.rs`), so scenarios with different effective horizons
+        // cannot share them. The first scenario's horizon would set every
+        // cell's axis: a shorter sibling would then
         // emit rows past its own trajectory (fabricated, read off the clamped
         // final snapshot), a longer one would be truncated — and which of the
         // two happened would depend on flag order. The CAS obs/ subtree is
         // per-cell and unaffected; refuse the combined mirrors and point at it.
         let mut horizons: Vec<(String, f64)> = Vec::new();
         for s in &scenario_list {
-            // gh#626: the cells RUN at the overridden horizon, so the shared
-            // obs axis must be validated at it — not the raw model's.
+            // The cells run at the overridden horizon, so the shared obs axis
+            // is validated at it, not at the model's.
             let h = match t_end_override {
                 Some(v) => v,
                 None => crate::params_resolver::effective_horizon(model_check, s.as_deref())
@@ -1820,9 +1807,10 @@ fn run_simulate(inv: args::SimulateInvocation) {
                 list.join(", ")
             ));
         }
-        // gh#626: an `at [...]` emit schedule cannot grow with the horizon —
-        // an extending --to would run longer and emit nothing past the listed
-        // times, exit 0. Refuse: the whole point of the extension is new rows.
+        // An `at [...]` emit schedule does not grow with the horizon: an
+        // extending --to would run longer, emit nothing past the listed times
+        // and exit 0. It is refused, since an extension is asked for to get
+        // new rows.
         if let Some(new_end) = t_end_override {
             if new_end > model_check.simulation.t_end {
                 for o in &model_check.observations {
@@ -1845,7 +1833,7 @@ fn run_simulate(inv: args::SimulateInvocation) {
             }
         }
 
-        // gh#1081: a restart from a saved-state file inside a stream's reporting
+        // A restart from a saved-state file inside a stream's reporting
         // period cannot write that period's row. The emitters refuse it where
         // they plan their rows; refusing here as well, before any cell runs,
         // saves the ensemble and leaves no stored leaf whose observations were
@@ -1869,17 +1857,17 @@ fn run_simulate(inv: args::SimulateInvocation) {
             }
         }
 
-        // Validate schedule compatibility for --obs (single file), at the
-        // CELLS' shared horizon (all equal — checked above), not the base
+        // Schedule compatibility for --obs (single file) is checked at the
+        // cells' shared horizon (all equal, checked above), not the base
         // model's: two `at`-list schedules can agree when confined to the model
         // horizon and diverge over an extended one, which would mislabel one
         // stream's late draws with the other's times.
         if obs_path.is_some() && model_check.observations.len() > 1 {
             let obs_end = horizons[0].1;
-            // gh#641: and from the cells' shared ORIGIN when `--init-state`
-            // restarts them. Two `at`-list schedules can agree over the model
-            // window and diverge over the forecast one at either end. `None`
-            // for every ordinary run, which keeps this check exactly as it was.
+            // And from the cells' shared origin when `--init-state` restarts
+            // them: two `at`-list schedules can agree over the model window and
+            // diverge over the forecast one at either end. `None` for a run
+            // without `--init-state`, which leaves the lower end alone.
             let obs_origin = init_state_source.as_ref().map(|s| crate::obs_emit::Restart {
                 origin: s.origin_t,
                 model_start: model_check.simulation.t_start,
@@ -1893,10 +1881,10 @@ fn run_simulate(inv: args::SimulateInvocation) {
                 .collect();
             let all_same = schedules.windows(2).all(|w| w[0] == w[1]);
             if !all_same {
-                // The EFFECTIVE schedules (post `--emit-every`), not the
-                // declared ones — a diagnostic naming cadences the run does not
-                // use would send the reader to the model file for a mismatch
-                // the flag created.
+                // The effective schedules (after `--emit-every`) are counted:
+                // a diagnostic naming only cadences the run does not use would
+                // send the reader to the model file for a mismatch the flag
+                // created.
                 let descs: Vec<String> = model_check.observations.iter()
                     .zip(&schedules)
                     .map(|(o, times)| format!(
@@ -1944,11 +1932,10 @@ fn run_simulate(inv: args::SimulateInvocation) {
             match fit_path_for_draws.as_ref() {
                 Some(fit_path) => {
                     report_replay_check(&out, check_replay_model(fit_path, &ir_path_given, &ir_path, compile));
-                    // fit.toml prior source (overrides or supplements
-                    // model priors). gh#86: the model IR is the
-                    // tier-2 fallback when the fit toml omits a prior
-                    // for a parameter that declares `~ <dist>` in the
-                    // model file.
+                    // The fit config's priors, which override or supplement
+                    // the model's: the model IR is the fallback when the fit
+                    // config omits a prior for a parameter that declares
+                    // `~ <dist>` in the model file.
                     let (draws_model, _) = util::load_ir(&ir_path_compiled).unwrap_or_else(|e| {
                         out.fail(format!("error loading model for --draws prior: {}", e));
                     });
@@ -1956,7 +1943,7 @@ fn run_simulate(inv: args::SimulateInvocation) {
                         .unwrap_or_else(|e| {
                             out.fail(format!("error: {}", e));
                         });
-                    // gh#949: the config's [fixed] block resolves at its own
+                    // The config's [fixed] block resolves at its own
                     // tier (below --params and the scenario), not in the rows.
                     base_sim_run.fit_fixed = fixed;
                     base_sim_run.fit_base = fit_base_for_draws(&out, fit_path, "prior")
@@ -1968,7 +1955,7 @@ fn run_simulate(inv: args::SimulateInvocation) {
                 None => {
                     // Priors embedded in the model IR. The rows carry only the
                     // sampled parameters; every other parameter resolves per
-                    // cell, against that cell's own scenario (gh#949).
+                    // cell, against that cell's own scenario.
                     generate_prior_draws_from_ir(&out, &ir_path_compiled, n, seed).unwrap_or_else(|e| {
                         out.fail(format!("error: {}", e));
                     })
@@ -2037,7 +2024,7 @@ fn run_simulate(inv: args::SimulateInvocation) {
                     out.fail(format!("error: {}", e));
                 });
             // The `--chains` / `--exclude-chains` selection is applied through
-            // the draws authority, the one seam every reader of a cloud shares.
+            // `PosteriorDrawsRef`, which every reader of a cloud uses.
             if let Some(sel) = &posterior_selection {
                 warn_posterior_selection(&out, sel, &resolved.draws_path);
             }
@@ -2051,10 +2038,10 @@ fn run_simulate(inv: args::SimulateInvocation) {
             let method_label = resolved.method
                 .map(|m| m.as_str())
                 .unwrap_or("posterior");
-            // gh#630 (ebola F35): never silently replay the full cloud — a
-            // 60k-draw posterior is hours of forward solves and a 21 MB
-            // --draws-out. Same strided default cap as `camdl predict`
-            // (never front-biased), raised or lowered with --n-draws.
+            // The full cloud is not replayed silently: a large posterior is
+            // many forward solves and a large --draws-out. The same strided
+            // default cap as `camdl predict` (spread across the cloud, not its
+            // front), raised or lowered with --n-draws.
             let cap = a.n_draws.unwrap_or(crate::fit::predict::DEFAULT_PREDICT_DRAWS);
             let total = loaded.len();
             let loaded: Vec<HashMap<String, f64>> = if total > cap {
@@ -2075,7 +2062,7 @@ fn run_simulate(inv: args::SimulateInvocation) {
             loaded
             }
         } else {
-            // File path. #273: when --fit is supplied, the fit's [fixed] block
+            // A draws file. When --fit is supplied, the fit's [fixed] block
             // supplies every parameter the draws columns lack (a raw posterior
             // trace tail carries only the estimated columns). It resolves at
             // its own tier (2, below --params and the scenario), as on the
@@ -2118,7 +2105,7 @@ fn run_simulate(inv: args::SimulateInvocation) {
     let n_draws = draws.len();
 
     let n_scenarios = scenario_list.len();
-    // The parameter-point axis is EITHER the design (sweep points) OR the
+    // The parameter-point axis is either the design (sweep points) or the
     // sample (draws); clap refuses both flags together.
     let n_points = match &design {
         Some((points, _)) => points.len(),
@@ -2139,21 +2126,19 @@ fn run_simulate(inv: args::SimulateInvocation) {
         out.say(format_args!("{} = {} runs", parts.join(" × "), total_runs));
     }
 
-    // ── Build the SimulateJob and route through the unified engine ──────────
+    // ── Build the SimulateJob the engine runs ───────────────────────────────
     //
     // Built before the dry-run branch so a dry run refuses what the run would
-    // (a scenario touching a `--draws <file>` column, gh#572).
+    // (a scenario touching a `--draws <file>` column).
     //
-    // `simulate` runs through `engine::run_job` (run-spec
-    // §3.1). The wide-format trajectory + combined-obs output shape lives
-    // in `StreamSink`; the engine owns the cell loop, seed arithmetic, and
-    // per-cell SimRun construction (determinism PIN: tests/determinism_pin.rs).
+    // `simulate` runs through `engine::run_job` (run-spec §3.1), which owns the
+    // cell loop, the seed arithmetic and each cell's SimRun; its output is
+    // pinned by `tests/determinism_pin.rs`.
     //
-    // Scenario mapping (mirrors the pre-unification per-cell SimRun):
+    // Scenario mapping:
     //   - `--scenario a,b`  → [Named("a"), Named("b")]  (preset path).
     //   - no `--scenario`   → a single ad-hoc Inline carrying the CLI
-    //     --enable/--disable (or empty), so the baseline path keeps
-    //     `scenario_name = None` exactly as before.
+    //     --enable/--disable (or empty).
     use crate::sim_job::{ParamSource, ScenarioRef, Seeds, SimulateJob};
     // The ad-hoc arm's label, derived from what the flags resolved to
     // (`sim_job::adhoc_arm_label`), is the name its `ScenarioRef::Inline`
@@ -2196,11 +2181,11 @@ fn run_simulate(inv: args::SimulateInvocation) {
         let rows: Vec<indexmap::IndexMap<String, f64>> = draws.iter()
             .map(|m| m.iter().map(|(k, v)| (k.clone(), *v)).collect())
             .collect();
-        // A user-authored draws FILE (not the generated `uniform`/`prior`/
+        // A user-authored draws file (not the generated `uniform`/`prior`/
         // `posterior` sources). Carried as `Some(path)` so a scenario ×
-        // draws-file column collision is refused naming the file (gh#572);
-        // generated draws are not checked (a scenario over them is the
-        // intended counterfactual).
+        // draws-file column collision is refused naming the file; generated
+        // draws are not checked, since a scenario over them is the intended
+        // counterfactual.
         let explicit_file = match src.as_str() {
             "uniform" | "prior" | "posterior" => None,
             _ => Some(std::path::PathBuf::from(src)),
@@ -2275,9 +2260,8 @@ fn run_simulate(inv: args::SimulateInvocation) {
         parallel: execution.threads,
     };
 
-    // Refuse what the run would refuse — a scenario touching a `--draws <file>`
-    // column or a sweep (gh#572), or a `--param` it sets or scales (gh#571) —
-    // before any branch: `--dry-run` and `--event-log` do not reach
+    // Refuse what the run would refuse (a scenario touching a `--draws <file>`
+    // column or a sweep, or a `--param` it sets or scales) before any branch: `--dry-run` and `--event-log` do not reach
     // `engine::run_job`, which checks again.
     engine::check_scenario_coordinate_collision(&job).unwrap_or_else(|e| {
         out.fail(format!("error: {}", e));
@@ -2285,10 +2269,10 @@ fn run_simulate(inv: args::SimulateInvocation) {
 
     // ── Pre-flight: every generated-draws cell has a value for every parameter
     //
-    // gh#949. Generated `prior` / `uniform` rows carry only the parameters the
+    // Generated `prior` / `uniform` rows carry only the parameters the
     // measure varies; the rest resolve per cell through the ordinary tiers.
     // A parameter that no tier supplies in some arm would otherwise surface
-    // mid-grid, after the other arms ran — so every arm is resolved once here
+    // mid-grid, after the other arms ran, so every arm is resolved once here
     // and the run is refused before anything is written, naming the arm.
     if let Some(measure) = draws_path.as_deref().and_then(GeneratedMeasure::from_source) {
         if let Err(e) = refuse_unresolvable_generated_cells(
@@ -2298,7 +2282,7 @@ fn run_simulate(inv: args::SimulateInvocation) {
         }
     }
 
-    // ── Persist sampled draws (gh#157) ──────────────────────────────────────
+    // ── Persist sampled draws ───────────────────────────────────────────────
     // `--draws-out PATH` materializes the sampled θ-per-draw as a TSV the
     // `--draws PATH` loader reads back (one row per draw, one column per
     // parameter the draw source carries). Opt-in only: absent the flag nothing
@@ -2313,7 +2297,7 @@ fn run_simulate(inv: args::SimulateInvocation) {
 
     // ── `--design-from`: simulate on a fit's own observation design ─────────
     //
-    // gh#831. The rows come from the bound data rather than from the model's
+    // The rows come from the bound data rather than from the model's
     // `emit_schedule`, so this leaves the store: what it produces is a
     // dataset written from the resolved inputs, not a stored result.
     if let Some(ref design_toml) = a.design_from {
@@ -2360,7 +2344,7 @@ fn run_simulate(inv: args::SimulateInvocation) {
         }
     }
 
-    // ── Generated quantities (proposal 2026-06-25) ──────────────────────────
+    // ── Generated quantities ────────────────────────────────────────────────
     // With `--quantities-out` each cell evaluates the model's `quantities {}`
     // block as a by-product, and the tables are rendered from them. Without
     // it, a model that declares quantities prints a one-line note.
@@ -2374,7 +2358,7 @@ fn run_simulate(inv: args::SimulateInvocation) {
             // A sweep point is a design coordinate like a scenario: one
             // replicate per point is one realization per group (point mode),
             // more is a band over the replicates of each group, never a band
-            // across points or scenarios (gh#562).
+            // across points or scenarios.
             let mode = if matches!(
                 job.source,
                 crate::sim_job::ParamSource::Point { replicates: 1 }
@@ -2461,7 +2445,7 @@ fn fit_table_files(fit_ref: &str) -> Result<Vec<(String, String)>, String> {
 }
 
 /// Materialize the per-draw `y_sim` for the streams an `observations.<stream>`
-/// quantity reduces. Samples every schedule-bearing stream in DECLARATION order
+/// quantity reduces. Samples every schedule-bearing stream in declaration order
 /// with the cell's `obs_seed` — the same RNG walk `simulate --obs` performs — so
 /// the quantity reduces exactly the draws `--obs` would emit (no redraw). A
 /// referenced stream that is fit-only (no `emit_schedule`) is a hard error.
@@ -2473,15 +2457,15 @@ fn materialize_obs_for_quantities(
     compiled: &std::sync::Arc<sim::CompiledModel>,
     params: &[f64],
     obs_seed: u64,
-    // gh#641: `Some(T)` when the cell was restarted from a filtered state at
+    // `Some(T)` when the cell was restarted from a filtered state at
     // `T`. Threaded rather than defaulted so an obs-sourced quantity reduces
     // over exactly the series `--obs` emits for the same cell.
     restart: Option<crate::obs_emit::Restart>,
-    // gh#656: the `--emit-every` override, for the same reason — the quantity
-    // must reduce over the series `--obs` would emit under the same flags.
+    // The `--emit-every` override, for the same reason: the quantity reduces
+    // over the series `--obs` would emit under the same flags.
     emit: Option<&crate::emit_every::EmitEvery>,
 ) -> Result<sim::quantity::ObsSeriesSet, String> {
-    // gh#829: the draws below carry no data columns, so a quantity over a
+    // The draws below carry no data columns, so a quantity over a
     // stream whose likelihood reads one would reduce a series of zeros.
     for obs_ir in model.observations.iter().filter(|o| referenced.contains(&o.name.as_str())) {
         crate::obs_emit::check_data_columns_supplied(
@@ -2493,10 +2477,10 @@ fn materialize_obs_for_quantities(
         std::collections::HashMap::new();
     for obs_ir in &model.observations {
         let times = match &obs_ir.emit_schedule {
-            // The CELL's horizon (`model` here is the cell's resolved model, so
-            // a scenario `simulate { to }` has already moved it) — never the
+            // The cell's horizon (`model` here is the cell's resolved model, so
+            // a scenario `simulate { to }` has already moved it), not the
             // schedule's baked `end`, which would reduce an obs-sourced quantity
-            // over fabricated tail values (gh#561).
+            // over fabricated tail values.
             Some(s) => {
                 let s = crate::emit_every::apply_override(emit, obs_ir, s)?;
                 if let Some(restart) = restart {
@@ -2512,7 +2496,7 @@ fn materialize_obs_for_quantities(
         let sampler =
             sim::inference::obs_model::compile_obs_sample_pf(obs_ir, compiled.clone(), params)
                 .map_err(|e| e.to_string())?;
-        // The rows the stream's declaration assigns to these times (gh#833):
+        // The rows the stream's declaration assigns to these times:
         // the same rows `--obs` writes, so a quantity sourced from a stream
         // reduces over exactly the file the stream would emit.
         let plan = crate::obs_emit::plan_emission(
@@ -2521,8 +2505,8 @@ fn materialize_obs_for_quantities(
         )?;
         let projected = project_coverages(traj, obs_ir, model, &plan.scored(), compiled.eval)?;
         // Each row is drawn where it is scored, and named on the series by
-        // its label, as the `--obs` file names it: which time names a row is
-        // a separate question (D69), not settled here.
+        // its label, as the `--obs` file names it; which time should name a
+        // row is not settled here.
         let times: Vec<f64> = plan.rows.iter().map(|r| r.label).collect();
         let mut vals = Vec::with_capacity(times.len());
         for (ti, row) in plan.rows.iter().enumerate() {
@@ -2592,7 +2576,7 @@ fn resolve_sim_config(
     }
     // The binomial sampler changes every chain-binomial draw and is not in the
     // run identity, for the same reason: only `camdl predict` sets one other
-    // than BTPE (D78), and its replay writes no leaf.
+    // than BTPE, and its replay writes no leaf.
     if run.simulator.binomial() != sim::rng::BinomialAlgorithm::Btpe {
         return Err(format!(
             "internal: a content-addressed simulate cannot draw with the {} binomial \
@@ -2600,21 +2584,18 @@ fn resolve_sim_config(
              into the config level before routing a CAS-writing path through it.",
             run.simulator.binomial()));
     }
-    // The model the engine starts every cell from — the one load
-    // `resolve_run_model` also takes (`util::load_run_model`), so the model
-    // that is HASHED and the model that RUNS cannot diverge (gh#583 item C).
-    // Anchor substitution (gh#616) and `--integrator` (audit 2026-08-23 #1)
-    // happen there, once, for both. Params are NOT applied: the `params` level
-    // is resolved per cell, from the cell's own `SimRun`, by the resolver call
-    // the engine makes.
+    // The model the engine starts every cell from: the same load
+    // `resolve_run_model` takes (`util::load_run_model`), so the model that is
+    // hashed and the model that runs are one value. Anchor substitution and
+    // `--integrator` happen there, once, for both. Params are not applied: the
+    // `params` level is resolved per cell, from the cell's own `SimRun`, by the
+    // resolver call the engine makes.
     //
-    // NOTE for the deferred `value_at`-under-simulate work (F23): the anchor
-    // argument does NOT extend to quantity anchors. `Model::hash_into`
-    // deliberately EXCLUDES `quantities` (and `contrasts`) so reporting can
-    // never re-key a run — so resolving a `value_at(…, last_obs)` here would
-    // change no hashed field, and two vintages would share a `run_id` while
-    // reporting different numbers. Whoever lands F23 must key the resolved
-    // anchor EXPLICITLY; no model field will do it for them.
+    // This does not extend to quantity anchors: `quantities` and `contrasts`
+    // are not hashed, so resolving a `value_at(…, last_obs)` here would change
+    // no keyed field and two data vintages would share a `run_id` while
+    // reporting different numbers (`obs_anchor`'s module doc, "Quantity
+    // anchors are not in the model's stored part").
     let base_model = util::load_run_model(run)?;
 
     // A named scenario the model does not declare is refused here, before any
@@ -2686,7 +2667,7 @@ fn write_transition_diagnostics(traj: &sim::Trajectory) {
 
 /// `camdl simulate --design-from <fit.toml>`: simulate on the observation
 /// design that fit config binds, and write the dataset as the files the loader
-/// reads (gh#831).
+/// reads.
 ///
 /// The design is read through the same seam `fit run` uses
 /// (`resolve_and_load_obs_streams`), so each stream's rows here are the rows
@@ -2707,7 +2688,7 @@ fn simulate_on_bound_design(
     dt: f64,
 ) -> Result<(), String> {
     // The parameter vectors this writes a dataset for. Without `--draws` the
-    // base run IS the vector (`--params` / `--param`).
+    // base run is the vector (`--params` / `--param`).
     let points: Vec<indexmap::IndexMap<String, f64>> = if draws_given {
         draws.iter()
             .map(|m| m.iter().map(|(k, v)| (k.clone(), *v)).collect())
@@ -2721,7 +2702,7 @@ fn simulate_on_bound_design(
     }
 
     // Each draw is its own realisation, seeded the way every other draw grid is
-    // (`engine::process_seed_for` — the determinism PIN's arithmetic): a lone
+    // (`engine::process_seed_for`, pinned by `tests/determinism_pin.rs`): a lone
     // point keeps `--seed` untouched, and a grid mixes the draw index in, so
     // two draws do not share one process trajectory.
     let run_for = |i: usize, point: &indexmap::IndexMap<String, f64>| util::SimRun {
@@ -2780,15 +2761,7 @@ fn simulate_on_bound_design(
     Ok(())
 }
 
-/// gh#626: resolve the global observation anchors (`first_obs`, `last_obs`)
-/// for an anchored `--to`, from the fit's `[data.observations]` bindings.
-/// `--fit` accepts a fit toml, or a stored fit by handle (`@label`, an id
-/// prefix or its folder), whose stored training files it reads.
-/// Streams load through the same shared seam as
-/// pfilter/profile, so dated time columns, long-form families, and holes
-/// resolve exactly as at fit time; anchors fold over the training rows the
-/// config's `holdout_after` leaves, and rows whose value is `NA` count
-/// toward neither anchor (D40).
+/// The data source a stream's observations are bound under.
 fn o_source(o: &ir::observation::ObservationModel) -> String { o.source.clone() }
 
 /// The step `simulate` reads the observed window of `--fit` at: `--dt` when
@@ -2816,6 +2789,12 @@ fn simulate_anchor_dt(model: &ir::Model, fit_ref: &std::path::Path, flag_dt: Opt
     Ok(flag_dt.unwrap_or(simulator.dt().get()))
 }
 
+/// The global observation anchors (`first_obs`, `last_obs`) for an anchored
+/// `--to` or model, from the fit's `[data.observations]` bindings. `--fit`
+/// accepts a fit toml, or a stored fit by handle (`@label`, an id prefix or
+/// its folder), whose stored training files it reads. Streams load through the
+/// reader pfilter and profile use, so dated time columns, long-form families
+/// and holes resolve as at fit time; the fold is [`obs_anchors_from_bindings`].
 fn resolve_simulate_obs_anchors(
     model: &ir::Model,
     fit_ref: &std::path::Path,
@@ -2873,7 +2852,7 @@ fn simulate_fit_config_start(fit_ref: &std::path::Path) -> Result<Option<String>
     })
 }
 
-/// The problem `simulate --fit` names. A bare fit.toml needs NO completed run;
+/// The problem `simulate --fit` names. A bare fit.toml needs no completed run;
 /// run dirs / @labels / hashes resolve through the store (a stored fit's
 /// config, whose `[simulate] from` is the start that fit was fitted from).
 fn simulate_fit_problem(
@@ -2890,8 +2869,8 @@ fn simulate_fit_problem(
 
 /// The fold over a config already in hand. Split out so `camdl predict` — which
 /// has resolved its config long before it could look up a `--fit` ref —
-/// resolves anchors through the SAME reader as `simulate`, rather than growing a
-/// second one that could disagree about which rows count as observation times.
+/// resolves anchors through the same reader as `simulate`, not a second one
+/// that could disagree about which rows count as observation times.
 pub(crate) fn obs_anchors_from_config(
     model: &ir::Model,
     config: &crate::fit::config_v2::Problem,
@@ -2913,14 +2892,14 @@ pub(crate) fn obs_anchors_from_config(
         config.data.as_ref().and_then(|d| d.holdout_after.as_ref()))
 }
 
-/// The fold itself, over `(binding key → file)` pairs a command has ALREADY
+/// The fold itself, over `(binding key → file)` pairs a command has already
 /// resolved. `pfilter` and `profile` reach it directly: their bindings
 /// come from `--data` flags as often as from a fit toml, and re-deriving the
 /// window from a config they may not have would be a second reader that could
 /// disagree with the one they score against.
 ///
-/// The anchors are the observed window of the training rows (D40,
-/// `docs/engineering/forecasting.md` §1.8): `first_obs` the earliest start
+/// The anchors are the observed window of the training rows
+/// (`docs/engineering/forecasting.md` §1.8): `first_obs` the earliest start
 /// and `last_obs` the latest end of a row that carries a value, across every
 /// bound stream. Under `holdout_after` the training rows are the ones the fit
 /// trains on (the cutoff's own anchors resolve over the full files), so rows
@@ -2942,9 +2921,9 @@ pub(crate) fn obs_anchors_from_bindings(
         t_start: model.simulation.t_start,
         format: crate::caltime_load::TimeFormat::Auto,
     };
-    // The rows load through `load_observations` directly (the same reader the
-    // shared seam wraps) — no CompiledModel, so a model whose estimated params
-    // carry no values still anchors.
+    // The rows load through `load_observations` directly (the reader
+    // `resolve_and_load_obs_streams` wraps), with no CompiledModel, so a model
+    // whose estimated params carry no values still anchors.
     let effective = crate::fit::runner::data_bindings_to_effective(model, bound)?;
     let mut rows: std::collections::BTreeMap<String, Vec<crate::fit::observed_rows::ObservedRow>> =
         std::collections::BTreeMap::new();
@@ -2971,23 +2950,22 @@ pub(crate) fn obs_anchors_from_bindings(
 
 /// Generate observation times from an IR schedule, confined to `t_end`.
 ///
-/// `restart_origin` is `Some(T)` **only** when the run was restarted from a
-/// filtered state at `T` (`simulate --init-state`, gh#641); then times before
-/// `T` are dropped, because the run has no trajectory there at all. `None` — the
-/// default, and every path that does not restart — leaves the lower end alone
-/// and is byte-identical to not having this parameter.
+/// `restart_origin` is `Some(T)` only when the run was restarted from a
+/// filtered state at `T` (`simulate --init-state`); then times before `T` are
+/// dropped, because the run has no trajectory there. `None`, on every path that
+/// does not restart, leaves the lower end alone.
 ///
-/// It is deliberately an `Option<f64>` rather than the run's `t_start`. Those
-/// two look interchangeable and are not: dropping times below a plain `t_start`
-/// would convert the gh#589 fail-closed guard into silent truncation for a model
-/// whose author listed `emit_schedule = at [...]` times outside its own window.
-/// The guard is right to reject that — the author declared observations the run
-/// cannot produce — and only a restart has a reason to prefer dropping, since
-/// there the pre-origin times are historical and the data already covers them.
+/// It is an `Option<f64>` rather than the run's `t_start` because the two are
+/// not interchangeable: dropping times below a plain `t_start` would turn the
+/// off-grid refusal (`check_obs_times_on_snapshot_grid`) into silent truncation
+/// for a model whose author listed `emit_schedule = at [...]` times outside its
+/// own window. Refusing is right there, since the author declared observations
+/// the run cannot produce; only a restart has a reason to drop them, since its
+/// pre-origin times are historical and the data already covers them.
 ///
-/// The cadence is always anchored to the schedule's own `start`, never re-based
-/// on the origin: a restarted run still emits on the declared grid, just from
-/// its first in-window time onward.
+/// The cadence stays anchored to the schedule's own `start`, not re-based on
+/// the origin: a restarted run emits on the declared grid, from its first
+/// in-window time onward.
 pub(crate) fn obs_schedule_times(
     schedule: &ir::observation::ObservationSchedule,
     restart_origin: Option<f64>,
@@ -2996,7 +2974,7 @@ pub(crate) fn obs_schedule_times(
     let after_origin =
         |t: f64| restart_origin.is_none_or(|origin| t >= origin - OBS_SNAP_EPS);
     // The horizon test `sim::output::output_times` applies to the recording
-    // axis, so both axes agree on whether the terminal point is in (gh#606).
+    // axis, so both axes agree on whether the terminal point is in.
     let in_horizon = |t: f64| t <= t_end + sim::schedule::output_tol(t_end);
     match schedule {
         ir::observation::ObservationSchedule::Regular(reg) => {
@@ -3016,39 +2994,36 @@ pub(crate) fn obs_schedule_times(
     }
 }
 
-/// Emission times for `simulate --obs` on one stream, confined to `t_end` and —
-/// only for a restarted run — to `restart_origin`.
-/// `emit_schedule` is the SIMULATE-only cadence (proposal §2.5); a model that
-/// only ever fits omits it and so cannot generate synthetic data — a hard error
-/// naming the fix, not a silent empty series.
+/// Emission times for `simulate --obs` on one stream, confined to `t_end` and,
+/// for a restarted run only, to `restart_origin`. `emit_schedule` is the
+/// cadence of simulated observations only; a stream that omits it is fit-only
+/// and cannot generate synthetic data, which is an error naming the fix rather
+/// than a silent empty series.
 ///
-/// **`restart_origin` is `Some` only under `--init-state`** (gh#641). A forecast
-/// begins at the filtered state's origin, so an emit time before it has no
-/// snapshot to project from; those times are historical and the observed data
-/// already covers them. See [`obs_schedule_times`] for why this is an `Option`
-/// and not simply the run's `t_start`.
+/// `restart_origin` is `Some` only under `--init-state`. A forecast begins at
+/// the filtered state's origin, so an emit time before it has no snapshot to
+/// project from; those times are historical and the observed data already
+/// covers them. See [`obs_schedule_times`] for why this is an `Option` and not
+/// the run's `t_start`.
 ///
-/// **`t_end` is the RUN's horizon, not the schedule's baked `end`** (gh#561).
-/// The expander bakes `ObsRegular.end` from the MODEL-level `simulate { to }` at
-/// compile time (`expander.ml:7692`), so it is a copy of the model horizon and
-/// not an author-declared observation end. Once a scenario can move the window,
-/// trusting the baked value emits observations past the end of the run's own
-/// trajectory — and every reader clamps (`snap_at` returns the last snapshot
-/// ≤ t, and the cumulative-flow reader freezes), so the surplus rows are
-/// FABRICATED: zeros for an incidence stream, and for a prevalence stream a
+/// `t_end` is the run's horizon, not the schedule's baked `end`. The expander
+/// (`expander.ml`) bakes `ObsRegular.end` from the model-level
+/// `simulate { to }` at compile time, so it is a copy of the model horizon,
+/// not an author-declared observation end. When a scenario moves the window,
+/// the baked value would emit observations past the end of the run's own
+/// trajectory, and every reader clamps (`snap_at` returns the last snapshot
+/// ≤ t, and the cumulative-flow reader freezes), so the surplus rows would be
+/// fabricated: zeros for an incidence stream, and for a prevalence stream a
 /// frozen compartment dressed in fresh observation noise, which reads as a
-/// perfectly plausible plateau. Confining to the run's horizon — exactly what
-/// `sim::output::output_times` does for the trajectory axis — makes the
-/// observation axis honour `simulation.t_end` as the sole horizon authority too
-/// (gh#143). Byte-identical whenever the run uses the model horizon, since the
-/// baked `end` is then the same number.
+/// plausible plateau. Confining to the run's horizon, as
+/// `sim::output::output_times` does for the trajectory axis, makes
+/// `simulation.t_end` the horizon of both axes. When the run uses the model
+/// horizon the baked `end` is the same number.
 ///
-/// **`emit` is the `--emit-every` override** (gh#656), applied HERE rather than
-/// by rewriting the compiled IR: `emit_schedule` never enters the likelihood, so
+/// `emit` is the `--emit-every` override, applied here rather than by
+/// rewriting the compiled IR: `emit_schedule` never enters the likelihood, so
 /// moving the model hash for it would re-key a fit against real data over a
-/// change that fit cannot see. `None` for every run without the flag, which
-/// leaves the emitted times, and every artifact address derived from them,
-/// exactly as they were.
+/// change that fit cannot see. `None` for every run without the flag.
 pub(crate) fn obs_emit_schedule_times(
     obs: &ir::observation::ObservationModel,
     restart: Option<crate::obs_emit::Restart>,
@@ -3074,33 +3049,30 @@ pub(crate) fn obs_emit_schedule_times(
     }
 }
 
-/// Project observable quantities from a trajectory at all observation times.
+/// The absolute tolerance for "this observation time is this recorded
+/// snapshot".
 ///
-/// For CumulativeFlow: accumulate per-snapshot flows, difference between
-/// consecutive observation times to get per-interval flow counts.
-/// For CurrentPop/CurrentPopSum: read state at snapshot closest to each obs time.
-/// Tolerance for "this observation time IS this recorded snapshot".
-///
-/// Absolute, and deliberately the single authority: the guard, `snap_at`, and
-/// the incidence walk must agree, or the guard validates one relationship while
-/// the projection resolves a different one (gh#589 review). Absolute rather
-/// than relative because that is what the resolvers have always used; changing
-/// the resolvers' behaviour is a separate question from making them consistent.
+/// The off-grid guard, `snap_at` and the incidence walk all resolve through
+/// [`resolved_snapshot_index`] under this one constant; with different
+/// tolerances the guard would validate one relationship while the projection
+/// resolved a different one. It is absolute because the resolvers are; making
+/// it relative would change what every resolver returns, a separate question
+/// from keeping them consistent.
 pub(crate) const OBS_SNAP_EPS: f64 = 1e-9;
 
 /// The recorded snapshot a projection time resolves to — the last snapshot at
 /// or before `t`, under [`OBS_SNAP_EPS`]. `None` when `t` precedes every
 /// recorded snapshot.
 ///
-/// The single predicate: the on-grid guards below, the cumulative-flow walk,
-/// and the conditioning-boundary read all resolve through this one function, so
-/// a guard can never validate a relationship under a predicate the projection
-/// then resolves under a different one (gh#589 review).
+/// The on-grid guards below, the cumulative-flow walk, and the
+/// conditioning-boundary read all resolve through this function, so a guard
+/// does not validate a relationship under a predicate the projection then
+/// resolves under a different one.
 fn resolved_snapshot_index(traj: &sim::Trajectory, t: f64) -> Option<usize> {
     traj.snapshots.iter().rposition(|s| s.t <= t + OBS_SNAP_EPS)
 }
 
-/// Whether `t` IS a recorded snapshot time (not merely resolvable to an earlier
+/// Whether `t` is a recorded snapshot time (not merely resolvable to an earlier
 /// one). See [`resolved_snapshot_index`].
 fn is_recorded_snapshot(traj: &sim::Trajectory, t: f64) -> bool {
     match resolved_snapshot_index(traj, t) {
@@ -3112,14 +3084,14 @@ fn is_recorded_snapshot(traj: &sim::Trajectory, t: f64) -> bool {
 /// Every observation time must land on a recorded snapshot.
 ///
 /// The projection below reads the trajectory, not integrator state, so an
-/// observation time that falls BETWEEN snapshots silently reads the earlier one:
-/// a flow collapses its whole interval onto the snapshot boundary (six zeros
-/// then a lump) and a stock becomes a step function. The emitted file still
-/// carries the requested timestamps, so the corruption is invisible — and
+/// observation time that falls between snapshots silently reads the earlier
+/// one: a flow collapses its whole interval onto the snapshot boundary (six
+/// zeros then a lump) and a stock becomes a step function. The emitted file
+/// still carries the requested timestamps, so the corruption is invisible, and
 /// `--obs` output is normally fitted (incident
-/// `docs/dev/incidents/2026-08-12-obs-quantized-to-output-grid.md`, gh#589).
+/// `docs/dev/incidents/2026-08-12-obs-quantized-to-output-grid.md`).
 ///
-/// The condition is MISALIGNMENT, not coarseness: an `emit_schedule` at t = 3.5
+/// The condition is misalignment, not coarseness: an `emit_schedule` at t = 3.5
 /// against output every 1 snaps exactly as badly as daily-against-weekly.
 ///
 /// This is a guard, not the fix. The fix is to sample from integrator state at
@@ -3140,26 +3112,22 @@ fn check_obs_times_on_snapshot_grid(
             stream
         ));
     }
-    // The guard must use the SAME predicate the projection resolves with, not a
-    // parallel one. An earlier version compared with a RELATIVE tolerance while
-    // `snap_at` and `incidence_over` resolve with an ABSOLUTE `OBS_SNAP_EPS`;
-    // those cross over at t > 1000, beyond which the guard accepted times the
-    // projection then snapped away from — reinstating the silent-wrong this
-    // guard exists to prevent, one layer up. Validating a relationship under one
-    // predicate and resolving it under another is the defect, so there is now
-    // one predicate (`is_recorded_snapshot`).
+    // The guard uses the predicate the projection resolves with
+    // (`is_recorded_snapshot`). A relative tolerance here, against the absolute
+    // `OBS_SNAP_EPS` of `snap_at` and `incidence_over`, would differ from it
+    // at large t and accept times the projection then snapped away from.
     let off_grid = obs_times.iter().find(|&&t| !is_recorded_snapshot(traj, t));
     let Some(&bad) = off_grid else {
         return Ok(());
     };
     let before = snaps.iter().rev().find(|&&s| s < bad);
     let after = snaps.iter().find(|&&s| s > bad);
-    // The guidance deliberately states the INVARIANT rather than naming one fix.
-    // Observation times reach this check from two unrelated places — a model's
-    // `emit_schedule` (simulate/synthetic) and a loaded data file's time
-    // column (`camdl predict`) — and advice that fits one is wrong for the other.
-    // Telling a `camdl predict` user to "change the emit schedule" is nonsense:
-    // there isn't one, and they cannot rewrite their data's dates.
+    // The message states the invariant rather than naming one fix.
+    // Observation times reach this check from two unrelated places, a model's
+    // `emit_schedule` (simulate/synthetic) and a loaded data file's time column
+    // (`camdl predict`), and advice that fits one is wrong for the other: a
+    // `camdl predict` user has no emit schedule to change and cannot rewrite
+    // their data's dates.
     Err(format!(
         "observation stream '{}' needs a value at t = {bad}, which is not a \
          recorded output time (nearest recorded: {} and {}).\n  \
@@ -3200,12 +3168,12 @@ pub(crate) fn run_start_of(traj: &sim::Trajectory, model: &ir::Model) -> f64 {
 /// instant, or the flow over `[start, stop)` — off the recorded trajectory.
 /// One walk serves every caller: the synthetic emitters (rows planned from the
 /// stream's declaration), `camdl predict` (rows from the bound data) and the
-/// obs-sourced quantities (gh#833).
+/// obs-sourced quantities.
 ///
 /// Both endpoints of an interval row must be recorded snapshots. Between
 /// snapshots the cumulative flow would resolve to an earlier one and silently
-/// hand part of the interval to the wrong row — the class of silent-wrong
-/// gh#702 was about (incident 2026-08-12, gh#589).
+/// hand part of the interval to the wrong row
+/// (`docs/dev/incidents/2026-08-12-obs-quantized-to-output-grid.md`).
 ///
 /// `eval` is the evaluator setting of the run that produced `traj`: a
 /// `DerivedExpr` projection compiles `model` under it, so a projection is
@@ -3219,7 +3187,7 @@ pub(crate) fn project_coverages(
 ) -> Result<Vec<f64>, String> {
     let obs_times: Vec<f64> = rows.iter().map(|r| r.0).collect();
     check_obs_times_on_snapshot_grid(traj, &obs_ir.name, &model.time_unit, &obs_times)?;
-    // Per-interval incidence over a set of transition flow indices — shared by
+    // Per-interval incidence over a set of transition flow indices, shared by
     // CumulativeFlow (one exact transition), CumulativeFlowSum (explicit strata
     // family per §25.4) and each side of a FlowRatio.
     let incidence_over = |flow_indices: &[usize]| -> Result<Vec<f64>, String> {
@@ -3257,10 +3225,10 @@ pub(crate) fn project_coverages(
             }).collect())
         }
         ir::observation::Projection::DerivedExpr(_) => {
-            // Delegated to the shared `StreamProjection` evaluator in
-            // `sim::inference::multi_stream_obs`. Same primitive the
-            // scoring path uses, so forward simulation and likelihood
-            // scoring agree on DerivedExpr semantics by construction.
+            // Delegated to the `StreamProjection` evaluator in
+            // `sim::inference::multi_stream_obs`, which the scoring path also
+            // uses, so forward simulation and likelihood scoring evaluate a
+            // DerivedExpr by the same code.
             use sim::inference::multi_stream_obs::{
                 StreamProjection, eval_stream_projection,
             };
@@ -3289,11 +3257,10 @@ pub(crate) fn project_coverages(
             }).collect())
         }
         ir::observation::Projection::FlowRatio { numerator, denominator } => {
-            // The two flow sums over the row's window — each the incidence
-            // quantity above — divided (proposal 2026-09-09). Emission and
-            // scoring agree by construction: the runtime reads the same two
-            // bins at the row's close and takes the same quotient, NaN when
-            // the denominator flow is zero.
+            // The two flow sums over the row's window, each the incidence
+            // quantity above, divided. Emission and scoring agree: the runtime
+            // reads the same two bins at the row's close and takes the same
+            // quotient (`flow_ratio`), NaN when the denominator flow is zero.
             use sim::inference::multi_stream_obs::flow_ratio;
             let indices = |names: &[String]| -> Vec<usize> {
                 names.iter()
@@ -3310,14 +3277,14 @@ pub(crate) fn project_coverages(
 
 /// The flow over each row's `[start, stop)` for a set of transition flow
 /// indices, off the recorded trajectory: build the running cumulative flow at
-/// each snapshot, then read it at each row's two boundaries. The one
-/// arithmetic every incidence quantity is read by — a `CumulativeFlow`, a
+/// each snapshot, then read it at each row's two boundaries. Every incidence
+/// quantity is read by this arithmetic (a `CumulativeFlow`, a
 /// `CumulativeFlowSum`, each side of a `FlowRatio`, and the denominator the
 /// design-preserving emitter writes for a ratio stream whose `n` is a data
-/// column (proposal 2026-09-09) — so none of them can disagree about what a
-/// row's flow is.
+/// column), so none of them can disagree about what a row's flow is.
 ///
-/// Both endpoints of a row must be recorded snapshots (the gh#589 guard).
+/// Both endpoints of a row must be recorded snapshots
+/// (see [`check_obs_times_on_snapshot_grid`]).
 pub(crate) fn incidence_over_rows(
     traj: &sim::Trajectory,
     obs_name: &str,
@@ -3338,7 +3305,7 @@ pub(crate) fn incidence_over_rows(
         }
         cum_at_snap.push((snap.t, running));
     }
-    // The cumulative flow at a boundary, which must BE a recorded snapshot.
+    // The cumulative flow at a boundary, which must be a recorded snapshot.
     let cum_at = |t: f64| -> Result<f64, String> {
         let i = resolved_snapshot_index(traj, t)
             .filter(|_| is_recorded_snapshot(traj, t))
@@ -3412,8 +3379,8 @@ fn read_comp(snap: &sim::Snapshot, loc: &CompLoc) -> f64 {
     }
 }
 
-/// A generated draw source whose rows carry only the parameters it varies
-/// (gh#949), so the remaining parameters must resolve from another tier.
+/// A generated draw source whose rows carry only the parameters it varies, so
+/// the remaining parameters must resolve from another tier.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum GeneratedMeasure {
     /// `--draws prior`: rows carry the parameters that have a prior.
@@ -3432,8 +3399,8 @@ impl GeneratedMeasure {
     }
 }
 
-/// Refuse a generated-draws job in which some arm leaves a parameter with no
-/// value (gh#949).
+/// Refuses a generated-draws job in which some arm leaves a parameter with no
+/// value.
 ///
 /// Each scenario is resolved once, at the first draw row, through the same
 /// `build_cell_sim_run` + resolver the engine runs every cell with. The rows
@@ -3528,8 +3495,8 @@ fn unset_generated_parameter_message(
 
 /// Generate N uniform random draws over the model's declared parameter bounds.
 ///
-/// Each row carries only the parameters the measure varies — those with
-/// declared bounds (gh#949). Every other parameter is left out of the row and
+/// Each row carries only the parameters the measure varies: those with
+/// declared bounds. Every other parameter is left out of the row and
 /// resolves per cell through the ordinary tiers (model default → `--params` →
 /// scenario → `--param`); writing it into the row would put its model default
 /// at the draw tier, above `--params`. `run_simulate` refuses up front a cell
@@ -3543,11 +3510,10 @@ fn generate_uniform_draws(
     let (model, _) = util::load_ir(ir_path)?;
     let mut rng = sim::rng::StatefulRng::new(seed ^ SEED_MIX_UNIFORM);
 
-    // Declared bounds only, deliberately — NOT
-    // `params_resolver::resolved_bounds` (gh#763). This sweep varies what the
-    // modeller gave a range; enrolling every `probability` in the sweep
-    // because its type carries [0, 1] would silently change what
-    // `--draws uniform` means for existing models.
+    // Declared bounds only, not `params_resolver::resolved_bounds`: this
+    // sweep varies what the modeller gave a range. Enrolling every
+    // `probability` because its type carries [0, 1] would silently vary
+    // parameters the modeller did not ask to vary.
     let bounded: Vec<(&str, f64, f64)> = model.parameters.iter()
         .filter_map(|p| p.bounds().map(|(lo, hi)| (p.name.as_str(), lo, hi)))
         .collect();
@@ -3580,43 +3546,19 @@ fn generate_uniform_draws(
     Ok(draws)
 }
 
-/// Generate N draws from declared priors in a fit.toml.
-/// Each draw is a complete parameter vector (estimated from priors + fixed).
+/// Adds a hint to a fit-config load error whose cause is that the file is not
+/// a fit config at the top level.
 ///
-/// gh#86: resolves priors through the three-tier precedence chain
-/// (fit_toml > model_ir > flat) shared with `camdl fit run` (gh#75) and
-/// `camdl profile`'s prior provenance (gh#73). This is the load-bearing
-/// change: previously the fit-toml side was the only consulted source,
-/// so a model declaring `~ <dist>` on every parameter would still be
-/// rejected if the fit toml's [estimate] blocks omitted `prior = { ... }`.
-/// Now the model-IR `~` priors satisfy the requirement.
+/// `simulate --fit <toml>` (with `--draws prior` or a draws file) loads the
+/// fit config's problem half, so a bare params file, which has no `[model]`
+/// table, fails with a serde message (`missing field \`model\``) that does
+/// not say what shape the file must have. The hint names the expected
+/// `[model]` table and points at the docs; the original error is kept, so the
+/// underlying cause is still visible.
 ///
-/// `model` is the simulate-flow's already-loaded IR. Threading it through
-/// is what enables the IR-tier fallback — without it, this function would
-/// be dependent on the config's `[model] camdl = …` path and have to
-/// re-load. The caller passes the same model used for simulation, so the
-/// priors we sample from match the model that runs.
-///
-/// Sampling reuses the same `sample_from_prior_raw` helper as
-/// `generate_prior_draws_from_ir` for distribution consistency across
-/// the two `--draws prior` modes. The deviation from the previous
-/// fit-toml-only implementation: the Exponential variant previously
-/// used `rand_distr::Exp::new(rate)` (a Ziggurat sampler) while
-/// `sample_from_prior_raw` uses inverse-CDF `-ln(U)/rate`. Both are
-/// statistically Exp(rate) with E[X] = 1/rate and Var = 1/rate² — only
-/// the RNG-byte trajectory changes. Verified by the
-/// `sample_from_prior_raw_matches_expected_moments` test, which asserts
-/// the moment-matching at N=50k.
-/// gh#158: `simulate --fit <toml>` (via `--draws prior`) loads the fit
-/// config's problem half, so a bare params file — one with no `[model]`
-/// table — fails with a raw serde message (`missing field \`model\``) that
-/// does not tell the user what shape the file must have. Append a hint
-/// naming the expected `[model]` table and pointing at the docs. The
-/// original error is preserved so the underlying cause is still visible.
-///
-/// Scoped to that one error: any other load failure (a missing data field,
-/// a legacy `[stages]` table, a typo'd key) carries its own diagnosis, and
-/// the `[model]` hint on top of it points at the one table that is present.
+/// Scoped to that error: any other load failure (a missing data field, a
+/// `[stages]` table, a misspelt key) carries its own diagnosis, and a `[model]`
+/// hint on top of it would point at a table that is present.
 fn wrap_fit_load_error(fit_path: &str, err: String) -> String {
     // Both spellings of "this is not a fit config at the top level": no
     // `[model]` table, or a bare key where the top-level tables go.
@@ -3699,12 +3641,23 @@ fn fit_base_for_draws(out: &crate::out::Out, fit_ref: &str, source: &str) -> Res
     Ok(base)
 }
 
+/// Generates N draws from the priors of a fit config's `[estimate]`
+/// parameters.
 ///
-/// Returns the draw rows — the `[estimate]` parameters only — and, separately,
+/// Each estimated parameter's prior resolves by the precedence `camdl fit run`
+/// uses (`fit::priors_precedence::resolve_priors_with_precedence`): the fit
+/// config's `prior`, else the model's `~ <dist>`, else flat. A flat prior has
+/// no finite distribution to sample and is refused. `model` is the IR the
+/// simulation runs, so the model-tier priors are those of the model that runs.
+/// Sampling goes through `sample_from_prior_raw`, as in
+/// `generate_prior_draws_from_ir`, so both `--draws prior` modes draw each
+/// distribution the same way.
+///
+/// Returns the draw rows (the `[estimate]` parameters only) and, separately,
 /// the config's resolved `[fixed]` block. The fixed values are not written
-/// into the rows (gh#949): a row resolves at the draw tier, above `--params`,
-/// while `[fixed]` belongs at the `fit.toml [fixed]` tier below it. The
-/// caller routes them there via `SimRun::fit_fixed`.
+/// into the rows: a row resolves at the draw tier, above `--params`, while
+/// `[fixed]` belongs at the `fit.toml [fixed]` tier below it. The caller
+/// routes them there via `SimRun::fit_fixed`.
 fn generate_prior_draws(
     out: &crate::out::Out,
     fit_path: &str,
@@ -3737,7 +3690,7 @@ fn generate_prior_draws(
     // estimated param in declaration order.
     let names: Vec<String> = config.estimate.keys().cloned().collect();
     let resolved = resolve_priors_with_precedence(&names, &config.estimate, model);
-    // gh#369: the draws come from the fit.toml prior where it displaces a
+    // The draws come from the fit.toml prior where it displaces a
     // model `~` prior; say so once, before any draw.
     if let Some(w) = fit::priors_precedence::format_prior_override_warning(
         &fit::priors_precedence::prior_overrides(&names, &config.estimate, model),
@@ -3745,12 +3698,12 @@ fn generate_prior_draws(
         out.say_raw(format_args!("{}", w));
     }
 
-    // Identify params with no usable prior in either source. The two
-    // flat cases are both unusable for sampling — there's no finite
-    // distribution to draw from — but they get distinguishable error
-    // text because the remediation differs:
-    //   - FlatFallback: neither tier supplied a prior; user must add one
-    //     to the model file OR the fit toml.
+    // Params with no usable prior in either source. The two flat cases are
+    // both unusable for sampling (there is no finite distribution to draw
+    // from), but they get distinct error text because the remediation
+    // differs:
+    //   - FlatFallback: neither tier supplied a prior; the user adds one
+    //     to the model file or the fit toml.
     //   - FlatExplicit: user wrote `prior = { flat = {} }`; the only
     //     remediation is to replace it with a proper distribution.
     let unusable: Vec<&str> = resolved.iter()
@@ -3787,12 +3740,11 @@ fn generate_prior_draws(
     }
 
     // Sampling. Each resolved entry corresponds to one param in `names`
-    // (and thus to one entry in `config.estimate`); to honour the
-    // precedence chain we need the original PriorDist (fit_toml ▸ ir),
-    // not the runtime `Prior`. Re-walk the precedence chain in the same
-    // order to extract the PriorDist used for sampling. The clamp uses
-    // the fit toml's `bounds` when present (preserving the existing
-    // behaviour for fit-toml-narrower-than-model bounds).
+    // (and so to one entry in `config.estimate`); sampling needs the
+    // original PriorDist (fit_toml ▸ ir), not the runtime `Prior`, so the
+    // precedence chain is re-walked in the same order to extract it. The
+    // clamp uses the fit toml's `bounds` when present, which may be narrower
+    // than the model's.
     let mut rng = sim::rng::StatefulRng::new(seed ^ SEED_MIX_PRIOR);
     let mut draws = Vec::with_capacity(n);
 
@@ -3861,9 +3813,9 @@ fn generate_prior_draws(
 
 /// Generate N draws from priors embedded in the model IR.
 ///
-/// Each row carries only the parameters that have a prior (gh#949). A
-/// parameter without one is left out of the row and resolves per cell through
-/// the ordinary tiers — model default → `--params` → the cell's own scenario →
+/// Each row carries only the parameters that have a prior. A parameter
+/// without one is left out of the row and resolves per cell through the
+/// ordinary tiers: model default → `--params` → the cell's own scenario →
 /// `--param`. Writing it into the row would put it at the draw tier, above
 /// `--params`, and (when filled from the listed scenarios) would hand one
 /// arm's scenario value to every other arm. `run_simulate` refuses up front a
@@ -3876,8 +3828,8 @@ fn generate_prior_draws_from_ir(
 ) -> Result<Vec<HashMap<String, f64>>, String> {
     let (model, _) = util::load_ir(ir_path)?;
 
-    // The sampled parameters, in declaration order — the RNG consumption
-    // order, so a given seed yields the same values it always has.
+    // The sampled parameters, in declaration order, which is the RNG
+    // consumption order: reordering them changes the values a seed yields.
     let with_prior: Vec<(&ir::parameter::Parameter, &ir::parameter::PriorDist)> =
         model.parameters.iter()
             .filter_map(|p| p.prior_dist().map(|pd| (p, pd)))
@@ -3906,9 +3858,8 @@ fn generate_prior_draws_from_ir(
         let mut row = HashMap::new();
         for &(p, pd) in &with_prior {
             // Truncate to the range the parameter is valid on, which includes
-            // the one its type carries (gh#763) — otherwise this emits a
-            // `probability` outside [0, 1] that every downstream command then
-            // rejects. A no-op unless the prior actually places mass outside
+            // the one its type carries; otherwise this emits a `probability`
+            // outside [0, 1] that every downstream command then rejects. A no-op unless the prior actually places mass outside
             // that range.
             let bounds = crate::params_resolver::resolved_bounds(p);
             let (v, rejected) = sample_with_bounds(pd, bounds, &mut rng, &p.name)?;
@@ -3920,8 +3871,8 @@ fn generate_prior_draws_from_ir(
         draws.push(row);
     }
 
-    // Warn on high truncation rates — a strong signal that the prior is
-    // mis-calibrated for the declared bounds.
+    // A high truncation rate suggests the prior is mis-calibrated for the
+    // declared bounds.
     let mut report: Vec<(&str, u64)> = reject_counts.into_iter().collect();
     report.sort_by(|a, b| b.1.cmp(&a.1));
     for (name, rej) in &report {
@@ -4052,7 +4003,7 @@ fn parse_seeds_spec(spec: &str) -> Result<Vec<u64>, String> {
     }
 }
 
-/// Write sampled draws to a TSV (gh#157), one row per draw and one column
+/// Writes sampled draws to a TSV, one row per draw and one column
 /// per parameter. The column set is the union of every draw's keys, sorted
 /// for a deterministic header; values use `{:.17e}` (full f64 precision, the
 /// same format the fit pipeline writes). This is exactly the format
@@ -4088,13 +4039,9 @@ fn write_draws_tsv(path: &str, draws: &[HashMap<String, f64>]) -> Result<(), Str
     Ok(())
 }
 
-/// Load a draws TSV file. Each row is a complete parameter vector.
-/// Column names must match model parameter names.
-/// Returns Vec<HashMap<param_name, value>>.
-/// One parsed `draws.tsv` row: the optional `(chain, draw)` posterior key
-/// (gh#322 — the join key to the smoothed `trajectories.tsv`; `None` for a
-/// pre-key, param-only file) plus the model parameters, and the row's place
-/// in the file.
+/// One parsed `draws.tsv` row: the optional `(chain, draw)` posterior key (the
+/// join key to the smoothed `trajectories.tsv`; `None` for a param-only file),
+/// the model parameters, and the row's place in the file.
 #[derive(Debug, Clone)]
 pub(crate) struct KeyedDraw {
     /// The row's 0-based position among the file's data rows (the header is
@@ -4107,9 +4054,9 @@ pub(crate) struct KeyedDraw {
     pub params: HashMap<String, f64>,
 }
 
-/// Parse a `draws.tsv` KEEPING the `(chain, draw)` key. The single parser;
-/// [`load_draws_tsv`] wraps this and drops the key so every param-only reader
-/// (predict's schema validator, the engine, compare) is unchanged.
+/// Parses a `draws.tsv`, keeping the `(chain, draw)` key. [`load_draws_tsv`]
+/// wraps this and drops the key for the readers that treat a row as a
+/// parameter vector.
 #[expect(clippy::disallowed_methods, reason = "parses the draws file its caller names: `--draws FILE` or a stored fit's draws through `posterior_draws`, whose rows' parameter values a cell's identity hashes, or a chain subset's draws, read only to recompute diagnostics")]
 pub(crate) fn load_draws_tsv_keyed(path: &str) -> Result<Vec<KeyedDraw>, String> {
     let content = std::fs::read_to_string(path)
@@ -4143,8 +4090,8 @@ pub(crate) fn load_draws_tsv_keyed(path: &str) -> Result<Vec<KeyedDraw>, String>
         let mut draw: Option<usize> = None;
         let mut params = HashMap::new();
         for (col, field) in col_names.iter().zip(fields.iter()) {
-            // gh#322: `chain` / `draw` are the posterior KEY columns, not model
-            // parameters — captured as the join key, never inserted as params.
+            // `chain` / `draw` are the posterior key columns, not model
+            // parameters: captured as the join key, not inserted as params.
             match *col {
                 "chain" => {
                     chain = Some(field.parse().map_err(|_| format!(
