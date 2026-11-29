@@ -1,0 +1,30 @@
+# The comparisons of criteria 2 and 4 with the expected CRPS excess E_{y ~ P*}[CRPS(P^, y)] - E_{y ~ P*}[CRPS(P*, y)] = sum_k (F^(k) - F*(k))^2 in place of the KL divergence.
+# Written by gen/measure.py score from the oracle (gen/oracle.py), data/, ref/ and measured/runs_*.tsv.
+# S = 200 draws of beta from the exact p(beta | y_1:6) per replicate; weights by camdl's score crate (examples/reweighting_bridge.rs).
+# kl: KL(P*_week || P^_week) in nats over the 21 counts; log_score_loss: E_{y ~ P*_week}[-log P^_week(y)] in nats.
+# A measure chosen after the results were seen: no criterion reads it and criteria.tsv does not use it. A replicate's value is its mean over weeks 8-12.
+# scope committed: paired over the committed data set's replicates in which the estimator is available, interval across replicates; estimator_mean, E0_mean over them.
+# scope datasets: N = 500, per data set the mean over its available replicates, interval across data sets; E0_mean is the mean over data sets of E0's value
+# (over all its replicates) and bound 10% of it. Intervals: 95% Student-t. meets_bar: criterion 2's bar (estimator below E0, interval below 0) for committed rows,
+# criterion 4's (upper end below the bound) for datasets rows; for E3z, E4_0 and E4-E4_0 it is the same arithmetic, not a criterion.
+# Regenerate: make reweighting-measure (from the repository root).
+scope	difference	particles	replicates_or_datasets	estimator_mean	E0_mean	mean	se	lo95	hi95	bound	meets_bar
+committed	E3z - E0	50	40	0.000293709	0.0134766	-0.0131829	0.000505306	-0.0142049	-0.0121608	NA	true
+committed	E4 - E0	50	40	0.000581574	0.0134766	-0.012895	0.000494582	-0.0138954	-0.0118946	NA	true
+committed	E4_0 - E0	50	0	NA	NA	NA	NA	NA	NA	NA	false
+committed	E3z - E0	200	50	0.000218192	0.0139128	-0.0136946	0.000509911	-0.0147193	-0.0126699	NA	true
+committed	E4 - E0	200	50	0.00028278	0.0139128	-0.01363	0.000510835	-0.0146565	-0.0126034	NA	true
+committed	E4_0 - E0	200	0	NA	NA	NA	NA	NA	NA	NA	false
+committed	E3z - E0	500	50	0.00024571	0.0139128	-0.0136671	0.000509999	-0.0146919	-0.0126422	NA	true
+committed	E4 - E0	500	50	0.000260171	0.0139128	-0.0136526	0.000507433	-0.0146723	-0.0126329	NA	true
+committed	E4_0 - E0	500	0	NA	NA	NA	NA	NA	NA	NA	false
+committed	E3z - E0	2000	50	0.000233606	0.0139128	-0.0136792	0.000509921	-0.0147039	-0.0126544	NA	true
+committed	E4 - E0	2000	50	0.00024122	0.0139128	-0.0136715	0.000509425	-0.0146953	-0.0126478	NA	true
+committed	E4_0 - E0	2000	0	NA	NA	NA	NA	NA	NA	NA	false
+committed	E3z - E0	5000	50	0.000234652	0.0139128	-0.0136781	0.000508313	-0.0146996	-0.0126566	NA	true
+committed	E4 - E0	5000	50	0.000237799	0.0139128	-0.013675	0.000508538	-0.0146969	-0.012653	NA	true
+committed	E4_0 - E0	5000	1	0.00834354	0.00839626	-5.2721e-05	NA	NA	NA	NA	false
+datasets	E3z - E0	500	49	NA	0.0042102	-0.00400914	0.0012113	-0.00644462	-0.00157366	0.00042102	true
+datasets	E4 - E0	500	49	NA	0.0042102	-0.00399854	0.00121089	-0.0064332	-0.00156388	0.00042102	true
+datasets	E4_0 - E0	500	34	NA	0.0042102	4.59496e-05	1.96645e-05	5.9419e-06	8.59573e-05	0.00042102	true
+datasets	E4-E4_0	500	34	NA	0.0042102	-0.00125937	0.000277281	-0.00182351	-0.000695242	0.00042102	true
