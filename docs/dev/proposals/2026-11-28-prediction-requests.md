@@ -464,17 +464,20 @@ pub(crate) struct ImportanceWeights {
 
 pub(crate) struct WeightDiagnostics {
     khat: Option<f64>,  // None where the tail cannot be fitted
-    threshold: f64,     // min(1 − 1/log10 S, 0.7)
+    n_zero_ratio: usize, // draws held at weight 0 outside the smoothing
+    threshold: f64,     // min(1 − 1/log10 S₊, 0.7), S₊ the draws with a positive ratio
     kish_ess: f64,      // 1/Σ w²: how concentrated the weights are
-    r_eff: f64,         // relative MCMC efficiency of the raw ratios
-    psis_ess: f64,      // kish_ess × r_eff
+    r_eff: Option<f64>, // relative MCMC efficiency of the ratios; None where not estimable
+    psis_ess: Option<f64>, // kish_ess × r_eff
     reliability: Reliability,
 }
 
 /// `Reliable`: k̂ was estimated and is at or below the threshold. A diagnostic
 /// that could not be computed is `Unreliable`, with the reason.
 pub(crate) enum Reliability { Reliable, Unreliable(Vec<WhyUnreliable>) }
-pub(crate) enum WhyUnreliable { KhatAboveThreshold, KhatNotEstimable, FewerThanTenDraws }
+pub(crate) enum WhyUnreliable {
+    KhatAboveThreshold, KhatNotEstimable, FewerThanTenDraws, RelativeEfficiencyNotEstimable,
+}
 ```
 
 The source belongs to the run and the weights to each origin.
@@ -613,26 +616,62 @@ k̂ is never estimable there. The pinned releases are loo 2.10.1 and posterior
 pathological ones included: constant ratios, one dominant ratio, ratios of `−∞`,
 very large spreads, and S of 5, 10, 100 and 1000.
 
+**Zero ratios and the smoothing** (d_nzt2wllehy). A draw whose ratio is zero is
+held at weight 0 outside the smoothing, and the algorithm above runs on the S₊
+draws with a positive ratio: the tail length, the threshold min(1 − 1/log₁₀ S₊,
+0.7) and the fewer-than-ten rule all use S₊. The self-normalised estimate with
+the zeros held at 0 is the estimate over the positive draws, so they are the
+sample whose tail is fitted. loo's `psis()` run on all S draws, zeros included,
+gives zero-ratio draws positive weight when the tail of the M largest values
+reaches into them and the fit succeeds: with S = 200 and M = 40, between 161 and
+169 zeros, where at 169 nine such draws carry 8.5% of the weight (run on loo
+2.10.1). Partitioning the zeros out is camdl's; each smoothing is loo's `psis()`
+on the positive ratios, and the test vectors include that window.
+
 **Dependence between draws.** The draws are a subsample of MCMC chains
-(`--n-draws`, default 200), and successive draws are correlated. loo's
-documentation of `psis()` asks for the relative efficiency of the reciprocal
-importance ratios, `1/exp(log_ratios)`, not of the ratios, and `relative_eff`
-computes it as `posterior::ess_mean` divided by the number of draws
-(`R/effective_sample_sizes.R`): the effective sample size for estimating a mean,
-not the rank-normalised bulk ESS. camdl follows both: `r_eff` =
-`ess_mean`(exp(−(log_ratios − min log_ratios))) / S (the shift leaves the
-effective sample size unchanged and keeps log ratios near −800, which sums of
-log-likelihood increments reach, from overflowing), computed over the selected
-draws arranged by chain, as loo's `chain_id` arranges them, with `ess_mean`
-ported from the pinned posterior release and tested against it; camdl's
-rank-normalised `ess_bulk` (`score/src/convergence.rs:429`) is not used. `r_eff`
-enters the tail length and the reported `psis_ess`. Two effective sample sizes
-are reported, with names and documentation that keep them apart from each other
-and from the fit's MCMC ESS of a parameter: `kish_ess` = 1/Σ w̃², the
-concentration of the normalised smoothed weights (Eq. 8), which does not see the
-dependence between draws; and `psis_ess` = `kish_ess` × `r_eff`, as `psis_n_eff`
-computes it. Using one `r_eff` for every summary is an approximation, as it is
-in loo, and the specification will say so.
+(`--n-draws`, default 200), and successive draws are correlated. The relative
+efficiency `r_eff` that the tail length and the reported `psis_ess` take is the
+efficiency of the ratios: `r_eff` = `ess_mean`(exp(log_ratios − max log_ratios))
+/ S, over all S draws arranged by chain, a zero ratio entering as 0, with
+`ess_mean` ported from the pinned posterior release and tested against it;
+camdl's rank-normalised `ess_bulk` is not used. The values lie in [0, 1], so no
+draw is dropped and a zero is unproblematic.
+
+This departs from the wording of loo's `psis()` documentation, which asks for
+the efficiency of the reciprocal ratios, and follows its reasoning. That wording
+is written for leave-one-out, where the log ratio is minus a point's
+log-likelihood, so the reciprocal ratio is the likelihood, and loo's `loo()`
+documentation describes `r_eff` as the efficiency "for the likelihood". The PSIS
+paper defines it on the ratios r(θ) (Vehtari et al. 2024, Appendix H, "the
+effective sample size S_eff,MCMC for r(θ)"). In camdl's forward direction the
+ratio is the likelihood of the new rows, so both point to the ratios. The
+precedents for the forward direction are split and neither discusses the choice:
+loo's leave-future-out vignette passes no `r_eff`, which is 1, and the
+simulation code of Bürkner, Gabry and Vehtari (2020) passes the reciprocal. On
+correlated chains (AR(1), 4 × 50 draws, 2000 replicates of one toy model) the
+ratio form estimated a true relative efficiency of 0.165, 0.269 and 0.620 as
+0.185, 0.309 and 0.714, and the reciprocal form as 0.472, 1.087 and 1.091: where
+the likelihood of the new rows falls off faster in θ than the training
+posterior, the reciprocal is heavy-tailed and its efficiency reads as near
+independence.
+
+`r_eff` enters the tail length, M = ⌈min(0.2 S₊, 3√(S₊/r_eff))⌉ as loo's code
+has it (the paper has the floor), and the reported `psis_ess`; it does not enter
+the threshold. With S₊ of 225 or fewer the tail length is ⌈0.2 S₊⌉ for any
+`r_eff` up to 1, so at the default 200 draws it changes only `psis_ess`. Where
+`r_eff` cannot be estimated (fewer than three draws in a split chain, or
+constant ratios) it is reported as not estimable, with the reason, and is never
+replaced by 1; the tail then takes ⌈0.2 S₊⌉, and the weights are marked
+`Unreliable(RelativeEfficiencyNotEstimable)`. Two effective sample sizes are
+reported, with names and documentation that keep them apart from each other and
+from the fit's MCMC ESS of a parameter: `kish_ess` = 1/Σ w̃², the concentration
+of the normalised smoothed weights (Eq. 8), which does not see the dependence
+between draws; and `psis_ess` = `kish_ess` × `r_eff`, as `psis_n_eff` computes
+it, absent where `r_eff` is. loo keeps one `r_eff` for each observation and
+pairs it with that observation's own summary; camdl uses one per origin for
+every summary of that origin, a coarser approximation, and the specification
+says so. Each origin reports the number and fraction of zero-ratio draws, S₊, k̂
+and its threshold, the tail length, `r_eff`, `kish_ess` and `psis_ess`.
 
 **Unreliable and degenerate weights** (d_3upkutfrd2, d_bucqarwh7l, answered). A
 prediction with finite, normalisable weights is kept, and marked unreliable
