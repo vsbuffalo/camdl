@@ -23,7 +23,9 @@ are those of `main` at 962be48d2.
   construction instead.
 - **D2, default and refusals.** `--state-source` defaults to `fit` wherever the
   fit source is admissible (the table under "Resolution"), contingent on the
-  measurement's criteria; until they pass the default is `filter`. There is no
+  measurement's criteria; until they pass the default is `filter`. The first
+  measurement failed C3 on seed 33 and C4, so the default is `filter`
+  (`docs/dev/notes/2026-11-29-pgas-state-source-measurement.md`). There is no
   fallback: a PGAS fit without a complete set of restart states refuses a
   fit-state forecast with an error that says to re-fit or to pass
   `--state-source filter`. Sources are never mixed across draws and the selected
