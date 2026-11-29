@@ -509,7 +509,7 @@ pub fn take_table_oob() -> Option<(usize, i64, usize)> {
 ///
 /// `min`, `max`, the comparisons, a condition's predicate and a table index
 /// each give NaN for a NaN operand, where the `f64` operations would give a
-/// number, so the NaN reaches the value of the whole expression (gh#1382). The
+/// number, so the NaN reaches the value of the whole expression. The
 /// count is kept without the setting because an expression that is not a rate
 /// has no guard, and these evaluators cannot return an error, so there the
 /// count is the only record. A NaN that later operations propagate is counted
@@ -686,7 +686,7 @@ pub fn eval_resolved(expr: &ResolvedExpr, ctx: &EvalCtx<'_>) -> f64 {
                 }
                 // `f64::min`, `f64::max` and a comparison give a number for a
                 // NaN operand, which would hide a degenerate operation from the
-                // rate guard (gh#1382), so a NaN operand makes them NaN.
+                // rate guard, so a NaN operand makes them NaN.
                 BinOp::Min | BinOp::Max | BinOp::Eq | BinOp::Neq | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge
                     if a.is_nan() || b.is_nan() => f64::NAN,
                 BinOp::Min => a.min(b),

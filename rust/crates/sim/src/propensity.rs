@@ -189,7 +189,7 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalCtx<'_>) -> Result<f64, SimError> {
                         collapse(ctx, CollapseKind::ModByZero, crate::eval_stats::inc_div_by_zero)
                     } else { Ok(a.rem_euclid(b)) }
                 }
-                // NaN for a NaN operand, as in `eval_resolved` (gh#1382). No
+                // NaN for a NaN operand, as in `eval_resolved`. No
                 // degenerate operation reaches here as NaN, since this
                 // evaluator returns its error or its coerced 0; a NaN operand
                 // comes from arithmetic such as `inf - inf`.
