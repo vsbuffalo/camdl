@@ -342,46 +342,6 @@ fn rows_after_cut(
     Ok(targets.records().into_iter().map(|(stream, r)| (stream, Hashed::new(r))).collect())
 }
 
-/// Why the free-forward prediction cannot predict every one of `rows`, the
-/// rows after `--holdout-after` of the stream `obs`, or `None` when it can.
-/// A row is predicted over what it measures, at the design columns its
-/// record holds, so two kinds of row have no valid prediction: one that ends
-/// after `run_end` (`simulate { to }`), where the run is not simulated, and
-/// one with no value of a design column the stream's likelihood reads
-/// (`tested` in `binomial(n = tested)`), which would be drawn at zero. Each
-/// such row is named by its time.
-pub(crate) fn free_forward_refusal(
-    obs: &ir::observation::ObservationModel,
-    rows: &[crate::fit::observed_rows::ObservedRow],
-    run_end: f64,
-) -> Option<String> {
-    use crate::quantile::fmt_time;
-    let at = |rows: &[&crate::fit::observed_rows::ObservedRow]| {
-        rows.iter().map(|r| format!("t = {}", fmt_time(r.label))).collect::<Vec<_>>().join(", ")
-    };
-    let mut why = Vec::new();
-    let late: Vec<_> = rows.iter().filter(|r| r.measures.end() > run_end + sim::time::TIME_TIE_EPS).collect();
-    if !late.is_empty() {
-        why.push(format!(
-            "its row(s) after --holdout-after at {} end after the end of the run, t = {} (`simulate {{ to }}`), \
-             which is not simulated; extend the run or leave the rows out",
-            at(&late),
-            fmt_time(run_end)
-        ));
-    }
-    for column in crate::pfilter::stream_aux_columns(obs) {
-        let missing: Vec<_> = rows.iter().filter(|r| !r.design.iter().any(|(k, _)| *k == column)).collect();
-        if !missing.is_empty() {
-            why.push(format!(
-                "its row(s) after --holdout-after at {} have no value of `{column}`, which its likelihood reads, \
-                 so there is no value to draw their predictions at",
-                at(&missing)
-            ));
-        }
-    }
-    (!why.is_empty()).then(|| why.join("; "))
-}
-
 /// The partition a stored fixed point was cut by: `whole`, the partition of
 /// its stored conditioned lines, in which every row trains, recorded under
 /// the cut `trained_through` its identity holds, as the cut recorded it when

@@ -1455,13 +1455,15 @@ in the column name itself. `observed.json` (`camdl.observed/v1`) is its sibling
 for the observed series.
 
 **`report.json` says what the run computed and what refused.** Schema tag
-`camdl.predict-report/v4`, written on every `camdl predict`, with a `failures`
-list that is empty when nothing refused and a `skipped` list that is empty when
-every declared stream was covered:
+`camdl.predict-report/v5`, written on every `camdl predict`, with a `failures`
+list that is empty when nothing refused, a `skipped` list that is empty when
+every declared stream was covered, and an `omitted_rows` list of the held-out
+rows of produced streams that the free-forward prediction left out (each with
+`stream`, `times` and `reason`), empty when it left none out:
 
 ```json
 {
-  "schema": "camdl.predict-report/v4",
+  "schema": "camdl.predict-report/v5",
   "failures": [
     {
       "kind": "evaluation_failed",
@@ -1469,7 +1471,8 @@ every declared stream was covered:
       "reason": "scenario 'longer' declares …"
     }
   ],
-  "skipped": [{ "stream": "weekly_cases", "reason": "no_bound_data" }]
+  "skipped": [{ "stream": "weekly_cases", "reason": "no_bound_data" }],
+  "omitted_rows": []
 }
 ```
 
@@ -1510,17 +1513,27 @@ file given for a source goes to every block of that source, and each of them
 counts as asked for. A forecast with no stream left to forecast is an error
 naming each refusal.
 
-A fixed point's free-forward prediction refuses a stream with a row after
-`--holdout-after` that it cannot predict: a row that ends after
-`simulate { to }`, where the run is not simulated, or a row with no value of a
-design column the stream's likelihood reads (`tested` in
-`binomial(n = tested)`), which would be drawn at zero. The refusal names the
-rows by their times. The stream is skipped with the reason
-`{"held_out_rows_refused": {"refusal": "<message>"}}` and a warning on stderr,
-and does not change the exit status; it is left out of every request of the
-prediction, its one-step band included. Named by `--stream`, it refuses the
-request, exit 1, and nothing is written; with no stream left the request is
-refused, naming each refusal.
+The free-forward prediction predicts each held-out row as a row of its stream,
+over what the row measures and at the design columns it holds: a fixed point's
+rows after `--holdout-after`, and a fit's held-out rows of its training file
+after the rows `--data` supplies the stream, if any. Two kinds of held-out row
+have no valid prediction: a row that ends after `simulate { to }`, where the run
+is not simulated, and a row with no value of a design column the stream's
+likelihood reads (`tested` in `binomial(n = tested)`), which would be drawn at
+zero. Each is named by its time.
+
+- A fixed point's stream with such a row is skipped with the reason
+  `{"held_out_rows_refused": {"refusal": "<message>"}}` and a warning on stderr,
+  and does not change the exit status; it is left out of every request of the
+  prediction, its one-step band included. Named by `--stream`, it refuses the
+  request, exit 1, and nothing is written; with no stream left the request is
+  refused, naming each refusal.
+- A fit's held-out rows from the first such row on are left out of the
+  free-forward prediction alone, with a warning naming the stream, the rows and
+  the remedy, and an entry in `report.json`'s `omitted_rows`; the stream's other
+  rows and its one-step band are written. A stored fit keeps no design column of
+  its held-out rows, so every held-out row of a design-reading stream is left
+  out this way unless `--data` gives the rows.
 
 A forecast's tables are:
 

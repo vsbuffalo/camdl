@@ -23,7 +23,7 @@ time_unit = 'days
 compartments { S, I, R }
 let N = S + I + R
 parameters {
-  beta  : rate        in [0.05, 2.0]
+  beta  : rate        in [0.05, 2.0]  ~ log_normal(mu = -0.7, sigma = 0.3)
   gamma : rate        in [0.05, 1.0]
   rho   : probability in [0.05, 1.0]
   N0    : count
@@ -239,6 +239,117 @@ fn a_fixed_point_refuses_its_rows_past_the_end_of_the_run() {
     assert_eq!(out.status.code(), Some(1), "{err}");
     assert!(err.contains("no observation stream can be predicted") && err.contains("t = 31"), "{err}");
     assert!(predictions(&root).is_empty(), "nothing is stored: {err}");
+}
+
+/// A fit of [`ROWS_MODEL`]'s `prev` stream, its rows after day 14 held out.
+const ROWS_FIT: &str = r#"[model]
+camdl = "rows.camdl"
+
+[data]
+holdout_after = 14.0
+
+[data.observations]
+prev = "prev.tsv"
+
+[estimate]
+beta = { bounds = [0.2, 1.0], start = 0.5 }
+
+[fixed]
+gamma = 0.25
+rho   = 0.5
+N0    = 1000
+I0    = 5
+
+[method]
+algorithm = "pmmh"
+backend = "chain_binomial"
+chains = 1
+particles = 20
+iterations = 12
+burn_in = 2
+thin = 1
+"#;
+
+/// A stored fit's held-out rows of its training file are predicted as rows
+/// of their stream, as a fixed point's rows after the cut are: `prev`'s
+/// held-out rows at 17 and 24 are off the instants its `emit_schedule`
+/// declares, and each is predicted at its own time.
+#[test]
+fn a_stored_fits_held_out_rows_off_the_declared_periods_are_predicted() {
+    let prev = "time\tprev\n7\t3\n14\t5\n17\t6\n24\t4\n";
+    let (_fresh, root, cwd) = rows_workdir(&[("prev.tsv", prev), ("rows_fit.toml", ROWS_FIT)]);
+    let fitted = predict_in(cwd.path(), &root, &["fit", "run", "rows_fit.toml", "--label", "rows"]);
+    assert!(fitted.status.success(), "{}", String::from_utf8_lossy(&fitted.stderr));
+    let out = predict_in(cwd.path(), &root, &["predict", "@rows", "--condition", "none", "--n-draws", "4"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert_held_out_rows(&root, "prev", &[17.0, 24.0]);
+}
+
+/// A stored fit keeps no design column of its held-out rows, so a held-out
+/// row of a stream whose likelihood reads one has nothing to be drawn at.
+/// `@fit`'s survey rows after day 24 are left out of the free-forward
+/// prediction alone, with a warning naming the stream, the rows and the
+/// remedy and an entry in `report.json`; survey's training rows and its
+/// one-step band are written, and the other streams' held-out rows are
+/// predicted.
+#[test]
+fn a_stored_fits_held_out_rows_with_no_design_are_left_out_alone() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let out = predict_in(cwd.path(), &root, &["predict", "@fit", "--n-draws", "4", "--particles", "20"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(out.status.success(), "{err}");
+    assert!(
+        err.contains("warning: predict:") && err.contains("`survey`") && err.contains("t = 28, t = 35, t = 42")
+            && err.contains("tested") && err.contains("--data survey=FILE"),
+        "{err}"
+    );
+    let folder = the_prediction(&root);
+    let survey = predictive_rows(&folder, "survey");
+    let at = |condition: &str| -> Vec<f64> {
+        survey.iter().filter(|r| r["condition"] == condition).map(|r| r["time"].parse::<f64>().unwrap()).collect()
+    };
+    assert_eq!(at("none"), [7.0, 14.0, 21.0], "survey's free-forward rows are its training rows: {survey:#?}");
+    assert_eq!(at("filter"), [7.0, 14.0, 21.0], "survey's one-step band is written: {survey:#?}");
+    let report: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(folder.join("report.json")).unwrap()).unwrap();
+    assert_eq!(report["skipped"], serde_json::json!([]), "{report:#}");
+    assert_eq!(report["omitted_rows"][0]["stream"], "survey", "{report:#}");
+    assert_eq!(report["omitted_rows"][0]["times"], serde_json::json!([28.0, 35.0, 42.0]), "{report:#}");
+    let daily: Vec<f64> = predictive_rows(&folder, "daily_cases")
+        .iter()
+        .filter(|r| r["condition"] == "none" && r["role"] == "held_out")
+        .map(|r| r["time"].parse::<f64>().unwrap())
+        .collect();
+    assert_eq!(daily, (25..=63).map(f64::from).collect::<Vec<_>>());
+}
+
+/// `--data` supplying a stream only some of its rows after the training
+/// rows: the fit's held-out rows after the supplied ones are still
+/// predicted as held-out rows, not as `future` rows past the data.
+/// `@fit`'s daily rows after day 24 are held out; the file given holds the
+/// rows through day 30.
+#[test]
+fn a_stored_fits_held_out_rows_after_the_supplied_rows_are_predicted() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let daily = std::fs::read_to_string(cwd.path().join("daily_cases.tsv")).unwrap();
+    let through_30: String = daily
+        .lines()
+        .enumerate()
+        .filter(|(i, l)| *i == 0 || l.split_once('\t').is_some_and(|(t, _)| t.parse::<u32>().unwrap() <= 30))
+        .map(|(_, l)| format!("{l}\n"))
+        .collect();
+    std::fs::write(cwd.path().join("daily_30.tsv"), through_30).unwrap();
+    let out = predict_in(
+        cwd.path(),
+        &root,
+        &["predict", "@fit", "--condition", "none", "--n-draws", "4", "--data", "daily_cases=daily_30.tsv"],
+    );
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let held: Vec<f64> = (25..=63).map(f64::from).collect();
+    assert_held_out_rows(&root, "daily_cases", &held);
 }
 
 /// A row with no value whose design column is given is predicted at that

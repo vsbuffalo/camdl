@@ -22,7 +22,7 @@ use serde::{Deserialize, Serialize};
 /// The schema tag of `report.json`. Bumped by any change to the failure shape,
 /// since it is the only thing telling a consumer what contract the file was
 /// written under.
-pub const REPORT_SCHEMA: &str = "camdl.predict-report/v4";
+pub const REPORT_SCHEMA: &str = "camdl.predict-report/v5";
 
 /// Where a deterministic failure occurred.
 ///
@@ -85,8 +85,7 @@ impl DeterministicFailure {
 /// failing it (D76). A skipped stream is named and the exit status is
 /// unaffected. A stream asked for by `--stream` that cannot be produced is a
 /// [`DeterministicFailure`], or, when a forecast refused it or it holds a
-/// fixed point's held-out row that cannot be predicted, an error of the whole
-/// request.
+/// held-out row that cannot be predicted, an error of the whole request.
 ///
 /// Serializes externally tagged: `"no_bound_data"` for a unit variant,
 /// `{"forecast_refused": {"refusal": "…"}}` for the refusal.
@@ -105,11 +104,12 @@ pub enum SkipReason {
     /// rows still condition the filter; it has no targets. `refusal` is the
     /// refusal's message.
     ForecastRefused { refusal: String },
-    /// A fixed point's stream with a row after `--holdout-after` that its
-    /// free-forward prediction cannot predict (a row ending after
-    /// `simulate { to }`, or one with no value of a design column its
-    /// likelihood reads), and `--stream` did not ask for it. `refusal` names
-    /// the rows and the reason.
+    /// A stream with a held-out row (a fixed point's row after
+    /// `--holdout-after`, or a stored fit's held-out row of its training
+    /// file) that the free-forward prediction cannot predict: a row ending
+    /// after `simulate { to }`, or one with no value of a design column its
+    /// likelihood reads. `--stream` did not ask for it. `refusal` names the
+    /// rows and the reason.
     HeldOutRowsRefused { refusal: String },
 }
 
@@ -133,8 +133,8 @@ impl SkipReason {
                 "it was refused a forecast; the warning above and report.json give the reason"
             }
             SkipReason::HeldOutRowsRefused { .. } => {
-                "rows of it after --holdout-after cannot be predicted; the warning above and report.json \
-                 give the rows and the reason"
+                "held-out rows of it cannot be predicted; the warning above and report.json give the rows \
+                 and the reason"
             }
         }
     }
@@ -155,24 +155,41 @@ impl SkippedStream {
     }
 }
 
+/// Held-out rows of a produced stream that the free-forward prediction left
+/// out, and why: a stored fit's held-out rows it cannot predict, such as
+/// the rows of a stream whose likelihood reads a design column the stored
+/// problem does not keep. The stream's other rows, and its one-step band,
+/// are written.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct OmittedRows {
+    /// The leaf (observation block) name.
+    pub stream: String,
+    /// The rows' labels, in model time.
+    pub times: Vec<f64>,
+    pub reason: String,
+}
+
 /// Write `report.json` beside the predictive artifacts and return its path.
 ///
 /// Written on every run, not only a failing one: `"failures": []` is the
 /// statement that the run computed everything it set out to, and a consumer
 /// that has to distinguish "no failures" from "no report" by the file's
 /// absence cannot tell either from a run that crashed before writing.
-/// `skipped` names the streams left out without failing the run, and is
-/// written when empty for the same reason.
+/// `skipped` names the streams left out without failing the run, and
+/// `omitted_rows` the held-out rows of produced streams the free-forward
+/// prediction left out; each is written when empty for the same reason.
 pub fn write_report(
     segment: &Path,
     name: &str,
     failures: &[DeterministicFailure],
     skipped: &[SkippedStream],
+    omitted_rows: &[OmittedRows],
 ) -> Result<PathBuf, String> {
     let mut doc = serde_json::json!({
         "schema": REPORT_SCHEMA,
         "failures": failures,
         "skipped": skipped,
+        "omitted_rows": omitted_rows,
     });
     crate::fit::predict::stamp_engine(&mut doc);
     let path = segment.join(format!("{name}.json"));
@@ -202,7 +219,7 @@ mod tests {
     fn a_clean_run_writes_an_empty_failure_list() {
         let dir = crate::test_support::unique_temp_dir("predict_report_clean");
         std::fs::create_dir_all(&dir).unwrap();
-        let path = write_report(&dir, "report", &[], &[]).unwrap();
+        let path = write_report(&dir, "report", &[], &[], &[]).unwrap();
         let v: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(v["schema"], REPORT_SCHEMA);
@@ -229,7 +246,7 @@ mod tests {
                 reason: "3 of 200 draws non-finite".to_string(),
             },
         ];
-        let path = write_report(&dir, "report", &failures, &[]).unwrap();
+        let path = write_report(&dir, "report", &failures, &[], &[]).unwrap();
         let v: serde_json::Value =
             serde_json::from_str(&std::fs::read_to_string(&path).unwrap()).unwrap();
         assert_eq!(v["failures"][0]["kind"], "evaluation_failed");

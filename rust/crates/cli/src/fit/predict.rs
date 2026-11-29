@@ -94,13 +94,13 @@ struct TrainingRows {
     /// The sources with a `[data.holdout]` file, sorted. Those files are not
     /// read here, so none of their rows is predicted.
     holdout_sources: Vec<String>,
-    /// The labels (the times rows are emitted at) of each stream's rows past
-    /// the training prefix of its training file, from the stored problem's
-    /// `held_out/`. A stored problem keeps only its training rows as data, so
-    /// a predicted row past them at one of these times is a held-out row. A
-    /// fixed point's rows after `--holdout-after` are not here: its
-    /// free-forward prediction predicts them as rows of their streams.
-    held_out_times: BTreeMap<String, Vec<f64>>,
+    /// Each stream's rows past the training prefix of its training file, from
+    /// the stored problem's `held_out/`: their positions, labels and what
+    /// they measure, without values or design columns, which a stored
+    /// problem does not keep. The free-forward prediction predicts them as
+    /// rows of their streams. Empty for a fixed point, whose rows after
+    /// `--holdout-after` are its target rows.
+    held_out: BTreeMap<String, Vec<crate::fit::observed_rows::ObservedRow>>,
     /// `true` for a fixed point given no `--holdout-after`, whose partition
     /// marks every row trained only because nothing says otherwise: its data
     /// rows are then [`RowRole::Unknown`]. A stored fit's partition, and a
@@ -145,7 +145,7 @@ impl TrainingRows {
         let (record, partition) =
             crate::fit::training_partition::TrainingPartition::read(recorded, &rows)?;
         let mut holdout_sources: Vec<String> = bindings.holdout_by_source().keys().cloned().collect();
-        let mut held_out_times: BTreeMap<String, Vec<f64>> = BTreeMap::new();
+        let mut held_out_rows: BTreeMap<String, Vec<crate::fit::observed_rows::ObservedRow>> = BTreeMap::new();
         for (stream, bytes) in held_out {
             for h in crate::fit::forecast_output::held_out_rows(bytes)? {
                 if h.file == crate::fit::forecast_plan::RowFile::Holdout {
@@ -157,7 +157,9 @@ impl TrainingRows {
                 // period it covers stays `future`; a row past the training
                 // prefix of the training file is held out.
                 if h.file == crate::fit::forecast_plan::RowFile::Training {
-                    held_out_times.entry(stream.clone()).or_default().push(h.row.label);
+                    let mut row = h.row;
+                    row.temporal = vec![crate::caltime_load::TemporalCell::Number(row.label)];
+                    held_out_rows.entry(stream.clone()).or_default().push(row);
                 }
             }
         }
@@ -168,27 +170,30 @@ impl TrainingRows {
             crate::fit::training_partition::RecordedPartition::Given(r)
                 if r.rule == crate::run_meta::PartitionRuleRecord::All
         );
-        Ok(TrainingRows { record, partition, holdout_sources, held_out_times, training_unknown, rows })
+        for (stream, rows) in &held_out_rows {
+            let first = partition.rows(stream);
+            if let Some((i, r)) = rows.iter().enumerate().find(|(i, r)| r.position != first + i) {
+                return Err(format!(
+                    "internal error: held-out row {} of '{stream}' is at position {}, and follows {first} training row(s)",
+                    i + 1,
+                    r.position
+                ));
+            }
+        }
+        Ok(TrainingRows { record, partition, holdout_sources, held_out: held_out_rows, training_unknown, rows })
     }
 
     /// The role of the free-forward row `index` of the leaf stream `stream`,
-    /// whose first `data_rows` rows are its data rows and whose label is `t`.
-    /// The prediction and its score both read a row's role here, so a row
-    /// has one role in both.
-    fn free_forward_role(&self, stream: &str, index: usize, data_rows: usize, t: f64) -> RowRole {
+    /// whose first `data_rows` rows are the rows it is bound: a data row's
+    /// role, or `future` for a row past them. Every held-out row is a row
+    /// of its stream, so no row past them is held out. The prediction and
+    /// its score both read a row's role here, so a row has one role in both.
+    fn free_forward_role(&self, stream: &str, index: usize, data_rows: usize) -> RowRole {
         if index < data_rows {
             self.role(stream, index)
         } else {
-            self.role_past_data(stream, t)
+            RowRole::Future
         }
-    }
-
-    /// The role of a predicted row past the stream's data rows, at time `t`:
-    /// held out when the stored problem holds a row of `stream` there, else
-    /// future.
-    fn role_past_data(&self, stream: &str, t: f64) -> RowRole {
-        let held = self.held_out_times.get(stream).is_some_and(|ts| ts.iter().any(|h| (h - t).abs() <= 1e-9 * h.abs().max(1.0)));
-        if held { RowRole::HeldOut } else { RowRole::Future }
     }
 
     /// The role of the data row at `position` of the leaf stream `stream`.
@@ -3362,34 +3367,14 @@ fn run_predict(
     let training_rows = TrainingRows::read(&model, &compiled, &config, dt, &partition, &held_out)?;
 
     // A fixed point's rows after `--holdout-after`, which its free-forward
-    // prediction predicts as rows of their streams, each over what it
-    // measures and at its recorded design. A stream with a row it cannot
-    // predict is refused before anything is computed, and is left out,
-    // or refuses the request, by the rule every stream-level refusal follows.
-    let free_forward_targets: BTreeMap<String, Vec<crate::fit::observed_rows::ObservedRow>> = match &source {
-        PredictSource::FixedPoint(p) if want_free_forward => {
-            let mut targets = BTreeMap::new();
-            let mut refused = Vec::new();
-            for (stream, record) in &p.targets {
-                let Some(obs) = model.observations.iter().find(|o| &o.name == stream) else {
-                    return Err(format!("internal error: the fixed point holds target rows of `{stream}`, which the model does not declare"));
-                };
-                if !streams_in.includes(stream) {
-                    continue;
-                }
-                let rows = record.get().rows()?;
-                match crate::fit::fixed_point::free_forward_refusal(obs, &rows, model.simulation.t_end) {
-                    Some(why) => refused.push((stream.clone(), why)),
-                    None => {
-                        targets.insert(stream.clone(), rows);
-                    }
-                }
-            }
-            for (stream, why) in streams_in.refuse(refused)? {
-                out.say(format_args!("predict: stream `{stream}` is left out of this prediction: {why}"));
-            }
-            targets
-        }
+    // prediction predicts as rows of their streams (`free_forward_rows`,
+    // below).
+    let fixed_point_targets: BTreeMap<String, Vec<crate::fit::observed_rows::ObservedRow>> = match &source {
+        PredictSource::FixedPoint(p) if want_free_forward => p
+            .targets
+            .iter()
+            .map(|(stream, record)| Ok((stream.clone(), record.get().rows()?)))
+            .collect::<Result<_, String>>()?,
         _ => BTreeMap::new(),
     };
     // A forecast's origin judged against the end of the training rows:
@@ -3518,6 +3503,7 @@ fn run_predict(
             "report",
             &[],
             &skipped,
+            &[],
         )?);
         return Ok(Outcome::Computed(PredictOutcome {
             written, failures: Vec::new(), skipped,
@@ -3531,6 +3517,86 @@ fn run_predict(
             scored: crate::fit::scoring::Scored { plug_in: treatment_kind == TreatmentKind::PlugIn, ..scored },
         }));
     }
+
+    // The held-out rows the free-forward prediction predicts as rows of
+    // their streams, after the rows the prediction is bound, each over what
+    // it measures and at the design columns it holds. The one-step filter is
+    // handed `prediction_rows` alone: a one-step prediction past the
+    // training rows needs their values.
+    //
+    // - A fixed point's rows after `--holdout-after`. A stream with one that
+    //   cannot be predicted is refused before anything is computed, and is
+    //   left out, or refuses the request, by the rule every stream-level
+    //   refusal follows.
+    // - A stored fit's held-out rows of its training file after the rows
+    //   `--data` supplies a stream, if any. The rows from the first one that
+    //   cannot be predicted on are left out of the free-forward prediction
+    //   alone, with a warning and an entry in `report.json`; the stream's
+    //   other rows and its one-step band stay. The stored problem keeps no
+    //   design column of its held-out rows, so every held-out row of a
+    //   design-reading stream is left out this way unless `--data` gives it.
+    let mut omitted_rows: Vec<crate::fit::failures::OmittedRows> = Vec::new();
+    let free_forward_targets: BTreeMap<String, Vec<crate::fit::observed_rows::ObservedRow>> = match &source {
+        PredictSource::FixedPoint(_) => {
+            let mut targets = BTreeMap::new();
+            let mut refused = Vec::new();
+            for (stream, rows) in fixed_point_targets {
+                let Some(obs) = model.observations.iter().find(|o| o.name == stream) else {
+                    return Err(format!("internal error: held-out rows of `{stream}`, which the model does not declare"));
+                };
+                if !streams_in.includes(&stream) {
+                    continue;
+                }
+                match crate::fit::predict_streams::held_out_refusal(obs, &rows, model.simulation.t_end) {
+                    Some(why) => refused.push((stream, why)),
+                    None => {
+                        targets.insert(stream, rows);
+                    }
+                }
+            }
+            for (stream, why) in streams_in.refuse(refused)? {
+                out.say(format_args!("predict: stream `{stream}` is left out of this prediction: {why}"));
+            }
+            targets
+        }
+        PredictSource::Posterior(_) if want_free_forward => {
+            let mut targets = BTreeMap::new();
+            for (stream, stored) in &training_rows.held_out {
+                let (Some(obs), Some((bound, _))) =
+                    (model.observations.iter().find(|o| &o.name == stream), prediction_rows.get(stream))
+                else {
+                    continue;
+                };
+                if !streams_in.includes(stream) {
+                    continue;
+                }
+                let rows: Vec<_> = stored.iter().filter(|r| r.position >= bound.len()).cloned().collect();
+                let (kept, omitted) = crate::fit::predict_streams::predictable_prefix(
+                    obs,
+                    bound.last(),
+                    rows,
+                    model.simulation.t_end,
+                );
+                if let Some(o) = omitted {
+                    out.say(format_args!(
+                        "warning: predict: the free-forward prediction leaves out {} held-out row(s) of stream \
+                         `{stream}`, at {}: {}. Give the rows with --data {}=FILE, the file the fit was given, to \
+                         predict them; the stream's other rows and its one-step band are written.",
+                        o.times.len(),
+                        o.times.iter().map(|t| format!("t = {}", crate::quantile::fmt_time(*t))).collect::<Vec<_>>().join(", "),
+                        o.reason,
+                        obs.source
+                    ));
+                    omitted_rows.push(o);
+                }
+                if !kept.is_empty() {
+                    targets.insert(stream.clone(), kept);
+                }
+            }
+            targets
+        }
+        PredictSource::Posterior(_) => BTreeMap::new(),
+    };
 
     // A prediction already stored is reused, before anything is computed:
     // every option that keys it is resolved here. A score computes the
@@ -3550,11 +3616,8 @@ fn run_predict(
 
     // 5. Load the observed data per leaf (the cadence, the observed half, and
     // what each row covers — resolved against the compiled model's projections).
-    // Every eligible leaf is bound, so none is empty here. A fixed point's
-    // leaves carry its rows after the cut as target rows, which the
-    // free-forward prediction predicts; its one-step filter is handed
-    // `prediction_rows`, its conditioning rows alone, since a one-step
-    // prediction past the training rows needs their values.
+    // Every eligible leaf is bound, so none is empty here. The leaves carry
+    // `free_forward_targets` after the rows the prediction is bound.
     let free_forward_rows: BTreeMap<String, (Vec<crate::fit::observed_rows::ObservedRow>, usize)> = prediction_rows
         .iter()
         .map(|(s, (rows, n))| {
@@ -4854,6 +4917,7 @@ fn run_predict(
         &crate::chain_selection::artifact_name("report", posterior.selection()),
         &failures,
         &streams_in.skipped,
+        &omitted_rows,
     )?);
 
     // gh#1079: a one-step band at a held-out row is not a forecast of it.
@@ -4929,7 +4993,7 @@ fn free_forward_scored(
         for (ti, cell) in outcomes.observed[si].iter().enumerate() {
             let Some((y, _)) = cell else { continue };
             let (start, stop) = emitted_extent(emit_times[si][ti], coverages[si][ti].1);
-            let role = training_rows.free_forward_role(&o.name, ti, leaf_times[si].len(), emit_times[si][ti]);
+            let role = training_rows.free_forward_role(&o.name, ti, leaf_times[si].len());
             cells.push(ScoredCell {
                 scenario: scenario.to_string(),
                 sweep: sweep.to_vec(),
@@ -5148,7 +5212,7 @@ fn assemble_predictive(
             for (ti, draws_at_t) in accum.samples[si].iter().enumerate() {
                 let t = emit_times[si][ti];
                 let (_, end) = emitted_extent(t, coverages[si][ti].1);
-                let role = training_rows.free_forward_role(leaf_name, ti, n_data_rows, t);
+                let role = training_rows.free_forward_role(leaf_name, ti, n_data_rows);
                 rows.push(
                     band_row(
                         t,

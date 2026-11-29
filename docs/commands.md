@@ -268,15 +268,20 @@ included), `held_out` for a row after that prefix (held out by
 `[data] holdout_after`, or supplied with `--data` or `--data-held-out`), and
 `future` for a free-forward row past the last row of the bound file: this
 prediction read no data row for this period. A fixed-point prediction given no
-`--holdout-after` labels its data rows `unknown`; given one, its free-forward
-prediction predicts each row after the cut, as a `held_out` row, and refuses a
-stream with a row it cannot predict (one ending after `simulate { to }`, or one
-with no value of a design column its likelihood reads): the stream is skipped as
-`held_out_rows_refused` with a warning, or, named by `--stream`, refuses the
-request. `quantity` is `observation`: the band is of draws from the observation
-model. For a stream labelled by each period's start, one-step rows carry the
-period's end in `time` while free-forward rows and `observed/` carry the label;
-`role` is read by row position and is right on both.
+`--holdout-after` labels its data rows `unknown`. The free-forward prediction
+predicts every held-out row, a fixed point's rows after `--holdout-after` and a
+fit's held-out rows of its training file, as a `held_out` row. A held-out row it
+cannot predict (one ending after `simulate { to }`, or one with no value of a
+design column its likelihood reads) is refused: a fixed point's stream is
+skipped as `held_out_rows_refused` with a warning, or, named by `--stream`,
+refuses the request; a fit's rows from that row on are left out of the
+free-forward prediction alone, with a warning and an entry in `report.json`'s
+`omitted_rows`. A fit keeps no design column of its held-out rows, so give them
+with `--data STREAM=FILE`. `quantity` is `observation`: the band is of draws
+from the observation model. For a stream labelled by each period's start,
+one-step rows carry the period's end in `time` while free-forward rows and
+`observed/` carry the label; `role` is read by row position and is right on
+both.
 
 What is predicted is chosen by three options, resolved once into the
 prediction's _requests_. `--condition none` predicts the data's rows

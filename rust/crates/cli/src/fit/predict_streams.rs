@@ -7,8 +7,8 @@
 //! reason known before anything is computed, refuses the whole request:
 //! nothing is written and the exit status is 1. When no stream is eligible at
 //! all there is nothing to produce, and the command fails before any work.
-//! A fixed point's stream with a row after `--holdout-after` that its
-//! free-forward prediction cannot predict follows the same rule: skipped with
+//! A stream with a held-out row that the free-forward prediction cannot
+//! predict ([`held_out_refusal`]) follows the same rule: skipped with
 //! the reason `held_out_rows_refused` and a warning, or, asked for, refusing
 //! the request ([`StreamSelection::refuse`]).
 //!
@@ -48,9 +48,9 @@ impl StreamSelection {
         self.requested.iter().any(|r| r == name)
     }
 
-    /// Leave out each eligible stream of `refused`, a stream whose rows
-    /// after a fixed point's `--holdout-after` its free-forward prediction
-    /// cannot all predict, with the reason: it is skipped with
+    /// Leave out each eligible stream of `refused`, a stream whose held-out
+    /// rows the free-forward prediction cannot all predict
+    /// ([`held_out_refusal`]), with the reason: it is skipped with
     /// [`SkipReason::HeldOutRowsRefused`], and the streams left out are
     /// returned with their reasons for the caller to warn of. Refused
     /// outright, naming every such stream, when `--stream` asked for one, and
@@ -61,8 +61,8 @@ impl StreamSelection {
             .filter(|(stream, _)| self.was_requested(stream))
             .map(|(stream, why)| {
                 format!(
-                    "--stream asked for stream `{stream}`, whose rows after --holdout-after the \
-                     free-forward prediction cannot all predict: {why}"
+                    "--stream asked for stream `{stream}`, whose held-out rows the free-forward \
+                     prediction cannot all predict: {why}"
                 )
             })
             .collect();
@@ -149,6 +149,92 @@ pub(crate) fn select_streams(
         return Err(format!("no observation stream can be predicted:\n  {}", why.join("\n  ")));
     }
     Ok(out)
+}
+
+/// Why the free-forward prediction cannot predict every one of `rows`, the
+/// held-out rows of the stream `obs` (a fixed point's rows after
+/// `--holdout-after`, or a stored fit's held-out rows of its training file),
+/// or `None` when it can. A row is predicted over what it measures, at the
+/// design columns it holds, so two kinds of row have no valid prediction:
+/// one that ends after `run_end` (`simulate { to }`), where the run is not
+/// simulated, and one with no value of a design column the stream's
+/// likelihood reads (`tested` in `binomial(n = tested)`), which would be
+/// drawn at zero. Each such row is named by its time.
+pub(crate) fn held_out_refusal(
+    obs: &ObservationModel,
+    rows: &[crate::fit::observed_rows::ObservedRow],
+    run_end: f64,
+) -> Option<String> {
+    use crate::quantile::fmt_time;
+    let at = |rows: &[&crate::fit::observed_rows::ObservedRow]| {
+        rows.iter().map(|r| format!("t = {}", fmt_time(r.label))).collect::<Vec<_>>().join(", ")
+    };
+    let mut why = Vec::new();
+    let late: Vec<_> = rows.iter().filter(|r| r.measures.end() > run_end + sim::time::TIME_TIE_EPS).collect();
+    if !late.is_empty() {
+        why.push(format!(
+            "its held-out row(s) at {} end after the end of the run, t = {} (`simulate {{ to }}`), which is not \
+             simulated; extend the run or leave the rows out",
+            at(&late),
+            fmt_time(run_end)
+        ));
+    }
+    for column in crate::pfilter::stream_aux_columns(obs) {
+        let missing: Vec<_> = rows.iter().filter(|r| !r.design.iter().any(|(k, _)| *k == column)).collect();
+        if !missing.is_empty() {
+            why.push(format!(
+                "its held-out row(s) at {} have no value of `{column}`, which its likelihood reads, so there is \
+                 no value to draw their predictions at",
+                at(&missing)
+            ));
+        }
+    }
+    (!why.is_empty()).then(|| why.join("; "))
+}
+
+/// `rows`, a stored fit's held-out rows of the stream `obs` after the rows
+/// the prediction is bound (the last of them `last_bound`), divided into the
+/// longest prefix the free-forward prediction can predict and the rows it
+/// leaves out, with why. A row is left out when it does not end after the
+/// row before it (the rows `--data` supplied are not the fit's file), or
+/// when [`held_out_refusal`] refuses it; every row after the first such row
+/// is left out with it, since a stream's predicted rows follow one another
+/// in file order and are matched to their outcomes by position.
+pub(crate) fn predictable_prefix(
+    obs: &ObservationModel,
+    last_bound: Option<&crate::fit::observed_rows::ObservedRow>,
+    mut rows: Vec<crate::fit::observed_rows::ObservedRow>,
+    run_end: f64,
+) -> (Vec<crate::fit::observed_rows::ObservedRow>, Option<super::failures::OmittedRows>) {
+    let mut end = last_bound.map(|r| r.measures.end());
+    let mut first_bad: Option<usize> = None;
+    let mut out_of_order = false;
+    for (i, r) in rows.iter().enumerate() {
+        if end.is_some_and(|e| r.measures.end() <= e + sim::time::TIME_TIE_EPS) {
+            (first_bad, out_of_order) = (Some(i), true);
+            break;
+        }
+        if held_out_refusal(obs, std::slice::from_ref(r), run_end).is_some() {
+            first_bad = Some(i);
+            break;
+        }
+        end = Some(r.measures.end());
+    }
+    let Some(i) = first_bad else { return (rows, None) };
+    let omitted = rows.split_off(i);
+    let mut reason = match (out_of_order, held_out_refusal(obs, &omitted, run_end)) {
+        (false, Some(why)) => why,
+        _ => format!(
+            "its held-out row at t = {} does not end after the row before it, so the held-out rows the fit \
+             recorded do not follow the rows --data supplies",
+            crate::quantile::fmt_time(omitted[0].label)
+        ),
+    };
+    if out_of_order || omitted.iter().any(|r| held_out_refusal(obs, std::slice::from_ref(r), run_end).is_none()) {
+        reason.push_str("; every held-out row after the first of these is left out with it");
+    }
+    let times = omitted.iter().map(|r| r.label).collect();
+    (rows, Some(super::failures::OmittedRows { stream: obs.name.clone(), times, reason }))
 }
 
 #[cfg(test)]
