@@ -35,7 +35,7 @@ performs a pure utility transform. A few commands delegate to the compiler.
 | `pfilter` | A log-likelihood at _fixed_ parameters via a bootstrap particle filter (no estimation); with `--sweep-file`, one per row of a design file — see [Evaluate the model over a parameter design](#evaluate-the-model-over-a-parameter-design).                    |
 | `profile` | A profile-likelihood curve over a grid of one or more focal parameters — per-cell IF2 (`chain_binomial`) or an `nl-*` optimizer (`ode`).                                                                                                                      |
 | `predict` | Bands of a stored fit run's posterior (`camdl predict @run`), or of one point given with a model file (`camdl predict MODEL --params FILE --data ...`): free-forward, one-step or a forecast — see [Predict from a fixed point](#predict-from-a-fixed-point). |
-| `score`   | A stored prediction scored against the observed outcomes of the rows it predicted: log score, CRPS, WIS, PIT and interval coverage per row, and their means per stream, mode, role and lead — see [Score a prediction](#score-a-prediction).                  |
+| `score`   | A stored prediction scored against the observed outcomes of the rows it predicted: log score, CRPS, WIS, PIT and interval coverage per row, and their means per stream, request, role and lead — see [Score a prediction](#score-a-prediction).               |
 
 ### Read, display, compare
 
@@ -65,7 +65,7 @@ run's files, by its logical name (`draws`) or its stored name (`draws.tsv`);
 without a name, `cat` on a run prints its `fit_state.toml`. A command that reads
 one run refuses a problem handle and refuses a `fit.toml`, which never names a
 run, listing the runs the file made. A `camdl predict` output is stored inside
-its run, at `predict/<mode>-<12 hex>/`.
+its run, at `predict/<requests>-<12 hex>/`.
 
 **Reading a stored file from a workflow.** A command run with
 `--manifest build/fit.json` writes an output manifest naming every result it
@@ -264,29 +264,58 @@ camdl predict @label --stream onset       # predicted-vs-observed artifact
 `rhat_mean`/`rhat_pred` convergence channels) and `observed/<stream>.tsv` under
 the run directory. Join the two on `(time, <dims>)` and plot, one facet per
 stratum. `role` is `trained` for a row of the fit's training prefix (an `NA` row
-included), `held_out` for a row of the bound file after that prefix
-(`[data] holdout_after`), and `future` for a free-forward row past the last row
-of the bound file: this prediction read no data row for this period (a
-`[data.holdout]` file is not read, so the periods it covers are `future` too,
-gh#1309). A fixed-point prediction given no `--holdout-after` labels its data
-rows `unknown`; given one, its free-forward rows at the times of its rows after
-the cut are `held_out`. `quantity` is `observation`: the band is of draws from
-the observation model. For a stream labelled by each period's start, `one_step`
-rows carry the period's end in `time` while `free_forward` rows and `observed/`
-carry the label (gh#1152); `role` is read by row position and is right on both.
-The `one_step` band covers the training rows only: a stored fit keeps its
-held-out rows' dates and not their values, and filtering through a row needs its
-value. A forecast from the end of the training rows is `--horizon`, and one from
-a later row end of the rows `--data` supplies is `--horizon` with
-`--origin TIME`. `--condition none` predicts the data rows free-forward and
-`--condition filter` one-step; omit both for every prediction that applies
-(chain-binomial: `free_forward` and `one_step`; ODE: `free_forward` only, and
-`--condition filter` is refused, since its one-step prediction equals its
-free-forward one). `--condition none` with `--horizon` is refused: a forecast
-filters the training rows. An optimizer fit (IF2 / NLopt) is refused since it
-has no posterior cloud.
+included), `held_out` for a row after that prefix (held out by
+`[data] holdout_after`, or supplied with `--data` or `--data-held-out`), and
+`future` for a free-forward row past the last row of the bound file: this
+prediction read no data row for this period. A fixed-point prediction given no
+`--holdout-after` labels its data rows `unknown`; given one, its free-forward
+rows at the times of its rows after the cut are `held_out`. `quantity` is
+`observation`: the band is of draws from the observation model. For a stream
+labelled by each period's start, one-step rows carry the period's end in `time`
+while free-forward rows and `observed/` carry the label; `role` is read by row
+position and is right on both.
 
-Every mode predicts each stream the fit bound data to. A stream the model
+What is predicted is chosen by three options, resolved once into the
+prediction's _requests_. `--condition none` predicts the data's rows
+free-forward, each draw run from the start of the run with nothing assimilated.
+`--condition filter` predicts them one step ahead: each row from a particle
+filter's state given the rows before it, issued from the latest _observation
+boundary_ before the row's end (a time at which some row of some stream ends,
+`NA` rows included). Omit both for every prediction that applies
+(chain-binomial: free-forward and one-step; ODE: free-forward only, and
+`--condition filter` is refused, since its one-step prediction equals its
+free-forward one). `--horizon DURATION` asks for a forecast, from the end of the
+training rows or from `--origin TIME`; `--condition none` with `--horizon` is
+refused, since a forecast filters the rows before its origin, and so is
+`--origin` without `--horizon`. A run of an optimizer (IF2, NLopt) is predicted
+once, at its winning point, labelled `plug_in`.
+
+Without more data, the one-step band covers the training rows: a stored fit
+keeps its held-out rows' dates and not their values, and filtering through a row
+needs its value. `--data STREAM=FILE` supplies a stream's rows after the
+training rows, in a file that begins with the training rows unchanged (the file
+the fit was given), and `--data-held-out STREAM=FILE` supplies the rows after
+them alone. A one-step prediction then predicts each supplied row from the rows
+before it and assimilates it; this is how held-out rows are predicted one step
+ahead.
+
+```bash
+camdl predict @fit --condition filter --data cases=cases.tsv   # one-step, through the held-out rows
+camdl predict @fit --horizon "4 weeks" --origin 2026-03-14 --data cases=cases.tsv
+```
+
+The rows a prediction assimilates before some prediction, its conditioning rows,
+are part of its identity with their values; the rows it only predicts, such as
+the last row of a one-step prediction, are recorded in
+`target_rows/<stream>.tsv` with their dates and without their values, so
+changing one makes no new prediction. A supplied row that ends at or before the
+training extent, the latest end among every stream's training rows, is refused,
+as is a file whose leading rows are not the training rows. The rows supplied
+after the training rows condition each draw's state and not its weight: the
+parameters are not updated by them, and `predictive.json` and `forecast.json`
+say so (`draw_weights`).
+
+Every request predicts each stream the fit bound data to. A stream the model
 declares but the fit bound no data to is _skipped_: it is named on stderr and in
 `report.json` with the reason `no_bound_data`, and the exit status stays 0.
 `--stream NAME` (repeatable) restricts the run to the named streams; a named
@@ -295,7 +324,7 @@ or no period within a forecast's reach — refuses the whole request, naming the
 stream and why, and nothing is written (exit status 1). The manifest
 (`predictive.json`, or `forecast.json` for a forecast) lists the streams
 `produced` and `skipped` (each with its reason), so a reader can tell what the
-artifact covers without the exit status. Every mode draws with the binomial
+artifact covers without the exit status. Every request draws with the binomial
 sampler the fit ran (`btpe` or `btrs`, read from the fit run's
 `run_inputs.json`) and records it as `binomial` in the manifest.
 
@@ -309,31 +338,34 @@ running `fit run` on the edited file would compute the fit again, because the
 build is part of every run id. The invocation records `FILE` as the model file
 the fit's compiled model was run from.
 
-`camdl predict @label --horizon "4 weeks"` writes the fixed-origin forecast
-instead: from the end of the fit's training rows (the _forecast origin_), the
-state is filtered through the training rows only and each stream's periods
-ending within the reach are predicted, the period under way at the origin
-included. A target's `periods_ahead` counts its stream's own periods from that
-one (1, 2, …); `lead` is the time from the origin to the target's end. The
-targets are the periods the stream declares — a uniform `covers` form continues
-its tiling, window columns use `emit_schedule` — and the rows after the training
-rows (the _held-out_ rows) only select which of those targets have an observed
-value; they never renumber them. A held-out row within the reach whose period is
-not one of the stream's targets is refused, not skipped, and so are two held-out
-rows naming one target. A stream with window columns and no `emit_schedule`
-takes its held-out rows' windows within the reach as its targets, which must be
-in order, distinct and disjoint, and must not overlap its training rows; their
-`periods_ahead` counts the held-out rows, not declared periods, so compare such
-targets by `lead`. A stream whose rows and `emit_schedule` give different
-periods over the same reporting interval is refused, with both periods and where
-each comes from. A stream with no declared rhythm and no held-out rows is
-refused. A refused stream is left out of the forecast with a warning, recorded
-in `report.json` as skipped with the reason `forecast_refused`, and the exit
-status stays 0; its rows still condition the filter. A stream none of whose
-periods ends within the reach is skipped with the reason
-`no_target_within_horizon`. A stream named by `--stream`, or given a design file
-by `--design`, that is refused or has no target within the reach refuses the
-request instead, and nothing is written.
+`camdl predict @label --horizon "4 weeks"` writes the forecast instead: from the
+_forecast origin_, by default the end of the fit's training rows, the state is
+filtered through the rows ending at or before the origin and each stream's
+periods ending within the reach are predicted, the period under way at the
+origin included. `--origin TIME` issues it from a later observation boundary,
+with the rows up to it supplied by `--data` or `--data-held-out`; an origin
+before the end of the training rows, at which no row ends, or after the last row
+given is refused. A target's `periods_ahead` counts its stream's own periods
+from that one (1, 2, …); `lead` is the time from the origin to the target's end.
+The targets are the periods the stream declares — a uniform `covers` form
+continues its tiling, window columns use `emit_schedule` — and the rows after
+the training rows (the _held-out_ rows) only select which of those targets have
+an observed value; they never renumber them. A held-out row within the reach
+whose period is not one of the stream's targets is refused, not skipped, and so
+are two held-out rows naming one target. A stream with window columns and no
+`emit_schedule` takes its held-out rows' windows within the reach as its
+targets, which must be in order, distinct and disjoint, and must not overlap its
+training rows; their `periods_ahead` counts the held-out rows, not declared
+periods, so compare such targets by `lead`. A stream whose rows and
+`emit_schedule` give different periods over the same reporting interval is
+refused, with both periods and where each comes from. A stream with no declared
+rhythm and no held-out rows is refused. A refused stream is left out of the
+forecast with a warning, recorded in `report.json` as skipped with the reason
+`forecast_refused`, and the exit status stays 0; its rows still condition the
+filter. A stream none of whose periods ends within the reach is skipped with the
+reason `no_target_within_horizon`. A stream named by `--stream`, or given a
+design file by `--design`, that is refused or has no target within the reach
+refuses the request instead, and nothing is written.
 
 A stream whose likelihood reads a design column, such as a binomial's
 `n = tested`, needs that column's value at every target. `--design SOURCE=FILE`
@@ -391,9 +423,10 @@ It writes `forecast/<stream>.tsv` (one row per target: `t_start`, `t_stop`,
 `forecast-samples.tsv` (joint samples, each one trajectory across every target),
 and `forecast.json` (the origin, the reach, the rows that conditioned the
 parameters and the state, each target's design values and the design mode with
-its label, and the calendar). Forecasts are available for chain-binomial
-posteriors (PMMH, PGAS); an ODE posterior, `--enable`, `--disable`, `--model`
-and `--by-chain` are refused in this mode for now.
+its label, and the calendar). A forecast is computed on the chain-binomial
+backend, from a posterior (PMMH, PGAS), an optimizer's winner (IF2) or a point
+given with a model file; an ODE or Gillespie fit, `--enable`, `--disable`,
+`--model` and `--by-chain` are refused with `--horizon`.
 
 `--scenario NAME` and `--sweep` add _arms_ to a forecast: the fitted model is
 the first arm, each scenario and each sweep point another, and every table gains
@@ -492,11 +525,11 @@ camdl predict seir.camdl --params mle.toml --data cases=cases.tsv \
 
 The point is the model's values, each `--params` file in order, then each
 `--param NAME=VALUE`; a parameter with no value after all of them is refused.
-`--data` is required in every mode, bound as `pfilter` binds it, and the streams
-and rows predicted are the bound streams' rows. `--holdout-after` has the
-grammar and the cut of `fit.toml`'s `[data] holdout_after`: the rows after it
-are parsed to find the cut, so a malformed one is refused, and their values are
-then neither stored nor used. Their times, intervals and design columns are
+`--data` is required for every request, bound as `pfilter` binds it, and the
+streams and rows predicted are the bound streams' rows. `--holdout-after` has
+the grammar and the cut of `fit.toml`'s `[data] holdout_after`: the rows after
+it are parsed to find the cut, so a malformed one is refused, and their values
+are then neither stored nor used. Their times, intervals and design columns are
 recorded as the prediction's target rows (`target_rows/<stream>.tsv`), so adding
 or moving a row after the cut makes another prediction and changing its value
 does not; a forecast starts at the end of the rows before it. A `last_obs - …`
@@ -509,15 +542,15 @@ the reads after it detect the format from the column, so it does not silence
 W326.
 
 The point is repeated `--n-draws` times (default 200), each copy under its own
-seed derived from `--seed`, and every mode pools over the copies as it pools
+seed derived from `--seed`, and every request pools over the copies as it pools
 over a posterior's draws: free-forward runs one replay per copy, one-step and
-forecast one filter per copy, pooled over particles (default 500) and copies.
-The bands therefore carry process and observation noise and no parameter
+the forecast one filter per copy, pooled over particles (default 500) and
+copies. The bands therefore carry process and observation noise and no parameter
 uncertainty. Every row's `treatment` is `plug_in`, the arm with no scenario is
 named `(none)`, and the columns that compare chains or count effective draws are
 empty. `camdl show` says that the bands carry no parameter uncertainty.
 
-The prediction is stored at `prediction/<model>-<12 hex>/<mode>-<12 hex>/`,
+The prediction is stored at `prediction/<model>-<12 hex>/<requests>-<12 hex>/`,
 grouped by the compiled model, with the compile and each stream's conditioned
 rows stored as the results it depends on. A repeat with the same inputs reuses
 it without computing it again.
@@ -535,15 +568,19 @@ The flags that read a posterior (`--by-chain`, `--exclude-chains`, `--chains`,
 `--realised-design`, `--model`) are refused with a model file, and the flags
 that pose a fixed point are refused with a run handle, whose problem holds its
 model, data and numerics. The other refusals are those of a posterior
-prediction: one-step on ODE or Gillespie, a forecast on Gillespie, `--particles`
-where no filter runs, `--design` and `--covariate` outside a forecast.
+prediction: one-step on ODE or Gillespie, a forecast on ODE or Gillespie,
+`--particles` where no filter runs, `--design` and `--covariate` outside a
+forecast. `--origin` and `--data-held-out` are refused with a model file: a
+fixed point is conditioned on its own `--data` through `--holdout-after`, and
+the rows after the cut are kept as target rows without their values.
 
 ### Score a prediction
 
 `camdl score` scores a stored prediction against the outcomes of the rows it
 predicted. It takes the prediction's handle and one outcome file per stream
-source, and nothing else: the prediction's parameter source, mode, reach,
-particles and seed are in its identity.
+source, and nothing else: the prediction's parameter source, requests, reach,
+particles and seed are in its identity. The score evaluates the stored
+prediction and assimilates no row.
 
 ```bash
 camdl predict @sir --horizon "8 weeks" --label sir_fc
@@ -554,8 +591,9 @@ For a stored fit the outcome file is the file the fit was given, held-out rows
 included; for a fixed point it is the file the prediction was given, extended
 past `--holdout-after`. Every row the prediction conditioned on must be in it
 unchanged, or the score is refused naming the first row that differs. The score
-computes the prediction again with the outcomes bound and checks that it writes
-the stored prediction's files byte for byte before storing anything, so a score
+computes the prediction again, with each outcome of a target bound as a value
+the filter evaluates and does not assimilate, and checks that it writes the
+stored prediction's files byte for byte before storing anything, so a score
 costs about what its prediction cost.
 
 The score is stored inside the prediction, at `scores/score-<12 hex>/`. A
@@ -577,8 +615,11 @@ the other columns are of the predictive given survival, and `camdl score` warns
 when any row had a failure. A one-step score evaluates the rows its prediction
 holds: held-out rows are predicted one step ahead by
 `camdl predict RUN --condition filter --data STREAM=FILE`, and an outcome row
-after the rows a one-step prediction holds is refused. The files and the rules
-are in the run specification, §2.2.4.
+after the rows a one-step prediction holds is refused, with that command. A
+fixed point given with a model file assimilates no row after `--holdout-after`,
+so a held-out one-step score of it is refused; its free-forward and forecast
+predictions of those rows are scored, labelled held out as declared and not
+verified. The files and the rules are in the run specification, §2.2.4.
 
 ### Sweeps and scenario grids: `simulate --sweep`
 
@@ -650,21 +691,23 @@ prediction, which is scored, or a stored fit run, which is predicted and scored;
 or a `prequential.json` (or a directory holding one), written by a `pfilter`
 method or by `camdl pfilter --save-prequential` and read **as-is**. A prediction
 `compare` makes from a fit run is `camdl predict RUN --condition C` (or
-`--horizon DURATION`) with the `--particles` (default 1000) and `--seed` given
-to `compare`, the same for every fit run compared; it and its score are computed
-in the process and stored, and found again by the next `compare` or by
-`camdl predict` with the same options. `--draws` reaches only a sampler's run,
-which is predicted from that many posterior draws, of which `--draws 1` is one
-draw; an optimizer run (IF2, NLopt) is predicted once, at its winning point,
-labelled plug-in, whatever `--draws` is. A stored prediction or score read in a
-filtered mode must have run its filters at compare's particle count when
-`--particles` is given or a fit run is predicted, and stored inputs alone at one
-count; otherwise they are refused before anything is computed. Each input is
-predicted `--replicates` times (default 5) at successive seeds (a stored
-prediction's from its own seed, with its other options), each replicate scored
-against the outcome rows of the first, which gives each row a filter-noise SE;
-with `--replicates 1` the evidence column says the filter noise was not
-measured. An ODE free-forward score does not depend on the seed, and is
+`--horizon DURATION`, from the end of the training rows) with the `--particles`
+(default 1000) and `--seed` given to `compare`, the same for every fit run
+compared, and, for free-forward and one-step, the outcome files `compare` is
+given, as `--data` and `--data-held-out`, so that it holds the rows it is scored
+on; it and its score are computed in the process and stored, and found again by
+the next `compare` or by `camdl predict` with the same options. `--draws`
+reaches only a sampler's run, which is predicted from that many posterior draws,
+of which `--draws 1` is one draw; an optimizer run (IF2, NLopt) is predicted
+once, at its winning point, labelled plug-in, whatever `--draws` is. A stored
+prediction or score of a filtered request must have run its filters at compare's
+particle count when `--particles` is given or a fit run is predicted, and stored
+inputs alone at one count; otherwise they are refused before anything is
+computed. Each input is predicted `--replicates` times (default 5) at successive
+seeds (a stored prediction's from its own seed, with its other options), each
+replicate scored against the outcome rows of the first, which gives each row a
+filter-noise SE; with `--replicates 1` the evidence column says the filter noise
+was not measured. An ODE free-forward score does not depend on the seed, and is
 predicted once, with no SE. `--condition` picks the prediction compared, as
 `camdl predict` names it: one-step (`filter`) by default where the backend runs
 a particle filter and free-forward (`none`) otherwise. `--horizon` compares
@@ -674,12 +717,13 @@ A score needs the outcomes of the rows it scores. A stored fit run keeps its
 held-out rows' dates and not their values, so its held-out rows are compared
 from `--data STREAM=FILE` (the files the fit was given, each read by every fit
 that binds the stream), from `--data-held-out STREAM=FILE` (a file of the
-held-out rows alone, such as a `[data.holdout]` file), or from a score of the
-prediction already stored; without any, `compare` refuses and says which. The
-two flags give one score for one outcome, and one stream takes one of them.
-`camdl score` takes both flags too. `--in-sample` compares the training rows
-(role `trained`), which need no file, as does a fit that held nothing out. Every
-row shows its `role`, and a forecast's its `lead`.
+held-out rows alone, such as a `[data.holdout]` file), or from the one stored
+score of a stored prediction that holds them and was made with `compare`'s
+options; without any, `compare` refuses and says which. The two flags give one
+score for one outcome, and one stream takes one of them. `camdl score` takes
+both flags too. `--in-sample` compares the training rows (role `trained`), which
+need no file, as does a fit that held nothing out. Every row shows its `role`,
+and a forecast's its `lead`.
 
 An explicit trace below schema 7, written by an older build before held forcings
 were recorded, is refused: it cannot say whether a forcing was held outside its
@@ -707,27 +751,27 @@ caveats, is `camdl compare --explain` (the same guide as
 `camdl docs model-comparison`).
 
 `compare` refuses, rather than renders, these unlike-for-unlike comparisons,
-naming the field that differs, with no override: scores of rows predicted in
-different modes, of different roles (training rows against held-out ones), at
-different forecast leads, of forecasts whose reach is written differently, or
-whose covariates after the origin are stated differently (`realised` against
-not); a stored fit's verified held-out rows against a fixed point's declared
-ones; and rows on different predictive bases (a filter's log-likelihood estimate
-is biased downward and an ODE score is exact). It also refuses a differing
-`T_score` (override: `--allow-mismatched-horizon`, which suppresses the Δ
-columns and waives only the times one row scored and the other did not — at
-every time both scored, the stream and window checks below still apply), traces
-scored at different observation times, traces that scored different observation
-streams at the same time (gh#570 — the step's log score is the joint score over
-those streams), traces that scored the same stream at the same time over
-different _windows_ (gh#833 — a gapped reading of a file against a merged one,
-or a stream read as an instant against the same name read as a flow, produce
-different likelihoods at identical times), rows conditioned on different
-observed data or scoring different observed values (override:
-`--allow-data-mismatch`, which renders the Δ as confounded), and traces scored
-with different particle or replicate counts (override:
-`--allow-mismatched-filter-settings`). Provenance kinds that differ (plug-in
-against a posterior mixture) are refused too (override:
+naming the field that differs, with no override: scores of rows predicted by
+different requests (free-forward, one-step, forecast), of different roles
+(training rows against held-out ones), at different forecast leads, of forecasts
+whose reach is written differently, issued from different origins, or whose
+covariates after the origin are stated differently (`realised` against not); a
+stored fit's verified held-out rows against a fixed point's declared ones; and
+rows on different predictive bases (a filter's log-likelihood estimate is biased
+downward and an ODE score is exact). It also refuses a differing `T_score`
+(override: `--allow-mismatched-horizon`, which suppresses the Δ columns and
+waives only the times one row scored and the other did not — at every time both
+scored, the stream and window checks below still apply), traces scored at
+different observation times, traces that scored different observation streams at
+the same time (the step's log score is the joint score over those streams),
+traces that scored the same stream at the same time over different _windows_ (a
+gapped reading of a file against a merged one, or a stream read as an instant
+against the same name read as a flow, produce different likelihoods at identical
+times), rows conditioned on different observed data or scoring different
+observed values (override: `--allow-data-mismatch`, which renders the Δ as
+confounded), and traces scored with different particle or replicate counts
+(override: `--allow-mismatched-filter-settings`). Provenance kinds that differ
+(plug-in against a posterior mixture) are refused too (override:
 `--allow-mixed-provenance`). Under each override that was needed, every format
 states it once — the flag, the rows it concerned and what it does to the reading
 — as a line under the table and an entry of the JSON's `overrides` array.
@@ -748,7 +792,7 @@ score that stream at that time. `Δelpd = 12 nats` says a model won; these files
 say _where_ it won — on three weeks around an intervention, on one district, on
 a single reporting batch. An elpd gap taken across two different stream sets
 never reaches them: the preflight refuses that comparison before the table is
-rendered or either file is written, naming the streams that differ (gh#570).
+rendered or either file is written, naming the streams that differ.
 
 ```bash
 camdl compare @full @cases_only --streams cases
