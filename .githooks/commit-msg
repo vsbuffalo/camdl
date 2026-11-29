@@ -1,0 +1,7 @@
+#!/bin/bash
+# commit-msg hook: reject AI/assistant attribution trailers (Co-Authored-By:
+# Claude, Claude-Session:, session URLs). The patterns and the policy reference
+# live in scripts/check_commit_trailers.sh; CI runs the same script over every
+# pushed commit, so a commit made where this hook is not installed is caught
+# there.
+exec "$(git rev-parse --show-toplevel)/scripts/check_commit_trailers.sh" "$1"

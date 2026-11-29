@@ -49,6 +49,14 @@ jobs:
               base="$(git rev-parse HEAD~1 2>/dev/null || echo HEAD)"
             fi
           fi
+          # Every new commit's message must be free of AI attribution
+          # trailers (CLAUDE.md, "Commits and tracking"). Runs for doc-only
+          # changes too, since this job always runs.
+          for c in $(git rev-list "$base..HEAD"); do
+            git log -1 --format=%B "$c" > "$RUNNER_TEMP/msg"
+            scripts/check_commit_trailers.sh "$RUNNER_TEMP/msg" \
+              || { echo "commit $c carries an attribution trailer"; exit 1; }
+          done
           changed="$(git diff --name-only "$base" HEAD)"
           echo "base=$base"
           echo "changed files:"; echo "$changed"
