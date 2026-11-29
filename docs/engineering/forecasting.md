@@ -987,14 +987,29 @@ failure of the step, fails the forecast with the draw, the time and the cause. A
 dropped draw would bias the pool toward the parameter values at which the filter
 survives.
 
-A one-step prediction follows the same rule. It runs one filter per draw, and if
-the filter of any draw collapses or gives a row zero likelihood, the prediction
-fails with the number of draws that failed and the first of them (its chain and
-draw, the stop's time and streams, and which failure it was), and names
-`--particles` as the remedy. A failure on a row supplied after the training rows
-fails `camdl predict` in the same way. The draws whose filters collapse are
-those under which the data were least probable, so pooling the survivors would
-narrow the bands and raise the log score.
+A one-step prediction follows the same rule on the training rows. It runs one
+filter per draw, and if the filter of any draw loses its particles, or gives a
+training row zero likelihood, the prediction fails with the number of draws that
+failed and the first of them (its chain and draw, the stop's time and streams,
+and which failure it was), and names `--particles` as the remedy. The draws
+whose filters collapse are those under which the data were least probable, so
+pooling the survivors would narrow the bands and raise the log score.
+
+After the training rows the draws need not keep equal weights. Under
+`--parameter-update reweight`, the default, a row predicted after rows past the
+training rows is predicted at importance weights of the draws, each the
+likelihood the draw's own filter gave those rows, Pareto-smoothed (run
+specification §2.2.2). A draw whose filter gives such a row zero likelihood is
+then not dropped by hand: its importance ratio, the filter's estimate, is zero,
+so it keeps its predictions of that row, made before the row was assimilated,
+and has weight zero at every later row. The prediction fails when every draw's
+weight is zero, and a loss of the particles fails it as on the training rows.
+Under `--parameter-update fixed` the draws keep equal weights, and a zero
+likelihood after the training rows fails the prediction as on the training rows:
+at equal weight the draw's particles, resampled from states that cannot produce
+the data, would stand in every later row's mixture. A forecast from the end of
+the training rows assimilates no row after them, so its draws keep equal weights
+under either policy.
 
 The driver runs a fresh filter per draw whatever method produced the draws. A
 PGAS fit also stores sampled state paths, and the forecast does not read them.
@@ -1218,13 +1233,15 @@ forecast made at the origin would have had those daily rows.
 Held-out rows are predicted one step ahead by
 `camdl predict @fit --condition filter --data weekly=FILE`. The filter predicts
 the row labelled 22 February, assimilates it, and then predicts the row labelled
-1 March; the score evaluates each stored prediction against its outcome. The
-parameters stay as fitted to rows 1 to 6, each draw at its equal weight, so this
-is a sequence of one-week forecasts in which the held-out rows update the state
-and not the parameters. Its scores are not comparable with a forecast's scores
-at leads of 14, 21 and 28 days. `camdl compare` refuses to difference rows of
-different requests or leads ([Model comparison](../methods/model-comparison.md),
-§2).
+1 March; the score evaluates each stored prediction against its outcome. Under
+`--parameter-update reweight`, the default, the prediction of 1 March is made at
+draw weights proportional to the likelihood each draw's filter gave the row of
+22 February, so the held-out rows update the state and, approximately, the
+parameters; under `--parameter-update fixed` each draw keeps its equal weight
+and they update the state only. Its scores are not comparable with a forecast's
+scores at leads of 14, 21 and 28 days. `camdl compare` refuses to difference
+rows of different requests or leads
+([Model comparison](../methods/model-comparison.md), §2).
 
 ## 5. What is not supported
 

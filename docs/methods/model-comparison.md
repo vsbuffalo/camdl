@@ -105,9 +105,10 @@ whose conditioning differs — the two quantities answer different questions —
 refuses rows whose basis differs (§8.2), and mixing provenance requires an
 explicit flag. It also refuses rows predicted by different requests
 (free-forward, one-step or forecast), rows of different roles (training rows
-against held-out ones), forecast rows at different leads, and forecasts issued
-from different origins: each pair answers a different question, so no flag
-waives the refusal.
+against held-out ones), forecast rows at different leads, forecasts issued from
+different origins, and scores of predictions made under different
+`--parameter-update` policies (§6.2): each pair answers a different question, so
+no flag waives the refusal.
 
 ## 3. Reading the table, column by column
 
@@ -176,13 +177,21 @@ $w_m/N_m$. It is the quantity the filter's likelihood increments estimate, and
 only its per-row scores chain into a log probability of the held-out rows given
 the training rows, with the two qualifications of the run specification §2.2.4:
 rows of several streams ending at one stop chain only through their joint row,
-and the posterior draws are not updated by the held-out rows (§5). Surviving the
-computation is not necessarily an event of the scientific model, so a model
-whose particles fail is charged for the failures. `camdl score` also writes
+and the posterior draws are updated by the held-out rows only approximately, and
+not at all under `--parameter-update fixed` (§5). Surviving the computation is
+not necessarily an event of the scientific model, so a model whose particles
+fail is charged for the failures. `camdl score` also writes
 `log_score_given_survival` $= \text{log\_score} - \log s$, with $s$ the row's
 `surviving_mass`, and the CRPS, PIT, WIS, coverage and bands are of that
 predictive given survival. `compare` reports, for each model, how many compared
 rows had a failure and the smallest surviving mass among them.
+
+A draw whose filter gives a held-out row zero likelihood (no live particle can
+produce the observed value) is a different event: it is not a computational
+failure, and it does not lower any row's surviving mass. Under
+`--parameter-update reweight` the draw's predictions of that row stay in the
+row's mixture, and the draw has weight zero at every later row (§6.2); the
+prediction's manifest counts such draws.
 
 ### 4.2 CRPS
 
@@ -329,19 +338,22 @@ distribution, while the mean of logs scores each parameter value separately.
 Predictive samples are pooled across the $M$ filters, so CRPS, PIT, and the
 intervals all inherit parameter uncertainty too.
 
-The draws are from the training posterior, $p(\theta \mid y_{\text{train}})$,
-and each keeps the weight $1/M$ at every scored row. For a held-out row $t$ the
-filter of each draw has assimilated the held-out rows before $t$, so the state
-is conditioned on them, but the parameters are not: what the earlier held-out
-rows say about $\theta$ does not reach the prediction of row $t$. The sum of
-these scores over the held-out rows is therefore not the log probability of the
-held-out rows given the training rows under a posterior updated row by row,
-which is the quantity of Dawid's (1984) prequential likelihood and the target of
-exact leave-future-out cross-validation (Bürkner, Gabry & Vehtari 2020). It is
-the score of predictions made with the training posterior held fixed, and the
-manifest of each prediction says so (`draw_weights`, `fixed`). At one parameter
-point there is nothing to update, and the sum estimates the log-likelihood of
-the held-out rows given the training rows at that point.
+The draws are from the training posterior, $p(\theta \mid y_{\text{train}})$.
+For a held-out row $t$ the filter of each draw has assimilated the held-out rows
+before $t$, so the state is conditioned on them. Under
+`--parameter-update reweight`, the default, the parameters are conditioned on
+them too, approximately: draw $m$'s weight $w_m$ at row $t$ is proportional to
+the likelihood its own filter gave those rows, Pareto-smoothed (§6.2). The sum
+of the scores over the held-out rows then estimates the log probability of the
+held-out rows given the training rows, the quantity of Dawid's (1984)
+prequential likelihood and the target of exact leave-future-out cross-validation
+(Bürkner, Gabry & Vehtari 2020). Under `--parameter-update fixed` each draw
+keeps the weight $1/M$ at every scored row, so what the earlier held-out rows
+say about $\theta$ does not reach the prediction of row $t$; the sum is the
+score of predictions made with the training posterior held fixed, and the
+manifests of the prediction and of its score say so. At one parameter point
+there is nothing to update, and the sum estimates the log-likelihood of the
+held-out rows given the training rows at that point.
 
 A score of a prediction from a stored fit is this mixture: the prediction runs
 one filter per posterior draw, and `camdl score` averages the densities over
@@ -397,6 +409,25 @@ and assimilates nothing. Errors do not compound; each scored term is a forecast
 of an observation the parameters never saw, from a state conditioned on every
 earlier observation. `--in-sample` compares the training rows instead, clearly
 stamped.
+
+The held-out rows also update the parameters. Under
+`--parameter-update
+reweight`, the default of `camdl predict`, a held-out row
+predicted after earlier held-out rows is predicted at importance weights of the
+posterior draws: each draw is weighted by the likelihood its own filter gave the
+earlier held-out rows, Pareto-smoothed (Vehtari, Simpson, Gelman, Yao and Gabry
+2024, _J. Mach. Learn. Res._ 25(72)). With these weights the joint log scores of
+the held-out rows sum to an estimate of
+$\log p(y_{\text{held-out}} \mid y_{\text{train}})$, the prequential likelihood
+(Dawid 1984, _J. R. Stat. Soc. A_ 147(2), §7), the quantity leave-future-out
+cross-validation estimates (Bürkner, Gabry and Vehtari 2020, _J. Stat. Comput.
+Simul._ 90(14), Eq. 3). Under `--parameter-update fixed` the draws keep equal
+weights; the per-row scores then do not sum to that quantity, and the score is
+labelled as not the prequential score. Each scored row carries
+`weights_reliable` (empty where no importance weights were used), and `compare`
+reports for each model how many compared rows rest on weights whose diagnostics
+marked them unreliable. It compares those rows as the others; the reasons are in
+the prediction's manifest.
 
 The boundary is drawn on the end of what each row measures, not on its label. A
 row that counts events over a period ends, and is scored, when the period

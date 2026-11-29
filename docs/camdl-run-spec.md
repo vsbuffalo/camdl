@@ -995,42 +995,43 @@ the target rows, without their values; and every predict option that changes the
 output, resolved to the values used: the requests `--condition`, `--horizon` and
 `--origin` resolve to (a forecast's reach in model time units, so
 `--horizon "4 weeks"` and `--horizon 28` on a model in days are one prediction,
-and a later origin in model time), `--n-draws`, `--seed`, `--stream`,
-`--scenario`/`--enable`/`--disable`, `--sweep`, `--by-chain`, the chains
-`--exclude-chains`/`--chains` drop from the fit's cloud (so the two spellings of
-one selection are one key), the particle count, the quantities and contrasts it
-evaluates (those of the recorded model file, or of `--model`),
-`--allow-forcing-extrapolation`, and, for a forecast, its target set (each
-target's stream, period or instant, and design values where it reads any), the
-design mode, and each `--covariate` statement, by forcing. A forecast that reads
-no table forcing after its origin states none, and its identity has no field for
-them. The build is in the ambient key, as for every result in the run store. Two
-predictions that differ in the run, the build or any of those inputs therefore
-never share a folder. The value of a target row, and of any outcome a score
-reads, is not in the identity: it changes no prediction. Changing the value of a
-conditioning row makes another prediction. The training rows are the problem's
-stored training files, so an edit to the user's data file after the fit reaches
-a prediction only as a supplied file, whose training rows are checked against
-the stored ones. A forecast from a stored fit reads the problem's `held_out/`
-files, which hold the held-out rows' dates and not their values, for the periods
-they measure (the targets of a window-column stream with no `emit_schedule`),
-computes no score, and refuses `--realised-design`, whose design values are
-held-out values; outcomes are scored by `camdl score` (§2.2.4) and compared by
-`camdl compare` (Appendix A, `camdl compare`). A rerun of `camdl predict` with
-the same inputs is served from the store, without computing the prediction again
-for every request but a forecast, whose identity holds the target set it
-computes. `predictive.json`, `observed.json` and `forecast.json` record the key
-under `address_key` and the options under `options`. Every manifest of a
-prediction (`predictive.json`, `observed.json`, the quantities manifest,
-`report.json`, `forecast.json`) records the engine that made it as `run.json`
-does: `engine_version`, the build fingerprint, and `engine_switches`, absent
-when no switch was on. `fit table --quantity` reads the address its own
-free-forward derivation writes. Inside the directory, `--exclude-chains` also
-names the files (`predictive-excl3/`), so a chain-subset table says so in its
-name. A forecast's files carry no such suffix: `forecast.json`,
-`forecast-samples.tsv`, `forecast/` and `report.json` keep their names, the
-directory alone is keyed by the selection, and `forecast.json` states
-`options.excluded_chains` (`[]` for the full cloud).
+and a later origin in model time) and each request's `--parameter-update`
+policy, `--n-draws`, `--seed`, `--stream`, `--scenario`/`--enable`/`--disable`,
+`--sweep`, `--by-chain`, the chains `--exclude-chains`/`--chains` drop from the
+fit's cloud (so the two spellings of one selection are one key), the particle
+count, the quantities and contrasts it evaluates (those of the recorded model
+file, or of `--model`), `--allow-forcing-extrapolation`, and, for a forecast,
+its target set (each target's stream, period or instant, and design values where
+it reads any), the design mode, and each `--covariate` statement, by forcing. A
+forecast that reads no table forcing after its origin states none, and its
+identity has no field for them. The build is in the ambient key, as for every
+result in the run store. Two predictions that differ in the run, the build or
+any of those inputs therefore never share a folder. The value of a target row,
+and of any outcome a score reads, is not in the identity: it changes no
+prediction. Changing the value of a conditioning row makes another prediction.
+The training rows are the problem's stored training files, so an edit to the
+user's data file after the fit reaches a prediction only as a supplied file,
+whose training rows are checked against the stored ones. A forecast from a
+stored fit reads the problem's `held_out/` files, which hold the held-out rows'
+dates and not their values, for the periods they measure (the targets of a
+window-column stream with no `emit_schedule`), computes no score, and refuses
+`--realised-design`, whose design values are held-out values; outcomes are
+scored by `camdl score` (§2.2.4) and compared by `camdl compare` (Appendix A,
+`camdl compare`). A rerun of `camdl predict` with the same inputs is served from
+the store, without computing the prediction again for every request but a
+forecast, whose identity holds the target set it computes. `predictive.json`,
+`observed.json` and `forecast.json` record the key under `address_key` and the
+options under `options`. Every manifest of a prediction (`predictive.json`,
+`observed.json`, the quantities manifest, `report.json`, `forecast.json`)
+records the engine that made it as `run.json` does: `engine_version`, the build
+fingerprint, and `engine_switches`, absent when no switch was on.
+`fit table --quantity` reads the address its own free-forward derivation writes.
+Inside the directory, `--exclude-chains` also names the files
+(`predictive-excl3/`), so a chain-subset table says so in its name. A forecast's
+files carry no such suffix: `forecast.json`, `forecast-samples.tsv`, `forecast/`
+and `report.json` keep their names, the directory alone is keyed by the
+selection, and `forecast.json` states `options.excluded_chains` (`[]` for the
+full cloud).
 
 **Forcings read after the origin.** A forcing read from a data table is an input
 at every time, and after a forecast's origin its values may have been fixed in
@@ -1113,8 +1114,11 @@ tables stay on the declared output grid.
            | treatment | role
            | quantity | fit_rhat_max | fit_ess_min
            | rhat_mean | ess_mean | rhat_pred | ess_pred
-           | n_draws | surviving_mass | n_particles | n_live
+           | n_draws | surviving_mass | n_particles | n_live | weights_reliable
            | q05 | q25 | q50 | q75 | q95
+
+<run folder>/predict/<requests>-<12 hex>/weights.tsv
+  origin | chain | draw | log_ratio | weight
 
 <run folder>/predict/<requests>-<12 hex>/observed/<stream>.tsv
   time | <dims…> | value
@@ -1199,10 +1203,8 @@ is the period's end while `free_forward` rows and `observed/` carry the label
   stream, its conditioning `rows` (the rows assimilated before some prediction),
   how many of them are `held_out_rows`, the rows supplied after the training
   rows, and the rows' digest; under `--stream` only the selected streams are
-  listed. When some row was predicted after a conditioning row with a value
-  after the training rows, `filter` also holds `draw_weights`
-  (`{"weights": "fixed", "statement": …}`): those rows conditioned each draw's
-  state, and the parameters were not updated by them.
+  listed. `filter` also holds `draw_weights`, the record of the draws' weights
+  at the one-step origins described below.
 - `holdout_files`, at the top level: `null` without `[data.holdout]`, and under
   it `{"read": false, "sources": […]}`. A prediction does not read a fit's
   holdout files. Their rows are predicted as data rows, with role `held_out`,
@@ -1278,19 +1280,20 @@ pooled band's. That pooling is why one-step rows carry no `rhat_*`/`ess_*` at
 all (an ESS from an autocorrelation over draws × particles is inflated by the
 particle count — deferred, gh#798); it is not a reason to leave the rows pooled.
 
-A one-step prediction reports every draw of the subsample or fails. The draws
-are held at equal weights, so a draw is pooled only if its filter estimated a
-positive likelihood at every stop. The prediction fails, as a forecast does, if
-the filter of any draw loses its particles (every particle dead, or the
-effective sample size below its floor), or gives a row zero likelihood (every
-live particle gives the observed values density zero, so the particles it
-carries past that row cannot have produced the data). The error says how many
-draws failed and names the first by its chain and draw, the stop's time and
-streams, and which of the two happened. Pooling only the surviving draws would
-leave out the draws under which the data were least probable, and so narrow the
-bands and raise the score. Either failure can mean the filter has too few
-particles for that draw; `--particles` raises the count without changing what is
-reported.
+A one-step prediction reports every draw of the subsample or fails. The
+prediction fails, as a forecast does, if the filter of any draw loses its
+particles (every particle dead, or the effective sample size below its floor),
+or gives a row zero likelihood (every live particle gives the observed values
+density zero, so the particles it carries past that row cannot have produced the
+data) where the draw keeps its weight: on a training row, under
+`--parameter-update fixed`, and at a fixed point. Under `reweight` such a draw
+has weight zero after a row past the training rows instead (below). The error
+says how many draws failed and names the first by its chain and draw, the stop's
+time and streams, and which of the two happened. Pooling only the surviving
+draws would leave out the draws under which the data were least probable, and so
+narrow the bands and raise the score. Either failure can mean the filter has too
+few particles for that draw; `--particles` raises the count without changing
+what is reported.
 
 `--by-chain` adds no artifact address of its own, and composes with
 `--exclude-chains`, which does. A `--by-chain` file is a strict superset of the
@@ -1310,17 +1313,73 @@ computation. A particle whose simulation step fails with a recoverable error is
 held dead by the one-step filter, at weight zero, until its next resample. With
 draw m at parameter weight w_m and n_m of its N_m particles alive, each live
 particle has weight w_m/N_m, and `surviving_mass` is s = Σ_m w_m n_m/N_m, 1 when
-no particle failed; `n_particles` and `n_live` are Σ_m N_m and Σ_m n_m. The band
-is of the predictive given survival: the live particles at weights divided by s.
-A free-forward row is one trajectory per draw, and a failed trajectory refuses
-the free-forward tail, so its mass is 1. `camdl predict` prints a warning naming
-the rows with a failure and the smallest mass; the failures are computational,
-not necessarily events of the scientific model. The `scenario` column is
-`fitted` for the one-step rows, which are scenario- and sweep-agnostic by
-construction: filtering _observed_ data through a counterfactual model is
-ill-defined. The one-step filter runs the fitted model — the fit's own
-`scenario` / `enable` / `disable` applied (§11.3) — so it fires exactly the
-interventions the fit's likelihood fired.
+no particle failed; `n_particles` and `n_live` are Σ_m N_m and Σ_m n_m over the
+draws of positive weight. The band is of the predictive given survival: the live
+particles at weights divided by s. A free-forward row is one trajectory per
+draw, and a failed trajectory refuses the free-forward tail, so its mass is 1.
+`camdl predict` prints a warning naming the rows with a failure and the smallest
+mass; the failures are computational, not necessarily events of the scientific
+model. The `scenario` column is `fitted` for the one-step rows, which are
+scenario- and sweep-agnostic by construction: filtering _observed_ data through
+a counterfactual model is ill-defined. The one-step filter runs the fitted model
+— the fit's own `scenario` / `enable` / `disable` applied (§11.3) — so it fires
+exactly the interventions the fit's likelihood fired.
+
+**Draw weights after the training rows.** A one-step prediction given rows after
+the fit's training rows (`--data`, `--data-held-out`) assimilates them into each
+draw's state. `--parameter-update` says whether they also change the weights w_m
+of the posterior draws:
+
+- `reweight` (the default). At a row predicted after the filter has assimilated
+  rows with a value that end after the training extent T (the latest end among
+  every stream's training rows), draw m's log importance ratio is the sum of its
+  own filter's log-likelihood increments at the stops after T and before the
+  row, from the run that makes the prediction; the ratios are Pareto-smoothed
+  (PSIS, the `psis()` of the R package loo 2.10.1; Vehtari, Simpson, Gelman, Yao
+  and Gabry 2024, _J. Mach. Learn. Res._ 25(72)) and normalised. With these
+  weights the per-row joint log scores of the held-out rows sum to an estimate
+  of log p(held-out rows | training rows), the prequential score (Dawid 1984,
+  _J. R. Stat. Soc. A_ 147(2), §7).
+- `fixed`. Every draw keeps weight 1/M: the rows update each draw's state only.
+
+The weights of a row's prediction are equal (no update) when no row after T with
+a value has been assimilated before it: every free-forward row, every training
+row, the first row after the training rows, and every row when the rows after T
+are all `NA`. A parameter point is never reweighted. The policy is part of the
+prediction's identity under either value, so the two predictions are stored
+apart even where they write the same bands.
+
+`weights_reliable` is `true` or `false` on a row predicted at importance weights
+(the smoothing's diagnostics passed or did not), and empty where the draws carry
+none: equal weights, a parameter point, and every row under `fixed`. Under
+`fixed` there are no importance weights whose reliability could be assessed; the
+manifest records that the parameters were not updated. Weights are `false` when
+k̂ is above the threshold min(1 − 1/log₁₀ S₊, 0.7) (S₊ the draws of positive
+ratio), when k̂ cannot be estimated (a tail shorter than five draws, which holds
+for 25 draws or fewer, or a constant tail), with fewer than ten draws of
+positive ratio, and when the relative efficiency `r_eff` of the ratios cannot be
+estimated (fewer than 12 draws per chain); a prediction is kept, and marked, in
+every one of these cases, and nothing reverts to equal weights.
+
+A draw whose filter gives a row after T zero likelihood (every live particle
+gives the observed value density zero) has ratio zero, and weight exactly 0, at
+every later row, after smoothing too: the smoothing runs on the draws of
+positive ratio. Its predictions of that row, made before the row is assimilated,
+keep the weight it had. Such draws are counted in the manifest's `n_zero_ratio`,
+and not in any row's `surviving_mass` or counts. The prediction fails when a
+draw's filter gives a training row zero likelihood or loses every particle to
+computational errors, under `fixed` when a row after T is given zero likelihood,
+and when every draw's weight is zero. Pareto smoothing reads the draws as chains
+of equal length, as loo does; a draw selection (`--n-draws`, `--exclude-chains`)
+that takes unequal numbers of draws from the chains is refused at the first
+reweighted row, naming the counts.
+
+`weights.tsv` holds one row per origin whose draws are reweighted and per draw:
+the origin, the draw's `chain` and `draw` in the fit's `draws.tsv`, its
+`log_ratio` (`-inf` for a zero ratio) and its smoothed, normalised `weight`. It
+is written only when some origin is reweighted, with the chain selection's
+suffix (`weights-excl3_5.tsv`), and `camdl score` requires its recomputation to
+write it byte for byte.
 
 `observed/<stream>.tsv` is the recorded value per `(time, stratum)` in the same
 tidy keys. A hole — a scheduled but unobserved cell — renders as an empty
@@ -1342,24 +1401,39 @@ observation streams (by leaf name) this artifact holds and leaves out; they
 follow the stream contract below. Its `survival` record lists the columns that
 are of the predictive given survival (the band), says what the surviving mass
 is, and counts the one-step rows with a failure (`rows_with_failure`) and their
-smallest mass (`min_surviving_mass`, null when none failed).
+smallest mass (`min_surviving_mass`, null when none failed). The `draw_weights`
+record of its one-step entry of `conditioning_rows`, written whenever a one-step
+prediction ran, holds `parameter_update` (`reweight` or `fixed`),
+`updated_after_training`, `file` (`weights.tsv`, or null when no origin is
+reweighted), `labels` (under `fixed` with rows after the training rows: that the
+parameters were not updated), and per reweighted origin `origin`, `n_draws`,
+`n_zero_ratio` and `zero_ratio_fraction` (the draws held at weight zero),
+`n_positive`, `n_smoothed`, `tail_len`, `khat`, `khat_threshold` (null below ten
+positive draws), `r_eff` (null where it is not estimable, with the reason in
+`r_eff_not_estimable`), `kish_ess` (1/Σ w̃², the concentration of the weights),
+`psis_ess` (`kish_ess` × `r_eff`), `reliability` and `reasons`
+(`khat_above_threshold`, `khat_not_estimable`, `fewer_than_ten_draws`,
+`relative_efficiency_not_estimable`). `kish_ess` and `psis_ess` are effective
+sample sizes of the weights, not the fit's MCMC effective sample size of a
+parameter.
 
 **The tag is load-bearing, and a stored artifact must be read under its own.**
 The versions do not carry the same numbers under the same column names:
 
-| tag   | the two fit-provenance columns           | what they hold                                                                                                                                                                          |
-| ----- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `v1`  | `rhat_max`, `ess_min`                    | classic Gelman–Rubin R̂ and a Geyer per-chain sum                                                                                                                                        |
-| `v2`  | `rhat_max`, `ess_min` — _the same names_ | rank-normalized split R̂ and bulk-ESS, `ess_min` withheld rather than minimized when any parameter has none                                                                              |
-| `v3`  | `fit_rhat_max`, `fit_ess_min`            | the v2 statistics, renamed to say whose they are, plus the per-row `rhat_mean`/`ess_mean`/`rhat_pred`/`ess_pred` channels                                                               |
-| `v4`  | `fit_rhat_max`, `fit_ess_min`            | the v3 statistics; the `role` coordinate is added after `treatment`, and the manifest gains `parameter_set` and `state_sets`                                                            |
-| `v5`  | `fit_rhat_max`, `fit_ess_min`            | the v4 statistics; the mode-valued `horizon` column is renamed `mode`, `horizon` holds a forecast target's position (empty here), `quantity` follows `role`, and `role` gains `unknown` |
-| `v6`  | `fit_rhat_max`, `fit_ess_min`            | the v5 statistics; the `horizon` column is renamed `periods_ahead`, and the manifest's `parameter_set` and `state_sets` are renamed `training_rows` and `conditioning_rows`             |
-| `v7`  | `fit_rhat_max`, `fit_ess_min`            | the v6 statistics; the `periods_ahead` column, empty on every row, is removed                                                                                                           |
-| `v8`  | `fit_rhat_max`, `fit_ess_min`            | the v7 statistics; the `mode` column is renamed `condition` (`none`, `filter`), `origin` and `lead` follow it, and `conditioning_rows` is keyed by `condition`                          |
-| `v9`  | `fit_rhat_max`, `fit_ess_min`            | the v8 statistics; the manifest's `failed` list of streams is removed                                                                                                                   |
-| `v10` | `fit_rhat_max`, `fit_ess_min`            | the v9 statistics; `surviving_mass`, `n_particles` and `n_live` follow `n_draws`, and the manifest gains `survival`                                                                     |
-| `v11` | `fit_rhat_max`, `fit_ess_min`            | the v10 statistics; the manifest gains `training_extent`                                                                                                                                |
+| tag   | the two fit-provenance columns           | what they hold                                                                                                                                                                                      |
+| ----- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `v1`  | `rhat_max`, `ess_min`                    | classic Gelman–Rubin R̂ and a Geyer per-chain sum                                                                                                                                                    |
+| `v2`  | `rhat_max`, `ess_min` — _the same names_ | rank-normalized split R̂ and bulk-ESS, `ess_min` withheld rather than minimized when any parameter has none                                                                                          |
+| `v3`  | `fit_rhat_max`, `fit_ess_min`            | the v2 statistics, renamed to say whose they are, plus the per-row `rhat_mean`/`ess_mean`/`rhat_pred`/`ess_pred` channels                                                                           |
+| `v4`  | `fit_rhat_max`, `fit_ess_min`            | the v3 statistics; the `role` coordinate is added after `treatment`, and the manifest gains `parameter_set` and `state_sets`                                                                        |
+| `v5`  | `fit_rhat_max`, `fit_ess_min`            | the v4 statistics; the mode-valued `horizon` column is renamed `mode`, `horizon` holds a forecast target's position (empty here), `quantity` follows `role`, and `role` gains `unknown`             |
+| `v6`  | `fit_rhat_max`, `fit_ess_min`            | the v5 statistics; the `horizon` column is renamed `periods_ahead`, and the manifest's `parameter_set` and `state_sets` are renamed `training_rows` and `conditioning_rows`                         |
+| `v7`  | `fit_rhat_max`, `fit_ess_min`            | the v6 statistics; the `periods_ahead` column, empty on every row, is removed                                                                                                                       |
+| `v8`  | `fit_rhat_max`, `fit_ess_min`            | the v7 statistics; the `mode` column is renamed `condition` (`none`, `filter`), `origin` and `lead` follow it, and `conditioning_rows` is keyed by `condition`                                      |
+| `v9`  | `fit_rhat_max`, `fit_ess_min`            | the v8 statistics; the manifest's `failed` list of streams is removed                                                                                                                               |
+| `v10` | `fit_rhat_max`, `fit_ess_min`            | the v9 statistics; `surviving_mass`, `n_particles` and `n_live` follow `n_draws`, and the manifest gains `survival`                                                                                 |
+| `v11` | `fit_rhat_max`, `fit_ess_min`            | the v10 statistics; the manifest gains `training_extent`                                                                                                                                            |
+| `v12` | `fit_rhat_max`, `fit_ess_min`            | the v11 statistics; `weights_reliable` follows `n_live`, `n_particles` and `n_live` count the draws of positive weight, and the one-step entry of `conditioning_rows` always carries `draw_weights` |
 
 The v1 → v2 row is why the tag exists at all: the estimator changed and the
 column names did not, so for those two versions the tag is the _only_ signal
@@ -1782,6 +1856,9 @@ draw; `N = 1` for free-forward):
   where nothing failed.
 - `surviving_mass`, `n_particles`, `n_live`: s and the counts, as in
   `predictive/<stream>.tsv` (§2.2.2).
+- `weights_reliable`: whether the draws' importance weights of the row's
+  prediction passed their diagnostics, as in `predictive/<stream>.tsv` (§2.2.2);
+  empty where the draws carry none.
 
 The band of the row in `predictive/<stream>.tsv`, `mean`, `q05`…`q95` and the
 rules below are of the predictive given survival, the same live particles at the
@@ -1827,7 +1904,7 @@ files of both layouts begin with the same columns:
 scenario [sweep:<p> ...] stream source <dims> t_start t_stop [date_start date_stop]
 role parameters quantity mean q05 q25 q50 q75 q95 observed
 log_score log_score_given_survival crps wis wis_dispersion wis_over wis_under
-pit in_50 in_90 surviving_mass n_particles n_live
+pit in_50 in_90 surviving_mass n_particles n_live weights_reliable
 ```
 
 `stream` is the observation block, and `source` the data source it reads: two
@@ -1843,31 +1920,32 @@ The data-row files:
   `lead` are those of `predictive/<stream>.tsv` (§2.2.2).
 - `summary_rows.tsv`: one row per (scenario, sweep point, stream, stratum,
   condition, role), with
-  `n n_unscored log_score_sum log_score_mean crps_mean wis_mean coverage_50 coverage_90 n_rows_with_failure min_surviving_mass`:
+  `n n_unscored log_score_sum log_score_mean crps_mean wis_mean coverage_50 coverage_90 n_rows_with_failure min_surviving_mass n_unreliable`:
   the sums and means are of the joint `log_score`, `n_rows_with_failure` counts
-  the rows with `surviving_mass` below 1, and `min_surviving_mass` is the
-  smallest mass of the group's rows.
+  the rows with `surviving_mass` below 1, `min_surviving_mass` is the smallest
+  mass of the group's rows, and `n_unreliable` counts the rows with
+  `weights_reliable` false.
 - `joint_rows.tsv`: one row per stop of a one-step prediction, the log score of
   every stream's row ending there, scored together, with the columns
-  `scenario [sweep:<p> ...] t_start t_stop [date_start date_stop] role streams origin lead assimilated_through [date_assimilated_through] log_score log_score_given_survival surviving_mass n_particles n_live`.
+  `scenario [sweep:<p> ...] t_start t_stop [date_start date_stop] role streams origin lead assimilated_through [date_assimilated_through] log_score log_score_given_survival surviving_mass n_particles n_live weights_reliable`.
   `streams` lists the streams scored, comma-separated. A free-forward score
   writes no joint row.
 - `joint_summary_rows.tsv`: one row per (scenario, sweep point, role), with
-  `n n_unscored log_score_sum log_score_mean n_rows_with_failure min_surviving_mass`.
+  `n n_unscored log_score_sum log_score_mean n_rows_with_failure min_surviving_mass n_unreliable`.
   Over the held-out rows, `log_score_sum` is the one-step score of every stream
   together. For the joint `log_score`, never for `log_score_given_survival`, the
   per-row scores chain into an estimate of the log probability of the held-out
   rows given the training rows, with two qualifications. Rows of several streams
   that end at one stop are each predicted from the same origin, so their
   separate scores in `scored_rows.tsv` do not chain, while the joint row's score
-  does. And the parameters are not updated by the held-out rows: each posterior
-  draw keeps its equal weight (`draw_weights` is `fixed` in `predictive.json`),
-  so each row's prediction leaves out what the held-out rows before it say about
-  the parameters. The sum is therefore of predictions under the training
-  posterior held fixed, and is not log p(held-out rows | training rows) under a
-  posterior updated row by row. At one parameter point, where there is no
-  posterior to update, it estimates the log-likelihood of the held-out rows
-  given the training rows at that point.
+  does. And the parameters are updated by the held-out rows only approximately,
+  by importance weights on a finite set of draws from estimated likelihoods
+  (§2.2.2). Under `--parameter-update fixed` each posterior draw keeps its equal
+  weight, so each row's prediction leaves out what the held-out rows before it
+  say about the parameters, and the sum is not log p(held-out rows | training
+  rows). At one parameter point, where there is no posterior to update, it
+  estimates the log-likelihood of the held-out rows given the training rows at
+  that point.
 
 `assimilated_through` on a one-step row is the conditioning end: the end of the
 latest row, of any stream, with a value that the filter had assimilated before
@@ -1895,10 +1973,10 @@ The target files:
 - `joint_targets.tsv`: one row per target end time, the log score of every
   stream's target ending then, scored together, and one row with `lead` empty
   for every target of the forecast together, with the columns
-  `scenario [sweep:<p> ...] t_start t_stop [date_start date_stop] role streams origin lead log_score log_score_given_survival surviving_mass n_particles n_live`.
+  `scenario [sweep:<p> ...] t_start t_stop [date_start date_stop] role streams origin lead log_score log_score_given_survival surviving_mass n_particles n_live weights_reliable`.
 - `joint_summary_targets.tsv`: one row per (scenario, sweep point, role, lead),
   with
-  `n n_unscored log_score_sum log_score_mean n_rows_with_failure min_surviving_mass`.
+  `n n_unscored log_score_sum log_score_mean n_rows_with_failure min_surviving_mass n_unreliable`.
 
 Rows of different streams, conditions, roles or leads are never pooled. Each row
 of `scored_rows.tsv` and `scored_targets.tsv` is one stream's row. In a one-step
@@ -1924,9 +2002,13 @@ each target is predicted from the rows through the origin alone.
   particle count and the seed; the rules' settings; the forecast's covariate
   statements; `labels` (`conditional on covariates observed after the origin`
   under `--covariate NAME=realised`, `held out as declared, not verified` for a
-  fixed point's held-out rows); `survival`, which columns are the joint score
-  (`log_score`) and which are of the predictive given survival (`mean`, the
-  quantiles, `crps`, the WIS columns, `pit`, `in_50`, `in_90`,
+  fixed point's held-out rows, and under `--parameter-update fixed` with rows
+  after the training rows, that the parameters were not updated and, for a
+  held-out one-step score, that it is not the prequential score);
+  `parameter_update`, the prediction's policy; `rows_with_unreliable_weights`,
+  the scored rows with `weights_reliable` false; `survival`, which columns are
+  the joint score (`log_score`) and which are of the predictive given survival
+  (`mean`, the quantiles, `crps`, the WIS columns, `pit`, `in_50`, `in_90`,
   `log_score_given_survival`), with `rows_with_failure` and `min_surviving_mass`
   over the scored rows; under `scored`, per stream and request (its `mode`), the
   rows scored and their digest; the sets of streams the joint rows are of; the
@@ -9003,6 +9085,11 @@ camdl predict RUN            RUN: the positional run handle, same grammar as `fi
                               (`4 weeks`, `28 days`); refused with --condition none
   --origin TIME               forecast from TIME, a later row end of the rows
                               --data supplies (a number or a date); needs --horizon
+  --parameter-update reweight|fixed
+                              whether rows after the training rows that a
+                              prediction assimilates reweight the posterior draws
+                              (default reweight; §2.2.2); recorded in the identity
+                              either way; a parameter point is never reweighted
   --design SOURCE=FILE        forecast: a design-reading stream's design values per
                               target, from FILE (prospective; repeatable)
   --realised-design           forecast: design values from the held-out rows (a
@@ -9357,8 +9444,16 @@ for a sampler's run; an optimizer run is predicted at its winner whatever
 it, and so is a stored prediction or score of a filtered request whose filters
 ran at another particle count than compare's (`--particles`, or its default when
 a fit run is predicted; with neither, the stored inputs must share one count),
-naming each input's count (unless `--allow-mismatched-filter-settings`). The
-prediction and its score are computed in the process, by `predict` and `score`'s
+naming each input's count (unless `--allow-mismatched-filter-settings`). Inputs
+whose predictions were made under different `--parameter-update` policies are
+refused, naming each input's policy; a fit run compare predicts is predicted
+under `reweight`. For each model, compare reports how many compared rows were
+predicted at draw weights marked unreliable (`weights_reliable` false, of the
+first replicate's score), in a warning line and as
+`rows_with_unreliable_weights` in its JSON row, and compares those rows as the
+others. The prediction and its score are computed in the process, by `predict`
+and `score`'s
+
 own computations, and stored. Each is reused when stored, so a second `compare`
 of the same runs computes nothing, and a prediction made with `camdl predict`
 and the same options is the one `compare` finds.

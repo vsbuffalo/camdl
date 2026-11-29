@@ -429,7 +429,7 @@ integrates over the cloud by pooling and quantiling, and writes two files under
 the run directory:
 
 - `predictive/<stream>.tsv` —
-  `time | <dims…> | condition | origin | lead | treatment | role | quantity | fit_rhat_max | fit_ess_min | rhat_mean | ess_mean | rhat_pred | ess_pred | n_draws | surviving_mass | n_particles | n_live | q05 q25 q50 q75 q95`.
+  `time | <dims…> | condition | origin | lead | treatment | role | quantity | fit_rhat_max | fit_ess_min | rhat_mean | ess_mean | rhat_pred | ess_pred | n_draws | surviving_mass | n_particles | n_live | weights_reliable | q05 q25 q50 q75 q95`.
   The `q05…q95` columns are the ribbon; the `condition` and `treatment` columns
   make the two predictive axes explicit (so an honestly-wide posterior band is
   never confused with a narrow plug-in one), `origin` and `lead` say when each
@@ -445,9 +445,12 @@ the run directory:
   is the rank-normalized split R̂ and `fit_ess_min` the bulk-ESS** (see
   [Which R̂, and which ESS](#which-r-and-which-ess)); `fit_ess_min` is left empty
   when any assessed parameter has no pooled ESS, rather than minimizing over the
-  ones that do. The sibling `predictive.json` tags this contract
-  `camdl.predictive/v11`. Earlier tags are not join-compatible with it and
-  **must not be joined without keying on the tag**: `/v10` had no
+  ones that do. `weights_reliable` is `true` or `false` on a one-step row
+  predicted at importance weights of the draws (after rows past the training
+  rows, under `--parameter-update reweight`), and empty otherwise. The sibling
+  `predictive.json` tags this contract `camdl.predictive/v12`. Earlier tags are
+  not join-compatible with it and **must not be joined without keying on the
+  tag**: `/v11` had no `weights_reliable` column, `/v10` had no
   `training_extent`, `/v9` had no `surviving_mass`, `n_particles` or `n_live`
   columns, `/v8` listed a `failed` key of streams that could not be produced,
   `/v7` named the `condition` column `mode` (`free_forward`, `one_step`) and had

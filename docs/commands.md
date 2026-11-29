@@ -310,10 +310,19 @@ the last row of a one-step prediction, are recorded in
 `target_rows/<stream>.tsv` with their dates and without their values, so
 changing one makes no new prediction. A supplied row that ends at or before the
 training extent, the latest end among every stream's training rows, is refused,
-as is a file whose leading rows are not the training rows. The rows supplied
-after the training rows condition each draw's state and not its weight: the
-parameters are not updated by them, and `predictive.json` and `forecast.json`
-say so (`draw_weights`).
+as is a file whose leading rows are not the training rows.
+
+The rows supplied after the training rows condition each draw's state. Under
+`--parameter-update reweight`, the default, a one-step row predicted after them
+is also predicted at importance weights of the posterior draws: each draw
+weighted by the likelihood its own filter gave those rows, Pareto-smoothed.
+`--parameter-update fixed` keeps every draw at equal weight, so the rows update
+the state only. Each reweighted origin's weights and diagnostics are in
+`weights.tsv` and in `predictive.json` under
+`conditioning_rows.filter.draw_weights`, and each row's `weights_reliable` says
+whether the diagnostics passed (run specification §2.2.2). A forecast from a
+later origin keeps the draws at equal weight, which `forecast.json` says
+(`conditioning_rows.draw_weights`).
 
 Every request predicts each stream the fit bound data to. A stream the model
 declares but the fit bound no data to is _skipped_: it is named on stderr and in
