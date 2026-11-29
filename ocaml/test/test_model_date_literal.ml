@@ -1,34 +1,30 @@
-(* Model-side `date()` literal range validation + symmetry with the
-   data-loader path (gh#134).
+(* Model-side `date()` literal validation, and its agreement with the
+   data-loader path.
 
-   The §6 ("parse-don't-validate") design note
-   (docs/dev/notes/2026-06-08-static-typing-as-bug-prevention.md) flags
-   `date()` model literals as a place where the model surface must
-   validate + convert ISO dates the SAME way the data loader does — same
-   acceptance set, same day-offset conversion, and no silent / divergent
-   error path. The data-loader path catches `Failure msg | Invalid_argument
-   msg` and emits a clean located diagnostic (symmetric with the W326
-   numeric-time warning); the model `date()` path must match it.
+   A `date()` literal in the model must be validated and converted the same
+   way the data loader converts an ISO date: the same acceptance set, the
+   same day-offset conversion, and a reported error in place of a silent or
+   divergent one. The data-loader path (expander.ml `load_table_data` and the
+   forcing time column) catches `Failure msg | Invalid_argument msg` from
+   `parse_date_to_float` and reports E209.
 
-   These cases drive the real compile pipeline (lex → parse → expand) over
-   a model that uses `date(...)` in `simulate { from / to }` and assert:
+   These cases drive the compile pipeline (lex → parse → expand) over a
+   model that uses `date(...)` in `simulate { from / to }` and assert:
 
-     1. a `date()` literal under a date origin converts to the SAME internal
-        time the shared `parse_iso_date` / `days_of_date` machinery (and the
-        Rust `caltime` mirror, pinned in ir/golden/caltime.tsv) computes —
+     1. a `date()` literal under a date origin converts to the same internal
+        time the shared `parse_iso_date` / `days_of_date` functions (and the
+        Rust `caltime` counterpart, pinned by ir/golden/caltime.tsv) compute:
         the rata_die day-offset from origin;
 
-     2. an out-of-range / malformed `date()` literal ERRORS (located E223),
-        not a silent `0.0` shift. The full rejection set: an impossible day
+     2. an out-of-range or malformed `date()` literal is an error (located
+        E223), not a silent `0.0` shift. The rejection set: an impossible day
         (Feb 30), a month out of 1..12 (month 13), and a zero day (day 00),
         each leap-aware via `parse_iso_date`;
 
      3. a `date()` literal under a non-time `time_unit` (`'count` / `'ratio`,
-        both parseable alongside `origin = date(...)`) produces a LOCATED
-        diagnostic — NOT an uncaught `Invalid_argument` rendered as a bare
-        E001 stack-trace. This is the divergence from the data-loader path,
-        which already catches `Invalid_argument` (expander.ml `load_table_data`)
-        and emits a clean located error. *)
+        both parseable alongside `origin = date(...)`) produces a located
+        diagnostic, not an uncaught `Invalid_argument` rendered as a bare
+        E001 stack-trace. *)
 
 let codes_of (src : string) : string list =
   Compiler.collect_diagnostics src
@@ -78,7 +74,7 @@ let test_date_literal_converts_symmetrically () =
     (* rata_die("1952-01-01") - rata_die("1950-01-01") = 730 days.
        rata_die("1963-09-08") - rata_die("1950-01-01") = 4998 days.
        (Cross-checked against the OCaml days_of_date and the Rust
-       caltime::rata_die mirror; days_per_unit('days) = 1.) *)
+       caltime::rata_die; one 'days unit is one day.) *)
     Alcotest.(check (float 1e-9)) "from = 730 days"
       730.0 m.Ir.simulation.Ir.t_start;
     Alcotest.(check (float 1e-9)) "to = 4998 days"
@@ -86,7 +82,7 @@ let test_date_literal_converts_symmetrically () =
 
 (* ── 2. out-of-range / malformed date() errors (located E223) ────────────── *)
 (* The full rejection set: an impossible day for the month, a month outside
-   1..12, and a zero day. Each must surface a LOCATED E223 (never a silent
+   1..12, and a zero day. Each must surface a located E223 (never a silent
    0.0 shift, never an uncaught Invalid_argument). *)
 let test_out_of_range_day_errors () =
   let src =
@@ -131,11 +127,8 @@ let test_nontime_unit_date_is_located () =
      E001 stack-trace carrying
      `Invalid_argument("parse_date_to_float: time_unit must be a time unit")`.
 
-     The reported code is E228 (gh#464): the mistake is the `time_unit`
-     declaration, not the `date()` call, so the diagnostic points at the
-     declaration. Before E228 existed, the closest available diagnostic was a
-     no-loc E223 raised from the `date()` conversion — the symptom rather than
-     the cause. The durable invariant across both is "no bare E001". *)
+     The reported code is E228: the mistake is the `time_unit` declaration,
+     not the `date()` call, so the diagnostic points at the declaration. *)
   let src =
     model ~time_unit:"count"
       ~from_expr:"date(\"1952-01-01\")" ~to_expr:"date(\"1963-09-08\")"

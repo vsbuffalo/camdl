@@ -1,20 +1,18 @@
 (* --json-errors structures non-blocking diagnostics, not just errors.
 
-   These tests exercise the REAL render path: they set
+   These tests exercise the render path: they set
    [Diagnostics.json_errors_mode], run [Compiler.compile] (the same
-   entry point the CLI calls), and capture what is written to stderr —
-   so they observe exactly what `camdlc --json-errors` would print.
-   They do NOT go through [Compiler.collect_diagnostics], which never
-   renders.
+   entry point the CLI calls), and capture what is written to stderr,
+   so they observe what `camdlc --json-errors` would print. They do not
+   go through [Compiler.collect_diagnostics], which never renders.
 
-   The invariant under test: a compile emits AT MOST ONE diagnostic
+   The invariant under test: a compile emits at most one diagnostic
    blob. On the success-with-warnings path that blob is a single JSON
    array (under --json-errors) or a single ANSI box (default); on the
    error path it is the single render [compile] does before returning
-   [Error]. The latent double-render bug — non-blocking render firing
-   before the autodiff E600 check, then the error path re-rendering
-   everything — would emit TWO JSON arrays for an E600-with-warnings
-   model. We pin the single-array
+   [Error]. A double render (the non-blocking render firing before the
+   autodiff E600 check, then the error path re-rendering everything)
+   would emit two JSON arrays for an E600-with-warnings model. We pin the single-array
    property directly by parsing the captured stderr as a JSON *stream*
    and asserting it holds exactly one value. *)
 
@@ -70,10 +68,10 @@ let codes_of_array (j : Yojson.Safe.t) : (string * string) list =
   | _ -> Alcotest.failf "expected a JSON array, got: %s" (Yojson.Safe.to_string j)
 
 (* ── Source fixtures (inline, path-independent) ────────────────────────────
-   A well-formed SIR that declares a dead compartment `D` — the same
-   shape as ocaml/golden/diagnostics/lints/l402_dead_compartment.camdl, inlined so the test
-   needs no repo-root resolution. The linter flags `D` (L402, Warning)
-   and the compile SUCCEEDS. *)
+   A well-formed SIR that declares a dead compartment `D`, the same
+   shape as ocaml/golden/diagnostics/lints/l402_dead_compartment.camdl,
+   inlined so the test needs no repo-root resolution. The linter flags
+   `D` (L402, Warning) and the compile succeeds. *)
 let l402_src = {camdl|
 time_unit = 'days
 
@@ -105,7 +103,7 @@ simulate {
 |camdl}
 
 (* A syntactically broken model: the front end emits E001 (syntax error)
-   and [compile] renders it then returns [Error] — the error path. *)
+   and [compile] renders it then returns [Error]: the error path. *)
 let error_src = "this is not a valid camdl model {{{"
 
 let with_json_mode b (f : unit -> unit) =
@@ -115,7 +113,7 @@ let with_json_mode b (f : unit -> unit) =
 
 (* ── Tests ─────────────────────────────────────────────────────────────── *)
 
-(* A warned-but-clean model under --json-errors emits EXACTLY ONE JSON
+(* A warned-but-clean model under --json-errors emits exactly one JSON
    array, containing the L402 warning. *)
 let test_warning_is_single_json_array () =
   let captured =
@@ -126,16 +124,15 @@ let test_warning_is_single_json_array () =
         | Error e -> Alcotest.failf "expected a successful compile, got Error %S" e))
   in
   let values = json_stream_values captured in
-  (* The load-bearing assertion: ONE array, not two. A double-render
-     would leave two concatenated arrays here. *)
+  (* One array, not two: a double render would leave two concatenated
+     arrays here. *)
   Alcotest.(check int) "exactly one JSON array on stderr" 1 (List.length values);
   let pairs = codes_of_array (List.hd values) in
   Alcotest.(check bool) "L402 warning present"
     true (List.mem ("L402", "warning") pairs)
 
-(* Default (non-JSON) output for the SAME warned-but-clean model is
-   unchanged: the ANSI box renders, it is NOT a JSON array, and it names
-   the L402 warning. *)
+(* Default (non-JSON) output for the same warned-but-clean model: the ANSI
+   box renders, it is not a JSON array, and it names the L402 warning. *)
 let test_warning_default_is_ansi () =
   let captured =
     capture_stderr (fun () ->
@@ -145,9 +142,7 @@ let test_warning_default_is_ansi () =
         | Error e -> Alcotest.failf "expected a successful compile, got Error %S" e))
   in
   Alcotest.(check bool) "non-empty ANSI render" true (String.length captured > 0);
-  (* It must NOT be a JSON array. Stripping ANSI escapes, the first
-     non-space char of a JSON emission would be '['. The ANSI box starts
-     with "warning[L402]" styling — assert the literal token is present
+  (* It must not be a JSON array. Assert the literal token L402 is present
      and the payload does not parse as a single JSON array. *)
   let mentions_l402 =
     let re = "L402" in
@@ -166,8 +161,8 @@ let test_warning_default_is_ansi () =
   in
   Alcotest.(check bool) "default output is NOT a JSON array" false is_json_array
 
-(* An ERROR model under --json-errors still emits a single valid JSON
-   array (unchanged behaviour — the blocking path always JSON-ified). *)
+(* A model with an error, under --json-errors, emits a single valid JSON
+   array. *)
 let test_error_is_single_json_array () =
   let captured =
     capture_stderr (fun () ->
@@ -185,11 +180,11 @@ let test_error_is_single_json_array () =
 
 (* ── gh#1215: what the renderers keep and show ─────────────────────────────
 
-   Both renderers used to sort with [List.sort_uniq] on an order that compared
-   only (file, line, code, message), so two diagnostics on one line with the
-   same code and message (two uses of one undeclared name) compared equal and
-   all but one were dropped. The JSON left out [related]; the text left out
-   [fixes]. *)
+   The regression: both renderers de-duplicated with [List.sort_uniq] on an
+   order that compared only (file, line, code, message), so two diagnostics
+   on one line with the same code and message (two uses of one undeclared
+   name) compared equal and all but one were dropped. The JSON omitted
+   [related]; the text omitted [fixes]. *)
 
 let dup_src = {camdl|
 time_unit = 'days

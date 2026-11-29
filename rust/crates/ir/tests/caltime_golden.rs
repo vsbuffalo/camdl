@@ -1,13 +1,12 @@
-//! Cross-language calendar-time golden (gh#98).
+//! Cross-language calendar-time golden.
 //!
-//! Reads `ir/golden/caltime.tsv` — the single source of truth shared with
-//! `ocaml/test/test_caltime_golden.ml` — and asserts, for every row, that the
-//! Rust date machinery (`ir::caltime::parse_iso_date` / `rata_die` /
-//! `date_to_internal`) agrees with the committed `delta_days` / `t` (accept
-//! rows) or rejects the string (reject rows). The OCaml test reads the same
-//! file, so the two independent parsers are pinned to the same acceptance set
-//! and the same conversion — closing the "two un-pinned date parsers" hole the
-//! typed-time proposal §5.6 flagged.
+//! Reads `ir/golden/caltime.tsv`, the table `ocaml/test/test_caltime_golden.ml`
+//! also reads, and asserts, for every row, that the Rust date machinery
+//! (`ir::caltime::parse_iso_date` / `rata_die` / `date_to_internal`) agrees
+//! with the committed `delta_days` / `t` (accept rows) or rejects the string
+//! (reject rows). Because both tests read one file, the OCaml and Rust date
+//! parsers, which are written independently, are held to the same acceptance
+//! set and the same conversion.
 
 use ir::caltime::{date_to_internal, parse_iso_date, rata_die};
 use std::path::PathBuf;
@@ -40,7 +39,7 @@ fn rows() -> Vec<Row> {
             let lt = l.trim();
             !lt.is_empty() && !lt.starts_with('#')
         })
-        // Split on tabs WITHOUT trimming cells: a date cell deliberately carries
+        // Split on tabs without trimming cells: a date cell deliberately carries
         // surrounding whitespace (the trim-acceptance row), and parse_iso_date
         // must receive it raw.
         .filter_map(|l| {

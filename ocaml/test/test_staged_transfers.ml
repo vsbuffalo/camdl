@@ -1,6 +1,4 @@
-(* Transfers and `add` on a staged compartment (proposal
-   2026-11-17-unified-staged-residence, "Residence mapping rules", "Transfers
-   and `add`" and "The grouped transfer action").
+(* Transfers and `add` on a staged compartment.
 
    A `transfer` endpoint, and an `add` target, may be a residence reference: a
    compartment with an Erlang dwell, written with its population dimensions
@@ -8,7 +6,7 @@
    pairs, that the stages of one population cell move under one grouped
    transfer, and each diagnostic. The action itself is tested in
    `test_grouped_transfer_ir.ml`, and its arithmetic, which is the runtime's,
-   in `rust/crates/sim/src/effects/`. *)
+   in `rust/crates/sim/src/effects/grouped_tests.rs`. *)
 
 (* ── Helpers ─────────────────────────────────────────────────────────────── *)
 
@@ -335,8 +333,8 @@ let test_single_cell_endpoints_pair_whatever_the_notation () =
       ("stage(I[pre], 3)", "Q[pre]", "fraction 0.8 [I_pre_s3>Q_pre]") ]
 
 (* The notations that name a cell, with every compartment stratified. A cell
-   name used to claim the dimensions of its compartment's stratify
-   declaration, so it was refused against an indexed reference. *)
+   name denotes one cell, not the dimensions of its compartment's stratify
+   declaration, so it pairs with an indexed reference. *)
 let test_cell_name_against_an_indexed_reference_pairs () =
   List.iter (fun (from_, to_, expected) ->
     let m = compile_ok (transfer_between ~from_ ~to_ ()) in
@@ -348,9 +346,8 @@ let test_cell_name_against_an_indexed_reference_pairs () =
       ("stage(I[pre], 3)", "Q[pre]", "fraction 0.8 [I_pre_s3>Q_pre]") ]
 
 (* A cell name against a bare stratified family is a shape mismatch, as it is
-   for an indexed reference: one cell cannot pair with two. The second pair
-   used to pass the shape check and fail in the pairing with an internal
-   error. *)
+   for an indexed reference: one cell cannot pair with two. Each order of the
+   two endpoints is refused by the shape check (E237). *)
 let test_cell_name_against_a_family_is_still_refused () =
   expect_error ~code:"E237"
     ~mentions:[ "'S_pre' (unstratified, or a single cell)"; "'Q' stratified by [age]" ]

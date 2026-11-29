@@ -1,10 +1,10 @@
-(* Phase-2 staged-residence `via erlang(...)` lowering: IR-level tests.
+(* Staged-residence `via erlang(...)` lowering: IR-level tests.
 
-   A `via erlang` transition desugars to EXACTLY the manual stratified-
-   `consecutive` staging a user writes today. The load-bearing test (T1) pins
-   the desugar against the trusted, validated `seir_erlang.camdl` golden:
-   compiling the `via` form yields an IR equal — modulo the stage compartment /
-   transition names — to the hand-written staged golden. We assert at the IR
+   A `via erlang` transition desugars to the same IR as the staging a user
+   writes by hand with a stratified dimension and `consecutive`. The T1 test
+   pins the desugar against the `seir_erlang.camdl` golden: compiling the
+   `via` form yields an IR equal, modulo the stage compartment and transition
+   names, to the hand-written staged golden. We assert at the IR
    level (compartments, stoichiometry, constant-folded rate ASTs, init) so it
    cannot pass vacuously. *)
 
@@ -40,13 +40,13 @@ let compile_expect_error_code ~code ~contains src =
     if not (contains_substring ~needle:contains e) then
       Alcotest.failf "expected error to contain %S, got: %s" contains e
 
-(* Canonicalize a model's STAGE names so two structurally-equivalent stagings
+(* Canonicalize a model's stage names so two structurally-equivalent stagings
    (golden `E_e1,E_e2,E_e3`; via `E_s1,E_s2,E_s3`) compare equal. We rename the
    stage cells of the single staged base compartment to a uniform `<base>_<i>`
    (1-indexed, in compartment-declaration order), rewrite every reference to
-   them (stoichiometry, Pop, PopSum, init), and DROP transition names + metadata
-   (which encode the stage labels). Everything else — base compartments,
-   stoichiometry signs, rate ASTs, init values — is compared verbatim. *)
+   them (stoichiometry, Pop, PopSum, init), and drop transition names + metadata
+   (which encode the stage labels). Everything else (base compartments,
+   stoichiometry signs, rate ASTs, init values) is compared verbatim. *)
 
 (* Rename a single compartment name through the map (identity if absent). *)
 let rename_name map n = match List.assoc_opt n map with Some r -> r | None -> n
@@ -78,8 +78,7 @@ let canon_transition map (t : Ir.transition) : canon_tr =
   (stoich, rename_expr map t.Ir.rate)
 
 (* Find the single staged base compartment (the one with > 1 cell of the form
-   `<base>_<level>` for a declared base) and build the rename map cell→`base_i`.
-   Returns the map plus the canonical stage cell names. *)
+   `<base>_<level>` for a declared base) and build the rename map cell→`base_i`. *)
 let stage_rename_map (m : Ir.model) : (string * string) list =
   let comp_names = List.map (fun (c : Ir.compartment) -> c.Ir.name) m.Ir.compartments in
   (* The base compartments are in model_structure. *)
@@ -133,7 +132,7 @@ let read_file path =
   let s = Bytes.create n in
   really_input ic s 0 n; close_in ic; Bytes.to_string s
 
-(* The `via` form of seir_erlang: the exact model in the Phase-2 brief. *)
+(* The `via` form of seir_erlang. *)
 let seir_via_src =
   "time_unit = 'days\n\
    compartments { S, E, I, R }\n\
@@ -152,7 +151,7 @@ let seir_via_src =
 
 let test_t1_anchor_via_equals_golden () =
   let via_m = compile_ok seir_via_src in
-  (* The trusted, hand-written staged golden. *)
+  (* The hand-written staged golden. *)
   let golden_json = read_file (Filename.concat golden_dir "seir_erlang.ir.json") in
   let golden_m = match Serde.model_of_string golden_json with
     | Ok m    -> m
@@ -236,10 +235,10 @@ let test_stage_rate_from_mean () =
   Alcotest.(check bool) "mean = tau ⇒ (3/tau)*E_s1" true
     (first_chain_rate m = expected)
 
-(* `stages = 1` is the ordinary exponential dwell (proposal §4: "the exponential
-   SEIR … not a no-op"): NO sub-staging, NO stage dimension — it lowers to the
-   SAME plain exponential `E --> I @ sigma * E` as writing `@ sigma * E` directly,
-   so a `stages = 1,2,3,…` sweep family is uniform. (Erlang(1) = Exponential.) *)
+(* `stages = 1` is the ordinary exponential dwell: no sub-staging, no stage
+   dimension. It lowers to the same plain exponential `E --> I @ sigma * E` as
+   writing `@ sigma * E` directly, so a `stages = 1,2,3,…` sweep family is
+   uniform. (Erlang(1) = Exponential.) *)
 let test_stages_one_is_plain_exponential () =
   let via   = compile_ok (model_with_onset
     "onset : E --> I via erlang(stages = 1, rate = sigma)") in
@@ -354,8 +353,8 @@ let test_err_via_multiple_sources () =
        "onset : E + S --> I via erlang(stages = 3, rate = sigma)")
 
 let test_err_unsupported_law_deferred () =
-  (* `erlang` and `hyper_erlang` now lower; a still-deferred law (`coxian`)
-     keeps the repurposed E243 "not yet supported" placeholder. *)
+  (* `erlang` and `hyper_erlang` lower; any other law name (`coxian`) is
+     E243, "not yet supported". *)
   compile_expect_error_code ~code:"E243" ~contains:"not yet supported"
     (model_with_onset "onset : E --> I via coxian(stages = 3, rate = sigma)")
 
@@ -367,16 +366,16 @@ let test_worked_seir_compiles_clean () =
   Alcotest.(check int) "compartment count" 6 (List.length m.Ir.compartments);
   Alcotest.(check int) "transition count" 5 (List.length m.Ir.transitions)
 
-(* ── T6: staging an ALSO-stratified compartment (age × Erlang stages) ─────── *)
+(* ── T6: staging a compartment that is also stratified (age × Erlang stages) *)
 
-(* A two-age SEIR with an Erlang-3 INFECTIOUS period, written two ways. The
+(* A two-age SEIR with an Erlang-3 infectious period, written two ways. The
    manual form stages `I` by hand into `[age, inf_stage]`, summing `I` over its
-   stages EXPLICITLY in the FOI and the per-age total `N_local`; the via form
+   stages explicitly in the FOI and the per-age total `N_local`; the via form
    writes `I[a]` and `via erlang(stages = 3, rate = gamma)` and relies on the
    staging pass to (a) compose the stage dimension onto `I`'s age stratification,
    (b) thread the age index through the synthesized per-age chain + exit, and
    (c) rewrite every partial `I[a]` reference into the explicit stage-sum. The
-   anchor (test below) asserts the two lower to the SAME IR modulo stage names. *)
+   anchor (test below) asserts the two lower to the same IR modulo stage names. *)
 
 let age_staged_manual_src =
   "time_unit = 'days\n\
@@ -419,14 +418,14 @@ let age_staged_via_src =
    init { S[child] = 4990  S[adult] = 5000  I[child] = 10 }\n\
    simulate { from = 0 'days  to = 100 'days }\n"
 
-(* The load-bearing T6 anchor: the via form's IR equals the manual form's IR,
-   modulo stage names. Identical machinery to the T1 anchor (it reuses
-   [stage_rename_map] — which renames the > 1-cell staged base `I` to a uniform
-   `I_<i>` in compartment-list order — and the same canonical-transition compare),
-   so an isomorphism failure surfaces as a stoichiometry or rate-AST mismatch.
-   Disabling the partial-reference rewrite (`sum_staged_refs`) makes the via FOI
-   reference a non-existent `I_child` cell, which fails to compile (E100) — so
-   this test goes red→green on the rewrite. *)
+(* The T6 anchor: the via form's IR equals the manual form's IR, modulo stage
+   names. The same comparison as the T1 anchor (it reuses [stage_rename_map],
+   which renames the > 1-cell staged base `I` to a uniform `I_<i>` in
+   compartment-list order, and the same canonical-transition compare), so an
+   isomorphism failure surfaces as a stoichiometry or rate-AST mismatch.
+   Disabling the partial-reference rewrite (`sum_staged_refs`) makes the via
+   FOI reference a non-existent `I_child` cell, which fails to compile (E100),
+   so this test fails without the rewrite. *)
 let test_t6_anchor_age_staged_via_equals_manual () =
   let via_m = compile_ok age_staged_via_src in
   let man_m = compile_ok age_staged_manual_src in
@@ -456,7 +455,7 @@ let test_t6_anchor_age_staged_via_equals_manual () =
         (Yojson.Safe.to_string (Serde.expr_to_json v_rate))
   ) man_canon via_canon
 
-(* The per-age FOI references the stage-SUM of each age's I, not a dangling
+(* The per-age FOI references the stage-sum of each age's I, not a dangling
    partial `I_child` / `I_adult`. We confirm at the IR level: the infection
    transition for each age contains a PopSum over exactly that age's three stage
    cells, and no Pop names a bare per-age `I_<age>` (which would not exist as a
@@ -464,7 +463,7 @@ let test_t6_anchor_age_staged_via_equals_manual () =
 let test_foi_rewrite_sums_stages_per_age () =
   let m = compile_ok age_staged_via_src in
   let comp_names = List.map (fun (c : Ir.compartment) -> c.Ir.name) m.Ir.compartments in
-  (* The staged cells exist; the partial per-age names do NOT. *)
+  (* The staged cells exist; the partial per-age names do not. *)
   List.iter (fun n -> Alcotest.(check bool) (n ^ " exists") true (List.mem n comp_names))
     [ "I_child_s1"; "I_child_s2"; "I_child_s3"; "I_adult_s1"; "I_adult_s2"; "I_adult_s3" ];
   Alcotest.(check bool) "no bare per-age I_child compartment" false
@@ -528,13 +527,11 @@ let test_age_inflow_and_init_land_in_stage1 () =
 
 (* ── C4a: the rewrite reaches every expr-bearing container ───────────────── *)
 
-(* Proposal 2026-07-31-aggregation-semantics C4a. The partial-reference rewrite
-   used to be applied to five containers by a block written out twice — once for
-   `erlang`, once for `hyper_erlang` — and the two copies drifted: gh#463 added
-   the action containers to `hyper_erlang` only, and NEITHER ever covered
-   `quantities {}`. So `I[child]` on an age × staged compartment resolved to a
-   stage-sum in `observations` and raised E287 in `quantities`, from identical
-   syntax. Both sites now go through [apply_via_rewrite].
+(* The partial-reference rewrite must reach every container that holds a model
+   expression, `quantities {}` and intervention operands included; both
+   `erlang` and `hyper_erlang` lowering apply it through [apply_via_rewrite].
+   A container it misses resolves `I[child]` on an age × staged compartment to
+   a stage-sum in one block and raises E287 in another, from identical syntax.
 
    Asserted at the IR level rather than "it compiles": the quantity's body must
    be the same three-cell stage sum the FOI gets, so removing the rewrite from
@@ -561,7 +558,7 @@ let staged_container_src body =
 let stage_cells_of_child = [ "I_child_s1"; "I_child_s2"; "I_child_s3" ]
 
 (* A partial reference `I[child]` on an [age, stage] compartment must lower to
-   the sum over that age's stage cells — never to a bare `I_child`, which has no
+   the sum over that age's stage cells, never to a bare `I_child`, which has no
    cell. *)
 let check_is_child_stage_sum ~what (e : Ir.expr) =
   let rec find_popsum = function
@@ -592,9 +589,9 @@ let test_c4a_quantity_sees_the_stage_rewrite () =
   | []    -> Alcotest.fail "no quantity named prev_child"
   | _     -> Alcotest.fail "multiple prev_child leaves"
 
-(* The same expression, in an intervention's VALUE operand. Endpoints
-   (`from =` / `to =`) are deliberately NOT rewritten — a staged source has no
-   single cell to name, and that is gh#460. *)
+(* The same expression, in an intervention's value operand. The endpoints here
+   are unstaged; a staged endpoint is lowered to a grouped transfer, tested in
+   `test_staged_transfers.ml`. *)
 let test_c4a_intervention_value_operand_sees_the_rewrite () =
   let m = compile_ok (staged_container_src
     "interventions { cull : transfer(count = 0.5 * I[child], from = S[child], to = R[child]) \

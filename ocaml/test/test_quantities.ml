@@ -1,5 +1,5 @@
-(* Generated-quantities frontend tests (proposal 2026-06-25): DSL `quantities {}`
-   → IR `model.quantities`. Exercises the lexer/parser/AST/expander path and the
+(* Generated-quantities frontend tests: DSL `quantities {}` → IR
+   `model.quantities`. Exercises the lexer/parser/AST/expander path and the
    quantity classifier (temporal reductions, series, reduction arithmetic, and
    the E288/E289/E290 diagnostics). *)
 
@@ -79,7 +79,7 @@ let stratified_src = {|
     }
   |}
 
-(* SIR-ish model WITH an unstratified observation stream `afp`, so the v1.1
+(* SIR-ish model with an unstratified observation stream `afp`, so the
    `observations.afp` source resolves; `body` is spliced into the quantities
    block. *)
 let model_obs_with body =
@@ -111,8 +111,9 @@ let model_obs_with body =
     }
   |} body
 
-(* A model with a STRATIFIED observation stream `afp[p in patch]` — v1.1 defers
-   stratified observation sources, so reducing `observations.afp` is E289. *)
+(* A model with a stratified observation stream `afp[p in patch]`. A
+   stratified observation source is refused, so reducing `observations.afp`
+   is E289. *)
 let stratified_obs_src body =
   Printf.sprintf {|
     time_unit = 'days
@@ -206,15 +207,14 @@ let test_final () =
   | Ir.QBReduced { source = Ir.QSState (Ir.Pop "D"); _ } -> ()
   | _ -> Alcotest.failf "total_deaths: expected source State(Pop D)"
 
-(* value_at with a constant time → RValue (VValueAt (ATime _)) (proposal
-   2026-08-17). *)
+(* value_at with a constant time → RValue (VValueAt (ATime _)). *)
 let test_value_at_const () =
   let m = compile_ok (model_with "      size_at_20 = value_at(I, 20)") in
   match reduce_of m "size_at_20" with
   | Ir.RValue (Ir.VValueAt (Ir.ATime (Ir.Const 20.0))) -> ()
   | _ -> Alcotest.failf "size_at_20: expected RValue (VValueAt (ATime (Const 20)))"
 
-(* value_at with the bare `last_obs` anchor → a symbolic zero-offset AObs — the
+(* value_at with the bare `last_obs` anchor → a symbolic zero-offset AObs: the
    compiled model stays data-independent; resolution happens at evaluation time. *)
 let test_value_at_last_obs () =
   let m = compile_ok (model_with "      outbreak_size = value_at(I, last_obs)") in
@@ -222,7 +222,7 @@ let test_value_at_last_obs () =
   | Ir.RValue (Ir.VValueAt (Ir.AObs { anchor = Ir.AnchorLast; offset = 0.0 })) -> ()
   | _ -> Alcotest.failf "outbreak_size: expected RValue (VValueAt (AObs last_obs+0))"
 
-(* gh#616: the offset is a CONSTANT duration, folded to model time units at
+(* The offset is a constant duration, folded to model time units at
    compile time (`time_unit = 'days`, so `1 'weeks` → 7.0). Only the anchor's
    value binds later, which is what keeps the compiled model data-independent. *)
 let test_value_at_anchor_offset () =
@@ -238,7 +238,7 @@ let test_value_at_anchor_offset () =
     Alcotest.(check (float 1e-12)) "first_obs + 3 'days folds to 3" 3.0 offset
   | _ -> Alcotest.failf "after: expected AObs first_obs with an offset"
 
-(* The offset folds through the MODEL's time unit, not through days: under
+(* The offset folds through the model's time unit, not through days: under
    `time_unit = 'weeks`, `+ 14 'days` is 2, not 14. Getting this wrong would
    place the read two weeks late and still look plausible. *)
 let test_value_at_offset_folds_in_model_units () =
@@ -270,7 +270,7 @@ let test_value_at_non_duration_offset_rejected () =
   compile_expect_error_code ~code:"E335" ~contains:"duration"
     (model_with "      bad = value_at(I, last_obs + 3 'count)")
 
-(* The anchor must be the WHOLE term: it cannot half-enter the expression
+(* The anchor must be the whole term: it cannot half-enter the expression
    language, or it would need a value everywhere expressions are evaluated. *)
 let test_value_at_anchor_arithmetic_rejected () =
   compile_expect_error_code ~code:"E335" ~contains:"whole term"
@@ -297,14 +297,14 @@ let test_value_at_calendar_offset_rejected_under_origin () =
     ~contains:"cannot move `last_obs`, an observation anchor, whose date is known only when the model runs"
     src
 
-(* `last_obs` is intercepted ONLY inside value_at's second argument; anywhere
+(* `last_obs` is intercepted only inside value_at's second argument; anywhere
    else it stays an unknown identifier (cannot leak into dynamics). *)
 let test_last_obs_outside_value_at_is_unknown () =
   compile_expect_error_code ~code:"E100" ~contains:"last_obs"
     (model_with "      bad = final(I + last_obs)")
 
-(* Same for `first_obs`, which gh#616 adds to the anchor vocabulary — adding it
-   must not have made it a global identifier. *)
+(* Same for `first_obs`: it is an anchor only in that position, not a global
+   identifier. *)
 let test_first_obs_outside_value_at_is_unknown () =
   compile_expect_error_code ~code:"E100" ~contains:"first_obs"
     (model_with "      bad = final(I + first_obs)")
@@ -313,7 +313,7 @@ let test_value_at_wrong_arity () =
   compile_expect_error_code ~code:"E289" ~contains:"two arguments"
     (model_with "      bad = value_at(I)")
 
-(* binary max(a, b) is a pointwise operator → a *series* State quantity, NOT a
+(* binary max(a, b) is a pointwise operator → a *series* State quantity, not a
    reduction. Confirms the arity split. *)
 let test_binary_max_is_series () =
   let m = compile_ok (model_with "      capped = max(I, R)") in
@@ -354,9 +354,9 @@ let test_derived () =
     Alcotest.(check string) "dur right QRef" "takeoff" r.qref_name
   | _ -> Alcotest.failf "dur: expected QBDerived(SBinOp Sub (SQRef fadeout)(SQRef takeoff))"
 
-(* ── v1.1 observation source: observations.<stream> ──────────────────────── *)
+(* ── Observation source: observations.<stream> ───────────────────────────── *)
 
-(* A bare `observations.afp` body (no reduction) is rejected in v1.1 → E289: an
+(* A bare `observations.afp` body (no reduction) is rejected → E289: an
    observation series has its own observation-time axis and must be reduced. *)
 let test_obs_bare_series_rejected () =
   compile_expect_error_code ~code:"E289" ~contains:"must be reduced"
@@ -380,14 +380,14 @@ let test_obs_first_above () =
     Alcotest.failf
       "first_afp: expected QBReduced{QSObservation afp, Some(RTime FirstAbove(Const 0))}"
 
-(* ── v1.1 observation-source diagnostics ─────────────────────────────────── *)
+(* ── Observation-source diagnostics ──────────────────────────────────────── *)
 
 (* An undeclared observation stream → E289. *)
 let test_e289_obs_undeclared () =
   compile_expect_error_code ~code:"E289" ~contains:"no observation stream"
     (model_obs_with "      bad = max(observations.nope)")
 
-(* A stratified observation source is deferred in v1.1 → E289. *)
+(* A stratified observation source is refused → E289. *)
 let test_e289_obs_stratified () =
   compile_expect_error_code ~code:"E289" ~contains:"stratified observation"
     (stratified_obs_src "      peak_afp = max(observations.afp)")
@@ -464,8 +464,8 @@ let test_e289_qref_to_series () =
 
 (* A model `let` mixed with a reduced scalar quantity is a shape mismatch (a
    `let` is a per-instant series value, the reduced quantity a whole-trajectory
-   scalar). It must report that clearly — NOT the misleading "unknown name '…'
-   in reduction arithmetic" — and the hint must correct the misconception that
+   scalar). It must report that clearly, not as the misleading "unknown name
+   '…' in reduction arithmetic", and the hint must correct the misconception that
    lets are out of scope inside quantities. *)
 let let_mix_src = {|
   time_unit = 'days

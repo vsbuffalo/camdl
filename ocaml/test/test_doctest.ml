@@ -3,8 +3,8 @@
    Drives the real parser + classifier over a fixture Markdown file whose blocks
    are ordered to exercise every verdict bucket, including a `preamble=` block
    (whose preamble is a ```camdl-doctest-preamble fence) and a `read()` block
-   resolved by inline `camdl-doctest-data`. Non-vacuous: it asserts the FAIL block really reports
-   E300, that the preamble block fails when its preamble is stripped, and that
+   resolved by inline `camdl-doctest-data`. Non-vacuous: it asserts the fail
+   block reports E300, that the preamble block fails when its preamble is stripped, and that
    the data block needs its inline data. *)
 
 let spec = "doctest_fixtures/spec.md"
@@ -85,7 +85,7 @@ let test_bad_data_paths () =
 
 (* gh#1324: a preamble written as an HTML comment leaks onto the rendered
    page, because the first `-->` of a transition ends the comment there. The
-   comment form is not read as a preamble any more, and is reported. *)
+   comment form is not read as a preamble, and its line is reported. *)
 let test_comment_preamble_is_refused () =
   let file = Filename.temp_file "camdl-doctest-gh1324-" ".md" in
   let oc = open_out file in
@@ -108,7 +108,7 @@ let test_comment_preamble_is_refused () =
   Alcotest.(check int) "the camdl block is still read" 1 (List.length doc.Doctest.blocks)
 
 (* gh#1324: a data comment whose body has `-->` would end on the rendered page
-   at that text, as a comment preamble did. *)
+   at that text, as a comment preamble would. *)
 let test_data_comment_with_arrow () =
   Alcotest.(check (list string)) "the data comment that has -->" [ "b.tsv" ]
     (Doctest.data_comments_ended_early

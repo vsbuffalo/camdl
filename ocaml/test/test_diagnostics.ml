@@ -1,35 +1,36 @@
 (* Compiler-diagnostics harness.
 
-   Four pieces, all driven through the real compile pipeline via
-   [Compiler.collect_diagnostics] (lex → parse → expand → validate →
-   dimcheck → lint → autodiff), which returns EVERY diagnostic — errors,
-   warnings, and infos — without rendering or aborting:
+   Driven through the real compile pipeline via [Compiler.collect_diagnostics]
+   (lex → parse → expand → validate → dimcheck → lint → autodiff), which
+   returns every diagnostic (errors, warnings and infos) without rendering or
+   aborting:
 
-   1. Fixture-by-code driver: every `.camdl` under `ocaml/golden/diagnostics/`
-      (recursively) opens with three header lines, `# invariant:` (the one
-      rule it tests), `# spec:` (where that rule is stated) and `# expect:`
-      (the diagnostic codes and severities it must emit). The driver refuses a
-      file missing any of them and asserts the emitted (code, severity) set
-      EXACTLY matches — catching both misses and spurious emissions, for
-      errors, warnings, lints and infos alike. `make diagnostics-invariants`
-      lists the invariants per area.
+   - Fixture-by-code driver: every `.camdl` under `ocaml/golden/diagnostics/`
+     (recursively) opens with three header lines, `# invariant:` (the one
+     rule it tests), `# spec:` (where that rule is stated) and `# expect:`
+     (the diagnostic codes and severities it must emit). The driver refuses a
+     file missing any of them and asserts the emitted (code, severity) set
+     matches exactly, catching both misses and spurious emissions, for
+     errors, warnings, lints and infos alike. `make diagnostics-invariants`
+     lists the invariants per area.
 
-   2. Clean-corpus regression: every `.camdl` under the model corpora
-      (`ocaml/golden/`, `tests/fixtures/`, `tests/recovery/`,
-      `tests/external/`) must emit NO diagnostic, modulo a small explicit
-      allowlist (empty today). Guards future lints from false-positiving
-      on real models.
+   - Clean corpus: every `.camdl` under the model corpora (`ocaml/golden/`,
+     `tests/fixtures/`, `tests/recovery/`) must emit no error or warning,
+     apart from an explicit allowlist, so that a new lint cannot fire on real
+     models unnoticed.
 
-   3. Catalog consistency: the set of diagnostic codes EMITTED in the
-      compiler source equals the set DOCUMENTED in
-      `docs/dev/warning-catalog.md`.
+   - Catalog consistency: the set of diagnostic codes emitted in the compiler
+     source equals the set documented in `docs/dev/warning-catalog.md`, and
+     each code is emitted from one source file unless listed as shared.
+
+   - `camdl check` and a full compile agree on every fixture's error codes.
+
+   - `dim_registry` is read through one accessor, by a source scan.
+
+   - Parser-action errors survive a later syntax error, and the diagnostics
+     the fixtures produce carry a source location.
 
    Run with:  cd ocaml && dune runtest *)
-
-(* Disable the constant-fold escape-hatch dependence: collect_diagnostics
-   uses the production pipeline, where folding is on by default. Folding
-   does not emit diagnostics, so it is harmless here; we leave it at its
-   default. *)
 
 (* ── Small string helpers (no Str dependency) ───────────────────────────── *)
 
@@ -57,8 +58,8 @@ let read_file path =
 (* ── Repo-root resolution (works regardless of dune cwd) ─────────────────── *)
 
 (* The corpus directories `tests/fixtures`, `tests/recovery`, and
-   `tests/external` live at the repository root — OUTSIDE the `ocaml/`
-   dune project root — so they cannot be pulled in as dune `(deps ...)`.
+   `tests/external` live at the repository root, outside the `ocaml/`
+   dune project root, so they cannot be pulled in as dune `(deps ...)`.
    Instead we locate the real repo root at runtime by walking up from the
    cwd looking for the `ir/VERSION` marker, then read the corpus files by
    their true source paths. `ocaml/golden/diagnostics/` and `ocaml/golden/` live
@@ -204,7 +205,7 @@ let emitted_pairs path : Pair.t list =
   |> List.map (fun (d : Diagnostics.diagnostic) -> (d.code, d.severity))
   |> List.sort_uniq Pair.compare
 
-(* ── Piece 2: fixture-by-code driver ─────────────────────────────────────── *)
+(* ── Fixture-by-code driver ──────────────────────────────────────────────── *)
 
 let diagnostics_dir = root_path "ocaml/golden/diagnostics"
 
@@ -233,20 +234,15 @@ let fixture_cases () =
     Alcotest.test_case (fixture_name path) `Quick (test_fixture path)
   ) files
 
-(* ── Piece 3: clean-corpus regression ────────────────────────────────────── *)
+(* ── Clean corpus ────────────────────────────────────────────────────────── *)
 
-(* Allowlist of (filename-basename, code) pairs that are intentionally
-   expected to fire on the corpus. Empty today: a prior check found zero
-   L402 across these models, and the corpus is presumed clean of
-   Error/Warning/Lint diagnostics. A future intentional case is added here
-   with a one-line rationale. *)
+(* (file basename, code) pairs expected to fire on the corpus. Each entry
+   carries a one-line reason. *)
 let corpus_allowlist : (string * string) list = [
-  (* (basename, code); e.g. ("some_model.camdl", "W301"); *)
-  (* W105 (per-(p,q) coupling antipattern): these spatial fixtures predate the
-     restricted-sum `where` construct and use the explicit per-pair importation
-     form, which W105 correctly flags as O(P²). Allowlisted, not migrated:
-     whether each should move to `sum(q in dim where …, …)` or keep the per-pair
-     form (to exercise that path) is a per-model follow-up (gh#185). *)
+  (* W105, a transition indexed by two levels of one dimension where one index
+     appears only in the rate: these spatial fixtures use the explicit
+     per-pair importation form, which generates O(P²) transitions, rather
+     than `sum(q in dim where …, …)`. *)
   ("polio_spatial_5.camdl", "W105");
   ("seir_defines_adj.camdl", "W105");
   ("seir_spatial_5_inference.camdl", "W105");
@@ -266,9 +262,8 @@ let corpus_dirs = [
 (* Severity policy: a clean corpus must emit no Error, Warning, or Lint
    (L4xx is Warning severity). Info (I300, "dimension could not be
    determined") is non-blocking and fires on otherwise-valid models whose
-   parameter dimensions are under-annotated — the existing dimcheck
-   `golden_no_false_positives` test likewise ignores Info. We therefore do
-   NOT treat Info as an offender. *)
+   parameter dimensions are under-annotated, so it is not an offender; the
+   dimcheck `golden_no_false_positives` test likewise ignores Info. *)
 let is_offending_severity = function
   | Diagnostics.Error | Diagnostics.Warning -> true
   | Diagnostics.Info -> false
@@ -300,14 +295,14 @@ let test_corpus_clean () =
       "corpus models emitted unexpected diagnostics (presumed clean):\n  %s"
       (String.concat "\n  " offenders)
 
-(* ── Piece 4: catalog consistency ────────────────────────────────────────── *)
+(* ── Catalog consistency ─────────────────────────────────────────────────── *)
 
 (* Scan the compiler sources for emit-site codes. Codes appear two ways:
    as `~code:"Xnnn"` arguments and as bare `"Xnnn"` data passed to
    Dimcheck/Validate/Lint/Parser_errors helpers. Both reduce to the literal
    `"Xnnn"` string, so a single literal scan over .ml/.mll/.mly catches all
    of them. The .mly grammar carries parser-action emit sites (E1xx, etc.),
-   so it MUST be scanned too. *)
+   so it is scanned too. *)
 
 (* Match a 4-char code "Xnnn" (uppercase letter + 3 digits) inside a
    double-quoted literal. We scan for the quoted form to avoid matching
@@ -337,10 +332,10 @@ let codes_in_source (txt : string) : string list =
   !acc
 
 (* gh#920: the scanner above only sees a quoted literal that already has the
-   valid shape, so a code-shaped literal that does not — a placeholder such
-   as "E25x" — was skipped silently: neither "emitted without a catalog
-   row" nor "catalog row without an emit site", just invisible. Collect
-   those here so the catalog test can reject them.
+   valid shape, so a code-shaped literal that does not, a placeholder such
+   as "E25x", is reported neither as "emitted without a catalog row" nor as
+   "catalog row without an emit site". Collect those here so the catalog
+   test can reject them.
 
    Two shapes are flagged:
    - any `~code:"…"` argument whose literal is not UPPER + three digits
@@ -413,10 +408,10 @@ let emitted_codes () : SS.t =
 
 (* Parse the catalog. Two kinds of table rows carry codes in their first
    cell: a single code `| Xnnn | ... |`, and a range `| Xnnn–Xmmm | ... |`
-   (en-dash or hyphen). Ranges denote a RESERVED namespace: the emit-side
-   need not populate every code in a range, so ranges are exempt from the
-   "every catalog code is emitted" direction, but DO cover any emitted code
-   that falls inside them. Returns (single_codes, ranges) where a range is
+   (en-dash or hyphen). A range denotes a reserved namespace: the emit side
+   need not populate every code in it, so ranges are exempt from the
+   "every catalog code is emitted" direction, but they do cover any emitted
+   code that falls inside them. Returns (single_codes, ranges) where a range is
    (prefix_char, lo, hi). *)
 let parse_catalog () : SS.t * (char * int * int) list =
   let txt = read_file (root_path "docs/dev/warning-catalog.md") in
@@ -445,11 +440,10 @@ let parse_catalog () : SS.t * (char * int * int) list =
          | None -> ()
          | Some (p1, n1) ->
            (* A range looks like "Xnnn–Xmmm" or "Xnnn-Xmmm"; the dash sits at
-              offset 4. The en-dash is multi-byte (UTF-8 E2 80 93), so test
-              for an ASCII hyphen at 4 OR a non-ASCII byte (start of en-dash)
-              at 4, followed eventually by a second code. *)
+              offset 4. The en-dash is multi-byte (UTF-8 E2 80 93), so the
+              cell is a range when a second code with the same letter
+              follows anywhere after offset 4. *)
            let is_single () =
-             (* cell is exactly the 4-char code (after trimming) *)
              cn = 4
            in
            if is_single () then
@@ -484,7 +478,7 @@ let code_in_range (code : string) (p, lo, hi) =
 
 let test_catalog_consistency () =
   (* gh#920: a code-shaped literal the scanner cannot classify is a failure,
-     not a skip — otherwise it walks past both directions below. *)
+     since neither direction below would see it. *)
   let invalid =
     source_files_under (root_path "ocaml/lib")
     |> List.concat_map (fun f ->
@@ -502,13 +496,13 @@ let test_catalog_consistency () =
   let covered code =
     SS.mem code singles || List.exists (code_in_range code) ranges
   in
-  (* Direction 1 (load-bearing): every emitted code is documented (by a
-     single row or a covering range). Catches a new emit site shipped
-     without a catalog entry. *)
+  (* Direction 1: every emitted code is documented (by a single row or a
+     covering range). Catches a new emit site shipped without a catalog
+     entry. *)
   let orphan_emit =
     SS.elements emitted |> List.filter (fun c -> not (covered c))
   in
-  (* Direction 2: every SINGLE-code catalog row has a live emit site.
+  (* Direction 2: every single-code catalog row has an emit site.
      Range rows are reserved namespaces and exempt. Catches a stale
      catalog row for a code that no longer exists. *)
   let orphan_catalog =
@@ -544,7 +538,7 @@ let test_invalid_code_scanner () =
   Alcotest.(check (list string)) "only the placeholders are flagged"
     ["E25x"; "E2x"; "W1ab"] got
 
-(* ── Piece 4b: one code, one kind of diagnostic (gh#1214) ────────────────────
+(* ── One code, one kind of diagnostic (gh#1214) ──────────────────────────────
 
    A code names one kind of problem, so documentation, `--json-errors`
    consumers and tests can refer to it. The reuse this guards against is a
@@ -706,25 +700,25 @@ let test_one_code_one_kind_rule () =
       "E003 is listed but is emitted from one file or none" ]
     (code_reuse_violations ~listed files)
 
-(* ── Piece 5: check ↔ compile parity (gh#170) ────────────────────────────────
+(* ── check ↔ compile parity (gh#9, gh#170) ───────────────────────────────────
 
-   `camdl check` and a full compile must never disagree on whether a model
-   is valid. They diverged twice — gh#9 (`check` skipped dimcheck) and
-   gh#170 (`check` skipped Validate, so a dangling observation reference
-   E507 passed `check` but failed `fit`/compile). The structural cure was to
-   route `check`'s diagnostics through [Compiler.collect_detail], the single
-   non-aborting pipeline core that [Compiler.compile] also runs. These tests
-   pin that agreement so it can't drift a third time.
+   `camdl check` and a full compile must not disagree on whether a model is
+   valid. A `check` that skips a stage the compile runs accepts models the
+   compile rejects: gh#9 skipped dimension checking, and gh#170 skipped
+   Validate, so a dangling observation reference (E507) passed `check` and
+   failed the compile. `check` reads its diagnostics from
+   [Compiler.collect_detail], whose analysis runs the stages
+   [Compiler.compile] runs; these tests pin the agreement.
 
-   We compare the two production surfaces directly:
-     - CHECK side: [Compiler.collect_detail] — the exact function
-       `Inspect.run_check` consumes — collapsed to its Error-severity codes.
-     - COMPILE side: [Compiler.compile] — the real compile — collapsed to
-       its error codes (it surfaces every error, front-end or post-expansion,
-       via its [Error] return; gh#181 — it no longer raises).
+   The two production surfaces are compared directly:
+     - check side: [Compiler.collect_detail], the function `Inspect.run_check`
+       consumes, collapsed to its Error-severity codes.
+     - compile side: [Compiler.compile], collapsed to the error codes of the
+       JSON payload in its [Error] return, which carries every error,
+       front-end or post-expansion.
 
-   A divergence (one accepts, the other rejects; or different code sets) is
-   the smell the Defect-B class is made of. *)
+   A divergence is one side accepting and the other rejecting, or the two
+   reporting different code sets. *)
 
 (* Pass the real source path as [~filename] so data-dependent models (a
    `patch` dimension `read(...)` from `data/*.tsv`) resolve their files
@@ -732,8 +726,8 @@ let test_one_code_one_kind_rule () =
    Compiling these out of their source dir would spuriously fail expansion
    (E200/E100/E263) and is not what either pipeline does in practice. *)
 
-(* Error codes (sorted-unique) from the CHECK pipeline — i.e. the diagnostic
-   surface `run_check` renders. Only Error severity counts toward
+(* Error codes (sorted-unique) from the check pipeline: the diagnostics
+   `run_check` renders. Only Error severity counts toward
    accept/reject parity; warnings/infos (e.g. L402) don't fail a compile. *)
 let check_error_codes ~filename src : string list =
   let (_detail, diags, _src) =
@@ -744,17 +738,17 @@ let check_error_codes ~filename src : string list =
   |> List.map (fun (d : Diagnostics.diagnostic) -> d.code)
   |> List.sort_uniq String.compare
 
-(* Error codes (sorted-unique) from the COMPILE pipeline. [Compiler.compile]
-   prints to stderr and returns [Error json] for ANY compile failure —
-   front-end (lex/parse/expand) or post-expansion (e.g. Validate E507); it
-   never raises (gh#181). Under [json_errors_mode] the payload is a JSON
-   array, which we parse for `"code"` fields. An [Ok] compile yields []. *)
+(* Error codes (sorted-unique) from the compile pipeline. [Compiler.compile]
+   prints to stderr and returns [Error json] for any compile failure,
+   front-end (lex/parse/expand) or post-expansion (e.g. Validate E507).
+   Under [json_errors_mode] the payload is a JSON array, which is parsed for
+   `"code"` fields. An [Ok] compile yields []. *)
 let compile_error_codes ~filename src : string list =
   let codes_of_json (payload : string) : string list =
     (* payload is a JSON array of diagnostic objects, each with a "code" and a
-       "severity". The compile payload carries EVERY diagnostic — errors,
-       warnings (e.g. W104), and infos — so we filter to "error" severity to
-       compare like-for-like with [check_error_codes] above, which likewise
+       "severity". The compile payload carries every diagnostic (errors,
+       warnings such as W104, and infos), so it is filtered to "error"
+       severity to compare like-for-like with [check_error_codes] above, which likewise
        keeps only Error-severity codes. Accept/reject (error-set) parity is the
        property under test; a warning that fires alongside an error must not
        register as a divergence. If it isn't valid JSON (the non-json
@@ -783,10 +777,9 @@ let compile_error_codes ~filename src : string list =
   Diagnostics.json_errors_mode := prev;
   result
 
-(* Focused red→green guard: the dangling-obs fixture (E507, independent of
-   stratified incidence) must be rejected by BOTH pipelines with E507.
-   Pre-fix, `check` accepted it (empty code set) while `compile` rejected
-   (E507) — the divergence. *)
+(* gh#170: the dangling-obs fixture (E507, independent of stratified
+   incidence) must be rejected by both pipelines with E507. The defect was
+   `check` accepting it (an empty code set) while the compile rejected it. *)
 let dangling_obs_fixture =
   Filename.concat diagnostics_dir "semantic/e507_dangling_obs_transition.camdl"
 
@@ -801,17 +794,16 @@ let test_dangling_obs_parity () =
   Alcotest.(check (list string)) "check and compile agree on the error-code set"
     compile_codes check_codes
 
-(* Structural drift guard: across every fixture (lints/ + the model
-   corpora), the CHECK and COMPILE error-code sets must be IDENTICAL. This
-   is the meta-test that kills the whole Defect-B class — any future
-   `run_check` reimplementation that drifts from `compile` fails here.
+(* Across every fixture in the directories below, the check and compile
+   error-code sets must be identical, so a `run_check` that drifts from the
+   compile fails here whichever stage it skips.
 
-   We exclude `ocaml/golden/diagnostics/dimcheck/` (deliberately-broken
+   `ocaml/golden/diagnostics/dimcheck/` is excluded (deliberately broken
    dimension negatives, several crafted to trip a single pass in isolation).
-   `diagnostics/lints/` and `diagnostics/semantic/` ARE included — they carry
-   the E507 fixture plus L402/clean models, exercising the warning-vs-error
-   boundary of the parity (a lint warns in both; it must NOT show up as an
-   error-code divergence). *)
+   `diagnostics/lints/` and `diagnostics/semantic/` are included: they carry
+   the E507 fixture plus L402 and clean models, exercising the
+   warning-vs-error boundary of the parity (a lint warns in both and must not
+   show up as an error-code divergence). *)
 let parity_corpus_dirs = [
   ("ocaml/golden/diagnostics/lints",    ["data"]);
   ("ocaml/golden/diagnostics/semantic", []);
@@ -848,20 +840,19 @@ let test_corpus_check_compile_parity () =
       "check ↔ compile error-code divergence on %d fixture(s):\n    %s"
       (List.length divergences) (String.concat "\n    " divergences)
 
-(* ── Piece 6: one lookup site for `dim_registry` (A1) ────────────────────────
+(* ── One lookup site for `dim_registry` ──────────────────────────────────────
 
-   `Expander.dim_values` is the single accessor for a dimension's levels, and
-   it returns `option` so "no such dimension" cannot masquerade as "a dimension
-   with no levels". A hand-inlined `List.assoc_opt <d> ctx.dim_registry` with a
-   `[]` fallback re-creates exactly the collapse the accessor exists to remove,
-   and the type checker cannot see it — ten such sites existed before A1
-   (aggregation-semantics proposal §6). So the invariant is pinned by a source
-   scan instead: every value lookup into `dim_registry` goes through the one
+   `Expander.dim_values` is the accessor for a dimension's levels, and it
+   returns `option` so "no such dimension" is distinct from "a dimension with
+   no levels". A hand-inlined `List.assoc_opt <d> ctx.dim_registry` with a
+   `[]` fallback merges the two again, and the type checker cannot see it. So
+   the invariant is pinned by a source scan: every value lookup into
+   `dim_registry` in `expander.ml` and `inspect.ml` goes through the one
    accessor.
 
-   `List.mem_assoc … ctx.dim_registry` is deliberately NOT counted: it is a
-   membership test (the E212 redeclaration guard and the E214 stratify check),
-   not a levels lookup, and it has no silent default to hide. *)
+   `List.mem_assoc … ctx.dim_registry` is not counted: it is a membership
+   test (the E212 redeclaration guard and the E214 stratify check), not a
+   levels lookup, and it has no default to hide. *)
 let dim_registry_lookup_lines () : (string * int * string) list =
   let files =
     List.filter (fun p ->
@@ -901,10 +892,10 @@ let test_dim_registry_single_lookup_site () =
 (* ── gh#1210: parser-action errors survive a failed parse or expansion ───────
 
    Parser actions record some errors (the comma-separated scenario `set`
-   block, E001 with an explanatory message) and let the parse go on. They used
-   to be moved into the diagnostics only when parsing and expansion both
-   succeeded, so a later syntax error, or a front end that stopped for another
-   reason, discarded them. *)
+   block, E001 with an explanatory message) and let the parse go on. They
+   must reach the diagnostics when a later syntax error stops the parse, or
+   the front end stops for another reason; the defect was that they reached
+   them only when parsing and expansion both succeeded. *)
 
 let sir_head = {camdl|
 time_unit = 'days
@@ -951,9 +942,10 @@ let test_pending_errors_survive_syntax_error () =
 (* ── gh#1213: scenario, forcing, table and no-net-effect diagnostics are
    located ───────────────────────────────────────────────────────────────────
 
-   These used to be reported with no source location (`line: 0` in the JSON),
-   though the scenario declaration, the transition, the forcing and the table
-   all carry one. Each case states the line its diagnostic must point at. *)
+   The defect was these being reported with no source location (`line: 0` in
+   the JSON), though the scenario declaration, the transition, the forcing and
+   the table all carry one. Each case states the line its diagnostic must
+   point at. *)
 
 let sir_with ~transitions ~extra = Printf.sprintf {camdl|time_unit = 'days
 compartments { S, I, R }
@@ -1057,7 +1049,7 @@ ode {
 ]
 
 (* No diagnostic the fixtures produce is unlocated, except for these
-   (fixture, code) pairs, which no fix has reached yet. Keyed by fixture so
+   (fixture, code) pairs, which are not located. Keyed by fixture so
    that a code located at some sites cannot lose its location at another. *)
 let unlocated_allowed = [
   (* a built-in called with the wrong arguments: a call has no span *)

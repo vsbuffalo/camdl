@@ -1,19 +1,19 @@
-(* Phase-4 staged-residence `via hyper_erlang(...)` lowering: IR-level tests.
+(* The lowering of a staged residence `via hyper_erlang(...)`: IR-level tests.
 
    `hyper_erlang` is a finite mixture of Erlang chains, branched at entry. Unlike
    `erlang` (one stage dimension), the branches have different lengths, so it
-   lowers to FLAT per-branch compartments `<src>__<label>__i` and parallel
-   chains. We assert at the IR level:
+   lowers to flat per-branch compartments `<src>__<label>__i` and parallel
+   chains. At the IR level:
 
-   - Polio (SAME endpoint): two parallel chains both exiting to `R`, the entry
-     `DstBranch` weighted `p` / `1−p`, and a bare `I` in a rate summing all
-     stages of both branches.
-   - Ebola (PER-BRANCH endpoints, no arrow target): the fatal chain exits to `D`,
-     recover to `R`, the entry splits `cfr` / `1−cfr`, the FOI sums all infectious
-     stages across both branches, and the mixture means (≈8 d / ≈12 d) are right
-     at the deterministic ODE level.
+   - Polio (one shared endpoint): two parallel chains both exiting to `R`, the
+     entry `DstBranch` weighted `p` / `1−p`, and a bare `I` in a rate summing
+     all stages of both branches.
+   - Ebola (per-branch endpoints, no arrow target): the fatal chain exits to
+     `D`, recover to `R`, the entry splits `cfr` / `1−cfr`, the FOI sums all
+     infectious stages across both branches, and the per-stage rates k/τ are
+     those of mixture means 8 d and 12 d.
    - Validation: each rule a distinct E-code naming the transition.
-   - Deferred stratified hyper_erlang → a clean E248 (not a crash). *)
+   - Stratified hyper_erlang is not supported: a clean E248 (not a crash). *)
 
 let () = Compiler.no_dim_check := true
 
@@ -71,7 +71,7 @@ let rec pop_names acc = function
   | Ir.Reduce ts -> List.fold_left pop_names acc ts
   | _            -> acc
 
-(* ── Polio: SAME endpoint (shared `--> R`), bimodal shedding ─────────────────
+(* ── Polio: one endpoint (shared `--> R`), bimodal shedding ──────────────────
 
    `clearance : I --> R via hyper_erlang(branch(typical, weight=p, stages=2, mean),
                                          branch(prolonged, stages=1, mean))`
@@ -156,9 +156,9 @@ let test_polio_entry_dstbranch_weighted () =
 
 let test_polio_foi_sums_all_stages () =
   let m = compile_ok polio_src in
-  (* The bare `I` in the FOI numerator + denominator sums all branch stages. We
-     check the FOI numerator's per-capita I factor: every infection-derived
-     transition's rate must reference all three stage cells and NO bare I. *)
+  (* The bare `I` in the FOI numerator and denominator sums all branch stages:
+     the rate of the infection transition into I__typical__1 must reference all
+     three stage cells and no bare I. *)
   let inf = List.find (fun (t : Ir.transition) -> stoich_has t "I__typical__1" 1)
     (List.filter (fun (t : Ir.transition) ->
        String.length t.Ir.name >= 9 && String.sub t.Ir.name 0 9 = "infection")
@@ -173,15 +173,14 @@ let test_polio_init_split_by_weight () =
   let m = compile_ok polio_src in
   (* init { I = 10 } splits across the first stages: I__typical__1 = 10*p,
      I__prolonged__1 = 10*(1−p). `p` is a parameter, so these are expressions,
-     not literals — one spec shape carries both, so the assertion no longer has
-     to fork on the block's shape and can now check the split landed. *)
+     not literals. *)
   let kvs = m.Ir.initial_conditions in
   Alcotest.(check bool) "no bare I init" false (List.mem_assoc "I" kvs);
   Alcotest.(check bool) "I__typical__1 is seeded" true (List.mem_assoc "I__typical__1" kvs);
   Alcotest.(check bool) "I__prolonged__1 is seeded" true (List.mem_assoc "I__prolonged__1" kvs)
 
 let test_polio_simulates () =
-  (* End-to-end: the polio model compiles to a sane IR (right comp / transition
+  (* The polio model compiles to a sane IR (right comp / transition
      counts, no via survives). 3 base → S, R, + 3 flat stage cells = 5 comps;
      transitions: 2 entry branches + (typical: 1 step + 1 exit) + (prolonged: 1
      exit) = 5. *)
@@ -189,7 +188,7 @@ let test_polio_simulates () =
   Alcotest.(check int) "compartment count" 5 (List.length m.Ir.compartments);
   Alcotest.(check int) "transition count" 5 (List.length m.Ir.transitions)
 
-(* ── Ebola: PER-BRANCH endpoints (no arrow target), CFR split ────────────────
+(* ── Ebola: per-branch endpoints (no arrow target), CFR split ────────────────
 
    `outcome : I via hyper_erlang(branch(fatal, weight=cfr, stages=3, mean=8d, to=D),
                                  branch(recover,           stages=3, mean=12d, to=R))`
@@ -262,7 +261,7 @@ let test_ebola_foi_sums_all_infectious () =
 let test_ebola_mixture_means () =
   let m = compile_ok ebola_src in
   (* Find a fatal chain step and a recover chain step; their rate's constant
-     coefficient is k/τ. The mean is reported in DAYS; 8 'days folds to 8.0. *)
+     coefficient is k/τ. The mean is in days; 8 'days folds to 8.0. *)
   (* A unit literal `8 'days` lowers to UnitLiteral { value = 8.0; ... }; peel it. *)
   let peel = function Ir.UnitLiteral { value; _ } -> Ir.Const value | e -> e in
   let rec leading_const = function
@@ -304,7 +303,7 @@ let polio_with_clearance clearance =
      init { S = 990  I = 10 }\n" clearance
 
 let test_err_non_last_branch_missing_weight () =
-  (* The FIRST branch omits weight — only the LAST may. *)
+  (* The first branch omits its weight; only the last may. *)
   compile_expect_error_code ~code:"E256" ~contains:"clearance"
     (polio_with_clearance
        "clearance : I --> R via hyper_erlang(\
@@ -312,7 +311,7 @@ let test_err_non_last_branch_missing_weight () =
         branch(label = prolonged, stages = 1, mean = tau_pro))")
 
 let test_err_last_branch_has_weight () =
-  (* The LAST branch carries a weight — it must be implicit (1 − Σ). *)
+  (* The last branch carries a weight; its weight must be implicit (1 − Σ). *)
   compile_expect_error_code ~code:"E256" ~contains:"clearance"
     (polio_with_clearance
        "clearance : I --> R via hyper_erlang(\
@@ -326,7 +325,7 @@ let test_err_fewer_than_two_branches () =
         branch(label = single, stages = 2, mean = tau_typ))")
 
 let test_err_branch_no_destination () =
-  (* No arrow target AND a branch with no `to` → no destination. *)
+  (* No arrow target and a branch with no `to`: that branch has no destination. *)
   compile_expect_error_code ~code:"E257" ~contains:"recover"
     (polio_with_clearance
        "clearance : I via hyper_erlang(\
@@ -387,8 +386,8 @@ let test_err_weight_out_of_range () =
         branch(label = prolonged, stages = 1, mean = tau_pro))")
 
 (* E225 reads its constant weights through the compiler's shared constant
-   evaluator ([const_value]). What it caught before must still be caught, and
-   what it accepted must still be accepted. *)
+   evaluator ([Expander.const_value]): constant weights summing past one are
+   refused, and in-range constant weights are accepted. *)
 let test_e225_sum_past_one_still_rejected () =
   compile_expect_error_code ~code:"E225" ~contains:"clearance"
     (polio_with_clearance
@@ -405,8 +404,9 @@ let test_e225_in_range_constants_accepted () =
         branch(label = b, weight = 1 / 2, stages = 1, mean = tau_pro), \
         branch(label = c, stages = 1, mean = tau_pro))"))
 
-(* Constant spellings the old local folder did not see, so a weight of 1.5 or
-   more slipped through: a unit literal, a constant function, a `let`. *)
+(* Out-of-range constant weights spelled other than as a plain number: a unit
+   literal, a constant function, a `let`, a negated number. Each must be
+   refused. *)
 let polio_with_let_and_clearance letline clearance =
   Printf.sprintf
     "time_unit = 'weeks\n\
@@ -430,10 +430,10 @@ let test_e225_other_constant_spellings_rejected () =
     [ ("", "1.5 'ratio"); ("", "exp(0.5)"); ("", "max(0.2, 1.5)");
       ("let w = 1.5", "w"); ("", "-0.2") ]
 
-(* An inflow with MULTIPLE destinations into a hyper-staged source — `S --> I + W` —
-   cannot be split across the entry branches: the lowering would weight-1 the
-   sibling and double the source's drain. Rejected loudly (the single-destination
-   form is the supported pattern). *)
+(* An inflow with several destinations into a hyper-staged source, `S --> I + W`,
+   cannot be split across the entry branches: the lowering would give the
+   sibling weight 1 and double the source's drain. It is refused (the
+   single-destination form is the supported pattern). *)
 let test_err_multidest_inflow_into_staged () =
   let src =
     "time_unit = 'weeks\n\
@@ -450,9 +450,9 @@ let test_err_multidest_inflow_into_staged () =
   compile_expect_error_code ~code:"E224" ~contains:"infection" src
 
 (* A branching (`DstBranch`) inflow into a hyper-staged source — `--> { src : w, … }` —
-   is likewise unsupported, and must give a TARGETED E224, not a confusing E503 on
-   the (silently staged-away) compartment the user wrote. Asserts both: E224 fires
-   AND the E503 cascade on the vanished `I` is suppressed. *)
+   is likewise unsupported, and must give an E224 naming the inflow, not an E503
+   on the compartment the user wrote, which the staging replaced. Asserts both:
+   E224 fires and no E503 is reported on the replaced `I`. *)
 let test_err_branching_inflow_into_staged () =
   let src =
     "time_unit = 'weeks\n\
@@ -477,7 +477,7 @@ let test_err_branching_inflow_into_staged () =
     Alcotest.(check bool) "no confusing E503 cascade on the vanished compartment" true
       (not (contains_substring ~needle:"E503" e))
 
-(* ── Deferred: stratified hyper_erlang → E248, not a crash / wrong lowering ──*)
+(* ── Stratified hyper_erlang → E248, not a crash / wrong lowering ───────────*)
 
 let test_err_stratified_hyper_deferred () =
   let src =
@@ -515,17 +515,16 @@ let test_no_via_model_compiles_plain () =
   Alcotest.(check int) "3 compartments" 3 (List.length m.Ir.compartments);
   Alcotest.(check int) "2 transitions" 2 (List.length m.Ir.transitions)
 
-(* ── gh#463: the bare-source rewrite must reach ACTION expressions ───────────
+(* ── gh#463: the bare-source rewrite must reach action expressions ───────────
    `hyper_erlang` deletes the base source compartment and replaces it with flat
    per-branch stage cells, so every surviving bare `I` in an expression has to be
-   rewritten into the sum over those cells. The pass covered transition rates,
-   lets, init, balance and observations, but not intervention / event / reactive
-   action operands — so a pre-macro-valid expression became invalid after
-   lowering (`error[E100]: undeclared name 'I'`).
+   rewritten into the sum over those cells. The defect was a rewrite that
+   reached transition rates, lets, init, balance and observations but not
+   intervention / event / reactive action operands, so an expression valid
+   before lowering became invalid after it (`error[E100]: undeclared name 'I'`).
 
-   Endpoints (`from =` / `to =`) are deliberately NOT rewritten: those name a
-   compartment, and a staged source has no single cell to name. That is gh#460's
-   territory.                                                               ── *)
+   Endpoints (`from =` / `to =`) are not rewritten: those name a compartment,
+   and a staged source has no single cell to name.                          ── *)
 
 let hyper_model_with_block block =
   Printf.sprintf
@@ -623,7 +622,7 @@ let test_action_endpoints_not_rewritten () =
   | _ -> Alcotest.fail "expected a single AbsoluteTransfer"
 
 let test_non_hyper_action_operand_untouched () =
-  (* Regression: with no `via` in the model, action operands are left alone. *)
+  (* With no `via` in the model, action operands are left alone. *)
   let src =
     "time_unit = 'days\n\
      compartments { S, I, R }\n\

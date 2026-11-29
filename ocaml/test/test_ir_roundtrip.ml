@@ -32,10 +32,10 @@ let read_golden name =
   Bytes.to_string s
 
 (* ── Equality helpers (structural equality on IR types) ───────────────────── *)
-(* OCaml structural equality (=) works on these record/variant types because
-   they contain only base types (string, float, int, bool) and recursive
-   applications of the same types.  Yojson.Safe.t inside data_contract uses
-   polymorphic variants which also support structural equality. *)
+(* OCaml structural equality (=) applies to these record and variant types
+   because they hold no functions or abstract values. A NaN float is unequal
+   to itself under (=), so a model holding one would not compare equal to its
+   own round trip. *)
 
 let models_equal (a : model) (b : model) : bool = a = b
 
@@ -81,8 +81,8 @@ let roundtrip_test name () =
 (* ── Canonical (compact) vs pretty equivalence ────────────────────────────── *)
 (* The default serializer emits compact JSON with one element per line for the
    model's top-level arrays; --pretty emits the indented form. Both render the
-   same `envelope_to_json m`, so they must encode identical JSON content — this
-   is the divergence guard for the custom compact whitespace policy. *)
+   same `envelope_to_json m`, so they must encode identical JSON content; this
+   test fails if the compact form's own whitespace writer changes the content. *)
 
 let canonical_equiv_test name () =
   let m = match Serde.model_of_string (read_golden name) with
@@ -115,12 +115,11 @@ let golden_cases =
 
 (* ── Deserializer invariant: PriorSpec is a single slot ──────────────────── *)
 
-(* The former "prior and hierarchical mutually exclusive" rejection is now
-   STRUCTURAL: an estimated parameter's `value.prior` is one `prior_spec`
-   slot (Flat | Dist | Hierarchical), so both-set is unrepresentable (gh#191
-   ParamValue ADT). This test verifies each variant round-trips through the
-   deserializer — i.e. the single slot faithfully carries either a single-level
-   prior or a hierarchical one, never both. *)
+(* An estimated parameter's `value.prior` is one `prior_spec` slot (Flat |
+   Dist | Hierarchical), so a parameter with both a single-level and a
+   hierarchical prior cannot be represented. This test checks that each
+   variant round-trips through the deserializer, carrying either a
+   single-level prior or a hierarchical one. *)
 let prior_spec_single_slot_test () =
   let mk_param prior_json =
     `Assoc [
@@ -173,11 +172,9 @@ let prior_spec_single_slot_test () =
      Alcotest.(check bool) "Hierarchical → no single-level prior"
        true (Ir.param_prior_dist p = None))
 
-(* gh#166: integrator serde — the Rk45 branch was previously exercised by no
-   OCaml test. Assert rk45 {atol,rtol} round-trips through the tagged JSON, an
-   explicit rk4 tag decodes to Rk4, and an UNKNOWN method is rejected (raises
-   DeserError) rather than silently defaulting to rk4 — mirroring the Rust
-   internally-tagged enum. *)
+(* Integrator serde: rk45 {atol, rtol} round-trips through the tagged JSON, an
+   explicit rk4 tag decodes to Rk4, and an unknown method raises DeserError
+   instead of defaulting to rk4, as the Rust internally-tagged enum does. *)
 let integrator_serde_test () =
   let i = Ir.Rk45 { atol = Some 1e-8; rtol = Some 1e-6 } in
   (match Serde.integrator_of_json (Serde.integrator_to_json i) with
@@ -192,10 +189,11 @@ let integrator_serde_test () =
   in
   Alcotest.(check bool) "unknown integrator method is rejected" true rejects_unknown
 
-(* gh#284: the `PerEvalRef` expr variant (gh#272 LICM) appears in no golden model
-   — no golden hoists — so the golden-driven round-trip above never exercises its
-   serde path. Assert it directly, both bare and nested in a compound node,
-   mirroring the Rust `roundtrips_every_variant` coverage. *)
+(* The `PerEvalRef` expr variant, which loop-invariant hoisting (LICM)
+   creates, appears in none of the `ir/golden/` models, so the golden-driven
+   round-trip above never exercises its serde path. Assert it directly, both
+   bare and nested in a compound node, as the Rust
+   `roundtrips_every_variant_and_a_deep_nesting` test does. *)
 let expr_serde_test () =
   let open Ir in
   let roundtrips (e : expr) = Serde.expr_of_json (Serde.expr_to_json e) = e in
@@ -204,10 +202,10 @@ let expr_serde_test () =
   Alcotest.(check bool) "PerEvalRef nested in a BinOp round-trips" true
     (roundtrips (BinOp { op = Mul; left = PerEvalRef "__licm_1"; right = Param "beta" }))
 
-(* proposal 2026-06-25: generated quantities appear in no golden model — the
-   frontend does not yet emit them — so the golden round-trip above never
-   exercises their serde. Assert it directly (mirroring the Rust
-   `round_trips_*` + `pins_wire_tags` coverage): a Reduced State quantity, a
+(* Generated quantities appear in none of the `ir/golden/` models the
+   round-trip above reads, so that test never exercises their serde. Assert it
+   directly (as the Rust `round_trips_*` and `pins_wire_tags` tests in
+   `quantity.rs` do): a Reduced State quantity, a
    Derived reduction-arithmetic quantity, and the exact pinned wire shapes. *)
 let quantity_serde_test () =
   let open Ir in
@@ -271,7 +269,7 @@ let quantity_serde_test () =
       };
     });
   } in
-  (* v1.1: an observation-source quantity (reduces the simulated y_sim). *)
+  (* An observation-source quantity (reduces the simulated y_sim). *)
   let obs = {
     q_name = "first_afp"; q_stratum = [];
     q_dimension = None;
@@ -311,9 +309,9 @@ let quantity_serde_test () =
     {|{"name":"d","body":{"derived":{"const":2.5}}}|}
     (Yojson.Safe.to_string (Serde.quantity_to_json pin_d))
 
-(* proposal 2026-06-25: counterfactual contrasts. The `contrast` IR node is new
-   and appears in no golden model the round-trip above exercises, so assert its
-   serde directly (mirroring quantity_serde_test and the Rust contrast.rs
+(* Counterfactual contrasts. The `contrast` IR node appears in none of the
+   `ir/golden/` models the round-trip above reads, so assert its serde
+   directly (mirroring quantity_serde_test and the Rust contrast.rs
    coverage): a run-member operand, a bin-op body, the run_namespace tags, and
    the exact pinned wire shape. *)
 let contrast_serde_test () =
@@ -351,21 +349,17 @@ let contrast_serde_test () =
     {|{"name":"averted","body":{"bin_op":{"op":"sub","left":{"run_member":{"run":"no_sia","ns":"quantities","member":"total"}},"right":{"run_member":{"run":"with_sia","ns":"quantities","member":"total"}}}}}|}
     (Yojson.Safe.to_string (Serde.contrast_to_json averted))
 
-(* gh#616: observation anchors. Two things to pin, and the second is the one
-   that matters for the 0.32 bump.
+(* Observation anchors. Two things to pin.
 
-   1. The codec itself — both wire spellings, both anchors, and the
+   1. The codec itself: both wire spellings, both anchors, and the
       normalisation (an explicit zero-offset object re-encodes to the bare
       string, so the canonical form is unique).
 
-   2. **A model with no anchor must serialise byte-identically to its pre-0.32
-      form, modulo the version strings.** The new fields use the
-      append-when-present idiom (`integrator`-style), not the adjacent
-      null-emitting one (`dt`, `rng_seed`, a preset's `t_end`) — if either had
-      been written the null way, every one of the 108 committed IR files would
-      have gained a key and every golden diff would be noise that hides the
-      real change. This test is what makes that claim checkable rather than
-      asserted. *)
+   2. A model with no anchor emits no anchor key. The anchor fields use the
+      append-when-present idiom (as `integrator` does), not the adjacent
+      null-emitting one (`dt`, `rng_seed`, a preset's `t_end`). Written the
+      null way, every committed IR file would carry the key, and every golden
+      diff would show it. *)
 
 let anchor_serde_test () =
   let open Ir in
@@ -373,8 +367,7 @@ let anchor_serde_test () =
     Serde.anchored_time_of_json (Serde.anchored_time_to_json a) = a in
   let wire (a : anchored_time) =
     Yojson.Safe.to_string (Serde.anchored_time_to_json a) in
-  (* Canonical emission: a zero offset is the BARE STRING — exactly what
-     `value_at(…, last_obs)` emitted before gh#616. *)
+  (* Canonical emission: a zero offset is the bare string. *)
   Alcotest.(check string) "bare last_obs wire" {|"last_obs"|}
     (wire { anchor = AnchorLast; offset = 0.0 });
   Alcotest.(check string) "bare first_obs wire" {|"first_obs"|}
@@ -432,17 +425,15 @@ let no_anchor_bytes_unchanged_test name () =
   Alcotest.(check bool) (name ^ ": golden declares no horizon anchor") true
     (m.simulation.t_end_anchor = None
      && List.for_all (fun (p : Ir.preset) -> p.preset_t_end_anchor = None) m.presets);
-  (* The whole corpus: not one byte of `t_end_anchor` anywhere in the emitted
-     IR of a model that declares no anchor. This is what fails if either new
-     field is ever switched to the adjacent null-emitting idiom. *)
+  (* No `t_end_anchor` anywhere in the emitted IR of a model that declares no
+     anchor. This fails if the field is switched to the null-emitting idiom. *)
   let out = Serde.model_to_string m in
   Alcotest.(check bool) (name ^ ": no t_end_anchor key is emitted") true
     (not (contains out "t_end_anchor"))
 
-(* The precise pin: the exact `simulation` and preset objects the 0.31
-   serializer emitted for `sir_basic`, copied from the committed 0.31 golden.
-   Emitting a `"t_end_anchor": null` — or appending the key in a different
-   position — moves these strings and reddens the test. *)
+(* The exact `simulation` and preset objects the serializer emits for an
+   unanchored `sir_basic`. Emitting a `"t_end_anchor": null`, or appending the
+   key in a different position, changes these strings and fails the test. *)
 let no_anchor_wire_is_byte_identical_test () =
   let m = match Serde.model_of_string (read_golden "sir_basic") with
     | Ok m -> m | Error e -> Alcotest.failf "deserialise failed: %s" e in
@@ -453,14 +444,14 @@ let no_anchor_wire_is_byte_identical_test () =
   Alcotest.(check string) "unanchored preset is unchanged from 0.31"
     {|{"name":"baseline","label":"default  (R0 ≈ 3)","params":{"beta":0.3,"gamma":0.1,"N0":1000.0,"I0":10.0},"enable":[],"disable":[],"t_end":80.0}|}
     (Yojson.Safe.to_string (Serde.preset_to_json baseline));
-  (* And the anchored form APPENDS exactly one key at the end, with the horizon
+  (* The anchored form appends exactly one key at the end, with the horizon
      emitted as `null`.
 
      `null`, not `NaN`: the compiler bakes NaN for an unresolved anchored
-     horizon, but JSON HAS NO NaN LITERAL. Yojson will happily write a bare
-     `NaN` token, which `serde_json` then rejects — so an anchored model could
-     not be loaded by the runtime at all. The anchor field beside it carries what
-     the horizon is, and the reader restores the NaN from that. *)
+     horizon, but JSON has no NaN literal. Yojson writes a bare `NaN` token,
+     which `serde_json` rejects, so an anchored model written that way could
+     not be loaded by the runtime. The anchor field beside it carries what the
+     horizon is, and the reader restores the NaN from that. *)
   let anchored = { m.simulation with
                    t_end = Float.nan;
                    t_end_anchor = Some { Ir.anchor = Ir.AnchorLast; offset = 28.0 } } in
@@ -478,7 +469,7 @@ let no_anchor_wire_is_byte_identical_test () =
   let back = Serde.simulation_config_of_json (Yojson.Safe.from_string anchored_json) in
   Alcotest.(check bool) "the anchored horizon reads back as NaN" true (Float.is_nan back.t_end);
   Alcotest.(check bool) "and keeps its anchor" true (back.t_end_anchor = anchored.t_end_anchor);
-  (* An anchored START (`from = first_obs - 7 'days`) travels the same way:
+  (* An anchored start (`from = first_obs - 7 'days`) travels the same way:
      `t_start` as null, the anchor appended after any `t_end_anchor`. *)
   let start_anchored = { m.simulation with
                          t_start = Float.nan;
@@ -492,19 +483,16 @@ let no_anchor_wire_is_byte_identical_test () =
   Alcotest.(check bool) "and keeps its anchor" true
     (back.t_start_anchor = start_anchored.t_start_anchor)
 
-(* ir/VERSION 0.33: forcing data provenance. Same two things to pin as the
-   0.32 anchor, and again the second is the one that matters for the bump.
+(* Forcing data provenance. The same two things to pin as for the anchor.
 
-   1. The codec — a `data = "path"` forcing carries the path as written plus
+   1. The codec: a `data = "path"` forcing carries the path as written plus
       the SHA-256 of the file's bytes, and both survive the round-trip.
 
-   2. **A forcing that is not file-backed must serialise byte-identically to
-      its pre-0.33 form.** `data_source` uses the append-when-present idiom
-      (the `integrator` one, NOT the adjacent null-emitting `dt`/`rng_seed`
-      one) — had it been written the null way, every forcing in the 108
-      committed IR files would have gained a `"data_source": null` and the
-      golden diff for this bump would have been noise hiding the one real
-      change. This is what makes that claim checkable rather than asserted. *)
+   2. A forcing that is not file-backed emits no `data_source` key.
+      `data_source` uses the append-when-present idiom (as `integrator` does,
+      not the adjacent null-emitting `dt`/`rng_seed`). Written the null way,
+      every forcing in every committed IR file would carry
+      `"data_source": null`. *)
 
 let data_source_serde_test () =
   let open Ir in
@@ -518,11 +506,11 @@ let data_source_serde_test () =
                    data_source = None } in
   let tf_file = { tf_plain with
                   data_source = Some { path = "data/flu_forcing.tsv"; sha256 = sha } } in
-  (* The pre-0.33 bytes, exactly: no key appears for a forcing with no file. *)
+  (* The exact bytes: no key appears for a forcing with no file. *)
   Alcotest.(check string) "a non-file-backed forcing is unchanged from 0.32"
     {|{"name":"clim","kind":{"interpolated":{"times":[{"const":0.0},{"const":30.0}],"values":[{"const":1.4},{"const":1.3}],"method":"linear"}},"dim":[0,0]}|}
     (Yojson.Safe.to_string (Serde.time_function_to_json tf_plain));
-  (* And the file-backed form APPENDS exactly one key, at the end. *)
+  (* The file-backed form appends exactly one key, at the end. *)
   Alcotest.(check string) "a file-backed forcing appends one key"
     ({|{"name":"clim","kind":{"interpolated":{"times":[{"const":0.0},{"const":30.0}],"values":[{"const":1.4},{"const":1.3}],"method":"linear"}},"dim":[0,0],|}
      ^ {|"data_source":{"path":"data/flu_forcing.tsv","sha256":"|} ^ sha ^ {|"}}|})
@@ -565,14 +553,13 @@ let external_series_serde_test () =
 
 (* (2): the byte-identity claim, per golden. These goldens declare forcings but
    no `data = "..."` file, so not one byte of `data_source` may appear anywhere
-   in what they emit — which is what fails if the field is ever switched to the
+   in what they emit; this fails if the field is switched to the
    null-emitting idiom.
 
-   The corpus is deliberately NOT [golden_cases]: not one of those eight models
-   declares a forcing at all, so the assertion would hold trivially and the
-   test would pass whatever the serializer did. The first guard below is what
-   keeps that from happening again silently — a model that lost its forcing
-   fails here rather than quietly making the second guard vacuous. *)
+   The corpus is not [golden_cases]: none of those eight models declares a
+   forcing, so the assertion would hold whatever the serializer did. The first
+   check below fails if a model here loses its forcing, so the last check
+   cannot become vacuous unnoticed. *)
 let forcing_bearing_cases =
   [ "seir_seasonal_patch";       (* two sinusoidals *)
     "seir_vaccine_seasonal";     (* one sinusoidal *)

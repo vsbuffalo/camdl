@@ -1,6 +1,5 @@
-//! Invariant 9 of `docs/dev/proposals/2026-11-13-model-structure-diff.md`: the
-//! `declared` section of the IR envelope sits outside the model, so adding it
-//! changes no model identity.
+//! The `declared` section of the IR envelope sits outside the model, so adding
+//! it changes no model identity.
 //!
 //! `fixtures/golden_model_hashes.tsv` holds `model_ir_hash` for every compiled
 //! golden model (every `*.ir.json` that `make update-golden` regenerates),

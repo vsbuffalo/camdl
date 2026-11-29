@@ -2,12 +2,12 @@
 
    The `via law(...)` clause parses into a `trdyn = Via via_call` and the
    `@`-XOR-`via` rule is enforced (both / neither rejected). A well-formed
-   `via erlang(...)` lowers in Phase 2 (its IR-level desugar is pinned by
-   test_via_lowering.ml); an unsupported law (e.g. `hyper_erlang`, Phase 4) is
-   still rejected with a clean located E243. *)
+   `via erlang(...)` lowers (its IR-level desugar is pinned by
+   test_via_lowering.ml); a law other than `erlang` and `hyper_erlang` (here
+   `coxian`) is rejected with E243. *)
 
-(* Disable dimcheck — these tests exercise parse + AST + the expansion
-   placeholder, not dimensional analysis. *)
+(* Disable dimcheck: these tests exercise parse + AST + expansion, not
+   dimensional analysis. *)
 let () = Compiler.no_dim_check := true
 
 let contains_substring ~needle s =
@@ -65,7 +65,7 @@ let compile_expect_error_code ~code ~contains src =
     if not (contains_substring ~needle:contains e) then
       Alcotest.failf "expected error to contain %S, got: %s" contains e
 
-(* ── 1. inline `via` parses to a Via via_call with NO rate ──────────────── *)
+(* ── 1. inline `via` parses to a Via via_call with no rate ──────────────── *)
 
 let test_inline_via_parses () =
   let src =
@@ -73,7 +73,7 @@ let test_inline_via_parses () =
       "onset : E --> I via erlang(stages = 3, mean = 7 'days)"
   in
   let tr = sole_transition (parse_to_ast src) in
-  (* The dynamics must be a Via carrying the raw law call — NOT a Rate. *)
+  (* The dynamics must be a Via carrying the raw law call, not a Rate. *)
   match tr.Ast.trdyn with
   | Ast.Rate _ ->
     Alcotest.fail "expected Via dynamics, got Rate (the @-XOR-via encoding leaked a rate)"
@@ -91,13 +91,13 @@ let test_inline_via_parses () =
      | Ast.EUnit (7.0, Ast.Days) -> ()
      | _ -> Alcotest.fail "mean arg: expected EUnit(7.0, Days)")
 
-(* ── 2. `@`-XOR-`via`: rate AND via, both orderings → a parse error ─────── *)
+(* ── 2. `@`-XOR-`via`: rate and via, both orderings → a parse error ─────── *)
 
 let test_inline_rate_then_via_rejected () =
-  (* `E --> I @ r via erlang(...)` — `@ rate` followed by `via` is not a
-     legal inline transition (via REPLACES @). A bare E001 syntax error is
-     acceptable here; the point is it does NOT silently parse as one or the
-     other. *)
+  (* `E --> I @ r via erlang(...)`: `@ rate` followed by `via` is not a
+     legal inline transition (via takes the place of @). A bare E001 syntax
+     error is acceptable here; the point is it does not silently parse as one
+     or the other. *)
   let src =
     model_with_transition
       "onset : E --> I @ r via erlang(stages = 3, mean = 7 'days)"
@@ -107,7 +107,7 @@ let test_inline_rate_then_via_rejected () =
   | Error _ -> ()
 
 let test_inline_via_then_rate_rejected () =
-  (* `E --> I via erlang(...) @ r` — `via` followed by `@ rate` likewise. *)
+  (* `E --> I via erlang(...) @ r`: `via` followed by `@ rate` likewise. *)
   let src =
     model_with_transition
       "onset : E --> I via erlang(stages = 3, mean = 7 'days) @ r"
@@ -116,9 +116,9 @@ let test_inline_via_then_rate_rejected () =
   | Ok _ -> Alcotest.fail "expected a parse error for `via ... @ r`, compiled OK"
   | Error _ -> ()
 
-(* A transition with NEITHER @ nor via still hits the existing missing-rate
-   diagnostic (block form is the only place "neither" is reachable — the
-   inline grammar requires one of @/via). *)
+(* A transition with neither @ nor via is the missing-rate diagnostic, E213
+   (block form is the only place "neither" is reachable; the inline grammar
+   requires one of @/via). *)
 let test_block_neither_rate_nor_via_rejected () =
   let src = model_with_transition "onset : E --> I { }" in
   compile_expect_error_code ~code:"E213" ~contains:"onset" src
@@ -145,11 +145,10 @@ let test_block_both_rate_and_via_rejected () =
   in
   compile_expect_error_code ~code:"E112" ~contains:"onset" src
 
-(* ── 4. a `via erlang(...)` transition now LOWERS (Phase 2) ─────────────── *)
+(* ── 4. a `via erlang(...)` transition lowers ───────────────────────────── *)
 
-(* The Phase-1 E243 "not yet implemented" placeholder is gone: a well-formed
-   `via erlang(...)` now desugars to the staged form and compiles. (The
-   IR-level desugar correctness is pinned by test_via_lowering.ml.) *)
+(* A well-formed `via erlang(...)` desugars to the staged form and compiles.
+   (The IR-level desugar is pinned by test_via_lowering.ml.) *)
 let test_via_erlang_now_lowers () =
   let src =
     model_with_transition
@@ -159,10 +158,9 @@ let test_via_erlang_now_lowers () =
   | Ok _    -> ()
   | Error e -> Alcotest.failf "via erlang should lower in Phase 2, got: %s" e
 
-(* E243 survives, repurposed: an UNSUPPORTED law (`coxian` / `approx_gamma` /
-   `fixed`, all deferred) is still rejected with a clean located diagnostic
-   naming the transition. (`erlang` and `hyper_erlang` now lower; the remaining
-   laws are §4/§7 follow-ups.) *)
+(* An unsupported law (`coxian`, `approx_gamma`, `fixed`, or any name other
+   than `erlang` and `hyper_erlang`) is rejected with E243, naming the
+   transition. *)
 let test_via_unsupported_law_rejected () =
   let src =
     model_with_transition
@@ -170,7 +168,7 @@ let test_via_unsupported_law_rejected () =
   in
   compile_expect_error_code ~code:"E243" ~contains:"not yet supported" src
 
-(* ── golden-neutrality smoke: a plain `@ rate` model still parses to Rate ── *)
+(* ── a plain `@ rate` transition parses to Rate ───────────────────────────── *)
 
 let test_ordinary_rate_still_parses_as_rate () =
   let src = model_with_transition "onset : E --> I @ sigma * E" in

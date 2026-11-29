@@ -2,8 +2,8 @@
 //!
 //! Source: committed `*.ir.json` files (primary: what the compiler emits). The
 //! declared section is read from the envelope and the model hash is computed by
-//! `ir::model_hash::model_ir_hash`, the one model identity; the diff itself
-//! never computes a hash.
+//! `ir::model_hash::model_ir_hash`, which also computes the model identity
+//! `cli` uses (`resolve::model_identity_from_ir`); the diff itself never computes a hash.
 
 #![allow(dead_code)] // each test file uses its own part of this module
 

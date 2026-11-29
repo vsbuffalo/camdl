@@ -1,6 +1,4 @@
-(* The `grouped_transfer` IR action (proposal
-   2026-11-17-unified-staged-residence, "The grouped transfer action"): its
-   JSON, the validator's shape rules (E521), and the derivative of its
+(* The `grouped_transfer` IR action: its JSON, the validator's shape rules (E521), and the derivative of its
    fraction. What the compiler lowers to it is tested in
    `test_staged_transfers.ml`. *)
 

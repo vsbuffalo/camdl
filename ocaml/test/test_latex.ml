@@ -5,7 +5,7 @@
    the output reads in the mathematician's indexed form (S_{r,a}), with an
    optional --expand to unfold selected dimensions to their literal levels.
 
-   These tests pin the load-bearing pieces of that projection:
+   These tests pin these parts of that projection:
    - the @symbol override path (beta -> β) vs the greek fallback (beta -> \beta),
    - product/quotient flattening to a single \frac,
    - derived-ODE assembly from stoichiometry with correct signs,
@@ -97,11 +97,11 @@ transitions {
 }
 |}
 
-(* An age-stratified SIR with the load-bearing flow-graph features: a
-   mean-field pool read through `let` bindings (foi ← inf_tot/ntot, both full-age
-   sums), a `consecutive(age)` aging edge over the compartment iterator `c`, an
-   exogenous birth inflow (empty LHS), and a death outflow (empty RHS). This is
-   the ctl_bb shape reduced to the essentials the emitter must get right. *)
+(* An age-stratified SIR with the flow-graph features the emitter must handle:
+   a mean-field pool read through `let` bindings (foi ← inf_tot/ntot, both
+   full-age sums), a `consecutive(age)` aging edge over the compartment
+   iterator `c`, an exogenous birth inflow (empty LHS), and a death outflow
+   (empty RHS). *)
 let sir_aging_pool = {|
 time_unit = 'days
 compartments { S, I, R }
@@ -125,8 +125,8 @@ transitions {
 }
 |}
 
-(* A stratified SEIR whose FOI reads an INLINE age-mixing sum (not a named `let`
-   pool) — exercises the anonymous-aggregate branch (aggregate = "sum"). *)
+(* A stratified SEIR whose FOI reads an inline age-mixing sum (not a named
+   `let` pool): exercises the anonymous-aggregate branch (aggregate = "sum"). *)
 let seir_inline_sum = {|
 time_unit = 'days
 compartments { S, E, I, R }
@@ -260,8 +260,8 @@ let test_pp_expr_popsum_parens () =
     (s (div (Ir.Param "beta") (Ir.PopSum [ "S" ])))
 
 (* Negative control: without @symbol the same names fall back to \beta / \gamma,
-   and the literal-unicode forms must NOT appear — this proves the override in
-   the tests above is load-bearing, not incidental. *)
+   and the literal-unicode forms must not appear, so the β and γ the tests
+   above find come from the override. *)
 let test_greek_fallback () =
   let out = render sir_plain in
   has     ~doc:"\\beta fallback"  "\\beta" out;
@@ -299,10 +299,9 @@ let test_capital_greek_names () =
   has_not ~doc:"no U_{psilon}" "U_{psilon}" out
 
 (* gh#527. A `let` is the site where the auto-heuristic guesses worst: the name
-   is chosen for code (`Ntot`), while the paper writes it \Pi. `@symbol` was
-   harvested off compartments and parameters ONLY, so on a `let` it parsed, was
-   stored on `ldoc`, and was read nowhere — while the language spec and
-   docs/language-changes.md both said it worked. *)
+   is chosen for code (`Ntot`), while the paper writes it \Pi. The regression:
+   `@symbol` was read from compartments and parameters only, so on a `let` it
+   parsed, was stored on `ldoc`, and was not used. *)
 let let_symbol = {|
 time_unit = 'days
 compartments { S, I, R }
@@ -325,12 +324,9 @@ let test_symbol_override_on_let () =
   let out = render let_symbol in
   has ~doc:"the let's @symbol on its definition LHS" "\\Pi" out;
   (* The heuristic's own guess for `Ntot` (capital-then-lowercase -> N_{tot})
-     must be GONE, not merely accompanied. Without this the test passes with
-     the override still ignored, since \Pi would appear nowhere but the assert
-     above would have nothing to distinguish. The symbol also has to reach the
-     USE site inside the FOI, not just the definition's left-hand side —
-     every emission path routes through `comp_sym`, so one absent-check covers
-     both. *)
+     must be absent, not merely accompanied by \Pi. The symbol also has to
+     reach the use site inside the FOI, not just the definition's left-hand
+     side; both go through `comp_sym`, so one absence check covers both. *)
   has_not ~doc:"heuristic split of the let name, anywhere" "N_{tot}" out
 
 (* Indexed refs render one merged subscript S_{r,a}, never S_{r}_{a}. *)
@@ -340,8 +336,8 @@ let test_indexed_subscripts () =
   has     ~doc:"indexed param subscript" "\\beta_{r,a}" out;
   has     ~doc:"indexed FOI fraction"
     "\\frac{\\beta_{r,a}\\,S_{r,a}\\,I_{r,a}}{N_{r,a}}" out;
-  (* The let LHS carries ALL its index binders, matching every use site of N —
-     not just the first binder (which would render the stale N_{r}). *)
+  (* The let LHS carries all its index binders, matching every use site of N,
+     not just the first binder (which would render N_{r}). *)
   has     ~doc:"let LHS full index" "N_{r,a} &=" out;
   has_not ~doc:"no double subscript" "S_{r}_{a}" out
 
@@ -352,7 +348,7 @@ let test_expand_selected_dimension () =
   (* region unfolds to its literal levels; age stays the binder `a`. *)
   has     ~doc:"north instance" "S_{\\mathrm{north},a}" out;
   has     ~doc:"south instance" "S_{\\mathrm{south},a}" out;
-  (* selectivity: age is NOT expanded, so no age level leaks into an index —
+  (* selectivity: age is not expanded, so no age level leaks into an index;
      its levels only appear in the \\text{...} dimension listing. *)
   has_not ~doc:"age level not in index" "\\mathrm{child}" out;
   has_not ~doc:"age level not in index" "\\mathrm{adult}" out
@@ -391,7 +387,7 @@ let test_graph_basic () =
   Alcotest.(check (option string)) "recovery from I" (Some "I") rec_.ge_from;
   Alcotest.(check (option string)) "recovery to R" (Some "R") rec_.ge_to
 
-(* The full feature battery on the ctl_bb shape: the age plate with its levels,
+(* Every flow-graph feature of `sir_aging_pool`: the age plate with its levels,
    the aging edge advancing along `age` (over the `c` compartment iterator), the
    birth inflow (from=null) and death outflow (to=null), and the mean-field pool
    resolved through `let` bindings into per-edge couplings. *)
@@ -452,9 +448,9 @@ let test_graph_json_shape () =
   (* birth's null endpoint is a JSON null, not the string "null". *)
   has ~doc:"null endpoint" "\"from\": null" out
 
-(* ── The model's own `#'` block (gh#750) ──────────────────────────────────
-   A file-header `#'` block says what the model IS. `camdlc render` is where a
-   reader meets the model, so both projections carry it — otherwise the
+(* ── The model's own `#'` block ──────────────────────────────────────────
+   A file-header `#'` block says what the model is. `camdlc render` is where a
+   reader meets the model, so both projections carry it; without it the
    rendered document states what the model computes and never what it is. *)
 
 let sir_model_doc = {|
@@ -492,9 +488,9 @@ let test_model_doc_in_json () =
   has ~doc:"ref field" "\"ref\": \"Anderson & May 1991, ch. 6\"" out
 
 let test_no_model_doc_key_when_undocumented () =
-  (* Negative control: an undocumented model gains no `doc` key at all — the
+  (* Negative control: an undocumented model gains no `doc` key at all, the
      same absent-not-empty rule the IR envelope follows. `sir_symbol` carries
-     `#'` blocks on its PARAMETERS, so this also pins that a declaration doc is
+     `#'` blocks on its parameters, so this also pins that a declaration doc is
      not mistaken for the model's. *)
   let out = render_json sir_symbol in
   has_not ~doc:"doc object" "\"doc\":" out

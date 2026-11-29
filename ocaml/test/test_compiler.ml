@@ -38,10 +38,10 @@ let compile_expect_ok src =
 (** The source line of the first diagnostic carrying [code] in a
     --json-errors payload.
 
-    Reads the line out of THAT diagnostic rather than searching the whole
+    Reads the line out of that diagnostic rather than searching the whole
     payload for `"line":N`: a located-diagnostic assertion is only meaningful
     if it cannot be satisfied by some other error that happens to sit on the
-    same line, which is exactly the situation when a fix REPLACES a
+    same line, which is exactly the situation when a fix replaces a
     differently-coded diagnostic at a nearby span. Diagnostic JSON is
     `…"code":"E2xx","message":…,"loc":{"file":…,"line":N…`, so the first
     `"line":` after the code belongs to it. *)
@@ -95,11 +95,10 @@ let compile_expect_error_code ~code ~contains src =
   | Ok _ -> Alcotest.failf "expected error %s but compile succeeded" code
   | Error e ->
     if String.length e = 0 then Alcotest.failf "error text was empty";
-    (* Match the JSON `code` FIELD, not a bare substring of the whole error.
+    (* Match the JSON `code` field, not a bare substring of the whole error.
        A hint that cross-references another code — `E514`'s says "from a .camdl
        this is E342" — otherwise satisfies `~code:"E342"` and the test passes on
-       the wrong diagnostic. Found by mutation-checking gh#678: disabling the
-       expander check left only E514, and the test still went green. *)
+       the wrong diagnostic. *)
     let code_field = Printf.sprintf "\"code\":\"%s\"" code in
     if not (contains_substring ~needle:code_field e) then
       Alcotest.failf "expected error code %s, got: %s" code e;
@@ -107,8 +106,8 @@ let compile_expect_error_code ~code ~contains src =
       Alcotest.failf "expected error to contain %S, got: %s" contains e
 
 let golden_dir =
-  (* The dune test runner sets cwd to the project root (_build/default/test).
-     We walk up to find the ocaml/golden directory. *)
+  (* The dune test runner sets cwd to the test's build directory
+     (_build/default/test); walk up to find the ocaml/golden directory. *)
   let candidates = [
     "../../golden";          (* from _build/default/test *)
     "../golden";
@@ -151,7 +150,7 @@ let test_golden model_name () =
   end
 
 (* ── TableLookup flattening tests ───────────────────────────────────────────
-   The IR contract requires TableLookup to carry exactly ONE index: the
+   The IR contract requires TableLookup to carry exactly one index: the
    row-major flattened offset computed at compile time.  For a 2×2 table:
      [row 0, col 0] → 0    [row 0, col 1] → 1
      [row 1, col 0] → 2    [row 1, col 1] → 3
@@ -301,7 +300,7 @@ let sparse_ring_src = {|
 
 let test_constant_fold_collapses_sparse_foi_reduce () =
   (* Compile with the fold OFF so [m] is the unfolded (dense) IR; then apply
-     the pass directly and compare. (The default pipeline now folds.) *)
+     the pass directly and compare; the default pipeline folds. *)
   let m = with_fold_disabled (fun () ->
     match Compiler.compile ~name:"sparse_ring" sparse_ring_src with
     | Ok m -> m
@@ -419,10 +418,10 @@ let test_constant_fold_keeps_a_zero_numerator_division () =
    The state-Jacobian (rate_state_grad / projection_state_grad) is consumed only
    by the ODE forward-sensitivity gradient; forward sim, IF2, PMMH, PF, and MH
    never read it, and on a mean-field-coupled model it is a dense one-entry-per-
-   stratum map that dominates the IR (gh#439). The `Compiler.no_state_grad` gate
+   stratum map that dominates the IR. The `Compiler.no_state_grad` gate
    (set by `camdlc --no-state-grad`) drops it while leaving the dynamics [rate]
-   and the parameter gradient [rate_grad] intact. Default (gate off) still emits
-   it, so goldens are unchanged. sparse_ring's `infection` couples across patches,
+   and the parameter gradient [rate_grad] intact. With the gate off, the
+   default, it is emitted. sparse_ring's `infection` couples across patches,
    so its state-Jacobian is non-empty in the baseline. *)
 let test_no_state_grad_gates_state_jacobian () =
   let find_infection (m : Ir.model) =
@@ -498,7 +497,7 @@ let test_beta_likelihood_compiles () =
 (* ── gh#272 LICM pass ─────────────────────────────────────────────────────────
    Loop-invariant code motion hoists param/table-only subexpressions out of the
    dynamics rates into `per_eval_bindings`. These pin the variant/invariant
-   classification (esp. that `Dt`/`Time`/forcing/state are VARIANT — a `Dt`
+   classification (esp. that `Dt`/`Time`/forcing/state are variant — a `Dt`
    mis-classified as invariant would freeze the integrator step and silently
    corrupt a trajectory), the cost threshold, and that the pass actually fires.
    The byte-identity soundness proof is the Rust A/B gate gate_licm_ab.rs. *)
@@ -528,8 +527,8 @@ let test_licm_invariant_classification () =
   Alcotest.(check bool) "param/table/const kernel is invariant" true (Licm.is_invariant tbls kernel);
   Alcotest.(check bool) "R0*gamma is invariant" true
     (Licm.is_invariant tbls (BinOp { op = Mul; left = Param "R0"; right = Param "gamma" }));
-  (* The variant nodes — each must classify as NOT invariant. The Dt case is the
-     load-bearing one (gh#272 review): the pass must never hoist a dt subtree. *)
+  (* The variant nodes — each must classify as not invariant. Dt matters most:
+     a hoisted dt subtree would freeze the integrator step. *)
   Alcotest.(check bool) "Pop is variant" false (Licm.is_invariant tbls (Pop "I"));
   Alcotest.(check bool) "PopSum is variant" false (Licm.is_invariant tbls (PopSum ["S"; "I"]));
   Alcotest.(check bool) "Time is variant" false (Licm.is_invariant tbls Time);
@@ -540,7 +539,7 @@ let test_licm_invariant_classification () =
   Alcotest.(check bool) "exp(c)*dt is variant" false
     (Licm.is_invariant tbls (BinOp { op = Mul; left = UnOp { op = Exp; arg = Const 0.5 }; right = Dt }))
 
-(* gh#284: `is_invariant` for a `TableLookup` must judge the table's CELL BODIES,
+(* gh#284: `is_invariant` for a `TableLookup` must judge the table's cell bodies,
    not just its index. A state-referencing inline cell makes the whole lookup
    variant even with a constant index (else it would be hoisted and read stale).
    External tables (file-loaded numbers) and const-cell inline tables stay
@@ -560,7 +559,7 @@ let test_licm_table_cell_invariance () =
   Alcotest.(check bool) "lookup into state-dependent inline table is variant" false
     (Licm.is_invariant state_cell_tbls (TableLookup ("badtab", [Const 0.0])));
   (* The whole enclosing expr inherits the variance — a `pow` over a bad cell is
-     NOT hoistable, which is the soundness point. *)
+     not hoistable, which is the soundness point. *)
   Alcotest.(check bool) "expr over a state-dependent cell is variant" false
     (Licm.is_invariant state_cell_tbls
        (BinOp { op = Pow; left = TableLookup ("badtab", [Const 0.0]); right = Const 2.0 }));
@@ -625,11 +624,11 @@ let rec count_per_eval_refs (e : Ir.expr) : int =
   | _ -> 0
 
 let test_licm_hoists_kernel () =
-  (* LICM is ON by default (gh#272 flip), so the default compile already hoists
-     the kernel into per_eval_bindings; CAMDL_NO_LICM would force the inlined
-     variant. The off-vs-on byte-identity is covered by the Rust A/B gate
-     (gate_licm_ab.rs); here we check the pass fired and its output is well-formed.
-     We do NOT re-apply Licm.licm_model to `m` — its input invariant is "no
+  (* LICM is on by default, so the default compile hoists the kernel into
+     per_eval_bindings; CAMDL_NO_LICM would force the inlined variant. The
+     off-vs-on byte-identity is covered by the Rust A/B gate (gate_licm_ab.rs);
+     here we check the pass fired and its output is well-formed.
+     We do not re-apply Licm.licm_model to `m` — its input invariant is "no
      PerEvalRef present", which the hoisted `m` already violates. *)
   let m = match Compiler.compile ~name:"licm_kernel" licm_kernel_src with
     | Ok m -> m
@@ -640,7 +639,7 @@ let test_licm_hoists_kernel () =
   let refs_in_rates =
     List.fold_left (fun acc (t : Ir.transition) -> acc + count_per_eval_refs t.rate) 0 m.transitions in
   Alcotest.(check bool) "rates reference PerEvalRefs" true (refs_in_rates > 0);
-  (* Every hoisted body is invariant (no state/time/dt smuggled in) — the keystone
+  (* Every hoisted body is invariant (no state/time/dt smuggled in), an
      invariant the Rust runtime relies on. *)
   let tbls = tbls_of m.tables in
   Alcotest.(check bool) "every per_eval body is invariant" true
@@ -649,11 +648,11 @@ let test_licm_hoists_kernel () =
 (* ── Binding param-free invariant (E512, defensive) ───────────────────────────
    The hoist/autodiff contract: [autodiff.ml] differentiates [BindingRef] to 0,
    so a hoisted [model.bindings] body must be param-free or its gradient is
-   silently zeroed (the gh#186 failure class). [Validate.references_param] is
+   silently zeroed. [Validate.references_param] is
    the structural reachability check; the E512 error fires if any binding body
    reaches a Param. The expander's eligibility heuristic already excludes
-   param-referencing lets, so on the clean corpus this NEVER fires — the test
-   below asserts that the sparse-ring model (which DOES hoist `N[l]`) compiles
+   param-referencing lets, so on the clean corpus this does not fire — the test
+   below asserts that the sparse-ring model (which does hoist `N[l]`) compiles
    without E512, which is non-vacuous because the model has bindings for the
    check to traverse. *)
 
@@ -676,13 +675,13 @@ let test_references_param_primitive () =
     (Validate.references_param with_param);
   Alcotest.(check (option string)) "first_param names the offending param"
     (Some "beta") (Validate.first_param with_param);
-  (* A BindingRef is a leaf — the check does NOT recurse into other bindings
+  (* A BindingRef is a leaf — the check does not recurse into other bindings
      (each binding is validated in turn), so a bare BindingRef is param-free. *)
   Alcotest.(check bool) "BindingRef is a param-free leaf" false
     (Validate.references_param (BindingRef "N_p0"))
 
 (** Clean-corpus assertion: the sparse-ring spatial model hoists `N[l]` into
-    [model.bindings]; compiling it must NOT raise E512, and the model must
+    [model.bindings]; compiling it must not raise E512, and the model must
     actually carry bindings (else the invariant runs over nothing). *)
 let test_binding_invariant_clean_on_spatial () =
   let m = match Compiler.compile ~name:"sparse_ring" sparse_ring_src with
@@ -727,7 +726,7 @@ let test_binding_invariant_catches_poisoned_binding () =
       true fired
 
 (** A typed `let` with a constant body is a model constant, not a parameter
-    (proposal 2026-10-26-parameter-roles, D9). It compiles to an entry of
+    It compiles to an entry of
     [model.constants] carrying its value and kind, it is absent from
     [model.parameters], and every use reads it through [ConstRef] — so a `let`
     over it (`w = 2 * omega`, `w2 = w`) is param-free and the E512 invariant
@@ -776,7 +775,7 @@ simulate { from = 0 'days to = 10 'days }
     (Validate.first_param (rate "waning3"));
   Alcotest.(check bool) "waning3 reads the constant through ConstRef" true
     (mentions_const (rate "waning3"));
-  (* `w = 2 * omega` is param-free now, so it is hoisted, and its body is the
+  (* `w = 2 * omega` is param-free, so it is hoisted, and its body is the
      constant reference. *)
   (match List.find_opt (fun (b : Ir.binding) -> b.Ir.bname = "w") m.Ir.bindings with
    | Some b -> Alcotest.(check bool) "w's body reads ConstRef omega" true (mentions_const b.Ir.bexpr)
@@ -831,11 +830,10 @@ let test_cost_report_numbers_sane () =
 
 let test_cost_report_renders_without_raising () =
   let m = sparse_ring_unfolded () in
-  (* Smoke: render to a buffer. ctx is unused by run_cost_report (it takes
-     _ctx), so we compile through the detail path to obtain one. *)
+  (* Smoke: render to a buffer. run_cost_report ignores its ctx argument, so
+     any ctx will do; a detail compile supplies one. *)
   let buf = Buffer.create 512 in
   let ppf = Format.formatter_of_buffer buf in
-  (* run_cost_report ignores ctx; pass the model's own via a detail compile. *)
   let detail =
     match Compiler.compile_detail_result ~name:"sparse_ring" sparse_ring_src with
     | Ok d -> d
@@ -909,7 +907,7 @@ let test_min_max_wire_to_binop () =
   Alcotest.(check bool) "recover rate contains BinOp Max" true
     (has_op Ir.Max (find_transition m "recover"))
 
-(* ── BUG-3: Comparison operators ────────────────────────────────────────────
+(* ── Comparison operators ───────────────────────────────────────────────────
    Compile a model that uses a comparison in a rate: `if S > 0 then ... else 0`.
    The compiled rate should contain a Cond node wrapping a BinOp(Gt,...). ── *)
 
@@ -947,14 +945,11 @@ let test_comparison_in_rate () =
     in
     Alcotest.(check bool) "rate contains Gt comparison" true (contains_gt rate)
 
-(* ── BUG-6: Output schedule step ────────────────────────────────────────────
-   The parser uses `every` as a reserved keyword (EVERY token) inside
-   trajectories blocks, matched via List.assoc_opt which defaults to EConst 1.0.
-   Test that the expand_output function produces OutRegular with the default
-   step=1.0 when no output block is provided; the horizon (gh#143) lives in
-   simulation.t_end, taken from simulate's `to`.
-   (A direct "custom step" end-to-end test requires fixing the parser to accept
-   EVERY inside func_arg context — deferred.) ──────────────────────────────── *)
+(* ── Output schedule step ───────────────────────────────────────────────────
+   With an empty trajectories block, or no output block, the output schedule is
+   OutRegular with the default step 1.0; the horizon (gh#143) lives in
+   simulation.t_end, taken from simulate's `to`. An explicit `every` and `at`
+   are tested further down. ───────────────────────────────────────────────── *)
 
 let test_output_format_from_decl () =
   let src = {|
@@ -985,9 +980,8 @@ let test_output_format_from_decl () =
      | Ir.OutRegular r ->
        Alcotest.(check (float 0.01)) "default step" 1.0 r.Ir.step
      | _ -> Alcotest.fail "expected OutRegular schedule");
-    (* gh#143: the output schedule no longer carries its own end; the horizon
-       is `simulation.t_end`, the sole authority the runtime derives output
-       times from. *)
+    (* gh#143: the output schedule carries no end of its own; the runtime
+       derives output times up to `simulation.t_end`. *)
     Alcotest.(check (float 0.01)) "t_end" 120.0 m.Ir.simulation.Ir.t_end
 
 let test_output_step_default () =
@@ -1107,7 +1101,7 @@ let test_output_default_start_anchored_positive_t_start () =
          182.0 r.Ir.start
      | _ -> Alcotest.fail "expected OutRegular schedule")
 
-(* Output trajectory customization (Phase 1): the trajectories block accepts
+(* Output trajectory customization: the trajectories block accepts
    `every = E` (regular cadence) and `at = [...]` (explicit times), mirroring
    the observation schedule surface, plus `format = NAME`. *)
 
@@ -1175,13 +1169,12 @@ let test_output_every_and_at_conflict () =
   | Error _ -> ()  (* expected: conflicting schedule rejected *)
   | Ok _ -> Alcotest.fail "expected error: every and at are mutually exclusive"
 
-(* A.2 guard: observations and output share the `schedule_core` grammar/AST,
-   and their expander lowerings now agree — both lower `every` to
-   start = t_start. For t_start > 0 (here from = 10 'days) obs.start and
-   output.start both equal 10, so the trajectory covers [from, to] and the
-   observation times (which PGAS conditions on) line up with it. Pin the
-   agreement so a future shared schedule_core lowering helper stays honest and
-   the min(0, t_start) window bug can't silently return. *)
+(* Observations and output share the `schedule_core` grammar/AST, and their
+   expander lowerings agree: both lower `every` to start = t_start. For
+   t_start > 0 (here from = 10 'days) obs.start and output.start both equal
+   10, so the trajectory covers [from, to] and the observation times (which
+   PGAS conditions on) line up with it. A lowering that starts either schedule
+   at min(0, t_start) fails here. *)
 let test_obs_output_start_agrees () =
   let src = {|
     compartments { S, I, R }
@@ -1261,7 +1254,7 @@ let test_stratified_observation_emits_stratum () =
   check_leaf "cases_urban" "urban";
   check_leaf "cases_rural" "rural";
   (* Round-trip through serde: the `stratum` field survives serialise +
-     deserialise (and is OMITTED when empty — an unstratified golden is
+     deserialise (and is omitted when empty — an unstratified golden is
      byte-identical, asserted by the golden gate). *)
   let json = Serde.model_to_string m in
   let m2 = match Serde.model_of_string json with
@@ -1272,7 +1265,7 @@ let test_stratified_observation_emits_stratum () =
   Alcotest.(check (list (pair string string)))
     "round-tripped stratum" [("patch", "urban")] o2.Ir.stratum
 
-(* ── BUG-2: Parameterised table values ───────────────────────────────────────
+(* ── Parameterised table values ──────────────────────────────────────────────
    Compile a model with a table that references a parameter. The compiled
    table values should include Ir.Param "beta_mf", not drop it. ─────────── *)
 
@@ -1402,10 +1395,10 @@ let test_flow_arrow_unicode_equals_ascii () =
 
 (* ── Table unit conversion (spec §6.1) ───────────────────────────────────────
    `tables { x : dim 'unit = [...] }` annotations must scale inline values
-   from the declared unit to the model's `time_unit`. Pre-fix, the unit was
-   parsed (TDimUnit) but dropped in the expander (`expander.ml:218,664`),
-   so `age_dur : group 'years = [5, 60]` with `time_unit = 'days` compiled
-   to verbatim [5, 60] instead of [1826.25, 21915.0]. See incident
+   from the declared unit to the model's `time_unit`. The regression: the unit
+   was parsed (TDimUnit) but dropped in the expander, so
+   `age_dur : group 'years = [5, 60]` with `time_unit = 'days` compiled to
+   verbatim [5, 60] instead of 365.2425 times each value. See incident
    `docs/dev/incidents/2026-04-21-table-unit-annotations-ignored.md`. *)
 
 let assert_inline_const ~epsilon tbl idx expected =
@@ -1463,10 +1456,8 @@ let test_table_per_day_annotation_with_weeks_unit () =
   assert_inline_const ~epsilon:1e-6 tbl 0 0.7
 
 let test_table_read_path_scales_unit () =
-  (* The `read("file.tsv")` loader had the same pattern-matching bug as the
-     inline path; covered in the same fix but not separately tested. This
-     test addresses P1.5 of the 2026-04-21 spec-claims audit: exercise a
-     unit-annotated table loaded from a TSV file, assert the values are
+  (* The `read("file.tsv")` loader had the same bug as the inline path: a
+     unit-annotated table loaded from a TSV file must have its values
      scaled. *)
   let tmp = Filename.temp_file "camdl_read_unit" ".tsv" in
   (* TSV: one row per stratum, columns are `group` + `x`. *)
@@ -1550,7 +1541,7 @@ let test_emit_deps_empty_when_no_reads () =
   | Error e -> Alcotest.failf "compile_with_reads failed: %s" e
 
 (* ── gh#144 — read() data-file header robustness ─────────────────────────────
-   read_csv_rows read the FIRST physical line as the header unconditionally,
+   read_csv_rows read the first physical line as the header unconditionally,
    even when that line was a `#` provenance comment. A 1-column tab-free
    comment then mis-mapped as a 0/1-column "header" against a multi-dim table,
    tripping `List.combine dim_names header_dims` with an uncaught
@@ -1602,7 +1593,7 @@ let test_table_read_skips_leading_comment () =
 let test_table_read_malformed_header_e221 () =
   let tmp = Filename.temp_file "camdl_read_badhdr" ".tsv" in
   let oc = open_out tmp in
-  (* Header has ONE column but the table is 2-D (row × col): the dim-column
+  (* Header has one column but the table is 2-D (row × col): the dim-column
      count can't be read off this header. *)
   output_string oc "row\n";
   output_string oc "a\ta\t1.0\n";
@@ -1668,7 +1659,7 @@ let test_table_no_unit_annotation_leaves_values_alone () =
    `tables { x : dim :rate = [...] }` stamps every cell with the declared
    dimensional kind, so a per-bin rate table can drive a transition rate
    position without tripping E300. The annotation parallels scalar parameter
-   syntax (`p : rate`); absent annotation = legacy dimensionless behaviour. *)
+   syntax (`p : rate`); without an annotation the cells carry no kind. *)
 
 let test_table_cell_type_rate_parses_and_stamps_ir () =
   (* :rate annotation on a 1-D age table — the typhoid aging-rate motivator. *)
@@ -1725,7 +1716,7 @@ let test_table_cell_type_probability_parses () =
     (Some "probability") tbl.Ir.cell_kind
 
 let test_table_no_cell_type_annotation_remains_none () =
-  (* No annotation = absent cell_kind — backward compatible. *)
+  (* No annotation = absent cell_kind. *)
   let src = {|
     time_unit = 'days
     dimensions { age = [a, b] }
@@ -1872,11 +1863,10 @@ let test_table_cell_type_ir_round_trips_through_serde () =
     "round-tripped cell_kind"
     (Some "rate") tbl.Ir.cell_kind
 
-(* ── P3.1 — let-binding inlining (spec §9) ──────────────────────────────────
-   Spec claim: `let N = S + I + R` is inlined at every use site.
-   Direct assertion: the compiled transition rate must contain Pop "S" +
-   Pop "I" + Pop "R", NOT a Let/Ref node. See audit
-   docs/dev/reviews/2026-04-21-spec-claims-vs-tests.md P3.1. *)
+(* ── Let-binding extraction (language spec §25.1) ───────────────────────────
+   A `let` that reads no parameter, such as `let N = S + I + R`, is a shared
+   binding: listed once under `model.bindings` and read through `BindingRef`
+   at each use, not inlined. *)
 
 (** Walk an Ir.expr and collect all Pop compartment names. *)
 let rec collect_pops = function
@@ -1908,10 +1898,9 @@ let test_let_binding_is_extracted () =
   |} in
   let m = compile_expect_ok src in
   let open Ir in
-  (* Fix B (shared-binding extraction). A state-only `let` is no longer
-     inlined at each use; it is hoisted once into `model.bindings` and the
-     rate references it via `BindingRef`. The model meaning is unchanged
-     (the gate proves byte-identical trajectories) — only the IR shape is. *)
+  (* A state-only `let` is hoisted once into `model.bindings` and the rate
+     references it via `BindingRef`. Extraction changes the IR shape, not the
+     model's meaning. *)
   let n_binding = List.find_opt (fun (b : binding) -> b.bname = "N") m.bindings in
   Alcotest.(check bool) "let N extracted into model.bindings" true (n_binding <> None);
   (match n_binding with
@@ -1922,18 +1911,18 @@ let test_let_binding_is_extracted () =
      Alcotest.(check bool) "binding body sums I" true (has "I");
      Alcotest.(check bool) "binding body sums R" true (has "R")
    | None -> ());
-  (* The infection rate now references N via BindingRef; its own Pop leaves
-     are just the numerator S and I. collect_pops sees through BindingRef to
-     nothing, so R (only in N) must NOT appear in the rate itself. *)
+  (* The infection rate references N via BindingRef; its own Pop leaves
+     are just the numerator S and I. collect_pops maps BindingRef to no
+     leaves, so R (only in N) must not appear in the rate itself. *)
   let infection = List.find (fun (t : transition) -> t.name = "infection") m.transitions in
   let pops = collect_pops infection.rate in
   Alcotest.(check bool) "rate numerator references S" true (List.mem "S" pops);
   Alcotest.(check bool) "rate numerator references I" true (List.mem "I" pops);
   Alcotest.(check bool) "N is a BindingRef, not inlined (no R in rate)" false (List.mem "R" pops)
 
-(* ── P3.2 — stratification count invariant (spec §5) ─────────────────────────
-   Spec: `stratify(by = dim)` with N compartments and |dim|=K levels expands
-   to N×K compartments. Direct count assertion. *)
+(* ── Stratification count invariant ──────────────────────────────────────────
+   `stratify(by = dim)` with N compartments and |dim|=K levels expands to N×K
+   compartments. *)
 
 let test_stratification_compartment_count () =
   let src = {|
@@ -1961,12 +1950,11 @@ let test_stratification_compartment_count () =
   ) ["S_child"; "S_adult"; "S_elder"; "I_child"; "I_adult"; "I_elder";
      "R_child"; "R_adult"; "R_elder"]
 
-(* ── P3.5 — incidence positional vs named indexing (spec §13.1) ──────────────
-   Spec: both `incidence(transition[stratum])` and `incidence(transition[dim = v])`
+(* ── Incidence positional vs named indexing ──────────────────────────────────
+   Both `incidence(transition[stratum])` and `incidence(transition[dim = v])`
    sum over unspecified dimensions. The positional form binds by declaration
    order; named by dim name. Both must produce the same IR shape when the
-   positional index targets the same dimension. See clarification in commit
-   3960453 + audit P3.5. *)
+   positional index targets the same dimension. *)
 
 let test_incidence_positional_and_named_produce_equal_projections () =
   (* Same observation written both ways; assert the IR projection
@@ -2028,8 +2016,8 @@ let test_incidence_positional_and_named_produce_equal_projections () =
     "positional and named projections produce identical IR"
     pos_proj nam_proj
 
-(* ── P3.4 — consecutive() pair count (spec §14) ──────────────────────────────
-   Spec: `consecutive((s, s_next) in consecutive(dim))` pairs adjacent levels
+(* ── consecutive() pair count ────────────────────────────────────────────────
+   `(s, s_next) in consecutive(dim)` pairs adjacent levels
    only — k levels → k-1 transitions. Common pitfall: an off-by-one where k
    transitions get emitted, or a cross-product k² (every (s, t) pair). *)
 
@@ -2065,7 +2053,7 @@ let test_consecutive_pair_count () =
   (* Total: 1 infection + 2 progression + 1 exit + 1 recovery = 5 *)
   Alcotest.(check int) "total transition count" 5 (List.length m.transitions)
 
-(* ── DESIGN-2: Intervention expansion ───────────────────────────────────────
+(* ── Intervention expansion ─────────────────────────────────────────────────
    Compile a model with an intervention. Assert it appears in model.interventions. *)
 
 let test_intervention_expansion () =
@@ -2112,7 +2100,7 @@ let test_intervention_expansion () =
    though the spec, expander, and Rust runtime all supported it. The
    `count` token is reserved as a parameter type annotation, so it
    never matched the parser's `IDENT EQ expr` fallthrough. Verify the
-   added `COUNT EQ expr` clause in `transfer_kwarg` lets `count` reach
+   `COUNT EQ expr` clause in `transfer_kwarg` lets `count` reach
    the expander, where it correctly emits `Ir.AbsoluteTransfer`. *)
 let test_intervention_transfer_count_kwarg () =
   let src = {|
@@ -2155,7 +2143,7 @@ let test_intervention_transfer_count_kwarg () =
      | _ -> Alcotest.fail "expected AbsoluteTransfer action")
 
 (* Multi-set: a block intervention with several `COMP = EXPR` assignments must
-   keep ALL of them (spec §13: "one or more assignments"). Before the fix, ast
+   keep all of them (spec §13: "one or more assignments"). Before the fix, ast
    `ivaction` was a single action and the parser fold kept only the last,
    silently dropping the rest — a wrong compiled model for a documented feature. *)
 let test_intervention_multi_set () =
@@ -2183,8 +2171,8 @@ let test_intervention_multi_set () =
   Alcotest.(check (list string)) "targets S then I, in source order"
     ["S"; "I"] targets
 
-(* Indexed `set` and `add` targets in effect families (proposal
-   2026-11-01-indexed-set-targets). A family's binders may appear on the left of
+(* Indexed `set` and `add` targets in effect families. A family's binders may
+   appear on the left of
    a `set` and in an `add` target, including a `c in compartments` binder; each
    instance names exactly one expanded cell. *)
 let indexed_effects_src ?(by_vx = false) body =
@@ -2312,10 +2300,9 @@ let test_check_skips_state_jacobian () =
     Alcotest.failf "collecting diagnostics took %.2f s on a %d-age model: the state \
                     Jacobian is being built again" dt n
 
-(* Option-b: a block intervention with a schedule but NO action is an author
-   error, not a silent no-op. Before, it defaulted to `ATransfer []` and
-   misfired later as E261 ("transfer missing from/to"); now it is a located
-   E296 that names the real problem. *)
+(* A block intervention with a schedule but no action is an author error, not
+   a silent no-op: a located E296 that names the problem, rather than an E261
+   ("transfer missing from/to") from an empty default transfer. *)
 let test_intervention_no_action () =
   let src = {|
     compartments { S, I }
@@ -2330,10 +2317,10 @@ let test_intervention_no_action () =
   compile_expect_error_code ~code:"E296" ~contains:"noop" src
 
 (* Indexed references resolve arity three ways (table E202, shaped-let E273,
-   compartment E287); the let / forcing / parameter branches were unguarded, so
-   an over-indexed let silently dropped the extra index and an over-indexed
-   forcing/param name-mangled to a bad (often unlocated) error. A shared
-   check_index_arity now emits a located E299 for all three. *)
+   compartment E287); for a let, a forcing and a parameter, check_index_arity
+   emits a located E299. Unguarded, an over-indexed let silently dropped the
+   extra index and an over-indexed forcing/param name-mangled to a bad (often
+   unlocated) error. *)
 let test_indexed_let_arity () =
   let src = {|
     dimensions { patch = [north, south] }
@@ -2450,7 +2437,7 @@ let anchored_horizon_src ?(extra = "") sim_to = Printf.sprintf {|
   |} extra sim_to
 
 (* The anchor rides in `t_end_anchor`; `t_end` is baked NaN, deliberately. A
-   placeholder NUMBER would compare equal to another placeholder and silently
+   placeholder number would compare equal to another placeholder and silently
    satisfy every equality-based horizon guard downstream (the gh#561 class);
    NaN makes each of them fail closed. *)
 let test_anchored_horizon_bakes_nan () =
@@ -2540,7 +2527,7 @@ let test_anchored_scenario_horizon () =
     true (match p.Ir.preset_t_end with Some v -> Float.is_nan v | None -> false)
 
 (* A recurring schedule with no `to` defaults its end to the model horizon,
-   which an anchored horizon cannot supply. E336 — and it must PRE-EMPT the
+   which an anchored horizon cannot supply. E336 — and it must pre-empt the
    E241 (`from <= to`) that would otherwise blame the intervention's `from`. *)
 let test_recurring_without_to_under_anchor_rejected () =
   let src = anchored_horizon_src ~extra:{|
@@ -2708,7 +2695,7 @@ let test_add_bare_stratified_target_rejected () =
 
 (* ── gh#460: bare stratified transfer expands per stratum ────────────────────
    Spec §25.10: `transfer(fraction = 0.80, from = S, to = V)` on stratified
-   S and V emits ONE atomic transfer per cell, paired by stratum. The compiler
+   S and V emits one atomic transfer per cell, paired by stratum. The compiler
    routed both endpoints through `resolve_comp_name`, which accepts only a
    single `Ir.Pop`, so a bare stratified endpoint (an `Ir.PopSum`) was rejected
    with E264 and the spec's central intervention idiom did not work.        ── *)
@@ -2777,7 +2764,7 @@ let test_stratified_transfer_shape_mismatch_rejected () =
   compile_expect_error_code ~code:"E237" ~contains:"V" src
 
 let test_transfer_shared_level_names_across_dimensions_rejected () =
-  (* Regression: the shape check must compare DECLARED DIMENSIONS, not the
+  (* Regression: the shape check must compare declared dimensions, not the
      stratum suffixes of expanded cell names. Two different dimensions sharing
      level names (`[low, high]`, `[pos, neg]`, `[urban, rural]` are ordinary in
      epi models) produce identical suffixes, so a string comparison accepts the
@@ -2822,7 +2809,7 @@ let test_missing_transfer_from_no_shape_cascade () =
      Alcotest.(check bool) "no E237 cascade" false (contains_substring ~needle:"E237" e))
 
 let test_indexed_family_bare_endpoint_rejected () =
-  (* An indexed family whose transfer endpoint is bare fans out inside EACH
+  (* An indexed family whose transfer endpoint is bare fans out inside each
      instance, so every cell is transferred once per instance — with two strata
      and cov = 0.5 that moves 75%, not 50%. Before bare endpoints expanded at
      all this was E264, so without a guard the gh#460 feature turns a hard error
@@ -3094,7 +3081,7 @@ let test_tfam_earlier_error_no_e422 () =
       (contains_substring ~needle:"\"code\":\"E422\"" e)
 
 let test_transfer_single_level_dimensions_rejected () =
-  (* A family with exactly ONE cell resolves to `Ir.Pop`, not `Ir.PopSum`.
+  (* A family with exactly one cell resolves to `Ir.Pop`, not `Ir.PopSum`.
      Keying the shape on that constructor would give it no dimensions and let it
      pair with anything — the same cross-dimension pairing E237 exists to stop,
      just at cardinality 1. The shape must come from how the endpoint was
@@ -3115,8 +3102,7 @@ let test_transfer_single_level_dimensions_rejected () =
 
 let test_transfer_indexed_cell_into_unstratified_compiles () =
   (* A targeted stratum draining into a pooled compartment (`S[child] -> V`,
-     `S[p] -> Deaths`) is an ordinary single-cell transfer, not a fan-out. It
-     regressed once already while this feature was being built, so pin it. *)
+     `S[p] -> Deaths`) is an ordinary single-cell transfer, not a fan-out. *)
   let src = {|
     time_unit = 'days
     dimensions { age = [child, adult] }
@@ -3136,8 +3122,7 @@ let test_transfer_indexed_cell_into_unstratified_compiles () =
 
 let test_transfer_into_a_staged_compartment_enters_stage_one () =
   (* A transfer from an unstaged compartment into a `via`-staged one lands in
-     its first stage, as every inflow does (proposal
-     2026-11-17-unified-staged-residence, "Transfers and `add`"). *)
+     its first stage, as every inflow does. *)
   let src = {|
     time_unit = 'days
     compartments { S, V }
@@ -3175,7 +3160,7 @@ let test_event_bare_stratified_transfer_expands () =
       (transfer_pairs m "leak")
 
 let test_bare_stratified_transfer_count_rejected () =
-  (* `count` is an ABSOLUTE quantity, so expanding it per stratum silently
+  (* `count` is an absolute quantity, so expanding it per stratum silently
      multiplies the total by the number of strata. The spec's §25.10 example
      covers `fraction` only; rather than guess, reject and make the modeller
      say which they meant. *)
@@ -3276,7 +3261,7 @@ let test_action_targets_valid_still_compile () =
 
 let test_missing_transfer_from_single_diagnostic () =
   (* One root cause, one diagnostic. A transfer missing `from =` resolves its
-     src to the "?" placeholder; the new IR-level target check (E503) must not
+     src to the "?" placeholder; the IR-level target check (E503) must not
      pile a second, more confusing error on top of the E261 that names the real
      mistake. *)
   let src = {|
@@ -3475,7 +3460,7 @@ let test_recurring_at_times_still_works () =
     | _ -> Alcotest.fail "expected AtTimes"
 
 let test_block_transition_missing_rate_e213 () =
-  (* Upstream review Finding #3: a block-form transition with no `rate = …`
+  (* A block-form transition with no `rate = …`
      (and no inline `@ …`) must be a hard E213 error, not a silent zero-rate
      (never-firing) transition. The diagnostic must name the offending
      transition ("infection"), per "error messages are a feature". *)
@@ -3522,7 +3507,7 @@ let test_recurring_e241_inverted_range () =
   |}
 
 let test_recurring_e242_schedule_too_long () =
-  (* 1 'years / 1e-7 'days (effectively) → way over the cap. Use tiny period. *)
+  (* 10 'days / 1e-6 'days = 1e7 firings → far over the cap. *)
   compile_expect_error_code ~code:"E242" ~contains:"cap" {|
     time_unit = 'days
     compartments { S, V }
@@ -3649,7 +3634,7 @@ let test_extends_scale_interaction () =
     0.4 (List.assoc "x" c.preset_params)
 
 let test_extends_child_references_parent_value () =
-  (* Regression: `beta = beta * 1.5` in child must see parent's beta. *)
+  (* Regression: `x = x * 1.5` in child must see parent's x. *)
   let src = extends_boilerplate ^ {|
     scenarios {
       parent { set = { x = 0.4 } }
@@ -3675,8 +3660,8 @@ let test_extends_e355_depth_exceeds () =
     }
   |})
 
-(* gh#115 / 2026-05-26 upstream OCaml-compiler review Critical #5 — *)
-(* scenario enable/disable/compose/set/scale names must be validated. *)
+(* gh#115: scenario enable/disable/compose/set/scale names must be
+   validated. *)
 
 let scenario_validation_boilerplate = {|
     time_unit = 'days
@@ -3797,7 +3782,7 @@ let test_scenario_enable_known_intervention_compiles () =
     }
   |}) in ()
 
-(* 2026-06-27 scenario-aware camdl predict: `fitted` is the reserved name for
+(* `fitted` is the reserved name for
    the no-overlay row in the `scenario` column. A preset by that name would
    shadow the reserved value, so the compiler rejects it (E291) with a
    migration-style diagnostic. *)
@@ -3880,9 +3865,8 @@ let test_extends_w310_on_enable_dedup () =
   Diagnostics.json_errors_mode := true;
   let r = Compiler.compile_detail_result ~name:"w310_test" src in
   Diagnostics.json_errors_mode := false;
-  (* T4 in 2026-04-19 review: previously this test only checked that
-     the enable list merged correctly, not that W310 actually fired.
-     Inspect ctx.diags to assert the warning is present. *)
+  (* Inspect ctx.diags to assert the warning fired, not only that the enable
+     list merged. *)
   match r with
   | Error e -> Alcotest.failf "should compile despite W310: %s" e
   | Ok d ->
@@ -3998,7 +3982,7 @@ let test_l401_no_fire_on_unit_conversion () =
 
 (* ── L403: manual re-conversion of an already-rescaled rate forcing (gh#13) ── *)
 
-(* True iff SOME L403 diagnostic's message contains [needle]. *)
+(* True iff some L403 diagnostic's message contains [needle]. *)
 let l403_msg_contains needle (diags : Diagnostics.diagnostic list) =
   List.exists (fun (d : Diagnostics.diagnostic) ->
     d.code = "L403" && contains_substring ~needle d.message
@@ -4115,12 +4099,12 @@ let test_l403_no_fire_on_non_rate_forcing () =
 
 (* ── gh#345: indexed (per-stratum) file-backed forcing ──────────────────────
    `cforce[p in patch] : interpolated { data=… key_col=patch … }` must expand to
-   one interpolated forcing per patch, each carrying THAT patch's rows from the
+   one interpolated forcing per patch, each carrying that patch's rows from the
    long-format file. Regression guard for the silent key-lookup bug: the filter
    level was looked up by the data-column name in an env keyed by the *binder*
    variable, so `[p in patch]` produced empty knots (interpolate-to-0 every-
    where, the gh#308 failure mode) unless the binder happened to be named
-   `patch`. The stratum level now comes from the binding, decoupled from both
+   `patch`. The stratum level comes from the binding, decoupled from both
    the binder name and the column name. ──────────────────────────────────────*)
 let test_gh345_indexed_file_backed_forcing () =
   let dir = Filename.get_temp_dir_name () in
@@ -4235,7 +4219,7 @@ let test_external_forcing_records_what_to_read () =
    The per-stratum series comes from a `tables {}` matrix, not a `data =` file.
    `table = temp_data` names the source, `time_dim = climate_week` names the
    time axis, and the forcing's `[p in patch]` index binds the stratum — no `:`
-   slice, no inference. The `climate_week` levels here arrive OUT of numeric
+   slice, no inference. The `climate_week` levels here arrive out of numeric
    order (10, 0, 20 by first occurrence), so this also pins that the knots are
    sorted by time (each value paired to its own time). ───────────────────────*)
 let test_gh345_table_backed_forcing () =
@@ -4477,12 +4461,12 @@ let test_l403_fires_via_hoisted_binding () =
     Alcotest.(check bool) "L403 names the binding" true
       (l403_msg_contains "birth_flow" d.ctx.diags.diags)
 
-(* Class A false positive (gh#13 review): a `'per_day` forcing under
-   `time_unit = 'days` is NOT rescaled at load (scale = 1.0), so dividing it by a
-   constant is not a double-conversion — there was no first conversion. Divide by
-   60 (a member of the OLD generic magnitude set, so this FIRED before the fix).
-   Must be SILENT: L403 now matches only the forcing's OWN magnitude (1/scale),
-   which for a same-unit forcing does not exist (scale = 1 → excluded). *)
+(* gh#13, false positive: a `'per_day` forcing under `time_unit = 'days` is
+   not rescaled at load (scale = 1.0), so dividing it by a constant is not a
+   double conversion — there was no first conversion. 60 is a calendar
+   constant that a generic magnitude set would match. L403 matches only the
+   forcing's own magnitude (1/scale), and a same-unit forcing (scale = 1) is
+   excluded, so this must not fire. *)
 let test_l403_no_fire_on_same_unit_forcing () =
   let src = {|
     time_unit = 'days
@@ -4506,11 +4490,11 @@ let test_l403_no_fire_on_same_unit_forcing () =
     let n = count_diags_with_code d.ctx.diags.diags "L403" in
     Alcotest.(check int) "no L403 on a same-unit (unrescaled) rate forcing" 0 n
 
-(* Class B false positive (gh#13 review): a `'per_year` forcing IS rescaled under
+(* gh#13, false positive: a `'per_year` forcing is rescaled under
    `time_unit = 'days` (scale = 1/365.2425, magnitude ≈ 365.2425), but here the
-   divisor 12 is structural (12 provinces), not months. 12 is in the OLD generic
-   magnitude set (months/year), so this FIRED before the fix. Must be SILENT: 12
-   is nowhere near THIS forcing's own magnitude ≈ 365.2425. *)
+   divisor 12 is structural (12 provinces), not months. A generic magnitude set
+   would match 12 (months/year); this forcing's own magnitude is ≈ 365.2425, so
+   L403 must not fire. *)
 let test_l403_no_fire_on_structural_divisor () =
   let src = {|
     time_unit = 'days
@@ -4665,7 +4649,7 @@ let binding_names (m : Ir.model) = List.map (fun (b : Ir.binding) -> b.Ir.bname)
 let test_meanfield_global_sum_is_hoisted () =
   (* `N_glob = sum(h in hh, N[h])` is param-free — its only leaves are
      compartments, reached through the param-free let `N`. It must hoist into
-     model.bindings and be referenced once, NOT inlined as an O(H) sum into each
+     model.bindings and be referenced once, not inlined as an O(H) sum into each
      of the H rates (and each of their gradients): that is the O(H²) blowup on a
      dense mean-field coupling. *)
   let m = compile_expect_ok meanfield_src in
@@ -4707,7 +4691,8 @@ let test_param_bearing_let_still_refuses_to_hoist () =
     Alcotest.failf "param-bearing 'foi' must NOT hoist; got [%s]" (String.concat "; " names)
 
 let test_meanfield_grad_drops_unrelated_params () =
-  (* End-to-end payoff of both fixes: infection_h0's rate mentions only beta_w
+  (* End to end, hoisting and the Reduce-zero fold together: infection_h0's
+     rate mentions only beta_w
      and beta_b, so rate_grad must carry exactly those two. `gamma` appears
      nowhere in the rate — a Reduce of zero derivatives must not keep it alive. *)
   let m = compile_expect_ok meanfield_src in
@@ -4801,7 +4786,7 @@ simulate { from = 0 'days to = 80 'days }
 
 let test_reduce_of_zeros_folds_to_genuine_zero () =
   (* A mean-field denominator: rate = beta * I / Σ(N_h). `k` appears nowhere in
-     the rate, so ∂rate/∂k ≡ 0 and must be DROPPED (absent key = genuine zero).
+     the rate, so ∂rate/∂k ≡ 0 and must be dropped (absent key = genuine zero).
 
      The failure this pins: d(Reduce[..])/dk = Reduce[Const 0; Const 0] — a sum
      of zeros, not `Const 0.0`. If [simplify] cannot fold that Reduce, the
@@ -4828,7 +4813,7 @@ let test_reduce_of_zeros_folds_to_genuine_zero () =
   | _ -> Alcotest.failf "∂/∂beta must survive as a real gradient"
 
 let test_reduce_partial_zeros_keeps_live_terms () =
-  (* The other side of the fold: Σ must NOT collapse when some term is live.
+  (* The other side of the fold: Σ must not collapse when some term is live.
      rate = Σ(a*I, N_h0) — ∂/∂a = Σ(I, 0) = I, a real gradient. Guards against a
      fold that drops live summands. *)
   let rate = Ir.Reduce [ Ir.BinOp { op = Ir.Mul; left = Ir.Param "a"; right = Ir.Pop "I" };
@@ -4986,10 +4971,6 @@ let test_serde_refuses_non_finite_const () =
   Alcotest.(check string) "finite Const" {|{"const":2.5}|}
     (Yojson.Safe.to_string (Serde.expr_to_json (Ir.Const 2.5)))
 
-(* gh#1207, review of #1232: a typed `let` is a model constant, evaluated by
-   the expander and written as `{"name", "value", "kind"}`, not as an
-   expression; a NaN value there made the IR unreadable just as a folded
-   `Const nan` did. It is E520, at the `let` (line 4 of [non_finite_src]). *)
 (* Unary minus binds looser than `^`, as in mathematics: `-x^2` is `-(x^2)`.
    The constant is folded at compile time, so its value shows the parse:
    `5 + -2^2` is 1 under that reading and 9 if the minus bound the 2. *)
@@ -5018,6 +4999,10 @@ simulate { from = 0 'days to = 10 'days }
   Alcotest.(check (float 1e-12)) "unary minus still binds tighter than *" 6.0
     (value_of "10 + -2 * 2")
 
+(* gh#1207: a typed `let` is a model constant, evaluated by the expander and
+   written as `{"name", "value", "kind"}`, not as an expression; a NaN value
+   there made the IR unreadable just as a folded `Const nan` did. It is E520,
+   at the `let` (line 4 of [non_finite_src]). *)
 let test_non_finite_typed_let_constant_is_e520 () =
   let src = non_finite_src ~extra_let:"\nlet k : rate = (0 - 8) ^ 0.5"
       "if I > 1000000 'count then k * I else gamma * I" in
@@ -5046,7 +5031,7 @@ let test_non_finite_literal_in_quantity_is_e520 () =
   compile_expect_error_code ~code:"E520" ~contains:"quantity 'bad'" src;
   ignore (compile_expect_ok (non_finite_src "gamma * I" ^ "quantities { ok = final(I * 4 ^ 0.5) }\n"))
 
-(* gh#1207, review of #1232: the constant fold runs after E520, on table cells
+(* gh#1207: the constant fold runs after E520, on table cells
    it substitutes, and folded `1e300 * 1e300` to infinity, which the writer
    then refused (an uncaught exception, exit 2). An overflowing literal
    product is left unfolded, as the unfolded model has it. *)
@@ -5094,7 +5079,7 @@ let test_rate_state_grad_nonsmooth_refused () =
 
 let test_rate_state_grad_through_binding () =
   (* The subtle arm: a hoisted binding N = PopSum[S;I;R] (a force-of-infection
-     normalizer), rate = beta * S * I / N. ∂rate/∂S must see BOTH the direct S
+     normalizer), rate = beta * S * I / N. ∂rate/∂S must see both the direct S
      and N's dependence on S (∂N/∂S = 1, via the binding recursion). It must be a
      real gradient — proving BindingRef inverts to state-bearing under WrtPop. *)
   let bindings = [ { Ir.bname = "N"; bexpr = Ir.PopSum [ "S"; "I"; "R" ] } ] in
@@ -5319,7 +5304,7 @@ let test_action_grad_reaches_the_ir () =
        find 0)
 
 let test_ic_grad_floor_param_is_genuine_zero () =
-  (* floor(I0): ∂/∂I0 = 0 a.e. w.r.t. a PARAMETER (the deliberate WrtParam Floor
+  (* floor(I0): ∂/∂I0 = 0 a.e. w.r.t. a parameter (the deliberate WrtParam Floor
      rule — same as a rate), so differentiate_ic drops it (an absent key is a
      genuine zero). It is not emitted as a loud DEUnsupported here; the Rust
      gradient gate is what refuses estimating such a parameter (I0 appears in the
@@ -5347,13 +5332,13 @@ let test_fourier_autodiff_emitted () =
      | None -> Alcotest.failf "Fourier ∂/∂a1 was dropped (expected a cos term)")
 
 let test_periodic_forcing_coeff_omitted () =
-  (* gh#119/gh#215/gh#342: a parameter that is a periodic step value is a LIVE
+  (* gh#119/gh#215/gh#342: a parameter that is a periodic step value is a live
      coefficient (the Rust runtime evaluates it per-step), so the model must
-     COMPILE — its gradient is not yet emitted. Post-3b, rather than being DROPPED,
-     it is a serialized coded DEUnsupported{URPeriodicCoeff}, so the fit-time
-     preflight refuses a NUTS fit that depends on it (subsuming coeff_guard);
-     forward sim and gradient-free IF2/PF still use the live value. It must NOT be
-     a hard compile error (that would break forward sim / IF2 / PF too). *)
+     compile. Its gradient is not emitted; in its place is a serialized coded
+     DEUnsupported{URPeriodicCoeff}, so the fit-time preflight refuses a NUTS fit
+     that depends on it, while forward sim and gradient-free IF2/PF still use the
+     live value. Dropping the entry would read as a zero gradient; a hard compile
+     error would break forward sim / IF2 / PF too. *)
   let p : Ir.periodic =
     { period = Ir.Const 7.0; values = [ Ir.Param "v0"; Ir.Const 1.0 ] } in
   let tf : Ir.time_function = { name = "g"; kind = Ir.Periodic p; dim = (0, 0); lag = None; data_source = None } in
@@ -5369,7 +5354,7 @@ let test_periodic_forcing_coeff_omitted () =
      | None -> Alcotest.failf "periodic ∂/∂v0 must now be present as DEUnsupported (was dropped pre-3b)")
 
 let test_structural_forcing_coeff_errors () =
-  (* gh#119/gh#215: a parameter that drives STRUCTURAL forcing data (an
+  (* gh#119/gh#215: a parameter that drives structural forcing data (an
      interpolation knot, a piecewise step, a spline basis coefficient) cannot
      be a live coefficient at all — those arrays are precomputed at
      construction. This must be a hard compile error naming the parameter and
@@ -5390,9 +5375,8 @@ let test_structural_forcing_coeff_errors () =
 
 let test_periodic_param_in_rate_compiles () =
   (* gh#119/gh#215 regression: a full model with a periodic forcing whose step
-     value is a parameter, referenced in a transition rate, must compile to IR
-     (it built on `main`; the over-firing E600 floor broke forward sim + IF2/PF
-     for it). *)
+     value is a parameter, referenced in a transition rate, must compile to IR;
+     an E600 refusal there broke forward sim and IF2/PF for it. *)
   let m = compile_expect_ok {|
 time_unit = 'days
 compartments { S, I }
@@ -5417,10 +5401,9 @@ scenarios { baseline { set = { beta = 0.3
       S0 = 990
       I0 = 10 } } }
 |} in
-  (* gh#342: a Periodic step-value coefficient's gradient is not emitted (gh#215),
-     but rather than being DROPPED (pre-3b), it is now a serialized coded
-     DEUnsupported{URPeriodicCoeff} — so the fit-time preflight refuses a NUTS fit
-     that depends on it (subsuming the old coeff_guard). Forward sim / IF2 / PF
+  (* gh#342: a Periodic step-value coefficient's gradient is not emitted; in its
+     place is a serialized coded DEUnsupported{URPeriodicCoeff}, so the fit-time
+     preflight refuses a NUTS fit that depends on it. Forward sim / IF2 / PF
      still use the live value. *)
   List.iter (fun (t : Ir.transition) ->
     match List.assoc_opt "wpeak" t.rate_grad with
@@ -5433,13 +5416,13 @@ scenarios { baseline { set = { beta = 0.3
       Alcotest.failf "wpeak (periodic) must now be present as DEUnsupported in rate_grad of '%s' (was dropped pre-3b)" t.name)
     m.Ir.transitions
 
-(* ── Observation / σ² gradient driver (proposal 2026-07-03, P3) ──────────────── *)
+(* ── Observation / σ² gradient driver ───────────────────────────────────────── *)
 
 let test_obs_grad_nonderived_projection () =
   (* Poisson obs: rate = rho * projected, projection = CumulativeFlow "inc"
      (θ-independent given the fixed trajectory). [Projected] is left in place and
      differentiates to a genuine zero, so ∂rate/∂rho = projected. A param not in
-     the arg (beta) is a genuine zero → ABSENT key. *)
+     the arg (beta) is a genuine zero → absent key. *)
   let rate = Ir.BinOp { op = Ir.Mul; left = Ir.Param "rho"; right = Ir.Projected } in
   let lik = Ir.Poisson { rate = { Ir.expr = rate; Ir.grad = []; Ir.proj_grad = None } } in
   match Autodiff.differentiate_likelihood (Ir.CumulativeFlow "inc") lik [ "rho"; "beta" ] [] [] with
@@ -5475,9 +5458,10 @@ let test_obs_grad_parametric_derived_projection () =
   | _ -> Alcotest.failf "likelihood variant changed unexpectedly"
 
 let test_obs_grad_structural_forcing_is_coded_refusal () =
-  (* A likelihood argument driving a STRUCTURAL forcing coefficient becomes a
+  (* A likelihood argument driving a structural forcing coefficient becomes a
      coded DEUnsupported (URStructuralForcing) — the obs path is omit-and-refuse,
-     NOT the rate E600 (so forward sim / IF2 / PF still work; P5 refuses NUTS). *)
+     not the rate path's E600, so forward sim / IF2 / PF still work and a
+     gradient fit is refused. *)
   let i : Ir.interpolated =
     { source = Ir.Knots { times = [ Ir.Const 0.0; Ir.Const 1.0 ];
                           values = [ Ir.Param "knot0"; Ir.Const 1.0 ] };
@@ -5529,7 +5513,7 @@ let test_trig_pi_reserved () =
       true (n > 0)
   | Error _ -> ()
 
-(* ── Phase D (BUG-4): Time function expansion ────────────────────────────────
+(* ── Time function expansion ─────────────────────────────────────────────────
    Compile a model with a sinusoidal forcing function.
    1. The time_functions list must be non-empty.
    2. The rate expression must contain Ir.TimeFunc, not Ir.Const 0.0. *)
@@ -5580,8 +5564,7 @@ let test_sinusoidal_time_func () =
         | _ -> Alcotest.fail "expected Ir.Const for baseline")
      | _ -> Alcotest.fail "expected Sinusoidal kind")
 
-(* gh#314: a forcing without `lag` lands `None` on the time_function record;
-   absent lag is byte-identical to today. *)
+(* gh#314: a forcing without `lag` lands `None` on the time_function record. *)
 let test_forcing_without_lag_is_none () =
   let src = {|
     compartments { S, I, R }
@@ -5981,9 +5964,8 @@ let test_read_long_defines () =
     ) ["S_alpha"; "S_beta"; "I_alpha"; "I_beta"]
 
 let test_read_long_missing_file () =
-  (* Test at expander level to avoid the exit 1 in compiler.ml.
-     We parse the AST manually, then call expand_detail with source_dir set,
-     and inspect ctx.diags for the expected error. *)
+  (* Test at expander level: parse the AST manually, then call expand_detail
+     with source_dir set, and inspect ctx.diags for the expected error. *)
   let dir = Filename.get_temp_dir_name () in
   let src = {|
     dimensions { grp = [a, b] }
@@ -6152,9 +6134,9 @@ let test_indexed_param_variable_index () =
 
 (* ── Multi-index parameters (mu[village, season]) ──────────────────────────
    Indexed param declarations accept N dimensions, expanding to one scalar
-   param per cell of the cartesian product. The use side, arity checking, obs
-   multi-column matching, and dimcheck were already N-dim; these pin the
-   declaration change and its two guards (E330 unknown/empty dim, E331 dup). *)
+   param per cell of the cartesian product. These pin the declaration, its use
+   in an observation, and its guards (E330 unknown/empty dim, E331 dup, E299
+   arity). *)
 
 let test_multi_index_param_expansion () =
   let src = {|
@@ -6675,7 +6657,7 @@ let test_where_param_in_reactive_guard () =
 
 let test_where_event_guard_still_filters () =
   (* Positive control: a legitimate event guard must keep filtering by level.
-     Guards E217 does not fire on must survive the added validation. *)
+     Guards E217 does not fire on must survive the validation. *)
   let src = {|
     time_unit = 'days
     dimensions { patch = [north, south] }
@@ -6721,7 +6703,7 @@ let test_where_ivguard_filters () =
     Alcotest.(check bool) "vacc_urban present" true (List.mem "vacc_urban" iv_names);
     Alcotest.(check bool) "vacc_rural absent" true (not (List.mem "vacc_rural" iv_names))
 
-(* ── Issue 2: Bare function name in rate resolves to Ir.TimeFunc ─────────────
+(* ── Bare function name in rate resolves to Ir.TimeFunc ──────────────────────
    Using `seasonal` without parens in a rate expression should resolve to
    Ir.TimeFunc "seasonal", not emit E100. ─────────────────────────────────── *)
 
@@ -6759,7 +6741,7 @@ let test_bare_func_name_in_rate () =
     if not (expr_contains_time_func "seasonal" infection.Ir.rate) then
       Alcotest.fail "bare 'seasonal' in rate should resolve to Ir.TimeFunc \"seasonal\""
 
-(* ── Issue 3: Unknown EFuncCall emits E100, not silent 0.0 ───────────────────
+(* ── Unknown EFuncCall emits E100, not silent 0.0 ────────────────────────────
    A misspelled function call like `seassonal()` should produce an E100 error. *)
 
 let test_unknown_func_call_e100 () =
@@ -6801,7 +6783,7 @@ let test_unknown_func_call_e100 () =
   let found_e100 = List.exists (fun d -> d.Diagnostics.code = "E100") errors in
   Alcotest.(check bool) "E100 for unknown function call" true found_e100
 
-(* ── Issue 1: Time function param args preserved ─────────────────────────────
+(* ── Time function param args preserved ─────────────────────────────────────
    Compile a model with a sinusoidal function where amplitude is a parameter.
    The compiled Sinusoidal.amplitude should be Ir.Param "alpha", not Ir.Const 0.0.*)
 
@@ -6840,7 +6822,7 @@ let test_time_func_param_arg () =
     (match tf.Ir.kind with
      | Ir.Sinusoidal s ->
        (match s.Ir.amplitude with
-        | Ir.Param "alpha" -> ()  (* pass *)
+        | Ir.Param "alpha" -> ()
         | Ir.Const 0.0     -> Alcotest.fail "amplitude was silently converted to 0.0 (param not preserved)"
         | other ->
           Alcotest.failf "expected Ir.Param \"alpha\", got: %s"
@@ -6874,7 +6856,7 @@ let test_spatial_5_importation_count () =
   match Compiler.compile ~name:"polio_spatial_5" src with
   | Error e -> Alcotest.failf "compile failed: %s" e
   | Ok m ->
-    (* 5 patches × 5 transitions (local) = 25 compartments *)
+    (* 5 patches × 5 compartments (S, E, I, R, V) = 25 compartments *)
     Alcotest.(check int) "25 compartments" 25 (List.length m.compartments);
     (* importation[p,q where p!=q]: 5×5 - 5 = 20 transitions *)
     let imports = List.filter (fun (t : Ir.transition) ->
@@ -6891,7 +6873,7 @@ let test_spatial_5_importation_count () =
     ) m.transitions in
     Alcotest.(check bool) "no self-loop importation" false has_self
 
-(* ── Issue 5: preset_enable roundtrip ────────────────────────────────────────
+(* ── preset_enable roundtrip ─────────────────────────────────────────────────
    Compile seir_vaccine.camdl and verify the with_sia preset has
    preset_enable = ["sia_round_1"]. ─────────────────────────────────────── *)
 
@@ -6940,9 +6922,8 @@ let test_date_requires_origin () =
   Alcotest.(check bool) "E220 emitted when origin missing" true found_e220
 
 (* A negative lower bound (e.g. a seed time before the origin, `tau : instant
-   in [-40, 120]`) must survive — not be silently floored to 0. Regression for
-   the resolve_bounds const-eval fix (negated literals were hitting the 0.0
-   fallback). *)
+   in [-40, 120]`) must survive, not be silently floored to 0: a negated
+   literal in a bound must const-evaluate rather than hit the 0.0 fallback. *)
 let test_negative_lower_bound () =
   let src = {|
     time_unit = 'days
@@ -7107,7 +7088,7 @@ let test_prior_truncated_normal_bounds_from_decl () =
   | _ -> Alcotest.fail "expected TruncatedNormal prior"
 
 let test_prior_truncated_normal_requires_bounds () =
-  (* No `in [..]` → truncated_normal has nothing to truncate to → E236. *)
+  (* No `in [..]` → truncated_normal has nothing to truncate to → E285. *)
   compile_expect_error_code ~code:"E285" ~contains:"requires explicit bounds" {|
     time_unit = 'days
     parameters {
@@ -7120,7 +7101,7 @@ let test_prior_truncated_normal_requires_bounds () =
 
 let test_prior_log_uniform_not_poolable () =
   (* A param-reference arg makes a prior hierarchical; log_uniform can't be,
-     so it must report E237 (a diagnostic), not ICE in hierarchical_kind_of_name. *)
+     so it must report E286 (a diagnostic), not ICE in hierarchical_kind_of_name. *)
   compile_expect_error_code ~code:"E286" ~contains:"cannot be hierarchical" {|
     time_unit = 'days
     parameters {
@@ -7196,12 +7177,10 @@ let src_with_prior prior_expr = Printf.sprintf {|
 (* ── E230: non-constant prior argument ──────────────────────────────────── *)
 
 let test_e230_non_const_arg () =
-  (* After wave 2 / #3 landed hierarchical priors, a reference to a
-     declared parameter in a prior arg is legitimately non-const (it's
-     a hyperparent). Undeclared names are still an error — caught by
-     the generic name-resolution pass as E100 "undeclared name". This
-     test pins that behaviour: the error still fires, just under the
-     canonical code. *)
+  (* A reference to a declared parameter in a prior arg is legitimately
+     non-const (it is a hyperparent, making the prior hierarchical). An
+     undeclared name is an error, caught by the generic name-resolution
+     pass as E100 "undeclared name". *)
   let src = {|
     time_unit = 'days
     parameters {
@@ -7344,7 +7323,7 @@ let test_prior_arg_arithmetic () =
 
 let test_prior_arg_log_function () =
   (* `mu = log(0.3)` is the canonical way to encode a log_normal with
-     a named median. Regression test for the EFuncCall const-eval fix. *)
+     a named median; the const-evaluator must fold the `EFuncCall`. *)
   let src = {|
     time_unit = 'days
     parameters {
@@ -7530,8 +7509,8 @@ let test_prior_arg_exp_and_sqrt () =
    `CurrentPopSum [E_e1; E_e2; E_e3]`, the total across all strata, as the
    bare name does in a rate expression (`resolve_ident_name`, language spec
    §5.1). A bare `E` here is E280: hand-rolled staging declared in
-   `dimensions {}` is a population stratum (Increment E tests).
-   See docs/dev/proposals/2026-04-17-state-snapshot-projections.md. *)
+   `dimensions {}` is a population stratum (the observation-boundary tests
+   below). *)
 let test_prevalence_on_stratified_compartment () =
   let src = {|
     time_unit = 'days
@@ -7619,7 +7598,7 @@ let test_prevalence_fully_indexed_stratified () =
     Alcotest.failf "expected CurrentPop E_e1, got CurrentPop %s" other
   | _ -> Alcotest.fail "expected CurrentPop projection"
 
-(* Unstratified compartment — behavior unchanged. *)
+(* Unstratified compartment: the bare name is the one compartment's count. *)
 let test_prevalence_unstratified () =
   let src = {|
     time_unit = 'days
@@ -7650,13 +7629,14 @@ let test_prevalence_unstratified () =
   | _ -> Alcotest.fail "expected CurrentPop I on unstratified compartment"
 
 (* ── Observation incidence on stratified transitions ───────────────────────
-   Symmetric to the prevalence-on-stratified tests above. Un-indexed
-   `incidence(infection)` over a stratified `infection[a in age]` family
-   should expand to the SUM of per-stratum cumulative flows
-   (`CumulativeFlowSum [infection_child; infection_adult]`), per language
-   spec §25.4. Previously emitted a bare `CumulativeFlow "infection"` that
-   referenced a name not present post-expansion → E507 at compile.
-   gh#160/#164/#165 (Defect A). *)
+   Symmetric to the prevalence-on-stratified tests above. On a stratified
+   `infection[a in age]` family, a bare `incidence(infection)` is E280 (the
+   aggregation must be stated), and the stated sum
+   `sum(a in age, incidence(infection[a]))` expands to the per-stratum
+   cumulative flows (`CumulativeFlowSum [infection_child; infection_adult]`),
+   per language spec §25.4. gh#160/#164/#165 (Defect A): the family name was
+   emitted as a bare `CumulativeFlow "infection"`, a name not present after
+   expansion, and failed with E507. *)
 
 let stratified_age_seir_with_obs obs_block =
   Printf.sprintf {|
@@ -7683,10 +7663,10 @@ let stratified_age_seir_with_obs obs_block =
     simulate { from = 0 'days  to = 50 'days }
   |} obs_block
 
-(* Cross-strata aggregation gate (2026-06-10 observation data-entry §5.2): a
-   bare un-indexed `incidence(infection)` on a stratified model is now a HARD
-   ERROR (E280). It would silently sum all strata and apply reporting uniformly;
-   the modeller must state the aggregation explicitly. *)
+(* Cross-strata aggregation gate: a bare un-indexed `incidence(infection)` on a
+   stratified model is an error (E280). It would silently sum all strata and
+   apply reporting uniformly; the modeller must state the aggregation
+   explicitly. *)
 let test_incidence_unindexed_cross_strata_is_rejected () =
   let src = stratified_age_seir_with_obs {|
     observations {
@@ -7701,7 +7681,7 @@ let test_incidence_unindexed_cross_strata_is_rejected () =
   |} in
   compile_expect_error_code ~code:"E280" ~contains:"sum" src
 
-(* gh#677. The same bare family on an INDEXED stream compiled clean and scored
+(* gh#677. The same bare family on an indexed stream compiled clean and scored
    every row against the pooled total: `weekly_cases_child` and
    `weekly_cases_adult` both lowered to
    `CumulativeFlowSum [infection_child; infection_adult]`. E280 was skipped
@@ -7721,7 +7701,7 @@ let test_gh677_indexed_stream_bare_family_is_rejected () =
   compile_expect_error_code ~code:"E280"
     ~contains:"projected = incidence(infection[a])" src
 
-(* A family stratified over MORE dimensions than the stream is indexed by: the
+(* A family stratified over more dimensions than the stream is indexed by: the
    per-row form indexes the shared axis by the stream's binder and sums the
    rest. The hint's form must compile — checked below. *)
 let gh677_two_dim_src projected = Printf.sprintf {|
@@ -7767,7 +7747,7 @@ let test_gh677_hinted_forms_compile () =
         Alcotest.(check (list string)) "south row reads south only"
           ["infection_child_south"; "infection_adult_south"] s
       | _ -> Alcotest.fail "expected a CumulativeFlowSum per row"));
-  (* Pooled form: the explicit spelling of what the bare name used to mean. *)
+  (* Pooled form: the explicit spelling of the total over every cell. *)
   match Compiler.compile ~name:"gh677_pooled"
           (gh677_two_dim_src
              "sum(a in age, sum(q in patch, incidence(infection[a, q])))") with
@@ -7776,13 +7756,13 @@ let test_gh677_hinted_forms_compile () =
 
 (* ── gh#478: prevalence() must get the same gates incidence() has ────────────
    The cross-strata aggregation gate and the reference check were both wired for
-   the transition side only, so on an IDENTICAL model `incidence(infection)` was
+   the transition side only, so on an identical model `incidence(infection)` was
    rejected (E280) while `prevalence(I)` compiled and ran, silently pooling every
    stratum; and a partial index produced a dangling `current_pop` that only the
    Rust runtime caught.                                                      ── *)
 
 (* gh#494 sharpens this case. gh#478 established that camdlc, not the runtime,
-   must reject it; WHICH diagnostic it gave was not examined, and it was the
+   must reject it; which diagnostic it gave was not examined, and it was the
    wrong one. `prevalence(I[child])` on a 2-D `I` reported
 
      error[E503]: unknown compartment referenced: 'I_child'
@@ -7792,8 +7772,8 @@ let test_gh677_hinted_forms_compile () =
    naming the internal mangled partial name. The user wrote `I[child]` against
    `compartments { S, I }`; there is no `I_child` to spell-check, and the caret
    pointed at the enclosing block. The rate path, given the identical mistake,
-   already produced E287 with the real identity and a precise span — the two
-   paths now share one check. *)
+   already produced E287 with the real identity and a precise span; the two
+   paths share one check. *)
 let prevalence_partial_index_src = {|
     time_unit = 'days
     dimensions { age = [child, adult]  patch = [north, south] }
@@ -7882,7 +7862,7 @@ let test_prevalence_full_index_still_compiles () =
      | _ -> Alcotest.fail "expected CurrentPop")
 
 let test_prevalence_bare_unstratified_still_compiles () =
-  (* Positive control: the gate is about STRATIFIED families. A bare prevalence
+  (* Positive control: the gate is about stratified families. A bare prevalence
      on an unstratified compartment is the ordinary case and must not regress. *)
   let src = {|
     time_unit = 'days
@@ -7908,17 +7888,11 @@ let test_prevalence_bare_unstratified_still_compiles () =
      | _ -> Alcotest.fail "expected CurrentPop")
 
 let test_prevalence_indexed_stream_still_compiles () =
-  (* Positive control: an INDEXED stream whose projection is ALSO indexed
+  (* Positive control: an indexed stream whose projection is also indexed
      (`prevalence(I[a])`) resolves one cell per row, so nothing is pooled and
-     the gate must not fire.
-
-     Note what this does NOT establish. Indexing the STREAM is not by itself
-     what makes the projection per-stratum — the projection has to be indexed
-     too. A bare `prevalence(I)` (or `incidence(infection)`) under an indexed
-     header still pools every cell and assigns that one pooled total to every
-     row, with no diagnostic, because the gate is scoped to un-indexed streams.
-     That hole is gh#478 / the 2026-07-27 stratum-provenance proposal; it is not
-     fixed here, and this test must not be read as covering it. *)
+     the gate must not fire. Indexing the stream does not by itself make the
+     projection per-stratum; the projection has to be indexed too. The bare
+     family under an indexed header is the gh#677 case above. *)
   let src = stratified_age_seir_with_obs {|
     observations {
       prev[a in age] {
@@ -7933,11 +7907,13 @@ let test_prevalence_indexed_stream_still_compiles () =
   | Error e -> Alcotest.failf "indexed-stream prevalence should compile: %s" e
   | Ok _ -> ()
 
-(* ── Increment D (gh#478): `prevalence(of = …, among = …)` ───────────────────
-   Proposal 2026-07-31-aggregation-semantics §5.2, §9. `prevalence` is safe
-   sugar for a division — `of / among`, same IR — plus a subset check (D2), a
-   matched-collapse check (D3) and a refusal of flow reads (D4); the one- and
-   multi-argument forms are removed with the migration inline (D6). ── *)
+(* ── `prevalence(of = …, among = …)` (gh#478) ────────────────────────────────
+   docs/dev/proposals/2026-07-31-aggregation-semantics.md §5.2, §9.
+   `prevalence` is sugar for a division (`of / among`, same IR) plus a subset
+   check (D2), a matched-collapse check (D3) and a refusal of flow reads (D4);
+   the one- and multi-argument forms are refused with the migration in the
+   diagnostic (D6). The D-numbers, also in the test names, are that proposal's
+   items. ── *)
 
 (* Every substring must appear in the payload of an error carrying [code]. *)
 let d_expect_all ~code ~contains src =
@@ -8039,7 +8015,7 @@ let prev_age_patch_src projected =
   |} projected
 
 (* D3: §2.7's second motivating case — numerator pooled over age, denominator
-   over age AND patch. The subset check passes it (every numerator cell is in
+   over age and patch. The subset check passes it (every numerator cell is in
    the denominator), so only the collapse comparison catches it. *)
 let test_d3_mismatched_collapse_is_e358 () =
   compile_expect_error_code ~code:"E358"
@@ -8053,7 +8029,7 @@ let test_d3_matched_collapse_compiles () =
     (prev_age_patch_src
        "prevalence(of = sum(a in age, I[a, north]), among = sum(a in age, N[a, north]))"))
 
-(* The collapse comparison is a SET: two parallel sums over one axis pool it
+(* The collapse comparison is a set: two parallel sums over one axis pool it
    once. Counting them as a multiset would refuse this correct proportion. *)
 let test_d3_parallel_sums_over_one_axis_compile () =
   ignore (prev_projection (prev_age_src
@@ -8105,7 +8081,7 @@ let test_d6_multi_argument_form_is_removed () =
     (prev_age_src ~lik:"poisson(rate = projected)"
        "prevalence(I[child], R[child])")
 
-(* The hint quotes the operand AS WRITTEN: on a `via erlang` compartment the
+(* The hint quotes the operand as written: on a `via erlang` compartment the
    lowering rewrites `E` to a sum over a generated stage axis, and that axis
    must not leak into the migration. *)
 let test_d6_hint_quotes_the_surface_operand () =
@@ -8159,8 +8135,8 @@ let test_d7_proportion_into_a_count_slot_is_e304 () =
     ignore (prev_projection (prev_age_src
       "prevalence(of = I[child], among = N_local[child])")))
 
-(* ── Increment E (gh#478): the observation-boundary rule ─────────────────────
-   Proposal 2026-07-31-aggregation-semantics §3, §10. Where a value is scored
+(* ── The observation-boundary rule (gh#478) ──────────────────────────────────
+   docs/dev/proposals/2026-07-31-aggregation-semantics.md §3, §10. Where a value is scored
    against data, pooling a declared population stratum by a bare name is E280
    unless the pooling is stated (`sum(I)`, `sum(a in age, I[a])`). Residence
    structure created by `via` may still be omitted; hand-rolled staging
@@ -8169,8 +8145,8 @@ let test_d7_proportion_into_a_count_slot_is_e304 () =
 
 let e_lets = "let N = S + I + R\n    let N_tot = sum(S + I + R)"
 
-(* The coordinator's reproduction: `projected = I` on an age-stratified model
-   compiled clean and pooled both strata. *)
+(* The reproduction: `projected = I` on an age-stratified model compiled clean
+   and pooled both strata. *)
 let test_e_bare_compartment_is_e280 () =
   compile_expect_error_code ~code:"E280"
     ~contains:"the bare name `I` pools 'I' over age"
@@ -8180,7 +8156,7 @@ let test_e_bare_inside_a_proportion_is_e280 () =
   compile_expect_error_code ~code:"E280" ~contains:"`I` pools"
     (prev_age_src ~lets:e_lets "prevalence(of = I, among = N_tot)")
 
-(* A bare name inside a BINDER sum is not stated: `sum(a in age, I[a] + R)`
+(* A bare name inside a binder sum is not stated: `sum(a in age, I[a] + R)`
    pools `R` silently (and counts it once per level). *)
 let test_e_bare_inside_a_binder_sum_is_e280 () =
   compile_expect_error_code ~code:"E280" ~contains:"`R` pools"
@@ -8219,9 +8195,9 @@ let test_e_total_marker_leaves_no_trace_in_the_ir () =
     ((List.hd m_bare.Ir.observations).Ir.projection
      = (List.hd m_sum.Ir.observations).Ir.projection)
 
-(* §10's positive control: an INDEXED stream whose projection pools the
-   stream's own axis by a bare name. The interim warning's predicate was built
-   for this case; E280 now refuses it, and the hint names the per-row form. *)
+(* §10's positive control: an indexed stream whose projection pools the
+   stream's own axis by a bare name is E280, and the hint names the per-row
+   form. *)
 let test_e_indexed_stream_positive_control () =
   d_expect_all ~code:"E280"
     ~contains:["is indexed by age, but `I` names no stratum of 'I'";
@@ -8357,14 +8333,13 @@ let test_e_removed_prevalence_hint_states_the_pooling () =
     (prev_age_src ~lik:"poisson(rate = projected)" "prevalence(I)")
 
 (* The pooled-column form the gate directs the modeller to. It expands to the
-   IDENTICAL CumulativeFlowSum the bare form used to produce — the reporting
-   choice is now stated, not silent.
+   per-stratum CumulativeFlowSum, with the pooling stated.
 
-   The reporting rate is NOT part of this expression: `incidence(...)` is
+   The reporting rate is not part of this expression: `incidence(...)` is
    head-position sugar, so `rho * sum(a in age, incidence(infection[a]))` is
-   E100 (undeclared function). `rho` multiplies `projected` in the likelihood
-   instead. E280's hint used to print the arithmetic-wrapped form; it doesn't
-   compile, and it no longer does. *)
+   E100 (undeclared function), and E280's hint must not print that
+   arithmetic-wrapped form. `rho` multiplies `projected` in the likelihood
+   instead. *)
 let test_incidence_explicit_sum_compiles_to_flow_sum () =
   let src = stratified_age_seir_with_obs {|
     observations {
@@ -8391,12 +8366,11 @@ let test_incidence_explicit_sum_compiles_to_flow_sum () =
      | _ -> Alcotest.fail "expected CumulativeFlowSum projection")
   | _ -> Alcotest.fail "expected exactly one observation block"
 
-(* ── B1a: adding incidence terms into one column ──────────────────────────
-   Proposal 2026-07-31-aggregation-semantics, the unit-weighted slice of B1.
-   Two flows reported as one observed column — a national notification series
-   that counts two routes, say. Unit-weighted addition needs no new IR node:
-   the concatenated flow list lowers to the `CumulativeFlowSum` that already
-   exists, so this carries no `ir/VERSION` bump and moves no golden.
+(* ── Adding incidence terms into one column ───────────────────────────────
+   docs/dev/proposals/2026-07-31-aggregation-semantics.md, the unit-weighted
+   case. Two flows reported as one observed column — a national notification
+   series that counts two routes, say. Unit-weighted addition needs no IR node
+   of its own: the concatenated flow list lowers to `CumulativeFlowSum`.
 
    Asserted on the lowered projection, not on "it compiled": a walker that
    returned only the first term, or that silently dropped one, still compiles. *)
@@ -8424,7 +8398,7 @@ let test_incidence_addition_lowers_to_flow_sum () =
   | _ -> Alcotest.fail "expected CumulativeFlowSum projection"
 
 (* Addition composes with the family sum: `sum(...) + incidence(...)` flattens
-   into ONE flow list rather than nesting, because the two spellings are the
+   into one flow list rather than nesting, because the two spellings are the
    same object — a set of flows accumulated over the stream's interval. *)
 let test_incidence_addition_flattens_with_family_sum () =
   let src = stratified_age_seir_with_obs {|
@@ -8446,14 +8420,14 @@ let test_incidence_addition_flattens_with_family_sum () =
       ["infection_child"; "infection_adult"; "recovery_child"] names
   | _ -> Alcotest.fail "expected a flattened CumulativeFlowSum"
 
-(* gh#678. A flow union must be DISJOINT. The check runs on CONCRETE names,
+(* gh#678. A flow union must be disjoint. The check runs on concrete names,
    after the stream's binder is substituted and named indices are normalized,
-   because that is the only point at which two different-LOOKING terms are
+   because that is the only point at which two different-looking terms are
    visibly one transition. The nastiest shape is an indexed stream where one
-   term uses the binder and the other pins a level: the collision lands on ONE
+   term uses the binder and the other pins a level: the collision lands on one
    row and the others stay correct, so half the fitted series looks fine.
 
-   This is NOT the spec §13 case. §13 preserves multiplicity in a STATE
+   This is not the spec §13 case. §13 preserves multiplicity in a state
    expression — `I[child] + I[child]` is identical source text, visibly
    deliberate, and doubling a stock is expressible arithmetic. A flow is not a
    value in the expression language, so a repeated flow in a unit-weighted
@@ -8473,7 +8447,7 @@ let test_flow_union_rejects_binder_collision () =
       }
     |})
 
-(* The same collision reached by NAMED-INDEX normalization rather than binder
+(* The same collision reached by named-index normalization rather than binder
    substitution: `resolve_index_order` puts named indices into declared order
    and `index_item_to_str` drops the label, so these are one flow. *)
 let test_flow_union_rejects_named_index_collision () =
@@ -8511,12 +8485,11 @@ let test_flow_union_allows_distinct_flows_same_stratum () =
       ["infection_child"; "recovery_child"] names
   | _ -> Alcotest.fail "expected CumulativeFlowSum"
 
-(* A WEIGHTED term is a different object — it needs `WeightedFlowSum`, which is
-   the rest of Increment B and carries the schema bump. Until then it must be
-   refused by NAME. Before B1a it fell through to the generic expression
-   resolver and surfaced as `E100: undeclared function 'incidence'`, whose hint
-   told the reader to declare it in `forcing { }` — advice that cannot work for
-   a construct they were using correctly two lines above. *)
+(* A weighted term is a different object: the IR has no weighted flow sum, so
+   it is refused by name (E341). Falling through to the generic expression
+   resolver would surface it as `E100: undeclared function 'incidence'`, whose
+   hint tells the reader to declare it in `forcing { }`, advice that cannot
+   work for a construct they were using correctly two lines above. *)
 let test_weighted_incidence_is_named_not_e100 () =
   compile_expect_error_code ~code:"E341" ~contains:"not a sum of flows"
     (stratified_age_seir_with_obs {|
@@ -8549,13 +8522,13 @@ let test_incidence_mixed_with_state_is_named () =
     |})
 
 (* The pooled-column form the E280 hint directs the modeller to must compile on
-   a family stratified over 2+ dimensions, which needs NESTED sums:
-   `sum(a in age, sum(p in patch, incidence(tr[a, p])))`. The explicit-sum arm
-   peeled only ONE `ESum`, so the inner `sum` was not an `EFuncCall` and the
-   whole projection fell through to the generic expression resolver, where
-   `incidence` is not a declared function — E100. Net effect: on a
-   multi-dimensional family, E280 rejected the bare form and every pooled
-   alternative was inexpressible. *)
+   a family stratified over 2+ dimensions, which needs nested sums:
+   `sum(a in age, sum(p in patch, incidence(tr[a, p])))`. An explicit-sum arm
+   that peels only one `ESum` leaves the inner `sum`, not an `EFuncCall`, and the
+   whole projection falls through to the generic expression resolver, where
+   `incidence` is not a declared function: E100. On a multi-dimensional
+   family, E280 would then reject the bare form while every pooled alternative
+   was inexpressible. *)
 let test_incidence_nested_sum_over_two_dims_compiles_to_flow_sum () =
   let src = {|
     time_unit = 'days
@@ -8591,14 +8564,6 @@ let test_incidence_nested_sum_over_two_dims_compiles_to_flow_sum () =
           "infection_adult_north"; "infection_adult_south"] names
      | _ -> Alcotest.fail "expected CumulativeFlowSum over the 4 cells")
 
-(* A `where` predicate on an explicit aggregation sum prunes the domain — that
-   is what it means everywhere else in the language (`resolve_expr`'s ESum arm
-   filters `dim_values` through `eval_guard` before summing). The projection
-   dispatch matched the guard slot with `_` and then enumerated the dimension's
-   FULL level list, so a modeller who restricted the sum to a subset of strata
-   silently got the total over every stratum — scored against their subset
-   data, with the excess absorbed into the reporting rate. Same syntax, two
-   meanings, no diagnostic. *)
 (* gh#488: an unknown dimension in a reduction silently evaluates to 0.0.
    `dim_values` returns [] for a name that is not in the registry, which
    `resolve_expr`'s ESum arm cannot distinguish from a `where` guard that
@@ -8613,7 +8578,7 @@ let test_incidence_nested_sum_over_two_dims_compiles_to_flow_sum () =
    accident, while dividing by a literal is completely silent. Neither names the
    undeclared dimension, so a modeller cannot rely on the accidental catch.
 
-   The code is E263, the one A1 gave the sentence "'X' is not a declared
+   The code is E263, which carries the sentence "'X' is not a declared
    dimension" in index position. Same root cause, different syntactic position:
    the span and the wording carry which one, and a second code for one mistake
    is what "prefer the error closest to the actual mistake" argues against.
@@ -8635,8 +8600,8 @@ let test_unknown_dimension_in_sum_is_rejected () =
   compile_expect_error_code ~code:"E263"
     ~contains:"'aeg' is not a declared dimension" unknown_reduction_dim_src
 
-(* The diagnostic must point at the BINDER, which is only possible because A3
-   put a per-binder `loc` on `ESum`. Asserting the line pins that the fix reads
+(* The diagnostic must point at the binder, which `ESum`'s per-binder `loc`
+   makes possible. Asserting the line pins that the check reads
    that loc rather than falling back to `no_loc` — an unlocated error here would
    still satisfy the message assertion above. *)
 let test_unknown_dimension_in_sum_is_located () =
@@ -8651,7 +8616,7 @@ let test_unknown_dimension_in_sum_is_located () =
       (Printf.sprintf "E263 is located on the binder's line, got: %s" e)
       true (contains_substring ~needle:"\"line\":8" e)
 
-(* A2 REPLACES the downstream E263 rather than adding a second diagnostic for
+(* The binder check replaces the downstream E263 rather than adding a second diagnostic for
    one mistake: resolution stops at the binder, so the body is never resolved
    and the stride-site E263 that `C[a,b]` would otherwise raise never fires.
    Without that, one typo yields two errors pointing at different tokens. *)
@@ -8687,10 +8652,9 @@ let test_unknown_reduction_dim_reports_once () =
       (Printf.sprintf "exactly one E263 for one typo, got: %s" e)
       1 (count_codes 0 0)
 
-(* ── Increment A6: a DECLARATION binder over an undeclared dimension ────────
-   gh#488 covered the `sum` binder. The same typo in a declaration's index
-   binder — `infection[a in aeg]` — was the remaining hole, and the symptom
-   was the mangled name again:
+(* ── A declaration binder over an undeclared dimension (gh#488) ─────────────
+   The same typo as above in a declaration's index binder,
+   `infection[a in aeg]`, produced a mangled name:
 
      error[E100]: undeclared name 'I_a'
       7│   infection[a in aeg] : S[a] --> I[a] @ beta * S[a] * I[a]
@@ -8698,14 +8662,14 @@ let test_unknown_reduction_dim_reports_once () =
      error[E100]: undeclared name 'S_a'
 
    `cartesian_product` drops an axis with no levels, so the declaration
-   expanded as if it were UNINDEXED, `a` was never bound, and `S[a]` mangled
+   expanded as if it were unindexed, `a` was never bound, and `S[a]` mangled
    to the literal `S_a` — an identifier the user never wrote, and one they
    cannot act on. Two errors, neither naming the typo.
 
    The check goes at `cartesian_product`, the one place that sees every index
-   binder of every construct that carries one, and it returns NO
-   instantiations so the body is never resolved — which is what makes the
-   E263 REPLACE the E100s rather than join them. *)
+   binder of every construct that carries one, and it returns no
+   instantiations so the body is never resolved, which is what makes the
+   E263 replace the E100s rather than join them. *)
 let undeclared_binder_dim_src = {|
     time_unit = 'days
     compartments { S, I }
@@ -8738,8 +8702,8 @@ let test_a6_no_mangled_name_survives () =
              || contains_substring ~needle:"I_a" e)
 
 (* The worse face of the same hole, and the reason this is a narrowing rather
-   than a message fix. When the body never MENTIONS the binder, dropping the
-   axis produced no E100 at all: the model compiled clean and expanded to ONE
+   than a message fix. When the body never mentions the binder, dropping the
+   axis produced no E100 at all: the model compiled clean and expanded to one
    transition where the author asked for a family.
 
      $ camdlc check a6_silent.camdl
@@ -8785,8 +8749,8 @@ let test_a6_covers_other_index_binders () =
 
 (* Negative control: the ordinary declared-axis case must still expand. The
    check keys on "not declared" (`dim_values … = None`), never on "no levels" —
-   a DECLARED axis that happens to have none is a different condition and keeps
-   its old behaviour of dropping out of the product. *)
+   a declared axis that happens to have none is a different condition and
+   drops out of the product. *)
 let test_a6_declared_dimension_still_compiles () =
   ignore (compile_expect_ok {|
     time_unit = 'days
@@ -8837,7 +8801,7 @@ let test_unknown_dimension_in_projection_sum_is_rejected () =
   compile_expect_error_code ~code:"E263"
     ~contains:"'aeg' is not a declared dimension" src
 
-(* Positive control: the same projection over the DECLARED axis must still
+(* Positive control: the same projection over the declared axis must still
    compile, and must still lower to the flow sum rather than to a zero. *)
 let test_declared_dimension_in_projection_sum_compiles () =
   let src = {|
@@ -8869,7 +8833,7 @@ let test_declared_dimension_in_projection_sum_compiles () =
       "projection is the flow sum, not a folded zero"
       true (contains_substring ~needle:"cumulative_flow_sum" j)
 
-(* The empty-domain case that IS legitimate must keep compiling: a `where`
+(* The empty-domain case that is legitimate must keep compiling: a `where`
    guard may exclude every level, and an empty sum is zero. Only an unknown
    dimension is an error. *)
 let test_empty_guard_domain_still_compiles () =
@@ -8890,6 +8854,14 @@ let test_empty_guard_domain_still_compiles () =
   | Error e -> Alcotest.failf "a guard that prunes the domain must stay legal: %s" e
   | Ok _ -> ()
 
+(* A `where` predicate on an explicit aggregation sum prunes the domain — that
+   is what it means everywhere else in the language (`resolve_expr`'s ESum arm
+   filters `dim_values` through `eval_guard` before summing). A projection
+   dispatch that matched the guard slot with `_` and enumerated the dimension's
+   full level list gave a modeller who restricted the sum to a subset of strata
+   the total over every stratum, scored against their subset data, with the
+   excess absorbed into the reporting rate: same syntax, two meanings, no
+   diagnostic. *)
 let test_incidence_sum_honours_where_guard () =
   let src = {|
     time_unit = 'days
@@ -8944,8 +8916,8 @@ let test_incidence_positional_indexed_pins_one_stratum () =
   | _ -> Alcotest.fail "expected CumulativeFlow projection"
 
 (* ── gh#669: `incidence(a, b)` discarded every argument after the first ──────
-   `incidence(...)` names exactly ONE flow, but the argument was read with
-   `List.assoc_opt ""`, which returns the FIRST positional argument. Every
+   `incidence(...)` names exactly one flow, but the argument was read with
+   `List.assoc_opt ""`, which returns the first positional argument. Every
    later one vanished: `incidence(die_community, die_facility)` compiled clean
    (exit 0, no diagnostic) to `CumulativeFlow "die_community"` and the model
    fitted a likelihood against half its death stream.
@@ -8953,10 +8925,10 @@ let test_incidence_positional_indexed_pins_one_stratum () =
    The mistake is reachable rather than theoretical because the sibling head
    `prevalence(R, D)` legitimately sums its positional arguments
    (docs/camdl-run-spec.md §14.1), so a modeller who learns the convention on
-   one head and applies it to the other used to get silence.
+   one head and applies it to the other got silence.
 
-   Summing several flows is a DSL surface question, still open on gh#669.
-   Until it is answered the multi-argument form is rejected, not reinterpreted. *)
+   The multi-argument form is rejected (E203), not reinterpreted as a sum; a
+   union of flows is written with `+`. *)
 
 let gh669_two_death_flows_src = {|
     time_unit = 'days
@@ -8979,7 +8951,7 @@ let gh669_two_death_flows_src = {|
   |}
 
 (* A keyword argument is dropped as silently as a second positional one was.
-   `incidence` accepts NO keyword arguments, so `incidence(recovery, foo = 1)`
+   `incidence` accepts no keyword arguments, so `incidence(recovery, foo = 1)`
    both looks like it configures something and configures nothing. Same bug
    class as the multi-argument drop above: the arity check counts positionals,
    so a keyword rides along unexamined. E251 is the existing
@@ -9042,12 +9014,9 @@ let test_gh669_incidence_several_flows_is_located_at_the_projection () =
       (Printf.sprintf "E203 is located at the projection, got: %s" e)
       (Some 13) (line_of_code ~code:"E203" e)
 
-(* The hint must name a form that compiles TODAY. `incidence(A) + incidence(B)`
-   does not — `incidence(...)` is head-position sugar, not an expression
-   function, so arithmetic over two of them is E100 — and the multi-argument
-   form is what this test file rejects. What is left is the explicit
-   cross-stratum sum, for flows that are strata of one family, and a junction
-   transition otherwise. *)
+(* The hint must name a form that compiles; this test checks that it offers the
+   explicit cross-stratum sum, `sum(...)`, for flows that are strata of one
+   family. *)
 let test_gh669_incidence_several_flows_hint_names_a_working_form () =
   Diagnostics.json_errors_mode := true;
   let result = Compiler.compile ~name:"gh669_hint" gh669_two_death_flows_src in
@@ -9097,8 +9066,8 @@ let test_gh669_no_argument_diagnostic_does_not_name_the_sentinel () =
       (Printf.sprintf "no diagnostic names the '?' sentinel, got: %s" e)
       false (contains_substring ~needle:"'?'" e)
 
-(* A bare, un-indexed `incidence(tr)` naming a STRATIFIED family under an
-   INDEXED stream reaches the single-positional arm and is expanded as a family
+(* A bare, un-indexed `incidence(tr)` naming a stratified family under an
+   indexed stream reaches the single-positional arm and is expanded as a family
    — so it is diagnosed by the aggregation rule (E280, gh#677), not mistaken
    for a missing or extra argument (E250 / E203). Before gh#677 this compiled
    to `CumulativeFlowSum` over the family's cells on every row. *)
@@ -9125,9 +9094,9 @@ let test_gh669_bare_incidence_on_family_reaches_the_aggregation_rule () =
     ~contains:"would be scored against the sum of all 2 strata" src
 
 (* ── Projection dispatch: every state shape must lower, or diagnose ────────
-   A state projection used to be dispatched on the SHAPE of its expression
-   (`EIdent` / `EIndex`); every other shape fell to a catch-all that emitted the
-   sentinel name `"?"`, which then failed the reference check as
+   A state projection dispatched on the shape of its expression
+   (`EIdent` / `EIndex`) sends every other shape to a catch-all that emits the
+   sentinel name `"?"`, which then fails the reference check as
    `E503: unknown compartment referenced: '?'` — a diagnostic that names nothing
    the user wrote. Three distinct shapes reach a state projection, and all three
    are legitimate models:
@@ -9139,7 +9108,7 @@ let test_gh669_bare_incidence_on_family_reaches_the_aggregation_rule () =
    Each must resolve as an ordinary expression.  *)
 
 let staged_and_stratified_seir obs_block =
-  (* `E` is BOTH user-stratified (age) and staged (`via erlang`), so its
+  (* `E` is both user-stratified (age) and staged (`via erlang`), so its
      dimension vector is [age, __onset_stage] — the mixed case. *)
   {|
     time_unit = 'days
@@ -9159,7 +9128,7 @@ let staged_and_stratified_seir obs_block =
   |} ^ obs_block
 
 (* gh#478: `projected = E[child]` on a compartment that is both user-stratified
-   AND staged. This is NOT a partial index — `[child]` names every REPORTABLE
+   and staged. This is not a partial index — `[child]` names every reportable
    dimension; the staging pass has rewritten the argument to
    `sum(s in __onset_stage, E[child, s])`, an `ESum`. It must lower to the sum
    over that stratum's three stages. *)
@@ -9289,7 +9258,7 @@ let test_incidence_named_indexed_pins_one_stratum () =
   | Ir.CumulativeFlow "infection_adult" -> ()
   | _ -> Alcotest.fail "expected CumulativeFlow infection_adult for named index"
 
-(* Unstratified incidence — behaviour unchanged: exact single flow. *)
+(* Unstratified incidence: exactly one flow. *)
 let test_incidence_unstratified () =
   let src = {|
     time_unit = 'days
@@ -9344,7 +9313,7 @@ let test_let_bound_projection_inlines () =
     (* The let body I[child] + I[adult] resolves to a sum over the two
        expanded infectious compartments. Accept either the normalized
        PopSum form or an Add over the two Pops — both denote the same
-       sum; the load-bearing assertion is that it is NOT a dangling
+       sum; what the test pins is that it is not a dangling
        CumulativeFlow. *)
     let comps =
       let acc = ref [] in
@@ -9447,12 +9416,12 @@ let test_likelihood_unknown_kwarg_errors () =
   |} in
   compile_expect_error_code ~code:"E251" ~contains:"lambda" src
 
-(* ── Stage 2: survey denominators (per-obs aux) + dimcheck-n ─────────────── *)
+(* ── Survey denominators (per-obs aux) ───────────────────────────────────── *)
 
 (* A survey-positivity stream: `positive ~ binomial(n = tested, p = ...)`.
    `tested` is a declared aux value column referenced on the `~` RHS — it
-   resolves to an `ObsColumnRef` leaf (NOT a parameter/compartment), and the
-   model compiles. This is the headline Stage-2 surface. *)
+   resolves to an `ObsColumnRef` leaf (not a parameter/compartment), and the
+   model compiles. *)
 let survey_positivity_model lik =
   Printf.sprintf {|
     time_unit = 'days
@@ -9488,21 +9457,21 @@ let test_survey_denominator_resolves_to_obs_column_ref () =
       (Pp_expr.to_string n)
   | _ -> Alcotest.fail "expected a Binomial likelihood"
 
-(* NOTE on dimcheck-n (§3.1): `test_compiler.ml` runs with dimcheck DISABLED
+(* `test_compiler.ml` runs with dimcheck disabled
    globally (`Compiler.no_dim_check := true`, top of file), so the E304 checks
    on the binomial `n` and Poisson `rate` are exercised in `test_dimcheck.ml`
    (which runs dimcheck), not here. The parse/resolution surface (an aux column
    resolving to `ObsColumnRef`) is covered above. *)
 
 (* A dead aux column — declared but never referenced on the `~` RHS — is the
-   existing E277 dead-column error, unchanged by Stage 2. *)
+   E277 dead-column error. *)
 let test_unreferenced_aux_column_is_dead () =
   let src = survey_positivity_model
     "pos ~ binomial(n = 1000, p = projected / N)" in
   (* `tested` is declared but `n = 1000` (a constant), so `tested` is dead. *)
   compile_expect_error_code ~code:"E277" ~contains:"tested" src
 
-(* ── Multi-source transitions (Wave 1 / #1) ──────────────────────────────── *)
+(* ── Multi-source transitions ────────────────────────────────────────────── *)
 
 (** Parser accepts `S + I --> I + I` on the source side. *)
 let test_multi_source_parses () =
@@ -9626,7 +9595,7 @@ let test_multi_source_bimolecular_stoich () =
     "A + B --> C produces {A:-1, B:-1, C:+1}"
     expected got
 
-(* ── unchecked_dim per-expression dimensional escape (2026-04-22) ───────── *)
+(* ── unchecked_dim per-expression dimensional escape ────────────────────── *)
 
 (** Happy path: `unchecked_dim(expr, dim = population, reason = "…")`
     compiles and produces an Ir.UncheckedDim with the asserted dim. *)
@@ -9726,7 +9695,7 @@ let test_unchecked_dim_he_style_typechecks () =
   let _m = compile_expect_ok src in
   ()
 
-(* ── Unit annotations on interpolated forcing (GH #8, 2026-04-22) ───────── *)
+(* ── Unit annotations on forcing (gh#8) ─────────────────────────────────── *)
 
 (** Required tier-3 unit literal on sinusoidal forcing; IR dim
     populated from it. *)
@@ -9893,13 +9862,12 @@ let test_interpolated_iso_date_no_origin_errors () =
   compile_expect_error_code ~code:"E209" ~contains:"origin" src;
   Sys.remove tmp
 
-(** Forcing decl without a unit literal now fails at parse time. *)
+(** Forcing decl without a unit literal fails at parse time. *)
 let test_forcing_without_unit_errors () =
-  (* GH #8: every forcing declaration MUST carry a tier-3 unit
-     literal. Pre-fix, omitting the literal silently produced a
-     dimensionless-by-default forcing and the dim-checker later
-     disagreed with downstream rate expressions. Post-fix, the parser
-     rejects the shape entirely (E001 syntax error). *)
+  (* gh#8: every forcing declaration must carry a tier-3 unit
+     literal. Omitting it silently produced a dimensionless-by-default
+     forcing, and the dim-checker later disagreed with downstream rate
+     expressions. The parser rejects the shape (E001 syntax error). *)
   let src = {|
     time_unit = 'days
     compartments { S }
@@ -9941,7 +9909,7 @@ let test_scenario_set_comma_separator_hint () =
   |} in
   compile_expect_error_code ~code:"E001" ~contains:"newlines, not commas" src
 
-(* ── DerivedExpr projection (GH #7 resolution, 2026-04-22) ──────────────── *)
+(* ── DerivedExpr projection (gh#7) ──────────────────────────────────────── *)
 
 (** Bare arithmetic in `projected = ...` — the general form for pooled
     prevalence, fractions, and any state-dependent scalar observable.
@@ -9984,9 +9952,7 @@ let test_projected_bare_sum_emits_derived_expr () =
        | Ir.DerivedExpr _ -> "DerivedExpr")
 
 (** Prevalence-as-proportion — the canonical Garki/surveillance form.
-    `projected = (I_m + I_s) / (S + I_m + I_s + R)`. Compiles, and the
-    CLI synthetic-obs path evaluates it correctly (book-agent end-to-end
-    verified). *)
+    `projected = (I_m + I_s) / (S + I_m + I_s + R)` compiles. *)
 let test_projected_proportion_compiles () =
   let src = {|
     time_unit = 'days
@@ -10016,9 +9982,9 @@ let test_projected_proportion_compiles () =
   let _m = compile_expect_ok src in
   ()
 
-(* ── Hierarchical priors: cycle + self-reference detection (Gate 2, C-class) ── *)
+(* ── Hierarchical priors: cycle + self-reference detection ─────────────────── *)
 
-(** C1. Self-reference: `alpha ~ normal(mu = alpha, ...)` must be
+(** Self-reference: `alpha ~ normal(mu = alpha, ...)` must be
     rejected at compile time. *)
 let test_hierarchical_self_reference_rejected () =
   let src = {|
@@ -10033,7 +9999,7 @@ let test_hierarchical_self_reference_rejected () =
   |} in
   compile_expect_error_code ~code:"E236" ~contains:"alpha" src
 
-(** C2. Two-parameter cycle: `a ~ f(b); b ~ f(a)` — rejected. *)
+(** Two-parameter cycle: `a ~ f(b); b ~ f(a)` — rejected. *)
 let test_hierarchical_cycle_rejected () =
   let src = {|
     time_unit = 'days
@@ -10048,7 +10014,7 @@ let test_hierarchical_cycle_rejected () =
   |} in
   compile_expect_error_code ~code:"E236" ~contains:"cycle" src
 
-(** C3. Deep chain (3 levels): `c ~ f(b); b ~ f(a); a ~ Normal(...)`
+(** Deep chain (3 levels): `c ~ f(b); b ~ f(a); a ~ Normal(...)`
     must compile cleanly — it's a legitimate hierarchy, not a cycle. *)
 let test_hierarchical_three_level_chain_compiles () =
   let src = {|
@@ -10066,7 +10032,7 @@ let test_hierarchical_three_level_chain_compiles () =
   let _m = compile_expect_ok src in
   ()
 
-(* ── Hierarchical priors (Wave 2 / #3, Gate 1: parse + IR) ──────────────── *)
+(* ── Hierarchical priors: parse + IR ────────────────────────────────────── *)
 
 (** Parser accepts `| <dim>` pooling clause on an indexed param's prior. *)
 let test_hierarchical_prior_parses () =
@@ -10092,7 +10058,7 @@ let test_hierarchical_prior_parses () =
   ()
 
 (** Hierarchical plain-scalar plumbing: a scalar leaf (no `| dim`) whose
-    prior references another parameter is ALSO hierarchical. Used when the
+    prior references another parameter is also hierarchical. Used when the
     hyperparent structure is flat (no pooling across dimensions).
 
     Shape of the IR after expansion:
@@ -10187,7 +10153,7 @@ let test_hierarchical_indexed_ir_shape () =
     | None -> Alcotest.failf "%s missing hierarchical prior" n
   ) ["alpha_child"; "alpha_adult"]
 
-(* ── Probabilistic branching on destination (Wave 2 / #2) ───────────────── *)
+(* ── Probabilistic branching on destination ─────────────────────────────── *)
 
 (** Parser accepts `X --> {Y : p, Z : 1-p} @ rate`. *)
 let test_branching_parses () =
@@ -10205,7 +10171,7 @@ let test_branching_parses () =
     simulate { from = 0 'days  to = 50 'days }
   |} in
   let m = compile_expect_ok src in
-  (* Should expand to exactly TWO transitions. *)
+  (* Should expand to exactly two transitions. *)
   Alcotest.(check int)
     "branching desugars to one transition per branch"
     2 (List.length m.Ir.transitions)
@@ -10421,7 +10387,7 @@ let test_branch_weights_parameterised_ok () =
   List.iter (fun w -> ignore (compile_expect_ok (branch_weight_src w)))
     [ "R : p, Q : 1 - p"; "R : p, Q : 0.5" ]
 
-(* ── diagnostic_test likelihood sugar (Wave 1 / #4) ──────────────────────── *)
+(* ── diagnostic_test likelihood sugar ────────────────────────────────────── *)
 
 (** Minimal model exercising `diagnostic_test(base = binomial, sens, spec)`. *)
 let test_diagnostic_test_parses () =
@@ -10461,7 +10427,7 @@ let test_diagnostic_test_parses () =
 
 (** The sugar must produce IR byte-identical to the hand-inlined
     `binomial(n, p = sens * projected + (1 - spec) * (1 - projected))`
-    form. This is the canonical correctness guarantee. *)
+    form. *)
 let test_diagnostic_test_equivalence () =
   let sugar_src = {|
     time_unit = 'days
@@ -10791,9 +10757,9 @@ let test_probability_args_in_range_ok () =
       ("time : time, y : count", init_measurement,
        "S = 999  I ~ binomial(n = 10, p = 1 - lab)") ]
 
-(* ── #[lineage] individual-sampling layer (2026-05-19 proposal) ──────────────
-   Foundation slice: lexer attribute opener, `#[lineage]` parse (both
-   forms), linear-in-parents classifier (accept/reject with E601),
+(* ── #[lineage] individual-sampling layer ──────────────────────────────────
+   Lexer attribute opener, `#[lineage]` parse (both forms),
+   linear-in-parents classifier (accept/reject with E601),
    parent_pool_weights extraction, and identity-tracked-subgraph
    reachability (incl. SIRS cycle). ──────────────────────────────────────── *)
 
@@ -10841,7 +10807,7 @@ let test_lineage_parses_both_forms () =
   Alcotest.(check bool) "recovery has no lineage"
     true (lineage_of (find_transition m_block "recovery") = None)
 
-(* (b) Classifier ACCEPTS frequency-dependent β·S·I/N. The denominator
+(* (b) Classifier accepts frequency-dependent β·S·I/N. The denominator
    appearance of I (in N) is exempt; I is the sole linear parent. *)
 let test_lineage_accepts_freq_dependent () =
   let m = compile_expect_ok (seir_lineage_src ~inline:false) in
@@ -10849,7 +10815,7 @@ let test_lineage_accepts_freq_dependent () =
   let comps = List.map fst l.Ir.parent_pool_weights in
   Alcotest.(check (list string)) "single parent pool I" ["I"] comps
 
-(* (b) Classifier ACCEPTS multi-pool β·S·(β_I·I + β_A·A)/N. *)
+(* (b) Classifier accepts multi-pool β·S·(β_I·I + β_A·A)/N. *)
 let multi_pool_src = {|
     compartments { S, E, I, A, R }
     parameters {
@@ -10873,7 +10839,7 @@ let test_lineage_accepts_multi_pool () =
   let comps = List.sort compare (List.map fst l.Ir.parent_pool_weights) in
   Alcotest.(check (list string)) "two parent pools A, I" ["A"; "I"] comps
 
-(* (b) Classifier ACCEPTS a stratified contact-matrix rate
+(* (b) Classifier accepts a stratified contact-matrix rate
    S[a] · Σ_b C[a,b]·I[b]/N[b]. *)
 let age_lineage_src = {|
     time_unit = 'days
@@ -10904,7 +10870,7 @@ let test_lineage_accepts_stratified () =
   let comps_a = List.sort compare (List.map fst la.Ir.parent_pool_weights) in
   Alcotest.(check (list string)) "infection_adult pools" ["I_adult"; "I_child"] comps_a
 
-(* (c) Classifier REJECTS β·S·(I+ι)^α/N with E601, pointing at the
+(* (c) Classifier rejects β·S·(I+ι)^α/N with E601, pointing at the
    nonlinear subterm. *)
 let test_lineage_rejects_nonlinear_e601 () =
   let src = {|
@@ -11114,7 +11080,7 @@ let test_lineage_unknown_attribute_e110 () =
   |} in
   compile_expect_error_code ~code:"E110" ~contains:"transmission" src
 
-(* 2026-05-22 calendar-time: `origin = date(...)` emits both the string and
+(* `origin = date(...)` emits both the string and
    the compiler-derived numeric `origin_rata_die`, and `instant`/`duration`
    param kinds round-trip into the IR. The rata-die integer must equal the
    shared `days_of_date` formula (= Rust `caltime::rata_die`), so the runtime
@@ -11146,8 +11112,7 @@ let test_origin_rata_die_emitted () =
   Alcotest.(check (option string)) "gen is duration" (Some "duration") (kind_of "gen")
 
 let test_origin_absent_no_rata_die () =
-  (* No origin → origin_rata_die is None (backward-compat: existing models
-     emit neither field). *)
+  (* No origin → origin_rata_die is None. *)
   let m = compile_expect_ok {|
     compartments { S, I, R }
     parameters { beta : rate  gamma : rate  N0 : count  I0 : count }
@@ -11162,7 +11127,7 @@ let test_origin_absent_no_rata_die () =
   Alcotest.(check (option string)) "no origin" None m.Ir.origin;
   Alcotest.(check (option int)) "no origin_rata_die" None m.Ir.origin_rata_die
 
-(* ── Phase 1 of the 2026-05-22 typed-time proposal ─────────────────────────
+(* ── Typed time: anchored-mode rules ───────────────────────────────────────
    Rules tested below:
      E320 — time_unit = 'months/'years under `origin = date(...)`.
      E321 — Instant + CalendarDuration (literal or `let`-laundered).
@@ -11170,11 +11135,7 @@ let test_origin_absent_no_rata_die () =
      E323 — Bare-numeric entries inside `on=[...]` of a periodic forcing
             in anchored mode.
      W324 — Bare-numeric `simulate.from` / `simulate.to` in anchored mode.
-     W325 — Bare-numeric `at [...]` schedule entries in anchored mode.
-
-   The proposal's §8 acceptance criteria for Phase 1 require each new
-   diagnostic to assert both that it fires when expected AND that the
-   emitted message contains the documented hint text. *)
+     W325 — Bare-numeric `at [...]` schedule entries in anchored mode. *)
 
 (* Compile a snippet that's expected to succeed, returning the compile
    detail so we can inspect emitted warnings/info. *)
@@ -11188,7 +11149,7 @@ let compile_with_diags src =
 let diags_of_detail (d : Compiler.compile_detail) =
   List.rev d.Compiler.ctx.Expander.diags.Diagnostics.diags
 
-(* Assert that compilation of `src` succeeds AND emits a diagnostic with
+(* Assert that compilation of `src` succeeds and emits a diagnostic with
    given code. Returns the matching diagnostic. *)
 let expect_diag ?(severity = Diagnostics.Warning) ~code src =
   match compile_with_diags src with
@@ -11204,7 +11165,7 @@ let expect_diag ?(severity = Diagnostics.Warning) ~code src =
        Alcotest.failf "expected %s diagnostic but only got: [%s]" code codes
      | d :: _ -> d)
 
-(* Assert that compilation of `src` FAILS with an error code. *)
+(* Assert that compilation of `src` fails with an error code. *)
 let expect_error_code ?(contains = "") ~code src =
   compile_expect_error_code ~code ~contains src
 
@@ -11265,10 +11226,9 @@ let test_typed_time_pos_simulate_to_months_oneshot () =
   (* `simulate { to }` is an instant position, so `to = 600 'months` denotes
      `origin + 600 'months`: one calendar step from a date, which the one-step
      calendar rule resolves to `add_calendar_months(origin, 600)`, the date
-     1941-01-01. The archived typed-time proposal §1.2 read it as a one-shot
-     affine conversion (18262.125 days from 1891-01-01, half a day short of
-     that date); docs/dev/proposals/2026-11-16-calendar-durations-by-position.md
-     §6 reverses that reading. *)
+     1941-01-01, not a one-shot affine conversion (18262.125 days from
+     1891-01-01, half a day short of that date);
+     docs/dev/proposals/2026-11-16-calendar-durations-by-position.md §6. *)
   let src = {|
     time_unit = 'days
     origin = date("1891-01-01")
@@ -11289,7 +11249,7 @@ let test_typed_time_pos_simulate_to_months_oneshot () =
 let test_typed_time_pos_duration_param_bounds_with_months () =
   (* `delay : duration in [1 'months, 6 'months]` parses and stays
      Exact — the bound's month-spelling is harmless shorthand,
-     never leaking to uses of `delay`. Proposal §3.3.2 invariant. *)
+     never leaking to uses of `delay`. *)
   let m = compile_expect_ok {|
     time_unit = 'days
     origin = date("2020-02-24")
@@ -11320,7 +11280,7 @@ let test_typed_time_pos_duration_param_bounds_with_months () =
 
 let test_typed_time_pos_unanchored_months_axis () =
   (* dacca shape: unanchored, `time_unit = 'months`, per-month rates,
-     month-span durations. Stays legal — Rule 2 only fires in
+     month-span durations. Stays legal — E320 only fires in
      anchored mode. *)
   let m = compile_expect_ok {|
     time_unit = 'months
@@ -11808,7 +11768,7 @@ let test_typed_time_e322_calendar_cadence_in_recurring () =
 
 let test_typed_time_e322_unanchored_months_cadence_ok () =
   (* In unanchored mode the same `every = 1 'months` is fine —
-     Rule 1/7 are vacuous without origin. *)
+     E322 does not apply without an origin. *)
   let _m = compile_expect_ok {|
     time_unit = 'days
     compartments { S, V }
@@ -11855,7 +11815,7 @@ let test_gh1088_calendar_output_cadence_rejected () =
 
 let test_gh1088_exact_output_cadence_ok () =
   (* A fixed cadence under an origin still compiles, and without an
-     origin a calendar cadence is fine (Rule 7 is vacuous unanchored). *)
+     origin a calendar cadence is fine (E322 applies only under an origin). *)
   let _ = compile_expect_ok (output_every_src "7 'days") in
   let _ = compile_expect_ok (output_every_src ~origin:"" "1 'months") in
   ()
@@ -11894,7 +11854,7 @@ let test_gh1120_calendar_at_day_rejected () =
 
 let test_gh1120_exact_at_day_ok () =
   (* A fixed offset under an origin still compiles, and without an origin
-     a calendar offset is fine (Rule 7 is vacuous unanchored). *)
+     a calendar offset is fine (E322 applies only under an origin). *)
   let _ = compile_expect_ok (at_day_src "5 'days") in
   let _ = compile_expect_ok (at_day_src ~origin:"" "1 'months") in
   ()
@@ -12042,7 +12002,7 @@ let test_gh1139_periodic_on_range_ending_at_last_bin_ok () =
       (List.nth p.values 364 = Ir.Const 1.0)
   | _ -> Alcotest.fail "expected a periodic forcing"
 
-(* gh#1148 (D70 a): `on` endpoints are model time, converted to bins by the
+(* gh#1148: `on` endpoints are model time, converted to bins by the
    forcing's `step`. With weekly bins, the range 7:13 is bin 1; the expander
    used to read the endpoints as bin indices and switch on bins 7..13 (days
    49..97). *)
@@ -12131,7 +12091,7 @@ let test_gh1148_past_period_bound_fractional_period () =
 (* I401: a range-form periodic forcing whose period is not a whole number of
    steps. The runtime divides the period into round(period / step) equal bins,
    so 365.25 days in 1-day steps is 365 bins of 1.000685 days and the bin
-   edges drift off the day grid. Said, never refused. *)
+   edges drift off the day grid. Reported as information, not refused. *)
 let test_i401_periodic_fractional_bins_noted () =
   let d = expect_diag ~severity:Diagnostics.Info ~code:"I401"
       ({|
@@ -12231,18 +12191,16 @@ let test_typed_time_w325_bare_numeric_at_schedule_warning () =
   assert_hint_contains ~needle:"date(" d
 
 (* gh#134: the model-side calendar nudge (W324/W325) is the symmetric
-   sibling of the data-loader's W326. The cases below pin the three
-   negative/coverage gaps the issue's ergonomics ask depends on but
-   that the suite did not previously lock:
+   sibling of the data-loader's W326. The cases below pin:
 
      - a `date(...)` literal in `simulate.from/to` (the legible form
-       the warning steers toward) must NOT itself warn W324;
+       the warning steers toward) must not itself warn W324;
      - a `date(...)` literal in an intervention `at [...]` schedule
-       must NOT warn W325 — date() is the suppression-by-clarity path;
+       must not warn W325 — date() is the suppression-by-clarity path;
      - the `events {}` block (sister construct to `interventions {}`)
        must warn W325 on a bare-numeric `at [...]` symmetrically with
        interventions;
-     - an UNanchored model (no `origin = date(...)`) must NOT warn at
+     - an unanchored model (no `origin = date(...)`) must not warn at
        all — the nudge fires only when origin is a date. *)
 
 let count_code ~code (d : Compiler.compile_detail) : int =
@@ -12310,7 +12268,7 @@ let test_gh134_events_bare_numeric_at_warns_w325 () =
 
 let test_gh134_unanchored_bare_numeric_no_nudge () =
   (* No `origin = date(...)`: bare-numeric time positions are the
-     normal, intended idiom and must NOT warn W324/W325. The nudge is
+     normal, intended idiom and must not warn W324/W325. The nudge is
      a date-origin-only refinement (the torsor is inactive otherwise). *)
   let src = {|
     time_unit = 'days
@@ -12329,7 +12287,7 @@ let test_gh134_unanchored_bare_numeric_no_nudge () =
     Alcotest.(check int) "no W324 when unanchored" 0 (count_code ~code:"W324" d);
     Alcotest.(check int) "no W325 when unanchored" 0 (count_code ~code:"W325" d)
 
-(* ── Phase 2 of the 2026-05-22 typed-time proposal ──────────────────────────
+(* ── Typed time: calendar arithmetic ────────────────────────────────────────
    Calendar-arithmetic primitives and `date_range`. Errors and warnings
    under test:
      E327 — `add_calendar_*` / `origin` / calendar `date_range` cadence in
@@ -12359,7 +12317,7 @@ let assert_at_day ~src ~expected_day =
   Alcotest.(check (float 1e-9))
     "fire day equals expected" expected_day (List.hd ts)
 
-(* ── add_calendar_months / add_calendar_years: canonical cases (§8) ─── *)
+(* ── add_calendar_months / add_calendar_years: canonical cases ──────── *)
 
 (* Template for a one-intervention anchored model whose only firing time
    is `<expr>`. Tests substitute the expression and the expected day
@@ -12387,9 +12345,8 @@ let test_phase2_add_months_leap_feb_clamp () =
 
 let test_phase2_add_months_non_leap_feb_clamp () =
   (* Jan 31 (2021) + 1 month → Feb 28 (2021, non-leap).
-     Day offset from Jan 1, 2020 = 366 + 31 + 27 = 424.
-       (2020 is leap: 366 days)  +  (Jan 31 - 1 = 30, then +28 = 58)
-       = 366 + 58 = 424. *)
+     Day offset from Jan 1, 2020 = 366 (2020 is leap) + 31 (Jan 2021)
+     + 27 (Feb 1 → Feb 28) = 424. *)
   assert_at_day
     ~src:(anchored_at_src
             ~at_expr:"add_calendar_months(date(\"2021-01-31\"), 1)")
@@ -12413,11 +12370,8 @@ let test_phase2_add_months_13_crosses_year () =
 
 let test_phase2_add_months_mar_to_apr () =
   (* Mar 31, 2020 + 1 month → Apr 30, 2020 (Apr has 30 days).
-     Day offset from Jan 1, 2020 = 31 + 29 + 30 + 29 = 119.
-     (Jan: 31 days, Feb: 29 days, Mar: 31 days → start of Apr = 91,
-      then +29 to reach Apr 30 → 91 + 29 = 120; off-by-one? Let me
-      recompute: day 0 = Jan 1. Apr 1 is day 91 (Jan=31, Feb=29,
-      Mar=31). Apr 30 is day 120. ✓) *)
+     Day 0 is Jan 1, so Apr 1 is day 31 + 29 + 31 = 91 and Apr 30 is
+     day 91 + 29 = 120. *)
   assert_at_day
     ~src:(anchored_at_src
             ~at_expr:"add_calendar_months(date(\"2020-03-31\"), 1)")
@@ -12511,15 +12465,12 @@ let test_phase2_date_range_calendar_months_start_end () =
   (* date_range(2020-01-01, 2024-12-01, calendar_months = 3).
 
      Cadence boundaries from start are Jan/Apr/Jul/Oct of each year.
-     Dec 1 2024 does NOT land on a quarterly cadence from Jan 1 2020
-     (the last on-cadence date ≤ end is Oct 1 2024, k=19 → 20 entries
-     total) — proposal §4 had an inconsistent example saying "21
-     entries: ..., Oct 1 2024, Dec 1 2024" which would require
-     appending a non-aligned `end`, contradicting the rule "last entry
-     is the latest boundary ≤ end" in the same section. We follow the
-     rule, so the result is 20 entries plus a W328 warning. Use a
-     model whose `end` IS on cadence (Oct 1 2024) for the clean
-     start–end test; the W328 non-aligned case is covered separately. *)
+     Dec 1 2024 does not land on a quarterly cadence from Jan 1 2020.
+     The last entry is the latest boundary ≤ end, Oct 1 2024 (k = 19),
+     so the range has 20 entries plus a W328 warning; a non-aligned `end`
+     is not appended. The model below uses an `end` on the cadence
+     (Oct 1 2024) for the clean start–end test; the W328 non-aligned
+     case is covered separately. *)
   let src = {|
     time_unit = 'days
     origin = date("2020-01-01")
@@ -12653,7 +12604,7 @@ let test_phase2_date_range_non_aligned_end_w328 () =
   assert_hint_contains ~needle:"inclusive_end" d
 
 (* gh#1100: `inclusive_end = false` stops at the last boundary strictly
-   before `end` (proposal 2026-05-22 §4), so an end that lands on the
+   before `end`, so an end that lands on the
    cadence is dropped. With the default `true` the same end is kept. *)
 let w328_count src =
   match compile_with_diags src with
@@ -13114,12 +13065,12 @@ let compile_expect_error_all ~code ~contains src =
       if not (contains_substring ~needle:n e) then
         Alcotest.failf "expected error to contain %S, got: %s" n e) contains
 
-(* ── Phase 0 (gh#414): directional block-separator diagnostics ────────────────
-   A stray comma between members of a WHITESPACE block, or a missing comma
-   between `compartments` members, was a bare `E001 syntax error`. It is now a
-   directional E001 naming the block and the fix. These assert the new message
-   fires; a bare E001 contains neither "separates members with whitespace" nor
-   "comma-separated". *)
+(* ── Directional block-separator diagnostics (gh#414) ───────────────────────
+   A stray comma between members of a whitespace block, or a missing comma
+   between `compartments` members, is a directional E001 naming the block and
+   the fix, not a bare `E001 syntax error`. These assert the directional
+   message fires; a bare E001 contains neither "separates members with
+   whitespace" nor "comma-separated". *)
 let sep_model_compartments = "compartments { S, I, R }\n"
 let sep_model_rest = {|
     let N = S + I + R
@@ -13168,7 +13119,7 @@ let test_sep_missing_comma_in_compartments () =
      ^ "parameters { beta : rate  gamma : rate }\n"
      ^ sep_model_rest)
 
-(* Golden-neutral guard: the canonical separators (comma-separated compartments,
+(* Positive control: the canonical separators (comma-separated compartments,
    whitespace-separated parameters/transitions) still compile with no error. *)
 let test_sep_canonical_separators_compile () =
   let src =
@@ -13179,10 +13130,10 @@ let test_sep_canonical_separators_compile () =
   | Ok _ -> ()
   | Error e -> Alcotest.failf "canonical separators should compile, got: %s" e
 
-(* ── Phase 0 (gh#423 companion): forcing unknown-kwarg rejection ──────────────
-   The forcing arg handler was the one kwarg surface that silently ignored a
-   typo — `value_column = ...` (for `value_col`) was dropped and the selector
-   fell back to its default. It is now an E409 naming the unknown key. *)
+(* ── Forcing unknown-kwarg rejection (gh#423) ────────────────────────────────
+   A typo in a forcing kwarg — `value_column = ...` for `value_col` — was
+   dropped and the selector fell back to its default. It is an E409 naming the
+   unknown key. *)
 let forcing_kwarg_model extra_kw = {|
     time_unit = 'days
     compartments { S, I, R }
@@ -13215,7 +13166,7 @@ let test_forcing_known_kwargs_ok () =
   | Error e -> Alcotest.failf "forcing with only known kwargs should compile, got: %s" e
 
 (* ── gh#423: typed forcing arg values (FStr | FExpr) ──────────────────────────
-   A quoted STRING in a forcing kwarg names the outside world (a data file or a
+   A quoted string in a forcing kwarg names the outside world (a data file or a
    file column); a bare word names something inside the model (a param, a table,
    a dimension) or a closed enum. Consumers require the arm matching each
    kwarg's role, so `value_col = C` (bare) → E410, `method = "linear"` (quoted)
@@ -13411,7 +13362,7 @@ let test_spline_unknown_link_e411 () =
         coefs = [0.3, 0.4, 0.5, 0.3]
       }|})
 
-(* Proposal §5.2 (Stage 3): ∂f/∂θ = h′ · Σ_j (∂c_j/∂θ) · B_j, each basis
+(* Proposal §5.2: ∂f/∂θ = h′ · Σ_j (∂c_j/∂θ) · B_j, each basis
    function a `forcing_basis` node. Pinned on the emitted, simplified IR. *)
 let bspline_tf ?(link = Ir.Link_identity) ?(knots = Ir.Knots_uniform
     { lower = Ir.Const 0.0; upper = Ir.Const 80.0; n_intervals = 1 }) coefs : Ir.time_function =
@@ -13510,7 +13461,7 @@ let test_bspline_log_link_dimensioned_coef_e301 () =
      | [ ("E301", msg) ] when contains_substring ~needle:"coefficient 2 must be dimensionless" msg -> ()
      | ds -> Alcotest.failf "%s, link = log: expected one E301, got [%s]" kind
                (String.concat "; " (List.map fst ds)));
-    (* Identity link: coefficients carry the forcing's unit, as before. *)
+    (* Identity link: coefficients carry the forcing's unit. *)
     Alcotest.(check (list string)) (kind ^ ", link = identity: no dimension error") []
       (List.map fst (dimcheck_codes kind "identity")))
     [ "bspline"; "periodic_spline" ]
@@ -13619,12 +13570,11 @@ let test_smooth_dimensions_e301 () =
   Alcotest.(check bool) "a scale per unit time is E301" true
     (List.exists (contains_substring ~needle:"smooth `scale` must be dimensionless") bad)
 
-(* F36 regression: an indexed let-family reference in `projected`
-   (`projected = m[v]` with `let m[v in village] = …`) must resolve as a
-   derived expression, not fall through to transition-incidence and E507. This
-   is symmetric to a bare let ref and — the point garki mis-diagnosed —
-   independent of the likelihood family. Both a count and a proportion family
-   must compile the identical projection. *)
+(* An indexed let-family reference in `projected` (`projected = m[v]` with
+   `let m[v in village] = …`) must resolve as a derived expression, not fall
+   through to transition incidence and E507. This is symmetric to a bare let
+   reference and independent of the likelihood family: a count and a
+   proportion family must both compile the identical projection. *)
 let projection_indexed_let ~lik =
   Printf.sprintf {|
 time_unit = 'days
@@ -13704,8 +13654,8 @@ let test_forcing_selector_bare_e410 () =
     if not (contains_substring ~needle:"quoted column name" e) then
       Alcotest.failf "E410 must name the quote fix, got: %s" e
 
-(* ── gh#423 schedule cleanup: retire `until` → `to` ───────────────────────────
-   The recurring window end is now spelled `to` everywhere (matching `set`
+(* ── gh#423: a recurring window ends at `to`, and `until` is refused ─────────
+   The recurring window end is spelled `to` (matching `set`
    blocks and `simulate { from … to … }`). `until` is rejected with a migration
    diagnostic (E113) that names the rewrite, not a bare E001. *)
 let gh423_sched_model end_kw = Printf.sprintf {|
@@ -13733,13 +13683,12 @@ let test_schedule_until_migration_e113 () =
   compile_expect_error_code ~code:"E113" ~contains:"until"
     (gh423_sched_model "until")
 
-(* ── Phase 0: unknown-unit E102 is reachable (was dead code) ──────────────────
-   Before: the lexer emitted UNIT_IDENT only for ten hardcoded literals, so a
-   typo'd unit like `'per_capita` never reached the parser — it died on the
-   catch-all as a raw `unexpected character '''` lex error, and the friendly
-   E102 "unknown unit" production in `unit_lit` was unreachable dead code.
-   After: the lexer lexes a general `'<name>` into UNIT_IDENT, so the typo
-   reaches `unit_lit` and fires E102 with its "expected one of …" list. *)
+(* ── An unknown unit literal is E102 ─────────────────────────────────────────
+   The lexer lexes a general `'<name>` into UNIT_IDENT, so a typo'd unit like
+   `'per_capita` reaches the parser's `unit_lit` rule and fires E102 with its
+   "expected one of …" list. A lexer that produced UNIT_IDENT only for the
+   known literals would leave E102 unreachable and report the typo as a raw
+   `unexpected character '''` lex error. *)
 let test_unknown_unit_literal_e102 () =
   compile_expect_error_code ~code:"E102" ~contains:"per_capita"
     {|
@@ -13753,8 +13702,8 @@ let test_unknown_unit_literal_e102 () =
     init { S = 999  I = 1 }
   |}
 
-(* The ten known unit literals still lex identically through the general rule —
-   a model using `'per_day` compiles without an E102. *)
+(* A known unit literal lexes through the same general rule and is accepted by
+   `unit_lit`: a model using `'per_day` compiles without an E102. *)
 let test_known_unit_literal_still_ok () =
   let src = {|
     time_unit = 'days
@@ -13803,8 +13752,8 @@ let test_time_unit_durations_still_compile () =
   ) ["days"; "weeks"; "months"; "years"]
 
 let test_time_unit_bad_reported_before_e001 () =
-  (* The failure mode this replaces: a duration literal under a non-time
-     time_unit used to reach `days_per` and surface as
+  (* The defect: a duration literal under a non-time time_unit reached
+     `days_per` and surfaced as
      E001 Invalid_argument("days_per: non-time unit has no time scale").
      The located E228 must fire instead, and no E001 may follow. *)
   let src = {|
@@ -13824,17 +13773,17 @@ let test_time_unit_bad_reported_before_e001 () =
      Alcotest.(check bool) "E228 present" true  (contains_substring ~needle:"E228" e);
      Alcotest.(check bool) "no E001 fallout" false (contains_substring ~needle:"E001" e))
 
-(* ── gh#181 step 1: structured, non-raising compile_outcome ──────────────────
-   compile_outcome returns every diagnostic as a value and never raises;
-   on a POST-EXPANSION error (Validate E507) both surfaces return it as a
-   value — [compile] as [Error], [compile_outcome] as [value = None]. The
-   two SEIR models differ by one
-   character: the observation projects `incidence(infection)` (a real
-   transition) vs `incidence(infektion)` (a typo). A bare unknown name in
-   `incidence(...)` falls through expansion to a dangling CumulativeFlow
-   (expander.ml ~4001), caught by Validate as E507 (validate.ml:112) — a
-   front-end E100 would instead catch a name used in a rate/likelihood, so
-   the dangling-projection route is what exercises the late path. *)
+(* ── gh#181: structured, non-raising compile_outcome ─────────────────────────
+   compile_outcome returns every diagnostic as a value and never raises; on a
+   post-expansion error (Validate's E507) both surfaces return it as a value:
+   [compile] as [Error], [compile_outcome] as [value = None]. The two SEIR
+   models differ by one character: the observation projects
+   `incidence(infection)` (a real transition) or `incidence(infektion)` (a
+   typo). A bare unknown name in `incidence(...)` falls through expansion to a
+   dangling CumulativeFlow, which `ocaml/lib/ir/validate.ml` reports as E507. A
+   name used in a rate or likelihood would be caught earlier as a front-end
+   E100, so the dangling projection is the route that exercises the late
+   path. *)
 
 let outcome_model_ok = {|
     time_unit = 'days
@@ -13908,9 +13857,9 @@ let test_compile_outcome_clean_returns_value () =
   Alcotest.(check int) "clean model: no Error-severity diagnostics" 0 n_err
 
 let test_compile_outcome_late_error_is_value_not_raise () =
-  (* A post-expansion error (Validate E507) must arrive as a VALUE from both
-     surfaces: [compile] returns [Error] (it no longer raises Compile_error,
-     so the CLI exits 1 cleanly instead of on an uncaught exception), and
+  (* A post-expansion error (Validate's E507) must arrive as a value from both
+     surfaces: [compile] returns [Error] rather than raising Compile_error, so
+     the CLI exits 1 cleanly instead of on an uncaught exception, and
      [compile_outcome] returns [value = None]. json mode keeps the rendered
      payload a compact JSON array we can grep for the code. *)
   Diagnostics.json_errors_mode := true;
@@ -13930,8 +13879,8 @@ let test_compile_outcome_late_error_is_value_not_raise () =
   Alcotest.(check bool) "compile_outcome: E507 surfaced as a value"
     true (count_diags_with_code o.Compiler.diagnostics "E507" >= 1)
 
-(* gh#181: decl-keyed post-expansion (validate) errors now carry the source
-   loc of the offending declaration instead of no_loc. *)
+(* gh#181: decl-keyed post-expansion (validate) errors carry the source loc of
+   the offending declaration, not no_loc. *)
 let test_validate_decl_error_has_location () =
   let src = {|
     compartments { S, I, X : real }
@@ -13976,7 +13925,7 @@ let test_validate_reference_error_has_location () =
     Alcotest.(check bool) "E507 points at the enclosing observation (line > 0)"
       true (d.loc.Diagnostics.line > 0)
 
-(* gh#181: dimcheck (dimensional) errors now point at the offending construct.
+(* gh#181: dimcheck (dimensional) errors point at the offending construct.
    dimcheck is disabled globally for compiler tests, so enable it here. *)
 let test_dimcheck_error_has_location () =
   let src = {|
@@ -14050,10 +13999,10 @@ let test_gh453_forward_horizons_compile () =
       horizon_src ~origin:{|origin = date("2020-01-01")|}
         ~from_:"origin" ~to_:"add_calendar_years(origin, 2)" () ]
 
-(* gh#501 / gh#674: a transition's or stream's loc must start at its NAME.
+(* gh#501 / gh#674: a transition's or stream's loc must start at its name.
    Every `transition_decl` / `obs_decl` production begins with nullable
    nonterminals (`doc_opt`, `lineage_attr_opt`); with both empty, menhir's bare
-   `$startpos` is the END of the previous token, so the caret landed on the
+   `$startpos` is the end of the previous token, so the caret landed on the
    previous declaration (or on `transitions {` / `observations {`). *)
 let loc_of_first ~code ~name src =
   match List.find_opt (fun (d : Diagnostics.diagnostic) -> d.code = code)
@@ -14135,11 +14084,11 @@ let test_gh453_horizon_error_is_located_at_to () =
 
 (* ── gh#112: table-lookup arity validation ──────────────────────────────────
    A table declared `C_age : age × age` (rank 2) must be indexed with exactly
-   two indices. Under-indexing (`C_age[a]`) previously fell through the
-   `List.mapi (fun i item -> ... List.nth tdims i ...) items` loop, which
-   iterates over the user's *items* not the declared *tdims*, terminating short
-   and producing a partial-prefix linear index — a silently wrong cell.
-   Over-indexing read `tdims` out of range. Both must now be hard E202. *)
+   two indices. The defect: under-indexing (`C_age[a]`) fell through a loop
+   over the user's index items rather than the declared table dimensions,
+   which terminated short and produced a partial-prefix linear index, a
+   silently wrong cell; over-indexing read the declared dimensions out of
+   range. Both must be E202. *)
 
 let arity_model ~lookup = Printf.sprintf {|
 time_unit = 'days
@@ -14177,15 +14126,15 @@ let test_table_lookup_correct_arity_ok () =
 (* ── E287: partial dimension omission in a rate read ─────────────────────────
    A compartment stratified over 2+ dimensions (E has [age, latent_stage])
    referenced in a rate with *some but not all* dimensions dropped (`E[a]`) has
-   no defined cell. It previously fell through to name-mangling (`E_adult`) and
-   E100'd against a synthetic compartment the user never wrote — no source loc,
-   a name they can't act on. It must now be a located E287 that names the real
-   compartment and points at the explicit-marginalization fix.
+   no defined cell. Falling through to name-mangling (`E_adult`) would raise
+   E100 against a synthetic compartment the user never wrote, with no source
+   loc and a name they cannot act on. It must be a located E287 that names the
+   real compartment and points at the explicit-marginalization fix.
 
-   Regression-guarded alongside: bare name `E` (sums ALL dims), full index
-   `E[a, s]`, explicit `sum(s in latent_stage, E[a, s])`, and the single-dim
-   FOI contact pattern `sum(b in age, C[a,b]*I[b]/N[b])` — none of which must
-   trip the new guard. *)
+   Guarded alongside: bare name `E` (sums all dims), full index `E[a, s]`,
+   explicit `sum(s in latent_stage, E[a, s])`, and the single-dim FOI contact
+   pattern `sum(b in age, C[a,b]*I[b]/N[b])`, none of which may trip the
+   guard. *)
 
 (* `rate` is spliced into the recovery transition's rate body; `E` has
    [age, latent_stage], `I`/`S`/`R` have [age]. *)
@@ -14214,8 +14163,8 @@ simulate { from = 0 'days  to = 10 'days }
 |} rate
 
 let test_partial_dimension_omission_e287_with_loc () =
-  (* RED before the fix: `E[a]` produced E100 'undeclared name E_adult' with no
-     source loc. GREEN: a located E287 naming the real compartment 'E'. *)
+  (* `E[a]` must give a located E287 naming the real compartment 'E', not
+     E100 'undeclared name E_adult' with no source loc. *)
   let src = partial_omit_model ~rate:"gamma * E[a]" in
   let diags = Compiler.collect_diagnostics ~name:"partial_omit" src in
   (match List.find_opt (fun (d : Diagnostics.diagnostic) -> d.code = "E100") diags with
@@ -14234,8 +14183,8 @@ let test_partial_dimension_omission_e287_with_loc () =
       true (contains_substring ~needle:"latent_stage" d.message)
 
 let test_bare_name_sums_all_dims_ok () =
-  (* Omitting ALL dimensions (bare `E`) sums over them — the existing PopSum
-     path. Must not trip the partial-index guard. *)
+  (* Omitting all dimensions (bare `E`) sums over them (the PopSum path) and
+     must not trip the partial-index guard. *)
   let _ = compile_expect_ok (partial_omit_model ~rate:"gamma * I[a] * E") in
   ()
 
@@ -14324,12 +14273,10 @@ let test_cross_namespace_param_and_let_rejected () =
   |}
 
 let test_cross_namespace_expanded_name_rejected () =
-  (* Reviewer feedback: the prior fix checked only BASE names, leaving a hole
-     on EXPANDED/stratified names. Here the bases DIFFER (`I_a` the
-     compartment vs `I` the indexed parameter) so a base-name-only check
-     passes — but `I[grp]` expands to `I_a`, `I_b`, and `I_a` collides with
-     the literal compartment `I_a`. The check must catch the expanded
-     collision. *)
+  (* The collision is on expanded names. The bases differ (`I_a` the
+     compartment, `I` the indexed parameter), so a check on base names alone
+     passes, but `I[grp]` expands to `I_a`, `I_b`, and `I_a` collides with the
+     literal compartment `I_a`. The check must catch the expanded collision. *)
   compile_expect_error_code ~code:"E278" ~contains:"I_a" {|
     compartments { S, I_a }
     dimensions { grp = [a, b] }
@@ -14346,7 +14293,7 @@ let test_cross_namespace_expanded_name_rejected () =
    `init { S = N0 }` where S is stratified into S_child/S_adult must be
    rejected (the bare key S is not a real expanded compartment). An init for a
    compartment that does not exist at all must also be rejected. A concrete
-   cell (`S[child]`) is accepted. Reviewer feedback: emit ONE located
+   cell (`S[child]`) is accepted. The bare stratified key gives one located
    diagnostic (E277), not a no-location E513 followed by a located E277. *)
 
 let init_strat_model ~init = Printf.sprintf {|
@@ -14377,7 +14324,7 @@ let test_init_concrete_cell_ok () =
   ()
 
 let test_init_bare_stratified_single_diagnostic () =
-  (* Reviewer feedback: exactly ONE diagnostic for the one root cause. *)
+  (* Exactly one diagnostic for the one root cause. *)
   let src = init_strat_model ~init:"S = 5000\n  I[child] = 10" in
   let diags = Compiler.collect_diagnostics ~name:"init_one_diag" src in
   let errs = List.filter (fun (d : Diagnostics.diagnostic) ->
@@ -14444,15 +14391,14 @@ simulate { from = 0 'days  to = 10 'days }
    state, so `S = N0 - I` reads the `I` that was just seeded. Two things follow
    and are pinned here:
 
-   1. A REFERENCE CYCLE has no evaluation order — every candidate reads a
+   1. A reference cycle has no evaluation order — every candidate reads a
       compartment that has not been built yet — and is rejected as E515 naming
       the whole loop.
    2. The ODE forward-sensitivity seed `ic_grad` must differentiate the value
       the runtime computes, which means each entry closed over the ones it
       reads. `init { A = A0   B = A0 - A }` starts B at 0, so ∂B/∂A0 = 0;
-      differentiating the RAW `A0 - A`, where `Pop` is a zero leaf, would
-      report 1 — a silently wrong gradient on exactly the construct this
-      change enables. *)
+      differentiating the raw `A0 - A`, where `Pop` is a zero leaf, would
+      report 1, a silently wrong gradient on a model that compiles. *)
 
 let init_dep_model ~init = Printf.sprintf {|
 time_unit = 'days
@@ -14626,7 +14572,7 @@ let test_ic_grad_differentiates_the_closed_expression () =
               be `1 - 1`")
       | Some (Ir.DEUnsupported _) ->
         Alcotest.failf "∂B/∂A0 should be differentiable, got Unsupported"));
-  (* Non-vacuity: ∂A/∂A0 IS 1, so the pass ran and emitted something. *)
+  (* Non-vacuity: ∂A/∂A0 is 1, so the pass ran and emitted something. *)
   (match List.assoc_opt "A" m.Ir.ic_grad with
    | Some grad ->
      (match List.assoc_opt "A0" grad with
@@ -14638,19 +14584,19 @@ let test_ic_grad_differentiates_the_closed_expression () =
    | None -> Alcotest.failf "no ic_grad for A — the IC autodiff pass did not run")
 
 (* ── Initial-state laws: `comp ~ D(...)` in `init { }` ──────────────────────
-   An initial condition may be DRAWN rather than computed. `~` already reads
-   "is distributed as" for parameter priors and observation likelihoods, and
+   An initial condition may be drawn rather than computed. `~` reads "is
+   distributed as" for parameter priors and observation likelihoods too, and
    the same `D(kw = ...)` grammar is reused, so the tests below are about
-   which laws are ADMISSIBLE where — the part a shared grammar cannot decide.
+   which laws are admissible where: the part a shared grammar cannot decide.
 
    Three refusals, each a class that would otherwise be a silent wrong answer:
 
    1. a law the initial-state vocabulary does not have (E343). The observation
       vocabulary is wider on purpose: `bernoulli` / `beta` / `beta_binomial`
-      describe a MEASUREMENT of a compartment, not the compartment itself.
+      describe a measurement of a compartment, not the compartment itself.
    2. a law whose support does not match the compartment's kind (E344), in
-      both directions — and the `count`-parameter-as-a-Binomial-`p` case,
-      which is gh#719's ~-4.2e8 offset made a compile error.
+      both directions, and the `count`-parameter-as-a-Binomial-`p` case
+      (gh#719), whose clamped log-density offset is made a compile error.
    3. a law on the `balance { }` target (E345): the balance stage overwrites
       its target after every substep, so the draw is discarded and the model
       reads stochastic while behaving deterministically. *)
@@ -14697,7 +14643,7 @@ let test_init_law_neg_binomial_compiles () =
     (Some "neg_binomial") (Ir.init_spec_law_name (List.assoc "I" m.Ir.initial_conditions))
 
 let test_init_law_arguments_carry_a_gradient () =
-  (* A law is a sampler AND a density AND a gradient. If the autodiff pass did
+  (* A law is a sampler, a density and a gradient. If the autodiff pass did
      not visit the law's arguments, `initial_state_logpdf_grad` would be
      identically zero on I0 — the silent-bias class, and invisible from the
      value alone. *)
@@ -14762,7 +14708,7 @@ let test_init_law_missing_argument_rejected () =
 (* ── gh#98: ISO date out-of-range validation ─────────────────────────────────
    parse_iso_date did no month/day range check, so `date("2020-02-30")`
    silently shifted to a garbage day offset with no diagnostic. Out-of-range
-   dates must now produce a NAMED diagnostic (E223). *)
+   dates must produce a named diagnostic (E223). *)
 
 let date_model ~date = Printf.sprintf {|
 time_unit = 'days
@@ -14802,7 +14748,7 @@ let test_date_feb29_non_leap_year_rejected () =
 let test_sum_var_shadows_transition_index_rejected () =
   (* A `sum` bound variable that reuses the enclosing transition's index var
      silently rebinds (first-match-wins env), turning a per-stratum term into a
-     global sum. Must be rejected (E281). *)
+     global sum. Must be rejected (E283). *)
   let src =
     "time_unit = 'days\n\
      compartments { S, I, R }\n\
@@ -14819,7 +14765,7 @@ let test_sum_var_shadows_transition_index_rejected () =
   in
   compile_expect_error_code ~code:"E283" ~contains:"shadow" src
 
-(* ── gh#495: a binder shadowing a declared GLOBAL ───────────────────────────
+(* ── gh#495: a binder shadowing a declared global ───────────────────────────
    E283's scope was the four *binding* sources (nested binder, transition
    binder, stream index, enclosing shaped-`let` index). A binder that reuses a
    declared parameter / compartment / `let` / table / forcing name fell outside
@@ -14828,7 +14774,7 @@ let test_sum_var_shadows_transition_index_rejected () =
      sum(gamma in age, gamma * I[gamma])     with `gamma : rate` declared
      → E100: undeclared name 'adult'
 
-   `adult` IS declared — it is a level of `age`, right there in `dimensions {}`.
+   `adult` is declared — it is a level of `age`, right there in `dimensions {}`.
    The binder substituted the level in for `gamma`, the substituted identifier
    resolved against nothing, and the error blamed a name the user did write but
    in a role they never intended. Its hint ("add a declaration in
@@ -14855,7 +14801,7 @@ let test_gh495_binder_shadowing_a_parameter_is_e283 () =
     ~contains:"shadows the declared parameter 'gamma'"
     sum_binder_shadows_param_src
 
-(* The level name must NOT appear as an undeclared identifier. Without this the
+(* The level name must not appear as an undeclared identifier. Without this the
    test above would pass while E100 still fired alongside — the symptom the
    issue is actually about is the misleading second diagnostic, not the absence
    of the first. *)
@@ -14874,9 +14820,9 @@ let test_gh495_level_name_is_not_reported_as_undeclared () =
 (* The binder is where the mistake is, so that is where the caret goes. The
    `sum(gamma in age, …)` binder is on line 9 of the source above.
 
-   Asserted on the E283 payload SPECIFICALLY (via [line_of_code]), not on the
-   whole error text: the E100s this replaces are on line 9 as well, so a bare
-   `"line":9` substring check would have passed before the fix. *)
+   Asserted on the E283 payload (via [line_of_code]), not on the whole error
+   text: the defect's E100s are on line 9 as well, so a bare `"line":9`
+   substring check would pass without the fix. *)
 let test_gh495_e283_is_located_at_the_binder () =
   Diagnostics.json_errors_mode := true;
   let result = Compiler.compile ~name:"gh495_loc" sum_binder_shadows_param_src in
@@ -14914,7 +14860,7 @@ let test_gh495_binder_shadowing_a_let_is_e283 () =
     ~contains:"shadows the declared let binding 'N'" (shadow_model ~binder:"N")
 
 (* Negative control: a binder that collides with nothing must still compile,
-   including one named after a dimension LEVEL. W103 already covers the
+   including one named after a dimension level. W103 already covers the
    let-vs-level case as a warning, and a binder named `child` does not produce
    the mangled-name symptom — narrowing that far is out of scope here, so it
    must stay legal. *)
@@ -14968,7 +14914,7 @@ let rec pop_names acc (e : Ir.expr) = match e with
   | Ir.UncheckedDim r -> pop_names acc r.inner
   | _ -> acc
 
-(* With the constant-fold OFF, any pruning is purely from the `where` predicate
+(* With the constant fold off, any pruning is purely from the `where` predicate
    (not the fold dropping zero-W terms) — so this pins sparsity-by-construction. *)
 let test_where_radius_prunes () =
   with_fold_disabled (fun () ->
@@ -15070,7 +15016,7 @@ let where_empty_src =
 
 let test_where_empty_survivors_const_zero () =
   (* No in-radius non-self neighbour (b is at 99) ⇒ the coupling sum is empty.
-     With the fold OFF, the empty `where` sum must lower to Const 0.0 — i.e.
+     With the fold off, the empty `where` sum must lower to Const 0.0 — i.e.
      the rate references no infectious compartment at all. *)
   with_fold_disabled (fun () ->
     let m = match Compiler.compile ~name:"where_empty" where_empty_src with
@@ -15110,7 +15056,7 @@ let test_where_mask_prunes () =
     Alcotest.(check bool) "mask=1 neighbour I_p1 present" true  (List.mem "I_p1" pops);
     Alcotest.(check bool) "mask=0 neighbour I_p2 absent"  false (List.mem "I_p2" pops))
 
-(* Boundary: a cell exactly at the threshold (dist[p0,p1] = 50) must be EXCLUDED
+(* Boundary: a cell exactly at the threshold (dist[p0,p1] = 50) must be excluded
    by strict `< 50` — pins the float-comparison semantics. *)
 let where_boundary_src =
   "time_unit = 'days\n\
@@ -15137,9 +15083,9 @@ let test_where_boundary_excludes_equal () =
     let pops = pop_names [] t.rate in
     Alcotest.(check bool) "dist == 50 excluded by strict `< 50`" false (List.mem "I_p1" pops))
 
-(* E281 must also fire inside an indexed EVENT (events share intervention_decl;
-   this is the gap PR #238's review flagged — the guard was advertised as
-   covering every binder but omitted events/forcing). *)
+(* E283 must also fire inside an indexed event: events share
+   intervention_decl, and the shadowing guard must reach their binders as it
+   reaches a transition's. *)
 let test_event_sum_shadow_rejected () =
   compile_expect_error_code ~code:"E283" ~contains:"event"
     "time_unit = 'days\n\
@@ -15193,7 +15139,8 @@ let test_where_fitted_kernel_gradient () =
   Alcotest.(check bool) "gradient w.r.t. distance-decay rho flows through the where-Reduce"
     true (List.mem_assoc "rho" t.rate_grad)
 
-(* W104: the per-(p,q) coupling antipattern (O(P²) transitions). *)
+(* W105: the per-(p,q) coupling antipattern (O(P²) transitions). The helper
+   and test names below say W104; the code [warns_w104] checks is W105. *)
 let perpair_src =
   "time_unit = 'days\n\
    compartments { S, I, R }\n\
@@ -15223,7 +15170,7 @@ let test_w104_perpair_warns () =
   Alcotest.(check bool) "W104 fires on the per-(p,q) coupling form" true (warns_w104 perpair_src)
 
 let test_w104_summed_no_warn () =
-  (* the summed-rate `where` form (where_radius_src) must NOT trip W104 *)
+  (* the summed-rate `where` form (where_radius_src) must not trip W105 *)
   Alcotest.(check bool) "W104 silent on the summed-rate form" false (warns_w104 where_radius_src)
 
 (* ── W104: absolute path in a forcing `data =` reference (gh#307) ──────────────
@@ -15315,7 +15262,7 @@ simulate { from = 0 'days  to = 60 'days }
 (* Positive lowering + the indexed-expansion shape are pinned by the committed
    goldens, not by duplicated inline model strings: `make check-reactive-golden`
    asserts tests/fixtures/reactive/*.camdl compiles byte-for-byte to the
-   committed *.ir.json, and rust/crates/ir reactive_golden deserialises those
+   committed ir/*.ir.json, and rust/crates/ir reactive_golden deserialises those
    and asserts the fields (FireSource::Reactive, TriggerExpr, after/once,
    stratified expansion, indexed stream/targets). The inline OCaml tests below
    stay focused on the default-shape and the negative diagnostics. *)
@@ -15340,10 +15287,10 @@ let test_reactive_observed_is_latest () =
    | _ -> Alcotest.fail "expected reactive")
 
 let test_reactive_scope_key_removed () =
-  (* gh#204: the `scope` reactive key was removed — latent-scope (scope =
-     particle) triggers are deferred. Writing it must fail with the migration
-     diagnostic, not silently lower (it previously accepted `particle` and the
-     runtime ignored it). *)
+  (* gh#204: there is no `scope` reactive key; latent-scope (scope =
+     particle) triggers are not supported. Writing it must fail with the
+     migration diagnostic E106, not lower silently to a trigger the runtime
+     would ignore. *)
   compile_expect_error_code ~code:"E106" ~contains:"scope"
     (reactive_model_with
       "sia : when observed(weekly) >= thr {\n\
@@ -15416,8 +15363,8 @@ let test_reactive_negative_window_rejected () =
        \  action = transfer(fraction = cov, from = S, to = V)\n\
        }")
 
-(* gh#1321: E272 named three unrelated errors. A reactive threshold that is
-   neither a constant nor a parameter now has its own code, E378. *)
+(* gh#1321: a reactive threshold that is neither a constant nor a parameter
+   has its own code, E378, rather than sharing E272 with unrelated errors. *)
 let test_gh1321_nonconstant_threshold_is_e378 () =
   compile_expect_error_code ~code:"E378" ~contains:"trigger threshold"
     (reactive_model_with
@@ -15451,8 +15398,8 @@ let test_gh1326_constant_let_threshold () =
       ("let k1 = 1\nlet k2 = k1 + 1", "k2");
       ("", "1 + 1") ]
 
-(* gh#1321: a stratified compartment left unindexed in a stoichiometry now
-   has its own code, E377, rather than sharing E272 with the cadence form. *)
+(* gh#1321: a stratified compartment left unindexed in a stoichiometry has
+   its own code, E377, rather than sharing E272 with the cadence form. *)
 let test_gh1321_unindexed_stoich_is_e377 () =
   compile_expect_error_code ~code:"E377"
     ~contains:"stratified but used without indices"
@@ -15617,7 +15564,7 @@ let test_reactive_rolling_method_unsupported () =
        }")
 
 let test_reactive_unknown_action_target_rejected () =
-  (* The action target is validated by the SAME resolver as scheduled
+  (* The action target is validated by the same resolver as scheduled
      interventions — a transfer to an undeclared compartment is rejected as
      the undeclared name it is (E100), not by a reactive-specific path, and
      without a second diagnostic about the placeholder the first one leaves. *)
@@ -15637,8 +15584,9 @@ let test_reactive_unknown_action_target_rejected () =
 
 (* ── Declaration doc comments (#') ────────────────────────────────────────
    `#'` doc comments attach prose to the following compartment / parameter
-   declaration. The prose lives on the AST only (it never reaches the IR) and
-   surfaces in `camdlc inspect`. Tests: a documented model compiles; the docs
+   declaration. The prose is carried in the IR envelope's `docs` dictionary,
+   outside the model body, and surfaces in `camdlc inspect`. Tests: a
+   documented model compiles; the docs
    are IR-neutral (documented vs a stripped twin → byte-identical IR); a
    dangling `#'` is a hard error; and `inspect` renders the prose, including
    sharing one doc across an indexed param's expanded leaves. *)
@@ -15714,8 +15662,8 @@ let test_doc_comment_compiles () =
   ()
 
 let test_doc_param_reaches_ir () =
-  (* Parameter docs reach the model's envelope doc dictionary (the single doc
-     home, read by Rust consumers). Keyed by BASE name (`R0`, not `R0_urban`):
+  (* Parameter docs reach the model's envelope doc dictionary, which Rust
+     consumers read. Keyed by base name (`R0`, not `R0_urban`):
      a stratified family shares one entry. *)
   let m = compile_expect_ok doc_model_src in
   let find n = List.assoc_opt n m.doc_index.di_parameters in
@@ -15761,7 +15709,7 @@ let doc_inspect_output ?(src = doc_model_src) view =
   Format.pp_print_flush ppf ();
   Buffer.contents buf
 
-(* gh#508. `#'` was accepted on every declaration INSIDE a block but rejected
+(* gh#508. `#'` was accepted on every declaration inside a block but rejected
    on a top-level `let` with a bare E001 — the one site with no structured
    place for the prose and, arguably, the site that needs it most: a derived
    quantity is where a modelling assumption hides. `let N = S + I + R` meaning
@@ -15790,14 +15738,13 @@ let test_doc_on_let_compiles () =
   ignore (compile_expect_ok doc_let_src)
 
 let test_doc_on_let_reaches_inspect () =
-  (* A doc field that parses and then surfaces nowhere is the failure mode
-     this fix exists to avoid (see gh#521, where exactly that happened to
-     contrasts) — so assert the prose reaches `inspect --let`, not merely
-     that it parses. *)
+  (* A doc field that parses and then surfaces nowhere is the failure mode to
+     guard against (gh#521 is that defect for contrasts), so assert the prose
+     reaches `inspect --let`, not merely that it parses. *)
   let out = doc_inspect_output ~src:doc_let_src (`Let "N") in
   Alcotest.(check bool) "let doc prose reaches inspect --let" true
     (contains_substring ~needle:"total population" out);
-  (* The needle must be the SYMBOL, not the let's own name — `run_let` prints
+  (* The needle must be the symbol, not the let's own name — `run_let` prints
      `lb.lname` in its header, so a needle of "N" is satisfied by the binding
      existing at all and passes with `ldoc` entirely unread (gh#527). *)
   Alcotest.(check bool) "@symbol on a let is split out and rendered" true
@@ -15807,7 +15754,7 @@ let test_doc_on_let_reaches_inspect () =
   Alcotest.(check bool) "typed let doc prose reaches inspect --let" true
     (contains_substring ~needle:"behaviour brake" out2)
 
-(* gh#527. A typed `let` with a CONSTANT body is a model constant, and its `#'`
+(* gh#527. A typed `let` with a constant body is a model constant, and its `#'`
    prose must reach the doc index's `constants` category, which `camdl fit
    summary --parameters` lists. When the lift and the doc index used different
    predicates, a documented constant compiled with no documentation. *)
@@ -15850,7 +15797,7 @@ let test_const_let_doc_reaches_constant_legend () =
         | Some r -> contains_substring ~needle:"Anderson & May" r
         | None -> false));
   (* Negative control. A non-constant `let` has no IR entity of its own, so it
-     must NOT appear in either legend — otherwise the legend documents a name
+     must not appear in either legend — otherwise the legend documents a name
      the model has no entity for. This is what keeps the doc index and
      `expand_constants` on the same predicate. *)
   Alcotest.(check bool) "a non-const let stays out of the parameter legend" false
@@ -15907,11 +15854,10 @@ let test_doc_inspect_dimension () =
     (contains_substring ~needle:"spatial patches under surveillance" out)
 
 (* ── Model-level doc comments (gh#750) ──────────────────────────────────────
-   A `#'` block in the file's leading comment header documents the MODEL — what
+   A `#'` block in the file's leading comment header documents the model — what
    it is, what it is fitted to, what it branches from — rather than any one
-   declaration. Before this it was an E001 syntax error, so the most useful
-   metadata in a model file had nowhere to live but an ordinary `#` comment no
-   tool reads. *)
+   declaration. Without it that metadata would have nowhere to live but an
+   ordinary `#` comment no tool reads. *)
 
 let model_doc_src = {|
 # an ordinary comment above the block, which the header walk must see through
@@ -15934,7 +15880,7 @@ init { S = 1000  I = 10 }
 simulate { from = 0 'days to = 90 'days }
 |}
 
-(* The same model with the header block deleted and NOTHING else changed — the
+(* The same model with the header block deleted and nothing else changed — the
    twin the IR-neutrality assertion below compares against. *)
 let model_doc_stripped_src = {|
 time_unit = 'days
@@ -15963,7 +15909,7 @@ let test_model_doc_reaches_ir () =
                                    environmental surveillance. The second prose line" text);
     (* @base/@adds/@changes are free text at model level — kept verbatim, each
        on its own line, so a lineage header round-trips as written. They are
-       deliberately NOT validated: structured lineage is a separate change. *)
+       not validated. *)
     Alcotest.(check bool) "@base line kept verbatim" true
       (List.mem "@base polio_national.camdl" (String.split_on_char '\n' text));
     Alcotest.(check bool) "@adds line kept verbatim" true
@@ -15985,7 +15931,7 @@ let test_model_doc_absent_when_undocumented () =
     (contains_substring ~needle:"\"docs\"" json)
 
 let test_model_doc_is_ir_neutral () =
-  (* THE property the slot rests on: the doc rides the envelope, so the hashed
+  (* The property the slot rests on: the doc rides the envelope, so the hashed
      model body is byte-identical to the undocumented twin's. If this fails,
      correcting a typo in a model header orphans every fit of that model. *)
   let documented = compile_expect_ok model_doc_src in
@@ -16021,9 +15967,9 @@ let test_model_doc_reaches_inspect () =
     (contains_substring ~needle:"Anderson & May 1991" out)
 
 let test_model_doc_only_in_the_header () =
-  (* The rule is positional: a `#'` block at top level AFTER a declaration has
-     started documents nothing and stays a hard error, exactly as before. It
-     must NOT be silently absorbed as a second model doc. *)
+  (* The rule is positional: a `#'` block at top level after a declaration has
+     started documents nothing and is a hard error. It must not be silently
+     absorbed as a second model doc. *)
   compile_expect_error_code ~code:"E001" ~contains:""
     {|
 time_unit = 'days
@@ -16037,7 +15983,7 @@ simulate { from = 0 'days to = 5 'days }
 
 let test_model_doc_tags_are_free_text_only_at_model_level () =
   (* The open tag vocabulary is confined to the header. A `@base` on a
-     PARAMETER is still E111 — there the closed vocabulary earns its keep,
+     parameter is E111 — there the closed vocabulary earns its keep,
      because a tag on a declaration reads as if it sets something. *)
   compile_expect_error_code ~code:"E111" ~contains:"@symbol"
     {|
@@ -16053,8 +15999,8 @@ init { S = 100 }
 simulate { from = 0 'days to = 5 'days }
 |}
 
-(* compartment / transition / observation docs reach the model's doc dictionary
-   (the single envelope-level doc home), keyed by base declaration name. *)
+(* compartment / transition / observation docs reach the model's envelope-level
+   doc dictionary, keyed by base declaration name. *)
 let test_doc_nonparam_reaches_ir () =
   let m = compile_expect_ok doc_obs_src in
   Alcotest.(check bool) "compartment doc in the dictionary" true
@@ -16066,15 +16012,15 @@ let test_doc_nonparam_reaches_ir () =
   Alcotest.(check bool) "quantity doc in the dictionary" true
     (List.mem_assoc "peak_prev" m.doc_index.di_quantities)
 
-(* ── A3: statically empty restricted reduction → aggregated W202 ─────────────
+(* ── A statically empty restricted reduction → aggregated W202 ──────────────
    A `where` guard that selects no levels for some outer index leaves the
    reduction as `Const 0.0`, and the enclosing term folds away entirely. On the
    model below `island` is 1000 units from both mainland patches, so its
-   coupling sum is empty and `infection_island` loses the coupling term — with
-   no diagnostic (aggregation-semantics proposal §6 A3; the silence is
-   shape-dependent, §4.4).
+   coupling sum is empty and `infection_island` loses the coupling term, which
+   without W202 would happen with no diagnostic (the aggregation defects of
+   docs/dev/proposals/2026-07-31-aggregation-semantics.md §4.4).
 
-   The warning is aggregated PER SOURCE SITE: one `sum(...)` in the source
+   The warning is aggregated per source site: one `sum(...)` in the source
    produces exactly one W202 carrying "N of M instantiations", never one
    warning per unrolled stratum. *)
 let empty_guard_src =
@@ -16137,8 +16083,8 @@ let test_w202_empty_guard_warns () =
 
 let test_w202_empty_guard_has_loc () =
   let d = List.hd (w202_diags empty_guard_src) in
-  (* The warning must point at the `sum(...)` binder, which is only possible
-     once `ESum` carries a source location. *)
+  (* The warning must point at the `sum(...)` binder, using the source
+     location `ESum` carries. *)
   Alcotest.(check int) "W202 is located on the `infection` rate line" 9 d.loc.line;
   Alcotest.(check bool) "W202 carries a non-empty source file" true (d.loc.file <> "")
 
@@ -16146,13 +16092,13 @@ let test_w202_silent_when_every_domain_nonempty () =
   Alcotest.(check int) "no W202 when every instantiation selects levels"
     0 (List.length (w202_diags nonempty_guard_src))
 
-(* ── A1: an undeclared dimension is named as undeclared ─────────────────────
-   `dim_values` used to answer "no such dimension" and "a dimension with no
-   levels" with the same empty list, so a typoed axis surfaced as a claim about
-   a level: `C : age × aeg` indexed `C[a, child]` reported "'child' is not a
-   level of dimension 'aeg'" — true, but it points at the index rather than at
-   the undeclared axis that is the actual mistake. With the lookup returning
-   `option` the site can tell the two apart and say which one happened. *)
+(* ── An undeclared dimension is named as undeclared ─────────────────────────
+   `dim_values` returns an `option`, so "no such dimension" and "a dimension
+   with no levels" are distinct answers. A lookup that answered both with the
+   same empty list would turn a typoed axis into a claim about a level:
+   `C : age × aeg` indexed `C[a, child]` would report "'child' is not a level
+   of dimension 'aeg'" — true, but it points at the index rather than at the
+   undeclared axis that is the actual mistake. *)
 let undeclared_table_dim_src =
   "time_unit = 'days\n\
    compartments { S, I, R }\n\
@@ -16193,16 +16139,17 @@ let test_a1_mistyped_level_still_level_error () =
   compile_expect_error_code ~code:"E263"
     ~contains:"'chidl' is not a level of dimension 'age'" mistyped_level_src
 
-(* ── gh#490: the undeclared axis is diagnosed at the DECLARATION ─────────────
-   A1 (above) catches an undeclared table axis only through a use site that
-   reaches [dim_value_index] — an index that names a level in the bad axis. A
-   table declared over a nonexistent axis and never indexed on it compiled
-   clean. The declaration is where the mistake is fully determined and where
-   the span is exact, so the check belongs there and every downstream partial
-   catch becomes redundant.
+(* ── gh#490: the undeclared axis is diagnosed at the declaration ─────────────
+   The use-site check above catches an undeclared table axis only through a
+   use that reaches [dim_value_index] — an index that names a level in the bad
+   axis. A table declared over a nonexistent axis and never indexed on it
+   compiled clean. The declaration is where the mistake is fully determined
+   and where the span is exact, so the check belongs there and every
+   downstream partial catch is redundant.
 
-   The model below is the A1 model with the `C[a, child]` use removed: nothing
-   ever indexes `C`, so before gh#490 this was `✓ no errors, 0 warnings`. *)
+   The model below is [undeclared_table_dim_src] with the `C[a, child]` use
+   removed: nothing ever indexes `C`, so without the declaration check it
+   compiles with no errors and no warnings. *)
 let unindexed_undeclared_table_dim_src = {|
     time_unit = 'days
     compartments { S, I }
@@ -16240,9 +16187,10 @@ let test_gh490_error_is_located_at_the_table_declaration () =
       true (contains_substring ~needle:"\"line\":7" e)
 
 (* One mistake, one diagnostic — the rule `test_unknown_reduction_dim_reports_once`
-   pins for the reduction path. With the declaration check added, the A1 model
-   (which DOES index `C[a, child]`) would otherwise report the same sentence
-   twice: once at the declaration and once at the index. The index-site report
+   pins for the reduction path. With the declaration check, the model
+   [undeclared_table_dim_src] (which does index `C[a, child]`) could report
+   the same sentence twice: once at the declaration and once at the index.
+   The index-site report
    is the redundant one, so an undeclared dimension name is reported once. *)
 let test_gh490_undeclared_table_dim_reports_once () =
   Diagnostics.json_errors_mode := true;
@@ -16287,7 +16235,7 @@ let test_gh490_declared_table_dims_still_compile () =
 (* ── gh#491: a forcing over an undeclared time_dim ──────────────────────────
    `table_backed_knots` builds one knot per level of `time_dim` via
    [dim_levels_or_empty]. An axis absent from the registry has no levels, so
-   the fold yielded ZERO knots and the model compiled clean — an
+   the fold yielded zero knots and the model compiled clean — an
    `Interpolated { times: [], values: [] }` that the Rust loader rejects
    (`compiled_model.rs`, `interpolated_empty_knots_rejected`, gh#308) with an
    unlocated runtime error. The E229 family does fire when the axis is
@@ -16295,9 +16243,9 @@ let test_gh490_declared_table_dims_still_compile () =
    entirely, because then the table's dim list and the `time_dim` agree with
    each other and both resolve to nothing.
 
-   Subsumed by gh#490 — the table carrying the phantom axis is now rejected at
-   its declaration — but pinned separately because the deferred-to-runtime
-   shape is the part worth keeping a test on. *)
+   The gh#490 declaration check rejects the table carrying the phantom axis,
+   so that is the E263 asserted here; the case is pinned separately because
+   the deferred-to-runtime shape is the part worth keeping a test on. *)
 let undeclared_time_dim_forcing_src = {|
     time_unit = 'days
     compartments { S, I }
@@ -16325,7 +16273,7 @@ let test_gh491_undeclared_time_dim_is_rejected_at_compile_time () =
     undeclared_time_dim_forcing_src
 
 (* The matching negative control is `test_gh345_table_backed_forcing` above: a
-   DECLARED `time_dim` must still lower to a real knot series (it asserts the
+   declared `time_dim` must still lower to a real knot series (it asserts the
    times and per-stratum values), so a fix that rejected table-backed forcings
    wholesale would fail there rather than pass silently here. It is not
    duplicated with inline levels because a `time_dim` level must be numeric,
@@ -16333,22 +16281,22 @@ let test_gh491_undeclared_time_dim_is_rejected_at_compile_time () =
    the registry through `read(..., column = ...)`. *)
 
 (* ── gh#493: E287's hint must suggest something that compiles ────────────────
-   The E287 MESSAGE (a partial index has no defined cell) is correct and well
+   The E287 message (a partial index has no defined cell) is correct and well
    located. The hint was wrong three ways, on a 3-axis compartment indexed once:
 
      = hint: index all dimensions (e.g. `I[age, patch, risk]`), or marginalize
              a dimension explicitly with `sum(s in age, I[age, s])`
 
-   1. `I[age, patch, risk]` puts DIMENSION NAMES where levels or bound index
+   1. `I[age, patch, risk]` puts dimension names where levels or bound index
       variables belong. Written literally it gives
       `E263: 'age' is not a level of dimension 'age'`.
-   2. `sum(s in age, …)` marginalizes `age` — the one axis the user DID index.
+   2. `sum(s in age, …)` marginalizes `age` — the one axis the user did index.
       The dropped axes are `patch` and `risk`.
    3. `I[age, s]` gives 2 indices for a 3-axis compartment, so even after
       fixing (1) the suggested body re-triggers E287.
 
    A hint whose suggestions do not compile is worse than no hint, so the test
-   does not assert on wording: it EXTRACTS both backticked forms from the
+   does not assert on wording: it extracts both backticked forms from the
    emitted hint, splices each into the rate, and requires the result to
    compile. That is the property; the wording is free to change. *)
 let e287_model ~body = Printf.sprintf {|
@@ -16415,9 +16363,9 @@ let test_gh493_e287_hint_suggestions_compile () =
       Alcotest.failf "suggested form %d (`%s`) does not compile: %s" i form err)
     (List.filteri (fun i _ -> i < 2) forms)
 
-(* Defect 2 specifically: the marginalize suggestion must bind a DROPPED axis.
-   Binding `age` is not merely unhelpful — it re-drops the axis the user got
-   right, so the suggestion is wrong even where it compiles. *)
+(* Defect 2 specifically: the marginalize suggestion must bind a dropped axis.
+   Binding `age` re-drops the axis the user got right, so the suggestion is
+   wrong even where it compiles. *)
 let test_gh493_marginalize_names_a_dropped_axis () =
   let (h, forms) = e287_hint_forms () in
   let sum_form = List.find_opt (fun f -> contains_substring ~needle:"sum(" f) forms in
@@ -16432,7 +16380,7 @@ let test_gh493_marginalize_names_a_dropped_axis () =
       (Printf.sprintf "does not marginalize the indexed axis `age`: %s" f)
       false (contains_substring ~needle:"in age" f)
 
-(* Defect 1: a dimension NAME must not appear where a level or a bound index
+(* Defect 1: a dimension name must not appear where a level or a bound index
    variable belongs. `I[age, patch, risk]` is the exact string the old hint
    emitted. *)
 let test_gh493_hint_does_not_put_dim_names_in_level_slots () =
@@ -16481,7 +16429,7 @@ let test_gh493_hint_falls_back_to_placeholders () =
          (Printf.sprintf "hint names the missing axis as a placeholder: %s" h)
          true (contains_substring ~needle:"<patch>" h))
 
-(* ── C2: flat multi-binder `sum` is sugar for the nested form ────────────────
+(* ── A flat multi-binder `sum` is sugar for the nested form ──────────────────
    `sum(a in age, p in patch, e)` must produce exactly what
    `sum(a in age, sum(p in patch, e))` produces — same IR, byte for byte. The
    claim is checked on serialized IR rather than by eyeballing a rate, because
@@ -16489,10 +16437,10 @@ let test_gh493_hint_falls_back_to_placeholders () =
    one (a reassociated fold order, a dropped guard, a binder resolved in the
    wrong env).
 
-   GUARDS ARE THE CASE THAT MATTERS. Only 2 of the ~300 `sum`s in the corpus
-   carry a `where`, so an unguarded-only suite would pass while the sugar claim
-   was false for every guarded flat sum. Each arity below therefore comes in a
-   guarded variant, including one whose INNER guard references the OUTER binder
+   Guards are the case that matters. Few `sum`s in the model corpus carry a
+   `where`, so an unguarded-only suite would pass while the sugar claim was
+   false for every guarded flat sum. Each arity below therefore comes in a
+   guarded variant, including one whose inner guard references the outer binder
    (`q != p`) — the case that only works if the flat form nests its binders in
    source order and resolves each guard with the enclosing binder in scope. *)
 let sum_model ~body =
@@ -16554,7 +16502,7 @@ let test_c2_flat_equals_nested () =
         label flat nested
   ) flat_vs_nested_cases
 
-(* Non-vacuity: the comparison must be able to FAIL. Two sums that genuinely
+(* Non-vacuity: the comparison must be able to fail. Two sums that genuinely
    differ (a guard present vs absent) must not compare equal, or the four
    assertions above would pass for the wrong reason. *)
 let test_c2_identity_check_is_not_vacuous () =
@@ -16565,15 +16513,16 @@ let test_c2_identity_check_is_not_vacuous () =
   Alcotest.(check bool) "a dropped guard would be visible in the IR"
     true (guarded <> unguarded)
 
-(* §5.4: the no-binder form needs no separate production — it is the
+(* docs/dev/proposals/2026-07-31-aggregation-semantics.md §5.4: the no-binder
+   form needs no separate production — it is the
    one-element list whose single element is the body, so it evaluates to the
    body, and a bare family name already means the total across all strata. *)
 let test_c2_sum_of_family_equals_bare_name () =
   let summed = ir_json_of (sum_model ~body:"sum(I) / TOT") in
   let bare   = ir_json_of (sum_model ~body:"I / TOT") in
   Alcotest.(check bool) "sum(family) is the bare family name" true (summed = bare);
-  (* §5.4: `sum(S + I)` is the total of S plus the total of I — redundant, not
-     wrong, and the earlier draft that made it an error was mistaken. *)
+  (* §5.4: `sum(S + I)` is the total of S plus the total of I — redundant,
+     and accepted. *)
   let summed_add = ir_json_of (sum_model ~body:"sum(S + I) / TOT") in
   let bare_add   = ir_json_of (sum_model ~body:"(S + I) / TOT") in
   Alcotest.(check bool) "sum(S + I) is (S + I)" true (summed_add = bare_add)
@@ -16590,7 +16539,7 @@ let test_c2_sum_body_before_binder_is_named_error () =
    `resolve_ident_name` inlines a `let` body by name lookup, and the EIndex arm
    does the same for the indexed form. Neither carried a visiting set, so
    `let a = a + 1.0` recursed without bound: `camdlc` spun until killed, with
-   ZERO bytes on stdout AND stderr. Under a CPU cap:
+   zero bytes on stdout and stderr. Under a CPU cap:
 
      $ ( ulimit -t 10; camdlc check d4_recursive_let.camdl > out 2> err )
      exit=152                    # 128 + 24 = SIGXCPU
@@ -16603,7 +16552,7 @@ let test_c2_sum_body_before_binder_is_named_error () =
    one-token typo.
 
    Every case here is compiled under an alarm, because the claim is that the
-   compiler TERMINATES. Asserting only the message would let a regression wedge
+   compiler terminates. Asserting only the message would let a regression wedge
    the test runner rather than fail it. *)
 let expect_bounded_error ~code ~contains ~name src =
   match compile_bounded ~name src with
@@ -16644,7 +16593,7 @@ let test_gh492_mutual_recursion_names_the_full_cycle () =
   Diagnostics.json_errors_mode := false;
   r
 
-(* The INDEXED inline path is a separate site (`resolve_expr`'s EIndex arm, not
+(* The indexed inline path is a separate site (`resolve_expr`'s EIndex arm, not
    `resolve_ident_name`), so it needs its own case or half the bug survives. *)
 let test_gh492_indexed_self_recursive_let_terminates () =
   Diagnostics.json_errors_mode := true;
@@ -16665,7 +16614,7 @@ let test_gh492_indexed_self_recursive_let_terminates () =
   Diagnostics.json_errors_mode := false;
   r
 
-(* Negative control: a legitimate `let` CHAIN is a DAG, not a cycle, and must
+(* Negative control: a legitimate `let` chain is a DAG, not a cycle, and must
    still inline. Without this a check that rejected any let-to-let reference
    would satisfy every case above. *)
 let test_gh492_let_chain_still_compiles () =
@@ -16698,14 +16647,14 @@ let test_gh492_self_reference_in_index_position_is_not_a_cycle () =
   | Some (Error e) -> Alcotest.failf "should compile: %s" e
   | Some (Ok _) -> ()
 
-(* ── A4: an empty index list on the compartment read path ───────────────────
-   `I[]` compiles today and its IR is byte-identical to bare `I`. That is loose
-   semantics: the brackets look like they select something and select nothing,
-   so a half-finished edit (`I[` … `]` with the index deleted) reads as a
-   stratum reference and silently means the total.
+(* ── An empty index list on the compartment read path is E204 ───────────────
+   Accepting `I[]` as bare `I` would be loose semantics: the brackets look like
+   they select something and select nothing, so a half-finished edit (`I[` …
+   `]` with the index deleted) would read as a stratum reference and silently
+   mean the total.
 
-   Scoped to the COMPARTMENT read path, because the sibling constructs already
-   reject it with their own codes — those are pinned below so this check cannot
+   Scoped to the compartment read path, because the sibling constructs reject
+   it with their own codes — those are pinned below so this check cannot
    quietly take them over. *)
 let empty_index_model ~body =
   Printf.sprintf
@@ -16729,8 +16678,8 @@ let test_a4_empty_index_on_compartment_rejected () =
     (empty_index_model ~body:"beta * S[a] * I[] / N[a]")
 
 let test_a4_hint_names_both_replacements () =
-  (* Breaking change: the diagnostic IS the migration, so it must name what to
-     write instead — the total, and a stratum reference. *)
+  (* The diagnostic is the migration, so it must name what to write instead:
+     the total, and a stratum reference. *)
   compile_expect_error_code ~code:"E204" ~contains:"write `I`"
     (empty_index_model ~body:"beta * S[a] * I[] / N[a]")
 
@@ -16748,7 +16697,8 @@ let test_a4_empty_index_on_unstratified_compartment_rejected () =
       init { S=99 I=1 }\n\
       simulate { from = 0 'days to = 10 'days }\n")
 
-(* The three siblings keep their own codes. A4 must not widen into them. *)
+(* The siblings keep their own codes (E299 for an indexed parameter, E202 for a
+   table); E204 must not widen into them. *)
 let test_a4_sibling_empty_index_codes_unchanged () =
   compile_expect_error_code ~code:"E299" ~contains:"rho"
     ("time_unit = 'days\n\
@@ -16767,10 +16717,10 @@ let test_a4_sibling_empty_index_codes_unchanged () =
   compile_expect_error_code ~code:"E202" ~contains:"table 'C'"
     (empty_index_model ~body:"beta * C[] * S[a] * I[a] / N[a]")
 
-(* ── A6: a bare reference to an indexed `let`, diagnosed at the use site ─────
-   `let N[a in age] = S[a] + I[a] + R[a]` referenced as bare `N` inlines the
-   body with NOTHING bound for `a`, so `I[a]` mangles to `I_a` and the user
-   gets, on the `let` line rather than at the use:
+(* ── A bare reference to an indexed `let`, diagnosed at the use site ─────────
+   `let N[a in age] = S[a] + I[a] + R[a]` referenced as bare `N` would inline
+   the body with nothing bound for `a`, so `I[a]` would mangle to `I_a` and the
+   user would get, on the `let` line rather than at the use:
 
      error[E100]: undeclared name 'I_a'
      error[E100]: undeclared name 'R_a'
@@ -16778,10 +16728,9 @@ let test_a4_sibling_empty_index_codes_unchanged () =
    Two errors, neither naming the actual mistake, both naming identifiers the
    user never wrote, and the caret pointing at a `let` that is correct.
 
-   Distinct from the 2026-08-05 change (`[a in aeg]`, an UNDECLARED dimension
-   in a binder), which produced the same mangled-name symptom from a different
-   trigger and a different site. This is the case A6 is named for, and it
-   survived that fix. *)
+   An undeclared dimension in a binder (`[a in aeg]`) produces the same
+   mangled-name symptom from a different trigger and a different site, and is
+   checked separately. *)
 let bare_indexed_let_model ~decl ~use =
   Printf.sprintf
     "time_unit = 'days\n\
@@ -16809,10 +16758,10 @@ let test_a6_bare_indexed_let_says_it_needs_an_index () =
   compile_expect_error_code ~code:"E299" ~contains:"but was given 0"
     a6_indexed_let_src
 
-(* The whole point is WHERE it points. The old E100s landed on the `let` line
-   (6); the diagnostic must land on the use (8). *)
+(* The location is the point: the mangled-name E100s would land on the `let`
+   line (6); the diagnostic must land on the use (8). *)
 let test_a6_diagnostic_is_at_the_use_site () =
-  (* Count what the USER sees. The transition expands to one instantiation per
+  (* Count what the user sees. The transition expands to one instantiation per
      age level, so the raw diagnostic list holds one E299 per instantiation;
      `Diagnostics`' sort_uniq collapses them on (file, line, code, message) in
      the rendered and JSON payloads. Asserting on the raw list would pin the
@@ -16827,7 +16776,7 @@ let test_a6_diagnostic_is_at_the_use_site () =
   Alcotest.(check bool)
     (Printf.sprintf "located at the USE (line 8), not the `let` (line 6): %s" payload)
     true (contains_substring ~needle:"\"line\":8" payload);
-  (* and the mangled-name errors it replaces are gone from the raw list too *)
+  (* and no mangled-name E100 appears in the raw list either *)
   let ds = Compiler.collect_diagnostics ~name:"a6" a6_indexed_let_src in
   let mangled =
     List.filter (fun (dg : Diagnostics.diagnostic) ->
@@ -16845,10 +16794,10 @@ let test_a6_bare_shaped_let_rejected () =
        ~decl:"let W : age = [1.0, 2.0]\n     let N[a in age] = S[a] + I[a] + R[a]"
        ~use:"(N[a] * W)")
 
-(* THE CASE THAT MATTERS. When the body does not mention its own binder, there
-   was no error at all — the binder was silently ignored and the body inlined,
-   so a model that asked for a per-stratum value quietly got one shared value.
-   Mutation-checked: reverting the fix and keeping this test compiles clean. *)
+(* The case that matters. When the body does not mention its own binder, no
+   name gets mangled, so without the use-site check there is no error at all:
+   the binder is silently ignored and the body inlined, and a model that asked
+   for a per-stratum value quietly gets one shared value. *)
 let a6_silent_src =
   bare_indexed_let_model
     ~decl:"let scale[a in age] = 1000.0\n     \
@@ -16858,7 +16807,7 @@ let a6_silent_src =
 let test_a6_silently_dropped_binder_now_errors () =
   compile_expect_error_code ~code:"E299" ~contains:"'scale'" a6_silent_src
 
-(* Positive controls: a correctly indexed reference, and an UNindexed `let`
+(* Positive controls: a correctly indexed reference, and an unindexed `let`
    referenced bare, must both keep working. *)
 let test_a6_positive_controls () =
   ignore (compile_expect_ok
@@ -16867,13 +16816,13 @@ let test_a6_positive_controls () =
   ignore (compile_expect_ok
     (bare_indexed_let_model ~decl:"let N = S + I + R" ~use:"N"))
 
-(* ── A5: a reduction binder the reduction never uses ────────────────────────
+(* ── A reduction binder the reduction never uses is E334 ─────────────────────
    `sum(a in age, I)` evaluates the body once per level of `age` and adds the
    results — but the body does not depend on `a`, so it is |age| copies of the
    same term. On a two-level dimension that is exactly a silent doubling
-   (proposal §4.4). Nothing said so.
+   (docs/dev/proposals/2026-07-31-aggregation-semantics.md §4.4).
 
-   "Uses" means the guard OR the body. A binder used only in the guard is a
+   "Uses" means the guard or the body. A binder used only in the guard is a
    real idiom — `sum(q in patch where dist[p,q] < 50 and q != p, 1.0)` counts
    in-radius neighbours — so it must keep compiling. *)
 let reduction_binder_model ~body =
@@ -16900,7 +16849,7 @@ let test_a5_unused_binder_rejected () =
     (reduction_binder_model ~body:"sum(b in age, I[a,p] / N[a,p])")
 
 let test_a5_message_says_the_reduction_multiplies () =
-  (* The diagnostic has to explain the CONSEQUENCE — that the term is silently
+  (* The diagnostic has to explain the consequence — that the term is silently
      multiplied by the level count — or it reads as pedantry about an unused
      variable. *)
   compile_expect_error_code ~code:"E334" ~contains:"2 identical"
@@ -16925,8 +16874,8 @@ let test_a5_nested_binders_both_used () =
     (reduction_binder_model
        ~body:"sum(b in age, sum(q in patch, I[b,q] / N[b,q]))"))
 
-(* E283 regression, required by the proposal: a SHADOWING binder keeps its own
-   diagnostic and must not be rerouted to A5. *)
+(* A shadowing binder keeps its own diagnostic, E283, and must not be rerouted
+   to E334. *)
 let test_a5_shadowed_binder_still_e283 () =
   compile_expect_error_code ~code:"E283" ~contains:"shadows"
     (reduction_binder_model ~body:"sum(a in age, sum(a in age, I[a,p] / N[a,p]))")
@@ -17073,7 +17022,7 @@ let test_covers_day_lowers_to_a_one_day_span () =
   | _ -> Alcotest.fail "day(time) did not lower to a start-anchored period"
 
 let test_covers_ending_on_opens_before_the_label () =
-  (* "week ending D" includes D, so the period CLOSES one day after the label
+  (* "week ending D" includes D, so the period closes one day after the label
      and opens seven days before that close -- the off-by-one the named form
      exists to hide. *)
   let m = compile_expect_ok
@@ -17086,8 +17035,8 @@ let test_covers_ending_on_opens_before_the_label () =
   | _ -> Alcotest.fail "ending_on did not lower to a stop-anchored period"
 
 let test_covers_closing_at_closes_at_the_label () =
-  (* `closing_at` EXCLUDES the labelled instant where `ending_on` INCLUDES the
-     labelled day: the label IS the close, so the period opens seven days
+  (* `closing_at` excludes the labelled instant where `ending_on` includes the
+     labelled day: the label is the close, so the period opens seven days
      before it. The two lower to the same variant and differ only in the
      offset -- 0 here, one day for ending_on -- which is the whole day they
      differ by. *)
@@ -17153,7 +17102,8 @@ let test_window_columns_on_a_prevalence_stream_are_rejected () =
     prev      ~ poisson(rate = projected)
   }|})
 
-(* ── Proportion of flows over a window (proposal 2026-09-09) ──────────────────
+(* ── Proportion of flows over a window ────────────────────────────────────────
+   docs/dev/proposals/2026-09-09-proportion-of-flows-over-a-window.md.
    A stream measuring "of this window's events, what fraction were of kind A"
    is the ratio of two flows accumulated over the same window. It lowers to
    `FlowRatio`, is interval-valued (so `covers` is required and E348 never
@@ -17225,7 +17175,7 @@ let test_flow_ratio_lowers () =
 (* Case fatality within a window: a ratio of different transitions, with no
    subset rule — it may exceed 1 for a particle whose deaths outrun its
    cases, and the binomial then scores that particle -inf, which is the
-   truthful answer (proposal decision 4). *)
+   truthful answer (the proposal's Decisions, item 4). *)
 let test_flow_ratio_of_different_flows_lowers () =
   expect_flow_ratio ~num:["die_comm"; "die_fac"] ~den:["infection"]
     (sihd_with_obs (comm_frac_stream
@@ -17336,10 +17286,10 @@ let test_flow_ratio_empty_side_is_e351 () =
       }
     |})
 
-(* Making the instant spelling loud. A ratio of transition rates compiles as
-   a state expression read at the row's instant — 7 to 27 percent off the
-   window fraction on the proposal's simulated epidemic, worst at the peak —
-   and used to do so silently. It is E352, naming both spellings. *)
+(* Making the instant spelling loud. A ratio of transition rates would compile
+   as a state expression read at the row's instant, which differs from the
+   window fraction, worst at the epidemic peak. It is E352, naming both
+   spellings. *)
 let test_rate_ratio_is_e352 () =
   compile_expect_error_code ~code:"E352" ~contains:"read at the row's instant"
     (sihd_with_obs (comm_frac_stream ~covers:"" rate_ratio))
@@ -17416,15 +17366,15 @@ let test_flow_ratio_pairs_with_beta () =
     |})))
 
 (* gh#875. E341 refuses a projection that mixes a flow with a state read and
-   returns a `DerivedExpr (Const 0.0)` placeholder in its place. `lower_covers`
-   used to read that placeholder as a state reading at an instant and fire E348
-   on the same stream, telling the reader to remove a `covers` line that is not
-   the problem while the projection that is the problem sits above it.
+   returns a `DerivedExpr (Const 0.0)` placeholder in its place. The defect:
+   `lower_covers` read that placeholder as a state reading at an instant and
+   fired E348 on the same stream, telling the reader to remove a `covers` line
+   that is not the problem while the projection that is the problem sits
+   above it.
 
    The projection here divides a flow by a population — a shape E341 refuses
-   (a ratio of two flow sums is admitted since proposal 2026-09-09; a state on
-   either side is not) — and the test asserts only which diagnostics the
-   modeler sees. *)
+   (a ratio of two flow sums is admitted; a state on either side is not) —
+   and the test asserts only which diagnostics the modeler sees. *)
 let divided_incidence_with_covers = {|
 time_unit = 'days
 compartments { S, I, R, D }
@@ -17506,7 +17456,7 @@ let test_unknown_covers_form_is_rejected () =
     (covers_model_with (cases_stream "    covers        = fortnight(time)\n"))
 
 let test_covers_width_naming_a_column_is_rejected () =
-  (* The column-valued width form was removed: `window_start`/`window_stop`
+  (* There is no column-valued width form: `window_start`/`window_stop`
      already states a per-row window exactly, and a duration column would be a
      second spelling needing its own included-endpoint convention. The error
      has to point at the primitive, not just refuse. *)
@@ -17709,8 +17659,8 @@ let test_time_census_coverage_goldens () =
            (String.concat "\n  " missing))) files;
   if !checked < 20 then Alcotest.failf "only %d golden models compiled" !checked
 
-(* ── Stage 1a: every calendar duration in an instant or cadence position is
-   refused under an origin (docs/dev/proposals/
+(* ── Time positions under an origin: refusals from a base known only at run
+   time, their hints, and instant arithmetic (docs/dev/proposals/
    2026-11-16-calendar-durations-by-position.md, §8 Stage 1a) ──────────────── *)
 
 (* A three-compartment SIR model with an origin (or none), extra parameters, a
@@ -17866,8 +17816,8 @@ let test_tp_cadence_hint () =
            `at` list, or write a fixed cadence: `every = 30 'days` (≈ 1 'months)."
     (tp_model ~extra:"output { trajectories { every = 1 'months } }" ())
 
-(* E320's hint recommends the unit literal, which now means the calendar date
-   (proposal §4.7). *)
+(* E320's hint recommends the unit literal, which under an origin means the
+   calendar date (proposal §4.7). *)
 let test_tp_e320_hint () =
   let src = {|
 time_unit = 'months
@@ -17989,8 +17939,8 @@ let tp_resolves ~proj ~expected ~calendar ~explicit () =
   Alcotest.(check (list (float 0.0))) "the explicit form's value" want got;
   Alcotest.(check (list (float 0.0))) "the calendar date" expected got
 
-(* Each row of §4.1's table (and every date position Stage 1a refused), from
-   origin 2020-01-01: 182 is 2020-07-01, six calendar months later. *)
+(* Each row of §4.1's table, and the other date positions, from origin
+   2020-01-01: 182 is 2020-07-01, six calendar months later. *)
 let resolution_rows = [
   "simulate to = 2 'years is add_calendar_years(origin, 2)",
   (fun () -> tp_resolves ~proj:p_t_end ~expected:[731.0]
@@ -18112,8 +18062,8 @@ let resolution_rows = [
 let test_tp_timepoints_resolve () =
   tp_expect_no ~code:"E321" (tp_model ~extra:"timepoints { peak = origin + 6 'months }" ())
 
-(* A `let` whose body moves an instant by a calendar duration is still refused
-   at the `let` (an ordinary expression, not a date position), and once; a
+(* A `let` whose body moves an instant by a calendar duration is refused at
+   the `let` (an ordinary expression, not a date position), and once; a
    date position that uses it does not report it again. *)
 let test_tp_let_reported_once () =
   let count src = List.length (List.filter (fun (d : Diagnostics.diagnostic) ->
@@ -18216,7 +18166,7 @@ let test_tp_refuse_not_one_step () =
        ~extra:"interventions { b : add(S, 10) at [origin + k * 1 'months] }" ())
 
 (* Test 1.b3: unanchored, every row that names neither `origin` nor a date
-   keeps today's average value (the rule is vacuous). *)
+   keeps the average value (the rule is vacuous). *)
 let test_tp_unanchored_average_rows () =
   let un = tp_model ~origin:None in
   let check what proj expected src =
@@ -18239,14 +18189,14 @@ let test_tp_unanchored_average_rows () =
   check "t >= 6 'months" p_rate_ge [182.62125]
     (un ~to_:"730 'days" ~rate:"if t >= 6 'months then 0.5 else 1.0" ())
 
-(* Test 1.b5: W327 still fires on the literal nested round trip. *)
+(* Test 1.b5: W327 fires on the literal nested round trip. *)
 let test_tp_w327_round_trip () =
   ignore (expect_diag ~code:"W327"
             (tp_model ~extra:"interventions { b : add(S, 10) \
                               at [add_calendar_months(add_calendar_months(origin, 1), -1)] }" ()))
 
-(* The time since or until an instant compared with a duration (review of
-   #1185, finding 1): `t - X ⋈ D` is `t ⋈ X + D`, and `X - t ⋈ D` (or
+(* The time since or until an instant compared with a duration:
+   `t - X ⋈ D` is `t ⋈ X + D`, and `X - t ⋈ D` (or
    `-(t - X) ⋈ D`) is `t ⋈' X - D`. From a base known only at run time the
    calendar step is refused as `t >= tau + 6 'months` is; from a date the
    compiler knows it is one step from that date. *)
@@ -18258,8 +18208,8 @@ let tau_runtime_refusal src =
     (tp_model ~params:"tau : instant in [0 'days, 100 'days]"
        ~rate:(src ^ " then 0.5 else 1.0") ())
 
-(* Review of #1185, finding 7: the calendar spelling and the explicit form of
-   one schedule compile to the same IR (so the same run identity), not only to
+(* The calendar spelling and the explicit form of one schedule compile to the
+   same IR (so the same run identity), not only to
    the same value: `at [6 'months]` is `at_times [182]`, as
    `at [add_calendar_months(origin, 6)]` is, and a breakpoint is the same
    constant. *)
@@ -18464,7 +18414,7 @@ let gh1200_tests = [
    scenario's `to`, a recurring schedule's `from` and `to`, output and emit
    `at` entries) were unit-checked from the AST, where a name such as `origin`
    leaves the sum undecided, and then folded whatever the dimension: under an
-   origin `to = origin + 10 'per_day` compiled to `t_end = 10`. They are now
+   origin `to = origin + 10 'per_day` compiled to `t_end = 10`. They are
    decided by the dimension of the resolved IR, as an intervention's
    `at [...]` entry is (gh#1200). One slot per position; every other slot
    holds an accepted value. *)
@@ -18637,11 +18587,11 @@ let gh1243_tests = [
 (* ── gh#1201: a singleton top-level declaration may be written once ──────────
 
    `time_unit`, `description`, `origin`, `simulate { }`, `output { }` and
-   `balance { }` each fill one field of the model; a second one used to
-   replace the first without a word, so a stale block above a live one (or a
-   second `time_unit`, which rescales every rate) changed the run silently.
-   The second is now E140, located at it, with a related note at the first.
-   Repeatable blocks still concatenate. *)
+   `balance { }` each fill one field of the model. A second one that replaced
+   the first without a word would let a stale block above a live one (or a
+   second `time_unit`, which rescales every rate) change the run silently.
+   The second is E140, located at it, with a related note at the first.
+   Repeatable blocks concatenate. *)
 
 (* The base model, one declaration per line from line 2, so a test can name
    the line a declaration it appends sits on. Lines 2-12. *)
@@ -18712,7 +18662,7 @@ let test_gh1201_balance_twice () =
     (dup1201_src ~first:"balance { R = 1000 - S - I }"
        ~second:"balance { R = 1000 - S - I }" ())
 
-(* Repeatable blocks join their entries, as before. *)
+(* Repeatable blocks join their entries. *)
 let test_gh1201_repeatable_blocks_join () =
   let m = compile_expect_ok
       (dup1201_src ~first:"parameters { mu : rate in [0.0, 0.1] }"
@@ -18735,8 +18685,8 @@ let gh1201_tests = [
 (* ── gh#1202: a model's `simulate { }` must set `to` ──────────────────────────
 
    A `simulate { }` block without `to` ran to t = 100 in model time units (100
-   days, weeks or years, by `time_unit`), a horizon nobody wrote. It is now
-   E106, as a scenario's `simulate { }` without `to` already is. A model with
+   days, weeks or years, by `time_unit`), a horizon nobody wrote. It is
+   E106, as a scenario's `simulate { }` without `to` is. A model with
    no `simulate` block at all keeps its documented (0, 100) window. *)
 
 let noto1202_src ~sim = Printf.sprintf {|
@@ -18799,7 +18749,7 @@ let gh1202_tests = [
    Time typing classifies a name by following its `let` body. Under an origin
    it runs before the expander's own cycle check, and with no guard it
    recursed until the stack overflowed, reported as an unlocated E001. The
-   model without an origin reached the E201 cycle diagnostic. Both now get
+   model without an origin reached the E201 cycle diagnostic. Both must get
    the same located E201. *)
 
 let cyc1211_src ~origin ~lets ~rate = Printf.sprintf {|
@@ -19154,15 +19104,10 @@ let () =
       Alcotest.test_case "polio_spatial_5"         `Quick (test_golden "polio_spatial_5");
       Alcotest.test_case "seir_seasonal_patch"     `Quick (test_golden "seir_seasonal_patch");
       Alcotest.test_case "ross_macdonald"          `Quick (test_golden "ross_macdonald");
-      (* Goldens missing from the list as of 2026-04-19 (C8 in the
-         compiler review). Each has a committed .camdl + .ir.json but
-         the compile-and-roundtrip coverage was absent, so a
-         regression in (e.g.) the overdispersed-to-IR path or the
-         multi-species model would have shipped without signal.
-         sir_overdispersion specifically is the only fixture
-         exercising overdispersed() — without its registration,
-         the C1 silent-Poisson-fallback bug would have had no
-         regression guard even after being fixed. *)
+      (* A committed golden .camdl + .ir.json gets compile-and-roundtrip
+         coverage only when it is registered here; an unregistered
+         golden lets a regression in its path (the overdispersed-to-IR
+         lowering, the multi-species model) ship without signal. *)
       Alcotest.test_case "sir_overdispersion"      `Quick (test_golden "sir_overdispersion");
       Alcotest.test_case "sir_reservoir"           `Quick (test_golden "sir_reservoir");
       Alcotest.test_case "sir_priors"              `Quick (test_golden "sir_priors");

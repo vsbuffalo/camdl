@@ -1,9 +1,10 @@
-(* gh#402: `beta_binomial(mean, concentration)` parameterization.
+(* The `beta_binomial(mean, concentration)` parameterization.
 
-   It lowers to the existing `{n, alpha, beta}` IR with
+   It lowers to the `{n, alpha, beta}` IR likelihood with
      alpha = mean * concentration
      beta  = (1 - mean) * concentration
-   so the obs-autodiff threads the concentration gradient for free (no IR change).
+   so the observation-model autodiff differentiates with respect to the
+   concentration through alpha and beta, with no IR form of its own.
    This pins the lowering shape, the raw form still working, and the two guards:
    E252 (mixing the parameterizations) and E250 (per-form missing argument). *)
 

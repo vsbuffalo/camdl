@@ -1,13 +1,11 @@
-(* Cross-language calendar-time golden (gh#98).
+(* Cross-language calendar-time golden.
 
-   Reads `ir/golden/caltime.tsv` — the single source of truth shared with
-   `rust/crates/ir/tests/caltime_golden.rs` — and asserts, for every row,
-   that the OCaml date machinery (Expander.parse_iso_date /
-   parse_date_to_float) agrees with the committed `delta_days` / `t` (accept
-   rows) or rejects the string (reject rows). The Rust test reads the same
-   file, so the two parsers are pinned to the same acceptance set and the
-   same conversion — closing the two-un-pinned-date-parsers hole the
-   typed-time proposal §5.6 flagged. *)
+   Reads `ir/golden/caltime.tsv` and asserts, for every row, that the OCaml
+   date functions (Expander.parse_iso_date / parse_date_to_float) agree with
+   the committed `delta_days` / `t` (accept rows) or reject the string
+   (reject rows). `rust/crates/ir/tests/caltime_golden.rs` reads the same
+   file, so the OCaml and Rust date parsers are pinned to the same
+   acceptance set and the same conversion. *)
 
 (* Resolve the repo root (the TSV lives at ir/golden/, outside the ocaml
    dune root, so it can't be pulled in via (deps ...)). Same walk as
@@ -46,7 +44,7 @@ let unit_lit_of_string = function
   | "years"  -> Ast.Years
   | other    -> Alcotest.failf "unknown time_unit in golden: %s" other
 
-(* Split a TSV line on tabs WITHOUT trimming the cells — a date cell in the
+(* Split a TSV line on tabs without trimming the cells — a date cell in the
    golden deliberately carries surrounding whitespace (the trim-acceptance
    row), so we must hand the raw cell to parse_iso_date. *)
 let split_tab s = String.split_on_char '\t' s
@@ -98,8 +96,8 @@ let check_row r () =
       (Printf.sprintf "%s -> %s delta_days" r.origin (String.trim r.date))
       (int_of_string r.delta_days) delta;
     (* t: route through the production conversion (parse_date_to_float),
-       which divides by days_per_unit — exercises the real code, not a
-       duplicated constant. *)
+       which divides by the time unit's length in days, so the test checks
+       the compiler's table of unit lengths rather than a copy of it. *)
     let t = Expander.parse_date_to_float r.origin r.date
               (unit_lit_of_string r.time_unit) in
     Alcotest.(check (float 1e-6))

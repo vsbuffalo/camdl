@@ -1,6 +1,6 @@
-(* Competing exits from a staged compartment (proposal
-   2026-11-17-unified-staged-residence, "Competing exits" and the residence
-   mapping rules as they apply to ordinary `@` transitions).
+(* Competing exits from a staged compartment, and the residence mapping rules
+   as they apply to ordinary `@` transitions (`docs/camdl-language-spec.md`
+   §9.4.1).
 
    A transition written beside a `via erlang(...)` transition, with the staged
    compartment as its single source, is expanded to one copy per stage. These
@@ -450,7 +450,7 @@ let test_nonlinear_exit_preserves_the_propensity () =
     [ [ 3.0; 1.0; 1.0 ]; [ 0.0; 12.0; 0.0 ]; [ 40.0; 7.0; 250.0 ]; [ 0.0; 0.0; 0.0 ] ]
 
 (* A product in which the staged compartment also appears outside the one
-   factor is not linear in the proposal's sense, and takes the quotient. *)
+   factor is not linear by the product rule, and takes the quotient. *)
 let test_product_with_a_second_reference_takes_the_quotient () =
   let m = compile_ok (age_src ~stages:3
     ~extra:"  crowd[a in age] : E[a] --> T[a] @ mu * E[a] * E[a]\n" ()) in
@@ -765,8 +765,7 @@ let test_exit_from_a_hyper_erlang_compartment_is_refused () =
   expect_error ~code:"E364" ~mentions:[ "die"; "'I'"; "hyper_erlang" ]
     (hyper_src "  die : I --> D @ mu * I\n")
 
-(* A second `via` on one source keeps E246, and an ordinary second exit no
-   longer reports it. *)
+(* A second `via` on one source is E246; an ordinary second exit is not. *)
 let test_second_via_is_e246 () =
   expect_error ~code:"E246" ~mentions:[ "second"; "'E'"; "latency" ]
     (flat_src ~stages:3

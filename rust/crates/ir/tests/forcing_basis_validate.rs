@@ -1,6 +1,5 @@
-//! `ir::validate` and `forcing_basis` (proposal 2026-10-27-estimable-bsplines
-//! §5.1): the node is legal only inside a gradient map, and there only naming a
-//! spline forcing and one of its basis functions. Each case edits the
+//! `ir::validate` and `forcing_basis`: the node is legal only inside a gradient
+//! map, and there only naming a spline forcing and one of its basis functions. Each case edits the
 //! `bspline_uniform` golden (forcing `contact`, 6 basis functions; transition
 //! `infection` reads it).
 

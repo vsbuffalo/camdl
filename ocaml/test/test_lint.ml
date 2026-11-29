@@ -7,14 +7,14 @@
 
    The dead-compartment lint is L402: a compartment declared in
    `model.compartments` whose name is referenced nowhere is flagged. The
-   negative controls guard the false-positive risk — a compartment used
-   only in a binding body, only in an observation, or only as an init
-   target is NOT dead.
+   negative controls guard the false-positive risk: a compartment used
+   only in a binding body, only in an observation, only as an init
+   target or only in a generated quantity is not dead.
 
    The shared-projection lint is L404: two or more observation streams
-   whose RESOLVED projections are identical, so data bound to both enters
+   whose resolved projections are identical, so data bound to both enters
    the joint log-likelihood twice. Its negative controls guard the
-   opposite risk from L402's — L404 must fire on the collision even when
+   opposite risk from L402's: L404 must fire on the collision even when
    the two streams are legitimate (camdl cannot tell a duplicated file
    from two genuine observation processes), so the controls pin that it
    stays a Warning and that distinct projections never trip it.
@@ -30,8 +30,9 @@ let has_lint code (result : Lint.result) =
     d.severity = Lint.Warning && d.code = code
   ) result.diagnostics
 
-(* True iff an L402 lint mentions compartment [name] in its message. The
-   message has the shape "compartment 'X' is declared but never used". *)
+(* True iff a Warning with [code] mentions ['name'] (quoted) in its message.
+   An L402 message has the shape "compartment 'X' is declared but never
+   used". *)
 let has_lint_for code name (result : Lint.result) =
   let needle = Printf.sprintf "'%s'" name in
   List.exists (fun (d : Lint.diagnostic) ->
@@ -50,7 +51,7 @@ let lint_count code (result : Lint.result) =
     d.severity = Lint.Warning && d.code = code
   ) result.diagnostics)
 
-(* Minimal model scaffold — fill in fields as needed. Mirrors the
+(* Minimal model scaffold; fill in fields as needed. Mirrors the
    test_dimcheck.ml empty_model but exposes the extra fields the
    reference-collection lint must walk (bindings, interventions,
    initial_conditions). *)
@@ -191,7 +192,7 @@ let test_dead_compartment_flagged () =
 
 (* R appears nowhere except the `let N = S + I + R` binding. A naive
    transition-only scan would flag R as dead; the comprehensive
-   reference-collection must walk binding bodies, so NO L402 for R. To
+   reference-collection must walk binding bodies, so no L402 for R. To
    isolate R, drop the recovery transition (which would otherwise
    reference R via stoichiometry) and use an SI model whose total N still
    sums over R. *)
@@ -214,7 +215,7 @@ let test_binding_only_not_dead () =
 
 (* R appears only in an observation projection (CurrentPop "R"). No
    transition / binding / init touches R. Comprehensive collection must
-   walk observation projections → NO L402 for R. *)
+   walk observation projections → no L402 for R. *)
 let test_observation_only_not_dead () =
   let infection_no_r =
     mk_transition "infection"
@@ -274,7 +275,7 @@ let test_derived_observation_only_not_dead () =
 (* ── Negative control 3: referenced only as an init target ───────────── *)
 
 (* R appears only as an initial-condition target. Comprehensive
-   collection must include init targets → NO L402 for R. *)
+   collection must include init targets → no L402 for R. *)
 let test_init_target_only_not_dead () =
   let infection_no_r =
     mk_transition "infection"
@@ -294,7 +295,7 @@ let test_init_target_only_not_dead () =
 
 (* gh#1209. R appears only in generated quantities: once as the series a
    reduction reads, once in a threshold. A quantity is a reported reading of
-   the run, so a compartment it reads is live → NO L402 for R. *)
+   the run, so a compartment it reads is live → no L402 for R or V. *)
 let test_quantity_only_not_dead () =
   let infection_no_r =
     mk_transition "infection"
@@ -346,9 +347,9 @@ let obs_model observations =
     ()
 
 (* The reported instance from gh#853, and the shape the lint exists for: a
-   weekly case file and a daily case file are ONE case series at two
-   resolutions. Two streams, two `from` labels so they bind different files —
-   but one projection and, decisively, ONE scored column name, because both
+   weekly case file and a daily case file are one case series at two
+   resolutions. Two streams, two `from` labels so they bind different files,
+   but one projection and one scored column name, because both
    files publish the same measured quantity under the same header. Bound
    together, every case is counted twice. *)
 let test_one_series_two_resolutions_flagged () =
@@ -366,7 +367,7 @@ let test_one_series_two_resolutions_flagged () =
   Alcotest.(check bool) "names the scored quantity" true
     (has_lint_for "L404" "cases" r)
 
-(* Three streams on one measurement collapse to ONE diagnostic naming all
+(* Three streams on one measurement collapse to one diagnostic naming all
    three, not to a diagnostic per pair. *)
 let test_three_streams_one_group () =
   let r = Lint.check_model (obs_model [
@@ -379,10 +380,9 @@ let test_three_streams_one_group () =
     Alcotest.(check bool) (Printf.sprintf "names %s" n) true
       (has_lint_for "L404" n r)) ["a"; "b"; "c"]
 
-(* A flow SUM is commutative, so two streams pooling the same strata in
+(* A flow sum is commutative, so two streams pooling the same strata in
    opposite order are one projection. Comparing the lists verbatim would
-   miss this — the same "one quantity, two spellings" hazard gh#678
-   established for the within-stream case. *)
+   miss this: one quantity, two spellings. *)
 let test_flow_sum_order_insensitive () =
   let r = Lint.check_model (obs_model [
     mk_obs "pooled_a" ~scored:"cases"
@@ -392,7 +392,7 @@ let test_flow_sum_order_insensitive () =
   ]) in
   Alcotest.(check int) "commuted flow sums are one projection" 1 (lint_count "L404" r)
 
-(* Proposal 2026-09-09: a ratio of flows has its own key. A ratio stream and
+(* A ratio of flows has its own key. A ratio stream and
    the count stream over its denominator are the joint
    `p(n | x) · p(k | n, x)` — two pieces of evidence — so they never collide,
    even under one scored name; two spellings of one ratio still do. *)
@@ -428,14 +428,14 @@ let test_singleton_sum_equals_scalar () =
 
 (* The gh#678 shape lifted to the stream layer: a stratified stream whose
    projection never mentions its own binder expands to one leaf per stratum,
-   every leaf projecting the SAME flow. Each patch's data rows are then scored
+   every leaf projecting the same flow. Each patch's data rows are then scored
    against the north patch's incidence.
 
-   The narrowed key must not lose this. `scored` is the source `~` LHS token,
-   taken once per DECLARATION and copied to every expanded leaf (expander.ml,
-   `Ir.scored = meas_v.om_scored`), so the leaves of one stratified stream
-   share a scored name by construction — and here they share a projection too,
-   which is the defect. *)
+   A key that includes the scored name must still catch this. `scored` is the
+   source `~` LHS token, taken once per declaration and copied to every
+   expanded leaf (expander.ml, `Ir.scored = meas_v.om_scored`), so the leaves
+   of one stratified stream share a scored name by construction; here they
+   share a projection too, which is the defect. *)
 let test_stratified_stream_ignoring_its_binder () =
   let r = Lint.check_model (obs_model [
     mk_obs "cases_north" ~source:"cases" ~scored:"cases" ~stratum:["patch", "north"]
@@ -457,13 +457,12 @@ let test_identical_derived_expr_flagged () =
 
 (* ── L404 negative controls ──────────────────────────────────────────── *)
 
-(* The case that forced the predicate to narrow, measured on a real
-   surveillance corpus: cases and deaths driven off ONE confirmation flow,
-   each with its own multiplier and its own dispersion, each scoring its own
-   named quantity. Two observation processes on one latent state — ordinary
-   multi-stream modelling, and the joint is correct. A projection-only key
-   fired on 58 of 98 models in that corpus, essentially all of them this
-   shape. *)
+(* Cases and deaths driven off one confirmation flow, each with its own
+   multiplier and its own dispersion, each scoring its own named quantity:
+   two observation processes on one latent state, which is ordinary
+   multi-stream modelling, and the joint is correct. A key on the projection
+   alone would flag every model of this shape; the scored name keeps L404
+   quiet here. *)
 let test_cases_and_deaths_off_one_flow_not_shared () =
   let r = Lint.check_model (obs_model [
     mk_obs "cases"  ~scored:"cases"
@@ -475,11 +474,11 @@ let test_cases_and_deaths_off_one_flow_not_shared () =
     (lint_count "L404" r)
 
 (* The property most likely to regress: two streams that legitimately share
-   one latent quantity AND publish it under one column name — two
-   laboratories both reporting a column called `cases` — must keep compiling.
+   one latent quantity and publish it under one column name (two
+   laboratories both reporting a column called `cases`) must keep compiling.
    camdl cannot distinguish that from a duplicated file (whether two files
    hold the same measurements is a fact about how they were produced, not
-   about the model), so L404 DOES fire here; what it must never do is
+   about the model), so L404 does fire here; what it must never do is
    escalate. Pin the severity, which is what keeps the model runnable. *)
 let test_two_labs_one_scored_name_warns_never_errors () =
   let r = Lint.check_model (obs_model [
@@ -493,7 +492,7 @@ let test_two_labs_one_scored_name_warns_never_errors () =
     (List.for_all (fun (d : Lint.diagnostic) -> d.severity = Lint.Warning)
        r.diagnostics)
 
-(* Different projection HEADS over the same compartment are different
+(* Different projection heads over the same compartment are different
    quantities: a flow accumulated over the reporting interval is not the
    state read at the instant. *)
 let test_flow_and_pop_not_shared () =
@@ -504,12 +503,11 @@ let test_flow_and_pop_not_shared () =
   Alcotest.(check int) "incidence and prevalence are distinct" 0 (lint_count "L404" r)
 
 (* The ordinary stratified stream: one leaf per patch, each projecting its
-   OWN patch's flow. This is the shape every spatial model has, and a false
-   positive here would fire on most of the corpus.
+   own patch's flow. This is the shape every spatial model has.
 
-   Note both leaves carry ONE scored name, as the expander produces — so this
-   test isolates the projection half of the key: it is the differing
-   projections, and nothing else, that keep it quiet. *)
+   Both leaves carry one scored name, as the expander produces, so this test
+   isolates the projection half of the key: the differing projections, and
+   nothing else, keep it quiet. *)
 let test_distinct_strata_not_shared () =
   let r = Lint.check_model (obs_model [
     mk_obs "cases_north" ~source:"cases" ~scored:"cases" ~stratum:["patch", "north"]

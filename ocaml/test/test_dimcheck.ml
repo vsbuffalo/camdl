@@ -427,8 +427,8 @@ let test_bare_const_is_dimensionless () =
   Alcotest.(check bool) "bare const * pop OK" true (no_errors r)
 
 (* gh#1212: zero takes any dimension, and so does a product with a zero
-   factor, as `0 / I` already did. [gamma * I + 0 * I] used to give the second
-   term the dimension of I (P) and report a false E302 against the rate. *)
+   factor, as `0 / I` does. Giving the second term of [gamma * I + 0 * I] the
+   dimension of I (P) reports a false E302 against the rate. *)
 let test_zero_times_x_any () =
   let m = empty_model
     ~compartments:[mk_compartment "I"]
@@ -549,7 +549,7 @@ let test_lag_literal_duration_ok () =
   Alcotest.(check bool) "literal duration lag ok" true (no_errors r)
 
 let test_lag_rate_param_rejected () =
-  (* lag = beta, beta : rate → dimension T^-1, NOT a duration → E309 *)
+  (* lag = beta, beta : rate → dimension T^-1, not a duration → E309 *)
   let m = empty_model
     ~compartments:[mk_compartment "S"]
     ~parameters:[mk_param ~kind:(Some Ir.Rate) "beta"]
@@ -709,8 +709,8 @@ let test_dim_annotation_conflict () =
     true (has_error "E300" r)
 
 (* ── Golden File Dimension Checks ──────────────────────────────────────── *)
-(* Compile real .camdl files and assert zero dimension errors.
-   This is the most important class of test — no false positives on valid models. *)
+(* Compile real .camdl files and assert zero dimension errors: no false
+   positives on valid models. *)
 
 let golden_dir =
   let candidates = [
@@ -722,7 +722,7 @@ let golden_dir =
     List.find (fun d ->
       Sys.file_exists d && Sys.is_directory d
     ) candidates
-  with Not_found -> "golden"  (* will fail gracefully *)
+  with Not_found -> "golden"  (* no model is found there, and each golden test skips *)
 
 let read_file path =
   let ic = open_in path in
@@ -877,7 +877,7 @@ let test_single_error_reported_once () =
   ) r.diagnostics) in
   Alcotest.(check int) "exactly one E300" 1 e300_count
 
-(* ── Time parameter-kinds: instant / duration (2026-05-22 §9.9) ────────── *)
+(* ── Time parameter-kinds: instant / duration ──────────────────────────── *)
 
 let param_dim_of name (r : Dimcheck.result) =
   List.assoc_opt name r.param_dims
@@ -930,9 +930,9 @@ let test_rate_times_duration_ok () =
   Alcotest.(check bool) "rate from duration OK" true (no_errors r)
 
 let test_instant_vector_each_is_time () =
-  (* A stratified instant (tau[location] expanding to tau_a, tau_b) — each
-     component carries [T], the case a per-report fixed estimand set could
-     not handle. Expansion produces independent scalar params per cell. *)
+  (* A stratified instant (tau[location] expanding to tau_a, tau_b): each
+     component carries [T]. Expansion produces independent scalar params per
+     cell. *)
   let m = empty_model
     ~parameters:[mk_param ~kind:(Some Ir.Instant) "tau_a";
                  mk_param ~kind:(Some Ir.Instant) "tau_b"]
@@ -942,9 +942,9 @@ let test_instant_vector_each_is_time () =
   Alcotest.(check (option (pair int int))) "tau_a is [T]" (Some (0,1)) (dim "tau_a");
   Alcotest.(check (option (pair int int))) "tau_b is [T]" (Some (0,1)) (dim "tau_b")
 
-(* gh#116 follow-up: a DerivedExpr projection that is itself a PROPORTION
-   (`projected = I / N`, dimensionless) used as a binomial `p` must NOT
-   false-fire E304. The `Projected` node must carry the projection
+(* gh#116: a DerivedExpr projection that is itself a proportion
+   (`projected = I / N`, dimensionless) used as a binomial `p` must not
+   report E304. The `Projected` node must carry the projection
    expression's inferred dimension, not a hard-coded population count.
    Counterpart to the count-projection guard (e304_binomial_p_is_count, which
    projects `I` — a count — and must still E304). *)
@@ -975,13 +975,10 @@ observations {
   Alcotest.(check bool)
     "proportion projection (I/N) as binomial p must not E304" false has_e304
 
-(* dimcheck-n fix (2026-06-10 observation data-entry §3.1). The binomial/
-   beta-binomial `n` and the Poisson `rate` were inferred-and-discarded —
-   un-checked. They are now constrained: `n` is a count, the Poisson rate is a
-   count (expected events over the interval). A `count`-declared aux column
-   feeding `n` passes; a Known-wrong dim (a `probability` column) is E304. A
-   `real` column (Unknown dim) is NOT flagged — `constrain_known` deliberately
-   never false-positives on an inferred-Unknown dim. *)
+(* The binomial/beta-binomial `n` and the Poisson `rate` are constrained: `n`
+   is a count, and the Poisson rate is a count (expected events over the
+   interval). A `count`-declared aux column feeding `n` passes; a column of a
+   known wrong dimension (a `probability` column) is E304. *)
 let has_e304_in src =
   let diags = Compiler.collect_diagnostics ~filename:"<n-check>" src in
   List.exists (fun (d : Diagnostics.diagnostic) -> d.code = "E304") diags
@@ -1075,24 +1072,23 @@ observations {
 (* ── NegBinomial / zero-inflated NegBinomial `mean` is a count ─────────── *)
 
 (* The NegBinomial `mean` is the same object as the Poisson `rate`: the expected
-   COUNT of events over the reporting interval, dimension [P] — not a per-time
-   rate. It was inferred-and-discarded while the `dispersion` immediately below
-   it was constrained, so a `projected` that is a transition RATE (`gamma * I`,
-   dimension [P·T^-1]) reached the likelihood with no diagnostic. `projected`
-   takes a DerivedExpr whose dimension is *inferred*, so nothing upstream
-   objected either. At a one-day reporting step a per-day rate and a one-day
-   accumulated count coincide numerically, so the resulting likelihood is only
-   slightly wrong; at a weekly step it is wrong by roughly the window length.
-   The zero-inflated variant carries the identical contract. *)
+   count of events over the reporting interval, dimension [P], not a per-time
+   rate. A `projected` that is a transition rate (`gamma * I`, dimension
+   [P·T^-1]) is caught only here: `projected` takes a DerivedExpr whose
+   dimension is inferred, so nothing upstream objects. At a one-day reporting
+   step a per-day rate and a one-day accumulated count coincide numerically,
+   so the resulting likelihood is only slightly wrong; at a weekly step it is
+   wrong by roughly the window length. The zero-inflated variant carries the
+   identical contract. *)
 
 let e304_diags_in src =
   Compiler.collect_diagnostics ~filename:"<nb-mean>" src
   |> List.filter (fun (d : Diagnostics.diagnostic) -> d.code = "E304")
 
 let nb_mean_src ~projected ~likelihood =
-  (* Only an accumulating projection states the period each row covers
-     (gh#833): `covers` on a state read is E348, and the RED cases here
-     project a rate (`gamma * I`), which is a state read. *)
+  (* Only an accumulating projection states the period each row covers:
+     `covers` on a state read is E348, and the rejected cases here project a
+     rate (`gamma * I`), which is a state read. *)
   let covers =
     if String.starts_with ~prefix:"incidence(" projected
     then "    covers        = closing_at(time, 7 'days)\n"
@@ -1132,7 +1128,7 @@ let located_e304 ~projected ~likelihood =
   List.exists (fun (d : Diagnostics.diagnostic) ->
     d.Diagnostics.loc.Diagnostics.line > 0) diags
 
-(* RED case: `projected = gamma * I` is a rate ([P·T^-1]) where a windowed count
+(* `projected = gamma * I` is a rate ([P·T^-1]) where a windowed count
    is expected, and it feeds the NegBinomial `mean` directly. *)
 let test_e304_neg_binomial_mean_is_rate_rejected () =
   Alcotest.(check bool) "rate-dimensioned neg_binomial mean must be a located E304"
@@ -1158,8 +1154,8 @@ let test_neg_binomial_mean_incidence_ok () =
             ~likelihood:"zero_inflated(base = neg_binomial(mean = rho * projected, \
                          r = k), pi = pi_zero)")
 
-(* Negative control (b): a bare numeric literal mean is a count by context —
-   [is_bare_const] exempts it, as it does for Poisson `rate` and Binomial `n`. *)
+(* Negative control (b): a bare numeric literal mean is a count by context, as
+   a literal Poisson `rate` and Binomial `n` are. *)
 let test_neg_binomial_mean_literal_ok () =
   Alcotest.(check bool) "literal neg_binomial mean must not E304"
     true (no_e304 ~projected:"incidence(infection)"
@@ -1174,13 +1170,13 @@ let test_neg_binomial_mean_scaled_projection_ok () =
             ~likelihood:"neg_binomial(mean = rho * (1.0 + gamma * q_comm / tau) \
                          * projected, r = k)")
 
-(* ── The `dim` clause on positive/real (2026-11-05 size brackets §3) ─────── *)
+(* ── The `dim` clause on positive/real ───────────────────────────────────── *)
 
 (* `positive` and `real` may carry a `dim` clause giving the parameter's
    dimension, which flows to `param_dim`; dimcheck consumes it unchanged. A
-   `dim` clause on a kind whose dimension is fixed is E281. The notations it
-   replaces — a dimension bracket and a unit literal — are refused with a
-   fix-it (E116, E117), and a bracket is a family size (E417 below 2). *)
+   `dim` clause on a kind whose dimension is fixed is E281. A dimension
+   bracket or a unit literal in that position is refused with a fix-it
+   (E116, E117), and a bracket is a family size (E417 below 2). *)
 
 let compile_ok name src =
   match Compiler.compile ~name src with
@@ -1253,9 +1249,8 @@ transitions {
   Alcotest.(check (option (pair int int))) "iota is [T^-1]"
     (Some (0, -1)) (dim_of_param "iota" r)
 
-(* The dimension is load-bearing: `tau : positive dim 1` (dimensionless) used
-   where a count is required (added to a population) is now a real dimension
-   error (E302), not a silently-swallowed I300. *)
+(* `tau : positive dim 1` (dimensionless) used where a count is required
+   (added to a population) is a dimension error (E302), not an I300. *)
 let test_positive_ratio_misuse_is_caught () =
   let src = {camdl|
 compartments { S, I, R }
@@ -1273,7 +1268,7 @@ transitions {
   let diags = Compiler.collect_diagnostics ~filename:"<ratio-misuse>" src in
   let has code =
     List.exists (fun (d : Diagnostics.diagnostic) -> d.code = code) diags in
-  (* (I + tau) is P + dimensionless → E302; and no I300, because the dim is now
+  (* (I + tau) is P + dimensionless → E302; and no I300, because the dim is
      fully determined by the annotation. *)
   Alcotest.(check bool) "dimensionless tau added to a population is E302"
     true (has "E302");
@@ -1306,9 +1301,9 @@ let test_dim_clause_on_fixed_kind_rejected () =
   Alcotest.(check bool) "rate dim 1 is E281 (contradictory)" true
     (List.mem "E281" (codes_of (one_param "x : rate dim 1")))
 
-(* Every old annotation is refused, none reinterpreted: a dimension bracket is
-   E116, a unit literal E117, a bracket of 1 is E417 (a family needs two cells),
-   a larger size is E119 until families land, and two sizes are E417. *)
+(* Each of these annotations is refused, none reinterpreted: a dimension
+   bracket is E116, a unit literal E117, a bracket of 1 is E417 (a family
+   needs two cells), a larger size is E119, and two sizes are E417. *)
 let test_old_annotations_refused () =
   List.iter (fun (decl, code) ->
     Alcotest.(check bool) (decl ^ " is " ^ code) true
@@ -1351,8 +1346,8 @@ let test_old_annotations_fixits_apply () =
       ("x : rate 'per_day", "x : rate");
       ("x : rate dim T^-1", "x : rate") ]
 
-(* The feature is purely additive: a bare `positive` (no unit) is unchanged —
-   under-determined, still emits I300 when used in a dim-determined slot. *)
+(* A bare `positive` (no `dim` clause) is under-determined, and emits I300
+   when its dimension is not fixed by its use. *)
 let test_bare_positive_unchanged () =
   let src = {camdl|
 compartments { S, I, R }
@@ -1372,8 +1367,6 @@ transitions {
   let r = Dimcheck.check_model m in
   Alcotest.(check bool) "two bare positives are under-determined → I300"
     true (has_info "I300" r)
-
-(* ── Test Registration ─────────────────────────────────────────────────── *)
 
 (* ── Complete inference: products of unknowns (Kennedy linear solve) ──── *)
 
@@ -1508,10 +1501,9 @@ let test_forcing_argument_wrong_dimension () =
       ~rate:"beta * seasonal * S * I / (S + I + R)") in
   Alcotest.(check bool) "E312: a literal factor does not absorb a rate" true (has_code "E312" ds)
 
-(* The E300 note quotes the rate. A compartment sum is a sum: as a divisor it
-   needs its parentheses, or `beta * S / (S + I + R)` reads as
-   `beta * S / S + I + R` (the gh#1208 printer defect, at dimcheck's own
-   printer). *)
+(* gh#1208: the E300 note quotes the rate. A compartment sum is a sum: as a
+   divisor it needs its parentheses, or `beta * S / (S + I + R)` reads as
+   `beta * S / S + I + R` (here at dimcheck's own printer). *)
 let test_e300_note_parenthesises_a_compartment_sum () =
   let m = empty_model
     ~compartments:[mk_compartment "S"; mk_compartment "I"; mk_compartment "R"]
@@ -1677,7 +1669,6 @@ let () =
     "observation_args", [
       Alcotest.test_case "e304_proportion_projection_ok"  `Quick
         test_e304_proportion_projection_ok;
-      (* dimcheck-n fix (2026-06-10 obs data-entry §3.1) *)
       Alcotest.test_case "binomial n = count column ok"  `Quick
         test_binomial_n_count_column_ok;
       Alcotest.test_case "binomial n = probability column → E304"  `Quick

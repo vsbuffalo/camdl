@@ -4,19 +4,20 @@
    "goldens" compiles every `.camdl` under `ocaml/golden` and
    `tests/fixtures/*/` and checks, on the section each produces:
 
-   - invariant 10 of docs/dev/proposals/2026-11-13-model-structure-diff.md:
-     every name in every declared tree has exactly one kind, that kind names
+   - every name in every declared tree has exactly one kind, that kind names
      something the section itself declares, and no name is unresolved; and
      each expression's `reads` is the names of its tree, once each, in order
      of first appearance. This walk reads the serialized section, so it does
      not share the emitter's traversal.
-   - invariant 11: `ModelStructure` in the compiled model and the flow graph
-     from `Latex.build_graph` agree with the section.
+   - `ModelStructure` in the compiled model and the flow graph from
+     `Latex.build_graph` agree with the section.
+   - the section round-trips through its codec, and its `expands_to` lists
+     account for every compiled compartment, transition and stream once.
 
-   "parse facts" pins what the sameness rule of that proposal relies on:
-   redundant parentheses, the spelling of a number, comments, layout and the
-   position of a `let` do not change a declared tree; operand order, grouping
-   and units do. *)
+   "parse facts" pins what deciding sameness by declared-tree equality relies
+   on: redundant parentheses, the spelling of a number, comments, layout and
+   the position of a `let` do not change a declared tree; operand order,
+   grouping and units do. *)
 
 module D = Declared
 
@@ -88,7 +89,7 @@ let rec walk_section (on_expr : json -> json -> unit) (on_name : string * string
   | `List xs -> List.iter (walk_section on_expr on_name) xs
   | _ -> ()
 
-(* ── Invariant 10 ────────────────────────────────────────────────────────── *)
+(* ── Names and reads ─────────────────────────────────────────────────────── *)
 
 let expansion_of bases name =
   List.exists (fun base -> Expander.is_expansion_of ~base name) bases
@@ -164,7 +165,7 @@ let check_names file (d : D.declared_model) =
           (String.concat ", " kinds)) kinds_of;
   (!n_names, !n_exprs)
 
-(* ── Invariant 11 ────────────────────────────────────────────────────────── *)
+(* ── Model structure and flow graph ──────────────────────────────────────── *)
 
 (* Names the compiler invents carry a double underscore: a `via` stage
    dimension `__<transition>_stage`, a hyper-Erlang stage compartment
@@ -497,8 +498,9 @@ let section_of path =
   snd (compile ~filename:path
          (Filename.remove_extension (Filename.basename path)) (read_file path))
 
-(* The three kinds that only a hand-written fixture used to reach each have a
-   compiled golden of their own (`tests/fixtures/declared_names`). *)
+(* Three name kinds each have a compiled golden of their own in
+   `tests/fixtures/declared_names`, and each such golden holds a name of its
+   kind. *)
 let test_declared_names_fixtures () =
   let dir = Filename.concat repo_root "tests/fixtures/declared_names" in
   List.iter (fun (file, kind) ->
@@ -861,7 +863,6 @@ let test_doc_comment_is_not_a_model_difference () =
             || ends_with ~suffix:".katex_loss" path) then
       Alcotest.failf "a doc comment changed a field that is not `katex`: %s" path)
     diffs;
-  (* Stated outright: which fields differed. *)
   Alcotest.(check (list string)) "only the renderings that show beta"
     [ "transitions[0].dynamics.rate.rate.katex";
       "transitions[0].dynamics.rate.rate.katex_loss" ] diffs
@@ -923,10 +924,9 @@ let test_resolved_is_silent () =
     (List.length (w203 (with_timepoints "  midpoint = 40 'days")))
 
 (* gh#1117. `inclusive_end = true | false` is a Boolean word chosen by
-   spelling, as a reactive intervention's `once` is. The compiled schedule was
-   right, and the section tagged the word unresolved, so every model using the
-   flag warned and `camdl diff` read the intervention as having unknown
-   dependencies. *)
+   spelling, as a reactive intervention's `once` is, so the section tags it a
+   keyword. Tagged unresolved, it would make every model using the flag warn (W203)
+   and `camdl diff` read the intervention as having unknown dependencies. *)
 let with_date_range inclusive_end =
   Printf.sprintf {|
 time_unit = 'days

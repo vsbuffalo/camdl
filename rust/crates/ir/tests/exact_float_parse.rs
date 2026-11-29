@@ -7,9 +7,10 @@
 //! back was then not the value it computed, and an IR constant the compiler
 //! wrote was not the constant the runtime simulated with. The workspace
 //! enables serde_json's `float_roundtrip` feature (`rust/Cargo.toml`), which
-//! makes the parser correctly rounded. Every crate that reads JSON depends on
-//! `ir`, so cargo's feature unification turns the feature on for all of them
-//! whenever this crate builds — which is why the invariant is pinned here.
+//! makes the parser correctly rounded. The feature is declared once in
+//! `[workspace.dependencies]` and every crate takes serde_json with
+//! `serde_json.workspace = true`, so a crate built alone (`cargo test -p ir`)
+//! parses exactly too.
 //!
 //! Two properties are checked:
 //!
@@ -230,8 +231,8 @@ fn ir_files() -> Vec<PathBuf> {
 #[test]
 fn ir_constants_parse_to_the_nearest_double_of_their_written_decimal() {
     let files = ir_files();
-    // The committed set is 135 files; a much smaller count means the walk
-    // missed a directory and the test would pass vacuously.
+    // A count well below the committed set means the walk missed a directory
+    // and the test would pass vacuously.
     assert!(files.len() >= 130, "found only {} IR files", files.len());
     let mut n_literals = 0usize;
     for path in &files {
@@ -257,8 +258,9 @@ fn ir_constants_parse_to_the_nearest_double_of_their_written_decimal() {
 /// Loading an IR file through the real entry point carries the exact doubles
 /// into the model: re-serializing the loaded envelope to a `Value` (no text
 /// in between, so nothing is re-parsed) contains the nearest double of every
-/// float literal the file holds. The six files that held the 39 constants the
-/// default parser moved are named so a reader can see they are covered.
+/// float literal the file holds. The six files that held constants the
+/// default parser read one ULP away are named so a reader can see they are
+/// covered.
 #[test]
 fn ir_load_carries_the_exact_written_constants_into_the_model() {
     let mut loaded = 0usize;

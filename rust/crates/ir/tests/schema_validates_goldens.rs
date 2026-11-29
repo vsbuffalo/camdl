@@ -1,11 +1,12 @@
-//! `ir/schema.json` is the written-down form of the IR's wire shape, but no
-//! code reads it: the OCaml and Rust serde implementations are each written by
-//! hand, so the schema drifts the moment a change to them is not mirrored here.
-//! This test makes that drift a failure. It validates the `model` object of
-//! every `ocaml/golden/*.ir.json` (what the compiler emits) and every
-//! `ir/golden/*.ir.json` (the frozen Rust-side set) against the schema, and checks that the schema rejects shapes it does not declare, so a
-//! passing run means the schema covers the goldens rather than accepting
-//! anything.
+//! `ir/schema.json` is the written-down form of the IR's wire shape, but
+//! neither serializer is generated from it: the OCaml and Rust serde
+//! implementations are each written by hand, so the schema drifts the moment a
+//! change to them is not mirrored in it. This test makes that drift a failure.
+//! It validates the `model` object of every `ocaml/golden/*.ir.json` (what the
+//! compiler emits) and every `ir/golden/*.ir.json` (the frozen Rust-side set)
+//! against the schema, and checks that the schema rejects shapes it does not
+//! declare, so a passing run means the schema covers the goldens rather than
+//! accepting anything.
 
 use std::path::{Path, PathBuf};
 

@@ -1,7 +1,6 @@
-(* Counterfactual-contrasts frontend tests (proposal 2026-06-25): the
-   `contrasts {}` surface and its diagnostics. Drives the real compile pipeline
-   (Compiler.compile) over inline models and asserts each surviving contrast
-   diagnostic — E292 (run-member in a rate), E293 (run-member in a quantities
+(* Counterfactual-contrasts frontend tests: the `contrasts {}` surface and its
+   diagnostics. Drives the compile pipeline (Compiler.compile) over inline
+   models and asserts each contrast diagnostic: E292 (run-member in a rate), E293 (run-member in a quantities
    recipe, with its ns-branched hint), E294 (undeclared run / member), E295
    (malformed body, located), E297 (operand dimension mismatch), and E298
    (duplicate contrast name, located). Mirrors test_quantities.ml. *)
@@ -22,7 +21,7 @@ let contains_substring ~needle s =
 (* ── Compile harness ─────────────────────────────────────────────────────── *)
 
 (* Compile [src] under structured (JSON) diagnostics and return the JSON error
-   payload string, asserting the compile FAILED. [dim_check] defaults to false
+   payload string, asserting the compile failed. [dim_check] defaults to false
    (the dimensional pass off, matching the quantities tests) so the
    expander-level contrast diagnostics fire without dimensional noise; the E297
    dimensional test turns it on. *)
@@ -120,7 +119,7 @@ let test_e292_run_member_in_rate () =
 
 (* ── E293: run-member in a quantities recipe (+ the ns-branched hint) ─────── *)
 
-(* For a quantities-namespace operand the corrected in-recipe form is the BARE
+(* For a quantities-namespace operand the corrected in-recipe form is the bare
    member name (`quantities.foo` does not parse). *)
 let test_e293_quantities_hint () =
   let d = expect_code ~code:"E293" (e293_src "run1.quantities.total") in
@@ -151,7 +150,7 @@ let test_e294_undeclared_member () =
   Alcotest.(check bool) "E294 names the undeclared member" true
     (contains_substring ~needle:"no quantity named 'nope'" (diag_message d))
 
-(* ── E295: malformed body (a bare const), and it must be LOCATED ──────────── *)
+(* ── E295: malformed body (a bare const), and it must be located ──────────── *)
 
 let test_e295_malformed_body_located () =
   let d = expect_code ~code:"E295" (model_contrasts "      averted = 5.0") in

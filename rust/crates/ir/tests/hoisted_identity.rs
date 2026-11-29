@@ -9,8 +9,7 @@
 //!
 //! What it checks: the two files have the same `model_ir_hash`, and the test
 //! bites, because the rate refers to its hoisted factor by a different name in
-//! each. Before the fix the hashes were `54f591759354873b…` and
-//! `38edb1fe10c6e8f3…`.
+//! each.
 
 use std::path::{Path, PathBuf};
 

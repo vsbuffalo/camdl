@@ -1,6 +1,4 @@
-(* `stage(...)` and `stages(...)` (proposal
-   2026-11-17-unified-staged-residence, "Explicit stages" and "Existing
-   spellings").
+(* `stage(...)` and `stages(...)`.
 
    `stage(E[a], 2)` names one residence location of a staged compartment and
    `st in stages(E)` binds a variable over its locations. These tests assert
@@ -646,7 +644,7 @@ let test_hyper_erlang_is_reserved () =
   expect_error ~code:"E373" ~mentions:[ "`st in stages(I)`"; "are reserved" ]
     (hyper_src "  x[st in stages(I)] : transfer(fraction = 0.5, from = S, to = R) at [10 'days]\n")
 
-(* ── The spellings these forms replace ───────────────────────────────────── *)
+(* ── Refused spellings of a stage ────────────────────────────────────────── *)
 
 (* A generated stage dimension named in a binder, a sum, a named index or a
    declaration: refused, naming `stages(E)`. *)
