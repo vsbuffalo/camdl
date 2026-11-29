@@ -239,6 +239,8 @@ pub(crate) struct PreCutDependence {
 ///   row before the cut and the cut;
 /// - a step table (`method = constant`) depends only on rows at or before its
 ///   argument, so on rows after the cut only through a negative lag;
+/// - a linear or step table whose first row is after the cut holds that row's
+///   value before it, so a run before the cut depends on its first row;
 /// - a negative lag, which only IR built directly carries (the compiler
 ///   refuses one, E424), reads arguments after the cut from model times
 ///   before it, so the rows after the cut up to the last argument read count
@@ -281,6 +283,11 @@ pub(crate) fn pre_cut_dependence(
             let (lo, hi) = (t_start - shift, cut - shift);
             let n = match method {
                 TableMethod::Spline => rows_after,
+                // A table whose first row is after the cut, read only before
+                // it: before its first row a table's value is that row's
+                // (under --allow-forcing-extrapolation), so every argument
+                // read depends on the first row and on no other.
+                TableMethod::Linear | TableMethod::Constant if after(times[0]) && !after(hi) => usize::from(lo <= hi),
                 TableMethod::Constant => times.iter().filter(|&&x| after(x) && x <= hi + TIME_TIE_EPS).count(),
                 TableMethod::Linear if after(hi) => {
                     // A negative lag: the rows after the cut up to the
@@ -1003,6 +1010,25 @@ mod tests {
         assert_eq!(dependence(parameter(InterpMethod::Constant), 50.0), vec![], "a step table reads no row after the cut");
         assert_eq!(dependence(parameter(InterpMethod::Linear), 50.0), vec![("pop".to_string(), 1)], "as with no lag");
         assert_eq!(dependence(parameter(InterpMethod::Spline), 50.0), vec![("pop".to_string(), 2)]);
+    }
+
+    /// A table whose first row, at day 60, is after a cut at day 50. Before its
+    /// first row a table holds that row's value (under
+    /// --allow-forcing-extrapolation), so a run from day 0 reads the day-60
+    /// row's value at every time before the cut, for a linear and a step table
+    /// alike.
+    #[test]
+    fn values_before_a_tables_first_row_depend_on_it() {
+        let late = |m: InterpMethod| {
+            TimeFuncKind::Interpolated(Interpolated::knots(
+                [60.0, 100.0].map(Expr::const_).to_vec(),
+                [4.0, 5.0].map(Expr::const_).to_vec(),
+                m,
+            ))
+        };
+        for m in [InterpMethod::Linear, InterpMethod::Constant] {
+            assert_eq!(dependence(vec![forcing("pop", late(m.clone()), None)], 50.0), vec![("pop".to_string(), 1)], "{m:?}");
+        }
     }
 
     /// Holding applies to the compiled model each forcing stated `hold`, at

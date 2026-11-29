@@ -735,7 +735,12 @@ times from the run's start to the cut:
 - a linear table depends on the first row after the cut when the cut falls
   strictly between two rows and the run reads an argument between the last row
   before the cut and the cut;
-- a step table (`method = constant`) never does;
+- a step table (`method = constant`) depends on no row after the cut, except as
+  below;
+- a linear or step table whose first row is after the cut holds that row's value
+  before it (refused as `forcing-outside-range` unless
+  `--allow-forcing-extrapolation` is given), so every value before the cut
+  depends on its first row;
 - a lag, which is never negative (language spec §7, "Lagged forcing"), moves the
   arguments read before the cut earlier, and a lag that is a parameter is judged
   as a lag of 0, the value whose arguments reach closest to the cut.
