@@ -373,7 +373,7 @@ fn apply_bin(op: &BinOp, a: f64, b: f64, allow: bool) -> f64 {
                 a.rem_euclid(b)
             }
         }
-        // NaN for a NaN operand, as in `eval_resolved` (gh#1382).
+        // NaN for a NaN operand, as in `eval_resolved`.
         BinOp::Min | BinOp::Max | BinOp::Eq | BinOp::Neq | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge
             if a.is_nan() || b.is_nan() => f64::NAN,
         BinOp::Min => a.min(b),
@@ -582,7 +582,7 @@ unsafe fn run(
                 // Matching `eval_resolved`: the then branch for a positive
                 // predicate, the else branch for zero or a negative, and NaN
                 // for a NaN predicate, so a degenerate operation in it reaches
-                // the rate guard (gh#1382). The NaN arm is explicit because
+                // the rate guard. The NaN arm is explicit because
                 // `pred <= 0.0` is false for NaN.
                 if pred <= 0.0 {
                     sp -= 1;

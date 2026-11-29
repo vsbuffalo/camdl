@@ -414,6 +414,56 @@ fn a_degenerate_operation_in_a_table_index_is_refused_without_the_setting() {
     }
 }
 
+/// A NaN that no degenerate operation produced: `exp(1000 * S) - exp(1000 * S)`
+/// is `inf - inf`. No per-operation check fires, so `eval_expr` returns it as
+/// a value too, and under `min`, as a condition's predicate and as a table
+/// index it must stay NaN there as well, or the string-keyed path would give a
+/// number where the default path gives NaN (gh#1382). Both paths then refuse
+/// the rate as `NonFiniteRate` without the setting, and the guard coerces it
+/// to 0 under it, with no counter moving.
+#[test]
+fn a_nan_from_arithmetic_that_is_not_degenerate_gives_the_same_outcome_on_both_paths() {
+    let _guard = COUNTERS.lock().unwrap_or_else(|e| e.into_inner());
+    use ir::{
+        expr::{TableLookupExpr, TableLookupWrap},
+        table::{OobPolicy, Table, TableSource},
+    };
+    let nan = || bin(BinOp::Sub, overflow(), overflow());
+    let rates = [
+        ("min", bin(BinOp::Min, nan(), c(1.0))),
+        ("condition", cond(nan(), c(2.0), c(3.0))),
+        (
+            "table index",
+            Expr::TableLookup(TableLookupWrap {
+                table_lookup: TableLookupExpr { table: "rows".into(), indices: vec![nan()] },
+            }),
+        ),
+    ];
+    let mut wrong = Vec::new();
+    for (name, rate) in rates {
+        let mut ir = model(std::slice::from_ref(&rate), vec![]);
+        ir.tables.push(Table {
+            name: "rows".into(),
+            source: TableSource::Inline { values: vec![c(2.0), c(3.0)] },
+            out_of_bounds: OobPolicy::Error,
+            cell_kind: None,
+        });
+        for (path, settings) in [("default", STRICT), ("eval_unresolved", STRICT_UNRESOLVED)] {
+            let got = propensities(&compiled(&ir, settings));
+            if !matches!(got, Err(SimError::NumericalCollapse { kind: CollapseKind::NonFiniteRate, .. })) {
+                wrong.push(format!("[{name}, {path}, allow = false] want NonFiniteRate, got {got:?}"));
+            }
+        }
+        for (path, settings) in [("default", ALLOW), ("eval_unresolved", ALLOW_UNRESOLVED)] {
+            let (p, moved) = counting(|| propensities(&compiled(&ir, settings)));
+            if p.as_ref().ok() != Some(&vec![0.0]) || ops(&moved) != (0, 0, 0) {
+                wrong.push(format!("[{name}, {path}, allow = true] want Ok([0.0]) uncounted, got {p:?}, {moved:?}"));
+            }
+        }
+    }
+    assert!(wrong.is_empty(), "paths with the wrong outcome:\n{}", wrong.join("\n"));
+}
+
 /// The issue's reproduction: a committed spatial fixture whose coupling term
 /// divides by an empty patch's population, run on chain-binomial. Under the
 /// setting the default path and the string-keyed path report the same,
