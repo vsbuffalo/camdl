@@ -1,0 +1,53 @@
+# C5: whether each usable data set's first fit gives a forecast from its stored states (200 x 500) and from a filter per
+# draw at 500 and 5000 particles, with each filter refusal's class. Written by gen/state_source.py score.
+seed	fit_200x500	filter_500	filter_500_cause	filter_5000	filter_5000_cause
+33	ok	ok		not_run	
+73	ok	failed	zero_likelihood	not_run	
+13	ok	ok		ok	
+14	ok	ok		ok	
+16	ok	ok		ok	
+19	ok	ok		ok	
+25	ok	ok		ok	
+32	ok	failed	zero_likelihood	ok	
+36	ok	ok		ok	
+38	ok	ok		ok	
+44	ok	ok		ok	
+49	ok	ok		ok	
+50	ok	ok		ok	
+51	ok	ok		ok	
+52	ok	ok		ok	
+58	ok	failed	zero_likelihood	ok	
+60	ok	ok		ok	
+62	ok	ok		ok	
+70	ok	ok		ok	
+76	ok	ok		ok	
+77	ok	ok		ok	
+86	ok	ok		ok	
+87	ok	ok		ok	
+91	ok	ok		ok	
+94	ok	ok		ok	
+99	ok	ok		ok	
+101	ok	ok		ok	
+104	ok	ok		ok	
+105	ok	ok		ok	
+107	ok	ok		ok	
+108	ok	ok		ok	
+109	ok	ok		ok	
+111	ok	ok		ok	
+117	ok	ok		ok	
+119	ok	ok		ok	
+125	ok	ok		ok	
+129	ok	ok		ok	
+131	ok	ok		ok	
+136	ok	ok		ok	
+150	ok	ok		ok	
+155	ok	ok		ok	
+162	ok	ok		ok	
+163	ok	ok		ok	
+165	ok	failed	zero_likelihood	ok	
+169	ok	ok		ok	
+174	ok	ok		ok	
+182	ok	ok		ok	
+188	ok	ok		ok	
+189	ok	ok		ok	
+192	ok	ok		ok	

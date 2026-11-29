@@ -1,0 +1,9 @@
+# The verdict of each criterion of docs/dev/notes/2026-11-29-pgas-state-source-measurement.md, and the default allocation
+# its rule selects. Written by gen/state_source.py score.
+criterion	verdict	detail
+C3_33	fail	20 of 20 fits; max |z| 4.48 against the Bonferroni t bound 3.46 over 19 functionals
+C3_73	pass	10 of 10 fits; max |z| 1.29 against the Bonferroni t bound 4.11 over 19 functionals
+C4	fail	mean paired difference 5.17e-05, 95% upper bound 0.000176, against 10% of the filter's mean error 0.000285 = 2.85e-05
+C5	pass	the fit source forecasts from 50 of 50 fits
+C6	pass	the fit source forecasts from 10 of 10 fits of seed 73 (the filter from 0); accuracy by C3_73
+default	4000x25	the cheapest allocation whose paired error excess over the best (4000x25, 4.41e-05) has a 95% upper bound below 10% of it
