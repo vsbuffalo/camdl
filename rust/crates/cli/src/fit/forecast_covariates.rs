@@ -272,24 +272,26 @@ pub(crate) fn classify(
                 }
                 CompiledTimeFuncKind::CubicSpline(s) => table(TableMethod::Spline, &s.xs, &s.ys, s.eval(origin)),
             };
-            // A table is read after the origin when it has a row after the
-            // origin and the run's last argument passes the origin; a step
-            // table only when one of those rows lies within the last argument.
-            // A cubic spline's value at every argument depends on every row,
-            // so one with a row after the origin is read after it whatever
-            // the lag and the reach.
+            // A table is read after the origin when the values the run takes
+            // after the origin depend on one of its rows after the origin
+            // ([`rows_read`] over the arguments of the model times from the
+            // origin to the end of the reach). When none does, the reason is
+            // the first that applies: the table has no row after the origin;
+            // the last argument read is at or before the origin; or, for a
+            // step table, its next row is past the last argument.
             let kind = match kind {
                 ReadKind::Table(t) => {
                     let times = table_times(&tf.kind);
+                    let (_, max) = lag.range();
+                    let window = ArgumentWindow { lo: origin - max, hi: reach_arg };
+                    let read_after = rows_read(t.method, times, window).into_iter().any(after_origin);
                     match times.iter().copied().find(|&x| after_origin(x)) {
+                        _ if read_after => {
+                            ReadKind::Table(TableRead { lag, source: decl.data_source.as_ref().map(|d| d.path.clone()), ..t })
+                        }
                         None => ReadKind::NoStatement(Unread::TableEndsByOrigin { end: t.end }),
-                        Some(_) if t.method != TableMethod::Spline && !after_origin(reach_arg) => {
-                            ReadKind::NoStatement(Unread::WithinLag { lag })
-                        }
-                        Some(next) if t.method == TableMethod::Constant && next > reach_arg + TIME_TIE_EPS => {
-                            ReadKind::NoStatement(Unread::NoStepInReach { next })
-                        }
-                        Some(_) => ReadKind::Table(TableRead { lag, source: decl.data_source.as_ref().map(|d| d.path.clone()), ..t }),
+                        Some(_) if !after_origin(reach_arg) => ReadKind::NoStatement(Unread::WithinLag { lag }),
+                        Some(next) => ReadKind::NoStatement(Unread::NoStepInReach { next }),
                     }
                 }
                 other => other,
@@ -917,14 +919,20 @@ mod tests {
         }
     }
 
-    /// A forcing with a lag of 10 days reads its table at t − 10: a reach of
-    /// 7 days reads it only up to the origin and needs no statement, and a
-    /// reach of 14 days reads it after the origin and needs one.
+    /// A forcing with a lag of 10 days reads its table at t − 10, from an
+    /// origin at day 24, through rows at 0, 20, 40, 60 and 100. A reach of 6
+    /// days reads arguments up to day 20, a row before the origin, and needs
+    /// no statement. A reach of 7 days reads arguments up to day 21, whose
+    /// value is interpolated toward the day-40 row, after the origin, so it
+    /// needs a statement although its last argument is before the origin; so
+    /// does a reach of 14 days, which reads arguments after the origin.
     #[test]
     fn a_lagged_table_needs_a_statement_only_once_the_reach_exceeds_its_lag() {
         let lagged = || vec![forcing("pop", table(InterpMethod::Linear), Some(10.0))];
-        let short = readings(lagged(), 24.0, 31.0);
+        let short = readings(lagged(), 24.0, 30.0);
         assert_eq!(kind_of(&short, "pop"), &ReadKind::NoStatement(Unread::WithinLag { lag: LagBound::Constant(10.0) }));
+        let toward = readings(lagged(), 24.0, 31.0);
+        assert!(matches!(kind_of(&toward, "pop"), ReadKind::Table(_)), "day 21 interpolates toward the day-40 row");
         let long = readings(lagged(), 24.0, 38.0);
         let ReadKind::Table(t) = kind_of(&long, "pop") else { panic!("a reach past the lag reads the table") };
         assert_eq!(t.lag, LagBound::Constant(10.0));
@@ -934,7 +942,7 @@ mod tests {
             err.contains("It has a lag of 10 days, so the forecast reads its table at t − lag, after the origin up to t = 28."),
             "{err}"
         );
-        let refused = Covariates::resolve(&short, &[spec("pop=hold")], &ctx(&cal, 24.0, 7.0)).unwrap_err();
+        let refused = Covariates::resolve(&short, &[spec("pop=hold")], &ctx(&cal, 24.0, 6.0)).unwrap_err();
         assert!(refused.contains("needs no statement") && refused.contains("lag"), "{refused}");
     }
 

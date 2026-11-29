@@ -1056,24 +1056,28 @@ full cloud).
 at every time, and after a forecast's origin its values may have been fixed in
 advance (a planned campaign, a scenario), observed later, or not known; camdl
 cannot tell which. Before any filter runs, a forecast classifies each forcing
-the model declares. A forcing is read after the origin when the run, up to the
-end of the reach, evaluates its table at an argument after the origin. The
-argument is `t − lag` for a forcing with a `lag`, which is never negative
-(language spec §7, "Lagged forcing"): a positive lag is read after the origin
-only once the reach exceeds the lag, and a lag that is a parameter is judged at
-the lag of each draw the forecast runs (after `--n-draws` subsampling), so the
-last argument is the end of the reach minus the smallest of them. An
-`interpolated` forcing with `method = linear` (whatever its source) is so read
-when its table has a row after the origin and the last argument passes the
-origin; one with `method = constant` only when such a row lies at or before the
-last argument. One with `method = spline` is so read whenever its table has a
-row after the origin, whatever the lag and the reach, because a natural cubic
-spline's value at every argument depends on every row. The periodic kinds, a
-formula in `t`, a `piecewise` forcing (whose values the model declares, and
-which holds its last value after its last breakpoint) and a `bspline` are never
-so read; a forecast whose reach passes a `piecewise` breakpoint says so in a
-note, on stderr and in `forecast.json`. A forecast that reads a table forcing
-after its origin is refused until the user states what those values are, with
+the model declares. A forcing is read after the origin when the values the run
+takes from the origin to the end of the reach depend on a row of its table after
+the origin. The run reads the table at the argument `t − lag` for a forcing with
+a `lag`, which is never negative (language spec §7, "Lagged forcing"), so its
+last argument is the end of the reach minus the lag; a lag that is a parameter
+is judged at the lag of each draw the forecast runs (after `--n-draws`
+subsampling), and the last argument is the end of the reach minus the smallest
+of them. An `interpolated` forcing with `method = linear` (whatever its source)
+depends on each row its arguments pass and on both rows around an argument that
+falls between two, so it is so read when its last argument passes the origin, or
+falls strictly between a row before the origin and one after it: a lag of 10
+days over a reach of 7 days from an origin at day 24 reads the argument 21,
+interpolated toward a row at day 40. One with `method = constant` is so read
+only when a row after the origin lies at or before the last argument. One with
+`method = spline` is so read whenever its table has a row after the origin,
+whatever the lag and the reach, because a natural cubic spline's value at every
+argument depends on every row. The periodic kinds, a formula in `t`, a
+`piecewise` forcing (whose values the model declares, and which holds its last
+value after its last breakpoint) and a `bspline` are never so read; a forecast
+whose reach passes a `piecewise` breakpoint says so in a note, on stderr and in
+`forecast.json`. A forecast that reads a table forcing after its origin is
+refused until the user states what those values are, with
 `--covariate FORCING=STATEMENT` (repeatable, one per forcing):
 
 ```
