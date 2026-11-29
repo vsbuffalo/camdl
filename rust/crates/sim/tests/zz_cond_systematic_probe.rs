@@ -25,7 +25,7 @@
 //!
 //! | fixture | support | scored bins `df` at `M = 400k` | `z` | implied `D` |
 //! | ------- | ------: | -----------------------------: | --: | ----------: |
-//! | TRAP    |     131 |                            ~126 | 2.36 (a REAL defect) | 9.4e−5 |
+//! | TRAP    |     131 |                            ~126 | 2.36 (a real defect) | 9.4e−5 |
 //! | DENSE   |    3538 |                           1956 | 1.16 |      1.8e−4 |
 //!
 //! Read that the right way round. DENSE's `z = 1.16` does **not** bound the
@@ -103,9 +103,9 @@ use sim::rng::StatefulRng;
 // ═══════════════════════════════════════════════════════════════════════════
 
 /// Local copy of `systematic_resample_core` (it is `pub(crate)`, and an
-/// integration test is a separate crate). Kept byte-equivalent to
-/// `rust/crates/sim/src/inference/resampling.rs:32` so the enumeration below is
-/// of the selection loop camdl actually runs.
+/// integration test is a separate crate). Kept equivalent, for `n > 0`, to
+/// `systematic_resample_core` in `rust/crates/sim/src/inference/resampling.rs`
+/// so the enumeration below is of the selection loop camdl runs.
 fn systematic_core(weights: &[f64], u0: f64) -> Vec<usize> {
     let n = weights.len();
     let u = u0 / n as f64;
@@ -253,8 +253,9 @@ struct Verdict {
 ///   `a`, so this is it.
 /// - **realised**: `P̃(a⁻ʳ, j) = ρ_W(a⁻ʳ, r)/Z · Wʲ·L(j)/ΣWᵐL(m)`. The free
 ///   block is drawn conditional on `Aʳ = r` and `Aʳ` is then overwritten by an
-///   ancestor-sampling draw that never looks at `a⁻ʳ` —
-///   `pgas.rs:2152` then `pgas.rs:2372`.
+///   ancestor-sampling draw that never looks at `a⁻ʳ`: in `csmc_as`
+///   (`pgas.rs`), the conditional resample of the free block, then the
+///   ancestor-sampling choice of `ref_ancestor`.
 ///
 /// `L` stands for the ancestor-sampling likelihood factor
 /// `f(x⋆ₛ | xʲₛ₋₁) · S(j)`, i.e. the Eq.-(17) transition density times the
@@ -755,7 +756,7 @@ fn snare_geometry_is_a_live_unrepaired_ancestor_move() {
 /// [`snare_geometry_is_a_live_unrepaired_ancestor_move`]:
 ///
 /// ```text
-/// rust/crates/sim/src/inference/pgas.rs:2153
+/// rust/crates/sim/src/inference/pgas.rs, in csmc_as
 ///   -   conditional_multinomial_resample(&log_weights, j_ref, &mut resample_rng);
 ///   +   conditional_systematic_resample(&log_weights, j_ref, &mut resample_rng);
 /// ```

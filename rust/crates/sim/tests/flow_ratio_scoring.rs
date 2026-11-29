@@ -1,9 +1,9 @@
-//! Proposal 2026-09-09: a `FlowRatio` stream is scored as the ratio of its two
-//! accumulated bins over the row's window, and a window with no denominator
-//! events projects NaN, which every paired likelihood family scores under the
-//! existing NaN contract: a row with `n = 0` scores exactly 0 (gh#812), and a
-//! row that recorded events the trajectory made none of is refused with the
-//! argument named.
+//! A `FlowRatio` stream is scored as the ratio of its two accumulated bins over
+//! the row's window, and a window with no denominator events projects NaN,
+//! which every paired likelihood family scores under the NaN contract: a row
+//! with `n = 0` scores exactly 0 (gh#812), and a row that recorded events the
+//! trajectory made none of is refused with the argument named. The design is
+//! `docs/dev/proposals/2026-09-09-proportion-of-flows-over-a-window.md`.
 //!
 //! Deterministic flows (`--> Dc @ deterministic(Kc)`, `--> Df @
 //! deterministic(Kf)`) so the per-window bins are exact and the projected
@@ -11,8 +11,7 @@
 //! every filter routes through, as `per_stream_reset.rs` does, rather than a
 //! filter, because the property under test is the seam's.
 //!
-//! Two mutation checks are made executable here rather than left as a
-//! reviewer's exercise: the fraction is asymmetric (3 : 8, not 1 : 2), so a
+//! Two mutation checks are executable here: the fraction is asymmetric (3 : 8, not 1 : 2), so a
 //! reader that swapped the numerator and denominator bins fails the value
 //! assertion; and a reader that returned 0 for a zero denominator instead of
 //! NaN fails `is_nan` and the named-cause assertions.
@@ -233,7 +232,7 @@ fn a_ratio_stream_scores_the_windows_flow_ratio() {
     for ui in 0..times.len() {
         let (bins, p, ll) = score_window(&obs, &mut acc, &week, ui, &params);
         // Each window is scored on its own week's tally: the two bins were
-        // reset at the window's start (gh#833's schedule), so the third
+        // reset at the window's start, so the third
         // window reads 21 and 56, not 63 and 168.
         assert_eq!(bins, vec![21, 56], "window {ui}: numerator then denominator bins");
         assert_eq!(
@@ -315,8 +314,7 @@ fn a_window_with_no_denominator_events_projects_nan_under_every_family() {
     }
 
     // A fraction reported directly, and a binary outcome: no `n` to be zero,
-    // so the row is refused outright, and named (bernoulli's NaN guard is
-    // 736e4f2e; before it the row scored a finite floor).
+    // so the row is refused outright, and the refusal names the argument.
     for (label, lik, kind, observed, arg) in [
         ("beta", beta(), ParamKind::Probability, 0.4, "mean"),
         ("bernoulli", bernoulli(), ParamKind::Count, 1.0, "p"),

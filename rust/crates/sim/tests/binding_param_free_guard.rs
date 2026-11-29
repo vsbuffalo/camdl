@@ -1,12 +1,11 @@
-//! Fix B safety net: a shared binding body must be **state-only** — it may not
-//! reference an estimated `Param`.
+//! A shared binding body must be **state-only**: it may not reference an
+//! estimated `Param`.
 //!
 //! Gradient correctness silently rests on this. `autodiff.ml` maps
-//! `BindingRef → 0` and `pgas::collect_param_refs` returns `{}` for a
-//! `BindingRef`, both justified *only* because `d(binding)/dp ≡ 0`. If a
+//! `BindingRef → 0` and `gradient_capability::collect_param_refs` returns `{}`
+//! for a `BindingRef`, both justified *only* because `d(binding)/dp ≡ 0`. If a
 //! binding body ever held a `Param`, NUTS would see a zero where a real
-//! derivative belongs and fit the wrong answer with no error — the worst
-//! class of bug for software that informs public-health decisions.
+//! derivative belongs and fit the wrong answer with no error.
 //!
 //! The OCaml extraction guard (`expander.ml::body_refs_param_or_let`) prevents
 //! the compiler from ever emitting such a binding. This test pins the
@@ -18,8 +17,8 @@ use std::path::PathBuf;
 
 use sim::compiled_model::CompiledModel;
 
-/// The binding-bearing golden (Fix-B trap #1 model: an 8-term mixed int/real
-/// aggregate hoisted into `model.bindings`).
+/// The binding-bearing golden: an 8-term mixed int/real aggregate hoisted into
+/// `model.bindings`.
 const BINDING_MODEL: &str = "sir_reservoir_mixed";
 
 fn load_with_params(name: &str) -> ir::Model {

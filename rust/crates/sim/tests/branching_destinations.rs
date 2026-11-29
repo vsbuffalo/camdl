@@ -1,4 +1,4 @@
-//! Probabilistic branching runtime correctness (wave 2 / malaria #2).
+//! Probabilistic branching runtime correctness.
 //!
 //! The branching DSL `S --> { I_symp : p_symp, I_asym : 1-p_symp }`
 //! desugars to two IR transitions sharing source S. Correctness
@@ -14,8 +14,7 @@
 //!    If source-grouping used the wrong weights (or didn't group at
 //!    all), this ratio would be biased.
 //!
-//! Both invariants are checked under Gillespie, tau-leap, and
-//! chain-binomial.
+//! Both invariants are checked under Gillespie and chain-binomial.
 
 use std::path::Path;
 use sim::{
@@ -37,7 +36,7 @@ fn golden_path(name: &str) -> String {
 fn load_branching() -> (ir::Model, CompiledModel) {
     let contents = std::fs::read_to_string(golden_path("branching_si_symp_asym"))
         .expect("read fixture");
-    let mut model: ir::Model = ir::from_str(&contents).unwrap();  // gh#audit-C8
+    let mut model: ir::Model = ir::from_str(&contents).unwrap();
     if let Some(preset) = model.presets.first() {
         for p in &mut model.parameters {
             if let Some(&v) = preset.params.get(&p.name) {
@@ -146,9 +145,10 @@ fn test_branching_gillespie_split_ratio() {
         t_end: model.simulation.t_end,
         output_dt: None,
     });
-    // 200 seeds × ~900 infections ≈ 180k Bernoulli draws; tolerance
-    // of 0.02 is ~9σ for a binomial proportion. The key thing this
-    // would catch is a systematic bias from wrong split weights.
+    // 200 seeds × ~900 infections ≈ 180k Bernoulli draws, so the pooled
+    // proportion's standard error is sqrt(0.6·0.4/180000) ≈ 0.0012 and a
+    // tolerance of 0.02 is ~17σ. What this catches is a systematic bias
+    // from wrong split weights.
     assert_split_ratio(&compiled,
         |seed| GillespieSim.run(&compiled, &params, seed, &config).unwrap(),
         0.6, 0.02, "gillespie");

@@ -1,6 +1,5 @@
-//! The recursive, allocating periodic B-spline evaluator camdl used before
-//! `sim::bspline` (proposal 2026-10-27-estimable-bsplines §3, §9 Stage 1),
-//! kept verbatim as a test oracle and as the "before" arm of
+//! A recursive, allocating periodic B-spline evaluator, independent of
+//! `sim::bspline`'s implementation: a test oracle and the comparison arm of
 //! `benches/spline_eval.rs`. Not part of the library.
 //!
 //! `bspline_value` is the naive Cox–de Boor recursion over a full knot vector,
@@ -46,8 +45,7 @@ pub fn bspline_value(x: f64, i: usize, degree: u32, knots: &[f64]) -> f64 {
 ///
 /// Algorithm matches pomp's `periodic_bspline_basis_eval_deriv`
 /// numerically (we verify against the pomp oracle TSV) but is a
-/// clean-room implementation from primary sources — see module-level
-/// comment for citations.
+/// clean-room implementation from primary sources.
 ///
 /// Returns 0.0 for `period <= 0`, empty coefs, or `n_basis <= degree`.
 pub fn eval_periodic_bspline_recursive(

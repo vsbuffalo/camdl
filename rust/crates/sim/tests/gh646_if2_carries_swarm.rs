@@ -2,7 +2,7 @@
 //! iteration m, not reset every particle to the previous swarm mean.
 //!
 //! Ionides et al. (2015) Algorithm 1 perturbs Θ^F_{0,j} ~ h_0(θ | Θ^{m−1}_j; σ_m):
-//! the j-th particle starts from its OWN θ. pomp does the same
+//! the j-th particle starts from its own θ. pomp does the same
 //! (pomp 6.4 `R/mif2.R`: the full `paramMatrix` is carried across iterations;
 //! the swarm mean goes only into `traces`).
 //!

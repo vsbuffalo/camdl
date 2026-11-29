@@ -1,9 +1,6 @@
-//! Guard for the real-compartment INTERVENTION branch through the effect-seam
-//! refactor (step 2). `apply_intervention` historically handled real (f64)
-//! compartments (`global_to_real`), but no golden or corner-case fixture ever
-//! exercised it — so routing interventions through the shared `resolve_effects`
-//! seam had no coverage of the real arena. This pins it: a `set` on a real
-//! reservoir lands exactly (no rounding), end-to-end through the ODE backend.
+//! Interventions on a real (f64) compartment: a `set` on a real reservoir
+//! lands exactly (no rounding), and a negative `set` is refused, end to end
+//! through the ODE backend (`effects::apply_intervention_effects`).
 
 use std::path::PathBuf;
 use sim::{
@@ -26,7 +23,7 @@ fn load_real_coupled() -> ir::Model {
 
 /// `set W = 42.5` (W is a real compartment, local real index 0) at t=2. The
 /// real arena applies the exact f64 — a correct backend reports W = 42.5, not a
-/// rounded value. Guards the resolver's real-Set branch + the apply wiring.
+/// rounded value.
 #[test]
 fn intervention_set_on_real_compartment_is_exact() {
     let mut model = load_real_coupled();
@@ -69,11 +66,10 @@ fn intervention_set_on_real_compartment_is_exact() {
     assert_eq!(w0, 0.0, "W starts at its init 0.0 (got {w0})");
 }
 
-/// gh#196: `set W = -5` (W is a real compartment) is a config bug — symmetric
-/// with `set(int, <0)` and `add(<0)`, both of which already error. The real
-/// arena's `set` had no negativity guard, so a negative real-set was silently
-/// accepted and -5 flowed into the reservoir. End-to-end through the ODE backend
-/// this must now error.
+/// gh#196: `set W = -5` (W is a real compartment) is a config bug, as are
+/// `set(int, <0)` and `add(<0)`, which also error. Without a negativity guard
+/// on the real arena's `set`, -5 flows into the reservoir silently. End to end
+/// through the ODE backend this must error.
 #[test]
 fn intervention_set_negative_on_real_compartment_errors() {
     let mut model = load_real_coupled();

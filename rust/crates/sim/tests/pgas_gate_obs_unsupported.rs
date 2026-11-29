@@ -1,14 +1,16 @@
-//! The `DerivEntry::Unsupported` preflight (proposal §4.4) at the `run_pgas`
-//! boundary — the "green ≠ correct" gate for observation/σ² gradients.
+//! The `DerivEntry::Unsupported` preflight at the `run_pgas` boundary
+//! (`docs/dev/proposals/2026-07-03-unified-obs-gradient-autodiff.md` §4.4),
+//! which refuses a NUTS fit whose observation, σ² or rate gradient the
+//! compiler could not emit, instead of running it on a wrong gradient.
 //!
 //! A NUTS fit runs only if every estimated parameter reaching an observation
 //! (through a projection or any likelihood argument, after projection inlining)
 //! is covered by a `DerivEntry::Grad`. These tests pin both verdicts:
 //!
-//!   * an estimated param carrying a real obs `Grad` is ADMITTED
+//!   * an estimated param carrying an emitted obs `Grad` is admitted
 //!     (`preflight_admits_obs_forcing_param_with_grad`);
-//!   * an estimated param whose obs/σ² grad map carries an `Unsupported{code}` —
-//!     or that reaches a parametric Binomial/BetaBinomial `n` — is REFUSED with
+//!   * an estimated param whose obs/σ² grad map carries an `Unsupported{code}`,
+//!     or that reaches a parametric Binomial/BetaBinomial `n`, is refused with
 //!     the compiler's own reason, at the boundary, before any gradient is
 //!     evaluated. Reaching `eval_emitted_grad` with an `Unsupported` entry would
 //!     trip its `debug_assert!(false)`; a clean `Validation` error here proves
@@ -16,8 +18,8 @@
 //!
 //! The obs grad maps are hand-built to carry exactly the entry the OCaml autodiff
 //! would emit for the modelled position (a `Grad`, or an `Unsupported{code}` for a
-//! tier-2b `lag`/Periodic coefficient). The preflight consumes these entries — it
-//! never re-derives coverage.
+//! tier-2b `lag`/Periodic coefficient). The preflight reads these entries and
+//! does not re-derive coverage.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -53,8 +55,8 @@ fn set_param_defaults(model: &mut ir::Model, defaults: &[(&str, f64)]) {
 }
 
 /// SIR-overdispersion host with sane defaults. Its transitions carry `rate_grad`
-/// (from the overdispersion σ²), so `has_gradients` is true and — absent the
-/// preflight — the NUTS θ|X step WOULD reach `eval_emitted_grad`.
+/// (from the overdispersion σ²), so `has_gradients` is true and, without the
+/// preflight, the NUTS θ|X step would reach `eval_emitted_grad`.
 fn host_model() -> ir::Model {
     let mut model = load_model("../../../ocaml/golden/sir_overdispersion.ir.json");
     set_param_defaults(&mut model, &[
@@ -111,7 +113,7 @@ fn attempt_nuts_fit(
 
 /// As `attempt_nuts_fit`, but `setup` gets the model (with `param` already pushed
 /// as estimated) to configure — set the observation and/or inject a transition
-/// `rate_grad` entry. Used by the rate-domain gate tests (gh#342 P4).
+/// `rate_grad` entry. Used by the rate-domain tests (gh#342).
 fn attempt_nuts_fit_with(
     param: &str,
     param_init: f64,
@@ -208,8 +210,8 @@ fn poisson_obs_with_grad(param: &str, entry: DerivEntry) -> ir::observation::Obs
     }
 }
 
-/// A benign Poisson obs with an EMPTY grad — no estimated param is refused via
-/// the observation, so a rate-domain refusal can be isolated.
+/// A benign Poisson obs with an empty grad map: no estimated param is refused
+/// via the observation, so a rate-domain refusal can be isolated.
 fn benign_obs() -> ir::observation::ObservationModel {
     use ir::expr::*;
     use ir::observation::*;
@@ -230,7 +232,7 @@ fn benign_obs() -> ir::observation::ObservationModel {
 }
 
 /// A model-setup closure that sets a benign obs and injects `entry` as `param`'s
-/// rate_grad on the `infection` transition — the RATE analogue of an obs grad.
+/// rate_grad on the `infection` transition: the rate analogue of an obs grad.
 fn with_rate_grad(param: &str, entry: DerivEntry) -> impl FnOnce(&mut ir::Model) {
     let param = param.to_string();
     move |m: &mut ir::Model| {
@@ -243,13 +245,13 @@ fn with_rate_grad(param: &str, entry: DerivEntry) -> impl FnOnce(&mut ir::Model)
     }
 }
 
-// ── Rate-domain gate (gh#342 P4): the preflight now scans transition rate_grad ──
+// ── Rate domain (gh#342): the preflight scans transition rate_grad ───────────
 
 #[test]
 fn preflight_refuses_periodic_coeff_in_rate() {
-    // A Periodic step-value coefficient in a RATE serialises Unsupported{Periodic}
-    // (gh#342 P3); the preflight refuses it at the run_pgas boundary — the rate
-    // analogue of the obs case, subsuming coeff_guard's periodic set.
+    // A Periodic step-value coefficient in a rate serialises
+    // Unsupported{PeriodicCoeff}; the preflight refuses it at the run_pgas
+    // boundary, the rate analogue of the obs case.
     let r = attempt_nuts_fit_with("wpeak", 1.0, with_rate_grad(
         "wpeak",
         DerivEntry::Unsupported { node: "time_func:weekly".into(), code: UnsupportedReason::PeriodicCoeff },
@@ -266,7 +268,7 @@ fn preflight_refuses_periodic_coeff_in_rate() {
 
 #[test]
 fn preflight_refuses_lag_in_rate() {
-    // A forcing `lag` param reaching a RATE: Unsupported{Lag}; refused.
+    // A forcing `lag` param reaching a rate: Unsupported{Lag}; refused.
     let r = attempt_nuts_fit_with("tau", 1.0, with_rate_grad(
         "tau",
         DerivEntry::Unsupported { node: "time_func:seasonal".into(), code: UnsupportedReason::Lag },
@@ -283,9 +285,8 @@ fn preflight_refuses_lag_in_rate() {
 
 #[test]
 fn preflight_admits_rate_forcing_param_with_grad() {
-    // A Sinusoidal amplitude in a RATE carries a real Grad → admitted (the rate
-    // analogue of the obs acceptance test; the tier-1 case coeff_guard's has_grad
-    // escape allowed, now admitted by construction).
+    // A Sinusoidal amplitude in a rate carries an emitted Grad, so it is
+    // admitted (the rate analogue of the obs acceptance test).
     let r = attempt_nuts_fit_with("amp", 0.3, with_rate_grad(
         "amp",
         DerivEntry::Grad(ir::expr::Expr::pop("S")),
@@ -299,10 +300,10 @@ fn preflight_admits_rate_forcing_param_with_grad() {
 
 #[test]
 fn preflight_refuses_non_const_table_value_in_rate() {
-    // An inline-table VALUE reached by a non-constant index (tier 2b) serialises
+    // An inline-table value reached by a non-constant index (tier 2b) serialises
     // Unsupported{NonConstTableIndex}; the preflight refuses it, completing the
     // rate-domain tier-2b triad (Periodic / lag / non-const table). The scan is
-    // code-agnostic — it refuses any `Unsupported` — so this exercises the same
+    // code-agnostic (it refuses any `Unsupported`), so this exercises the same
     // path as the Periodic/lag tests with the remaining reason code.
     let r = attempt_nuts_fit_with("kcell", 1.0, with_rate_grad(
         "kcell",
@@ -321,16 +322,15 @@ fn preflight_refuses_non_const_table_value_in_rate() {
     }
 }
 
-// ── Acceptance (headline): a real obs Grad is ADMITTED ────────────────────────
+// ── Acceptance: an emitted obs Grad is admitted ──────────────────────────────
 
 #[test]
 fn preflight_admits_obs_forcing_param_with_grad() {
-    // A parameter carrying a real emitted observation gradient (as a Sinusoidal
-    // amplitude used only in an observation does — the compiler emits
-    // `∂rate/∂amp` as a `DerivEntry::Grad`) is ADMITTED and NUTS-estimated. This
-    // is the false-positive-refusal the ledger prevents: before P5 the coeff
-    // guard fenced such a param (its `has_grad` was `rate_grad`-only). The
-    // CLI-side coeff_guard partition is pinned in
+    // A parameter carrying an emitted observation gradient (as a Sinusoidal
+    // amplitude used only in an observation does: the compiler emits
+    // `∂rate/∂amp` as a `DerivEntry::Grad`) is admitted and NUTS-estimated, so
+    // a parameter that reaches only an observation is not refused for lacking
+    // a `rate_grad`. The CLI-side partition is pinned in
     // `cli::fit::coeff_guard::tests`; here we pin that the `run_pgas` preflight
     // admits a `Grad` entry and the fit runs.
     let obs = poisson_obs_with_grad(
@@ -353,8 +353,6 @@ fn preflight_refuses_lag_in_observation() {
     // A parameter driving a forcing's `lag` and reaching an observation: the
     // compiler classifies `∂obs/∂tau` as `Omitted{Lag}` → serialized as
     // `DerivEntry::Unsupported{Lag}`. The preflight refuses with the lag reason.
-    // (No lag-in-observation coverage existed before P5 — this is net-new, and
-    // pins the §4.2 lag guard.)
     let obs = poisson_obs_with_grad(
         "tau",
         DerivEntry::Unsupported { node: "time_func:seasonal".into(), code: UnsupportedReason::Lag },
@@ -373,8 +371,9 @@ fn preflight_refuses_lag_in_observation() {
 #[test]
 fn preflight_refuses_periodic_coeff_in_observation() {
     // tier-2b: a Periodic forcing coefficient in an observation → the compiler
-    // emits `Unsupported{PeriodicCoeff}`; the preflight refuses, surfacing the
-    // Periodic reason (the masquerade-as-genuine-zero fix, §4.2).
+    // emits `Unsupported{PeriodicCoeff}` rather than a zero gradient that would
+    // read as a genuine zero; the preflight refuses, surfacing the Periodic
+    // reason.
     let obs = poisson_obs_with_grad(
         "wpeak",
         DerivEntry::Unsupported { node: "time_func:weekly".into(), code: UnsupportedReason::PeriodicCoeff },
@@ -395,7 +394,7 @@ fn preflight_fires_before_eval_emitted_grad() {
     // The invariant that keeps `eval_emitted_grad`'s `debug_assert!(false)`
     // unreachable: an estimated param with an `Unsupported` obs grad is refused
     // at the boundary, before the NUTS θ|X step evaluates any gradient. The host
-    // has `rate_grad` (overdispersion) so `has_gradients` is true — WITHOUT the
+    // has `rate_grad` (overdispersion) so `has_gradients` is true; without the
     // preflight this fit would reach `eval_emitted_grad` and panic on the
     // debug_assert in this (debug) build. A clean `Validation` return proves the
     // preflight fired first.
@@ -419,7 +418,7 @@ fn preflight_fires_before_eval_emitted_grad() {
     }
 }
 
-// ── D-n: a θ-dependent Binomial/BetaBinomial `n` is REFUSED ───────────────────
+// ── A θ-dependent Binomial/BetaBinomial `n` is refused ───────────────────────
 
 /// Binomial obs with an explicit `n` expression and `p = 0.5` (constant).
 fn binomial_obs_with_n(n: ir::expr::Expr, projection: ir::observation::Projection)
@@ -445,9 +444,9 @@ fn binomial_obs_with_n(n: ir::expr::Expr, projection: ir::observation::Projectio
 
 #[test]
 fn preflight_refuses_parametric_binomial_n_direct() {
-    // `n = qgam` directly: the D-n scan collects `qgam` and refuses with the
-    // ParametricN reason — `n` is rounded to an integer and carries no gradient,
-    // so a param there would be silently unconstrained under NUTS.
+    // `n = qgam` directly: the scan of `n` collects `qgam` and refuses with the
+    // ParametricN reason. `n` is rounded to an integer and carries no gradient,
+    // so a param there would be unconstrained under NUTS without any warning.
     use ir::expr::*;
     let obs = binomial_obs_with_n(
         Expr::Param(ParamExpr { param: "qgam".into() }),
@@ -468,8 +467,8 @@ fn preflight_refuses_parametric_binomial_n_direct() {
 fn preflight_refuses_parametric_binomial_n_via_projection() {
     // `n = projected` where the projection is a parametric `DerivedExpr`
     // (`qgam * I`): inlining the projection into `n` (matching the autodiff)
-    // reveals `qgam`, so the D-n scan refuses it. Without the inlining this
-    // silent hole would pass.
+    // reveals `qgam`, so the scan of `n` refuses it. Without the inlining the
+    // parameter would pass unrefused.
     use ir::expr::*;
     let projection_expr = Expr::BinOp(BinOpWrap {
         bin_op: BinOpExpr {

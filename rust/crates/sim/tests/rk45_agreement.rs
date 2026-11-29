@@ -1,12 +1,14 @@
-//! gh#166 Phase C: adaptive rk45 (Dopri5) correctness gates.
+//! Correctness checks for the adaptive rk45 (Dormand–Prince 5(4)) integrator.
 //!
-//! - C5 (internal agreement): fixed-RK4 at a fine `dt` and rk45 at a tight
-//!   `(atol, rtol)` must agree on BOTH prevalence and incidence at the output
-//!   grid. This is the backstop on the DOPRI5 tableau: a wrong coefficient makes
-//!   rk45 diverge from the (independently-correct) fine-dt RK4 and fails here.
-//! - C7 (determinism): same `(model, atol, rtol)` → byte-identical trajectory.
-//! - C3 (capability gate): rk45 rejects an `Expr::Dt` / RUNTIME_DT model (no
-//!   single fixed step) with an honest error, never a silent rk4 fallback.
+//! - Agreement: fixed-step RK4 at a fine `dt` and rk45 at a tight
+//!   `(atol, rtol)` must agree on both prevalence and incidence at the output
+//!   grid. A wrong Dormand–Prince coefficient makes rk45 diverge from the
+//!   fine-`dt` RK4 reference, which shares no tableau with it, and fails here.
+//! - Determinism: the same `(model, atol, rtol)` gives a byte-identical
+//!   trajectory.
+//! - Capability check: rk45 refuses an `Expr::Dt` (`RUNTIME_DT`) model, which
+//!   has no single fixed step, with an error naming the conflict, rather than
+//!   running rk4 in its place.
 
 use sim::{
     compiled_model::CompiledModel,
@@ -72,7 +74,7 @@ fn rk45_agrees_with_fine_rk4_on_prevalence_and_incidence() {
                 worst_prev = worst_prev.max(d);
                 assert!(d <= 1.0, "{name}: prevalence rk4={x} vs rk45={y} at t={} (Δ {d})", a.t);
             }
-            // Incidence (unrounded flows): TIGHT — this is the tableau backstop.
+            // Incidence (unrounded flows): the tight check on the tableau.
             for (fx, fy) in a.flows.as_real().iter().zip(b.flows.as_real()) {
                 let tol = 1e-2 + 1e-4 * fx.abs();
                 let d = (fx - fy).abs();

@@ -72,8 +72,8 @@ fn increments(m: &Arc<CompiledModel>, times: &[f64]) -> Vec<f64> {
 /// nearer 4.5 than 4) fires at 4.5 however the data end: appending an
 /// observation at 4.5 leaves the increments of 3.5, 4 and 4.4 unchanged, and
 /// the reading at 4.4 does not see the event. With the last observation as the
-/// horizon, the data [3.5, 4, 4.4] made 4.4 the end of a shortened step and
-/// fired the event there.
+/// horizon, the data [3.5, 4, 4.4] would make 4.4 the end of a shortened step
+/// and fire the event there.
 #[test]
 fn appending_an_observation_does_not_move_an_earlier_effect() {
     let m = model(&[4.3], 1.0, 4.5);
@@ -103,8 +103,8 @@ fn the_filter_sees_an_effect_simulate_fires_at_the_last_observation() {
 /// The PGAS producer fires on the same plan: with `add(I, 500)` at 10.3,
 /// `to = 20` and observations on 1..10, the reference walk's last substep
 /// (ending at 10) applies the event, so the path the PGAS density scores has
-/// I = 510 at t = 10. With the last observation as the horizon the event fell
-/// outside the window and the path stayed at I = 10.
+/// I = 510 at t = 10. With the last observation as the horizon the event would
+/// fall outside the window and the path would stay at I = 10.
 #[test]
 fn the_pgas_producer_fires_an_effect_simulate_fires_at_the_last_observation() {
     let m = model(&[10.3], 500.0, 20.0);

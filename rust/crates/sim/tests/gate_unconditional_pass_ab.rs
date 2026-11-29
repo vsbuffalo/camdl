@@ -3,18 +3,19 @@
 //!
 //! The pass weights the swarm at each observation by folding the interval's
 //! per-transition flows into the per-stream bins, scoring, and then zeroing both
-//! the per-transition tally and the bins that are due. Splitting that single
-//! closure into separate score / check / reset passes — so the collapse check
-//! can still read the accumulator it is diagnosing — moves no arithmetic, but it
-//! reorders WHEN the reset runs relative to the check. A reset that fired for
-//! the wrong particles, or on the wrong schedule, would change the weights at
-//! every later observation and therefore the lineage the pass returns.
+//! the per-transition tally and the bins that are due. Scoring, the swarm
+//! collapse check and the reset run as separate steps, in that order, so the
+//! collapse check can read the accumulator it is diagnosing; the reset must
+//! still clear exactly what a single fold-score-reset step would. A reset that
+//! fired for the wrong particles, or on the wrong schedule, would change the
+//! weights at every later observation and therefore the lineage the pass
+//! returns.
 //!
 //! That is what this gate pins, at a fixed seed: the returned trajectory
 //! (integer counts, integer flows, overdispersion multipliers, grid) and the
 //! complete-data log-density of that trajectory, both bit-for-bit.
 //!
-//! The fixture binds an INCIDENCE stream deliberately. A prevalence-only model
+//! The fixture binds an incidence stream deliberately. A prevalence-only model
 //! owns no `acc` slot (`n_interval_streams() == 0`), so `fold_into_acc` and
 //! `reset_due_acc` are both no-ops there and a gate built on one would pass
 //! whatever the reset did.
@@ -289,7 +290,7 @@ fn digest(traj: &PGASTrajectory) -> u64 {
 
 // ── the gate ───────────────────────────────────────────────────────────────
 
-/// The fixture's premise: the swarm keeps support, so there IS a lineage and a
+/// The fixture's premise: the swarm keeps support, so there is a lineage and a
 /// finite density to pin. A collapsed pass would make the baselines below
 /// vacuous.
 #[test]
@@ -313,7 +314,7 @@ fn the_pass_is_deterministic_at_a_fixed_seed() {
     assert_eq!(digest(&a), digest(&b), "the pass is not deterministic at a fixed seed");
 }
 
-/// Captured on the dev machine before the score/check/reset split.
+/// Captured on the dev machine.
 const TRAJECTORY_DIGEST: u64 = 0xded6_2575_aaaa_6186;
 const LL_TOTAL: f64 = -1.13420103811022386e2;
 const LL_TRANSITION: f64 = -8.73213213905123666e1;

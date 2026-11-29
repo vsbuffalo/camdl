@@ -1,14 +1,16 @@
-//! gh#166 C8 — adaptive-tolerance calibration (recorded, on-demand).
+//! gh#166: adaptive-tolerance calibration, a report run on demand. It prints a
+//! table and asserts nothing.
 //!
 //! Run with:  cargo test -p sim --test rk45_tolerance_calibration -- --ignored --nocapture
 //!
-//! For each canonical model we treat fixed-RK4 at a VERY fine dt as ground truth,
+//! For each canonical model we treat fixed-RK4 at a very fine dt as ground truth,
 //! then ask: for a candidate (atol, rtol), how much does rk45's incidence perturb
-//! the LOGLIK relative to truth? The loglik is what an inference fit scores, so
+//! the loglik relative to truth? The loglik is what an inference fit scores, so
 //! "tight enough" means the integration-induced |Δ loglik| is ≪ 1 nat (well below
-//! Monte-Carlo / obs noise). We report that for the ecosystem defaults and our
-//! placeholder so the default is chosen on evidence, not vibes — and NOT overtuned
-//! to one model.
+//! Monte-Carlo / obs noise). The candidates are the scipy/MATLAB and deSolve
+//! defaults, camdl's (`ode::DEFAULT_ATOL` / `DEFAULT_RTOL`, labelled
+//! "placeholder") and a tighter pair, across several models so the choice is
+//! not tuned to one.
 //!
 //! Loglik proxy: take data y_k = round(λ_k^truth) at each obs time and transition,
 //! and score it under both incidence means. The Poisson Δ per cell is

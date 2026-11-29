@@ -1,11 +1,11 @@
 //! Regression: the posterior-predictive observation sampler must carry a
-//! DATA-column binomial denominator forward.
+//! data-column binomial denominator forward.
 //!
-//! `camdl predict`'s free-forward predictive drew `y_rep` from
+//! `camdl predict`'s free-forward predictive draws `y_rep` from
 //! `binomial(n = n_examined, p = projected)` where `n_examined` is a data
-//! column. Before the fix `compile_obs_sample_pf` sampled with NO aux, so `n`
+//! column. The defect: `compile_obs_sample_pf` sampled with no aux, so `n`
 //! resolved to 0 and every draw was `binomial(0, p) = 0` — an all-zero
-//! predictive band. The fix threads the CALLER's aux into the draw, so the
+//! predictive band. The sampler takes the caller's aux into the draw, so the
 //! observed survey denominator is used: `y_rep ~ binomial(n_examined, p̂)`.
 //!
 //! This pins the sampler contract directly (no fit): given the aux the draw is
@@ -31,7 +31,7 @@ use ir::{
 use sim::{compiled_model::CompiledModel, rng::StatefulRng};
 
 /// A one-compartment inflow model observed by `binomial(n = n_tested,
-/// p = projected)`, where `n_tested` is a DATA column (an aux the caller
+/// p = projected)`, where `n_tested` is a data column (an aux the caller
 /// supplies at sample time). The projection is irrelevant here — the sampler
 /// takes `projected` as a call argument.
 fn binom_survey_model() -> Arc<CompiledModel> {
@@ -140,7 +140,7 @@ fn predictive_sampler_carries_data_column_denominator() {
     let p = 0.5_f64; // projected positivity
     let n_tested = 100.0_f64;
 
-    // WITH the observed denominator: draws are Binomial(100, 0.5) — mean ~50,
+    // With the observed denominator: draws are Binomial(100, 0.5) — mean ~50,
     // never all-zero, and bounded by n_tested.
     let mut rng = StatefulRng::new(42);
     let with_aux: Vec<f64> = (0..400)
@@ -160,10 +160,10 @@ fn predictive_sampler_carries_data_column_denominator() {
         "Binomial(100, 0.5) mean ≈ 50, got {mean_with}"
     );
 
-    // WITHOUT aux: no denominator available → Binomial(0, p) = 0. This is the
+    // Without aux: no denominator available → Binomial(0, p) = 0. This is the
     // honest data-free behaviour (e.g. `simulate --obs` with no data file); it
-    // is ALSO exactly the pre-fix predictive bug when the caller failed to
-    // forward the observed aux.
+    // is also exactly the predictive defect when a caller fails to forward the
+    // observed aux.
     let mut rng0 = StatefulRng::new(42);
     let no_aux: Vec<f64> = (0..50)
         .map(|_| sampler(p, 7.0, &counts, &[], &mut rng0))

@@ -1,18 +1,19 @@
 //! The splice invariant — the correctness oracle for the start-from-state engine
 //! seam (gh#322).
 //!
-//! A continuous chain-binomial run can be SPLICED at any output-grid time T*:
-//! injecting the continuous run's EXACT compartment state and RNG state at T*
+//! A continuous chain-binomial run can be spliced at any output-grid time T*:
+//! injecting the continuous run's exact compartment state and RNG state at T*
 //! and resuming must reproduce the continuous tail byte-for-byte.
 //!
 //!     run(t0 → t_end, seed)
 //!         ≡  run(t0 → T*, seed)  ++  resume(state@T*, rng@T*, T* → t_end)
 //!
-//! This is the strongest available oracle: get the cursor / clock / flows / RNG
-//! re-seat wrong and the spliced tail diverges from the continuous tail on the
-//! first substep. The headline test pins it byte-identically for integer dt.
-//! The remaining tests pin the gates (off-grid T*, reactive) and the no-op
-//! identity of `Resume::default()`.
+//! A wrong re-seat of the cursor, clock, flows or RNG makes the spliced tail
+//! diverge from the continuous tail on the first substep. The headline test
+//! pins the splice byte-identically for integer dt. The remaining tests pin
+//! the gates (off-grid T*, reactive), the no-op identity of
+//! `Resume::default()`, the splice above t = 8192 (gh#964), and a fork at an
+//! effect instant.
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -42,9 +43,9 @@ const T_STAR: f64 = 10.0;
 const T_END: f64 = 30.0;
 
 /// An SIR + vaccination model (S, I, R, V) with stochastic Poisson dynamics and
-/// two fractional-transfer interventions S→V, one BEFORE T* (t=5) and one AFTER
-/// T* (t=15). The pre-T* fire is baked into the injected state@T* and must NOT
-/// re-fire in the resumed run (fire steps are absolute — hazard #4); the post-T*
+/// two fractional-transfer interventions S→V, one before T* (t=5) and one after
+/// T* (t=15). The pre-T* fire is baked into the injected state@T* and must not
+/// re-fire in the resumed run (fire times are absolute); the post-T*
 /// fire must fire correctly in the resumed tail. `output_times` and `t_end` are
 /// parameters so each run's output schedule matches its own window (the final
 /// flush drains all remaining output times regardless of `t_end`).
@@ -220,10 +221,10 @@ fn splice_is_byte_identical_to_the_continuous_tail() {
             .unwrap_or_else(|| panic!("tail has no snapshot at t={t}"))
     };
 
-    // The T* boundary row: STATE (int/real) must match between the two runs —
-    // this is the join point. Its FLOWS differ by the initial-row convention
-    // (the resumed run emits T* with ZEROED flows; the continuous run carries the
-    // [T*-dt, T*] interval's incidence there), so flows are NOT compared at T*.
+    // The T* boundary row: state (int/real) must match between the two runs —
+    // this is the join point. Its flows differ by the initial-row convention
+    // (the resumed run emits T* with zeroed flows; the continuous run carries the
+    // [T*-dt, T*] interval's incidence there), so flows are not compared at T*.
     let full_tstar = traj_full
         .snapshots
         .iter()
@@ -239,7 +240,7 @@ fn splice_is_byte_identical_to_the_continuous_tail() {
         "T* real state must match across the splice"
     );
 
-    // STRICTLY after T*: every snapshot must be byte-identical in state AND flows.
+    // Strictly after T*: every snapshot must be byte-identical in state and flows.
     let mut compared = 0usize;
     for fs in &traj_full.snapshots {
         if fs.t <= T_STAR + 1e-9 {
@@ -280,7 +281,7 @@ fn splice_is_byte_identical_to_the_continuous_tail() {
 }
 
 /// 2. **No-op identity** — a run with `Resume::default()` is byte-identical to
-///    the existing `run_chain_binomial` wrapper.
+///    the plain `run_chain_binomial` wrapper.
 #[test]
 fn resume_default_is_byte_identical_to_the_plain_wrapper() {
     let (model, params) = sir_model(ints(T_END as u64), T_END);
@@ -308,7 +309,7 @@ fn off_grid_resume_time_is_rejected() {
     let (int_s, real_s) = model.initial_state_mean(&params).unwrap();
     let start = StartState { int_s, real_s, rng: None };
 
-    // T* = 10.5 lands BETWEEN the integer output emits.
+    // T* = 10.5 lands between the integer output emits.
     let cfg = ChainBinomialConfig { t_start: 10.5, t_end: T_END, dt: 1.0, binomial: sim::rng::BinomialAlgorithm::Btpe };
     let err = run_chain_binomial_with_observer(
         &model,
@@ -371,8 +372,8 @@ fn reactive_model_resume_is_rejected() {
 ///    with the window placed above 2^13 = 8192, on a weekly emit grid at a
 ///    fractional `dt`. The resume time T* = 8196 is on the grid (8000 + 28·7).
 ///    An absolute output tolerance of 1e-12 is below one ulp of t there
-///    (2^-39 ≈ 1.8e-12), so the re-seat drain consumed the T* output and the
-///    run was refused as off-grid; the tolerance must scale with |t|.
+///    (2^-39 ≈ 1.8e-12); with it the re-seat drain consumes the T* output and
+///    refuses the run as off-grid, so the tolerance must scale with |t|.
 #[test]
 fn splice_above_8192_is_byte_identical_to_the_continuous_tail() {
     const T0: f64 = 8000.0;
@@ -468,8 +469,8 @@ fn off_grid_resume_above_8192_is_rejected_naming_the_neighbours() {
     assert!(msg.contains("8196") && msg.contains("8203"), "names the neighbouring emits; got: {msg}");
 }
 
-/// 6. **A fork at an effect instant does not fire it twice** (proposal
-///    2026-10-04, D1 and `Origin::Resumed`). With an intervention AT T*, the head
+/// 7. **A fork at an effect instant does not fire it twice** (proposal
+///    2026-10-04, `Origin::Resumed`). With an intervention at T*, the head
 ///    run [0, T*] fires it at the end of its last step, so the saved state@T* is
 ///    already post-effect. The resumed run starts at T* with that effect in its
 ///    origin batch's position — and must not apply it again. The splice is then

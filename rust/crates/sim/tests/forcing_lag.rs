@@ -1,7 +1,8 @@
 //! gh#314: a forcing's optional `lag` shifts evaluation to `t − lag`.
 //!
-//! The shift lives in `propensity.rs`'s `Expr::TimeFunc` arm — a single shared
-//! shift applied uniformly across every forcing kind. These tests drive that
+//! The shift is applied in the `Expr::TimeFunc` arm of `eval_expr`
+//! (`propensity.rs`) before the forcing's kind is consulted, so every kind is
+//! shifted the same way. These tests drive that
 //! arm directly via `eval_expr` on a built `CompiledModel`, comparing a lagged
 //! forcing's value at `t` to the *un-lagged* forcing's value at `t − lag`:
 //!
@@ -131,7 +132,7 @@ fn literal_lag_shifts_evaluation_by_tau() {
 }
 
 /// `lag = 0` is the identity: a zero-lag forcing is byte-identical to the raw
-/// interpolation at `t`, AND identical to a forcing declared without `lag`.
+/// interpolation at `t`, and identical to a forcing declared without `lag`.
 #[test]
 fn zero_lag_is_identity() {
     let lagged = CompiledModel::new(model_with_lag(Some(Expr::const_(0.0)), vec![])).unwrap();
@@ -145,7 +146,7 @@ fn zero_lag_is_identity() {
     }
 }
 
-/// A `lag` PARAMETER (`lag = tau`) is resolved live from the params slice: the
+/// A `lag` parameter (`lag = tau`) is resolved live from the params slice: the
 /// same compiled model, evaluated with two different `tau` values, shifts by
 /// each. This is the lag-as-parameter case (a primary motivation) on a
 /// gradient-free path (direct evaluation).
@@ -171,9 +172,9 @@ fn param_lag_resolves_live() {
     }
 }
 
-/// The flat-bytecode propensity path (gh#209) must apply the
-/// SAME lag shift as the recursive `eval_resolved` path — else a lagged forcing
-/// is silently wrong under flat eval. The generic byte-identity gate
+/// The flat-bytecode propensity path must apply the same lag shift as the
+/// recursive `eval_resolved` path, or a lagged forcing is silently wrong under
+/// flat eval. The generic byte-identity gate
 /// (`flat_eval_byte_identity.rs`) iterates `ir/golden`, none of which carry a
 /// lag, so this pins the lagged case explicitly: a transition rate that reads
 /// `vc` evaluates bit-identically through both paths.

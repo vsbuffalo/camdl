@@ -1,13 +1,13 @@
 //! Guard test (gh#175): PGAS must refuse hierarchical priors with a clear
 //! error.
 //!
-//! Background: the NUTS gradient for a hierarchical leaf is stubbed to -inf
-//! (`prior.rs::Prior::log_density_and_grad_z`, "Gate 3b"), and the MH
-//! fallback's non-env `log_density` is likewise -inf. So a hierarchical
-//! prior makes the log-posterior -inf everywhere and silently *freezes* the
-//! chain at its starting point — 100% divergent transitions, 0% acceptance,
-//! a posterior warm-started at truth that looks tight and well-mixed. For a
-//! public-health tool that silent-wrong mode is the dangerous one.
+//! The NUTS prior term for a hierarchical leaf is `-inf`
+//! (`Prior::log_density_and_grad_z` in `prior.rs`), and the MH fallback's
+//! environment-free `log_density` is likewise `-inf`. A hierarchical prior
+//! would therefore make the log-posterior `-inf` everywhere and freeze the
+//! chain at its starting point without an error: every NUTS step divergent,
+//! no proposal accepted, and a posterior warm-started at the truth that looks
+//! tight and well-mixed.
 //!
 //! This test:
 //!   1. Grafts a hierarchical (`Normal`) prior onto the estimated `beta`.
@@ -15,8 +15,8 @@
 //!   3. Asserts the call returns `Err(SimError::Validation(...))` naming the
 //!      parameter and pointing at `algorithm = pmmh`.
 //!
-//! Pre-guard the call returns `Ok` with a frozen-at-init chain; the
-//! assertion that the error fires catches that silent-wrong regime.
+//! Without the guard the call returns `Ok` with a chain frozen at its
+//! initial value, which the `Ok` arm below rejects.
 
 use std::collections::BTreeMap;
 use std::sync::Arc;
@@ -50,8 +50,8 @@ fn set_param_defaults(model: &mut ir::Model, defaults: &[(&str, f64)]) {
     }
 }
 
-/// A plain Poisson obs over the infection flow — keeps the only "unsupported"
-/// feature in this model the hierarchical prior, so the guard is what fires.
+/// A plain Poisson obs over the infection flow, so that the hierarchical prior
+/// is the only feature of this run PGAS refuses and the guard is what fires.
 fn build_poisson_obs_block() -> ir::observation::ObservationModel {
     use ir::expr::*;
     use ir::observation::*;
@@ -135,8 +135,8 @@ fn gh175_pgas_refuses_hierarchical_prior_with_clear_error() {
     }];
 
     // A hierarchical (Normal) prior on `beta`. The arg expressions are not
-    // resolved — the guard fires on the variant, before any density eval —
-    // so dummy hyperparameter names are fine.
+    // resolved: the guard matches on the variant before any density is
+    // evaluated, so placeholder hyperparameter names are enough.
     let mut args: BTreeMap<String, ir::expr::Expr> = BTreeMap::new();
     args.insert(
         "mu".into(),

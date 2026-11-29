@@ -1,5 +1,5 @@
-//! gh#784 step 3a: a PGAS chain's initial reference trajectory `X₀` comes from
-//! an ORDINARY UNCONDITIONAL SMC pass at `θ₀`, not from a single forward draw.
+//! gh#784: a PGAS chain's initial reference trajectory `X₀` comes from an
+//! ordinary unconditional SMC pass at `θ₀`, not from a single forward draw.
 //!
 //! # The defect this closes
 //!
@@ -23,7 +23,7 @@
 //!
 //! `sir_basic` at `I₀ = 1`, `β = 0.35`, `γ = 0.12`, `N = 400`: supercritical, so
 //! the epidemic takes off about two thirds of the time and dies out the rest.
-//! The observed prevalence series is one SURVIVING realization at exactly these
+//! The observed prevalence series is one surviving realization at exactly these
 //! parameters — data the model can produce — scored by a Poisson whose rate is
 //! the raw projection, so a trajectory with `I = 0` against a positive count is
 //! `−∞`, not merely improbable.
@@ -34,10 +34,10 @@
 //! forward draw ever stops being `−∞` there, every test below would pass for the
 //! wrong reason.
 //!
-//! # What is NOT claimed
+//! # What is not claimed
 //!
 //! Nothing here asserts that any `θ` is infeasible. A start whose unconditional
-//! pass also fails is an INITIALIZATION failure — a fact about the pass — and
+//! pass also fails is an initialization failure, a fact about the pass, and
 //! [`a_start_no_swarm_can_explain_is_still_refused_and_says_why`] pins that the
 //! refusal says so in those words.
 
@@ -274,9 +274,9 @@ impl Fixture {
 
 // ── the fixture's premise ──────────────────────────────────────────────────
 
-/// The whole fixture rests on this: at `CHAIN_SEED` the FORWARD draw — the way
-/// `X₀` used to be produced — has zero complete-data density, and the term that
-/// is non-finite is the OBSERVATION term. A non-finite transition term would be
+/// The whole fixture rests on this: at `CHAIN_SEED` the forward draw (how `X₀`
+/// was produced before gh#784) has zero complete-data density, and the term that
+/// is non-finite is the observation term. A non-finite transition term would be
 /// a `step_one`/density disagreement (gh#80), a different bug entirely, and the
 /// tests below would then be measuring that instead.
 #[test]
@@ -311,24 +311,22 @@ fn the_forward_draw_at_this_start_is_impossible() {
     );
 }
 
-// ── step 3a ────────────────────────────────────────────────────────────────
+// ── the unconditional pass ─────────────────────────────────────────────────
 
 /// `run_pgas` seeds `X₀` from the unconditional pass, and the chain it starts is
 /// at finite density from sweep zero — at a start whose forward draw is
 /// impossible.
 ///
-/// # What this test does NOT show, and where the number that matters lives
+/// # What this test does not show
 ///
-/// It does not show that a chain which the old code REFUSED now runs. At this
-/// fixture's scale it could not: measured over 40 chain seeds with pre-gh#784
-/// seeding, 14 had an extinct forward draw and **none** of the 40 was refused —
-/// the single gh#607 probation sweep repaired every one of them. That is
-/// consistent with gh#780's diagnosis rather than against it: the repair fails
-/// when the reference can capture the normalised weight in an early window,
-/// which needs a long, informative series and a large swarm, not a 20-substep
-/// SIR with four observations.
+/// It does not show that a chain which forward-draw seeding refused now runs.
+/// At this fixture's scale forward-draw seeding is not refused: the gh#607
+/// probation sweep repairs an extinct forward draw. That is consistent with
+/// gh#780's diagnosis: the repair fails when the reference can capture the
+/// normalised weight in an early window, which needs a long, informative series
+/// and a large swarm, not a 20-substep SIR with four observations.
 ///
-/// So the refusal count is measured on the real fit, not here. What is pinned
+/// So the refusal count is not measured here. What is pinned
 /// here is the mechanism that changes it: `X₀` comes from the pass, and
 /// [`the_initial_reference_has_finite_complete_data_density_and_is_one_lineage`]
 /// pins what that buys.
@@ -361,7 +359,7 @@ fn run_pgas_seeds_x0_from_the_unconditional_pass() {
 /// place.
 ///
 /// Also pinned here: the returned path is a single unbroken lineage. Joining
-/// particles across substeps by INDEX rather than by ancestry would produce a
+/// particles across substeps by index rather than by ancestry would produce a
 /// path that jumps state at every resample — the mistake `ancestor_trace`'s
 /// module doc warns about — and such a path's transition density would be
 /// nonsense even where it happened to be finite.
@@ -425,21 +423,20 @@ fn the_initial_reference_tracks_the_observed_series() {
     }
 }
 
-// ── the fallback, and what a refusal means after 3a ────────────────────────
+// ── the fallback, and what a refusal means ─────────────────────────────────
 
 /// A start no swarm can explain: `I₀ = 0` makes the infection rate
-/// `β·S·I/N` identically zero, so EVERY particle has `I = 0` at every
+/// `β·S·I/N` identically zero, so every particle has `I = 0` at every
 /// observation while the data are positive. The unconditional pass loses support
 /// at the first observation.
 ///
-/// Three things must hold, and they are the design target of gh#784's three
-/// statuses:
+/// Three things must hold:
 ///
-///  1. `X₀` falls back to the forward draw — the pre-gh#784 behaviour, so no
-///     chain is worse off than before;
-///  2. the fallback is bit-for-bit the draw the old code took off the same RNG,
-///     which is what makes a fallback chain's numbers unchanged;
-///  3. the failure is reported as an INITIALIZATION failure naming where the
+///  1. `X₀` falls back to the forward draw, the seeding used before gh#784, so
+///     no chain is worse off than under it;
+///  2. the fallback is bit-for-bit the forward draw off the same RNG, so a
+///     fallback chain's numbers equal those of forward-draw seeding;
+///  3. the failure is reported as an initialization failure naming where the
 ///     swarm lost support, never as a claim that `p(y | θ) = 0`.
 #[test]
 fn a_start_no_swarm_can_explain_falls_back_to_the_forward_draw_bit_for_bit() {
@@ -472,8 +469,9 @@ fn a_start_no_swarm_can_explain_falls_back_to_the_forward_draw_bit_for_bit() {
         other => panic!("expected the forward-draw fallback, got {other}"),
     }
 
-    // Bit-for-bit the old behaviour: the pass never touches the caller's RNG, so
-    // the fallback draw is exactly what a pre-gh#784 chain would have used.
+    // Bit-for-bit forward-draw seeding: the pass takes its own `seed` and never
+    // draws from the caller's RNG, so the fallback is the draw `forward_draw`
+    // makes from the same seed.
     let old = f.forward_draw(CHAIN_SEED);
     assert_eq!(traj.initial_counts, old.initial_counts);
     assert_eq!(traj.substeps.len(), old.substeps.len());
@@ -485,8 +483,8 @@ fn a_start_no_swarm_can_explain_falls_back_to_the_forward_draw_bit_for_bit() {
     }
 }
 
-/// The other half: such a chain is STILL refused — gh#784 does not make every
-/// start runnable — and the refusal says the initialization failed rather than
+/// The other half: such a chain is still refused (the unconditional pass does
+/// not make every start runnable), and the refusal says the initialization failed rather than
 /// asserting anything about `θ`.
 #[test]
 fn a_start_no_swarm_can_explain_is_still_refused_and_says_why() {

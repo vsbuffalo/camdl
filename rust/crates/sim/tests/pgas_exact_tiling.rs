@@ -1,27 +1,27 @@
-//! Exact-PGAS producer tiling — Stage 3 (2c) behavior gates.
-//!
-//! Commits A–C built the machinery (`build_substep_grid`, the grid-driven
-//! `simulate_reference_on_grid`, csmc reading the grid off the reference, the
-//! relaxed exact-tiling invariant) and proved every snap path stays
-//! byte-identical. These gates exercise the NEW behavior: a genuinely shortened
-//! (off-grid) substep, which only exists once the exact producer runs.
+//! The PGAS producer under the exact step policy (`StepPolicy::Exact`), where
+//! `build_substep_grid` re-tiles the substeps at off-grid observations and
+//! `simulate_reference_on_grid` steps that grid, recording each substep's
+//! realized `(t0, dt_substep)`. These tests exercise a genuinely shortened
+//! (off-grid) substep.
 //!
 //! Three arms:
-//!   (a) ON-GRID BYTE-PARITY — on an all-on-grid model the exact producer and the
-//!       snap producer emit a bit-identical trajectory. The behavior change must
+//!   (a) On-grid byte parity: on an all-on-grid model the exact producer and the
+//!       snap producer emit a bit-identical trajectory. The exact policy must
 //!       be invisible where snap and exact coincide.
-//!   (c) SHORTENED-SUBSTEP VALUE RECOMPUTE — off-grid obs produce `dt_substep ≠ dt`
-//!       (non-vacuity); an INDEPENDENT recompute of the transition density from
-//!       the records (`rec.t0`, `rec.dt_substep`) equals what `complete_data_loglik`
-//!       computes (consumer reads the records), and DIFFERS from a uniform `s·dt`
-//!       reconstruction (the records are load-bearing — catches a producer that
-//!       silently wrote uniform values, which `s·dt` reconstruction can't see).
-//!   (b) SHORTENED-SUBSTEP GRADIENT — cross-function FD: the value
+//!   (c) Shortened-substep value recompute: off-grid obs produce
+//!       `dt_substep ≠ dt` (non-vacuity); an independent recompute of the
+//!       transition density from the records (`rec.t0`, `rec.dt_substep`)
+//!       equals what `complete_data_loglik` computes (the consumer reads the
+//!       records), and differs from a uniform `s·dt` reconstruction (so a
+//!       producer that silently wrote uniform values, which an `s·dt`
+//!       reconstruction cannot see, is caught).
+//!   (b) Shortened-substep gradient: cross-function FD, the value
 //!       (`complete_data_loglik`) vs the analytic gradient
-//!       (`complete_data_loglik_grad`) agree on a trajectory whose substeps are
-//!       genuinely shortened, so value and gradient reconstruct the SAME realized
-//!       `(t0, dt_substep)`. This is the seasonal/magnitude oracle arm made
-//!       genuine — the prior arms ran on a uniform (non-shortened) grid.
+//!       (`complete_data_loglik_grad`), on a trajectory whose substeps are
+//!       genuinely shortened, so value and gradient must reconstruct the same
+//!       realized `(t0, dt_substep)`. The seasonal and magnitude checks in
+//!       `gradient_check.rs` and `gradient_check_overdisp.rs` run on a uniform
+//!       grid.
 
 use std::sync::Arc;
 
@@ -106,8 +106,8 @@ fn trajectories_bit_identical(a: &PGASTrajectory, b: &PGASTrajectory) -> bool {
 }
 
 /// (a) On an all-on-grid model the exact producer is byte-identical to the snap
-/// producer: same grid (proven in the keystone unit tests) → same RNG draw order
-/// → same trajectory, bit-for-bit.
+/// producer: same grid (pinned by the `build_substep_grid` unit tests in
+/// `pgas.rs`) → same RNG draw order → same trajectory, bit-for-bit.
 #[test]
 fn exact_equals_snap_on_grid() {
     let (compiled, params) = seir_seasonal();
@@ -135,18 +135,18 @@ fn exact_equals_snap_on_grid() {
 }
 
 /// (c) Off-grid obs produce genuinely shortened substeps; the recorded
-/// (t0, dt_substep) are load-bearing and the consumer reads them.
+/// (t0, dt_substep) change the density and the consumer reads them.
 ///
 /// The observations exist only to carve the off-grid windows that produce
 /// shortened substeps; the transition-density recompute is obs-independent, so
 /// `complete_data_loglik` is called with no observations (no obs-scoring). Obs→
-/// substep mapping correctness is pinned separately in the keystone unit tests.
+/// substep mapping correctness is pinned separately in the `pgas.rs` unit tests.
 #[test]
 fn exact_shortened_substep_density_recompute() {
     let (compiled, params) = seir_seasonal_without_effects();
     let t_start = compiled.model.simulation.t_start;
     let dt = 1.0;
-    // Off-grid obs with VARIED fractional gaps, so each window is off-grid
+    // Off-grid obs with varied fractional gaps, so each window is off-grid
     // relative to the previous re-anchor (equal gaps would re-align after the
     // first remainder and produce only one shortened substep).
     let observations = obs_at(&[40.5, 90.2, 140.8, 190.3]);
@@ -198,16 +198,16 @@ fn exact_shortened_substep_density_recompute() {
         "complete_data_loglik must read rec.(t0,dt_substep): {} vs recompute {}",
         comps.transition, d_exact);
 
-    // Load-bearing: the uniform `s·dt` reconstruction is materially different, so
-    // a producer that silently wrote uniform records (or a consumer that ignored
-    // them) would change the density — this is the regression the gate guards.
+    // The uniform `s·dt` reconstruction is materially different, so a producer
+    // that silently wrote uniform records (or a consumer that ignored them)
+    // would change the density: this is the regression the gate guards.
     eprintln!("  d_exact={d_exact:.6e}  d_uniform={d_uniform:.6e}  Δ={:.3e}", d_exact - d_uniform);
     assert!((d_exact - d_uniform).abs() > 1e-3,
         "realized grid must differ from the uniform reconstruction (Δ={:.3e})",
         d_exact - d_uniform);
 }
 
-/// (b) Cross-function FD on a SHORTENED-substep trajectory: the value and the
+/// (b) Cross-function FD on a shortened-substep trajectory: the value and the
 /// analytic gradient reconstruct the same realized `(t0, dt_substep)`. Miss a
 /// site and the gradient drifts from the FD of the value here. Obs-independent
 /// (transition + gamma density only) — called with no observations.
@@ -241,14 +241,14 @@ fn exact_shortened_substep_gradient_matches_fd() {
     ).unwrap();
     assert!(ll.is_finite(), "LL must be finite");
 
-    // FD the INDEPENDENT value function (complete_data_loglik) — cross-function,
+    // FD the independent value function (complete_data_loglik), cross-function,
     // so a t/dt drift confined to one function cannot cancel.
     let value = |p: &[f64]| -> f64 {
         complete_data_loglik(&compiled, &traj, p, &no_obs, dt, &obs_model, &no_map)
             .unwrap()
             .total
     };
-    // beta threads through seasonal(t) (time path) AND p=1-exp(-rate·dt_substep)
+    // beta threads through seasonal(t) (time path) and p=1-exp(-rate·dt_substep)
     // (magnitude path); gamma/sigma are time-homogeneous regression checks.
     let eps = 1e-5;
     for name in ["beta", "gamma", "sigma"] {

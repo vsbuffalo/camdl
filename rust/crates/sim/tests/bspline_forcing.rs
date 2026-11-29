@@ -235,9 +235,10 @@ fn an_out_of_range_basis_is_nan() {
 }
 
 // ── forcing_basis: refused at construction, NaN past the basis ──────────────
-// The review of stages 2–3 probed a library caller: a basis node in a rate,
-// index 99 of 6, built and evaluated to 0. `CompiledModel::new` now runs every
-// basis rule itself.
+// A library caller that hands `CompiledModel::new` IR directly gets the same
+// basis rules as one going through the compiler: a basis node outside a
+// gradient map, or one naming a basis past its forcing's count, is refused at
+// construction rather than built and evaluated to 0.
 
 fn basis_json(name: &str, index: u32) -> serde_json::Value {
     serde_json::json!({"forcing_basis": {"name": name, "index": index}})

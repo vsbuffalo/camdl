@@ -1,37 +1,30 @@
-//! gh#187 REGRESSION — the PGAS producer/CSMC path MUST apply scheduled
-//! (non-`always_active`) interventions, not only `always_active` events.
-//! No other test pins this: `cross_backend_lifecycle_agreement` excludes PGAS
-//! and `pgas_event_density` covers only always-active events — the gap that let
-//! gh#187 go silent.
+//! gh#187 regression: the PGAS producer (`simulate_reference`) applies
+//! scheduled (scenario) interventions, not only events. A producer that
+//! applied only events would leave a scheduled transfer (an SIA, say) out of
+//! every PGAS latent trajectory, silently. `cross_backend_lifecycle_agreement`
+//! does not run PGAS, and `pgas_event_density` covers only events.
 //!
-//! gh#187 (labeled `blocker`) claimed the PGAS producer advances state only via
-//! `chain_binomial::step_one`, whose sole intervention mechanism was
-//! `inject_event_deltas` (always_active events only), so `apply_interventions_at`
-//! was never called in the PGAS path → a scheduled SIA transfer never fires in
-//! the PGAS-produced latent trajectory.
-//!
-//! Since that issue, the effects path was unified: `step_one` routes ALL due
-//! effects through `effect_batch`, splitting `always_active` → `event_idx` and
-//! scheduled → `intervention_idx`, and applies BOTH. `simulate_reference` (the
-//! PGAS producer) fills the batch from the run's effect plan, over ALL
-//! interventions, and calls the same `step_one`.
-//!
-//! This test settles the question with actual counts, not code reading.
+//! The producer advances state through `chain_binomial::step_one`, which takes
+//! the effects due at a step from `effect_batch`, split into `event_idx`
+//! (events) and `intervention_idx` (scheduled interventions), and applies both.
+//! `simulate_reference` fills the batch from the run's effect plan
+//! (`fill_producer_batch`) over every intervention. This test checks the
+//! resulting counts.
 //!
 //! Fixture: `event_intervention_agree.ir.json` (same one
 //! `cross_backend_lifecycle_agreement` uses). At t=5:
 //!   start                                A=50,  B=0
 //!   always_active event add(A,100):      A=150, B=0
-//!   SCHEDULED intervention transfer
+//!   scheduled intervention transfer
 //!     floor(A*keep)=floor(150*0.5)=75:   A=75,  B=75   <- if scheduled fires
 //!
-//! Signatures the producer trajectory can land on AFTER t=5:
-//!   A=75,  B=75   => scheduled transfer FIRED in the PGAS latent trajectory.
-//!   A=150, B=0    => scheduled intervention SKIPPED (the gh#187 bug reproduces:
-//!                    only the always_active event applied).
-//!   A=125, B=25   => pre-M1 inverted lifecycle order (transfer-before-event).
+//! Signatures the producer trajectory can land on after t=5:
+//!   A=75,  B=75   => scheduled transfer fired in the PGAS latent trajectory.
+//!   A=150, B=0    => scheduled intervention skipped (the gh#187 defect:
+//!                    only the event applied).
+//!   A=125, B=25   => inverted lifecycle order (transfer before event).
 //!
-//! `k=0` ⇒ the `drain : A --> B @ k*A` transition has rate ≡ 0, so there is NO
+//! `k=0` ⇒ the `drain : A --> B @ k*A` transition has rate ≡ 0, so there is no
 //! stochastic flow on any substep; the only state change is at t=5 and the
 //! counts are integer-exact regardless of RNG seed.
 
@@ -60,10 +53,7 @@ fn gh187_pgas_applies_scheduled_intervention() {
     let compiled = load();
 
     // Fixture preconditions: exactly one scheduled (Scenario) intervention and
-    // one Event (always-active) intervention, both at t=5.
-    // (gh#107 replaced the former `always_active: bool` with
-    // `kind: InterventionKind{Event, Scenario}`; `kind.is_event()` reads where
-    // `always_active` did.)
+    // one Event intervention, both at t=5.
     let scheduled: Vec<_> = compiled.model.interventions.iter()
         .filter(|iv| !iv.kind.is_event()).collect();
     let active: Vec<_> = compiled.model.interventions.iter()
@@ -118,7 +108,7 @@ fn gh187_pgas_applies_scheduled_intervention() {
          got A=150, B=0 (only the always_active add(A,100) applied; the scheduled \
          transfer never fired)."
     );
-    // The other wrong-but-not-gh187 outcome: inverted lifecycle order.
+    // The other wrong outcome: inverted lifecycle order.
     assert!(
         !(a5 == 125 && b5 == 25),
         "pre-M1 inverted lifecycle order (transfer-before-event): A=125, B=25."

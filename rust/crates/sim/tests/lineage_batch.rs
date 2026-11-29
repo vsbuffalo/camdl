@@ -1,18 +1,17 @@
-//! Acceptance tests for the lineage path on the **batch** backend —
-//! chain-binomial (2026-05-20 three-layer proposal). These now go through
-//! the Layer-1 event recorder → Layer-2 `realize` path; the assertions are
-//! unchanged.
+//! Acceptance tests for the lineage path on the **batch** backend,
+//! chain-binomial: the Layer-1 event recorder followed by the Layer-2
+//! `realize` replay (`sim::lineage`).
 //!
-//! The critical invariant is the same Tier 2a guarantee Gillespie has:
-//! attaching the event recorder must NOT change the count trajectory by a
-//! single byte at a fixed seed — now trivially true, the recorder draws no
-//! randomness. The batch backends record `multiplicity` and a `batched` flag
-//! per event; `realize` samples all `k` attributions against the start-of-step
-//! pools (so a child minted this step cannot be its own same-step parent) and
+//! The Tier 2a guarantee is the one Gillespie's lineage path also gives:
+//! attaching the event recorder must not change the count trajectory by a
+//! single byte at a fixed seed, because the recorder draws no randomness. The
+//! batch backends record `multiplicity` and a `batched` flag per event;
+//! `realize` samples all `k` attributions against the start-of-step pools (so
+//! a child minted this step cannot be its own same-step parent) and
 //! accumulates the sub-`dt` bias diagnostic. We test:
-//!   - Tier 2a: byte-identity with/without recorder, both backends, many seeds.
+//!   - Tier 2a: byte-identity with/without recorder, many seeds.
 //!   - Tier 1: structural invariants on the realized line list.
-//!   - sub-`dt` diagnostic (now computed by `realize`): 0 ≤ fraction ≤ 1, grows
+//!   - sub-`dt` diagnostic (computed by `realize`): 0 ≤ fraction ≤ 1, grows
 //!     with dt, positive for a real epidemic on chain-binomial.
 
 use std::collections::HashMap;
@@ -61,7 +60,7 @@ fn run_baseline(m: &ir::Model, backend: Backend, seed: u64, dt: f64) -> Trajecto
 
 /// Record an event log under the given batch backend, then realize it at
 /// `identity_seed == seed`. Returns (trajectory, line list, sub-dt fraction,
-/// edges) — the sub-dt diagnostic now comes from `realize`, not the recorder.
+/// edges) — the sub-dt diagnostic comes from `realize`, not the recorder.
 fn run_with_lineage(
     m: &ir::Model,
     backend: Backend,
@@ -96,9 +95,10 @@ fn tier2a_chain_binomial_byte_identical_with_and_without_lineages() {
 }
 
 #[test]
-// The backend list is a single element today because only the chain-binomial
-// backend emits a line list; it stays a loop so adding Gillespie or ODE is a
-// one-word change rather than a restructuring.
+// The backend list has a single element because chain-binomial is the only
+// batch backend (Gillespie records one firing per event, and its lineage path
+// is tested in the other lineage files); it stays a loop so adding a batch
+// backend is a one-word change rather than a restructuring.
 #[allow(clippy::single_element_loop)]
 fn batch_backends_produce_line_lists() {
     let mut m = load_fixture("sir_lineage");
@@ -164,7 +164,7 @@ fn tier1_batch_parent_never_a_same_step_child() {
                     e.individual.0,
                     e.time
                 );
-                // The parent must have been born at a STRICTLY earlier step.
+                // The parent must have been born at a strictly earlier step.
                 // With the frozen start-of-step snapshot, the parent was in the
                 // pool at step start, so a same-step child (born at this same
                 // step time) is invisible as a parent. Because all events in a

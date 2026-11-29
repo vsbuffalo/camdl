@@ -1,25 +1,26 @@
-//! T1 — cross-backend lifecycle agreement UNDER FLOW (rate ≠ 0), with an
-//! integer `Set`, on all four backends including gillespie's snapshot apply.
+//! Cross-backend lifecycle agreement under flow (rate ≠ 0), with an integer
+//! `Set`, on all three forward backends including gillespie's snapshot apply.
 //!
 //! The model has a live transition `infect : S --> I @ beta*S` (β=0.1 > 0), so
 //! S/I carry real stochastic flow whose realization differs per backend. A third
-//! compartment `V` is touched ONLY by effects — it appears in no transition
+//! compartment `V` is touched only by effects — it appears in no transition
 //! stoichiometry and in no rate — so its trajectory is deterministic and must be
-//! IDENTICAL on every backend:
+//! identical on every backend:
 //!
-//!   - always-active EVENT `topup`  : add(V, 100) at t=5   → V = 100 in [5, 8)
-//!   - scheduled INTERVENTION `pin` : set(V, 50)  at t=8   → V = 50  at t ≥ 8
+//!   - always-active event `topup`  : add(V, 100) at t=5   → V = 100 in [5, 8)
+//!   - scheduled intervention `pin` : set(V, 50)  at t=8   → V = 50  at t ≥ 8
 //!
 //! The integer `set` lands the snapshot-relative delta 50 − 100 = −50.
 //!
 //! Asserting V's exact integer value on each backend pins, in one test:
-//!   (1) always-active event wiring on ALL four backends (incl. gillespie's
+//!   (1) always-active event wiring on all three backends (incl. gillespie's
 //!       boundary path through `effects::apply_event_phases`),
-//!   (2) scheduled-intervention wiring on all four (the shared `apply_post_advance`),
+//!   (2) scheduled-intervention wiring on all three (the shared
+//!       `lifecycle::apply_post_advance`),
 //!   (3) the integer-`Set` happy path (snapshot-relative delta), and
 //!   (4) agreement-under-flow — V is identical across backends *while* S/I flow.
 //!
-//! Non-vacuity controls: S strictly DECREASED from 1000 on every backend (the
+//! Non-vacuity controls: S strictly decreased from 1000 on every backend (the
 //! transition actually ran, so agreement is informative, not a tautology), and
 //! ODE's final S matches the deterministic decay S0·exp(−β·t_end) = 1000·e^{−1}
 //! ≈ 367.88.
@@ -84,7 +85,7 @@ fn flow_model() -> CompiledModel {
         time_functions: vec![],
         tables: vec![],
         interventions: vec![
-            // always-active EVENT: add 100 to V at t=5.
+            // always-active event: add 100 to V at t=5.
             Intervention {
                 name: "topup".into(),
                 base_name: None,
@@ -96,7 +97,7 @@ fn flow_model() -> CompiledModel {
                 })],
                 kind: ir::intervention::InterventionKind::Event,
             },
-            // scheduled INTERVENTION: set V to 50 at t=8.
+            // scheduled intervention: set V to 50 at t=8.
             Intervention {
                 name: "pin".into(),
                 base_name: None,
@@ -170,7 +171,7 @@ fn run(backend: &str) -> (Arc<CompiledModel>, Trajectory) {
     (compiled, traj)
 }
 
-/// V is effect-only: every backend must agree EXACTLY — 100 in [5,8), 50 at t≥8.
+/// V is effect-only: every backend must agree exactly — 100 in [5,8), 50 at t≥8.
 /// We sample the interior points t∈{6,7} (after the t=5 event, before the t=8
 /// set) and t∈{9,10} (after the t=8 set) to avoid boundary-step ambiguity.
 fn assert_v_lifecycle(backend: &str) {
@@ -187,7 +188,7 @@ fn assert_v_lifecycle(backend: &str) {
         assert_eq!(v, 50, "{backend}: V must be 50 at t={t} (intervention set(V,50)@8), got {v}");
     }
 
-    // CONTROL: the transition actually ran — S strictly decreased from S0, so V's
+    // Control: the transition actually ran — S strictly decreased from S0, so V's
     // agreement is informative (it held constant *under* live flow), not vacuous.
     let s_end = count_at(&compiled, &traj, "S", T_END);
     assert!(

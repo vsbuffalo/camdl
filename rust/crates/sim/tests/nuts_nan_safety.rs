@@ -1,36 +1,32 @@
-//! gh#81 Phase 2 — NUTS-side safety net.
+//! gh#81 regression, NUTS side: a NUTS step never commits a non-finite
+//! parameter vector.
 //!
-//! Phase 1 diagnosis traced the WA fit failure to a NUTS leapfrog step
-//! that produced a NaN parameter, which was then committed to the chain
-//! because:
+//! The failure gh#81 reports came from a NUTS leapfrog step that produced a
+//! NaN parameter. Two IEEE 754 facts let such a proposal through unless they
+//! are checked for:
 //!
 //! (a) build_tree's divergence detector `(h_new - h0).abs() > delta_max`
-//!     evaluates to `false` when `h_new` is NaN (all NaN comparisons
-//!     return false), so a NaN-energy proposal is NOT flagged divergent.
+//!     evaluates to `false` when `h_new` is NaN (every comparison with NaN is
+//!     false), so a NaN-energy proposal is not flagged divergent.
 //!
-//! (b) `nuts_step`'s accept criterion `z_proposal != current_z` is
-//!     `true` even when `z_proposal` contains NaN (NaN != anything),
-//!     so the NaN proposal is committed and downstream simulation
-//!     blows up with a generic "rate expression collapse" error far
-//!     from the actual fault site.
+//! (b) an accept criterion `z_proposal != current_z` is `true` when
+//!     `z_proposal` contains NaN (NaN != anything), so the NaN proposal is
+//!     committed and downstream simulation fails with a generic "rate
+//!     expression collapse" error far from the actual fault site.
 //!
-//! Fix: treat non-finite energy as divergent at the build_tree leaf,
-//! and reject any proposal whose log_p is non-finite or whose z
-//! components are non-finite at the nuts_step accept boundary. The
-//! upstream `log_prob_and_grad` is the right place to detect
-//! non-finite parameters (it's already wired to return -Inf there);
-//! the safety net here is a defense-in-depth against the case where
-//! a leapfrog *itself* produces NaN before log_prob_and_grad is even
-//! called with the bad point.
+//! `nuts.rs` treats non-finite energy as divergent at the build_tree leaf, and
+//! `nuts_step` accepts only a proposal whose log_p and z components are all
+//! finite. The upstream `log_prob_and_grad` returns -Inf for non-finite
+//! parameters; the checks here cover a leapfrog that itself produces NaN
+//! before `log_prob_and_grad` is called with the bad point.
 
 use sim::inference::nuts::{nuts_step, MassMatrix, NUTSConfig};
 use sim::rng::StatefulRng;
 
 /// log_prob_and_grad that returns a NaN gradient — simulating the case
-/// where the model's gradient evaluator hit a numerical pathology. Under
-/// the buggy NUTS, this propagates through leapfrog to produce NaN z,
-/// and the NaN-energy proposal is silently accepted. Under the fix, NUTS
-/// detects the non-finite outcome and rejects the proposal.
+/// where the model's gradient evaluator hit a numerical pathology. It
+/// propagates through leapfrog to produce NaN z; NUTS must detect the
+/// non-finite outcome and reject the proposal rather than accept it.
 fn nan_grad_lp(z: &[f64]) -> (f64, Vec<f64>) {
     // Return finite log_p so h0 is finite, but NaN gradient. Leapfrog
     // will then produce NaN p_half, NaN z_new, and `log_prob_and_grad`
@@ -43,8 +39,7 @@ fn nan_grad_lp(z: &[f64]) -> (f64, Vec<f64>) {
 
 /// log_prob_and_grad that returns NaN log_p when the param is "extreme"
 /// (|z| > 100). Mimics the actual repro where the rate evaluator sees a
-/// NaN/Inf param and the upstream now returns -Inf (after the gh#81
-/// structured-error fix). The momentum can still push z out, and the
+/// NaN/Inf param and the upstream returns -Inf. The momentum can still push z out, and the
 /// returned log_p tells NUTS the proposal is infeasible.
 fn neg_inf_when_extreme(z: &[f64]) -> (f64, Vec<f64>) {
     if z.iter().any(|&x| !x.is_finite() || x.abs() > 100.0) {
@@ -55,21 +50,21 @@ fn neg_inf_when_extreme(z: &[f64]) -> (f64, Vec<f64>) {
     (log_p, grad)
 }
 
-/// Regression: NUTS must NOT commit a NaN-valued z proposal.
+/// Regression: NUTS must not commit a NaN-valued z proposal.
 ///
-/// Pre-fix mechanism (Phase 1 verified):
+/// The mechanism without the finiteness checks:
 ///   - leapfrog with grad=NaN produces NaN p_half → NaN z_new.
 ///   - build_tree returns z_new (NaN) and log_p_new (NaN).
 ///   - divergence check `(NaN - h0).abs() > delta_max` is `NaN > 1000`
 ///     which evaluates to `false` (IEEE 754 NaN compares unordered).
-///   - top-level nuts_step's `accepted = z_proposal != current_z` is
+///   - an accept criterion `accepted = z_proposal != current_z` alone is
 ///     `true` (NaN != anything), so the NaN params are returned.
 ///
 /// Downstream, the next call to log_prob_and_grad(NaN params) returns
 /// (-Inf, zeros), and the chain reports a NumericalCollapse far from
 /// the actual NUTS fault.
 ///
-/// Post-fix invariant: when a NUTS step would commit a non-finite
+/// Invariant: when a NUTS step would commit a non-finite
 /// param vector, it must instead either (a) report `divergent=true`
 /// and `accepted=false`, or (b) return a finite `params` slice.
 #[test]
@@ -130,7 +125,7 @@ fn nuts_step_flags_nonfinite_energy_as_divergent() {
 }
 
 /// Sanity: NUTS still works correctly on a well-conditioned target.
-/// The fix must not break the happy path — only reject the pathology.
+/// The finiteness checks must reject only the pathology.
 #[test]
 fn nuts_step_accepts_finite_proposals_on_clean_target() {
     let mut rng = StatefulRng::new(42);
@@ -167,12 +162,11 @@ fn nuts_step_accepts_finite_proposals_on_clean_target() {
             the fix appears to over-reject", n_accepted);
 }
 
-/// When the upstream `log_prob_and_grad` returns -Inf at extreme z
-/// (the post-gh#81-fix steady state), NUTS must reject those proposals
-/// rather than committing the extreme z to the chain. This is the
-/// real-world case: the rate evaluator already classifies NaN params
-/// as -Inf via SimError::NonFiniteParameter → recoverable → -Inf
-/// return at the log_prob_and_grad boundary in pgas.rs.
+/// When the upstream `log_prob_and_grad` returns -Inf at extreme z, NUTS
+/// must reject those proposals rather than committing the extreme z to the
+/// chain. This is the case PGAS produces: the rate evaluator raises
+/// `SimError::NonFiniteParameter` for a NaN parameter, which is not
+/// structural, so `pgas.rs` scores the point -Inf.
 #[test]
 fn nuts_step_rejects_when_log_p_is_neg_inf_at_proposal() {
     let mut rng = StatefulRng::new(99);
@@ -196,8 +190,8 @@ fn nuts_step_rejects_when_log_p_is_neg_inf_at_proposal() {
         if result.accepted {
             if !result.log_posterior.is_finite() {
                 // The proposal was committed at a point where the
-                // target says -Inf — this is the bug we're guarding
-                // against. The fixed accept criterion should refuse.
+                // target says -Inf, which the accept criterion must
+                // refuse.
                 n_committed_extreme += 1;
             }
             z = result.params;

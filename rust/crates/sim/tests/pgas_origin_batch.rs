@@ -1,4 +1,6 @@
-//! PGAS and the effects at t_start (D1, proposal 2026-10-04 §4 "PGAS", §6.3).
+//! PGAS and the effects at t_start
+//! (`docs/dev/proposals/2026-10-04-effect-fire-time-authority.md` §4 "PGAS",
+//! §6.3).
 //!
 //! `initial_counts` stays x₀, the state the `init {}` law scores; the plan's
 //! origin batch is a deterministic map from x₀ to `substeps[0].counts_before`,
@@ -90,7 +92,7 @@ fn origin_model() -> Arc<CompiledModel> {
 }
 
 /// The origin map by hand: the event first (`I + 1`), then the intervention
-/// (`min(1, S)` from S to R) — §13.10.
+/// (`min(1, S)` from S to R), `docs/camdl-language-spec.md` §13.10.
 fn origin_by_hand(x0: &[i64]) -> Vec<i64> {
     let (mut s, mut i, mut r) = (x0[0], x0[1], x0[2]);
     i += 1;
@@ -285,8 +287,8 @@ fn observations(times: &[f64], y: &[f64]) -> Vec<Observation> {
 /// complete-data log-likelihood with the t_start row exceeds the one without it
 /// by `log Poisson(7; I + 0.1)` at the post-origin I = 2 + 1, and that is the
 /// filter's first increment (every particle starts from the same state). The
-/// observation map counts the row. (Before, `build_obs_at_substep` kept a row
-/// only at a substep `s > 0`, and the t_start row changed nothing.)
+/// observation map counts the row: a map that kept a row only at a substep
+/// `s > 0` would leave the t_start row unscored.
 #[test]
 fn an_observation_at_t_start_is_scored_after_the_origin_batch() {
     use sim::inference::obs_loglik::poisson_logpmf;
@@ -329,8 +331,8 @@ fn an_observation_at_t_start_is_scored_after_the_origin_batch() {
 }
 
 /// Under exact obs-alignment the substep walk scores an observation at t_start
-/// at the origin and goes on to the later observations; it used to stop at the
-/// empty first window and drop every observation after it.
+/// at the origin and goes on to the later observations; a walk that stopped at
+/// the empty first window would drop every observation after it.
 #[test]
 fn the_exact_grid_keeps_the_observations_after_one_at_t_start() {
     use sim::inference::pgas::build_substep_grid;
@@ -369,7 +371,7 @@ fn the_gradient_path_scores_the_t_start_observation() {
 /// The CSMC sweep and the initialization filter weight their particles by the
 /// t_start observation before substep 0. A reading of 40 at t_start makes a
 /// large initial I overwhelmingly the likeliest (each extra case multiplies the
-/// weight by about (I + 1.1)/(I + 0.1))^40), so the swept and the initial
+/// weight by about ((I + 1.1)/(I + 0.1))^40), so the swept and the initial
 /// paths start from x₀'s I ≥ 4; unweighted, x₀'s I is a Binomial(6, 0.4) draw
 /// and is ≥ 4 about 18% of the time.
 #[test]

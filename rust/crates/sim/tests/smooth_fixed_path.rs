@@ -1,6 +1,6 @@
 //! Diagnostic, not a check: NUTS on the parameters with the latent epidemic
-//! path held fixed, against full PGAS+NUTS (proposal
-//! 2026-10-27-estimable-bsplines §8.1, R3). If the parameters mix well given a
+//! path held fixed, against full PGAS+NUTS (merge criterion R3 of
+//! `docs/dev/proposals/2026-10-27-estimable-bsplines.md` §8.1). If the parameters mix well given a
 //! fixed path but not in PGAS, the slow convergence is state–parameter
 //! coupling; if they mix badly even given the path, it is the conditional
 //! NUTS problem itself.

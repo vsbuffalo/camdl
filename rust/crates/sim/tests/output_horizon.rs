@@ -1,15 +1,15 @@
-//! gh#143 — `simulation.t_end` is the sole output-horizon authority.
+//! gh#143 — `simulation.t_end` alone sets the output horizon.
 //!
-//! The output schedule no longer carries its own `end` (a redundant mirror of
-//! `simulation.t_end` that had drifted apart post-gh#233). The runtime derives
-//! output times from `[start, simulation.t_end]` at emission. This pins the two
-//! failure modes the drift produced:
+//! The output schedule carries no `end` of its own; the runtime derives output
+//! times from `[start, simulation.t_end]` at emission. This pins the two
+//! failure modes that a separate schedule `end`, drifting from `t_end`,
+//! produced:
 //!
-//!   - UPWARD: a longer `t_end` must extend emission all the way to `t_end`
-//!     (the bug: emission stopped at the schedule's stale `end`, ignoring a
+//!   - Upward: a longer `t_end` must extend emission all the way to `t_end`
+//!     (the defect: emission stopped at the schedule's stale `end`, ignoring a
 //!     raised horizon).
-//!   - NO PADDING: emission must stop AT `t_end` — never emit frozen-state rows
-//!     past the dynamics horizon (the bug: a shorter `t_end` stopped the loop
+//!   - No padding: emission must stop at `t_end` — never emit frozen-state rows
+//!     past the dynamics horizon (the defect: a shorter `t_end` stopped the loop
 //!     early, then padded frozen rows out to the stale `end`).
 //!
 //! Both are asserted by running a real backend and checking the emitted times,

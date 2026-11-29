@@ -6,7 +6,7 @@
 //! `α = S_{i'}/S_N`, and `splice_log_ratio` computes `log S` centred on the
 //! reference. Nothing structural detects a wrong `α` — a continuity assertion
 //! and a byte-identity digest both hold for any scale factor on it. So pin it
-//! against the ONE function the θ-move actually conditions on,
+//! against the one function the θ-move actually conditions on,
 //! `complete_data_loglik`.
 //!
 //! The identity being asserted. Let `spliced` be the reference trajectory whose
@@ -27,17 +27,16 @@
 //!
 //! - **Interval** (`FlowSum`, incidence). The projection reads flows, which the
 //!   offset does not touch, so `Δ` alone cannot move the observation term. What
-//!   this pins instead is the ACCUMULATOR SEED: `complete_data_loglik` sums the
-//!   bin from its start, so the substep chosen below sits strictly INSIDE a bin
+//!   this pins instead is the accumulator seed: `complete_data_loglik` sums the
+//!   bin from its start, so the substep chosen below sits strictly inside a bin
 //!   and the ratio must carry the partial sum already banked. Seeding at zero —
 //!   scoring the straddled bin on the suffix flows alone — fails this.
 //! - **Instant** (`IntCompSum`, prevalence). The projection reads compartment
 //!   counts at the observation instant, so every observation term moves with
 //!   `Δ`. This pins the shifted-state observation evaluation.
 //!
-//! What these do NOT pin, stated rather than papered over: the explicit
-//! gamma-multiplier scoring. σ² may not reference compartment state, so with the
-//! term SET unchanged the multiplier density is bit-identical on both sides and
+//! What these do not pin: the explicit gamma-multiplier scoring. σ² may not
+//! reference compartment state, so with the term set unchanged the multiplier density is bit-identical on both sides and
 //! contributes exactly zero to the ratio. The case where it does not cancel is a
 //! term-set change, and this fixture's single overdispersed group turns any such
 //! change into a rejection — which is what `gamma_desync_is_a_zero_density`
@@ -305,7 +304,7 @@ fn ratio_matches_complete_data_loglik_on_a_prevalence_stream() {
 }
 
 /// The offset's own admissibility is not the ratio's business, but a splice that
-/// lands off-support must score `−∞` on BOTH sides — the ratio and the
+/// lands off-support must score `−∞` on both sides — the ratio and the
 /// complete-data likelihood must refuse the same paths.
 #[test]
 fn an_off_support_offset_is_refused_by_both() {
@@ -339,14 +338,15 @@ fn an_off_support_offset_is_refused_by_both() {
     );
 }
 
-/// The gamma multipliers are bound POSITIONALLY, in `step_one`'s push order, and
+/// The gamma multipliers are bound positionally, in `step_one`'s push order, and
 /// the density walk skips a source group whose compartment the offset has
-/// emptied — WITHOUT advancing the gamma index. Every later overdispersed group
-/// then reads the wrong multiplier, silently, because the read falls back to
-/// `1.0` past the end of the slice.
+/// emptied without advancing the gamma index. Every later overdispersed group
+/// would then read the wrong multiplier, silently, because the read falls back
+/// to `1.0` past the end of the slice; the check that the state consumed every
+/// recorded multiplier is what scores such a state `−∞`.
 ///
 /// The state chosen here is the exact trap: `S` emptied, but the recorded
-/// infection flow at that substep is ZERO, so no `k > n` and no zero-rate
+/// infection flow at that substep is zero, so no `k > n` and no zero-rate
 /// conflict fires — every other guard passes and the density comes back finite
 /// and wrong unless the multiplier count itself is checked.
 #[test]
@@ -391,19 +391,19 @@ fn gamma_desync_is_a_zero_density() {
 
 // ── gh#720: the zero-offset short-circuit must read the seeds ────────────────
 
-/// gh#720. `splice_log_ratio` short-circuited to `0.0` on an all-zero
-/// compartment offset without reading `cum_seed`/`acc_seed`, which it is
-/// handed. Two particles can agree on every compartment count and disagree on
+/// gh#720. `splice_log_ratio` returns `0.0` early on an all-zero compartment
+/// offset, and that shortcut is correct only when `cum_seed`/`acc_seed` also
+/// equal the baseline's. Two particles can agree on every compartment count and disagree on
 /// the partly-filled interval bin they carry into the splice — routine
 /// immediately after a resample duplicates particles — and the observation
-/// closing that bin then scores a different total. The move was accepted with
-/// probability 1, uncorrected.
+/// closing that bin then scores a different total. A shortcut that ignores the
+/// seeds accepts such a move with probability 1, uncorrected.
 ///
 /// The offset here is exactly zero, so the transition, gamma and balance terms
 /// are bit-identical to the baseline by construction and contribute nothing.
 /// Every nat in the answer comes from the straddled bin.
 ///
-/// On the ORACLE: `expected` below re-walks the straddled bin through the same
+/// On the oracle: `expected` below re-walks the straddled bin through the same
 /// obs-model calls `splice_log_ratio` makes, so it is a mirror of the
 /// accumulation lifecycle rather than an independent implementation of it. The
 /// non-circular part of this test is the mutation check — reverting the source

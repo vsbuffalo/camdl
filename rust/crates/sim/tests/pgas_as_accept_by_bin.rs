@@ -3,9 +3,8 @@
 //!
 //! `CSMCDiagnostics::as_accept_rate` is one number per sweep, averaged over
 //! every substep at which the Eq.-(21) Metropolis step ran. The phenomenon it
-//! is quoted for is positional: on the runs this instrument was asked for,
-//! path renewal reads ≈0.029 in the earliest tenth of the trajectory and 0.83
-//! in the last. The mechanistic claim under test is that grafting the
+//! is quoted for is positional: path renewal can be far lower in the earliest
+//! tenth of the trajectory than in the last. The mechanistic claim under test is that grafting the
 //! reference's prefix onto another particle gets harder the further back it
 //! happens, because more subsequent recorded history has to stay plausible
 //! under the spliced ancestor.
@@ -156,7 +155,8 @@ fn the_sweep_rate_cannot_separate_a_falling_profile_from_a_flat_one() {
 /// The pooled rate is a weighted mean of the bin rates, so it lies between the
 /// smallest and the largest of them. The tie between the profile and the scalar
 /// it resolves — the same relation `bins_tile_the_series_and_reproduce_the_
-/// aggregate` pins for renewal, in the form available without per-bin counts.
+/// aggregate` (`csmc_renewal_by_time.rs`) pins for renewal, in the form
+/// available without per-bin counts.
 #[test]
 fn the_pooled_rate_lies_within_the_range_of_the_measured_bins() {
     const N: usize = 137;

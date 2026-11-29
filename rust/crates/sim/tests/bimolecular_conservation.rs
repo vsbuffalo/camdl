@@ -1,4 +1,4 @@
-//! Multi-source transition tests (wave 1 / malaria #1).
+//! Multi-source transition tests.
 //!
 //! For the bimolecular reaction `A + B --> C @ k * A * B / N`, a correct
 //! firing atomically decrements A and B together and increments C. Gillespie
@@ -8,7 +8,7 @@
 //!   B(t) + C(t) = B(0)   (every B consumed became a C)
 //!   A(0) - A(t) = B(0) - B(t)   (co-decrement — the atomicity invariant)
 //!
-//! chain_binomial bounds a transition's drawn flow by only its FIRST source, so
+//! chain_binomial bounds a transition's drawn flow by only its first source, so
 //! a multi-source transition can drive a secondary source negative — it is
 //! rejected up front (gh#121; see the rejection test below and
 //! `multi_source_transition.rs`).
@@ -33,7 +33,7 @@ fn golden_path(name: &str) -> String {
 fn load_bimolecular() -> (ir::Model, CompiledModel) {
     let contents = std::fs::read_to_string(golden_path("bimolecular"))
         .expect("read bimolecular.ir.json");
-    let mut model: ir::Model = ir::from_str(&contents).unwrap();  // gh#audit-C8
+    let mut model: ir::Model = ir::from_str(&contents).unwrap();
     if let Some(preset) = model.presets.first() {
         for p in &mut model.parameters {
             if let Some(&v) = preset.params.get(&p.name) {
@@ -96,12 +96,12 @@ fn test_bimolecular_gillespie_conservation() {
         "gillespie");
 }
 
-/// gh#121: the bimolecular reaction `A + B --> C` is a MULTI-SOURCE stochastic
+/// gh#121: the bimolecular reaction `A + B --> C` is a multi-source stochastic
 /// transition — chain_binomial bounds the drawn flow by only the first source
 /// (`A`), so the secondary source `B` can be driven negative (silently in a mild
 /// regime; here as a runtime `NegativeCount` once the flow exceeds `B`). It is
 /// therefore rejected up front on chain_binomial with a located gh#121 error,
-/// while gillespie/ode (above) run it correctly with atomic co-decrement. The
+/// while gillespie (tested above) and ode run it with atomic co-decrement. The
 /// dedicated rejection is also asserted in `multi_source_transition.rs`.
 #[test]
 fn test_bimolecular_chain_binomial_rejected() {

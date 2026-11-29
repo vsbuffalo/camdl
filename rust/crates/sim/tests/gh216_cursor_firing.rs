@@ -1,34 +1,35 @@
-//! gh#216 FIX: scheduled-intervention firing is decided from the TIMELINE
-//! (cursor-keyed off the registered effect boundaries), not from `round(t/dt)`.
+//! gh#216: when a scheduled effect fires under exact observation alignment is
+//! decided by the run's effect plan (`effect_plan::EffectPlan`), whose fire
+//! times are registered on the inference timeline, not by `round(t/dt)` against
+//! the substep grid.
 //!
-//! See docs/dev/proposals/2026-06-11-spine-effect-firing-consolidation.md.
+//! The defect: under `StepPolicy::Exact` the inference filters re-anchor the
+//! substep grid at every observation time. When the firing decision was made
+//! on a second clock (`round(t/dt)` against a precomputed table of fire
+//! steps), an off-grid observation re-tiled the grid so that an on-grid
+//! intervention's substep landed at a time `round(t/dt)` assigned to the wrong
+//! step: a silent likelihood error whose firing instant moved when the
+//! observation streams moved. See
+//! `docs/dev/proposals/2026-06-11-spine-effect-firing-consolidation.md` and
+//! `docs/dev/scheduling-spine.md`.
 //!
-//! The bug (pre-fix, held back by a stopgap): under `StepPolicy::Exact` the
-//! inference filters re-anchor the substep grid at every OBSERVATION time, but
-//! the firing DECISION for a SCHEDULED intervention was made on a SECOND clock —
-//! `round(t/dt)` against a precomputed `fire_steps` table. An OFF-grid observation
-//! re-tiled the Exact grid so an otherwise ON-grid intervention's substep landed
-//! at a time `round(t/dt)` snapped to the WRONG step — a silent likelihood error
-//! whose firing instant moved when the observation streams moved (day 35 → 37).
-//!
-//! These tests pin the fixed behaviour across PF / IF2 and the PGAS producer:
-//!   - Test 1 (invariance): the intervention's firing INSTANT is invariant to
-//!     which observation streams are present — it fires at its own time
-//!     regardless of an added off-grid observation. RED before the fix (the
-//!     stopgap rejected the combination); GREEN after.
-//!   - Test 2 (on-grid bit-identity): on-grid obs + on-grid intervention reproduce
-//!     the exact deterministic likelihood (firing lands on the same substep
-//!     `round()` did). GREEN throughout — the load-bearing byte-identity gate.
+//! The tests cover the bootstrap filter, IF2 and the PGAS producer:
+//!   - Test 1 (invariance): the firing instant does not depend on which
+//!     observation streams are present; an added off-grid observation does not
+//!     move it.
+//!   - Test 2 (on-grid identity): on-grid observations and an on-grid
+//!     intervention fire on the same substep `round()` gives.
 //!   - Test 5 (PGAS producer): the reference producer fires once, at the
-//!     registered boundary; value/gradient score those records.
-//!   - Test 7 (no over-rejection + the residual guard): on-grid fits, events fit,
-//!     intervention-free fits; an off-grid effect time is snapped to the grid;
-//!     `AtTimesExpr`+Exact is refused loudly.
+//!     registered boundary.
+//!   - Test 7 (no over-rejection, and the remaining guards): on-grid fits,
+//!     event fits and intervention-free fits succeed; an off-grid effect time is
+//!     snapped to the grid; a parametric `AtTimesExpr` schedule under Exact is
+//!     refused.
 //!
 //! The observable is deterministic by construction: a pure-death model with
 //! `mu = 0` (no transition fires, no RNG consumed, every particle identical), so
 //! the only state change is the intervention — an absolute transfer `N → M` of 10
-//! (NON-idempotent, unlike a `set`, so a mis-timed or double firing is visible in
+//! (not idempotent, unlike a `set`, so a mis-timed or double firing is visible in
 //! `M`). The bootstrap-PF marginal likelihood then collapses to the exact sum of
 //! per-observation Poisson log-PMFs over the deterministic `M` trajectory.
 
@@ -85,7 +86,7 @@ impl ObservationModel<ParticleState> for PoissonMObs {
 }
 
 /// Deterministic pure-death model (`mu = 0`) with N, M compartments and a single
-/// SCHEDULED absolute transfer `N → M` of `TRANSFER` on `schedule`. A `dummy`
+/// scheduled absolute transfer `N → M` of `TRANSFER` on `schedule`. A `dummy`
 /// parameter (unused in any rate) gives IF2 something to estimate without
 /// perturbing the dynamics. `kind` selects scheduled (`Scenario`) vs event.
 fn firing_model(schedule: InterventionSchedule, kind: InterventionKind) -> CompiledModel {
@@ -181,8 +182,8 @@ fn m_at(t: f64) -> f64 {
     if t >= FIRE_TIME - 1e-9 { TRANSFER } else { 0.0 }
 }
 
-/// The EXACT bootstrap-PF marginal log-likelihood for a deterministic (`mu = 0`)
-/// run that fires ONCE at `FIRE_TIME`: every particle is identical, so each
+/// The exact bootstrap-PF marginal log-likelihood for a deterministic (`mu = 0`)
+/// run that fires once at `FIRE_TIME`: every particle is identical, so each
 /// observation's increment collapses to `poisson_logpmf(data, M.max(0.1))`.
 fn expected_loglik_fired_once(obs_times: &[f64], data: &[f64]) -> f64 {
     obs_times
@@ -209,7 +210,7 @@ fn smc_config() -> SMCConfig {
     }
 }
 
-/// Run the bootstrap PF with ancestry recording and return the EXACT integer `M`
+/// Run the bootstrap PF with ancestry recording and return the exact integer `M`
 /// compartment at each observation (every particle is identical under `mu = 0`,
 /// so particle 0 is representative). `M` is an integer count, so this observes
 /// the firing instant with no floating-point tolerance: `M` is 0 before the
@@ -237,12 +238,10 @@ fn expect_err<T>(r: Result<T, sim::SimError>, what: &str) -> String {
 // Test 1 — gh#216 invariance: the firing instant is invariant to obs streams
 // ════════════════════════════════════════════════════════════════════════════
 
-/// PF: adding an OFF-grid observation (3.5) alongside the obs at the intervention
-/// time (4) does NOT move the firing. Read directly off the integer `M`
-/// compartment: it is 0 up to day 4 and `TRANSFER` from day 4 on — and CRUCIALLY
-/// the day-4 value is the same whether or not the off-grid 3.5 stream is present.
-/// RED before the fix (the stopgap rejected off-grid obs + a scheduled
-/// intervention); GREEN after.
+/// PF: adding an off-grid observation (3.5) alongside the obs at the intervention
+/// time (4) does not move the firing. Read directly off the integer `M`
+/// compartment: it is 0 up to day 4 and `TRANSFER` from day 4 on, and the day-4
+/// value is the same whether or not the off-grid 3.5 stream is present.
 #[test]
 fn pf_firing_invariant_to_offgrid_obs_stream() {
     let compiled = Arc::new(firing_model(
@@ -257,7 +256,7 @@ fn pf_firing_invariant_to_offgrid_obs_stream() {
         "AFP-only: fired by the day-4 obs, M stays 10");
 
     // AFP + off-grid ES stream: obs at 3.5 (off-grid), 4, 8. The day-4 value
-    // must be UNCHANGED (10), and the 3.5 obs must see M=0 (no early fire).
+    // must be unchanged (10), and the 3.5 obs must see M=0 (no early fire).
     let afp_es = [3.5, 4.0, 8.0];
     let m_es = pf_m_trajectory(&compiled, &afp_es);
     assert_eq!(m_es, vec![0, TRANSFER as i64, TRANSFER as i64],
@@ -265,14 +264,13 @@ fn pf_firing_invariant_to_offgrid_obs_stream() {
          and exactly once (final M=10, not 20) — the firing instant is invariant to the obs stream");
 }
 
-/// PF, ALWAYS-ACTIVE EVENT arm (gh#216 events; PR#218 review #4). Events keep the
-/// `grid_dt` firing key (NOT cursor-keyed — registering event times would re-tile
-/// the Exact grid and break events-only byte-identity). That key must still fire
-/// the event at its OWN nominal time (day 4) regardless of an off-grid sibling
-/// obs: not early at the off-grid obs boundary (3.5 → `round(3.5)=4` collision)
-/// and not twice (3.5 AND 4.0). Read off the integer `M`: a misfire shows as
-/// M≠0 at the 3.5 obs (early) or final M=20 (double). The scheduled arm above is
-/// cursor-keyed; this pins the SEPARATE event firing path.
+/// PF, always-active event arm (gh#216 events). An event fires from the same
+/// effect plan as a scheduled intervention (`effects::split_due_batch` splits
+/// a due batch by kind), and must fire at its own nominal time (day 4)
+/// regardless of an off-grid sibling obs: not early at the off-grid obs
+/// boundary (3.5, which `round` maps to 4) and not twice (3.5 and 4.0). Read
+/// off the integer `M`: a misfire shows as M≠0 at the 3.5 obs (early) or final
+/// M=20 (double).
 #[test]
 fn pf_event_firing_invariant_to_offgrid_obs_stream() {
     let compiled = Arc::new(firing_model(
@@ -292,7 +290,7 @@ fn pf_event_firing_invariant_to_offgrid_obs_stream() {
 
 /// IF2: same invariance via the (deterministic) perturbed loglik. `dummy` is the
 /// estimated parameter — unused in the dynamics, so the trajectory and loglik are
-/// independent of the perturbation. RED before the fix (stopgap); GREEN after.
+/// independent of the perturbation.
 #[test]
 fn if2_firing_invariant_to_offgrid_obs_stream() {
     let compiled = Arc::new(firing_model(
@@ -321,7 +319,7 @@ fn if2_firing_invariant_to_offgrid_obs_stream() {
         .expect("off-grid obs + on-grid intervention must now FIT under IF2 (gh#216 fix)");
     // IF2 exposes only the (deterministic) perturbed loglik, not per-obs state.
     // It collapses to Σ poisson_logpmf(M, M.max(0.1)) up to the logsumexp/ln-N
-    // rounding path (a few ULPs); a MIS-timed firing would move M at an obs and
+    // rounding path (a few ULPs); a mis-timed firing would move M at an obs and
     // shift the loglik by many nats, so a tight-but-finite tolerance is decisive.
     let expected = expected_loglik_fired_once(&off_grid_times, &data);
     assert!(
@@ -331,9 +329,9 @@ fn if2_firing_invariant_to_offgrid_obs_stream() {
     );
 }
 
-/// IF2, EVENT arm (gh#216 events / PR#218 #4): the same off-grid firing
-/// invariance via the perturbed loglik, with an always-active EVENT instead of a
-/// scheduled intervention. Events are now cursor-keyed like interventions
+/// IF2, event arm (gh#216 events): the same off-grid firing invariance via the
+/// perturbed loglik, with an always-active event instead of a scheduled
+/// intervention. Events fire from the same effect plan as interventions
 /// (`split_due_batch`), so the event fires at day 4 regardless of the off-grid
 /// 3.5 obs — a mis-timed firing would shift `M` at an obs and move the loglik.
 #[test]
@@ -371,16 +369,15 @@ fn if2_event_firing_invariant_to_offgrid_obs_stream() {
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// Test 2 — on-grid bit-identity (the load-bearing gate)
+// Test 2 — on-grid bit-identity
 // ════════════════════════════════════════════════════════════════════════════
 
-/// On-grid obs + on-grid intervention: the cursor-keyed firing lands on the SAME
-/// substep `round()` did. Observed exactly off the integer `M` compartment: 0 at
-/// the day-2 obs (before firing), then `TRANSFER` at day-4/6/8 — fired exactly
-/// once, on the day-4 substep. GREEN both before and after the fix (registering
-/// `effect_times` does not perturb the on-grid substep grid, so the trajectory —
-/// and thus the loglik — is byte-identical; the separate `gate_inference_baseline`
-/// / `pgas_exact_tiling` ratchets pin the no-effect grid to the bit).
+/// On-grid obs + on-grid intervention: the plan's firing lands on the same
+/// substep `round()` gives. Observed exactly off the integer `M` compartment: 0
+/// at the day-2 obs (before firing), then `TRANSFER` at day-4/6/8, fired exactly
+/// once, on the day-4 substep. Registering on-grid effect times does not
+/// perturb the on-grid substep grid; `gate_inference_baseline` and
+/// `pgas_exact_tiling` pin the no-effect grid to the bit.
 #[test]
 fn pf_on_grid_intervention_is_bit_identical() {
     let compiled = Arc::new(firing_model(
@@ -394,8 +391,8 @@ fn pf_on_grid_intervention_is_bit_identical() {
 }
 
 /// No-intervention model under Exact with off-grid obs runs unperturbed: `M`
-/// never moves (stays 0). With no scheduled intervention `effect_times` is empty,
-/// so the substep grid is byte-identical to the pre-fix path.
+/// never moves (stays 0). With no scheduled intervention the plan's effect
+/// times are empty, so only the observations tile the substep grid.
 #[test]
 fn pf_no_intervention_off_grid_bit_identical() {
     let compiled = Arc::new(no_intervention_model());
@@ -407,7 +404,7 @@ fn pf_no_intervention_off_grid_bit_identical() {
 // Test 5 — PGAS producer fires once, at the registered boundary
 // ════════════════════════════════════════════════════════════════════════════
 
-/// The PGAS reference producer fires the intervention EXACTLY ONCE, on the
+/// The PGAS reference producer fires the intervention exactly once, on the
 /// substep ending at day 4, by the run's effect plan (`pgas_effect_plan`) on the
 /// snap grid the CLI runs PGAS on. `M` jumps 0 → 10 there and stays 10. On a grid
 /// that exact alignment re-tiled at an off-grid observation the plan is refused:
@@ -463,8 +460,8 @@ fn pgas_on_grid_intervention_still_fits() {
 }
 
 /// PGAS: off-grid obs + an intervention under exact alignment is refused. The
-/// PGAS producers fire effects on the dt grid (the effect plan, proposal
-/// 2026-10-04), which exact alignment re-tiles at 3.5. The CLI never runs PGAS
+/// PGAS producers fire effects on the dt grid (the effect plan), which exact
+/// alignment re-tiles at 3.5. The CLI never runs PGAS
 /// under exact alignment, and on the snap grid it runs on, this model fits.
 #[test]
 fn pgas_offgrid_obs_with_an_intervention_under_exact_is_refused() {
@@ -477,7 +474,7 @@ fn pgas_offgrid_obs_with_an_intervention_under_exact_is_refused() {
     assert!(err.to_string().contains("exact obs-alignment re-tiles"), "{err}");
 }
 
-/// Intervention-free model + off-grid obs fits under Exact PGAS (proposal B).
+/// Intervention-free model + off-grid obs fits under Exact PGAS.
 #[test]
 fn pgas_no_intervention_off_grid_fits() {
     let compiled = Arc::new(no_intervention_model());
@@ -485,11 +482,11 @@ fn pgas_no_intervention_off_grid_fits() {
         .expect("no-intervention model under Exact PGAS with off-grid obs must fit");
 }
 
-/// An off-grid scheduled intervention time is SNAPPED on the filter's grid, as
-/// forward chain-binomial simulation does (proposal 2026-10-04, D2): at 4.4 with
-/// dt=1 it fires at the end of the step ending at 4 (⌊4.4 + ½⌋ = 4), at 4.6 at
-/// the step ending at 5, whatever observations re-tile the substeps (3.5 here).
-/// (It used to be refused under Exact.)
+/// An off-grid scheduled intervention time is snapped on the filter's grid, as
+/// forward chain-binomial simulation does (`effect_plan::fire_step`): at 4.4
+/// with dt=1 it fires at the end of the step ending at 4 (⌊4.4 + ½⌋ = 4), at 4.6
+/// at the step ending at 5, whatever observations re-tile the substeps (3.5
+/// here).
 #[test]
 fn pf_snaps_an_off_grid_effect_time() {
     for (declared, fires) in [(4.4, 4.0), (4.6, 5.0)] {
@@ -506,13 +503,14 @@ fn pf_snaps_an_off_grid_effect_time() {
     }
 }
 
-/// §3.6 HARD-ERROR: a parametric `at [<param>]` schedule under Exact is refused
-/// (one shared `effect_times` cannot represent per-particle fire times).
+/// A parametric `at [<param>]` schedule under Exact is refused
+/// (`intervention::guard_attimesexpr_exact`): one shared set of fire times per
+/// filter run cannot represent per-particle fire times.
 #[test]
 fn if2_rejects_at_times_expr_under_exact() {
     use ir::expr::ParamExpr;
     let compiled = Arc::new(firing_model(
-        // `at [t_fire]` — a parametric schedule (gh#69 AtTimesExpr).
+        // `at [t_fire]` — a parametric schedule (`AtTimesExpr`).
         InterventionSchedule::AtTimesExpr(vec![Expr::Param(ParamExpr { param: "dummy".into() })]),
         InterventionKind::Scenario,
     ));
@@ -605,28 +603,28 @@ fn run_pgas_exact(compiled: &Arc<CompiledModel>, obs_times: &[f64], run_id: &str
 }
 
 // ════════════════════════════════════════════════════════════════════════════
-// Property: firing-invariance over RANDOM schedules (the gh#216 generalization)
+// Property: firing invariance over random schedules (gh#216)
 // ════════════════════════════════════════════════════════════════════════════
 
 use proptest::prelude::*;
 
 proptest! {
-    /// For ANY on-grid effect time and ANY observation schedule (including
-    /// OFF-grid obs), the effect fires EXACTLY ONCE at its own time — invariants
+    /// For any on-grid effect time and any observation schedule (including
+    /// off-grid obs), the effect fires exactly once at its own time — invariants
     /// A1 (instant-invariance), A2 (fire-once) and A3 (no spurious fire) at once,
     /// read off the integer `M` trajectory (0 before the fire, `TRANSFER` after;
     /// `2·TRANSFER` would be a double-fire). This is the generated-combination
     /// generalization of the example-based firing tests above: it covers the
     /// (effect_time, obs_times) pairs no hand-written table enumerates — exactly
     /// the class that hid the gh#216 events bug (`obs=[3.5], event@4, dt=1`).
-    /// Runs for both kinds, since events and scheduled interventions now share
-    /// the one cursor-keyed firing path. See docs/dev/scheduling-spine.md §2.
+    /// Runs for both kinds, since events and scheduled interventions fire from
+    /// the same effect plan. See docs/dev/scheduling-spine.md §2.
     #[test]
     fn prop_effect_fires_once_at_its_time_for_any_obs_schedule(
         // On-grid effect time ∈ {1.0 .. 8.0} (dt = 1, window [0, 10]).
         fire_step in 1u32..9,
-        // Observation times at n·0.5 ∈ {0.5 .. 9.5} — a MIX of on-grid (integer)
-        // and OFF-grid (half) times, the off-grid ones being where round(t/dt)
+        // Observation times at n·0.5 ∈ {0.5 .. 9.5}: a mix of on-grid (integer)
+        // and off-grid (half) times, the off-grid ones being where round(t/dt)
         // collided. 1–5 distinct, sorted ascending.
         obs_halfsteps in prop::collection::vec(1u32..19, 1..6),
         is_event in any::<bool>(),

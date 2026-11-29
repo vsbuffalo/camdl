@@ -2,14 +2,14 @@
 //!
 //! The chain-binomial backend steps a full `dt` per substep and records outputs
 //! at grid times (`t_start + k*dt`); it never lands on a sub-`dt` output time.
-//! An off-grid output time would therefore be stamped with the POST-step state
+//! An off-grid output time would therefore be stamped with the post-step state
 //! under an earlier label — a silent-wrong result (the snapshot labelled `t=0.5`
 //! would carry the state at `t=1.0`). This backend rejects a misaligned output
 //! time with a located error.
 //!
-//! ODE/Gillespie use the EXACT policy: they clip exactly to each output time and
+//! ODE/Gillespie use the Exact policy: they clip exactly to each output time and
 //! record the true state there, so they accept off-grid output times. The guard
-//! must be Snap-specific, NOT a blanket rejection.
+//! must be Snap-specific, not a blanket rejection.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -114,7 +114,7 @@ fn chain_binomial_rejects_off_grid_output_time() {
 #[test]
 fn gillespie_accepts_off_grid_output_time() {
     // Exact clips exactly to each output time, so a sub-dt output is fine and
-    // records the TRUE state there — the guard must be Snap-specific.
+    // records the true state there — the guard must be Snap-specific.
     let compiled = Arc::new(model(5.0, 0.5));
     let traj = GillespieSim
         .run(&compiled, &compiled.default_params, 7,
@@ -137,11 +137,11 @@ fn chain_binomial_accepts_grid_aligned_output() {
 
 #[test]
 fn chain_binomial_accepts_aligned_fractional_dt_over_long_horizon() {
-    // gh#125 review regression: output-every == dt == 0.1 (perfectly on-grid) over
-    // a long horizon. `output_times` accumulates `t += 0.1`, so the accumulated
-    // value drifts from the freshly-computed grid by an amount that GROWS with t;
-    // an absolute 1e-12 tolerance false-rejected this legitimate model near t≈93.
-    // The magnitude-scaled tolerance must accept it.
+    // gh#125 regression: output-every == dt == 0.1 (on-grid) over a long
+    // horizon. `output_times` accumulates `t += 0.1`, so the accumulated value
+    // drifts from the freshly computed grid by an amount that grows with t; an
+    // absolute tolerance of 1e-12 rejects this legitimate model at large t. The
+    // magnitude-scaled tolerance must accept it.
     let compiled = Arc::new(model(100.0, 0.1));
     let traj = ChainBinomialSim
         .run(&compiled, &compiled.default_params, 7,

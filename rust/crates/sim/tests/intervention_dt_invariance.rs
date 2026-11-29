@@ -1,22 +1,18 @@
 //! gh#53 regression test: integrated intervention fire count over a
 //! fixed wall-time interval must be **dt-invariant**.
 //!
-//! Pre-fix, `CompiledModel.fire_steps` was a baked step-index set
-//! computed at compile time using `model.simulation.dt`. At runtime,
-//! a different `dt` (e.g. via `camdl pfilter --dt 0.5` against a
-//! model declared at `dt = 1.0`) walked the integrator at that
-//! finer dt while still checking against the compile-time step
-//! indices. The cohort impulse on He et al. 2010 measles fired at
-//! the wrong wall times and (because `every 365.25 days` was
-//! interpreted as steps not days) at the wrong period — fired
-//! roughly twice per year, half a year early. Visible only against
-//! pomp on the He2010 reproducer; gh#52 Richardson ladder caught it.
+//! The defect: fire steps were computed once from the model's declared
+//! `model.simulation.dt`, and a run at a different `dt` (e.g.
+//! `camdl pfilter --dt 0.5` against a model declared at `dt = 1.0`) walked
+//! the integrator at that dt while checking against the declared-dt step
+//! indices. The cohort impulse of the He et al. 2010 measles model fired at
+//! the wrong wall times and at the wrong period (`every 365.25 days` read as
+//! steps, not days): roughly twice per year, half a year early.
 //!
-//! These tests pin the structural invariant: for any model with a
-//! periodic intervention, the **count of fires over a fixed wall-
-//! time interval** must equal the count any other dt would produce.
-//! That's the property the bug violated, regardless of the exact
-//! mechanism (step-baking vs runtime-rescaling).
+//! These tests pin the invariant: for a model with a periodic intervention,
+//! the **count of fires over a fixed wall-time interval** is the same at every
+//! dt. The walk is the test's own: it applies the batches a Grid
+//! `EffectPlan`, built at the walk's dt, reports due at each step boundary.
 
 use ir::{
     expr::{ConstExpr, Expr},
@@ -34,7 +30,7 @@ fn int_comp(name: &str) -> Compartment {
 }
 
 /// Test adapter: apply the scheduled interventions the run's effect plan fires
-/// at boundary `t` (the retired `apply_interventions_at`).
+/// at boundary `t`.
 #[allow(clippy::too_many_arguments)]
 fn apply_interventions_at(
     t: f64,
@@ -134,7 +130,7 @@ fn periodic_xfer_model(at_day: f64, period: f64, end: f64, model_dt: Option<f64>
 /// `t_end`, calling `apply_interventions_at` at each step's wall
 /// time. Returns the number of times the intervention fired
 /// (= total `S → V` transfers, since each fire transfers 1 unit
-/// and S starts at `n_fires_max`).
+/// and S starts at `initial_s`).
 fn simulate_and_count_fires(
     model: &CompiledModel,
     runtime_dt: f64,
@@ -195,9 +191,9 @@ fn periodic_intervention_fire_count_dt_invariant_with_compile_dt_unset() {
 #[test]
 fn periodic_intervention_fire_count_dt_invariant_with_compile_dt_smaller() {
     // The opposite mismatch: model declared at dt = 0.5, runtime
-    // walks at dt = 1.0. Pre-fix this would also misfire (the bug
-    // is bidirectional: fire_steps baked at compile dt 0.5, runtime
-    // walks at dt 1.0 → fires at half the expected wall times).
+    // walks at dt = 1.0. The gh#53 defect misfires in this direction
+    // too: steps computed at dt 0.5 and walked at dt 1.0 fire at twice
+    // the expected wall times.
     let model = CompiledModel::new(periodic_xfer_model(
         258.0, 365.25, 365.25 * 5.0, Some(0.5),
     )).unwrap();
@@ -241,19 +237,14 @@ fn at_times_intervention_fire_count_dt_invariant() {
 
 #[test]
 fn periodic_intervention_fires_at_absolute_wall_time_independent_of_t_start() {
-    // gh#53 follow-up audit: the cohort schedule `at_day 258, every
-    // 365.25 days` is in absolute calendar-day terms. Whether the
-    // simulator starts at t_start = 0 or t_start = 100, the
-    // intervention should fire at the SAME absolute wall times — the
-    // schedule is independent of t_start.
+    // gh#53: the cohort schedule `at_day 258, every 365.25 days` is in
+    // absolute calendar-day terms. Whether the simulator starts at
+    // t_start = 0 or t_start = 100, the intervention should fire at the
+    // same absolute wall times: the schedule is independent of t_start.
     //
-    // This catches a cousin class of the gh#53 bug: any place where
-    // the runtime confuses absolute time (used for fire_steps lookup)
-    // with sim-relative time (advanced by the integrator from
-    // t_start). Pre-fix, fire_steps was baked at compile dt and
-    // checked against runtime step counter; post-fix, both sides use
-    // absolute step indices, so a t_start shift should be a no-op on
-    // intervention timing.
+    // This catches a related class of the gh#53 bug: any place where the
+    // runtime confuses absolute time (the schedule's) with sim-relative time
+    // (advanced by the integrator from t_start).
 
     let model_at_zero = CompiledModel::new(periodic_xfer_model(
         258.0, 365.25, 365.25, Some(1.0),
@@ -301,7 +292,7 @@ fn periodic_intervention_fires_at_absolute_wall_time_independent_of_t_start() {
          t=258 (in-range)");
 
     // Finally walk from t_start=300 to t=400 — wall time 258 is in
-    // the PAST, cohort should NOT fire (no future fires in this
+    // the past, cohort should not fire (no future fires in this
     // single-period model).
     let mut int_s = IntState::from_vec(vec![100, 0]);
     let mut real_s = RealState::new(0);
@@ -318,15 +309,13 @@ fn periodic_intervention_fires_at_absolute_wall_time_independent_of_t_start() {
 
 #[test]
 fn periodic_intervention_period_sweep_dt_invariant() {
-    // gh#53 follow-up audit: vary the intervention period across a
-    // wide range and confirm fire counts are exact + dt-invariant.
-    // The cohort fix made fire-step resolution use the runtime dt;
-    // this test sweeps the period to catch any period-dependent
-    // rounding or alignment bug at the extremes (very fast / very
-    // slow periodic schedules).
-    // (period, at_day, sim_end, expected_fires) — sim_end is set
-    // ≥ 1 dt past the last expected fire so end-of-sim rounding
-    // can't drop the last fire on the away-from-zero half-step.
+    // gh#53: vary the intervention period across a wide range and
+    // confirm fire counts are exact and dt-invariant. Fire steps are
+    // resolved at the run's dt; this sweeps the period to catch any
+    // period-dependent rounding or alignment bug at the extremes (very
+    // fast / very slow periodic schedules).
+    // (period, at_day, sim_end, expected_fires) — sim_end is past the
+    // last expected fire so end-of-sim rounding cannot drop it.
     // The recurring schedule produces fires at at_day, at_day+period,
     // at_day+2*period, ... while ≤ end. Counting carefully so the
     // expected value is exact:
@@ -350,16 +339,16 @@ fn periodic_intervention_period_sweep_dt_invariant() {
 
 #[test]
 fn periodic_intervention_fires_at_correct_wall_time_under_sub_day_dt() {
-    // The original gh#53 wall-time signature: at_day 258 must fire
-    // when wall time is near 258 days, NOT near 129 days (the
-    // pre-fix bug, where step 258 at runtime dt 0.5 = wall 129).
+    // The gh#53 wall-time signature: at_day 258 must fire when wall
+    // time is near 258 days, not near 129 days (the defect, where step
+    // 258 at runtime dt 0.5 = wall 129).
     let model = CompiledModel::new(periodic_xfer_model(
         258.0, 365.25, 365.25, Some(1.0),
     )).unwrap();
 
-    // Drive to t = 130.0 at dt = 0.5 — pre-fix, the intervention
-    // would have fired at wall time 129 (step 258 × dt 0.5), so by
-    // t = 130 the V count would be 1. Post-fix it must be 0.
+    // Drive to t = 130.0 at dt = 0.5. Under the defect the intervention
+    // fires at wall time 129 (step 258 × dt 0.5), so by t = 130 the V
+    // count would be 1; it must be 0.
     let mut int_s = IntState::from_vec(vec![100, 0]);
     let mut real_s = RealState::new(0);
     let plan = grid_plan(&model, 0.0, 260.0, 0.5);

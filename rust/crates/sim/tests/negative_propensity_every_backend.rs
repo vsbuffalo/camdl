@@ -1,7 +1,7 @@
-//! gh#692: a negative propensity is refused by EVERY forward backend with the
-//! same typed error, `SimError::NegativePropensity` — the backend × property
-//! cell the ODE backend used to leave open (it integrated the negative rate as a
-//! negative flow, and the trajectory became a likelihood).
+//! gh#692: a negative propensity is refused by every forward backend with the
+//! same typed error, `SimError::NegativePropensity`. The regression is the ODE
+//! cell: an ODE backend that integrates a negative rate as a negative flow
+//! returns a trajectory that is then scored as a likelihood.
 //!
 //! Two shapes of "the rate left the model's support":
 //!

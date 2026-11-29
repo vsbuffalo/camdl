@@ -2,16 +2,15 @@
 //! gradient term in `complete_data_loglik_grad` (gh#20).
 //!
 //! Simulates an SIR-with-overdispersion trajectory at fixed σ², then
-//! compares the analytic gradient (which now includes the
-//! d/dθ log Γ(g; dt/σ², σ²/dt) chain rule through `log_gamma_density_grad_substep`)
-//! against a central finite difference of the complete-data log-likelihood.
+//! compares the analytic gradient (which includes the
+//! d/dθ log Γ(g; dt/σ², σ²/dt) chain rule through
+//! `pgas_grad::gamma_density_value_and_grad_substep`) against a central finite
+//! difference of the complete-data log-likelihood.
 //! The acceptance bar is 1e-4 relative — the same bar the per-distribution
 //! gradient helpers in `obs_loglik.rs` are tested at.
 //!
-//! These tests bypass `pgas::run_pgas`'s preflight gate (which still
-//! blocks obs-likelihood params with NUTS until gh#76 lands) by calling
-//! `complete_data_loglik_grad` directly — the same function NUTS would
-//! invoke. σ² estimation with PGAS+NUTS is unblocked after this commit.
+//! These tests call `complete_data_loglik_grad` directly, the function NUTS
+//! calls inside PGAS, so they check the gradient without running a chain.
 
 use std::sync::Arc;
 use sim::compiled_model::CompiledModel;
@@ -159,9 +158,8 @@ fn run_gh20_check(sigma_se: f64, seed: u64, dt: f64) {
     fd_check(
         &compiled, &trajectory, &observations, &obs_model,
         &params, &param_names, &estimated_indices,
-        // sigma_se is the new term added by gh#20.
-        // beta and gamma are regression checks — gh#20 must not break the
-        // existing rate-density gradient.
+        // sigma_se exercises the gamma-density gradient (gh#20).
+        // beta and gamma check the rate-density gradient beside it.
         &[sigma_idx, beta_idx, gamma_idx],
         dt, 1e-4,
         &format!("gh20_sigma_se={}_seed={}", sigma_se, seed),
@@ -186,27 +184,29 @@ fn gh20_gamma_density_grad_matches_fd_large_sigma() {
     run_gh20_check(1.0, 44, 1.0);
 }
 
-/// Stage-3 magnitude gate (exact-PGAS oracle, magnitude arm).
+/// Magnitude gate: the gradient at a non-unit `dt`.
 ///
 /// The gamma-multiplier density `shape = dt/σ²`, `scale = σ²/dt` (and the
-/// binomial `p = 1 - exp(-rate·dt)`) consume `dt` as a MAGNITUDE — the dominant
-/// exact-PGAS exposure: a shortened substep (`dt_substep ≈ 0.9 ≠ 1.0`) is an
+/// binomial `p = 1 - exp(-rate·dt)`) consume `dt` as a magnitude, the largest
+/// exposure under the exact step policy: a shortened substep
+/// (`dt_substep ≈ 0.9 ≠ 1.0`) is an
 /// O(10%) change to these terms, far larger than the slowly-varying time path
 /// the seasonal gate covers. Every `dt=1.0` test above leaves this partly
 /// vacuous (`shape = 1/σ²`, `p = 1-exp(-rate)`), so a `dt`-magnitude site that
 /// silently used `1.0` instead of the realized `dt_substep` would pass them.
 ///
-/// A uniform NON-UNIT `dt` makes the magnitude bite while keeping the snap
+/// A uniform non-unit `dt` makes the magnitude bite while keeping the snap
 /// invariant intact (`rec.dt_substep == dt` holds for a uniform grid, so the
-/// 2b consumer asserts pass). It exercises exactly the per-substep density and
-/// gradient math that exact-PGAS feeds a shortened `rec.dt_substep` into — the
-/// per-substep math sees one `dt_substep` at a time and is blind to whether
-/// neighbours differ, so uniform-non-unit fully validates the magnitude path.
-/// `dt = 0.9125` is the proposal's named shortened-substep value.
+/// gradient's debug assertions on `rec.dt_substep` pass). It exercises the
+/// per-substep density and gradient math that the exact step policy feeds a
+/// shortened `rec.dt_substep` into. The per-substep math sees one
+/// `dt_substep` at a time and is blind to whether neighbours differ, so a
+/// uniform non-unit `dt` validates the magnitude path. `dt = 0.9125` stands in
+/// for a shortened substep.
 ///
-/// FD-vs-analytic at 1e-4, on σ_se (the new gamma term) plus beta/gamma
-/// (rate-density regression), across σ regimes — the same coverage as the
-/// `dt=1.0` battery, now at `dt≠1`.
+/// FD-vs-analytic at 1e-4, on σ_se (the gamma-density term) plus beta/gamma
+/// (rate-density regression), across σ regimes: the coverage of the
+/// `dt=1.0` battery, at `dt≠1`.
 #[test]
 fn stage3_gamma_grad_matches_fd_shortened_dt_small_sigma() {
     run_gh20_check(0.01, 42, 0.9125);
@@ -230,17 +230,17 @@ fn stage3_gamma_grad_matches_fd_half_dt() {
     run_gh20_check(0.1, 45, 0.5);
 }
 
-/// gh#76 cleanup, concern (D). Multi-overdispersed-transition lockstep.
+/// gh#76: multi-overdispersed-transition lockstep.
 ///
-/// The `sir_overdispersion.ir.json` fixture has ONE overdispersed
-/// transition per source group — value (`pgas::complete_data_loglik`)
-/// and gradient (`pgas_grad::log_gamma_density_grad_substep`) maintain
-/// independent `gamma_idx` counters that walk `model.source_groups` in
-/// the same order. With one overdispersed transition per group, the two
-/// counters are guaranteed to track each other byte-for-byte even if
-/// the per-transition advance logic drifts.
+/// The `sir_overdispersion.ir.json` fixture has one overdispersed
+/// transition per source group. Value (`pgas::complete_data_loglik`, through
+/// `pgas::fold_gamma_multiplier_log_density_substep`) and gradient
+/// (`pgas_grad::gamma_density_value_and_grad_substep`) keep independent
+/// `gamma_idx` counters that walk `model.source_groups` in the same order.
+/// With one overdispersed transition per group, the two counters track each
+/// other even if the per-transition advance logic drifts.
 ///
-/// `sir_two_overdispersed.ir.json` has TWO overdispersed transitions
+/// `sir_two_overdispersed.ir.json` has two overdispersed transitions
 /// out of the same source compartment (S → I and S → V), each with its
 /// own σ² parameter (`sigma_inf` and `sigma_loss`). The chain-binomial
 /// substep records both gammas back-to-back in `rec.gammas`. If the
@@ -324,24 +324,24 @@ fn gh76_cleanup_two_overdisp_grad_matches_fd_large_sigma() {
     run_gh76_cleanup_two_overdisp_check(1.0, 1.0, 45, 1.0);
 }
 
-// ── gh#197: the value/gradient ENERGY oracle (the "spine oracle") ───────────
+// ── gh#197: the value/gradient energy oracle (the "spine oracle") ───────────
 //
 // NUTS integrates with energy = `complete_data_loglik_grad(θ).0` and force =
-// its `grad`. That `.0` MUST equal `complete_data_loglik(θ).total` — the same
+// its `grad`. That `.0` must equal `complete_data_loglik(θ).total`: the same
 // scalar computed two ways (the value-only callers vs the gradient path).
-// gh#197: the gradient path adds the gamma-multiplier density GRADIENT but omits
-// its VALUE from `.0`, so the NUTS energy is low by Σ log Γ(g; dt/σ², σ²/dt) on
-// any overdispersed model — a silently biased σ² posterior, and NUTS then
-// targets a different distribution than MH-within-Gibbs / the replica-exchange
-// swap (both score with `complete_data_loglik().total`, gamma-inclusive).
+// gh#197: a gradient path that adds the gamma-multiplier density gradient but
+// omits its value from `.0` leaves the NUTS energy low by
+// Σ log Γ(g; dt/σ², σ²/dt) on any overdispersed model: a silently biased σ²
+// posterior, with NUTS targeting a different distribution than
+// MH-within-Gibbs, which scores with `complete_data_loglik().total`,
+// gamma-inclusive.
 //
-// The non-gamma terms are already identical between the two paths, so the whole
-// gap is the omitted gamma value; we assert energy == value BIT-EXACTLY. RED
-// before the fix (low by ~70 nats on these fixtures); GREEN after.
+// The non-gamma terms are identical between the two paths, so any gap is the
+// gamma value; we assert energy == value bit-exactly.
 //
-// The FD tests above do NOT catch this — they check grad == ∂(value fn), which
-// holds (the gamma gradient IS present). This is the orthogonal invariant: the
-// returned energy vs the true value.
+// The FD tests above do not catch this: they check grad == ∂(value fn), which
+// holds while the gamma gradient is present. This is the orthogonal invariant:
+// the returned energy vs the true value.
 fn run_spine_oracle(sigma_se: f64, seed: u64, dt: f64) {
     let mut model = load_model("../../../ocaml/golden/sir_overdispersion.ir.json");
     set_param_defaults(&mut model, &[
@@ -360,7 +360,7 @@ fn run_spine_oracle(sigma_se: f64, seed: u64, dt: f64) {
     assert!(total_gammas > 0,
         "spine-oracle fixture must produce overdispersed gammas; got 0");
 
-    // No observations: the gamma value lives in the TRANSITION density, so the
+    // No observations: the gamma value lives in the transition density, so the
     // oracle exposes gh#197 with an empty obs model — the obs term is then 0 on
     // both paths, isolating the gamma gap.
     let observations: Vec<Observation> = vec![];
@@ -406,16 +406,17 @@ fn spine_oracle_energy_equals_value_large_sigma() { run_spine_oracle(1.0, 44, 1.
 
 // ── gh#200 (+ gh#3-ungrouped): deterministic source-less inflow ──────────────
 //
-// A DETERMINISTIC source-less inflow (`--> S @ k`) is ungrouped (no source
+// A deterministic source-less inflow (`--> S @ k`) is ungrouped (no source
 // group). The value fn exact-counts it (`flow == round(rate·dt)` → no density
-// term); the grad path scored `poisson_logpmf(flow, rate·dt)` — a spurious term
-// in the NUTS energy, and it skipped on `rate <= 0.0` not `RATE_EPSILON`. Built
-// programmatically because no golden has a deterministic-draw transition.
+// term), and so must the grad path: gh#200 was the grad path scoring
+// `poisson_logpmf(flow, rate·dt)`, a spurious term in the NUTS energy, and
+// skipping on `rate <= 0.0` rather than `RATE_EPSILON`. Built programmatically
+// because no golden has a deterministic-draw transition.
 //
 // The model pairs a stochastic recovery `S --> R @ γ·S` (the grouped density
-// BOTH paths compute identically — so GREEN is a non-trivial nonzero match) with
-// the deterministic birth (the divergence). Spine oracle: RED by the birth's
-// poisson term pre-fix, GREEN bit-exact after.
+// both paths compute identically, so a pass is a non-trivial nonzero match)
+// with the deterministic birth. A Poisson-scored birth shows up as a gap of
+// the birth's Poisson terms.
 #[test]
 fn spine_oracle_deterministic_inflow_not_poisson_scored() {
     use std::collections::HashMap;
@@ -458,7 +459,7 @@ fn spine_oracle_deterministic_inflow_not_poisson_scored() {
                 draw_method: DrawMethod::Poisson,
                 rate_grad: Default::default(), lineage: None,
             },
-            // Deterministic, SOURCE-LESS inflow → ungrouped. The gh#200 trigger.
+            // Deterministic, source-less inflow → ungrouped. The gh#200 trigger.
             Transition {
                 rate_state_grad: Default::default(),
                 name: "birth".into(),
@@ -534,9 +535,9 @@ fn spine_oracle_deterministic_inflow_not_poisson_scored() {
     );
 }
 
-/// Multi-gamma coverage for the spine oracle. `sir_two_overdispersed` has TWO
+/// Multi-gamma coverage for the spine oracle. `sir_two_overdispersed` has two
 /// overdispersed transitions out of the same source → 2 gammas per substep. The
-/// grad path must add the gamma values in the SAME left-fold order as the value
+/// grad path must add the gamma values in the same left-fold order as the value
 /// fn (`((td)+g1)+g2`); a pre-summed `(td)+(g1+g2)` differs by a ULP (f64 add is
 /// non-associative), which `to_bits()` catches. The single-overdispersed
 /// `spine_oracle_*` tests above (1 gamma/substep) cannot reach this case.

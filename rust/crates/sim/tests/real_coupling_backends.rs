@@ -1,29 +1,30 @@
-//! T4 — evolving real-reservoir coupling on chain_binomial, with ODE as the
+//! Evolving real-reservoir coupling on chain_binomial, with ODE as the
 //! deterministic reference. The Gillespie backend refuses the model: its
 //! infection rate reads the real compartment W, which changes between events.
 //!
-//! Model: `cholera_siwr` golden IR. W is a REAL compartment integrated by
+//! Model: `cholera_siwr` golden IR. W is a real compartment integrated by
 //! `dW/dt = xi·I − omega_W·W`, and W feeds back into the infection rate via the
 //! environmental term `beta_W·W / (W + kappa)`:
 //!
 //!   infection rate = S · ( beta_I·I/(S+I+R) + beta_W·W/(W+kappa) )
 //!
-//! The two facts we pin per stochastic backend:
-//!   (1) W EVOLVES — its peak rises far above the init (W_init = 0) and its final
-//!       value is well above 0 — proving the RK4 real-reservoir integration
-//!       actually ran on that backend (not held at init), and
-//!   (2) S DEPLETES substantially — the W-coupled infection fired.
+//! The two facts pinned per stochastic backend:
+//!   (1) W evolves: its peak rises far above the init (W_init = 0) and its
+//!       final value is well above 0, so the RK4 real-reservoir integration
+//!       ran on that backend rather than holding W at its init; and
+//!   (2) S depletes substantially: the W-coupled infection fired.
 //!
-//! NEGATIVE-CONTROL REASONING (why (1)∧(2) is a discriminator, not two unrelated
-//! facts): if the W-coupling were broken (W stuck at 0), the environmental term
-//! beta_W·W/(W+kappa) would be 0, and S's depletion would depend ONLY on the weak
-//! direct term beta_I·I/(S+I+R) with I=10 init — the outbreak would barely move.
-//! Observing W rise into the hundreds AND S collapse from 990 to a few dozen is
-//! the joint signature that the real reservoir both evolved and drove the rate.
+//! Why (1) and (2) together discriminate: if the W-coupling were broken (W
+//! stuck at 0), the environmental term beta_W·W/(W+kappa) would be 0, and S's
+//! depletion would depend only on the weak direct term beta_I·I/(S+I+R) with
+//! I=10 init, so the outbreak would barely move. W rising into the hundreds and
+//! S collapsing from 990 to a few dozen is the joint signature that the real
+//! reservoir both evolved and drove the rate.
 //!
-//! Thresholds are grounded in measured values at seed 42 (W peaks ~735–899 across
+//! Thresholds are set from values measured at seed 42 (W peaks ~735–899 across
 //! backends; W_end ~124–172; S 990 → ~46–52; ODE settles W_end ≈ 140, S ≈ 52).
-//! They are loose multiples of those so the gate is robust to RNG, not a hash.
+//! They are loose multiples of those, so the check tolerates a change of
+//! random stream and does not pin a hash.
 
 use std::path::PathBuf;
 use std::sync::Arc;

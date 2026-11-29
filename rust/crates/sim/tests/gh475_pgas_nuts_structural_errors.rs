@@ -2,14 +2,14 @@
 //! must terminate the chain with that error, not be laundered into `−∞`.
 //!
 //! `run_pgas`'s NUTS θ|X step hands `nuts::nuts_step` a plain
-//! `Fn(&[f64]) -> (f64, Vec<f64>)`. Inside it, every `Err` from
-//! `pgas_grad::complete_data_loglik_grad` used to become
-//! `(−∞, zeros)` — including structural errors (`SimError::is_structural()`:
-//! `UnknownParameter`, `Validation`, …), which fire for *every* θ. NUTS then
-//! explored a flat `−∞` landscape, every proposal was rejected, and the fit
-//! exited 0 with a posterior frozen at the start point. The gh#82 sibling
-//! (MH-within-Gibbs) already routes through `is_structural()`; this file pins
-//! both directions at the NUTS site.
+//! `Fn(&[f64]) -> (f64, Vec<f64>)`. The defect: inside it, every `Err` from
+//! `pgas_grad::complete_data_loglik_grad` became `(−∞, zeros)`, including
+//! structural errors (`SimError::is_structural()`: `UnknownParameter`,
+//! `Validation`, …), which are a property of the model rather than of θ. NUTS
+//! then explored a flat `−∞` landscape, every proposal was rejected, and the
+//! fit exited 0 with a posterior frozen at the start point. The MH-within-Gibbs
+//! site routes through `is_structural()` too (gh#82); this file pins both
+//! directions at the NUTS site.
 //!
 //! # Fixture
 //!
@@ -27,16 +27,18 @@
 //!
 //! - Structural: `∂rate/∂N0 = projected`, the observation-projection leaf,
 //!   which has no value outside an observation likelihood. Every name in it
-//!   resolves, so `CompiledModel::new` builds the model (gh#938 name-checks
-//!   initial-state expressions at build, which is why an undeclared parameter
-//!   is no longer an injection this test can use); evaluating it on the
-//!   initial-state path returns `SimError::Validation` — structural, at every θ.
+//!   resolves, so `CompiledModel::new` builds the model (an undeclared
+//!   parameter cannot serve as the injection, because the build name-checks
+//!   initial-state expressions, gh#938); evaluating it on the initial-state
+//!   path returns `SimError::Validation` — structural, at every θ.
 //! - Recoverable: `∂rate/∂N0 = sqrt(−1)`, which `eval_expr` reports as
 //!   `SimError::NumericalCollapse { SqrtNegative }` — not structural.
 //!
 //! Both errors fire at every θ, so in each case the NUTS closure fails on its
-//! very first call (the current point). The two tests differ in the error class
-//! and nothing else.
+//! very first call (the current point). The structural and recoverable tests
+//! differ in the error class and nothing else. A third fixture,
+//! `structural_off_start_grad`, is clean at the start point and structural
+//! elsewhere, so its failure arises at a leapfrog point instead.
 
 use std::sync::Arc;
 
@@ -327,7 +329,7 @@ fn run(compiled: &Arc<CompiledModel>, label: &str) -> Result<PGASResult, SimErro
     )
 }
 
-/// Anti-vacuity: the injected error is reachable ONLY through the gradient.
+/// Anti-vacuity: the injected error is reachable only through the gradient.
 /// The value path (reference walk, `complete_data_loglik`, and the
 /// initial-state density itself) is clean at the start point; the
 /// initial-state *gradient* returns exactly the error class under test.
@@ -375,7 +377,7 @@ fn harness_recoverable_error_is_gradient_only_and_not_structural() {
     );
 }
 
-/// gh#475 (the fix). A structural failure inside the NUTS gradient closure
+/// gh#475. A structural failure inside the NUTS gradient closure
 /// terminates the chain with the underlying `SimError`.
 #[test]
 fn structural_error_in_nuts_gradient_terminates_the_chain() {
@@ -430,7 +432,7 @@ fn structural_error_at_a_leapfrog_point_terminates_the_chain() {
     }
 }
 
-/// Control (unchanged behaviour). A recoverable failure inside the closure is
+/// Control. A recoverable failure inside the closure is
 /// still scored `−∞`: the sampler rejects, the chain keeps running, and `mu`
 /// stays at its current value.
 #[test]

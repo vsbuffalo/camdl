@@ -1,24 +1,23 @@
 //! The initial-state seam's contract: mean / draw / logpdf / logpdf_grad.
 //!
-//! `CompiledModel::initial_state` split into the four questions an
-//! initial-state law has to answer (proposal
+//! `CompiledModel` answers the four questions an initial-state law has to
+//! answer (proposal
 //! `docs/dev/proposals/2026-08-23-initial-state-parameters.md`). This file
-//! covers the LAW-FREE side of that contract — the corpus of 100+ goldens
-//! whose `init {}` is entirely deterministic. The law-bearing side is
+//! covers the law-free side of that contract: models whose `init {}` is
+//! entirely deterministic. The law-bearing side is
 //! `init_laws.rs`.
 //!
-//! What is asserted here is NOT "0.0 == 0.0". It is:
+//! What is asserted here is more than "0.0 == 0.0". It is:
 //!
 //! 1. **The draw consumes no randomness when no `init {}` entry declares a
-//!    law.** That is the whole basis for calling the seam split
-//!    value-preserving: every stochastic forward path (chain-binomial,
+//!    law.** Every stochastic forward path (chain-binomial,
 //!    Gillespie, the bootstrap filter, IF2, PGAS's reference
 //!    walk) hands its own stream to `initial_state_draw`, and if that call
 //!    started consuming for a deterministic model, every one of those
 //!    trajectories would silently shift.
-//! 2. **`logpdf_grad` is indexed by MODEL parameter, length `params.len()`.**
+//! 2. **`logpdf_grad` is indexed by model parameter, length `params.len()`.**
 //!    Its callers (`complete_data_loglik_grad`, ODE-NUTS) work in an
-//!    ESTIMATED-parameter basis and map through their own `estimated_to_model`.
+//!    estimated-parameter basis and map through their own `estimated_to_model`.
 //!    A length mismatch there is an out-of-bounds panic at best and a gradient
 //!    attributed to the wrong parameter at worst.
 //!
@@ -34,9 +33,7 @@ use ir::expr::Expr;
 use ir::model::InitSpec;
 use sim::{compiled_model::CompiledModel, rng::StatefulRng};
 
-/// Whether every `init {}` entry is a bare literal. The predicate the expander
-/// used to fold into the IR itself, before `InitialConditions` became one
-/// ordered map of per-compartment specs.
+/// Whether every `init {}` entry is a bare literal.
 fn all_entries_are_literals(model: &ir::Model) -> bool {
     model
         .initial_conditions
@@ -135,13 +132,12 @@ fn the_draw_equals_the_mean_and_leaves_the_stream_untouched() {
             .initial_state_draw(&params, &mut rng)
             .expect("draw");
 
-        // These two fixtures declare no `init {}` law, so the draw IS the mean.
+        // These two fixtures declare no `init {}` law, so the draw is the mean.
         assert_eq!(draw_int.counts, mean_int.counts, "{who}: draw != mean (int)");
         assert_eq!(draw_real.values, mean_real.values, "{who}: draw != mean (real)");
 
         // …and it consumed nothing, so the caller's stream is where it was.
-        // This is the load-bearing claim: every stochastic forward path now
-        // routes its own stream through `initial_state_draw`, and a draw that
+        // Every stochastic forward path routes its own stream through `initial_state_draw`, and a draw that
         // consumed here would shift every one of those trajectories.
         let mut untouched = StatefulRng::new(SEED);
         let after_draw: Vec<f64> = (0..8).map(|_| rng.uniform()).collect();
@@ -170,7 +166,7 @@ fn the_density_and_its_gradient_agree_that_there_is_no_law() {
         let grad = compiled.initial_state_logpdf_grad(&int_s.counts, &real_s.values, &params)
             .expect("logpdf_grad");
 
-        // The shape contract staging step 4 depends on: MODEL-parameter basis,
+        // The shape contract the gradient callers depend on: model-parameter basis,
         // so a caller in an estimated-parameter basis can index it through its
         // own `estimated_to_model` without an out-of-bounds or a
         // wrong-parameter attribution.

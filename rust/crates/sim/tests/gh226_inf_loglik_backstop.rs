@@ -3,14 +3,14 @@
 //!
 //! `run_pmmh` intentionally returns `Ok(-inf)` for a ruled-out θ (the MH ratio
 //! rejects it), and a whole run of `Ok(-inf)` is a legitimate *raw* sampler
-//! result. The bug (gh#226) is that the DRIVER used to accept that degenerate
-//! result — acceptance 0, MAP loglik `-inf` — and write a degenerate posterior
-//! with exit 0. The fix adds a whole-fit backstop keyed on the shared
-//! `sim::inference::no_finite_anchor` predicate.
+//! result. The defect (gh#226) was in the driver, which accepted that degenerate
+//! result — acceptance 0, MAP loglik `-inf` — and wrote a degenerate posterior
+//! with exit 0. The driver refuses it with a whole-fit backstop keyed on the
+//! shared `sim::inference::no_finite_anchor` predicate (`cli/src/fit/pmmh.rs`).
 //!
 //! These sim-level tests pin (a) the degenerate raw result `run_pmmh` produces
 //! for an all-`-inf` surface, (b) that the backstop predicate flags it, and
-//! (c) that it does NOT flag a healthy finite fit (the false-positive guard the
+//! (c) that it does not flag a healthy finite fit (the false-positive guard the
 //! driver-level backstop relies on to keep legitimate mixed-init fits running).
 //! `run_pmmh` takes a black-box loglik closure, so the all-`-inf` surface is
 //! injected directly — no pathological model needed.
@@ -50,7 +50,7 @@ fn small_config() -> PMMHConfig {
 }
 
 /// (a)+(b): an all-`-inf` likelihood surface produces the degenerate raw result
-/// (Ok, acceptance 0, MAP loglik non-finite) AND is flagged by the backstop.
+/// (Ok, acceptance 0, MAP loglik non-finite) and is flagged by the backstop.
 #[test]
 fn all_inf_surface_is_degenerate_and_flagged() {
     let if2_params = vec![mu_param()];
@@ -58,8 +58,8 @@ fn all_inf_surface_is_degenerate_and_flagged() {
     let base_params = vec![0.01_f64];
     let cfg = small_config();
 
-    // Every θ scores -inf — a recoverable error firing at every θ, or a
-    // genuinely impossible-data region (gh#226).
+    // Every θ scores -inf: a recoverable error at every θ tried, or a region
+    // where the data have zero likelihood (gh#226).
     let eval_inf = |_: &[f64], _: u64| -> Result<f64, SimError> { Ok(f64::NEG_INFINITY) };
 
     let result = run_pmmh(
@@ -68,18 +68,18 @@ fn all_inf_surface_is_degenerate_and_flagged() {
     )
     .expect("run_pmmh still returns Ok for a degenerate all-(-inf) surface (raw sampler result)");
 
-    // The degenerate raw result the driver used to silently accept.
+    // The degenerate raw result the driver must not accept silently.
     assert_eq!(result.acceptance_rate, 0.0,
         "MH chain is stuck (-inf - (-inf) = NaN never accepts): acceptance must be 0");
     assert!(!result.map_loglik.is_finite(),
         "MAP loglik must be non-finite for an all-(-inf) surface; got {}", result.map_loglik);
 
-    // gh#226 backstop: the whole-fit predicate MUST flag this degenerate result.
+    // gh#226 backstop: the whole-fit predicate must flag this degenerate result.
     assert!(no_finite_anchor(result.map_loglik),
         "no_finite_anchor must flag an all-(-inf) fit (map_loglik={})", result.map_loglik);
 }
 
-/// (c): a healthy finite surface reaches a finite anchor and must NOT be
+/// (c): a healthy finite surface reaches a finite anchor and must not be
 /// flagged — a spurious fire would break legitimate fits, which is worse than
 /// the bug.
 #[test]

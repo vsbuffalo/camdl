@@ -1,23 +1,22 @@
-//! Multi-cadence per-stream incidence reset (Phase 2a, "Option Z").
+//! Multi-cadence per-stream incidence reset.
 //!
 //! An incidence (`Interval`) stream is scored against the flow accumulated
-//! since ITS OWN last observation. With two streams on DIFFERENT cadences
-//! sharing one transition — AFP at every 30 days, ES at every 14 days — the
-//! blanket per-observation reset is WRONG: an ES-only union time would zero
-//! AFP's monthly bin, so AFP would tally only the flow since the last ES
+//! since its own last observation. With two streams on different cadences
+//! sharing one transition (AFP every 30 days, ES every 14 days) a blanket
+//! per-observation reset is wrong: an ES-only union time would zero AFP's
+//! monthly bin, so AFP would tally only the flow since the last ES
 //! observation instead of its full 30-day window.
 //!
-//! Phase 2a fixes this with a per-stream persistent bin (`ParticleState.acc` /
-//! the PGAS `acc` buffer), folded once per observation interval and reset
-//! PER-STREAM (only the streams scheduled at the current union index). This
+//! Each stream therefore keeps a persistent bin (`ParticleState.acc` / the
+//! PGAS `acc` buffer), folded once per observation interval and reset per
+//! stream (only the streams scheduled at the current union index). This
 //! file pins that property on the shared seam every filter routes through —
 //! `MultiStreamObsModel::{fold_into_acc, reset_due_acc, n_interval_streams}` —
 //! plus an end-to-end filter smoke test.
 //!
-//! Heterogeneous cadences are open end-to-end: the fit loader feeds each stream
-//! its OWN schedule and `bind` re-merges to the union axis
-//! (`cli/src/fit/runner.rs::stream_specs_from_obs_streams`, §3.3). These tests
-//! build the obs model DIRECTLY via `bind` of two `StreamSpec`s on different
+//! The fit loader feeds each stream its own schedule and `bind` merges them to
+//! the union axis (`cli/src/fit/runner.rs::stream_specs_from_obs_streams`).
+//! These tests build the obs model directly via `bind` of two `StreamSpec`s on different
 //! cadences, which is the same substrate that loader produces.
 //!
 //! Determinism: a single deterministic `inflow @ deterministic(K)` transition,
@@ -139,8 +138,8 @@ fn ir_incidence_obs(name: &str) -> IrObs {
     }
 }
 
-/// Build a 2-stream multi-cadence obs model DIRECTLY via `bind` (bypassing the
-/// CLI homogeneous-schedule guard). Both streams project the same `inflow`
+/// Build a 2-stream multi-cadence obs model directly via `bind`. Both streams
+/// project the same `inflow`
 /// transition; `afp_times` and `es_times` are their own (different) grids.
 fn multi_cadence_obs(
     compiled: Arc<CompiledModel>,
@@ -168,14 +167,14 @@ fn multi_cadence_obs(
 
 /// (i) + (ii): the per-stream fold/reset seam directly.
 ///
-/// Drive the exact `acc` lifecycle the five filter paths run — fold per
-/// observation interval, score, reset_due — over a KNOWN per-transition flow
-/// per interval, and assert each stream's bin closes on ITS OWN cadence.
+/// Drive the `acc` lifecycle the filter paths run (fold per observation
+/// interval, score, reset_due) over a known per-transition flow per interval,
+/// and assert each stream's bin closes on its own cadence.
 ///
 /// AFP at {30,60,90}, ES at {14,28,42,56,70,84}; union axis is the sorted
 /// merge. Constant flow `K` per unit time ⇒ over a union interval of width `w`
 /// the per-transition `cum_flows` increment is `w·K`. AFP's bin at t=30 must be
-/// the FULL `(0,30] = 30·K`; ES's bin at t=14 is `(0,14] = 14·K`, at t=28 is
+/// the full `(0,30] = 30·K`; ES's bin at t=14 is `(0,14] = 14·K`, at t=28 is
 /// `(14,28] = 14·K`, etc.
 #[test]
 fn per_stream_acc_closes_on_own_cadence_not_union_step() {
@@ -209,10 +208,10 @@ fn per_stream_acc_closes_on_own_cadence_not_union_step() {
         // per-interval increment into the per-transition tally.
         let cum_flows = vec![inc; n_tr];
 
-        // FOLD: close this interval's flow into every Interval stream's acc.
+        // Fold: close this interval's flow into every Interval stream's acc.
         obs.fold_into_acc(&cum_flows, &mut acc);
 
-        // SCORE (read the per-stream bin) at any stream scheduled here.
+        // Score (read the per-stream bin) at any stream scheduled here.
         if afp_times.contains(&ut) {
             afp_bins.push(acc[0]);
         }
@@ -220,14 +219,14 @@ fn per_stream_acc_closes_on_own_cadence_not_union_step() {
             es_bins.push(acc[1]);
         }
 
-        // RESET per-stream: only the streams scheduled at THIS union index.
+        // Reset per stream: only the streams scheduled at this union index.
         obs.reset_due_acc(ui, &mut acc);
         prev = ut;
     }
 
-    // (i) AFP's scored bins are each ONE 30-day window = 300, NOT a 14-day
+    // (i) AFP's scored bins are each one 30-day window = 300, not a 14-day
     // slice (140) nor a merged span. The first bin (0,30] crosses the ES-only
-    // union times 14 and 28 — proving the ES resets did NOT touch AFP's acc.
+    // union times 14 and 28, so the ES resets did not touch AFP's acc.
     assert_eq!(afp_bins, vec![300, 300, 300],
         "each AFP bin must tally its full 30-day window (30·K = 300); an ES-only \
          union time must NOT reset AFP — got {afp_bins:?}");
@@ -237,12 +236,12 @@ fn per_stream_acc_closes_on_own_cadence_not_union_step() {
         "each ES bin must tally its 14-day window (14·K = 140) — got {es_bins:?}");
 }
 
-/// (ii) MUTATION CHECK, made executable: if the reset were BLANKET (zero all
-/// acc at every union index, the pre-Phase-2a behaviour) instead of per-stream,
-/// AFP's bin would collapse to only the flow since the last union time — far
-/// short of its 30-day window. This re-runs the same walk with a blanket reset
-/// and asserts it gives the WRONG (too-small) AFP bin, so the per-stream test
-/// above is non-vacuous.
+/// (ii) The mutation check, made executable: if the reset were blanket (zero
+/// all acc at every union index) instead of per-stream, AFP's bin would
+/// collapse to only the flow since the last union time, far short of its
+/// 30-day window. This re-runs the same walk with a blanket reset and asserts
+/// it gives the wrong (too-small) AFP bin, so the per-stream test above is
+/// non-vacuous.
 #[test]
 fn blanket_reset_would_undercount_afp_mutation_guard() {
     let k = 10.0;
@@ -261,13 +260,13 @@ fn blanket_reset_would_undercount_afp_mutation_guard() {
         if afp_times.contains(&ut) {
             afp_bins.push(acc[0]);
         }
-        // BLANKET reset (the bug): zero EVERY acc bin at EVERY union index.
+        // Blanket reset (the bug): zero every acc bin at every union index.
         acc.fill(0);
         prev = ut;
     }
 
     // The first AFP bin at t=30 would tally only (28,30] = 2·K = 20 (the flow
-    // since the previous union time t=28), NOT the correct (0,30] = 300. This
+    // since the previous union time t=28), not the correct (0,30] = 300. This
     // is exactly the undercount the per-stream reset prevents.
     assert_eq!(afp_bins[0], 20,
         "under a blanket reset the AFP bin collapses to (28,30] = 20 (the \
@@ -277,10 +276,9 @@ fn blanket_reset_would_undercount_afp_mutation_guard() {
          make the per-stream guard vacuous");
 }
 
-/// Homogeneous (both streams on the SAME cadence): the per-stream acc reset is
-/// indistinguishable from the old blanket reset — both bins close every
-/// interval. This is the bit-identity guard at the seam level (the full-filter
-/// bit-identity is the existing he2010 / sparse_holes / parity suite).
+/// Homogeneous (both streams on the same cadence): the per-stream acc reset is
+/// indistinguishable from a blanket reset, since both bins close every
+/// interval. This is the bit-identity guard at the seam level.
 #[test]
 fn homogeneous_acc_equals_blanket() {
     let k = 10.0;
@@ -304,7 +302,7 @@ fn homogeneous_acc_equals_blanket() {
         prev = ut;
     }
 
-    // Every interval is one 7-day window for BOTH streams (= 70), since both are
+    // Every interval is one 7-day window for both streams (= 70), since both are
     // scheduled at every union index and reset together — identical to the
     // blanket reset.
     for (i, &(a, e)) in bins.iter().enumerate() {
@@ -317,8 +315,7 @@ fn homogeneous_acc_equals_blanket() {
 /// End-to-end smoke: the bootstrap filter runs to completion on the
 /// multi-cadence obs model (exercising the real fold + reset_due_acc +
 /// resample-copy code path in `particle_filter.rs`, not just the seam) and
-/// returns a finite log-likelihood. The CLI guard would reject this config
-/// upstream; the filter itself accepts a directly-bound union obs model.
+/// returns a finite log-likelihood.
 #[test]
 fn bootstrap_filter_runs_multi_cadence() {
     let k = 10.0;
@@ -368,7 +365,7 @@ fn bootstrap_filter_runs_multi_cadence() {
     }
 }
 
-/// gh#680: the ODE gradient path carries a SECOND accumulator alongside the
+/// gh#680: the ODE gradient path carries a second accumulator alongside the
 /// value bin — the forward sensitivity `∂flow/∂θ`, `d` gradient columns per
 /// transition. If it binned differently from the value bin, the returned
 /// gradient would not be the derivative of the returned value, and `nuts` would
@@ -376,7 +373,7 @@ fn bootstrap_filter_runs_multi_cadence() {
 ///
 /// This pins the identity that rules that out, with no floating-point slack:
 /// one `fold_into_acc_real_blocks(width = d)` + `reset_due_acc_real_blocks` must
-/// produce, column by column, EXACTLY what `d` independent scalar
+/// produce, column by column, exactly what `d` independent scalar
 /// `fold_into_acc_real` + `reset_due_acc_real` walks produce. Same multi-cadence
 /// schedule as the tests above (AFP 30 d, ES 14 d), so the per-stream reset is
 /// genuinely exercised: AFP's bin must survive two ES-only union times.
@@ -392,7 +389,7 @@ fn real_block_acc_bins_each_column_exactly_like_the_scalar_acc() {
     let n_tr = 1usize;
     let n_slots = obs.n_interval_streams();
     assert_eq!(n_slots, 2);
-    // Three gradient columns, each with a DIFFERENT per-interval increment, so a
+    // Three gradient columns, each with a different per-interval increment, so a
     // column mix-up (a stride bug) cannot pass by coincidence.
     let d = 3usize;
 
@@ -447,7 +444,7 @@ fn real_block_acc_bins_each_column_exactly_like_the_scalar_acc() {
          gradient that does not differentiate its own value (gh#680)"
     );
 
-    // Non-vacuity: AFP's first scored bin spans its FULL 30-day window (30·K =
+    // Non-vacuity: AFP's first scored bin spans its full 30-day window (30·K =
     // 300 in column 0, scaled by (c+1) in column c), not the 2-day slice
     // (28,30] = 20 that a blanket reset at the ES-only union times would leave.
     assert_eq!(

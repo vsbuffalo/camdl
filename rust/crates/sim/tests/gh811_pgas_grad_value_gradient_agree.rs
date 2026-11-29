@@ -3,21 +3,22 @@
 //!
 //! `log_transition_density_grad` scores each substep with the shared
 //! `binom_logpmf` and differentiates it with a hand-rolled `dbinom_dp` written
-//! beside it. The two must agree about the rejected region, and gh#810 made
-//! them disagree: it taught `binom_logpmf` to return `-inf` for a NaN
-//! probability (correct — a NaN poisons every downstream sum, while `-inf`
-//! kills one particle) without giving the hand-rolled derivative the matching
-//! guard. Before that change both returned NaN: wrong, but consistently wrong
-//! and therefore loud. After it, the value rejects the point while the
-//! gradient hands NaN to the NUTS momentum update — a silent corruption.
+//! beside it. The two must agree about the rejected region. `binom_logpmf`
+//! returns `-inf` for a NaN probability (a NaN poisons every downstream sum,
+//! while `-inf` kills one particle), so the derivative needs the matching
+//! guard: without it the value rejects the point while the gradient hands NaN
+//! to the NUTS momentum update, a silent corruption.
 //!
 //! A NaN probability is reachable because `prob_q_from_rate_dt_clamped` passes
-//! NaN straight through (`f64::clamp` returns NaN for NaN), so any rate
-//! expression that evaluates to NaN arrives here as a NaN `p_total`.
+//! NaN straight through (`f64::clamp` returns NaN for NaN), so a NaN total
+//! rate arrives here as a NaN `p_total`. Parameters and propensities are
+//! checked for finiteness upstream; the route that remains, and the one this
+//! test uses, is a NaN gamma multiplier replayed from a stored trajectory.
 //!
-//! This is the gh#197 / gh#200 defect class — a value/gradient divergence in
-//! the PGAS density path — and the house contract for it is already written
-//! one branch below the defect: `return Ok((f64::NEG_INFINITY, vec![0.0; d]))`.
+//! This is the gh#197 / gh#200 defect class, a value/gradient divergence in
+//! the PGAS density path. The contract the other rejection branches of
+//! `log_transition_density_grad` follow is
+//! `return Ok((f64::NEG_INFINITY, vec![0.0; d]))`.
 
 use sim::compiled_model::CompiledModel;
 use sim::inference::pgas::simulate_reference;
@@ -48,8 +49,7 @@ fn sir() -> CompiledModel {
     CompiledModel::new(m).expect("compile")
 }
 
-/// The invariant, stated as the house contract: a non-finite density has a
-/// zero gradient. Never a NaN one.
+/// A non-finite density has a zero gradient, not a NaN one.
 #[test]
 fn a_rejected_substep_has_a_zero_gradient_not_a_nan_one() {
     let compiled = sir();
@@ -65,11 +65,12 @@ fn a_rejected_substep_has_a_zero_gradient_not_a_nan_one() {
     let rate_grads = resolve_rate_grad_for_run(
         &compiled.resolved.rate_grads_indexed, &model_to_estimated);
 
-    // Parameters and computed propensities are BOTH finiteness-guarded
-    // upstream (`propensity.rs:532` and `:651`), so a NaN cannot arrive that
-    // way. The gamma multipliers are not: `pgas_grad.rs:160` reads
-    // `gammas[gamma_idx]` and multiplies it into the rate with no guard, and
-    // gammas are REPLAYED from a stored trajectory rather than freshly drawn.
+    // Parameters and computed propensities are both finiteness-checked
+    // upstream (`eval_propensities` and `guard_propensity` in
+    // `propensity.rs`), so a NaN does not arrive that way. The gamma
+    // multipliers are not: `log_transition_density_grad` reads
+    // `gammas[gamma_idx]` and multiplies it into the rate with no check, and
+    // gammas are replayed from a stored trajectory rather than freshly drawn.
     // That is the route this pins.
 
     let mut checked = 0usize;

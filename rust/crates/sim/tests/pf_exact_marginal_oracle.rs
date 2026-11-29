@@ -1,5 +1,5 @@
 //! gh#201: the bootstrap particle filter's marginal likelihood against an
-//! EXACT oracle.
+//! exact oracle.
 //!
 //! # What is being tested
 //!
@@ -16,7 +16,7 @@
 //! # The oracle is independent of camdl's likelihood code
 //!
 //! The model is a plain-binomial SIR (`ocaml/golden/sir_basic`) with `N₀ ≈ 6`.
-//! Its state space is tiny, so `p(y | θ)` is computed EXACTLY by the forward
+//! Its state space is tiny, so `p(y | θ)` is computed exactly by the forward
 //! algorithm over the discrete state `(S, I, R, open incidence bins)`:
 //!
 //! ```text
@@ -122,9 +122,9 @@ struct Effect {
 }
 
 impl Effect {
-    /// The instants the model DEFINES this effect to act at, on the
-    /// chain-binomial filter's grid (proposal 2026-10-04 §4–§5, the rule the
-    /// language spec §13.7 states): a declared time `t` inside the window
+    /// The instants the model defines this effect to act at, on the
+    /// chain-binomial filter's grid (the rule the language spec §13.2 states):
+    /// a declared time `t` inside the window
     /// `[t_start, t_end]` acts at the end of step
     /// `k = ⌊(t − t_start)/dt + ½⌋` of the run's grid `t_start + k·dt`, the
     /// nearest step, a tie to the later one; inside a shortened last step
@@ -204,8 +204,8 @@ enum Fam {
     /// `α = mean·c`, `β = (1 − mean)·c`.
     BetaBinomial { n: u64, a: f64, b: f64, c: f64 },
     /// `normal(mean = a·x + b, sd)` — camdl scores this as the pomp /
-    /// He et al. (2010) discretized-Normal count likelihood (see the
-    /// `normal_is_scored_as_a_discretized_count` test), NOT a continuous pdf.
+    /// He et al. (2010) discretized-Normal count likelihood
+    /// (`obs_loglik::discretized_normal_logpmf`), not a continuous pdf.
     DNormal { a: f64, b: f64, sd: f64 },
 }
 
@@ -341,7 +341,7 @@ struct Instant {
     effects: Vec<usize>,
     /// `(stream, row)` scored here.
     scores: Vec<(usize, usize)>,
-    /// Incidence bins that OPEN here (period starts) — zeroed after scoring.
+    /// Incidence bins that open here (period starts) — zeroed after scoring.
     opens: Vec<usize>,
 }
 
@@ -410,7 +410,7 @@ fn oracle(cfg: &Config) -> (f64, Vec<f64>) {
         }
     }
 
-    // An effect AT `t_start` acts on the initial state.
+    // An effect at `t_start` acts on the initial state.
     let at_start: Vec<usize> = (0..cfg.effects.len())
         .filter(|&k| cfg.effects[k].acts_at(cfg, cfg.t_end).iter().any(|&t| same(t, cfg.t_start)))
         .collect();
@@ -786,7 +786,7 @@ fn assert_unbiased(cfg: &Config, n_particles: usize, reps: usize) {
 }
 
 /// Unbiasedness across seeds is not enough on its own: a filter that
-/// conditions every particle on ONE draw of a random quantity (x₀, say) is
+/// conditions every particle on one draw of a random quantity (x₀, say) is
 /// still unbiased over seeds — it is a valid but noisier estimator — yet a
 /// single run no longer converges to `p(y | θ)` as N grows. So also require
 /// every one of a few large-N runs to sit within `CONSISTENT_NATS` of the
@@ -888,7 +888,7 @@ fn oracle_building_blocks_are_probability_laws() {
     assert!((got - want.ln()).abs() < 1e-12, "oracle {got} vs closed form {}", want.ln());
 }
 
-/// The oracle's transition kernel must be the law `step_one` DRAWS, or the
+/// The oracle's transition kernel must be the law `step_one` draws, or the
 /// oracle describes a different model than the engine runs. Measured cell by
 /// cell against 400k draws, at a full step at t=0, a clipped half step, and —
 /// with the time-dependent recovery rate — a step starting at t=3.
@@ -1084,7 +1084,7 @@ fn time_dependent_rate() {
     assert_unbiased(&cfg, NP, REPS);
 }
 
-/// A prevalence reading AT `t_start`: the first window has zero substeps and
+/// A prevalence reading at `t_start`: the first window has zero substeps and
 /// scores the initial state.
 #[test]
 fn observation_at_t_start() {
@@ -1121,12 +1121,12 @@ fn ic_free_first_observation_skipped() {
     );
     cfg.init_binomial_p = Some(0.35);
     cfg.skip_first = true;
-    // The skipped term makes `exp(ll)` a RATIO of two unbiased estimates, which
+    // The skipped term makes `exp(ll)` a ratio of two unbiased estimates, which
     // is not itself unbiased. Its bias is O(1/N), so the check runs at a
     // particle count where that is well below the test's resolution.
     assert_unbiased(&cfg, 2000, 400);
 
-    // A leading hole: the first OBSERVED row is the second union index, and
+    // A leading hole: the first observed row is the second union index, and
     // that is the one left out (gh#833), not index 0.
     let mut cfg = base(
         "ic-free (skip first) behind a leading hole",
@@ -1163,11 +1163,12 @@ fn scheduled_intervention_inside_and_at_observation() {
     assert_unbiased(&cfg, NP, REPS);
 }
 
-/// An `events {}` entry whose time is OFF the dt grid fires on the step
+/// An `events {}` entry whose time is off the dt grid fires on the step
 /// nearest it (gh#957): `add(I, 2)` at 2.4 with dt = 1 acts at the end of the
 /// step ending at 2, in the filter as in forward chain-binomial simulation
-/// (`forward_chain_binomial_snaps_an_off_grid_event`). Before the effect plan
-/// the filter landed on 2.4 itself, scoring a different model (−0.355 nats).
+/// (`forward_chain_binomial_snaps_an_off_grid_event`). A filter that applies
+/// it at 2.4 itself scores a different model (−0.355 nats against this
+/// oracle).
 #[test]
 fn off_grid_event_fires_where_the_model_says() {
     let cfg = off_grid_event_config();
@@ -1231,10 +1232,9 @@ fn flow_ratio_with_a_per_row_denominator_column() {
 }
 
 /// A scheduled intervention at exactly `t_start` acts on the initial state,
-/// before the first substep (D1, gh#958), which is what `at [0]` says. Before
-/// the effect plan neither the filter nor forward chain-binomial simulation
-/// applied it: the filter counted an effect at `t <= t_start` as already fired
-/// (+0.85 nats against this oracle).
+/// before the first substep (gh#958), which is what `at [0]` says. A filter
+/// that counts an effect at `t <= t_start` as already fired skips it (+0.85
+/// nats against this oracle).
 #[test]
 fn intervention_at_t_start_fires() {
     let mut cfg = base(
@@ -1377,11 +1377,10 @@ fn assert_if2_unbiased(cfg: &Config) {
     );
 }
 
-// ─── Effect timing on the filter's grid (proposal 2026-10-04 §6.1) ──────────
+// ─── Effect timing on the filter's grid ─────────────────────────────────────
 
-/// An off-grid scheduled INTERVENTION is snapped like an event: `S -> R` of 2
-/// at 2.6 with dt = 1 acts at the end of the step ending at 3. (Before the
-/// plan the filter refused an off-grid intervention outright.)
+/// An off-grid scheduled intervention is snapped like an event: `S -> R` of 2
+/// at 2.6 with dt = 1 acts at the end of the step ending at 3.
 #[test]
 fn off_grid_intervention_is_snapped() {
     let mut cfg = base(
@@ -1396,8 +1395,8 @@ fn off_grid_intervention_is_snapped() {
     assert_if2_unbiased(&cfg);
 }
 
-/// An event at `t_start` with an observation AT `t_start`: the observation
-/// scores the post-effect state (D1).
+/// An event at `t_start` with an observation at `t_start`: the observation
+/// scores the post-effect state.
 #[test]
 fn event_at_t_start_with_an_observation_at_t_start() {
     let mut cfg = base(
@@ -1411,7 +1410,7 @@ fn event_at_t_start_with_an_observation_at_t_start() {
 
 /// `t_start = 0.5`, `dt = 1`, effects at 1 and 2.4: they act at 1.5 and 2.5,
 /// on the run's own grid. Times on that grid (1.5, 2.5) would not test the
-/// key: there the old absolute key `round(t/dt)` and the relative key agree.
+/// key: there an absolute key `round(t/dt)` and the relative key agree.
 #[test]
 fn offset_origin_effects_fire_on_the_runs_grid() {
     let mut cfg = base(
@@ -1431,7 +1430,7 @@ fn offset_origin_effects_fire_on_the_runs_grid() {
 }
 
 /// `at [2.3, 2.4]` on one intervention keys both times to the step ending at
-/// 2, so it acts once there (the filter used to split them into two fires).
+/// 2, so it acts once there, not twice.
 #[test]
 fn two_times_in_one_step_fire_once() {
     let mut cfg = base(

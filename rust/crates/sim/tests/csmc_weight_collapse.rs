@@ -2,14 +2,15 @@
 //! density must be distinguishable from one that kept the reference because the
 //! reference won.
 //!
-//! # Why the two used to be the same event
+//! # Why the two look the same without a dedicated field
 //!
 //! `csmc_as` ends with a categorical draw over the filter weights. That draw
-//! returns `None` when no particle carries a finite weight, and the code took
-//! `unwrap_or(j_ref)` — the reference slot's index, which is also what a
-//! *successful* draw returns whenever the reference wins. Keeping the reference
-//! is a common and correct outcome of the kernel, so the failed search was
-//! reported as an ordinary sweep: no error, no diagnostic, no field.
+//! returns `None` when no particle carries a finite weight, and its fallback is
+//! the reference slot's index, `j_ref`, which is also what a *successful* draw
+//! returns whenever the reference wins. Keeping the reference is a common and
+//! correct outcome of the kernel, so with the fallback written as
+//! `unwrap_or(j_ref)` the failed search was reported as an ordinary sweep: no
+//! error, no diagnostic, no field.
 //!
 //! # The fixture, and the one thing that differs between its two arms
 //!
@@ -24,7 +25,7 @@
 //! swarm is frozen with no dependence on the RNG at all. The observed value is
 //! a positive constant, so every free particle scores `-inf`.
 //!
-//! The arms differ in exactly one input: the `I0` the REFERENCE trajectory was
+//! The arms differ in exactly one input: the `I0` the reference trajectory was
 //! simulated under.
 //!
 //! - `ref_i0 = 12` — the reference carries `I > 0`, scores finitely, and is the
@@ -35,9 +36,9 @@
 //!   nothing to select and falls back.
 //!
 //! Both arms return the reference trajectory, and `assert_indistinguishable_
-//! except_for_collapse` pins that they agree on every diagnostic field that
-//! existed before this change. `weight_collapse` is the only thing that tells
-//! them apart, which is the defect stated as a test.
+//! except_for_collapse` pins that they agree on every other diagnostic field.
+//! `weight_collapse` is the only thing that tells them apart, which is the
+//! defect stated as a test.
 
 // The fixture model carries no effects, so its effect plan is empty.
 use sim::effect_plan::EffectPlan;
@@ -130,9 +131,9 @@ struct Fixture {
     obs_at_substep: ObsAtSubstep,
 }
 
-/// `obs_substeps` is keyed by SUBSTEP index; substep `s` spans
+/// `obs_substeps` is keyed by substep index; substep `s` spans
 /// `(s*dt, (s+1)*dt]`, so an observation attached to substep `s` sits at time
-/// `(s+1)*dt`. `ref_i0` is the `I0` the REFERENCE is simulated under, and is
+/// `(s+1)*dt`. `ref_i0` is the `I0` the reference is simulated under, and is
 /// the only input that differs between the two arms.
 fn fixture(n_substeps: usize, obs: &[(usize, f64)], ref_i0: f64) -> Fixture {
     let compiled = model(n_substeps as f64 * DT);
@@ -206,7 +207,7 @@ fn assert_is_the_reference(traj: &PGASTrajectory, reference: &PGASTrajectory, la
     }
 }
 
-/// Every diagnostic field that existed before gh#783 agrees between the two
+/// Every diagnostic field other than `weight_collapse` agrees between the two
 /// arms. This is the defect: without `weight_collapse` there is nothing in the
 /// result to tell a failed search from a successful one.
 fn assert_indistinguishable_except_for_collapse(a: &CSMCDiagnostics, b: &CSMCDiagnostics) {
@@ -246,8 +247,8 @@ fn a_collapsed_sweep_and_a_legitimate_reference_kept_sweep_are_distinguishable()
     let (live_traj, live_diag) = sweep(&live);
     let (dead_traj, dead_diag) = sweep(&dead);
 
-    // Both sweeps returned the reference. This is the outcome that used to be
-    // reported identically for both.
+    // Both sweeps returned the reference; without `weight_collapse` the two
+    // would be reported identically.
     assert_is_the_reference(&live_traj, &live.reference, "legitimate");
     assert_is_the_reference(&dead_traj, &dead.reference, "collapsed");
     assert_eq!(live_diag.trajectory_renewal, 0.0, "the legitimate arm kept the reference");
@@ -255,7 +256,7 @@ fn a_collapsed_sweep_and_a_legitimate_reference_kept_sweep_are_distinguishable()
 
     assert_indistinguishable_except_for_collapse(&live_diag, &dead_diag);
 
-    // The legitimate arm: the reference is the ONE live particle, so the draw
+    // The legitimate arm: the reference is the one live particle, so the draw
     // selected it rather than falling back. `min_alive == 1` is the non-vacuity
     // check — it says the discriminating case is present, not merely that
     // nothing collapsed.
@@ -281,9 +282,10 @@ fn a_collapsed_sweep_and_a_legitimate_reference_kept_sweep_are_distinguishable()
     assert!(dead_wc.final_draw_fell_back, "the final draw had nothing to select");
 }
 
-/// The collapsed sweep is said, not only recorded: `run_pgas` hands the caller
-/// a `WeightCollapse` event naming the first collapsed window and its time,
-/// and the legitimate reference-kept sweep calls for nothing.
+/// The collapsed sweep is said, not only recorded: `csmc_events`, through which
+/// `run_pgas` reports each sweep, yields a `WeightCollapse` event naming the
+/// first collapsed window and its time, and the legitimate reference-kept sweep
+/// yields nothing.
 #[test]
 fn a_collapsed_sweep_is_said_and_a_legitimate_one_is_not() {
     let live = fixture(1, &[(0, OBSERVED_COUNT)], LIVE_REF_I0);
@@ -352,7 +354,7 @@ fn min_ess_breaks_ties_toward_the_earliest_window() {
     assert!(never_scored.min_ess().is_none(), "all-NaN is not a minimum of 0");
 }
 
-/// The `unwrap_or(j_ref)` at the final draw cannot be the only detector: a
+/// The final draw's fallback cannot be the only detector: a
 /// window that collapses anywhere but the last weight-setting substep is
 /// consumed by the following resample, which normalises the dead vector to
 /// uniform and fabricates a swarm. By the end of the sweep the final draw is

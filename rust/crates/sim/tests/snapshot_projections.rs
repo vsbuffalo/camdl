@@ -1,8 +1,10 @@
 //! State-snapshot projection tests for `MultiStreamObsModel`.
 //!
-//! Covers the three new projection paths added in the state-snapshot
-//! proposal (2026-04-17):
+//! Covers the state-snapshot projection paths:
 //!
+//! - `current_pop_sum_from_ir_resolves_stratified_compartments` and
+//!   `current_pop_sum_unknown_compartment_errors_cleanly`: `CurrentPopSum`
+//!   resolves to the named compartments, and an unknown name is an error.
 //! - `prevalence_projection_reads_compartment_count` — `CurrentPop`
 //!   reads the correct compartment at observation time and scores the
 //!   likelihood against it.
@@ -404,9 +406,8 @@ fn snapshot_reads_post_intervention_state() {
     }
 
     // After the t=4→5 step, the intervention at t=5 must have fired.
-    // S = 1000 * (1 - 0.5) = 500; V = 500. If the intervention did NOT
-    // fire (old behavior would be pre-snapshot reading), S would still be
-    // 1000.
+    // S = 1000 * (1 - 0.5) = 500; V = 500. If the intervention did not
+    // fire, S would still be 1000.
     assert_eq!(counts[0], 500, "S must be 500 post-intervention (was {})", counts[0]);
     assert_eq!(counts[1], 500, "V must be 500 post-intervention (was {})", counts[1]);
 

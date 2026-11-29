@@ -1,15 +1,17 @@
 //! gh#517: a non-finite overdispersion must not silently switch off the noise
 //! model.
 //!
-//! The RATE is already guarded — `propensity::eval_propensities` checks
+//! The rate is guarded: `propensity::eval_propensities` checks
 //! `!p.is_finite()` per transition, attributes a table-OOB if that was the
 //! cause, coerces to 0 under `--allow-degenerate-rates` and hard-errors
-//! otherwise. The DRAW METHOD's parameter was not: `chain_binomial::step_one`
-//! resolves `sigma_sq` with a bare `eval_resolved`, which has no error channel.
+//! otherwise. The draw method's parameter is resolved in
+//! `chain_binomial::step_one` with a bare `eval_resolved`, which has no error
+//! channel, so `step_one` checks its finiteness itself.
 //!
-//! The failure is silent and points the wrong way. Both consumers in `rng.rs`
-//! treat `sigma_sq <= 0.0` as a legitimate, *counted* "no overdispersion"
-//! (`inc_neg_binomial_pois`) — but `NaN <= 0.0` is false, so a NaN slips past
+//! Without that check the failure is silent and points the wrong way. Both
+//! consumers in `rng.rs` (`gamma_multiplier`, `neg_binomial`) treat
+//! `sigma_sq <= 0.0` as a legitimate "no overdispersion", which `neg_binomial`
+//! counts (`inc_neg_binomial_pois`), but `NaN <= 0.0` is false, so a NaN slips past
 //! that arm, reaches `Gamma::new(NaN, NaN)`, and lands in the uncounted
 //! `Err(_) => 1.0` fallback. The run then continues with the noise model
 //! switched off and reports a posterior for a model the user never specified.
@@ -33,14 +35,14 @@ use sim::{
 
 /// S --> I at rate `beta * S`, drawn with overdispersion `sigma_expr`.
 ///
-/// The overdispersion is an EXPRESSION, not a bare parameter, because a bare
+/// The overdispersion is an expression, not a bare parameter, because a bare
 /// parameter is already covered: `eval_propensities`'s gh#81 guard walks
 /// `param_index` before any rate eval and refuses a non-finite value by name
 /// (`NonFiniteParameter { name: "sigma_sq", .. }`) — a better error than
 /// anything downstream could produce. The uncovered path is an expression that
-/// *evaluates* to a non-finite value, because `resolved_expr::eval_resolved`
-/// returns a bare `f64` and has none of the div-by-zero / pow / domain guards
-/// the fallible rate evaluator in `propensity.rs` applies.
+/// *evaluates* to a non-finite value: `resolved_expr::eval_resolved` returns a
+/// bare `f64`, and a division by zero in it gives NaN under the default
+/// `EvalSettings` (0 under `allow_degenerate_rates`) with no error.
 ///
 /// `sigma_sq = 1 / I` is the shape a modeller actually writes — overdispersion
 /// inversely proportional to prevalence — and it is non-finite at exactly the
@@ -132,7 +134,7 @@ fn overdispersed_model(sigma_expr: Expr) -> Model {
     }
 }
 
-/// `1 / phi` — every PARAMETER is finite, but the expression is not when the
+/// `1 / phi`: every parameter is finite, but the expression is not when the
 /// sampler puts `phi` on zero. This is the whole reachable surface: σ² is
 /// restricted to parameters, time and constants (`CompiledModel::new` rejects
 /// state-dependent σ²), and a non-finite parameter is already caught by name,
@@ -163,7 +165,7 @@ fn a_nonfinite_overdispersion_is_refused_by_default_and_coerced_under_the_flag()
     let strict = sim::EvalSettings::default();
     let allow = sim::EvalSettings { allow_degenerate_rates: true, ..Default::default() };
 
-    // ── Negative control: a FINITE sigma^2 is untouched by this change. ──
+    // ── Negative control: a finite sigma^2 simulates normally. ──
     // Without this, the test below passes just as well against a guard that
     // rejects every draw, which is the failure mode that matters here: the
     // fix must be invisible to every model that was already correct.
@@ -186,7 +188,7 @@ fn a_nonfinite_overdispersion_is_refused_by_default_and_coerced_under_the_flag()
     );
 
     // ── Under --allow-degenerate-rates: coerced, and coerced to the value
-    // that lands on the DOCUMENTED "no overdispersion" path rather than an
+    // that lands on the documented "no overdispersion" path rather than an
     // invented one. sigma^2 = 0 is what `neg_binomial` already counts via
     // `inc_neg_binomial_pois`, so the run stays legible in the eval stats.
     let coerced = run(one_over_phi(), 42, allow).expect("under the flag a NaN sigma^2 must coerce, not error");

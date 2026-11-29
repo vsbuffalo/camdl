@@ -1,5 +1,5 @@
 //! Offspring-distribution validation of the lineage transmission tree
-//! (Phase 3, complementing the Tier-4 coalescent check).
+//! (complementing the Tier-4 coalescent check, `lineage_coalescent.rs`).
 //!
 //! Each tracked individual's out-degree in the transmission forest is its
 //! *realized* number of secondary infections. For a well-mixed SIR, an infector

@@ -1,4 +1,4 @@
-//! Unit tests for the expression evaluator (§A.4).
+//! Unit tests for the expression evaluator (`docs/compartmental-ir-spec.md` §A.4).
 
 use std::collections::HashMap;
 use ir::{
@@ -66,20 +66,19 @@ fn param(name: &str, value: f64) -> Parameter {
     Parameter { name: name.into(), value: ir::parameter::ParamValue::Fixed { value }, param_kind: None, param_dim: None }
 }
 
-// ── gh#127 (#12): runtime out-of-range table lookup returns Err, never panics ──
-//
-// A NON-CONSTANT table index (state/param-dependent) is not statically
-// range-checkable, so it reaches the runtime evaluator. Previously the fast
-// path (eval_resolved) `panic!`d on an out-of-range index under
-// OobPolicy::Error, tearing down the whole process — one bad particle could
-// crash an entire inference run. The fix routes it through the existing typed-
-// error boundary (eval_propensities): it must return a SimError, not panic.
 /// The setting a test evaluates degenerate arithmetic under when it checks the
 /// `--allow-degenerate-rates` coercion: carried on the compiled model, so each
 /// test sets it on its own model and the tests share nothing.
 const ALLOW: sim::EvalSettings =
     sim::EvalSettings { allow_degenerate_rates: true, eval_unresolved: false, no_binding_cache: false };
 
+// ── gh#127: a runtime out-of-range table lookup returns Err, never panics ──
+//
+// A non-constant table index (state- or parameter-dependent) cannot be range
+// checked statically, so it reaches the runtime evaluator. Under
+// OobPolicy::Error an out-of-range index must come back through the typed
+// error boundary of eval_propensities as a SimError: a panic would end the
+// whole process, so one bad particle would stop an entire inference run.
 #[test]
 fn test_runtime_oob_table_lookup_returns_err_not_panic() {
     use ir::{
@@ -124,15 +123,14 @@ fn test_runtime_oob_table_lookup_returns_err_not_panic() {
     let int_s = IntState::from_vec(vec![5]); // S = 5 → index 5, out of range for a 2-cell table
     let real_s = RealState::new(0);
     let mut out = Vec::new();
-    // Must be Err (a typed SimError), NOT a panic. Against the buggy code this
-    // call panics inside eval_resolved (red); the fix makes it return Err.
+    // Must be Err (a typed SimError), not a panic inside eval_resolved.
     let res = eval_propensities(&model, &int_s, &real_s, &[], 0.0, 1.0, None, &mut out);
     assert!(
         res.is_err(),
         "out-of-range table lookup must return Err, not panic or a value; got {:?}",
         res
     );
-    // The error must name the table — error quality is a feature (CLAUDE.md).
+    // The error must name the table.
     let msg = format!("{}", res.unwrap_err());
     assert!(
         msg.contains("kernel"),
@@ -233,7 +231,7 @@ fn test_dt_serde_roundtrip() {
     assert_eq!(original, parsed);
 }
 
-// gh#58: trig primitives
+// Trig primitives
 
 fn eval_unop(op: UnOp, arg: f64) -> f64 {
     let model = CompiledModel::new(minimal_model(vec![int_comp("S")], vec![])).unwrap();
@@ -333,10 +331,9 @@ fn test_binop_div() {
 
 #[test]
 fn test_div_by_zero_errors_by_default() {
-    // gh#audit-C6 / S1: division by zero used to silently return 0.0
-    // (wrapped in Ok(_)) — masking malformed rate expressions. Now
-    // it returns SimError::NumericalCollapse{DivByZero} by default;
-    // the legacy Ok(0.0) is only opt-in via --allow-degenerate-rates.
+    // Division by zero returns SimError::NumericalCollapse{DivByZero} by
+    // default, so a malformed rate expression is not masked as Ok(0.0);
+    // returning 0.0 is opt-in via --allow-degenerate-rates.
     use sim::{CollapseKind, SimError};
     let model = CompiledModel::new(minimal_model(vec![int_comp("S")], vec![])).unwrap();
     let int_s = IntState::new(1);
@@ -353,7 +350,7 @@ fn test_div_by_zero_errors_by_default() {
     assert!(matches!(err, SimError::NumericalCollapse { kind: CollapseKind::DivByZero, .. }),
         "Div by zero must produce NumericalCollapse{{DivByZero}}, got {:?}", err);
 
-    // Legacy silent-zero behaviour is still available under opt-in.
+    // Under --allow-degenerate-rates, division by zero returns 0.0.
     let model = model.with_eval_settings(ALLOW);
     let ctx = EvalCtx { model: &model, int_s: &int_s, real_s: &real_s, params: &[], t: 0.0, dt: 1.0, projected: None, aux: None, int_float_override: None, per_eval: None };
     let r = eval_expr(&expr, &ctx).unwrap();
@@ -593,9 +590,9 @@ fn test_binop_le() {
 
 #[test]
 fn test_log_nonpositive_errors_by_default() {
-    // gh#audit-C6 / S1, item 17: `log(x ≤ 0)` is a domain error (no real
-    // result), exactly like `sqrt(neg)` — it must route through the same typed
-    // NumericalCollapse under the strict default, NOT silently return −inf.
+    // `log(x ≤ 0)` is a domain error (no real result), like `sqrt(neg)`: it
+    // must route through the same typed NumericalCollapse under the strict
+    // default, not silently return −inf.
     use sim::{CollapseKind, SimError};
     let model = CompiledModel::new(minimal_model(vec![int_comp("S")], vec![])).unwrap();
     let int_s = IntState::new(1);
@@ -618,7 +615,6 @@ fn test_log_nonpositive_errors_by_default() {
 
 #[test]
 fn test_sqrt_negative_errors_by_default() {
-    // gh#audit-C6 / S1.
     use sim::{CollapseKind, SimError};
     let model = CompiledModel::new(minimal_model(vec![int_comp("S")], vec![])).unwrap();
     let int_s = IntState::new(1);
@@ -635,9 +631,9 @@ fn test_sqrt_negative_errors_by_default() {
     assert_eq!(eval_expr(&expr, &ctx).unwrap(), 0.0);
 }
 
-// item 17: the fast (pre-resolved) propensity path must reject a `log(x ≤ 0)`
-// rate the same way `eval_expr` does — a −inf that used to slip past the
-// `is_nan` boundary guard is now caught and surfaced as a typed collapse.
+// The fast (pre-resolved) propensity path must reject a `log(x ≤ 0)` rate the
+// same way `eval_expr` does: the −inf is caught by the `is_finite` boundary
+// guard and surfaced as a typed collapse.
 #[test]
 fn test_log_nonpositive_rate_errors_via_eval_propensities() {
     use ir::transition::{StoichiometryEntry, Transition};
@@ -669,9 +665,9 @@ fn test_log_nonpositive_rate_errors_via_eval_propensities() {
 
     let err = eval_propensities(&model, &int_s, &real_s, &[], 0.0, 1.0, None, &mut out)
         .expect_err("log of a non-positive rate must hard-error under the strict default");
-    // Must be a NumericalCollapse (the log −inf now routes through the is_finite
-    // boundary guard), NOT the NegativePropensity the old −inf produced — that
-    // distinction is what makes this assertion non-vacuous against the old code.
+    // Must be a NumericalCollapse from the is_finite boundary guard. A guard
+    // that checked only for NaN would let the −inf through to the sign check,
+    // which reports NegativePropensity, so this assertion tells the two apart.
     assert!(matches!(err, sim::SimError::NumericalCollapse { .. }),
         "strict log(≤0) rate must be a NumericalCollapse, not NegativePropensity; got {err:?}");
     // --allow-degenerate-rates coerces the degenerate rate to a finite 0.
@@ -681,7 +677,7 @@ fn test_log_nonpositive_rate_errors_via_eval_propensities() {
     assert_eq!(out, vec![0.0]);
 }
 
-// item 17: a resolved propensity that is +inf (an overflow that escaped the
+// A resolved propensity that is +inf (an overflow that escaped the
 // per-op guards, e.g. exp of a large argument) is not a usable rate. The
 // `is_finite` boundary guard must reject it rather than push +inf.
 #[test]
@@ -720,7 +716,6 @@ fn test_infinite_propensity_is_rejected() {
 
 #[test]
 fn test_pow_negative_base_fractional_exp_errors_by_default() {
-    // gh#audit-C6 / S1.
     use sim::{CollapseKind, SimError};
     let model = CompiledModel::new(minimal_model(vec![int_comp("S")], vec![])).unwrap();
     let int_s = IntState::new(1);
@@ -743,7 +738,6 @@ fn test_pow_negative_base_fractional_exp_errors_by_default() {
 
 #[test]
 fn test_pow_zero_to_negative_errors_by_default() {
-    // gh#audit-C6 / S1.
     use sim::{CollapseKind, SimError};
     let model = CompiledModel::new(minimal_model(vec![int_comp("S")], vec![])).unwrap();
     let int_s = IntState::new(1);

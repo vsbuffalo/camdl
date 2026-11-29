@@ -20,7 +20,8 @@
 //!   `smooth_prior_calibration.rs`.
 //! - R4 the `link` no-collision hash: `ir::model_hash`'s `ir_spline_link_changes_hash`;
 //!   round-trip and reproducibility: here.
-//! - R5 (simulation-based calibration) awaits the maintainer and is not here.
+//! - R5 (simulation-based calibration): `smooth_sbc.rs`, an `#[ignore]`d
+//!   diagnostic that `make validate-bspline` does not run.
 
 use std::path::PathBuf;
 
@@ -403,7 +404,7 @@ fn runtime_curvature(model: &CompiledModel, params: &[f64], knots: &[f64]) -> f6
 /// transitions: one per chain, against 0 measured.
 const MAX_PRIOR_DIVERGENCES: usize = 4;
 
-/// R3, required for merge (the maintainer's D7): PGAS+NUTS on the prior
+/// R3: PGAS+NUTS on the prior
 /// alone. `prior_only_smooth` is `X --> D @ f·X` with X0 = 0 and one
 /// observation stream whose every value is missing, so every flow is zero,
 /// the complete-data likelihood is constant, and the sampler must draw the
@@ -505,8 +506,7 @@ fn r3_prior_only_run_draws_the_smooth_prior() {
         hs.into_iter().map(|h| h.join().unwrap()).collect()
     });
     // A Gaussian-and-log-exponential target with no box on τ: the kernel
-    // diverges essentially never (0 per chain measured; a box [1e-6, 2.5] on
-    // τ gave 10–31, its walls counted as divergences).
+    // diverges essentially never (0 per chain measured).
     let divergent: usize = runs.iter().map(|r| r.1).sum();
     assert!(divergent <= MAX_PRIOR_DIVERGENCES, "{divergent} divergences after adaptation on the prior alone");
     let runs: Vec<Vec<Vec<f64>>> = runs.into_iter().map(|r| r.0).collect();
@@ -610,8 +610,7 @@ fn r4_whitening_is_reproducible() {
     assert_eq!(a, b, "two builds of one model give different M");
 }
 
-/// R3 for explicit coefficients, required for merge of the explicit form on
-/// its own: PGAS+NUTS on `prior_only_explicit` (X --> D @ f·X, X0 = 0, one
+/// R3 for explicit coefficients: PGAS+NUTS on `prior_only_explicit` (X --> D @ f·X, X0 = 0, one
 /// all-missing stream, six log-link coefficients with independent
 /// normal(−1.5, 1) priors, unbounded on the identity scale as `fit run`
 /// samples them). 4 chains × 4,000 kept sweeps after 1,000 adaptation.

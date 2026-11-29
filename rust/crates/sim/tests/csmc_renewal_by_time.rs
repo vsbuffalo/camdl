@@ -14,7 +14,7 @@
 //! the early states. Ancestor sampling exists to flatten that curve.
 //!
 //! `trajectory_renewal` — the fraction of traceback substeps taken from a
-//! non-reference particle, summed over the WHOLE series — cannot see that
+//! non-reference particle, summed over the whole series — cannot see that
 //! shape. A sweep renewed only after the midpoint and a sweep renewed
 //! uniformly in t score the identical scalar. The first is the failure LJS
 //! Figure 1 is drawn to expose, and it is the one that matters: the early
@@ -44,9 +44,9 @@ const SEED: u64 = 20260820;
 
 // ─────────────────────────── the aggregation itself ───────────────────────────
 
-/// Drive the PRODUCTION accumulator with a per-substep from-reference pattern.
+/// Drive the production accumulator (`PositionBins`) with a per-substep from-reference pattern.
 /// `from_ref[s] == true` means the traceback took substep `s` from the
-/// reference particle, i.e. that substep was NOT renewed.
+/// reference particle, i.e. that substep was not renewed.
 fn bins_of(from_ref: &[bool]) -> [f64; RENEWAL_BINS] {
     let mut acc = PositionBins::new(from_ref.len());
     for (s, &r) in from_ref.iter().enumerate() {
@@ -55,8 +55,8 @@ fn bins_of(from_ref: &[bool]) -> [f64; RENEWAL_BINS] {
     acc.finish()
 }
 
-/// The scalar `csmc_as` has always reported, computed the way `csmc_as`
-/// computes it: one minus the fraction of substeps taken from the reference.
+/// The scalar `csmc_as` reports as `trajectory_renewal`, computed the way
+/// `csmc_as` computes it: one minus the fraction of substeps taken from the reference.
 fn aggregate(from_ref: &[bool]) -> f64 {
     let n_from_ref = from_ref.iter().filter(|&&r| r).count();
     1.0 - n_from_ref as f64 / from_ref.len() as f64
@@ -72,7 +72,7 @@ fn bin_sizes(n_substeps: usize) -> Vec<usize> {
     sizes
 }
 
-/// The oracle. Two sweeps that the scalar scores IDENTICALLY, one of which is
+/// The oracle. Two sweeps that the scalar scores identically, one of which is
 /// the LJS Figure 1 particle-Gibbs pathology and one of which is healthy.
 ///
 /// `T = 400` is LJS Figure 1's series length. The degenerate pattern is the PG
@@ -135,7 +135,7 @@ fn aggregate_renewal_is_blind_to_early_degeneracy_and_the_bins_are_not() {
 }
 
 /// An empty bin reports `NaN`, not `0.0` — the same convention
-/// `CSMCDiagnostics::as_accept_rate` already uses, and for the same reason:
+/// `CSMCDiagnostics::as_accept_rate` uses, and for the same reason:
 /// "no substep fell in this bin" and "no substep in this bin was renewed" are
 /// different diagnoses, and collapsing them invents a degeneracy that was never
 /// observed.
@@ -321,11 +321,11 @@ fn sweeps(n_sweeps: u64, n_particles: usize) -> Vec<SweepProfile> {
 ///    is populated from the wrong lineage, or not populated at all.
 ///  - **Granularity.** Bin `b` is a fraction over the substeps in bin `b`, so
 ///    it is an exact multiple of `1/size_b`. The aggregate is a multiple of
-///    `1/n_substeps`. Rebroadcasting the aggregate into every bin — the exact
-///    thing this issue exists to stop — survives reconstruction but violates
+///    `1/n_substeps`. Rebroadcasting the aggregate into every bin — the defect
+///    gh#688 pins — survives reconstruction but violates
 ///    granularity unless the sweep's aggregate happens to be a multiple of
 ///    `1/size_b`, which for 80 substeps in bins of 8 is a one-in-ten
-///    coincidence per sweep, and would have to hold for EVERY sweep to pass.
+///    coincidence per sweep, and would have to hold for every sweep to pass.
 #[test]
 fn returned_bins_are_per_substep_counts_not_the_scalar_rebroadcast() {
     const SWEEPS: u64 = 12;
@@ -490,7 +490,7 @@ fn the_acceptance_ratio_sample_is_accounted_for_against_the_proposals() {
 /// Figure 1 PGAS curve and the opposite of the pathology above.
 ///
 /// Reported next to the ancestor-sampling acceptance counters: renewal-by-time
-/// says WHERE the path is stuck, the acceptance rate says WHY.
+/// says where the path is stuck, the acceptance rate says why.
 #[test]
 fn a_healthy_sweep_renews_roughly_uniformly_in_time() {
     const SWEEPS: u64 = 16;

@@ -11,12 +11,10 @@
 //! `crates/cli/tests/synthetic_fit_grid.rs` guards the runner→engine wiring
 //! end to end, but it can only observe the *filter mean after one full
 //! pass*, so its discriminating power depends on how far a pass moves the
-//! swarm — which is exactly the kind of thing an inference change perturbs
-//! (gh#365 moved the perturbation ahead of the process step, which removed a
-//! per-observation post-selection noise injection and retuned that distance).
+//! swarm, which is the kind of thing an inference change perturbs.
 //! The property itself does not depend on any of that, so assert it directly
 //! and exactly: identical `base_params`, identical seed, identical config,
-//! differing ONLY in `.initial` must produce different output; identical
+//! differing only in `.initial` must produce different output; identical
 //! `.initial` must reproduce bit-for-bit.
 
 use sim::inference::if2::{If2Step, ZSd};
@@ -145,9 +143,10 @@ fn if2_seeds_each_run_from_its_own_initial_not_base_params() {
         mle_lo, mle_hi,
     );
 
-    // Each run's first handed-out θ must be its OWN initial perturbed, i.e.
-    // nearer its own start than the other's. rw_sd is 0.05 on the log scale,
-    // so one perturbation cannot cross the 0.2 ↔ 5.0 gap.
+    // Each run's first handed-out θ must be its own initial perturbed, i.e.
+    // nearer its own start than the other's. The step is 0.05 in z, the
+    // `LogInterval` map's unconstrained scale, so one perturbation cannot
+    // cross the 0.2 ↔ 5.0 gap.
     assert!(
         (first_lo.ln() - 0.2_f64.ln()).abs() < (first_lo.ln() - 5.0_f64.ln()).abs(),
         "the .initial = 0.2 run started at {:.6}, closer to 5.0 than to 0.2",

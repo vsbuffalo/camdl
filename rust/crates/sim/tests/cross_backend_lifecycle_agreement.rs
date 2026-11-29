@@ -1,35 +1,33 @@
-//! Cross-backend within-substep LIFECYCLE AGREEMENT (M1 canonicalization).
+//! The three forward backends (chain_binomial, ode, gillespie) apply the
+//! effects within one substep in the same order:
 //!
-//! The three forward backends (chain_binomial, ode, gillespie) must apply the
-//! within-substep effects in the SAME canonical order:
-//!
-//!     transitions → always_active events (from the start-of-step snapshot)
+//!     transitions → events (inflows against the start-of-step snapshot,
+//!                   transfers and sets against the post-transition state)
 //!                 → interventions (on the post-event state) → balance
 //!
-//! Before M1, chain_binomial used this order but ode/gillespie ran the
-//! INVERTED order (interventions first, then events reading the post-
-//! intervention state). The divergence is only observable when an event and an
-//! intervention are coincident AND the intervention reads a compartment the
-//! event modified — every existing golden lacks such a model, so the hash gates
-//! could not catch the divergence. This test is the missing agreement invariant.
+//! A difference in that order is observable only when an event and an
+//! intervention are coincident and the intervention reads a compartment the
+//! event modified. No golden model has that shape, so the golden hash checks
+//! cannot detect it; this file checks the order directly, and also carries the
+//! per-backend effect battery below.
 //!
 //! Fixture: `tests/fixtures/corner_cases/event_intervention_agree.camdl`
 //! (IR baked with k=0, keep=0.5). The single transition `drain : A --> B @ k*A`
-//! has rate ≡ 0, so NO stochastic flow occurs on any backend and the only state
+//! has rate ≡ 0, so no stochastic flow occurs on any backend and the only state
 //! change at t=5 is the coincident event + intervention. Counts are therefore
-//! integer-exact and identical across the deterministic ODE and the three
+//! integer-exact and identical across the deterministic ODE and the two
 //! stochastic backends.
 //!
-//! Hand-computed canonical lifecycle at the t=5 boundary:
+//! Hand-computed lifecycle at the t=5 boundary:
 //!     start of step:                       A = 50,  B = 0
 //!     event  add(A, 100):                  A = 150, B = 0
 //!     intervention transfer floor(A*0.5):  delta = floor(150 * 0.5) = 75
 //!                                          A = 75,  B = 75   (reads post-event A)
 //!     => A = 75, B = 75 for all t >= 5
 //!
-//! The pre-M1 inverted order would give transfer-first (floor(50*0.5)=25 →
-//! A=25, B=25) then add → A=125, B=25. That value (A=125, B=25) is the negative
-//! control: a backend stuck on the old order fails this test loudly.
+//! The inverted order (intervention before event) would transfer first
+//! (floor(50*0.5)=25 → A=25, B=25) and then add → A=125, B=25. That value is
+//! the negative control named in the failure message.
 
 use std::path::PathBuf;
 
@@ -61,8 +59,8 @@ const SEED: u64 = 42;
 /// Canonical post-substep counts, hand-computed (see module header).
 const EXPECTED_A: i64 = 75;
 const EXPECTED_B: i64 = 75;
-/// The pre-M1 inverted order would produce these — used only to make the
-/// negative control explicit in the failure message.
+/// The inverted order (intervention before event) would produce these; used
+/// only to make the negative control explicit in the failure message.
 const INVERTED_A: i64 = 125;
 const INVERTED_B: i64 = 25;
 
@@ -85,10 +83,10 @@ fn local_idx(compiled: &CompiledModel, name: &str) -> usize {
     compiled.global_to_int[g].expect("integer compartment")
 }
 
-/// Counts of A and B at the FINAL snapshot — the canonical post-lifecycle state,
-/// identical on every backend. Final-state agreement is a necessary but not
-/// sufficient cross-backend invariant; the full-trajectory check below
-/// (`full_trajectory_no_pre_event_leak_or_time_reversal`) is the load-bearing one.
+/// Counts of A and B at the final snapshot, the post-lifecycle state, which
+/// every backend must agree on. Final-state agreement is necessary but not
+/// sufficient: a defect that corrupts earlier rows leaves the last one intact,
+/// which is what `full_trajectory_no_pre_event_leak_or_time_reversal` checks.
 fn final_a_b(compiled: &CompiledModel, sim: &dyn Simulate, cfg: &SimConfig) -> (i64, i64) {
     let params = compiled.default_params.clone();
     let traj = sim
@@ -152,14 +150,13 @@ const EVENT_T: f64 = 5.0;
 ///      the untouched init (`A == 50`, `B == 0`); the `add(A, 100)` event and the
 ///      transfer intervention fire at `t = 5`, so nothing may appear earlier.
 ///
-/// Before the fix, gillespie's absorbing-state branch flushes outputs only up to
-/// `next_special` and then jumps `t` to the event time, stranding the output
-/// cursor; the next boundary clip pulls `t` *backward* and records the post-event
-/// state (`A = 150`) at an earlier output row. This test fails on gillespie row
-/// `t = 2` today. chain_binomial and ode are correct. `final_a_b` (above) only
-/// probed `snapshots.last()` — the one row neither defect corrupts — which is why
-/// this divergence slipped through. (Process post-mortem:
-/// docs/dev/incidents/2026-06-16-gillespie-silent-wrong-test-sidestep.md.)
+/// The defect pinned: gillespie's absorbing-state branch flushed outputs only up
+/// to `next_special` and then jumped `t` to the event time, stranding the output
+/// cursor; the next boundary clip pulled `t` *backward* and recorded the
+/// post-event state (`A = 150`) at an earlier output row (gillespie row `t = 2`).
+/// `final_a_b` (above) reads only `snapshots.last()`, the one row the defect
+/// leaves correct. Incident report:
+/// docs/dev/incidents/2026-06-16-gillespie-silent-wrong-test-sidestep.md.
 #[test]
 fn full_trajectory_no_pre_event_leak_or_time_reversal() {
     let compiled = load();
@@ -220,31 +217,28 @@ fn full_trajectory_no_pre_event_leak_or_time_reversal() {
     }
 }
 
-// The chain-vs-tau differential oracle that pinned the within-substep event
-// read-source (start-of-step snapshot vs post-drain) lived here; with tau-leap
-// dropped (scheduling-spine-v2 §D) the property is covered by pgas_event_density
-// + the lifecycle audit, which exercise the same chain-side fusion.
-
 // ─────────────────────────────────────────────────────────────────────────────
-// LAYER 3 (gh#233): the standing cross-backend battery — the net that must hold
-// BEFORE the boundary-dispatch rewiring, so any future backend that bypasses the
-// spine and re-derives boundaries by hand is caught. Two tiers:
+// The cross-backend battery (gh#233): boundary corner cases that a backend
+// re-deriving its stopping times by hand, outside the shared schedule, would
+// get wrong. Two tiers:
 //
 //   Tier A (every fixture × 3 backends × multi-seed): per-backend trajectory
-//   integrity — time strictly non-decreasing (the gh#70 catch: time ran
-//   backward), no snapshot past t_end, non-negative counts, non-empty. These
-//   hold regardless of stochastic flow, so the whole battery runs here.
+//   integrity — time non-decreasing (the gh#70 catch: time ran backward), no
+//   snapshot past t_end, non-negative counts, non-empty. These hold regardless
+//   of stochastic flow, so the whole battery runs here.
 //
 //   Tier B (integer-exact fixtures only): the three backends must agree on the
 //   final compartment counts. Zero-rate models have no stochastic flow, so the
-//   post-lifecycle state is hand-checkable and identical across backends. (The
-//   gh#70-class weakness of final-state-ONLY comparison is covered by Tier A's
-//   per-backend full-trajectory monotonicity; Tier B complements it.)
+//   post-lifecycle state is hand-checkable and identical across backends.
+//   Final-state comparison alone misses a gh#70-class defect in earlier rows;
+//   Tier A's full-trajectory monotonicity check covers that.
 //
-// Cases map to the gh#233 task-6 list: coincident event+intervention + output-at-
-// t_end (event_intervention_agree), absorbing-then-importation (gh70), multi-
-// effect same time (multi_effect_same_time), off-grid effect (off_grid_
-// intervention), fractional t_end (fractional_output_end).
+// Cases: coincident event+intervention and output at t_end
+// (event_intervention_agree), absorbing state then importation
+// (gh70_absorbing_importation), several effects at one time
+// (multi_effect_same_time), an off-grid effect (off_grid_intervention), a
+// fractional t_end (fractional_output_end), and the t_start and grid-origin
+// fixtures tested row by row at the end of this file.
 
 /// `≥ 8` seeds: stochastic fixtures must satisfy Tier A on every one (gh#208 was
 /// seed-dependent; a single-seed gate can land on a seed that doesn't bite).
@@ -379,15 +373,15 @@ fn battery_integer_exact_cross_backend_final_agreement() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// gh#198, under the per-backend rule (D2): two DISTINCT fire times within one
-// `dt` (`at: [2.3, 2.4]` at `dt = 1`). Chain-binomial is discrete-time: both
-// times key to the step ending at 2 (k = ⌊t + ½⌋ = 2), and one intervention
-// fires once per step, so it fires ONCE. The ODE and Gillespie are
-// continuous-time: each declared time is its own instant, so the intervention
-// fires TWICE, at 2.3 and at 2.4. Two interventions at 2.3 and 2.4 each fire
-// once on every backend. (Before the plan, the exact backends merged the two
-// times onto one rounded step to agree with chain-binomial, which fired an
-// effect at 2.4 early, at 2.3 — and at an earlier landing at 2.0.)
+// gh#198: two distinct fire times within one `dt` (`at: [2.3, 2.4]` at
+// `dt = 1`). Chain-binomial is discrete-time: both times key to the step
+// ending at 2 (k = ⌊t + ½⌋ = 2), and one intervention fires once per step, so
+// it fires once. The ODE and Gillespie are continuous-time: each declared time
+// is its own instant, so the intervention fires twice, at 2.3 and at 2.4. Two
+// interventions at 2.3 and 2.4 each fire once on every backend. An exact
+// backend that merged the two times onto one rounded step, to agree with
+// chain-binomial, would fire an effect at 2.4 early: at 2.3, or at an earlier
+// landing at 2.0.
 
 /// S=100, V=0 integer model with a single zero-rate transition `S --> V @ 0`
 /// (rate ≡ 0 ⇒ no stochastic flow ⇒ integer-exact, identical on every backend),
@@ -507,7 +501,7 @@ fn is_grid(backend: &str) -> bool {
     backend == "chain_binomial"
 }
 
-/// gh#198 (i), Add: ONE intervention firing `add(V, 10)` at both 2.3 and 2.4
+/// gh#198 (i), Add: one intervention firing `add(V, 10)` at both 2.3 and 2.4
 /// (dt=1). Chain-binomial fires it once, on the step ending at 2 (V=10); the ODE
 /// and Gillespie fire it once per declared time (V=20).
 #[test]
@@ -529,7 +523,7 @@ fn within_dt_pair_fires_once_per_step_on_grid_and_once_per_time_on_exact() {
     }
 }
 
-/// gh#198 (i), Transfer: ONE intervention moving `transfer(S -> V, 30)` at both
+/// gh#198 (i), Transfer: one intervention moving `transfer(S -> V, 30)` at both
 /// 2.3 and 2.4. Chain-binomial moves 30 once (S=70, V=30); the ODE and Gillespie
 /// move 30 at each instant (S=40, V=60).
 #[test]
@@ -555,7 +549,7 @@ fn within_dt_pair_transfer_fires_once_per_step_on_grid_and_once_per_time_on_exac
     }
 }
 
-/// gh#198 (ii), the cousin: TWO separate interventions, at `[2.3]` (add 10) and
+/// gh#198 (ii): two separate interventions, at `[2.3]` (add 10) and
 /// `[2.4]` (add 100). Each fires exactly once on every backend: V=110.
 #[test]
 fn within_dt_collision_two_interventions_each_fire_once() {
@@ -641,7 +635,7 @@ fn an_off_grid_effect_fires_per_backend_clock() {
     }
 }
 
-/// Non-regression: an ON-GRID fire time (exact dt multiple) still fires exactly
+/// An on-grid fire time (exact dt multiple) still fires exactly
 /// once. `add(V, 10)` at t=3.0 (dt=1, step 3) → V=10 on all three backends. Pins
 /// that the step-keyed cursor advance does not over- or under-fire the common case.
 #[test]
@@ -662,7 +656,7 @@ fn on_grid_intervention_still_fires_once() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// gh#985 / D4: coincident EVENTS at one instant. Language spec §13.10: inflow
+// gh#985: coincident events at one instant. Language spec §13.10: inflow
 // events (`add`) resolve against the start-of-step snapshot; draining
 // `transfer` events and `set` resolve against the state after the inflows (and
 // after the transition draw, where there is one). The same rule holds at every
@@ -732,9 +726,9 @@ fn assert_every_backend(finals: &[(String, (i64, i64))], expected: (i64, i64), r
 /// `add(X, 10)` and `set X = 5` at t=3 give X = 5 on every backend, in either
 /// declaration order. Hand computation: X = 0 → inflow X = 10 → `set` reads
 /// the post-inflow state and overwrites it, X = 5. Summing both deltas against
-/// the pre-event state gives 0 + 10 + (5 − 0) = 15 (Gillespie before gh#985);
-/// applying them one at a time gives 15 when `set` is declared first (the ODE
-/// before gh#985).
+/// the pre-event state gives 0 + 10 + (5 − 0) = 15, Gillespie's result in
+/// gh#985; applying them one at a time gives 15 when `set` is declared first,
+/// the ODE's result there.
 #[test]
 fn coincident_add_and_set_event_gives_the_set_value_on_every_backend() {
     let finals = coincident_finals(
@@ -760,7 +754,7 @@ fn coincident_add_and_set_event_gives_the_set_value_on_every_backend() {
              resolved against the pre-inflow state (gh#985).");
 }
 
-/// D4's example, mid-run: `seed : add(I, 10)` and
+/// Mid-run: `seed : add(I, 10)` and
 /// `cull : transfer(fraction = 0.5, from = I, to = R)` at t=3 from I = R = 0
 /// give I = 5, R = 5 on every backend, in either order. Hand computation:
 /// inflow I = 10 → the drain reads the post-inflow I, floor(10 · 0.5) = 5.
@@ -832,7 +826,7 @@ fn coincident_add_and_count_drain_event_reads_post_inflow_state() {
 
 /// A `set` beside a drain on the same compartment at one instant is refused on
 /// every backend, in either order: from X = 10, `set X = 5` and a half drain of
-/// X added to X = 0, a value neither event names. Main gave X = 0, Y = 5.
+/// X resolved together gave X = 0, Y = 5, a value neither event names.
 #[test]
 fn a_set_beside_a_drain_on_one_compartment_is_refused_on_every_backend() {
     for (case, other) in [
@@ -932,8 +926,7 @@ fn drain_event(name: &str, frac: f64) -> Intervention {
 /// Two `set` events on one compartment at one instant are refused on every
 /// backend, with an error naming the compartment, both events and the time.
 /// Summing them gives `v1 + v2 − x`, which means nothing: from X = 5 two sets
-/// to 7 would silently give 9, and from X = 10 two sets to 2 give −6, which
-/// the ODE used to clamp to 0 in its output.
+/// to 7 would silently give 9, and from X = 10 two sets to 2 give −6.
 #[test]
 fn two_sets_on_one_compartment_at_one_instant_are_refused() {
     let mut failures = Vec::new();
@@ -974,9 +967,8 @@ fn two_sets_on_one_compartment_at_one_instant_are_refused() {
 /// A drain-and-`set` phase that leaves an integer compartment negative is an
 /// error on every backend, never a clamped 0, and every backend reports it as
 /// `InterventionNegative`: a configuration error, not a per-particle overshoot.
-/// From X = 10, `set X = -1`. Chain-binomial used to report it from its
-/// post-draw scan as a per-particle-recoverable cause, which inference turned
-/// into a silent −∞ weight.
+/// From X = 10, `set X = -1`. Reported as a per-particle-recoverable cause, it
+/// would reach inference as a silent −∞ particle weight instead of an error.
 #[test]
 fn drain_and_set_phase_going_negative_is_an_error_on_every_backend() {
     use sim::error::{NegativeCountCause, SimError};
@@ -1144,11 +1136,11 @@ fn drains_summing_to_the_whole_compartment_are_not_refused() {
 }
 
 // ─────────────────────────────────────────────────────────────────────────────
-// D1 / D4 / the run-relative grid key, row by row. Each fixture's header carries
-// the hand computation; with a zero rate the three backends must reproduce it on
-// EVERY output row, the t_start row included — the row an effect at t_start
-// used to be missing from (gh#958: chain-binomial never fired it, the ODE and
-// Gillespie fired it after recording the row).
+// Effects at t_start, coincident inflow and drain, and the run-relative grid
+// key, row by row. Each fixture's header carries the hand computation; with a
+// zero rate the three backends must reproduce it on every output row, the
+// t_start row included (gh#958: chain-binomial did not fire an effect at
+// t_start, and the ODE and Gillespie fired it after recording the row).
 
 /// Every `(t, counts of `comps`)` row of `stem` on every backend must equal
 /// `expected`.
@@ -1171,7 +1163,7 @@ fn assert_rows_on_every_backend(stem: &str, comps: [&str; 2], expected: &[(f64, 
     }
 }
 
-/// D1: an event and an intervention at t_start apply to the starting state,
+/// An event and an intervention at t_start apply to the starting state,
 /// events first, before the t_start row; on-grid effects later are unchanged.
 #[test]
 fn effects_at_t_start_are_in_the_t_start_row_on_every_backend() {
@@ -1189,7 +1181,7 @@ fn effects_at_t_start_are_in_the_t_start_row_on_every_backend() {
     );
 }
 
-/// D1: a recurring schedule with the default `from` fires at t_start too, so
+/// A recurring schedule with the default `from` fires at t_start too, so
 /// `every = 2 'days` over [0, 6] fires four times on every backend.
 #[test]
 fn a_recurring_schedule_with_default_from_fires_at_t_start_on_every_backend() {
@@ -1211,7 +1203,8 @@ fn a_recurring_schedule_with_default_from_fires_at_t_start_on_every_backend() {
 /// The grid key is relative to t_start: with `from = 0.5`, `dt = 1`, the event
 /// at 1 fires on the step ending at 1.5 and the intervention at 2.4 on the step
 /// ending at 2.5 — every row agrees with the exact backends, which fire at 1
-/// and 2.4. The absolute key dropped the event at 1 and fired 2.4 at 1.5.
+/// and 2.4. A key measured from t = 0 instead of t_start would drop the event
+/// at 1 and fire 2.4 at 1.5.
 #[test]
 fn an_offset_origin_fires_on_the_runs_own_grid() {
     assert_rows_on_every_backend(
@@ -1221,7 +1214,7 @@ fn an_offset_origin_fires_on_the_runs_own_grid() {
     );
 }
 
-/// D4 at the origin: the drain reads the post-inflow state, so I = 5, R = 5 in
+/// At t_start the drain reads the post-inflow state, so I = 5, R = 5 in
 /// the t_start row on every backend, whatever the declaration order.
 #[test]
 fn an_inflow_and_a_drain_at_t_start_give_the_post_inflow_split_on_every_backend() {
@@ -1233,7 +1226,7 @@ fn an_inflow_and_a_drain_at_t_start_give_the_post_inflow_split_on_every_backend(
 }
 
 /// A transition that removes two members of its source per firing
-/// (`pair : X + X --> Y @ 5·X`, from X = 3) is refused by chain-binomial before
+/// (`X + X --> Y @ 5·X`, from X = 3) is refused by chain-binomial before
 /// any step, naming the transition and the compartment, instead of reaching the
 /// transition stage: the Euler-multinomial would cap the firings by X and then
 /// remove two per firing, driving X negative.

@@ -1,16 +1,15 @@
-//! gh#139: `MultiStreamObsModel` has two independent likelihood
-//! summation loops — the trait `log_likelihood` (PF/IF2/PMMH) and the
-//! inherent `log_likelihood_from_flows_and_counts` (PGAS). They must
-//! agree on the same `(flows, counts, data)`, since `ParticleState` is
-//! exactly `{ counts, flow_accumulators }`.
+//! gh#139: `MultiStreamObsModel` has two likelihood entry points, the trait
+//! `log_likelihood` (PF/IF2/PMMH) and the inherent
+//! `log_likelihood_from_flows_and_counts` (PGAS). They must agree on the same
+//! `(acc, counts, data)`, which is what a `ParticleState` carries to the
+//! trait path.
 //!
-//! This is a CHARACTERIZATION test. After the gh#139 unification (the
-//! trait method delegates to the flat method) the agreement is
-//! structural, but the test stays as a guard so a future re-split — the
-//! GH#6 / incident-2026-04-22 class of bug, which has produced a ~100×
-//! log-likelihood divergence twice — fails loudly here. Verified
-//! non-vacuous: injecting a `*2.0` divergence into the trait delegate
-//! makes this test fail.
+//! The trait method delegates to the inherent one, so the agreement holds by
+//! construction; the test guards against the two being split into separate
+//! summation loops again, the class of bug in gh#6 and
+//! `docs/dev/incidents/2026-04-22-observation-sampler-scratch-state.md`, where
+//! the two paths diverged. Injecting a `*2.0` divergence into the trait
+//! delegate makes this test fail.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -41,8 +40,8 @@ use sim::{
 
 /// S,I,R with a *state-dependent* observation likelihood:
 /// `neg_binomial(mean = rho * I, r = k)`. The mean references compartment
-/// `I` via a `Pop` node, so the likelihood eval reads `counts` — exactly
-/// the GH#6 case where a zero scratch silently broke one path. Prevalence
+/// `I` via a `Pop` node, so the likelihood eval reads `counts`: the gh#6 case,
+/// where a zero scratch state silently broke one path. Prevalence
 /// projection (`IntCompSum` over `I`) reads counts too.
 fn model() -> Arc<CompiledModel> {
     let m = Model {
@@ -147,7 +146,7 @@ fn pf_and_pgas_likelihood_paths_agree() {
     let obs_model = MultiStreamObsModel::new(
         BoundObs::bind(0.0, vec![spec]).unwrap().0, compiled.clone()).unwrap();
 
-    // Non-zero in BOTH fields so the identity exercises the full
+    // Non-zero in both fields so the identity exercises the full
     // ParticleState, not a degenerate all-zero case.
     let counts = vec![950i64, 40, 10];  // S, I, R
     let flows  = vec![7u64];            // a non-empty flow vector (recovery)
@@ -174,7 +173,7 @@ fn pf_and_pgas_likelihood_paths_agree() {
             "obs {obs_idx}: trait path must be finite, got {via_state}");
         assert!(via_flat.is_finite(),
             "obs {obs_idx}: flat path must be finite, got {via_flat}");
-        // The load-bearing invariant: the two seams agree exactly.
+        // The two entry points agree exactly.
         assert_eq!(via_state, via_flat,
             "obs {obs_idx}: PF/IF2 (trait) and PGAS (flat) likelihood paths \
              diverged — gh#139 / the GH#6 dual-loop class. state={via_state} flat={via_flat}");

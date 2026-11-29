@@ -1,30 +1,27 @@
-//! gh#732 — the bootstrap particle filter draws x₀ PER PARTICLE.
+//! gh#732: the bootstrap particle filter draws x₀ per particle.
 //!
-//! The filter used to evaluate one initial state and copy it into every
-//! particle. For the whole existing corpus — every model whose `init { }`
-//! computes its compartments from expressions — that was exact, because such a
-//! draw is deterministic. For a model whose `init { }` DECLARES a law
-//! (`I ~ poisson(rate = I0)`, ir/VERSION 0.35) it was not: the swarm would have
-//! conditioned on ONE realization of x₀ instead of integrating over
-//! p(x₀ | θ), which is a wrong likelihood rather than a noisy one. Such a model
-//! was therefore refused outright.
+//! For a model whose `init { }` computes its compartments from expressions the
+//! draw is deterministic, so one initial state copied into every particle is
+//! exact. For a model whose `init { }` declares a law
+//! (`I ~ poisson(rate = I0)`) it is not: a swarm started from one realization
+//! of x₀ conditions on it instead of integrating over p(x₀ | θ), which gives a
+//! wrong likelihood rather than a noisy one.
 //!
 //! Both halves are asserted here, against numbers rather than against "it ran":
 //!
 //! 1. **A law-bearing model is accepted, and its swarm has real spread at
 //!    t=0** — non-zero variance in every law-seeded compartment, measured
 //!    across particles at the first observation.
-//! 2. **A deterministic model's swarm has EXACTLY zero spread** — the negative
+//! 2. **A deterministic model's swarm has exactly zero spread** — the negative
 //!    control. Without it, (1) could be satisfied by any change that made
-//!    particles differ for some unrelated reason, and the byte-identity claim
-//!    for the existing corpus would rest on nothing.
+//!    particles differ for some unrelated reason, and nothing would check that
+//!    a deterministic `init { }` still starts every particle from one state.
 //!
-//! The measurement point is an observation placed AT `t_start`, so the
+//! The measurement point is an observation placed at `t_start`, so the
 //! recorded pre-resample states are x₀ itself: the filter walks zero substeps
 //! into that window, so no transition noise can contribute to the variance.
 //!
-//! Proposal: `docs/dev/proposals/2026-08-23-initial-state-parameters.md`
-//! (staging step 5).
+//! Proposal: `docs/dev/proposals/2026-08-23-initial-state-parameters.md`.
 
 use std::sync::Arc;
 
@@ -40,7 +37,7 @@ use sim::{
 const SEED: u64 = 20260824;
 const N_PARTICLES: usize = 400;
 
-/// A flat observation model: two observation times, the first AT `t_start`,
+/// A flat observation model: two observation times, the first at `t_start`,
 /// and a log-likelihood that ignores the state.
 ///
 /// Flat on purpose. A state-dependent likelihood would reweight the swarm and
@@ -58,13 +55,13 @@ impl ObservationModel<ParticleState> for FlatObs {
     fn n_streams(&self) -> usize { 0 }
 }
 
-/// The same, but one that PROJECTS: it declares a stream and returns a
+/// The same, but one that projects: it declares a stream and returns a
 /// non-empty `mean()`.
 ///
-/// That combination is what drives the filter's `has_predictions` probe, and
-/// the probe is the one place left that must reach for a state when the swarm
-/// is empty. A non-projecting obs model short-circuits it (`n_streams() > 0`
-/// is checked first), so the degenerate-swarm test below would assert nothing
+/// That combination is what drives the filter's `has_predictions` probe, which
+/// reads the swarm's first state, and so must handle an empty swarm. A
+/// non-projecting obs model short-circuits it (`n_streams() > 0` is checked
+/// before the swarm is read), so the degenerate-swarm test below would assert nothing
 /// about that path without this.
 struct ProjectingFlatObs {
     times: Vec<f64>,
@@ -143,7 +140,7 @@ fn int_idx(c: &CompiledModel, name: &str) -> usize {
 }
 
 /// Run the filter over `[t_start, 5]` with observations at `t_start` and 5,
-/// and return the PRE-RESAMPLE particle states recorded at the FIRST
+/// and return the pre-resample particle states recorded at the first
 /// observation — which, because that observation sits at `t_start`, are the
 /// per-particle initial states with no propagation in between.
 fn x0_per_particle(compiled: &Arc<CompiledModel>, params: &[f64]) -> Vec<Vec<f64>> {
@@ -176,13 +173,13 @@ fn var_mean(states: &[Vec<f64>], col: usize) -> (f64, f64) {
     (v, m)
 }
 
-/// A model whose `init { }` declares a law is ACCEPTED by the bootstrap filter,
+/// A model whose `init { }` declares a law is accepted by the bootstrap filter,
 /// and its swarm carries genuine initial-state spread.
 ///
 /// `init_laws.camdl` seeds `I ~ poisson(rate = I0)`, `E ~ neg_binomial(...)`,
 /// `R ~ binomial(n = N0, p = frac_immune)` and computes `S = N0 - I - E - R`.
 /// Every one of the four must vary across particles — `S` included, because it
-/// reads what the three laws DREW.
+/// reads what the three laws drew.
 #[test]
 fn a_declared_init_law_gives_the_swarm_spread_at_t0() {
     let (compiled, params) = law_bearing_fixture();
@@ -206,7 +203,7 @@ fn a_declared_init_law_gives_the_swarm_spread_at_t0() {
     assert!(v_r > 1000.0, "R has no per-particle initial-state variance (var = {v_r})");
     assert!((m_r - 20000.0).abs() < 700.0, "R's mean should sit near N0 p = 20000, got {m_r}");
 
-    // The deterministic entry inherits the spread, because it reads the DRAWN
+    // The deterministic entry inherits the spread, because it reads the drawn
     // values — the dependency-ordered evaluation working inside the filter.
     let (v_s, _) = var_mean(&x0, int_idx(&compiled, "S"));
     assert!(v_s > 0.0, "S must inherit the draws' spread; got zero variance");
@@ -227,7 +224,7 @@ fn a_declared_init_law_gives_the_swarm_spread_at_t0() {
     );
 
     // The population budget the dependency order exists to guarantee holds on
-    // EVERY particle, not just on average: S + E + I + R == N0.
+    // every particle, not just on average: S + E + I + R == N0.
     let n0 = params[compiled.param_index["N0"]];
     for (j, s) in x0.iter().enumerate() {
         let total = s[int_idx(&compiled, "S")] + s[int_idx(&compiled, "E")]
@@ -236,9 +233,8 @@ fn a_declared_init_law_gives_the_swarm_spread_at_t0() {
     }
 }
 
-/// The negative control, and the load-bearing half of the byte-identity claim
-/// for every model in the corpus: with a deterministic `init { }` the
-/// per-particle draw returns the SAME state for every particle, so the swarm's
+/// The negative control: with a deterministic `init { }` the
+/// per-particle draw returns the same state for every particle, so the swarm's
 /// spread at t=0 is exactly zero — not small, zero.
 #[test]
 fn a_deterministic_init_gives_the_swarm_no_spread_at_t0() {
@@ -266,7 +262,7 @@ fn a_deterministic_init_gives_the_swarm_no_spread_at_t0() {
 /// neither the per-particle draw nor the `has_predictions` probe may index a
 /// per-particle RNG stream that is not there.
 ///
-/// Run against a PROJECTING obs model on purpose: with `n_streams() == 0` the
+/// Run against a projecting obs model on purpose: with `n_streams() == 0` the
 /// probe short-circuits and this test would exercise only the draw loop.
 #[test]
 fn a_swarm_of_one_or_zero_particles_does_not_panic() {

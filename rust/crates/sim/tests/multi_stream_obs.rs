@@ -29,7 +29,7 @@ fn test_joint_loglik_equals_sum() {
 /// with a normal one.
 #[test]
 fn test_joint_loglik_numerical_stability() {
-    // Stream 1: projected=1000, observed=5 → VERY unlikely
+    // Stream 1: projected=1000, observed=5 → very unlikely
     let ll_extreme = poisson_logpmf(5.0, 1000.0);
     // Stream 2: projected=10, observed=10 → very likely
     let ll_normal = poisson_logpmf(10.0, 10.0);
@@ -106,6 +106,3 @@ fn test_single_stream_backward_compat() {
     assert!((single - joint).abs() < 1e-15,
         "single-stream and multi-stream(1) must be identical");
 }
-
-// T6-T8 (ObsStreamSpec/joint_obs_weight) removed — replaced by
-// MultiStreamObsModel which is tested through PGAS/IF2/PF integration tests.

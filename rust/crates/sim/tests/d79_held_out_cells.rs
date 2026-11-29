@@ -1,4 +1,4 @@
-//! D79: a held-out value is a distinct cell, `ObsCell::HeldOut`, that the
+//! A held-out value is a distinct cell, `ObsCell::HeldOut`, that the
 //! bootstrap filter never learns from and the scoring likelihood evaluates.
 //!
 //! The invariant pinned here: for a fixed seed, changing the held-out values,
@@ -9,7 +9,7 @@
 //! diagnostic random streams) — and changes only the per-particle held-out
 //! log-likelihoods the scorer reads.
 //!
-//! The held-out log-likelihood is the fitting likelihood (D56): at the first
+//! The held-out log-likelihood is the fitting likelihood: at the first
 //! held-out stop, the value a filter records for a held-out cell equals, bit
 //! for bit, the per-stream log-likelihood a filter records when the same value
 //! is an observed cell there, on the same particles before anything is
@@ -327,7 +327,7 @@ fn held_out_values_change_only_the_held_out_log_likelihoods() {
 }
 
 /// The record a forecast reads is kept at the selected stops, bit-identical
-/// to a full recording's there (D84 with held-out cells).
+/// to a full recording's there.
 #[test]
 fn selected_stops_keep_the_full_recordings_held_out_log_likelihoods() {
     let compiled = sir();
@@ -352,7 +352,7 @@ fn selected_stops_keep_the_full_recordings_held_out_log_likelihoods() {
     }
 }
 
-/// D56: the held-out log-likelihood is the fitting likelihood. Over the rows
+/// The held-out log-likelihood is the fitting likelihood. Over the rows
 /// ending at or before t = 30, a filter whose last aux value (t = 30) is held
 /// out and one where it is observed are identical up to that stop; there the
 /// held-out filter's scoring likelihood equals, per particle, the per-stream

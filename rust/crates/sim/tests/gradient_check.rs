@@ -125,14 +125,14 @@ fn test_gradient_vs_finite_differences_sir() {
     eprintln!("  max relative error: {:.2e}", max_rel_err);
 }
 
-/// Fix B settling check: the trajectory gate proves forward dynamics are
-/// byte-identical after shared-binding extraction, but it does NOT exercise
-/// gradients. This does. `seir_defines_patch` hoists `let N[p]` into
-/// per-patch bindings, and `d(infection)/dβ = S[p]·I[p]/BindingRef(N_p)` —
-/// so a correct analytical gradient must evaluate the BindingRef. If
-/// extraction had broken the gradient (e.g. the autodiff `BindingRef→0` arm
-/// firing on a param-bearing binding, or eval not resolving the ref), the
-/// analytical gradient would diverge from finite differences here.
+/// Gradient through a shared binding. The trajectory gate checks that forward
+/// dynamics are byte-identical with shared-binding extraction, but it does not
+/// exercise gradients. This does. `seir_defines_patch` hoists `let N[p]` into
+/// per-patch bindings, and `d(infection)/dβ = S[p]·I[p]/BindingRef(N_p)`, so
+/// a correct analytical gradient must evaluate the BindingRef. If extraction
+/// broke the gradient (e.g. the autodiff `BindingRef→0` arm firing on a
+/// param-bearing binding, or eval not resolving the ref), the analytical
+/// gradient would diverge from finite differences here.
 #[test]
 fn test_gradient_vs_finite_differences_spatial_bindings() {
     let model = load_model("../../../ocaml/golden/seir_defines_patch.ir.json");
@@ -191,8 +191,8 @@ fn test_gradient_vs_finite_differences_spatial_bindings() {
     let observations: Vec<Observation> = vec![];
     let obs_model = MultiStreamObsModel::empty(compiled.clone());
     let oas = build_obs_at_substep(&observations, compiled.model.simulation.t_start, dt).unwrap();
-    // gh#76: complete_data_loglik_grad gained estimated_to_model (estimated→model
-    // param index). This test estimates all params in model order → identity map.
+    // `estimated_to_model` maps an estimated-parameter index to its model
+    // index. This test estimates all params in model order → identity map.
     let estimated_to_model: Vec<usize> = (0..n_params).collect();
 
     let (ll, grad) = complete_data_loglik_grad(
@@ -248,14 +248,14 @@ fn test_gradient_vs_finite_differences_spatial_bindings() {
 }
 
 /// Mean-field coupling: the Σ-fold that drops a `Reduce` of zero derivatives
-/// (2026-07-16) must leave the surviving rate gradients numerically CORRECT, not
-/// merely smaller. `sir_coupling` is a two-patch model whose infection rate
-/// carries the global denominator `.../reduce[N_young, N_old]`. Before the fold,
-/// `d(infection)/dp` for a `p` absent from the rate (`gamma`, `N0`, `I0`) was
-/// emitted as `beta·S·reduce[0/g², 0/g²]` — structurally present, zero-valued.
-/// The fold drops those keys; this test proves the gradient it leaves behind
-/// matches finite differences of the forward likelihood (ground truth), on the
-/// exact model shape the fold fires on.
+/// must leave the surviving rate gradients numerically correct, not merely
+/// smaller. `sir_coupling` is a two-patch model whose infection rate carries
+/// the global denominator `.../reduce[N_young, N_old]`. Without the fold,
+/// `d(infection)/dp` for a `p` absent from the rate (`gamma`, `N0`, `I0`) is
+/// emitted as `beta·S·reduce[0/g², 0/g²]`: structurally present, zero-valued.
+/// The fold drops those keys; this test checks that the gradient it leaves
+/// behind matches finite differences of the forward likelihood, on the model
+/// shape the fold fires on.
 #[test]
 fn test_gradient_vs_finite_differences_meanfield_coupling() {
     let model = load_model("../../../ocaml/golden/sir_coupling.ir.json");
@@ -369,10 +369,10 @@ fn test_gradient_vs_finite_differences_meanfield_coupling() {
     assert_eq!(checked, 2, "both beta and gamma must be checked against FD");
 }
 
-/// T1: Full NUTS target gradient check (LL + prior + Jacobian on z scale).
-/// This tests the gradient composition that NUTS actually uses, including
-/// the chain rule through parameter transforms and the Jacobian correction.
-/// Bug #1 (double chain rule) lived in exactly this layer.
+/// Full NUTS target gradient check (LL + prior + Jacobian on z scale).
+/// This tests the gradient composition that NUTS uses, including the chain
+/// rule through parameter transforms and the Jacobian correction: the layer
+/// where a doubly applied chain rule would sit.
 #[test]
 fn test_nuts_target_gradient_on_z_scale() {
     use sim::inference::if2::{EstimatedParam, Transform};
@@ -438,7 +438,7 @@ fn test_nuts_target_gradient_on_z_scale() {
 
     let estimated_to_model_nuts: Vec<usize> = if2_params.iter().map(|p| p.index).collect();
 
-    // Build the FULL NUTS target closure (same structure as run_pgas)
+    // Build the full NUTS target closure (same structure as run_pgas)
     let log_prob_and_grad = |z_val: &[f64]| -> (f64, Vec<f64>) {
         let mut params = base_params.clone();
         for (i, spec) in if2_params.iter().enumerate() {
@@ -504,25 +504,24 @@ fn test_nuts_target_gradient_on_z_scale() {
     eprintln!("  max relative error: {:.2e}", max_rel_err);
 }
 
-/// T1-seasonal: cross-function FD gradient check on a TIME-INHOMOGENEOUS model —
-/// the Stage-3 (exact-PGAS) gate's time-reconstruction arm, runnable today
-/// against the current (snap) PGAS.
+/// Cross-function FD gradient check on a time-inhomogeneous model, under the
+/// snap step policy.
 ///
-/// Every other FD-gradient test runs on a time-HOMOGENEOUS model (sir_basic,
-/// seir_observations), where the gradient never consumes the substep time `t`.
-/// So none can see a gradient site that reconstructs the WRONG time — exactly
-/// the exact-PGAS hazard: the eight `t = t_start + s·dt` / `s·dt` sites
-/// (`pgas.rs:268,568,605,704,716,869,1079`, `pgas_grad.rs:397`) convert to the
-/// realized `(rec.t0, rec.dt_substep)` together; miss one and value and gradient
-/// reconstruct different times, silently shifting the density.
+/// The sir_basic, seir_defines_patch and sir_coupling tests above run on
+/// time-homogeneous models, where the gradient never consumes the substep time
+/// `t`, so none can see a gradient site that reconstructs the wrong time. The
+/// value and the gradient each reconstruct every substep's time from the
+/// recorded `(rec.t0, rec.dt_substep)`; a site that reconstructed it
+/// differently would make value and gradient score different times, silently
+/// shifting the density.
 ///
 /// Shape matters. This checks the gradient (`complete_data_loglik_grad`) against
-/// the INDEPENDENT value function (`complete_data_loglik`) — the cross-function
+/// the independent value function (`complete_data_loglik`), the cross-function
 /// pairing of `test_gradient_vs_finite_differences_sir`. A NUTS-target z-scale
 /// test instead FD-differences `complete_data_loglik_grad`'s own value against
-/// its own gradient, so a `t` that drifts CONSISTENTLY inside that one function
-/// cancels and is invisible. The refactor's eight sites span BOTH functions, so
-/// cross-function drift is the bug to catch; this shape catches it.
+/// its own gradient, so a `t` that drifts consistently inside that one function
+/// cancels and is invisible. The time-reconstruction sites span both functions,
+/// so cross-function drift is the defect to catch; this shape catches it.
 ///
 /// In `seir_vaccine_seasonal` the infection rate is `beta · seasonal(t) · S·I/N`,
 /// so `∂L/∂beta` carries a `TimeFunc(seasonal)` factor (verified structurally
@@ -531,29 +530,28 @@ fn test_nuts_target_gradient_on_z_scale() {
 /// and a per-substep time error of ~0.5 d perturbs the gradient only ~0.1%.
 /// Hence the 1e-4 tolerance (not the SIR test's 1e-2): correct code matches to
 /// the FD floor (~1e-7), so 1e-4 still flags a systematic time drift of
-/// O(0.05 day). The DOMINANT exposure — the `dt_substep` MAGNITUDE on a
-/// genuinely shortened substep — produces O(10%) density errors and is the
-/// strong gate; it needs exact-PGAS to produce a short substep, so it lands with
-/// that increment, not here.
+/// O(0.05 day). The larger exposure, the `dt_substep` magnitude on a
+/// genuinely shortened substep, needs the exact step policy to produce a short
+/// substep and is checked in `pgas_exact_tiling.rs` and
+/// `gradient_check_overdisp.rs`.
 ///
-/// `alpha`/`phi_season` (seasonal amplitude/phase) enter the rate ONLY through
-/// the seasonal `TimeFunc`. This was a doubly-silent zero gradient before
-/// gh#119: `autodiff.ml` differentiated `TimeFunc` to `Const 0.0` AND the Rust
-/// runtime baked the coefficient to a constant. Both are now fixed — the
-/// coefficient is a live `ResolvedExpr` (value half) and `autodiff` emits the
-/// analytic ∂forcing/∂coef through the sinusoidal closed form (gradient half),
-/// so `alpha`/`phi_season` carry real, time-dependent gradients. This test is
-/// the end-to-end validation: the analytic rate-density gradient (gradient
-/// half) against a finite difference of the loglik (which exercises the live
-/// value, value half). `beta` threads through `seasonal(t)` multiplicatively;
-/// `gamma`/`sigma` are time-independent regression checks.
+/// `alpha`/`phi_season` (seasonal amplitude/phase) enter the rate only through
+/// the seasonal `TimeFunc`. gh#119: their gradient was zero twice over, because
+/// `autodiff.ml` differentiated `TimeFunc` to `Const 0.0` and the Rust runtime
+/// baked the coefficient to a constant. The coefficient is a live
+/// `ResolvedExpr` (value half) and `autodiff` emits the analytic
+/// ∂forcing/∂coef through the sinusoidal closed form (gradient half). This
+/// test checks both end to end: the analytic rate-density gradient against a
+/// finite difference of the loglik, which evaluates the live coefficient.
+/// `beta` threads through `seasonal(t)` multiplicatively; `gamma`/`sigma` are
+/// time-independent regression checks.
 #[test]
 fn test_gradient_vs_finite_differences_seasonal() {
     let mut model = load_model("../../../ocaml/golden/seir_vaccine_seasonal.ir.json");
     let has_grads = model.transitions.iter().any(|t| !t.rate_grad.is_empty());
     assert!(has_grads, "seasonal model must carry rate_grad (run make update-golden)");
 
-    // Structural non-vacuity guard: ∂(infection)/∂beta MUST reference the
+    // Structural non-vacuity guard: ∂(infection)/∂beta must reference the
     // seasonal TimeFunc, or this test does not exercise the time path at all.
     let beta_grad_uses_timefunc = model.transitions.iter()
         .filter(|t| t.name == "infection")
@@ -577,8 +575,8 @@ fn test_gradient_vs_finite_differences_seasonal() {
     }
     // Focused window: epidemic growth+peak (infection fires → beta gradient
     // well-conditioned) + one SIA round (t=180) + ~half a 365.25-day seasonal
-    // period of variation. The natural fractional t_end (1095.7275) is rounded
-    // away under snap; its shortened-substep role is the Stage-3 variant.
+    // period of variation. Under snap the natural fractional t_end (1095.7275)
+    // is rounded away; the shortened-substep case is `pgas_exact_tiling.rs`.
     model.simulation.t_end = 200.0;
     let compiled = Arc::new(CompiledModel::new(model).unwrap());
 
@@ -659,14 +657,15 @@ fn test_gradient_vs_finite_differences_seasonal() {
     eprintln!("  max relative error: {:.2e}", max_rel_err);
 }
 
-/// Lagged-forcing gradient gate (incident 2026-07-05). Sibling of the seasonal
-/// test above, but the sinusoidal forcing carries `lag = 60 days`. The runtime
-/// evaluates the forcing at `t − lag`, so the emitted ∂rate/∂{alpha,phi_season}
-/// must too. Before the fix, `sinusoidal_closed` built the closed form over bare
-/// `Time`, so the analytic gradient (at `t`) diverged from the value (at
-/// `t − lag`) — sign-flipping over the period. This FD check catches it; the
-/// no-lag seasonal test above stays green, so together they pin the
-/// forcing-coefficient × {lag, no-lag} cells.
+/// Lagged-forcing gradient gate
+/// (`docs/dev/incidents/2026-07-05-lagged-forcing-autodiff-wrong-gradient.md`).
+/// Sibling of the seasonal test above, but the sinusoidal forcing carries
+/// `lag = 60 days`. The runtime evaluates the forcing at `t − lag`, so the
+/// emitted ∂rate/∂{alpha,phi_season} must too. A closed form built over bare
+/// `Time` (the incident's defect in `sinusoidal_closed`) gives an analytic
+/// gradient at `t` that diverges from the value at `t − lag`, sign-flipping
+/// over the period. This FD check catches it; with the no-lag seasonal test
+/// above, the two pin the forcing-coefficient × {lag, no-lag} cells.
 #[test]
 fn test_gradient_vs_finite_differences_lagged_forcing() {
     let mut model = load_model("../../../tests/fixtures/gradient/ir/seir_seasonal_lagged.ir.json");
@@ -722,10 +721,10 @@ fn test_gradient_vs_finite_differences_lagged_forcing() {
     assert!(ll.is_finite(), "lagged complete-data LL must be finite");
     eprintln!("  log-likelihood: {:.4}", ll);
 
-    // alpha/phi_season are the forcing coefficients whose gradient was wrong
-    // under lag; beta threads through seasonal(t) multiplicatively (correct even
-    // pre-fix — ∂/∂beta keeps the TimeFunc node); gamma/sigma are
-    // time-independent regressions.
+    // alpha/phi_season are the forcing coefficients whose gradient a lag can
+    // misplace; beta threads through seasonal(t) multiplicatively (∂/∂beta
+    // keeps the TimeFunc node itself); gamma/sigma are time-independent
+    // regressions.
     let mut max_rel_err = 0.0_f64;
     for name in ["alpha", "phi_season", "beta", "gamma", "sigma"] {
         let i = compiled.param_index[name];
@@ -837,15 +836,15 @@ fn test_gradient_vs_finite_differences_pow_zero_base() {
     }
 }
 
-/// T2: NUTS invariance on a known 2D Gaussian target.
-/// Runs NUTS for 5K steps on N([3, -1], [[1, 0.5], [0.5, 2]]).
+/// NUTS invariance on a known 2D Gaussian target.
+/// Runs NUTS for 5K steps on N([3, -1], Σ) with precision [[2, -0.5], [-0.5, 1]].
 /// Verifies sample mean within 3σ of true mean.
 #[test]
 fn test_nuts_invariance_gaussian() {
     use sim::inference::nuts::{NUTSConfig, nuts_step, DualAveraging};
 
-    // Target: 2D Gaussian with mean [3, -1], precision [[2, -0.5], [-0.5, 1]]
-    // (inverse of [[1, 0.5], [0.5, 2]] ≈ [[1.143, -0.286], [-0.286, 0.571]])
+    // Target: 2D Gaussian with mean [3, -1], precision [[2, -0.5], [-0.5, 1]],
+    // so covariance Σ = [[1, 0.5], [0.5, 2]] / 1.75 ≈ [[0.571, 0.286], [0.286, 1.143]].
     let true_mean = [3.0, -1.0];
     let prec = [[2.0_f64, -0.5], [-0.5, 1.0]]; // precision matrix
 

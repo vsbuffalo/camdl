@@ -98,7 +98,8 @@ fn gamma_multiplier_negative_sigma() {
 
 #[test]
 fn gamma_multiplier_huge_sigma() {
-    // sigma_sq = 1000, dt = 1 → shape = 0.001 < 1e-6 → returns 1.0
+    // sigma_sq = 1000, dt = 1 → shape = 0.001, above the 1e-6 degenerate
+    // guard, so this is a Gamma draw with most of its mass near zero
     let v = rng().gamma_multiplier(1000.0, 1.0);
     assert!(v.is_finite());
 }
@@ -132,7 +133,8 @@ fn neg_binomial_negative_mean() {
 
 #[test]
 fn neg_binomial_huge_sigma() {
-    // sigma_sq >> dt → shape tiny → degenerate guard → Poisson fallback
+    // sigma_sq = 1e6, dt = 1 → shape = 1e-6, equal to the degenerate guard's
+    // threshold and so not below it: this takes the Gamma-Poisson path
     let v = rng().neg_binomial(100.0, 1e6, 1.0).0;
     assert!(v < 10000); // finite, reasonable
 }

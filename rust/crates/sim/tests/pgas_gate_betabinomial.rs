@@ -1,20 +1,20 @@
-//! Regression tests for the observation-gradient preflight (proposal §4.4) at
-//! the `run_pgas` boundary. Both cases route a parameter into an observation
-//! and assert the fit is ADMITTED — the compiler now emits a real
-//! `DerivEntry::Grad` for each, so neither is refused:
+//! Regression tests for the observation-gradient preflight at the `run_pgas`
+//! boundary (`docs/dev/proposals/2026-07-03-unified-obs-gradient-autodiff.md`
+//! §4.4). Both cases route an estimated parameter into an observation and
+//! assert the fit is admitted, because the compiler emits a
+//! `DerivEntry::Grad` for each:
 //!
-//!   * `gh76_pgas_runs_betabinomial_routed_param_with_nuts` — a BetaBinomial
-//!     `alpha` param estimated via NUTS RUNS (the BetaBinomial obs-density
-//!     gradient is wired).
-//!   * `gh180_pgas_admits_parametric_derived_projection_param` — a param
-//!     driving a parametric `DerivedExpr` projection RUNS. This is the
-//!     inversion of the old C1 fence: the projection is inlined into the
-//!     likelihood argument and differentiated (tier-1), so the preflight
-//!     admits it instead of refusing every projection param.
+//!   * `gh76_pgas_runs_betabinomial_routed_param_with_nuts`: a BetaBinomial
+//!     `alpha` parameter estimated via NUTS runs (the BetaBinomial
+//!     observation-density gradient is implemented).
+//!   * `gh180_pgas_admits_parametric_derived_projection_param`: a parameter
+//!     driving a parametric `DerivedExpr` projection runs. The projection is
+//!     inlined into the likelihood argument and differentiated (tier-1), so
+//!     the preflight admits it.
 //!
-//! The complementary refusals — an estimated param reaching an `Unsupported`
-//! obs/σ² gradient, or a parametric Binomial/BetaBinomial `n` — live in
-//! `pgas_gate_obs_unsupported.rs`.
+//! The complementary refusals (an estimated parameter reaching an
+//! `Unsupported` observation or σ² gradient, or a parametric
+//! Binomial/BetaBinomial `n`) are in `pgas_gate_obs_unsupported.rs`.
 
 use std::sync::Arc;
 use sim::compiled_model::CompiledModel;
@@ -49,8 +49,8 @@ fn set_param_defaults(model: &mut ir::Model, defaults: &[(&str, f64)]) {
 
 /// Build a BetaBinomial obs stream over the infection flow with `alpha` that
 /// references a new parameter `alpha_obs`. The literal `n = projected`
-/// (the cum-flow over the interval) is irrelevant for the gradient path —
-/// what matters is that `alpha` depends on a parameter.
+/// (the cumulative flow over the interval) is irrelevant for the gradient
+/// path; what matters is that `alpha` depends on a parameter.
 fn build_betabinomial_obs_block(alpha_param: &str) -> ir::observation::ObservationModel {
     use ir::expr::*;
     use ir::observation::*;
@@ -80,27 +80,26 @@ fn build_betabinomial_obs_block(alpha_param: &str) -> ir::observation::Observati
 
 /// Build an obs block whose *projection* is a parametric `DerivedExpr`:
 /// `proj = scale * <flow>`. The likelihood is an ordinary Poisson over the
-/// projected value. Post-gh#180, this is a **tier-1 differentiable** case: the
-/// compiler inlines the projection into `rate` (`rate = scale · projected`) and
-/// emits `∂rate/∂scale = projected` as a `DerivEntry::Grad`, so the preflight
-/// ADMITS the `scale` parameter. The `rate_grad` below mirrors that emitted
-/// gradient (the FD checks in `gradient_check_obs.rs` pin the numeric value).
+/// projected value. This is a tier-1 differentiable case (gh#180): the
+/// compiler inlines the projection into `rate` and emits `∂rate/∂scale` as a
+/// `DerivEntry::Grad`, so the preflight admits the `scale` parameter. The
+/// `rate_grad` below is the gradient the compiler would emit (the
+/// finite-difference checks in `gradient_check_obs.rs` pin the numeric value).
 fn build_parametric_derived_proj_block(scale_param: &str) -> ir::observation::ObservationModel {
     use ir::expr::*;
     use ir::observation::*;
 
-    // projection = scale_param * I — a DerivedExpr that depends on a parameter;
-    // ∂(projected)/∂(scale) ≠ 0 and IS propagated (the fix).
+    // projection = scale_param * I, a DerivedExpr that depends on a parameter,
+    // so ∂(projected)/∂(scale) ≠ 0 and must be propagated.
     //
-    // The state term is a compartment reference, NOT `Expr::Projected`. A
-    // projection has nothing to project from — `ResolveCtx` supplies
-    // `projected` only inside a LIKELIHOOD — so `ResolvedExpr::Projected`
-    // floors to 0.0 there (`resolved_expr.rs`), and a `scale · projected`
-    // projection is identically zero. That made `Poisson(rate = 0)` score
-    // `-inf` against every positive observation: the fit this fixture claims
-    // to run never had a finite likelihood. It is also IR the compiler cannot
-    // emit — `projected = scale * I` inlines the compartment,
-    // which is what this now mirrors.
+    // The state term is a compartment reference, not `Expr::Projected`. A
+    // projection has nothing to project from: `projected` is supplied only
+    // inside a likelihood, so `ResolvedExpr::Projected` evaluates to 0.0
+    // elsewhere (`eval_resolved` in `resolved_expr.rs`), and a
+    // `scale · projected` projection would be identically zero, making
+    // `Poisson(rate = 0)` score `-inf` against every positive observation. It
+    // would also be IR the compiler does not emit: `projected = scale * I`
+    // inlines the compartment, as this does.
     let projection_expr = Expr::BinOp(BinOpWrap {
         bin_op: BinOpExpr {
             op: BinOp::Mul,
@@ -114,11 +113,11 @@ fn build_parametric_derived_proj_block(scale_param: &str) -> ir::observation::Ob
     // through the projection.
     let rate = Expr::Projected(ProjectedExpr { projected: () });
 
-    // Compiler-mirroring emitted gradient: inlining the projection gives
-    // `rate = scale · I`, so `∂rate/∂scale = I` — a real `Grad`, NOT an
-    // `Unsupported`. The preflight admits a `Grad`. (`projected` would be
-    // `scale · I`, an off-by-`scale` gradient, and it is the LIKELIHOOD's
-    // `projected` — the very value being differentiated.)
+    // The gradient the compiler emits: inlining the projection gives
+    // `rate = scale · I`, so `∂rate/∂scale = I`, a `Grad` rather than an
+    // `Unsupported`, which the preflight admits. (Writing `projected` here
+    // would be wrong: it is `scale · I`, an off-by-`scale` gradient, and it is
+    // the likelihood's `projected`, the very value being differentiated.)
     let rate_grad = std::collections::HashMap::from([(
         scale_param.to_string(),
         ir::deriv::DerivEntry::Grad(Expr::pop("I")),
@@ -165,9 +164,9 @@ fn params_from_compiled(compiled: &CompiledModel) -> Vec<f64> {
 
 #[test]
 fn gh76_pgas_runs_betabinomial_routed_param_with_nuts() {
-    // The gh#76 residual wired the BetaBinomial obs-density gradient, so the
-    // C1 gate no longer fences a BetaBinomial-routed parameter. This fit must
-    // now RUN (return Ok) — the inversion of the original gate assertion.
+    // The BetaBinomial observation-density gradient is implemented (gh#76), so
+    // the preflight does not refuse a BetaBinomial-routed parameter. This fit
+    // must run (return Ok).
     let mut model = host_model();
     model.parameters.push(ir::parameter::Parameter { name: "alpha_obs".into(), value: ir::parameter::ParamValue::Estimated { init: Some(2.0), bounds: Some((0.01, 100.0)), prior: ir::parameter::PriorSpec::Flat }, param_kind: Some(ir::parameter::ParamKind::Positive), param_dim: None });
     model.observations = vec![build_betabinomial_obs_block("alpha_obs")];
@@ -235,9 +234,8 @@ fn gh76_pgas_runs_betabinomial_routed_param_with_nuts() {
         &config, &obs, &obs_model, 12345, None, None, None, "gate_betabinomial".into(),
     );
 
-    // Must NOT be refused by the C1 gate. The BetaBinomial gradient arm is
-    // covered, so the run proceeds. (We assert Ok rather than just
-    // "not-a-gate-error" because the fit is well-posed and small.)
+    // Must not be refused by the preflight. Ok is asserted, not merely the
+    // absence of a refusal, because the fit is well-posed and small.
     match result {
         Ok(_) => {}
         Err(SimError::Validation(msg)) if msg.contains("BetaBinomial")
@@ -253,12 +251,10 @@ fn gh76_pgas_runs_betabinomial_routed_param_with_nuts() {
 
 #[test]
 fn gh180_pgas_admits_parametric_derived_projection_param() {
-    // Post-gh#180: a parametric `DerivedExpr` projection is a tier-1
+    // gh#180: a parametric `DerivedExpr` projection is a tier-1
     // differentiable case. The compiler inlines the projection into the
     // likelihood argument and emits `∂rate/∂scale` as a `DerivEntry::Grad`, so
-    // the preflight ADMITS the `scale` param (the inversion of the old C1
-    // fence, which refused every param in a parametric projection). This fit
-    // must now RUN.
+    // the preflight admits the `scale` parameter and this fit must run.
     let mut model = host_model();
     model.parameters.push(ir::parameter::Parameter { name: "scale_obs".into(), value: ir::parameter::ParamValue::Estimated { init: Some(1.0), bounds: Some((0.1, 10.0)), prior: ir::parameter::PriorSpec::Flat }, param_kind: Some(ir::parameter::ParamKind::Positive), param_dim: None });
     model.observations = vec![build_parametric_derived_proj_block("scale_obs")];
@@ -272,7 +268,7 @@ fn gh180_pgas_admits_parametric_derived_projection_param() {
     let truth_traj = simulate_reference(&compiled, &params, t_end, dt, &mut rng).unwrap();
 
     // The projection is `scale · I` — a state snapshot, so the observations are
-    // weekly PREVALENCE, read off the truth trajectory at the observation
+    // weekly prevalence, read off the truth trajectory at the observation
     // instant. (A flow sum would be scored against a quantity the projection
     // never computes.) The window stops at day 42, while the epidemic is still
     // large: past the peak `I` decays toward 0, and a week where the reference
@@ -337,10 +333,9 @@ fn gh180_pgas_admits_parametric_derived_projection_param() {
         &config, &obs, &obs_model, 12345, None, None, None, "gate_derived_proj".into(),
     );
 
-    // Must NOT be refused: the parametric projection now carries a real emitted
-    // `DerivEntry::Grad`, so the preflight admits it (the inversion of the old
-    // C1 fence). A `Validation` error naming the projection would be the old
-    // refusal leaking back.
+    // Must not be refused: the parametric projection carries an emitted
+    // `DerivEntry::Grad`, so the preflight admits it. A `Validation` error
+    // naming the projection would be a refusal of a differentiable case.
     match result {
         Ok(_) => {}
         Err(SimError::Validation(msg))

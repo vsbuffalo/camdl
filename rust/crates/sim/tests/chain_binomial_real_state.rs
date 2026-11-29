@@ -1,12 +1,12 @@
 //! Regression test for the chain-binomial stale-real-state incident
 //! (docs/dev/incidents/2026-06-07-chain-binomial-stale-real-state.md).
 //!
-//! Bug: `step_one` synced `scratch.int_s` from the run's integer counts but
+//! The defect: `step_one` synced `scratch.int_s` from the run's integer counts but
 //! never synced `scratch.real_s` from the run's real compartment state. Rates
 //! are evaluated against `scratch.real_s`, which stayed at its zero init, so
 //! any integer transition whose rate couples to a real compartment computed
-//! that rate with the real value identically 0 — silently wrong on the
-//! chain-binomial backend (the only inference kernel).
+//! that rate with the real value identically 0, silently, on the
+//! chain-binomial backend.
 //!
 //! The fixture `real_coupled_rate.ir.json` has an integer transition
 //! `S --> I` with rate `beta * (W/(W+kappa)) * S`, where `W` is a real
@@ -78,8 +78,8 @@ fn total_infections(traj: &sim::state::Trajectory) -> i64 {
     s0 - s_end
 }
 
-/// RED-FIRST: chain-binomial dynamics MUST depend on the real compartment W
-/// that feeds the infection rate. With W=0 the rate is identically 0 (no
+/// Chain-binomial dynamics depend on the real compartment W that feeds the
+/// infection rate. With W=0 the rate is identically 0 (no
 /// infections); with W large the rate is ~beta*S (many infections). A correct
 /// backend gives different trajectories. The buggy backend reads W==0 always,
 /// so both runs are identical — this assertion fails on the buggy code.
@@ -96,16 +96,16 @@ fn chain_binomial_rate_couples_to_real_compartment() {
     let inf_wbig = total_infections(&traj_wbig);
 
     // Hand-checkable anchor: with W=0 the rate is exactly 0, so chain-binomial
-    // must fire ZERO infections regardless of the bug — this holds either way.
+    // fires zero infections with or without the defect.
     assert_eq!(
         inf_w0, 0,
         "W=0 forces rate 0 → expected 0 infections, got {inf_w0}"
     );
 
     // The diagnostic assertion: with W large the saturation term ~1, so the
-    // rate is ~beta*S and a CORRECT backend fires many infections. The buggy
-    // backend reads W==0 in the rate → still 0 infections → identical to the
-    // W=0 run. This is the line that fails RED on the stale-real-state bug.
+    // rate is ~beta*S and a correct backend fires many infections. A backend
+    // that reads W==0 in the rate fires 0 infections, identical to the W=0
+    // run, and fails here.
     assert!(
         inf_wbig > 0,
         "chain-binomial ignored the real compartment W in the infection rate: \
@@ -115,11 +115,11 @@ fn chain_binomial_rate_couples_to_real_compartment() {
     );
 }
 
-/// Cross-backend check (approach b): with W held at a constant nonzero value,
+/// Cross-backend check: with W held at a constant nonzero value,
 /// the per-capita infection rate is constant (W/(W+kappa) is fixed), so
 /// chain-binomial and ODE model the same constant-hazard S→I process. They
-/// should agree on the *direction and rough magnitude* of depletion. The buggy
-/// chain-binomial is the outlier: it fires zero infections while ODE depletes
+/// should agree on the *direction and rough magnitude* of depletion. A
+/// chain-binomial with the defect is the outlier: it fires zero infections while ODE depletes
 /// S substantially. (Gillespie refuses the model, because its rate reads W.)
 #[test]
 fn chain_binomial_agrees_with_ode_on_real_coupling() {
@@ -155,8 +155,8 @@ fn chain_binomial_agrees_with_ode_on_real_coupling() {
     // ODE depletes S strongly (S_end well below 100 of 1000).
     assert!(ode_s_end < 100, "ODE should deplete S (got S_end={ode_s_end})");
 
-    // The bug makes chain-binomial the outlier — it leaves S at the full 1000
-    // because it reads W==0 (rate 0). A correct backend also depletes S.
+    // With the defect chain-binomial leaves S at the full 1000, because it
+    // reads W==0 (rate 0). A correct backend also depletes S.
     assert!(
         cb_s_end < 100,
         "chain-binomial did NOT deplete S (S_end={cb_s_end}) while ODE \

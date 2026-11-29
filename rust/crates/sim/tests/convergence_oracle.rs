@@ -21,7 +21,7 @@
 //! | -------------------- | --------------------------------------------------- |
 //! | `ar1_mixed`          | the ordinary well-mixed baseline                     |
 //! | `within_chain_drift` | split-R̂ vs classic: 1.428 vs 1.001 on one fit       |
-//! | `scale_disagree`     | the FOLDED branch — same location, different spread  |
+//! | `scale_disagree`     | the folded branch — same location, different spread  |
 //! | `rwm_ties`           | exact repeats from rejected proposals (PMMH)         |
 //! | `heavy_tail`         | a right-skewed marginal where classic R̂ misreads    |
 //! | `odd_draws`          | the split convention drops the middle draw           |
@@ -177,8 +177,8 @@ fn ess_tail_matches_posterior_including_where_it_is_undefined() {
         "exactly one fixture case (upper_bound_pileup) has an undefined tail-ESS");
 }
 
-/// The whole point of the change. `within_chain_drift` is the pattern measured
-/// on the ebola 8-chain PGAS fit in gh#84: chain MEANS agree, so the classic
+/// `within_chain_drift` is the pattern measured on the ebola 8-chain PGAS fit
+/// in gh#84: chain means agree, so the classic
 /// Gelman & Rubin statistic reads 1.0008 — inside the healthy band
 /// `docs/workflow.md` publishes — while each chain drifts across its own run
 /// and the rank-normalized split statistic reads 1.4280.

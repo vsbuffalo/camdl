@@ -1,15 +1,14 @@
-//! item 23 (2026-07-17 spec-review triage): the `at_day` / recurring-schedule
-//! guarantee "exactly one fire per period regardless of `dt`" (§13.7) is FALSE
-//! on a Grid clock when `dt` is coarse relative to the fire spacing. Fire times
+//! A recurring schedule fires once per period (language spec §13.7), and a
+//! `dt` coarser than the period is refused (§13.2). On a Grid clock fire times
 //! map to steps of the run's grid (`effect_plan::fire_step`), and the plan fires
 //! one intervention once per step, so when two distinct fire times fall on the
-//! same step a fire is dropped.
+//! same step a fire would be dropped.
 //!
-//! The dispatch pre-flight (`CompiledModel::validate_schedule`, called once at
-//! every forward backend's entry) must reject this collision with a clear error
-//! rather than silently drop fires — under `FireClock::Grid` only. Under
-//! `FireClock::Exact` (ODE, Gillespie) each fire acts at its own instant, so the
-//! same schedule drops nothing and is accepted.
+//! The dispatch pre-flight (`CompiledModel::validate_schedule`, called at the
+//! entry of the forward backends) rejects this collision with an error naming
+//! the intervention, under `FireClock::Grid` only. Under `FireClock::Exact`
+//! (ODE, Gillespie) each fire acts at its own instant, so the same schedule
+//! drops nothing and is accepted.
 
 use std::collections::HashMap;
 
@@ -146,10 +145,10 @@ fn dt_at_or_below_period_keeps_every_fire() {
     }
 }
 
-/// The gh#198 boundary: an explicit `at [...]` list is a DIFFERENT contract —
-/// it makes no one-per-period promise, and two listed fires within one dt step
-/// are one fire on a Grid clock on purpose. The item-23 check must NOT touch it:
-/// `at [2.3, 2.4]` at dt=1 (both on step 2) is allowed.
+/// The gh#198 boundary: an explicit `at [...]` list makes no one-per-period
+/// promise, and two listed fires within one dt step are one fire on a Grid
+/// clock by design. The collision check does not apply to it: `at [2.3, 2.4]`
+/// at dt=1 (both on step 2) is allowed.
 #[test]
 fn explicit_at_times_within_one_dt_is_not_rejected() {
     let model = model_with_schedule(InterventionSchedule::AtTimes(vec![2.3, 2.4]), 5.0);
@@ -177,7 +176,7 @@ fn param_free_collision_check_agrees_with_validate_schedule() {
              got {full:?} vs {param_free:?}"
         );
     }
-    // Negative control: the loop above is only meaningful if it spans BOTH
+    // Negative control: the loop above is only meaningful if it spans both
     // outcomes. dt=4 must reject and dt=1 must accept, or the equality above
     // would hold vacuously (e.g. if both sides always returned Ok).
     assert!(model.validate_recurring_dt_collisions(0.0, grid(4.0)).is_err(),

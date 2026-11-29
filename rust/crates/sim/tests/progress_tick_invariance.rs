@@ -1,20 +1,18 @@
-//! Forward-sim progress-tick invariance (commit 2 of the progress-feedback
-//! work).
+//! Forward-sim progress-tick invariance.
 //!
 //! The CLI shows a per-timestep progress bar for single `camdl simulate`
 //! runs by passing an `Option<&mut dyn FnMut(f64)>` "tick" closure into the
 //! backend timestep loop. The closure is called once per step (per event for
-//! Gillespie) with the current time `t`; it does **read-only** work (advances
-//! an indicatif bar) and consumes NO randomness.
+//! Gillespie) with the current time `t`; it does read-only work (advances an
+//! indicatif bar) and consumes no randomness.
 //!
-//! This is the load-bearing safety property for that feature: attaching the
-//! tick MUST NOT change the trajectory. A run with `tick = Some(..)` must be
-//! BYTE-IDENTICAL to the same run (same model / params / seed / config) with
-//! `tick = None`. If it isn't, the hook is perturbing the simulation — a
-//! silent-wrong-answer class bug (camdl informs public-health decisions), so
-//! this test asserts exact `Trajectory` equality (snapshot-by-snapshot,
-//! bit-exact on f64) for all four backends, plus a non-vacuity check that the
-//! tick actually fired.
+//! Attaching the tick must not change the trajectory: a run with
+//! `tick = Some(..)` must be byte-identical to the same run (same model /
+//! params / seed / config) with `tick = None`. A difference would mean the
+//! hook perturbs the simulation, a silent wrong answer, so these tests assert
+//! exact `Trajectory` equality (snapshot-by-snapshot, bit-exact on f64) for
+//! the chain-binomial, Gillespie and ODE backends, plus a non-vacuity check
+//! that the tick fired.
 
 use std::path::Path;
 
@@ -136,9 +134,8 @@ fn gillespie_tick_does_not_change_trajectory() {
 fn ode_tick_does_not_change_trajectory() {
     // The ODE backend runs on `sir_basic` too: integer compartments are
     // integrated as real-valued via `int_float_override`. No ODE-specific
-    // fixture is needed for the tick-invariance property (ODE has no RNG at
-    // all, so the tick is doubly safe — but we still assert it changes
-    // nothing).
+    // fixture is needed for the tick-invariance property. ODE draws no random
+    // numbers, so only a tick that wrote to the state could change it.
     let (model, params) = load_sir();
     let cfg = OdeConfig { t_start: 0.0, t_end: T_END, dt: 1.0 };
 

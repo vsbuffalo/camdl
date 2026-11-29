@@ -2,11 +2,12 @@
 //! backend, whatever order the `ode {}` block lists the equations in.
 //!
 //! The IR holds real compartments in declaration order and ODE equations in
-//! `ode {}` block order. The RK4 step the chain-binomial and Gillespie backends
-//! use for real compartments indexed derivatives by equation position and
-//! applied them by compartment position, so with compartments `W, V` and
-//! equations `V, W` each compartment was advanced by the other's derivative.
-//! The ODE backend maps through `ode_real_indices` and was always right.
+//! `ode {}` block order, and the two orders can differ. A real-compartment RK4
+//! step that indexes derivatives by equation position and applies them by
+//! compartment position advances each compartment by the other's derivative
+//! when compartments are `W, V` and equations `V, W`; this was the defect in
+//! the step the chain-binomial and Gillespie backends use. Every backend maps
+//! equation to compartment through `ode_real_indices`.
 //!
 //! The model here has dV/dt = 0 and dW/dt = -delta * W, with no dependence of
 //! either on the integer state, so the answer is closed-form on all three

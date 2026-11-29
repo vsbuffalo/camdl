@@ -1,15 +1,14 @@
-//! gh#166 Phase B (proposal gate #6): analytic correctness of the augmented
-//! ODE flow.
+//! Analytic correctness of the augmented ODE flow.
 //!
 //! The fixture `ode_linear_rate_flow` has one transition whose rate is
-//! `beta * time` — linear in `t` and INDEPENDENT of state. The cumulative flow
+//! `beta * time` — linear in `t` and independent of state. The cumulative flow
 //! over `[a, b]` is therefore the closed form `∫ beta·t dt = beta·(b² − a²)/2`.
 //!
-//! RK4 integrates a linear integrand EXACTLY (its Simpson-rule weights are exact
+//! RK4 integrates a linear integrand exactly (its Simpson-rule weights are exact
 //! for polynomials up to cubic), so the augmented flow must equal the analytic
-//! value to machine precision. The old left-rectangle Euler flow — `rate(a)·dt`
+//! value to machine precision. A left-rectangle Euler flow — `rate(a)·dt`
 //! = `beta·a·dt` — is wrong by `beta·dt/2` per unit step, i.e. O(dt). This test
-//! pins that the augmented flow is the high-order one (and that it is NOT the
+//! pins that the augmented flow is the high-order one (and that it is not the
 //! Euler value, so the assertion is not vacuous).
 
 use sim::{
@@ -82,8 +81,8 @@ fn augmented_flow_matches_analytic_linear_integral() {
              integral {analytic}, got {got} (Δ {:.3e})",
             (got - analytic).abs()
         );
-        // Non-vacuous: the augmented value is NOT the Euler value (they differ by
-        // exactly beta/2 = {} here).
+        // Non-vacuous: the augmented value is not the Euler value (they differ by
+        // exactly beta/2 here).
         assert!(
             (got - euler).abs() > beta / 4.0,
             "test is vacuous if augmented == Euler: got {got}, euler {euler}, beta {beta}"

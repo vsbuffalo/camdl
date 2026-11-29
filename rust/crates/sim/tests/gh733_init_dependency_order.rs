@@ -1,32 +1,29 @@
 //! gh#733: an `init {}` entry that names another compartment must read that
 //! compartment's initial value, not zero.
 //!
-//! Before this change, `CompiledModel::initial_state` evaluated every
-//! parameterized initial condition against a throwaway all-zero state, so
+//! Evaluating every parameterized initial condition against an all-zero
+//! state gives, for
 //!
 //! ```camdl
 //! init { A = A0          # A0 = 500
 //!        B = A0 - A }    # reads A as 0
 //! ```
 //!
-//! seeded `B = 500` instead of `B = 0`. It compiled with no diagnostic, the
-//! reference survived into the IR, and the run started from a population that
-//! was double what the model file says. There was no ordering to appeal to
-//! either: the entries lived in a `HashMap`, which has no iteration order, so
-//! even "evaluate in declaration order" was not available.
-//!
-//! The fix is a topological sort over the entries' compartment references and
-//! evaluation against the partially built state. What this file pins:
+//! `B = 500` instead of `B = 0`: the model compiles with no diagnostic and the
+//! run starts from a population double what the model file says.
+//! `CompiledModel` orders the entries by a topological sort over their
+//! compartment references and evaluates each against the partially built
+//! state. What this file pins:
 //!
 //! 1. **The value.** `B` is 0, and `A + B` is the declared total — the
 //!    population-budget property that makes `S = N0 - I` mean what it says.
 //! 2. **The order is derived, not declarative.** The same model written with
-//!    the dependant FIRST gives the same answer. Declaration order alone would
+//!    the dependant first gives the same answer. Declaration order alone would
 //!    read a zero here, so this is the assertion that fails if the sort is
 //!    dropped and entries are simply walked in order.
-//! 3. **A later entry reads the ROUNDED integer count**, which is the state a
+//! 3. **A later entry reads the rounded integer count**, which is the state a
 //!    discrete backend actually starts from — and the continuous ODE-gradient
-//!    path reads the UNROUNDED value, because that is the value its
+//!    path reads the unrounded value, because that is the value its
 //!    forward-sensitivity seed differentiates.
 //! 4. **A reference cycle is refused** at `CompiledModel::new`, naming the
 //!    cycle, rather than resolved by picking an arbitrary order.
@@ -125,8 +122,8 @@ fn counts(m: Model) -> Vec<(String, i64)> {
 
 #[test]
 fn an_init_entry_reads_the_referenced_compartments_seeded_value() {
-    // `A = A0` (500), then `B = A0 - A` — B is identically 0. Pre-fix this
-    // evaluated `A` as 0 and seeded B = 500.
+    // `A = A0` (500), then `B = A0 - A` — B is identically 0. Evaluating `A`
+    // as 0 would seed B = 500.
     let got = counts(model(500.0, vec![("A", det(Expr::param("A0"))), ("B", det(a0_minus_a()))], vec![]));
     assert_eq!(
         got,
@@ -142,10 +139,10 @@ fn an_init_entry_reads_the_referenced_compartments_seeded_value() {
 
 #[test]
 fn the_order_is_derived_from_the_references_not_from_the_declaration() {
-    // Same model, dependant declared FIRST. Walking the entries in declaration
+    // Same model, dependant declared first. Walking the entries in declaration
     // order would evaluate `B = A0 - A` against an unseeded A and give 500;
     // only the topological sort gives 0. This is the assertion that goes red if
-    // the sort is removed and the map is simply iterated.
+    // the sort is removed and the entries are simply iterated.
     let got = counts(model(500.0, vec![("B", det(a0_minus_a())), ("A", det(Expr::param("A0")))], vec![]));
     let b = got.iter().find(|(n, _)| n == "B").expect("B seeded").1;
     assert_eq!(b, 0, "declaration order must not decide the value; got B = {b}");
@@ -171,7 +168,7 @@ fn a_binding_in_an_init_expression_is_followed_to_the_compartments_it_reads() {
 
 #[test]
 fn a_later_entry_reads_the_rounded_count_and_the_continuous_path_does_not() {
-    // A0 = 10.6 on an INTEGER compartment: `A` is placed as 11, and `B = A`
+    // A0 = 10.6 on an integer compartment: `A` is placed as 11, and `B = A`
     // reads 11 — the state a discrete backend starts from. The ODE gradient
     // path is continuous end to end and reads 10.6, because that is the value
     // its forward-sensitivity seed (`ic_grad`) differentiates.

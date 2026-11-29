@@ -2,13 +2,12 @@
 //! rate references the runtime substep `dt` requires a backend that realizes a
 //! substep length (`EvalCtx.dt = dt_actual`). ODE (RK4 flow accumulation, see
 //! `ode_dt_rate_flow.rs`) and chain_binomial (StepClock, see
-//! `gate_dt_rate_exact_clip.rs`) provide it; Gillespie does NOT — its SSA loop
-//! has no substep, so it freezes the `Expr::Dt` node to the nominal
-//! `simulation.dt`-or-`1.0` (gillespie.rs:269/366). Before this gate that
-//! produced a DIFFERENT trajectory on each backend with NO warning — exactly the
-//! BALANCE failure mode (`Capabilities::BALANCE`, gh#audit-C3).
+//! `gate_dt_rate_exact_clip.rs`) provide it; Gillespie does not: its SSA loop
+//! has no substep, so it evaluates the `Expr::Dt` node at the nominal
+//! `simulation.dt`-or-`1.0`. Without the gate such a model would produce a
+//! different trajectory on each backend with no warning.
 //!
-//! This mirrors the BALANCE precedent: the requirement is auto-derived by
+//! The gate works as `Capabilities::BALANCE` does: the requirement is derived by
 //! `CompiledModel::required_capabilities()` (walking the rate ASTs for
 //! `Expr::Dt`), the backend `capabilities()` sets declare support, and the
 //! dispatch gate (`required - backend.capabilities()`) rejects the mismatch.
@@ -61,14 +60,14 @@ fn gillespie_rejects_dt_in_rate() {
     );
 }
 
-/// item 19 / gh#54 hole: a rate whose only `dt` reference is transitive through a
-/// hoisted model-level binding (`let dtf = dt` — param-free, so the OCaml Fix-B
+/// gh#54: a rate whose only `dt` reference is transitive through a hoisted
+/// model-level binding (`let dtf = dt` is param-free, so the OCaml binding
 /// hoister moves it into `model.bindings` and the rate becomes `binding_ref:
-/// dtf`) must STILL require RUNTIME_DT. `expr_contains_dt` treated `BindingRef`
-/// as a leaf that "cannot contain Dt", so gillespie ran such a model silently
-/// with a frozen nominal dt — while `collect_int_comp_deps` /
-/// `expr_is_time_dependent` (the sibling Gillespie-classification walkers) both
-/// recurse through `BindingRef`. The capability derivation must too.
+/// dtf`) must still require RUNTIME_DT. The capability derivation
+/// (`expr_contains_dt_memo`) must recurse through `BindingRef`, as
+/// `collect_int_comp_deps` and `expr_is_time_dependent` do; one that stopped
+/// at a `BindingRef` would let gillespie run such a model silently at the
+/// nominal dt.
 #[test]
 fn dt_hidden_in_binding_requires_runtime_dt() {
     use std::collections::HashMap;
@@ -84,7 +83,7 @@ fn dt_hidden_in_binding_requires_runtime_dt() {
     };
 
     // A rate `beta * S * dtf` where `dtf` is a model-level binding whose body is
-    // `Expr::Dt` — the exact shape the Fix-B hoister produces for `let dtf = dt`.
+    // `Expr::Dt`, the shape the binding hoister produces for `let dtf = dt`.
     let m = Model {
         constants: vec![],
         ic_grad: Default::default(),
@@ -172,7 +171,7 @@ fn dt_hidden_in_binding_requires_runtime_dt() {
     );
 }
 
-/// ODE and chain_binomial realize a substep dt, so they DO declare RUNTIME_DT
+/// ODE and chain_binomial realize a substep dt, so they declare RUNTIME_DT
 /// and the dt_rate model dispatches and runs on them.
 #[test]
 fn ode_and_chain_binomial_accept_and_run_dt_in_rate() {
@@ -207,10 +206,10 @@ fn ode_and_chain_binomial_accept_and_run_dt_in_rate() {
     }
 }
 
-/// Guard against false positives: a model WITHOUT `Expr::Dt` in any rate must
-/// NOT require RUNTIME_DT (so gillespie still runs ordinary SIR). Built inline
-/// by dropping the dt factor would require recompiling; instead assert via a
-/// gillespie run of a known dt-free corner-case fixture.
+/// Guard against false positives: a model without `Expr::Dt` in any rate must
+/// not require RUNTIME_DT, so gillespie still runs it. Checked on a known
+/// dt-free corner-case fixture, by its required capabilities and a gillespie
+/// run.
 #[test]
 fn dt_free_model_does_not_require_runtime_dt() {
     let path = concat!(

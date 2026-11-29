@@ -1,4 +1,4 @@
-//! gh#718 defect 2: ancestor sampling may run ONLY where a resampling actually
+//! gh#718 defect 2: ancestor sampling may run only where a resampling actually
 //! drew a new ancestry.
 //!
 //! # The property, and the two cases it splits into
@@ -16,13 +16,13 @@
 //! any free slot has positive probability, so moving the reference's own entry
 //! to some other particle stays inside the support. The ancestor move is legal,
 //! and because the picks are independent across slots, the resampling law
-//! cancels out of the accept/reject ratio, which is what makes the shipped ratio
-//! the right one.
+//! cancels out of the accept/reject ratio, which is what makes the ratio
+//! `csmc_as` computes the right one.
 //!
 //! **Case B — no ancestry was drawn.** The incoming weights are all equal, so
 //! resampling is skipped and every particle keeps its own history: the ancestry
 //! is the identity, with probability one. Moving the reference's entry off
-//! itself produces a vector of probability ZERO — a configuration the sweep
+//! itself produces a vector of probability zero — a configuration the sweep
 //! cannot have generated. No Metropolis ratio rescues that; the move is outside
 //! the support. So ancestor sampling must not run.
 //!
@@ -108,7 +108,7 @@ struct Fixture {
     obs_at_substep: ObsAtSubstep,
 }
 
-/// `obs_values` is keyed by SUBSTEP index; substep `s` spans `(s·dt, (s+1)·dt]`,
+/// `obs_values` is keyed by substep index; substep `s` spans `(s·dt, (s+1)·dt]`,
 /// so an observation attached to substep `s` sits at time `(s+1)·dt`.
 fn fixture(n_substeps: usize, obs_substeps: &[usize], value_of: impl Fn(&[i64]) -> f64) -> Fixture {
     let compiled = model(n_substeps as f64 * DT);
@@ -163,7 +163,7 @@ fn sweep(f: &Fixture, seed: u64) -> (PGASTrajectory, sim::inference::pgas::CSMCD
     .expect("csmc_as")
 }
 
-/// Case B, deterministically: a sweep whose ONLY observation is terminal never
+/// Case B, deterministically: a sweep whose only observation is terminal never
 /// draws an ancestry at all, because the weights an observation produces are
 /// consumed by the following substep and there is no following substep. So
 /// ancestor sampling must never propose anywhere in the sweep.
@@ -171,7 +171,7 @@ fn sweep(f: &Fixture, seed: u64) -> (PGASTrajectory, sim::inference::pgas::CSMCD
 /// This is the strongest available statement of the gate, and it doubles as the
 /// edge case in the timing rule below.
 ///
-/// Note what is NOT asserted: that the returned trajectory is the reference.
+/// Note what is not asserted: that the returned trajectory is the reference.
 /// The terminal weights still drive the final trajectory draw, so a free
 /// particle can legitimately be selected — that is ordinary conditional-SMC
 /// behaviour, not a renewal by ancestor sampling. What must hold is that the
@@ -208,9 +208,9 @@ fn a_sweep_with_only_a_terminal_observation_never_proposes_a_move() {
 }
 
 /// The timing rule, stated as a test because it is off by one from the obvious
-/// reading: weights produced at the END of substep `s` are consumed by substep
+/// reading: weights produced at the end of substep `s` are consumed by substep
 /// `s + 1`. So the number of substeps that resample is the number of
-/// observations that have a substep AFTER them — a TERMINAL observation sets
+/// observations that have a substep after them — a terminal observation sets
 /// weights that only ever feed the final trajectory draw and never a resampling.
 #[test]
 fn a_terminal_observation_never_drives_a_resampling() {
@@ -230,7 +230,7 @@ fn a_terminal_observation_never_drives_a_resampling() {
     );
     assert_eq!(d_terminal.n_as_skipped_no_resample, 9);
 
-    // Move the second observation off the end: now BOTH drive a resampling.
+    // Move the second observation off the end: now both drive a resampling.
     let g = fixture(10, &[3, 7], |c| c[I_IDX] as f64);
     let (d_interior, _) = {
         let (t, d) = sweep(&g, SEED);
@@ -243,7 +243,7 @@ fn a_terminal_observation_never_drives_a_resampling() {
     assert_eq!(d_interior.n_as_skipped_no_resample, 8);
 }
 
-/// The gate is a fact about what the resampler DID, not about the observation
+/// The gate is a fact about what the resampler did, not about the observation
 /// schedule. An observation whose weights come out exactly equal across the
 /// ensemble draws no ancestry, so ancestor sampling must be suppressed there
 /// even though the substep carries data.
@@ -257,13 +257,13 @@ fn a_terminal_observation_never_drives_a_resampling() {
 fn an_observation_whose_weights_tie_still_suppresses_the_move() {
     // Observation on substep 0. Every particle starts from the same
     // deterministic initial state and the reference is clamped to its own
-    // recorded flows, but the FREE particles have propagated by the time the
+    // recorded flows, but the free particles have propagated by the time the
     // weight is taken — so this alone would not tie. The tie we can construct
-    // deterministically is the one at the START of substep 0, before any
+    // deterministically is the one at the start of substep 0, before any
     // observation has been scored: incoming weights are the initialised zeros.
     let f = fixture(6, &[0, 3], |c| c[I_IDX] as f64);
     let (_, d) = sweep(&f, SEED);
-    // Substep 0's INCOMING weights are the initialised zeros — all equal — so
+    // Substep 0's incoming weights are the initialised zeros — all equal — so
     // substep 0 never resamples regardless of what observation it carries.
     // Observations at substeps 0 and 3 therefore drive resampling at substeps 1
     // and 4 only.
@@ -283,7 +283,7 @@ fn an_observation_whose_weights_tie_still_suppresses_the_move() {
     );
 }
 
-/// Case A must still work: where an ancestry IS drawn, ancestor sampling must
+/// Case A must still work: where an ancestry is drawn, ancestor sampling must
 /// run and be capable of moving the reference. Without this, the gate could be
 /// "fixed" by disabling ancestor sampling everywhere and every other test here
 /// would still pass.

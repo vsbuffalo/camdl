@@ -1,8 +1,7 @@
-//! IF2 integration tests.
-//!
-//! Test 1: Convergence from dispersed start on sir_basic.
-//! Test 2: Parameters stay within bounds (scaled logit enforcement).
-//! Test 3: No-cooling mode explores without contracting.
+//! IF2 integration tests on a hand-built chain-binomial SIR: convergence from
+//! a dispersed start, bounds held by the interval transform, an uncooled swarm
+//! that keeps moving, the step fixed in z, and the configured binomial sampler
+//! reaching the particle draws; plus checks of the parameter transforms.
 
 use sim::inference::if2::{If2Step, ZSd};
 use std::collections::HashMap;
@@ -144,8 +143,8 @@ fn generate_data(compiled: &CompiledModel, params: &[f64]) -> (Vec<f64>, Vec<f64
     let mut rng = StatefulRng::new(42);
     let n_int = compiled.int_local_to_global.len();
     let n_tr = compiled.model.transitions.len();
-    // Manual forward driver: reads `flow_accumulators` directly (the
-    // per-transition tally, lifecycle unchanged). No per-stream `acc` here → 0.
+    // Manual forward driver: reads `flow_accumulators`, the per-transition
+    // tally, directly. No per-stream `acc` here → 0.
     let mut state = ParticleState::new(n_int, n_tr, 0);
     let (init, _) = compiled.initial_state_mean(params).unwrap();
     state.counts.copy_from_slice(&init.counts);
@@ -368,12 +367,13 @@ impl ObservationModel<ParticleState> for FlatObs {
     fn mean(&self, _state: &ParticleState, _obs_idx: usize, _params: &[f64]) -> Vec<f64> { vec![] }
 }
 
-/// Proposal §9.1: IF2's step is fixed in z. A parameter on the interval map
-/// over [0, 1] that starts at 0.999 (z = 6.9) and takes a step of 0.1 in z
-/// over one uncooled iteration of 10 observations moves by about
-/// 0.1·√11 ≈ 0.33 in z, so the swarm stays above 0.99. Converting the step
-/// at each particle's value, as before, divided it by dθ/dz ≈ 1e-3 there: a
-/// step of ~100 in z that threw the swarm across the whole interval.
+/// IF2's step is fixed in z. A parameter on the interval map over [0, 1] that
+/// starts at 0.999 (z = 6.9) and takes a step of 0.1 in z over one uncooled
+/// iteration of 10 observations (11 perturbations, one at t = 0) moves by
+/// about 0.1·√11 ≈ 0.33 in z, so the swarm stays above 0.99. Converting a
+/// natural-scale step at each particle's value would instead divide it by
+/// dθ/dz ≈ 1e-3 there: a step of ~100 in z that throws the swarm across the
+/// whole interval.
 #[test]
 fn the_if2_step_is_fixed_in_z_near_an_end() {
     let (compiled, true_params) = sir_model();

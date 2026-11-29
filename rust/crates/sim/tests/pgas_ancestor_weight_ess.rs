@@ -83,8 +83,8 @@ fn the_guard_can_lower_the_count_and_raise_the_ess() {
         n_finite(&pre), n_finite(&post));
 }
 
-/// The ESS is taken on max-shifted weights, so the weight ranges a
-/// 4,800-particle filter visits do not underflow to a plausible small number.
+/// The ESS is taken on max-shifted weights, so the weight ranges a large
+/// filter visits do not underflow to a plausible small number.
 ///
 /// `ancestor_log_w` holds unnormalised log densities; on a real fit they sit
 /// thousands of nats below zero. A naive `(Σw)²/Σw²` over `exp(log_w)` sends

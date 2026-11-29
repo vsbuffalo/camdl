@@ -3,19 +3,20 @@
 //!
 //! Each test:
 //!   1. Loads a small SEIR/SIR model with an observation block that uses
-//!      one of {NegBin, Poisson, discretized-Normal}.
+//!      one likelihood family (NegBin + Bernoulli, Poisson, discretized
+//!      Normal, Binomial, BetaBinomial, Beta, ZINB), or a parametric
+//!      projection.
 //!   2. Simulates a reference trajectory at fixed params.
 //!   3. Synthesizes obs values via the obs-model mean (so observations land
 //!      near the likelihood's mode — out of the helpers' tail-precision floor).
-//!   4. Compares the analytic gradient (via the new
-//!      `MultiStreamObsModel::log_likelihood_grad_from_flows_and_counts`
-//!      method) against a central finite difference of `complete_data_loglik`.
+//!   4. Compares the analytic gradient of `complete_data_loglik_grad` against
+//!      a central finite difference of `complete_data_loglik`, and checks that
+//!      the two functions return the same log-likelihood.
 //!
-//! Tolerance: 1e-4 relative. Observed agreement is 1e-7 to 1e-11 on
-//! near-mode observations.
+//! Tolerance: 1e-4 relative.
 //!
-//! These tests bypass `pgas::run_pgas` (now ungated for obs params) by
-//! calling `complete_data_loglik_grad` directly.
+//! These tests call `complete_data_loglik_grad` directly rather than through
+//! `pgas::run_pgas`.
 
 use std::sync::Arc;
 use sim::compiled_model::CompiledModel;
@@ -35,8 +36,8 @@ fn load_model(path: &str) -> ir::Model {
 }
 
 /// A single-entry compiler-mirroring gradient map `{param: Grad(e)}` for the
-/// programmatic obs-model builders below. Under P4 the runtime consumes the
-/// emitted `*_grad` map (not a runtime differentiator), so these hand-built
+/// programmatic obs-model builders below. The runtime consumes the emitted
+/// `*_grad` map and does not differentiate at run time, so these hand-built
 /// likelihoods must carry the same `∂arg/∂θ` the OCaml autodiff would emit for
 /// the same argument — the FD check is the ground-truth validator of that
 /// mirror (a wrong entry makes the FD fail).
@@ -176,9 +177,10 @@ fn project_trajectory_to_obs(
 /// `tail_sigmas · sd` (using a likelihood-specific sd) — places observations
 /// in the tail of the obs likelihood instead of at the mode.
 ///
-/// gh#76 cleanup: this exercises the regime where the prior φ-difference
-/// gradient denominator on `discretized_normal_logpmf_grad` collapsed to
-/// noise; after the audit-H2 port the gradient should match FD at 1e-4.
+/// gh#76: this exercises the tail regime, where the bin probability that
+/// divides `discretized_normal_logpmf_grad`'s numerator is small and must be
+/// computed the same erfc-stable way as the value's, or the gradient
+/// disagrees with FD.
 fn project_trajectory_to_obs_shifted(
     compiled: &Arc<CompiledModel>,
     trajectory: &sim::inference::pgas::PGASTrajectory,
@@ -322,7 +324,7 @@ fn obs_sd_for_likelihood(
 /// the *discretized* Normal score integers, so their synthetic obs must be
 /// rounded. `Beta` is the one continuous family — its support is the open unit
 /// interval, and rounding a proportion would push it onto `{0, 1}` where
-/// `beta_logpdf` returns `NEG_INFINITY` (`obs_loglik.rs:353`), making the FD
+/// `beta_logpdf` returns `NEG_INFINITY` (outside the open unit interval), making the FD
 /// check vacuous against an `-inf` plateau.
 fn round_to_support(lh: &sim::resolved_expr::ResolvedLikelihood, mean: f64) -> f64 {
     use sim::resolved_expr::ResolvedLikelihood;
@@ -529,10 +531,10 @@ fn gh76_negbin_obs_grad_matches_fd() {
 
 #[test]
 fn licm_hoisting_kernel_grad_matches_fd() {
-    // gh#284 coverage: the DIRECT LICM-on gradient check. The existing FD tests
-    // load `seir_observations` (linear rate, 0 per-eval bindings), so LICM-on
-    // gradient correctness rested on COMPOSING two suites — the A/B gate
-    // (on == off) and these FD checks (off == truth). This test closes the gap:
+    // gh#284: the direct LICM-on gradient check. The other FD tests here
+    // load `seir_observations` (linear rate, 0 per-eval bindings), so without
+    // this LICM-on gradient correctness would rest on composing two suites:
+    // the A/B gate (on == off) and these FD checks (off == truth). This uses
     // a fixture whose infection rate carries a param-only transcendental kernel
     // `beta * exp(-kappa)` that LICM actually hoists, checked FD-vs-analytic on
     // `kappa` itself — whose gradient routes through a `per_eval_binding`
@@ -545,8 +547,8 @@ fn licm_hoisting_kernel_grad_matches_fd() {
     // (t_end = 60 days comes from the fixture; no override needed.)
     let compiled = Arc::new(CompiledModel::new(model).unwrap());
 
-    // Non-vacuity: the pass actually fired. Without this, a future change that
-    // stopped hoisting this kernel would turn the test into a no-op LICM check.
+    // Non-vacuity: the pass fired. If it stopped hoisting this kernel the test
+    // would no longer check LICM at all.
     assert!(
         !compiled.model.per_eval_bindings.is_empty(),
         "fixture must hoist (per_eval_bindings non-empty) or this is not a LICM-on check"
@@ -579,8 +581,8 @@ fn licm_hoisting_kernel_grad_matches_fd() {
     fd_check(
         &compiled, &trajectory, &observations, &obs_model,
         &params, &param_names, &estimated_indices,
-        // kappa is the load-bearing index — its gradient runs through the
-        // hoisted per-eval binding; beta/rho/k guard the rest of the surface.
+        // kappa's gradient runs through the hoisted per-eval binding;
+        // beta/rho/k cover the rest of the surface.
         &[kappa_idx, beta_idx, rho_idx, k_idx],
         dt, 1e-4,
         "licm_hoisting_kernel",
@@ -611,9 +613,7 @@ fn zinb_obs_grad_matches_fd() {
     // those partials are chain-ruled onto the estimated parameters through the
     // compiler-emitted gradient maps. `rho` and `pi_zero` reach the likelihood
     // textually; `beta` reaches it only through the trajectory and the
-    // projection, which is the path that used to contribute a silent zero
-    // (gh#180) and the reason the old capability gate refused every parameter
-    // model-wide.
+    // projection, the path that contributed a silent zero in gh#180.
     let mut model = load_model("../../../ocaml/golden/zinb_vector_catch.ir.json");
     set_param_defaults(&mut model, &[
         ("beta", 0.4), ("gamma", 0.15), ("rho", 0.3),
@@ -726,16 +726,14 @@ fn gh76_discretized_normal_obs_grad_matches_fd() {
     // Synthetic obs are projected via the obs-model mean — observations
     // sit near the likelihood's peak. The tail-shifted variants below
     // (`_tail_3sigma`, `_tail_5sigma`, `_tail_8sigma`) exercise the
-    // tail-precision regime where the prior φ-difference denominator
-    // collapsed to noise; after the gh#76-cleanup erfc port both regimes
-    // agree at 1e-4.
+    // tail-precision regime; both must agree at 1e-4.
     run_discretized_normal_grad_fd(0.0, "gh76_discretized_normal_obs");
 }
 
-/// gh#76 cleanup: tail FD points. After the audit-H2 port into
-/// `discretized_normal_logpmf_grad`, the gradient and the value share the
-/// same erfc-stable `prob`, so FD-vs-analytic must hold at 1e-4 in the
-/// regime where the prior implementation degraded to ~1e-3 (or worse).
+/// gh#76: tail FD points. `discretized_normal_logpmf_grad` and the value
+/// share the same erfc-stable `prob`, so FD-vs-analytic must hold at 1e-4 in
+/// the tails, where a Φ-difference `prob` in the gradient would disagree with
+/// the value.
 #[test]
 fn gh76_discretized_normal_obs_grad_matches_fd_tail_3sigma() {
     run_discretized_normal_grad_fd(3.0, "gh76_discretized_normal_obs_tail_3σ");
@@ -754,10 +752,8 @@ fn gh76_discretized_normal_obs_grad_matches_fd_tail_8sigma() {
 /// Build a Binomial-obs version of seir_observations programmatically.
 ///
 /// Models reported cases as `k ~ Binomial(n = incidence, p = rho)` —
-/// `rho` is the per-case reporting probability. Used by gh#76 cleanup
-/// concern (E) to exercise the Binomial dispatch arm in
-/// `eval_likelihood_resolved_grad` (which had no FD coverage in the
-/// gh#76 commit).
+/// `rho` is the per-case reporting probability. Exercises the Binomial arm
+/// of `eval_likelihood_resolved_grad` (gh#76).
 fn build_binomial_seir() -> ir::Model {
     use ir::expr::*;
     use ir::observation::*;
@@ -780,11 +776,9 @@ fn build_binomial_seir() -> ir::Model {
 
 #[test]
 fn gh76_binomial_obs_grad_matches_fd() {
-    // gh#76 cleanup concern (E). The Binomial dispatch arm at
-    // `obs_model.rs:204-218` was wired in the gh#76 commit but had no
-    // FD test exercising it end-to-end through
-    // `complete_data_loglik_grad`. The existing NegBin/Poisson/Normal
-    // tests don't cover Binomial's chain-rule form
+    // gh#76. The Binomial arm of `eval_likelihood_resolved_grad`, end to end
+    // through `complete_data_loglik_grad`. The NegBin/Poisson/Normal tests
+    // do not cover Binomial's chain-rule form
     //   d/dp [log C(n,k) + k·log(p) + (n−k)·log(1−p)] = k/p − (n−k)/(1−p)
     // multiplied by d(p)/d(θ_k) through the emitted `p_grad` map.
     let mut model = build_binomial_seir();
@@ -821,7 +815,7 @@ fn gh76_binomial_obs_grad_matches_fd() {
     fd_check(
         &compiled, &trajectory, &observations, &obs_model,
         &params, &param_names, &estimated_indices,
-        // rho is the new term (Binomial's `p` arg). beta is the
+        // rho is Binomial's `p` arg. beta is the
         // regression check that the rate-density gradient still works.
         &[rho_idx, beta_idx],
         dt, 1e-4,
@@ -868,13 +862,10 @@ fn build_beta_binomial_seir() -> ir::Model {
 
 #[test]
 fn gh76_beta_binomial_obs_grad_matches_fd() {
-    // gh#76 residual. The BetaBinomial dispatch arm in
-    // `eval_likelihood_resolved_grad` was a documented no-op; this test
-    // pins it end-to-end through `complete_data_loglik_grad`.
-    //
-    // RED→GREEN evidence: against the pre-wiring no-op, the analytic
-    // gradient on a_obs / b_obs is identically 0 while the FD is nonzero,
-    // so rel_err ≈ 1 and `fd_check` fails. After wiring, both arms agree.
+    // gh#76. The BetaBinomial arm of `eval_likelihood_resolved_grad`, end to
+    // end through `complete_data_loglik_grad`. An arm that returned no
+    // gradient would give an analytic 0 on a_obs / b_obs against a nonzero
+    // FD, so rel_err ≈ 1 and `fd_check` fails.
     //
     // The chain-rule form differs from the other arms:
     //   d/dα [log C + lgamma(k+α) + lgamma(n−k+β) + lgamma(α+β)
@@ -917,8 +908,8 @@ fn gh76_beta_binomial_obs_grad_matches_fd() {
     fd_check(
         &compiled, &trajectory, &observations, &obs_model,
         &params, &param_names, &estimated_indices,
-        // a_obs (BetaBinomial α arg) and b_obs (β arg) are the new terms;
-        // beta is the regression check that the rate-density gradient is
+        // a_obs (BetaBinomial α arg) and b_obs (β arg) are the terms under
+        // test; beta is the regression check that the rate-density gradient is
         // unaffected.
         &[a_obs_idx, b_obs_idx, beta_idx],
         dt, 1e-4,
@@ -991,8 +982,8 @@ fn build_beta_seir() -> ir::Model {
 
 #[test]
 fn gh440_beta_obs_grad_matches_fd() {
-    // gh#440. `beta_logpdf_grad` has a closed-form FD test at the density level
-    // (`obs_loglik.rs:410`); this pins the whole path end-to-end through
+    // gh#440. `beta_logpdf_grad` has an FD test at the density level
+    // (`beta_logpdf_grad_matches_finite_difference` in `obs_loglik.rs`); this pins the whole path end-to-end through
     // `complete_data_loglik_grad` — resolution of the two `Diffable` args, the
     // chain rule onto estimated params, and the accumulation into the obs term.
     //
@@ -1047,8 +1038,8 @@ fn gh440_beta_obs_grad_matches_fd() {
     fd_check(
         &compiled, &trajectory, &observations, &obs_model,
         &params, &param_names, &estimated_indices,
-        // q_obs (Beta mean arg) and phi_obs (concentration arg) are the new
-        // terms; beta is the regression check that the rate-density gradient
+        // q_obs (Beta mean arg) and phi_obs (concentration arg) are the
+        // terms under test; beta is the regression check that the rate-density gradient
         // is unaffected.
         &[q_obs_idx, phi_obs_idx, beta_idx],
         dt, 1e-4,
@@ -1056,9 +1047,9 @@ fn gh440_beta_obs_grad_matches_fd() {
     );
 }
 
-/// Build the gh#180 headline model: a Poisson obs with a PARAMETRIC
+/// Build the gh#180 model: a Poisson obs with a parametric
 /// `DerivedExpr` projection `projected = qgam * I`. The scaling parameter `qgam`
-/// reaches the observation ONLY through the projection; the rate `rho * projected`
+/// reaches the observation only through the projection; the rate `rho * projected`
 /// then depends on qgam via the chain rule.
 ///
 /// The emitted `rate_grad` inlines the projection into the argument exactly as
@@ -1067,8 +1058,9 @@ fn gh440_beta_obs_grad_matches_fd() {
 /// with `rate = rho · (qgam · I)`,
 ///   `∂rate/∂rho  = qgam · I`  (the projection, inlined — the FlowSum case would
 ///                              instead leave a bare `projected` node), and
-///   `∂rate/∂qgam = rho · I`   (the gh#180 chain-rule term — silently zero when
-///                              the obs path differentiated the argument alone).
+///   `∂rate/∂qgam = rho · I`   (the gh#180 chain-rule term, which is zero if
+///                              the argument is differentiated with `projected`
+///                              held constant).
 fn build_parametric_projection_poisson_seir() -> ir::Model {
     use ir::expr::*;
     use ir::observation::*;
@@ -1117,17 +1109,14 @@ fn build_parametric_projection_poisson_seir() -> ir::Model {
 
 #[test]
 fn gh180_parametric_projection_grad_matches_fd() {
-    // gh#180 headline (the proof this whole arc exists for). A parameter `qgam`
-    // reaches the observation ONLY through a parametric `DerivedExpr` projection
-    // `projected = qgam · I`. Before the unified obs-gradient autodiff, the obs
-    // gradient ran a runtime forward-mode differentiator over the likelihood
-    // ARGUMENT alone (treating `projected` as constant), so ∂L/∂qgam was
-    // SILENTLY ZERO. Now the emitted `rate_grad` carries the projection-inlined
-    // chain-rule term and the runtime consumes it.
+    // gh#180. A parameter `qgam` reaches the observation only through a
+    // parametric `DerivedExpr` projection `projected = qgam · I`.
+    // Differentiating the likelihood argument alone, with `projected` held
+    // constant, gives ∂L/∂qgam = 0 silently. The emitted `rate_grad` carries
+    // the projection-inlined chain-rule term and the runtime consumes it.
     //
-    // Asserts the qgam gradient is (a) NON-zero and (b) central-difference
-    // matching. Calls `complete_data_loglik_grad` DIRECTLY — `run_pgas`'s C1
-    // preflight still refuses a parametric DerivedExpr projection until P5.
+    // Asserts the qgam gradient is (a) non-zero and (b) matches the central
+    // difference.
     let mut model = build_parametric_projection_poisson_seir();
     set_param_defaults(&mut model, &[
         ("beta", 0.3), ("sigma", 0.2), ("gamma", 0.1),
@@ -1161,7 +1150,7 @@ fn gh180_parametric_projection_grad_matches_fd() {
     let beta_idx = compiled.param_index["beta"];
 
     // Non-zero check: compute the analytic gradient directly and assert the qgam
-    // coordinate is non-zero — the exact quantity that was silently zero before.
+    // coordinate is non-zero, the quantity gh#180 found silently zero.
     let d = estimated_indices.len();
     let mut model_to_estimated: Vec<Option<usize>> = vec![None; compiled.model.parameters.len()];
     for (est_idx, &model_idx) in estimated_indices.iter().enumerate() {
@@ -1187,7 +1176,7 @@ fn gh180_parametric_projection_grad_matches_fd() {
     fd_check(
         &compiled, &trajectory, &observations, &obs_model,
         &params, &param_names, &estimated_indices,
-        // qgam is the headline (the projection chain-rule term); rho shares the
+        // qgam carries the projection chain-rule term; rho shares the
         // projection; beta guards the rate-density gradient.
         &[qgam_idx, rho_idx, beta_idx],
         dt, 1e-4,

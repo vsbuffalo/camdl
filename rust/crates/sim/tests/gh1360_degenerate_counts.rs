@@ -399,7 +399,7 @@ fn a_full_run_counts_the_same_on_the_default_and_the_string_keyed_path() {
 /// transition of the issue's fixture: `S` is `S_p0` (990), `I` is `I_p0` (10)
 /// and the empty denominator `R` is `I_p2` (0).
 ///
-/// What this PR guarantees for the case is the count: on the default path and
+/// What is guaranteed for the case is the count: on the default path and
 /// in `eval_resolved`, on chain-binomial, Gillespie and the ODE backend, the
 /// discarded division is recorded in `div_by_zero`, the only trace the run
 /// leaves of it.

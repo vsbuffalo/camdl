@@ -302,7 +302,7 @@ fn a_transition_stage_negative_is_a_simulator_invariant_not_a_dead_particle() {
 
 /// A negative count that came from the starting state is reported as
 /// `NegativeCount{InitialState}` on both stochastic backends, not as a
-/// simulator bug: `R = 2 - I0` with `I0 = 5` starts R at −3. R is in no rate,
+/// simulator bug: `R = 2 - 5` starts R at −3. R is in no rate,
 /// so nothing else catches it first.
 #[test]
 fn a_negative_initial_state_is_labelled_initial_state() {

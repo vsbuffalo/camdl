@@ -1,6 +1,6 @@
-//! gh#204 PR2 slice 6: forward chain-binomial reactive *behavior* goldens.
+//! Forward chain-binomial reactive *behavior* goldens.
 //!
-//! Three properties the proposal calls out, tested through the sim API (direct
+//! Three properties, tested through the sim API (direct
 //! `Trajectory` access — no TSV parsing, fully deterministic given the seed):
 //!
 //!   - **cooldown** suppresses re-firing within the window, then re-fires;
@@ -96,7 +96,7 @@ fn cooldown_suppresses_then_refires() {
 }
 
 /// The equivalence oracle: a reactive policy and a fixed intervention placed at
-/// the resulting fire time produce the SAME trajectory, byte-for-byte.
+/// the resulting fire time produce the same trajectory, byte-for-byte.
 #[test]
 fn reactive_equals_scheduled_at_the_fire_time() {
     // 1. reactive run (once=true), find the fire time it produces.

@@ -4,10 +4,8 @@
 //! `CompiledModel::new` refuses a σ² that references state, because the PGAS
 //! gamma-density sites evaluate σ² against a scratch state. The compiler hoists
 //! a parameter-free constant `let` (`let s2 = 0.08 'days`) into a model-level
-//! binding, so such a σ² arrives as a `BindingRef`; the check treated every
-//! `BindingRef` as state-derived and refused a constant with the message that
-//! it "references compartment state". The check now follows a binding into its
-//! body: a constant binding is accepted, and simulates exactly as the same
+//! binding, so such a σ² arrives as a `BindingRef`. The check follows a
+//! binding into its body: a constant binding is accepted, and simulates exactly as the same
 //! constant written inline, while a binding that reads state (directly or
 //! through another binding) is still refused.
 

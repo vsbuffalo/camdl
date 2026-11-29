@@ -1,21 +1,22 @@
-//! Wiring tests for the two intervention-value guards (Tier 1):
+//! Wiring tests for the two intervention-value guards:
 //!
-//! - **D-finite**: an action whose resolved value is non-finite must error
-//!   before the silent `f64 as i64` cast (`NaN -> 0`, `+inf -> i64::MAX`).
-//!   The rate (propensity) path is finite-guarded; the intervention-amount
-//!   path was not. `intervention_nonfinite` drives a `set V = c/z` (z=0 ->
-//!   NaN); on the pre-guard code V silently becomes 0 and the run succeeds.
+//! - **Non-finite value**: an action whose resolved value is non-finite must
+//!   error before the `f64 as i64` cast (`NaN -> 0`, `+inf -> i64::MAX`), as
+//!   the rate (propensity) path does. `intervention_nonfinite` drives a
+//!   `set V = c/z` (z=0 -> NaN); without the guard V silently becomes 0 and
+//!   the run succeeds.
 //!
-//! - **D-negative**: a `set` to a value below zero must be caught by the
-//!   centralized post-INTERVENE/BALANCE scan. The pre-advance negativity scan
-//!   runs *before* INTERVENE and misses it. `intervention_set_negative` drives
-//!   a `set V = -5`; V is in no rate, so on the pre-guard code it silently
+//! - **Negative value**: a `set` to a value below zero must be caught by the
+//!   negative-count scan in `lifecycle::apply_post_advance`, after the
+//!   interventions and `balance`. Each kernel's own negative-count scan runs
+//!   before the interventions and misses it. `intervention_set_negative`
+//!   drives a `set V = -5`; V is in no rate, so without the guard it silently
 //!   sits at -5 and the run succeeds.
 //!
-//! Both fixtures keep V out of every transition rate so that, before the
+//! Both fixtures keep V out of every transition rate so that, without the
 //! guards, the corrupted value cannot trip an *unrelated* error (negative
-//! propensity / overflow) — the run genuinely succeeds, so the `is_err()`
-//! assertion is a true red against the pre-guard code, not a symptom match.
+//! propensity / overflow): the run succeeds, so the `is_err()` assertion fails
+//! against unguarded code rather than matching a symptom.
 
 use std::path::PathBuf;
 use sim::{
@@ -45,9 +46,9 @@ fn run_chain(model: &ir::Model) -> Result<sim::state::Trajectory, sim::SimError>
     ChainBinomialSim.run(&compiled, &params, 42, &config)
 }
 
-/// D-finite: `set V = c/z` (z=0) resolves to NaN. The finite guard must turn
-/// this into an error before the cast. Pre-guard, the run succeeds (V casts to
-/// 0). The message names the cause and the offending action.
+/// `set V = c/z` (z=0) resolves to NaN. The finite guard must turn this into
+/// an error before the cast; without it the run succeeds (V casts to 0). The
+/// message names the cause and the offending action.
 #[test]
 fn scheduled_set_to_non_finite_value_errors() {
     let model = load_fixture("intervention_nonfinite");
@@ -64,8 +65,8 @@ fn scheduled_set_to_non_finite_value_errors() {
     );
 }
 
-/// D-negative: `set V = -5` leaves V negative after INTERVENE. The centralized
-/// post-INTERVENE scan must reject it. Pre-guard, the run succeeds with V=-5.
+/// `set V = -5` leaves V negative after the interventions. The scan after the
+/// interventions must reject it; without it the run succeeds with V=-5.
 #[test]
 fn scheduled_set_to_negative_value_errors() {
     let model = load_fixture("intervention_set_negative");

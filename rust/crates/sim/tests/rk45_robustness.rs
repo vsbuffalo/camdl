@@ -1,22 +1,22 @@
-//! gh#166 Phase C: adaptive rk45 (Dopri5) robustness gates on the real-world
-//! cells the smooth oracle models don't exercise (PR #231 review).
+//! Adaptive rk45 (Dopri5) robustness gates on the cells the smooth oracle
+//! models don't exercise.
 //!
-//! - INTERVENTION PULSE: rk45 must land exactly on a mid-horizon intervention
+//! - Intervention pulse: rk45 must land exactly on a mid-horizon intervention
 //!   boundary (`h_max = next_boundary − t`), so the discrete transfer fires at
 //!   the right instant and the post-pulse trajectory + incidence match fine-dt
-//!   RK4. This was the proposal's named validation target.
-//! - ERROR CONTROL: a stiff/fast-transient model at a loose tolerance must drive
-//!   the controller to shrink (and reject) steps yet still match the reference —
-//!   a bug in `shrink_factor`/the PI controller would diverge here. Both
-//!   give-up guards must fail LOUDLY (honest hard error), not silently: a zero
-//!   tolerance trips MAX-REJECTIONS (`rk45_unsatisfiable_…`), and extreme
-//!   stiffness — where the explicit stability limit drops below `h_min` — trips
-//!   the `H_MIN` step-size underflow (`rk45_extreme_stiffness_…`).
-//! - REAL_COMPARTMENTS: the real-state branch of `dopri5_try_step` (separate
+//!   RK4.
+//! - Error control: a stiff/fast-transient model at a loose tolerance must drive
+//!   the controller to shrink (and reject) steps yet still match the reference;
+//!   a bug in the step-shrink factor or the PI controller would diverge here.
+//!   Both give-up guards must fail with a hard error, not silently: a zero
+//!   tolerance trips the max-rejections guard (`rk45_unsatisfiable_…`), and
+//!   extreme stiffness, where the explicit stability limit drops below `h_min`,
+//!   trips the `h_min` step-size underflow (`rk45_extreme_stiffness_…`).
+//! - Real compartments: the real-state branch of `dopri5_try_step` (separate
 //!   from the integer branch) must agree with fine-dt RK4.
-//! - atol/rtol LOAD-BEARING: a loose tolerance must land measurably further from
-//!   the fine-dt reference than a tight one — proof the tolerances actually
-//!   reach the integrator and are not silently dropped in plumbing.
+//! - atol/rtol reach the integrator: a loose tolerance must land measurably
+//!   further from the fine-dt reference than a tight one, which fails if the
+//!   tolerances are dropped in plumbing.
 
 use sim::{
     compiled_model::CompiledModel,
@@ -132,7 +132,7 @@ fn rk45_lands_on_intervention_pulse_and_matches_fine_rk4() {
     );
 
     // Agreement: rk45 (adaptive, landing on the pulse) must match fine-dt RK4 on
-    // prevalence AND incidence across the pulse boundary.
+    // prevalence and incidence across the pulse boundary.
     let (mut worst_prev, mut worst_inc) = (0i64, 0.0f64);
     for (a, b) in rk4_traj.snapshots.iter().zip(&rk45_traj.snapshots) {
         assert!((a.t - b.t).abs() < 1e-9, "grid times must match at t={}", a.t);
@@ -165,8 +165,9 @@ fn rk45_lands_on_intervention_pulse_and_matches_fine_rk4() {
 #[test]
 fn rk45_handles_stiff_transient_at_loose_tol() {
     // Crank beta on the SIR oracle (index 0) to a sharp, fast epidemic. At the
-    // DEFAULT (loose-ish) tolerance the controller must shrink/reject through the
-    // peak; a broken shrink/PI controller diverges from the fine-dt reference.
+    // default tolerances (`ode::DEFAULT_ATOL`, `DEFAULT_RTOL`) the controller must
+    // shrink/reject through the peak; a broken shrink/PI controller diverges from
+    // the fine-dt reference.
     let base = load_model("tests/external/ode_oracle/models/sir.ir.json");
     let mut stiff = CompiledModel::new(base.clone()).expect("compile").default_params.clone();
     stiff[0] *= 8.0; // R0 ≈ 16 — a fast, sharp transient
@@ -193,7 +194,7 @@ fn rk45_handles_stiff_transient_at_loose_tol() {
          (worst |ΔI| = {adaptive_err}) — shrink_factor / PI controller bug"
     );
 
-    // ... while the too-coarse fixed step does NOT — proof the adaptive stepping
+    // ... while the too-coarse fixed step does not, so the adaptive stepping
     // (the reject/shrink machinery) is doing real work, not riding the grid.
     let coarse_err = reference
         .snapshots
@@ -212,24 +213,23 @@ fn rk45_handles_stiff_transient_at_loose_tol() {
 
 #[test]
 fn rk45_unsatisfiable_tolerance_errors_loudly() {
-    // A tolerance no finite step can satisfy must produce an HONEST hard error
-    // (naming the conflict + suggesting rk4 / a looser tol), never a silent
-    // coarse trajectory.
+    // A tolerance no finite step can satisfy must produce a hard error (naming
+    // the conflict + suggesting rk4 / a looser tol), never a silent coarse
+    // trajectory.
     //
-    // VERIFIED (PR #231):
-    //   - A SMOOTH model integrates fine even at atol=rtol=1e-300 — the adaptive
-    //     controller just takes accurate small steps; it does NOT error. So a
+    // Observed:
+    //   - A smooth model integrates fine even at atol=rtol=1e-300: the adaptive
+    //     controller takes accurate small steps and does not error. So a
     //     tiny-but-positive tolerance is not a reliable error trigger.
-    //   - A literally-ZERO tolerance is the deterministic trigger: sc = atol +
-    //     rtol·|y| = 0, so the scaled error is non-finite for every finite step
-    //     and the step is always rejected → an honest hard error, regardless of
-    //     model. The guard reached here is MAX-REJECTIONS (observed for sir at
-    //     dt ∈ {1, 1e-3, 1e-6}): at zero tol the error norm divides by 0 → inf/NaN,
-    //     and the NaN path leaves the shrink at ~1.0, so h barely moves and the
-    //     rejection counter trips before any underflow.
-    // The SEPARATE `H_MIN` underflow guard is reachable under extreme stiffness —
-    // see `rk45_extreme_stiffness_trips_h_min_underflow`. This test pins the
-    // max-rejections path; that one pins H_MIN.
+    //   - A zero tolerance is the deterministic trigger: sc = atol + rtol·|y| =
+    //     0, so the scaled error is non-finite for every finite step and the
+    //     step is always rejected, whatever the model. The guard reached here is
+    //     max-rejections (observed for sir at dt ∈ {1, 1e-3, 1e-6}): at zero tol
+    //     the error norm divides by 0 → inf/NaN, and the NaN path leaves the
+    //     shrink at ~1.0, so h barely moves and the rejection counter trips
+    //     before any underflow.
+    // The `h_min` underflow guard is reachable under extreme stiffness; see
+    // `rk45_extreme_stiffness_trips_h_min_underflow`.
     let base = load_model("tests/external/ode_oracle/models/sir.ir.json");
     let compiled = CompiledModel::new(rk45(&base, 0.0, 0.0)).expect("compile");
     let params = compiled.default_params.clone();
@@ -241,7 +241,7 @@ fn rk45_unsatisfiable_tolerance_errors_loudly() {
     );
     assert!(res.is_err(), "a zero tolerance must error, not return a coarse trajectory");
     let msg = format!("{:?}", res.unwrap_err()).to_lowercase();
-    // honest: names the failure AND points at the fix (rk4 / looser tol).
+    // The message names the failure and points at the fix (rk4 / looser tol).
     assert!(
         msg.contains("rejected") || msg.contains("underflow") || msg.contains("step-size"),
         "error must name the step-size failure, got: {msg}"
@@ -254,17 +254,17 @@ fn rk45_unsatisfiable_tolerance_errors_loudly() {
 
 #[test]
 fn rk45_extreme_stiffness_trips_h_min_underflow() {
-    // Pins the H_MIN step-size-underflow guard specifically (the sibling of
+    // Pins the `h_min` step-size-underflow guard specifically (the sibling of
     // max-rejections). It fires when the problem is so stiff that the explicit
-    // DOPRI5 stability limit (~2.8/λ for a decay rate λ) drops BELOW
+    // DOPRI5 stability limit (~2.8/λ for a decay rate λ) drops below
     // h_min = 1e-10·span: no stable step exists above the floor, so the controller
-    // shrinks h past h_min and gives up HONESTLY rather than hanging on
-    // infinitesimal steps or committing an unstable (garbage) result.
+    // shrinks h past h_min and returns an error rather than hanging on
+    // infinitesimal steps or committing an unstable result.
     //
     // Construction: crank the I→R rate to λ = 1e12 (stability limit ~2.8e-12) on a
     // short horizon (span = 1 → h_min = 1e-10, ≫ the stability limit), with a small
     // initial dt = 1e-9 so h reaches h_min within ~2 rejections — well before the
-    // max-rejections guard (10). A normal tolerance (1e-8); the failure is
+    // max-rejections guard (`DP_MAX_REJECTIONS`). A normal tolerance (1e-8); the failure is
     // stability-driven, not tolerance-driven. Verified: errors at t=0 with
     // h ≈ 4e-11 < h_min = 1e-10.
     let base = bake(
@@ -281,8 +281,8 @@ fn rk45_extreme_stiffness_trips_h_min_underflow() {
     );
     assert!(res.is_err(), "an unintegrable stiff transient must error, not hang or return garbage");
     let msg = format!("{:?}", res.unwrap_err()).to_lowercase();
-    // SPECIFICALLY the underflow guard, not max-rejections — this is the test that
-    // proves the H_MIN branch is live.
+    // The underflow guard specifically, not max-rejections (whose message names
+    // none of these words): this is the test that shows the `h_min` branch is live.
     assert!(
         msg.contains("underflow") || msg.contains("h_min") || msg.contains("step-size"),
         "the error must be the H_MIN step-size underflow (not max-rejections), got: {msg}"
@@ -297,7 +297,7 @@ fn rk45_extreme_stiffness_trips_h_min_underflow() {
 
 #[test]
 fn rk45_real_compartments_match_fine_rk4() {
-    // cholera_siwr has a REAL water reservoir `W` with genuine dynamics
+    // cholera_siwr has a real water reservoir `W` with genuine dynamics
     // (dW/dt = xi·I − omega_W·W), so W grows from infected shedding — it
     // exercises the real-state branch of `dopri5_try_step` (separate code from
     // the integer branch). All params are baked (fixed).
@@ -315,7 +315,7 @@ fn rk45_real_compartments_match_fine_rk4() {
     // (observed). Assert each point within 2e-4 relative (≈5× the observed margin,
     // both integrators deterministic) with a small absolute floor for near-zero W.
     // A bug in the real branch of dopri5_try_step would diverge grossly, far above
-    // this band; the old ~50× absolute slack would have hidden a real regression.
+    // this band.
     const REL: f64 = 2e-4;
     let mut worst_rel = 0.0f64;
     let mut peak_w = 0.0f64;
@@ -335,11 +335,11 @@ fn rk45_real_compartments_match_fine_rk4() {
     eprintln!("real compartments: peak W {peak_w:.1}, worst relative Δ {:.2e} (bound {REL:.0e})", worst_rel);
 }
 
-// ───────────────────────────── atol/rtol load-bearing ────────────────────────
+// ───────────────────────────── atol/rtol reach the integrator ────────────────
 
 #[test]
 fn rk45_tolerances_are_load_bearing() {
-    // A loose tolerance must land measurably FURTHER from the fine-dt reference
+    // A loose tolerance must land measurably further from the fine-dt reference
     // than a tight one. If the tolerances were dropped somewhere in the plumbing
     // (model → IR → OdeConfig → Dopri5), loose and tight would be identical and
     // this fails.

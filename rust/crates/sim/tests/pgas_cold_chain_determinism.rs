@@ -1,9 +1,9 @@
 //! Determinism pin for the PGAS chain: the same seed gives the same draws.
 //!
 //! Two `run_pgas` calls with one seed must agree on every retained sweep's
-//! parameters and complete-data log-likelihood. The draws this test produces
-//! are the byte-level reference a change to `pgas.rs` is checked against when
-//! it claims not to move a single number.
+//! parameters (exactly) and complete-data log-likelihood (to 1e-6). Both runs
+//! are in one build, so the test does not detect a change to `pgas.rs` that
+//! moves the draws of every run alike.
 
 use std::collections::HashMap;
 use std::sync::Arc;

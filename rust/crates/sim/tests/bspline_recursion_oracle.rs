@@ -1,9 +1,9 @@
-//! The span evaluator against the naive Cox–de Boor recursion it replaced
-//! (proposal 2026-10-27-estimable-bsplines §9 Stage 1,
-//! `basis_matches_cox_de_boor_recursion`). The recursion evaluates each basis
+//! The span evaluator against the naive Cox–de Boor recursion (proposal
+//! 2026-10-27-estimable-bsplines §9). The recursion evaluates each basis
 //! function independently from its definition, so agreement checks the
-//! triangle, the span lookup and the periodic fold together. The old code is
-//! kept only as this oracle, in `tests/support/recursive_bspline.rs`.
+//! triangle, the span lookup and the periodic fold together. The recursion
+//! lives only in the tests, as this oracle, in
+//! `tests/support/recursive_bspline.rs`.
 
 #[path = "support/recursive_bspline.rs"]
 mod recursive_bspline;
@@ -54,7 +54,7 @@ fn breakpoint(k: &Knots, i: usize) -> f64 {
     }
 }
 
-/// The new periodic evaluator against the old one, every degree 0–5 and
+/// The periodic evaluator (`PeriodicBasis`) against the recursive one, every degree 0–5 and
 /// every n_basis from p + 1 to 12, over several periods either side of zero.
 /// The two sum in different orders, so they agree to rounding, not bitwise:
 /// 1e-12 of the coefficient scale.

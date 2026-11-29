@@ -1,11 +1,10 @@
 //! The selected binomial sampler must reach the draws — every one of them.
 //!
 //! The `binomial` knob travels **on the RNG** from the typed method field to
-//! every draw site (proposal `2026-08-24-faster-binomial-sampler.md` §1). The
-//! draws happen on rayon workers inside nested `par_iter`s, where a
-//! thread-local set by the configuring thread is invisible — measured at 0 of
-//! 4096 particle draws — so the selection is stamped onto each particle's RNG
-//! at construction and travels with the particle.
+//! every draw site. The draws happen on rayon workers inside nested
+//! `par_iter`s, where a thread-local set by the configuring thread is
+//! invisible, so the selection is stamped onto each particle's RNG at
+//! construction and travels with the particle.
 //!
 //! That makes the failure mode specific: a construction site that forgets
 //! `.with_binomial()` and silently falls back to BTPE. `init_particle_rngs`,
@@ -87,9 +86,6 @@ fn model() -> Arc<CompiledModel> {
 fn reference_with(algo: BinomialAlgorithm) -> PGASTrajectory {
     let compiled = model();
     let params = compiled.default_params.clone();
-    // RNG-carrier design: the selection rides on the RNG rather than being
-    // threaded as a parameter, so the failure mode this pins is a construction
-    // site that FORGETS `.with_binomial()` and silently draws BTPE.
     let mut rng = StatefulRng::new(SEED).with_binomial(algo);
     simulate_reference(&compiled, &params, N_SUBSTEPS as f64 * DT, DT, &mut rng)
         .expect("reference")
@@ -121,8 +117,8 @@ fn selected_sampler_reaches_the_reference_producer() {
 }
 
 /// The CSMC free-particle path: `csmc_as` → parallel `step_one`. This is the
-/// path a thread-local could NOT reach (rayon workers), which is why the value
-/// threading exists at all.
+/// path a thread-local could not reach (rayon workers), which is why the
+/// selection is carried on each particle's RNG.
 #[test]
 fn selected_sampler_reaches_csmc_free_particles() {
     let compiled = model();

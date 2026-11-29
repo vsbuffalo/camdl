@@ -1,18 +1,18 @@
-//! gh#607 scope test: is the trajectory `csmc_as` returns a CONTINUOUS model
+//! gh#607 scope test: is the trajectory `csmc_as` returns a continuous model
 //! path?
 //!
 //! Every path in the target's support satisfies
 //! `substeps[s-1].counts_after == substeps[s].counts_before`, and
 //! `initial_counts == substeps[0].counts_before`. The traceback stitches
 //! records along an ancestry that ancestor sampling reassigns, so if the
-//! reference slot's recorded `counts_before` is always its OWN rather than the
+//! reference slot's recorded `counts_before` is always its own rather than the
 //! AS-selected ancestor's, the returned trajectory jumps in state at each
 //! splice — and `complete_data_loglik` reads each record's stored
 //! `counts_before` without checking continuity, so the jump is never charged.
 //!
-//! This test decides the SCOPE of gh#607: the accumulator defect is specific to
+//! This test decides the scope of gh#607: the accumulator defect is specific to
 //! interval observations, but a counts discontinuity would affect every PGAS
-//! fit regardless of observation type. The model here is observed on a FLOW SUM
+//! fit regardless of observation type. The model here is observed on a flow sum
 //! (interval), but the assertion is purely structural.
 
 // The fixture model carries no effects, so its effect plan is empty.
@@ -76,8 +76,7 @@ fn model() -> Arc<CompiledModel> {
     Arc::new(CompiledModel::new(m).expect("compile"))
 }
 
-/// The oracle for gh#607's red→green. Measured red on 2026-08-19 at b77c47df:
-/// 4 discontinuities across 8 CSMC sweeps on a plain SIR. Green once the
+/// The regression test for gh#607: the returned path is continuous only if the
 /// ancestor-sampling splice re-anchors the reference slot on the ancestor it
 /// was assigned.
 #[test]

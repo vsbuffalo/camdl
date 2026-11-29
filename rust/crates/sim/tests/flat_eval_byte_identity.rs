@@ -2,23 +2,20 @@
 //!
 //! `eval_propensities` runs every transition rate through a compiled op tape
 //! (`FlatVm`) executed over an unsafe raw-pointer stack, in place of the
-//! recursive `eval_resolved` tree-walk. The
-//! non-negotiable invariant is that `eval_flat` returns a value **bit-identical**
-//! to `eval_resolved` for every rate expression — not merely close. f64 add is
-//! non-associative and `+0.0`/`-0.0` differ in bits, so "looks equal" is not
-//! good enough: a regrouped fold or a flipped sum seed silently biases an
-//! inference run.
+//! recursive `eval_resolved` tree-walk. The invariant is that `eval_flat`
+//! returns a value bit-identical to `eval_resolved` for every rate
+//! expression, not merely close. f64 addition is non-associative and
+//! `+0.0`/`-0.0` differ in bits, so a regrouped fold or a flipped sum seed
+//! changes results without any visible error.
 //!
-//! Before this test, `eval_flat`/`FlatVm` were exercised by a benchmark only —
-//! never in `cargo test`, so the invariant rode entirely on a binary nobody runs
-//! in CI. This file pins it two ways:
+//! This file pins it three ways:
 //!   1. Every rate of every golden model, at several times and state variants
 //!      (the realistic op coverage: BinOps, IntPopSum, TimeFunc, Cond, bindings).
 //!   2. Hand-built latent edge cases the emitter does not currently produce
 //!      (empty Reduce / empty sums → the `-0.0` fold seed; a mixed int+real
 //!      PopSum → the partial-sum grouping). These are where the seed/grouping
 //!      bugs live, and they are not reachable from any golden.
-//!   3. gh#815 — a model carrying gh#272 LICM-hoisted (`per_eval`) bindings, in
+//!   3. gh#815 — a model carrying loop-invariant hoisted (`per_eval`) bindings, in
 //!      both `EvalCtx::per_eval` states (staged prologue and on-demand
 //!      fallback). No `ir/golden` model carries one, so without this the gate
 //!      says nothing about the `Op::PerEval` arm.
@@ -60,9 +57,10 @@ fn bits_eq(a: f64, b: f64) -> bool {
 
 #[test]
 fn flat_matches_eval_resolved_on_all_goldens() {
-    // Match the simulate/inference default: degenerate rates fall back to the
-    // legacy 0.0 sentinel rather than NaN, so the two evaluators agree on the
-    // div-by-zero arm too.
+    // The models compile with `allow_degenerate_rates` on (below), so a
+    // collapsed operation such as a division by zero evaluates to 0.0 in both
+    // evaluators rather than NaN, and the comparison covers that arm too. The
+    // setting is off by default.
 
     let dir = "../../../ir/golden";
     let mut checked_models = 0usize;
@@ -80,7 +78,7 @@ fn flat_matches_eval_resolved_on_all_goldens() {
         let model = load_model_filled(path.to_str().unwrap());
         // A model whose midpoint params can't build a valid initial state isn't a
         // byte-identity failure — it's a fixture-setup limitation. Skip it
-        // VISIBLY (logged below) rather than silently, and hold a floor count.
+        // visibly (logged below) rather than silently, and hold a floor count.
         let cm = match CompiledModel::new(model) {
             Ok(cm) => cm.with_eval_settings(sim::EvalSettings { allow_degenerate_rates: true, ..Default::default() }),
             Err(e) => {
@@ -184,10 +182,10 @@ fn flat_matches_eval_resolved_on_latent_edge_cases() {
             "mixed int+real grouping",
             ResolvedExpr::MixedPopSum { int_indices: vec![0], real_indices: vec![0, 1] },
         ),
-        // A NaN predicate must take the ELSE branch in both evaluators.
+        // A NaN predicate must take the else branch in both evaluators.
         // `eval_resolved` tests `pred > 0.0`, which is false for NaN; the VM's
         // `JumpIfFalse` has to agree, and `pred <= 0.0` alone would not — it is
-        // false for NaN too, so the NaN would fall through to THEN.
+        // false for NaN too, so the NaN would fall through to then.
         (
             "Cond with a NaN predicate",
             ResolvedExpr::Cond {
@@ -262,14 +260,13 @@ fn count_per_eval_ops(vm: &FlatVm) -> usize {
         + vm.binding_progs.iter().map(&in_prog).sum::<usize>()
 }
 
-/// gh#815 — byte-identity on a model whose rates carry gh#272 LICM-hoisted
-/// (`per_eval`) bindings, which is the case the flat VM used to refuse to build
-/// for at all.
+/// gh#815 — byte-identity on a model whose rates carry loop-invariant hoisted
+/// (`per_eval`) bindings.
 ///
 /// The two tests above iterate `ir/golden`, where no model carries a per-eval
 /// binding, so neither says anything about `Op::PerEval`. `licm_ab_on.ir.json`
-/// (the gh#272 A/B gate's ON fixture — a 4-patch in-model gravity kernel,
-/// compiled with LICM on) has 80 of them.
+/// (the on fixture of the `gate_licm_ab` comparison: a 4-patch in-model
+/// gravity kernel, compiled with hoisting on) carries many of them.
 ///
 /// Both `EvalCtx::per_eval` states are exercised, because `Op::PerEval` has two
 /// arms and only one of them is the fast path:
@@ -277,9 +274,9 @@ fn count_per_eval_ops(vm: &FlatVm) -> usize {
 ///     θ-stable span; the read is one array index.
 ///   - `None` — no scratch staged; the body is evaluated on demand.
 ///
-/// Three non-vacuity assertions guard the gate itself, because the historical
-/// failure mode here was silence, not a red: the VM was gated off for per-eval
-/// models, so this comparison would have compared nothing.
+/// Three non-vacuity assertions guard the comparison itself: if the fixture
+/// carried no per-eval bindings, or the VM lowered them to something other
+/// than `Op::PerEval`, the comparison would pass while checking nothing.
 #[test]
 fn flat_matches_eval_resolved_on_a_per_eval_model() {
 
@@ -287,7 +284,7 @@ fn flat_matches_eval_resolved_on_a_per_eval_model() {
         .join("tests/fixtures/licm_ab_on.ir.json");
     let model = load_model_filled(path.to_str().unwrap());
 
-    // NON-VACUITY 1 — the fixture actually carries hoisted bindings. If LICM's
+    // Non-vacuity 1 — the fixture actually carries hoisted bindings. If LICM's
     // output shape ever changes and the fixture is regenerated flat, this fires
     // rather than letting the test pass on a model with nothing to check.
     assert!(
@@ -303,7 +300,7 @@ fn flat_matches_eval_resolved_on_a_per_eval_model() {
     // `eval_propensities` runs — not a locally built one.
     let vm = &cm.resolved.flat_vm;
 
-    // NON-VACUITY 2 — the emitter really lowered `PerEvalRef` to `Op::PerEval`.
+    // Non-vacuity 2 — the emitter really lowered `PerEvalRef` to `Op::PerEval`.
     // Guards against the arm regressing to `Op::Delegate`, which would stay
     // byte-identical (and so invisible to the comparison below) while giving
     // back the whole point of the hoist.
@@ -318,7 +315,7 @@ fn flat_matches_eval_resolved_on_a_per_eval_model() {
     let params = cm.default_params.clone();
     let (int_s0, real_s0) = cm.initial_state_mean(&params).expect("initial_state_mean");
 
-    // A per-eval body is param/table/const-only (the gh#272 keystone invariant),
+    // A per-eval body is param/table/const-only,
     // so the prologue is constant across `t` and state — stage it once.
     let scratch_pe = eval_per_eval_scratch(&cm, &params, 0.0, 1.0);
     assert_eq!(
@@ -337,7 +334,7 @@ fn flat_matches_eval_resolved_on_a_per_eval_model() {
     for t in [0.0f64, 7.0, 30.0, 180.0, 365.0] {
         for (is, rs) in state_variants {
             // `None` is the on-demand arm, `Some` the staged arm. Each is
-            // compared against `eval_resolved` under the SAME ctx, so the flat
+            // compared against `eval_resolved` under the same ctx, so the flat
             // VM is pinned to the recursive path in both.
             for per_eval in [None, Some(&scratch_pe[..])] {
                 let staged = per_eval.is_some();

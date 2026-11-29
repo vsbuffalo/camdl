@@ -1,4 +1,4 @@
-//! Deterministic invariant tests for the Gillespie backend (§A.1).
+//! Deterministic invariant tests for the Gillespie backend.
 
 use std::path::Path;
 use sim::{
@@ -28,9 +28,8 @@ fn apply_baseline(model: &mut ir::Model) {
 }
 
 fn golden_path(name: &str) -> String {
-    // Relative to workspace root: ir/golden/<name>.ir.json
+    // Relative to the repository root: ir/golden/<name>.ir.json
     let manifest = std::env::var("CARGO_MANIFEST_DIR").unwrap();
-    // sim is at rust/crates/sim; golden files are at rust/../../ir/golden/
     Path::new(&manifest)
         .join("../../../ir/golden")
         .join(format!("{}.ir.json", name))
@@ -145,7 +144,7 @@ fn test_propensity_non_negativity() {
     }
 }
 
-/// Multi-source transitions (wave 1 / malaria #1): catalyst compartments
+/// Multi-source transitions: catalyst compartments
 /// on both sides of a transition collapse to net-zero stoichiometry. The
 /// rate expression still references the catalyst, and the net source /
 /// destination update is still atomic. For Ross-Macdonald:

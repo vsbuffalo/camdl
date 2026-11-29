@@ -1,7 +1,8 @@
-//! Invariant tests for the chain-binomial backend.
-//! Mirrors gillespie_invariants.rs — population conservation, non-negativity,
-//! determinism. The population conservation test is the one that would have
-//! caught the total-propensity-as-per-capita bug (adc611e).
+//! Invariant tests for the chain-binomial backend, matching
+//! `gillespie_invariants.rs`: population conservation, non-negativity and
+//! determinism, plus a regression test for a step that used a transition's
+//! total propensity where its per-capita rate belongs
+//! (`test_large_compartment_no_blowup`).
 
 use std::path::Path;
 use sim::{
@@ -14,7 +15,7 @@ use sim::{
 fn load_model(path: &str) -> ir::Model {
     let contents = std::fs::read_to_string(path)
         .unwrap_or_else(|_| panic!("could not read {}", path));
-    ir::from_str(&contents)  // gh#audit-C8
+    ir::from_str(&contents)
         .unwrap_or_else(|e| panic!("failed to parse {}: {}", path, e))
 }
 
@@ -48,9 +49,11 @@ fn chain_binomial_config(model: &ir::Model, dt: f64) -> SimConfig {
 
 #[test]
 fn test_sir_basic_population_conservation() {
-    // SIR with no births/deaths: S + I + R must be constant.
-    // This is the test that catches the propensity-as-per-capita bug:
-    // with N=1000, mu*R would give p ≈ 1.0, killing everyone in one step.
+    // SIR with no births/deaths: S + I + R must be constant. Every transition
+    // of `sir_basic` moves individuals between compartments, so this test
+    // cannot detect the total-as-per-capita defect that
+    // `test_large_compartment_no_blowup` pins: that defect over-moves
+    // individuals but conserves their total here.
     let mut model = load_model(&golden_path("sir_basic"));
     apply_baseline(&mut model);
     let compiled = CompiledModel::new(model.clone()).unwrap();
@@ -125,9 +128,12 @@ fn test_different_seeds_different_trajectories() {
 
 #[test]
 fn test_large_compartment_no_blowup() {
-    // Regression test: with R = 2.4M and mu*R = 131/day as total propensity,
-    // the old code computed p = 1 - exp(-131 * dt) ≈ 1.0, killing everyone.
-    // The fix divides by n_src first: p = 1 - exp(-mu * dt) ≈ 0.0000274.
+    // Regression test: a step that turned the total propensity mu*X of an
+    // exit from X into p = 1 - exp(-mu*X*dt) gives p ≈ 1 for a large X and
+    // empties X in one step. The per-capita rate is the propensity divided by
+    // the source count, p = 1 - exp(-mu*dt) ≈ 1.4e-5 at dt = 0.5 for the
+    // baseline mu = 2.7e-5. With S ≈ 1e6, the defect removes all of S in the
+    // first step.
     let mut model = load_model(&golden_path("sir_demography"));
     apply_baseline(&mut model);
     // Set large population to stress-test the per-capita conversion
@@ -142,7 +148,8 @@ fn test_large_compartment_no_blowup() {
     let traj = ChainBinomialSim.run(&compiled, &params, 42, &config).unwrap();
     for snap in &traj.snapshots {
         let total: i64 = snap.int_state.total();
-        // With births and deaths, population should stay within 50% of initial
+        // With births and deaths balanced, the population stays within a
+        // factor of two of its initial size.
         let n0: i64 = traj.snapshots[0].int_state.total();
         assert!(total > n0 / 2 && total < n0 * 2,
             "chain-binomial: population blowup/collapse at t={}: N={} (N0={})",

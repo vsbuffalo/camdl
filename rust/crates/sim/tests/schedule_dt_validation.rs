@@ -1,18 +1,17 @@
-//! gh#126: schedule / time-step validation must run in RELEASE builds.
+//! gh#126: schedule / time-step validation must run in release builds.
 //!
-//! Before the fix, `time.rs` guarded `dt > 0` and `t.is_finite()` only with
-//! `debug_assert!`, which is compiled out of `--release`. A bad (or
-//! parameter-proposed) `dt` therefore slipped past validation in production: a
-//! non-positive `dt` made the backend emit a trajectory FROZEN at the initial
-//! state (the substep loop's `dt <= 1e-15` break fires immediately), and a
-//! non-finite `dt` fed `NaN`/`±∞` straight into the kernel — a silent wrong
-//! answer either way, not a controlled error. The fix wires
-//! `CompiledModel::validate_schedule` (always-on) into every backend entry
-//! point, so a bad time-axis is now a named `SimError::Validation` *before* any
-//! stepping.
+//! The guards in `time.rs` on `dt > 0` and `t.is_finite()` are `debug_assert!`s,
+//! compiled out of `--release`. Relying on them alone let a bad (or
+//! parameter-proposed) `dt` slip past validation in production: a non-positive
+//! `dt` made the backend emit a trajectory frozen at the initial state (the
+//! substep loop's `dt <= 1e-15` break fires immediately), and a non-finite `dt`
+//! fed `NaN`/`±∞` straight into the kernel — a silent wrong answer either way,
+//! not a controlled error. Every backend entry point calls
+//! `CompiledModel::validate_schedule`, which runs in every build, so a bad
+//! time-axis is a named `SimError::Validation` *before* any stepping.
 //!
 //! These tests run regardless of build profile (`cargo test` and
-//! `cargo test --release`), pinning that the rejection is NOT debug-only.
+//! `cargo test --release`), pinning that the rejection is not debug-only.
 
 use sim::{
     compiled_model::CompiledModel,
@@ -116,9 +115,10 @@ fn chain_binomial_still_runs_with_valid_dt() {
 
 #[test]
 fn gillespie_rejects_nonfinite_resolution_dt() {
-    // Gillespie keys interventions on `model.simulation.dt` (its
-    // iv_resolution_dt). A model whose simulation.dt is non-finite/non-positive
-    // must be rejected at entry, not used as a step-rounding resolution.
+    // Gillespie has no step of its own and uses `model.simulation.dt` (its
+    // `iv_resolution_dt`) where an expression reads `dt` and as its schedule
+    // grid. A model whose simulation.dt is non-finite/non-positive must be
+    // rejected at entry.
     let mut model = load_model("sir_basic");
     model.simulation.dt = Some(f64::NAN);
     let compiled = CompiledModel::new(model).unwrap();
@@ -132,15 +132,15 @@ fn gillespie_rejects_nonfinite_resolution_dt() {
 // `output_times` (`t += step`) and each `Recurring` intervention's fire-time
 // enumeration (`t += period`) are infinite-loop hazards with the same shape as
 // a non-positive `dt`: a `step`/`period` of `0` (or a negative) never advances
-// the loop cursor, so the loop `push`es to a `Vec` UNBOUNDED and exhausts
+// the loop cursor, so the loop `push`es to a `Vec` without bound and exhausts
 // memory (an OOM, not merely a hang). The recurring fire-time loop enumerates
 // inside `CompiledModel::new` — fire times are baked at construction — so a
 // non-positive period would OOM before any backend guard could run. The guard
 // therefore lives at the construction boundary (`CompiledModel::new`): a bad
 // step/period is rejected before `new` returns, so the loop is never entered.
 //
-// These tests assert `CompiledModel::new` returns a named error. They must NOT
-// `.unwrap()` a bad model (constructing it IS the OOM) nor drive a `run` (the
+// These tests assert `CompiledModel::new` returns a named error. They must not
+// `.unwrap()` a bad model (constructing it is the OOM) nor drive a `run` (the
 // model never constructs). The builders return the pre-compile `Model`; the
 // caller compiles it, which is where the gate fires.
 
@@ -240,8 +240,8 @@ fn rejects_negative_recurrence_period() {
 
 #[test]
 fn still_runs_with_valid_output_step_and_recurrence() {
-    // Over-rejection guard: a valid output step AND a valid recurring period
-    // must construct AND produce a trajectory.
+    // Over-rejection guard: a valid output step and a valid recurring period
+    // must construct and produce a trajectory.
     let compiled = CompiledModel::new(model_with_recurring_period(7.0))
         .expect("valid step + period must construct");
     let params = compiled.default_params.clone();

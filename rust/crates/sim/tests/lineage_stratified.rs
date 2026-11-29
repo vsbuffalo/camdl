@@ -1,8 +1,8 @@
-//! Phase-2 acceptance tests for stratified / spatial parent attribution
+//! Acceptance tests for stratified / spatial parent attribution
 //! (2026-05-19 individual-sampling-layer proposal, §"Mathematical structure"
 //! — stratified case, and §"Validation" Tier 2b).
 //!
-//! The load-bearing test is **Tier 2b**: with an asymmetric contact matrix and
+//! The central test is **Tier 2b**: with an asymmetric contact matrix and
 //! unequal per-stratum infectious counts, every lineage event's parent must be
 //! attributed to stratum `b` with probability
 //!
@@ -32,8 +32,8 @@ mod lineage_helpers;
 use lineage_helpers::{load_fixture, record_event_log, realize_log, set_params, Backend};
 
 /// Record an event log (Gillespie) and realize it at `identity_seed == seed`,
-/// returning the realized line list (the Tier-2b attribution test now exercises
-/// the realize path, per the 2026-05-20 proposal §10).
+/// returning the realized line list, so every test here exercises the realize
+/// path.
 fn run_lineage(m: ir::Model, seed: u64, t_end: f64) -> Vec<LineListEntry> {
     let (_, log) = record_event_log(&m, Backend::Gillespie, seed, t_end);
     realize_log(&log, seed).0
@@ -199,8 +199,9 @@ fn tier2b_stratified_attribution_matches_contact_weighted_prediction() {
             sd
         );
         // (2) The uniform-over-all-infectious null is rejected: the observed
-        // count is many σ from it. If attribution were uniform, (1) would fail
-        // and (2) would pass — this is the discriminating clause.
+        // count is many σ from it. If attribution were uniform, both (1) and
+        // (2) would fail; (2) also guards that the fixture separates the two
+        // predictions enough for (1) to discriminate between them.
         let z_uniform = (t.observed_from_b - t.expected_from_b_uniform) / sd;
         assert!(
             z_uniform.abs() > 10.0,

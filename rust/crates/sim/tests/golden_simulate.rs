@@ -1,5 +1,6 @@
 //! Golden IR deserialization + simulation smoke tests.
-//! Loads each golden IR file, runs all forward backends, checks basic invariants.
+//! Loads golden IR files, runs the Gillespie and chain-binomial backends on
+//! some of them, and checks basic invariants.
 
 use std::path::PathBuf;
 use sim::{

@@ -2,8 +2,7 @@
 //!
 //! `init { I ~ poisson(rate = I0) }` makes an initial condition a random
 //! variable (proposal
-//! `docs/dev/proposals/2026-08-23-initial-state-parameters.md`, staging steps 2
-//! and 4). A law is three things at once — a **sampler**
+//! `docs/dev/proposals/2026-08-23-initial-state-parameters.md`). A law is three things at once — a **sampler**
 //! (`initial_state_draw`), a **density** (`initial_state_logpdf`) and a
 //! **gradient** (`initial_state_logpdf_grad`) — and wiring one without the
 //! others is the silent-bias class: a NUTS gradient identically zero on a
@@ -16,10 +15,10 @@
 //!
 //! Its hand-checkable property, and the reason the dependency-ordered
 //! evaluation exists: **`S + E + I + R == N0` on every draw.** `S` reads what
-//! the three laws DREW, not what they were expected to be. Take each law at its
-//! mean while drawing the others (the pre-gh#733 behaviour, where an init RHS
-//! read a compartment as zero) and the budget breaks by exactly the sampling
-//! error of the three draws.
+//! the three laws drew, not what they were expected to be. Take each law at its
+//! mean while drawing the others (the gh#733 defect, where an init RHS read a
+//! compartment as zero) and the budget breaks by exactly the sampling error of
+//! the three draws.
 
 use std::sync::Arc;
 
@@ -55,12 +54,10 @@ fn idx(c: &CompiledModel, name: &str) -> usize {
 // ── 1. The sampler ───────────────────────────────────────────────────────────
 
 /// The draw is genuinely stochastic: repeated draws from one advancing stream
-/// differ, and they differ in EVERY law-seeded compartment.
+/// differ, and they differ in every law-seeded compartment.
 ///
-/// Zero variance is what the same call produced before the laws were wired
-/// (`initial_state_draw` returned `initial_state_mean` and consumed nothing),
-/// so the numbers below are the red→green evidence for the sampler half. The
-/// deterministic entry `S` is asserted to vary too — its variance is inherited
+/// A draw that returned `initial_state_mean` and consumed nothing would have
+/// zero variance in each of them. The deterministic entry `S` is asserted to vary too — its variance is inherited
 /// from the three draws it reads, which is the dependency order working.
 #[test]
 fn the_draw_is_stochastic_in_every_law_seeded_compartment() {
@@ -107,8 +104,8 @@ fn the_draw_is_stochastic_in_every_law_seeded_compartment() {
     assert!(v_w > 0.5, "W has no initial-state variance (var = {v_w})");
     assert!((m_w - 10.0).abs() < 1.0, "W's mean should be near 10, got {m_w}");
 
-    // The deterministic entry inherits the spread, because it reads the DRAWN
-    // values. A zero here with non-zero variance above is precisely the gh#733
+    // The deterministic entry inherits the spread, because it reads the drawn
+    // values. A zero here with non-zero variance above is the gh#733
     // bug (the RHS reading its dependencies as constants).
     let (v_s, _) = var(|d| d.3);
     assert!(v_s > 0.0, "S must inherit the draws' spread; got zero variance");
@@ -120,13 +117,13 @@ fn the_draw_is_stochastic_in_every_law_seeded_compartment() {
 }
 
 /// **The property.** `S + E + I + R == N0` on every single draw, with no
-/// `balance { }` block — the invariant the dependency-ordered evaluation
-/// exists to guarantee, and the one that was broken when an init RHS read a
-/// compartment as zero.
+/// `balance { }` block: the invariant the dependency-ordered evaluation
+/// exists to guarantee, which fails if an init RHS reads a compartment as
+/// zero.
 ///
 /// This is what a captured trajectory baseline cannot tell you: a baseline
 /// freezes whatever the code produced, so it can only ratchet against future
-/// change. This asserts something that must be true of ANY correct
+/// change. This asserts something that must be true of any correct
 /// implementation.
 #[test]
 fn the_population_budget_holds_on_every_draw() {
@@ -162,11 +159,8 @@ fn the_population_budget_holds_on_every_draw() {
 
 // ── 2. The density ───────────────────────────────────────────────────────────
 
-/// `initial_state_logpdf` scores the DECLARED laws and nothing else, and it
+/// `initial_state_logpdf` scores the declared laws and nothing else, and it
 /// equals the hand-computed sum of the four log-densities at the same `x0`.
-///
-/// Before the laws were wired this returned `0.0` unconditionally; the number
-/// below is the red→green evidence for the density half.
 #[test]
 fn the_density_is_the_sum_of_the_declared_laws() {
     use sim::inference::obs_loglik::{binom_logpmf, negbin_logpmf, normal_logpdf, poisson_logpmf};
@@ -195,13 +189,12 @@ fn the_density_is_the_sum_of_the_declared_laws() {
         (lp - expected).abs() < 1e-9,
         "logpdf {lp} != the sum of the four declared laws {expected}"
     );
-    // Non-vacuity: `0.0` was the pre-wiring answer, so a test that would pass
-    // against it proves nothing.
+    // Non-vacuity: a density that returned `0.0` unconditionally must fail.
     assert!(lp < -5.0, "the density must be a real number, not the old 0.0 stub (got {lp})");
 
-    // The NegBinomial's mean reads the DRAWN `I`, not `I0`. Scoring it against
-    // the mean-based `I0` instead gives a different number, which is what makes
-    // "evaluate the arguments against x0" a load-bearing claim.
+    // The NegBinomial's mean reads the drawn `I`, not `I0`. Scoring it against
+    // the mean-based `I0` instead gives a different number, so this draw
+    // distinguishes "evaluate the arguments against x0" from the mean.
     let against_mean = poisson_logpmf(i, p("I0"))
         + negbin_logpmf(e, p("exposed_per_infectious") * p("I0"), p("exposed_k"))
         + binom_logpmf(r as u64, p("N0").round() as u64, p("frac_immune"))
@@ -216,13 +209,11 @@ fn the_density_is_the_sum_of_the_declared_laws() {
 // ── 3. The gradient ──────────────────────────────────────────────────────────
 
 /// `initial_state_logpdf_grad` against central finite differences of
-/// `initial_state_logpdf` at FIXED `x0` — the honest test for a gradient, and
-/// the one that catches a term wired into the density but not the derivative
-/// (or vice versa).
+/// `initial_state_logpdf` at fixed `x0`, which catches a term wired into the
+/// density but not the derivative (or the reverse).
 ///
-/// Before the laws were wired this returned all zeros; every parameter below
-/// has a finite-difference derivative that is not zero, so the comparison is
-/// red→green rather than a tautology.
+/// Every parameter below has a finite-difference derivative that is not zero,
+/// so an all-zeros gradient fails the comparison.
 #[test]
 fn the_gradient_matches_finite_differences_of_the_density() {
     let (compiled, params) = fixture();
@@ -236,8 +227,9 @@ fn the_gradient_matches_finite_differences_of_the_density() {
 
     // Every parameter that enters a law's arguments. `N0` is deliberately
     // absent: it is the Binomial's `n`, which is theta-independent by the
-    // `#[differentiate(skip)]` seal, so its emitted derivative is zero BY
-    // DESIGN and an FD check on it would be comparing against a discontinuity.
+    // `#[differentiate(skip)]` seal, so its emitted derivative is zero by
+    // design, and `N0` is rounded, so an FD check on it would be comparing
+    // against a discontinuity.
     let checked = ["I0", "exposed_per_infectious", "exposed_k", "frac_immune", "W0", "W0_sd"];
     let mut n_nonzero = 0;
     for name in checked {
@@ -262,7 +254,7 @@ fn the_gradient_matches_finite_differences_of_the_density() {
             grad[j]
         );
         // Non-vacuity per parameter: an FD of ~0 would make the comparison
-        // pass against the old all-zeros gradient.
+        // pass against an all-zeros gradient.
         assert!(
             fd.abs() > 1e-6,
             "{name}'s finite difference is ~0 ({fd}), so this comparison would \
@@ -288,7 +280,7 @@ fn the_gradient_matches_finite_differences_of_the_density() {
 
 /// The three answers for a model whose `init {}` declares no law: the draw
 /// consumes nothing, the density is exactly zero, the gradient is exactly zero.
-/// This is the claim that keeps 108 golden trajectories byte-identical.
+/// This is what keeps the trajectories of law-free models byte-identical.
 #[test]
 fn a_law_free_model_is_unchanged_in_all_three() {
     let mut model = load("ocaml/golden/init_dependency_order.ir.json");

@@ -7,14 +7,12 @@
 //! This test is marked `#[ignore]` so it doesn't run on every `cargo
 //! test`. To run it:
 //!
-//!   cargo test --release -p sim --test pgas_obs_overdisp_smoke -- --ignored --nocapture
+//!   cargo test -p sim --test pgas_obs_overdisp_smoke -- --ignored --nocapture
 //!
-//! Why "qualitative" rather than a numerical assertion: the brief
-//! explicitly says "report pre-fix and post-fix step sizes in the close
-//! comment — this is a smoke test, not a precision claim." A
-//! load-bearing numerical assertion would also be sensitive to small
-//! changes in the chain_binomial RNG path that have nothing to do with
-//! the gradient fix.
+//! The bar is qualitative because this is a smoke test, not a precision
+//! claim: a numerical assertion on the posterior would be sensitive to small
+//! changes in the chain_binomial RNG path that have nothing to do with the
+//! gradient.
 
 use std::sync::Arc;
 use sim::compiled_model::CompiledModel;
@@ -46,9 +44,8 @@ fn set_param_defaults(model: &mut ir::Model, defaults: &[(&str, f64)]) {
     }
 }
 
-/// gh#20 smoke: estimate σ² with PGAS+NUTS. Pre-fix, the C1 gate
-/// prevented this from running at all. Post-fix, the chain runs and
-/// NUTS sees a non-zero gradient on the σ² axis.
+/// gh#20 smoke: estimate σ² with PGAS+NUTS. The chain runs and NUTS sees a
+/// non-zero gradient on the σ² axis.
 #[test]
 #[ignore]
 fn smoke_pgas_nuts_estimates_sigma_se() {
@@ -90,7 +87,7 @@ fn smoke_pgas_nuts_estimates_sigma_se() {
         }
     }
 
-    // Build a NegBin obs model with FIXED rho=1 and k=10. Only σ_se is
+    // Build a NegBin obs model with fixed rho=1 and k=10. Only σ_se is
     // estimated.
     let obs_model_ = MultiStreamObsModel::new(
         BoundObs::bind(0.0, vec![StreamSpec {
@@ -188,8 +185,7 @@ fn smoke_pgas_nuts_estimates_sigma_se() {
 }
 
 /// gh#76 smoke: estimate ρ (NegBin obs-model param) with PGAS+NUTS on
-/// an SEIR model. Pre-fix, the C1 gate prevented this from running at
-/// all. Post-fix, the chain runs and NUTS sees a non-zero gradient on
+/// an SEIR model. The chain runs and NUTS sees a non-zero gradient on
 /// the ρ axis.
 #[test]
 #[ignore]

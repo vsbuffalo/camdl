@@ -1,23 +1,24 @@
-//! gh#607, blast-radius bound: the interval-accumulator re-sync must be INERT
-//! for a model with no Interval (incidence) stream.
+//! gh#607, bounding the reach of the fix: the interval-accumulator re-sync must
+//! have no effect on a model with no Interval (incidence) stream.
 //!
 //! When an ancestor-sampling splice reassigns the reference slot, that slot's
 //! per-transition `cum_flows` and per-stream `acc` bins are re-synced to the
 //! sampled ancestor's, because a stream that scores flows summed over
 //! `(previous observation, this one]` carries that partial sum as part of its
-//! state. A model observed only on PREVALENCE (`CurrentPop`, read at the
+//! state. A model observed only on prevalence (`CurrentPop`, read at the
 //! observation instant) has no such bin: `acc` is zero-length and `cum_flows`
 //! reaches the likelihood only through `fold_into_acc`, which writes nothing.
 //! The re-sync must therefore not move a single trajectory on such a model.
 //!
-//! Two independent checks, because the structural one alone is nearly
-//! tautological and the digest alone cannot say WHY it holds:
+//! Two checks, because the structural one alone is nearly tautological and the
+//! digest alone cannot say why it holds:
 //!
-//! 1. the seam — the bound observation model reports zero Interval streams, and
+//! 1. the seam: the bound observation model reports zero Interval streams, and
 //!    folding arbitrary flows into its (empty) accumulator leaves the
 //!    likelihood untouched;
-//! 2. the digest — a full `csmc_as` sweep over this model reproduces the exact
-//!    trajectory measured before the re-sync landed.
+//! 2. the digest: four `csmc_as` sweeps over this model reproduce pinned
+//!    trajectory digests, a tripwire on the draw rather than a comparison
+//!    with a run made without the re-sync.
 
 // The fixture model carries no effects, so its effect plan is empty.
 use sim::effect_plan::EffectPlan;
@@ -157,7 +158,7 @@ fn a_prevalence_only_model_has_no_interval_accumulator() {
         "a CurrentPop stream is Instant, not Interval — the fixture is wrong if this fires"
     );
 
-    // The re-sync writes `cum_flows[j_ref]`; `fold_into_acc` is the ONLY route
+    // The re-sync writes `cum_flows[j_ref]`; `fold_into_acc` is the only route
     // from that tally to a likelihood. With no Interval stream it writes
     // nothing, so no flow tally — however corrupted — can move the score.
     let n_tr = f.compiled.model.transitions.len();
@@ -180,25 +181,16 @@ fn a_prevalence_only_model_has_no_interval_accumulator() {
 /// either a regression or an intended change to the draw order — never
 /// something to re-baseline without deciding which.
 ///
-/// These values were RE-CAPTURED for gh#718, twice: once when the conditional
-/// resampling was replaced, and again when ancestor sampling was gated on
-/// `did_resample`. Each moves every CSMC draw on every model, so the original
-/// comparison — against the trajectory measured just before the
-/// interval-accumulator re-sync landed — is no longer reachable. The claim this test still carries — that the re-sync is
-/// inert on a prevalence-only model — rests on check (1) above, which proves it
-/// at the seam rather than by comparison to a historical constant.
+/// The digests were captured with the re-sync in place, so they do not compare
+/// against a trajectory drawn without it. The claim that the re-sync has no
+/// effect on a prevalence-only model rests on check (1) above, which shows it
+/// at the seam.
 ///
-/// NOT vacuous: the re-sync sits behind `ref_ancestor != j_ref`, and the
-/// accepted-splice count is asserted below from the diagnostics rather than
-/// quoted from a one-off instrumentation run, so it cannot silently fall to
-/// zero.
-///
-/// That count dropped from 83 to 13 across these four sweeps when the gh#718
-/// defect-2 gate landed, and the drop is entirely in the OPPORTUNITIES, not the
-/// acceptance rate: this fixture observes weekly over 80 substeps, so ancestor
-/// sampling now runs at the 11 substeps that draw an ancestry rather than all
-/// 80. Acceptance held at roughly 26-30% on both sides. That is the mixing cost
-/// of the fix, visible here as a number.
+/// The re-sync sits behind `ref_ancestor != j_ref`, so the accepted-splice count
+/// is asserted below from the diagnostics: a fall to zero would leave the digest
+/// pinning a path on which the re-sync never runs. Ancestor sampling is gated
+/// on `did_resample`, so on this weekly-observed fixture it runs only at the
+/// substeps that draw an ancestry, which keeps the count small.
 #[test]
 fn the_interval_accumulator_resync_does_not_move_a_prevalence_only_trajectory() {
     const EXPECTED: [u64; 4] = [

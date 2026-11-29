@@ -1,16 +1,17 @@
-//! gh#121 — a transition that draws from TWO OR MORE source compartments
+//! gh#121: a transition that draws from two or more source compartments
 //! (`A + B --> C`, two negative-stoichiometry entries) is bounded by only the
-//! FIRST source on chain_binomial, so the secondary source can be driven
-//! negative — silently in a mild regime, or as a cryptic runtime
-//! negative-count error otherwise. gillespie applies each
-//! firing as one atomic CTMC event decrementing every source together; ODE runs
-//! every transition as a continuous flow. So the multi-source model must be
-//! REJECTED up front on the stochastic chain-binomial paths (forward
-//! chain_binomial + every stochastic inference producer via the shared
-//! validation the dispatch gate calls), while still RUNNING on gillespie/ode.
+//! first source on chain_binomial, so the secondary source can be driven
+//! negative, silently in a mild regime or as a cryptic runtime negative-count
+//! error otherwise. gillespie applies each firing as one atomic CTMC event
+//! decrementing every source together; ODE runs every transition as a
+//! continuous flow. So the multi-source model must be refused up front on the
+//! stochastic chain-binomial paths (forward chain_binomial, and every
+//! stochastic inference producer through the shared validation the dispatch
+//! check calls), while still running on gillespie and ode.
 //!
-//! These tests build `ir::Model` structs directly (mirroring
-//! `sourced_deterministic_transition.rs`) so the model is exact, not desugared.
+//! These tests build `ir::Model` structs directly (as
+//! `sourced_deterministic_transition.rs` does) so the model is exact, not
+//! desugared.
 
 use std::collections::HashMap;
 use ir::{
@@ -30,7 +31,7 @@ use sim::{
     ChainBinomialSim, GillespieSim, OdeSim,
 };
 
-// ── tiny expression builders (mirror sourced_deterministic_transition.rs) ────
+// ── tiny expression builders (as in sourced_deterministic_transition.rs) ────
 fn param(name: &str) -> Expr {
     Expr::Param(ParamExpr { param: name.into() })
 }
@@ -136,7 +137,7 @@ const DT: f64 = 1.0;
 /// A vector-borne-style bimolecular infection `Sh + Im --> Ih @ bite*Im` with a
 /// large host pool (Sh = 1e6) and a small infectious-vector pool (Im = 50). The
 /// drawn flow is `~bite*Im*dt`, which exceeds Im, so on chain_binomial the
-/// secondary source Im is driven negative. The model must be REJECTED up front
+/// secondary source Im is driven negative. The model must be refused up front
 /// (a located gh#121 error) on the stochastic paths, while gillespie/ode run it.
 #[test]
 fn multi_source_rejected_on_chain_binomial_but_runs_on_gillespie_and_ode() {
@@ -163,8 +164,8 @@ fn multi_source_rejected_on_chain_binomial_but_runs_on_gillespie_and_ode() {
     assert!(msg.contains("Sh"), "message must name the first source Sh: {msg}");
     assert!(msg.contains("Im"), "message must name the second source Im: {msg}");
 
-    // Forward chain_binomial hard-errors up front (does NOT over-draw the source
-    // into a cryptic NegativeCount, and does NOT silently proceed).
+    // Forward chain_binomial errors up front: it neither over-draws the source
+    // into a cryptic NegativeCount nor proceeds silently.
     let cb = SimConfig::ChainBinomial(ChainBinomialConfig { t_start: 0.0, t_end: T_END, dt: DT, binomial: sim::rng::BinomialAlgorithm::Btpe });
     let cb_res = ChainBinomialSim.run(&compiled, &compiled.default_params, 1, &cb);
     assert!(cb_res.is_err(), "forward chain_binomial must reject a multi-source transition");
@@ -185,7 +186,7 @@ fn multi_source_rejected_on_chain_binomial_but_runs_on_gillespie_and_ode() {
     assert!(ode_res.is_ok(), "ode must run a multi-source transition: {:?}", ode_res.err());
 }
 
-/// A plain single-source model is NOT rejected (the check is scoped to ≥2
+/// A plain single-source model is not rejected (the check is scoped to ≥2
 /// negative-stoichiometry sources) and runs unchanged on chain_binomial.
 #[test]
 fn single_source_model_is_accepted_on_chain_binomial() {
@@ -212,11 +213,11 @@ fn single_source_model_is_accepted_on_chain_binomial() {
     );
 }
 
-/// gh#121 review: a SINGLE source written as several un-collapsed negative
-/// entries (`[["S",-1],["S",-1],…]`) must be ACCEPTED. camdlc always collapses
-/// stoichiometry per compartment, but the IR is a public contract, so a
-/// hand-authored IR can carry this shape. The validator counts DISTINCT source
-/// compartments, not stoich entries — otherwise the same reaction gets opposite
+/// gh#121: a single source written as several un-collapsed negative entries
+/// (`[["S",-1],["S",-1],…]`) must be accepted. camdlc collapses stoichiometry
+/// per compartment, but the IR is a public contract, so a hand-authored IR can
+/// carry this shape. The validator counts distinct source compartments, not
+/// stoichiometry entries; otherwise the same reaction would get opposite
 /// verdicts by representation (the collapsed `[["S",-2],…]` is accepted).
 #[test]
 fn single_source_as_duplicate_entries_is_accepted() {

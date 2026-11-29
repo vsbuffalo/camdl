@@ -1,6 +1,6 @@
 //! Diagnostic ladder for the PGAS+NUTS divergences (proposal
-//! 2026-10-27-estimable-bsplines §8.1, R3). Not a check: every test is
-//! `#[ignore]`d and prints a table row per run.
+//! 2026-10-27-estimable-bsplines §8.1, R3). Every test is `#[ignore]`d and
+//! prints a table row per run; only rung 3 asserts.
 //!
 //! - Rung 1, `rung1_bare_nuts_on_a_gaussian`: the NUTS kernel PGAS uses
 //!   (`nuts::nuts_step`), no PGAS and no simulator, on the independent

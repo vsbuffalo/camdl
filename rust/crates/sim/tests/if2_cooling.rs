@@ -1,20 +1,19 @@
 //! Regression test for the IF2 cooling schedule (gh#363).
 //!
 //! pomp's geometric `cooling.fraction.50` reaches the fraction after exactly
-//! `cooling_target_iters` iterations (pomp's fixed "50") and keeps cooling past
-//! it: `SD(m) = cooling_fraction^(m / cooling_target_iters)` — exponent 1
-//! (`pomp:::mif2_cooling` returns `alpha`, and `mif2_pfilter` perturbs with
-//! `alpha · rw.sd`; it does NOT use the squared `gamma`). The earlier code used
-//! exponent 2.0, which reaches the fraction at the midpoint and `fraction²` at
-//! the endpoint — twice as fast as pomp.
+//! `target_iters` iterations (pomp's fixed 50) and keeps cooling past it:
+//! `SD(m) = fraction^(m / target_iters)`, exponent 1 (`pomp:::mif2_cooling`
+//! returns `alpha`, and `mif2_pfilter` perturbs with `alpha · rw.sd`; it does
+//! not use the squared `gamma`). The defect pinned here was exponent 2.0,
+//! which reaches the fraction at the midpoint and `fraction²` at the endpoint,
+//! cooling twice as fast as pomp.
 
 use sim::inference::if2::CoolingSchedule;
 
 #[test]
 fn fraction_reached_at_target_iters_not_midpoint() {
-    // The load-bearing property: at iter = cooling_target_iters, the SD multiplier
-    // equals cooling_fraction (pomp). The bug (exponent 2.0) gives cooling_fraction²
-    // here, so this fails against it.
+    // At iter = target_iters the SD multiplier equals the fraction (pomp).
+    // Exponent 2.0 gives fraction² here, so this fails against the defect.
     for &frac in &[0.05, 0.5, 0.7, 0.95] {
         for &target in &[25usize, 50, 80] {
             for &n_obs in &[1usize, 10, 52] {
@@ -32,7 +31,7 @@ fn fraction_reached_at_target_iters_not_midpoint() {
 
 #[test]
 fn matches_pomp_geometric_schedule() {
-    // pomp: alpha(m) = cooling.fraction.50^(m/50). With cooling_target_iters=50,
+    // pomp: alpha(m) = cooling.fraction.50^(m/50). With target_iters = 50,
     // camdl's per-iteration multiplier must equal frac^(iter/50) to machine
     // precision, independent of n_obs (the (1+n_obs) granularity cancels).
     let frac = 0.5;

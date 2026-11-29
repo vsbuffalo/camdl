@@ -1,6 +1,5 @@
-//! Gate 2 test battery for hierarchical log-prior evaluation
-//! (wave 2 / malaria #3). Corresponds to the risk catalog in
-//! docs/dev/proposals/notes/hierarchical-priors-gate2-plan.md.
+//! Test battery for hierarchical log-prior evaluation. The classes follow the
+//! risk catalog in `docs/dev/notes/hierarchical-priors-gate2-plan.md`.
 //!
 //! Class A — density-formula correctness (7 scipy-oracle tests + IC3).
 //! Class B — hyperparent lookup semantics (4 tests).
@@ -27,10 +26,10 @@ use sim::inference::hierarchical::ParamEnv;
 use sim::inference::prior::{Prior, Density};
 
 
-/// The hierarchical-prior density now routes through the unified
-/// `Prior::log_density_env` (the formula lives once in `Density`); this shim
-/// preserves the Gate-2 battery's original call shape. It maps the IR
-/// `HierarchicalPrior` into a runtime `Prior::Hierarchical` and evaluates it.
+/// The log-density of an IR `HierarchicalPrior` at `natural`, through the
+/// path inference uses: `Prior::from_hierarchical_ir` maps it to a runtime
+/// `Prior`, and `Prior::log_density_env` evaluates it with the hyperparents
+/// read from `env`.
 fn hierarchical_log_density<E: ParamEnv>(
     hp: &HierarchicalPrior,
     natural: f64,
@@ -252,12 +251,12 @@ fn test_uniform_density_matches_oracle() {
     }
 }
 
-/// A3. IC3-regression: no Jacobian double-count. The natural-scale
+/// A3. Regression: no Jacobian double-count. The natural-scale
 /// density and the z-scale density of a log-normally-distributed
 /// parameter must differ by exactly z = log θ (the log-transform
 /// Jacobian). If `hierarchical_log_density` returned a z-scale density
-/// while callers added log|dθ/dz| on top, this test would detect the
-/// +σ² systematic bias the IC3 commit fixed.
+/// while callers added log|dθ/dz| on top, the log-normal's log-mean would
+/// shift by +σ², and this test would detect it.
 #[test]
 fn test_log_normal_no_jacobian_double_count() {
     let hp = HierarchicalPrior {
@@ -604,14 +603,13 @@ fn test_two_level_joint_log_prior() {
         "2-level leaf sum: got {}, oracle {}", leaf_sum, oracle_leaf);
 }
 
-// ── Consolidation guard (2026-06-22 quality review, finding T1-A) ──────────
+// ── Hierarchical and fixed priors share one formula ───────────────────────
 
-/// The hierarchical evaluator and `Prior::log_density` implement the **same**
-/// density family. `hierarchical_log_density` legitimately adds arg-resolution
-/// and degenerate-value guards on top, but the density *formula* must be the
-/// single-sourced `Prior::log_density` — not a parallel copy. This pins that
-/// the two agree **bit-for-bit** for every kind on in- and out-of-support
-/// inputs. If it fails, a hierarchical leaf and an equivalent fixed prior
+/// A hierarchical prior and the equivalent fixed `Prior` implement the same
+/// density family. The hierarchical path adds argument resolution and
+/// degenerate-value guards, and must otherwise evaluate the same formula as
+/// `Prior::log_density`. This pins that the two agree bit-for-bit for every
+/// kind on in- and out-of-support inputs. If it fails, a hierarchical leaf and an equivalent fixed prior
 /// score the same parameter differently — a silently-inconsistent posterior.
 #[test]
 fn hierarchical_density_matches_plain_prior_formula() {

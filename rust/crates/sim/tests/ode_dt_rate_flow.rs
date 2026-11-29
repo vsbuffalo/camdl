@@ -1,22 +1,18 @@
-//! gh#126 §#11 (upstream-rust-engine-review 2026-05-26): the ODE
-//! flow-accumulation eval must evaluate a `dt`-referencing rate at the REALIZED
-//! substep length (`dt_actual`), not the nominal grid `cfg.dt` — the same
-//! `EvalCtx.dt = dt_actual` rule the StepClock work (scheduling-spine-v2 §A)
-//! decided and `gate_dt_rate_exact_clip` enforces for the step_one / PGAS path.
+//! gh#126: the ODE backend's flow accumulation evaluates a `dt`-referencing
+//! rate at the realized substep length (`dt_actual`), not the nominal grid
+//! `cfg.dt`: the same `EvalCtx.dt = dt_actual` rule that
+//! `gate_dt_rate_exact_clip` enforces for the chain-binomial / PGAS path.
 //!
-//! `ode.rs` fed `cfg.dt` into `eval_propensities` for `flow_acc` while
-//! multiplying the result by the actual substep `dt`, so a transition RATE that
-//! references `Expr::Dt` (gh#54) produced wrong REPORTED flows on truncated
-//! boundary substeps (outputs / interventions / end) — shifting incidence, and
-//! thus the likelihood, at exactly the windows inference reads. The RK4 state
-//! update already used the actual `dt`, so this was a flow-vs-state
-//! inconsistency, not a trajectory error.
+//! The defect: the flow accumulator was evaluated at `cfg.dt` and multiplied
+//! by the actual substep `dt`, so a transition rate that references `Expr::Dt`
+//! produced wrong reported flows on truncated boundary substeps (outputs,
+//! interventions, end), shifting incidence, and thus the likelihood, at the
+//! windows inference reads. The RK4 state update used the actual `dt`, so the
+//! flows disagreed with the state; the trajectory itself was right.
 //!
-//! This is the ODE-flow sibling of `gate_dt_rate_exact_clip` (which covers only
-//! the chain_binomial / PGAS path). Fixture:
-//! `tests/fixtures/corner_cases/dt_rate.camdl` — the infection hazard carries an
-//! explicit `(dt / tau)` factor, so the realized substep length enters the rate
-//! expression linearly.
+//! Fixture: `tests/fixtures/corner_cases/dt_rate.camdl`. The infection hazard
+//! carries an explicit `(dt / tau)` factor, so the realized substep length
+//! enters the rate expression linearly.
 
 use sim::{
     compiled_model::CompiledModel,
@@ -48,8 +44,8 @@ fn ode_flow_uses_realized_substep_dt_not_grid_dt() {
     let infection = 0usize;
     assert_eq!(compiled.model.transitions[infection].name, "infection");
 
-    // Pin beta/tau so the realized-vs-grid flows are clearly distinct after the
-    // u64 rounding the snapshot does (avoids a vacuous test if defaults are tiny).
+    // Pin beta/tau so the realized-vs-grid flows are clearly distinct (avoids a
+    // vacuous test if the defaults are tiny).
     let pidx = |name: &str| {
         compiled.model.parameters.iter().position(|p| p.name == name)
             .unwrap_or_else(|| panic!("param {name} not found"))
@@ -57,10 +53,10 @@ fn ode_flow_uses_realized_substep_dt_not_grid_dt() {
     params[pidx("beta")] = 2.0;
     params[pidx("tau")] = 1.0;
 
-    // dt_rate outputs are regular {start:0, step:1.0}. A grid dt LARGER than the
+    // dt_rate outputs are regular {start:0, step:1.0}. A grid dt larger than the
     // output step truncates the first integrated substep to land on the t=1
     // output boundary: dt_actual = 1.0 while cfg.dt = 3.0. The first window
-    // [0,1] is therefore a SINGLE substep whose flow is computed from the
+    // [0,1] is therefore a single substep whose flow is computed from the
     // exactly-known initial state.
     let cfg_dt = 3.0;
     let dt_actual = 1.0;
@@ -70,7 +66,7 @@ fn ode_flow_uses_realized_substep_dt_not_grid_dt() {
     let (int0, real0) = compiled.initial_state_mean(&params).expect("initial state");
 
     // Oracle built from `eval_propensities` itself (no hardcoded beta/tau).
-    // The ODE backend records the continuous flow `rate · dt` WITHOUT rounding,
+    // The ODE backend records the continuous flow `rate · dt` without rounding,
     // so the oracle is the raw real product.
     let flow = |dt_arg: f64| -> f64 {
         let mut p = Vec::new();
@@ -102,12 +98,11 @@ fn ode_flow_uses_realized_substep_dt_not_grid_dt() {
     );
 }
 
-/// Phase 0 (proposal 2026-06-15-ode-gradient-inference): the ODE backend records
-/// continuous flow `rate · dt` WITHOUT rounding. A sub-unit per-window flow — a
-/// slow transition such as TB reactivation — must survive into the trajectory.
-/// The previous `x.round() as u64` snapshot quantization zeroed it, which
-/// collapsed `compute_ode_loglik` to `-∞` across the entire slow-rate regime
-/// (the exact regime of a TB latency fit).
+/// The ODE backend records continuous flow `rate · dt` without rounding
+/// (proposal 2026-06-15-ode-gradient-inference). A sub-unit per-window flow,
+/// such as a slow TB reactivation, must survive into the trajectory: rounding
+/// the snapshot to an integer zeroes it, which takes `compute_ode_loglik` to
+/// `-∞` across the slow-rate regime a TB latency fit lives in.
 #[test]
 fn ode_subunit_flow_is_not_rounded_to_zero() {
     let (compiled, mut params) = load_dt_rate();

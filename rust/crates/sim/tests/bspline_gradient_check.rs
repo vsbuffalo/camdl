@@ -1,4 +1,5 @@
-//! R2 of proposal 2026-10-27-estimable-bsplines §8.1: the compiler-emitted
+//! Merge criterion R2 of `docs/dev/proposals/2026-10-27-estimable-bsplines.md`
+//! §8.1 (section numbers below refer to that proposal): the compiler-emitted
 //! gradient of a spline coefficient against central finite differences.
 //!
 //! - Forcing level (`bspline_forcing_grad`): each transition's rate is

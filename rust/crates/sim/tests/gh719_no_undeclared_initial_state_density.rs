@@ -1,24 +1,24 @@
-//! gh#719 / gh#723 — an initial-state density is DECLARED or it does not
+//! gh#719 / gh#723: an initial-state density is declared or it does not
 //! exist.
 //!
-//! PGAS used to decide whether a parameter was an initial-value parameter by a
-//! rounding-gated finite difference on the *chain's own start*
-//! (`detect_ivp_mappings`, `PROBE_STEP`), then attached a Binomial density to
-//! whatever compartment that parameter moved — reading the parameter as a
-//! probability. Two chains of one fit could disagree about whether the term was
-//! there at all, and a count-valued parameter that won the coin flip clamped to
-//! `1 - 1e-10` and charged `log(1e-10)` for every individual outside the
-//! compartment: a finite ~-4.2e8 offset the non-finite chain-start guard walks
-//! straight past.
+//! The defect these issues report: PGAS inferred that a parameter was an
+//! initial-value parameter from a rounding-gated finite difference at the
+//! chain's own start, and attached a Binomial density to whatever compartment
+//! that parameter moved, reading the parameter as a probability. Two chains of
+//! one fit could disagree about whether the term was there at all, and a
+//! count-valued parameter clamped to `1 - 1e-10` and was charged `log(1e-10)`
+//! for every individual outside the compartment: a finite ~-4.2e8 offset the
+//! non-finite chain-start guard does not catch.
 //!
-//! Both the detector and the density it attached are gone. The initial-state
-//! term now comes from `init { I ~ poisson(rate = I0) }` through the shared
-//! seam (`CompiledModel::initial_state_logpdf`), so a model that declares no
-//! law has no term — from ANY start, on EVERY chain.
+//! The initial-state term comes only from a declared law such as
+//! `init { I ~ poisson(rate = I0) }`, through
+//! `CompiledModel::initial_state_logpdf`, so a model that declares no law has
+//! no term, from any start and on every chain.
 //!
 //! The model below is the one gh#719 reports: `I0 : count`, `init { I = I0 }`,
-//! at the ebola national population. The starts include `614.4998`, which is
-//! exactly the rounding-boundary crossing the old probe fired on.
+//! at the ebola national population. The starts include `614.4998`, where a
+//! 0.01 step in `I0` crosses a rounding boundary of the initial count: the
+//! kind of start at which a finite-difference detector would register `I0`.
 
 use ir::{
     expr::{BinOp, ConstExpr, Expr},
@@ -47,9 +47,9 @@ const N_POP: f64 = 18_334_302.0;
 const I0_LOWER: f64 = 2.5;
 const I0_UPPER: f64 = 4100.0;
 
-/// A two-parameter SIR whose `I0` is a COUNT: `I = I0`, `S = N0 - I0`.
-/// Compartment order puts `I` first so the detector reports `I` rather than
-/// `S`, matching the downstream model where `S` is the balance compartment.
+/// A two-parameter SIR whose `I0` is a count: `I = I0`, `S = N0 - I0`.
+/// Compartment order puts `I` first, matching the downstream model where `S`
+/// is the balance compartment.
 fn count_ivp_model() -> CompiledModel {
     let infection = Expr::bin_op(
         BinOp::Div,
@@ -157,9 +157,8 @@ fn i0_spec(compiled: &CompiledModel) -> Vec<EstimatedParam> {
         index: idx,
         initial: 550.0,
         transform: Transform::Identity,
-        // NOT declared `perturb_only_at_t0` — the downstream fit configs
-        // carry no such key for `I0`. The detector enters the IVP path
-        // regardless.
+        // Not declared `perturb_only_at_t0`: the downstream fit configs
+        // carry no such key for `I0`.
     }]
 }
 
@@ -169,19 +168,19 @@ fn params_with_i0(compiled: &CompiledModel, i0: f64) -> Vec<f64> {
     p
 }
 
-/// A model that declares no `init { }` law carries no initial-state density —
-/// from every start, including the one the deleted probe used to fire on.
+/// A model that declares no `init { }` law carries no initial-state density,
+/// from every start, including one at a rounding boundary.
 ///
-/// The non-vacuity guard comes first: this model's initial state genuinely
-/// MOVES with `I0`, and at `614.4998` a 0.01 nudge genuinely crosses a rounding
-/// boundary. So a zero density here is "nothing was declared", not "the
-/// parameter is inert" and not "the probe happened to miss".
+/// The non-vacuity guard comes first: this model's initial state moves with
+/// `I0`, and at `614.4998` a 0.01 nudge crosses a rounding boundary. So a zero
+/// density here means "nothing was declared", not "the parameter is inert" and
+/// not "a finite-difference probe would have missed".
 #[test]
 fn an_undeclared_initial_state_carries_no_density() {
     let compiled = count_ivp_model();
 
-    // The probe's own step, spelled out rather than imported: `PROBE_STEP` is
-    // deleted, and the number is what makes the crossing start meaningful.
+    // The finite-difference step of the gh#719 detector, 0.01 × min(bound
+    // range, 1). It is what makes the crossing start meaningful.
     let step = (I0_UPPER - I0_LOWER).min(1.0) * 0.01;
     assert!((step - 0.01).abs() < 1e-12, "expected a 0.01-individual step, got {step}");
 
@@ -219,10 +218,9 @@ fn an_undeclared_initial_state_carries_no_density() {
         );
     }
 
-    // The other half of the old contract, and the sharper half: a
-    // `probability`-kinded parameter driving the same initial state used to
-    // register from EVERY start, so this model carried the Binomial term
-    // whether or not its author asked for one. It no longer does.
+    // A `probability`-kinded parameter driving the same initial state carries
+    // no undeclared Binomial term either (under the gh#719 detector it
+    // registered from every start).
     let frac = fraction_ivp_model();
     assert!(!frac.has_init_law, "the fraction twin declares no law either");
     for start in [0.001_f64, 0.00131, 0.0491, 0.02] {
@@ -239,10 +237,10 @@ fn an_undeclared_initial_state_carries_no_density() {
     }
 }
 
-/// What the deleted class cost, kept as arithmetic rather than as prose: a
-/// count used directly as a Binomial probability clamps to `1 - 1e-10` and
-/// becomes an ~-4.2e8 constant offset on the chain's log-posterior — FINITE, so
-/// `NonFiniteChainStart` walks straight past it.
+/// What the gh#719 defect cost, as arithmetic: a count used directly as a
+/// Binomial probability clamps to `1 - 1e-10` and becomes an ~-4.2e8 constant
+/// offset on the chain's log-posterior. It is finite, so the
+/// `NonFiniteChainStart` check does not catch it.
 ///
 /// This is why the surface is `binomial(n = ..., p = ...)` with an explicit,
 /// kind-checked `p`: the author writes the denominator and the probability, and
@@ -274,7 +272,7 @@ fn a_count_used_as_a_binomial_probability_is_finite_and_astronomically_wrong() {
     );
 
     // It is dominated by (patch_pop - k) * ln(PROB_FRACTION_EPS): every
-    // individual NOT in the seeded compartment scores log(1e-10).
+    // individual not in the seeded compartment scores log(1e-10).
     let predicted = (patch_pop - drawn_initial_count) as f64 * PROB_FRACTION_EPS.ln();
     assert!(
         (term - predicted).abs() / term.abs() < 1e-3,

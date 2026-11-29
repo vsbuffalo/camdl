@@ -1,15 +1,12 @@
-//! Red→green for the events-on-real fix (step 3 of the effect-purity seam).
-//!
-//! Historically `inject_event_deltas` only resolved the integer arena
-//! (`global_to_int`), so an always-active event targeting a REAL compartment
-//! was silently dropped on every backend — a latent correctness bug with zero
-//! fixture coverage. The pure resolver handles both arenas, and the kernels now
-//! apply the real-event deltas to the reservoir.
+//! An event whose action targets a real compartment applies to it, on the ODE
+//! and chain-binomial backends. An event resolver that maps only the integer
+//! arena (`global_to_int`) drops such an action silently, and the run ends with
+//! the real compartment unchanged.
 //!
 //! Model: a real reservoir `W` (init 0, dW/dt = 0) plus an always-active event
 //! `topup` that adds 2.5 to W at steps 2 and 4. A correct backend ends with
-//! W = 5.0 (two firings, exact f64 — the real path must NOT round). On the
-//! pre-fix code the event was dropped and W stayed 0.0.
+//! W = 5.0 (two firings, exact f64 — the real path must not round). A backend
+//! that drops the event leaves W = 0.0.
 
 use std::collections::HashMap;
 use std::sync::Arc;

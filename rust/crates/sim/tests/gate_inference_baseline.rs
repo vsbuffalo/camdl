@@ -1,14 +1,13 @@
-//! Byte-identical INFERENCE-loglik baseline gate — the refactor ratchet for the
+//! Byte-identical inference-loglik baseline gate: the ratchet for the
 //! likelihood path, sibling to `gate_trajectory_baseline.rs` (which ratchets
 //! forward trajectories and never runs the filter).
 //!
 //! For each reference model — built in-memory with an observation block — run the
 //! bootstrap particle filter at fixed (params, seed, particles, dt) against a
 //! fixed observation vector and assert the marginal log-likelihood matches a
-//! committed baseline. This is the gate the unified-timeline refactor (the merged
-//! schedule, the consolidated filter loop, the substep lifecycle) must not move
-//! silently: a 1-ULP shift in the scored loglik fails here, where the forward
-//! trajectory gate would not notice (it scores nothing).
+//! committed baseline. A change to the schedule, the filter loop or the substep
+//! lifecycle that shifts the scored loglik by one ULP fails here, where the
+//! forward trajectory gate would not notice (it scores nothing).
 //!
 //! The reference is the validated `sir` recovery case
 //! (`tests/recovery/cases/sir`, see its README): a closed SIR
@@ -18,8 +17,9 @@
 //! `likelihood_path_parity.rs` / `particle_filter.rs`.
 //!
 //! Baselines are machine/toolchain-specific (libm `exp`/`lgamma` differ by ULPs
-//! across platforms) — a development ratchet: capture on the dev machine, run
-//! before/after each refactor phase on the same machine. Re-capture with
+//! across platforms), so this is a development ratchet: capture on the dev
+//! machine and compare before and after a change on the same machine.
+//! Re-capture with
 //!   CAMDL_CAPTURE_BASELINE=1 cargo test -p sim --test gate_inference_baseline -- --nocapture
 //! and paste the printed table into BASELINES.
 
@@ -172,9 +172,8 @@ fn build_sir(obs_times: Vec<f64>) -> (MultiStreamObsModel, Arc<CompiledModel>, V
     let compiled = Arc::new(CompiledModel::new(m).unwrap());
     let inf = compiled.model.transitions.iter().position(|t| t.name == "infection").unwrap();
     // The rows are closing-labelled, as every file `simulate --obs` writes: row
-    // k covers `[t[k−1], t[k])`, the first from the run's start (gh#833). That
-    // is exactly the reading these baselines were captured under, so the
-    // pinned values hold.
+    // k covers `[t[k−1], t[k])`, the first from the run's start. The baselines
+    // were captured under that reading.
     let periods = Period::contiguous(0.0, &obs_times).expect("increasing observation times");
     let spec = StreamSpec {
         ir_model: compiled.model.observations[0].clone(),
@@ -195,10 +194,10 @@ fn sir_incidence() -> (MultiStreamObsModel, Arc<CompiledModel>, Vec<f64>) {
     build_sir(vec![7.0, 14.0, 21.0, 28.0, 35.0, 42.0, 49.0, 56.0, 63.0, 70.0, 77.0])
 }
 
-/// Same model + data, observations at OFF-GRID times (dt=1): the PF lands on each
-/// via a shortened final substep. Pins the off-grid likelihood path the on-grid
-/// corpus cannot reach — the round-2 review's vacuity gap, and exactly the path
-/// the unified-timeline refactor's snap-vs-exact policy changes.
+/// Same model + data, observations at off-grid times (dt=1): the PF lands on each
+/// via a shortened final substep. Pins the off-grid likelihood path, which the
+/// on-grid corpus cannot reach and which the schedule's snap-or-exact policy
+/// decides.
 fn sir_incidence_offgrid() -> (MultiStreamObsModel, Arc<CompiledModel>, Vec<f64>) {
     build_sir(vec![7.3, 14.6, 21.9, 29.2, 36.5, 43.8, 51.1, 58.4, 65.7, 73.0, 79.3])
 }

@@ -1,15 +1,16 @@
-//! gh#122 — a `deterministic(rate)` transition that is the SOLE exit from its
-//! source compartment must FIRE `round(rate*dt)` (capped by the source count),
-//! not be silently frozen; and a source that MIXES a deterministic exit with
+//! gh#122: a `deterministic(rate)` transition that is the sole exit from its
+//! source compartment must fire `round(rate*dt)` (capped by the source count),
+//! not be silently frozen; and a source that mixes a deterministic exit with
 //! any other exit must be rejected loudly on the stochastic backends (forward
 //! chain_binomial + every stochastic inference producer), while still running
 //! on the ODE backend (which treats every transition as a deterministic flow).
 //!
-//! Before the fix, the source-group loop in `chain_binomial::step_one` marked a
-//! sourced deterministic transition `handled` and `continue`d BEFORE pushing it
-//! to the competing-risk draw, so it never fired: deterministic aging, waning,
-//! and recovery silently froze. The PGAS density / gradient mirrors carried the
-//! same skip, so a sole-exit deterministic trajectory scored `-inf`.
+//! The defect gh#122 reports: the source-group loop in
+//! `chain_binomial::step_one` marked a sourced deterministic transition
+//! `handled` and skipped it before the competing-risk draw, so it never fired:
+//! deterministic aging, waning and recovery silently froze. The PGAS density
+//! and gradient carried the same skip, so a sole-exit deterministic trajectory
+//! scored `-inf`.
 //!
 //! These tests build `ir::Model` structs directly (mirroring
 //! `lifecycle_agreement_under_flow.rs`) so the oracle is an independent integer
@@ -193,8 +194,8 @@ fn deterministic_only_decay_matches_integer_recursion() {
     }
 }
 
-/// A chain of sourced deterministic aging flows PLUS a stochastic exit from a
-/// DIFFERENT compartment. Total population is invariant and no compartment goes
+/// A chain of sourced deterministic aging flows plus a stochastic exit from a
+/// different compartment. Total population is invariant and no compartment goes
 /// negative, over many seeds. (Every transition is a transfer, so Σ is conserved
 /// regardless of the draws.)
 #[test]
@@ -235,9 +236,9 @@ fn conservation_under_deterministic_aging_and_stochastic_exit() {
 
 /// sim ↔ density ↔ gradient parity for a sole-exit deterministic model. The
 /// realized (counts_before, flows) recorded by the PGAS producer (which runs
-/// `step_one`) must score to a FINITE transition density (a point mass, log 1 =
-/// 0), and the gradient path must agree (finite log_p, and NO gradient from the
-/// deterministic transition). Before the fix this scored `-inf`.
+/// `step_one`) must score to a finite transition density (a point mass, log 1 =
+/// 0), and the gradient path must agree (finite log_p, and no gradient from the
+/// deterministic transition). Under gh#122 this scored `-inf`.
 #[test]
 fn sim_density_and_gradient_agree_for_sole_exit_deterministic() {
     const GAMMA: f64 = 0.1;
@@ -259,8 +260,8 @@ fn sim_density_and_gradient_agree_for_sole_exit_deterministic() {
 
     // gamma is the only param (index 0); estimate it so the gradient path is
     // exercised. The hand-built model carries no rate_grad, so the resolved run
-    // grads are empty — which is exactly right: a deterministic point mass
-    // contributes NO gradient regardless of what is estimated.
+    // grads are empty, which is right: a deterministic point mass contributes
+    // no gradient regardless of what is estimated.
     let d = 1;
     let model_to_estimated: Vec<Option<usize>> = vec![Some(0)];
     let rate_grads_for_run =
@@ -302,14 +303,14 @@ fn sim_density_and_gradient_agree_for_sole_exit_deterministic() {
     assert!(total_flow > 0, "producer must record nonzero deterministic flow (I should deplete)");
 }
 
-/// A source that MIXES a deterministic exit with another exit is rejected on the
+/// A source that mixes a deterministic exit with another exit is rejected on the
 /// stochastic paths (forward chain_binomial + the shared validation the
-/// inference dispatch gate calls) with a located message, while still RUNNING on
+/// inference dispatch gate calls) with a located message, while still running on
 /// the ODE backend.
 #[test]
 fn mixed_deterministic_source_rejected_on_stochastic_but_runs_on_ode() {
     const T_END: f64 = 5.0;
-    // Source `I` has TWO exits: a deterministic recovery and a Poisson death.
+    // Source `I` has two exits: a deterministic recovery and a Poisson death.
     let model = build(
         "mixed_source",
         &["I", "R", "D"],
@@ -346,7 +347,7 @@ fn mixed_deterministic_source_rejected_on_stochastic_but_runs_on_ode() {
     assert!(ode_res.is_ok(), "ODE must still run a mixed deterministic source: {:?}", ode_res.err());
 }
 
-/// A sole-exit deterministic source is NOT rejected (the fix supports it).
+/// A sole-exit deterministic source is not rejected.
 #[test]
 fn sole_exit_deterministic_source_is_accepted() {
     let model = build(
@@ -364,13 +365,11 @@ fn sole_exit_deterministic_source_is_accepted() {
     );
 }
 
-/// CRN / byte-identity guard rail: a model with NO sourced-deterministic
-/// transition never enters the new code path, so its chain_binomial trajectory
-/// is unchanged. Here we pin determinism (same seed → identical trajectory); the
-/// authoritative byte-for-byte non-regression is `gate_trajectory_baseline` and
-/// `gate_pgas_density_baseline` under `make test`, which must show ZERO drift
-/// after this change (the deterministic branch consumes no RNG and is only
-/// reached for a deterministic source member).
+/// CRN / byte-identity guard rail: a model with no sourced-deterministic
+/// transition does not reach the deterministic branch, which consumes no RNG.
+/// Here we pin only determinism (same seed → identical trajectory) and that
+/// validation passes; the byte-for-byte check against committed hashes is
+/// `gate_trajectory_baseline` and `gate_pgas_density_baseline`.
 #[test]
 fn deterministic_free_model_is_unperturbed() {
     // Plain SIR-ish: S --> I (Poisson), I --> R (Poisson). No deterministic exit.

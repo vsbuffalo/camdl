@@ -1,4 +1,4 @@
-//! gh#110 — particle filter degeneracy watchdog integration test.
+//! gh#110: particle filter degeneracy watchdog integration test.
 //!
 //! Construct a contrived SIR chain-binomial model where the
 //! dynamics blow up (R0 ~ 50) and feed it observations that the
@@ -60,8 +60,8 @@ impl ObservationModel<ParticleState> for PoissonOnIObs {
     fn mean(&self, _: &ParticleState, _: usize, _: &[f64]) -> Vec<f64> { vec![] }
 }
 
-/// Pathological SIR: R0 = beta/gamma ≈ 50 with N=1000 and only S0
-/// initial pop. Every particle's I count explodes within a few days;
+/// Pathological SIR: R0 = beta/gamma ≈ 50 with N=1000, seeded with one
+/// infected. Every particle's I count explodes within a few days;
 /// observations of "I = 0" are then astronomically unlikely under
 /// the simulator. The PF re-weights kill all but one particle per
 /// window, ESS goes to ~1, and stays there.
@@ -170,7 +170,7 @@ fn pathological_sir_model() -> (CompiledModel, Vec<f64>) {
 /// gh#110 acceptance: a contrived chain-binomial test model that
 /// triggers ESS collapse fast must return `Err(SimError::PFDegenerate
 /// { kind: EssCollapsed })` from `bootstrap_filter` within 5 seconds
-/// of test wall-clock, NOT a hang.
+/// of test wall-clock, not a hang.
 #[test]
 fn bootstrap_filter_bails_on_ess_collapse() {
     let (compiled, params) = pathological_sir_model();
@@ -206,8 +206,8 @@ fn bootstrap_filter_bails_on_ess_collapse() {
         Err(SimError::PFDegenerate { kind, obs_window, elapsed_s: _ }) => {
             // The specific kind we expect on this pathology is
             // EssCollapsed. AllParticlesDead is also acceptable (limit case of
-            // the same collapse). (gh#241 removed the wall-clock fallback; the
-            // ESS detector is now the only statistical bail.)
+            // the same collapse). There is no wall-clock limit: the ESS
+            // detector is the only statistical bail.
             match kind {
                 PFDegenerateKind::EssCollapsed { last_ess } => {
                     assert!(last_ess.iter().all(|&e| e <= sim::inference::degeneracy::ESS_FLOOR),
@@ -403,16 +403,14 @@ fn healthy_sir_model() -> (CompiledModel, Vec<f64>) {
     (compiled, params)
 }
 
-/// gh#147 (M3.1). Parallel-determinism pin. The new pre-window
-/// compute-budget guard computes its cost as a closed-form scalar
-/// (`n_particles · ceil((obs_time − t)/dt)`), NOT a per-particle
-/// reduction, so it cannot introduce thread-order dependence. This test
-/// runs the *same* IF2 fit inside a 1-thread and an 8-thread rayon pool
-/// and asserts the parameter trajectory is bit-identical — the property
-/// content addressing requires (a fit's θ̂ must be a pure function of its
-/// inputs, independent of `--parallel`). The fit completes in
-/// milliseconds, far under the wall-clock floor, so that
-/// machine-speed-dependent watchdog never fires either.
+/// gh#147: parallel-determinism pin. The pre-window compute-budget guard
+/// computes its cost as a closed-form scalar
+/// (`n_particles · ceil((obs_time − t)/dt)`), not a per-particle reduction,
+/// so it cannot introduce thread-order dependence. This test runs the *same*
+/// IF2 fit inside a 1-thread and an 8-thread rayon pool and asserts the
+/// parameter trajectory is bit-identical: the property content addressing
+/// requires (a fit's θ̂ must be a pure function of its inputs, independent of
+/// `--parallel`).
 #[test]
 fn if2_theta_hat_is_identical_across_thread_counts() {
     let (compiled, params) = healthy_sir_model();
@@ -487,7 +485,7 @@ fn obs_model_for(observations: &[f64], obs_times: &[f64]) -> PoissonOnIObs {
     }
 }
 
-/// gh#147 (M3.1). A process spy that counts `step()` calls so a test can
+/// gh#147: a process spy that counts `step()` calls so a test can
 /// observe *whether the substep loop ran at all*. The `cap` is a
 /// stand-in for "this loop would otherwise run unboundedly": once the
 /// cumulative step count exceeds it, `step()` returns a non-recoverable
@@ -540,7 +538,7 @@ impl ProcessModel for CountingProcess {
         let n = self.steps.fetch_add(1, Ordering::Relaxed);
         if n >= self.cap {
             // Stand-in for "would run forever": terminate the no-guard run
-            // deterministically. `Validation` is NOT per-particle-recoverable,
+            // deterministically. `Validation` is not per-particle-recoverable,
             // so `bootstrap_filter`/`run_if2` propagate it (rather than
             // marking the particle dead and looping again).
             return Err(SimError::Validation(
@@ -569,13 +567,12 @@ impl ObservationModel<ParticleState> for TimeGridObs {
     fn mean(&self, _: &ParticleState, _: usize, _: &[f64]) -> Vec<f64> { vec![] }
 }
 
-/// gh#147 (M3.1). The deterministic substep-budget guard must fire
-/// BEFORE the per-window propagation loop, not after it. With a
-/// sub-nanosecond dt the first window's cost
-/// (`n_particles · ceil((obs_time − t)/dt)`) exceeds `ITER_BUDGET`, so a
-/// correctly-placed guard bails with `PFIterationBudget` having run
-/// ZERO substeps. A guard placed after the loop (the old watchdog site)
-/// would first run the loop — billions of steps — and hang; the spy's
+/// gh#147: the deterministic substep-budget guard must fire before the
+/// per-window propagation loop, not after it. With a sub-nanosecond dt the
+/// first window's cost (`n_particles · ceil((obs_time − t)/dt)`) exceeds
+/// `ITER_BUDGET`, so a correctly placed guard bails with `PFIterationBudget`
+/// having run zero substeps. A guard placed after the loop would first run
+/// the loop (billions of steps) and hang; the spy's
 /// step cap stands in for that, turning the would-be hang into the
 /// wrong error (`Validation`) with a non-zero step count.
 #[test]
@@ -616,13 +613,13 @@ fn bootstrap_filter_iteration_budget_aborts_pre_window() {
         Err(other) => panic!("expected PFIterationBudget, got {:?}", other),
         Ok(_) => panic!("expected PFIterationBudget; PF returned Ok (the substep loop must have run)"),
     }
-    // The load-bearing assertion: the guard fired PRE-window, so the
-    // substep loop never executed. A post-window check would have run it.
+    // The guard fired before the window, so the substep loop never executed.
+    // A post-window check would have run it.
     assert_eq!(process.steps(), 0,
         "iteration-budget guard must abort BEFORE the substep loop runs any step");
 }
 
-/// gh#147 (M3.1). Same pre-window placement property for IF2's inner
+/// gh#147: the same pre-window placement property for IF2's inner
 /// per-iteration PF loop (the spec applies the guard to both filters).
 #[test]
 fn if2_iteration_budget_aborts_pre_window() {
@@ -670,16 +667,14 @@ fn if2_iteration_budget_aborts_pre_window() {
         "IF2 iteration-budget guard must abort BEFORE the substep loop runs any step");
 }
 
-/// An EMPTY swarm (`n_particles == 0`) must not panic the filter.
+/// An empty swarm (`n_particles == 0`) must not panic the filter.
 ///
-/// The degeneracy layer deliberately tolerates it —
-/// `check_pf_degeneracy`'s `n_particles > 0` guard, and
-/// `degeneracy::tests::empty_swarm_does_not_trigger_all_dead` pin that — so
+/// The degeneracy layer tolerates it (`check_pf_degeneracy`'s
+/// `n_particles > 0` guard, pinned by
+/// `degeneracy::tests::empty_swarm_does_not_trigger_all_dead`), so
 /// `bootstrap_filter` must reach a normal return or a `SimError`, never an
-/// index panic. This became reachable when the initial-state draw started
-/// taking a particle's own RNG stream (proposal
-/// `docs/dev/proposals/2026-08-23-initial-state-parameters.md`, staging step
-/// 3): with no particles there is no stream to index.
+/// index panic. The initial-state draw takes each particle's own RNG stream,
+/// and with no particles there is no stream to index.
 #[test]
 fn an_empty_swarm_does_not_panic_the_bootstrap_filter() {
     let obs_times: Vec<f64> = (1..=3).map(|k| k as f64).collect();
@@ -698,7 +693,7 @@ fn an_empty_swarm_does_not_panic_the_bootstrap_filter() {
         binomial: sim::rng::BinomialAlgorithm::Btpe,
     };
 
-    // The assertion is that this call RETURNS — Ok or Err, either is a
+    // The assertion is that this call returns: Ok or Err, either is a
     // defensible answer for a degenerate swarm. A panic is not.
     let _ = bootstrap_filter(&process, &obs_model, &[], &config, 42);
 }

@@ -6,6 +6,10 @@
 //! Test 4: Flat prior recovers near-MLE.
 //! Test 5: Adaptive proposal improves acceptance from bad initial proposal.
 //! Test 6: ESS computation sanity.
+//!
+//! The rest cover different seeds giving different chains, how a likelihood
+//! evaluator's errors reach the caller (gh#224), and the acceptance rate of a
+//! resumed chain (gh#1011).
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -140,9 +144,9 @@ fn make_eval_loglik(
         let obs_model = pure_death_observations();
         let config = SMCConfig { n_particles, dt: 1.0, t_start: 0.0, skip_first_obs_from_loglik: false, record_ancestry: false, path_recording: Default::default(), record_prequential: false, record_predictions: false, record_stream_means: false, max_substeps: sim::inference::degeneracy::ITER_BUDGET, binomial: sim::rng::BinomialAlgorithm::Btpe };
 
-        // gh#224 classification: a per-θ excursion or a degenerate filter
-        // is a legitimate "θ ruled out" (-∞); only a structural error
-        // (model/config can't run) surfaces.
+        // gh#224 classification: the caller scores a per-θ excursion or a
+        // degenerate filter as -∞, so PMMH rejects that proposal; only a
+        // structural error (model/config can't run) surfaces.
         match bootstrap_filter(&process, &obs_model, params, &config, pf_seed) {
             Ok(r) => Ok(r.log_likelihood),
             Err(e) if e.is_structural() => Err(e),
@@ -405,9 +409,9 @@ fn test_pmmh_different_seeds_differ() {
 
 /// gh#224. A structural (non-recoverable) error from the likelihood
 /// evaluator must propagate out of `run_pmmh` as `Err`, not be silently
-/// mistaken for a ruled-out θ. Before the typed-channel fix the eval
-/// closures collapsed *every* error to −∞, so a model that cannot run
-/// produced a degenerate posterior with a successful (exit-0) return.
+/// mistaken for a ruled-out θ. An evaluator that collapsed every error to
+/// −∞ would let a model that cannot run produce a degenerate posterior with
+/// a successful (exit-0) return.
 #[test]
 fn pmmh_surfaces_structural_eval_error() {
     let if2_params = vec![mu_param()];
@@ -433,7 +437,7 @@ fn pmmh_surfaces_structural_eval_error() {
 }
 
 /// gh#224 companion: `Ok(−∞)` is a *legitimate* loglik ("θ ruled out")
-/// that PMMH handles via the MH reject path — it must NOT be promoted to
+/// that PMMH handles via the MH reject path — it must not be promoted to
 /// an error. The chain runs to completion and returns `Ok`.
 #[test]
 fn pmmh_tolerates_ruled_out_neg_inf() {
@@ -444,8 +448,8 @@ fn pmmh_tolerates_ruled_out_neg_inf() {
         n_steps: 50, n_particles: 10, dt: 1.0, proposal_sd: vec![0.2],
         adapt: false, adapt_start: 0, adapt_stop: 0, thin: 1, burn_in: 0,
     };
-    // A recoverable per-particle excursion legitimately yields −∞; the
-    // closure has already classified it as Ok. PMMH must accept it.
+    // A recoverable per-particle excursion is scored −∞; the closure has
+    // already classified it as Ok. PMMH must run to completion on it.
     let eval = |_params: &[f64], _seed: u64| -> Result<f64, SimError> {
         Ok(f64::NEG_INFINITY)
     };

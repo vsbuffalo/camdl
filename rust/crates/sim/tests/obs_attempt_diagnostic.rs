@@ -1,12 +1,12 @@
 //! What the model managed at an observation: the refusal names the measurement,
 //! not its position in the observation queue.
 //!
-//! A PGAS chain whose initialization swarm loses support used to report
-//! `every particle scored -inf at observation 16 (substep 96)`. With several
-//! streams bound and interleaved in time that index names nothing a modeller
-//! can act on, and it is not a stable identifier either: it is a position on
-//! the union axis, so unbinding a stream renumbers it and two ablations cannot
-//! be compared. These tests pin the replacement — a per-stream record keyed on
+//! A refusal such as `every particle scored -inf at observation 16 (substep
+//! 96)`, from a PGAS chain whose initialization swarm loses support, names
+//! nothing a modeller can act on when several streams are bound and
+//! interleaved in time. Nor is the index a stable identifier: it is a position
+//! on the union axis, so unbinding a stream renumbers it and two ablations
+//! cannot be compared. These tests pin the per-stream record keyed on
 //! `(stream, time)` that says what the ensemble managed there and, when the
 //! observation model refused, which guard fired.
 //!
@@ -116,7 +116,7 @@ fn obs_block(
 /// `sir_basic` at `I₀ = 0`, anchored to a calendar origin.
 ///
 /// With no infectives the infection rate `β·S·I/N` is identically zero, so
-/// EVERY particle carries `I = 0` at every observation. Scored against a
+/// every particle carries `I = 0` at every observation. Scored against a
 /// positive prevalence under `poisson(rate = projected)` — no floor — that is
 /// exactly `-inf` for every live particle, and the swarm loses support at the
 /// first observation. Nothing dies: no transition fires, so there is no
@@ -149,7 +149,7 @@ fn silent_sir() -> Arc<CompiledModel> {
     Arc::new(CompiledModel::new(m).expect("compile sir_basic"))
 }
 
-/// A model that kills SOME particles at substep 1 while the survivors score
+/// A model that kills some particles at substep 1 while the survivors score
 /// `-inf` on the observation there — the mixture the report must not collapse.
 ///
 /// `A --> B` is an ordinary chain-binomial flow, so `B` differs across
@@ -194,7 +194,7 @@ fn mixed_death_model() -> Arc<CompiledModel> {
                     StoichiometryEntry("B".into(), 1),
                 ],
                 // The chain-binomial backend reads a transition rate as a
-                // TOTAL propensity and divides by the source count, so this is
+                // total propensity and divides by the source count, so this is
                 // a per-capita hazard of 0.0513 out of A = 100: the flow into
                 // `B` is Binomial(100, 1 − exp(−0.0513)), mean 5.
                 rate: bin(BinOp::Mul, konst(0.0513), pop("A")),
@@ -378,7 +378,7 @@ fn collapse(
 /// unbinding a sibling (see `unbinding_a_stream_changes_nothing_for_the_rest`).
 ///
 /// Deliberately asserted through the refusal's own prose, which is what a user
-/// reads first and what the CLI already puts in `BadInit.reason`. The prose is
+/// reads first and what the `BadInit` diagnostic's `reason` carries. The prose is
 /// rendered from the structured records rather than written beside them, so
 /// this also pins that the two cannot drift.
 #[test]
@@ -487,7 +487,7 @@ fn the_refusal_carries_the_structured_record_the_prose_is_rendered_from() {
 // ── 2. a NaN shape parameter, against a finite projection ──────────────────
 
 /// A `beta_binomial` whose shape parameters go NaN reports every live particle
-/// as `-inf` with the NaN-shape cause, against a FINITE `projected_max`.
+/// as `-inf` with the NaN-shape cause, against a finite `projected_max`.
 ///
 /// The shapes are written `projected · denom / denom` with `denom` an aux data
 /// column bound to zero — the `k · projected / denom` form the proposal names,
@@ -561,10 +561,10 @@ fn nan_shape_parameters_are_reported_as_such_against_a_finite_projection() {
 ///
 /// A correction to the proposal, which lists `k > n` as a live beta-binomial
 /// failure mode with `n = tests` bound from an aux column. On that exact
-/// configuration the guard is UNREACHABLE at runtime: `BoundObs::bind` refuses
+/// configuration the guard is unreachable at runtime: `BoundObs::bind` refuses
 /// the data before a chain starts (its "exceeds denominator" finding), and the
 /// same holds for `n == 0` against a positive count. The guard is reachable
-/// only when `n` is an EXPRESSION the binder cannot evaluate ahead of a
+/// only when `n` is an expression the binder cannot evaluate ahead of a
 /// trajectory -- here the modelled population `S + I + R` -- and in that form
 /// it is state-dependent, so the proposal's reading of it as constant across
 /// particles and across theta does not carry over.
@@ -678,8 +678,8 @@ fn bind_binomial_with(n: Expr, aux: Vec<(String, f64)>, observed: f64) -> Option
 /// `n` written as a literal, or as arithmetic on a data column and literals,
 /// is the same for every particle and every parameter vector, so a count above
 /// it is a data error found at bind, with the row, the time and both values.
-/// Before this only a bare `n = tested` was checked; `n = 50` with a count of
-/// 90 bound, and every particle then scored `-inf`.
+/// A bind check of only a bare `n = tested` would let `n = 50` with a count of
+/// 90 bind, and every particle would then score `-inf`.
 #[test]
 fn a_count_above_a_static_trial_count_is_refused_at_bind_with_row_time_and_values() {
     // Controls: the same shapes with the count at or below `n` bind.
@@ -792,7 +792,7 @@ fn a_dead_particle_is_counted_apart_from_one_the_observation_refused() {
 /// All of them return `0.0` from the scoring path: a stream on another cadence
 /// contributes no term, a hole marginalizes its missing value, and a binomial
 /// `0` of `0` has exactly one outcome — routine surveillance data for a day
-/// nobody was examined. The binder makes that row a hole (D77), so the filters
+/// nobody was examined. The binder makes that row a hole, so the filters
 /// treat it exactly as the row written `NA`, and this record reports it as one.
 /// One number for three states is what this record refuses to do.
 #[test]
@@ -910,8 +910,8 @@ fn the_cell_states_are_distinguishable_and_a_zero_effort_row_is_not_a_failure() 
 /// Unbinding a stream changes no field of the records for the streams that
 /// remain.
 ///
-/// This is the property the queue index lacks and the reason the identifier
-/// changed: dropping `es` shifts every later union index, so a refusal keyed on
+/// This is the property the queue index lacks: dropping `es` shifts every
+/// later union index, so a refusal keyed on
 /// the index cannot be compared between the two ablations, while one keyed on
 /// `(stream, time)` is unchanged.
 #[test]
@@ -962,7 +962,7 @@ fn unbinding_a_stream_changes_nothing_for_the_rest() {
     let dropped = build(&["afp", "sero"]);
 
     // `sero` is at union index 2 with three streams bound and at index 1 with
-    // two — the renumbering the index-keyed report could not survive.
+    // two — the renumbering a report keyed on the index could not survive.
     assert_eq!(all.obs_time(2), 12.0);
     assert_eq!(dropped.obs_time(1), 12.0);
 

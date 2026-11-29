@@ -6,10 +6,10 @@
 //! `_logpdf_grad`, `initial_state_continuous`, `ic_grad_seed`) evaluates its
 //! expressions with the name-keyed `propensity::eval_expr`, so a wrong name in
 //! a law's emitted `∂arg/∂θ` map, in `ic_grad`, or in an `init {}` right-hand
-//! side used to surface as `UnknownParameter` only on the first gradient call —
-//! after the fit had started. A wrong *key* in a law's gradient map was worse:
-//! `initial_state_logpdf_grad` skipped it, silently dropping a gradient
-//! component (the gh#128 class).
+//! side, unchecked at build, surfaces as `UnknownParameter` only on the first
+//! gradient call, after the fit has started. A wrong *key* in a law's gradient
+//! map is worse: a gradient walk that skips an unknown key silently drops a
+//! gradient component (the gh#128 class).
 //!
 //! Each test builds a one-compartment pure-death model with one defect and
 //! asserts `CompiledModel::new` refuses it with a message that names both the
@@ -139,8 +139,8 @@ fn unknown_name_in_init_law_derivative_is_refused_at_build() {
     assert_names(&msg, &["ghost", "'N'"]);
 }
 
-/// A gradient-map KEY that is not a parameter. At run time this was skipped,
-/// silently dropping the component.
+/// A gradient-map key that is not a parameter. Unchecked, a run would skip
+/// it and silently drop the component.
 #[test]
 fn unknown_key_in_init_law_gradient_map_is_refused_at_build() {
     let msg = refusal(death_model(poisson_law("ghost", Expr::const_(1.0)), Default::default()));

@@ -30,7 +30,7 @@
 //! at all. With `μ` in both the process and the observation density, a θ-move
 //! or an x-move that weighted the two wrongly lands visibly elsewhere.
 //!
-//! `μ` has a flat prior on its declared box `[MU_LO, MU_HI]` (the `Log`
+//! `μ` has a flat prior on its declared box `[MU_LO, MU_HI]` (the `LogInterval`
 //! transform's support), so `π(μ)` is the enumerated sum restricted to the
 //! box. Its functionals are one-dimensional integrals, done by composite
 //! Simpson on [`QUAD_POINTS`] nodes. The oracle codes the binomial and Poisson

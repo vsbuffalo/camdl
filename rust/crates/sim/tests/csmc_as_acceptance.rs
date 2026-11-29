@@ -1,4 +1,4 @@
-//! gh#607 follow-up: WHY is ancestor sampling refusing splices?
+//! gh#607: why does ancestor sampling refuse splices?
 //!
 //! `trajectory_renewal` tells you how often the returned path came from a
 //! non-reference particle, but it cannot say why a low value is low. Three very
@@ -6,7 +6,7 @@
 //!
 //!   1. the screened Eq.-(17) weights leave only the reference's own lineage
 //!      admissible, so the Metropolis step never runs (`n_as_proposed == 0`);
-//!   2. it runs, and the EXACT suffix ratio finds the candidate off-support
+//!   2. it runs, and the exact suffix ratio finds the candidate off-support
 //!      (`n_as_refused_inadmissible`) — the target's support asserting itself,
 //!      which is what gh#607 set out to enforce;
 //!   3. it runs at finite ratios and the coin rejects — the proposal is badly
@@ -16,20 +16,6 @@
 //! Only (3) implicates the acceptance ratio. This test pins the decomposition
 //! so a future change that silently converts (3) into (2), or drives proposals
 //! to zero, is visible as a number rather than as a slow fit.
-//!
-//! Every path in the target's support satisfies
-//! `substeps[s-1].counts_after == substeps[s].counts_before`, and
-//! `initial_counts == substeps[0].counts_before`. The traceback stitches
-//! records along an ancestry that ancestor sampling reassigns, so if the
-//! reference slot's recorded `counts_before` is always its OWN rather than the
-//! AS-selected ancestor's, the returned trajectory jumps in state at each
-//! splice — and `complete_data_loglik` reads each record's stored
-//! `counts_before` without checking continuity, so the jump is never charged.
-//!
-//! This test decides the SCOPE of gh#607: the accumulator defect is specific to
-//! interval observations, but a counts discontinuity would affect every PGAS
-//! fit regardless of observation type. The model here is observed on a FLOW SUM
-//! (interval), but the assertion is purely structural.
 
 // The fixture model carries no effects, so its effect plan is empty.
 use sim::effect_plan::EffectPlan;
@@ -191,7 +177,7 @@ fn tally(interval: bool, sweeps: u64) -> AsTally {
     t
 }
 
-/// The accounting must balance, ancestor sampling must actually PROPOSE moves,
+/// The accounting must balance, ancestor sampling must actually propose moves,
 /// and the interval-vs-prevalence decomposition is reported for both.
 ///
 /// A sampler that never proposes has silently degenerated to plain particle

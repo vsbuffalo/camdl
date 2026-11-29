@@ -3,13 +3,10 @@
 //! Cubic spline has its own suite (`cubic_spline.rs`). This file covers
 //! linear and constant interpolation, comparing the pure per-kind math
 //! (`interpolated_value` / `constant_value`) to `np.interp` and
-//! `scipy.interpolate.interp1d(kind="previous")` respectively. Closes an audit
-//! gap — only Spline had reference tests pre-2026-04-21. See
-//! `docs/dev/reviews/2026-04-21-spec-claims-vs-tests.md`.
+//! `scipy.interpolate.interp1d(kind="previous")` respectively.
 //!
-//! Interpolation knots are structural `f64` data (proposal
-//! `2026-06-09-const-parametric-forcing.md` §3), so the math is tested directly
-//! on `f64` arrays rather than through a `CompiledTimeFuncKind`.
+//! Interpolation knots are structural `f64` data, so the math is tested
+//! directly on `f64` arrays rather than through a `CompiledTimeFuncKind`.
 //!
 //! Reference values generated with:
 //!   import numpy as np
@@ -72,7 +69,7 @@ fn linear_passes_through_knots_exactly() {
 #[test]
 fn constant_matches_previous_value_step() {
     // Previous-value step: at t, return ys[i] for largest i with xs[i] <= t.
-    // Ties at knots: t = xs[i] returns ys[i] (step UP at the knot).
+    // Ties at knots: t = xs[i] returns ys[i] (step up at the knot).
     let reference: Vec<(f64, f64)> = vec![
         ( 0.0, 2.0),
         ( 0.5, 2.0),  // before xs[1]=1: value at xs[0]

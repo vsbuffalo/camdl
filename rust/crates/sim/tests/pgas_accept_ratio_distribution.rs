@@ -12,7 +12,7 @@
 //! candidates it would pick are refused for the same reason. Spread, with real
 //! mass near parity, the move is close to working and a proposal that preferred
 //! those candidates would land it. The acceptance rate is the same small number
-//! in both, and the remedies differ by weeks of work.
+//! in both, and the remedies differ.
 //!
 //! What this file pins is why the pair is a median *and* a fraction near parity,
 //! and never a mean: on a log ratio with a heavy left tail the mean is a

@@ -1,15 +1,14 @@
-//! Byte-identical PGAS TRANSITION-DENSITY baseline gate — the oracle for the
-//! continuous, `s*dt`/FP-sensitive quantity that the forward trajectory and
-//! bootstrap-PF marginal gates (both integer-valued) cannot see.
+//! Byte-identical baseline gate for the PGAS transition density: the oracle
+//! for a continuous quantity, sensitive to the floating-point value of `s*dt`,
+//! that the forward trajectory and bootstrap-PF marginal gates (both
+//! integer-valued) cannot see.
 //!
-//! `log_transition_density_substep` is `gamma`/`Poisson` log-density of the
-//! per-substep flows given the rate at `t = t_start + s*dt` (the canonical
-//! substep-time convention — `pgas.rs:716`, `chain_binomial.rs` now matches it).
-//! It is the quantity a ULP shift in the realized `dt` (the substep-size FP fix,
-//! 16a61c8) or in the substep time (the `s*dt` convention) would move. So this is
-//! the gate that would actually catch a regression in that class, on a SEASONAL
-//! model at fractional `dt` where time-inhomogeneous forcing makes the substep
-//! time load-bearing.
+//! `log_transition_density_substep` is the `gamma`/`Poisson` log-density of the
+//! per-substep flows given the rate at `t = t_start + s*dt` (the substep-time
+//! convention `pgas.rs` and `chain_binomial.rs` share). It is the quantity a ULP
+//! shift in the realized `dt` or in the substep time would move, so this gate
+//! catches a regression of that class, on a seasonal model at fractional `dt`
+//! where time-inhomogeneous forcing makes the substep time matter.
 //!
 //! `simulate_reference` generates a latent reference trajectory deterministically
 //! from a fixed seed; the total transition log-density of that trajectory is a

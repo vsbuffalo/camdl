@@ -1,17 +1,17 @@
-//! A forcing coefficient that references a parameter must be evaluated LIVE
-//! against the params slice — exactly as a rate's `Expr::Param` is.
+//! A forcing coefficient that references a parameter must be evaluated live
+//! against the params slice, as a rate's `Expr::Param` is.
 //!
-//! The inference inner loop builds the `CompiledModel` ONCE and varies a
+//! The inference inner loop builds the `CompiledModel` once and varies a
 //! borrowed params slice; a coefficient frozen at construction makes the
 //! likelihood flat in that parameter (silent garbage posterior). See
 //! `docs/dev/incidents/2026-06-09-forcing-coefficient-param-frozen-at-construction.md`
 //! and `docs/dev/proposals/2026-06-09-const-parametric-forcing.md` §5.
 //!
 //! Each test builds the model once, then varies a single forcing-coefficient
-//! parameter in the live slice and asserts the trajectory responds. Against the
-//! frozen (pre-fix) code these FAIL (byte-identical trajectory). A live-rate
-//! parameter is varied as a control to prove the harness produces dynamics that
-//! are actually sensitive — so a passing freeze assertion is non-vacuous.
+//! parameter in the live slice and asserts the trajectory responds. With the
+//! coefficient frozen at construction they fail (byte-identical trajectory). A
+//! live-rate parameter is varied as a control to show the dynamics are
+//! sensitive at all, so a passing freeze assertion is not vacuous.
 
 use std::path::Path;
 use sim::{
@@ -82,7 +82,7 @@ fn estimated_sinusoidal_amplitude_is_live() {
     let compiled = CompiledModel::new(model).unwrap();
     let t_end = 120.0;
 
-    // Build once; vary ONLY the live slice — exactly what inference does.
+    // Build once; vary only the live slice, as inference does.
     let p_lo = compiled.default_params.clone();
     let mut p_hi = p_lo.clone();
     p_hi[compiled.param_index["amp_urban"]] = 0.9;
@@ -90,9 +90,9 @@ fn estimated_sinusoidal_amplitude_is_live() {
     let lo = all_counts(&chain_binomial(&compiled, &p_lo, t_end));
     let hi = all_counts(&chain_binomial(&compiled, &p_hi, t_end));
 
-    // Control: a live RATE parameter (sigma) must change the trajectory —
-    // proves the model's dynamics are sensitive, so the assertion below is
-    // testing the freeze and not a degenerate (always-identical) model.
+    // Control: a live rate parameter (sigma) must change the trajectory, so
+    // the assertion below tests the freeze and not a degenerate
+    // (always-identical) model.
     let mut p_ctrl = p_lo.clone();
     p_ctrl[compiled.param_index["sigma"]] = 0.6;
     let ctrl = all_counts(&chain_binomial(&compiled, &p_ctrl, t_end));
@@ -105,7 +105,8 @@ fn estimated_sinusoidal_amplitude_is_live() {
 }
 
 /// Sinusoidal amplitude is a **required** parameter (`seir_vaccine_seasonal`,
-/// `alpha`). §5 asks for a Required case, not only the Estimated golden.
+/// `alpha`). The proposal's §5 asks for a Required case as well as the
+/// Estimated one.
 #[test]
 fn required_sinusoidal_amplitude_is_live() {
     let mut model = load_model("seir_vaccine_seasonal");

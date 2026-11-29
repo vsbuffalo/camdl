@@ -1,7 +1,7 @@
-//! gh#204 PR2: integration coverage for the forward reactive observation
-//! evaluator (`sim::reactive::ReactiveObs`) on a real compiled model — the
-//! interval projection (slice 2) feeding the realized draw on a dedicated obs
-//! RNG (slice 3). The committed reactive golden is the model under test.
+//! gh#204: the forward reactive observation evaluator
+//! (`sim::reactive::ReactiveObs`) and agenda on a real compiled model: the
+//! interval projection feeding the realized draw on a dedicated obs RNG. The
+//! committed reactive golden is the model under test.
 
 use sim::reactive::ReactiveObs;
 use sim::rng::StatefulRng;
@@ -77,7 +77,7 @@ fn reactive_agenda_enqueues_after_lag_and_fires_once() {
     assert_eq!(agenda.firings()[0].fire_time, 28.0, "after=21 → fire at 7+21");
     assert!(agenda.due_iv_idxs(21.0).is_empty(), "not due before the lag elapses");
 
-    // once=true: a later emit must NOT re-enqueue.
+    // once=true: a later emit must not re-enqueue.
     agenda.accumulate(&[5, 0]);
     agenda.on_boundary(14.0, &int_s, &real_s, &params, &c, &mut rng);
     assert_eq!(agenda.firings().len(), 1, "once=true fires exactly once");

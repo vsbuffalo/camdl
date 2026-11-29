@@ -1,12 +1,12 @@
-//! gh#718: what the defect-2 gate costs, in the unit that decides it.
+//! gh#718: what gating ancestor sampling costs, in the unit that decides it.
 //!
 //! Gating ancestor sampling on "an ancestry was actually drawn" reduces how
 //! often the reference trajectory can detach from its own past. That is a loss
-//! of STATISTICAL EFFICIENCY per sweep — successive sweeps return more similar
+//! of statistical efficiency per sweep — successive sweeps return more similar
 //! trajectories, so there are fewer effectively-independent draws.
 //!
 //! It is not obviously a loss overall, because the same change makes each sweep
-//! CHEAPER: `fill_ancestor_log_weights` and `splice_log_ratio` are skipped
+//! cheaper: `fill_ancestor_log_weights` and `splice_log_ratio` are skipped
 //! wherever the gate closes, which on a weekly-observed model is most substeps.
 //!
 //! The quantity that combines the two is **ESS per second** — effective sample
@@ -22,7 +22,7 @@
 //!   mode ancestor sampling exists to prevent.
 //! - `ESS/sweep` and `ESS/sec` for a functional of the latent trajectory.
 //!
-//! This is a MEASUREMENT, not a gate: it asserts only that the chain moved at
+//! This is a measurement, not a gate: it asserts only that the chain moved at
 //! all, so it cannot fail spuriously on a slow machine. Run it with
 //! `--nocapture` and read the table.
 
@@ -179,7 +179,7 @@ fn report_the_mixing_cost_of_the_ancestor_sampling_gate() {
     let mut renewal_bins_sum = [0.0f64; 10];
     let mut renewal_bins_n = [0usize; 10];
     let (mut opportunities, mut proposed, mut accepted) = (0usize, 0usize, 0usize);
-    // Functional: prevalence at the LAST substep. The terminal state is the
+    // Functional: prevalence at the last substep. The terminal state is the
     // hardest coordinate for the sampler to renew, so it is the honest one.
     let mut series: Vec<f64> = Vec::with_capacity(n_sweeps);
 

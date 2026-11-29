@@ -1,10 +1,9 @@
 //! Tests for observation-level parameter support.
 //!
 //! Verifies that obs model parameters (e.g., NegBinomial dispersion k,
-//! reporting rate rho) are correctly evaluated with current params — not
-//! baked in at construction time. This was the key bug that the trait
-//! refactor fixed: PGAS/PMMH now pass params at call time via
-//! ObservationModel::log_likelihood(state, obs_idx, params).
+//! reporting rate rho) are evaluated with the params passed at call time
+//! (`ObservationModel::log_likelihood(state, obs_idx, params)`), not fixed
+//! at construction, so a sampler scores each proposal at its own values.
 
 use std::sync::Arc;
 use std::collections::HashMap;
@@ -34,7 +33,7 @@ use sim::{
 ///
 /// The model has one transition (death at rate mu*N) and one observation
 /// stream (NegBinomial with mean=projected, dispersion=k). The key point
-/// is that `k` is a PARAMETER (index into the params array), not a constant.
+/// is that `k` is a parameter (index into the params array), not a constant.
 fn model_with_obs_param() -> (Arc<CompiledModel>, Vec<f64>) {
     let model = Model {
         constants: vec![],
@@ -85,7 +84,7 @@ fn model_with_obs_param() -> (Arc<CompiledModel>, Vec<f64>) {
                 likelihood: Likelihood::NegBinomial(NegBinomialLikelihood {
                     // mean = projected (cumulative deaths)
                     mean: ir::Diffable::new(Expr::Projected(ProjectedExpr { projected: () })),
-                    // dispersion = k (a PARAMETER, not a constant)
+                    // dispersion = k (a parameter, not a constant)
                     dispersion: ir::Diffable::new(Expr::Param(ParamExpr { param: "k".into() })),
                 }),
             },
@@ -123,9 +122,8 @@ fn model_with_obs_param() -> (Arc<CompiledModel>, Vec<f64>) {
 
 /// T1: Changing obs-level parameter `k` changes the log-likelihood.
 ///
-/// With the old ObsStreamSpec closure API, changing k in the params array
-/// had NO EFFECT because k was baked into the closure at construction time.
-/// With MultiStreamObsModel, k is evaluated from params at call time.
+/// MultiStreamObsModel evaluates k from params at call time; an observation
+/// model that fixed k at construction would score all three values alike.
 #[test]
 fn test_obs_param_changes_loglik() {
     let (compiled, params) = model_with_obs_param();
@@ -172,7 +170,7 @@ fn test_obs_param_changes_loglik() {
     assert!(ll_k1.is_finite(), "k=1 loglik should be finite, got {}", ll_k1);
     assert!(ll_k100.is_finite(), "k=100 loglik should be finite, got {}", ll_k100);
 
-    // They should all be DIFFERENT — the obs model responds to k changes
+    // They should all be different — the obs model responds to k changes
     assert!((ll_k10 - ll_k1).abs() > 0.01,
         "k=10 and k=1 should give different logliks: {} vs {}", ll_k10, ll_k1);
     assert!((ll_k10 - ll_k100).abs() > 0.001,
@@ -184,8 +182,8 @@ fn test_obs_param_changes_loglik() {
 
 /// T2: log_likelihood_from_flows also responds to obs-level params.
 ///
-/// This is the code path used by PGAS (which passes cumulative flows
-/// directly, not ParticleState).
+/// It wraps `log_likelihood_from_flows_and_counts`, the path PGAS scores
+/// through (it passes per-stream bins directly, not a ParticleState).
 #[test]
 fn test_obs_param_from_flows() {
     let (compiled, params) = model_with_obs_param();
@@ -202,7 +200,7 @@ fn test_obs_param_from_flows() {
         compiled.clone(),
     ).unwrap();
 
-    // Phase 2a: the flat helper's first arg is now the per-stream `acc` bin.
+    // The flat helper's first argument is the per-stream `acc` bin vector.
     // One `FlowSum(vec![0])` stream ⇒ one slot, so `acc[0]` is the bin (10).
     let acc: Vec<u64> = vec![10];
 
@@ -224,7 +222,7 @@ fn test_obs_param_from_flows() {
 ///
 /// log_likelihood(state, obs_idx, params) should equal
 /// log_likelihood_from_flows(state.acc, obs_idx, params) — both read the
-/// per-stream `acc` bin (Phase 2a). The trait path unpacks `state.acc`; the
+/// per-stream `acc` bin. The trait path unpacks `state.acc`; the
 /// flat helper takes `acc` directly.
 #[test]
 fn test_obs_model_consistency() {

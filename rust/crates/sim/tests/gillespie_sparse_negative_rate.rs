@@ -1,21 +1,21 @@
-//! gh#208 regression: a transition rate that goes NEGATIVE on the Gillespie
-//! *sparse* propensity-update path must raise `SimError::NegativePropensity`,
-//! consistent with the full `eval_propensities` path and every other backend —
-//! it must NOT be silently clamped to 0 by `eval_one`'s `.max(0.0)`.
+//! gh#208 regression: a transition rate that goes negative on the Gillespie
+//! *sparse* propensity-update path (`eval_one`) must raise
+//! `SimError::NegativePropensity`, consistent with the full `eval_propensities`
+//! path and every other backend, and must not be clamped to 0.
 //!
-//! Fixture: `tests/fixtures/regression/gh208_sparse_negative_rate.ir.json`
+//! Fixture: `tests/fixtures/regression/ir/gh208_sparse_negative_rate.ir.json`
 //! (SIR + waning; `recover` rate `gamma * I * (cap - I) / N` crosses zero once
 //! `I > cap = 9`). The model is non-absorbing at t=0, so the initial full
 //! propensity evaluation does not catch the negative rate — only the incremental
-//! sparse update does, where the clamp lives. `wane` keeps `lambda_total > 0`
+//! sparse update does. `wane` keeps `lambda_total > 0`
 //! across the crossing so the absorbing-state safety-net recompute does not fire
 //! on every seed, making the silent clamp observable (seed-dependent).
 //!
-//! On current code, seeds 6 and 16 complete silently (the negative `recover`
-//! rate is clamped to 0, the transition vanishes, `I` parks near the cap); the
-//! other seeds happen to drive `lambda_total <= 0` and get caught by the
-//! safety-net full recompute. After the fix, the sparse path errors on every
-//! crossing seed. (Process post-mortem:
+//! With a clamp on the sparse path, seeds 6 and 16 complete silently (the
+//! negative `recover` rate is clamped to 0, the transition vanishes, `I` parks
+//! near the cap); the other seeds happen to drive `lambda_total <= 0` and are
+//! caught by the safety-net full recompute. So the test runs seeds 6 and 16,
+//! which only a check on the sparse path catches. (Process post-mortem:
 //! docs/dev/incidents/2026-06-16-gillespie-silent-wrong-test-sidestep.md.)
 
 use std::path::PathBuf;
@@ -28,9 +28,9 @@ use sim::{
     GillespieSim,
 };
 
-/// Seeds that complete *silently* on the buggy code (the negative `recover` rate
-/// is clamped on the sparse update rather than erroring). These are the RED
-/// seeds: `is_err()` is false today, true after the fix.
+/// Seeds that complete silently when the sparse update clamps the negative
+/// `recover` rate rather than erroring: the seeds on which this test fails
+/// against a clamp.
 const SILENT_SEEDS: &[u64] = &[6, 16];
 
 fn fixture_path() -> PathBuf {
@@ -98,7 +98,7 @@ fn sparse_negative_rate_errors_not_clamped() {
 /// Negative control: with `cap` large enough that `(cap - I)` never goes
 /// negative, the same model has all-non-negative rates and must complete
 /// normally on the very seeds that error above. Without this the test could
-/// pass vacuously (e.g. if `eval_one` started erroring unconditionally).
+/// pass vacuously (e.g. if `eval_one` errored unconditionally).
 #[test]
 fn non_crossing_rate_still_completes() {
     let mut model = load();

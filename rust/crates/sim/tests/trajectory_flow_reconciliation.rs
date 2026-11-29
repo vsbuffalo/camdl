@@ -99,7 +99,7 @@ fn assert_reconciles(
         );
     }
 
-    // (2) Aggregate: Σ flow_infection == S₀ − S_final over the WHOLE path.
+    // (2) Aggregate: Σ flow_infection == S₀ − S_final over the whole path.
     let s0 = snaps[0].int_state.counts[s_idx] as f64;
     let s_final = snaps.last().unwrap().int_state.counts[s_idx] as f64;
     let sum_inf: f64 = snaps.iter().map(|sn| sn.flows.value(inf_idx)).sum();

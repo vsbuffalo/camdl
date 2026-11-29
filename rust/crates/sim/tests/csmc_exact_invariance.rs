@@ -1,18 +1,17 @@
 //! gh#718: does one `csmc_as` sweep leave `p(X | θ, y)` invariant?
 //!
-//! Every previous check on this kernel pins a PIECE of it —
+//! The other checks on this kernel each pin a piece of it:
 //! `csmc_splice_ratio_oracle` pins `splice_log_ratio` against
 //! `complete_data_loglik`, `pgas_ancestor_weight` pins the Eq.-(17) weight,
 //! `csmc_splice_continuity` pins that the returned path does not jump. None of
-//! them asks the only question that matters: applied to a draw from the target,
-//! does the kernel return a draw from the target?
+//! them asks whether the kernel, applied to a draw from the target, returns a
+//! draw from the target.
 //!
 //! # Why this fixture can answer it exactly
 //!
-//! The measurement in gh#718 needed sampling-importance-resampling for a ground
-//! truth, so every comparison carried the ground truth's own Monte-Carlo error
-//! and the verdict rested on a 11-SE gap. Here there is no ground-truth error at
-//! all. The model is small enough that the **entire support is enumerable**: a
+//! A ground truth built by sampling-importance-resampling carries its own
+//! Monte Carlo error into every comparison. Here there is no ground-truth error
+//! at all. The model is small enough that the entire support is enumerable: a
 //! plain (non-overdispersed) SIR has no continuous noise, so a trajectory is
 //! determined by its per-substep integer flows, and with `N₀ = 6` over 4
 //! substeps that is a few thousand paths. Enumerate them, score each with
@@ -60,9 +59,10 @@ use sim::rng::StatefulRng;
 
 const DT: f64 = 1.0;
 const N_SUBSTEPS: usize = 4;
-/// Two substeps with the ONLY observation at the end: the single ancestor-
-/// sampling move that matters runs on uniform (identity) ancestry, and no later
-/// resampling step can restore the reference lineage to the free particles.
+/// Two substeps with the only observation at the end: no substep draws an
+/// ancestry, so an ancestor-sampling move would run on identity ancestry, and
+/// no later resampling step could restore the reference lineage to the free
+/// particles.
 const TRAP: [(usize, f64); 1] = [(1, 3.0)];
 const TRAP_SUBSTEPS: usize = 2;
 /// Local compartment indices in `sir_basic` (compartments are `S, I, R`).
@@ -75,10 +75,11 @@ const TR_RECOVERY: usize = 1;
 
 /// Which substeps carry a prevalence reading, and what it reads.
 ///
-/// Two schedules, because they exercise different code. DENSE observes every
-/// substep, so `csmc_as` resamples at every one. SPARSE leaves substeps
-/// unobserved, where the weights are uniform and `csmc_as` SKIPS resampling
-/// entirely — a path the dense schedule never reaches.
+/// Two schedules, because they exercise different code. `DENSE` observes every
+/// substep, so `csmc_as` resamples at every substep after the first (a substep
+/// resamples on the weights the previous substep's observation left). `SPARSE`
+/// leaves substeps unobserved, so some substeps see uniform weights and
+/// `csmc_as` skips resampling there, a path the dense schedule never reaches.
 const DENSE: [(usize, f64); 4] = [(0, 3.0), (1, 3.0), (2, 2.0), (3, 2.0)];
 const SPARSE: [(usize, f64); 2] = [(1, 3.0), (3, 2.0)];
 
@@ -295,11 +296,11 @@ fn draw_categorical(p: &[f64], u: f64) -> usize {
     p.len() - 1
 }
 
-/// The control that makes the invariance test above mean anything: `π` is
-/// built from `complete_data_loglik`, which scores a path with
+/// The control for the invariance tests below: `π` is built from
+/// `complete_data_loglik`, which scores a path with
 /// `log_transition_density_substep`. If that density is not the law
-/// `step_one` actually draws from, then `π` is not the kernel's target and a
-/// failure above would say nothing about ancestor sampling.
+/// `step_one` actually draws from, then `π` is not the kernel's target and an
+/// invariance failure would say nothing about ancestor sampling.
 ///
 /// So measure it: draw the substep many times from a fixed state and compare
 /// the empirical flow frequencies against the density, cell by cell.
@@ -375,7 +376,7 @@ fn one_sweep_leaves_the_smoothing_target_invariant() {
     check_invariance(&DENSE, N_SUBSTEPS, true, "dense (observation on every substep)");
 }
 
-/// The same question on a schedule with UNOBSERVED substeps, where the weights
+/// The same question on a schedule with unobserved substeps, where the weights
 /// are uniform and `csmc_as` skips resampling altogether. The dense schedule
 /// never reaches that branch, so without this case the skip is unexercised.
 #[test]
@@ -456,7 +457,7 @@ fn check_invariance(
     } else {
         // gh#718 defect 2: this fixture has no substep where an ancestry is
         // drawn, so the correct behaviour is that ancestor sampling never runs.
-        // Asserting that is what makes the fixture a REGRESSION test: remove the
+        // Asserting that is what makes the fixture a regression test: remove the
         // `did_resample` gate and these counters go non-zero, firing here
         // immediately rather than waiting for the statistic below to accumulate
         // enough draws to notice.
@@ -508,15 +509,17 @@ fn check_invariance(
 }
 
 /// The sharpest available case for one specific mechanism: ancestor sampling
-/// applied on top of IDENTITY free ancestry, with no later resampling step to
+/// applied on top of identity free ancestry, with no later resampling step to
 /// restore the reference's lineage to the free particles.
 ///
-/// Two substeps, observation only at the end. Substep 0 has uniform weights but
-/// every particle shares the deterministic initial state, so its ancestor move
-/// is vacuous. Substep 1 also has uniform weights — the free particles have
-/// diverged by then, so its ancestor move is real, it runs on identity
-/// ancestry, and nothing after it can resample. That is the camdl analogue of
-/// the exactly-enumerated counterexample in the gh#718 review.
+/// Two substeps, observation only at the end. Substep 0 has uniform weights and
+/// every particle shares the deterministic initial state. Substep 1 also has
+/// uniform weights, but the free particles have diverged by then, so an
+/// ancestor move there would be a real move on identity ancestry, with nothing
+/// after it to resample. That is the camdl analogue of the exactly-enumerated
+/// counterexample in gh#718. `csmc_as` skips ancestor sampling on a substep
+/// that did not resample, so the test requires that no move is proposed and
+/// that the returned paths are distributed as `π`.
 #[test]
 fn one_sweep_is_invariant_with_no_resampling_step_at_all() {
     check_invariance(&TRAP, TRAP_SUBSTEPS, false, "trap (no substep ever draws an ancestry)");

@@ -248,7 +248,7 @@ fn control_exact_likelihood_scale_does_not_collapse() {
 /// is larger in the tails, which is where a chain that has drifted spends its
 /// time).
 ///
-/// Parked, not skipped: the scale bound this branch adds cannot satisfy it. At
+/// Parked, not skipped: the scale bound (`LOG_SCALE_MIN`) cannot satisfy it. At
 /// sigma = 2 the attainable acceptance is 2Φ(−sigma/√2) = 15.7%, below the
 /// 26.8% target at d = 6, so the Robbins–Monro recursion has no root and no
 /// bound on lambda puts the scale where this test asks. Measured directly:
@@ -378,8 +378,8 @@ fn noise_aware_target_grows_the_shape_term_in_every_block() {
 /// that no noise level leaves the chain taking no accepted move at all.
 ///
 /// Parked with the other three: at sigma = 5 the attainable acceptance is
-/// 4e-5 against a target of 0.2461 at d = 17, so this asks for behaviour no
-/// bound on the scale can produce.
+/// 2Φ(−5/√2) ≈ 4e-4 against a target of 0.268 at d = 6, so this asks for
+/// behaviour no bound on the scale can produce.
 #[test]
 #[ignore = "specifies the noise-aware target acceptance (fix 2 of docs/dev/proposals/2026-08-28-pmmh-proposal-adaptation.md), which is not built. The scale bound cannot satisfy it: at these noise levels the target itself is unattainable, so no bound holds the scale where this asks."]
 fn noise_aware_target_avoids_sustained_zero_acceptance() {
@@ -425,8 +425,8 @@ fn noise_aware_target_avoids_sustained_zero_acceptance() {
 /// to rest exactly on `LOG_SCALE_MIN` and stays there.
 ///
 /// This is the difference between a proposal that is merely too narrow and one
-/// that is numerically zero — at lambda = 5.9e-17 (measured before the bound)
-/// every proposed move is identical to the current state.
+/// that is numerically zero — at lambda = 5.9e-17, which this run reaches
+/// without the bound, every proposed move is identical to the current state.
 #[test]
 fn the_scale_comes_to_rest_on_its_bound_rather_than_running_to_zero() {
     let (_, adapt) = run(N_STEPS, 5.0, 3.0);
@@ -479,10 +479,10 @@ fn a_run_pinned_at_the_bound_reports_how_long_it_sat_there() {
 
 // ── What freezing at the end of warm-up delivers ───────────────────────────
 //
-// `adapt_scale` used to run from step 0 to the last step of the chain, so the
-// drift it accumulated was bounded by the run length rather than by any
-// adaptation budget, and the draws a run kept were produced while the proposal
-// was still shrinking under them. Adaptation now stops at `adapt_stop`.
+// Adaptation stops at `adapt_stop`. An adaptation that ran to the last step of
+// the chain would accumulate drift bounded by the run length rather than by any
+// adaptation budget, and the draws a run kept would be produced while the
+// proposal was still shrinking under them.
 
 /// Both adapting quantities stop at the boundary, exactly: the run's last
 /// 2,500 steps leave λ and the Haario factor bit-identical to what the first
@@ -491,8 +491,7 @@ fn a_run_pinned_at_the_bound_reports_how_long_it_sat_there() {
 /// σ = 2 is the arm that makes this visible. It sits below the noise level at
 /// which λ reaches its `LOG_SCALE_MIN` floor within the run (σ = 5 gets there
 /// by step ~1,400, after which λ cannot move anyway), so an unfrozen chain
-/// keeps driving λ down for the whole run: 4.788e-4 at step 2,500 against
-/// 1.364e-4 at step 5,000, measured before this change.
+/// would keep driving λ down for the whole run.
 #[test]
 fn lambda_and_the_shape_term_stop_moving_at_the_end_of_warm_up() {
     let (_, at_boundary) = run(ADAPT_STOP, 2.0, 3.0);

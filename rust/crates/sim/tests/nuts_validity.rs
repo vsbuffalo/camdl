@@ -31,7 +31,8 @@
 //! 5. *Prior-only runs recover the truncated prior* under PGAS+NUTS and under
 //!    PMMH (whose kernel ODE-MH shares): τ ~ exponential(5.99) on [1e-6, 2.5],
 //!    ρ ~ beta(2, 5) on [0.1, 0.9] (both `LogInterval`) and κ ~ half_normal(1)
-//!    on [0, ∞) (`LowerBounded { 0 }`), proposal §12.3.
+//!    on [0, ∞) (`LowerBounded { 0 }`), the pass criteria of
+//!    `docs/dev/proposals/2026-10-29-support-keyed-transforms.md` §12.3.
 //!
 //! The per-parameter target *value and gradient* the PGAS closure assembles
 //! from these pieces (`Prior::log_density_and_grad_z`) are
@@ -68,8 +69,8 @@ use sim::inference::{BoundObs, MultiStreamObsModel};
 use sim::rng::StatefulRng;
 
 
-/// The exponential prior rate on τ used throughout (the rate of the B-spline
-/// smoothing-scale prior these diagnostics were first run for).
+/// The exponential prior rate on τ used throughout (the rate of a B-spline
+/// smoothing-scale prior).
 const LAMBDA: f64 = 5.99;
 /// Euler–Mascheroni γ: E[log E] = −γ for E ~ exponential(1), so
 /// E[log τ] = −γ − ln λ for τ ~ exponential(λ).
@@ -169,8 +170,7 @@ fn every_transform_derivative_matches_finite_differences() {
 
 /// No map has a wall: the log-Jacobian and its gradient are finite at every
 /// finite z, and θ stays in the closed domain, out to z = ±700 (θ = lo + eᶻ
-/// overflows past z ≈ 709.8, which no posterior reaches). This replaces the
-/// test that a boxed `Log` was −∞ outside its box.
+/// overflows past z ≈ 709.8, which no posterior reaches).
 #[test]
 fn every_log_jacobian_is_finite_everywhere() {
     for (label, p, _) in transform_cases() {
@@ -330,15 +330,15 @@ fn nuts_on_unboxed_log_tau_rarely_diverges_and_has_the_right_moments() {
 /// the NUTS kernel on unboxed log τ. Measured at seeds 1–4: 2 (per chain
 /// 0, 2, 0, 0). Over ten disjoint seed sets (1–4, 11–14, …, 91–94) the total
 /// ranged 2–13, so the bound sits 3× above the worst seen, and still 5×
-/// below the fewest the walled boxed `Log` map produced before
-/// support-keyed transforms (208), which keeps "rare overshoot in a stiff
-/// tail" apart from "a wall".
+/// below the fewest that a boxed log map with a wall (a log-Jacobian of −∞
+/// outside the box) produced over the same seed sets (208), which keeps
+/// "rare overshoot in a stiff tail" apart from "a wall".
 const MAX_UNBOXED_DIVERGENT: usize = 40;
 
 // ── 4. A boxed parameter has no wall ─────────────────────────────────────
 
-/// log τ under exponential(λ) boxed to [1e-6, 2.5]. Under the walled `Log`
-/// map this diverged routinely (271 over 4 × 4,000 at seeds 1–4, 208–288
+/// log τ under exponential(λ) boxed to [1e-6, 2.5]. Under a log map with a
+/// wall this diverged routinely (271 over 4 × 4,000 at seeds 1–4, 208–288
 /// over ten seed sets): the stiff right tail carried trajectories into the
 /// −∞ log-Jacobian past ln 2.5. Under `LogInterval` the end is z = +∞ and the
 /// tail is the log-Jacobian's, so the boxed run must diverge no more than the
@@ -499,8 +499,8 @@ fn ks_exponential(mut x: Vec<f64>, lambda: f64) -> f64 {
 }
 
 /// PGAS + NUTS on a model with no likelihood for its parameters draws the
-/// prior: τ ~ exponential(5.99) through the unbounded `Log` transform, and
-/// z ~ N(0, 1) through `None`. This is the whole θ-step as a fit runs it —
+/// prior: τ ~ exponential(5.99) through `LowerBounded { 0 }`, and z ~ N(0, 1)
+/// through `Identity`. This is the whole θ-step as a fit runs it —
 /// transform, prior, Jacobian, gradient, NUTS, dense-mass and step-size
 /// adaptation — composed with the CSMC x-step.
 #[test]
@@ -587,11 +587,11 @@ const KS_C: f64 = 2.0;
 /// Upper bound on the post-adaptation divergences of the prior-only PGAS
 /// run, over 4 chains × 2,000 kept. Measured at seeds 1–4: 0; over ten
 /// disjoint seed sets, at most 1. Without a box neither coordinate has a
-/// wall, so the bound only has to separate that from the boxed regime the
-/// branch measured through PGAS (21–51 per chain at 4,000 kept).
+/// wall, so the bound only has to separate that from a boxed map with a
+/// wall measured through PGAS (21–51 per chain at 4,000 kept).
 const MAX_PRIOR_ONLY_DIVERGENT: usize = 10;
 
-// ── 5. Prior-only runs recover the truncated prior (proposal §12.3) ─────────
+// ── 5. Prior-only runs recover the truncated prior (§12.3) ──────────────────
 
 /// |z| of a moment against the truncated law, the §12.3 pass bar (4 MCSE).
 const Z_TRUNC: f64 = 4.0;

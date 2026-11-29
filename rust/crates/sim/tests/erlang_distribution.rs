@@ -1,11 +1,10 @@
 //! Statistical validation that `consecutive()` Erlang-staging in camdl
 //! actually produces an Erlang-distributed latent period.
 //!
-//! Closes audit gap P1.3 from
-//! `docs/dev/reviews/2026-04-21-spec-claims-vs-tests.md`. Spec §14
-//! describes `consecutive((s, s_next) in consecutive(dim))` as
-//! producing an Erlang-k latent distribution when combined with rate
-//! `k·σ` on each sub-transition. The compiler-level test
+//! `docs/camdl-language-spec.md` §9.4 describes a chain of transitions
+//! over `(s, s_next) in consecutive(dim)` as producing an Erlang-k latent
+//! distribution when combined with rate `k·σ` on each sub-transition.
+//! The compiler-level test
 //! (test_compiler.ml::test_consecutive_pair_count) verifies the IR
 //! has k-1 transitions. This file verifies the *runtime dynamics*
 //! actually match the analytical Erlang survival function.
@@ -19,8 +18,8 @@
 //!   4. At selected time points, assert the mean across seeds matches
 //!      the analytical prediction within a tolerance scaled by N.
 //!
-//! Why this is slow (#[ignore]): 5000 seeds × 15-day simulation ≈ 10 s
-//! locally. Opt-in for nightly / manual verification.
+//! The tests are `#[ignore]`: each runs 200 seeds of 10,000 individuals
+//! through Gillespie, which is too slow for the default suite.
 //!
 //! Reference values generated with scipy.stats.gamma:
 //!   from scipy.stats import gamma
@@ -158,12 +157,11 @@ fn erlang_3_latent_matches_analytical_survival() {
     let compiled = CompiledModel::new(model).unwrap();
     let params = compiled.default_params.clone();
 
-    // SE of mean is σ_T / √(n0·n_seeds) ≈ sqrt(variance) per seed, avged.
-    // var(indicator 1_{T>t}) = p·(1-p); for p~0.5, σ ≈ 0.5.
-    // SE per seed's E_total(t) ≈ sqrt(n0 · 0.25) = 50
-    // SE of mean across n_seeds = 50 / sqrt(200) ≈ 3.5
-    // Use 3σ band: tolerance ≈ 10-15 particles. n0=10000 scales the
-    // expected survival by 10000; tolerance in absolute count is ~15.
+    // With no coupling, each individual's survival past t is an independent
+    // indicator with p = surv(t), so one seed's E_total(t) has variance
+    // n0·p·(1-p) and the mean over n_seeds has standard error
+    // sqrt(n0·p·(1-p) / n_seeds): about 3.5 counts at p = 0.5. The tolerance
+    // is three standard errors plus a floor of 5 counts.
 
     for (t, surv) in erlang_3_survival_reference() {
         let expected = surv * n0 as f64;

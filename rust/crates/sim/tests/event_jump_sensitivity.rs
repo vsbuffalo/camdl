@@ -1,10 +1,10 @@
-//! The event-jump sensitivity through the whole pipeline (gh#275 §1g): a `.camdl`
+//! The event-jump sensitivity through the whole pipeline
+//! (`docs/dev/proposals/2026-06-26-ode-nuts-gradient-spine.md` §1g): a `.camdl`
 //! source → `camdlc` (which emits each action's `∂amount/∂θ`) → `CompiledModel`
-//! → `det_grad`, checked against a central finite difference of the VALUE path
+//! → `det_grad`, checked against a central finite difference of the value path
 //! (`compute_ode_loglik`, which runs the same effects through `run_ode`).
 //!
-//! The model is the shape of the report that motivated the feature: an
-//! age-structured SEIR whose only effects are yearly school-entry transfers —
+//! The model is an age-structured SEIR whose only effects are yearly school-entry transfers —
 //! on a fixed day each year a fixed fraction of every young compartment moves
 //! to its old counterpart, four transfers at one instant, each reading the
 //! pre-event state — plus an annual importation whose size is estimated. The

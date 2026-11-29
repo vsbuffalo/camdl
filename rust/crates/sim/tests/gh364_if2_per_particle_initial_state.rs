@@ -1,4 +1,4 @@
-//! gh#364 — every IF2 particle must draw its OWN initial state from its OWN
+//! gh#364 — every IF2 particle must draw its own initial state from its own
 //! perturbed θ, otherwise a pure initial-condition parameter (declared
 //! `perturb_only_at_t0`) is
 //! unestimatable: the swarm has zero initial-state spread, the weights carry
@@ -22,8 +22,8 @@
 //! is the `npars × Np` matrix that `randwalk_perturbation` (`src/mif2.c`) has
 //! just jittered column-by-column, one column per particle.
 //!
-//! Before the fix camdl evaluated the initial state once at `current_params`
-//! ONCE from the iteration-mean θ and copied the result to every particle.
+//! The defect pinned: the initial state was evaluated once, from the
+//! iteration-mean θ, and the result copied to every particle.
 //!
 //! Two tests:
 //!   1. `if2_initial_state_uses_each_particles_own_theta` — exact, no
@@ -32,8 +32,8 @@
 //!   2. `pure_ic_ivp_param_is_identified` — the harm, on a real
 //!      chain-binomial SIR whose `i0` is a pure IC parameter (it appears in
 //!      `initial_conditions` and in no rate and in no observation): IF2 must
-//!      recover it, and the weights must exert selection pressure on it
-//!      (weighted-variance ratio < 1).
+//!      recover it from a start on the far side of the truth. The
+//!      weighted-variance ratio is printed as a diagnostic, not asserted.
 
 use sim::inference::if2::{If2Step, ZSd};
 use std::sync::{Arc, Mutex};
@@ -204,12 +204,12 @@ fn if2_initial_state_uses_each_particles_own_theta() {
 
 const N_POP: f64 = 10_000.0;
 const TRUE_I0: f64 = 0.006; // I₀ = 60
-// I₀ = 100 — 1.67× HIGH, and deliberately on the far side of the truth from
+// I₀ = 100 — 1.67× high, and deliberately on the far side of the truth from
 // the midpoint of the declared bounds (0.0253). A `perturb_only_at_t0`
 // parameter perturbed
 // symmetrically on the logit scale but averaged back on the natural scale
 // picks up a Jensen drift toward that midpoint, which is data-free: it happens
-// whether or not the weights carry any information. Starting BELOW the truth
+// whether or not the weights carry any information. Starting below the truth
 // would let that drift walk the estimate through the answer and pass a broken
 // filter. Starting above makes the drift push away from the truth, so only
 // genuine selection can close the gap.
@@ -218,7 +218,7 @@ const N_DAYS: usize = 20; // exponential-growth window (R₀ = 2, no depletion)
 const NEGBIN_K: f64 = 5.0; // observation dispersion (Var = μ + μ²/k)
 
 /// SIR whose initial conditions are parameterized by `i0` (the initially
-/// infectious fraction). `i0` appears ONLY in `initial_conditions` — no
+/// infectious fraction). `i0` appears only in `initial_conditions` — no
 /// transition rate mentions it, and the observation model below does not use
 /// it either. It is therefore a *pure* IC parameter: the only channel through
 /// which the data can inform it is the spread of x₀ across the swarm.
@@ -359,17 +359,17 @@ fn pure_ic_sir_model() -> (CompiledModel, Vec<f64>) {
     (compiled, params)
 }
 
-/// Daily PREVALENCE (compartment `I`) observed with NegBin(k = NEGBIN_K).
+/// Daily prevalence (compartment `I`) observed with NegBin(k = NEGBIN_K).
 ///
 /// Prevalence rather than incidence, and a wide dispersion, on purpose: in the
 /// exponential-growth window `I(t) ≈ I₀ e^{(β−γ)t}`, so the whole series scales
 /// with `i0` — informative — while the between-particle spread stays small
-/// relative to the observation noise, which keeps ESS healthy on BOTH arms.
+/// relative to the observation noise, which keeps ESS healthy on both arms.
 /// (Tight daily-incidence observations put a mis-started swarm deep in the
 /// likelihood tail, where the filter degenerates before it can be shown to
 /// have learned nothing — a red for the wrong reason.)
 ///
-/// The likelihood does NOT read `params` — `i0` reaches the data only through
+/// The likelihood does not read `params` — `i0` reaches the data only through
 /// x₀, which is exactly the channel gh#364 severed.
 struct NegBinPrevalence {
     observations: Vec<f64>,
@@ -443,7 +443,7 @@ fn pure_ic_ivp_param_is_identified() {
     let mut start_params = true_params.clone();
     start_params[2] = START_I0;
 
-    // Estimate ONLY the pure-IC parameter; beta and gamma are held at truth so
+    // Estimate only the pure-IC parameter; beta and gamma are held at truth so
     // the test isolates the IC channel.
     let if2_params = vec![EstimatedParam {
         name: "i0".into(),
@@ -459,8 +459,8 @@ fn pure_ic_ivp_param_is_identified() {
         dt: 1.0,
         t_start: 0.0,
         simplex_groups: vec![],
-        // The step in z: ±0.003 in i0 at the box's midpoint, i.e. ±30
-        // initial infectious out of N = 10 000; at t = 0 only.
+        // The step in z: ±0.003 in i0 at the starting value START_I0, i.e.
+        // ±30 initial infectious out of N = 10 000; at t = 0 only.
         steps: vec![If2Step::time_zero_only(ZSd::new(
             Transform::Interval { lo: 0.0005, hi: 0.05 }.step_from_natural(0.003, START_I0)).unwrap())],
         skip_first_obs_from_loglik: false,
@@ -499,7 +499,7 @@ fn pure_ic_ivp_param_is_identified() {
     // independent of each particle's i0 (`weighted_var_ratio` ≈ 1 above), so
     // resampling is a blind subsample and nothing pulls the filter mean toward
     // the truth. What motion remains is the data-free logit/natural-scale
-    // Jensen drift, which pushes i0 UP toward the midpoint of its bounds —
+    // Jensen drift, which pushes i0 up toward the midpoint of its bounds —
     // away from TRUE_I0 < START_I0. Closing this gap requires selection.
     assert!(
         (i0_hat - TRUE_I0).abs() < 0.3 * TRUE_I0,

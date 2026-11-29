@@ -3,12 +3,12 @@
 //! The language spec says initial conditions are evaluated at `t_start`
 //! (§15.1, §17), the time `simulate { from }` sets. Every evaluation in the
 //! initial-state seam (`initial_state_mean`, `_draw`, `_logpdf`,
-//! `_logpdf_grad`, `initial_state_continuous`, `ic_grad_seed`) built its
-//! evaluation context with `t: 0.0`, so an entry that reads `t` or a forcing
-//! took its value at day 0 for a run that starts later. A port of He, Ionides
-//! & King (2010), whose `init {}` scales the initial fractions by the
-//! population forcing on the first day, started from the population at day 0
-//! instead of at its own start.
+//! `_logpdf_grad`, `initial_state_continuous`, `ic_grad_seed`) must build its
+//! evaluation context at that time. One built at `t: 0.0` would give an entry
+//! that reads `t` or a forcing its value at day 0 for a run that starts later:
+//! a port of He, Ionides & King (2010), whose `init {}` scales the initial
+//! fractions by the population forcing on the first day, would start from the
+//! population at day 0 instead of at its own start.
 //!
 //! Each test starts the run at day 50 and seeds `A = t`: the seeded value must
 //! be 50 on every path.

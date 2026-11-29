@@ -1,12 +1,12 @@
-//! D77: PGAS's conditional sweep skips the resample exactly where the weights
-//! are exactly equal, by the same test the unconditional filters use
+//! PGAS's conditional sweep skips the resample exactly where the weights are
+//! exactly equal, by the same test the unconditional filters use
 //! (`resampling::log_weights_all_equal`), and nowhere else.
 //!
-//! Before D77 the sweep skipped wherever every unnormalised log weight was
-//! within 1e-10 of the first one. That band held weights that differ: here a
+//! A rule that skipped wherever every unnormalised log weight was within 1e-10
+//! of the first one would hold weights that differ: here a
 //! Poisson reading of prevalence with observed count 0 and rate `1e-13 · I`
 //! gives particle `j` the log weight `-1e-13 · I_j`, so particles with
-//! different prevalence differ by multiples of 1e-13, well inside the old band
+//! different prevalence differ by multiples of 1e-13, well inside that band
 //! and many orders above the resolution of those doubles. Those weights are
 //! not uniform, so the sweep must resample. A rate that does not read the
 //! state gives every particle the same weight, and the sweep must not.

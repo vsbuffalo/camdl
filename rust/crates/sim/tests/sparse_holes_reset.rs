@@ -1,19 +1,19 @@
-//! Sparse/holes: a HOLE must NOT suppress the incidence-accumulator reset.
+//! Sparse/holes: a hole must not suppress the incidence-accumulator reset.
 //!
 //! The fixed-bin (pomp `accumvars`) semantics require that the running
-//! incidence tally resets on the OBSERVATION GRID, once per observation index
-//! — regardless of whether that index carries an observed value or is a hole.
-//! A missing week therefore still closes its weekly bin; it does NOT merge two
+//! incidence tally resets on the observation grid, once per observation index,
+//! whether that index carries an observed value or is a hole. A missing week
+//! therefore still closes its weekly bin; it does not merge two
 //! weeks of incidence into the next observed bin.
 //!
 //! This is a filter-loop property (`particle_filter.rs`: the reset at the end
 //! of each obs-index iteration is unconditional, not gated on value presence).
-//! We probe it behaviourally with a DETERMINISTIC incidence flow, so the
+//! We probe it behaviourally with a deterministic incidence flow, so the
 //! predicted incidence at a bin is an exact function of how many substeps'
 //! flow accumulated into it. With a constant deterministic inflow of `K` per
 //! unit time and a weekly (7-unit) grid:
 //!   - reset fires at the hole  → week-(k+1) tally = 7·K (one week)
-//!   - reset SKIPPED at the hole → week-(k+1) tally = 14·K (merged k + k+1)
+//!   - reset skipped at the hole → week-(k+1) tally = 14·K (merged k + k+1)
 //!
 //! Asserting the week-(k+1) prediction equals 7·K (not 14·K) pins the reset.
 
@@ -144,7 +144,7 @@ fn hole_does_not_suppress_incidence_reset() {
     let dt = 1.0;
     let weekly = 7.0 * k; // 70 per week
 
-    // Weekly grid: 7, 14, 21, 28. Put a HOLE at week index 1 (t=14).
+    // Weekly grid: 7, 14, 21, 28. Put a hole at week index 1 (t=14).
     let times = vec![7.0, 14.0, 21.0, 28.0];
     let holed_cells = vec![
         Some(ObsCell::Scalar(weekly)),
@@ -172,8 +172,8 @@ fn hole_does_not_suppress_incidence_reset() {
         .expect("holed pfilter must run");
 
     let preds = res.predictions.expect("incidence obs → predictions recorded");
-    // Prediction at obs index 2 (t=21), the week AFTER the hole. If the reset
-    // fired at the hole (t=14), this bin tallies ONLY week-3 flow = 70. If the
+    // Prediction at obs index 2 (t=21), the week after the hole. If the reset
+    // fired at the hole (t=14), this bin tallies only week-3 flow = 70. If the
     // reset were (wrongly) gated on value-presence, the hole would skip its
     // reset and t=21 would carry weeks 2+3 merged = 140.
     let week_after_hole = preds[2].obs_mean;
@@ -182,7 +182,7 @@ fn hole_does_not_suppress_incidence_reset() {
          reset must still fire. Got {week_after_hole} (merged-bin bug would give {}).",
         2.0 * weekly);
 
-    // Sanity: the bin BEFORE the hole (t=7) is also one week.
+    // Sanity: the bin before the hole (t=7) is also one week.
     assert!((preds[0].obs_mean - weekly).abs() < 1e-6,
         "first bin must tally one week ({weekly}), got {}", preds[0].obs_mean);
 
@@ -193,15 +193,14 @@ fn hole_does_not_suppress_incidence_reset() {
         "hole index must contribute 0 to the loglik, got {}", res.ll_increments[1]);
 }
 
-/// gh#134 burn-in / conditioning window: a LEADING reset-only hole at
-/// `cond_from` must discard the warm-up incidence accumulated over
-/// `[t_start, cond_from)`, so the FIRST SCORED bin tallies only
-/// `(cond_from, first_obs]` — not the whole `[t_start, first_obs]` gap.
+/// Burn-in / conditioning window: a leading reset-only hole at `cond_from` must
+/// discard the warm-up incidence accumulated over `[t_start, cond_from)`, so
+/// the first scored bin tallies only `(cond_from, first_obs]`, not the whole
+/// `[t_start, first_obs]` gap.
 ///
-/// This is exactly the property a declared first period's START relies on
-/// (gh#833): the opening boundary is a reset with no score, so it rides the
-/// SAME per-obs-index reset this file already pins for interior holes — no
-/// new reset mechanism. Here we probe it at the filter-loop level
+/// A declared first period's start relies on this property: the opening
+/// boundary is a reset with no score, so it uses the same per-obs-index reset
+/// this file pins for interior holes. Here we probe it at the filter-loop level
 /// (the shared scoring/reset seam all cells route through).
 ///
 /// Deterministic inflow `K` per unit, t_start = 0, weekly grid. Without
@@ -218,7 +217,7 @@ fn conditioning_boundary_resets_leading_incidence() {
     let weekly = 7.0 * k; // 70 over one 7-unit week
     let two_weeks = 14.0 * k; // 140 — the inflated [0,14] bin if no reset at t=7
 
-    // Warm-up boundary at t=7: a LEADING hole, then real obs at 14, 21, 28 —
+    // Warm-up boundary at t=7: a leading hole, then real obs at 14, 21, 28,
     // the shape a first declared period opening at 7 puts on the union axis.
     let times = vec![7.0, 14.0, 21.0, 28.0];
     let cells = vec![
@@ -245,8 +244,8 @@ fn conditioning_boundary_resets_leading_incidence() {
     let preds = res.predictions.expect("incidence obs → predictions recorded");
 
     // obs index 0 is the leading hole at t=7: warm-up [0,7] accumulated here.
-    // obs index 1 is the FIRST SCORED bin at t=14. If the reset fired at the
-    // leading hole, this bin tallies ONLY (7,14] = 70. If the reset were
+    // obs index 1 is the first scored bin at t=14. If the reset fired at the
+    // leading hole, this bin tallies only (7,14] = 70. If the reset were
     // skipped, it would carry the whole [0,14] = 140.
     let first_scored = preds[1].obs_mean;
     assert!((first_scored - weekly).abs() < 1e-6,
@@ -255,7 +254,7 @@ fn conditioning_boundary_resets_leading_incidence() {
          [t_start, cond_from) must be reset away. Got {first_scored} \
          (no-reset bug would give the inflated {two_weeks}).");
 
-    // The leading hole itself contributes NO likelihood term.
+    // The leading hole itself contributes no likelihood term.
     assert!((res.ll_increments[0] - 0.0).abs() < 1e-9,
         "the leading conditioning hole must contribute 0 to the loglik, got {}",
         res.ll_increments[0]);
@@ -268,10 +267,10 @@ fn conditioning_boundary_resets_leading_incidence() {
     }
 }
 
-/// Negative control / cross-check: with the SAME deterministic flow but a
-/// DENSE series, the week-after prediction is identical (the reset fires every
-/// week regardless), so the holed-vs-dense difference is ONLY the omitted term
-/// at the hole — not a change in the latent tally.
+/// Cross-check: with the same deterministic flow but a dense series, every bin
+/// tallies one week, as the holed run's non-hole bins do, so the holed-vs-dense
+/// difference is only the omitted term at the hole, not a change in the latent
+/// tally.
 #[test]
 fn dense_baseline_matches_predictions_at_non_hole_indices() {
     let k = 10.0;

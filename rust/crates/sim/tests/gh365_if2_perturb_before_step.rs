@@ -1,4 +1,4 @@
-//! gh#365 — IF2 must perturb θ BEFORE the process step, so the same
+//! gh#365 — IF2 must perturb θ before the process step, so the same
 //! perturbed θ drives both the simulation of X_n and the measurement
 //! density g(y_n | X_n; θ).
 //!
@@ -13,7 +13,7 @@
 //!   w^m_{n,j}     = f_{Y_n|X_n}(y*_n | X^{P,m}_{n,j}; Θ^{P,m}_{n,j})       [weight]
 //! ```
 //!
-//! The SAME superscript-P θ appears in the process draw and in the weight.
+//! The same superscript-P θ appears in the process draw and in the weight.
 //! pomp implements exactly this ordering — `pomp:::mif2_pfilter`
 //! (`R/mif2.R`, pomp 6.4.0.2, kingaa/pomp@0eaf3c01):
 //!
@@ -27,9 +27,9 @@
 //!     weights <- dmeasure(object,...,x=X,params=tparams,...) # weight
 //! ```
 //!
-//! Before the fix camdl ran propagate → perturb → weight, so the state was
+//! The defect pinned: IF2 ran propagate → perturb → weight, so the state was
 //! generated at Θ^F_{n-1} while the weight was scored at Θ^P_n. For a
-//! parameter living in BOTH the process and the observation model that is a
+//! parameter living in both the process and the observation model that is a
 //! genuine coupling error, not a phase offset.
 //!
 //! The test is structural and exact — no statistics. A mock `ProcessModel`
@@ -141,8 +141,9 @@ fn if2_weights_the_same_theta_that_drove_the_step() {
         name: "theta".into(),
         index: THETA_IDX,
         initial: 0.5,
-        // Big enough that a stale θ is unmistakable, small enough that the
-        // Log transform never reaches its clamp (bounds are 3 orders wide).
+        // `for_domain` gives a `LogInterval` map over [0.01, 10], three
+        // orders of magnitude wide, so θ moves far enough under the
+        // perturbation that a stale θ is unmistakable.
         transform: Transform::for_domain(0.01, 10.0, true).expect("domain"),
     }];
 

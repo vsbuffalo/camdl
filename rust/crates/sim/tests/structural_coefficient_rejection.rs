@@ -2,10 +2,10 @@
 //! piecewise steps, a periodic spline's period) is precomputed `f64` and
 //! cannot be a live parameter — its value feeds a sorted knot table or a
 //! construction-time solve, so it cannot vary per step. A param-referencing
-//! entry must be rejected at `CompiledModel::new` with a clear error, never
-//! silently baked to its default value (the freeze). Proposal
-//! `2026-06-09-const-parametric-forcing.md` §3 ("reject estimated spline
-//! knots").
+//! entry must be rejected at `CompiledModel::new` with a clear error, not
+//! silently baked to its default value. The design is
+//! `docs/dev/proposals/2026-06-09-const-parametric-forcing.md` §3 ("reject
+//! estimated spline knots").
 //!
 //! Counterpart to the OCaml `autodiff` E600 floor: the OCaml compiler rejects
 //! such a model at `camdlc` time (no gradient), and this Rust check is the
@@ -162,7 +162,7 @@ fn periodic_spline_degree_above_max_is_refused() {
 
 #[test]
 fn periodic_step_value_param_builds_live() {
-    // Sanity counterpart: a Periodic forcing IS a scalar-coefficient kind (value
+    // Sanity counterpart: a Periodic forcing is a scalar-coefficient kind (value
     // half), so a parameter step value is live, not rejected — it builds. (Its
     // NUTS gradient is the separate, guarded concern; gh#215.)
     let built = CompiledModel::new(model_with_forcing(TimeFuncKind::Periodic(Periodic {

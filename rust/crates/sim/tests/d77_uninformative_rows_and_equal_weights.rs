@@ -1,4 +1,4 @@
-//! D77: the unconditional filters do not resample on exactly equal weights, and
+//! The unconditional filters do not resample on exactly equal weights, and
 //! a row whose likelihood is constant by its structure is missing to them.
 //!
 //! Two rules, pinned for the bootstrap filter and IF2:
@@ -9,7 +9,7 @@
 //!    equal-weight observation computes what the same run computes with that
 //!    row `NA`, except for the row's own (constant) likelihood term.
 //! 2. *A binomial row with zero trials from the data (`0` of `0`) is a hole.*
-//!    Its likelihood is exactly 0 for every particle, and the binder turns it
+//!    Its log-likelihood is exactly 0 (probability 1) for every particle, and the binder turns it
 //!    into a hole, so `0 of 0` and `NA` are the same row to the filters:
 //!    alone at a time, and beside an informative stream at the same time.
 //!

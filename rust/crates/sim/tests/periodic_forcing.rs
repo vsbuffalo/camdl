@@ -2,11 +2,10 @@
 //! hand-computed and numpy-checked values. An off-by-one in the bin index would
 //! shift the school calendar by one bin width.
 //!
-//! These exercise the pure per-kind math directly (proposal
-//! `2026-06-09-const-parametric-forcing.md` §3): a forcing's scalar
-//! coefficients are now live `ResolvedExpr`, and the closed-form math is a pure
-//! function of the already-evaluated scalars, tested here without building a
-//! `CompiledModel`.
+//! These exercise the pure per-kind math directly: a forcing's scalar
+//! coefficients are evaluated `ResolvedExpr`s, and the closed-form math is a
+//! pure function of the already-evaluated scalars, tested here without
+//! building a `CompiledModel`.
 
 use sim::periodic_bspline::PeriodicBasis;
 use sim::propensity::{fourier_value, periodic_value};
@@ -80,7 +79,7 @@ fn test_periodic_boundary_no_out_of_bounds() {
     assert_eq!(periodic_value(10.0, &values, 10.0), 1.0);
     // t=5.0 → phase=5.0 → bin 1
     assert_eq!(periodic_value(10.0, &values, 5.0), 2.0);
-    // t=4.99999 → bin 0
+    // t=4.999 → bin 0
     assert_eq!(periodic_value(10.0, &values, 4.999), 1.0);
 }
 
@@ -129,7 +128,7 @@ fn test_fourier_zero_harmonics_returns_zero() {
 
 #[test]
 fn test_periodic_spline_partition_of_unity() {
-    // gh#59 v2: with all coefs = 1, the B-spline sums to 1 everywhere
+    // gh#59: with all coefs = 1, the B-spline sums to 1 everywhere
     // (partition of unity is preserved by the periodic wrap-fold).
     let coefs = [1.0; 6];
     for t in [0.0_f64, 0.5, 1.0, 1.7, 2.0, 3.3, 3.99] {
@@ -143,7 +142,7 @@ fn test_periodic_spline_partition_of_unity() {
 
 #[test]
 fn test_periodic_spline_wraps() {
-    // gh#59 v2: f(t) == f(t + period).
+    // gh#59: f(t) == f(t + period).
     let coefs = [0.7, 1.2, 0.9, 0.5, 1.1, 0.8];
     for t in [0.123_f64, 1.5, 2.9, 3.6] {
         let a = PeriodicBasis::new(4.0, 6, 3).unwrap().eval(t, |k| coefs[k]);

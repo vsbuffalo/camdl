@@ -1,4 +1,7 @@
-//! Statistical distribution tests (§A.2). These are marked #[ignore] for nightly CI only.
+//! Statistical distribution tests (`docs/compartmental-ir-spec.md` §A.2), plus
+//! deterministic edge cases of a fraction-transfer intervention. The
+//! many-seed tests are `#[ignore]`d: neither `make test` nor CI runs them; run
+//! them with `cargo test -p sim --test statistical_distribution -- --ignored`.
 
 use std::collections::HashMap;
 use ir::{
@@ -16,7 +19,7 @@ use sim::{
 };
 
 /// Test adapter: apply the scheduled interventions the run's effect plan fires
-/// at boundary `t` (the retired `apply_interventions_at`).
+/// at boundary `t`.
 #[allow(clippy::too_many_arguments)]
 fn apply_interventions_at(
     t: f64,
@@ -61,8 +64,9 @@ fn load_golden(name: &str) -> ir::Model {
     ir::from_str(&contents).unwrap()
 }
 
-/// Pure death process: I(t=10) should follow Binomial(100, exp(-0.1*10)) = Binomial(100, exp(-1)).
-/// Test: mean and variance of I(10) over 2000 seeds.
+/// Pure death process (`pure_death` golden: N0 = 1000, mu = 0.1): N(t=10)
+/// follows Binomial(1000, exp(-0.1·10)) = Binomial(1000, exp(-1)). Checks the
+/// mean and variance of N(10) over 2000 seeds.
 #[test]
 #[ignore = "statistical test: run with --ignored in nightly CI"]
 fn test_pure_death_distribution() {
@@ -104,7 +108,8 @@ fn test_pure_death_distribution() {
     );
 }
 
-/// Two-state equilibrium: E[A] = N * k2/(k1+k2) = 50 * 0.7 = 35.
+/// Two-state equilibrium (`two_state` golden: A + B = 100, A → B at rate
+/// alpha = 0.5, B → A at rate beta_r = 0.3): E[A] = 100 · 0.3 / 0.8 = 37.5.
 #[test]
 #[ignore = "statistical test: run with --ignored in nightly CI"]
 fn test_two_state_equilibrium() {
@@ -138,13 +143,8 @@ fn test_two_state_equilibrium() {
     );
 }
 
-/// Gillespie on immigration-death process: constant birth rate λ, per-capita death rate μ.
-/// Stationary distribution is Poisson(λ/μ).
-/// Here we use the pure_death golden model with birth added. But building state-dependent
-/// rates from IR is complex, so we use the two_state model as a proxy: its equilibrium
-/// distribution is known (Binomial), and we already test its mean above.
-/// Instead, we validate the PURE DEATH (no birth) distribution more precisely,
-/// checking that the variance matches the binomial prediction.
+/// The pure death distribution over 5000 seeds: the mean and the variance of
+/// N(10) against Binomial(1000, exp(-1)).
 #[test]
 #[ignore = "statistical test: run with --ignored in nightly CI"]
 fn test_pure_death_variance() {

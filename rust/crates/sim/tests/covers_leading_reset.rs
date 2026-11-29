@@ -1,7 +1,7 @@
-//! gh#833: a declared period OPENS at its own start, not at `t_start`.
+//! gh#833: a declared period opens at its own start, not at `t_start`.
 //!
 //! The defect this pins: an incidence stream's accumulator is zeroed at
-//! `t_start` and thereafter only where the stream SCORES, so the first declared
+//! `t_start` and thereafter only where the stream scores, so the first declared
 //! period `[start_0, stop_0)` was scored against flow accumulated over
 //! `[t_start, stop_0)` — however far `start_0` sat inside it. With a warm-up
 //! before the first observation, which is the normal shape of a fit, a row
@@ -51,7 +51,7 @@ const GAMMA: f64 = 0.1;
 const I0: f64 = 40.0;
 const T_END: f64 = 10.0;
 
-/// S,I,R with ONE transition, `recovery: I -> R @ gamma * I`, observed as
+/// S,I,R with one transition, `recovery: I -> R @ gamma * I`, observed as
 /// `incidence(recovery)` under a Poisson. Regular unit output so the ODE path
 /// has a snapshot at every integer boundary, including the declared start.
 fn model() -> Arc<CompiledModel> {
@@ -167,13 +167,13 @@ fn reported_recovery_flow(compiled: &CompiledModel, params: &[f64]) -> HashMap<u
         .collect()
 }
 
-/// Proposal Testing item 4: a declared gap discards the flow in the uncovered
+/// A declared gap discards the flow in the uncovered
 /// span, checked against a run where that span carries known flow. Periods
 /// [2,3) and [5,6): row 0 scores against the flow over (2,3] alone, row 1
 /// against (5,6] alone, and the flow over (3,5] — real, and large enough to
 /// matter — appears in neither. The alternative reading, where the second bin
 /// silently widens to swallow the gap (what deleting a row does to an
-/// undeclared stream), is the number this must NOT produce.
+/// undeclared stream), is the number this must not produce.
 #[test]
 fn a_declared_gap_discards_the_flow_in_the_uncovered_span() {
     let compiled = model();
@@ -241,8 +241,8 @@ fn the_obs_model_reports_the_declared_period_each_value_covered() {
     ]);
 }
 
-/// IC-free inference (`skip_first_obs_from_loglik`) leaves the FIRST
-/// OBSERVATION out of the log-likelihood — the step that pins `x₀` on `y₁`.
+/// IC-free inference (`skip_first_obs_from_loglik`) leaves the first
+/// observation out of the log-likelihood — the step that pins `x₀` on `y₁`.
 /// With a declared first period opening after the run's start, union index 0
 /// is a reset-only boundary where nothing is observed; keying the skip on
 /// index 0 would drop a zero and count the real first observation. The check
@@ -340,7 +340,7 @@ fn a_declared_first_period_is_scored_against_its_own_window_only() {
     );
 }
 
-/// Proposal Testing item 3: a row whose declared window spans two days is
+/// A row whose declared window spans two days is
 /// scored against two days of flow — the flow over both unit intervals the
 /// window contains, and nothing else. Oracle: the integrator's own
 /// per-interval flows, Poisson-scored by hand at fixed parameters. The period

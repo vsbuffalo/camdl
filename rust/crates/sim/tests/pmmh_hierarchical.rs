@@ -1,15 +1,14 @@
-//! PMMH × hierarchical-prior plumbing tests (wave 2 / malaria #3 Gate 3a).
+//! PMMH × hierarchical-prior plumbing tests.
 //!
 //! These tests verify that the hierarchical-prior machinery is correctly
 //! threaded through `run_pmmh`. They don't attempt full posterior
-//! recovery — that's the Garki fit vignette's job. What they DO guarantee:
+//! recovery — that's the Garki fit vignette's job. What they do guarantee:
 //!
 //! 1. A hierarchical prior wrapped in `Prior::Hierarchical` is
 //!    consumed correctly by the PMMH log-posterior path.
 //! 2. Moving a hyperparent's *current* value changes the leaf's log-
 //!    prior density by the analytically-expected amount. This is the
-//!    critical "env lookup is live" check — equivalent to test B1 in
-//!    the Gate 2 plan, but at the PMMH call-site rather than the
+//!    "env lookup is live" check, at the PMMH call-site rather than the
 //!    density function in isolation.
 //! 3. `Prior::log_density` (env-less) on a Hierarchical variant returns
 //!    −∞ — the explicit fallback for callers that haven't been
@@ -104,7 +103,8 @@ fn test_plain_priors_ignore_env() {
 }
 
 /// Plumbing check 4: Missing hyperparent in env → Hierarchical density
-/// is −∞. Same contract as the raw hierarchical_log_density test B4,
+/// is −∞. Same contract as `test_missing_hyperparent_returns_neg_inf` in
+/// `hierarchical_log_density.rs`,
 /// but verifying it composes correctly at the Prior level.
 #[test]
 fn test_prior_hierarchical_missing_hyperparent_neg_inf() {

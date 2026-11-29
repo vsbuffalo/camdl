@@ -1,20 +1,13 @@
 //! gh#82: a *recoverable* error raised while scoring a **candidate** θ must
 //! reject that proposal, not tear the PGAS chain down.
 //!
-//! `run_pgas`'s MH-within-Gibbs θ|X step scored each proposal with
-//! `complete_data_loglik(...)?` (`pgas.rs`, the `else` branch of `if
-//! has_gradients`). The `?` propagates every `SimError` out of `run_pgas`, and
-//! the CLI chain runner turns that into `pgas chain N error: …`
-//! (`cli/src/fit/pgas.rs`: `run_pgas(...).map_err(|e| format!("pgas chain {} \
-//! error: {}", …))?`) — so one bad *proposal* killed the whole chain (and, via
-//! the `collect::<Result<…>>()?` over the rayon chain loop, the whole fit).
-//!
-//! Every other whole-θ likelihood evaluation in the codebase routes through
-//! `SimError::is_structural()` first (gh#224): `fit/pmmh.rs`, `fit/runner.rs`,
-//! `fit/dt_check.rs`, `profile.rs` all read `Err(e) if e.is_structural() =>
-//! Err(e), Err(_) => Ok(f64::NEG_INFINITY)`. The sibling NUTS branch inside
-//! `run_pgas` itself already returns `−∞` for a failed gradient evaluation. The
-//! MH branch was the one θ-proposal site that did not.
+//! An error that propagates out of `run_pgas` ends the chain, and the CLI's
+//! collect over the chains then ends the whole fit. So `run_pgas`'s
+//! MH-within-Gibbs θ|X step scores each proposal through
+//! `theta_proposal_score`, which returns a structural error
+//! (`SimError::is_structural()`) and scores every other error as −∞, the
+//! policy the whole-θ evaluations in `cli` (`fit/pmmh.rs`, `fit/runner.rs`,
+//! `fit/dt_check.rs`, `profile.rs`) also follow (gh#224).
 //!
 //! # Fixture
 //!
@@ -26,11 +19,12 @@
 //! ```
 //!
 //! `sqrt` of a large negative is `NaN`, which `eval_propensities` converts to
-//! `SimError::NumericalCollapse` — `is_per_particle_recoverable() == true`,
-//! `is_structural() == false`. `k` is estimated with a random-walk proposal SD
-//! of ~1.0, so **every** MH proposal for `k` leaves the pinhole and hits the
+//! `SimError::NumericalCollapse`: `is_per_particle_recoverable() == true`,
+//! `is_structural() == false`. `k` is estimated with a random-walk proposal of
+//! scale `PGAS_MWG_DEFAULT_STEP` in z (about 0.4 in `k` at `K0`), so in
+//! practice every MH proposal for `k` leaves the pinhole and hits the
 //! degenerate branch; the probability of a proposal landing back inside it is
-//! ~1e-9 per sweep.
+//! of order 1e-9 per sweep.
 //!
 //! That is what makes the assertions non-vacuous: `k`'s acceptance rate being
 //! exactly 0 means no proposal was ever inside the pinhole, i.e. *every* sweep
@@ -70,8 +64,8 @@ use sim::{
 
 /// The only `k` at which the guarded rate is defined.
 const K0: f64 = 2.0;
-/// Half-width of the pinhole around [`K0`]. Far below the ~1.0 proposal SD, so
-/// a proposal landing inside it has probability ~1e-9.
+/// Half-width of the pinhole around [`K0`]. Far below the proposal scale, so
+/// a proposal landing inside it has probability of order 1e-9.
 const PINHOLE: f64 = 1e-9;
 const MU0: f64 = 0.01;
 const N0: f64 = 100.0;
@@ -261,7 +255,8 @@ fn obs_model(compiled: &Arc<CompiledModel>) -> MultiStreamObsModel {
 
 /// `k`: estimated on [0, 10], wide enough that every proposal leaves the
 /// pinhole. `run_pgas`'s initial MH-within-Gibbs proposal is the sampler
-/// default, 0.25 in z, about 0.6 in `k` at the box's midpoint.
+/// default, `PGAS_MWG_DEFAULT_STEP` = 0.25 in z, about 0.6 in `k` at the box's
+/// midpoint and 0.4 at `K0`; with `burn_in = 0` it is not adapted.
 fn k_param() -> EstimatedParam {
     EstimatedParam {
         name: "k".into(),
@@ -301,8 +296,8 @@ fn pgas_config() -> PGASConfig {
     }
 }
 
-/// Anti-vacuity guard. Drives `complete_data_loglik` — the exact call the MH
-/// θ|X step makes — at a `k` outside the pinhole, and pins the error CLASS:
+/// Anti-vacuity guard. Drives `complete_data_loglik`, the call the MH θ|X step
+/// makes, at a `k` outside the pinhole, and pins the error class:
 /// per-particle recoverable, and *not* structural. Without this, "the chain
 /// completed" could mean the recovery worked OR that nothing ever failed.
 #[test]
@@ -340,7 +335,7 @@ fn harness_produces_a_recoverable_error_at_a_proposed_theta() {
     );
 
     // And the same call at the current k is clean — so the error above is a
-    // property of the PROPOSAL, not of the fixture as a whole.
+    // property of the proposal, not of the fixture as a whole.
     let ok = complete_data_loglik(
         &compiled, &traj, &params, &obs, DT, &obs_m, &obs_at_substep,
     )
@@ -348,8 +343,8 @@ fn harness_produces_a_recoverable_error_at_a_proposed_theta() {
     assert!(ok.total.is_finite(), "start point must have finite density, got {}", ok.total);
 }
 
-/// gh#82 (the fix). Every MH proposal for `k` raises a per-particle-recoverable
-/// `SimError`. The chain must reject those proposals and keep sampling — not
+/// gh#82. Every MH proposal for `k` raises a per-particle-recoverable
+/// `SimError`. The chain must reject those proposals and keep sampling, not
 /// terminate.
 #[test]
 fn recoverable_error_at_a_proposed_theta_does_not_kill_the_chain() {
@@ -399,7 +394,7 @@ fn recoverable_error_at_a_proposed_theta_does_not_kill_the_chain() {
     }
 
     // Non-vacuity: `k`'s acceptance rate is exactly 0, so no proposal ever
-    // landed inside the pinhole ⇒ EVERY sweep drove a proposal into the
+    // landed inside the pinhole ⇒ every sweep drove a proposal into the
     // degenerate branch and recovered from it.
     assert_eq!(
         result.acceptance_rates[K_SLOT], 0.0,
@@ -414,7 +409,7 @@ fn recoverable_error_at_a_proposed_theta_does_not_kill_the_chain() {
         );
     }
 
-    // The sweep continued PAST the recovered error: `mu` is proposed after `k`
+    // The sweep continued past the recovered error: `mu` is proposed after `k`
     // in the same MH loop, and it moves.
     assert!(
         result.acceptance_rates[MU_SLOT] > 0.0,
@@ -436,8 +431,8 @@ fn recoverable_error_at_a_proposed_theta_does_not_kill_the_chain() {
     );
 }
 
-/// Control. The fix is scoped to the θ-PROPOSAL site: an error raised anywhere
-/// else in `run_pgas` must still terminate the chain. Here the rate is
+/// Control. The −∞ policy is scoped to the θ-proposal site: an error raised
+/// elsewhere in `run_pgas` must still terminate the chain. Here the rate is
 /// unconditionally degenerate, so the *reference walk* at the start point fails
 /// — before any proposal exists to reject.
 #[test]

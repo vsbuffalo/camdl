@@ -1,6 +1,6 @@
-//! D3 (proposal 2026-10-04 §5): an estimated parameter that the fit's θ-move
-//! cannot score is refused, with the parameter and the effect named, instead of
-//! being "fitted" to its starting value or its prior.
+//! An estimated parameter that the fit's θ-move cannot score is refused, with
+//! the parameter and the effect named, instead of being "fitted" to its
+//! starting value or its prior.
 //!
 //! - IF2 (gh#984): the effect plan is built once per run from the base
 //!   parameters, so an estimated parameter in any effect's schedule — events
@@ -163,7 +163,7 @@ fn run_pgas_estimating(model: &Arc<CompiledModel>, estimated: &[&str]) -> Result
         .map_err(|e| e.to_string())
 }
 
-/// An estimated effect AMOUNT is refused under PGAS, naming it and the event.
+/// An estimated effect amount is refused under PGAS, naming it and the event.
 #[test]
 fn pgas_refuses_an_estimated_effect_amount() {
     let err = run_pgas_estimating(&seeding_model(), &["beta", "n_seed"]).expect_err("must be refused");
@@ -175,7 +175,7 @@ fn pgas_refuses_an_estimated_effect_amount() {
     );
 }
 
-/// An estimated effect SCHEDULE is refused under PGAS.
+/// An estimated effect schedule is refused under PGAS.
 #[test]
 fn pgas_refuses_an_estimated_effect_schedule() {
     let err = run_pgas_estimating(&seeding_model(), &["tau"]).expect_err("must be refused");

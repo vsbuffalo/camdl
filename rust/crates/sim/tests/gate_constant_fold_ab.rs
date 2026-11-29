@@ -1,5 +1,5 @@
-//! A/B gate for the sparse-coupling constant-fold pass (the byte-identical
-//! soundness proof the fold's claim rests on).
+//! A/B gate for the sparse-coupling constant-fold pass: the folded and
+//! unfolded IR of one model must simulate to byte-identical trajectories.
 //!
 //! The fold (`ocaml/lib/ir/constant_fold.ml`) resolves constant-indexed
 //! inline-table lookups and drops zero-`W` terms from the force-of-infection
@@ -7,24 +7,24 @@
 //! (O(P^2) -> O(P*k)). It claims to be *trajectory-preserving*. This gate makes
 //! that claim a test, on a model where the fold actually fires.
 //!
-//! Two committed fixtures compiled from the SAME source
+//! Two committed fixtures compiled from the same source
 //! (`sparse_coupling_ab.camdl`, a sparse ring W with K=2 neighbours per patch):
-//!   - `sparse_coupling_ab_unfolded.ir.json` — `camdlc` with the fold OFF
-//!   - `sparse_coupling_ab_folded.ir.json`   — `camdlc` with the fold ON
+//!   - `sparse_coupling_ab_unfolded.ir.json` — `camdlc` with the fold off
+//!   - `sparse_coupling_ab_folded.ir.json`   — `camdlc` with the fold on
 //!
 //! and a second pair, `sparse_coupling_ab_div_{unfolded,folded}.ir.json`, from
 //! `sparse_coupling_ab_div.camdl`, the same model with the spatial term written
 //! `W[l, q] * I_agg[q] / N[q]` (gh#1217).
 //!
 //! See the sources' headers for the regeneration commands. The fixtures are
-//! static IR (the test does not recompile), so the default-flag flip is
-//! decoupled from this gate.
+//! static IR (the test does not recompile), so the gate does not depend on
+//! whether `camdlc` folds by default.
 //!
 //! Two assertions:
-//!   1. NON-VACUITY — the folded IR is strictly smaller, with strictly fewer
+//!   1. Non-vacuity: the folded IR is strictly smaller, with strictly fewer
 //!      FOI `Reduce` terms (the dense 8-term sum collapses to 2). A test that is
 //!      green only because the fold was a no-op proves nothing; this guards it.
-//!   2. SOUNDNESS — for every supported backend at a fixed seed, the folded and
+//!   2. Soundness: for every supported backend at a fixed seed, the folded and
 //!      unfolded models simulate to a byte-identical trajectory (same FNV-1a
 //!      hash). This is what "trajectory-preserving" means.
 
@@ -163,7 +163,7 @@ fn check_fold_ab(stem: &str) {
     let (unfolded, unfolded_bytes) = load(&format!("{stem}_unfolded"));
     let (folded, folded_bytes) = load(&format!("{stem}_folded"));
 
-    // ── 1. NON-VACUITY ──────────────────────────────────────────────────────
+    // ── 1. Non-vacuity ──────────────────────────────────────────────────────
     // The fold must actually have fired on this fixture, or the soundness check
     // below is testing nothing.
     let unfolded_terms = max_foi_reduce_terms(&unfolded);
@@ -190,7 +190,7 @@ fn check_fold_ab(stem: &str) {
          IR {unfolded_bytes} -> {folded_bytes} bytes"
     );
 
-    // ── 2. SOUNDNESS ────────────────────────────────────────────────────────
+    // ── 2. Soundness ─────────────────────────────────────────────────────────
     // Same source, same seed, same backend: the folded and unfolded models must
     // produce a byte-identical trajectory.
     let compile = |m: ir::Model| {

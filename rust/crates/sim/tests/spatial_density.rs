@@ -1,7 +1,8 @@
-//! Reproduction test: does log_transition_density_substep return -inf
-//! on a trajectory simulated by step_one at the SAME params?
+//! The PGAS transition density (`log_transition_density_substep`,
+//! `complete_data_loglik`) must be finite on a trajectory simulated by
+//! `step_one` at the same parameters.
 //!
-//! If this fails, the density function doesn't mirror step_one.
+//! If this fails, the density function does not mirror `step_one`.
 
 mod env_switches;
 
@@ -15,7 +16,7 @@ use sim::rng::StatefulRng;
 fn load_model(path: &str) -> ir::Model {
     let json = std::fs::read_to_string(path)
         .unwrap_or_else(|e| panic!("cannot read {}: {}", path, e));
-    ir::from_str(&json)  // gh#audit-C8
+    ir::from_str(&json)
         .unwrap_or_else(|e| panic!("cannot parse {}: {}", path, e))
 }
 
@@ -65,11 +66,11 @@ fn test_density_matches_step_one_sir() {
 #[test]
 fn test_density_matches_step_one_sir_demography() {
     let switches = env_switches::from_env();
-    // gh#audit-C6 / S1: model contains rate expressions with stratum-
-    // empty divisors (legacy silent-zero); test asserts density-vs-
-    // step_one parity, not numerical-collapse semantics — keep
-    // legacy mode here. expr_eval.rs::test_*_errors_by_default
-    // covers the strict-mode contract.
+    // The model contains rate expressions whose divisor is zero in an
+    // empty stratum. The test asserts density-vs-step_one parity, not
+    // numerical-collapse semantics, so it allows degenerate rates (which
+    // evaluate such a rate as 0). expr_eval.rs::test_*_errors_by_default
+    // covers the default, which errors.
     let model = load_model("../../../ocaml/golden/sir_demography.ir.json");
     let mut model = model;
     for p in &mut model.parameters {
@@ -140,14 +141,14 @@ fn test_density_matches_step_one_two_patch() {
     assert!(ll.is_finite(), "two_patch LL should be finite, got {}", ll);
 }
 
-/// Test: complete_data_loglik on polio_spatial_5 (5 patches, 5 transitions per S group)
-/// This is the exact pattern that caused -inf when testing camdl-vignettes.
+/// Test: complete_data_loglik on polio_spatial_5 (5 patches, 5 transitions per S group),
+/// the shape that produced a -inf density in a camdl-vignettes fit.
 #[test]
 fn test_density_matches_step_one_polio_spatial_5() {
     let switches = env_switches::from_env();
-    // gh#audit-C6 / S1: spatial model with empty patches; legacy
-    // silent-zero needed for parity assertion. See companion comment
-    // on test_density_matches_step_one_sir_demography.
+    // Spatial model with empty patches: degenerate rates allowed for the
+    // parity assertion. See the comment in
+    // test_density_matches_step_one_sir_demography.
     let path = "../../../ocaml/golden/polio_spatial_5.ir.json";
     let model = match std::fs::read_to_string(path) {
         Ok(json) => match ir::from_str(&json) {
@@ -199,16 +200,14 @@ fn test_density_matches_step_one_polio_spatial_5() {
          Run with CAMDL_TRACE_STEPS=1 for diagnostics (read by `env_switches::from_env`).", ll);
 }
 
-/// Test: SEIR spatial 5-patch model (reproduced when testing
-/// camdl-vignettes). The model has waning immunity (R→S),
-/// seasonal forcing, and used to produce -inf in PGAS runs. If
-/// this test fails, the underlying bug has returned.
+/// Test: SEIR spatial 5-patch model, with waning immunity (R→S) and
+/// seasonal forcing, on which PGAS runs produced a -inf density
+/// (docs/dev/incidents/2026-04-07-spatial-pgas-neg-inf.md).
 #[test]
 fn test_density_seir_spatial_5_vignette_regression() {
     let switches = env_switches::from_env();
     // Uses the golden model with iota, overdispersion, seasonal forcing,
-    // and high R0 — the exact combination that triggers spatial density bugs.
-    // See docs/dev/incidents/2026-04-07-spatial-pgas-neg-inf.md.
+    // and high R0, the combination in the incident report above.
     let path = "../../../ocaml/golden/seir_spatial_5_inference.ir.json";
     let model = load_model(path);
 
@@ -280,11 +279,8 @@ fn test_density_seir_spatial_5_vignette_regression() {
                     let rate = propensities[tr_idx];
                     let flow = rec.flows[tr_idx];
                     if flow > 0 {
-                        // The pathology this diagnostic exists to find is flow
-                        // out of a transition with no propensity. Mark it: the
-                        // condition was `(rate <= 0.0 && flow > 0) || (flow > 0)`,
-                        // which is just `flow > 0`, so the rows printed were the
-                        // same either way and the marked case was invisible.
+                        // Mark flow out of a transition with no propensity, the
+                        // pathology this diagnostic exists to find.
                         let mark = if rate <= 0.0 { "  <-- flow with no propensity" } else { "" };
                         eprintln!("    {} (idx={}): rate={:.6e}, flow={}, src_count={}{}",
                             compiled.model.transitions[tr_idx].name, tr_idx,
@@ -354,7 +350,7 @@ fn test_density_downstream_multi_seed() {
             ).unwrap();
             if !td.is_finite() {
                 if n_inf == 0 {
-                    // Print diagnostic for FIRST failure
+                    // Print diagnostic for the first failure
                     eprintln!("\n  FIRST -inf at seed={}, substep {} (t={:.1}):", seed, s, t);
 
                     let mut propensities = vec![0.0; compiled.model.transitions.len()];
@@ -386,7 +382,7 @@ fn test_density_downstream_multi_seed() {
     assert_eq!(n_inf, 0, "{}/100 seeds produced -inf density at own params", n_inf);
 }
 
-/// Targeted test: simulate ONE substep where I_p5=0, check that
+/// Targeted test: simulate substeps while I_p5=0, check that
 /// infection_p5 flow is 0 (not misattributed from importation).
 #[test]
 fn test_step_one_zero_infection_flow() {
@@ -439,7 +435,7 @@ fn test_step_one_zero_infection_flow() {
     let n_tr = compiled.model.transitions.len();
     let mut scratch = StepScratch::new(&compiled);
 
-    // Run 100 substeps, check that infection_p5 NEVER fires
+    // Run up to 100 substeps; while I_p5 is 0, infection_p5 must not fire
     let mut rng = StatefulRng::new(42);
     let plan = sim::effect_plan::EffectPlan::build(&compiled, &params, 0.0, 100.0, sim::effect_plan::FireClock::Grid { dt: 1.0 }, sim::effect_plan::Origin::Init).unwrap();
     let mut real = sim::state::RealState::new(compiled.real_local_to_global.len());
@@ -452,7 +448,7 @@ fn test_step_one_zero_infection_flow() {
         if flows[inf_p5_idx] > 0 {
             eprintln!("  STEP {}: infection_p5 has {} flows but I_p5 was {}",
                 step, flows[inf_p5_idx], counts[i_p5_idx]);
-            // Check what I_p5 was BEFORE step_one (it's now after)
+            // `counts` is the post-step state; I_p5 was 0 at this step's start.
             panic!("infection_p5 fired with I_p5={} at step {}", counts[i_p5_idx], step);
         }
 

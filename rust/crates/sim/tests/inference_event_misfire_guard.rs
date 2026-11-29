@@ -1,25 +1,20 @@
-//! Run-correctly tests for always-active events under the `Exact` inference
-//! stepping policy, after the `StepClock` fix
-//! (docs/dev/proposals/2026-06-07-scheduling-spine-v2.md §A, step 1).
+//! Always-active events under the `Exact` inference stepping policy run, with
+//! observations on or off the dt grid.
 //!
-//! The inference filters step EXACTLY to each observation time
+//! The inference filters step exactly to each observation time
 //! (`StepPolicy::Exact`). When an observation is off the dt grid, the final
 //! substep of that window is shortened: the realized substep length `dt_actual`
 //! diverges from the nominal model `grid_dt`. An event's firing instant comes
 //! from the run's effect plan (on the run's grid, independent of how the
-//! observations clip the substeps), and the filter lands on it. The defect the
-//! StepClock fix removed was a firing key computed on the *clipped* `dt_actual`,
-//! so the shortened substep landed on the wrong step — the event fired on the
-//! wrong step, or not at all, a silent likelihood error.
+//! observations clip the substeps), and the filter lands on it. A firing key
+//! computed on the clipped `dt_actual` would put the shortened substep on the
+//! wrong step, so the event would fire on the wrong step or not at all, a
+//! silent likelihood error. With the key on `grid_dt`, the configuration
+//! (off-grid observations + always-active event under Exact) is accepted at
+//! filter setup. These tests pin that:
 //!
-//! Previously this configuration (off-grid obs + always-active event under
-//! Exact) was REJECTED at filter setup by `Schedule::reject_event_misfire`. With
-//! the firing key now correctly computed on `grid_dt`, the configuration RUNS,
-//! and the event fires at the correct nominal grid step. These tests pin that:
-//!
-//!   1. The off-grid + event case now runs and returns a finite log-likelihood
-//!      (was rejected — the red→green proof at the filter level).
-//!   2. The on-grid + event and no-event controls still run unchanged.
+//!   1. The off-grid + event case runs and returns a finite log-likelihood.
+//!   2. The on-grid + event and no-event controls run.
 //!
 //! The firing instant itself, with an off-grid observation re-tiling the
 //! substeps, is pinned in `gh216_cursor_firing.rs`
@@ -150,17 +145,17 @@ fn run(with_event: bool, obs_times: Vec<f64>) -> Result<f64, sim::SimError> {
     bootstrap_filter(&process, &obs_model, &params, &config, 42).map(|r| r.log_likelihood)
 }
 
-/// With an always-active event, off-grid observations RUN with a finite
-/// likelihood (pre-fix this was rejected by `reject_event_misfire`).
+/// With an always-active event, off-grid observations run with a finite
+/// likelihood instead of being refused at setup.
 ///
-/// NOTE: a finite likelihood does NOT prove the event fired at the RIGHT time —
-/// this model's death rate (`mu = 0.01`) is stochastic, so `M`/`N` can't pin the
-/// firing instant. This test asserted only finiteness and so passed green the
-/// whole time the gh#216 events arm was MISFIRING (early + double fire). Firing
-/// *correctness* is now pinned by the deterministic-`mu=0` tests in
-/// `gh216_cursor_firing` (`pf_event_firing_invariant_*` + the proptest
-/// `prop_effect_fires_once_at_its_time_for_any_obs_schedule`). This case stays as
-/// the does-it-run / no-spurious-rejection check only.
+/// A finite likelihood does not show that the event fired at the right time:
+/// this model's death process (`mu = 0.01`) is stochastic, so the observed
+/// counts cannot pin the firing instant, and this test stays green with events
+/// firing early or twice (gh#216). Firing correctness is pinned by the
+/// deterministic-`mu=0` tests in `gh216_cursor_firing`
+/// (`pf_event_firing_invariant_*` and the proptest
+/// `prop_effect_fires_once_at_its_time_for_any_obs_schedule`). This case checks
+/// only that the configuration runs.
 #[test]
 fn pf_runs_off_grid_obs_with_always_active_event() {
     let ll = run(true, vec![3.5, 7.5])
@@ -168,16 +163,16 @@ fn pf_runs_off_grid_obs_with_always_active_event() {
     assert!(ll.is_finite(), "log-likelihood should be finite, got {ll}");
 }
 
-/// CONTROL: the same event model with on-grid obs runs (always-active events with
-/// on-grid observations are the common importation/seeding fit) — unchanged by
-/// the fix (on-grid Exact substeps never clip, so `dt_actual == grid_dt`).
+/// Control: the same event model with on-grid obs runs (always-active events with
+/// on-grid observations are the common importation/seeding fit; on-grid Exact
+/// substeps never clip, so `dt_actual == grid_dt`).
 #[test]
 fn pf_accepts_on_grid_obs_with_always_active_event() {
     let ll = run(true, vec![4.0, 8.0]).expect("on-grid obs + event must run");
     assert!(ll.is_finite(), "log-likelihood should be finite, got {ll}");
 }
 
-/// CONTROL: a model WITHOUT always-active events runs with off-grid obs.
+/// Control: a model without always-active events runs with off-grid obs.
 #[test]
 fn pf_accepts_off_grid_obs_without_event() {
     let ll = run(false, vec![3.5, 7.5]).expect("off-grid obs without event must run");

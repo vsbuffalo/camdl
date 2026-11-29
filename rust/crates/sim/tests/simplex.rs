@@ -1,7 +1,8 @@
 //! Simplex (barycentric) transform tests.
 //!
 //! Verifies: softmax round-trip, sum-to-1 invariant, numerical stability,
-//! perturbation preserves simplex, edge cases (zero/tiny fractions).
+//! perturbation preserves simplex, edge cases (near-zero and tiny fractions,
+//! a single-element group).
 
 use sim::inference::if2::ZSd;
 use sim::inference::if2::SimplexGroup;

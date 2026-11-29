@@ -1,4 +1,4 @@
-//! gh#217 — co-drain: a compartment drained by BOTH a transition AND a draining
+//! gh#217: co-drain, a compartment drained by both a transition and a draining
 //! `events {}` action in the same step.
 //!
 //! Model (the gh#217 minimal repro):
@@ -7,19 +7,18 @@
 //!   events       { dump  : transfer(fraction = 1.0, from = A, to = B) at [5] }
 //!   init { A = 1000 },  r = 0.1
 //!
-//! The `drain` hazard acts over the interval; the `dump` is a point operation AT
+//! The `drain` hazard acts over the interval; the `dump` is a point operation at
 //! t=5. The continuous-time ground truth (ODE / Gillespie): drain removes its
-//! flow over the interval, then `dump` moves ALL remaining A → B. So A = 0 at t=5
+//! flow over the interval, then `dump` moves all remaining A → B. So A = 0 at t=5
 //! and mass is conserved (A + B + I = 1000).
 //!
-//! Before the fix, chain_binomial resolved the draining event against the
-//! START-OF-STEP snapshot and FUSED its delta into the same atomic apply as the
-//! transition draws, so both the transition and `dump` subtracted from the full
-//! snapshot A → A = −(drain flow) → a negative-count error.
-//!
-//! The fix: draining event actions (the `from` side of a transfer; `Set`) read
-//! and act on the POST-TRANSITION residual; inflow `Add` actions keep
-//! start-of-step snapshot semantics.
+//! In chain-binomial, draining event actions (the `from` side of a transfer;
+//! `Set`) resolve against the residual the step's transitions leave, and inflow
+//! `Add` actions against the start-of-step state (`sim::effects::EventPhase`).
+//! A draining event resolved against the start-of-step state and applied
+//! together with the transition draws would subtract the drain flow and the
+//! whole of A from the same A, leaving A = −(drain flow): a negative-count
+//! error.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -51,8 +50,8 @@ const FIRE_TIME: f64 = 5.0;
 const T_END: f64 = 6.0;
 
 /// The gh#217 co-drain model: A, B, I integer (int-state indices 0, 1, 2).
-/// `drain : A --> I @ r*A` is the only transition; `dump` is an always-active
-/// EVENT that transfers ALL of A → B at t=5.
+/// `drain : A --> I @ r*A` is the only transition; `dump` is an event (always
+/// active) that transfers all of A → B at t=5.
 fn codrain_model() -> CompiledModel {
     let model = Model {
         constants: vec![],
@@ -180,12 +179,7 @@ fn run_backend(backend: &str, seed: u64) -> Result<(Arc<CompiledModel>, Trajecto
     Ok((compiled, traj))
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-// RED test: chain_binomial must run the co-drain model without overshooting,
-// and A must be 0 at/after t=5.
-// ════════════════════════════════════════════════════════════════════════════
-
-/// gh#217: chain_binomial must NOT abort with a negative-count error
+/// gh#217: chain_binomial must not abort with a negative-count error
 /// when A is drained by both `drain` (transition) and `dump` (event) at t=5.
 /// A must end at 0 (the `dump` moved all survivors to B).
 #[test]
@@ -208,10 +202,9 @@ fn chain_binomial_codrain_succeeds_and_drains_a_to_zero() {
 // E[I] over many seeds match ODE's deterministic B/I at t=5.
 // ════════════════════════════════════════════════════════════════════════════
 
-/// ODE / Gillespie already read post-advance/live state, so they handle the
-/// co-drain correctly. After the fix chain_binomial joins them: A=0 and mass
-/// conserved on all three; and chain_binomial's E[B], E[I] over many seeds match
-/// ODE's deterministic split (computed from the ODE run, not hardcoded).
+/// A=0 and mass conserved on all three backends; and chain_binomial's E[B],
+/// E[I] over 50 seeds are within 5% of ODE's deterministic split (computed from
+/// the ODE run, not hardcoded).
 #[test]
 fn codrain_cross_backend_agreement() {
     // ODE is the deterministic reference. A → 0; B = survivors moved by dump;
@@ -264,18 +257,12 @@ fn codrain_cross_backend_agreement() {
     );
 }
 
-// ════════════════════════════════════════════════════════════════════════════
-// Inflow non-regression: an `add()` inflow event coincident with a transition
-// on a DIFFERENT compartment must keep snapshot semantics (unchanged amount).
-// ════════════════════════════════════════════════════════════════════════════
-
-/// An inflow `add(V, 100)` event at t=5 on a compartment NOT touched by any
-/// transition, while `drain : A --> I @ r*A` flows on A. The inflow amount is a
-/// constant (100), so the snapshot-vs-residual distinction is not exercised by
-/// the amount itself; this test guards that the inflow path still fires (the fix
-/// must not drop or alter `Add` events) and lands exactly 100 in V on every
-/// backend — i.e. the change is NOT over-broad (does not route `Add` through the
-/// residual phase, which would still be 100 here but the test pins the wiring).
+/// An inflow `add(V, 100)` event at t=5 on a compartment no transition
+/// touches, while `drain : A --> I @ r*A` flows on A. The amount is a constant
+/// and V has no transition, so the snapshot and residual phases give the same
+/// result here: the test pins that an `Add` event coincident with a transition
+/// fires and lands exactly 100 in V on every backend, not which phase it
+/// resolves in.
 fn inflow_model() -> CompiledModel {
     let model = Model {
         constants: vec![],
@@ -354,8 +341,8 @@ fn inflow_model() -> CompiledModel {
     CompiledModel::new(model).unwrap()
 }
 
-/// The inflow `add(V, 100)` event fires and lands exactly 100 in V — on every
-/// backend, unchanged by the co-drain fix (snapshot-based inflow path intact).
+/// The inflow `add(V, 100)` event fires and lands exactly 100 in V on every
+/// backend.
 #[test]
 fn inflow_event_coincident_with_transition_unchanged() {
     for backend in ["chain_binomial", "ode", "gillespie"] {

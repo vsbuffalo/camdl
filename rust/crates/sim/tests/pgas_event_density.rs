@@ -1,35 +1,26 @@
-//! gh#80 — PGAS density evaluator on models with deterministic events.
+//! gh#80: the PGAS transition density of a model with deterministic events
+//! (`events { add(...) at [...] }`) is finite on `simulate_reference`'s own
+//! trajectory at its own parameters.
 //!
-//! The gh#80 issue claimed `simulate_reference` returns -∞ density on any
-//! model with `events { add(...) at [...] }`, with the proposed fix being
-//! an event-aware density evaluator. After tracing the data flow in
-//! `chain_binomial.rs::step_one` and `pgas.rs::log_transition_density_substep`,
-//! the actual story is:
+//! The density and the simulator agree because of how the record is built:
 //!
-//! 1. `step_one` records `flows` from stochastic transitions ONLY; the event
-//!    delta goes through `inject_event_deltas` → `pending_deltas` → direct
-//!    write to `counts`. The flows the trajectory carries never include
-//!    the event delta.
-//! 2. `simulate_reference` captures `counts_before` BEFORE `step_one` runs,
-//!    so the trajectory's `counts_before` is pre-event AND pre-stochastic-
+//! 1. `step_one` records in `flows` only the transitions' draws; the event's
+//!    delta is written to `counts` by the event phases and never enters
+//!    `flows`.
+//! 2. `simulate_reference` captures `counts_before` before `step_one` runs,
+//!    so the record's `counts_before` precedes both the event and the
 //!    transitions.
-//! 3. `log_transition_density_substep` recomputes rates from
-//!    `counts_before` and scores the recorded flows. Because both
-//!    `counts_before` and `flows` came from the same pre-event state,
-//!    the math agrees with the simulator — at the event substep all flows
-//!    are 0, all rates are 0, density is 0 (finite).
+//! 3. `step_one` evaluates the rates on the start-of-step state, and
+//!    `log_transition_density_substep` recomputes them from `counts_before`
+//!    and scores the recorded flows against them. In these fixtures the
+//!    seeded compartment is empty before the event, so at the event substep
+//!    every rate and every flow is 0 and the density is 0.
 //!
-//! So the proposed "apply events to counts_before then evaluate rates"
-//! would actually break the density/simulator agreement: it would score
-//! the recorded flow=0 against post-event rates that are *non-zero*,
-//! producing a *negative* log-density for the outcome the simulator was
-//! forced to produce.
-//!
-//! These tests therefore lock the property the diagnosis identified: the
-//! transition density of `simulate_reference`'s own trajectory is finite
-//! at its own parameters. They pass on the current code — see
-//! `docs/dev/notes/2026-05-25-pgas-event-density-diagnosis.md` for the
-//! full trace.
+//! An "event-aware" density that applied the event to `counts_before` before
+//! evaluating the rates would break that agreement: it would score the
+//! recorded flow of 0 against post-event rates that are non-zero, a negative
+//! log-density for an outcome the simulator was forced to produce. The trace
+//! is in `docs/dev/notes/2026-05-25-pgas-event-density-diagnosis.md`.
 
 use std::collections::HashMap;
 use std::sync::Arc;
@@ -249,8 +240,7 @@ fn seir_with_seed_event(n_seed: i64, tau: f64) -> Model {
 }
 
 /// gh#80 acceptance criterion 1: the SIR + seed event trajectory has finite
-/// transition density at its own parameters. (Already true on current code;
-/// this test pins it as a regression guard.)
+/// transition density at its own parameters.
 #[test]
 fn pgas_simulate_reference_finite_density_on_event_model() {
     let model = sir_with_seed_event();
@@ -459,7 +449,7 @@ fn pgas_nuts_runs_cleanly_on_seir_with_discrete_seed_event() {
         result.resume_state.nuts_step_size);
 }
 
-/// Exact obs-alignment with an off-grid observation is REFUSED on a model with
+/// Exact obs-alignment with an off-grid observation is refused on a model with
 /// an effect (here an always-active event). The PGAS producers fire effects on
 /// the dt grid (the effect plan), and exact alignment re-tiles the substeps at
 /// the off-grid observation, so firing by substep index would shift the event

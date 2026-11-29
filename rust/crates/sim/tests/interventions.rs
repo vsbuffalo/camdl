@@ -1,4 +1,4 @@
-//! Tests for intervention application, including BUG-5: FractionTransfer uses floor not round.
+//! Tests for intervention application, including that FractionTransfer uses floor, not round.
 
 use std::collections::HashMap;
 use ir::{
@@ -18,7 +18,7 @@ fn int_comp(name: &str) -> Compartment {
 }
 
 /// Test adapter: apply the scheduled interventions the run's effect plan fires
-/// at boundary `t` (the retired `apply_interventions_at`).
+/// at boundary `t`.
 #[allow(clippy::too_many_arguments)]
 fn apply_interventions_at(
     t: f64,
@@ -95,7 +95,7 @@ fn minimal_model_with_interventions(
     }
 }
 
-/// BUG-5: FractionTransfer should use floor, not round.
+/// FractionTransfer uses floor, not round.
 /// source=1, fraction=0.6: floor(0.6) = 0, round(0.6) = 1.
 /// This test ensures we transfer 0 (floor), not 1 (round).
 #[test]
@@ -165,10 +165,10 @@ fn test_fraction_transfer_floor_larger() {
     assert_eq!(int_s.counts[1], 4, "V should be 4 after transfer");
 }
 
-/// Regression: chain_binomial used to fire scheduled interventions twice
-/// per firing time — once in `step_one` at t+dt, once in
-/// `run_chain_binomial` after `t += dt`. Two fires means retain fraction
-/// is (1-f)², so a 50% transfer on S=1000 left S=250 instead of 500.
+/// Regression test for chain_binomial firing a scheduled intervention twice
+/// per firing time: once in `step_one` at t+dt, once in
+/// `run_chain_binomial` after `t += dt`. Two fires make the retained fraction
+/// (1-f)², so a 50% transfer on S=1000 leaves S=250 instead of 500.
 /// See docs/dev/incidents/2026-04-17-chain-binomial-double-fire.md.
 #[test]
 fn chain_binomial_fires_scheduled_intervention_exactly_once() {

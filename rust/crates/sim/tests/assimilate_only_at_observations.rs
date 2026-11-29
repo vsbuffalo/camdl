@@ -1,4 +1,4 @@
-//! D72: a filter assimilates only where the bound data carry an observed value.
+//! A filter assimilates only where the bound data carry an observed value.
 //!
 //! The union axis a filter stops at holds every stream's period ends and every
 //! declared period's start. Some of those stops carry no observation: a row
@@ -317,7 +317,7 @@ fn base_and(aux: AuxRows) -> (Arc<CompiledModel>, MultiStreamObsModel, MultiStre
     (compiled, base, with)
 }
 
-/// Test 1 and 7. An all-`NA` row at a grid time (t = 10, and t = 30) adds a
+/// An all-`NA` row at a grid time (t = 10, and t = 30) adds a
 /// stop at each. With the same seed the filter's every output is the same with
 /// and without those rows, and the particle states the propagation reaches at
 /// the next observation are identical — the propagation across the inserted
@@ -349,7 +349,7 @@ fn an_all_na_row_leaves_the_likelihood_only_filter_unchanged() {
     }
 }
 
-/// Test 2. A declared period that opens at t = 17 and closes at t = 21, where
+/// A declared period that opens at t = 17 and closes at t = 21, where
 /// the weekly stream already stops: the only stop it adds is its start, which
 /// carries no value. A second period [40,45) with NA adds a start and a close.
 #[test]
@@ -366,7 +366,7 @@ fn a_value_less_period_start_leaves_the_filter_unchanged() {
     }
 }
 
-/// Test 3. A row where one stream is observed and another is `NA` is one
+/// A row where one stream is observed and another is `NA` is one
 /// assimilation event: the observed stream is scored and the swarm resamples.
 /// Here `aux` is `NA` over [7,14), closing where the weekly stream observes.
 #[test]
@@ -411,8 +411,7 @@ fn inflow(k: f64) -> Arc<CompiledModel> {
     )
 }
 
-/// Test 4. The accumulators still fold and reset at a skipped stop, exactly as
-/// before: the weekly bin closing at t = 14 holds the whole week (7, 14] of
+/// The accumulators still fold and reset at a skipped stop: the weekly bin closing at t = 14 holds the whole week (7, 14] of
 /// flow even though the filter stopped at t = 10 without assimilating, and
 /// the `aux` bin closing at t = 10 holds (0, 10].
 #[test]
@@ -452,12 +451,12 @@ fn a_skipped_stop_still_folds_and_resets_the_accumulators() {
     assert_eq!(with.log_likelihood.to_bits(), base.log_likelihood.to_bits());
 }
 
-/// Test 5. The collapse check reads one ESS per assimilation event. Weekly
-/// counts ten times what the model produces collapse the swarm at every
-/// observation; the check bails at the third. With an `NA` row between every
-/// pair of observations the check still bails there, with the same ESS window:
-/// the skipped stops do not enter the window (on main their ESS of N broke
-/// every run of collapsed windows, so the check never fired).
+/// The collapse check reads one ESS per assimilation event. Weekly counts ten
+/// times what the model produces collapse the swarm at every observation; the
+/// check bails at the third. With an `NA` row between every pair of
+/// observations the check still bails there, with the same ESS window: the
+/// skipped stops do not enter the window. If they did, their ESS of N would
+/// break every run of collapsed windows and the check would never fire.
 #[test]
 fn a_skipped_stop_opens_no_collapse_check_window() {
     let compiled = sir();
@@ -511,7 +510,7 @@ fn if2(compiled: &Arc<CompiledModel>, obs: &MultiStreamObsModel, seed: u64) -> I
     run_if2(&process, obs, &compiled.default_params, &params, &config, seed).unwrap()
 }
 
-/// Test 6. IF2 perturbs the parameters, cools and resamples per assimilation
+/// IF2 perturbs the parameters, cools and resamples per assimilation
 /// event, so its parameter trajectory, the per-iteration diagnostics and the
 /// estimate are the same with and without the `NA` rows and the value-less
 /// period start.

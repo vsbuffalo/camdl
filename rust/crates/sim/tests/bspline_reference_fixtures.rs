@@ -1,6 +1,4 @@
-//! camdl's B-spline basis against two independent references (proposal
-//! `docs/dev/proposals/2026-10-27-estimable-bsplines.md` §8.1, R1):
-//! scipy's `BSpline` and R's `splines::splineDesign`, for clamped knots over
+//! camdl's B-spline basis against two independent references: scipy's `BSpline` and R's `splines::splineDesign`, for clamped knots over
 //! three layouts (uniform from 0, uniform at absolute time [1000, 1168],
 //! irregular) at degrees 0–5; and scipy for the periodic spline at degrees
 //! 0–5. Points include the window ends, every breakpoint, points between and
@@ -92,8 +90,8 @@ fn periodic_spline_matches_scipy_at_degrees_0_to_5() {
     eprintln!("periodic spline vs scipy: max |diff| = {worst:.3e} over {} values", rows.len());
 }
 
-/// R1: the curvature penalty Ω (exact (p − 1)-point Gauss–Legendre on
-/// camdl's A2.3 second derivatives) against scipy's second-derivative splines
+/// The curvature penalty Ω (exact (p − 1)-point Gauss–Legendre on the
+/// second derivatives camdl computes by Piegl & Tiller's Algorithm A2.3) against scipy's second-derivative splines
 /// integrated by adaptive quadrature, ≤ 1e-12·max|Ω| per layout and degree.
 /// The reference is independent of both the rule and the recurrence.
 #[test]
@@ -119,7 +117,7 @@ fn curvature_penalty_matches_scipy() {
     }
 }
 
-/// R1 for `smooth`: the runtime's forcing values at fixed (a, b, τ, z)
+/// The `smooth` forcing: the runtime's forcing values at fixed (a, b, τ, z)
 /// against an independent numpy construction of w = a + b(ξ − t_m) +
 /// (τ/κ)Mz (the proposal's Householder and Cholesky steps, κ = √(K − 2)·per^{3/2})
 /// evaluated by scipy, with the lag and unit scale: `bspline_smooth_grad`'s

@@ -1,6 +1,6 @@
-//! BUG-1 / Phase G: CRN determinism test.
-//! Two independent runs with the same seed must produce identical trajectories.
-//! This is the invariant that CRN scenario coupling depends on.
+//! Seed determinism of the Gillespie backend: two independent runs with the
+//! same seed must produce identical trajectories. Common-random-numbers (CRN)
+//! coupling of scenarios depends on this.
 
 use std::path::PathBuf;
 use sim::{
@@ -28,7 +28,7 @@ fn load_model(name: &str) -> ir::Model {
 fn test_gillespie_same_seed_identical_output() {
     let model = load_model("sir_basic");
 
-    // Override parameters to non-zero values (golden file has value=0.0)
+    // The golden's parameters are estimated and carry no value; give them values.
     let mut m1 = model.clone();
     for p in &mut m1.parameters {
         match p.name.as_str() {
@@ -107,13 +107,12 @@ fn test_gillespie_different_seeds_different_output() {
     assert!(any_differ, "Different seeds should produce different trajectories");
 }
 
-/// Regression: `source_groups` ordering inside CompiledModel must be
-/// deterministic across recompilations of the same model. Prior to the
-/// fix, `groups.into_iter().collect()` preserved HashMap randomized
-/// iteration order, so the same .ir.json could produce two different
-/// orderings — and since downstream chain_binomial/PGAS/PMMH consume the
-/// RNG in source_groups order, the same seed produced different
-/// trajectories across runs in the same process.
+/// Regression: `CompiledModel::source_groups` must have the same order on
+/// every compilation of the same model. The defect pinned here built it by
+/// collecting a `HashMap`, whose randomized iteration order let the same
+/// `.ir.json` produce two orderings; chain_binomial, PGAS and PMMH consume the
+/// random stream in `source_groups` order, so the same seed produced
+/// different trajectories across runs in the same process.
 #[test]
 fn test_source_groups_is_sorted_and_stable() {
     // Use a multi-transition model so several compartments act as sources,

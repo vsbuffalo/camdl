@@ -1,22 +1,22 @@
-//! StepClock oracle (scheduling-spine-v2 §A): a transition RATE that references
-//! `dt` (`Expr::Dt`, gh#54) must be evaluated at the REALIZED substep length
+//! StepClock oracle (proposal `2026-06-07-scheduling-spine-v2` §A): a
+//! transition rate that references `dt` (`Expr::Dt`) must be evaluated at the
+//! realized substep length
 //! (`EvalCtx.dt = dt_actual`), not the nominal grid `dt`, end-to-end across the
 //! forward producer (`step_one` via `simulate_reference_on_grid`) and the PGAS
 //! complete-data density — under `StepPolicy::Exact`, where off-grid
 //! observations shorten substeps so `dt_actual ≠ grid_dt`.
 //!
-//! Why this gate exists (the coverage hole it closes): every other dt-sensitive
-//! gate misses the `Expr::Dt`-in-a-rate path under clipping.
-//!   - `gate_pgas_density_baseline` runs `simulate_reference` at a FIXED `dt`
+//! The other dt-sensitive gates miss the `Expr::Dt`-in-a-rate path under
+//! clipping:
+//!   - `gate_pgas_density_baseline` runs `simulate_reference` at a fixed `dt`
 //!     (uniform substeps, `dt_actual == grid_dt` always) — it never clips.
-//!   - `pgas_exact_tiling` DOES clip, but `seir_vaccine_seasonal`'s
-//!     `dt_substep` sensitivity comes from the `1-exp(-rate·dt)` KERNEL and the
-//!     seasonal `t0`, NOT from a rate expression that reads `dt`.
+//!   - `pgas_exact_tiling` does clip, but `seir_vaccine_seasonal`'s
+//!     `dt_substep` sensitivity comes from the `1-exp(-rate·dt)` kernel and the
+//!     seasonal `t0`, not from a rate expression that reads `dt`.
 //!
-//! So before this gate, the exact path StepClock's `EvalCtx.dt = dt_actual`
-//! decision governs — a rate FORMULA that contains `dt` — was unguarded in the
-//! clipped regime. Feeding the grid `dt` there instead would silently change
-//! the likelihood, hence the posterior.
+//! This gate covers a rate formula that contains `dt` in the clipped regime.
+//! Feeding the grid `dt` there instead would silently change the likelihood,
+//! hence the posterior.
 //!
 //! Fixture: `tests/fixtures/corner_cases/dt_rate.camdl` — the infection hazard
 //! carries an explicit `(dt / tau)` factor, so the realized substep length
@@ -39,7 +39,7 @@ use sim::state::{IntState, RealState};
 const SEED: u64 = 11;
 const DT: f64 = 1.0;
 
-/// Off-grid observation times with VARIED fractional gaps, so each Exact window
+/// Off-grid observation times with varied fractional gaps, so each Exact window
 /// re-anchors off the dt=1 grid and produces a genuinely shortened final
 /// substep (equal gaps would re-align after the first remainder).
 const OBS_TIMES: &[f64] = &[3.5, 7.2, 11.8, 15.3, 19.6];
@@ -75,12 +75,12 @@ fn reference_trajectory(
 
 /// (1) Integration / consumer-consistency: the full producer → records →
 /// `complete_data_loglik` pipeline runs on an `Expr::Dt`-rate model under Exact
-/// clipping, stays finite, and scores it from the REALIZED `(t0, dt_substep)`
+/// clipping, stays finite, and scores it from the realized `(t0, dt_substep)`
 /// records (== the realized recompute, != the uniform `s·dt` reconstruction).
 ///
 /// NB: the realized-vs-uniform Δ here is driven by the realized records broadly
-/// — the kernel's `1-exp(-rate·dt_substep)`, the substep time `t0`, AND the
-/// rate's `dt` — so it is NOT an isolated `Expr::Dt` discriminator (freezing
+/// — the kernel's `1-exp(-rate·dt_substep)`, the substep time `t0`, and the
+/// rate's `dt` — so it is not an isolated `Expr::Dt` discriminator (freezing
 /// `Expr::Dt` leaves this test green; the kernel/t0 difference remains). The
 /// clean, isolated `Expr::Dt`/StepClock oracle is test (2) below. This test
 /// pins that the consumer reads the realized records (cf. pgas_exact_tiling's
@@ -104,7 +104,7 @@ fn dt_rate_density_reads_realized_records_under_exact_clip() {
         );
     }
 
-    // Recompute the transition density two ways over the SAME trajectory:
+    // Recompute the transition density two ways over the same trajectory:
     //   realized: EvalCtx.dt = rec.dt_substep (the clipped substep)
     //   uniform : EvalCtx.dt = grid dt for every substep (the StepClock regression)
     let recompute = |use_uniform: bool| -> f64 {
@@ -151,8 +151,8 @@ fn dt_rate_density_reads_realized_records_under_exact_clip() {
 
     // Non-vacuity: the realized records reconstruct a materially different
     // density than the uniform `s·dt` reconstruction, so "reads realized
-    // records" is a load-bearing claim (a consumer that ignored them would
-    // change the density). This Δ is NOT `Expr::Dt`-specific — see the header;
+    // records" can fail (a consumer that ignored them would change the
+    // density). This Δ is not `Expr::Dt`-specific — see the header;
     // the isolated rate-eval guard is test (2).
     eprintln!(
         "  d_realized={d_realized:.6e}  d_uniform={d_uniform:.6e}  Δ={:.3e}",
@@ -165,7 +165,7 @@ fn dt_rate_density_reads_realized_records_under_exact_clip() {
     );
 }
 
-/// (2) Mechanism level: the infection propensity scales EXACTLY with
+/// (2) Mechanism level: the infection propensity scales exactly with
 /// `EvalCtx.dt` (because its rate is `… · dt/tau`), while the recovery
 /// propensity (`gamma·I`, no `dt`) is invariant. This isolates the `Expr::Dt`
 /// evaluation from the kernel/density, so a regression that froze the rate at
@@ -223,12 +223,12 @@ fn dt_rate_propensity_scales_with_eval_ctx_dt() {
         short_dt / DT
     );
 
-    // ABSOLUTE pin (closes the ratio's blind spot): the realized propensity must
-    // EQUAL the rate computed from first principles at the realized dt —
+    // Absolute pin (closes the ratio's blind spot): the realized propensity must
+    // equal the rate computed from first principles at the realized dt —
     // beta·S·I/N·(dt_actual/tau). The ratio alone only proves "linear in the dt
     // argument" and would survive a `Dt → k·ctx.dt` overload, or a read of the
-    // wrong-but-proportional dt field (the grid_dt-vs-dt_actual mixup this branch
-    // exists to prevent). The absolute value nails `Expr::Dt == ctx.dt`.
+    // wrong-but-proportional dt field (the grid_dt-vs-dt_actual mixup this file
+    // guards against). The absolute value nails `Expr::Dt == ctx.dt`.
     let comp = |name: &str| {
         compiled.model.compartments.iter().position(|c| c.name == name)
             .unwrap_or_else(|| panic!("compartment {name} not found"))

@@ -1,5 +1,6 @@
-//! Tier 4 — large-N coalescent-limit validation of the lineage transmission
-//! tree (2026-05-19 individual-sampling-layer proposal, §"Validation").
+//! Tier 4: large-N coalescent-limit validation of the lineage transmission
+//! tree (`docs/dev/proposals/archive/post-alpha/2026-05-19-individual-sampling-layer.md`,
+//! §"Validation").
 //!
 //! Under homogeneous (well-mixed) mixing, the SIR transmission tree converges
 //! to the structured-coalescent prediction (Volz 2009, "Phylodynamics of
@@ -17,18 +18,11 @@
 //! first coalescence among `k` sampled lineages is therefore
 //! `Exp(C(k,2) · 2 f / I²)`, with mean `1 / (C(k,2) · 2 f / I²)`.
 //!
-//! NOTE ON THE PROPOSAL'S WRITTEN FORMULA. The proposal's prose states the
-//! rate as `Exp(C(k,2) · 2 β S I / N²)`. That is dimensionally the *transmission*
-//! intensity, not the per-pair coalescent rate: dividing the transmission rate
-//! `f = βSI/N` by `I²` (the number of ordered pairs, for the 2/I² parent×child
-//! probability) gives `2βS/(N I)`, which differs from `2βSI/N²` by a factor
-//! `I²/N`. The correct per-pair rate is `2f/I²`. This was verified empirically
-//! before writing the test: at the epidemic peak (S≈3.7k, I≈3.7k, N=10010,
-//! β=1) the observed mean first-coalescence interval for k=200 lineages is
-//! 0.249, matching `1/(C(200,2)·2f/I²) = 0.252` to ~1.5%, whereas the
-//! proposal's `2βSI/N²` would predict a per-pair rate ~1400× too large. The
-//! discrepancy is flagged here and in the Phase-3 report; the implementation
-//! and this test use the verified `2f/I²` form.
+//! The rate `Exp(C(k,2) · 2 β S I / N²)` is a tempting misreading: it has the
+//! form of the transmission intensity, not the per-pair coalescent rate.
+//! Dividing the transmission rate `f = βSI/N` by `I²` (the number of ordered
+//! pairs, for the 2/I² parent×child probability) gives `2βS/(N I)`, which
+//! differs from `2βSI/N²` by a factor `I²/N`. The per-pair rate is `2f/I²`.
 //!
 //! Population N ≥ 10⁴ (the diffusion approximation has O(1/N) bias that makes
 //! the test flaky at smaller N — proposal's stated threshold).
@@ -122,7 +116,6 @@ fn first_coalescent_interval(
     for &c in &chosen {
         *cnt.entry(c).or_insert(0) += 1;
     }
-    // If sampling already produced a duplicate (cannot, distinct) skip.
     let mut tau = t_star;
     loop {
         // Find the current ancestor with the largest birth strictly below tau.
@@ -232,7 +225,7 @@ fn tier4_coalescent_interval_matches_structured_coalescent() {
 
     let m = intervals.len() as f64;
     let obs_mean = intervals.iter().sum::<f64>() / m;
-    // For Exp(λ) the mean estimator has sd = mean/sqrt(n_rep). Use 3σ.
+    // For Exp(λ) the mean of `m` intervals has sd = mean/sqrt(m). Use 3σ.
     let mc_sigma = pred_mean / m.sqrt();
     let tol = 3.0 * mc_sigma;
 

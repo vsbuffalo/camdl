@@ -1,5 +1,6 @@
-//! T2 — `balance {}` conservation through flow AND through a coincident
-//! intervention substep (chain-binomial; balance is chain-only).
+//! `balance {}` conserves the total through flow and through a coincident
+//! intervention substep (chain-binomial; only that backend provides
+//! `Capabilities::BALANCE`).
 //!
 //! Model: S, I, R integer. Live transition `infect : S --> I @ beta*S` (β>0, so
 //! S/I carry real flow but `infect` conserves S+I). A balance constraint pins the
@@ -10,9 +11,9 @@
 //! substep too.
 //!
 //! Assertions:
-//!   - S + I + R == N0 (= 1000) at EVERY output snapshot (balance conserves the
+//!   - S + I + R == N0 (= 1000) at every output snapshot (balance conserves the
 //!     total through flow and through the cull-then-rebalance substep), and
-//!   - DISCRIMINATING CONTROL: R > 0 by the end. `infect` alone keeps S+I = N0, so
+//!   - a discriminating control: R > 0 by the end. `infect` alone keeps S+I = N0, so
 //!     N0 − S − I stays 0; R can only become positive because the cull actually
 //!     moved mass out of S. R > 0 is therefore proof the cull fired and balance
 //!     absorbed it — not a no-op conservation that would hold even with no effect.
@@ -140,7 +141,7 @@ fn balance_conserves_total_through_flow_and_cull() {
 
     assert!(!traj.snapshots.is_empty(), "expected output snapshots");
 
-    // S + I + R == N0 at EVERY output snapshot (conservation through flow and
+    // S + I + R == N0 at every output snapshot (conservation through flow and
     // through the cull-then-rebalance substep at t=5).
     for snap in &traj.snapshots {
         let s = snap.int_state.counts[s_idx];
@@ -153,7 +154,7 @@ fn balance_conserves_total_through_flow_and_cull() {
         );
     }
 
-    // DISCRIMINATING CONTROL: R > 0 by the end. `infect` conserves S+I, so
+    // Discriminating control: R > 0 by the end. `infect` conserves S+I, so
     // N0 − S − I (= R under balance) would stay 0 with no cull; R > 0 proves the
     // cull moved mass into R and balance absorbed it (not a vacuous no-op).
     let last = traj.snapshots.last().unwrap();

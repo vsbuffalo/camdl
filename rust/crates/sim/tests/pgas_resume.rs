@@ -3,7 +3,7 @@
 use sim::inference::pgas::{ChainResumeState, NutsCounts, PGASTrajectory, SubstepRecord};
 use sim::inference::nuts::MassMatrix;
 
-/// T1: Bincode round-trip — serialize and deserialize a ChainResumeState
+/// Bincode round-trip — serialize and deserialize a ChainResumeState
 /// with all field types (trajectory, dense mass matrix, etc.)
 #[test]
 fn test_resume_state_bincode_roundtrip() {
@@ -79,7 +79,7 @@ fn test_resume_state_bincode_roundtrip() {
     }
 }
 
-/// T2: Bincode round-trip with diagonal mass matrix
+/// Bincode round-trip with diagonal mass matrix
 #[test]
 fn test_resume_state_diagonal_mass_roundtrip() {
     let state = ChainResumeState {
@@ -108,7 +108,7 @@ fn test_resume_state_diagonal_mass_roundtrip() {
     }
 }
 
-/// T3: Config hash stability — same inputs produce same hash.
+/// Config hash stability — same inputs produce same hash.
 #[test]
 fn test_config_hash_deterministic() {
     use std::hash::{Hash, Hasher};
@@ -127,7 +127,7 @@ fn test_config_hash_deterministic() {
     assert_eq!(hash1, hash2, "same config must produce same hash");
 }
 
-/// T4: Config hash sensitivity — changing invalidating fields changes the hash.
+/// Config hash sensitivity — changing invalidating fields changes the hash.
 #[test]
 fn test_config_hash_sensitivity() {
     use std::hash::{Hash, Hasher};
@@ -154,7 +154,7 @@ fn test_config_hash_sensitivity() {
     assert_eq!(base, compute("model_v1", 100, "flat"));
 }
 
-/// T5: Resume state with mismatched hash is detected.
+/// Resume state with mismatched hash is detected.
 #[test]
 fn test_resume_hash_mismatch_detection() {
     let state = ChainResumeState {
@@ -180,7 +180,7 @@ fn test_resume_hash_mismatch_detection() {
     assert_eq!(state.config_hash, matching_hash);
 }
 
-/// T6: Large trajectory serialization (realistic size)
+/// Large trajectory serialization (realistic size)
 #[test]
 fn test_resume_state_large_trajectory() {
     // Simulate a realistic trajectory size (1000 substeps, 4 compartments)
@@ -221,7 +221,7 @@ fn test_resume_state_large_trajectory() {
     assert_eq!(decoded.params.len(), 4);
 }
 
-/// T7: Resume state file protects trace data.
+/// Resume state file protects trace data.
 /// When a resume state exists, the trace must be opened in append mode.
 /// When no resume state exists, creating a new trace is safe.
 #[test]
@@ -285,7 +285,7 @@ fn test_resume_trace_file_safety() {
     assert!(lines[100].starts_with("100\t"), "last original line preserved");
     assert!(lines[101].starts_with("101\t"), "appended line present");
 
-    // Anti-pattern: File::create would DESTROY existing data
+    // Anti-pattern: File::create would destroy existing data
     let would_destroy_size = {
         let path2 = chain_dir.join("trace_destroyed.tsv");
         std::fs::copy(&trace_path, &path2).unwrap();
@@ -302,7 +302,7 @@ fn test_resume_trace_file_safety() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
-/// T8: param_names round-trip — names are stored and recovered.
+/// param_names round-trip — names are stored and recovered.
 #[test]
 fn test_resume_param_names_roundtrip() {
     let state = ChainResumeState {
@@ -326,7 +326,7 @@ fn test_resume_param_names_roundtrip() {
     assert_eq!(decoded.transformed, vec![3.0, -2.81, -1.20]);
 }
 
-/// T9: name-based z-value recovery when parameter order differs.
+/// name-based z-value recovery when parameter order differs.
 /// Simulates the HashMap ordering bug: saved state has [R0, s0, amplitude]
 /// but the current run's if2_params are in order [amplitude, R0, s0].
 #[test]
@@ -364,7 +364,7 @@ fn test_resume_reorder_z_by_name() {
     assert!((reordered[2] - (-2.81)).abs() < 1e-10, "s0 z should be -2.81, got {}", reordered[2]);
 }
 
-/// T10: param_names mismatch detection — saved names must match current config.
+/// param_names mismatch detection — saved names must match current config.
 #[test]
 fn test_resume_param_names_mismatch_detected() {
     let state = ChainResumeState {
@@ -396,7 +396,7 @@ fn test_resume_param_names_mismatch_detected() {
         "should detect that 'new_param' is not in saved state");
 }
 
-/// T11: DiagnosticCollector round-trip and severity classification.
+/// DiagnosticCollector round-trip and severity classification.
 #[test]
 fn test_diagnostic_collector_basics() {
     use sim::inference::diagnostic::{DiagnosticCollector, DiagnosticKind, Severity};

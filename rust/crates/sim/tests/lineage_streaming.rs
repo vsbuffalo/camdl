@@ -1,8 +1,8 @@
-//! Streaming-realize equivalence (B1): replaying an event log incrementally
-//! from disk (`realize_from_path`) must produce a byte-identical line list to
-//! the in-memory `realize(&EventLog)`, including across Parquet row-group
-//! boundaries (the log here is larger than the writer's `BATCH_ROWS = 8192`,
-//! so it spans multiple row groups).
+//! Streaming-realize equivalence: replaying an event log incrementally from
+//! disk (`realize_from_path`) must produce a byte-identical line list to the
+//! in-memory `realize(&EventLog)`, including across Parquet row-group
+//! boundaries (the log here is larger than the writer's `BATCH_ROWS`, 8192
+//! rows per row group, so it spans several).
 
 use std::path::{Path, PathBuf};
 
@@ -92,7 +92,6 @@ fn streaming_realize_matches_in_memory_across_row_groups() {
     let log = big_log(20_000);
     let seed = 13;
 
-    // In-memory baseline.
     let ll_mem = dir.join("ll_mem.tsv");
     realize_in_memory(&log, seed, &ll_mem);
 

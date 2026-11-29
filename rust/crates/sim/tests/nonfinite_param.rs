@@ -1,4 +1,4 @@
-//! gh#81 Phase 2 regression: when a non-finite parameter (NaN / ±Inf)
+//! gh#81 regression: when a non-finite parameter (NaN / ±Inf)
 //! reaches `eval_propensities`, the evaluator must surface a structured
 //! `SimError::NonFiniteParameter { name, value, t }` error — not the
 //! generic `NumericalCollapse { kind: DivByZero }` that fires downstream
@@ -6,11 +6,11 @@
 //! classify as per-particle recoverable so PGAS / PMMH proposal
 //! mechanisms can reject the proposal and continue.
 //!
-//! Phase 1 diagnosis traced the WA fit failure (`numerical collapse
-//! (DivByZero) at t=-101` with `S=7.6e6`, `I=0`, `beta=NaN`) to a NUTS
-//! leapfrog step that produced a NaN parameter. The downstream rate
-//! evaluator then blamed the rate expression `beta*S*I/N`, hiding the
-//! upstream proposal failure.
+//! The failure gh#81 reports (`numerical collapse (DivByZero) at t=-101`
+//! with `S=7.6e6`, `I=0`, `beta=NaN`) came from a NUTS leapfrog step that
+//! produced a NaN parameter. Without the parameter check, the rate evaluator
+//! blames the rate expression `beta*S*I/N` and hides the upstream proposal
+//! failure.
 
 use std::path::Path;
 use sim::{
@@ -58,8 +58,8 @@ fn nonfinite_param_in_rate_eval_returns_structured_error() {
     let mut params = compiled.default_params.clone();
     params[beta_idx] = f64::NAN;
 
-    // State at t=-101 in the WA repro: S large, I=0. Doesn't matter for
-    // the upstream check; the guard must fire before rate eval runs.
+    // t=-101 as in the gh#81 reproduction. The state does not matter for
+    // the parameter check, which must fire before rate eval runs.
     let int_s = IntState::from_vec(vec![990, 10, 0]);
     let real_s = RealState::new(0);
     let mut propensities = Vec::new();
@@ -142,8 +142,8 @@ fn nonfinite_param_neg_infinity_returns_structured_error() {
 /// PGAS / PMMH proposal mechanisms (NUTS leapfrog, MH random-walk) can
 /// produce NaN/Inf parameters when adaptation goes pathological. The
 /// inference layer treats this as a per-particle / per-proposal failure:
-/// reject and continue, not tear down the chain. The new variant must
-/// classify under the same recoverable umbrella as NumericalCollapse.
+/// reject and continue, not tear down the chain. `NonFiniteParameter` must
+/// be per-particle recoverable, as `NumericalCollapse` is.
 #[test]
 fn nonfinite_param_is_per_particle_recoverable() {
     let err = SimError::NonFiniteParameter {
@@ -157,7 +157,7 @@ fn nonfinite_param_is_per_particle_recoverable() {
          can reject the offending proposal rather than killing the chain."
     );
 
-    // Sanity: structural errors (UnknownParameter, etc.) are NOT
+    // Sanity: structural errors (UnknownParameter, etc.) are not
     // recoverable. This is the contrast that pins the classifier's intent.
     let structural = SimError::UnknownParameter("ghost".into());
     assert!(!structural.is_per_particle_recoverable());

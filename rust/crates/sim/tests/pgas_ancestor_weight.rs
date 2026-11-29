@@ -5,14 +5,15 @@
 //!
 //!   log w̃_j = log w_{s-1}^j + log f_θ(x'_s | x_{s-1}^j)
 //!
-//! i.e. the previous-substep importance weight `log_weights[j]` PLUS the
-//! transition density `td`. A bug dropped `log_weights[j]`, scoring the ancestor
-//! draw on transition density alone — biasing it at every substep whose incoming
-//! weights are non-uniform (the substep after each observation) and forfeiting
-//! the Theorem-1 invariance of the PGAS kernel (the default Bayesian method).
+//! i.e. the previous-substep importance weight `log_weights[j]` plus the
+//! transition density `td`. Scoring the ancestor draw on the transition density
+//! alone (`docs/dev/incidents/2026-07-05-pgas-ancestor-weight-missing-importance-weight.md`)
+//! biases it at every substep whose incoming weights are non-uniform (the
+//! substep after each observation) and forfeits the Theorem-1 invariance of
+//! the PGAS kernel (the default Bayesian method).
 //!
-//! This test pins the exact Eq-(17) weight so the dropped term cannot silently
-//! return: with a non-uniform `log_weights`, `td` alone ≠ `log_weights[j] + td`.
+//! This test pins the exact Eq-(17) weight: with a non-uniform `log_weights`,
+//! `td` alone ≠ `log_weights[j] + td`.
 
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -72,7 +73,7 @@ fn ancestor_weight_includes_importance_weight() {
     // `counts_before`. Every slot is scored at its own entry.
     let prev_counts_for_ancestor = vec![free_state.clone(), ref_counts_before.clone()];
 
-    // Sharply NON-UNIFORM incoming weights, as after an observation. If these
+    // Sharply non-uniform incoming weights, as after an observation. If these
     // were uniform the dropped term would be a harmless constant.
     let log_weights = vec![-0.3_f64, -1.7_f64];
     assert!(

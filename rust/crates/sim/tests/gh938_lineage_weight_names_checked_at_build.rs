@@ -1,11 +1,12 @@
-//! gh#938 sibling — a `#[lineage]` transition's parent-pool weight
+//! gh#938 (sibling site): a `#[lineage]` transition's parent-pool weight
 //! expressions are name-checked when the model is built.
 //!
 //! The lineage event recorder (`lineage/event_log.rs`) evaluates each
 //! parent-pool weight with the name-keyed `propensity::eval_expr` at the first
-//! lineage event, so a wrong name used to surface mid-simulation, and only on a
-//! run that records lineage. `CompiledModel::new` now refuses it, naming the
-//! transition and the unknown name, as it does for rate expressions.
+//! lineage event, so without a build-time check a wrong name would surface
+//! mid-simulation, and only on a run that records lineage. `CompiledModel::new`
+//! refuses it, naming the transition and the unknown name, as it does for rate
+//! expressions.
 
 use std::path::PathBuf;
 

@@ -6,14 +6,13 @@
 //! divergences.
 //!
 //! - (i) `prior_only_all`: a, b, τ, z1..z4 as scalars, no spline;
-//! - (ii) `prior_only_tau`: τ ~ exponential(5.99) alone, log transform, on
-//!   its box [1e-6, 2.5]; and `prior_only_tau_unboxed`, the same with no box;
+//! - (ii) `prior_only_tau`: τ ~ exponential(5.99) alone, on its box
+//!   [1e-6, 2.5]; and `prior_only_tau_unboxed`, the same with no box;
 //! - (iii) `prior_only_z`: z1..z4 ~ N(0, 1) alone, identity;
-//! - (iv) `prior_only_smooth`: the smooth spline fixture (skipped where the
-//!   compiler does not know `smooth`).
+//! - (iv) `prior_only_smooth`: the smooth spline fixture.
 //!
 //! Each is compiled at run time by `$CAMDLC` (default: this checkout's
-//! camdlc), so the same file runs on a checkout without the spline work.
+//! camdlc); a fixture the compiler refuses is skipped with a message.
 //! 4 chains × (1,000 adaptation + 4,000 kept) sweeps, 4 particles, dense
 //! mass, max tree depth 8. Prints per chain the post-adaptation divergences,
 //! the adapted step size and the mean leapfrog steps; and, for each model,
@@ -186,9 +185,8 @@ fn prior_only_divergences_by_model() {
 }
 
 /// The NUTS kernel alone (no PGAS) on the target of `prior_only_tau`:
-/// u = log τ, log p(u) = u − λeᵘ, optionally with the box's walls (−∞ outside
-/// [ln 1e-6, ln 2.5], as the `Log { lo, hi }` transform scores it), at fixed
-/// step sizes and unit mass. Prints divergences per 20,000 transitions.
+/// u = log τ, log p(u) = u − λeᵘ, optionally with walls at the box's ends
+/// (−∞ outside [ln 1e-6, ln 2.5]), at fixed step sizes and unit mass. Prints divergences per 20,000 transitions.
 #[test]
 #[ignore = "diagnostic; seconds in release"]
 fn nuts_kernel_alone_on_the_tau_target() {

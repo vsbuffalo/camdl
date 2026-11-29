@@ -2,16 +2,16 @@
 //!
 //! `csmc_as` propagates, ancestor-weights, and obs-weights its particles with
 //! `par_iter` (pgas.rs). Each particle writes only its own slot and draws from
-//! its own RNG stream, and every cross-particle reduction (systematic resample,
-//! categorical ancestor draw) runs *after* the `par_iter` barrier — so the
-//! result must be byte-identical regardless of how many worker threads execute
-//! the loop. This gate proves that directly: the SAME deterministic PGAS run,
+//! its own RNG stream, and every cross-particle reduction (the conditional
+//! multinomial resample, the categorical ancestor draw) runs *after* the
+//! `par_iter` barrier — so the result must be byte-identical regardless of how
+//! many worker threads execute the loop. This gate checks that directly: the
+//! same deterministic PGAS run,
 //! executed in a 1-thread rayon pool vs a 4-thread pool, must produce
 //! bit-identical posterior draws and complete-data log-likelihoods.
 //!
-//! A failure here means the parallelisation introduced an order dependence
-//! (a data race, a non-deterministic reduction, or RNG-by-position) — exactly
-//! the regression the conversion must never cause.
+//! A failure here means the parallel loop has an order dependence (a data
+//! race, a non-deterministic reduction, or RNG-by-position).
 
 use std::sync::Arc;
 
@@ -188,7 +188,7 @@ fn assert_sweeps_bit_identical(a: &[PGASSweep], b: &[PGASSweep]) {
 fn pgas_csmc_is_thread_invariant() {
     // Same deterministic run, executed under a 1-worker pool vs a 4-worker pool.
     // `install` makes `csmc_as`'s `par_iter` use that pool, so the two runs
-    // differ ONLY in how many threads execute the particle loop.
+    // differ only in how many threads execute the particle loop.
     let pool1 = ThreadPoolBuilder::new().num_threads(1).build().unwrap();
     let pool4 = ThreadPoolBuilder::new().num_threads(4).build().unwrap();
 

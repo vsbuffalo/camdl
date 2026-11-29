@@ -1,4 +1,4 @@
-//! Tests for Phase 4 sparse propensity update infrastructure.
+//! Tests for the Gillespie backend's sparse propensity updates.
 //!
 //! Verifies that:
 //! 1. `comp_to_transitions` and `time_dep_transitions` are built correctly.
@@ -148,13 +148,14 @@ fn test_time_dep_transitions_empty_for_plain_model() {
 // ── Correctness invariants under sparse updates ────────────────────────────────
 
 /// Population must be conserved across all snapshots even with sparse propensity updates.
-/// Run for long enough that the FULL_RECOMPUTE_INTERVAL (10K events) triggers multiple times.
+/// Run for long enough that the full recompute every `FULL_RECOMPUTE_INTERVAL`
+/// events (`gillespie.rs`) triggers multiple times.
 #[test]
 fn test_population_conservation_with_sparse_updates() {
     let mut model = load_model(&golden_path("sir_basic"));
     apply_baseline(&mut model);
 
-    // Use a large population to generate many events (well past 10K threshold)
+    // Use a large population to generate many events (well past the recompute interval)
     for p in &mut model.parameters {
         if p.name == "N0" { p.value = p.value.with_value(100_000.0); }
         if p.name == "I0" { p.value = p.value.with_value(1_000.0); }

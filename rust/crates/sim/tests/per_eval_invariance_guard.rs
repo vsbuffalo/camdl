@@ -1,16 +1,16 @@
-//! gh#284: the LICM per-eval keystone invariant — a `per_eval_binding` body must
-//! be loop-invariant within a θ-stable span (parameters / tables / constants
-//! only) — is enforced at `CompiledModel::new`, not merely assumed by comments.
+//! gh#284: the LICM per-eval invariant, that a `per_eval_binding` body is
+//! loop-invariant within a θ-stable span (parameters / tables / constants
+//! only), is enforced at `CompiledModel::new`.
 //!
-//! The staged prologue (`stage_per_eval`) evaluates each body ONCE at `t_start`
+//! The staged prologue (`stage_per_eval`) evaluates each body once at `t_start`
 //! against a zero scratch and reads it every substep. A body that references
 //! compartment state panics index-OOB on that zero scratch (`IntState::new(0)`);
-//! one that references time / dt / a forcing is staged once and read STALE every
-//! later substep (silent-wrong) — the failure a bare `references_state` guard
-//! would miss. The OCaml LICM pass never emits such a body (`licm.ml
-//! is_invariant`), but a hand-edited or future-emitted IR could, so the Rust
-//! constructor rejects it with a located error. Defense-in-depth counterpart to
-//! the OCaml predicate, mirroring the overdispersion σ² and intervention-schedule
+//! one that references time / dt / a forcing is staged once and read stale every
+//! later substep (a silently wrong value), the failure a bare
+//! `references_state` guard would miss. The OCaml LICM pass does not emit such
+//! a body (`licm.ml` `is_invariant`), but a hand-edited IR could, so the Rust
+//! constructor rejects it with a located error. It is the Rust counterpart to
+//! the OCaml predicate, like the overdispersion σ² and intervention-schedule
 //! `references_state` guards in `compiled_model.rs`.
 
 use ir::{
@@ -101,7 +101,7 @@ fn per_eval_body_referencing_pop_sum_is_rejected() {
 
 #[test]
 fn per_eval_body_referencing_time_is_rejected() {
-    // The silent-wrong case a bare `references_state` guard would MISS: `Time`
+    // The silently wrong case a bare `references_state` guard would miss: `Time`
     // is staged once at `t_start` and read stale every later substep. Caught
     // only because the per-eval guard rejects time-varying nodes too.
     assert_per_eval_rejection(Expr::time(), "simulation time");
@@ -114,10 +114,10 @@ fn per_eval_body_referencing_dt_is_rejected() {
 
 #[test]
 fn per_eval_forward_reference_is_rejected() {
-    // A per-eval body must reference only EARLIER slots — `stage_per_eval` lends
+    // A per-eval body must reference only earlier slots: `stage_per_eval` lends
     // body `i` only `&scratch[..i]`, so a forward ref reads out of bounds. Here
-    // slot 0 references `__licm_1` (slot 1): accepted by the pre-fix constructor,
-    // then panics index-OOB at staging. The guard must reject it instead.
+    // slot 0 references `__licm_1` (slot 1), which would panic index-OOB at
+    // staging. The guard must reject it at construction.
     let bindings = vec![
         Binding { name: "__licm_0".into(), expr: Expr::per_eval_ref("__licm_1") },
         Binding { name: "__licm_1".into(), expr: Expr::const_(1.0) },
@@ -148,7 +148,7 @@ fn per_eval_self_reference_is_rejected() {
 
 #[test]
 fn per_eval_backward_reference_builds() {
-    // The legitimate topological case: slot 1 references the EARLIER slot 0.
+    // The legitimate topological case: slot 1 references the earlier slot 0.
     // This is what the LICM pass emits when one hoisted body reuses another;
     // it must build.
     let bindings = vec![

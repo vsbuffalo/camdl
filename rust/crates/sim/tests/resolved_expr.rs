@@ -99,8 +99,7 @@ const ALLOW: sim::EvalSettings =
 /// Assert eval_resolved(resolve(expr)) == eval_expr(expr) for given context.
 ///
 /// Evaluates under --allow-degenerate-rates so the degenerate-arithmetic test
-/// cases (div-by-zero etc.) take the legacy silent-zero path on both
-/// sides. Without the flag, eval_expr returns
+/// cases (div-by-zero etc.) take the silent-zero path on both sides. Without the flag, eval_expr returns
 /// SimError::NumericalCollapse and eval_resolved returns NaN — they
 /// agree on degenerate-handling semantics, but the comparison shape
 /// (Result<f64> vs f64) makes equivalence assertion awkward. The

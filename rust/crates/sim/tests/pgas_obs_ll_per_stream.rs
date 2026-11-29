@@ -3,7 +3,7 @@
 //! `complete_data_loglik` reports `observation` — the observation log-density
 //! summed over every stream — and, alongside it, `observation_per_stream`: the
 //! same terms kept separate, one entry per declared observation block. A fit
-//! with several streams can then be asked WHICH stream it is straining against
+//! with several streams can then be asked which stream it is straining against
 //! without re-running the filter.
 //!
 //! Two properties are pinned here, at full `f64` precision (the on-disk trace
@@ -16,7 +16,7 @@
 //!    vector is stream-major), so they agree to round-off, not bitwise.
 //!
 //! 2. **A stream's entry is that stream's own likelihood.** The oracle is an
-//!    INDEPENDENT fit of each stream on its own: scoring the same trajectory at
+//!    independent fit of each stream on its own: scoring the same trajectory at
 //!    the same parameters against a one-stream observation model built from only
 //!    that stream must reproduce, to round-off, the entry the two-stream run
 //!    reports for it. That is the check that matters under multi-cadence — the
@@ -265,7 +265,7 @@ fn per_stream_obs_ll_sums_to_obs_ll_and_matches_each_stream_scored_alone() {
         tol,
     );
 
-    // (2) Each entry equals that stream scored ON ITS OWN — same trajectory,
+    // (2) Each entry equals that stream scored on its own — same trajectory,
     // same parameters, a one-stream observation model whose union axis holds
     // only that stream's times. Under multi-cadence this is the discriminating
     // check: `afp`'s 30-day windows span two `es`-only union times in the joint
@@ -306,7 +306,7 @@ fn per_stream_obs_ll_sums_to_obs_ll_and_matches_each_stream_scored_alone() {
     );
 }
 
-/// A model declaring ONE stream reports exactly one entry, equal to
+/// A model declaring one stream reports exactly one entry, equal to
 /// `observation` — the degenerate case a decomposition must not get wrong.
 #[test]
 fn single_stream_reports_one_entry_equal_to_obs_ll() {
@@ -340,7 +340,7 @@ fn single_stream_reports_one_entry_equal_to_obs_ll() {
 
 /// A model with no observation block at all: an empty per-stream vector, and an
 /// `observation` term of zero. Pins that the decomposition's length tracks the
-/// DECLARED stream count rather than defaulting to one.
+/// declared stream count rather than defaulting to one.
 #[test]
 fn no_streams_reports_an_empty_decomposition() {
     let compiled = model();

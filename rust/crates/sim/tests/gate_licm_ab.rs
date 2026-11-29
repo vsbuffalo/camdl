@@ -1,5 +1,5 @@
-//! A/B gate for the gh#272 loop-invariant code-motion (LICM) pass — the
-//! byte-identical soundness proof the pass's claim rests on.
+//! A/B gate for the loop-invariant code-motion (LICM) pass: the hoisted and
+//! inlined forms of one model must give byte-identical results.
 //!
 //! LICM (`ocaml/lib/ir/licm.ml`) extracts maximal param/table-only invariant
 //! subexpressions (the in-model gravity kernel's `exp(-gamma_k*log(dratio))`
@@ -9,22 +9,28 @@
 //! same value the inlined subtree would). This gate makes that a test, on a
 //! model where the pass actually fires.
 //!
-//! Two committed fixtures compiled from the SAME source (`licm_ab.camdl`, a
+//! Two committed fixtures compiled from the same source (`licm_ab.camdl`, a
 //! 4-patch in-model gravity kernel with a guarded FOI):
 //!   - `licm_ab_off.ir.json` — `CAMDL_NO_LICM=1 camdlc` (kernel inlined)
 //!   - `licm_ab_on.ir.json`  — `camdlc` (kernel hoisted; LICM is default-on)
 //!
 //! See the source header for the exact regeneration commands. The fixtures are
-//! static IR (the test does not recompile), so the default-flag flip is
-//! decoupled from this gate.
+//! static IR (the test does not recompile), so a change to `camdlc`'s default
+//! does not change what this gate compares.
 //!
-//! Two assertions:
-//!   1. NON-VACUITY — the ON fixture has `per_eval_bindings` and `PerEvalRef`
+//! `gate_licm_is_byte_identical` checks, in order:
+//!   1. Non-vacuity: the ON fixture has `per_eval_bindings` and `PerEvalRef`
 //!      nodes (the pass fired) and is strictly smaller; the OFF fixture has none.
 //!      A green test on a no-op pass proves nothing; this guards it.
-//!   2. SOUNDNESS — for every supported backend at a fixed seed, the hoisted and
+//!   2. Soundness: for every supported backend at a fixed seed, the hoisted and
 //!      inlined models simulate to a byte-identical trajectory (same FNV-1a
 //!      hash). This is what "trajectory-preserving" means.
+//!   3. Every `rate_grad` term evaluates to the same bits off and on.
+//!   4. Every ON-model expression evaluates to the same bits with the staged
+//!      per-eval scratch as on demand.
+//!
+//! The other two tests carry the comparison through the inference producer
+//! (`ProcessModel::step`) and through the PGAS likelihood and gradient.
 
 use std::path::PathBuf;
 use ir::expr::Expr;
@@ -121,7 +127,7 @@ fn gate_licm_is_byte_identical() {
     let (off, off_bytes) = load("licm_ab_off");
     let (on, on_bytes) = load("licm_ab_on");
 
-    // ── 1. NON-VACUITY ──────────────────────────────────────────────────────
+    // ── 1. Non-vacuity ──────────────────────────────────────────────────────
     let off_refs = count_per_eval_refs(&off);
     let on_refs = count_per_eval_refs(&on);
     assert_eq!(
@@ -144,7 +150,7 @@ fn gate_licm_is_byte_identical() {
         on.per_eval_bindings.len()
     );
 
-    // ── 2. SOUNDNESS ────────────────────────────────────────────────────────
+    // ── 2. Soundness ────────────────────────────────────────────────────────
     let compiled_off = CompiledModel::new(off.clone()).expect("OFF model failed to compile")
         .with_eval_settings(sim::EvalSettings { allow_degenerate_rates: true, ..Default::default() });
     let compiled_on = CompiledModel::new(on.clone()).expect("ON model failed to compile")
@@ -195,12 +201,12 @@ fn gate_licm_is_byte_identical() {
     }
     assert!(checked >= 3, "expected at least 3 backends checked, got {checked}");
 
-    // ── 3. GRADIENT VALUE-IDENTITY ──────────────────────────────────────────
+    // ── 3. Gradient value identity ──────────────────────────────────────────
     // `rate_grad` is hoisted too (LICM rewrites it), but the forward backends
     // above never evaluate it. Evaluate every transition's rate_grad expression
-    // at the initial state + default params, off vs on, and assert bitwise-equal
-    // — the direct check that hoisting the gradient surface is value-preserving
-    // (the gradient eval-equality gate the proposal calls for). Each context
+    // at the initial state + default params, off vs on, and assert bitwise-equal:
+    // the direct check that hoisting the gradient surface is value-preserving.
+    // Each context
     // points at its own model so a `PerEvalRef` resolves against the right
     // `per_eval_bindings`.
     let (int_off, real_off) = compiled_off.initial_state_mean(&params_off).expect("off init state");
@@ -213,7 +219,7 @@ fn gate_licm_is_byte_identical() {
         model: &compiled_on, int_s: &int_on, real_s: &real_on, params: &params_on,
         t: t_start, dt: 1.0, projected: None, aux: None, int_float_override: None, per_eval: None,
     };
-    // `rate_grad` is a HashMap in the IR, so its per-transition term ORDER is
+    // `rate_grad` is a HashMap in the IR, so its per-transition term order is
     // non-deterministic — compare by param index (the value), not by position.
     use std::collections::HashMap;
     let mut grad_terms = 0usize;
@@ -252,11 +258,11 @@ fn gate_licm_is_byte_identical() {
     assert!(grad_terms > 0, "no rate_grad terms evaluated — fixture has no gradients?");
     eprintln!("gradient: {grad_terms} rate_grad terms byte-identical off vs on");
 
-    // ── 4. STAGED-SCRATCH A/B ───────────────────────────────────────────────
-    // Design C runtime mechanism: a `PerEvalRef` reads `ctx.per_eval[slot]` when
-    // the caller has staged the prologue, and falls through to on-demand eval
+    // ── 4. Staged-scratch A/B ───────────────────────────────────────────────
+    // A `PerEvalRef` reads `ctx.per_eval[slot]` when the caller has staged the
+    // prologue, and falls through to on-demand eval
     // (`eval_resolved(per_eval_bindings[slot], ..)`) when it has not. Both must
-    // yield the SAME value — the staged scratch is exactly what on-demand eval
+    // yield the same value — the staged scratch is exactly what on-demand eval
     // would compute, just hoisted out of the loop. This isolates the runtime
     // read mechanism from the hoist-soundness (§2-3) and the end-to-end identity:
     // §2 already proves the ON model (run_ode stages the scratch) is byte-
@@ -314,15 +320,14 @@ fn gate_licm_is_byte_identical() {
 
 // ── Inference producer A/B: staged scratch == on-demand through step_one ───────
 //
-// Phase 2 (gh#272) threads the staged per-eval scratch through the stochastic
-// inference producer. PF, IF2, PGAS, and PMMH all advance particles via
-// `ProcessModel::step`, which delegates to `chain_binomial::step_one` — the one
+// The staged per-eval scratch is threaded through the stochastic inference
+// producer. PF, IF2, PGAS, and PMMH all advance particles via
+// `ProcessModel::step`, which delegates to `chain_binomial::step_one`, the
 // seam every stochastic cell shares. Stepping the hoisted (ON) model with its
-// staged scratch and the inlined (OFF) model on-demand, under the SAME seed,
-// must yield byte-identical particle counts AND flow accumulators at every
+// staged scratch and the inlined (OFF) model on-demand, under the same seed,
+// must yield byte-identical particle counts and flow accumulators at every
 // substep. This is the inference-path analogue of §2's forward byte-identity:
-// the proof that staging the scratch through the producer is value-preserving,
-// so PGAS/IF2/PF reach fixed-kernel parity *correctly*, not just faster.
+// staging the scratch through the producer is value-preserving.
 //
 // A wrong-θ staging bug (the IF2 silent-wrong risk: serving one particle's
 // kernel to another's θ) would change the rates, the draws, and hence the
@@ -348,7 +353,7 @@ fn gate_licm_inference_producer_byte_identical() {
     let t_start = 0.0_f64;
     let dt = 1.0_f64;
 
-    // The producers stage from these. Non-vacuity: ON stages a NON-EMPTY kernel
+    // The producers stage from these. Non-vacuity: ON stages a non-empty kernel
     // scratch (the producer takes the staged arm); OFF stages nothing (the
     // producer takes the on-demand arm). Without this, byte-identity is vacuous.
     let pe_off = sim::resolved_expr::stage_per_eval(&compiled_off, &params_off, t_start, dt);
@@ -401,17 +406,14 @@ fn gate_licm_inference_producer_byte_identical() {
 // ── PGAS loglik A/B: the staged scratch is value-preserving on the full ────────
 // ── Bayesian path (producer + density + NUTS gradient) ────────────────────────
 //
-// Phase 2 stages the per-eval scratch through THREE PGAS surfaces:
+// The per-eval scratch is staged through three PGAS surfaces:
 //   - the CSMC producer  (simulate_reference_on_grid → step_one),
 //   - the transition density (complete_data_loglik → log_transition_density_substep),
 //   - the NUTS gradient  (complete_data_loglik_grad → log_transition_density_grad).
 // Drive all three on the hoisted (ON) and inlined (OFF) fixtures at the same
-// seed / params / grid, and assert the PGAS complete-data log-likelihood AND its
-// gradient are byte-identical off vs on. This is the result-level standing gate:
-// toggling `--no-licm` must not move a PGAS fit's numbers. (Measured on the real
-// SLE-14 model the loglik is identical to the last decimal — −25771.0 both — at
-// a 5.9× speedup; this pins that equality permanently on a self-contained
-// fixture.) gh#272 Phase 2.
+// seed / params / grid, and assert the PGAS complete-data log-likelihood and its
+// gradient are byte-identical off vs on: toggling `--no-licm` must not move a
+// PGAS fit's numbers.
 #[test]
 fn gate_licm_pgas_loglik_byte_identical() {
     use std::sync::Arc;
@@ -441,7 +443,7 @@ fn gate_licm_pgas_loglik_byte_identical() {
     let t_start = 0.0_f64;
 
     // Build the PGAS reference trajectory, the complete-data log-likelihood, and
-    // its analytic gradient on one model. Observation TIMES only tile the substep
+    // its analytic gradient on one model. Observation times only tile the substep
     // grid (the obs model is `empty` — no scoring), so this isolates exactly the
     // rate / density / rate_grad surfaces LICM rewrites.
     let obs_times = [30.0_f64, 60.0, 90.0, 120.0];

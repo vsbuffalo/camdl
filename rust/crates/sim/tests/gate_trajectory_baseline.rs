@@ -1,17 +1,16 @@
-//! Byte-identical trajectory baseline gate (the refactor ratchet).
+//! Byte-identical trajectory baselines for every golden model.
 //!
 //! For every `ocaml/golden/*.ir.json`, simulate under each supported backend at a
-//! fixed seed and assert the full trajectory hashes to a committed baseline. This
-//! is the gate for behavior-preserving compiler/runtime refactors (the shared-
-//! bindings + reduction work, docs/dev/proposals/2026-05-29-shared-bindings-and-
-//! reduction.md): if D/B1 perturb a single count, this fails loudly and names the
-//! model+backend, rather than the change passing on associativity-blind small
-//! goldens (a 3-term `N=S+I+R` sums identically in any order; only a large/mixed
-//! sum exposes a reassociation regression — see the gate models added alongside).
+//! fixed seed and assert the full trajectory hashes to a committed baseline. A
+//! compiler or runtime change meant to preserve behaviour fails here, naming the
+//! model and backend, if it perturbs a single count. Small goldens cannot detect
+//! a change in summation order (a 3-term `N=S+I+R` sums identically in any
+//! order); only a large or mixed int/real sum exposes a reassociation, which is
+//! why the corpus carries models such as `sir_reservoir_mixed` and
+//! `seir_cross_dim`.
 //!
 //! Baselines are machine/toolchain-specific (libm `exp`/`sqrt` can differ by a
-//! ULP across platforms). This is a *development ratchet*: capture on the dev
-//! machine, run before/after each refactor phase on the same machine. Re-capture
+//! ULP across platforms). Capture and compare on the same machine. Re-capture
 //! with `CAMDL_CAPTURE_BASELINE=1 cargo test -p sim --test gate_trajectory_baseline
 //! -- --nocapture` and paste the printed table below.
 //!
@@ -48,7 +47,7 @@ fn discover_models() -> Vec<String> {
     names
 }
 
-/// Load a golden IR and apply its first preset's parameter VALUES — deliberately
+/// Load a golden IR and apply its first preset's parameter values — deliberately
 /// not its `simulate { to }`, if it declares one.
 ///
 /// This gate pins engine determinism: same model, same backend, byte-identical
@@ -101,10 +100,8 @@ fn trajectory_hash(traj: &sim::state::Trajectory) -> u64 {
                     mix(&f.to_le_bytes());
                 }
             }
-            // ODE flow is real-valued (rounding it re-introduces the sub-unit
-            // bug); hash the f64 bits. Int hashing is byte-identical to the
-            // pre-`Flows` `snap.flows.counts`, so gillespie/chain_binomial
-            // baselines are unchanged; only the `ode` baselines move.
+            // ODE flow is real-valued (rounding it would discard flow of less
+            // than one individual per step); hash the f64 bits.
             sim::state::Flows::Real(fs) => {
                 for &f in fs {
                     mix(&f.to_bits().to_le_bytes());
@@ -115,13 +112,12 @@ fn trajectory_hash(traj: &sim::state::Trajectory) -> u64 {
     h
 }
 
-/// FNV-1a/64 over the STATE-ONLY trajectory content: `t`, integer counts, and
-/// real values — EXCLUDING flows. The Phase-A→B instrument (gh#166, proposal
-/// gate #5): the Euler→augmented flow change (Q1B) moves the full
-/// `trajectory_hash` (which mixes flows) for every ODE model, but the
-/// compartment integration is independent of the flow accumulators (nothing in
-/// dX/dt reads them), so this hash must stay byte-identical across that change —
-/// proving prevalence is untouched and only incidence moves.
+/// FNV-1a/64 over the state-only trajectory content: `t`, integer counts, and
+/// real values, excluding flows. The compartment integration is independent of
+/// the flow accumulators (nothing in dX/dt reads them), so a change to how the
+/// ODE accumulates flows moves `trajectory_hash` (which mixes flows) for every
+/// ODE model but must leave this hash byte-identical: it shows that prevalence
+/// is untouched and only incidence moved (gh#166).
 fn ode_state_hash(traj: &sim::state::Trajectory) -> u64 {
     let mut h: u64 = 0xcbf29ce484222325;
     let mut mix = |bytes: &[u8]| {
@@ -138,7 +134,7 @@ fn ode_state_hash(traj: &sim::state::Trajectory) -> u64 {
         for &v in &snap.real_state.values {
             mix(&v.to_bits().to_le_bytes());
         }
-        // snap.flows DELIBERATELY excluded — see the doc comment.
+        // snap.flows excluded on purpose; see the doc comment.
     }
     h
 }
@@ -147,17 +143,19 @@ fn ode_state_hash(traj: &sim::state::Trajectory) -> u64 {
 /// machine against the current compiler+runtime. Re-capture per the header.
 const BASELINES: &[(&str, &str, u64)] = &[
     ("bimolecular", "gillespie", 0x54a38d360dcf4c01),
-    // gh#121: `bimolecular` is a MULTI-SOURCE transition (`A + B --> C`), now
-    // rejected on chain_binomial (bounded by only the first source). The gate's
-    // per-run `Err(_) => continue` drops it, so no CB baseline exists for it.
+    // gh#121: `bimolecular` is a multi-source transition (`A + B --> C`),
+    // rejected on chain_binomial (which would bound it by only the first
+    // source). The gate's per-run `Err(_) => continue` drops it, so no
+    // chain_binomial baseline exists for it.
     ("branching_si_symp_asym", "gillespie", 0x325b8b153b1b16d4),
     ("branching_si_symp_asym", "chain_binomial", 0xae1bb55ced8410bd),
-    // Ebola onset-to-outcome as a CFR-split `via hyper_erlang(...)` mixture
-    // (Phase 4, PER-BRANCH endpoints): two parallel Erlang-3 chains drained out
-    // of `I`, the fatal arm exiting to `D` and the recover arm to `R`, the entry
-    // into `I` split `cfr` / `1−cfr`, and the FOI's bare `I` summing all six
-    // infectious stages. No manual twin in the corpus; the hashes stand alone
-    // (the per-branch-destination IR isomorphism is pinned by test_hyper_erlang).
+    // Ebola onset-to-outcome as a CFR-split `via hyper_erlang(...)` mixture with
+    // per-branch endpoints: two parallel Erlang-3 chains drained out of `I`, the
+    // fatal arm exiting to `D` and the recover arm to `R`, the entry into `I`
+    // split `cfr` / `1−cfr`, and the FOI's bare `I` summing all six infectious
+    // stages. No manual twin in the corpus; the hashes stand alone (the
+    // per-branch-destination IR isomorphism is pinned by
+    // `ocaml/test/test_hyper_erlang.ml`).
     ("ebola_outcome_hyper", "gillespie", 0xe0536f62dd9a2ebc),
     ("ebola_outcome_hyper", "chain_binomial", 0x34833164a6ba99c1),
     ("ebola_outcome_hyper", "ode", 0x4a7a3a00b5d8d557),
@@ -165,14 +163,14 @@ const BASELINES: &[(&str, &str, u64)] = &[
     ("malaria_two_species", "chain_binomial", 0x132e1d7efc2da7d4),
     ("polio_age", "gillespie", 0x968a5308fde3affb),
     ("polio_age", "chain_binomial", 0x7b8b1e77dbccab4b),
-    // Polio bimodal shedding as a SAME-endpoint `via hyper_erlang(...)` mixture
-    // (Phase 4): an Erlang-2 typical arm and an Erlang-1 prolonged arm, both
-    // draining `I` to the shared `--> R`, the entry split `p` / `1−p`, and the
-    // FOI's bare `I` summing all three stages. Hashes stand alone (the
-    // same-endpoint IR shape is pinned by test_hyper_erlang).
     ("multi_index_beta", "gillespie", 0xb5b316ed9463ebf2),
     ("multi_index_beta", "chain_binomial", 0xb63048d396fb309a),
     ("multi_index_beta", "ode", 0x85f898d465a420b5),
+    // Polio bimodal shedding as a same-endpoint `via hyper_erlang(...)` mixture:
+    // an Erlang-2 typical arm and an Erlang-1 prolonged arm, both draining `I`
+    // to the shared `--> R`, the entry split `p` / `1−p`, and the FOI's bare `I`
+    // summing all three stages. Hashes stand alone (the same-endpoint IR shape
+    // is pinned by `ocaml/test/test_hyper_erlang.ml`).
     ("polio_shedding_bimodal", "gillespie", 0xef5d276a6774bc31),
     ("polio_shedding_bimodal", "chain_binomial", 0xdd348d9d5a752f05),
     ("polio_shedding_bimodal", "ode", 0xb0528614cb69d353),
@@ -191,11 +189,12 @@ const BASELINES: &[(&str, &str, u64)] = &[
     ("seir_age_let_projection", "chain_binomial", 0x1ea29e011a7eba67),
     ("seir_age_table_rates", "gillespie", 0xaefb0972f1798fc5),
     ("seir_age_table_rates", "chain_binomial", 0x87d0504d39dc8044),
-    // Age-stratified SEIR with an Erlang-3 INFECTIOUS period via the `via`
-    // clause (Phase 2b): `I` is staged AND age-stratified, the per-age FOI's
-    // `I[b]` is rewritten to sum over stages. Unlike seir_erlang_via, this has
-    // no manually-staged twin in the corpus, so its hashes stand on their own
-    // (the T6 anchor test pins the via↔manual IR isomorphism instead).
+    // Age-stratified SEIR with an Erlang-3 infectious period via the `via`
+    // clause: `I` is staged and age-stratified, the per-age FOI's `I[b]` is
+    // rewritten to sum over stages. Unlike seir_erlang_via, this has no
+    // manually-staged twin in the corpus, so its hashes stand on their own (the
+    // T6 anchor test in `ocaml/test/test_via_lowering.ml` pins the via↔manual
+    // IR isomorphism instead).
     ("seir_age_erlang_via", "gillespie", 0x656107884de56623),
     ("seir_age_erlang_via", "chain_binomial", 0xca5ff916a5280453),
     // Joint patch×age stratification (4 patches × 3 ages = 48 compartments,
@@ -213,15 +212,15 @@ const BASELINES: &[(&str, &str, u64)] = &[
     ("seir_erlang", "gillespie", 0x9678d01f75671b6f),
     ("seir_erlang", "chain_binomial", 0x08b695ddf690d3f0),
     // seir_erlang_via: the `via erlang(...)` clause desugars to exactly
-    // seir_erlang's manual staged chain, so its trajectory is BYTE-IDENTICAL to
+    // seir_erlang's manual staged chain, so its trajectory is byte-identical to
     // seir_erlang under every backend (same hashes below) — an end-to-end
     // confirmation that the staging lowering changes nothing dynamical.
     ("seir_erlang_via", "gillespie", 0x9678d01f75671b6f),
     ("seir_erlang_via", "chain_binomial", 0x08b695ddf690d3f0),
     ("seir_erlang_staged", "gillespie", 0xee741459747732f2),
     ("seir_erlang_staged", "chain_binomial", 0xd5463d6b91a7545d),
-    // Proposal 2026-09-09: the community-death-fraction golden (a FlowRatio
-    // stream beside its explicit-instant sibling); forward trajectories only.
+    // The community-death-fraction golden (a FlowRatio stream beside its
+    // explicit-instant sibling); forward trajectories only.
     ("death_fraction_window", "gillespie", 0x1ac25baaa9152bb3),
     ("death_fraction_window", "chain_binomial", 0x7f8dc835e362cce8),
     ("death_fraction_window", "ode", 0xbd9f5fbede74c831),
@@ -257,8 +256,8 @@ const BASELINES: &[(&str, &str, u64)] = &[
     ("sir_priors", "chain_binomial", 0x233d5bb24557cb84),
     ("sir_reservoir", "gillespie", 0x47bfd5ec6fefdb43),
     ("sir_reservoir", "chain_binomial", 0x6f5c2c8af8307f5c),
-    // Mixed int/real >=8-term aggregate (Fix-B trap #1 gate): a binding
-    // extraction that reassociates the MixedPopSum fold order changes these.
+    // Mixed int/real >=8-term aggregate: a binding extraction that
+    // reassociates the MixedPopSum fold order changes these.
     ("sir_reservoir_mixed", "chain_binomial", 0x0597d93ff326fb1b),
     ("sir_spatial_sum", "gillespie", 0x65d363618fc40fb4),
     ("sir_spatial_sum", "chain_binomial", 0xd38ed3b3bfe9c9fa),
@@ -269,8 +268,7 @@ const BASELINES: &[(&str, &str, u64)] = &[
     ("sirs_typed_constants", "gillespie", 0x3c18d33c314c94e5),
     ("sirs_typed_constants", "chain_binomial", 0xf650b459a2371545),
     ("sirv_anchored_calendar", "chain_binomial", 0x557cef37b9b035b1),
-    // ODE backend (deterministic; added per the four-backend landing
-    // condition). Captured against the post-Fix-B compiler/runtime.
+    // ODE backend (deterministic).
     ("bimolecular", "ode", 0x19390c52ffe65914),
     ("branching_si_symp_asym", "ode", 0x62b8c2365ff30f4d),
     ("malaria_two_species", "ode", 0xbfc172d9173156ee),
@@ -308,19 +306,16 @@ const BASELINES: &[(&str, &str, u64)] = &[
     ("sir_two_patch", "ode", 0x10d330cc876c377f),
     ("sirs_typed_constants", "ode", 0x27c74201acc1d799),
     ("sirv_anchored_calendar", "ode", 0x3cb6557a75653f74),
-    // Six feature-coverage goldens added in c760b230 (forcing-from-data,
-    // unchecked phenom mixing, population balance, seasonal importation,
-    // guarded FOI, surveillance likelihoods). Captured deterministically;
-    // the existing 105 entries re-verified unchanged in the same run.
-    // seir_pop_balance is chain_binomial-only (capability-skip on gillespie/ode).
+    // Six feature-coverage goldens (forcing-from-data, unchecked phenom
+    // mixing, population balance, seasonal importation, guarded FOI,
+    // surveillance likelihoods). seir_pop_balance is chain_binomial-only
+    // (capability-skip on gillespie/ode).
     ("flu_data_forcing", "chain_binomial", 0x7b037870200ca140),
     ("flu_data_forcing", "ode", 0x19cffc0fbaebe987),
     // gh#122: the sole-exit deterministic `waning : R --> S @ deterministic(omega*R)`
-    // was silently FROZEN on chain_binomial (never fired); it now fires
-    // `round(omega*R*dt)`, so this trajectory legitimately changed. gillespie/ode
-    // never had the freeze (both run `deterministic()` as a flow), so their
-    // baselines above/below are unchanged. This is the ONLY golden with a sourced
-    // deterministic transition; every deterministic-free baseline is byte-identical.
+    // was silently frozen on chain_binomial (never fired); it fires
+    // `round(omega*R*dt)`. gillespie and ode run `deterministic()` as a flow.
+    // This is the only golden with a sourced deterministic transition.
     ("phenom_mixing_unchecked", "chain_binomial", 0xeb226deae32a4e86),
     ("phenom_mixing_unchecked", "ode", 0x38dcf13c1d2f0570),
     ("seir_pop_balance", "chain_binomial", 0xc3eb97c9311a8dca),
@@ -333,7 +328,7 @@ const BASELINES: &[(&str, &str, u64)] = &[
     ("surveillance_likelihoods", "gillespie", 0xd289093f707a3cea),
     ("surveillance_likelihoods", "chain_binomial", 0xcfa2b111d613f1e7),
     ("surveillance_likelihoods", "ode", 0xc4164552649db984),
-    // §4.2 long-form stratified-observation fixture (sir_two_patch_long_obs):
+    // Long-form stratified-observation fixture (sir_two_patch_long_obs):
     // a 2-patch SIR with an indexed `cases[p in patch]` header. The trajectory
     // hash excludes observations, so it pins only the dynamics (identical-shape
     // to sir_two_patch but distinct params/levels).
@@ -343,7 +338,6 @@ const BASELINES: &[(&str, &str, u64)] = &[
     // Restricted-sum `where` coupling (gh#185): 6-patch line, radius support
     // pruned at compile time, seeded p0 → traveling wave across in-radius
     // neighbours. The first golden exercising `sum(q where dist[p,q] < r, …)`.
-    // (Hashes re-captured post-rebase against IR 0.15 + augmented-flow ode.)
     ("sir_spatial_where", "gillespie", 0x093f980c2089c00c),
     ("sir_spatial_where", "chain_binomial", 0x3a8c0b0bb6dd86ac),
     ("sir_spatial_where", "ode", 0x414139babb1ed18a),
@@ -356,45 +350,41 @@ const BASELINES: &[(&str, &str, u64)] = &[
     // starting state is `S = N0 - infected - R` with `E = k*I` and `I = I0`,
     // so the whole trajectory is downstream of the dependency-ordered
     // evaluation — an evaluation against a zero state seeds S at N0 (25% too
-    // large here) and every hash below moves. Captured alongside the fixture;
-    // the existing 147 entries re-verified unchanged in the same run.
+    // large here) and every hash below moves.
     ("init_dependency_order", "gillespie", 0x1ff926d513545893),
     ("init_dependency_order", "chain_binomial", 0x106db514b819a113),
     ("init_dependency_order", "ode", 0x1cf09ebb82654096),
-    // The only golden whose `init {}` DRAWS its compartments
+    // The only golden whose `init {}` draws its compartments
     // (`I ~ poisson`, `E ~ neg_binomial`, `R ~ binomial`, `W ~ normal`). Its
     // starting state is a draw from the run's own RNG stream, so these hashes
     // pin the seed→x₀ mapping as well as the dynamics: any change to how many
     // draws `initial_state_draw` takes, or in what order, moves all three.
     // The `ode` row is the deterministic skeleton, which starts every
-    // compartment at its law's MEAN — so it moves if `mean_expr` changes, and
-    // not if the sampler does. Captured alongside the fixture; the existing 150
-    // entries re-verified unchanged in the same run.
+    // compartment at its law's mean — so it moves if `mean_expr` changes, and
+    // not if the sampler does.
     ("init_laws", "gillespie", 0x73f9b219dd68dd54),
     ("init_laws", "chain_binomial", 0x99b799b03100b590),
     ("init_laws", "ode", 0x4380a0837ed47599),
-    // Proposal 2026-10-27-estimable-bsplines, Stage 2: the bspline goldens.
+    // The bspline goldens.
     ("bspline_explicit_dated", "chain_binomial", 0xb4a811feedac1b5b),
     ("bspline_explicit_dated", "ode", 0xcfa98a6ed9cee28e),
     ("bspline_loglink", "chain_binomial", 0x209b243097058672),
     ("bspline_loglink", "ode", 0x385570b89043af92),
     ("bspline_uniform", "chain_binomial", 0xf85d1d1c21a643d5),
     ("bspline_uniform", "ode", 0x8b8ae7af91fe1f95),
-    // Stage 3: spline goldens whose coefficients are parameters.
+    // Spline goldens whose coefficients are parameters.
     ("bspline_param_coefs", "chain_binomial", 0x6d94006874330c0d),
     ("bspline_param_coefs", "ode", 0x46e789af0ff4f237),
     ("periodic_spline_param_coefs", "chain_binomial", 0xf3c885ca748c7332),
     ("periodic_spline_param_coefs", "ode", 0x9c8c60c464ffae4b),
-    // Stage 4: the smooth coefficient form.
+    // The smooth coefficient form.
     ("bspline_smooth", "chain_binomial", 0x2b507a88e97aa14b),
     ("bspline_smooth", "ode", 0x28f33e5669543cc4),
 ];
 
-/// State-only ODE baselines (gh#166 Phase A): model -> `ode_state_hash`, captured
-/// in the Euler-flow era. Phase B (augmented flow) must leave EVERY one of these
-/// unchanged — the proof that unifying flow accounting did not perturb the
-/// compartment integration. Re-capture per the file header with
-/// `CAMDL_CAPTURE_BASELINE=1`.
+/// State-only ODE baselines: model -> `ode_state_hash`. A change to flow
+/// accounting alone leaves every one of these unchanged (see `ode_state_hash`).
+/// Re-capture per the file header with `CAMDL_CAPTURE_BASELINE=1`.
 const ODE_STATE_BASELINES: &[(&str, u64)] = &[
     ("bimolecular", 0x1bd688a80a4578f1),
     ("branching_si_symp_asym", 0x35a833278ee1fecc),
@@ -448,7 +438,7 @@ const ODE_STATE_BASELINES: &[(&str, u64)] = &[
     ("sirv_anchored_calendar", 0x59095d189f6f3b42),
     ("surveillance_likelihoods", 0x1797802b02ef6f71),
     ("zinb_vector_catch", 0x90be0bab1ecfa3ba),
-    // Proposal 2026-10-27-estimable-bsplines, Stage 2: the bspline goldens.
+    // The bspline goldens.
     ("bspline_explicit_dated", 0x4098d1b1f5fb1d05),
     ("bspline_loglink", 0xd5ed8436e58d18ab),
     ("bspline_uniform", 0xdc6c447ae2913cbe),
@@ -460,7 +450,7 @@ const ODE_STATE_BASELINES: &[(&str, u64)] = &[
 #[test]
 fn gate_golden_trajectories_are_byte_identical() {
     let switches = env_switches::from_env();
-    // Match smoke_all_golden: legacy degenerate-rate mode + no interventions, so
+    // Match smoke_all_golden: degenerate-rate mode + no interventions, so
     // the baseline behavior is well-defined for the whole corpus.
     let capture = std::env::var("CAMDL_CAPTURE_BASELINE").is_ok();
 
@@ -555,7 +545,7 @@ fn gate_golden_trajectories_are_byte_identical() {
 #[test]
 fn gate_ode_state_only_hash_is_stable() {
     let switches = env_switches::from_env();
-    // Mirror the full gate's setup so the trajectory is the SAME run, then hash
+    // Mirror the full gate's setup so the trajectory is the same run, then hash
     // state only (int+real, no flows). See `ode_state_hash`.
     let capture = std::env::var("CAMDL_CAPTURE_BASELINE").is_ok();
 

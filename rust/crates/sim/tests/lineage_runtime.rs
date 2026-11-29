@@ -1,18 +1,18 @@
-//! Acceptance tests for the three-layer lineage path — Gillespie, single
-//! population (2026-05-20 proposal). These now go through the refactored
-//! Layer-1 (record an event log) → Layer-2 (`realize` into a line list) path
-//! rather than the removed inline observer; the assertions are unchanged.
+//! Acceptance tests for the three-layer lineage path on Gillespie, single
+//! population (`docs/dev/proposals/archive/post-alpha/2026-05-20-lineage-resampling-and-likelihood.md`):
+//! Layer 1 records an event log, Layer 2 (`realize`) turns it into a line list.
 //!
-//! Tiers (proposal §10 "Validation"):
-//!   - Tier 2a — trajectory invariance: a `--event-log` run's count trajectory
-//!     equals the run without it, byte-for-byte, same seed. Now trivially true
-//!     (the recorder draws no identities), but tested.
-//!   - Tier 1 — structural invariants: every lineage child has exactly one
+//! Tiers (proposal §10 "Validation tiers"):
+//!   - Tier 2a, trajectory invariance: a `--event-log` run's count trajectory
+//!     equals the run without it, byte-for-byte, same seed. The recorder draws
+//!     no identities, so this holds by construction, but it is tested.
+//!   - Tier 1, structural invariants: every lineage child has exactly one
 //!     parent; the parent is live in its pool at the child's event time;
 //!     pruned tips = sampled set; no unary nodes after pruning.
-//!   - Tier 3 — analytic: linear pure-birth (Yule) tree statistics within
-//!     Monte-Carlo tolerance.
-//!   - Single-pool / multi-pool parent sampling frequencies (sanity).
+//!   - Tier 3, a linear pure-birth (Yule) fixture: forest identities (edges =
+//!     nodes − roots, every individual a tip at sampling rate 1) and growth.
+//!   - Single-pool / multi-pool parent attribution (sanity checks, not
+//!     frequency tests).
 
 use std::collections::{HashMap, HashSet};
 
@@ -43,7 +43,7 @@ fn traj_signature(t: &Trajectory) -> Vec<(String, Vec<i64>, Vec<u64>)> {
         .collect()
 }
 
-// ── Tier 2a — trajectory byte-identity (load-bearing) ──────────────────────────
+// ── Tier 2a — trajectory byte-identity ─────────────────────────────────────────
 
 #[test]
 fn tier2a_trajectory_byte_identical_with_and_without_lineages() {
@@ -224,9 +224,9 @@ fn single_pool_parent_sampling_is_uniform() {
     // empirical distribution of "parent appears as infector" matches each
     // infective's exposure (number of events while it was live).
     //
-    // Simpler robust check: across many replicates, no single early infective
-    // monopolises parenthood beyond chance. We assert the most-frequent parent
-    // share is well below 1.0 and that many distinct parents appear.
+    // What is asserted is weaker: across many replicates, parenthood is spread
+    // over many distinct individuals (more than 100 over more than 1000
+    // infection events).
     let mut parent_counts: HashMap<u64, usize> = HashMap::new();
     let mut total = 0usize;
     for seed in 0..200u64 {
@@ -259,7 +259,7 @@ fn multi_pool_attribution_splits_between_pools() {
     // beta_a and symmetric dynamics, infections should be attributed to I and A
     // roughly in proportion to their (equal) presence. We assert both pools
     // contribute a non-trivial share (the decomposition is not collapsing to a
-    // single pool — a wrong-pool bug Tier 2a would NOT catch).
+    // single pool, a wrong-pool bug Tier 2a would not catch).
     let mut from_i = 0usize;
     let mut from_a = 0usize;
     // Compartment ids in two_pool_lineage: S0 E1 I2 A3 R4.
@@ -340,19 +340,17 @@ fn classify_two_pool(entries: &[LineListEntry], i_comp: usize, a_comp: usize) ->
 #[test]
 fn tier3_pure_birth_tree_statistics() {
     // A linear pure-birth (Yule) process: each tracked individual produces
-    // offspring at constant per-capita rate lambda. Built as S --> 2S? No —
-    // count-conserving birth is awkward in compartments. Instead we use a
-    // birth flow with the source as a frozen-coefficient parent pool: every
-    // birth attributes a parent uniformly from the live pool, which is exactly
-    // the Yule branching structure.
+    // offspring at constant per-capita rate lambda. The `yule_lineage` fixture
+    // uses a birth flow whose parent pool is the live population, so every
+    // birth attributes a parent uniformly from the live pool, which is the
+    // Yule branching structure.
     //
-    // Analytic facts checked (within Monte-Carlo tolerance over replicates):
-    //   - the number of tracked individuals after the process equals
-    //     n_initial + (number of birth events) — conservation of identities;
-    //   - every non-root individual has exactly one parent (a tree, not a DAG);
-    //   - the tree built from the line list has exactly (#births) internal
-    //     branchings and (#leaves) tips with #leaves = #births - #non-leaf+...,
-    //     i.e. tips + internal = total nodes (basic tree identity).
+    // Checked per replicate: every non-root individual has exactly one parent
+    // (edges = nodes − roots: a forest, not a DAG), and at sampling rate 1.0
+    // every individual is a pruned tip, with Sackin index ≥ #tips. Across
+    // replicates: at least five have two or more births, and the mean birth
+    // count exceeds 2. No Yule distributional statistic is compared with its
+    // analytic value.
     let mut total_births = 0usize;
     let mut replicates = 0usize;
     for seed in 0..40u64 {
@@ -385,8 +383,8 @@ fn tier3_pure_birth_tree_statistics() {
         );
 
         // Sackin index is well-defined and non-negative for a full sample.
-        // Under all-individuals sampling at rate 1.0, EVERY individual becomes a
-        // pendant tip — so #tips == #nodes, not #leaves.
+        // Under all-individuals sampling at rate 1.0, every individual becomes a
+        // pendant tip, so #tips == #nodes, not #leaves.
         let (summaries, sim_end) = summarize(&entries).unwrap();
         let mut rng = sim::rng::StatefulRng::new(seed);
         let sampled = select_samples(&Flat::new(1.0, sim_end), &summaries, &mut rng);
@@ -415,7 +413,7 @@ fn lineage_line_list_is_reproducible() {
     assert_eq!(e1, e2, "same seed must yield identical line lists");
 }
 
-/// Flat scheme at rate 1.0 samples ALL individuals (not just leaves) — the
+/// Flat scheme at rate 1.0 samples all individuals (not just leaves): the
 /// all-individuals candidate set (sampling-scheme sanity).
 #[test]
 fn flat_rate_one_samples_all_individuals() {
@@ -440,9 +438,9 @@ fn flat_rate_one_samples_all_individuals() {
 // ── Layer-1/2 explicit: event-log invariance + identity-seed independence ───────
 
 /// Tier 2a (explicit): the count trajectory from the Layer-1 `record_event_log`
-/// path is byte-identical to a plain run at the same seed, AND realizing the
-/// SAME event log at different identity seeds leaves the trajectory untouched
-/// while producing distinct line lists. This is the structural proof of the
+/// path is byte-identical to a plain run at the same seed, and realizing the
+/// same event log at different identity seeds produces distinct line lists
+/// from one shared trajectory. This is the structural check of the
 /// factorization `P(augmented) = P(counts) × P(identities | counts)`.
 #[test]
 fn event_log_trajectory_invariant_under_identity_seed() {
@@ -466,7 +464,7 @@ fn event_log_trajectory_invariant_under_identity_seed() {
         "event-log run trajectory must be byte-identical to a plain run"
     );
 
-    // Realize the SAME event log at several identity seeds. The trajectory is a
+    // Realize the same event log at several identity seeds. The trajectory is a
     // shared artifact; the identity realizations are i.i.d. draws and must not
     // all coincide (proof the second factor is actually sampled).
     let realizations: Vec<Vec<LineListEntry>> =
@@ -501,12 +499,10 @@ fn attribution_logprob_matches_analytic_sum() {
     //   t=2.0  recovery from I (|I| = 3 → 2)
     //   t=3.0  transmission, mass(I)=10.0, X_I=2 → child minted, |I| = 3
     //
-    // Λ = sum of recorded masses = the single pool's mass (one parent pool).
-    // Transmission term: log(w_b/Λ) = log(mass / X_I / Λ) where the within-pool
-    // 1/X_I cancels mass/Λ's X_I — but with ONE pool, mass == Λ, so
-    // log(w_b/Λ) = log(mass / |I|) − log(mass) = −log|I|. We use a SINGLE-pool
-    // event log so Λ = mass and the transmission term reduces to −log|I| at the
-    // event-instant pool size, which is exactly hand-checkable.
+    // Λ = sum of recorded masses. With one parent pool Λ is that pool's mass,
+    // and the parent is one of its |I| members chosen uniformly, so the
+    // transmission term is log(w_b/Λ) = log(mass / |I| / mass) = −log|I| at the
+    // event-instant pool size, which is hand-checkable.
     let log = EventLog {
         initial_pools: vec![(DemeId(0), CompartmentId(1), 2)],
         transitions: vec![

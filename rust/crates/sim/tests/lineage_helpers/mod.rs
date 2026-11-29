@@ -1,6 +1,6 @@
 //! Shared test plumbing for the three-layer lineage tests.
 //!
-//! These helpers exercise the refactored path: a simulation records a Layer-1
+//! These helpers exercise the lineage path: a simulation records a Layer-1
 //! [`EventLog`] (drawing no identities), then [`realize`] replays it into a
 //! line list at a chosen identity seed. This is the in-process equivalent of
 //! `camdl simulate --event-log` → `camdl lineage realize` (the CLI binary is

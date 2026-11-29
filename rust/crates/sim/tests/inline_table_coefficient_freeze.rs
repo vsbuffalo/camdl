@@ -1,14 +1,15 @@
-//! The sibling of the forcing-coefficient freeze: an inline-table *value* that
-//! references a parameter must be evaluated live at lookup, not baked at
-//! construction. Same root cause (`eval_table_expr` against `default_params`),
-//! same fix (store the value as a live `ResolvedExpr`). Proposal
+//! An inline-table value that references a parameter is evaluated at lookup
+//! against the run's parameters, not baked at construction against
+//! `default_params`: `CompiledModel::table_values_cache` holds each value as a
+//! live `ResolvedExpr`. The forcing-coefficient counterpart is
+//! `forcing_coefficient_freeze.rs`. Proposal
 //! `2026-06-09-const-parametric-forcing.md` §3/§5.
 //!
 //! A minimal decay model `S --> D @ table_lookup(k_tbl, 0) * S` whose only
 //! transmission coefficient is the inline-table value `k`. Build the model
-//! once, vary `k` in the live slice, and assert the trajectory responds.
-//! Against the frozen (pre-fix) code the table value is baked to its
-//! default-param value and this FAILS (byte-identical trajectory).
+//! once, vary `k` in the live slice, and assert the trajectory responds. A
+//! table value baked to its default-param value at construction would give
+//! byte-identical trajectories.
 
 use std::collections::HashMap;
 use ir::{

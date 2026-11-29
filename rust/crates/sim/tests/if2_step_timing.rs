@@ -5,7 +5,7 @@
 //! match the estimated parameters and the simplex groups.
 //!
 //! The observation model scores every particle 0, so every weight is equal,
-//! IF2 never resamples (D77), and particle j's θ at one observation is its θ
+//! IF2 never resamples (equal weights do not resample), and particle j's θ at one observation is its θ
 //! at the previous one plus whatever perturbation came between.
 
 use std::sync::Mutex;

@@ -1,15 +1,14 @@
-//! A/B gate for the runtime binding cache (the byte-identical soundness proof
-//! the cache's claim rests on).
+//! A/B check that the runtime binding cache leaves every trajectory
+//! byte-identical.
 //!
 //! The cache (`resolved_expr.rs`, `BindingCache`/`CacheScope`) memoizes each
 //! model binding's value for the lifetime of one propensity-vector evaluation,
 //! so a binding referenced N times in the rate trees (e.g. `N_p`/`I_agg_p` in a
-//! spatial FOI, ~945× on a dense P=44 model) is computed once per state instead
-//! of N times. It claims to be *trajectory-preserving*: a memoized value within
+//! spatial force of infection) is computed once per state instead of N times. It claims to be *trajectory-preserving*: a memoized value within
 //! one state snapshot is identical to recomputing it. This gate makes that claim
 //! a test.
 //!
-//! Unlike the constant-fold gate, the A side and B side are the SAME model — the
+//! Unlike the constant-fold gate, the A side and B side are the same model; the
 //! only difference is the cache flag, flipped in-process via
 //! `set_binding_cache_disabled`. The fixture `sparse_coupling_ab_folded.ir.json`
 //! has 18 hoisted bindings (`beta`, `seas`, and per-patch `I_agg_p*`/`N_p*`),
@@ -17,10 +16,10 @@
 //!
 //! Two assertions (counting hits of both the flat evaluator's cache and the
 //! tree walk's):
-//!   1. NON-VACUITY — with the cache ON, a run must register binding-cache hits
+//!   1. Non-vacuity — with the cache on, a run must register binding-cache hits
 //!      (`take_binding_cache_hits() > 0`). A green test where the cache never
 //!      served a hit would prove nothing; this guards it.
-//!   2. SOUNDNESS — for every supported backend at a fixed seed, the cache-on and
+//!   2. Soundness — for every supported backend at a fixed seed, the cache-on and
 //!      cache-off runs simulate to a byte-identical trajectory (same FNV-1a
 //!      hash). This is what "trajectory-preserving" means.
 
@@ -109,8 +108,8 @@ fn gate_binding_cache_is_byte_identical() {
     let model = load("sparse_coupling_ab_folded");
 
     // The cache only proves something if the model actually has bindings to
-    // cache. (The hit-count assertion below is the load-bearing non-vacuity
-    // check; this is a fast sanity guard on the fixture.)
+    // cache. The hit-count assertion below is the non-vacuity check; this one
+    // fails fast on a fixture with no bindings at all.
     assert!(
         !model.bindings.is_empty(),
         "fixture has no bindings — the binding cache A/B gate is vacuous; pick a \
@@ -151,7 +150,7 @@ fn gate_binding_cache_is_byte_identical() {
             continue;
         }
 
-        // B side: cache OFF (the pre-cache on-demand evaluator).
+        // B side: cache off (every binding evaluated on demand).
         set_binding_cache_disabled(true);
         let _ = take_binding_cache_hits();
         let traj_off = sim
@@ -168,7 +167,7 @@ fn gate_binding_cache_is_byte_identical() {
              the off switch is not honoured, so the A/B compares the cache with itself"
         );
 
-        // A side: cache ON. Clear the hit counter, run, then read it back.
+        // A side: cache on. Clear the hit counter, run, then read it back.
         set_binding_cache_disabled(false);
         let _ = take_binding_cache_hits();
         let traj_on = sim
@@ -177,13 +176,12 @@ fn gate_binding_cache_is_byte_identical() {
         let hits = take_binding_cache_hits();
         let h_on = trajectory_hash(&traj_on);
 
-        // ── 1. NON-VACUITY ──────────────────────────────────────────────────
+        // ── 1. Non-vacuity ──────────────────────────────────────────────────
         // Every backend here evaluates propensities through `eval_propensities`
         // (the flat evaluator's cache; the ODE backend also builds derivatives
-        // through the tree walk's cache), so each must register hits —
-        // verified: gillespie 16554, chain_binomial 22630, ode 90520 on this
-        // fixture. Zero hits means the
-        // cache was never exercised and byte-identity would prove nothing.
+        // through the tree walk's cache), so each must register hits. Zero hits
+        // means the cache was never exercised and byte-identity would prove
+        // nothing.
         assert!(
             hits > 0,
             "{backend}: binding cache served 0 hits — the A/B gate is vacuous \
@@ -191,7 +189,7 @@ fn gate_binding_cache_is_byte_identical() {
              N_p/I_agg_p within a propensity step."
         );
 
-        // ── 2. SOUNDNESS ────────────────────────────────────────────────────
+        // ── 2. Soundness ────────────────────────────────────────────────────
         assert_eq!(
             h_off, h_on,
             "TRAJECTORY DIVERGED on {backend}: the binding cache is NOT \
