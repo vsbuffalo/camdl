@@ -36,6 +36,7 @@
 use crate::convergence::ChainIndex;
 use crate::psis::{
     khat_threshold, normalised_weights, psis, relative_eff, tail_length, DrawChains, WeightsError,
+    WhyNoEss,
 };
 use crate::weighted::{WeightError, Weights};
 
@@ -65,7 +66,7 @@ pub struct WeightDiagnostics {
     khat: Option<f64>,
     threshold: f64,
     kish_ess: f64,
-    r_eff: Option<f64>,
+    r_eff: Result<f64, WhyNoEss>,
     psis_ess: Option<f64>,
     reliability: Reliability,
 }
@@ -99,9 +100,11 @@ pub enum WhyUnreliable {
     /// weights are the positive ratios, normalised.
     FewerThanTenDraws,
     /// The relative efficiency of the draws could not be estimated
-    /// ([`WeightDiagnostics::r_eff`] is `None`), so the dependence between
-    /// draws of a chain is unknown and no PSIS effective sample size is
-    /// reported. The tail length is ⌈0.2 S₊⌉ ([`crate::psis::tail_length`]).
+    /// ([`WeightDiagnostics::r_eff`] is `None`, and
+    /// [`WeightDiagnostics::r_eff_unavailable`] says why), so the dependence
+    /// between draws of a chain is unknown and no PSIS effective sample size
+    /// is reported. The tail length is ⌈0.2 S₊⌉
+    /// ([`crate::psis::tail_length`]).
     RelativeEfficiencyNotEstimable,
 }
 
@@ -174,7 +177,7 @@ impl ImportanceWeights {
         }
         let s_pos = positive.len();
         let r_eff = relative_eff(&log_ratios, &chains);
-        let tail_len = tail_length(s_pos, r_eff);
+        let tail_len = tail_length(s_pos, r_eff.ok());
         let positive_ratios: Vec<f64> = positive.iter().map(|&i| log_ratios[i]).collect();
         let smoothed = psis(&positive_ratios, tail_len)?;
         let mut weights = vec![0.0; s];
@@ -201,7 +204,7 @@ impl ImportanceWeights {
             }
             Some(k)
         };
-        if r_eff.is_none() {
+        if r_eff.is_err() {
             why.push(WhyUnreliable::RelativeEfficiencyNotEstimable);
         }
         let reliability =
@@ -215,7 +218,7 @@ impl ImportanceWeights {
             threshold,
             kish_ess,
             r_eff,
-            psis_ess: r_eff.map(|r| kish_ess * r),
+            psis_ess: r_eff.ok().map(|r| kish_ess * r),
             reliability,
         };
         Ok(Self { log_ratios, weights, diagnostics })
@@ -326,7 +329,15 @@ impl WeightDiagnostics {
     /// approximation, because the dependence between draws differs from one
     /// function of the draws to another.
     pub fn r_eff(&self) -> Option<f64> {
-        self.r_eff
+        self.r_eff.ok()
+    }
+
+    /// Why [`r_eff`](Self::r_eff) is `None`: the path of posterior's ESS
+    /// that gave no estimate ([`WhyNoEss`]). `None` where `r_eff` was
+    /// estimated. Both accessors read one stored result, so exactly one of
+    /// them is `Some`.
+    pub fn r_eff_unavailable(&self) -> Option<WhyNoEss> {
+        self.r_eff.err()
     }
 
     /// The effective sample size of the weights allowing for the dependence
@@ -607,6 +618,7 @@ mod tests {
                 let d = iw.diagnostics();
                 if per_chain < 12 {
                     assert_eq!((d.r_eff(), d.psis_ess()), (None, None), "{per_chain} per chain");
+                    assert_eq!(d.r_eff_unavailable(), Some(WhyNoEss::ShortSplitChains));
                     assert!(
                         matches!(d.reliability(), Reliability::Unreliable(w)
                             if w.last() == Some(&WhyUnreliable::RelativeEfficiencyNotEstimable)),

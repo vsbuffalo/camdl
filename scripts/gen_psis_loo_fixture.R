@@ -52,11 +52,13 @@
 #                      exp(log_ratios - max(log_ratios)), over all S draws
 #                      arranged iterations x chains, a ratio of zero entering
 #                      as 0; NA where posterior returns NA
+#   ess_path           which path of posterior's .ess gave ess_mean (ess_path()
+#                      below): estimate; too_few_iterations or
+#                      not_finite_or_constant (NA); short_split_chains,
+#                      negative_lag_one_pair or capped (a value fixed by the
+#                      draw count, not by the values)
 #   r_eff              ess_mean / S, checked to equal loo::relative_eff of the
-#                      same values; NA where ess_mean is NA, and NA where the
-#                      split chains have fewer than six iterations (chains of
-#                      fewer than 12 draws), where posterior's ESS is S / 2
-#                      whatever the values (ess_mean keeps that value)
+#                      same values; NA unless ess_path is estimate
 #   tail_len           loo:::n_pareto(r_eff, n_smoothed) = ceiling(min(0.2 n,
 #                      3 sqrt(n / r_eff))), or ceiling(0.2 n) where r_eff is NA
 #   pareto_k           k-hat of do_psis_i on the smoothed draws with that tail
@@ -101,6 +103,66 @@ as_iter_by_chain <- function(x, chain_id) {
   sapply(seq_len(n_chain), function(c) x[chain_id == c])
 }
 
+# posterior:::.ess (R/convergence.R, lines 744-807 of posterior 1.8.1) with
+# the path it took recorded; its value is checked identical to posterior's.
+# Paths, in order of precedence:
+#   too_few_iterations      line 748, niterations < 3: NA
+#   not_finite_or_constant  line 748, should_return_NA: NA
+#   short_split_chains      line 766, t < NROW(acov) - 5 false at t = 0
+#                           (3 to 5 iterations): tau = 2
+#   negative_lag_one_pair   line 767, rho_hat_even + rho_hat_odd > 0 false
+#                           (or NaN) at t = 0: tau = 2
+#   capped                  line 798, tau_hat < 1 / log10(ess): tau set to it
+#   estimate                otherwise
+ess_path <- function(x) {
+  x <- as.matrix(x)
+  nchains <- NCOL(x)
+  niterations <- NROW(x)
+  if (niterations < 3L) return(list(ess = NA_real_, path = "too_few_iterations"))
+  if (posterior:::should_return_NA(x)) return(list(ess = NA_real_, path = "not_finite_or_constant"))
+  acov <- apply(x, 2, posterior:::autocovariance)
+  acov_means <- matrixStats::rowMeans2(acov)
+  mean_var <- acov_means[1] * niterations / (niterations - 1)
+  var_plus <- mean_var * (niterations - 1) / niterations
+  if (nchains > 1) var_plus <- var_plus + var(matrixStats::colMeans2(x))
+  rho_hat_t <- rep.int(0, niterations)
+  t <- 0
+  rho_hat_even <- 1
+  rho_hat_t[t + 1] <- rho_hat_even
+  rho_hat_odd <- 1 - (mean_var - acov_means[t + 2]) / var_plus
+  rho_hat_t[t + 2] <- rho_hat_odd
+  short <- !(t < NROW(acov) - 5)
+  lag_one <- !short && !(!is.nan(rho_hat_even + rho_hat_odd) &&
+                           (rho_hat_even + rho_hat_odd > 0))
+  while (t < NROW(acov) - 5 && !is.nan(rho_hat_even + rho_hat_odd) &&
+         (rho_hat_even + rho_hat_odd > 0)) {
+    t <- t + 2
+    rho_hat_even <- 1 - (mean_var - acov_means[t + 1]) / var_plus
+    rho_hat_odd <- 1 - (mean_var - acov_means[t + 2]) / var_plus
+    if ((rho_hat_even + rho_hat_odd) >= 0) {
+      rho_hat_t[t + 1] <- rho_hat_even
+      rho_hat_t[t + 2] <- rho_hat_odd
+    }
+  }
+  max_t <- t
+  if (rho_hat_even > 0) rho_hat_t[max_t + 1] <- rho_hat_even
+  t <- 0
+  while (t <= max_t - 4) {
+    t <- t + 2
+    if (rho_hat_t[t + 1] + rho_hat_t[t + 2] > rho_hat_t[t - 1] + rho_hat_t[t]) {
+      rho_hat_t[t + 1] <- (rho_hat_t[t - 1] + rho_hat_t[t]) / 2
+      rho_hat_t[t + 2] <- rho_hat_t[t + 1]
+    }
+  }
+  ess <- nchains * niterations
+  tau_hat <- -1 + 2 * sum(rho_hat_t[1:max_t]) + rho_hat_t[max_t + 1]
+  capped <- tau_hat < 1 / log10(ess)
+  if (capped) tau_hat <- 1 / log10(ess)
+  path <- if (short) "short_split_chains" else if (lag_one) "negative_lag_one_pair" else
+    if (capped) "capped" else "estimate"
+  list(ess = ess / tau_hat, path = path)
+}
+
 # loo's smoothing of one vector with a given tail length (`do_psis_i`, the
 # function psis() calls for each observation), with the weights normalised
 # as loo's weights() normalises them.
@@ -128,13 +190,11 @@ ref_row <- function(case, log_ratios, chain_id = rep(1L, length(log_ratios)),
   r_eff_loo <- loo::relative_eff(ratios, chain_id = chain_id)
   stopifnot(isTRUE(all.equal(r_eff, r_eff_loo)) ||
               (is.na(r_eff) && is.na(r_eff_loo)))
-  # posterior's .ess estimates no autocorrelation for split chains of fewer
-  # than six iterations: it returns NA below three, and from three to five
-  # it returns S / 2 whatever the values. camdl reports neither as an
-  # estimate.
-  n_iter <- s / length(unique(chain_id))
-  split_len <- if (n_iter == 1) 1 else floor(n_iter / 2)
-  if (split_len < 6) r_eff <- NA_real_
+  # camdl reports r_eff only where posterior's ESS is an estimate, not NA
+  # and not one of the values .ess fixes by the draw count alone.
+  path <- ess_path(posterior:::.split_chains(as_iter_by_chain(ratios, chain_id)))
+  stopifnot(identical(path$ess, ess))
+  if (path$path != "estimate") r_eff <- NA_real_
 
   smoothed <- if (smoothed_over == "positive") log_ratios > -Inf else rep(TRUE, s)
   lr <- log_ratios[smoothed]
@@ -161,7 +221,7 @@ ref_row <- function(case, log_ratios, chain_id = rep(1L, length(log_ratios)),
     n_chains = length(unique(chain_id)),
     chain_id = paste(chain_id, collapse = ","),
     log_ratios = join17(log_ratios),
-    ess_mean = g17(ess), r_eff = g17(r_eff), tail_len = tail_len,
+    ess_mean = g17(ess), ess_path = path$path, r_eff = g17(r_eff), tail_len = tail_len,
     pareto_k = g17(fit$pareto_k),
     khat_threshold = g17(loo:::ps_khat_threshold(n_smoothed)),
     kish_ess = g17(kish), psis_ess = g17(kish * r_eff),
@@ -273,7 +333,30 @@ leak_cases <- lapply(c(160, 161, 165, 169, 170), function(n0)
   ref_row(sprintf("zeros_s200_n0_%d_loo_all", n0), with_zeros(lr200, n0), id200,
           smoothed_over = "all"))
 
-ref <- do.call(rbind, c(cases, zero_cases, leak_cases))
+# The paths of .ess that give a value fixed by the draw count. Alternating
+# ratios make the first lag-one pair estimate -1 or below. White-noise ratios
+# in split chains of 6 to 11 iterations sometimes have an autocorrelation
+# time below 1 / log10(N), which .ess caps: the first such draw under the
+# seed is kept for each length.
+set.seed(20261129)
+path_of <- function(log_ratios, chain_id) {
+  r <- exp(log_ratios - max(log_ratios))
+  ess_path(posterior:::.split_chains(as_iter_by_chain(r, chain_id)))$path
+}
+alternating <- rep(c(0, -1), length.out = 96) + seq(0, 0.01, length.out = 96)
+stopifnot(path_of(alternating, rep(1:4, each = 24)) == "negative_lag_one_pair")
+path_cases <- list(ref_row("alternating_4x24", alternating, rep(1:4, each = 24)))
+for (split_len in 6:11) {
+  id <- rep(1:4, each = 2 * split_len)
+  for (try in 1:10000) {
+    lr <- 0.1 * rnorm(length(id))
+    if (path_of(lr, id) == "capped") break
+  }
+  stopifnot(path_of(lr, id) == "capped")
+  path_cases <- c(path_cases, list(ref_row(sprintf("capped_white_4x%d", 2 * split_len), lr, id)))
+}
+
+ref <- do.call(rbind, c(cases, zero_cases, leak_cases, path_cases))
 
 con <- file(out_path, "w")
 writeLines(c(

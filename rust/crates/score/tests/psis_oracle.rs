@@ -25,6 +25,7 @@ use score::convergence::ChainIndex;
 use score::importance::{ImportanceWeights, Reliability, WhyUnreliable};
 use score::psis::{
     ess_mean, khat_threshold, normalised_weights, psis, relative_eff, tail_length, DrawChains,
+    WhyNoEss,
 };
 
 /// Relative agreement required between the port and the R reference, for
@@ -53,6 +54,8 @@ struct Case {
     chain_id: Vec<ChainIndex>,
     log_ratios: Vec<f64>,
     ess_mean: Option<f64>,
+    /// The path of posterior's `.ess`; `Ok(())` for an estimate.
+    ess_path: Result<(), WhyNoEss>,
     r_eff: Option<f64>,
     tail_len: usize,
     pareto_k: f64,
@@ -81,6 +84,19 @@ fn parse_f64(s: &str) -> f64 {
 
 fn parse_opt(s: &str) -> Option<f64> {
     (s != "NA").then(|| parse_f64(s))
+}
+
+/// The R script's name for a path of posterior's `.ess`.
+fn parse_path(s: &str) -> Result<(), WhyNoEss> {
+    match s {
+        "estimate" => Ok(()),
+        "too_few_iterations" => Err(WhyNoEss::TooFewIterations),
+        "not_finite_or_constant" => Err(WhyNoEss::NotFiniteOrConstant),
+        "short_split_chains" => Err(WhyNoEss::ShortSplitChains),
+        "negative_lag_one_pair" => Err(WhyNoEss::NegativeLagOnePair),
+        "capped" => Err(WhyNoEss::Capped),
+        other => panic!("ess_path {other:?}"),
+    }
 }
 
 fn parse_vec(s: &str) -> Vec<f64> {
@@ -139,6 +155,7 @@ fn all_cases() -> Vec<Case> {
                     .collect(),
                 log_ratios: parse_vec(f[c_lr]),
                 ess_mean: parse_opt(f[c_ess]),
+                ess_path: parse_path(f[col("ess_path")]),
                 r_eff: parse_opt(f[c_reff]),
                 tail_len: f[c_tail].parse().unwrap(),
                 pareto_k: parse_f64(f[c_k]),
@@ -281,6 +298,8 @@ fn ess_mean_and_relative_eff_match_posterior_and_loo() {
     for c in all_cases() {
         let chains = DrawChains::new(&c.chain_id).unwrap();
         let got = relative_eff(&c.log_ratios, &chains);
+        assert_eq!(got.map(|_| ()), c.ess_path, "{}: path of the ESS", c.name);
+        let got = got.ok();
         worst_reff = worst_reff.max(check_opt(&c.name, "r_eff", got, c.r_eff));
         let max = c.log_ratios.iter().copied().fold(f64::NEG_INFINITY, f64::max);
         let mut columns: Vec<Vec<f64>> = vec![Vec::new(); c.n_chains];
@@ -288,7 +307,7 @@ fn ess_mean_and_relative_eff_match_posterior_and_loo() {
             columns[ch.0].push((x - max).exp());
         }
         let refs: Vec<&[f64]> = columns.iter().map(Vec::as_slice).collect();
-        worst_ess = worst_ess.max(check_opt(&c.name, "ess_mean", ess_mean(&refs), c.ess_mean));
+        worst_ess = worst_ess.max(check_opt(&c.name, "ess_mean", ess_mean(&refs).posterior_value(), c.ess_mean));
         if c.n_zero_ratio > 0 {
             match c.r_eff {
                 Some(_) => with_zeros += 1,
@@ -296,12 +315,19 @@ fn ess_mean_and_relative_eff_match_posterior_and_loo() {
             }
         }
         // Where posterior has an ESS and camdl reports no r_eff, posterior's
-        // value is its placeholder for short split chains: half the number
-        // of split-chain draws (S / 2, less the middle draws of odd chains).
-        if let (Some(ess), None) = (c.ess_mean, c.r_eff) {
-            let split_draws = c.n_chains * 2 * (c.s / c.n_chains / 2);
-            assert_eq!(ess, split_draws as f64 / 2.0, "{}: posterior's ESS where camdl has none", c.name);
+        // value is fixed by the number N of split-chain draws (S, less the
+        // middle draws of odd chains): N / 2, or N log10 N where capped.
+        let n_split = (c.n_chains * 2 * (c.s / c.n_chains / 2)) as f64;
+        let fixed = match c.ess_path {
+            Err(WhyNoEss::ShortSplitChains | WhyNoEss::NegativeLagOnePair) => Some(n_split / 2.0),
+            Err(WhyNoEss::Capped) => Some(n_split * n_split.log10()),
+            _ => None,
+        };
+        if let Some(want) = fixed {
+            check(&c.name, "posterior's fixed ESS", c.ess_mean.expect("a value"), want);
         }
+        let paths = |m: &score::psis::EssMean| m.estimate().map(|_| ());
+        assert_eq!(paths(&ess_mean(&refs)), c.ess_path, "{}: path of ess_mean", c.name);
     }
     // The S = 200 rows with zeros, `r_eff` estimated; the S = 40 rows in
     // chains of ten and the S = 20 rows in chains of five, not estimable.
@@ -337,6 +363,7 @@ fn importance_weights_match_loo_on_the_positive_ratios() {
             c.name
         );
         check_opt(&c.name, "r_eff", d.r_eff(), c.r_eff);
+        assert_eq!(d.r_eff_unavailable(), c.ess_path.err(), "{}: why no r_eff", c.name);
         worst_ess = worst_ess.max(check_opt(&c.name, "psis_ess", d.psis_ess(), c.psis_ess));
         worst_ess = worst_ess.max(check(&c.name, "kish_ess", d.kish_ess(), c.kish_ess));
         assert_eq!(d.threshold(), c.khat_threshold, "{}: threshold", c.name);
@@ -412,7 +439,7 @@ fn the_leak_window_is_161_to_169_zeros_and_camdl_has_none() {
         }
         let zero: Vec<usize> = order[..n0].to_vec();
 
-        let tail = tail_length(base.s, relative_eff(&lr, &chains));
+        let tail = tail_length(base.s, relative_eff(&lr, &chains).ok());
         let loo_all = normalised_weights(psis(&lr, tail).unwrap().log_weights());
         let weighted = zero.iter().filter(|&&i| loo_all[i] > 0.0).count();
         let want = if (161..=169).contains(&n0) { n0 - 160 } else { 0 };

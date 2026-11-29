@@ -117,7 +117,7 @@ fn reciprocal_form(log_ratios: &[f64]) -> Option<f64> {
     let lo = log_ratios.iter().copied().fold(f64::INFINITY, f64::min);
     let columns: Vec<Vec<f64>> = log_ratios.chunks(N_ITER).map(|c| c.iter().map(|x| (lo - x).exp()).collect()).collect();
     let refs: Vec<&[f64]> = columns.iter().map(Vec::as_slice).collect();
-    Some(ess_mean(&refs)? / log_ratios.len() as f64)
+    Some(ess_mean(&refs).posterior_value()? / log_ratios.len() as f64)
 }
 
 #[test]

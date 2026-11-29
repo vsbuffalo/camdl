@@ -355,43 +355,88 @@ pub fn normalised_weights(log_weights: &[f64]) -> Vec<f64> {
 /// not the bulk ESS of
 /// [`ParamConvergence::ess_bulk`](crate::convergence::ParamConvergence::ess_bulk).
 ///
-/// `chains[c]` holds chain c's values in iteration order. `None` where
-/// posterior returns `NA`: fewer than three iterations per split chain, a
-/// value that is not finite, or every value equal. For split chains of three
-/// to five iterations posterior's estimate of the autocorrelation time is 2
-/// whatever the values, and so is the port's.
+/// `chains[c]` holds chain c's values in iteration order. The result says
+/// which path of posterior's `.ess` was taken: [`EssMean::posterior_value`]
+/// is what posterior returns, with `NA` as `None`, and only
+/// [`EssMean::Estimate`] depends on the values beyond their number.
 ///
 /// It departs from posterior in one case. With two or three iterations per
 /// chain and more than one chain, posterior's `.split_chains` receives each
 /// half as a vector rather than a one-row matrix and returns the chains as
 /// rows, so `.ess` reads the chains as iterations and returns a number. The
-/// port splits them into chains of one iteration, which have no ESS.
+/// port splits them into chains of one iteration, which have no ESS
+/// ([`WhyNoEss::TooFewIterations`]).
 ///
 /// # Panics
 ///
 /// If there are no chains, or the chains differ in length.
-pub fn ess_mean(chains: &[&[f64]]) -> Option<f64> {
+pub fn ess_mean(chains: &[&[f64]]) -> EssMean {
     assert!(!chains.is_empty(), "ess_mean of no chains");
     let n = chains[0].len();
     assert!(chains.iter().all(|c| c.len() == n), "ess_mean of chains of different lengths");
     ess(&split_chains(chains))
 }
 
-/// The fewest iterations per split chain at which posterior's `.ess` sums
-/// any autocorrelation: its Geyer loop runs only while the lag index is
-/// below the split-chain length minus 5. With fewer, the autocorrelation
-/// time it returns is 2 whatever the values.
-pub const MIN_SPLIT_CHAIN_LEN: usize = 6;
+/// What posterior's `ess_mean` returns for a set of chains, and whether it
+/// is an estimate.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub enum EssMean {
+    /// An ESS that depends on the values: autocorrelations were summed and
+    /// the result was not capped.
+    Estimate(f64),
+    /// No estimate. `posterior` is the number posterior returns, fixed by
+    /// the number of draws alone, for [`WhyNoEss::ShortSplitChains`],
+    /// [`WhyNoEss::NegativeLagOnePair`] and [`WhyNoEss::Capped`]; it is
+    /// `None`, posterior's `NA`, for the other two reasons.
+    NotAnEstimate { why: WhyNoEss, posterior: Option<f64> },
+}
 
-/// The length of each split chain made from chains of `n` iterations, as
-/// [`split_chains`] makes them: ⌊n/2⌋, the middle draw of an odd chain
-/// dropped, and `n` itself for chains of one draw, which are not split.
-fn split_chain_len(n: usize) -> usize {
-    if n == 1 {
-        1
-    } else {
-        n / 2
+impl EssMean {
+    /// The value posterior's `ess_mean` returns, `None` for `NA`.
+    pub fn posterior_value(&self) -> Option<f64> {
+        match *self {
+            EssMean::Estimate(ess) => Some(ess),
+            EssMean::NotAnEstimate { posterior, .. } => posterior,
+        }
     }
+
+    /// The ESS where it is an estimate, and otherwise why there is none.
+    pub fn estimate(&self) -> Result<f64, WhyNoEss> {
+        match *self {
+            EssMean::Estimate(ess) => Ok(ess),
+            EssMean::NotAnEstimate { why, .. } => Err(why),
+        }
+    }
+}
+
+/// Why posterior's `.ess` gives no estimate of the effective sample size:
+/// it returns `NA`, or a value set by the number of draws whatever the
+/// values are. Line numbers are those of `R/convergence.R` in posterior
+/// 1.8.1. Where several hold, the first in this order is reported.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WhyNoEss {
+    /// Fewer than three iterations per split chain: `NA` (line 748,
+    /// `niterations < 3L`).
+    TooFewIterations,
+    /// A value that is not finite, or every value equal: `NA` (line 748,
+    /// `should_return_NA`).
+    NotFiniteOrConstant,
+    /// Split chains of three to five iterations, chains of 6 to 11 draws.
+    /// The loop that sums autocorrelations runs only while
+    /// `t < NROW(acov) - 5` (line 766), so it never runs; `rho_hat_t[1:0]`
+    /// then selects `rho_hat_t[1]` = 1 (line 795), the autocorrelation time
+    /// is 2, and the ESS is half the split-chain draws.
+    ShortSplitChains,
+    /// The first lag pair, `rho_hat_even + rho_hat_odd` at t = 0 with
+    /// `rho_hat_even` = 1, is 0 or below, or `NaN`, so the same loop never
+    /// runs (line 767): an estimated lag-one autocorrelation of −1 or below,
+    /// as strictly alternating values give. The ESS is again half the
+    /// split-chain draws.
+    NegativeLagOnePair,
+    /// The autocorrelation time came out below 1/log₁₀ N for N split-chain
+    /// draws and was set to that bound (lines 798 to 803, `tau_hat <
+    /// tau_bound`), so the ESS is N log₁₀ N.
+    Capped,
 }
 
 /// Each chain's first and second halves, the first halves of every chain
@@ -410,15 +455,17 @@ fn split_chains(chains: &[&[f64]]) -> Vec<Vec<f64>> {
     firsts.chain(seconds).collect()
 }
 
-/// posterior's `.ess` on chains of equal length, already split.
-fn ess(chains: &[Vec<f64>]) -> Option<f64> {
+/// posterior's `.ess` on chains of equal length, already split, with the
+/// path it took.
+fn ess(chains: &[Vec<f64>]) -> EssMean {
+    let not_available = |why| EssMean::NotAnEstimate { why, posterior: None };
     let n_chains = chains.len();
     let n = chains[0].len();
     if n < 3 {
-        return None;
+        return not_available(WhyNoEss::TooFewIterations);
     }
     if chains.iter().flatten().any(|x| !x.is_finite()) {
-        return None;
+        return not_available(WhyNoEss::NotFiniteOrConstant);
     }
     let (lo, hi) = chains
         .iter()
@@ -426,7 +473,7 @@ fn ess(chains: &[Vec<f64>]) -> Option<f64> {
         .fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), &x| (lo.min(x), hi.max(x)));
     let spread = hi - lo;
     if lo == hi || spread <= f64::EPSILON * lo.abs().max(hi.abs()) {
-        return None;
+        return not_available(WhyNoEss::NotFiniteOrConstant);
     }
 
     let nf = n as f64;
@@ -447,6 +494,10 @@ fn ess(chains: &[Vec<f64>]) -> Option<f64> {
     rho[0] = rho_even;
     let mut rho_odd = 1.0 - (mean_var - acov_means[1]) / var_plus;
     rho[1] = rho_odd;
+    let short = t + 5 >= n;
+    // A NaN pair stops the loop as a non-positive one does.
+    let first_pair = rho_even + rho_odd;
+    let negative_lag_one = !short && (first_pair.is_nan() || first_pair <= 0.0);
     while t + 5 < n && !(rho_even + rho_odd).is_nan() && rho_even + rho_odd > 0.0 {
         t += 2;
         rho_even = 1.0 - (mean_var - acov_means[t]) / var_plus;
@@ -475,8 +526,20 @@ fn ess(chains: &[Vec<f64>]) -> Option<f64> {
     // posterior sums `rho_hat_t[1:max_t]`. At max_t = 0 the R sequence 1:0 is
     // c(1, 0), which selects the first element, so the sum is rho[0], not 0.
     let head: f64 = if max_t == 0 { rho[0] } else { rho[..max_t].iter().sum() };
-    let tau = (-1.0 + 2.0 * head + rho[max_t]).max(1.0 / ess.log10());
-    Some(ess / tau)
+    let tau_hat = -1.0 + 2.0 * head + rho[max_t];
+    let tau_bound = 1.0 / ess.log10();
+    let capped = tau_hat < tau_bound;
+    let value = ess / if capped { tau_bound } else { tau_hat };
+    let why = if short {
+        WhyNoEss::ShortSplitChains
+    } else if negative_lag_one {
+        WhyNoEss::NegativeLagOnePair
+    } else if capped {
+        WhyNoEss::Capped
+    } else {
+        return EssMean::Estimate(value);
+    };
+    EssMean::NotAnEstimate { why, posterior: Some(value) }
 }
 
 /// The autocovariances of `x` at every lag t, each the sum of the N − t
@@ -544,31 +607,27 @@ fn r_var(x: &[f64]) -> f64 {
 /// of this estimate was 0.184, 0.305 and 0.716, and that of the reciprocal
 /// form 0.472, 1.087 and 1.091 (`tests/psis_r_eff_calibration.rs`).
 ///
-/// `None` where the chains are too short for an estimate: split chains of
-/// fewer than [`MIN_SPLIT_CHAIN_LEN`] iterations, that is chains of fewer
-/// than 12 draws. Below three iterations posterior's `ess_mean` is `NA`.
-/// From three to five it is not `NA` but S / 2 whatever the values: its
-/// sum of autocorrelations stops before the first lag pair (see
-/// [`ess_mean`]), so the autocorrelation time is 2 and `r_eff` is exactly
-/// 0.5. A value that does not depend on the draws is not an estimate of
-/// their dependence, so camdl reports none. Also `None` where `ess_mean` is
-/// `NA` for every value equal, where a log ratio is `NaN` or `+∞`, and where
-/// every log ratio is `−∞`.
+/// An error, with the reason, wherever [`ess_mean`] is not an estimate
+/// ([`WhyNoEss`]). posterior returns `NA` in two of those cases, and in the
+/// other three a number fixed by the draw count: half the split-chain draws
+/// for split chains of three to five iterations and for a first lag-one
+/// pair of −1 or below, so `r_eff` would be exactly 0.5, and N log₁₀ N
+/// where the autocorrelation time is capped. A value that does not depend
+/// on the draws is not an estimate of their dependence, so camdl reports
+/// none. A log ratio of `NaN` or `+∞`, or every log ratio `−∞`, gives
+/// [`WhyNoEss::NotFiniteOrConstant`].
 ///
 /// # Panics
 ///
 /// If `chains` does not arrange exactly `log_ratios.len()` draws.
-pub fn relative_eff(log_ratios: &[f64], chains: &DrawChains) -> Option<f64> {
+pub fn relative_eff(log_ratios: &[f64], chains: &DrawChains) -> Result<f64, WhyNoEss> {
     assert_eq!(chains.n_draws(), log_ratios.len(), "relative_eff: chains and ratios differ");
-    if split_chain_len(chains.by_chain[0].len()) < MIN_SPLIT_CHAIN_LEN {
-        return None;
-    }
     if log_ratios.iter().any(|x| x.is_nan() || *x == f64::INFINITY) {
-        return None;
+        return Err(WhyNoEss::NotFiniteOrConstant);
     }
     let max = log_ratios.iter().copied().fold(f64::NEG_INFINITY, f64::max);
     if max == f64::NEG_INFINITY {
-        return None;
+        return Err(WhyNoEss::NotFiniteOrConstant);
     }
     let columns: Vec<Vec<f64>> = chains
         .by_chain
@@ -576,7 +635,7 @@ pub fn relative_eff(log_ratios: &[f64], chains: &DrawChains) -> Option<f64> {
         .map(|draws| draws.iter().map(|&i| (log_ratios[i] - max).exp()).collect())
         .collect();
     let refs: Vec<&[f64]> = columns.iter().map(Vec::as_slice).collect();
-    Some(ess_mean(&refs)? / log_ratios.len() as f64)
+    Ok(ess_mean(&refs).estimate()? / log_ratios.len() as f64)
 }
 
 #[cfg(test)]
@@ -593,7 +652,22 @@ mod tests {
         let chains: Vec<Vec<f64>> =
             (0..4).map(|c| (0..3).map(|i| (c * 3 + i) as f64 * 0.37 + 1.0).collect()).collect();
         let refs: Vec<&[f64]> = chains.iter().map(Vec::as_slice).collect();
-        assert_eq!(ess_mean(&refs), None);
+        assert_eq!(ess_mean(&refs).posterior_value(), None);
+        assert_eq!(ess_mean(&refs).estimate(), Err(WhyNoEss::TooFewIterations));
+    }
+
+    /// Values that alternate within each split chain make the first lag
+    /// pair negative, so posterior's loop never runs and its ESS is half the
+    /// split-chain draws: not an estimate.
+    #[test]
+    fn alternating_values_take_the_negative_lag_one_path() {
+        let chains: Vec<Vec<f64>> = (0..4)
+            .map(|_| (0..24).map(|i| if i % 2 == 0 { 1.0 } else { 0.3 } + 1e-6 * i as f64).collect())
+            .collect();
+        let refs: Vec<&[f64]> = chains.iter().map(Vec::as_slice).collect();
+        let got = ess_mean(&refs);
+        assert_eq!(got.estimate(), Err(WhyNoEss::NegativeLagOnePair));
+        assert_eq!(got.posterior_value(), Some(48.0));
     }
 
     /// Equal log weights normalise to exactly 1/S, whatever their magnitude.
