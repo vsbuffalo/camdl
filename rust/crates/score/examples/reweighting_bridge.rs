@@ -12,10 +12,9 @@
 //!   `raw` is the ratios normalised without smoothing
 //!   ([`score::psis::normalised_weights`]) and `smoothed` the weights of
 //!   [`score::importance::ImportanceWeights::from_log_ratios`], each
-//!   comma-separated; `khat` is `NA` where it was not estimated, and
-//!   `reliability` is `reliable` or the reasons joined by `+`.
-//! - `zeros <id> <log ratios>`: as `weights`, for ratios some of which are
-//!   `-inf`, which `ImportanceWeights` refuses (see `zeros` below).
+//!   comma-separated; `khat`, `r_eff` and `psis_ess` are `NA` where they
+//!   were not estimated, and `reliability` is `reliable` or the reasons
+//!   joined by `+`.
 //! - `quantiles <id> <levels> <draw weights> <samples>`: a mixture of draws
 //!   whose weights are given, each draw represented by K equally weighted
 //!   predictive samples. `samples` holds one group per draw, separated by
@@ -32,7 +31,7 @@ use std::io::{BufRead, Write};
 
 use score::convergence::ChainIndex;
 use score::importance::{ImportanceWeights, Reliability, WhyUnreliable};
-use score::psis::{khat_threshold, normalised_weights, psis};
+use score::psis::normalised_weights;
 use score::weighted::{WeightedSample, Weights};
 
 fn parse_list(field: &str) -> Result<Vec<f64>, String> {
@@ -55,6 +54,7 @@ fn reliability(r: &Reliability) -> String {
                 WhyUnreliable::KhatAboveThreshold => "khat_above_threshold",
                 WhyUnreliable::KhatNotEstimable => "khat_not_estimable",
                 WhyUnreliable::FewerThanTenDraws => "fewer_than_ten_draws",
+                WhyUnreliable::RelativeEfficiencyNotEstimable => "r_eff_not_estimable",
             })
             .collect::<Vec<_>>()
             .join("+"),
@@ -68,47 +68,17 @@ fn weights(id: &str, ratios: &str) -> Result<String, String> {
     let iw = ImportanceWeights::from_log_ratios(log_ratios, &chains).map_err(|e| format!("{e:?}"))?;
     let smoothed = Weights::try_from(&iw).map_err(|e| e.to_string())?;
     let d = iw.diagnostics();
-    let khat = d.khat().map_or("NA".to_string(), |k| format!("{k}"));
+    let na = |x: Option<f64>| x.map_or("NA".to_string(), |v| format!("{v}"));
+    let khat = na(d.khat());
     Ok(format!(
         "{id}\t{khat}\t{}\t{}\t{}\t{}\t{}\t{}\t{}",
         d.threshold(),
         d.kish_ess(),
-        d.r_eff(),
-        d.psis_ess(),
+        na(d.r_eff()),
+        na(d.psis_ess()),
         reliability(d.reliability()),
         join(&raw),
         join(smoothed.as_slice()),
-    ))
-}
-
-/// The `weights` answer for log ratios some of which are `-inf` (a draw
-/// whose filter estimated the likelihood as zero), which
-/// `ImportanceWeights` refuses: [`psis`] at `r_eff` = 1, which accepts
-/// them and gives them weight zero, with the diagnostics' rules applied
-/// here as `ImportanceWeights` applies them, and `with_zero_weights` added to
-/// the reliability.
-fn zeros(id: &str, ratios: &str) -> Result<String, String> {
-    let log_ratios = parse_list(ratios)?;
-    let s = log_ratios.len();
-    let raw = normalised_weights(&log_ratios);
-    let smoothed = psis(&log_ratios, 1.0).map_err(|e| format!("{e:?}"))?;
-    let weights = Weights::new(normalised_weights(smoothed.log_weights())).map_err(|e| e.to_string())?;
-    let kish = weights.kish_ess();
-    let threshold = khat_threshold(s);
-    let k = smoothed.pareto_k();
-    let (khat, why) = if s < 10 {
-        ("NA".to_string(), "fewer_than_ten_draws")
-    } else if !k.is_finite() {
-        ("NA".to_string(), "khat_not_estimable")
-    } else if k > threshold {
-        (format!("{k}"), "khat_above_threshold")
-    } else {
-        (format!("{k}"), "reliable")
-    };
-    Ok(format!(
-        "{id}\t{khat}\t{threshold}\t{kish}\t1\t{kish}\twith_zero_weights+{why}\t{}\t{}",
-        join(&raw),
-        join(weights.as_slice()),
     ))
 }
 
@@ -153,9 +123,8 @@ fn answer(line: &str) -> Result<String, String> {
     let fields: Vec<&str> = line.split('\t').collect();
     match fields.as_slice() {
         ["weights", id, ratios] => weights(id, ratios),
-        ["zeros", id, ratios] => zeros(id, ratios),
         ["quantiles", id, levels, draw_weights, samples] => quantiles(id, levels, draw_weights, samples),
-        _ => Err("expected `weights` or `zeros` with 2 fields, or `quantiles` with 4".to_string()),
+        _ => Err("expected `weights` with 2 fields, or `quantiles` with 4".to_string()),
     }
 }
 
