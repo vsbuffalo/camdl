@@ -1653,8 +1653,7 @@ reweighted.
   and, under `hold`, `held` (`after`, the origin as a value of the table's
   argument, `on`, which says so, `"the table's argument, t − lag"`, and the
   `value` carried); `notes`, one per `piecewise` forcing whose breakpoints the
-  reach passes and one per table forcing on which only the fit depends after the
-  origin; and, when any statement is `realised`, `label`:
+  reach passes; and, when any statement is `realised`, `label`:
   `"conditional on covariates observed after the origin"`.
 - `chain_selection`, under a chain selection: the block `predictive.json`
   carries.

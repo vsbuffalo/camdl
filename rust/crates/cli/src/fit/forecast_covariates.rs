@@ -186,11 +186,6 @@ pub(crate) enum Phase {
     Forward,
 }
 
-/// The phases whose dependence on a row after the origin requires a
-/// statement. The fit's dependence is recorded and, absent from this list,
-/// noted.
-const STATED_PHASES: &[Phase] = &[Phase::Conditioning, Phase::Forward];
-
 /// The rows of a table after the forecast origin that each phase depends on,
 /// by their times; a phase that depends on none is absent.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -200,12 +195,6 @@ impl AfterOrigin {
     /// The rows after the origin `phase` depends on; empty for none.
     pub(crate) fn rows(&self, phase: Phase) -> &[f64] {
         self.0.get(&phase).map_or(&[], Vec::as_slice)
-    }
-
-    /// Whether some phase whose dependence requires a statement depends on a
-    /// row after the origin.
-    pub(crate) fn needs_statement(&self) -> bool {
-        STATED_PHASES.iter().any(|p| !self.rows(*p).is_empty())
     }
 
     fn is_empty(&self) -> bool {
@@ -280,8 +269,10 @@ pub(crate) struct Reading {
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) enum ReadKind {
     /// A phase of the forecast depends on a row of the table after the
-    /// origin; a statement is required when one of [`STATED_PHASES`] does
-    /// ([`AfterOrigin::needs_statement`]).
+    /// origin: a statement is required. The fit's dependence counts as the
+    /// others do, since a statement says when the rows became known, which is
+    /// the same fact whichever computation reads them; no statement removes
+    /// the dependence from the parameters.
     Table(TableRead),
     NoStatement(Unread),
 }
@@ -625,13 +616,6 @@ impl Covariates {
             };
             match &r.kind {
                 ReadKind::NoStatement(why) => return Err(no_statement(describe_unread(why, ctx))),
-                ReadKind::Table(t) if !t.after_origin.needs_statement() => {
-                    return Err(no_statement(format!(
-                        "the forecast's own computations depend on no row of its table after the origin, \
-                         and the fit's parameters depend on {}, which no statement changes",
-                        rows_named(t.after_origin.rows(Phase::Fit), ctx)
-                    )))
-                }
                 ReadKind::Table(t) if s.statement == CovariateStatement::Hold => {
                     if let Some(why) = hold_refusal(t) {
                         return Err(format!(
@@ -647,9 +631,7 @@ impl Covariates {
         let missing: Vec<String> = readings
             .iter()
             .filter_map(|r| match &r.kind {
-                ReadKind::Table(t) if t.after_origin.needs_statement() && !given.contains_key(r.forcing.as_str()) => {
-                    Some(refusal(&r.forcing, t, ctx))
-                }
+                ReadKind::Table(t) if !given.contains_key(r.forcing.as_str()) => Some(refusal(&r.forcing, t, ctx)),
                 _ => None,
             })
             .collect();
@@ -659,10 +641,8 @@ impl Covariates {
         let stated = readings
             .iter()
             .filter_map(|r| match &r.kind {
-                ReadKind::Table(t) if t.after_origin.needs_statement() => {
-                    Some(Stated { forcing: r.forcing.clone(), statement: given[r.forcing.as_str()], table: t.clone() })
-                }
-                ReadKind::Table(_) | ReadKind::NoStatement(_) => None,
+                ReadKind::Table(t) => Some(Stated { forcing: r.forcing.clone(), statement: given[r.forcing.as_str()], table: t.clone() }),
+                ReadKind::NoStatement(_) => None,
             })
             .collect();
         let notes = readings
@@ -671,12 +651,6 @@ impl Covariates {
                 ReadKind::NoStatement(Unread::Piecewise { in_reach, last }) if !in_reach.is_empty() => {
                     Some(piecewise_note(&r.forcing, in_reach, *last, ctx))
                 }
-                ReadKind::Table(t) if !t.after_origin.needs_statement() => Some(format!(
-                    "forcing `{}`: the fit's parameters depend on {} of its table, after the forecast origin; \
-                     the forecast's own computations depend on none, and no statement changes the parameters",
-                    r.forcing,
-                    rows_named(t.after_origin.rows(Phase::Fit), ctx)
-                )),
                 _ => None,
             })
             .collect();
@@ -1475,10 +1449,10 @@ mod tests {
     /// rows at 0, 20, 40, 60 and 100: the filter and the simulation read
     /// arguments only up to day 40, a row, and depend on no row after the
     /// origin. The fit, judged at a lag of 0, interpolates toward the day-60
-    /// row, so its parameters depend on it: no statement is needed, a note
-    /// says so, and a statement is refused naming the row.
+    /// row, so its parameters depend on it, and the forecast is refused until
+    /// stated, the refusal saying that only the fit depends on the row.
     #[test]
-    fn a_forecast_whose_fit_alone_depends_on_a_later_row_is_noted() {
+    fn a_forecast_whose_fit_alone_depends_on_a_later_row_needs_a_statement() {
         let lagged =
             || vec![TimeFunction { lag: Some(Expr::param("gamma")), ..forcing("pop", table(InterpMethod::Linear), None) }];
         let r = readings_at(lagged(), 50.0, 55.0, (15.0, 15.0));
@@ -1487,11 +1461,21 @@ mod tests {
         assert!(t.after_origin.rows(Phase::Conditioning).is_empty() && t.after_origin.rows(Phase::Forward).is_empty());
         let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
         let c = ctx(&cal, 50.0, 5.0);
-        let resolved = Covariates::resolve(&r, &[], &c).unwrap();
-        assert!(resolved.key().is_empty());
-        assert!(resolved.notes.iter().any(|n| n.contains("`pop`") && n.contains("its row at t = 60")), "{:?}", resolved.notes);
-        let err = Covariates::resolve(&r, &[spec("pop=realised")], &c).unwrap_err();
-        assert!(err.contains("needs no statement") && err.contains("its row at t = 60"), "{err}");
+        let err = Covariates::resolve(&r, &[], &c).unwrap_err();
+        for want in [
+            "forcing `pop` is read before the forecast origin in a way that depends on its rows after it",
+            "The forecast's own computations depend on no row of its table after the origin.",
+            "The fit's parameters depend on its row at t = 60 as well; no statement removes that.",
+        ] {
+            assert!(err.contains(want), "missing {want:?} in:\n{err}");
+        }
+        let stated = Covariates::resolve(&r, &[spec("pop=realised")], &c).unwrap();
+        assert!(stated.conditional_on_realised());
+        let block = stated.manifest(50.0, |t| serde_json::json!({ "t": t })).unwrap();
+        assert_eq!(
+            block["forcings"][0]["rows_after_origin"],
+            serde_json::json!({ "fit": { "rows": [{ "t": 60.0 }], "lag_judged_at": "0, the smallest lag the model allows" } })
+        );
     }
 
     /// Holding applies to the compiled model each forcing stated `hold`, at
