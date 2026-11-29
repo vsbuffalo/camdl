@@ -8,10 +8,13 @@
 //! computed: the model compiled and rewritten from the data (its anchored
 //! times, its bound tables, `--integrator`), and each bound stream's
 //! conditioned lines, cut by the rule a fit problem's `inputs/` are
-//! (`fit_store::resolve_problem`). Every row is parsed to find the cut; a
-//! held-out row is then neither stored nor used: the problem the prediction
-//! runs on binds copies of the conditioned lines, so every row it reads
-//! trained.
+//! (`fit_store::resolve_problem`). Every row is parsed to find the cut. The
+//! rows after it are recorded without their values, as each stream's target
+//! rows ([`FixedPoint::targets`]): their positions, what they measure and the
+//! design columns their likelihood reads. No value of theirs is stored or
+//! used: the problem the prediction runs on binds copies of the conditioned
+//! lines, so every row it reads trained, and the target rows only name which
+//! of its predictions past the cut are of held-out rows.
 //!
 //! The point is resolved by the parameter resolver as `pfilter` resolves it
 //! (`docs/camdl-run-spec.md` §1.3): the model's values, each `--params` file
@@ -22,9 +25,10 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use indexmap::IndexMap;
-use store::{ContentArtifact, Dep, Finite};
+use store::{ContentArtifact, Dep, Finite, Hashed};
 
 use crate::camdl_store::{CompiledModel, DataTable, Quantities, ResolvedParams};
+use crate::fit::conditioning_rows::TargetRowRecord;
 use crate::fit::config_v2::{DataSpec, FitBackendConfig, FixedParams, ModelRef, Problem, TimeSpecToml};
 use crate::fit_store::Numerics;
 
@@ -47,6 +51,10 @@ pub(crate) struct FixedPoint {
     /// Each bound stream's conditioned lines, by the source they are bound
     /// to.
     pub data: BTreeMap<String, Dep<DataTable>>,
+    /// Per stream, its rows after `--holdout-after`, without their values;
+    /// empty without `--holdout-after`, and no entry for a stream with no
+    /// row after the cut.
+    pub targets: BTreeMap<String, Hashed<TargetRowRecord>>,
     /// The problem the prediction runs on: `[data]` binds copies of the
     /// conditioned lines and holds nothing out.
     pub problem: Problem,
@@ -66,9 +74,10 @@ pub(crate) enum PointRows {
     /// row is parsed to find the cut.
     Given,
     /// A stored prediction's own rows: `--data` binds each source's stored
-    /// conditioned lines, every one of which trained, and `trained_through`
-    /// is the cut its identity records. The rows after the cut are not read.
-    Stored { trained_through: Option<Finite> },
+    /// conditioned lines, every one of which trained; `trained_through` is
+    /// the cut its identity records, and `targets` the records of its rows
+    /// after the cut.
+    Stored { trained_through: Option<Finite>, targets: BTreeMap<String, Hashed<TargetRowRecord>> },
 }
 
 /// Whether `source`, `camdl predict`'s positional argument, names a model
@@ -229,17 +238,21 @@ pub(crate) fn resolve(
         crate::fit_store::ModelSourceFile { bytes: source_bytes, camdl: crate::util::model_is_camdl_source(model_path) },
         crate::fit_store::DataOrigin::Files,
     )?;
-    let (trained_through, partition) = match rows {
+    let (trained_through, partition, targets) = match rows {
         PointRows::Given => {
             let at = match &resolved.identity.partition.rule {
                 crate::fit_store::PartitionRule::Cutoff { at } => Some(*at),
                 _ => None,
             };
-            (at, resolved.partition().clone())
+            let targets = match at {
+                Some(_) => rows_after_cut(&model, &problem, dt, resolved.partition())?,
+                None => BTreeMap::new(),
+            };
+            (at, resolved.partition().clone(), targets)
         }
-        PointRows::Stored { trained_through } => {
+        PointRows::Stored { trained_through, targets } => {
             let calendar = ir::caltime::CalendarAxis::from_model(&model).map_err(|e| e.to_string())?;
-            (trained_through, declared_partition(resolved.partition(), trained_through, &calendar)?)
+            (trained_through, declared_partition(resolved.partition(), trained_through, &calendar)?, targets)
         }
     };
     let mut data = BTreeMap::new();
@@ -281,12 +294,52 @@ pub(crate) fn resolve(
         simulator,
         trained_through,
         data,
+        targets,
         problem: posed,
         model_ir,
         model_name,
         partition,
         _scratch: scratch,
     })
+}
+
+/// Each bound stream's rows after the cut `record` holds, without their
+/// values: every row of the files `problem` binds, read under `model` and
+/// the step `dt` as the cut read them, divided by the partition `record`
+/// into the rows through the cut, which it is checked against, and the rows
+/// after it ([`crate::fit::conditioning_rows::TargetRows::following`]).
+fn rows_after_cut(
+    model: &ir::Model,
+    problem: &Problem,
+    dt: f64,
+    record: &crate::run_meta::TrainingPartitionRecord,
+) -> Result<BTreeMap<String, Hashed<TargetRowRecord>>, String> {
+    use crate::fit::conditioning_rows::{ConditioningRows, RowsByStream, TargetRows};
+    let data = problem.data_spec()?;
+    let bindings = crate::fit::stream_bindings::StreamBindings::resolve(model, data)?;
+    let opts = crate::caltime_load::TimeOpts {
+        origin: model.origin.as_deref(),
+        time_unit: &model.time_unit,
+        dt: crate::dt_rule::resolved_dt(model.simulation.dt, dt),
+        t_start: model.simulation.t_start,
+        format: crate::caltime_load::TimeFormat::Auto,
+    };
+    let mut rows = RowsByStream::new();
+    for (leaf, source) in bindings.leaves() {
+        let obs = model.observations.iter().find(|o| o.name == leaf).ok_or_else(|| format!("internal error: no stream `{leaf}`"))?;
+        let siblings: Vec<&ir::observation::ObservationModel> = model.observations.iter().filter(|o| o.source == obs.source).collect();
+        rows.insert(leaf.to_string(), crate::fit::runner::load_observations(&bindings.training_by_source()[source], obs, &siblings, &opts)?);
+    }
+    let partition = crate::fit::training_partition::TrainingPartition::from_record(record, &rows)?;
+    let mut training = RowsByStream::new();
+    let mut after = BTreeMap::new();
+    for (leaf, mut all) in rows {
+        after.insert(leaf.clone(), all.split_off(partition.rows(&leaf)));
+        training.insert(leaf, all);
+    }
+    let conditioning = ConditioningRows::new(&partition, &training, training.clone())?;
+    let targets = TargetRows::following(&conditioning, after)?;
+    Ok(targets.records().into_iter().map(|(stream, r)| (stream, Hashed::new(r))).collect())
 }
 
 /// The partition a stored fixed point was cut by: `whole`, the partition of

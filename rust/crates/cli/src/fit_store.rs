@@ -418,7 +418,7 @@ pub(crate) enum ParameterSource {
 
 /// One prediction.
 #[derive(store::Identity, Clone, Debug)]
-#[identity(tag = "prediction", version = 7)]
+#[identity(tag = "prediction", version = 8)]
 pub(crate) struct PredictIdentity {
     pub source: ParameterSource,
     /// A fixed point's data, by stream source: the rows it is predicted
@@ -432,10 +432,12 @@ pub(crate) struct PredictIdentity {
     /// training rows has an entry, so a prediction given no supplied row, or
     /// only rows it does not assimilate, has none.
     pub conditioning: BTreeMap<String, Dep<DataTable>>,
-    /// Per stream, the supplied rows the prediction predicts and assimilates
-    /// before no prediction, without their values
+    /// Per stream, its target rows without their values
     /// ([`crate::fit::conditioning_rows::TargetRowRecord`]), stored as
-    /// `target_rows/<stream>.tsv`. A stream with no such row has no entry.
+    /// `target_rows/<stream>.tsv`: for a prediction from a stored fit, the
+    /// supplied rows it predicts and assimilates before no prediction; for a
+    /// fixed point, its rows after `--holdout-after`, which it neither stores
+    /// nor reads as data. A stream with no such row has no entry.
     pub target_rows: BTreeMap<String, Hashed<crate::fit::conditioning_rows::TargetRowRecord>>,
     /// The model's quantities and contrasts the prediction evaluates: the
     /// part of the compile the fit's problem names in its lineage. Two models

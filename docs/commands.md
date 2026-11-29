@@ -494,15 +494,18 @@ The point is the model's values, each `--params` file in order, then each
 `--data` is required in every mode, bound as `pfilter` binds it, and the streams
 and rows predicted are the bound streams' rows. `--holdout-after` has the
 grammar and the cut of `fit.toml`'s `[data] holdout_after`: the rows after it
-are parsed to find the cut, so a malformed one is refused, and are then neither
-stored nor used; a forecast starts at the end of the rows before it. A
-`last_obs - …` cut resolves over the whole bound files, held-out rows included,
-as a fit's does. Without it every bound row is conditioned on. `--table`,
-`--backend`, `--dt`, `--integrator`, `--binomial` and `--allow-degenerate-rates`
-mean what they mean for `simulate` and `pfilter`. `--time-format` checks each
-`--data` file's time column against the format given and refuses one it does not
-hold; the reads after it detect the format from the column, so it does not
-silence W326.
+are parsed to find the cut, so a malformed one is refused, and their values are
+then neither stored nor used. Their times, intervals and design columns are
+recorded as the prediction's target rows (`target_rows/<stream>.tsv`), so adding
+or moving a row after the cut makes another prediction and changing its value
+does not; a forecast starts at the end of the rows before it. A `last_obs - …`
+cut resolves over the whole bound files, held-out rows included, as a fit's
+does. Without it every bound row is conditioned on. `--table`, `--backend`,
+`--dt`, `--integrator`, `--binomial` and `--allow-degenerate-rates` mean what
+they mean for `simulate` and `pfilter`. `--time-format` checks each `--data`
+file's time column against the format given and refuses one it does not hold;
+the reads after it detect the format from the column, so it does not silence
+W326.
 
 The point is repeated `--n-draws` times (default 200), each copy under its own
 seed derived from `--seed`, and every mode pools over the copies as it pools

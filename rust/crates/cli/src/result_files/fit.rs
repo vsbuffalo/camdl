@@ -167,9 +167,8 @@ pub(crate) enum PredictionFile {
     ForecastSamples,
     /// `forecast-contrasts.tsv`, when the forecast has contrasts.
     ForecastContrasts,
-    /// `target_rows/<stream>.tsv`: one stream's supplied rows that the
-    /// prediction predicts and assimilates before no prediction, without
-    /// their values.
+    /// `target_rows/<stream>.tsv`: one stream's target rows, without their
+    /// values (`PredictIdentity::target_rows`).
     TargetRows { stream: String },
 }
 

@@ -1304,9 +1304,10 @@ fn fixed_point_id(line: &[&str], files: &[(&str, String)]) -> (String, serde_jso
 }
 
 /// The identity follows the point, the conditioned data and the numerics,
-/// and not the held-out rows: changing a row after `--holdout-after`, or
-/// appending one, leaves the run id and the stored data table as they were,
-/// while changing a conditioned row changes them.
+/// and the held-out rows without their values: changing the value of a row
+/// after `--holdout-after` leaves the run id as it was, while appending a row
+/// after the cut, which adds a target row, or changing a conditioned row
+/// changes it.
 #[test]
 fn the_identity_follows_point_data_and_numerics_and_not_held_out_rows() {
     let base = fixed_point_id(FIXED, &[]).0;
@@ -1336,9 +1337,76 @@ fn the_identity_follows_point_data_and_numerics_and_not_held_out_rows() {
     let (moved_late, _) = fixed_point_id(&cut, &[("edited.tsv", edit("30", "999"))]);
     assert_eq!(moved_late, held, "a held-out row's value is not in the identity");
     let (appended, _) = fixed_point_id(&cut, &[("edited.tsv", daily.clone() + "64\t1\n")]);
-    assert_eq!(appended, held, "an appended held-out row is not in the identity");
+    assert_ne!(appended, held, "an appended held-out row is a target row of the identity");
+    let (appended_other, _) = fixed_point_id(&cut, &[("edited.tsv", daily.clone() + "64\t7\n")]);
+    assert_eq!(appended_other, appended, "and its value is not");
     let (moved_early, _) = fixed_point_id(&cut, &[("edited.tsv", edit("10", "999"))]);
     assert_ne!(moved_early, held, "a conditioned row's value is");
+}
+
+/// The run id of the one fixed-point prediction the line makes in a fresh
+/// copy of the fixture, and every file of its folder.
+fn fixed_point_folder(line: &[&str], files: &[(&str, String)]) -> (String, BTreeMap<String, Vec<u8>>) {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    for (name, text) in files {
+        std::fs::write(cwd.path().join(name), text).unwrap();
+    }
+    let out = predict_in(cwd.path(), &root, line);
+    assert!(out.status.success(), "{line:?}: {}", String::from_utf8_lossy(&out.stderr));
+    let fixed: Vec<(PathBuf, serde_json::Value)> = predictions(&root)
+        .into_iter()
+        .filter(|(_, id)| id["identity"]["source"].get("FixedPoint").is_some())
+        .collect();
+    assert_eq!(fixed.len(), 1, "{line:?}");
+    (fixed[0].1["run_id"].as_str().unwrap().to_string(), files_under(&fixed[0].0))
+}
+
+/// A fixed point's rows after `--holdout-after` are its target rows: each
+/// stream's is recorded in `target_rows/<stream>.tsv` with its position, its
+/// time, what it measures and the design column its likelihood reads
+/// (`tested` in `binomial(n = tested)`), and without its value. Changing a
+/// value after the cut changes neither the run id nor any file but the
+/// execution record `run.json`; changing a row's time, or its design column,
+/// changes the run id.
+#[test]
+fn a_fixed_points_rows_after_the_cut_are_target_rows_without_values() {
+    let survey = std::fs::read_to_string(Path::new(FORECAST).join("survey.tsv")).unwrap();
+    let edit = |at: &str, to: &str| -> String {
+        survey
+            .lines()
+            .map(|l| match l.split_once('\t') {
+                Some((t, _)) if t == at => format!("{to}\n"),
+                _ => format!("{l}\n"),
+            })
+            .collect()
+    };
+    let line = [
+        "predict", "model.camdl", "--params", "point.toml", "--data", "survey=edited.tsv", "--condition", "none",
+        "--n-draws", "2", "--holdout-after", "20",
+    ];
+    let (base, files) = fixed_point_folder(&line, &[("edited.tsv", survey.clone())]);
+    let record = String::from_utf8(files["target_rows/survey.tsv"].clone()).unwrap();
+    assert_eq!(
+        record,
+        "position\tlabel\tmeasures\tstart\tend\taux.tested\n2\t21\tinstant\t21\t21\t40\n3\t28\tinstant\t28\t28\t40\n\
+         4\t35\tinstant\t35\t35\t50\n5\t42\tinstant\t42\t42\t50\n",
+        "{record}"
+    );
+    let (value, value_files) = fixed_point_folder(&line, &[("edited.tsv", edit("28", "28\t39\t40"))]);
+    assert_eq!(value, base, "a value after the cut is not in the identity");
+    // `run.json` records the execution (its times) beside the result.
+    let differ: Vec<&String> = files
+        .keys()
+        .chain(value_files.keys())
+        .filter(|n| n.as_str() != "run.json" && files.get(*n) != value_files.get(*n))
+        .collect();
+    assert!(differ.is_empty(), "nor in any file of the prediction: {differ:?}");
+    let (moved, _) = fixed_point_folder(&line, &[("edited.tsv", edit("28", "29\t6\t40"))]);
+    assert_ne!(moved, base, "a target row's time is in the identity");
+    let (design, _) = fixed_point_folder(&line, &[("edited.tsv", edit("28", "28\t6\t45"))]);
+    assert_ne!(design, base, "a target row's design column is in the identity");
 }
 
 /// A held-out row is not stored: the data table a prediction with

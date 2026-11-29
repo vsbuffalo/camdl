@@ -1907,8 +1907,9 @@ pub struct FixedPointFlags {
     /// The end of the rows the point was fitted to: a model-time number, a
     /// date, or `last_obs` with an offset (`last_obs - 2 weeks`), with the
     /// grammar and the cut of `fit.toml`'s `[data] holdout_after`. The rows
-    /// after it are parsed to find the cut, then neither stored nor used, and
-    /// a forecast starts at the cut. A `last_obs - …` cut resolves over the
+    /// after it are parsed to find the cut, and are recorded without their
+    /// values as the prediction's target rows; their values are neither
+    /// stored nor used, and a forecast starts at the cut. A `last_obs - …` cut resolves over the
     /// whole bound files, held-out rows included, as a fit's does.
     #[arg(long, value_name = "TIME")]
     #[input(identity, vary = crate::input_fixtures::predict_holdout_after)]

@@ -171,19 +171,6 @@ impl SuppliedRows {
         Ok(deps)
     }
 
-    /// Write each stream's target-row record into `dir` at
-    /// `target_rows/<stream>.tsv`, returning the paths written.
-    pub(crate) fn write_target_rows(&self, dir: &Path) -> Result<Vec<PathBuf>, String> {
-        let mut written = Vec::new();
-        for (stream, record) in &self.targets {
-            let path = dir.join(crate::fit_store::target_rows_file(stream));
-            std::fs::create_dir_all(path.parent().expect("a file in a folder")).map_err(|e| e.to_string())?;
-            std::fs::write(&path, record.get().to_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
-            written.push(path);
-        }
-        Ok(written)
-    }
-
     /// The supplied rows the stored prediction `stored` holds: its
     /// conditioning tables, read from `store`, and its target-row records,
     /// read from its `target_rows/` files, each checked against the digest
@@ -199,20 +186,42 @@ impl SuppliedRows {
             let table = Hashed::new(Table::from_bytes(&bytes).map_err(|e| e.to_string())?);
             conditioning.insert(source.clone(), (table, t.folder().join(DataTable::FILE).to_string_lossy().into_owned()));
         }
-        let mut targets = BTreeMap::new();
-        for (stream, digest) in &id.target_rows {
-            let bytes = crate::camdl_store::read_stored(stored, &crate::fit_store::target_rows_file(stream))?;
-            let record = Hashed::new(TargetRowRecord::from_bytes(&bytes).map_err(|e| e.to_string())?);
-            if record.digest() != *digest {
-                return Err(format!(
-                    "internal error: the stored target rows of `{stream}` do not have the digest the prediction's \
-                     identity records"
-                ));
-            }
-            targets.insert(stream.clone(), record);
-        }
-        Ok(SuppliedRows { conditioning, targets })
+        Ok(SuppliedRows { conditioning, targets: stored_target_records(stored)? })
     }
+}
+
+/// Write each stream's target-row record of `records` into `dir` at
+/// `target_rows/<stream>.tsv`, returning the paths written.
+pub(crate) fn write_target_records(records: &BTreeMap<String, Hashed<TargetRowRecord>>, dir: &Path) -> Result<Vec<PathBuf>, String> {
+    let mut written = Vec::new();
+    for (stream, record) in records {
+        let path = dir.join(crate::fit_store::target_rows_file(stream));
+        std::fs::create_dir_all(path.parent().expect("a file in a folder")).map_err(|e| e.to_string())?;
+        std::fs::write(&path, record.get().to_bytes()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+        written.push(path);
+    }
+    Ok(written)
+}
+
+/// The target-row records the stored prediction `stored` holds, read from
+/// its `target_rows/` files, each checked against the digest its identity
+/// records.
+pub(crate) fn stored_target_records(
+    stored: &store::Stored<crate::fit_store::Prediction>,
+) -> Result<BTreeMap<String, Hashed<TargetRowRecord>>, String> {
+    let mut targets = BTreeMap::new();
+    for (stream, digest) in &stored.identity().target_rows {
+        let bytes = crate::camdl_store::read_stored(stored, &crate::fit_store::target_rows_file(stream))?;
+        let record = Hashed::new(TargetRowRecord::from_bytes(&bytes).map_err(|e| e.to_string())?);
+        if record.digest() != *digest {
+            return Err(format!(
+                "internal error: the stored target rows of `{stream}` do not have the digest the prediction's \
+                 identity records"
+            ));
+        }
+        targets.insert(stream.clone(), record);
+    }
+    Ok(targets)
 }
 
 /// The supplied rows of the prediction `predict` resolves to, from the

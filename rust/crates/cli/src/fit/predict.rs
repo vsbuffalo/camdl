@@ -1742,7 +1742,7 @@ impl PredictSource {
         info: &store::RunInfo,
     ) -> Result<(crate::fit_store::PredictIdentity, crate::fit_store::PredictionAttributes), String> {
         let conditioning = supplied.deps(&self.store()?, info)?;
-        let target_rows = supplied.targets().clone();
+        let target_rows = self.target_rows(supplied)?;
         match self {
             PredictSource::Posterior(fit) => prediction_identity(fit, options, design, conditioning, target_rows),
             PredictSource::FixedPoint(p) => {
@@ -1762,6 +1762,23 @@ impl PredictSource {
                     p.model_name.clone(),
                 )
             }
+        }
+    }
+
+    /// The target rows the prediction's identity holds and its
+    /// `target_rows/` files record: for a stored fit, the supplied rows'
+    /// (`supplied`); for a fixed point, its rows after `--holdout-after`,
+    /// since a fixed point is supplied no rows.
+    fn target_rows(
+        &self,
+        supplied: &crate::fit::supplied_rows::SuppliedRows,
+    ) -> Result<BTreeMap<String, store::Hashed<crate::fit::conditioning_rows::TargetRowRecord>>, String> {
+        match self {
+            PredictSource::Posterior(_) => Ok(supplied.targets().clone()),
+            PredictSource::FixedPoint(_) if !supplied.is_empty() => {
+                Err("internal error: a fixed point was supplied rows after its data".into())
+            }
+            PredictSource::FixedPoint(p) => Ok(p.targets.clone()),
         }
     }
 
@@ -2488,7 +2505,10 @@ pub(crate) fn repose(
                 out,
                 &model_path,
                 &data,
-                crate::fit::fixed_point::PointRows::Stored { trained_through: *trained_through },
+                crate::fit::fixed_point::PointRows::Stored {
+                    trained_through: *trained_through,
+                    targets: crate::fit::supplied_rows::stored_target_records(stored)?,
+                },
                 &fixed_point,
                 flags.forcing_extrapolation.allow_forcing_extrapolation,
                 crate::util::CompileSettings::resolve(false, false),
@@ -2504,7 +2524,12 @@ pub(crate) fn repose(
         PredictSource::Posterior(fit) => fit.config.problem.config.dt,
         PredictSource::FixedPoint(p) => p.problem.config.dt,
     };
-    let supplied = crate::fit::supplied_rows::SuppliedRows::stored(store, stored)?;
+    // A fixed point's target rows are its own, which `point` holds; it is
+    // supplied no rows.
+    let supplied = match &source {
+        PredictSource::Posterior(_) => crate::fit::supplied_rows::SuppliedRows::stored(store, stored)?,
+        PredictSource::FixedPoint(_) => crate::fit::supplied_rows::SuppliedRows::default(),
+    };
     Ok(Reposed { args, source, conditioned, config_dt, supplied, _scratch: scratch })
 }
 
@@ -2761,15 +2786,16 @@ impl SourceReads {
                     Some(p.quantities.clone()),
                     &PredictOptions::defaults(),
                     BTreeMap::new(),
-                    (BTreeMap::new(), BTreeMap::new()),
+                    (BTreeMap::new(), p.targets.clone()),
                     p.model_name.clone(),
                 )?;
                 return Ok(SourceReads {
                     config: p.problem.clone(),
                     binomial: p.simulator.binomial(),
-                    // The point, its model, its numerics and its data: the
-                    // prediction's identity without its options.
-                    run_id: store::Identity::key(&(identity.source, identity.data)).to_hex(),
+                    // The point, its model, its numerics, its data and its
+                    // rows after the cut: the prediction's identity without
+                    // its options.
+                    run_id: store::Identity::key(&(identity.source, (identity.data, identity.target_rows))).to_hex(),
                     fit_pmmh_particles: None,
                     selection: None,
                     posterior: point,
@@ -3331,7 +3357,7 @@ fn run_predict(
         _ => crate::fit::supplied_rows::SuppliedRows::default(),
     };
     let options = PredictOptions { supplied_rows: supplied.address(), ..options };
-    let target_row_files = supplied.write_target_rows(scratch.path())?;
+    let target_row_files = crate::fit::supplied_rows::write_target_records(&source.target_rows(&supplied)?, scratch.path())?;
     // Every engine reads the rows it predicts from here, per leaf stream:
     // the conditioning rows the identity holds, then the target rows without
     // their values, with how many are conditioning rows. A prediction given

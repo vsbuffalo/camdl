@@ -906,26 +906,29 @@ handle, predicts at one point: the model's values, each `--params` file, then
 each `--param` (§1.3, without a fit config's tier). `--data` is required and
 bound as `pfilter` binds it; `--holdout-after` cuts each bound file as a fit
 problem's `inputs/` are cut (§2.2.1): every row is parsed to find the cut, so a
-malformed held-out row is refused, and a held-out row is then neither stored nor
-used (a `last_obs - …` cut resolves over the whole files, held-out rows
-included, as a fit's does); `--table`, `--backend`, `--integrator`, `--binomial`
-and `--allow-degenerate-rates` are the numerics `simulate` resolves, and `--dt`
-must agree with the model's declared step (§1.3.1). The point is repeated
-`--n-draws` times (default 200), each copy under the seed a posterior draw at
-its place gets, and every mode pools over the copies as it pools over a
-posterior, so the bands carry no parameter uncertainty. The prediction is stored
-at `prediction/<model>-<12 hex>/<mode>-<12 hex>/`, grouped by the compiled
-model. Its identity is the compiled model rewritten from the data (anchored
-times, bound tables, `--integrator`), every parameter's value, the numerics
-(backend, step, binomial sampler, `allow_degenerate_rates`), the cut in model
-time, each stream's conditioned rows as a stored data table, the model's
-quantities, and the same options as a posterior prediction's; a held-out row's
-value is in none of them. `--no-licm` changes the compiled model and so re-keys
-it. A posterior flag (`--by-chain`, `--exclude-chains`, `--chains`,
-`--realised-design`, `--model`) is refused with a model file, and a fixed-point
-flag with a handle. A window-column stream with no emit schedule has no forecast
-target, since no held-out row is kept, and is refused for a forecast. Contrasts,
-which fork from a fit's saved smoothing paths, are skipped with a notice.
+malformed held-out row is refused, and a held-out row's value is then neither
+stored nor used. Each held-out row is recorded without its value as a target row
+(`target_rows/<stream>.tsv`, §2.2.2), so its time, what it measures and its
+design columns enter the prediction's identity (a `last_obs - …` cut resolves
+over the whole files, held-out rows included, as a fit's does); `--table`,
+`--backend`, `--integrator`, `--binomial` and `--allow-degenerate-rates` are the
+numerics `simulate` resolves, and `--dt` must agree with the model's declared
+step (§1.3.1). The point is repeated `--n-draws` times (default 200), each copy
+under the seed a posterior draw at its place gets, and every mode pools over the
+copies as it pools over a posterior, so the bands carry no parameter
+uncertainty. The prediction is stored at
+`prediction/<model>-<12 hex>/<mode>-<12 hex>/`, grouped by the compiled model.
+Its identity is the compiled model rewritten from the data (anchored times,
+bound tables, `--integrator`), every parameter's value, the numerics (backend,
+step, binomial sampler, `allow_degenerate_rates`), the cut in model time, each
+stream's conditioned rows as a stored data table, the model's quantities, and
+the same options as a posterior prediction's; a held-out row's value is in none
+of them. `--no-licm` changes the compiled model and so re-keys it. A posterior
+flag (`--by-chain`, `--exclude-chains`, `--chains`, `--realised-design`,
+`--model`) is refused with a model file, and a fixed-point flag with a handle. A
+window-column stream with no emit schedule has no forecast target, since no
+held-out row is kept, and is refused for a forecast. Contrasts, which fork from
+a fit's saved smoothing paths, are skipped with a notice.
 
 Both forms take `--store DIR` (the store a fixed-point prediction is stored in
 and a run handle is looked up in, over `CAMDL_STORE`; a folder handle names its
@@ -1068,7 +1071,9 @@ holds `target_rows/<stream>.tsv` for each stream with supplied rows that it
 predicts and conditions no prediction on: each row's position among the stream's
 rows, its label, whether it measures an instant or a period, its start and end,
 and its design columns, without its value. `observed/` then holds the rows the
-prediction conditions on, and not the target rows.
+prediction conditions on, and not the target rows. A prediction from a fixed
+point given `--holdout-after` holds the same file for each stream with rows
+after the cut, one line per such row; it reads none of them as data.
 
 `predictive/<stream>.tsv` summarizes the model's distribution over the
 observable as quantiles of sampled `y_rep` per
@@ -2193,9 +2198,9 @@ suffix when chains were excluded. Contract version 3.
   made, and which streams were skipped.
 - `target_rows/<stream>`: `target_rows/<stream>.tsv`, TSV (a prediction from a
   stored fit, each stream with supplied rows it predicts and does not condition
-  on). One stream's supplied rows the prediction predicts and conditions no
-  prediction on, without their values: `position`, `label`, `measures`, `start`,
-  `end`, and an `aux.<name>` column per design column.
+  on; a fixed point given `--holdout-after`, each stream with rows after the
+  cut). One stream's target rows, without their values: `position`, `label`,
+  `measures`, `start`, `end`, and an `aux.<name>` column per design column.
 
 #### `score`
 
