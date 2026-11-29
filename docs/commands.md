@@ -321,8 +321,10 @@ the state only. Each reweighted origin's weights and diagnostics are in
 `weights.tsv` and in `predictive.json` under
 `conditioning_rows.filter.draw_weights`, and each row's `weights_reliable` says
 whether the diagnostics passed (run specification §2.2.2). A forecast from a
-later origin keeps the draws at equal weight, which `forecast.json` says
-(`conditioning_rows.draw_weights`).
+later origin is weighted the same way by the rows between the training rows and
+its origin: `forecast.json` records the weights under
+`conditioning_rows.draw_weights`, `weights.tsv` holds them, the forecast tables
+carry `weights_reliable`, and `forecast-samples.tsv` each sample's `weight`.
 
 Every request predicts each stream the fit bound data to. A stream the model
 declares but the fit bound no data to is _skipped_: it is named on stderr and in

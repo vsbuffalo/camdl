@@ -243,11 +243,12 @@ forecast from a later origin (`--origin`) conditions the state on the training
 rows and the supplied rows through the origin, so the conditioning rows are the
 larger set. A one-step prediction given rows after the training rows does the
 same at every row it predicts. In both, the supplied rows condition each
-posterior draw's state and do not change the draw's weight: every draw keeps the
-equal weight it has in the training posterior, so the parameters are not updated
-by those rows. The manifest says so, as `draw_weights` under its
-`conditioning_rows`. The forecast driver checks that the rows it was given are
-the plan's conditioning rows (§3.5).
+posterior draw's state. Under `--parameter-update reweight`, the default, they
+also weight the draws, each by the likelihood its own filter gave them, so the
+parameters are updated by those rows approximately; under `fixed` every draw
+keeps the equal weight it has in the training posterior. The manifest records
+which, as `draw_weights` under its `conditioning_rows`. The forecast driver
+checks that the rows it was given are the plan's conditioning rows (§3.5).
 
 ### 1.4 Kinds of prediction
 
@@ -975,17 +976,24 @@ is copied after the origin, particle _i_ of draw _m_ is one trajectory across
 every target, and its draws at successive targets form one joint sample.
 `forecast-samples.tsv` holds a subset of these.
 
-Draws are pooled with equal weights. The forecast approximates the integral over
-θ of p(y_future | θ, conditioning rows) · p(θ | training rows): the state is
-conditioned on the conditioning rows, and the parameters are distributed as the
-training posterior. From the training extent the two sets of rows are the same.
-From a later origin the rows between the training extent and the origin update
-each draw's state and not its weight, so the forecast is not the one a fit to
-every conditioning row would give (§1.3). No draw is dropped. A draw whose
-filter collapses, or a particle that dies after the origin from a numerical
-failure of the step, fails the forecast with the draw, the time and the cause. A
-dropped draw would bias the pool toward the parameter values at which the filter
-survives.
+From the training extent the draws are pooled with equal weights: the forecast
+approximates the integral over θ of p(y_future | θ, training rows) · p(θ |
+training rows). From a later origin the rows between the training extent and the
+origin condition each draw's state, and under `--parameter-update reweight`, the
+default, they also weight the draws, each by the likelihood its own filter gave
+those rows, Pareto-smoothed as a one-step prediction's weights are (run
+specification §2.2.2). The parameters are then distributed, approximately, as
+the posterior given the training rows and those rows together, without
+refitting. Under `--parameter-update fixed` the draws keep equal weights, and
+the forecast is not the one a fit to every conditioning row would give (§1.3).
+No draw is dropped by hand. A draw whose filter gives a row after the training
+extent zero likelihood has weight zero under `reweight`, which is the filter's
+estimate of its importance ratio, and its targets are read from its filter with
+every value from that row on withheld. A draw whose filter collapses otherwise
+(on a training row, under `fixed`, or by losing its particles), or a particle
+that dies after the origin from a numerical failure of the step, fails the
+forecast with the draw, the time and the cause. A dropped draw would bias the
+pool toward the parameter values at which the filter survives.
 
 A one-step prediction follows the same rule on the training rows. It runs one
 filter per draw, and if the filter of any draw loses its particles, or gives a
@@ -1009,7 +1017,7 @@ likelihood after the training rows fails the prediction as on the training rows:
 at equal weight the draw's particles, resampled from states that cannot produce
 the data, would stand in every later row's mixture. A forecast from the end of
 the training rows assimilates no row after them, so its draws keep equal weights
-under either policy.
+under either policy; a forecast from a later origin is weighted as above.
 
 The driver runs a fresh filter per draw whatever method produced the draws. A
 PGAS fit also stores sampled state paths, and the forecast does not read them.

@@ -266,12 +266,15 @@ mid-week, is predicted whole: the particle carries the flow it inferred before
 the origin and adds what it simulates after it. Because a stream's running total
 starts only where a declared period starts, the periods come from the stream's
 declaration (its `covers` width, or its `emit_schedule`), never from the spacing
-of past rows. The draws are pooled with equal weights, and a draw whose filter
-fails, or any particle that dies after the origin, fails the whole forecast
-rather than being dropped. `--origin TIME` issues the forecast from a later row
-end, with the rows up to it supplied by `--data`; they condition each draw's
-state and leave its weight unchanged. A forecast is computed on the
-chain-binomial backend only.
+of past rows. From the end of the training rows the draws are pooled with equal
+weights, and a draw whose filter fails, or any particle that dies after the
+origin, fails the whole forecast rather than being dropped. `--origin TIME`
+issues the forecast from a later row end, with the rows up to it supplied by
+`--data`; they condition each draw's state and, under
+`--parameter-update reweight` (the default), weight each draw by the likelihood
+its own filter gave them, Pareto-smoothed. A draw whose filter gives one of
+those rows zero likelihood then has weight zero rather than failing the
+forecast. A forecast is computed on the chain-binomial backend only.
 
 ### What happens at each observation time
 

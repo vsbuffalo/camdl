@@ -924,9 +924,20 @@ side; an origin after the last row given; an observation anchor (`last_obs`);
 and `--origin` on a fixed point given with a model file, which conditions only
 on its own data through `--holdout-after`. An origin at the end of the training
 rows is the forecast from the end of the training rows, with its identity. The
-draws keep their equal posterior weights: the rows after the training rows
-condition each draw's state and do not update the parameters, which
-`forecast.json` says (`conditioning_rows.draw_weights`).
+rows after the training rows condition each draw's state, and under
+`--parameter-update reweight`, the default, they also weight the draws: draw m's
+log importance ratio is the sum of its own filter's log-likelihood increments at
+the stops after the training extent T, through the origin, Pareto-smoothed as a
+one-step prediction's are (§2.2.2). A draw whose filter gives such a row zero
+likelihood has weight exactly 0, and its targets are read from its filter with
+every value from that row on withheld, so that its samples are finite; a zero on
+a training row, a loss of every particle and every weight zero fail the
+forecast, and so does a zero after T under `fixed` or at a fixed point. Under
+`--parameter-update fixed` every draw keeps an equal weight. `forecast.json`
+records the weights and their diagnostics (`conditioning_rows.draw_weights`),
+`weights.tsv` the reweighted origin's ratios and weights, the tables'
+`weights_reliable` whether the diagnostics passed, and `forecast-samples.tsv`
+each sample's `weight`.
 
 A run of an optimizer (IF2, or an NLopt method) has one best-fit point and no
 posterior, and is predicted from that point once: its winner, as
@@ -1481,7 +1492,7 @@ follows:
 | an eligible stream fails while it is produced                     | 1    |
 
 The manifest — `predictive.json` for free-forward and one-step predictions,
-`forecast.json` (`camdl.forecast/v10`) for a forecast — lists `produced` (leaf
+`forecast.json` (`camdl.forecast/v11`) for a forecast — lists `produced` (leaf
 names) and `skipped` (`{"stream", "reason"}`), so a consumer reads completeness
 off the artifact rather than the exit status. A stream asked for that cannot be
 produced refuses the request, so no written artifact lists one. A forecast also
@@ -1504,17 +1515,27 @@ A forecast's tables are:
 <run folder>/predict/forecast-<12 hex>/forecast/<stream>.tsv
   scenario | sweep:<param>… | <dims…> | t_start | t_stop | mode | periods_ahead | lead
            | quantity | mean | q05 | q25 | q50 | q75 | q95 | n_samples
+           | weights_reliable
 
 <run folder>/predict/forecast-<12 hex>/forecast-samples.tsv
   scenario | sweep:<param>… | sample | chain | draw | cloud_row | particle
-           | stream | t_start | t_stop | periods_ahead | quantity | value
+           | weight | stream | t_start | t_stop | periods_ahead | quantity
+           | value
+
+<run folder>/predict/forecast-<12 hex>/weights.tsv
+  origin | chain | draw | log_ratio | weight
 ```
 
 `mode` is `forecast` on every row, `periods_ahead` how many of its stream's
 periods the target is ahead of the origin, counted from 1 for the first target
 that ends after it, `lead` its end minus the origin, and `quantity` is
 `observation`: the bands and the samples are of draws from the observation
-model.
+model. The bands and the mean are of the draws' mixture at their weights, by the
+rules of a one-step row (§2.2.2), and `weights_reliable` is `true` or `false`
+when the draws are reweighted and empty otherwise. A sample's `weight` is its
+draw's weight divided by the samples the draw gives, so the weights of an arm's
+samples sum to one; the samples are not resampled. `weights.tsv` is written only
+when the draws are reweighted.
 
 `forecast.json` also records what made the forecast and what it holds:
 
@@ -1529,10 +1550,12 @@ model.
   through, as `conditioning` (`filtered`), `through` (the origin, as
   `{t, date}`) and, per stream, the `rows` and their `digest`. For a forecast
   from the end of the training rows the two hold the same rows; from a later
-  `--origin` the conditioning rows continue through the origin, and
-  `conditioning_rows.draw_weights` (`{"weights": "fixed", "statement": …}`,
-  absent otherwise) says that the parameters were not updated by the rows after
-  the training rows.
+  `--origin` the conditioning rows continue through the origin.
+  `conditioning_rows.draw_weights` is the record of the draws' weights at the
+  origin that a one-step prediction's `draw_weights` is (§2.2.2): the policy,
+  whether rows after the training rows updated them, the file of the weights,
+  `labels` (under `fixed`, that the parameters were not updated) and the
+  reweighted origin's diagnostics.
 - `samples`: what `forecast-samples.tsv` holds. Each posterior draw contributes
   `per_draw` joint samples (5), evenly strided over its `of_particles`
   particles; each sample is one particle's trajectory across every target. The
@@ -2351,7 +2374,8 @@ suffix when chains were excluded. Contract version 4.
 - `forecast/<stream>`: `forecast/<stream>.tsv`, TSV (a forecast, each stream).
   One stream's predictive or forecast bands, per time, mode and quantity.
 - `forecast_samples`: `forecast-samples.tsv`, TSV (a forecast). One row per
-  forecast sample: its draw, particle, stream, time and value.
+  forecast sample and target: its draw, particle, weight, stream, time and
+  value; the weights of an arm's samples sum to one.
 - `forecast_contrasts`: `forecast-contrasts.tsv`, TSV (a forecast with
   contrasts). Each forecast contrast's samples.
 - `quantities`: `quantities.json`, JSON (when the model has quantities). A
@@ -2369,10 +2393,10 @@ suffix when chains were excluded. Contract version 4.
   on; a fixed point given `--holdout-after`, each stream with rows after the
   cut). One stream's target rows, without their values: `position`, `label`,
   `measures`, `start`, `end`, and an `aux.<name>` column per design column.
-- `weights`: `weights.tsv`, TSV (a one-step prediction whose draws are
-  reweighted by rows after the training rows). One row per origin whose draws
-  are reweighted and per draw: `origin`, `chain`, `draw`, `log_ratio` and the
-  Pareto-smoothed `weight`.
+- `weights`: `weights.tsv`, TSV (a one-step prediction, or a forecast from a
+  later origin, whose draws are reweighted by rows after the training rows). One
+  row per origin whose draws are reweighted and per draw: `origin`, `chain`,
+  `draw`, `log_ratio` and the Pareto-smoothed `weight`.
 
 #### `score`
 
