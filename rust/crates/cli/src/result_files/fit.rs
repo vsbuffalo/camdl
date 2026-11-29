@@ -367,7 +367,7 @@ impl ResultFile for PredictionFile {
             (PredictionFile::Table { .. }, _) => "One stream's predictive or forecast bands, per time, mode and quantity.",
             (PredictionFile::ForecastSamples, _) => "One row per forecast sample: its draw, particle, stream, time and value.",
             (PredictionFile::ForecastContrasts, _) => "Each forecast contrast's samples.",
-            (PredictionFile::TargetRows { .. }, _) => "One stream's supplied rows the prediction predicts and conditions no prediction on, without their values: `position`, `label`, `measures`, `start`, `end`, and an `aux.<name>` column per design column.",
+            (PredictionFile::TargetRows { .. }, _) => "One stream's target rows, without their values: `position`, `label`, `measures`, `start`, `end`, and an `aux.<name>` column per design column.",
         }
     }
 }
