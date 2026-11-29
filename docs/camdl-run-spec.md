@@ -950,9 +950,11 @@ records the weights and their diagnostics (`conditioning_rows.draw_weights`),
 each sample's `weight`.
 
 A run of an optimizer (IF2, or an NLopt method) has one best-fit point and no
-posterior, and is predicted from that point once: its winner, as
-`fit summary --params-only` prints it, labelled `plug_in` as a fixed point's
-bands are. `--n-draws` above one is refused for it, since there is one point.
+posterior, and is predicted from that point: its winner, as
+`fit summary --params-only` prints it, in `--n-draws` copies (default 200),
+each under its own seed, labelled `plug_in` as a fixed point's bands are. A
+free-forward band therefore pools that many trajectories, and carries process
+and observation noise and no parameter uncertainty.
 Its training rows are the run's problem's, so its scores are conditioned as a
 sampler's are: `in_sample`, or `hold_out_tail` from the training extent when
 scored rows end after it (§2.2.4); never declared or unknown. Its score records

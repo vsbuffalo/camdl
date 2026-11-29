@@ -2947,8 +2947,10 @@ impl SourceReads {
 }
 
 /// The one point an optimizer run (`method`, on `backend`) predicts from: its
-/// winner, read as `fit summary --params-only` prints it, as one copy
-/// labelled `plug_in`. `--n-draws` above one is refused: there is one point.
+/// winner, read as `fit summary --params-only` prints it, as `--n-draws`
+/// copies (default [`DEFAULT_PREDICT_DRAWS`]) labelled `plug_in`, as a point
+/// given in a file is ([`PosteriorDraws::plug_in`]). Each copy runs under its
+/// own seed, so a free-forward band pools that many trajectories.
 fn winner_point(
     args: &crate::args::PredictArgs,
     run_dir: &Path,
@@ -2956,12 +2958,6 @@ fn winner_point(
     name: String,
     backend: crate::args::types::ForwardBackend,
 ) -> Result<PosteriorDraws, String> {
-    if let Some(n) = args.flags.n_draws.filter(|n| *n > 1) {
-        return Err(format!(
-            "--n-draws {n}: the '{name}' run is an optimizer fit ({method}), which returns one best-fit point and \
-             no posterior, so it is predicted from that one point, once; omit --n-draws or pass --n-draws 1"
-        ));
-    }
     let text = crate::fit::fit_summary::winner_params_toml(run_dir)?;
     let table: toml::Table = text.parse().map_err(|e| format!("the winning point of the '{name}' run: {e}"))?;
     let mut point = IndexMap::new();
@@ -2973,7 +2969,7 @@ fn winner_point(
         };
         point.insert(k.clone(), x);
     }
-    let mut pd = PosteriorDraws::plug_in(point, 1, backend)?;
+    let mut pd = PosteriorDraws::plug_in(point, args.flags.n_draws.unwrap_or(DEFAULT_PREDICT_DRAWS), backend)?;
     pd.name = name;
     pd.method = Some(method);
     Ok(pd)
@@ -3019,18 +3015,6 @@ fn run_predict(
         held_out,
         schema,
     } = SourceReads::of(out, args, compile, &source)?;
-    // An optimizer run's winner is one copy: its options record one draw.
-    let one_point: crate::args::PredictArgs;
-    let args = match (&source, posterior.treatment()) {
-        (PredictSource::Posterior(_), TreatmentKind::PlugIn) => {
-            one_point = crate::args::PredictArgs {
-                flags: crate::args::PredictFlags { n_draws: Some(1), ..args.flags.clone() },
-                ..args.clone()
-            };
-            &one_point
-        }
-        _ => args,
-    };
     let no_overlay = source.no_overlay();
     // Every file is written into a scratch directory, then stored as one
     // prediction.

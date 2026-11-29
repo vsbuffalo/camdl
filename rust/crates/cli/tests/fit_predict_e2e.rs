@@ -1086,8 +1086,8 @@ thin = 1
     let _ = std::fs::remove_dir_all(&tmp);
 }
 
-/// An optimizer run is predicted at its one winning point, labelled
-/// `plug_in`, never as a posterior band; more than one copy is refused.
+/// An optimizer run is predicted at its one winning point, in `--n-draws`
+/// copies labelled `plug_in`, never as a posterior band.
 #[test]
 fn fit_predict_of_an_optimizer_fit_is_its_winning_point() {
     let bin = skip_if_missing_binary();
@@ -1111,11 +1111,6 @@ cooling = 0.7
     assert!(out.status.success(), "if2 fit run failed");
 
     let out = run(&bin, &tmp, &["predict", "@fit", "--n-draws", "2"]);
-    let stderr = String::from_utf8_lossy(&out.stderr);
-    assert!(!out.status.success(), "an optimizer fit has one point: {stderr}");
-    assert!(stderr.contains("--n-draws 2") && stderr.contains("optimizer fit"), "{stderr}");
-
-    let out = run(&bin, &tmp, &["predict", "@fit"]);
     assert!(out.status.success(), "predict of an optimizer fit: {}", String::from_utf8_lossy(&out.stderr));
     let band = find_artifact(&tmp.join("results"), "predictive", "weekly_cases")
         .expect("a predictive band of the winning point");

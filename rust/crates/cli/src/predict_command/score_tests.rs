@@ -534,7 +534,8 @@ fn a_fit_with_no_holdout_is_labelled_held_out_past_its_data() {
 /// the prediction's filter runs through the supplied rows, and the score
 /// evaluates the last row's outcome at the density the filter would have
 /// assimilated it at. The point is an IF2 run's winner, which `predict`
-/// predicts from as one copy, and which `fit summary --params-only` writes.
+/// predicts from in one copy here (`--n-draws 1`), and which
+/// `fit summary --params-only` writes.
 #[test]
 fn a_one_step_score_of_supplied_rows_ties_with_the_pfilter_on_the_whole_file() {
     let fresh = tempfile::tempdir().unwrap();
@@ -550,7 +551,7 @@ fn a_one_step_score_of_supplied_rows_ties_with_the_pfilter_on_the_whole_file() {
     ok(
         &predict_in(cwd.path(), &root, &[
             "predict", "@scout", "--condition", "filter", "--stream", "daily_cases", "--particles", "200", "--seed", "7",
-            "--data", "daily_cases=daily_cases.tsv", "--label", "held",
+            "--n-draws", "1", "--data", "daily_cases=daily_cases.tsv", "--label", "held",
         ]),
         "predict",
     );

@@ -8,7 +8,7 @@
 //! outcome file names is bound by some input, and every stored prediction
 //! read in a filtered mode ran its filters at compare's particle count. Then
 //! a fit run is predicted in the mode compare asks for, with compare's draws
-//! (a posterior's only; an optimizer run is predicted at its winner),
+//! (a posterior's subsample, or an optimizer run's winner in as many copies),
 //! particles and seed, by the computation `camdl predict` runs
 //! ([`crate::fit::predict::prediction_of_run`]), and a prediction is scored
 //! by the computation `camdl score` runs
@@ -136,8 +136,6 @@ pub(super) struct Prepared {
     /// For a stored prediction or score read in a filtered mode, the particle
     /// count its prediction's filters ran at.
     stored_particles: Option<usize>,
-    /// Whether a fit run is an optimizer's, predicted at its winner.
-    optimizer: bool,
     /// The parameter-update policy its predictions are under: the stored
     /// prediction's, or the default for a fit run compare predicts.
     policy: crate::fit::prediction_request::ParameterUpdate,
@@ -160,19 +158,19 @@ pub(super) fn prepare(text: &str, req: &Request) -> Result<Prepared, String> {
     let policy_of = |p: &store::Stored<Prediction>| -> Result<crate::fit::prediction_request::ParameterUpdate, String> {
         Ok(ResolvedPredict::from_settings(&settings_of(p)?)?.parameter_update())
     };
-    let (mode, binds, stored_particles, optimizer, policy) = match &input {
-        Input::Run(fit) => (mode_of_run(fit, req)?, binds_of_fit(fit)?, None, is_optimizer(fit), Default::default()),
+    let (mode, binds, stored_particles, policy) = match &input {
+        Input::Run(fit) => (mode_of_run(fit, req)?, binds_of_fit(fit)?, None, Default::default()),
         Input::Score(s) => {
             let p = prediction_of(&store, s, text)?;
             let mode = mode_of_prediction(&p, req)?;
-            (mode, binds_of_prediction(&store, &p)?, particles_of(&p, mode)?, false, policy_of(&p)?)
+            (mode, binds_of_prediction(&store, &p)?, particles_of(&p, mode)?, policy_of(&p)?)
         }
         Input::Prediction(p) => {
             let mode = mode_of_prediction(p, req)?;
-            (mode, binds_of_prediction(&store, p)?, particles_of(p, mode)?, false, policy_of(p)?)
+            (mode, binds_of_prediction(&store, p)?, particles_of(p, mode)?, policy_of(p)?)
         }
     };
-    Ok(Prepared { text: text.to_string(), store, root, input, mode, binds, stored_particles, optimizer, policy })
+    Ok(Prepared { text: text.to_string(), store, root, input, mode, binds, stored_particles, policy })
 }
 
 /// Refuse inputs that cannot be compared, before any is predicted or scored:
@@ -267,7 +265,7 @@ pub(super) fn load(
     req: &Request,
     selection: Option<&ChainSelection>,
 ) -> Result<(Vec<Loaded>, Vec<store::Key>), String> {
-    let Prepared { text, store, root, input, mode, optimizer, binds, .. } = prepared;
+    let Prepared { text, store, root, input, mode, binds, .. } = prepared;
     let text = text.as_str();
     let request = crate::camdl_store::unlabelled_request(Some(root.clone()));
     let info = store::RunInfo::new(&store::Given::__from_fields(serde_json::Map::new()), &(), &request)
@@ -281,7 +279,7 @@ pub(super) fn load(
                 // Its held-out rows are scored only by a prediction that holds
                 // them, made with `--data`, which compare is not given here:
                 // the stored score of the one such prediction is read.
-                let (p, s) = stored_held_out_score(&store, &fit, mode, req, selection, optimizer, text)?;
+                let (p, s) = stored_held_out_score(&store, &fit, mode, req, selection, text)?;
                 (s, reposer(out, &store, p, &info, &request, req)?)
             }
             Input::Run(fit) => {
@@ -291,13 +289,13 @@ pub(super) fn load(
                 {
                     out.say(format_args!("{note}"));
                 }
-                let args = predict_args(text, mode, req, 0, selection, optimizer, &binds);
+                let args = predict_args(text, mode, req, 0, selection, &binds);
                 let p = crate::fit::predict::prediction_of_run(out, &args, Arc::clone(&fit), req.compile, &info)?;
                 let first = score_of(out, &store, &p, mode, req, &info, &request, text)?;
                 let info = &info;
                 let binds = &binds;
                 let again = move |r: usize| {
-                    let args = predict_args(text, mode, req, r, selection, optimizer, binds);
+                    let args = predict_args(text, mode, req, r, selection, binds);
                     crate::fit::predict::prediction_of_run(out, &args, Arc::clone(&fit), req.compile, info)
                 };
                 (first, Box::new(again))
@@ -402,7 +400,6 @@ fn stored_held_out_score(
     mode: Engine,
     req: &Request,
     selection: Option<&ChainSelection>,
-    optimizer: bool,
     text: &str,
 ) -> Result<(store::Stored<Prediction>, store::Stored<Score>), String> {
     use crate::fit::prediction_request::PredictionRequest;
@@ -413,7 +410,7 @@ fn stored_held_out_score(
     };
     let options = crate::fit::predict::PredictOptions {
         requests: ResolvedPredict::new(vec![request])?,
-        n_draws: if optimizer { 1 } else { req.draws.unwrap_or(crate::fit::predict::DEFAULT_PREDICT_DRAWS) },
+        n_draws: req.draws.unwrap_or(crate::fit::predict::DEFAULT_PREDICT_DRAWS),
         seed: req.seed.unwrap_or(1),
         allow_forcing_extrapolation: req.allow_forcing_extrapolation,
         particles: (mode != Engine::FreeForward).then(|| req.particles()),
@@ -637,8 +634,8 @@ fn settings_of(p: &store::Stored<Prediction>) -> Result<serde_json::Value, Strin
 }
 
 /// The `camdl predict` compare runs for replicate `r` of the fit run `text`:
-/// `--draws` for a posterior (an optimizer run is predicted at its winner,
-/// once), and compare's particle count wherever a filter runs.
+/// `--draws` posterior draws, or copies of an optimizer run's winner, and
+/// compare's particle count wherever a filter runs.
 ///
 /// A free-forward or one-step prediction compared on its outcome files is
 /// given them, `--data` and `--data-held-out` as compare was, for the streams
@@ -654,13 +651,12 @@ fn predict_args(
     req: &Request,
     r: usize,
     selection: Option<&ChainSelection>,
-    optimizer: bool,
     binds: &[String],
 ) -> crate::args::PredictArgs {
     let mut flags = crate::args::PredictFlags {
         condition: mode.condition(),
         horizon: (mode == Engine::Forecast).then(|| req.horizon.map(str::to_string)).flatten(),
-        n_draws: if optimizer { None } else { req.draws },
+        n_draws: req.draws,
         // Replicate 0 is the prediction `camdl predict` makes at `--seed`.
         seed: match r {
             0 => req.seed,

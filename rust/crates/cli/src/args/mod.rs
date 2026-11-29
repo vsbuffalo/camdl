@@ -1744,8 +1744,9 @@ pub struct PredictFlags {
 
     /// The draws the bands pool over (default 200; 4000 for a forecast from
     /// a PGAS fit's stored states, --state-source fit): from a stored fit, a cap
-    /// on the posterior subsample; from a model file, the number of copies of
-    /// the point, each under its own seed. Each prediction pools plenty at a few
+    /// on the posterior subsample; from a model file or an optimizer fit
+    /// (IF2, NLopt), the number of copies of the point, each under its own
+    /// seed. Each prediction pools plenty at a few
     /// hundred draws (one-step over `draws × particles`, free-forward over one
     /// forward replay per draw), so a larger posterior cloud is evenly
     /// subsampled — a strided pick across the whole cloud, never silently run
@@ -3765,7 +3766,8 @@ pub struct CompareArgs {
     /// predict's). Each row's density is averaged over the draws, never its
     /// log, so scores and intervals carry parameter uncertainty (provenance
     /// `posterior`). An optimizer run (IF2, NLopt) is predicted at its
-    /// winning point, once, whatever `--draws` is.
+    /// winning point, in `--draws` copies each under its own seed (provenance
+    /// `plug_in`).
     #[arg(long)]
     pub draws: Option<usize>,
 

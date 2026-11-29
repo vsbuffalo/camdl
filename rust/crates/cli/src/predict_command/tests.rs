@@ -1081,18 +1081,36 @@ fn an_optimizer_run_is_predicted_at_its_winner_with_verified_conditioning() {
     let run = |args: &[&str]| camdl(cwd.path(), &root, &args.iter().map(|s| s.to_string()).collect::<Vec<_>>(), &[]);
     let fitted = run(&["fit", "run", "fit_if2.toml", "--label", "scout", "--progress", "none"]);
     assert!(fitted.status.success(), "{}", String::from_utf8_lossy(&fitted.stderr));
-    let out = run(&["predict", "@scout", "--condition", "filter", "--n-draws", "2"]);
-    let err = String::from_utf8_lossy(&out.stderr);
-    assert_eq!(out.status.code(), Some(1), "{err}");
-    assert!(err.contains("--n-draws 2") && err.contains("optimizer fit"), "{err}");
+    // The free-forward band pools copies of the winner, each under its own
+    // seed, as a point given in a file does: 200 by default, `--n-draws`
+    // when given. One trajectory would give a band with no width.
+    let of_mode = |mode: &str| -> Vec<PathBuf> {
+        predictions(&root)
+            .into_iter()
+            .map(|(f, _)| f)
+            .filter(|f| f.file_name().is_some_and(|n| n.to_string_lossy().starts_with(mode)))
+            .collect()
+    };
+    for (extra, copies) in [(&[][..], "200"), (&["--n-draws", "40"][..], "40")] {
+        let out = run(&[&["predict", "@scout", "--condition", "none"][..], extra].concat());
+        assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+        let bands: Vec<_> = of_mode("free_forward")
+            .iter()
+            .map(|f| tsv_rows(&std::fs::read_to_string(f.join("predictive/daily_cases.tsv")).unwrap()))
+            .collect();
+        let band = bands.iter().find(|b| b.first().is_some_and(|r| r["n_draws"] == copies)).unwrap_or_else(|| {
+            panic!("a free-forward band of {copies} copies: {bands:?}")
+        });
+        assert!(band.iter().all(|r| r["treatment"] == "plug_in" && r["n_draws"] == copies), "{band:?}");
+        assert!(band.iter().any(|r| r["q05"] != r["q95"]), "the band has width: {band:?}");
+    }
 
     let out = run(&[
         "predict", "@scout", "--condition", "filter", "--particles", "20", "--data", "daily_cases=daily_cases.tsv",
         "--data", "weekly_cases=weekly_cases.tsv", "--data", "survey=survey.tsv", "--label", "point",
     ]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
-    let (folder, _) = predictions(&root).into_iter().next().expect("a prediction");
-    let band = tsv_rows(&std::fs::read_to_string(folder.join("predictive/daily_cases.tsv")).unwrap());
+    let band = tsv_rows(&std::fs::read_to_string(of_mode("one_step")[0].join("predictive/daily_cases.tsv")).unwrap());
     assert!(!band.is_empty() && band.iter().all(|r| r["treatment"] == "plug_in"), "{band:?}");
     let out = run(&[
         "score", "@point", "--data", "daily_cases=daily_cases.tsv", "--data", "weekly_cases=weekly_cases.tsv",
