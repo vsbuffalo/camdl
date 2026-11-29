@@ -170,6 +170,10 @@ pub(crate) enum PredictionFile {
     /// `target_rows/<stream>.tsv`: one stream's target rows, without their
     /// values (`PredictIdentity::target_rows`).
     TargetRows { stream: String },
+    /// `<stem>.tsv`, `weights` with the chain selection's suffix: each
+    /// reweighted origin's draws, their log importance ratios and their
+    /// smoothed weights.
+    Weights { stem: String },
 }
 
 impl PredictionFile {
@@ -189,6 +193,12 @@ impl PredictionFile {
         }
         if stored == FORECAST_CONTRASTS_FILE {
             return Some(PredictionFile::ForecastContrasts);
+        }
+        if let Some(stem) = stored
+            .strip_suffix(".tsv")
+            .filter(|s| *s == WEIGHTS_STEM || s.strip_prefix(WEIGHTS_STEM).is_some_and(|r| r.starts_with('-') && !r.contains('/')))
+        {
+            return Some(PredictionFile::Weights { stem: stem.into() });
         }
         if let Some(stream) = stored
             .strip_prefix(crate::fit_store::TARGET_ROWS_DIR)
@@ -304,6 +314,7 @@ impl PredictionFile {
                 }
                 PredictionFile::Table { part, .. } => !listing.contains(part),
                 PredictionFile::ForecastSamples | PredictionFile::ForecastContrasts => !listing.contains(&PredictionPart::Forecast),
+                PredictionFile::Weights { .. } => !listing.contains(&PredictionPart::Predictive),
                 PredictionFile::TargetRows { .. } => true,
                 PredictionFile::Manifest { .. } => false,
             };
@@ -339,6 +350,7 @@ impl ResultFile for PredictionFile {
             PredictionFile::ForecastSamples => "forecast_samples".into(),
             PredictionFile::ForecastContrasts => "forecast_contrasts".into(),
             PredictionFile::TargetRows { stream } => format!("{}/{stream}", crate::fit_store::TARGET_ROWS_DIR),
+            PredictionFile::Weights { stem } => stem.clone(),
         }
     }
     fn stored(&self) -> String {
@@ -349,6 +361,7 @@ impl ResultFile for PredictionFile {
             PredictionFile::ForecastSamples => FORECAST_SAMPLES_FILE.into(),
             PredictionFile::ForecastContrasts => FORECAST_CONTRASTS_FILE.into(),
             PredictionFile::TargetRows { stream } => crate::fit_store::target_rows_file(stream),
+            PredictionFile::Weights { stem } => format!("{stem}.tsv"),
         }
     }
     fn format(&self) -> Format {
@@ -368,16 +381,22 @@ impl ResultFile for PredictionFile {
             (PredictionFile::ForecastSamples, _) => "One row per forecast sample: its draw, particle, stream, time and value.",
             (PredictionFile::ForecastContrasts, _) => "Each forecast contrast's samples.",
             (PredictionFile::TargetRows { .. }, _) => "One stream's target rows, without their values: `position`, `label`, `measures`, `start`, `end`, and an `aux.<name>` column per design column.",
+            (PredictionFile::Weights { .. }, _) => "One row per origin whose draws are reweighted and per draw: `origin`, `chain`, `draw`, `log_ratio` and the Pareto-smoothed `weight`.",
         }
     }
 }
 
 impl Files for Prediction {
     type File = PredictionFile;
-    const CONTRACT: u16 = 3;
+    const CONTRACT: u16 = 4;
 }
 
+/// The stem of a prediction's draw-weights file, before the chain
+/// selection's suffix.
+pub(crate) const WEIGHTS_STEM: &str = "weights";
+
 impl ParseFile for PredictionFile {
+
     fn of_stored(stored: &str) -> Option<Self> {
         PredictionFile::parse(stored)
     }

@@ -788,7 +788,7 @@ pub fn render_predictive_tsv_sections(
     }
     out.push_str(
         "\tcondition\torigin\tlead\ttreatment\trole\tquantity\tfit_rhat_max\tfit_ess_min\
-         \trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tsurviving_mass\tn_particles\tn_live",
+         \trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tsurviving_mass\tn_particles\tn_live\tweights_reliable",
     );
     for (_, label) in QUANTILE_LEVELS {
         out.push('\t');
@@ -856,6 +856,8 @@ pub fn render_predictive_tsv_sections(
             out.push_str(&row.survival.n_particles.to_string());
             out.push('\t');
             out.push_str(&row.survival.n_live.to_string());
+            out.push('\t');
+            out.push_str(row.predicted_from.weights().reliable_cell());
             for q in &row.quantiles {
                 out.push('\t');
                 out.push_str(&fmt_value(*q));
@@ -3035,6 +3037,7 @@ fn run_predict(
     // particle count is in the address whenever one runs; where none runs,
     // `--particles` would be silently ignored, so it is refused.
     let runs_filter = requests.runs_filter();
+    let parameter_update = requests.parameter_update();
     if args.flags.particles.is_some() && !runs_filter {
         return Err(particles_without_filter(posterior.backend, &match treatment_kind {
             TreatmentKind::PlugIn => format!("the {} backend has no one-step band", posterior.backend),
@@ -4319,7 +4322,10 @@ fn run_predict(
             &prediction_rows,
             evaluation.as_ref(),
             matches!(source, PredictSource::FixedPoint(_)),
+            parameter_update,
         )?),
+
+
         None => None,
     };
     let mut scored = ff_scored;
@@ -4523,7 +4529,7 @@ fn run_predict(
             "diagnostics": [
                 "fit_rhat_max", "fit_ess_min",
                 "rhat_mean", "ess_mean", "rhat_pred", "ess_pred",
-                "n_draws", "surviving_mass", "n_particles", "n_live",
+                "n_draws", "surviving_mass", "n_particles", "n_live", "weights_reliable",
             ],
             // What each row was predicted from: columns that follow from the
             // coordinates and are no key of their own.
@@ -4556,12 +4562,21 @@ fn run_predict(
             // `held_out_rows` lie after the fit's training prefix. The counts
             // say whether held-out rows were filtered through; no prose
             // restates them.
-            let mut entry = serde_json::json!({ "conditioning": "filtered", "streams": &o.filtered });
-            // Present only where some row was predicted after conditioning
-            // rows with values after the training rows.
-            if let Some(w) = &o.weights {
-                entry["draw_weights"] = w.clone();
+            // The draws' weights at the one-step origins, with `weights.tsv`
+            // (named with the chain selection's suffix) when some origin is
+            // reweighted.
+            let stem = crate::chain_selection::artifact_name(crate::result_files::fit::WEIGHTS_STEM, posterior.selection());
+            let file = o.weights.has_weights().then(|| format!("{stem}.tsv"));
+            if let Some(f) = &file {
+                let path = out_dir.join(f);
+                std::fs::write(&path, o.weights.tsv()).map_err(|e| format!("cannot write {}: {e}", path.display()))?;
+                written.push(path);
             }
+            let entry = serde_json::json!({
+                "conditioning": "filtered",
+                "streams": &o.filtered,
+                "draw_weights": o.weights.manifest(file.as_deref()),
+            });
             conditioning_rows.insert(Conditioning::Filter.as_str().to_string(), entry);
         }
         let mut manifest = serde_json::json!({
@@ -4626,6 +4641,19 @@ fn run_predict(
         // colliding; this stamp is what names the selection once you have one.
         if let Some(info) = posterior.selection() {
             manifest["chain_selection"] = info.to_json();
+        }
+        if let Some(o) = &one_step {
+            let unreliable = o.weights.n_unreliable();
+            if unreliable > 0 {
+                out.say(format_args!(
+                    "{} predict: the draws' weights at {unreliable} one-step origin(s) are unreliable \
+                     (weights_reliable = false; the reasons are in {predictive_sub}.json under \
+                     conditioning_rows.filter.draw_weights). The \
+                     predictions are kept; --parameter-update fixed gives the predictions at equal weights to \
+                     compare with.",
+                    crate::out::paint::warning_tag()
+                ));
+            }
         }
         stamp_engine(&mut manifest);
         let path = out_dir.join(format!("{predictive_sub}.json"));
@@ -5167,7 +5195,7 @@ fn band_row(
 pub(crate) const DEFAULT_PREDICT_DRAWS: usize = 200;
 
 /// The `schema` tag of `predictive.json`.
-pub(crate) const PREDICTIVE_SCHEMA: &str = "camdl.predictive/v11";
+pub(crate) const PREDICTIVE_SCHEMA: &str = "camdl.predictive/v12";
 
 /// Every input that changes what `camdl predict` writes, beyond the run it
 /// reads, resolved to the values the predict used. Together with the run and
@@ -5485,6 +5513,9 @@ struct ChainPool {
     /// Draws of this chain in the subsample, every one of which contributed a
     /// filter pass.
     n_pooled: usize,
+    /// This chain's draws, by their place in the draw selection, in the order
+    /// `dead` and `pooled` hold them.
+    draws: Vec<usize>,
 }
 
 /// The one-step predictive: per-(stream-leaf, obs-time) particle samples,
@@ -5511,19 +5542,25 @@ struct PooledOneStep {
     by_chain: BTreeMap<Option<usize>, ChainPool>,
     /// Draws pooled: every draw of the subsample.
     n_pooled: usize,
+    /// Each draw's filter as its weights read it, in the order of the draw
+    /// selection.
+    filters: Vec<crate::fit::draw_weights::DrawFilter>,
 }
 
 impl PooledOneStep {
     /// The predictive mixture behind [`Self::cell`] at stop `ti`: every draw
-    /// at equal weight, with its particles' death mask there, in the order
-    /// the cell concatenates their samples.
-    fn mixture(&self, ti: usize) -> Result<crate::fit::mixture::Mixture, String> {
-        mixture_of(self.by_chain.values(), ti)
+    /// at its weight in `weights`, with its particles' death mask there, in
+    /// the order the cell concatenates their samples.
+    fn mixture(&self, ti: usize, weights: &WeightsAt) -> Result<crate::fit::mixture::Mixture, String> {
+        mixture_of(self.by_chain.values(), ti, weights, false)?
+            .ok_or_else(|| "internal error: the draws' weights at a stop have no positive weight".to_string())
     }
 
-    /// The predictive mixture of chain `chain`'s own band at stop `ti`.
-    fn chain_mixture(&self, chain: usize, ti: usize) -> Result<crate::fit::mixture::Mixture, String> {
-        mixture_of(std::iter::once(&self.by_chain[&Some(chain)]), ti)
+    /// The predictive mixture of chain `chain`'s own band at stop `ti`: its
+    /// draws at their weights in `weights`, renormalised over the chain.
+    /// `None` when every draw of the chain has weight zero.
+    fn chain_mixture(&self, chain: usize, ti: usize, weights: &WeightsAt) -> Result<Option<crate::fit::mixture::Mixture>, String> {
+        mixture_of(std::iter::once(&self.by_chain[&Some(chain)]), ti, weights, true)
     }
 
     /// Every chain's ỹ at one `(stream, obs)` cell, concatenated — the operand
@@ -5544,11 +5581,33 @@ impl PooledOneStep {
     }
 }
 
-/// The mixture of the draws of `pools` at stop `ti`, each at equal weight.
-fn mixture_of<'a>(pools: impl Iterator<Item = &'a ChainPool>, ti: usize) -> Result<crate::fit::mixture::Mixture, String> {
-    let masks: Vec<&[bool]> = pools.flat_map(|c| c.dead.iter().map(|d| d[ti].as_slice())).collect();
-    let weights = score::weighted::Weights::equal(masks.len()).map_err(|e| format!("internal error: the draws' weights: {e}"))?;
-    crate::fit::mixture::Mixture::new(&weights, &masks)
+/// The mixture of the draws of `pools` at stop `ti`. Draws without
+/// importance weights are at equal weight; reweighted draws take their
+/// weights in `weights`, renormalised over `pools` when `renormalise` is set
+/// (a chain's own band). `None` when the draws of `pools` have no positive
+/// weight.
+fn mixture_of<'a>(
+    pools: impl Iterator<Item = &'a ChainPool>,
+    ti: usize,
+    weights: &WeightsAt,
+    renormalise: bool,
+) -> Result<Option<crate::fit::mixture::Mixture>, String> {
+    let pools: Vec<&ChainPool> = pools.collect();
+    let masks: Vec<&[bool]> = pools.iter().flat_map(|c| c.dead.iter().map(|d| d[ti].as_slice())).collect();
+    let bad = |e: score::weighted::WeightError| format!("internal error: the draws' weights: {e}");
+    let w = match weights {
+        WeightsAt::Reweighted(iw) => {
+            let v: Vec<f64> = pools.iter().flat_map(|c| c.draws.iter().map(|&d| iw.weights()[d])).collect();
+            let total: f64 = v.iter().sum();
+            if total == 0.0 {
+                return Ok(None);
+            }
+            let v = if renormalise { v.iter().map(|x| x / total).collect() } else { v };
+            score::weighted::Weights::new(v).map_err(bad)?
+        }
+        WeightsAt::Equal | WeightsAt::Fixed | WeightsAt::Point => score::weighted::Weights::equal(masks.len()).map_err(bad)?,
+    };
+    crate::fit::mixture::Mixture::new(&w, &masks).map(Some)
 }
 
 /// What the one-step producer yields: the banded streams plus the draw
@@ -5568,10 +5627,8 @@ struct OneStepBands {
     /// With outcomes bound, every row the pass predicted whose outcome is
     /// known, the rows after the conditioning ones included; empty otherwise.
     scored: crate::fit::scoring::Scored,
-    /// What `predictive.json` says of the draw weights, when some row was
-    /// predicted after conditioning rows with values after the training rows
-    /// ([`crate::fit::predicted_from::weights_manifest`]).
-    weights: Option<serde_json::Value>,
+    /// The draws' weights at the pass's origins.
+    weights: crate::fit::draw_weights::WeightsRecord,
 }
 
 /// One draw's one-step record that a score reads, `[stop][stream][particle]`:
@@ -5664,76 +5721,155 @@ impl FilterStop {
     }
 }
 
+/// What the one-step pool does with a draw whose filter gives a row zero
+/// likelihood: every live particle gives the observed value density zero, so
+/// the filter's likelihood estimate is zero. On a training row the prediction
+/// fails under every rule, because the filter could not reconstruct the state
+/// the training rows condition; the rules differ after the training rows.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ZeroLikelihood {
+    /// The training extent T: a row ending at or before it is a training row.
+    pub training_extent: f64,
+    pub after_training: AfterTraining,
+}
+
+/// What a zero likelihood of a row after the training rows does to the draw.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum AfterTraining {
+    /// The draw's importance ratio is zero from that row on, so it has weight
+    /// zero at every later origin and needs no particles there; its
+    /// predictions of the row itself, recorded before the row was
+    /// assimilated, stay in that row's mixture. The draws are reweighted.
+    WeightZero,
+    /// The prediction fails: the draws keep their equal weights
+    /// (`--parameter-update fixed`), so the draw's particles, resampled from
+    /// states that cannot produce the data, would stand in every later row's
+    /// mixture.
+    FailFixed,
+    /// The prediction fails: the copies of one parameter point are not
+    /// reweighted, for the same reason.
+    FailPoint,
+}
+
 /// Filter every posterior draw and pool the per-(stream, time) one-step
 /// predictive samples. The filter call is injected (`run_filter(draw_idx,
-/// params, seed)`) so the policy below is unit-testable without a fit on
-/// disk; production passes `bootstrap_filter`.
+/// params, seed, withheld)`) so the policy below is unit-testable without a
+/// fit on disk; production passes `bootstrap_filter`. With `withheld =
+/// Some(b)` the filter is given no value to assimilate at stop `b` or after,
+/// and its stops are the same.
 ///
-/// The draws are held at equal weights, so a draw is pooled only when its
-/// filter estimated a positive likelihood at every stop. Two outcomes fail
-/// the prediction, as they fail a forecast:
+/// A draw whose filter loses its particles (`SimError::PFDegenerate`: every
+/// particle dead, or the effective sample size below its floor), so that the
+/// filter stopped, fails the prediction, as it fails a forecast. The draws a
+/// filter loses are those under which the data were least probable, so
+/// pooling the rest would narrow the bands and raise the score. Every draw
+/// is still run, so the error says how many failed and names the first: its
+/// draw, the stop and why. Such a failure can mean the filter has too few
+/// particles for that draw, which `--particles` changes without changing what
+/// is reported. Any other filter error fails on its first occurrence,
+/// because it trips the same way for every draw.
 ///
-/// - A zero likelihood: the filter returned, but at some stop every live
-///   particle gave the observed values density zero (`PFilterResult::
-///   collapse`, an increment of `−∞` there). The particles it carries past
-///   that stop were resampled from states that cannot produce the data, and
-///   at equal weight they would stand in every later row's mixture.
-/// - A loss of the particles (`SimError::PFDegenerate`: every particle dead,
-///   or the effective sample size below its floor), so the filter stopped.
-///
-/// The draws either outcome removes are those under which the data were
-/// least probable, so pooling the rest would narrow the bands and raise the
-/// score. Every draw is still run, so the error says how many failed and
-/// names the first: its draw, the stop and why. Both mean the filter has too
-/// few particles for that draw, or the draw cannot produce the data, and
-/// `--particles` changes the first without changing what is reported. Any
-/// other filter error fails on its first occurrence, because it trips the
-/// same way for every draw.
+/// A filter that gives a row zero likelihood (every live particle gives the
+/// observed values density zero) returns its record, with the first such
+/// stop in `PFilterResult::collapse` and an increment of `−∞` there, and is
+/// treated by `zero` ([`ZeroLikelihood`]). On a training row, and after the
+/// training rows wherever the draws keep their weights, it fails the
+/// prediction: the particles the draw carries past that stop were resampled
+/// from states that cannot produce the data, and at an unchanged weight they
+/// would stand in every later row's mixture. Where the draws are reweighted
+/// the draw has weight zero from that stop on and contributes no state after
+/// it: its death mask there marks every particle. After such a zero the
+/// degeneracy check often stops the filter a few stops later, with no
+/// record; under that rule the draw is run again with every value from the
+/// stop it stopped at withheld, and a zero likelihood after the training rows
+/// before that stop is read from the record the second run returns (its
+/// computation before the stop is the same). A draw that stopped with no such
+/// zero before it fails as a loss of the particles.
 fn pool_one_step_draws(
     param_sets: &[Vec<f64>],
     draws: &[PoolDraw],
     stops: &[FilterStop],
     base_seed: u64,
+    zero: ZeroLikelihood,
     mut run_filter: impl FnMut(
         usize,
         &[f64],
         u64,
+        Option<usize>,
     ) -> Result<sim::inference::particle_filter::PFilterResult, sim::SimError>,
 ) -> Result<PooledOneStep, String> {
     let mut by_chain: BTreeMap<Option<usize>, ChainPool> = BTreeMap::new();
+    let mut filters: Vec<crate::fit::draw_weights::DrawFilter> = Vec::with_capacity(param_sets.len());
     let mut stream_names: Vec<String> = Vec::new();
     let mut obs_times: Vec<f64> = Vec::new();
     // Draws whose filter stopped having lost its particles: the draw, the
     // stop and why.
     let mut lost: Vec<(usize, usize, sim::error::PFDegenerateKind)> = Vec::new();
-    // Draws whose filter gave a stop zero likelihood: the draw and the
-    // filter's record of the stop.
-    let mut zero: Vec<(usize, sim::inference::particle_filter::FilterCollapse)> = Vec::new();
+    // Draws whose filter gave a stop zero likelihood where the rule fails the
+    // prediction: the draw, the filter's record of the stop, and whether the
+    // stop is a training row's.
+    let mut refused_zero: Vec<(usize, sim::inference::particle_filter::FilterCollapse, bool)> = Vec::new();
+    let after_t = |t: f64| t > zero.training_extent + sim::time::TIME_TIE_EPS;
 
     for (draw_idx, params) in param_sets.iter().enumerate() {
         // Distinct, reproducible per-draw seed: mix the draw index into the
         // base seed so each filter pass has its own RNG stream and the whole
         // run is deterministic given `base_seed`.
         let seed = crate::fit::forecast_driver::draw_seed(base_seed, draw_idx);
-        let result = match run_filter(draw_idx, params, seed) {
+        let result = match run_filter(draw_idx, params, seed, None) {
             Ok(r) => r,
-            Err(sim::SimError::PFDegenerate { kind, obs_window, .. }) => {
-                lost.push((draw_idx, obs_window, kind));
-                continue;
+            Err(sim::SimError::PFDegenerate { kind, obs_window: b, .. }) => {
+                let again = match zero.after_training {
+                    AfterTraining::WeightZero => match run_filter(draw_idx, params, seed, Some(b)) {
+                        Ok(r) => {
+                            let at = r.collapse.as_ref().map(|c| c.obs_index);
+                            let times = r.prequential.as_ref().map(|p| p.obs_times.as_slice()).unwrap_or(&[]);
+                            match at {
+                                Some(c) if c < b && times.get(c).is_some_and(|&t| after_t(t)) => Some(r),
+                                _ => None,
+                            }
+                        }
+                        Err(_) => None,
+                    },
+                    AfterTraining::FailFixed | AfterTraining::FailPoint => None,
+                };
+                match again {
+                    Some(r) => r,
+                    None => {
+                        lost.push((draw_idx, b, kind));
+                        continue;
+                    }
+                }
             }
             Err(e) => {
                 return Err(format!("one-step filter failed on {}: {e:?}", draws[draw_idx].name));
             }
         };
-        if let Some(c) = result.collapse {
-            zero.push((draw_idx, c));
-            continue;
-        }
-        let preq = result.prequential.ok_or_else(|| {
+        let mut preq = result.prequential.ok_or_else(|| {
             "one-step filter did not record prequential samples (record_prequential was \
              requested but the result is empty — internal error)"
                 .to_string()
         })?;
+        let zero_at = match result.collapse {
+            None => None,
+            Some(c) => {
+                let training = !after_t(preq.obs_times[c.obs_index]);
+                match (training, zero.after_training) {
+                    (false, AfterTraining::WeightZero) => Some(c.obs_index),
+                    _ => {
+                        refused_zero.push((draw_idx, c, training));
+                        continue;
+                    }
+                }
+            }
+        };
+        if let Some(c) = zero_at {
+            // Weight zero after the row: no particle of the draw is a state
+            // of a later row's mixture.
+            for mask in preq.dead.iter_mut().skip(c + 1) {
+                mask.iter_mut().for_each(|d| *d = true);
+            }
+        }
 
         if stream_names.is_empty() {
             stream_names = preq.stream_names.clone();
@@ -5747,8 +5883,11 @@ fn pool_one_step_draws(
             pooled: vec![vec![Vec::new(); obs_times.len()]; stream_names.len()],
             dead: Vec::new(),
             n_pooled: 0,
+            draws: Vec::new(),
         });
         pool.n_pooled += 1;
+        pool.draws.push(draw_idx);
+        filters.push(crate::fit::draw_weights::DrawFilter::new(result.ll_increments, zero_at));
 
         // `per_stream_samples[obs_idx][stream_idx][particle]`. A particle the
         // filter killed holds a draw from its dead state, which is no sample
@@ -5777,17 +5916,31 @@ fn pool_one_step_draws(
     }
 
     let n_total = param_sets.len();
-    if let Some((d, c)) = zero.first() {
+    if let Some((d, c, training)) = refused_zero.first() {
         // The streams the stop scored `−∞` at, with what the swarm held there.
         let attempts: Vec<String> = c.attempts.iter().filter(|a| a.n_neg_inf > 0).map(|a| a.to_string()).collect();
         let detail = if attempts.is_empty() { String::new() } else { format!(" ({})", attempts.join("; ")) };
+        let why = match (training, zero.after_training) {
+            (true, _) => "The row is a training row: the filter could not reconstruct the state the training rows \
+                          condition, and the prediction is refused. Rerun with more particles (--particles), or \
+                          check the fit and the rows given."
+                .to_string(),
+            (false, AfterTraining::FailFixed) => "Under --parameter-update fixed the draws of a one-step prediction \
+                 are held at equal weights, so such a draw would stand in every later row's predictive mixture with \
+                 particles that cannot have produced the observed values, and the prediction is refused. Rerun with \
+                 more particles (--particles), or with --parameter-update reweight, under which such a draw has \
+                 weight zero from that row on."
+                .to_string(),
+            (false, _) => "The copies of a fixed point are held at equal weights, so such a copy would stand in every \
+                 later row's predictive mixture with particles that cannot have produced the observed values, and \
+                 the prediction is refused. Rerun with more particles (--particles), or check the fit and the rows \
+                 given."
+                .to_string(),
+        };
         return Err(format!(
             "the one-step filter of {} of {n_total} posterior draws gave a row zero likelihood (first: {}, at {}: \
-             every live particle gave the observed values density zero{detail}). The draws of a one-step \
-             prediction are held at equal weights, so such a draw would stand in every later row's predictive \
-             mixture with particles that cannot have produced the observed values, and the prediction is refused. \
-             Rerun with more particles (--particles), or check the fit and the rows given.",
-            zero.len(),
+             every live particle gave the observed values density zero{detail}). {why}",
+            refused_zero.len(),
             draws[*d].name,
             FilterStop::describe(stops, c.obs_index),
         ));
@@ -5818,6 +5971,7 @@ fn pool_one_step_draws(
         obs_times,
         by_chain,
         n_pooled: n_total,
+        filters,
     })
 }
 
@@ -5879,6 +6033,7 @@ fn one_step_bands(
     prediction_rows: &BTreeMap<String, (Vec<crate::fit::observed_rows::ObservedRow>, usize)>,
     evaluation: Option<&crate::fit::conditioning_rows::EvaluationOutcomes>,
     fixed_point: bool,
+    policy: crate::fit::prediction_request::ParameterUpdate,
 ) -> Result<OneStepBands, String> {
     use sim::inference::{
         bootstrap_filter, multi_stream_obs::StreamProjection,
@@ -6050,6 +6205,7 @@ fn one_step_bands(
     // rows.
     let pooled_draws = pool_draws(fit.draws().keys(), fit.draws().treatment(), &idx);
     let stops = FilterStop::of(&obs_model);
+    let chain_of_draw: Vec<Option<usize>> = pooled_draws.iter().map(|d| d.chain).collect();
 
     let smc_config = SMCConfig {
         n_particles,
@@ -6085,8 +6241,25 @@ fn one_step_bands(
 
     // Each draw's record, kept for a score.
     let mut records: Vec<Option<DrawRecord>> = (0..param_sets.len()).map(|_| None).collect();
-    let pool = pool_one_step_draws(&param_sets, &pooled_draws, &stops, base_seed, |d, params, seed| {
-        let result = bootstrap_filter(&process, &obs_model, params, &smc_config, seed);
+    let zero = ZeroLikelihood {
+        training_extent: training_rows.partition.extent(),
+        after_training: match (fit.draws().treatment(), policy) {
+            (TreatmentKind::PlugIn, _) => AfterTraining::FailPoint,
+            (TreatmentKind::Posterior, crate::fit::prediction_request::ParameterUpdate::Fixed) => AfterTraining::FailFixed,
+            (TreatmentKind::Posterior, crate::fit::prediction_request::ParameterUpdate::ImportanceReweight) => {
+                AfterTraining::WeightZero
+            }
+        },
+    };
+    let pool = pool_one_step_draws(&param_sets, &pooled_draws, &stops, base_seed, zero, |d, params, seed, withheld| {
+        let result = match withheld {
+            None => bootstrap_filter(&process, &obs_model, params, &smc_config, seed),
+            Some(b) => {
+                let from = sim::inference::traits::ObservationModel::obs_time(&obs_model, b);
+                let withheld_model = withholding_from(&obs_streams, from, &compiled).map_err(sim::SimError::Validation)?;
+                bootstrap_filter(&process, &withheld_model, params, &smc_config, seed)
+            }
+        };
         if evaluation.is_none() {
             return result;
         }
@@ -6105,16 +6278,32 @@ fn one_step_bands(
         }
         result
     })?;
+    // A draw with weight zero after a row holds no state of a later row's
+    // mixture, in its record as in the pool.
+    for (record, filter) in records.iter_mut().zip(&pool.filters) {
+        if let (Some(r), Some(c)) = (record.as_mut(), filter.zero_at()) {
+            for mask in r.dead.iter_mut().skip(c + 1) {
+                mask.iter_mut().for_each(|d| *d = true);
+            }
+        }
+    }
     let PooledOneStep { stream_names, obs_times, n_pooled, .. } = &pool;
     let (stream_names, obs_times, n_pooled) = (stream_names.clone(), obs_times.clone(), *n_pooled);
+    let ratios = one_step_ratios(
+        &obs_streams,
+        &obs_times,
+        training_rows.partition.extent(),
+        fit.draws().treatment(),
+        policy,
+        pool.filters.clone(),
+        &chain_of_draw,
+    )?;
+    let weights = ratios.per_stop()?;
     let from_stop = one_step_predicted_from(
-        &obs_streams
-            .iter()
-            .map(|s| (s.name.as_str(), s.rows.as_slice(), training_rows.partition.rows(&s.name)))
-            .collect::<Vec<_>>(),
+        &obs_streams.iter().map(|s| (s.name.as_str(), s.rows.as_slice())).collect::<Vec<_>>(),
         &obs_times,
         compiled.model.simulation.t_start,
-        fit.draws().treatment(),
+        &weights,
     )?;
     // The chains that can be banded on their own, and the draw count each will
     // report. Empty without `--by-chain`, and empty on an unkeyed cloud.
@@ -6180,7 +6369,8 @@ fn one_step_bands(
                          where none of its {} rows ends, so the row's role cannot be read; \
                          please report this with the stream name and the time",
                         stream_names[si], row_ends[stream_names[si].as_str()].len()))?;
-                let mixture = pool.mixture(ti).map_err(|e| format!("stream '{source}' (one_step) at t={t}: {e}"))?;
+                let mixture =
+                    pool.mixture(ti, &weights[ti]).map_err(|e| format!("stream '{source}' (one_step) at t={t}: {e}"))?;
                 let quantiles = mixture
                     .sample(&cell)
                     .and_then(|p| p.band())
@@ -6216,7 +6406,9 @@ fn one_step_bands(
                         continue;
                     }
                     let at = |e: String| format!("stream '{source}' (one_step) at t={t}, chain {}: {e}", ChainIndex(c));
-                    let mixture = pool.chain_mixture(c, ti).map_err(at)?;
+                    // A chain all of whose draws have weight zero here has no
+                    // band of its own.
+                    let Some(mixture) = pool.chain_mixture(c, ti, &weights[ti]).map_err(at)? else { continue };
                     per_chain.entry(c).or_default().push(BandRow {
                         time: t,
                         end: t,
@@ -6243,7 +6435,23 @@ fn one_step_bands(
         Some(_) => one_step_scored(&obs_streams, &leaf_of_name, &stream_names, &obs_times, &from_stop, &records, training_rows)?,
         None => crate::fit::scoring::Scored::default(),
     };
-    let weights = crate::fit::predicted_from::weights_manifest(from_stop.iter().map(PredictedFrom::weights));
+    let keys: Vec<(String, String)> = match fit.draws().keys() {
+        Some(k) => idx
+            .iter()
+            .map(|&i| match k.per_draw[i] {
+                Some((c, d)) => (c.to_string(), d.to_string()),
+                None => (String::new(), k.rows[i].to_string()),
+            })
+            .collect(),
+        None => idx.iter().map(|i| (String::new(), i.to_string())).collect(),
+    };
+    let chains: Vec<ChainIndex> = chain_of_draw.iter().map(|c| ChainIndex(c.unwrap_or(0))).collect();
+    let weights = crate::fit::draw_weights::WeightsRecord::of(
+        policy,
+        from_stop.iter().map(|f| (f.origin(), f.weights())),
+        keys,
+        &chains,
+    );
     Ok(OneStepBands { streams, n_pooled, n_pooled_by_chain, filtered, scored, weights })
 }
 
@@ -6289,10 +6497,12 @@ fn one_step_scored(
     use crate::fit::mixture::Mixture;
     use crate::fit::scoring::{CellKind, JointCell, JointKind, ScoredCell, Scored};
     let kept: Vec<&DrawRecord> = records.iter().flatten().collect();
-    let equal = score::weighted::Weights::equal(kept.len()).map_err(|e| format!("internal error: the draws' weights: {e}"))?;
+    if kept.len() != records.len() {
+        return Err("internal error: a draw of the one-step pass kept no record to score".into());
+    }
     let mixture_at = |ti: usize| -> Result<Mixture, String> {
         let masks: Vec<&[bool]> = kept.iter().map(|r| r.dead[ti].as_slice()).collect();
-        Mixture::new(&equal, &masks)
+        Mixture::new(&from_stop[ti].weights().sample_weights(kept.len())?, &masks)
     };
     let mut scored = Scored::default();
     let contribution = draw_contribution;
@@ -6394,30 +6604,30 @@ fn one_step_scored(
 /// ending before the stop, `NA` rows included: every row ending at an earlier
 /// stop has been through the filter, and a row with value `NA` was a stop at
 /// which nothing was assimilated. The conditioning end is the end of the
-/// latest of them with a value. Each entry of `streams` gives, third, how
-/// many of the stream's first rows are its training rows: the draws of a
-/// posterior (`treatment`) weigh [`WeightsAt::Fixed`] at a stop after a
-/// conditioning row with a value after them, and [`WeightsAt::Equal`]
-/// before.
+/// latest of them with a value. The draws' weights at stop `ti` are
+/// `weights[ti]` ([`crate::fit::draw_weights::DrawRatios::per_stop`]).
 fn one_step_predicted_from(
-    streams: &[(&str, &[crate::fit::observed_rows::ObservedRow], usize)],
+    streams: &[(&str, &[crate::fit::observed_rows::ObservedRow])],
     obs_times: &[f64],
     t_start: f64,
-    treatment: TreatmentKind,
+    weights: &[WeightsAt],
 ) -> Result<Vec<PredictedFrom>, String> {
     use sim::time::TIME_TIE_EPS;
     use crate::fit::training_partition::{row_digest, RowDigest, RowPrefix};
-    let boundaries = ObservationBoundaries::new(t_start, streams.iter().flat_map(|(_, rows, _)| rows.iter()));
+    let boundaries = ObservationBoundaries::new(t_start, streams.iter().flat_map(|(_, rows)| rows.iter()));
     // Per stream, the digest of each prefix length met, so a weekly stream's
     // prefix is hashed once across the daily stops that share it.
     let mut digests: Vec<BTreeMap<usize, RowDigest>> = vec![BTreeMap::new(); streams.len()];
+    if weights.len() != obs_times.len() {
+        return Err(format!("internal error: {} stops' weights for {} stops", weights.len(), obs_times.len()));
+    }
     obs_times
         .iter()
-        .map(|&t| {
+        .zip(weights)
+        .map(|(&t, weights)| {
             let mut conditioning = Vec::with_capacity(streams.len());
             let mut conditioning_end: Option<f64> = None;
-            let mut updated = false;
-            for (k, (name, rows, n_training)) in streams.iter().enumerate() {
+            for (k, (name, rows)) in streams.iter().enumerate() {
                 let n = rows.iter().take_while(|r| r.measures.end() < t - TIME_TIE_EPS).count();
                 let digest = match digests[k].get(&n) {
                     Some(d) => *d,
@@ -6432,12 +6642,68 @@ fn one_step_predicted_from(
                 for r in rows[..n].iter().filter(valued) {
                     conditioning_end = Some(conditioning_end.map_or(r.measures.end(), |e| e.max(r.measures.end())));
                 }
-                updated |= rows.get(*n_training..n).is_some_and(|after| after.iter().any(|r| valued(&r)));
             }
-            let weights = WeightsAt::of(treatment, updated);
-            Ok(PredictedFrom::new(boundaries.latest_before(t).time(), conditioning, conditioning_end, weights))
+            Ok(PredictedFrom::new(boundaries.latest_before(t).time(), conditioning, conditioning_end, weights.clone()))
         })
         .collect()
+}
+
+/// The observation model of `streams` with no value to assimilate in any row
+/// ending at or after `from`: the same rows, so the same stops, and a filter
+/// that computes what the filter of every value computes up to the first
+/// stop at `from`, where it assimilates nothing.
+fn withholding_from(
+    streams: &[crate::fit::runner::ObsStream],
+    from: f64,
+    compiled: &std::sync::Arc<sim::CompiledModel>,
+) -> Result<sim::inference::MultiStreamObsModel, String> {
+    let mut streams = streams.to_vec();
+    for s in &mut streams {
+        for row in &mut s.rows {
+            if row.measures.end() >= from - crate::OBS_SNAP_EPS && matches!(row.cell, Some(sim::inference::ObsCell::Scalar(_))) {
+                row.cell = None;
+            }
+        }
+        let (data, cells, aux) = crate::fit::runner::observation_columns(&s.rows);
+        (s.data, s.cells, s.aux) = (data, cells, aux);
+    }
+    let specs = crate::fit::runner::stream_specs_from_obs_streams(&streams);
+    let (bound, _report) = sim::inference::BoundObs::bind(compiled.model.simulation.t_start, specs)
+        .map_err(|report| format!("observation data invalid:\n{}", report.render()))?;
+    sim::inference::MultiStreamObsModel::new(bound, compiled.clone())
+        .map_err(|e| format!("observation model construction failed: {e:?}"))
+}
+
+/// What the weights of the one-step pass over `streams`, stopping at
+/// `obs_times`, are computed from: a stop updates them when a row with a
+/// value the filter assimilates ends there after the training extent
+/// `training_extent`. Draw `m` of `filters` came from chain
+/// `chain_of_draw[m]`; a cloud with no chain column is one chain.
+fn one_step_ratios(
+    streams: &[crate::fit::runner::ObsStream],
+    obs_times: &[f64],
+    training_extent: f64,
+    treatment: TreatmentKind,
+    policy: crate::fit::prediction_request::ParameterUpdate,
+    filters: Vec<crate::fit::draw_weights::DrawFilter>,
+    chain_of_draw: &[Option<usize>],
+) -> Result<crate::fit::draw_weights::DrawRatios, String> {
+    let mut updates = vec![false; obs_times.len()];
+    for row in streams.iter().flat_map(|s| s.rows.iter()) {
+        let end = row.measures.end();
+        if !matches!(row.cell, Some(sim::inference::ObsCell::Scalar(_)))
+            || end <= training_extent + sim::time::TIME_TIE_EPS
+        {
+            continue;
+        }
+        let ti = obs_times
+            .iter()
+            .position(|t| (t - end).abs() <= crate::OBS_SNAP_EPS)
+            .ok_or_else(|| format!("internal error: no stop of the one-step filter at a row ending at t = {end}"))?;
+        updates[ti] = true;
+    }
+    let chains = chain_of_draw.iter().map(|c| ChainIndex(c.unwrap_or(0))).collect();
+    crate::fit::draw_weights::DrawRatios::new(policy, treatment, obs_times.to_vec(), training_extent, updates, filters, chains)
 }
 
 /// Where a row's log density at each particle is recorded: the filter's
@@ -6677,7 +6943,7 @@ mod tests {
         let at = |from: &[PredictedFrom], times: &[f64], t: f64| from[times.iter().position(|&s| s == t).unwrap()].clone();
 
         let weekly = rows_ending(&weeks, 7.0, &[Some(3.0); 6]);
-        let from = one_step_predicted_from(&[("weekly", &weekly, 6)], &weeks, 0.0, TreatmentKind::Posterior).unwrap();
+        let from = one_step_predicted_from(&[("weekly", &weekly)], &weeks, 0.0, &vec![WeightsAt::Equal; weeks.len()]).unwrap();
         let feb15 = at(&from, &weeks, 42.0);
         assert_eq!((feb15.origin(), feb15.conditioning_end(), feb15.lead(42.0)), (35.0, Some(35.0), 7.0), "weekly only");
         assert_eq!(feb15.conditioning()[0].rows, 5, "the five weeks before 15 February");
@@ -6686,7 +6952,7 @@ mod tests {
         assert_eq!(jan11.conditioning()[0].rows, 0);
 
         let daily = rows_ending(&days, 1.0, &[Some(1.0); 42]);
-        let both = one_step_predicted_from(&[("daily", &daily, 42), ("weekly", &weekly, 6)], &days, 0.0, TreatmentKind::Posterior).unwrap();
+        let both = one_step_predicted_from(&[("daily", &daily), ("weekly", &weekly)], &days, 0.0, &vec![WeightsAt::Equal; days.len()]).unwrap();
         let feb15 = at(&both, &days, 42.0);
         assert_eq!((feb15.origin(), feb15.conditioning_end(), feb15.lead(42.0)), (41.0, Some(41.0), 1.0), "daily and weekly");
         let rows: Vec<(&str, usize)> = feb15.conditioning().iter().map(|p| (p.stream.as_str(), p.rows)).collect();
@@ -6695,7 +6961,7 @@ mod tests {
         let mut with_na = vec![Some(3.0); 6];
         with_na[4] = None;
         let weekly_na = rows_ending(&weeks, 7.0, &with_na);
-        let from = one_step_predicted_from(&[("weekly", &weekly_na, 6)], &weeks, 0.0, TreatmentKind::Posterior).unwrap();
+        let from = one_step_predicted_from(&[("weekly", &weekly_na)], &weeks, 0.0, &vec![WeightsAt::Equal; weeks.len()]).unwrap();
         let feb15 = at(&from, &weeks, 42.0);
         assert_eq!(
             (feb15.origin(), feb15.conditioning_end(), feb15.lead(42.0)),
@@ -6705,40 +6971,7 @@ mod tests {
         assert_eq!(feb15.conditioning()[0].rows, 5, "an NA row is a conditioning row");
         let digest = crate::fit::training_partition::row_digest(&weekly_na[..5]).unwrap();
         assert_eq!(feb15.conditioning()[0].digest, digest);
-        assert_eq!(feb15.weights(), WeightsAt::Equal);
-    }
-
-    /// Weekly rows to 15 February, the first three of them training rows: a
-    /// posterior's draws weigh equally before any row after the training
-    /// rows has been assimilated, and `Fixed` once one with a value has, the
-    /// parameters left as fitted. A conditioning row after the training rows
-    /// whose value is `NA` updates nothing, so the stop after it is still
-    /// `Equal`. A parameter point is `Point` at every stop.
-    #[test]
-    fn one_step_draw_weights_are_fixed_after_a_valued_row_past_the_training_rows() {
-        let weeks: Vec<f64> = (1..=6).map(|w| 7.0 * f64::from(w)).collect();
-        let weights = |values: &[Option<f64>], treatment: TreatmentKind| -> Vec<WeightsAt> {
-            let weekly = rows_ending(&weeks, 7.0, values);
-            one_step_predicted_from(&[("weekly", &weekly, 3)], &weeks, 0.0, treatment)
-                .unwrap()
-                .iter()
-                .map(PredictedFrom::weights)
-                .collect()
-        };
-        use WeightsAt::{Equal, Fixed, Point};
-        assert_eq!(weights(&[Some(3.0); 6], TreatmentKind::Posterior), [Equal, Equal, Equal, Equal, Fixed, Fixed]);
-        let mut na = vec![Some(3.0); 6];
-        na[3] = None;
-        assert_eq!(weights(&na, TreatmentKind::Posterior), [Equal, Equal, Equal, Equal, Equal, Fixed], "week 4 is NA");
-        assert_eq!(weights(&[Some(3.0); 6], TreatmentKind::PlugIn), [Point; 6]);
-        // With two streams, a valued row after one stream's training rows
-        // fixes the stops after it, though every weekly row after the
-        // training rows is NA.
-        let weekly = rows_ending(&weeks, 7.0, &[Some(3.0), Some(3.0), Some(3.0), None, None, None]);
-        let daily = rows_ending(&[20.0, 30.0], 1.0, &[Some(1.0); 2]);
-        let both = one_step_predicted_from(&[("daily", &daily, 1), ("weekly", &weekly, 3)], &[7.0, 14.0, 20.0, 21.0, 28.0, 30.0, 35.0, 42.0], 0.0, TreatmentKind::Posterior).unwrap();
-        let w: Vec<WeightsAt> = both.iter().map(PredictedFrom::weights).collect();
-        assert_eq!(w, [Equal, Equal, Equal, Equal, Equal, Equal, Fixed, Fixed], "daily's row at 30 is after its training row");
+        assert_eq!(*feb15.weights(), WeightsAt::Equal);
     }
 
     /// A stop at which a declared period only starts is no observation
@@ -6753,13 +6986,13 @@ mod tests {
         let weekly = rows_ending(&[10.0], 7.0, &[Some(3.0)]);
         let daily = rows_ending(&[4.0, 5.0, 9.0], 1.0, &[Some(1.0); 3]);
         let stops = [3.0, 4.0, 5.0, 9.0, 10.0];
-        let from = one_step_predicted_from(&[("daily", &daily, 3), ("weekly", &weekly, 1)], &stops, 0.0, TreatmentKind::PlugIn).unwrap();
+        let from = one_step_predicted_from(&[("daily", &daily), ("weekly", &weekly)], &stops, 0.0, &vec![WeightsAt::Point; stops.len()]).unwrap();
         let origins: Vec<f64> = from.iter().map(PredictedFrom::origin).collect();
         assert_eq!(origins, [0.0, 0.0, 4.0, 5.0, 9.0], "the period start at 3 is the origin of nothing");
-        let alone = one_step_predicted_from(&[("weekly", &weekly, 1)], &[3.0, 10.0], 0.0, TreatmentKind::PlugIn).unwrap();
+        let alone = one_step_predicted_from(&[("weekly", &weekly)], &[3.0, 10.0], 0.0, &vec![WeightsAt::Point; [3.0, 10.0].len()]).unwrap();
         assert_eq!(alone[1].origin(), 0.0);
-        assert_eq!(alone[1].weights(), WeightsAt::Point);
-        let tied = one_step_predicted_from(&[("daily", &daily, 3)], &[5.0 + 1e-12], 0.0, TreatmentKind::PlugIn).unwrap();
+        assert_eq!(*alone[1].weights(), WeightsAt::Point);
+        let tied = one_step_predicted_from(&[("daily", &daily)], &[5.0 + 1e-12], 0.0, &vec![WeightsAt::Point; [5.0 + 1e-12].len()]).unwrap();
         assert_eq!(tied[0].origin(), 4.0, "a row ending within the tie tolerance ends at the stop");
     }
 
@@ -7190,6 +7423,9 @@ mod tests {
         }
     }
 
+    /// The rule of a reweighted posterior whose training rows end at t = 7.
+    const REWEIGHT: ZeroLikelihood = ZeroLikelihood { training_extent: 7.0, after_training: AfterTraining::WeightZero };
+
     fn degenerate() -> sim::SimError {
         sim::SimError::PFDegenerate {
             kind: PFDegenerateKind::EssCollapsed { last_ess: vec![1.0, 1.0, 1.0] },
@@ -7210,7 +7446,7 @@ mod tests {
     #[test]
     fn one_step_pool_fails_when_any_draw_collapses() {
         let param_sets = vec![vec![0.0]; 3];
-        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, |draw_idx, _params, _seed| {
+        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, REWEIGHT, |draw_idx, _params, _seed, _| {
             if draw_idx == 1 { Err(degenerate()) } else { Ok(fake_pf_result(10.0)) }
         })
         .expect_err("one collapsed draw of three must fail the prediction");
@@ -7226,7 +7462,7 @@ mod tests {
     #[test]
     fn one_step_pool_fails_when_a_draw_loses_every_particle() {
         let param_sets = vec![vec![0.0]; 3];
-        let err = pool_one_step_draws(&param_sets, &keyed(&[0, 0, 1]), &two_stops(), 42, |draw_idx, _params, _seed| {
+        let err = pool_one_step_draws(&param_sets, &keyed(&[0, 0, 1]), &two_stops(), 42, FIXED, |draw_idx, _params, _seed, _| {
             match draw_idx {
                 2 => Err(sim::SimError::PFDegenerate {
                     kind: PFDegenerateKind::AllParticlesDead,
@@ -7266,7 +7502,7 @@ mod tests {
     fn one_step_pool_fails_when_a_draw_gives_a_row_zero_likelihood() {
         let param_sets = vec![vec![0.0]; 3];
         for zero in [0, 1] {
-            let err = pool_one_step_draws(&param_sets, &keyed(&[0, 0, 1]), &two_stops(), 42, |draw_idx, _params, _seed| {
+            let err = pool_one_step_draws(&param_sets, &keyed(&[0, 0, 1]), &two_stops(), 42, FIXED, |draw_idx, _params, _seed, _| {
                 Ok(if draw_idx == 1 { zero_likelihood_at(zero) } else { fake_pf_result(10.0) })
             })
             .expect_err("a draw of zero likelihood must not be pooled");
@@ -7304,7 +7540,7 @@ mod tests {
         // Six draws, three per chain, two particles each.
         let param_sets = vec![vec![0.0]; 6];
         let chains = keyed(&[0, 0, 0, 1, 1, 1]);
-        let out = pool_one_step_draws(&param_sets, &chains, &two_stops(), 42, |_, _, _| Ok(fake_pf_result(10.0)))
+        let out = pool_one_step_draws(&param_sets, &chains, &two_stops(), 42, REWEIGHT, |_, _, _, _| Ok(fake_pf_result(10.0)))
             .expect("nothing degenerates here");
 
         assert_eq!(out.bandable_chains(), vec![0, 1]);
@@ -7347,14 +7583,14 @@ mod tests {
             r
         };
         let param_sets = vec![vec![0.0]];
-        let out = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, |_, _, _| Ok(with_dead()))
+        let out = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, REWEIGHT, |_, _, _, _| Ok(with_dead()))
             .expect("one dead particle is no collapse");
         assert_eq!(out.cell(0, 0), vec![10.0, 11.0], "the dead particle's draw 1000 is no sample");
         assert_eq!(out.cell(0, 1), vec![10.0, 12.0, 11.0], "every particle is live at the second stop");
-        let at_death = out.mixture(0).unwrap().survival();
+        let at_death = out.mixture(0, &WeightsAt::Equal).unwrap().survival();
         assert_eq!((at_death.n_particles, at_death.n_live), (3, 2));
         assert!((at_death.surviving_mass - 2.0 / 3.0).abs() < 1e-15, "{at_death:?}");
-        assert_eq!(out.mixture(1).unwrap().survival().surviving_mass, 1.0);
+        assert_eq!(out.mixture(1, &WeightsAt::Equal).unwrap().survival().surviving_mass, 1.0);
     }
 
     /// A live particle whose one-step predictive draw is not finite, where
@@ -7363,7 +7599,7 @@ mod tests {
     #[test]
     fn the_one_step_pool_refuses_a_live_particles_draw_that_is_not_finite() {
         let param_sets = vec![vec![0.0]];
-        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, |_, _, _| {
+        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, REWEIGHT, |_, _, _, _| {
             let mut r = fake_pf_result(10.0);
             r.prequential.as_mut().unwrap().per_stream_samples[1][0] = vec![10.0, f64::NAN];
             Ok(r)
@@ -7378,7 +7614,7 @@ mod tests {
         // for every draw — it must abort on first occurrence, naming the draw,
         // not be skipped 200 times.
         let param_sets = vec![vec![0.0]; 3];
-        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, |draw_idx, _params, _seed| {
+        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, REWEIGHT, |draw_idx, _params, _seed, _| {
             if draw_idx == 1 {
                 Err(sim::SimError::NumericalCollapse { kind: sim::CollapseKind::UnOpNan, t: 3.0 })
             } else {
@@ -7396,16 +7632,170 @@ mod tests {
         use std::cell::RefCell;
         let param_sets = vec![vec![0.0]; 3];
         let seeds_with_skip = RefCell::new(Vec::new());
-        let _ = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, |draw_idx, _params, seed| {
+        let _ = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, FIXED, |draw_idx, _params, seed, _| {
             seeds_with_skip.borrow_mut().push((draw_idx, seed));
             if draw_idx == 0 { Err(degenerate()) } else { Ok(fake_pf_result(10.0)) }
         });
         let seeds_no_skip = RefCell::new(Vec::new());
-        let _ = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, |draw_idx, _params, seed| {
+        let _ = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, FIXED, |draw_idx, _params, seed, _| {
             seeds_no_skip.borrow_mut().push((draw_idx, seed));
             Ok(fake_pf_result(10.0))
         });
         assert_eq!(*seeds_with_skip.borrow(), *seeds_no_skip.borrow());
+    }
+
+    /// The rule of `--parameter-update fixed` on the training rows of
+    /// [`REWEIGHT`].
+    const FIXED: ZeroLikelihood = ZeroLikelihood { training_extent: 7.0, after_training: AfterTraining::FailFixed };
+
+    /// The stops of [`four_stops`]: `cases` observed at 7, 14, 21 and 28.
+    fn four_stop_axis() -> Vec<FilterStop> {
+        [7.0, 14.0, 21.0, 28.0].iter().map(|&time| FilterStop { time, streams: vec!["cases".into()] }).collect()
+    }
+
+    /// A filter over four stops, at 7, 14, 21 and 28 (the training rows end
+    /// at 7), that gives the row at stop `zero` zero likelihood when it is
+    /// `Some`: every particle's log weight there is −∞ and so is the stop's
+    /// increment, and the filter records the stop as its collapse. Its
+    /// samples are `base`, and `f64::NAN` at a particle the filter resampled
+    /// from states that cannot produce the observation.
+    fn four_stops(base: f64, zero: Option<usize>) -> PFilterResult {
+        let mut inc = vec![-1.0, -2.0, -3.0, -4.0];
+        let mut log_liks = vec![vec![-1.0; 2], vec![-1.0; 2], vec![-1.5; 2], vec![-2.0; 2]];
+        let mut samples = vec![vec![vec![base, base + 1.0]]; 4];
+        if let Some(c) = zero {
+            inc[c] = f64::NEG_INFINITY;
+            log_liks[c] = vec![f64::NEG_INFINITY; 2];
+            for s in samples.iter_mut().skip(c + 1) {
+                s[0] = vec![f64::NAN; 2];
+            }
+        }
+        PFilterResult {
+            log_likelihood: inc.iter().sum(),
+            ess_trace: vec![2.0; 4],
+            logw_var_trace: vec![0.0; 4],
+            ll_increments: inc,
+            predictions: None,
+            final_states: None,
+            ancestry: None,
+            stream_means: None,
+            prequential: Some(PrequentialRecorded {
+                obs_times: vec![7.0, 14.0, 21.0, 28.0],
+                log_liks: log_liks.clone(),
+                stream_names: vec!["cases".into()],
+                per_stream_held_out_log_liks: Vec::new(),
+                per_stream_log_liks: log_liks.into_iter().map(|l| vec![l]).collect(),
+                per_stream_samples: samples,
+                dead: vec![vec![false; 2]; 4],
+            }),
+            collapse: zero.map(|c| sim::inference::particle_filter::FilterCollapse { obs_index: c, attempts: Vec::new() }),
+        }
+    }
+
+    /// Under reweighting, a draw whose filter gives a row after the training
+    /// rows zero likelihood is kept: its record of that row, taken before the
+    /// row was assimilated, stays in the row's pool and mixture, and from the
+    /// next stop on its every particle is marked dead, so its samples there,
+    /// drawn from states that cannot produce the observation, are no state of
+    /// any later row's mixture.
+    #[test]
+    fn a_zero_likelihood_after_the_training_rows_keeps_the_row_and_drops_the_draw_after_it() {
+        let param_sets = vec![vec![0.0]; 2];
+        let out = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &four_stop_axis(), 42, REWEIGHT, |d, _, _, withheld| {
+            assert_eq!(withheld, None, "a filter that returned its record is run once");
+            Ok(four_stops(10.0 * (d + 1) as f64, (d == 1).then_some(2)))
+        })
+        .expect("a zero likelihood after the training rows is a weight of zero");
+        assert_eq!(out.filters[0].zero_at(), None);
+        assert_eq!(out.filters[1].zero_at(), Some(2));
+        assert_eq!(out.cell(0, 2), vec![10.0, 11.0, 20.0, 21.0], "the collapsing row keeps the draw's samples");
+        assert_eq!(out.cell(0, 3), vec![10.0, 11.0], "the draw holds no state after the row");
+        let pool = &out.by_chain[&None];
+        assert_eq!(pool.dead[1][2], vec![false; 2], "the collapsing row's mask is the filter's");
+        assert_eq!(pool.dead[1][3], vec![true; 2]);
+    }
+
+    /// A zero likelihood fails the prediction on a training row under every
+    /// rule, and after the training rows under `--parameter-update fixed` and
+    /// at a parameter point, each naming the draw, the row and the remedy.
+    #[test]
+    fn a_zero_likelihood_fails_on_a_training_row_and_without_reweighting() {
+        let param_sets = vec![vec![0.0]; 3];
+        let point = ZeroLikelihood { after_training: AfterTraining::FailPoint, ..FIXED };
+        for rule in [REWEIGHT, FIXED, point] {
+            let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &four_stop_axis(), 42, rule, |d, _, _, _| {
+                Ok(four_stops(1.0, (d == 1).then_some(0)))
+            })
+            .unwrap_err();
+            assert!(err.contains("1 of 3 posterior draws gave a row zero likelihood (first: posterior draw 1 of the cloud"), "{err}");
+            assert!(err.contains("at the stop at t = 7 (stream 'cases')") && err.contains("The row is a training row"), "{rule:?}: {err}");
+        }
+        let after = |rule| {
+            pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &four_stop_axis(), 42, rule, |d, _, _, _| {
+                Ok(four_stops(1.0, (d == 2).then_some(1)))
+            })
+            .unwrap_err()
+        };
+        let fixed = after(FIXED);
+        assert!(fixed.contains("posterior draw 2 of the cloud") && fixed.contains("at the stop at t = 14"), "{fixed}");
+        assert!(fixed.contains("Under --parameter-update fixed the draws of a one-step prediction are held at equal weights"), "{fixed}");
+        assert!(after(point).contains("The copies of a fixed point are held at equal weights"));
+    }
+
+    /// A filter that gives a row after the training rows zero likelihood and
+    /// then stops on its degeneracy check returns no record. Under
+    /// reweighting the draw is run again with every value from the stop it
+    /// stopped at withheld, and the zero likelihood before that stop is found
+    /// in the second run's record; a second run with none fails the
+    /// prediction, and so does a stop under `fixed`, which runs nothing
+    /// again.
+    #[test]
+    fn a_filter_stopped_after_a_zero_likelihood_is_read_again_up_to_its_stop() {
+        let param_sets = vec![vec![0.0]; 2];
+        let stopped = || sim::SimError::PFDegenerate {
+            kind: PFDegenerateKind::EssCollapsed { last_ess: vec![0.0, 1.0, 1.0] },
+            obs_window: 3,
+            elapsed_s: 0.0,
+        };
+        let calls = std::cell::RefCell::new(Vec::new());
+        let out = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &four_stop_axis(), 42, REWEIGHT, |d, _, seed, withheld| {
+            calls.borrow_mut().push((d, seed, withheld));
+            match (d, withheld) {
+                (1, None) => Err(stopped()),
+                (1, Some(3)) => Ok(four_stops(5.0, Some(2))),
+                _ => Ok(four_stops(1.0, None)),
+            }
+        })
+        .unwrap();
+        let seed1 = crate::fit::forecast_driver::draw_seed(42, 1);
+        assert_eq!(calls.borrow()[1..], [(1, seed1, None), (1, seed1, Some(3))], "the same draw at the same seed");
+        assert_eq!(out.filters[1].zero_at(), Some(2));
+        let none_before = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &four_stop_axis(), 42, REWEIGHT, |d, _, _, withheld| {
+            if d == 1 && withheld.is_none() { Err(stopped()) } else { Ok(four_stops(1.0, None)) }
+        })
+        .unwrap_err();
+        assert!(none_before.contains("1 of 2 posterior draws lost its particles"), "{none_before}");
+        let fixed = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &four_stop_axis(), 42, FIXED, |d, _, _, withheld| {
+            assert_eq!(withheld, None, "fixed runs no draw again");
+            if d == 1 { Err(stopped()) } else { Ok(four_stops(1.0, None)) }
+        })
+        .unwrap_err();
+        assert!(fixed.contains("1 of 2 posterior draws lost its particles"), "{fixed}");
+    }
+
+    /// A draw that loses every particle to computational errors fails the
+    /// prediction under reweighting too: no zero likelihood precedes the
+    /// stop, so the second run finds none.
+    #[test]
+    fn a_draw_that_loses_every_particle_fails_under_reweighting() {
+        let param_sets = vec![vec![0.0]; 2];
+        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &four_stop_axis(), 42, REWEIGHT, |d, _, _, withheld| match (d, withheld) {
+            (0, _) => Err(sim::SimError::PFDegenerate { kind: PFDegenerateKind::AllParticlesDead, obs_window: 2, elapsed_s: 0.0 }),
+            _ => Ok(four_stops(1.0, None)),
+        })
+        .unwrap_err();
+        assert!(err.contains("1 of 2 posterior draws lost its particles (first: posterior draw 0 of the cloud"), "{err}");
+        assert!(err.contains("at the stop at t = 21") && err.contains("every particle was lost"), "{err}");
     }
 
     fn cb() -> crate::args::types::ForwardBackend {
@@ -7886,11 +8276,11 @@ mod tests {
         let lines: Vec<&str> = tsv.trim_end().lines().collect();
         assert_eq!(lines[0],
             "scenario\ttime\tpatch\tcondition\torigin\tlead\ttreatment\trole\tquantity\tfit_rhat_max\tfit_ess_min\
-             \trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tsurviving_mass\tn_particles\tn_live\tq05\tq25\tq50\tq75\tq95");
+             \trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tsurviving_mass\tn_particles\tn_live\tweights_reliable\tq05\tq25\tq50\tq75\tq95");
         assert_eq!(lines[1],
-            "fitted\t7\tBo\tnone\t0\t7\tposterior\ttrained\tobservation\t1.0100\t420\t\t\t\t\t40\t1\t40\t40\t0\t1\t3\t6\t12");
+            "fitted\t7\tBo\tnone\t0\t7\tposterior\ttrained\tobservation\t1.0100\t420\t\t\t\t\t40\t1\t40\t40\t\t0\t1\t3\t6\t12");
         assert_eq!(lines[2],
-            "fitted\t7\tBombali\tnone\t0\t7\tposterior\ttrained\tobservation\t1.0100\t420\t\t\t\t\t40\t1\t40\t40\t0\t0\t1\t3\t7");
+            "fitted\t7\tBombali\tnone\t0\t7\tposterior\ttrained\tobservation\t1.0100\t420\t\t\t\t\t40\t1\t40\t40\t\t0\t0\t1\t3\t7");
         assert_eq!(lines.len(), 3, "header + one row per (time, stratum)");
     }
 
@@ -7921,8 +8311,8 @@ mod tests {
         // values; n_draws is still carried. Scenario leads.
         assert_eq!(lines[0],
             "scenario\ttime\tcondition\torigin\tlead\ttreatment\trole\tquantity\tfit_rhat_max\tfit_ess_min\
-             \trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tsurviving_mass\tn_particles\tn_live\tq05\tq25\tq50\tq75\tq95");
-        assert_eq!(lines[1], "fitted\t1\tnone\t0\t1\tposterior\ttrained\tobservation\t\t\t\t\t\t\t12\t1\t40\t40\t1\t2\t3\t4\t5");
+             \trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tsurviving_mass\tn_particles\tn_live\tweights_reliable\tq05\tq25\tq50\tq75\tq95");
+        assert_eq!(lines[1], "fitted\t1\tnone\t0\t1\tposterior\ttrained\tobservation\t\t\t\t\t\t\t12\t1\t40\t40\t\t1\t2\t3\t4\t5");
     }
 
     #[test]
@@ -7974,16 +8364,16 @@ mod tests {
         assert_eq!(
             lines[0],
             "scenario\tsweep:k\ttime\tcondition\torigin\tlead\ttreatment\trole\tquantity\tfit_rhat_max\tfit_ess_min\
-             \trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tsurviving_mass\tn_particles\tn_live\tq05\tq25\tq50\tq75\tq95",
+             \trhat_mean\tess_mean\trhat_pred\tess_pred\tn_draws\tsurviving_mass\tn_particles\tn_live\tweights_reliable\tq05\tq25\tq50\tq75\tq95",
             "sweep:k column follows scenario"
         );
         assert_eq!(lines[1],
-            "fitted\t8\t7\tnone\t0\t7\tposterior\ttrained\tobservation\t1.0000\t100\t\t\t\t\t10\t1\t40\t40\t1\t2\t3\t4\t5");
+            "fitted\t8\t7\tnone\t0\t7\tposterior\ttrained\tobservation\t1.0000\t100\t\t\t\t\t10\t1\t40\t40\t\t1\t2\t3\t4\t5");
         assert_eq!(lines[2],
-            "fitted\t12\t7\tnone\t0\t7\tposterior\ttrained\tobservation\t1.0000\t100\t\t\t\t\t10\t1\t40\t40\t1\t2\t3\t4\t5");
+            "fitted\t12\t7\tnone\t0\t7\tposterior\ttrained\tobservation\t1.0000\t100\t\t\t\t\t10\t1\t40\t40\t\t1\t2\t3\t4\t5");
         // One-step row: the sweep:k cell is blank (empty), not a fabricated value.
         assert_eq!(lines[3],
-            "fitted\t\t7\tfilter\t0\t7\tposterior\ttrained\tobservation\t1.0000\t100\t\t\t\t\t10\t1\t40\t40\t1\t2\t3\t4\t5");
+            "fitted\t\t7\tfilter\t0\t7\tposterior\ttrained\tobservation\t1.0000\t100\t\t\t\t\t10\t1\t40\t40\t\t1\t2\t3\t4\t5");
     }
 
     #[test]

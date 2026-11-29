@@ -508,7 +508,7 @@ fn a_fit_with_no_holdout_is_labelled_held_out_past_its_data() {
     assert!(!fit.contains("holdout_after") && fit.contains("daily24.tsv"), "the fixture's fit moved");
     std::fs::write(cwd.path().join("fit_all.toml"), fit).unwrap();
     ok(&predict_in(cwd.path(), &root, &["fit", "run", "fit_all.toml", "--label", "all"]), "fit");
-    let one_step = ["predict", "@all", "--condition", "filter", "--n-draws", "3", "--particles", "20"];
+    let one_step = ["predict", "@all", "--condition", "filter", "--n-draws", "4", "--particles", "20"];
     ok(&predict_in(cwd.path(), &root, &[&one_step[..], &["--label", "os_all"]].concat()), "predict");
     ok(
         &predict_in(cwd.path(), &root, &[&one_step[..], &["--data", "daily_cases=daily_cases.tsv", "--label", "os_past"]].concat()),

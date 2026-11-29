@@ -179,6 +179,7 @@ pub(super) fn kinds() -> Vec<(&'static str, &'static str, Vec<Row>)> {
                 row(PredictionFile::Table { part: PredictionPart::Contrasts, dir: "contrasts".into(), stream: "<contrast>".into() }, "each contrast forked"),
                 row(PredictionFile::Manifest { part: PredictionPart::Report, stem: "report".into() }, "always"),
                 row(PredictionFile::TargetRows { stream: stream() }, "a prediction from a stored fit, each stream with supplied rows it predicts and does not condition on; a fixed point given `--holdout-after`, each stream with rows after the cut"),
+                row(PredictionFile::Weights { stem: "weights".into() }, "a one-step prediction whose draws are reweighted by rows after the training rows"),
             ],
         ),
         (

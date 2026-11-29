@@ -15,24 +15,25 @@ use crate::fit::predict::TreatmentKind;
 use crate::fit::training_partition::RowPrefix;
 
 /// The weights of the parameter draws at one origin.
-///
-/// Every value admitted now gives each draw the same weight. A weighting of
-/// the draws by the conditioning rows after the training rows, importance
-/// weights, would be another variant.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub(crate) enum WeightsAt {
     /// Draws from a posterior, each at weight `1/M`: no conditioning row
     /// after the training rows has a value (there is none, or every one is
     /// `NA`), so there was nothing to update the parameters by.
     Equal,
-    /// Draws from a posterior, each at weight `1/M`, after conditioning rows
-    /// with values after the training rows: those rows updated each draw's
-    /// state and not its weight, so the parameters were not updated by them.
+    /// Draws from a posterior at weight `1/M` under `--parameter-update
+    /// fixed`, after conditioning rows with values after the training rows:
+    /// those rows updated each draw's state and not its weight, so the
+    /// parameters were not updated by them.
     Fixed,
     /// One parameter point, repeated once per draw: there is no distribution
     /// over the parameters to weight, and conditioning rows after the
     /// training rows update the state only.
     Point,
+    /// Draws from a posterior weighted by the likelihood their filters gave
+    /// the conditioning rows after the training rows, Pareto-smoothed
+    /// ([`crate::fit::draw_weights`]).
+    Reweighted(std::sync::Arc<crate::fit::draw_weights::ImportanceWeights>),
 }
 
 impl WeightsAt {
@@ -49,24 +50,57 @@ impl WeightsAt {
 
     /// What a manifest says of predictions with these weights, when there is
     /// something to say: that the parameters were not updated by rows the
-    /// state was conditioned on. `None` for [`WeightsAt::Equal`] and
-    /// [`WeightsAt::Point`].
-    pub(crate) fn statement(self) -> Option<&'static str> {
+    /// state was conditioned on. `None` except for [`WeightsAt::Fixed`].
+    pub(crate) fn statement(&self) -> Option<&'static str> {
         match self {
-            WeightsAt::Fixed => Some(
-                "the parameters were not updated by the conditioning rows after the training rows: those rows \
-                 conditioned each draw's state, and every posterior draw keeps an equal weight",
-            ),
-            WeightsAt::Equal | WeightsAt::Point => None,
+            WeightsAt::Fixed => Some(crate::fit::draw_weights::PARAMETERS_NOT_UPDATED),
+            WeightsAt::Equal | WeightsAt::Point | WeightsAt::Reweighted(_) => None,
         }
     }
 
     /// The name a manifest gives these weights.
-    pub(crate) fn label(self) -> &'static str {
+    pub(crate) fn label(&self) -> &'static str {
         match self {
             WeightsAt::Equal => "equal",
             WeightsAt::Fixed => "fixed",
             WeightsAt::Point => "point",
+            WeightsAt::Reweighted(_) => "reweighted",
+        }
+    }
+
+    /// The `weights_reliable` cell: whether importance weights passed their
+    /// diagnostics; `None` where the draws carry no importance weights
+    /// (`Equal`, `Fixed`, `Point`).
+    pub(crate) fn reliable(&self) -> Option<bool> {
+        match self {
+            WeightsAt::Reweighted(w) => {
+                Some(*w.diagnostics().reliability() == crate::fit::draw_weights::Reliability::Reliable)
+            }
+            WeightsAt::Equal | WeightsAt::Fixed | WeightsAt::Point => None,
+        }
+    }
+
+    /// The `weights_reliable` cell as a table writes it: `true`, `false`, or
+    /// empty.
+    pub(crate) fn reliable_cell(&self) -> &'static str {
+        match self.reliable() {
+            Some(true) => "true",
+            Some(false) => "false",
+            None => "",
+        }
+    }
+
+    /// The draw weights of `n` draws, in the order of the draw selection.
+    pub(crate) fn sample_weights(&self, n: usize) -> Result<score::weighted::Weights, String> {
+        let bad = |e: score::weighted::WeightError| format!("internal error: the draws' weights: {e}");
+        match self {
+            WeightsAt::Reweighted(w) => {
+                if w.weights().len() != n {
+                    return Err(format!("internal error: {} draw weights for {n} draws", w.weights().len()));
+                }
+                score::weighted::Weights::try_from(&**w).map_err(bad)
+            }
+            WeightsAt::Equal | WeightsAt::Fixed | WeightsAt::Point => score::weighted::Weights::equal(n).map_err(bad),
         }
     }
 }
@@ -75,7 +109,7 @@ impl WeightsAt {
 /// were made after conditioning rows with values after the training rows,
 /// with draw weights `weights`: the weights and the statement of what they
 /// mean. `None` when none of `weights` has a statement.
-pub(crate) fn weights_manifest(weights: impl IntoIterator<Item = WeightsAt>) -> Option<serde_json::Value> {
+pub(crate) fn weights_manifest<'a>(weights: impl IntoIterator<Item = &'a WeightsAt>) -> Option<serde_json::Value> {
     let stated = weights.into_iter().find(|w| w.statement().is_some())?;
     Some(serde_json::json!({ "weights": stated.label(), "statement": stated.statement() }))
 }
@@ -128,8 +162,8 @@ impl PredictedFrom {
         self.conditioning_end
     }
 
-    pub(crate) fn weights(&self) -> WeightsAt {
-        self.weights
+    pub(crate) fn weights(&self) -> &WeightsAt {
+        &self.weights
     }
 
     /// The lead of a prediction of what ends at `target_end`: the time from

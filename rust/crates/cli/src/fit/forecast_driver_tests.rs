@@ -1097,7 +1097,7 @@ fn a_trailing_na_row_moves_a_forecasts_origin_and_not_its_conditioning_end() {
     let from = crate::fit::forecast_output::forecast_predicted_from(&fc, crate::fit::predicted_from::WeightsAt::Point);
     assert_eq!((from.origin(), from.conditioning_end()), (21.0, Some(20.0)));
     assert_eq!(from.conditioning(), &s.training()[..]);
-    assert_eq!(from.weights(), crate::fit::predicted_from::WeightsAt::Point);
+    assert_eq!(*from.weights(), crate::fit::predicted_from::WeightsAt::Point);
     for t in fc.plan.targets() {
         assert_eq!(from.lead(t.measures.end()), t.measures.end() - 21.0);
         assert_eq!(from.lead(t.measures.end()), t.lead, "the plan's lead is the record's");

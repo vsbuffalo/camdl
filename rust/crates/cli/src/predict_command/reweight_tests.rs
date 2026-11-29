@@ -1,0 +1,364 @@
+//! Draw reweighting in one-step predictions, checked by running the release
+//! binary on a PMMH fit of `tests/fixtures/reweighting/sir20.camdl`: a closed
+//! SIR epidemic in a population of 20 with binomial weekly reports at a known
+//! reporting probability, trained on weeks 1 to 6 (rows ending at days 7 to
+//! 42) and given weeks 7 to 12 with `--data`. At 50 particles a draw's filter
+//! often finds no particle able to produce week 9's five reports (the row
+//! ending at day 63), so its likelihood estimate of that row is zero.
+
+use super::*;
+
+const REWEIGHTING: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/fixtures/reweighting");
+
+/// The fit `@rw`: two PMMH chains of 50 draws each after burn-in.
+const RW_FIT: &str = r#"[model]
+camdl = "sir20.camdl"
+
+[data]
+holdout_after = 42.0
+
+[data.observations]
+cases = "cases.tsv"
+
+[estimate]
+beta = { bounds = [0.0015, 0.3], start = 0.1 }
+
+[fixed]
+gamma = 0.035
+rho   = 0.9
+N0    = 20
+I0    = 1
+
+[method]
+algorithm = "pmmh"
+backend = "chain_binomial"
+chains = 2
+particles = 200
+iterations = 70
+burn_in = 20
+thin = 1
+"#;
+
+/// The fixture directory and the store holding `@rw`, made once.
+fn rw_fixture() -> &'static (PathBuf, PathBuf) {
+    static FX: OnceLock<(PathBuf, PathBuf)> = OnceLock::new();
+    FX.get_or_init(|| {
+        let dir = crate::test_support::unique_temp_dir("reweight_fixture");
+        std::fs::create_dir_all(&dir).unwrap();
+        for f in ["sir20.camdl", "cases.tsv"] {
+            std::fs::copy(Path::new(REWEIGHTING).join(f), dir.join(f)).unwrap();
+        }
+        std::fs::write(dir.join("fit.toml"), RW_FIT).unwrap();
+        std::fs::write(dir.join("fixed.toml"), "gamma = 0.035\nrho = 0.9\nN0 = 20\nI0 = 1\n").unwrap();
+        let store = dir.join("template-store");
+        let args: Vec<String> = ["fit", "run", "fit.toml", "--label", "rw", "--progress", "none"].map(String::from).into();
+        let out = camdl(&dir, &store, &args, &[]);
+        assert!(out.status.success(), "the fixture's fit @rw: {}", String::from_utf8_lossy(&out.stderr));
+        (dir, store)
+    })
+}
+
+/// A fresh copy of the reweighting fixture's files and store.
+fn rw_workdir(root: &Path) -> tempfile::TempDir {
+    let (dir, store) = rw_fixture();
+    let d = tempfile::tempdir().unwrap();
+    for e in std::fs::read_dir(dir).unwrap().flatten() {
+        if e.path().is_file() {
+            std::fs::copy(e.path(), d.path().join(e.file_name())).unwrap();
+        }
+    }
+    let copied = Command::new("cp").arg("-Rp").arg(store).arg(root).output().unwrap();
+    assert!(copied.status.success(), "{}", String::from_utf8_lossy(&copied.stderr));
+    d
+}
+
+fn run(cwd: &Path, root: &Path, line: &[&str]) -> Output {
+    let mut args: Vec<String> = line.iter().map(|s| s.to_string()).collect();
+    if line.first() == Some(&"predict") {
+        args.extend(["--progress".to_string(), "none".to_string()]);
+    }
+    camdl(cwd, root, &args, &[])
+}
+
+fn ok(out: &Output, what: &str) -> String {
+    let err = String::from_utf8_lossy(&out.stderr).into_owned();
+    assert!(out.status.success(), "{what}:\n{err}");
+    err
+}
+
+/// The cases file with the count of the row ending at day `day` replaced,
+/// and the rows after `through` left out.
+fn cases_with(cwd: &Path, name: &str, day: u32, count: u32, through: u32) -> String {
+    let text = std::fs::read_to_string(cwd.join("cases.tsv")).unwrap();
+    let edited: String = text
+        .lines()
+        .filter(|l| l.split_once('\t').is_none_or(|(t, _)| t.parse::<u32>().map_or(true, |t| t <= through)))
+        .map(|l| match l.split_once('\t') {
+            Some((t, _)) if t == day.to_string() => format!("{t}\t{count}\n"),
+            _ => format!("{l}\n"),
+        })
+        .collect();
+    std::fs::write(cwd.join(name), edited).unwrap();
+    format!("cases={name}")
+}
+
+/// The folder of the prediction a successful `camdl predict` wrote or
+/// reused, read from what it printed.
+fn folder_of(out: &Output) -> PathBuf {
+    let err = ok(out, "predict");
+    for line in err.lines() {
+        if let Some(rest) = line.strip_prefix("predict: reused the stored prediction ") {
+            return PathBuf::from(rest.trim());
+        }
+        if let Some(p) = line.strip_prefix("wrote ").and_then(|p| p.strip_suffix("/predictive.json")) {
+            return PathBuf::from(p);
+        }
+    }
+    panic!("no prediction folder in:\n{err}")
+}
+
+/// The one file named `name` under `dir`.
+fn find_file(dir: &Path, name: &str) -> PathBuf {
+    let mut stack = vec![dir.to_path_buf()];
+    let mut found = Vec::new();
+    while let Some(d) = stack.pop() {
+        for e in std::fs::read_dir(&d).unwrap().flatten() {
+            let p = e.path();
+            if p.is_dir() {
+                stack.push(p);
+            } else if e.file_name() == name {
+                found.push(p);
+            }
+        }
+    }
+    assert_eq!(found.len(), 1, "{name} under {}: {found:?}", dir.display());
+    found.pop().unwrap()
+}
+
+/// `weights.tsv` of `folder`, as (origin, chain, draw) → (log ratio, weight)
+/// in their written spelling.
+fn weights(folder: &Path) -> BTreeMap<(String, String, String), (String, String)> {
+    tsv_rows(&std::fs::read_to_string(folder.join("weights.tsv")).unwrap())
+        .into_iter()
+        .map(|r| ((r["origin"].clone(), r["chain"].clone(), r["draw"].clone()), (r["log_ratio"].clone(), r["weight"].clone())))
+        .collect()
+}
+
+/// The one-step band rows of `folder`'s `predictive/cases.tsv`, by `time`.
+fn bands(folder: &Path) -> BTreeMap<String, BTreeMap<String, String>> {
+    tsv_rows(&std::fs::read_to_string(folder.join("predictive/cases.tsv")).unwrap())
+        .into_iter()
+        .filter(|r| r["condition"] == "filter")
+        .map(|r| (r["time"].clone(), r))
+        .collect()
+}
+
+fn manifest(folder: &Path) -> serde_json::Value {
+    serde_json::from_slice(&std::fs::read(folder.join("predictive.json")).unwrap()).unwrap()
+}
+
+/// A draw's log importance ratio at an origin is the log-likelihood its own
+/// filter gives the rows after the training rows up to the origin: the
+/// difference of `camdl pfilter`'s log-likelihoods, at the draw's β, seed
+/// and particle count, of the data through the origin and through the
+/// training rows. The filter steps through the rows before a cut with the
+/// same random numbers whether or not rows follow it.
+#[test]
+fn the_log_ratio_is_the_filters_likelihood_of_the_rows_after_the_training_rows() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = rw_workdir(&root);
+    let line = ["predict", "@rw", "--condition", "filter", "--data", "cases=cases.tsv", "--particles", "500", "--seed", "3"];
+    let folder = folder_of(&run(cwd.path(), &root, &line));
+    let w = weights(&folder);
+    let draws = tsv_rows(&std::fs::read_to_string(find_file(&root, "draws.tsv")).unwrap());
+    let runs = std::cell::Cell::new(0);
+    // Each filter in a store of its own, whose one `loglik.toml` is its
+    // log-likelihood in full precision.
+    let loglik = |file: &str, beta: &str, seed: u64| -> f64 {
+        runs.set(runs.get() + 1);
+        let pf_root = fresh.path().join(format!("pf-{}", runs.get()));
+        let out = run(cwd.path(), &pf_root, &[
+            "pfilter", "sir20.camdl", "--params", "fixed.toml", "--param", &format!("beta={beta}"), "--data",
+            &format!("cases={file}"), "--particles", "500", "--seed", &seed.to_string(), "--progress", "none",
+        ]);
+        ok(&out, "pfilter");
+        let text = std::fs::read_to_string(find_file(&pf_root, "loglik.toml")).unwrap();
+        toml::from_str::<toml::Table>(&text).unwrap()["loglik"].as_float().unwrap()
+    };
+    let training = cases_with(cwd.path(), "through42.tsv", 0, 0, 42).split_once('=').unwrap().1.to_string();
+    let mut checked = 0;
+    for (m, d) in draws.iter().enumerate().step_by(17) {
+        for origin in [49_u32, 63, 77] {
+            let (lr, _) = &w[&(origin.to_string(), d["chain"].clone(), d["draw"].clone())];
+            if lr == "-inf" {
+                continue;
+            }
+            let file = format!("through{origin}.tsv");
+            cases_with(cwd.path(), &file, 0, 0, origin);
+            let seed = crate::fit::forecast_driver::draw_seed(3, m);
+            let want = loglik(&file, &d["beta"], seed) - loglik(&training, &d["beta"], seed);
+            let got: f64 = lr.parse().unwrap();
+            assert!((got - want).abs() <= 1e-9 * want.abs().max(1.0), "draw {m}, origin {origin}: {got} vs pfilter {want}");
+            checked += 1;
+        }
+    }
+    assert!(checked >= 10, "{checked} ratios checked");
+}
+
+/// The five invariants of a zero likelihood, on the draws whose filters at
+/// 50 particles give week 9 zero likelihood. The row of week 9 is predicted
+/// exactly as when it is the last row and nothing is assimilated there: its
+/// band and its score are unchanged by the collapse. Each such draw has
+/// weight exactly 0 at every later origin, after smoothing; the collapsed
+/// draws are counted in the manifest and not in any row's surviving mass;
+/// and the same prediction under `--parameter-update fixed` fails.
+#[test]
+fn a_zero_likelihood_leaves_its_row_intact_and_holds_the_draw_at_zero_after_it() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = rw_workdir(&root);
+    let at = |data: &str, label: &str| -> Vec<String> {
+        ["predict", "@rw", "--condition", "filter", "--data", data, "--particles", "50", "--label", label].map(String::from).to_vec()
+    };
+    let go = |line: Vec<String>| run(cwd.path(), &root, &line.iter().map(String::as_str).collect::<Vec<_>>());
+    let full_dir = folder_of(&go(at("cases=cases.tsv", "full")));
+    let through = cases_with(cwd.path(), "through63.tsv", 0, 0, 63);
+    let cut_dir = folder_of(&go(at(&through, "cut")));
+
+    // Week 9's band, recorded before the row is assimilated, is the same.
+    let (a, b) = (bands(&full_dir), bands(&cut_dir));
+    for t in ["49", "56", "63"] {
+        assert_eq!(a[t], b[t], "the band of the row ending at {t}");
+    }
+    // The zero-ratio draws: those whose ratio is −∞ at origin 63.
+    let w = weights(&full_dir);
+    let zero: Vec<&(String, String, String)> = w.iter().filter(|(k, (lr, _))| k.0 == "63" && lr == "-inf").map(|(k, _)| k).collect();
+    let n_zero_at_49 = w.iter().filter(|(k, (lr, _))| k.0 == "49" && lr == "-inf").count();
+    assert!(zero.len() > n_zero_at_49 + 5, "week 9 gives some draws zero likelihood: {} of 100", zero.len());
+    for (origin, chain, draw) in &zero {
+        for later in ["63", "70", "77"] {
+            let (lr, wt) = &w[&(later.to_string(), chain.clone(), draw.clone())];
+            assert_eq!((lr.as_str(), wt.as_str()), ("-inf", "0"), "draw {chain}/{draw} at {later} (zero at {origin})");
+        }
+        // Before week 9 the draw had weight.
+        let (lr, wt) = &w[&("56".to_string(), chain.clone(), draw.clone())];
+        if lr != "-inf" {
+            assert!(wt.parse::<f64>().unwrap() > 0.0, "draw {chain}/{draw} at 56: {wt}");
+        }
+    }
+    // Reported apart from survival: the manifest counts them, and no band row
+    // lost mass to them.
+    let origins = manifest(&full_dir)["conditioning_rows"]["filter"]["draw_weights"]["origins"].as_array().unwrap().clone();
+    let at63 = origins.iter().find(|o| o["origin"] == 63.0).unwrap();
+    assert_eq!(at63["n_zero_ratio"].as_u64().unwrap() as usize, zero.len());
+    assert_eq!(at63["zero_ratio_fraction"].as_f64().unwrap(), zero.len() as f64 / 100.0);
+    for (t, r) in &a {
+        assert_eq!(r["surviving_mass"], "1", "row {t}: {r:?}");
+    }
+    assert_eq!(a["70"]["n_particles"], ((100 - zero.len()) * 50).to_string(), "a draw at weight zero is no part of the mixture");
+
+    // The scores of week 9: by the assimilating path and, in the cut
+    // prediction, by the evaluate-only path, the same.
+    for (label, file) in [("full", "cases=cases.tsv"), ("cut", through.as_str())] {
+        ok(&run(cwd.path(), &root, &["score", &format!("@{label}"), "--data", file]), "score");
+
+    }
+    let scored = |folder: &Path| -> BTreeMap<String, String> {
+        let dir = std::fs::read_dir(folder.join("scores")).unwrap().flatten().next().unwrap().path();
+        tsv_rows(&std::fs::read_to_string(dir.join("scored_rows.tsv")).unwrap())
+            .into_iter()
+            .map(|r| (r["t_stop"].clone(), r["log_score"].clone()))
+            .collect()
+    };
+    let (sa, sb) = (scored(&full_dir), scored(&cut_dir));
+    assert_eq!(sa["63"], sb["63"], "week 9's score");
+
+    // Under fixed the collapsed draws have no state: the prediction fails.
+    let mut fixed = at("cases=cases.tsv", "fixed");
+    fixed.extend(["--parameter-update".to_string(), "fixed".to_string()]);
+    let out = go(fixed);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success() && err.contains("gave a row zero likelihood") && err.contains("t = 63"), "{err}");
+}
+
+/// The rows behind the weights are the conditioning rows alone: changing a
+/// target row, the last row (week 12), changes no weight and no file, and
+/// changing a conditioning row (week 8) changes the weights from the next
+/// origin on and leaves the weights and bands before it as they were.
+#[test]
+fn only_a_conditioning_row_changes_the_weights_and_only_after_it() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = rw_workdir(&root);
+    let go = |data: &str| {
+        folder_of(&run(cwd.path(), &root, &["predict", "@rw", "--condition", "filter", "--data", data, "--particles", "500"]))
+    };
+    let base = go("cases=cases.tsv");
+    let target = go(&cases_with(cwd.path(), "target.tsv", 84, 7, 84));
+    let conditioning = go(&cases_with(cwd.path(), "conditioning.tsv", 56, 2, 84));
+    assert_eq!(base, target, "a target row's value is no part of the prediction");
+    let (wb, wc) = (weights(&base), weights(&conditioning));
+    for (k, v) in &wb {
+        if k.0 == "49" {
+            assert_eq!(wc.get(k), Some(v), "{k:?}");
+        }
+    }
+    assert!(wb.iter().any(|(k, v)| k.0 == "56" && wc.get(k) != Some(v)), "week 8 moves the weights at origin 56");
+    let (bb, bc) = (bands(&base), bands(&conditioning));
+    for t in ["49", "56"] {
+        assert_eq!(bb[t], bc[t], "the band of the row ending at {t} is made before week 8 is assimilated");
+    }
+    assert_ne!(bb["63"], bc["63"], "the row after week 8 is predicted at the moved weights");
+}
+
+/// The two policies: the run ids differ; under `fixed` every row after the
+/// first held-out row records equal weights by request (`weights_reliable`
+/// empty), no `weights.tsv` is written, and the prediction says the
+/// parameters were not updated. With no row after the training rows, the two
+/// policies give the same bands, and neither writes weights.
+#[test]
+fn the_two_policies_are_stored_apart_and_say_what_they_did() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = rw_workdir(&root);
+    let line = |data: &[&'static str], policy: &'static str, label: &'static str| -> Vec<&'static str> {
+        [&["predict", "@rw", "--condition", "filter", "--n-draws", "10", "--particles", "2000", "--parameter-update", policy, "--label", label][..], data].concat()
+    };
+    let data: &[&str] = &["--data", "cases=cases.tsv"];
+    let r = folder_of(&run(cwd.path(), &root, &line(data, "reweight", "r")));
+    let f = folder_of(&run(cwd.path(), &root, &line(data, "fixed", "f")));
+    assert_ne!(r, f, "the two policies are two predictions");
+    assert!(r.join("weights.tsv").is_file() && !f.join("weights.tsv").exists());
+    let mf = manifest(&f);
+    assert_eq!(mf["conditioning_rows"]["filter"]["draw_weights"]["parameter_update"], "fixed");
+    assert_eq!(mf["conditioning_rows"]["filter"]["draw_weights"]["labels"][0], crate::fit::draw_weights::PARAMETERS_NOT_UPDATED);
+    assert!(bands(&f).values().all(|row| row["weights_reliable"].is_empty()));
+    let br = bands(&r);
+    assert!(br["56"]["weights_reliable"] == "true" || br["56"]["weights_reliable"] == "false");
+    assert_eq!(br["49"]["weights_reliable"], "", "the first held-out row has equal weights");
+
+    // No row after the training rows: the same bands under either policy.
+    let r0 = folder_of(&run(cwd.path(), &root, &line(&[], "reweight", "r0")));
+    let f0 = folder_of(&run(cwd.path(), &root, &line(&[], "fixed", "f0")));
+    assert_ne!(r0, f0);
+    assert_eq!(std::fs::read(r0.join("predictive/cases.tsv")).unwrap(), std::fs::read(f0.join("predictive/cases.tsv")).unwrap());
+    assert!(!r0.join("weights.tsv").exists() && !f0.join("weights.tsv").exists());
+    assert_eq!(manifest(&r0)["conditioning_rows"]["filter"]["draw_weights"]["labels"], serde_json::json!([]), "nothing was updated or fixed");
+}
+
+/// A draw whose filter gives a training row zero likelihood fails the
+/// prediction under reweighting: at 20 particles three draws' filters give
+/// week 3 zero likelihood, and the refusal names the first, the stop and the
+/// training row.
+#[test]
+fn a_filter_lost_on_the_training_rows_fails_the_reweighted_prediction() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = rw_workdir(&root);
+    let out = run(cwd.path(), &root, &["predict", "@rw", "--condition", "filter", "--data", "cases=cases.tsv", "--particles", "20"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("3 of 100 posterior draws gave a row zero likelihood") && err.contains("at the stop at t = 21"), "{err}");
+    assert!(err.contains("The row is a training row"), "{err}");
+}

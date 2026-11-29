@@ -199,12 +199,16 @@ impl Mixture {
         }
     }
 
-    /// The surviving mass and the counts behind it.
+    /// The surviving mass and the counts behind it, over the draws of
+    /// positive weight: a draw at weight zero (one whose filter gave an
+    /// earlier row zero likelihood) is no part of the mixture, and its
+    /// particles are counted neither as particles nor as failures.
     pub(crate) fn survival(&self) -> Survival {
+        let weighted = || self.draws.iter().filter(|d| d.weight > 0.0);
         Survival {
             surviving_mass: self.surviving_mass,
-            n_particles: self.draws.iter().map(|d| d.particles).sum(),
-            n_live: self.n_states(),
+            n_particles: weighted().map(|d| d.particles).sum(),
+            n_live: weighted().map(|d| d.live).sum(),
         }
     }
 
@@ -473,6 +477,19 @@ mod tests {
         assert_eq!(scores.joint.to_bits(), crate::fit::forecast_score::log_mean_exp(&ll).unwrap().to_bits());
         let weighted = Mixture::new(&Weights::new(vec![0.5, 0.3, 0.2]).unwrap(), &[&[false; 2], &[false; 2], &[false; 2]]).unwrap();
         assert_eq!(weighted.survival().surviving_mass, 1.0);
+    }
+
+    /// A draw at weight zero whose particles are all marked dead, as a draw
+    /// is after its filter gave a row zero likelihood, is no part of the
+    /// mixture: the surviving mass stays one and the counts leave it out, so
+    /// the collapsed draw is not reported as a computational failure.
+    #[test]
+    fn a_draw_at_weight_zero_is_no_failure_and_is_not_counted() {
+        let weights = Weights::new(vec![0.6, 0.0, 0.4]).unwrap();
+        let dead: [&[bool]; 3] = [&[false; 4], &[true; 4], &[false; 4]];
+        let m = Mixture::new(&weights, &dead).unwrap();
+        assert_eq!(m.survival(), Survival { surviving_mass: 1.0, n_particles: 8, n_live: 8 });
+        assert!(!m.survival().failed());
     }
 
     #[test]

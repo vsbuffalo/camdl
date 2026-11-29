@@ -107,7 +107,7 @@ fn a_missing_score_is_computed_once_and_reused() {
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
-    let line = [&["compare", "@fit", "@other", "--draws", "3", "--particles", "20", "--replicates", "1"][..], DATA].concat();
+    let line = [&["compare", "@fit", "@other", "--draws", "4", "--particles", "20", "--replicates", "1"][..], DATA].concat();
     let start = folders(&root).len();
     let first = run(cwd.path(), &root, &line);
     ok(&first, "first compare");
@@ -134,7 +134,7 @@ fn held_out_rows_need_their_outcomes_and_in_sample_rows_do_not() {
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
-    let base = ["compare", "@fit", "@other", "--draws", "3", "--particles", "20", "--replicates", "1"];
+    let base = ["compare", "@fit", "@other", "--draws", "4", "--particles", "20", "--replicates", "1"];
     let out = run(cwd.path(), &root, &base);
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(1), "{err}");
@@ -163,7 +163,7 @@ fn forecasts_are_compared_per_lead_and_refused_at_different_leads_or_reaches() {
     let fc = |fit: &str, horizon: &str, label: &str| -> String {
         let said = ok(
             &predict_in(cwd.path(), &root, &[
-                "predict", fit, "--horizon", horizon, "--stream", "daily_cases", "--n-draws", "3", "--particles", "20",
+                "predict", fit, "--horizon", horizon, "--stream", "daily_cases", "--n-draws", "4", "--particles", "20",
                 "--label", label,
             ]),
             "predict",
@@ -204,7 +204,7 @@ fn a_one_step_score_and_a_forecast_score_are_refused_together() {
     let cwd = workdir(&root);
     for (fit, mode, label) in [("@fit", &["--condition", "filter"][..], "os"), ("@other", &["--horizon", "3 days", "--stream", "daily_cases"][..], "fc")] {
         ok(
-            &predict_in(cwd.path(), &root, &[&["predict", fit][..], mode, DATA, &["--n-draws", "3", "--particles", "20", "--label", label]].concat()),
+            &predict_in(cwd.path(), &root, &[&["predict", fit][..], mode, DATA, &["--n-draws", "4", "--particles", "20", "--label", label]].concat()),
             "predict",
         );
         ok(&run(cwd.path(), &root, &[&["score", &format!("@{label}")][..], DATA].concat()), "score");
@@ -247,7 +247,7 @@ fn held_out_rows_given_alone_are_the_outcome_the_whole_file_gives() {
     let cwd = workdir(&root);
     write_held_out_files(cwd.path());
     ok(&predict_in(cwd.path(), &root, &[
-        &["predict", "@fit", "--condition", "filter", "--n-draws", "3", "--particles", "20", "--label", "p"][..], DATA,
+        &["predict", "@fit", "--condition", "filter", "--n-draws", "4", "--particles", "20", "--label", "p"][..], DATA,
     ].concat()), "predict");
     ok(&run(cwd.path(), &root, &[&["score", "@p"][..], DATA].concat()), "score of the whole files");
     assert_eq!(score_folders(&root).len(), 1);
@@ -272,7 +272,7 @@ fn held_out_rows_given_alone_are_the_outcome_the_whole_file_gives() {
     assert!(err.contains("row 1 of 'daily_cases' (time 24) ends at t = 24"), "{err}");
     assert_eq!(score_folders(&root).len(), 1, "nothing more is stored");
 
-    let line = [&["compare", "@fit", "@other", "--draws", "3", "--particles", "20", "--replicates", "1"][..], HELD].concat();
+    let line = [&["compare", "@fit", "@other", "--draws", "4", "--particles", "20", "--replicates", "1"][..], HELD].concat();
     ok(&run(cwd.path(), &root, &line), "compare --data-held-out");
 
     // What the store records of the outcome tables names the files given,
@@ -311,18 +311,18 @@ fn one_particle_count_for_every_prediction_and_a_stored_one_at_another_is_refuse
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
     ok(&predict_in(cwd.path(), &root, &[
-        &["predict", "@fit", "--condition", "filter", "--n-draws", "3", "--particles", "20", "--label", "p20"][..], DATA,
+        &["predict", "@fit", "--condition", "filter", "--n-draws", "4", "--particles", "20", "--label", "p20"][..], DATA,
     ].concat()), "predict");
     ok(&run(cwd.path(), &root, &[&["score", "@p20"][..], DATA].concat()), "score");
     let before = folders(&root).len();
-    let out = run(cwd.path(), &root, &[&["compare", "@p20", "@other", "--draws", "3"][..], DATA].concat());
+    let out = run(cwd.path(), &root, &[&["compare", "@p20", "@other", "--draws", "4"][..], DATA].concat());
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{err}");
     assert!(err.contains("'@p20' 20 (stored)") && err.contains("'@other' 1000 (a fit run"), "{err}");
     assert!(err.contains("pass --particles 20"), "{err}");
     assert_eq!(folders(&root).len(), before, "refused before anything is computed");
 
-    let out = run(cwd.path(), &root, &[&["compare", "@p20", "@other", "--draws", "3", "--particles", "20", "--format", "json"][..], DATA].concat());
+    let out = run(cwd.path(), &root, &[&["compare", "@p20", "@other", "--draws", "4", "--particles", "20", "--format", "json"][..], DATA].concat());
     ok(&out, "compare at the stored count");
     for r in compared(&out).values() {
         assert_eq!(r["derivation"]["particles"], 20, "{r}");
@@ -341,10 +341,10 @@ fn a_fit_run_compares_against_a_stored_score_with_no_waiver() {
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
     ok(&predict_in(cwd.path(), &root, &[
-        &["predict", "@fit", "--condition", "filter", "--n-draws", "3", "--particles", "1000", "--label", "p"][..], DATA,
+        &["predict", "@fit", "--condition", "filter", "--n-draws", "4", "--particles", "1000", "--label", "p"][..], DATA,
     ].concat()), "predict");
     ok(&run(cwd.path(), &root, &[&["score", "@p", "--label", "s"][..], DATA].concat()), "score");
-    let out = run(cwd.path(), &root, &[&["compare", "@s", "@other", "--draws", "3", "--format", "json"][..], DATA].concat());
+    let out = run(cwd.path(), &root, &[&["compare", "@s", "@other", "--draws", "4", "--format", "json"][..], DATA].concat());
     ok(&out, "compare");
     let rows = compared(&out);
     assert_eq!(rows.len(), 2);
@@ -362,7 +362,7 @@ fn an_outcome_file_that_answers_nothing_is_refused() {
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
-    let base = ["compare", "@fit", "@other", "--draws", "3", "--particles", "20", "--replicates", "1"];
+    let base = ["compare", "@fit", "@other", "--draws", "4", "--particles", "20", "--replicates", "1"];
     let out = run(cwd.path(), &root, &[&base[..], &["--data", "kases=daily_cases.tsv"]].concat());
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{err}");

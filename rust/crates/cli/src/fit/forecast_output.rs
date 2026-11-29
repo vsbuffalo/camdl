@@ -692,7 +692,7 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
     written.push(write_manifest(&forecasts, &job, ManifestInputs {
         record: &record, skipped: &skipped,
         draw_refs: &draw_refs, design_files: &design_digests, out_dir: &out_dir, address_key: &address_key,
-        options: &options, covariates: &covariates, weights,
+        options: &options, covariates: &covariates, weights: weights.clone(),
     })?);
     let fc = &forecasts[0].fc;
     out.say(format_args!(
@@ -838,7 +838,7 @@ fn scored_targets(
     }
     for arm in arms {
         let fc = &arm.fc;
-        let predicted_from = forecast_predicted_from(fc, weights);
+        let predicted_from = forecast_predicted_from(fc, weights.clone());
         let n = fc.n_draws * fc.n_particles;
         let joint = |ks: &[usize], start: f64, stop: f64, targets: TargetJoint| {
             let mut sum = vec![0.0_f64; n];
@@ -1284,7 +1284,7 @@ fn write_manifest(arms: &[ArmForecast], job: &ForecastJob, m: ManifestInputs) ->
     // What the draws' weights at the origin mean, when the state was
     // conditioned on rows with values after the training rows; absent
     // otherwise.
-    if let Some(block) = crate::fit::predicted_from::weights_manifest([weights]) {
+    if let Some(block) = crate::fit::predicted_from::weights_manifest([&weights]) {
         doc["conditioning_rows"]["draw_weights"] = block;
     }
     // D86: the same `chain_selection` block `predictive.json` carries, absent

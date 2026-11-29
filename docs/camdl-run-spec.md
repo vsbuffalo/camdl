@@ -1329,7 +1329,7 @@ tidy keys. A hole — a scheduled but unobserved cell — renders as an empty
 per stratum, using `index_dims` from the `fit.meta.json` schema and no
 run-store, DSL, or likelihood knowledge.
 
-`predictive.json` (schema tag `camdl.predictive/v11`) records the `run_id` whose
+`predictive.json` (schema tag `camdl.predictive/v12`) records the `run_id` whose
 draws it replays and declares, per stream, which columns are join coordinates
 versus band versus per-cell diagnostics, the `value_kind`, and the band's
 quantile levels; it also carries a `chain_selection` block when
@@ -2254,7 +2254,7 @@ A fit problem: the model, the data and the rows that train. Contract version 1.
 #### `prediction`
 
 A prediction from a fit run's posterior or from a fixed point. A name carries a
-suffix when chains were excluded. Contract version 3.
+suffix when chains were excluded. Contract version 4.
 
 - `predictive`: `predictive.json`, JSON (always). A part's manifest: its schema,
   its tables and how they were made.
@@ -2288,6 +2288,10 @@ suffix when chains were excluded. Contract version 3.
   on; a fixed point given `--holdout-after`, each stream with rows after the
   cut). One stream's target rows, without their values: `position`, `label`,
   `measures`, `start`, `end`, and an `aux.<name>` column per design column.
+- `weights`: `weights.tsv`, TSV (a one-step prediction whose draws are
+  reweighted by rows after the training rows). One row per origin whose draws
+  are reweighted and per draw: `origin`, `chain`, `draw`, `log_ratio` and the
+  Pareto-smoothed `weight`.
 
 #### `score`
 

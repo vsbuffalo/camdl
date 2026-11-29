@@ -103,7 +103,12 @@ fn only_the_rows_a_one_step_prediction_assimilates_enter_its_identity() {
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
     let (none, none_folder) = predicted(cwd.path(), &root, ONE_STEP, &[]);
-    assert_eq!(draw_weights(&none_folder), serde_json::Value::Null, "no row after the training rows conditions a prediction");
+    let none_weights = draw_weights(&none_folder);
+    assert_eq!(
+        (&none_weights["updated_after_training"], &none_weights["origins"], &none_weights["file"]),
+        (&serde_json::json!(false), &serde_json::json!([]), &serde_json::Value::Null),
+        "no row after the training rows conditions a prediction: {none_weights:#}"
+    );
     let (base, base_folder) =
         predicted(cwd.path(), &root, &one_step(&["--data", "weekly_cases=weekly.tsv"]), &[("weekly.tsv", weekly_with(9, "0"))]);
     assert_ne!(base, none, "the supplied rows enter the identity");
@@ -283,14 +288,13 @@ fn a_one_step_prediction_predicts_its_supplied_rows_from_the_rows_before_them() 
     assert_eq!(times, ["7", "14", "21", "28", "35", "42", "49", "56"], "the conditioning rows, and not week 9");
     let files = result_files(&base_folder);
     // Weeks 5 to 9 are predicted after week 4, a row with a value after the
-    // training rows, with the posterior's equal weights: the manifest says
-    // the parameters were not updated by it.
+    // training rows, and under the default policy the draws are reweighted
+    // by the rows before each: one origin per week from week 5 on.
     let weights = draw_weights(&base_folder);
-    assert_eq!(weights["weights"], "fixed", "{weights:#}");
-    assert!(
-        weights["statement"].as_str().unwrap().contains("the parameters were not updated by the conditioning rows after the training rows"),
-        "{weights:#}"
-    );
+    assert_eq!(weights["parameter_update"], "reweight", "{weights:#}");
+    assert_eq!(weights["updated_after_training"], true, "{weights:#}");
+    assert_eq!(weights["file"], "weights.tsv", "{weights:#}");
+    assert_eq!(weights["origins"].as_array().unwrap().len(), 5, "{weights:#}");
 
     let (_, changed_folder) = predicted(cwd.path(), &root, &line, &[("weekly.tsv", weekly_with(9, "0").replace("\n28\t127\n", "\n28\t140\n"))]);
     let changed = weekly_one_step(&changed_folder);

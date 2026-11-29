@@ -113,6 +113,7 @@ pub(crate) mod forecast_output; // `camdl predict --horizon`: the plan, the driv
 pub(crate) mod fixed_point; // `camdl predict MODEL`: the point, its data and its numerics, stored before the prediction
 pub(crate) mod forecast_score; // the marginal and joint log scores of a forecast against held-out values (D79)
 pub(crate) mod scoring; // `camdl score`'s rows: the cells a recomputed prediction hands back, and the rules
+pub(crate) mod draw_weights; // the parameter draws' weights at each origin, from the filters' likelihood increments, smoothed
 pub(crate) mod mixture; // one row's predictive mixture: the draws' weights, the particles that failed, the joint and survivor-conditional weights
 pub mod runner;
 pub mod priors_precedence;  // gh#75: shared prior-resolution chain for fit run + profile

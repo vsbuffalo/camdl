@@ -125,7 +125,7 @@ fn every_contract_version_is_pinned_to_its_files() {
         ("fit_run", 1, "dd2bd91bcb57e9e3"),
         ("model_source", 1, "5e161da1b9744beb"),
         ("fit", 1, "25b195434f1880a2"),
-        ("prediction", 3, "90b6a1594157d24d"),
+        ("prediction", 4, "79b6c351a6914ed0"),
         ("score", 2, "1ddbae198ee2d516"),
         ("pfilter", 1, "c390dcc138c34252"),
         ("trace", 1, "55473bda7e3e6ee3"),
