@@ -6912,6 +6912,9 @@ fn plugin_refusal(method: Option<FitAlgorithm>, leaf: &str, handle: &str) -> Str
 }
 
 #[cfg(test)]
+pub(crate) mod reweighting_harness;
+
+#[cfg(test)]
 mod tests {
     /// A run id and engine for the pinned keys, so they do not move with the
     /// build's version.

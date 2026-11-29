@@ -500,3 +500,105 @@ fn a_later_origin_forecast_is_reweighted_by_the_rows_before_its_origin() {
     let w = &forecast_manifest(&fixed)["conditioning_rows"]["draw_weights"];
     assert_eq!(w["labels"][0], crate::fit::draw_weights::PARAMETERS_NOT_UPDATED, "{w:#}");
 }
+
+/// The reweighting measurement's harness
+/// (`fit::predict::reweighting_harness`) predicts as `camdl predict` does:
+/// on the draws of `@rw`, chosen as the command chooses them, with the
+/// command's model, seed and particle count, the two agree on every origin's
+/// raw ratios and smoothed weights, on which draws a zero likelihood holds at
+/// weight zero, on the weights' diagnostics, on every one-step band and on
+/// every row's log score; and under `--parameter-update fixed` on the bands
+/// and scores. At 50 particles week 9 gives some draws zero likelihood.
+#[test]
+fn the_harness_predicts_as_camdl_predict_does() {
+    use crate::fit::predict::reweighting_harness::Harness;
+    use crate::fit::predicted_from::WeightsAt;
+    use crate::fit::prediction_request::ParameterUpdate;
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = rw_workdir(&root);
+    let (model, _) =
+        crate::util::load_model(cwd.path().join("sir20.camdl").to_str().unwrap(), crate::util::CompileSettings::default()).unwrap();
+    let draws = tsv_rows(&std::fs::read_to_string(find_file(&root, "draws.tsv")).unwrap());
+    let fixed: Vec<(String, f64)> = [("gamma", 0.035), ("rho", 0.9), ("N0", 20.0), ("I0", 1.0)].map(|(k, v)| (k.to_string(), v)).into();
+    let close = |a: f64, b: f64, tol: f64| a.to_bits() == b.to_bits() || (a - b).abs() <= tol * b.abs().max(1.0);
+    for (policy, flag, particles, n_draws) in
+        [(ParameterUpdate::ImportanceReweight, "reweight", 50, 100), (ParameterUpdate::Fixed, "fixed", 2000, 10)]
+    {
+        let label = format!("eq-{flag}");
+        let (particles_s, n_draws_s) = (particles.to_string(), n_draws.to_string());
+        let line = [
+            "predict", "@rw", "--condition", "filter", "--data", "cases=cases.tsv", "--particles", &particles_s, "--n-draws", &n_draws_s,
+            "--seed", "3", "--parameter-update", flag, "--label", &label,
+        ];
+        let folder = folder_of(&run(cwd.path(), &root, &line));
+        ok(&run(cwd.path(), &root, &["score", &format!("@{label}"), "--data", "cases=cases.tsv"]), "score");
+        let chain_col: Vec<usize> = draws.iter().map(|d| d["chain"].parse().unwrap()).collect();
+        let chosen = crate::fit::predict::subsample_by_chain(&chain_col, n_draws);
+        let values: Vec<f64> = chosen.iter().map(|&i| draws[i]["beta"].parse().unwrap()).collect();
+        let chains: Vec<Option<usize>> = chosen.iter().map(|&i| Some(draws[i]["chain"].parse().unwrap())).collect();
+        let harness = Harness::new(
+            &model,
+            &fixed,
+            "beta",
+            values[0],
+            cwd.path().join("cases.tsv").to_str().unwrap(),
+            42.0,
+            21,
+            sim::rng::BinomialAlgorithm::default(),
+        )
+        .unwrap();
+        let p = harness.predict(&values, &chains, particles, 3, policy).unwrap().unwrap();
+
+        // Weights and their diagnostics, by origin: the stop at t has the
+        // origin t - 7.
+        // Under `fixed` no weights are written, and no stop is reweighted.
+        let w = if folder.join("weights.tsv").exists() { weights(&folder) } else { BTreeMap::new() };
+        let origins = manifest(&folder)["conditioning_rows"]["filter"]["draw_weights"]["origins"].as_array().cloned().unwrap_or_default();
+        let mut reweighted = 0;
+        for (s, &t) in p.stops.iter().zip(&p.obs_times) {
+            let WeightsAt::Reweighted(iw) = &s.weights else { continue };
+            reweighted += 1;
+            let origin = format!("{}", t - 7.0);
+            for (m, &i) in chosen.iter().enumerate() {
+                let (lr, wt) = &w[&(origin.clone(), draws[i]["chain"].clone(), draws[i]["draw"].clone())];
+                let (lr, wt): (f64, f64) = (lr.parse().unwrap(), wt.parse().unwrap());
+                assert!(close(iw.log_ratios()[m], lr, 1e-12), "origin {origin}, draw {m}: log ratio {} vs {lr}", iw.log_ratios()[m]);
+                assert!(close(iw.weights()[m], wt, 1e-12), "origin {origin}, draw {m}: weight {} vs {wt}", iw.weights()[m]);
+                assert_eq!(lr == f64::NEG_INFINITY, p.zero_at[m].is_some_and(|c| p.obs_times[c] < t), "draw {m} at {origin}");
+            }
+            let rec = origins.iter().find(|o| format!("{}", o["origin"].as_f64().unwrap()) == origin).unwrap();
+            let d = iw.diagnostics();
+            assert_eq!(rec["n_zero_ratio"].as_u64().unwrap() as usize, d.n_zero_ratio(), "origin {origin}");
+            for (name, ours) in [("khat", d.khat()), ("kish_ess", Some(d.kish_ess())), ("r_eff", d.r_eff()), ("psis_ess", d.psis_ess())] {
+                assert_eq!(rec[name].as_f64().map(f64::to_bits), ours.map(f64::to_bits), "origin {origin}: {name}");
+            }
+            let reliable = *d.reliability() == crate::fit::draw_weights::Reliability::Reliable;
+            assert_eq!(rec["reliability"] == "reliable", reliable, "origin {origin}");
+        }
+        assert_eq!(reweighted, origins.len(), "{flag}: the origins reweighted");
+        if policy == ParameterUpdate::ImportanceReweight {
+            assert!(reweighted == 5 && p.zero_at.iter().any(Option::is_some), "the comparison holds zero likelihoods");
+        }
+
+        // Bands and scores, row by row.
+        let b = bands(&folder);
+        let scores: BTreeMap<String, (f64, f64)> = {
+            let dir = std::fs::read_dir(folder.join("scores")).unwrap().flatten().next().unwrap().path();
+            tsv_rows(&std::fs::read_to_string(dir.join("scored_rows.tsv")).unwrap())
+                .into_iter()
+                .map(|r| (r["t_stop"].clone(), (r["log_score"].parse().unwrap(), r["log_score_given_survival"].parse().unwrap())))
+                .collect()
+        };
+        for (s, &t) in p.stops.iter().zip(&p.obs_times) {
+            let row = &b[&format!("{t}")];
+            for (q, &ours) in ["q05", "q25", "q50", "q75", "q95"].iter().zip(&s.band) {
+                let theirs: f64 = row[*q].parse().unwrap();
+                assert!(close(ours, theirs, 1e-4), "{flag}, t = {t}: {q} {ours} vs {theirs}");
+            }
+            assert_eq!(row["n_live"], s.survival.n_live.to_string(), "{flag}, t = {t}");
+            let (joint, given) = scores[&format!("{t}")];
+            assert!(close(s.observed.joint, joint, 1e-12) && close(s.observed.given_survival, given, 1e-12), "{flag}, t = {t}: score");
+        }
+    }
+}
