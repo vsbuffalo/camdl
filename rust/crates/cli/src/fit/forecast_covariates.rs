@@ -299,6 +299,67 @@ pub(crate) fn classify(
         .collect()
 }
 
+/// An interval of a table's arguments `t − lag`, `lo ≤ hi` for a non-empty
+/// one.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) struct ArgumentWindow {
+    pub lo: f64,
+    pub hi: f64,
+}
+
+/// The times of the rows of a table, by `method`, through rows at `times`
+/// (increasing), that its values at the arguments in `window` depend on:
+///
+/// - `spline`: every row, for a non-empty window, since a natural cubic
+///   spline's value at every argument depends on every row;
+/// - `linear`: each row within the window; for an end of the window strictly
+///   between two rows, both; the first row when the window starts before it,
+///   and the last when it ends after it, since a table holds its end rows'
+///   values beyond them;
+/// - `constant`: the row at or before the window's start (the first row when
+///   the window starts before it) and every row after its start through its
+///   end.
+///
+/// An argument within [`TIME_TIE_EPS`] of a row is at that row. Every
+/// judgement of what a forecast or a fit reads of a table is this function
+/// over the window of arguments its model times read.
+pub(crate) fn rows_read(method: TableMethod, times: &[f64], window: ArgumentWindow) -> Vec<f64> {
+    let ArgumentWindow { lo, hi } = window;
+    let n = times.len();
+    if n == 0 || lo > hi + TIME_TIE_EPS {
+        return Vec::new();
+    }
+    let at = |x: f64, t: f64| (x - t).abs() <= TIME_TIE_EPS;
+    // The rows an argument `x` alone reads.
+    let point = |x: f64| -> Vec<usize> {
+        match times.iter().position(|&t| at(x, t)) {
+            Some(i) => vec![i],
+            None if x < times[0] => vec![0],
+            None if x > times[n - 1] => vec![n - 1],
+            None => {
+                let next = times.iter().position(|&t| t > x).expect("x lies between two rows");
+                match method {
+                    TableMethod::Linear => vec![next - 1, next],
+                    TableMethod::Constant => vec![next - 1],
+                    TableMethod::Spline => (0..n).collect(),
+                }
+            }
+        }
+    };
+    let mut read: Vec<usize> = match method {
+        TableMethod::Spline => (0..n).collect(),
+        TableMethod::Linear | TableMethod::Constant => {
+            let mut v = point(lo);
+            v.extend(point(hi));
+            v.extend((0..n).filter(|&i| times[i] > lo + TIME_TIE_EPS && times[i] < hi - TIME_TIE_EPS));
+            v
+        }
+    };
+    read.sort_unstable();
+    read.dedup();
+    read.into_iter().map(|i| times[i]).collect()
+}
+
 /// A table forcing whose values before a cut depend on its rows after it.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct PreCutDependence {
@@ -312,25 +373,13 @@ pub(crate) struct PreCutDependence {
 /// values at model times from `t_start` up to `cut` depend on table rows after
 /// `cut`. The cut is a fit's training extent or a forecast's origin; a fit or
 /// forecast with such a forcing uses, before its cut, information from after
-/// it. The judgement is on the table's argument, `t − lag`:
-///
-/// - a cubic spline depends on every row, so on every row after the cut,
-///   whenever the run reads it at all;
-/// - a linear table depends on the first row after the cut when the cut falls
-///   strictly between two rows and the run reads an argument between the last
-///   row before the cut and the cut;
-/// - a step table (`method = constant`) depends only on rows at or before its
-///   argument, so on rows after the cut only through a negative lag;
-/// - a linear or step table whose first row is after the cut holds that row's
-///   value before it, so a run before the cut depends on its first row;
-/// - a negative lag, which only IR built directly carries (the compiler
-///   refuses one, E424), reads arguments after the cut from model times
-///   before it, so the rows after the cut up to the last argument read count
-///   (for a linear table, with the first row after that argument);
-/// - a lag that is a parameter is judged at its range over the draws
-///   `draw_lags` gives (a forecast's), reading the arguments
-///   `[t_start − ℓ_max, cut − ℓ_min]`, and with `draw_lags` `None` (a fit's)
-///   as a lag of 0, the value whose arguments reach closest to the cut.
+/// it. The judgement is [`rows_read`] over the arguments `t − lag` those model
+/// times read, `[t_start − ℓ_max, cut − ℓ_min]`, a lag that is a parameter
+/// taken at its range over the draws `draw_lags` gives (a forecast's), and
+/// with `draw_lags` `None` (a fit's) as a lag of 0, the value whose arguments
+/// reach closest to the cut. A negative lag, which only IR built directly
+/// carries (the compiler refuses one, E424), reads arguments after the cut
+/// from model times before it.
 ///
 /// A label only: this changes no value and refuses nothing.
 pub(crate) fn pre_cut_dependence(
@@ -352,40 +401,12 @@ pub(crate) fn pre_cut_dependence(
                 CompiledTimeFuncKind::CubicSpline(s) => (TableMethod::Spline, s.xs.as_slice()),
                 _ => return None,
             };
-            let rows_after = times.iter().filter(|&&x| after(x)).count();
-            if rows_after == 0 || t_start > cut + TIME_TIE_EPS {
+            if t_start > cut + TIME_TIE_EPS {
                 return None;
             }
             let (min, max) = LagBound::of(tf, &decl.name, draw_lags).range();
-            // The arguments the model times [t_start, cut] read.
-            let (lo, hi) = (t_start - max, cut - min);
-            let n = match method {
-                TableMethod::Spline => rows_after,
-                // A table whose first row is after the cut, read only before
-                // it: before its first row a table's value is that row's
-                // (under --allow-forcing-extrapolation), so every argument
-                // read depends on the first row and on no other.
-                TableMethod::Linear | TableMethod::Constant if after(times[0]) && !after(hi) => usize::from(lo <= hi),
-                TableMethod::Constant => times.iter().filter(|&&x| after(x) && x <= hi + TIME_TIE_EPS).count(),
-                TableMethod::Linear if after(hi) => {
-                    // A negative lag: the rows after the cut up to the
-                    // last argument, and the row after that argument
-                    // that the stretch before it interpolates toward.
-                    let within = times.iter().filter(|&&x| after(x) && x <= hi + TIME_TIE_EPS).count();
-                    let toward = times.iter().any(|&x| x > hi + TIME_TIE_EPS)
-                        && !times.iter().any(|&x| (x - hi).abs() <= TIME_TIE_EPS);
-                    within + usize::from(toward)
-                }
-                TableMethod::Linear => {
-                    // The cut strictly between two rows, and an
-                    // argument read between the row before it and it.
-                    let before = times.iter().copied().rfind(|&x| x <= cut + TIME_TIE_EPS);
-                    match before {
-                        Some(prev) if !after(prev) && (prev - cut).abs() > TIME_TIE_EPS && hi > prev + TIME_TIE_EPS && lo <= hi => 1,
-                        _ => 0,
-                    }
-                }
-            };
+            let window = ArgumentWindow { lo: t_start - max, hi: cut - min };
+            let n = rows_read(method, times, window).into_iter().filter(|&x| after(x)).count();
             (n > 0).then(|| PreCutDependence { forcing: decl.name.clone(), method, rows_after_cut: n })
         })
         .collect()
@@ -1191,6 +1212,25 @@ mod tests {
         for m in [InterpMethod::Linear, InterpMethod::Constant] {
             assert_eq!(dependence(vec![forcing("pop", late(m.clone()), None)], 50.0), vec![("pop".to_string(), 1)], "{m:?}");
         }
+    }
+
+    /// The rows each method's values over a window of arguments depend on,
+    /// through rows at 0, 20, 40, 60 and 100.
+    #[test]
+    fn rows_read_follows_each_method() {
+        let times = [0.0, 20.0, 40.0, 60.0, 100.0];
+        let w = |lo, hi| ArgumentWindow { lo, hi };
+        use TableMethod::{Constant, Linear, Spline};
+        assert_eq!(rows_read(Linear, &times, w(0.0, 50.0)), vec![0.0, 20.0, 40.0, 60.0], "50 interpolates toward 60");
+        assert_eq!(rows_read(Linear, &times, w(25.0, 40.0)), vec![20.0, 40.0], "an end at a row reads that row");
+        assert_eq!(rows_read(Linear, &times, w(25.0, 30.0)), vec![20.0, 40.0], "within one stretch, its two rows");
+        assert_eq!(rows_read(Linear, &times, w(-10.0, -5.0)), vec![0.0], "before the first row, the first row");
+        assert_eq!(rows_read(Linear, &times, w(110.0, 120.0)), vec![100.0], "after the last row, the last row");
+        assert_eq!(rows_read(Constant, &times, w(25.0, 50.0)), vec![20.0, 40.0], "a step reads back, not ahead");
+        assert_eq!(rows_read(Constant, &times, w(-5.0, 10.0)), vec![0.0]);
+        assert_eq!(rows_read(Spline, &times, w(25.0, 26.0)), times.to_vec());
+        assert_eq!(rows_read(Linear, &times, w(30.0, 20.0)), Vec::<f64>::new(), "an empty window reads nothing");
+        assert_eq!(rows_read(Linear, &times, w(40.0 + TIME_TIE_EPS / 2.0, 40.0 + TIME_TIE_EPS / 2.0)), vec![40.0], "within the tie of a row");
     }
 
     /// Holding applies to the compiled model each forcing stated `hold`, at
