@@ -997,6 +997,13 @@ p̂(y) = (1 / MN) · Σ_{m,i} p(y | x_{m,i}, θ_m)
 log p̂(y) = logsumexp_{m,i} ℓ_{m,i} − log(MN),   ℓ_{m,i} = log p(y | x_{m,i}, θ_m)
 ```
 
+No particle fails after the origin: the driver refuses the forecast at any
+non-finite weight there. So the forecast's joint predictive with survival and
+its predictive given survival are one distribution, every target's
+`surviving_mass` is 1, and `log_score` equals `log_score_given_survival`. Where
+particles fail, as on a one-step row, the two differ by `log s`, and the run
+specification §2.2.4 defines both.
+
 The per-particle log densities `ℓ` come from the filter. When a target carries a
 held-out value, the filter evaluates the stream's observation density of that
 value at each particle at the target's end. This uses the likelihood code a fit

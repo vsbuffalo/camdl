@@ -166,6 +166,22 @@ the model considered nearly impossible contributes a very large negative term.
 That harshness is the rule working as designed, but at small $T$ it means one
 bad week can dominate the sum — which is why CRPS is reported alongside.
 
+When a particle's simulation step fails, the filter holds it dead at weight zero
+until its next resample. The log score `compare` differences, the column
+`log_score`, is then the joint score: the density of the observation and of no
+computational failure together, each live particle of draw $m$ at weight
+$w_m/N_m$. It is the quantity the filter's likelihood increments estimate, and
+the per-row scores sum to the log probability of the held-out rows given the
+training rows only for it, with the qualifications of the run specification
+§2.2.4 (parameter updating is approximate, and rows of several streams ending at
+one stop chain only through their joint row). Surviving the computation is not
+necessarily an event of the scientific model, so a model whose particles fail is
+charged for the failures. `camdl score` also writes `log_score_given_survival`
+$= \text{log\_score} - \log s$, with $s$ the row's `surviving_mass`, and the
+CRPS, PIT, WIS, coverage and bands are of that predictive given survival.
+`compare` reports, for each model, how many compared rows had a failure and the
+smallest surviving mass among them.
+
 ### 4.2 CRPS
 
 The continuous ranked probability score of a predictive distribution $F$ against

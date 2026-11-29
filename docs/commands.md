@@ -562,11 +562,17 @@ newest row with a value the filter had assimilated before predicting it),
 `joint_summary_rows.tsv`. A forecast score writes `scored_targets.tsv` (one row
 per target, with its `origin`, `periods_ahead` and `lead`),
 `summary_targets.tsv` (one row per stream, role and lead), `joint_targets.tsv`
-and `joint_summary_targets.tsv`. Both write `score.json`. A one-step score
-evaluates the rows its prediction holds: held-out rows are predicted one step
-ahead by `camdl predict RUN --condition filter --data STREAM=FILE`, and an
-outcome row after the rows a one-step prediction holds is refused. The files and
-the rules are in the run specification, §2.2.4.
+and `joint_summary_targets.tsv`. Both write `score.json`. Each scored row and
+joint row carries `log_score`, the joint density of the outcome and of no
+computational failure of the row's particles, which summaries and
+`camdl compare` use, and `log_score_given_survival`, with the row's
+`surviving_mass` (1 when no particle's step failed) and its counts beside them;
+the other columns are of the predictive given survival, and `camdl score` warns
+when any row had a failure. A one-step score evaluates the rows its prediction
+holds: held-out rows are predicted one step ahead by
+`camdl predict RUN --condition filter --data STREAM=FILE`, and an outcome row
+after the rows a one-step prediction holds is refused. The files and the rules
+are in the run specification, §2.2.4.
 
 ### Sweeps and scenario grids: `simulate --sweep`
 

@@ -429,7 +429,7 @@ integrates over the cloud by pooling and quantiling, and writes two files under
 the run directory:
 
 - `predictive/<stream>.tsv` —
-  `time | <dims…> | condition | origin | lead | treatment | role | quantity | fit_rhat_max | fit_ess_min | rhat_mean | ess_mean | rhat_pred | ess_pred | n_draws | q05 q25 q50 q75 q95`.
+  `time | <dims…> | condition | origin | lead | treatment | role | quantity | fit_rhat_max | fit_ess_min | rhat_mean | ess_mean | rhat_pred | ess_pred | n_draws | surviving_mass | n_particles | n_live | q05 q25 q50 q75 q95`.
   The `q05…q95` columns are the ribbon; the `condition` and `treatment` columns
   make the two predictive axes explicit (so an honestly-wide posterior band is
   never confused with a narrow plug-in one), `origin` and `lead` say when each
@@ -446,11 +446,12 @@ the run directory:
   [Which R̂, and which ESS](#which-r-and-which-ess)); `fit_ess_min` is left empty
   when any assessed parameter has no pooled ESS, rather than minimizing over the
   ones that do. The sibling `predictive.json` tags this contract
-  `camdl.predictive/v9`. Earlier tags are not join-compatible with it and **must
-  not be joined without keying on the tag**: `/v8` listed a `failed` key of
-  streams that could not be produced, `/v7` named the `condition` column `mode`
-  (`free_forward`, `one_step`) and had no `origin` or `lead`, `/v6` had an
-  always-empty `periods_ahead` column after `mode`, `/v5` named the
+  `camdl.predictive/v10`. Earlier tags are not join-compatible with it and
+  **must not be joined without keying on the tag**: `/v9` had no
+  `surviving_mass`, `n_particles` or `n_live` columns, `/v8` listed a `failed`
+  key of streams that could not be produced, `/v7` named the `condition` column
+  `mode` (`free_forward`, `one_step`) and had no `origin` or `lead`, `/v6` had
+  an always-empty `periods_ahead` column after `mode`, `/v5` named the
   `periods_ahead` column `horizon` and called the manifest's `training_rows`
   `parameter_set` and its `conditioning_rows` `state_sets`, `/v4` held the mode
   in a column named `horizon` and had no `quantity` column, `/v3` had no `role`

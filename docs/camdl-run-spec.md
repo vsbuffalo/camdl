@@ -1036,7 +1036,8 @@ tables stay on the declared output grid.
            | treatment | role
            | quantity | fit_rhat_max | fit_ess_min
            | rhat_mean | ess_mean | rhat_pred | ess_pred
-           | n_draws | q05 | q25 | q50 | q75 | q95
+           | n_draws | surviving_mass | n_particles | n_live
+           | q05 | q25 | q50 | q75 | q95
 
 <run folder>/predict/<mode>-<12 hex>/observed/<stream>.tsv
   time | <dims…> | value
@@ -1208,12 +1209,23 @@ own numbering and are never renumbered by an exclusion, so an excluded chain is
 simply absent from the column and the ids that remain name the same chains as in
 the pooled artifact.
 
-`n_draws` is the cloud size behind each band. The `scenario` column is `fitted`
-for the one-step rows, which are scenario- and sweep-agnostic by construction:
-filtering _observed_ data through a counterfactual model is ill-defined. The
-one-step filter runs the fitted model — the fit's own `scenario` / `enable` /
-`disable` applied (§11.3) — so it fires exactly the interventions the fit's
-likelihood fired.
+`n_draws` is the cloud size behind each band. `surviving_mass`, `n_particles`
+and `n_live` say how much of the row's predictive mixture survived the
+computation. A particle whose simulation step fails with a recoverable error is
+held dead by the one-step filter, at weight zero, until its next resample. With
+draw m at parameter weight w_m and n_m of its N_m particles alive, each live
+particle has weight w_m/N_m, and `surviving_mass` is s = Σ_m w_m n_m/N_m, 1 when
+no particle failed; `n_particles` and `n_live` are Σ_m N_m and Σ_m n_m. The band
+is of the predictive given survival: the live particles at weights divided by s.
+A free-forward row is one trajectory per draw, and a failed trajectory refuses
+the free-forward tail, so its mass is 1. `camdl predict` prints a warning naming
+the rows with a failure and the smallest mass; the failures are computational,
+not necessarily events of the scientific model. The `scenario` column is
+`fitted` for the one-step rows, which are scenario- and sweep-agnostic by
+construction: filtering _observed_ data through a counterfactual model is
+ill-defined. The one-step filter runs the fitted model — the fit's own
+`scenario` / `enable` / `disable` applied (§11.3) — so it fires exactly the
+interventions the fit's likelihood fired.
 
 `observed/<stream>.tsv` is the recorded value per `(time, stratum)` in the same
 tidy keys. A hole — a scheduled but unobserved cell — renders as an empty
@@ -1222,7 +1234,7 @@ tidy keys. A hole — a scheduled but unobserved cell — renders as an empty
 per stratum, using `index_dims` from the `fit.meta.json` schema and no
 run-store, DSL, or likelihood knowledge.
 
-`predictive.json` (schema tag `camdl.predictive/v9`) records the `run_id` whose
+`predictive.json` (schema tag `camdl.predictive/v10`) records the `run_id` whose
 draws it replays and declares, per stream, which columns are join coordinates
 versus band versus per-cell diagnostics, the `value_kind`, and the band's
 quantile levels; it also carries a `chain_selection` block when
@@ -1232,21 +1244,25 @@ never mistakable for a full-cloud one. The block is `excluded`, `kept`,
 toward the retained chains' mode; `forecast.json` carries the same block, from
 the same function. Its `produced` and `skipped` lists name the model's
 observation streams (by leaf name) this artifact holds and leaves out; they
-follow the stream contract below.
+follow the stream contract below. Its `survival` record lists the columns that
+are of the predictive given survival (the band), says what the surviving mass
+is, and counts the one-step rows with a failure (`rows_with_failure`) and their
+smallest mass (`min_surviving_mass`, null when none failed).
 
 **The tag is load-bearing, and a stored artifact must be read under its own.**
 The versions do not carry the same numbers under the same column names:
 
-| tag  | the two fit-provenance columns           | what they hold                                                                                                                                                                          |
-| ---- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `v1` | `rhat_max`, `ess_min`                    | classic Gelman–Rubin R̂ and a Geyer per-chain sum                                                                                                                                        |
-| `v2` | `rhat_max`, `ess_min` — _the same names_ | rank-normalized split R̂ and bulk-ESS (gh#84), `ess_min` withheld rather than minimized when any parameter has none                                                                      |
-| `v3` | `fit_rhat_max`, `fit_ess_min`            | the v2 statistics, renamed to say whose they are, plus the per-row `rhat_mean`/`ess_mean`/`rhat_pred`/`ess_pred` channels                                                               |
-| `v4` | `fit_rhat_max`, `fit_ess_min`            | the v3 statistics; the `role` coordinate is added after `treatment`, and the manifest gains `parameter_set` and `state_sets`                                                            |
-| `v5` | `fit_rhat_max`, `fit_ess_min`            | the v4 statistics; the mode-valued `horizon` column is renamed `mode`, `horizon` holds a forecast target's position (empty here), `quantity` follows `role`, and `role` gains `unknown` |
-| `v6` | `fit_rhat_max`, `fit_ess_min`            | the v5 statistics; the `horizon` column is renamed `periods_ahead`, and the manifest's `parameter_set` and `state_sets` are renamed `training_rows` and `conditioning_rows`             |
-| `v7` | `fit_rhat_max`, `fit_ess_min`            | the v6 statistics; the `periods_ahead` column, empty on every row, is removed                                                                                                           |
-| `v8` | `fit_rhat_max`, `fit_ess_min`            | the v7 statistics; the `mode` column is renamed `condition` (`none`, `filter`), `origin` and `lead` follow it, and `conditioning_rows` is keyed by `condition`                          |
+| tag   | the two fit-provenance columns           | what they hold                                                                                                                                                                          |
+| ----- | ---------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `v1`  | `rhat_max`, `ess_min`                    | classic Gelman–Rubin R̂ and a Geyer per-chain sum                                                                                                                                        |
+| `v2`  | `rhat_max`, `ess_min` — _the same names_ | rank-normalized split R̂ and bulk-ESS (gh#84), `ess_min` withheld rather than minimized when any parameter has none                                                                      |
+| `v3`  | `fit_rhat_max`, `fit_ess_min`            | the v2 statistics, renamed to say whose they are, plus the per-row `rhat_mean`/`ess_mean`/`rhat_pred`/`ess_pred` channels                                                               |
+| `v4`  | `fit_rhat_max`, `fit_ess_min`            | the v3 statistics; the `role` coordinate is added after `treatment`, and the manifest gains `parameter_set` and `state_sets`                                                            |
+| `v5`  | `fit_rhat_max`, `fit_ess_min`            | the v4 statistics; the mode-valued `horizon` column is renamed `mode`, `horizon` holds a forecast target's position (empty here), `quantity` follows `role`, and `role` gains `unknown` |
+| `v6`  | `fit_rhat_max`, `fit_ess_min`            | the v5 statistics; the `horizon` column is renamed `periods_ahead`, and the manifest's `parameter_set` and `state_sets` are renamed `training_rows` and `conditioning_rows`             |
+| `v7`  | `fit_rhat_max`, `fit_ess_min`            | the v6 statistics; the `periods_ahead` column, empty on every row, is removed                                                                                                           |
+| `v8`  | `fit_rhat_max`, `fit_ess_min`            | the v7 statistics; the `mode` column is renamed `condition` (`none`, `filter`), `origin` and `lead` follow it, and `conditioning_rows` is keyed by `condition`                          |
+| `v10` | `fit_rhat_max`, `fit_ess_min`            | the v9 statistics; `surviving_mass`, `n_particles` and `n_live` follow `n_draws`, and the manifest gains `survival`                                                                     |
 
 The v1 → v2 row is why the tag exists at all: the estimator changed and the
 column names did not, so for those two versions the tag is the _only_ signal
@@ -1620,10 +1636,9 @@ What is scored, by mode:
   the particles before it and then assimilating it. Its bands for those rows are
   the score's and are written to no prediction file. A particle the filter
   killed is no state of the row's predictive mixture, in any stream or in the
-  joint, and its draw is no sample. A row's score is the log of the density of
-  the mixture in which each draw has equal weight, split equally among its live
-  particles (the `log_score` rule below). A draw whose filter collapses on a row
-  after the conditioning rows fails the score, as one that collapses on a
+  joint, and its draw is no sample. A row has two log scores, the joint one and
+  the one given survival (the rules below). A draw whose filter collapses on a
+  row after the conditioning rows fails the score, as one that collapses on a
   conditioning row fails the prediction (§2.2.2).
 - **Forecast.** Each target whose period an outcome row measures: the
   observation density at each particle at the target's end, recorded before
@@ -1634,22 +1649,36 @@ What is scored, by mode:
 **Rules.** For one row, with `S = M·N` samples (`M` draws, `N` particles per
 draw; `N = 1` for free-forward):
 
-- `log_score`: the log density of the outcome under the row's predictive
-  mixture, in which each of the `M` draws has weight `1/M`, split equally among
-  its states: `log Σ_m (1/M) (1/n_m) Σ_i exp(ℓ_mi)`, `ℓ_mi` the log density of
-  the outcome at state `i` of draw `m` and `n_m` the draw's states. It is the
-  log of the mean density, never the mean of per-draw logs. A one-step draw's
-  states are its live particles: a particle whose step failed with a recoverable
-  error is held dead by the filter until its next resample and is no state of
-  the mixture. Where no particle died, `n_m = N` and the score is
-  `logsumexp_s ℓ_s − log S`; at a fixed point with `--n-draws 1` under one-step,
-  each row's score is then the log of the filter's incremental likelihood at
-  that row (pomp's `cond_logLik`, King, Nguyen & Ionides 2016), and their sum is
-  `pfilter`'s log-likelihood with the same particle count and the seed the
-  prediction ran that copy's filter with. Where particles died, a row's score
-  exceeds that increment by `log(N/n)`. The band of the row in
-  `predictive/<stream>.tsv` and the sample rules below are read from the same
-  live particles, each at equal weight.
+- `log_score`: the joint log score, the log density of the outcome under the
+  row's predictive mixture with survival:
+  `log Σ_{m, i live} (w_m/N_m) exp(ℓ_mi)`, `ℓ_mi` the log density of the outcome
+  at particle (or trajectory) `i` of draw `m`, each draw at weight `w_m = 1/M`,
+  and a particle whose step failed at weight zero. It is the log of the mean
+  density, never the mean of per-draw logs. Where no particle failed it is
+  `logsumexp_s ℓ_s − log S`. It is the quantity the filter's likelihood
+  increments estimate: at a fixed point with `--n-draws 1` under one-step, each
+  row's score is the log of the filter's incremental likelihood at that row
+  (pomp's `cond_logLik`, King, Nguyen & Ionides 2016), equal to `pfilter`'s
+  per-step score in its `--save-prequential` trace, and their sum is `pfilter`'s
+  log-likelihood with the same particle count and the seed the prediction ran
+  that copy's filter with, whether or not particles failed. On a row where
+  particles failed it is the density of the observation and of no computational
+  failure together; surviving the computation is not necessarily an event of the
+  scientific model. Summaries and `camdl compare` use this score.
+- `log_score_given_survival`: `log_score − log s`, s the row's `surviving_mass`:
+  the log density of the outcome under the predictive given that the computation
+  survived, the live particles at weights `w_m/(N_m s)`. The mixture is
+  normalised once over every draw, never within a draw. It equals `log_score`
+  where nothing failed.
+- `surviving_mass`, `n_particles`, `n_live`: s and the counts, as in
+  `predictive/<stream>.tsv` (§2.2.2).
+
+The band of the row in `predictive/<stream>.tsv`, `mean`, `q05`…`q95` and the
+rules below are of the predictive given survival, the same live particles at the
+same weights. At equal draw weights and one particle count per draw every live
+particle has the same weight, and the rules are the unweighted ones on the live
+particles' samples.
+
 - `crps`: the fair sample estimator (Ferro 2014).
 - `wis`, `wis_dispersion`, `wis_over`, `wis_under`: the weighted interval score
   of Bracher et al. (2021) and its parts, from the samples' quantiles at the 23
@@ -1668,7 +1697,14 @@ and `score.json`'s notes say so.
 Under one-step and forecast prediction a joint row holds the log score of every
 stream observed at one time together, from each sample's summed log densities; a
 forecast also has one joint row over every scored target, with `lead` empty.
-Only the log score is computed for a joint row.
+Only the two log scores and the surviving mass are computed for a joint row. No
+particle fails after a forecast's origin (the forecast is refused at any
+non-finite weight there), so every target's `surviving_mass` is 1; the target
+files carry the column so that both layouts share their columns.
+
+`camdl score` prints a warning when any scored row has `surviving_mass` below 1,
+naming the number of such rows and the smallest mass, and saying that the
+failures are computational.
 
 **Files.** The score is stored inside the prediction, at
 `scores/score-<12 hex>/`. A score holds one of two layouts, chosen by the
@@ -1680,7 +1716,8 @@ files of both layouts begin with the same columns:
 ```
 scenario [sweep:<p> ...] stream source <dims> t_start t_stop [date_start date_stop]
 role parameters quantity mean q05 q25 q50 q75 q95 observed
-log_score crps wis wis_dispersion wis_over wis_under pit in_50 in_90
+log_score log_score_given_survival crps wis wis_dispersion wis_over wis_under
+pit in_50 in_90 surviving_mass n_particles n_live
 ```
 
 `stream` is the observation block, and `source` the data source it reads: two
@@ -1696,16 +1733,26 @@ The data-row files:
   `lead` are those of `predictive/<stream>.tsv` (§2.2.2).
 - `summary_rows.tsv`: one row per (scenario, sweep point, stream, stratum,
   condition, role), with
-  `n n_unscored log_score_sum log_score_mean crps_mean wis_mean coverage_50 coverage_90`.
+  `n n_unscored log_score_sum log_score_mean crps_mean wis_mean coverage_50 coverage_90 n_rows_with_failure min_surviving_mass`:
+  the sums and means are of the joint `log_score`, `n_rows_with_failure` counts
+  the rows with `surviving_mass` below 1, and `min_surviving_mass` is the
+  smallest mass of the group's rows.
 - `joint_rows.tsv`: one row per stop of a one-step prediction, the log score of
   every stream's row ending there, scored together, with the columns
-  `scenario [sweep:<p> ...] t_start t_stop [date_start date_stop] role streams origin lead assimilated_through [date_assimilated_through] log_score`.
+  `scenario [sweep:<p> ...] t_start t_stop [date_start date_stop] role streams origin lead assimilated_through [date_assimilated_through] log_score log_score_given_survival surviving_mass n_particles n_live`.
   `streams` lists the streams scored, comma-separated. A free-forward score
   writes no joint row.
 - `joint_summary_rows.tsv`: one row per (scenario, sweep point, role), with
-  `n n_unscored log_score_sum log_score_mean`. Over the held-out rows,
-  `log_score_sum` is the one-step score of every stream together, log p(held-out
-  rows | training rows).
+  `n n_unscored log_score_sum log_score_mean n_rows_with_failure min_surviving_mass`.
+  Over the held-out rows, `log_score_sum` is the one-step score of every stream
+  together, an estimate of log p(held-out rows | training rows). This holds for
+  the joint `log_score` only, never for `log_score_given_survival`, and with two
+  qualifications: the parameters are not updated by the held-out rows, or are
+  updated only approximately, so the sum is of predictions that do not all
+  condition on every earlier row's information about the parameters; and rows of
+  several streams that end at one stop are each predicted from the same origin,
+  so their separate scores in `scored_rows.tsv` do not chain, while the joint
+  row's score does.
 
 `assimilated_through` on a one-step row is the conditioning end: the end of the
 latest row, of any stream, with a value that the filter had assimilated before
@@ -1733,9 +1780,10 @@ The target files:
 - `joint_targets.tsv`: one row per target end time, the log score of every
   stream's target ending then, scored together, and one row with `lead` empty
   for every target of the forecast together, with the columns
-  `scenario [sweep:<p> ...] t_start t_stop [date_start date_stop] role streams origin lead log_score`.
+  `scenario [sweep:<p> ...] t_start t_stop [date_start date_stop] role streams origin lead log_score log_score_given_survival surviving_mass n_particles n_live`.
 - `joint_summary_targets.tsv`: one row per (scenario, sweep point, role, lead),
-  with `n n_unscored log_score_sum log_score_mean`.
+  with
+  `n n_unscored log_score_sum log_score_mean n_rows_with_failure min_surviving_mass`.
 
 Rows of different streams, conditions, roles or leads are never pooled. Each row
 of `scored_rows.tsv` and `scored_targets.tsv` is one stream's row. In one-step
@@ -1747,7 +1795,7 @@ scored separately although they share one predicted state. That total is
 `joint_summary_rows.tsv`'s `log_score_sum`. In forecast mode each target is
 predicted from the training rows alone.
 
-- `score.json` (schema tag `camdl.score/v4`): the prediction's run id;
+- `score.json` (schema tag `camdl.score/v5`): the prediction's run id;
   `parameters` (`posterior`; `winner`, an optimizer run's winning point, whose
   conditioning is verified from the run's training rows; or `fixed_point`, a
   point given by a file); `conditioning`, what the parameters were fitted to
@@ -1760,7 +1808,11 @@ predicted from the training rows alone.
   forecast's covariate statements; `labels`
   (`conditional on covariates observed after the origin` under
   `--covariate NAME=realised`, `held out as declared, not verified` for a fixed
-  point's held-out rows); per stream and mode the rows scored and their digest;
+  point's held-out rows); `survival`, which columns are the joint score
+  (`log_score`) and which are of the predictive given survival (`mean`, the
+  quantiles, `crps`, the WIS columns, `pit`, `in_50`, `in_90`,
+  `log_score_given_survival`), with `rows_with_failure` and `min_surviving_mass`
+  over the scored rows; per stream and mode the rows scored and their digest;
   the sets of streams the joint rows are of; the notes; and `forcings_held`,
   each forcing the computation held outside its range under
   `--allow-forcing-extrapolation`, which `score` also prints on stderr.
