@@ -158,8 +158,8 @@ impl DrawRatios {
             Ok(w) => Ok(WeightsAt::Reweighted(Arc::new(w))),
             Err(WeightsError::NoPositiveWeight) => Err(format!(
                 "every one of the {} posterior draws' filters gave a row after the training rows zero likelihood by \
-                 t = {}, so no draw has weight left to predict the rows after it from. Rerun with more particles \
-                 (--particles), or with --parameter-update fixed to predict from equal weights.",
+                 t = {}, so no draw has weight left to predict from after it. Rerun with more particles \
+                 (--particles); --parameter-update fixed fails on such a draw too.",
                 self.draws.len(),
                 crate::quantile::fmt_time(last)
             )),

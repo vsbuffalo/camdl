@@ -250,6 +250,7 @@ cooling = 0.7"#, "");
                          "--by-chain"]);
     assert!(!out.status.success());
     assert!(stderr(&out).contains("cannot be combined with --horizon"), "{}", stderr(&out));
+    assert!(stderr(&out).contains("(--condition filter --by-chain)") && !stderr(&out).contains("--scenario"), "{}", stderr(&out));
 }
 
 /// Held-out rows in the training file under `holdout_after = 24`, or in a

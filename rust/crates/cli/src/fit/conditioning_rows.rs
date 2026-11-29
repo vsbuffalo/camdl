@@ -364,10 +364,11 @@ fn refuse_at_or_before_extent(partition: &TrainingPartition, bound: &RowsByStrea
             return Err(format!(
                 "row {} of '{stream}' (time {}) ends at t = {}, at or before the training extent, t = {}, the latest \
                  end among every stream's training rows; the training rows of {} reach that time. Every row given \
-                 after a stream's training rows must end strictly after the training rows of every stream: the \
-                 draws' weights given rows after the training rows are the filter's likelihood increments after the \
-                 training extent, which leave out a row ending at or before it.\n  Give '{stream}' only rows that end \
-                 after t = {}, or refit with this row among the training rows.",
+                 after a stream's training rows must end strictly after the training rows of every stream: under \
+                 --parameter-update reweight the draws' weights given those rows are the products of the filter's \
+                 likelihood increments after the training extent, which leave out a row ending at or before it, and \
+                 the same rows are admitted under either policy, so that the two predict the same rows.\n  Give \
+                 '{stream}' only rows that end after t = {}, or refit with this row among the training rows.",
                 i + 1,
                 fmt_time(r.label),
                 fmt_time(end),

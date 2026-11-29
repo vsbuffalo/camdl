@@ -198,12 +198,24 @@ pub(crate) fn refuse_unsupported(args: &crate::args::PredictArgs) -> Result<(), 
     if args.posterior.by_chain { asked.push("--by-chain"); }
     if args.posterior.model.is_some() { asked.push("--model"); }
     if !asked.is_empty() {
+        let mut remedies: Vec<&str> = Vec::new();
+        if !args.flags.enable.is_empty() || !args.flags.disable.is_empty() {
+            remedies.push("To forecast with interventions switched on or off, declare a scenario that does it \
+                           and pass --scenario.");
+        }
+        if args.posterior.by_chain {
+            remedies.push("Per-chain bands are written by a one-step prediction (--condition filter \
+                           --by-chain); forecast-samples.tsv names each joint sample's chain and draw and \
+                           carries its weight, from which one chain's forecast can be read.");
+        }
+        if args.posterior.model.is_some() {
+            remedies.push("A model file's quantities are evaluated by --condition none.");
+        }
         return Err(format!(
             "{} cannot be combined with --horizon yet: a forecast writes no quantities \
              table and no per-chain band, and its arms are the fitted model and the named \
-             scenarios. To forecast with interventions switched on or off, declare a \
-             scenario that does it and pass --scenario; or run --condition none.",
-            asked.join(", ")));
+             scenarios. {}",
+            asked.join(", "), remedies.join(" ")));
     }
     Ok(())
 }
