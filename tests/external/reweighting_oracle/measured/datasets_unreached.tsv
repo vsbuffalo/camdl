@@ -4,6 +4,6 @@
 # kl: KL(P*_week || P^_week) in nats over the 21 counts; log_score_loss: E_{y ~ P*_week}[-log P^_week(y)] in nats.
 # replicates: available ones, over all data sets; replicates_finite: those whose error is finite. Other columns as in committed_unreached.tsv.
 # Regenerate: make reweighting-measure (from the repository root).
-estimator	replicates	replicates_finite	rows	unreached_fraction	pstar_mass_unreached_median	pstar_mass_unreached_max	kl_unreached_omitted_mean
-E4	440	173	2200	0.318182	0	6.04397e-05	0.000180025
-E4_0	285	126	1425	0.301754	0	1.61195e-05	0.00160986
+estimator	replicates	replicates_finite	rows	unreached_fraction	pstar_mass_unreached_mean	pstar_mass_unreached_median	pstar_mass_unreached_max	kl_unreached_omitted_mean
+E4	440	173	2200	0.318182	6.57915e-07	0	6.04397e-05	0.000180025
+E4_0	285	126	1425	0.301754	4.9059e-07	0	1.61195e-05	0.00160986

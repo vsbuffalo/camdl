@@ -574,18 +574,18 @@ def score(bridge: Path, with_crps: bool = False) -> None:
         for est in ("E4", "E4_0"):
             rows = [runs.errors[(COMMITTED_SEED, est, n, k)][w] for k in runs.reps(COMMITTED_SEED, est, n, reps_c) for w in SCORED_ORIGINS]
             if not rows:
-                supp.append([n, est, 0, *["NA"] * 5])
+                supp.append([n, est, 0, *["NA"] * 6])
                 continue
             mass = np.array([float(r["pstar_mass_unreached"]) for r in rows])
             omitted = interval([float(r["kl_unreached_omitted"]) for r in rows])
-            supp.append([n, est, len(rows), float(np.mean(mass > 0)), float(np.median(mass)), float(mass.max()), omitted.mean])
+            supp.append([n, est, len(rows), float(np.mean(mass > 0)), float(np.mean(mass)), float(np.median(mass)), float(mass.max()), omitted.mean])
     write_table(
         RESULTS / "committed_unreached.tsv",
         provenance(f"Where camdl's predictive gives probability 0 to a count the exact P* gives positive probability, so that KL(P* || P^) is infinite: committed data set, weeks {SCORED_ORIGINS[0]}-{SCORED_ORIGINS[-1]}.",
                    ["rows: (replicate, week) rows of replicates in which the estimator is available. unreached_fraction: the share of rows with such a count;",
-                    "pstar_mass_unreached: P*'s probability of those counts, median and maximum over rows. kl_unreached_omitted_mean: the mean of the KL terms over the other counts alone,",
+                    "pstar_mass_unreached: P*'s probability of those counts (0 in a row without one), mean, median and maximum over rows. kl_unreached_omitted_mean: the mean of the KL terms over the other counts alone,",
                     "which is not a divergence and which no criterion reads."]),
-        ["particles", "estimator", "rows", "unreached_fraction", "pstar_mass_unreached_median", "pstar_mass_unreached_max", "kl_unreached_omitted_mean"], supp)
+        ["particles", "estimator", "rows", "unreached_fraction", "pstar_mass_unreached_mean", "pstar_mass_unreached_median", "pstar_mass_unreached_max", "kl_unreached_omitted_mean"], supp)
 
     # Band widths: E0-E2 from sampled exact predictives; E4 and E4_0 camdl's own bands.
     band_requests, band_keys, band_rows = [], [], []
@@ -726,13 +726,13 @@ def score(bridge: Path, with_crps: bool = False) -> None:
         rows = [runs.errors[(s, est, n_d, k)][w] for s in seeds for k in runs.reps(s, est, n_d, reps_d) for w in SCORED_ORIGINS]
         reps_finite = sum(np.isfinite(runs.error(s, est, n_d, k)) for s in seeds for k in runs.reps(s, est, n_d, reps_d))
         mass = np.array([float(r["pstar_mass_unreached"]) for r in rows])
-        unreached.append([est, len(rows) // len(SCORED_ORIGINS), reps_finite, len(rows), float(np.mean(mass > 0)), float(np.median(mass)), float(mass.max()),
+        unreached.append([est, len(rows) // len(SCORED_ORIGINS), reps_finite, len(rows), float(np.mean(mass > 0)), float(np.mean(mass)), float(np.median(mass)), float(mass.max()),
                           float(np.mean([float(r["kl_unreached_omitted"]) for r in rows]))])
     write_table(
         RESULTS / "datasets_unreached.tsv",
         provenance(f"Where camdl's predictive gives probability 0 to a count P* gives positive probability, across the {len(seeds)} usable data sets at N = {n_d}, weeks 8-12.",
                    ["replicates: available ones, over all data sets; replicates_finite: those whose error is finite. Other columns as in committed_unreached.tsv."]),
-        ["estimator", "replicates", "replicates_finite", "rows", "unreached_fraction", "pstar_mass_unreached_median", "pstar_mass_unreached_max", "kl_unreached_omitted_mean"],
+        ["estimator", "replicates", "replicates_finite", "rows", "unreached_fraction", "pstar_mass_unreached_mean", "pstar_mass_unreached_median", "pstar_mass_unreached_max", "kl_unreached_omitted_mean"],
         unreached)
 
     if with_crps:

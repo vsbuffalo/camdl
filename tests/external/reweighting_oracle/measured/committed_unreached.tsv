@@ -3,17 +3,17 @@
 # S = 200 draws of beta from the exact p(beta | y_1:6) per replicate; weights by camdl's score crate (examples/reweighting_bridge.rs).
 # kl: KL(P*_week || P^_week) in nats over the 21 counts; log_score_loss: E_{y ~ P*_week}[-log P^_week(y)] in nats.
 # rows: (replicate, week) rows of replicates in which the estimator is available. unreached_fraction: the share of rows with such a count;
-# pstar_mass_unreached: P*'s probability of those counts, median and maximum over rows. kl_unreached_omitted_mean: the mean of the KL terms over the other counts alone,
+# pstar_mass_unreached: P*'s probability of those counts (0 in a row without one), mean, median and maximum over rows. kl_unreached_omitted_mean: the mean of the KL terms over the other counts alone,
 # which is not a divergence and which no criterion reads.
 # Regenerate: make reweighting-measure (from the repository root).
-particles	estimator	rows	unreached_fraction	pstar_mass_unreached_median	pstar_mass_unreached_max	kl_unreached_omitted_mean
-50	E4	200	0.815	1.39532e-05	0.000111356	0.00123663
-50	E4_0	0	NA	NA	NA	NA	NA
-200	E4	250	0.5	1.64233e-08	0.000101383	0.000467951
-200	E4_0	0	NA	NA	NA	NA	NA
-500	E4	250	0.38	0	1.40787e-05	0.000382508
-500	E4_0	0	NA	NA	NA	NA	NA
-2000	E4	250	0.28	0	9.15316e-07	0.000331029
-2000	E4_0	0	NA	NA	NA	NA	NA
-5000	E4	250	0.208	0	9.15316e-07	0.000321946
-5000	E4_0	5	0.2	0	3.28465e-08	0.0115144
+particles	estimator	rows	unreached_fraction	pstar_mass_unreached_mean	pstar_mass_unreached_median	pstar_mass_unreached_max	kl_unreached_omitted_mean
+50	E4	200	0.815	3.3393e-05	1.39532e-05	0.000111356	0.00123663
+50	E4_0	0	NA	NA	NA	NA	NA	NA
+200	E4	250	0.5	4.75709e-06	1.64233e-08	0.000101383	0.000467951
+200	E4_0	0	NA	NA	NA	NA	NA	NA
+500	E4	250	0.38	1.1577e-06	0	1.40787e-05	0.000382508
+500	E4_0	0	NA	NA	NA	NA	NA	NA
+2000	E4	250	0.28	1.23095e-07	0	9.15316e-07	0.000331029
+2000	E4_0	0	NA	NA	NA	NA	NA	NA
+5000	E4	250	0.208	5.33562e-08	0	9.15316e-07	0.000321946
+5000	E4_0	5	0.2	6.5693e-09	0	3.28465e-08	0.0115144
