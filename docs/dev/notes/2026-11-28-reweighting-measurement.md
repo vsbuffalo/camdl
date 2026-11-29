@@ -7,9 +7,11 @@ reweighting measurement" and "Parameter treatment".
 
 Status: every estimator of the proposal run, and the four acceptance criteria
 evaluated as they were fixed on 2026-11-29. Criteria 1 (availability across the
-data sets), 2 and 4 fail; criteria 1 on the committed data set and 3 pass. Under
-the proposal the default of `ParameterUpdate` therefore goes back to the
-maintainer. E4x and the thinned-PMMH configuration were not run.
+data sets), 2 and 4 fail; criteria 1 on the committed data set and 3 pass. The
+maintainer waived the availability failure across the data sets (D27, below) and
+revised criteria 2 and 4 after the results to the expected CRPS excess (D26,
+below); both revised criteria pass. E4x and the thinned-PMMH configuration were
+not run.
 
 ## Results
 
@@ -48,6 +50,81 @@ rows condition), and 13 because a draw's filter lost its particles without a
 zero likelihood before it; one data set (seed 73) failed in all 10 replicates.
 Both refusals are the proposal's rules, and neither depends on reweighting:
 under `--parameter-update fixed` the same draws fail the same way.
+
+## Criterion 1 across the data sets failed and was waived (D27)
+
+Criterion 1 across the usable data sets failed: E4 produced a prediction in 440
+of the 500 replicates, below the bar of 95%. The bar is unchanged and the
+criterion is not counted as passed. The maintainer waived it as a blocker for
+making reweighting the default. The refusals behind it, a draw's filter giving a
+training row zero likelihood or losing its particles, are shared by both
+policies, and reweighting raises availability: under `--parameter-update fixed`,
+the existing default, camdl produced a prediction in 285 of the same 500
+replicates, because fixed also refuses wherever a draw's filter gives a row
+after the training rows zero likelihood. Keeping fixed on grounds of
+availability would lower it. The training-row zeros and the particle losses are
+referred to a separate investigation of the filter's numerical reliability.
+
+## A post hoc revision of criteria 2 and 4 (D26)
+
+This revision was made after the results were seen, and the criteria as fixed on
+2026-11-29 keep their verdicts above. The reason for it is a problem of support.
+KL(P* ‖ P̂) is infinite whenever P̂ gives probability zero to a count to which P*
+gives a positive probability, and camdl's particle predictive does so wherever
+the largest number of infections among its particles is below a count P* can
+reach. The infinite divergences are themselves a result: they show that the
+particle predictive misses part of the oracle's support. Their size is in the
+table below.
+
+The revised criteria replace the divergence with the expected CRPS excess,
+E_{y∼P*}[CRPS(P̂, y)] − E_{y∼P*}[CRPS(P*, y)], which is finite whatever the
+support of P̂. For distributions on the integer counts, CRPS(F, y) = Σ_k (F(k) −
+1{y ≤ k})², and its expectation under P* is Σ_k (F(k) − F*(k))² + Σ_k F*(k)(1 −
+F*(k)), so the excess is Σ_k (F̂(k) − F*(k))², with F̂ and F* the distribution
+functions of P̂ and P*. `measured/crps_excess.tsv` computes exactly that sum over
+the counts 0 to 20 (`crps_excess` in `gen/measure.py`), from the same P̂ as the
+divergence: for E4 and E4₀ camdl's mixture density over the particles at every
+count, for E0 and E3z the mixture of the draws' exact predictives. It uses no
+fair-ensemble correction and no further Monte Carlo sampling. A replicate's
+value is its mean over origins 8 to 12. The margin, the pairing and the
+intervals are those of criteria 2 and 4: on the committed data set, paired over
+the replicates in which E4 succeeded, 95% Student-t interval across replicates;
+across the data sets, per data set the mean over its successful replicates, the
+interval across data sets, and the bound 10% of the mean over data sets of E0's
+value.
+
+| Revised criterion                                    | Result                                                                 | Verdict |
+| ---------------------------------------------------- | ---------------------------------------------------------------------- | ------- |
+| 2. E4 below E0, committed data set, N = 500          | E4 2.60e-4, E0 0.0139; difference −0.0137, interval [−0.0147, −0.0126] | pass    |
+| 4. E4 − E0 across data sets below 10% of E0, N = 500 | −0.00400, interval [−0.00643, −0.00156], 49 data sets; bound 4.21e-4   | pass    |
+
+Beside them, from the same table: across the data sets E3z − E0 is −0.00401
+[−0.00644, −0.00157], E4₀ − E0 is +4.6e-5 [5.9e-6, 8.6e-5] over 34 data sets,
+and E4 − E4₀ is −0.00126 [−0.00182, −0.00070] over the 34 data sets in which
+both succeed, defined on all of them. On the committed data set E4 − E0 is
+between −0.0129 and −0.0137 at every particle count from 50 to 5000.
+
+**The oracle's probability outside the particle predictive's support**
+(`measured/committed_unreached.tsv`, `measured/datasets_unreached.tsv`, written
+by `make reweighting-measure`): P*'s probability of the counts to which P̂ gives
+probability zero, over the (replicate, week) rows of weeks 8 to 12 of the
+replicates in which the estimator is available. E0 to E3z use exact per-draw
+predictives and have none.
+
+| Data         | N    | Estimator | Rows | Rows with such counts | Mass: mean | Mass: max |
+| ------------ | ---- | --------- | ---- | --------------------- | ---------- | --------- |
+| committed    | 50   | E4        | 200  | 0.815                 | 3.3e-5     | 1.1e-4    |
+| committed    | 200  | E4        | 250  | 0.500                 | 4.8e-6     | 1.0e-4    |
+| committed    | 500  | E4        | 250  | 0.380                 | 1.2e-6     | 1.4e-5    |
+| committed    | 2000 | E4        | 250  | 0.280                 | 1.2e-7     | 9.2e-7    |
+| committed    | 5000 | E4        | 250  | 0.208                 | 5.3e-8     | 9.2e-7    |
+| committed    | 5000 | E4₀       | 5    | 0.200                 | 6.6e-9     | 3.3e-8    |
+| 50 data sets | 500  | E4        | 2200 | 0.318                 | 6.6e-7     | 6.0e-5    |
+| 50 data sets | 500  | E4₀       | 1425 | 0.302                 | 4.9e-7     | 1.6e-5    |
+
+E4₀ is available in no committed replicate at 50 to 2000 particles. The mass
+outside the support falls with the particle count, its mean by a factor of about
+600 from 50 to 5000 particles, and is at most 1.1e-4 in any row.
 
 ## Question
 
@@ -179,6 +256,7 @@ takes; E3 also where some draw's ratio is zero.
 ```bash
 make reweighting-measure-runs   # jobs, the harness in 8 shards, collect → measured/runs_*.tsv (about 25 minutes here)
 make reweighting-measure        # → every other table of measured/, criteria.tsv included (about 1 minute)
+make reweighting-measure-crps   # the same, and measured/crps_excess.tsv for the revised criteria
 ```
 
 `reweighting-measure-runs` writes each finished replicate to
