@@ -1159,9 +1159,9 @@ const ARM64: Pins = &[
     ]),
     ("forecast", &[
         ("forecast-samples.tsv", "f15f0650c3b36849"),
-        ("forecast.json", "d902c49a24b981c0"),
-        ("forecast/daily_cases.tsv", "95367675861520b8"),
-        ("forecast/survey.tsv", "ceeea5e2a882fadc"),
+        ("forecast.json", "cc568554dd818a56"),
+        ("forecast/daily_cases.tsv", "597f8b732d0e53f2"),
+        ("forecast/survey.tsv", "7de8bb76f89110ba"),
         ("report.json", "115a04ad7a5c2369"),
     ]),
     ("one_step", &[

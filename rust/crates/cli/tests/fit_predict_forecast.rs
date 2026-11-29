@@ -125,7 +125,7 @@ fn a_forecast_starts_at_the_training_extent_and_counts_each_streams_own_periods(
 
     let manifest: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(fdir.join("forecast.json")).unwrap()).unwrap();
-    assert_eq!(manifest["schema"], "camdl.forecast/v12");
+    assert_eq!(manifest["schema"], "camdl.forecast/v13");
     let fit_run = fit_store_support::the_run(&dir.join("results"));
     let identity = fit_store_support::json(&fit_run.join("identity.json"));
     // The engine stamp is spelled as the run's `identity.json` spells it: the
@@ -147,7 +147,7 @@ fn a_forecast_starts_at_the_training_extent_and_counts_each_streams_own_periods(
     assert!(manifest.get("held_out").is_none(), "no held-out record in forecast.json");
     assert!(manifest["targets"].as_array().unwrap().iter()
         .all(|t| t.get("held_out").is_none() && t.get("has_held_out_row").is_none()));
-    assert_eq!(manifest["mode"], "fixed_origin");
+    assert!(manifest.get("mode").is_none(), "the request is in options.requests");
     assert_eq!(manifest["origin"]["t"], 24.0, "the origin is the training extent");
     assert_eq!(manifest["horizon"]["duration"], 28.0);
     assert_eq!(manifest["conditioning_rows"]["through"]["t"], 24.0);
@@ -174,7 +174,8 @@ fn a_forecast_starts_at_the_training_extent_and_counts_each_streams_own_periods(
     assert_eq!((daily[0]["t_start"].as_str(), daily[0]["t_stop"].as_str()), ("24", "25"));
     assert_eq!(daily[27]["periods_ahead"], "28");
     for r in daily.iter().chain(&weekly) {
-        assert_eq!((r["mode"].as_str(), r["quantity"].as_str()), ("forecast", "observation"), "{r:?}");
+        assert!(!r.contains_key("mode"), "{r:?}");
+        assert_eq!(r["quantity"].as_str(), "observation", "{r:?}");
     }
     for r in daily.iter().chain(&weekly) {
         assert_eq!(r["n_samples"], (8 * 100).to_string());

@@ -438,7 +438,7 @@ forecasts above are three predictions. The rules are in the run spec, §2.2.2,
 "Forcings read after the origin".
 
 It writes `forecast/<stream>.tsv` (one row per target: `t_start`, `t_stop`,
-`mode`, `periods_ahead`, `lead`, `quantity`, the mean and the `q05…q95` band),
+`periods_ahead`, `lead`, `quantity`, the mean and the `q05…q95` band),
 `forecast-samples.tsv` (joint samples, each one trajectory across every target),
 and `forecast.json` (the origin, the reach, the rows that conditioned the
 parameters and the state, each target's design values and the design mode with

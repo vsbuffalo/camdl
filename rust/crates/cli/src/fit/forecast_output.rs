@@ -6,7 +6,7 @@
 //! builds the [`ForecastPlan`], runs the [`fixed_origin_forecast`] driver over
 //! the posterior draws, and writes the forecast artifact:
 //!
-//! - `forecast/<stream>.tsv`: one row per target, with its period, mode,
+//! - `forecast/<stream>.tsv`: one row per target, with its period,
 //!   periods ahead, lead time, quantity, quantiles and mean;
 //! - `forecast-samples.tsv`: joint samples, each a complete trajectory across
 //!   every target (D54), with the quantity each value is a draw of;
@@ -55,7 +55,7 @@ impl DrawRef {
 }
 
 /// The `schema` tag of `forecast.json`.
-pub(crate) const FORECAST_SCHEMA: &str = "camdl.forecast/v12";
+pub(crate) const FORECAST_SCHEMA: &str = "camdl.forecast/v13";
 
 /// The file [`write_manifest`] writes in a forecast's directory.
 pub(crate) const FORECAST_MANIFEST: &str = "forecast.json";
@@ -1176,7 +1176,7 @@ fn write_tables(
         let dims = crate::fit::predict::index_dims_for(schema, source, &stratum_of(first).into_iter().map(|(d, _)| d).collect::<Vec<_>>());
         let mut header: Vec<String> = arm_header(&sweep);
         header.extend(dims.iter().cloned());
-        header.extend(["t_start", "t_stop", "mode", "periods_ahead", "lead", "quantity", "mean"]
+        header.extend(["t_start", "t_stop", "periods_ahead", "lead", "quantity", "mean"]
             .map(String::from));
         header.extend(QUANTILE_LEVELS.iter().map(|(_, l)| l.to_string()));
         header.push("n_samples".into());
@@ -1195,7 +1195,6 @@ fn write_tables(
                 .map(|d| stratum.iter().find(|(dd, _)| dd == d).map(|(_, l)| l.clone()).unwrap_or_default()));
             cells.push(fmt_time(t.measures.start()));
             cells.push(fmt_time(t.measures.end()));
-            cells.push(FORECAST_MODE.to_string());
             cells.push(t.periods_ahead.to_string());
             cells.push(fmt_time(t.lead));
             cells.push(FORECAST_QUANTITY.as_str().to_string());
@@ -1248,9 +1247,6 @@ fn write_tables(
     }
     Ok(written)
 }
-
-/// The `mode` cell of every row of `forecast/<stream>.tsv`.
-const FORECAST_MODE: &str = crate::fit_store::RequestKinds::Forecast.label();
 
 /// What the forecast's bands and samples are of: the driver draws each
 /// target's value from the observation model at each particle.
@@ -1353,7 +1349,6 @@ fn write_manifest(arms: &[ArmForecast], job: &ForecastJob, m: ManifestInputs) ->
         "address_key": address_key,
         "options": options,
         "calendar": job.calendar.to_json(),
-        "mode": "fixed_origin",
         "treatment": job.posterior.treatment().label(),
         "method": job.posterior.method.map(|m| m.as_str()),
         "origin": point(fc.plan.origin()),

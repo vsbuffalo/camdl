@@ -1496,7 +1496,7 @@ follows:
 | an eligible stream fails while it is produced                     | 1    |
 
 The manifest — `predictive.json` for free-forward and one-step predictions,
-`forecast.json` (`camdl.forecast/v12`) for a forecast — lists `produced` (leaf
+`forecast.json` (`camdl.forecast/v13`) for a forecast — lists `produced` (leaf
 names) and `skipped` (`{"stream", "reason"}`), so a consumer reads completeness
 off the artifact rather than the exit status. A stream asked for that cannot be
 produced refuses the request, so no written artifact lists one. A forecast also
@@ -1539,7 +1539,7 @@ A forecast's tables are:
 
 ```
 <run folder>/predict/forecast-<12 hex>/forecast/<stream>.tsv
-  scenario | sweep:<param>… | <dims…> | t_start | t_stop | mode | periods_ahead | lead
+  scenario | sweep:<param>… | <dims…> | t_start | t_stop | periods_ahead | lead
            | quantity | mean | q05 | q25 | q50 | q75 | q95 | n_samples
            | weights_reliable
 
@@ -1552,16 +1552,17 @@ A forecast's tables are:
   origin | chain | draw | log_ratio | weight
 ```
 
-`mode` is `forecast` on every row, `periods_ahead` how many of its stream's
-periods the target is ahead of the origin, counted from 1 for the first target
-that ends after it, `lead` its end minus the origin, and `quantity` is
-`observation`: the bands and the samples are of draws from the observation
-model. The bands and the mean are of the draws' mixture at their weights, by the
-rules of a one-step row (§2.2.2), and `weights_reliable` is `true` or `false`
-when the draws are reweighted and empty otherwise. A sample's `weight` is its
-draw's weight divided by the samples the draw gives, so the weights of an arm's
-samples sum to one; the samples are not resampled. `weights.tsv` is written only
-when the draws are reweighted.
+Every row of `forecast/` is a forecast target, predicted from the one origin
+`forecast.json` records; `periods_ahead` is how many of its stream's periods the
+target is ahead of the origin, counted from 1 for the first target that ends
+after it, `lead` its end minus the origin, and `quantity` is `observation`: the
+bands and the samples are of draws from the observation model. The bands and the
+mean are of the draws' mixture at their weights, by the rules of a one-step row
+(§2.2.2), and `weights_reliable` is `true` or `false` when the draws are
+reweighted and empty otherwise. A sample's `weight` is its draw's weight divided
+by the samples the draw gives, so the weights of an arm's samples sum to one;
+the samples are not resampled. `weights.tsv` is written only when the draws are
+reweighted.
 
 `forecast.json` also records what made the forecast and what it holds:
 
