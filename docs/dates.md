@@ -587,8 +587,7 @@ cannot step it along the calendar. State the offset in days: `tau + 30 'days`,
 refuses the same spelling the same way on an anchored model:
 `--to "last_obs + 6 months"` (and `holdout_after` and `pfilter --score-from`,
 which take the same form) asks for `"last_obs + 183 days"`, and a forecast's
-`--horizon "6 months"`, counted from the last training observation, asks for
-`"183 days"`.
+`--horizon "6 months"`, counted from the forecast origin, asks for `"183 days"`.
 
 **A step inside an ordinary expression.** `let landmark = origin + 6 'months` is
 refused at the `let`: a `let` is an ordinary expression, not a date position,

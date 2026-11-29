@@ -63,15 +63,18 @@ check -> simulate (sanity) -> synthetic recovery -> choose a method
 The predicted-vs-observed step is **one verb, not a hand-rolled pipeline**:
 `camdl predict @fit --stream <name>` resolves the fit's posterior draws and
 writes a tidy `predictive/<stream>.tsv` (`q05…q95` ribbon + typed
-`mode`/`treatment` columns, a `role` column saying whether the fit `trained` on
-each row or `held_out` it, the fit's `fit_rhat_max`/`fit_ess_min` stamp, and the
-per-row `rhat_mean`/`rhat_pred` convergence channels — act on `rhat_mean`, which
-observation noise cannot dilute) and `observed/<stream>.tsv` under the run
-directory. Join the two on `(time, <dims>)` and plot — do not glob the run store
-for `trace.tsv`, re-inject fixed params, shell `simulate --draws`, and
-pivot/quantile by hand; that reconstruction is exactly what this verb owns. Omit
-`--condition` for every prediction that applies: `free_forward` and `one_step`
-on chain-binomial, `free_forward` alone on ODE.
+`condition`/`treatment` columns, a `role` column saying whether the fit
+`trained` on each row or `held_out` it, the fit's `fit_rhat_max`/`fit_ess_min`
+stamp, and the per-row `rhat_mean`/`rhat_pred` convergence channels — act on
+`rhat_mean`, which observation noise cannot dilute) and `observed/<stream>.tsv`
+under the run directory. Join the two on `(time, <dims>)` and plot — do not glob
+the run store for `trace.tsv`, re-inject fixed params, shell `simulate --draws`,
+and pivot/quantile by hand; that reconstruction is exactly what this verb owns.
+Omit `--condition` for every prediction that applies: free-forward (`condition`
+`none`) and one-step (`filter`) on chain-binomial, free-forward alone on ODE. A
+held-out row is predicted one step ahead only when the prediction is given it:
+`camdl predict @fit --condition filter --data STREAM=FILE` with the file the fit
+was given, then `camdl score` on that prediction.
 
 Two reflexes it drills (and you should not import elsewhere): a failing
 convergence gate is _information_, not a thing to tune away; and `Â` (IF2

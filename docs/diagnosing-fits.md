@@ -635,19 +635,20 @@ one hides the very misfit you're hunting.
   every step, so it stays tight **iff** the filter can track the data. The right
   tool for _timing_ questions (does the model anticipate each next
   observation?). Chain-binomial only. Under `[data] holdout_after` the band
-  covers the training rows only, since a stored fit keeps its held-out rows'
-  dates and not their values; the `free_forward` rows at those dates are marked
-  `held_out` in the `role` column of `predictive/<stream>.tsv`. A model can pass
-  the free-forward check (wide enough to contain the data) yet fail one-step
-  (can't predict next week), and vice versa — which is why both are worth
-  emitting and carry a typed `mode` column so neither is read as the other.
+  covers the training rows, since a stored fit keeps its held-out rows' dates
+  and not their values; `--data STREAM=FILE` gives it the held-out rows, which
+  it then predicts one step ahead, marked `held_out` in the `role` column of
+  `predictive/<stream>.tsv`. A model can pass the free-forward check (wide
+  enough to contain the data) yet fail one-step (can't predict next week), and
+  vice versa — which is why both are worth emitting and carry a typed
+  `condition` column (`none`, `filter`) so neither is read as the other.
 - **Conditioned / smoothed path** — `camdl pfilter --save-paths`. This is pulled
   toward the data by construction and will track it even for a misspecified
   model. It **cheats** for the purpose of model-checking: a smoothed ribbon that
   hugs the data is not evidence the model is right.
 
-`camdl predict` writes both predictive modes (stacked in
-`predictive/<stream>.tsv`, keyed by the `mode` column) and the observed series
+`camdl predict` writes both predictions (stacked in `predictive/<stream>.tsv`,
+keyed by the `condition` column) and the observed series
 (`observed/<stream>.tsv`) under the run directory, ready to join on
 `(time, <dims>)` and plot — one facet per stratum. Read the predictive band as a
 **quantile ribbon** (`q05…q95`), never a mean: averaging stochastic replicates

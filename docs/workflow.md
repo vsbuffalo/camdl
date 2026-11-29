@@ -479,13 +479,13 @@ the run directory:
   mechanistic models live. Read `rhat_pred` only when the interval you are
   quoting is genuinely dominated by irreducible observation noise. An empty cell
   is a refusal — fewer than 2 chains, fewer than 4 draws per chain, a
-  `draws.tsv` with no chain column, or a row that never moved — never a pass;
-  the `one_step` mode leaves both pairs empty, because its cell pools over
-  filter particles as well as draws.
+  `draws.tsv` with no chain column, or a row that never moved — never a pass; a
+  one-step row leaves both pairs empty, because its cell pools over filter
+  particles as well as draws.
 
   `--by-chain` is the follow-up once `rhat_mean` has flagged a row: it adds a
   leading `chain` column and one extra band per chain beside the pooled `all`
-  rows, on **both** modes, so you can see _which_ way the chains disagree.
+  rows, for **both** requests, so you can see _which_ way the chains disagree.
   Overlapping per-chain forward bands mean the pooled band summarises one
   forecast; separated ones mean it is a mixture of several, and quoting its
   quantiles reads as uncertainty where the truth is disagreement — opposite
@@ -522,7 +522,7 @@ pred = pl.read_csv(".../predictive/onset.tsv", separator="\t")
 obs  = pl.read_csv(".../observed/onset.tsv",   separator="\t")
 ```
 
-**Two modes answer two questions** (see
+**Two requests answer two questions** (see
 [`camdl docs diagnosing-fits`](diagnosing-fits.md) §5). Omit `--condition` to
 emit every one that applies to the fit's backend:
 
@@ -532,17 +532,17 @@ emit every one that applies to the fit's backend:
 - `--condition filter` — the honest short-horizon forecast `p(y_t | y_{1:t-1})`:
   re-condition on the data each step. Chain-binomial only (an ODE fit's one-step
   is identical to its free-forward and is refused with a redirect). Pools over a
-  posterior subsample (`--n-draws`, default 200); both modes stack in the same
-  file, distinguished by the `condition` column.
+  posterior subsample (`--n-draws`, default 200); both stack in the same file,
+  distinguished by the `condition` column. Without more data it covers the
+  training rows; `--data STREAM=FILE` gives it the rows after them, and it
+  predicts each held-out row from the rows before it.
 
-`camdl predict` refuses an optimizer fit (IF2 / NLopt) with an actionable
-message — such a fit returns one best-fit point, not a distribution, so there is
-no posterior band to draw; get its parameters with
-`camdl fit summary <run>
---params-only` and predict at that point with
-`camdl predict <model> --params params.toml --data …`, whose bands carry process
-and observation noise and no parameter uncertainty (`treatment` is `plug_in`;
-see [Predict from a fixed point](commands.md#predict-from-a-fixed-point)).
+A run of an optimizer (IF2 / NLopt) returns one best-fit point, not a
+distribution, and `camdl predict` predicts it once at that point: its bands
+carry process and observation noise and no parameter uncertainty (`treatment` is
+`plug_in`). Any other point is predicted with
+`camdl predict <model> --params params.toml --data …` (see
+[Predict from a fixed point](commands.md#predict-from-a-fixed-point)).
 
 If the model declares a `quantities {}` block, `camdl predict` also bands each
 derived quantity over the same posterior draws into

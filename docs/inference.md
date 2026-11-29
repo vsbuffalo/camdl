@@ -241,15 +241,16 @@ one-step-ahead band that carries full posterior parameter uncertainty is
 `camdl predict @fit --condition filter`: it re-runs the bootstrap filter once
 per posterior draw, samples `ỹ` from the propagated (pre-reweight) particles at
 each observation time, and pools over (particles × draws) into the `q05…q95`
-columns of `predictive/<stream>.tsv` — `mode=one_step,
-treatment=posterior`. If
-the filter of any draw collapses, the prediction fails rather than pooling the
-draws that survived, which would leave out the draws that fit the data worst;
-rerun with more `--particles`. This is chain-binomial only (an ODE fit's
-one-step reduces to its free-forward band). Under `[data] holdout_after` the
-band covers the training rows only, since a stored fit keeps its held-out rows'
-dates and not their values; the `free_forward` rows at those dates carry `role`
-`held_out`. See [`camdl docs workflow`](workflow.md) §7.
+columns of `predictive/<stream>.tsv` — `condition=filter`,
+`treatment=posterior`. If the filter of any draw collapses, the prediction fails
+rather than pooling the draws that survived, which would leave out the draws
+that fit the data worst; rerun with more `--particles`. This is chain-binomial
+only (an ODE fit's one-step reduces to its free-forward band). Under
+`[data] holdout_after` the band covers the training rows, since a stored fit
+keeps its held-out rows' dates and not their values; given the fit's data file
+with `--data STREAM=FILE`, it goes on through the held-out rows, predicting each
+from the rows before it, with `role` `held_out`. See
+[`camdl docs workflow`](workflow.md) §7.
 
 ### Forecasts from the end of the training rows
 
@@ -267,7 +268,10 @@ starts only where a declared period starts, the periods come from the stream's
 declaration (its `covers` width, or its `emit_schedule`), never from the spacing
 of past rows. The draws are pooled with equal weights, and a draw whose filter
 fails, or any particle that dies after the origin, fails the whole forecast
-rather than being dropped. Chain-binomial posteriors only for now.
+rather than being dropped. `--origin TIME` issues the forecast from a later row
+end, with the rows up to it supplied by `--data`; they condition each draw's
+state and leave its weight unchanged. A forecast is computed on the
+chain-binomial backend only.
 
 ### What happens at each observation time
 
@@ -1856,21 +1860,24 @@ weekly_cases = "data/cases.tsv"
 ```
 
 A stored fit keeps the held-out rows' dates and not their values, so
-`camdl compare` refuses to score the held-out rows of a stored fit run, whether
-it held them out with `holdout_after` or with `[data.holdout]`, wholly or in
-part. The refusal names the run store's scores, which this camdl does not write;
-`--in-sample` compares the fits on their training rows. To score a held-out
-window, use the `pfilter --save-prequential --score-from` recipe below.
+`camdl compare` scores the held-out rows of a stored fit run from the outcome
+files it is given, `--data STREAM=FILE` (the files the fit was given) or
+`--data-held-out STREAM=FILE` (the held-out rows alone), which it passes to the
+one-step prediction it makes of each run; without them it reads a stored score
+of a prediction that holds those rows, or refuses and names the options.
+`--in-sample` compares the fits on their training rows. The
+`pfilter --save-prequential --score-from` recipe below scores a held-out window
+at one point without the run store.
 
 A fit on the ODE backend (`mh`, or an NLopt optimizer, with `backend = "ode"`)
 is scored without a filter: given θ its trajectory is fixed, so `compare`
 evaluates each observation's exact density at the trajectory run from the start
 at that θ, through the fit's own likelihood, and averages the densities over the
 thinned posterior draws (`basis = ode_free_forward`). A stored fit's held-out
-rows are refused as above. An ODE row is not differenced against a filtered row:
-the filter's log-likelihood estimate is biased downward and the ODE score is
-not, so their Δ would carry that bias. `camdl docs model-comparison` §8 gives
-the details.
+rows are read from the outcome files as above. An ODE row is not differenced
+against a filtered row: the filter's log-likelihood estimate is biased downward
+and the ODE score is not, so their Δ would carry that bias.
+`camdl docs model-comparison` §8 gives the details.
 
 The equivalent manual construction scores the held-out window with `pfilter`
 yourself, from the θ̂ of a fit that declared the cutoff:

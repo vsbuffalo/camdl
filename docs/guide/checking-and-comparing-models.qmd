@@ -182,8 +182,8 @@ optimistic by roughly the number of parameters fitted according to the footer,
 and the negative binomial fitted one more, so a fair comparison would move
 `Δelpd` slightly further against it; the conclusion, no preference either way,
 does not change. [Model comparison in camdl](../methods/model-comparison.md)
-gives the details, the evidence scale in decibans, and a held-out mode that
-scores days the fit did not see.
+gives the details, the evidence scale in decibans, and a held-out comparison
+that scores days the fit did not see.
 
 :::
 
