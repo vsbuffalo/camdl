@@ -594,7 +594,7 @@ fn degenerating(seed: &str, holdout: bool) -> (tempfile::TempDir, PathBuf, tempf
 /// out the draw under which the rows were least probable. At seed 4, draw 0
 /// of two collapses at t = 29: with the rows after day 20 held out the
 /// prediction conditions on none of them and succeeds, and conditioned on
-/// every row it fails, naming the draw and the remedy. A score assimilates
+/// every row it fails, naming the draw, the stop and the remedy. A score assimilates
 /// no row, so it never collapses a filter the prediction did not.
 #[test]
 fn a_draw_collapsing_on_a_row_after_the_cut_fails_the_prediction_that_conditions_on_it() {
@@ -603,7 +603,7 @@ fn a_draw_collapsing_on_a_row_after_the_cut_fails_the_prediction_that_conditions
     let (_fresh, _root, _cwd, out) = degenerating("4", false);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "a collapsed draw must fail the prediction:\n{err}");
-    assert!(err.contains("1 of 2 posterior draws collapsed") && err.contains("draw 0"), "{err}");
+    assert!(err.contains("1 of 2 posterior draws lost its particles (first: copy 0 of the fixed point, at the stop at t = 29"), "{err}");
     assert!(err.contains("--particles"), "{err}");
 }
 
@@ -614,7 +614,7 @@ fn a_draw_collapsing_on_a_conditioning_row_fails_the_prediction() {
     let (_fresh, _root, _cwd, out) = degenerating("2", true);
     let err = String::from_utf8_lossy(&out.stderr);
     assert!(!out.status.success(), "a collapsed draw must fail the prediction:\n{err}");
-    assert!(err.contains("1 of 2 posterior draws collapsed") && err.contains("draw 1"), "{err}");
+    assert!(err.contains("1 of 2 posterior draws lost its particles (first: copy 1 of the fixed point"), "{err}");
 }
 
 /// The refusals of `--data` and of the outcome rows.

@@ -5586,23 +5586,111 @@ struct DrawRecord {
     held_out: Vec<Vec<Vec<f64>>>,
 }
 
+/// A draw the one-step pool filters: the chain its rows are banded under
+/// (`--by-chain`; `None` when the cloud names no chain), and how a refusal
+/// names it.
+struct PoolDraw {
+    chain: Option<usize>,
+    name: String,
+}
+
+/// The pool's draws `idx` of the cloud, named by their `(chain, draw)` key
+/// and row of `draws.tsv` where the cloud carries them, and otherwise by
+/// their place in the cloud.
+fn pool_draws(keys: Option<&DrawKeys>, treatment: TreatmentKind, idx: &[usize]) -> Vec<PoolDraw> {
+    idx.iter()
+        .map(|&i| match keys {
+            Some(k) => PoolDraw {
+                chain: k.per_draw[i].map(|(c, _)| c),
+                name: crate::fit::forecast_output::DrawRef { cloud_row: k.rows[i], key: k.per_draw[i] }.describe(),
+            },
+            None => PoolDraw {
+                chain: None,
+                name: match treatment {
+                    TreatmentKind::PlugIn => format!("copy {i} of the fixed point"),
+                    TreatmentKind::Posterior => {
+                        format!("posterior draw {i} of the cloud (its draws.tsv names no chain or draw)")
+                    }
+                },
+            },
+        })
+        .collect()
+}
+
+/// A stop of the one-step filter as a refusal names it: its time on the
+/// model axis, and the streams whose observed values it assimilates.
+struct FilterStop {
+    time: f64,
+    streams: Vec<String>,
+}
+
+impl FilterStop {
+    /// The stops of `obs_model`'s union axis, in order.
+    fn of(obs_model: &sim::inference::MultiStreamObsModel) -> Vec<FilterStop> {
+        let names = obs_model.stream_names();
+        obs_model
+            .obs_times()
+            .iter()
+            .enumerate()
+            .map(|(i, &time)| FilterStop {
+                time,
+                streams: (0..names.len())
+                    .filter(|&s| {
+                        matches!(
+                            obs_model.cell_state(s, i),
+                            sim::inference::obs_attempt::ObsCellState::Scored { .. }
+                        )
+                    })
+                    .map(|s| names[s].clone())
+                    .collect(),
+            })
+            .collect()
+    }
+
+    /// "the stop at t = 7 (stream 'cases')", or the stop's index when the
+    /// axis holds no such stop.
+    fn describe(stops: &[FilterStop], i: usize) -> String {
+        let Some(s) = stops.get(i) else {
+            return format!("stop {i} of the filter's {} stops", stops.len());
+        };
+        let streams = match s.streams.as_slice() {
+            [] => "assimilating no value".to_string(),
+            [one] => format!("stream '{one}'"),
+            many => format!("streams {}", many.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ")),
+        };
+        format!("the stop at t = {} ({streams})", crate::quantile::fmt_time(s.time))
+    }
+}
+
 /// Filter every posterior draw and pool the per-(stream, time) one-step
 /// predictive samples. The filter call is injected (`run_filter(draw_idx,
-/// params, seed)`) so the skip policy below is unit-testable without a fit
-/// on disk; production passes `bootstrap_filter`.
+/// params, seed)`) so the policy below is unit-testable without a fit on
+/// disk; production passes `bootstrap_filter`.
 ///
-/// A draw whose filter collapses (`SimError::PFDegenerate`: every particle
-/// dead, or the effective sample size below its floor) fails the prediction,
-/// as it fails a forecast. The draws a filter loses are those under which the
-/// data were least probable, so pooling the rest would narrow the bands and
-/// raise the score. Every draw is still run, so the error says how many
-/// collapsed; a collapse means the filter has too few particles for that
-/// draw, which `--particles` changes without changing what is reported. Any
+/// The draws are held at equal weights, so a draw is pooled only when its
+/// filter estimated a positive likelihood at every stop. Two outcomes fail
+/// the prediction, as they fail a forecast:
+///
+/// - A zero likelihood: the filter returned, but at some stop every live
+///   particle gave the observed values density zero (`PFilterResult::
+///   collapse`, an increment of `−∞` there). The particles it carries past
+///   that stop were resampled from states that cannot produce the data, and
+///   at equal weight they would stand in every later row's mixture.
+/// - A loss of the particles (`SimError::PFDegenerate`: every particle dead,
+///   or the effective sample size below its floor), so the filter stopped.
+///
+/// The draws either outcome removes are those under which the data were
+/// least probable, so pooling the rest would narrow the bands and raise the
+/// score. Every draw is still run, so the error says how many failed and
+/// names the first: its draw, the stop and why. Both mean the filter has too
+/// few particles for that draw, or the draw cannot produce the data, and
+/// `--particles` changes the first without changing what is reported. Any
 /// other filter error fails on its first occurrence, because it trips the
 /// same way for every draw.
 fn pool_one_step_draws(
     param_sets: &[Vec<f64>],
-    chain_of_draw: &[Option<usize>],
+    draws: &[PoolDraw],
+    stops: &[FilterStop],
     base_seed: u64,
     mut run_filter: impl FnMut(
         usize,
@@ -5613,7 +5701,12 @@ fn pool_one_step_draws(
     let mut by_chain: BTreeMap<Option<usize>, ChainPool> = BTreeMap::new();
     let mut stream_names: Vec<String> = Vec::new();
     let mut obs_times: Vec<f64> = Vec::new();
-    let mut collapsed: Vec<(usize, String)> = Vec::new();
+    // Draws whose filter stopped having lost its particles: the draw, the
+    // stop and why.
+    let mut lost: Vec<(usize, usize, sim::error::PFDegenerateKind)> = Vec::new();
+    // Draws whose filter gave a stop zero likelihood: the draw and the
+    // filter's record of the stop.
+    let mut zero: Vec<(usize, sim::inference::particle_filter::FilterCollapse)> = Vec::new();
 
     for (draw_idx, params) in param_sets.iter().enumerate() {
         // Distinct, reproducible per-draw seed: mix the draw index into the
@@ -5622,14 +5715,18 @@ fn pool_one_step_draws(
         let seed = crate::fit::forecast_driver::draw_seed(base_seed, draw_idx);
         let result = match run_filter(draw_idx, params, seed) {
             Ok(r) => r,
-            Err(e @ sim::SimError::PFDegenerate { .. }) => {
-                collapsed.push((draw_idx, e.to_string()));
+            Err(sim::SimError::PFDegenerate { kind, obs_window, .. }) => {
+                lost.push((draw_idx, obs_window, kind));
                 continue;
             }
             Err(e) => {
-                return Err(format!("one-step filter failed on draw {draw_idx}: {e:?}"));
+                return Err(format!("one-step filter failed on {}: {e:?}", draws[draw_idx].name));
             }
         };
+        if let Some(c) = result.collapse {
+            zero.push((draw_idx, c));
+            continue;
+        }
         let preq = result.prequential.ok_or_else(|| {
             "one-step filter did not record prequential samples (record_prequential was \
              requested but the result is empty — internal error)"
@@ -5643,7 +5740,7 @@ fn pool_one_step_draws(
 
         // This draw's chain gets its own accumulator, created on first use and
         // sized to the axes the first successful filter established.
-        let chain = chain_of_draw.get(draw_idx).copied().flatten();
+        let chain = draws[draw_idx].chain;
         let pool = by_chain.entry(chain).or_insert_with(|| ChainPool {
             pooled: vec![vec![Vec::new(); obs_times.len()]; stream_names.len()],
             dead: Vec::new(),
@@ -5667,8 +5764,8 @@ fn pool_one_step_draws(
                 if let Some(y) = live.iter().find(|y| !y.is_finite()) {
                     return Err(format!(
                         "the one-step predictive draw of stream '{}' at t = {} is not finite ({y}) at a live particle \
-                         of posterior draw {draw_idx}",
-                        stream_names[stream_idx], obs_times[obs_idx]
+                         of {}",
+                        stream_names[stream_idx], obs_times[obs_idx], draws[draw_idx].name
                     ));
                 }
                 pool.pooled[stream_idx][obs_idx].extend(live);
@@ -5678,12 +5775,40 @@ fn pool_one_step_draws(
     }
 
     let n_total = param_sets.len();
-    if let Some((first_idx, first_err)) = collapsed.first() {
+    if let Some((d, c)) = zero.first() {
+        // The streams the stop scored `−∞` at, with what the swarm held there.
+        let attempts: Vec<String> = c.attempts.iter().filter(|a| a.n_neg_inf > 0).map(|a| a.to_string()).collect();
+        let detail = if attempts.is_empty() { String::new() } else { format!(" ({})", attempts.join("; ")) };
         return Err(format!(
-            "the one-step filter of {} of {n_total} posterior draws collapsed (first: draw {first_idx}: \
-             {first_err}). A one-step prediction reports all draws or none: rerun with more particles \
-             (--particles), or check the fit.",
-            collapsed.len()
+            "the one-step filter of {} of {n_total} posterior draws gave a row zero likelihood (first: {}, at {}: \
+             every live particle gave the observed values density zero{detail}). The draws of a one-step \
+             prediction are held at equal weights, so such a draw would stand in every later row's predictive \
+             mixture with particles that cannot have produced the observed values, and the prediction is refused. \
+             Rerun with more particles (--particles), or check the fit and the rows given.",
+            zero.len(),
+            draws[*d].name,
+            FilterStop::describe(stops, c.obs_index),
+        ));
+    }
+    if let Some((d, stop, kind)) = lost.first() {
+        use sim::error::PFDegenerateKind;
+        let why = match kind {
+            PFDegenerateKind::AllParticlesDead => {
+                "every particle was lost to a numerical failure of the step, such as a negative count".to_string()
+            }
+            PFDegenerateKind::EssCollapsed { last_ess } => format!(
+                "the effective sample size stayed at or below its floor for {} consecutive stops ({last_ess:?})",
+                last_ess.len()
+            ),
+            other => format!("the filter stopped ({other:?})"),
+        };
+        return Err(format!(
+            "the one-step filter of {} of {n_total} posterior draws lost its particles (first: {}, at {}: {why}). \
+             A one-step prediction reports all draws or none: rerun with more particles (--particles), or check \
+             the fit.",
+            lost.len(),
+            draws[*d].name,
+            FilterStop::describe(stops, *stop),
         ));
     }
     Ok(PooledOneStep {
@@ -5917,13 +6042,12 @@ fn one_step_bands(
              draws (raise with --n-draws)"
         ));
     }
-    // The chain behind each replayed draw. Every entry is `None` when the
-    // cloud's `draws.tsv` carries no chain column; the pool then has a single
-    // unkeyed bucket and `--by-chain` writes no per-chain rows.
-    let chain_of_draw: Vec<Option<usize>> = match fit.draws().keys() {
-        Some(k) => idx.iter().map(|&i| k.per_draw[i].map(|(c, _)| c)).collect(),
-        None => vec![None; idx.len()],
-    };
+    // The chain behind each replayed draw, and its name. Every chain is
+    // `None` when the cloud's `draws.tsv` carries no chain column; the pool
+    // then has a single unkeyed bucket and `--by-chain` writes no per-chain
+    // rows.
+    let pooled_draws = pool_draws(fit.draws().keys(), fit.draws().treatment(), &idx);
+    let stops = FilterStop::of(&obs_model);
 
     let smc_config = SMCConfig {
         n_particles,
@@ -5959,7 +6083,7 @@ fn one_step_bands(
 
     // Each draw's record, kept for a score.
     let mut records: Vec<Option<DrawRecord>> = (0..param_sets.len()).map(|_| None).collect();
-    let pool = pool_one_step_draws(&param_sets, &chain_of_draw, base_seed, |d, params, seed| {
+    let pool = pool_one_step_draws(&param_sets, &pooled_draws, &stops, base_seed, |d, params, seed| {
         let result = bootstrap_filter(&process, &obs_model, params, &smc_config, seed);
         if evaluation.is_none() {
             return result;
@@ -7063,9 +7187,14 @@ mod tests {
     fn degenerate() -> sim::SimError {
         sim::SimError::PFDegenerate {
             kind: PFDegenerateKind::EssCollapsed { last_ess: vec![1.0, 1.0, 1.0] },
-            obs_window: 3,
+            obs_window: 1,
             elapsed_s: 0.5,
         }
+    }
+
+    /// The two stops of [`fake_pf_result`]: `cases` observed at 7 and 14.
+    fn two_stops() -> Vec<FilterStop> {
+        [7.0, 14.0].iter().map(|&time| FilterStop { time, streams: vec!["cases".into()] }).collect()
     }
 
     /// A draw whose filter collapses fails the whole one-step prediction, as it
@@ -7075,24 +7204,91 @@ mod tests {
     #[test]
     fn one_step_pool_fails_when_any_draw_collapses() {
         let param_sets = vec![vec![0.0]; 3];
-        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), 42, |draw_idx, _params, _seed| {
+        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, |draw_idx, _params, _seed| {
             if draw_idx == 1 { Err(degenerate()) } else { Ok(fake_pf_result(10.0)) }
         })
         .expect_err("one collapsed draw of three must fail the prediction");
         assert!(err.contains("1 of 3"), "must count the collapsed draws: {err}");
         assert!(err.contains("draw 1"), "must name the first collapsed draw: {err}");
         assert!(err.contains("--particles"), "must name the remedy: {err}");
+        assert!(err.contains("effective sample size stayed at or below its floor"), "must say why: {err}");
     }
 
-    /// Every draw's chain, for a cloud that carries no chain column — what the
-    /// pooling path sees when `draws.tsv` predates keyed draws.
-    fn unkeyed(param_sets: &[Vec<f64>]) -> Vec<Option<usize>> {
-        vec![None; param_sets.len()]
+    /// A draw whose filter loses every particle fails the prediction, and the
+    /// refusal names the draw by its chain and draw, the stop where the
+    /// filter stopped, and the loss as the reason.
+    #[test]
+    fn one_step_pool_fails_when_a_draw_loses_every_particle() {
+        let param_sets = vec![vec![0.0]; 3];
+        let err = pool_one_step_draws(&param_sets, &keyed(&[0, 0, 1]), &two_stops(), 42, |draw_idx, _params, _seed| {
+            match draw_idx {
+                2 => Err(sim::SimError::PFDegenerate {
+                    kind: PFDegenerateKind::AllParticlesDead,
+                    obs_window: 1,
+                    elapsed_s: 0.0,
+                }),
+                _ => Ok(fake_pf_result(10.0)),
+            }
+        })
+        .expect_err("a draw that lost every particle must fail the prediction");
+        assert!(err.contains("1 of 3 posterior draws lost its particles"), "{err}");
+        assert!(err.contains("posterior draw (chain 1, draw 2), row 2 of draws.tsv"), "must name the draw: {err}");
+        assert!(err.contains("at the stop at t = 14 (stream 'cases')"), "must name the stop: {err}");
+        assert!(err.contains("every particle was lost"), "must say why: {err}");
     }
 
-    /// `chains[i]` = chain of draw `i`, 0-based.
-    fn keyed(chains: &[usize]) -> Vec<Option<usize>> {
-        chains.iter().map(|c| Some(*c)).collect()
+    /// A filter that gave the row at stop `zero` zero likelihood and returned:
+    /// every particle scored `−∞` there, its increment is `−∞`, and the
+    /// filter records the stop as its collapse.
+    fn zero_likelihood_at(zero: usize) -> PFilterResult {
+        let mut r = fake_pf_result(10.0);
+        r.ll_increments[zero] = f64::NEG_INFINITY;
+        r.log_likelihood = f64::NEG_INFINITY;
+        let p = r.prequential.as_mut().unwrap();
+        p.log_liks[zero] = vec![f64::NEG_INFINITY; 2];
+        p.per_stream_log_liks[zero] = vec![vec![f64::NEG_INFINITY; 2]];
+        r.collapse = Some(sim::inference::particle_filter::FilterCollapse { obs_index: zero, attempts: Vec::new() });
+        r
+    }
+
+    /// A draw whose filter gave a row zero likelihood, and returned, fails the
+    /// prediction: held at equal weight, its particles would stand in the
+    /// later rows' mixtures although the data have probability zero under it.
+    /// The refusal names the draw, the stop and the zero likelihood, and tells
+    /// it from a loss of the particles.
+    #[test]
+    fn one_step_pool_fails_when_a_draw_gives_a_row_zero_likelihood() {
+        let param_sets = vec![vec![0.0]; 3];
+        for zero in [0, 1] {
+            let err = pool_one_step_draws(&param_sets, &keyed(&[0, 0, 1]), &two_stops(), 42, |draw_idx, _params, _seed| {
+                Ok(if draw_idx == 1 { zero_likelihood_at(zero) } else { fake_pf_result(10.0) })
+            })
+            .expect_err("a draw of zero likelihood must not be pooled");
+            assert!(err.contains("1 of 3 posterior draws gave a row zero likelihood"), "{err}");
+            assert!(err.contains("posterior draw (chain 0, draw 1), row 1 of draws.tsv"), "must name the draw: {err}");
+            let t = [7, 14][zero];
+            assert!(err.contains(&format!("at the stop at t = {t} (stream 'cases')")), "must name the stop: {err}");
+            assert!(err.contains("density zero") && err.contains("--particles"), "{err}");
+        }
+    }
+
+    /// Every draw of a cloud that carries no chain column — what the pooling
+    /// path sees when `draws.tsv` predates keyed draws.
+    fn unkeyed(param_sets: &[Vec<f64>]) -> Vec<PoolDraw> {
+        let idx: Vec<usize> = (0..param_sets.len()).collect();
+        pool_draws(None, TreatmentKind::Posterior, &idx)
+    }
+
+    /// `chains[i]` = chain of draw `i`, 0-based; its draw and its row of
+    /// `draws.tsv` are `i`.
+    fn keyed(chains: &[usize]) -> Vec<PoolDraw> {
+        let keys = DrawKeys {
+            method_dir: PathBuf::new(),
+            per_draw: chains.iter().enumerate().map(|(i, &c)| Some((c, i))).collect(),
+            rows: (0..chains.len()).collect(),
+        };
+        let idx: Vec<usize> = (0..chains.len()).collect();
+        pool_draws(Some(&keys), TreatmentKind::Posterior, &idx)
     }
 
     /// gh#794 one-step: the pool is partitioned by chain, and the pooled band's
@@ -7102,7 +7298,7 @@ mod tests {
         // Six draws, three per chain, two particles each.
         let param_sets = vec![vec![0.0]; 6];
         let chains = keyed(&[0, 0, 0, 1, 1, 1]);
-        let out = pool_one_step_draws(&param_sets, &chains, 42, |_, _, _| Ok(fake_pf_result(10.0)))
+        let out = pool_one_step_draws(&param_sets, &chains, &two_stops(), 42, |_, _, _| Ok(fake_pf_result(10.0)))
             .expect("nothing degenerates here");
 
         assert_eq!(out.bandable_chains(), vec![0, 1]);
@@ -7145,7 +7341,7 @@ mod tests {
             r
         };
         let param_sets = vec![vec![0.0]];
-        let out = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), 42, |_, _, _| Ok(with_dead()))
+        let out = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, |_, _, _| Ok(with_dead()))
             .expect("one dead particle is no collapse");
         assert_eq!(out.cell(0, 0), vec![10.0, 11.0], "the dead particle's draw 1000 is no sample");
         assert_eq!(out.cell(0, 1), vec![10.0, 12.0, 11.0], "every particle is live at the second stop");
@@ -7161,7 +7357,7 @@ mod tests {
     #[test]
     fn the_one_step_pool_refuses_a_live_particles_draw_that_is_not_finite() {
         let param_sets = vec![vec![0.0]];
-        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), 42, |_, _, _| {
+        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, |_, _, _| {
             let mut r = fake_pf_result(10.0);
             r.prequential.as_mut().unwrap().per_stream_samples[1][0] = vec![10.0, f64::NAN];
             Ok(r)
@@ -7176,7 +7372,7 @@ mod tests {
         // for every draw — it must abort on first occurrence, naming the draw,
         // not be skipped 200 times.
         let param_sets = vec![vec![0.0]; 3];
-        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), 42, |draw_idx, _params, _seed| {
+        let err = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, |draw_idx, _params, _seed| {
             if draw_idx == 1 {
                 Err(sim::SimError::NumericalCollapse { kind: sim::CollapseKind::UnOpNan, t: 3.0 })
             } else {
@@ -7194,12 +7390,12 @@ mod tests {
         use std::cell::RefCell;
         let param_sets = vec![vec![0.0]; 3];
         let seeds_with_skip = RefCell::new(Vec::new());
-        let _ = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), 42, |draw_idx, _params, seed| {
+        let _ = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, |draw_idx, _params, seed| {
             seeds_with_skip.borrow_mut().push((draw_idx, seed));
             if draw_idx == 0 { Err(degenerate()) } else { Ok(fake_pf_result(10.0)) }
         });
         let seeds_no_skip = RefCell::new(Vec::new());
-        let _ = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), 42, |draw_idx, _params, seed| {
+        let _ = pool_one_step_draws(&param_sets, &unkeyed(&param_sets), &two_stops(), 42, |draw_idx, _params, seed| {
             seeds_no_skip.borrow_mut().push((draw_idx, seed));
             Ok(fake_pf_result(10.0))
         });

@@ -1278,13 +1278,19 @@ pooled band's. That pooling is why one-step rows carry no `rhat_*`/`ess_*` at
 all (an ESS from an autocorrelation over draws × particles is inflated by the
 particle count — deferred, gh#798); it is not a reason to leave the rows pooled.
 
-A one-step prediction reports every draw of the subsample or fails. If the
-filter of any draw collapses (every particle dead, or the effective sample size
-below its floor), the prediction fails, saying how many draws collapsed and
-naming the first, as a forecast does. Pooling only the surviving draws would
+A one-step prediction reports every draw of the subsample or fails. The draws
+are held at equal weights, so a draw is pooled only if its filter estimated a
+positive likelihood at every stop. The prediction fails, as a forecast does, if
+the filter of any draw loses its particles (every particle dead, or the
+effective sample size below its floor), or gives a row zero likelihood (every
+live particle gives the observed values density zero, so the particles it
+carries past that row cannot have produced the data). The error says how many
+draws failed and names the first by its chain and draw, the stop's time and
+streams, and which of the two happened. Pooling only the surviving draws would
 leave out the draws under which the data were least probable, and so narrow the
-bands and raise the score. A collapse means the filter has too few particles for
-that draw; `--particles` raises the count without changing what is reported.
+bands and raise the score. Either failure can mean the filter has too few
+particles for that draw; `--particles` raises the count without changing what is
+reported.
 
 `--by-chain` adds no artifact address of its own, and composes with
 `--exclude-chains`, which does. A `--by-chain` file is a strict superset of the

@@ -988,12 +988,13 @@ dropped draw would bias the pool toward the parameter values at which the filter
 survives.
 
 A one-step prediction follows the same rule. It runs one filter per draw, and if
-the filter of any draw collapses, the prediction fails with the number of draws
-that collapsed and the first of them, and names `--particles` as the remedy. A
-collapse on a row supplied after the training rows fails `camdl predict` in the
-same way. The draws whose filters collapse are those under which the data were
-least probable, so pooling the survivors would narrow the bands and raise the
-log score.
+the filter of any draw collapses or gives a row zero likelihood, the prediction
+fails with the number of draws that failed and the first of them (its chain and
+draw, the stop's time and streams, and which failure it was), and names
+`--particles` as the remedy. A failure on a row supplied after the training rows
+fails `camdl predict` in the same way. The draws whose filters collapse are
+those under which the data were least probable, so pooling the survivors would
+narrow the bands and raise the log score.
 
 The driver runs a fresh filter per draw whatever method produced the draws. A
 PGAS fit also stores sampled state paths, and the forecast does not read them.
