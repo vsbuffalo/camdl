@@ -1217,7 +1217,9 @@ Each item below is an addition to the types above, not a change to them.
   information of later training rows, and a manifest label separating
   retrospective from prospective predictions.
 - **Data availability times**, distinct from the times rows measure.
-- **PGAS stored states** (d_luszeuuvsh): a new kind of `StateConditioning`.
+- **PGAS stored states** (d_luszeuuvsh): a source of the conditioned state,
+  separate from the conditioning, specified in
+  `2026-11-29-pgas-terminal-state-source.md`.
 
 ## Tests
 
