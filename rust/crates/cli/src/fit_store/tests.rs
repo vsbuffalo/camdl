@@ -401,9 +401,9 @@ fn the_tree_is_the_layout() {
         conditioning: BTreeMap::new(),
         target_rows: BTreeMap::new(),
         quantities: None,
-        options: PredictOptions { mode: PredictMode::Forecast, settings: "{\"reach\":\"7 days\"}".into(), design: BTreeMap::new() },
+        options: PredictOptions { requests: RequestKinds::Forecast, settings: "{\"reach\":\"7 days\"}".into(), design: BTreeMap::new() },
     };
-    let attributes = PredictionAttributes { mode: PredictMode::Forecast.label().into(), scenarios: Vec::new(), model: "model".into() };
+    let attributes = PredictionAttributes { requests: RequestKinds::Forecast.label().into(), scenarios: Vec::new(), model: "model".into() };
     let prediction = match crate::camdl_store::begin::<Prediction>(&o.store, &id, &attributes, &o.info, Reuse::IfCompleted, crate::result_files::fit::PredictionFile::parse("predictive.json")).unwrap() {
         Begin::Claimed(run) => {
             run.result_file("predictive.json").unwrap().write_all(b"{}").unwrap();
@@ -473,9 +473,9 @@ fn a_prediction_declares_the_tables_its_manifests_list() {
         conditioning: BTreeMap::new(),
         target_rows: BTreeMap::new(),
         quantities: None,
-        options: PredictOptions { mode: PredictMode::All, settings: "{}".into(), design: BTreeMap::new() },
+        options: PredictOptions { requests: RequestKinds::FreeForwardAndOneStep, settings: "{}".into(), design: BTreeMap::new() },
     };
-    let attributes = PredictionAttributes { mode: PredictMode::All.label().into(), scenarios: Vec::new(), model: "model".into() };
+    let attributes = PredictionAttributes { requests: RequestKinds::FreeForwardAndOneStep.label().into(), scenarios: Vec::new(), model: "model".into() };
     let declared = PredictionFile::of_dir(scratch.path()).unwrap();
     let Begin::Claimed(prediction) =
         crate::camdl_store::begin::<Prediction>(&o.store, &id, &attributes, &o.info, Reuse::IfCompleted, declared).unwrap()

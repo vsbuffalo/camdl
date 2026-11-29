@@ -473,7 +473,7 @@ fn predict_of_a_folder_with_two_runs_lists_them() {
     }
 }
 
-/// `camdl predict` writes inside the run it read (`<run>/predict/<mode>-<id12>/`),
+/// `camdl predict` writes inside the run it read (`<run>/predict/<requests>-<id12>/`),
 /// and its manifests record that run's id; nothing is written into the
 /// problem folder the two runs share.
 #[test]
@@ -720,7 +720,7 @@ fn fit_table_filters_select_runs() {
 }
 
 /// A prediction is a result of its own inside its run
-/// (`<run>/predict/<mode>-<id12>/`): `cat <run> predictive/…` names
+/// (`<run>/predict/<requests>-<id12>/`): `cat <run> predictive/…` names
 /// nothing in the run, and the prediction's own folder shows and reads its
 /// files.
 #[test]

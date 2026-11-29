@@ -21,7 +21,7 @@ use std::process::Command;
 mod fit_store_support;
 
 /// The prediction folder the latest `camdl predict` of the run `run` wrote: of
-/// its `predict/<mode>-<id12>/` folders, the one whose `report*.json` (one
+/// its `predict/<requests>-<id12>/` folders, the one whose `report*.json` (one
 /// written by every predict) is newest. A path that does not exist while
 /// nothing has been predicted.
 fn predict_out(run: &Path) -> PathBuf {

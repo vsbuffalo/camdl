@@ -26,7 +26,7 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 
 /// `rel` inside the stored prediction of the run at `run` that holds it. Each
-/// chain selection is its own prediction (`predict/<mode>-<id12>/`) with its
+/// chain selection is its own prediction (`predict/<requests>-<id12>/`) with its
 /// own artifact names, so at most one holds a given name. A path that does not
 /// exist when none does.
 fn predict_file(run: &Path, rel: &str) -> PathBuf {

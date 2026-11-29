@@ -340,23 +340,25 @@ impl StartSource {
 
 // ── Predictions ──────────────────────────────────────────────────────────────
 
-/// What a prediction predicts.
+/// The kinds of request a prediction makes: the default pair of a
+/// chain-binomial fit (free-forward and one-step), or one request alone.
 #[derive(store::Identity, Clone, Copy, Debug, PartialEq, Eq)]
-#[identity(tag = "predict_mode", version = 1)]
-pub(crate) enum PredictMode {
-    All,
+#[identity(tag = "request_kinds", version = 1)]
+pub(crate) enum RequestKinds {
+    FreeForwardAndOneStep,
     FreeForward,
     OneStep,
     Forecast,
 }
 
-impl PredictMode {
+impl RequestKinds {
+    /// The name of the prediction's folder, before its hash.
     pub const fn label(self) -> &'static str {
         match self {
-            PredictMode::All => "all",
-            PredictMode::FreeForward => "free_forward",
-            PredictMode::OneStep => "one_step",
-            PredictMode::Forecast => "forecast",
+            RequestKinds::FreeForwardAndOneStep => "all",
+            RequestKinds::FreeForward => "free_forward",
+            RequestKinds::OneStep => "one_step",
+            RequestKinds::Forecast => "forecast",
         }
     }
 }
@@ -365,7 +367,7 @@ impl PredictMode {
 #[derive(store::Identity, Clone, Debug)]
 #[identity(tag = "predict_options", version = 1)]
 pub(crate) struct PredictOptions {
-    pub mode: PredictMode,
+    pub requests: RequestKinds,
     /// Every option that changes what is written — the reach, the draws, the
     /// seed, the streams, the scenario and sweep arms, the chain selection,
     /// the particle count, a forecast's targets and design mode — as canonical JSON of the options
@@ -449,7 +451,7 @@ impl TrainingExtent {
 
 /// One prediction.
 #[derive(store::Identity, Clone, Debug)]
-#[identity(tag = "prediction", version = 10)]
+#[identity(tag = "prediction", version = 11)]
 pub(crate) struct PredictIdentity {
     pub source: ParameterSource,
     /// A fixed point's data, by stream source: the rows it is predicted
@@ -477,10 +479,11 @@ pub(crate) struct PredictIdentity {
     pub options: PredictOptions,
 }
 
-/// The mode, the scenario names as typed, and the model file's stem.
+/// The label of the request kinds ([`RequestKinds::label`]), the scenario
+/// names as typed, and the model file's stem.
 #[derive(Clone, Debug, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PredictionAttributes {
-    pub mode: String,
+    pub requests: String,
     pub scenarios: Vec<String>,
     pub model: String,
 }
@@ -501,7 +504,7 @@ impl Primary for Prediction {
             ParameterSource::Posterior { draws, .. } => Layout::inside(draws.id(), "predict"),
             ParameterSource::FixedPoint { model, .. } => Layout::in_kind().group(&attributes.model, model),
         }
-        .result(&attributes.mode)
+        .result(&attributes.requests)
     }
 }
 

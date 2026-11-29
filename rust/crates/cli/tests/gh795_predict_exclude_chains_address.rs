@@ -213,7 +213,7 @@ impl Fixture {
     }
 
     /// The predictive/quantities artifact names directly under the latest
-    /// prediction's folder (`<run>/predict/<mode>-<id12>/`), sorted. This IS the run directory as a reader (`ls`, `camdl-scope`) sees
+    /// prediction's folder (`<run>/predict/<requests>-<id12>/`), sorted. This IS the run directory as a reader (`ls`, `camdl-scope`) sees
     /// it, which is the surface the bug corrupts.
     fn artifact_names(&self) -> Vec<String> {
         let mut names: Vec<String> = std::fs::read_dir(predict_out(&self.seg))

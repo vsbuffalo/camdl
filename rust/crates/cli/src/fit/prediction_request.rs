@@ -659,16 +659,16 @@ impl ResolvedPredict {
         }
     }
 
-    /// The mode a prediction is stored under, which names its folder.
-    pub(crate) fn store_mode(&self) -> crate::fit_store::PredictMode {
-        use crate::fit_store::PredictMode;
+    /// The kinds of request, which name the prediction's folder.
+    pub(crate) fn kinds(&self) -> crate::fit_store::RequestKinds {
+        use crate::fit_store::RequestKinds;
         match self.requests.as_slice() {
             [one] => match one.engine() {
-                Engine::FreeForward => PredictMode::FreeForward,
-                Engine::OneStep => PredictMode::OneStep,
-                Engine::Forecast => PredictMode::Forecast,
+                Engine::FreeForward => RequestKinds::FreeForward,
+                Engine::OneStep => RequestKinds::OneStep,
+                Engine::Forecast => RequestKinds::Forecast,
             },
-            _ => PredictMode::All,
+            _ => RequestKinds::FreeForwardAndOneStep,
         }
     }
 }

@@ -2,7 +2,7 @@
 //! it. A store's result folders each hold an `identity.json` naming their
 //! kind: a fit problem is `fit` (`<build>/fit/<model>-<id12>/`), a fit run is
 //! `fit_run` (`runs/<method>-<id12>/seed_<n>-<id12>/` inside its problem), and
-//! a prediction is `prediction` (`predict/<mode>-<id12>/` inside its run).
+//! a prediction is `prediction` (`predict/<requests>-<id12>/` inside its run).
 
 #![allow(dead_code)] // each test file uses part of it
 

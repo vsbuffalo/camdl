@@ -2688,7 +2688,7 @@ fn identity_from(
     model: String,
 ) -> Result<(crate::fit_store::PredictIdentity, crate::fit_store::PredictionAttributes), String> {
     use crate::fit_store::{PredictIdentity, PredictionAttributes};
-    let mode = options.requests.store_mode();
+    let kinds = options.requests.kinds();
     let (conditioning, target_rows) = supplied;
     let identity = PredictIdentity {
         source,
@@ -2697,12 +2697,12 @@ fn identity_from(
         target_rows,
         quantities,
         options: crate::fit_store::PredictOptions {
-            mode,
+            requests: kinds,
             settings: settings_text(options)?,
             design,
         },
     };
-    let attributes = PredictionAttributes { mode: mode.label().to_string(), scenarios: options.scenarios.clone(), model };
+    let attributes = PredictionAttributes { requests: kinds.label().to_string(), scenarios: options.scenarios.clone(), model };
     Ok((identity, attributes))
 }
 

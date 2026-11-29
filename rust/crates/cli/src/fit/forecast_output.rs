@@ -1250,7 +1250,7 @@ fn write_tables(
 }
 
 /// The `mode` cell of every row of `forecast/<stream>.tsv`.
-const FORECAST_MODE: &str = crate::fit_store::PredictMode::Forecast.label();
+const FORECAST_MODE: &str = crate::fit_store::RequestKinds::Forecast.label();
 
 /// What the forecast's bands and samples are of: the driver draws each
 /// target's value from the observation model at each particle.
