@@ -104,12 +104,14 @@ by a `seed` column:
 
 ### The measurement
 
-`gen/measure.py` measures the draw-weight estimators E0–E3 of the proposal
-against these answers and writes `measured/`; every file there opens with `#`
-lines defining its columns. The method and the results are in
-`docs/dev/notes/2026-11-28-reweighting-measurement.md`.
-`measured/filter_increments.tsv` holds the raw `camdl pfilter` log-likelihood
-increments per draw; the other files are computed from it and the oracle.
+`gen/measure.py` measures the estimators E0–E4 of the proposal against these
+answers and writes `measured/`; every file there opens with `#` lines defining
+its columns. The method and the results are in
+`docs/dev/notes/2026-11-28-reweighting-measurement.md`. camdl's one-step
+predictions from the exact posterior draws come from the harness
+`rust/crates/cli/src/fit/predict/reweighting_harness.rs`; `measured/runs_*.tsv`
+hold what they gave, and the other files are computed from those and the
+oracle. `measured/criteria.tsv` evaluates the proposal's acceptance criteria.
 
 ## Regenerating
 
@@ -120,8 +122,8 @@ make reweighting-oracle-data    # camdl simulate --seed 33 → data/cases.tsv
 make reweighting-oracle         # data/cases.tsv → ref/ (numpy, about 2 s)
 make reweighting-oracle-scan-data     # camdl simulate --seeds 1:192 → data/scan_cases.tsv
 make reweighting-oracle-datasets      # → ref/datasets_*.tsv (about 1 minute)
-make reweighting-measure-filter-runs  # camdl pfilter → measured/filter_increments.tsv (about 3 hours)
-make reweighting-measure              # → the rest of measured/ (about 1 minute)
+make reweighting-measure-runs         # camdl's one-step predictions → measured/runs_*.tsv (about 25 minutes at 8 shards)
+make reweighting-measure              # → the rest of measured/ (about 3 minutes)
 ```
 
 Each reproduces its files byte for byte. The data depend on camdl's random

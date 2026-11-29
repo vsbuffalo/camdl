@@ -851,21 +851,41 @@ reweighting-oracle-scan-data: build-ocaml build-rust
 	  status=$$?; rm -rf $$tmp; exit $$status
 reweighting-oracle-datasets:
 	$(RW_PY) $(RW_DIR)/gen/oracle.py --datasets
-# The measurement of estimators E0-E3 against the oracle
-# (docs/dev/notes/2026-11-28-reweighting-measurement.md). The filter runs are
-# about 60 000 `camdl pfilter` processes, each about 0.25 s of wall time spent
-# mostly syncing its scratch store, so they take about 3 hours at
-# RW_JOBS=12; they write measured/filter_increments.tsv. reweighting-measure
-# writes the rest of measured/ offline (about 2 minutes), with camdl's PSIS and
-# weighted quantiles through the score crate's reweighting_bridge example.
+# The measurement of estimators E0-E4 against the oracle
+# (docs/dev/notes/2026-11-28-reweighting-measurement.md). reweighting-measure
+# writes every table of measured/ but runs_*.tsv offline (about 3 minutes),
+# from those and the oracle, with camdl's PSIS and weighted quantiles through
+# the score crate's reweighting_bridge example; criteria.tsv is the verdict.
 RW_BRIDGE := rust/target/release/examples/reweighting_bridge
-RW_JOBS   ?= 12
-.PHONY: reweighting-measure-filter-runs reweighting-measure
-reweighting-measure-filter-runs: build-ocaml build-rust
-	$(RW_ENV) $(RW_PY) $(RW_DIR)/gen/measure.py filter-runs --jobs $(RW_JOBS)
+.PHONY: reweighting-measure
 reweighting-measure:
 	cd rust && cargo build --release -p score --example reweighting_bridge
 	$(RW_PY) $(RW_DIR)/gen/measure.py score --bridge $(abspath $(RW_BRIDGE))
+# The runs of camdl's one-step prediction on the exact posterior draws (E3,
+# E3z, E4, E4_0): the 50 replicates of the committed data set at 50 to 5000
+# particles and 10 replicates of each usable data set at 500, through the
+# harness in rust/crates/cli/src/fit/predict/reweighting_harness.rs, an
+# ignored test of the camdl binary that calls the components `camdl predict`
+# calls. RW_SHARDS processes of one thread each, under nice; each finished
+# replicate is a file in RW_RUNS, so a stopped run resumes. About 25 minutes
+# at 8 shards. `collect` then writes measured/runs_*.tsv.
+RW_RUNS   := rust/target/reweighting-runs
+RW_SHARDS ?= 8
+RW_HARNESS = fit::predict::reweighting_harness::reweighting_measurement_runs
+.PHONY: reweighting-measure-runs
+reweighting-measure-runs: build-ocaml
+	$(RW_PY) $(RW_DIR)/gen/measure.py jobs --out $(RW_RUNS)
+	cd rust && cargo test --release -p cli --bin camdl --no-run
+	@mkdir -p $(CAMDLC_BIN) && ln -sf $(CAMDLC_ABS) $(CAMDLC_BIN)/camdlc
+	@pids=""; for i in $$(seq 0 $$(($(RW_SHARDS) - 1))); do \
+	  (cd rust && PATH="$(CAMDLC_BIN):$$PATH" CAMDL_SKIP_VERSION_CHECK=1 RAYON_NUM_THREADS=1 \
+	    RW_MODEL=$(abspath $(RW_DIR)/models/sir20.camdl) RW_FIXED=$(abspath $(RW_DIR)/params/fixed.toml) \
+	    RW_TRAINING_EXTENT=42 RW_SUPPORT=21 RW_OUT=$(abspath $(RW_RUNS)) RW_JOBS_FILE=$(abspath $(RW_RUNS))/jobs.tsv \
+	    RW_SHARD=$$i/$(RW_SHARDS) nice -n 10 cargo test --release -p cli --bin camdl -- --ignored --exact $(RW_HARNESS)) \
+	    > $(RW_RUNS)/shard$$i.log 2>&1 & pids="$$pids $$!"; \
+	done; status=0; for p in $$pids; do wait $$p || status=1; done; \
+	if [ $$status -ne 0 ]; then echo "a shard failed: see $(RW_RUNS)/shard*.log"; exit 1; fi
+	$(RW_PY) $(RW_DIR)/gen/measure.py collect --runs $(RW_RUNS)
 check-reweighting-oracle: build-ocaml build-rust
 	$(RW_ENV) $(RW_PY) $(RW_DIR)/gen/check.py
 
