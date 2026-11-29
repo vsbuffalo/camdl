@@ -1153,9 +1153,10 @@ is refused, with the `camdl predict` command that would predict it: its one-step
 prediction is conditioned on the rows before it, which the stored prediction did
 not assimilate, and the score assimilates nothing. A parameter point given with
 a model file keeps its own `--data`, the rows it is predicted against through
-`--holdout-after`; the rows after the cut are neither stored nor used, so its
-free-forward and forecast predictions of those rows can be scored and a held-out
-one-step score of it is refused.
+`--holdout-after`. The rows after the cut are recorded as target rows, with
+their positions, dates and design columns and without their values, and are
+assimilated by no request; its free-forward and forecast predictions of those
+rows can be scored, and a held-out one-step score of it is refused.
 
 For a forecast, each target is scored against the one outcome row that measures
 the same period, with ends compared within `1e-9`. Two rows that measure one
@@ -1193,7 +1194,10 @@ are:
   checked when the prediction was made.
 - `in_sample` for a stored fit otherwise.
 - `hold_out_declared` for a parameter point given with `--holdout-after`. No fit
-  record exists, so the claim is not verified.
+  record exists, so the claim is not verified. How the training rows are known
+  is recorded beside it as `training_extent` (`verified`, `declared` or
+  `unknown`), and a score of a declared extent with a `held_out` row carries the
+  label "held out as declared, not verified".
 - `unknown` for a parameter point given without it.
 
 The label is hold-out _tail_ because camdl's holdout is always the end of the
