@@ -1023,6 +1023,21 @@ was read from a stored fit's record or declared by the user and not verified,
 and a score of a fixed point says "held out as declared, not verified" from that
 record. No role value is added.
 
+The free-forward prediction of a fixed point predicts its target rows as rows of
+their streams, each over what it measures and at the design columns its record
+holds, as it predicts a stored fit's supplied target rows; a row after the cut
+is therefore predicted whether or not the stream's declared periods past its
+training rows include it (gh#1429). Two kinds of row have no valid prediction
+and are refused, naming the rows: a row that ends after `simulate { to }`, and a
+row with no value of a design column the likelihood reads. The refusal is a
+stream-level refusal and follows the policy above (left out with a warning and
+recorded in `report.json` as `held_out_rows_refused`; refusing the request when
+`--stream` names the stream; refusing it when no stream is left). A stream left
+out this way is left out of every request of the prediction, its one-step band
+included, since the prediction has one stream selection; under a forecast the
+refused stream's rows still condition the filter, which a fixed point's one-step
+band would need a second selection to match.
+
 **What enters the identity.** The effective conditioning inputs are the union,
 over every request in the resolved prediction and every prediction it makes, of
 the rows assimilated before that prediction is made:
