@@ -54,7 +54,7 @@ impl DrawRef {
 }
 
 /// The `schema` tag of `forecast.json`.
-pub(crate) const FORECAST_SCHEMA: &str = "camdl.forecast/v9";
+pub(crate) const FORECAST_SCHEMA: &str = "camdl.forecast/v10";
 
 /// The file [`write_manifest`] writes in a forecast's directory.
 pub(crate) const FORECAST_MANIFEST: &str = "forecast.json";
@@ -285,6 +285,9 @@ pub(crate) struct ForecastJob<'a> {
     /// of the training rows (`--origin`); `None` for a forecast from the end
     /// of the training rows.
     pub origin: Option<f64>,
+    /// How the extent of the training rows is known, which `forecast.json`
+    /// records beside them.
+    pub training_extent: crate::fit_store::TrainingExtent,
 }
 
 /// What [`run_forecast`] computed: the directory and the files written, the
@@ -1187,6 +1190,7 @@ fn write_manifest(arms: &[ArmForecast], job: &ForecastJob, m: ManifestInputs) ->
             "extended": fc.plan.run_end() > model_end,
         },
         "training_rows": record,
+        "training_extent": job.training_extent,
         "conditioning_rows": {
             "conditioning": "filtered",
             "through": point(fc.state.through()),

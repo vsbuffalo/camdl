@@ -1130,6 +1130,11 @@ period's end while `free_forward` rows and `observed/` carry the label
 - `training_rows`: the fit's training partition, as `forecast.json` carries it
   (the `rule`, the training `extent` as `{t, date}`, and each stream's training
   `rows` and their digest).
+- `training_extent`, as `forecast.json` and `score.json` carry it: how the
+  training rows are known, `verified` (a stored fit's record, checked against
+  the data), `declared` (a fixed point's `--holdout-after`, not checked) or
+  `unknown` (a fixed point with no `--holdout-after`). It is independent of each
+  row's `role`: a `held_out` row of a fixed point is held out as declared.
 - `conditioning_rows`, keyed by `condition` value, one per section written.
   `none` is `{"conditioning": "none", "streams": []}`: the band is never
   conditioned on a row. `filter` is `"conditioning": "filtered"` with, per
@@ -1261,7 +1266,7 @@ tidy keys. A hole — a scheduled but unobserved cell — renders as an empty
 per stratum, using `index_dims` from the `fit.meta.json` schema and no
 run-store, DSL, or likelihood knowledge.
 
-`predictive.json` (schema tag `camdl.predictive/v10`) records the `run_id` whose
+`predictive.json` (schema tag `camdl.predictive/v11`) records the `run_id` whose
 draws it replays and declares, per stream, which columns are join coordinates
 versus band versus per-cell diagnostics, the `value_kind`, and the band's
 quantile levels; it also carries a `chain_selection` block when
@@ -1338,7 +1343,7 @@ follows:
 | an eligible stream fails while it is produced                     | 1    |
 
 The manifest — `predictive.json` for the free-forward and one-step modes,
-`forecast.json` (`camdl.forecast/v9`) for a forecast — lists `produced` (leaf
+`forecast.json` (`camdl.forecast/v10`) for a forecast — lists `produced` (leaf
 names) and `skipped` (`{"stream", "reason"}`), so a consumer reads completeness
 off the artifact rather than the exit status. A stream asked for that cannot be
 produced refuses the request, so no written artifact lists one. A forecast also
@@ -1826,20 +1831,20 @@ scored separately although they share one predicted state. That total is
 `joint_summary_rows.tsv`'s `log_score_sum`. In forecast mode each target is
 predicted from the training rows alone.
 
-- `score.json` (schema tag `camdl.score/v5`): the prediction's run id;
+- `score.json` (schema tag `camdl.score/v6`): the prediction's run id;
   `parameters` (`posterior`; `winner`, an optimizer run's winning point, whose
   conditioning is verified from the run's training rows; or `fixed_point`, a
   point given by a file); `conditioning`, what the parameters were fitted to
   (`hold_out_tail`, from the end of the fit's last training row, for a fit with
   held-out rows or a score of outcome rows past the fit's data; `in_sample`
   otherwise; `hold_out_declared` for a fixed point's `--holdout-after`,
-  `unknown` without one); per mode the provenance, the basis (`filtered`,
-  `ode_free_forward`, `simulated_free_forward`) and the draws and samples per
-  draw; the reach, the particle count and the seed; the rules' settings; the
-  forecast's covariate statements; `labels`
-  (`conditional on covariates observed after the origin` under
-  `--covariate NAME=realised`, `held out as declared, not verified` for a fixed
-  point's held-out rows); `survival`, which columns are the joint score
+  `unknown` without one); `training_extent`, as `predictive.json` records it
+  (§2.2.2); per mode the provenance, the basis (`filtered`, `ode_free_forward`,
+  `simulated_free_forward`) and the draws and samples per draw; the reach, the
+  particle count and the seed; the rules' settings; the forecast's covariate
+  statements; `labels` (`conditional on covariates observed after the origin`
+  under `--covariate NAME=realised`, `held out as declared, not verified` for a
+  fixed point's held-out rows); `survival`, which columns are the joint score
   (`log_score`) and which are of the predictive given survival (`mean`, the
   quantiles, `crps`, the WIS columns, `pit`, `in_50`, `in_90`,
   `log_score_given_survival`), with `rows_with_failure` and `min_surviving_mass`

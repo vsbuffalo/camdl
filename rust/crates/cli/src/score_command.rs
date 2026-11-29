@@ -44,7 +44,7 @@ use crate::quantile::{fmt_time, fmt_value};
 const INTERVALS: (f64, f64) = (0.5, 0.9);
 
 /// The `schema` tag of `score.json`.
-pub(crate) const SCORE_SCHEMA: &str = "camdl.score/v5";
+pub(crate) const SCORE_SCHEMA: &str = "camdl.score/v6";
 
 /// `camdl score PREDICTION`.
 pub(crate) fn cmd_score(inv: crate::args::ScoreInvocation) {
@@ -472,6 +472,8 @@ struct Labels {
     /// verified conditioning) or `fixed_point` (a point given by a file).
     parameters: &'static str,
     conditioning: score::trace::Conditioning,
+    /// How the extent of the rows the parameters were fitted to is known.
+    training_extent: crate::fit_store::TrainingExtent,
     /// The statements of the table forcings a forecast read after its origin.
     covariates: BTreeMap<String, String>,
     settings: serde_json::Value,
@@ -516,7 +518,14 @@ impl Labels {
             .as_object()
             .map(|m| m.iter().map(|(k, v)| (k.clone(), v.as_str().unwrap_or_default().to_string())).collect())
             .unwrap_or_default();
-        Labels { prediction: prediction.id().key().to_hex(), parameters, conditioning, covariates, settings: settings.clone() }
+        Labels {
+            prediction: prediction.id().key().to_hex(),
+            parameters,
+            conditioning,
+            training_extent: crate::fit_store::TrainingExtent::of(&id.source),
+            covariates,
+            settings: settings.clone(),
+        }
     }
 
     /// The label of every score of a forecast read under a `realised`
@@ -1218,7 +1227,8 @@ fn manifest(
     if labels.realised() {
         labels_out.push("conditional on covariates observed after the origin");
     }
-    if matches!(labels.conditioning, score::trace::Conditioning::HoldOutDeclared { .. }) && held_out {
+    // A held-out row's role is as sure as the extent it was read against.
+    if labels.training_extent == crate::fit_store::TrainingExtent::Declared && held_out {
         labels_out.push("held out as declared, not verified");
     }
     let mut doc = serde_json::json!({
@@ -1226,6 +1236,7 @@ fn manifest(
         "prediction": labels.prediction,
         "parameters": labels.parameters,
         "conditioning": labels.conditioning,
+        "training_extent": labels.training_extent,
         "modes": modes,
         "reach": reach,
         "particles": particles,

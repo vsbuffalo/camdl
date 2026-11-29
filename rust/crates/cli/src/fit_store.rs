@@ -416,6 +416,37 @@ pub(crate) enum ParameterSource {
     },
 }
 
+/// How the extent of the rows a prediction's parameters were fitted to is
+/// known: the provenance of its `trained` and `held_out` roles, recorded
+/// beside them. A role says what part a row played; this says whether
+/// camdl checked it. It is read off the parameter source, so it is no field
+/// of the identity.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum TrainingExtent {
+    /// A stored fit's record of its training partition, checked against the
+    /// data the prediction reads.
+    Verified,
+    /// `--holdout-after`, declared for a fixed point: nothing records which
+    /// rows the point was fitted to, so the declaration is not checked.
+    Declared,
+    /// A fixed point given no `--holdout-after`: which rows trained is not
+    /// known, and its data rows are `unknown`.
+    Unknown,
+}
+
+impl TrainingExtent {
+    /// The provenance of the training extent of a prediction whose
+    /// parameters come from `source`.
+    pub(crate) fn of(source: &ParameterSourceRecord) -> Self {
+        match source {
+            ParameterSourceRecord::Posterior { .. } => TrainingExtent::Verified,
+            ParameterSourceRecord::FixedPoint { trained_through: Some(_), .. } => TrainingExtent::Declared,
+            ParameterSourceRecord::FixedPoint { trained_through: None, .. } => TrainingExtent::Unknown,
+        }
+    }
+}
+
 /// One prediction.
 #[derive(store::Identity, Clone, Debug)]
 #[identity(tag = "prediction", version = 8)]

@@ -1772,6 +1772,19 @@ impl PredictSource {
         }
     }
 
+    /// How the extent of the rows this source's parameters were fitted to
+    /// is known.
+    /// [`crate::fit_store::TrainingExtent::of`] reads the same off a stored
+    /// prediction's identity.
+    fn training_extent(&self) -> crate::fit_store::TrainingExtent {
+        use crate::fit_store::TrainingExtent;
+        match self {
+            PredictSource::Posterior(_) => TrainingExtent::Verified,
+            PredictSource::FixedPoint(p) if p.trained_through.is_some() => TrainingExtent::Declared,
+            PredictSource::FixedPoint(_) => TrainingExtent::Unknown,
+        }
+    }
+
     /// The target rows the prediction's identity holds and its
     /// `target_rows/` files record: for a stored fit, the supplied rows'
     /// (`supplied`); for a fixed point, its rows after `--holdout-after`,
@@ -3435,6 +3448,7 @@ fn run_predict(
                 binding,
                 conditioning: split.as_ref().map(|s| &s.conditioning),
                 origin: later_origin,
+                training_extent: source.training_extent(),
             },
         )?;
         written.extend(target_row_files);
@@ -4572,6 +4586,9 @@ fn run_predict(
             // extent and each stream's training rows. A row's `role` is its
             // position against that stream's `rows`.
             "training_rows": &training_rows.record,
+            // Whether `training_rows` was checked against a fit's record or
+            // declared with `--holdout-after`.
+            "training_extent": source.training_extent(),
             // The conditioning rows of each section written, keyed by its
             // `mode` value: the rows the latent state behind a band was
             // conditioned on.
@@ -5148,7 +5165,7 @@ fn band_row(
 pub(crate) const DEFAULT_PREDICT_DRAWS: usize = 200;
 
 /// The `schema` tag of `predictive.json`.
-pub(crate) const PREDICTIVE_SCHEMA: &str = "camdl.predictive/v10";
+pub(crate) const PREDICTIVE_SCHEMA: &str = "camdl.predictive/v11";
 
 /// Every input that changes what `camdl predict` writes, beyond the run it
 /// reads, resolved to the values the predict used. Together with the run and

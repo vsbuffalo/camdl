@@ -288,9 +288,12 @@ fn the_score_recomputes_every_prediction_and_pools_nothing() {
 /// A fixed point's rows after `--holdout-after` are held out as declared,
 /// which the score of its free-forward prediction records as its
 /// conditioning. The prediction records those rows as its target rows, so
-/// the free-forward rows it writes for their days are `held_out`, and the
-/// score carries the label that says the holdout was declared, not
-/// verified. Without `--holdout-after` its conditioning is unknown.
+/// the free-forward rows it writes for their days are `held_out`. The
+/// prediction's and the score's manifests record the training extent as
+/// `declared`, and the score carries the label that says so. Without
+/// `--holdout-after` the extent and the conditioning are unknown. A stored
+/// fit's held-out rows are `held_out` too, with the extent `verified` and no
+/// such label.
 #[test]
 fn a_fixed_points_held_out_rows_are_labelled_as_declared() {
     let fresh = tempfile::tempdir().unwrap();
@@ -302,7 +305,11 @@ fn a_fixed_points_held_out_rows_are_labelled_as_declared() {
     let folder = the_score(&root);
     let manifest: serde_json::Value = serde_json::from_str(&read(&folder, "score.json")).unwrap();
     assert_eq!(manifest["conditioning"], serde_json::json!({"hold_out_declared": {"trained_through": 20.0}}), "{manifest:#}");
+    assert_eq!(manifest["training_extent"], "declared", "{manifest:#}");
     assert!(manifest["labels"].as_array().unwrap().contains(&serde_json::json!("held out as declared, not verified")), "{manifest:#}");
+    let prediction = predictions(&root).into_iter().next().unwrap().0;
+    let predictive: serde_json::Value = serde_json::from_str(&read(&prediction, "predictive.json")).unwrap();
+    assert_eq!(predictive["training_extent"], "declared", "{predictive:#}");
     let rows = tsv_rows(&read(&folder, "scored_rows.tsv"));
     let role_at = |t: f64| rows.iter().find(|r| r["stream"] == "daily_cases" && r["t_stop"].parse::<f64>().unwrap() == t).unwrap()["role"].clone();
     assert_eq!(role_at(20.0), "trained");
@@ -317,7 +324,21 @@ fn a_fixed_points_held_out_rows_are_labelled_as_declared() {
     let folder = the_score(&root);
     let manifest: serde_json::Value = serde_json::from_str(&read(&folder, "score.json")).unwrap();
     assert_eq!(manifest["conditioning"], serde_json::json!("unknown"), "{manifest:#}");
+    assert_eq!(manifest["training_extent"], "unknown", "{manifest:#}");
+    assert!(manifest["labels"].as_array().unwrap().is_empty(), "{manifest:#}");
     assert!(tsv_rows(&read(&folder, "scored_rows.tsv")).iter().all(|r| r["role"] == "unknown"));
+
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let line = ["predict", "@fit", "--condition", "none", "--n-draws", "2", "--label", "fitted"];
+    ok(&predict_in(cwd.path(), &root, &line), "predict");
+    ok(&score_in(cwd.path(), &root, &["@fitted", "--data", "daily_cases=daily_cases.tsv"]), "score");
+    let folder = the_score(&root);
+    let manifest: serde_json::Value = serde_json::from_str(&read(&folder, "score.json")).unwrap();
+    assert_eq!(manifest["training_extent"], "verified", "{manifest:#}");
+    assert!(tsv_rows(&read(&folder, "scored_rows.tsv")).iter().any(|r| r["role"] == "held_out"), "a stored fit's held-out row");
+    assert!(manifest["labels"].as_array().unwrap().is_empty(), "{manifest:#}");
 }
 
 /// A fixed point given `--holdout-after` is posed again from its stored rows
@@ -858,7 +879,7 @@ fn the_two_layouts_share_a_core_and_carry_their_own_columns() {
         }
     }
     let manifest: serde_json::Value = serde_json::from_str(&read(&targets, "score.json")).unwrap();
-    assert_eq!(manifest["schema"], "camdl.score/v5");
+    assert_eq!(manifest["schema"], "camdl.score/v6");
     assert!(manifest["modes"]["forecast"].is_object(), "score.json records the mode: {manifest:#}");
 }
 

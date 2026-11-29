@@ -158,9 +158,13 @@ fn a_stored_prediction_whose_manifest_lacks_its_training_rows_is_refused() {
     renamed["parameter_set"] = rows;
     let mut old_tag = manifest.clone();
     old_tag["schema"] = "camdl.predictive/v5".into();
+    // The store refuses a file whose size changed before the score reads it,
+    // so the shorter tag is padded with trailing whitespace to the stored size.
+    let mut old_tag_bytes = serde_json::to_vec_pretty(&old_tag).unwrap();
+    old_tag_bytes.resize(original.len().max(old_tag_bytes.len()), b' ');
     let cases: [(&str, Vec<u8>, &str); 2] = [
         ("no training_rows", serde_json::to_vec_pretty(&renamed).unwrap(), "training_rows"),
-        ("an earlier schema tag", serde_json::to_vec_pretty(&old_tag).unwrap(), "camdl.predictive/v5"),
+        ("an earlier schema tag", old_tag_bytes, "camdl.predictive/v5"),
     ];
     for (what, bytes, named) in cases {
         store_manifest(&folder, &bytes);
