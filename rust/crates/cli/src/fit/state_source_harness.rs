@@ -276,9 +276,9 @@ fn state_source_measurement_runs() {
 /// (`tests/fixtures/polio_afp_es/`), the largest PGAS model in the
 /// repository: a reference path at the truth over its whole observation
 /// axis, replayed by [`RestartState::at_end_of`] as the PGAS save callback
-/// replays every retained draw. Prints the mean seconds per replay, the
-/// substeps and the interval slots; the note sets it beside the fit's
-/// seconds per sweep.
+/// replays every retained draw. Writes the mean seconds per replay, the
+/// substeps and the interval slots to `RUNS/replay_cost.tsv`; the note sets
+/// it beside the fit's seconds per sweep.
 #[test]
 #[ignore = "a timing of the restart-state replay, reported in docs/dev/notes/2026-11-29-pgas-state-source-measurement.md"]
 fn restart_replay_cost() {
@@ -318,6 +318,8 @@ fn restart_replay_cost() {
         opened += r.bins.iter().map(|b| b.opened_at).sum::<f64>();
     }
     let per = start.elapsed().as_secs_f64() / n as f64;
-    println!("replay\tseconds_per_replay\t{per}\nreplay\tsubsteps\t{}\nreplay\tslots\t{}\nreplay\tcompartments\t{}\nreplay\tstops\t{}\nreplay\tchecksum\t{opened}",
+    let text = format!("seconds_per_replay\t{per}\nsubsteps\t{}\nslots\t{}\ncompartments\t{}\nstops\t{}\nchecksum\t{opened}\n",
         path.substeps.len(), obs.n_interval_streams(), compiled.int_local_to_global.len(), obs.obs_times().len());
+    std::fs::create_dir_all(RUNS).unwrap();
+    std::fs::write(Path::new(RUNS).join("replay_cost.tsv"), text).unwrap();
 }
