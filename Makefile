@@ -894,6 +894,39 @@ reweighting-measure-runs: build-ocaml
 check-reweighting-oracle: build-ocaml build-rust
 	$(RW_ENV) $(RW_PY) $(RW_DIR)/gen/check.py
 
+# The PGAS state-source measurement
+# (docs/dev/notes/2026-11-29-pgas-state-source-measurement.md): forecasts
+# from a PGAS fit's stored states, from a filter per draw and from exact
+# pairs, against the oracle. state-source-oracle writes ref/state_source_*.tsv
+# (about 30 s). state-source-measure-runs writes the jobs and the training
+# rows into SS_RUNS, runs the 78 PGAS fits (SS_SHARDS at a time, two threads
+# each, a completed fit not again), then the forecasts through the harness
+# in rust/crates/cli/src/fit/state_source_harness.rs, an ignored test that
+# calls the components `camdl predict --horizon` calls: SS_SHARDS processes
+# of one thread each, under nice, each taking jobs by claim file, so a stopped
+# run resumes. state-source-measure writes measured/state_source_*.tsv from
+# them, offline; state_source_criteria.tsv is the verdict.
+SS_RUNS   := rust/target/state-source-runs
+SS_SHARDS ?= 6
+SS_HARNESS = fit::state_source_harness::state_source_measurement_runs
+.PHONY: state-source-oracle state-source-measure-runs state-source-measure
+state-source-oracle:
+	$(RW_PY) $(RW_DIR)/gen/state_source.py oracle
+state-source-measure-runs: build-ocaml build-rust
+	$(RW_PY) $(RW_DIR)/gen/state_source.py jobs --runs $(abspath $(SS_RUNS))
+	$(RW_ENV) $(RW_PY) $(RW_DIR)/gen/state_source.py fits --runs $(abspath $(SS_RUNS)) \
+	  --camdl $(abspath $(CAMDL)) --shards $(SS_SHARDS)
+	mkdir -p $(SS_RUNS)/results && rm -f $(SS_RUNS)/results/*.claim
+	cd rust && cargo test --release -p cli --bin camdl --no-run
+	@pids=""; for i in $$(seq 0 $$(($(SS_SHARDS) - 1))); do \
+	  (cd rust && CAMDLC=$(CAMDLC_ABS) CAMDL_SKIP_VERSION_CHECK=1 RAYON_NUM_THREADS=1 \
+	    nice -n 10 cargo test --release -p cli --bin camdl -- --ignored --exact $(SS_HARNESS)) \
+	    > $(SS_RUNS)/shard$$i.log 2>&1 & pids="$$pids $$!"; \
+	done; status=0; for p in $$pids; do wait $$p || status=1; done; \
+	if [ $$status -ne 0 ]; then echo "a shard failed: see $(SS_RUNS)/shard*.log"; exit 1; fi
+state-source-measure:
+	$(RW_PY) $(RW_DIR)/gen/state_source.py score --runs $(abspath $(SS_RUNS))
+
 # ── Benchmarks & profiling (FOI scaling study) ────────────────────────────────
 #
 # See docs/dev/notes/2026-05-29-foi-scaling-bench.md. The toy model generator

@@ -113,6 +113,24 @@ predictions from the exact posterior draws come from the harness
 hold what they gave, and the other files are computed from those and the oracle.
 `measured/criteria.tsv` evaluates the proposal's acceptance criteria.
 
+### The state-source measurement
+
+`gen/state_source.py` measures forecasts from a PGAS fit's stored states against
+the oracle (`docs/dev/notes/2026-11-29-pgas-state-source-measurement.md`).
+`ref/state_source_oracle.tsv` holds the functionals of the terminal posterior
+p(β, S₄₂, I₄₂ | y₁:₆) and of the forecast predictive from day 42, and
+`ref/state_source_predictive.tsv` the forecast predictive itself, for seeds 33
+and 73, on a 2000-cell midpoint grid of the continuous prior (`fine`) and on the
+200-point grid (`grid200`). `measured/state_source_*.tsv` are the measurement's
+tables; every file opens with `#` lines defining its columns. The forecasts come
+from the harness `rust/crates/cli/src/fit/state_source_harness.rs`.
+
+```bash
+make state-source-oracle          # → ref/state_source_*.tsv (about 30 s)
+make state-source-measure-runs    # 78 PGAS fits and 604 forecasts (about 6 minutes)
+make state-source-measure         # → measured/state_source_*.tsv (about 40 s)
+```
+
 ## Regenerating
 
 From the repository root:

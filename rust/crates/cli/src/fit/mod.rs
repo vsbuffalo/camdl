@@ -135,7 +135,9 @@ pub mod report;
 pub mod pf_noise;
 pub mod pgas;
 pub(crate) mod origin_ensemble; // a forecast's draws paired with the restart states the PGAS fit stored
-pub(crate) mod restart_states; // chain_N/restart_states.tsv: the state a forecast restarts each retained PGAS draw from
+pub(crate) mod restart_states;
+#[cfg(test)]
+pub(crate) mod state_source_harness; // the PGAS state-source measurement's forecasts (an ignored test) // chain_N/restart_states.tsv: the state a forecast restarts each retained PGAS draw from
 pub(crate) mod output; // where a running method writes its files: the run's own, opened by name
 pub mod trace_writer;
 pub(crate) mod resumed_chain; // a resumed sampler leaf holds the whole chain, and records its segments
