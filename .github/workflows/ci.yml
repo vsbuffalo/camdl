@@ -57,6 +57,8 @@ jobs:
             scripts/check_commit_trailers.sh "$RUNNER_TEMP/msg" \
               || { echo "commit $c carries an attribution trailer"; exit 1; }
           done
+          # Every proposal carries one of the seven status words.
+          scripts/check_proposal_status.sh
           changed="$(git diff --name-only "$base" HEAD)"
           echo "base=$base"
           echo "changed files:"; echo "$changed"
