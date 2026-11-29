@@ -507,13 +507,15 @@ pub fn take_table_oob() -> Option<(usize, i64, usize)> {
 /// is NaN, which the rate guard (`propensity::guard_propensity`) refuses when
 /// it reaches the rate.
 ///
-/// The count is kept without the setting because a NaN does not always reach
-/// the rate: `min`, `max` and a condition's predicate discard it (gh#1382),
-/// and an expression that is not a rate has no guard. These evaluators cannot
-/// return an error, so there the count is the only record. A NaN that later
-/// operations propagate is counted again at each one that tests its result
-/// (`exp(x / 0)` counts the division and the `exp`). `eval_expr` returns an
-/// error instead and counts only what it coerces (`propensity::collapse`).
+/// `min`, `max`, the comparisons, a condition's predicate and a table index
+/// each give NaN for a NaN operand, where the `f64` operations would give a
+/// number, so the NaN reaches the value of the whole expression (gh#1382). The
+/// count is kept without the setting because an expression that is not a rate
+/// has no guard, and these evaluators cannot return an error, so there the
+/// count is the only record. A NaN that later operations propagate is counted
+/// again at each one that tests its result (`exp(x / 0)` counts the division
+/// and the `exp`). `eval_expr` returns an error instead and counts only what
+/// it coerces (`propensity::collapse`).
 ///
 /// Out of line and cold: a caller's defined-value path carries only the branch
 /// to here.
@@ -682,6 +684,11 @@ pub fn eval_resolved(expr: &ResolvedExpr, ctx: &EvalCtx<'_>) -> f64 {
                 BinOp::Mod => {
                     if b == 0.0 { degenerate(allow, crate::eval_stats::inc_div_by_zero) } else { a.rem_euclid(b) }
                 }
+                // `f64::min`, `f64::max` and a comparison give a number for a
+                // NaN operand, which would hide a degenerate operation from the
+                // rate guard (gh#1382), so a NaN operand makes them NaN.
+                BinOp::Min | BinOp::Max | BinOp::Eq | BinOp::Neq | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge
+                    if a.is_nan() || b.is_nan() => f64::NAN,
                 BinOp::Min => a.min(b),
                 BinOp::Max => a.max(b),
                 BinOp::Eq  => if a == b { 1.0 } else { 0.0 },
@@ -714,9 +721,14 @@ pub fn eval_resolved(expr: &ResolvedExpr, ctx: &EvalCtx<'_>) -> f64 {
             if result.is_nan() { degenerate(allow, crate::eval_stats::inc_unop_nan) } else { result }
         }
 
+        // A NaN predicate selects neither branch: the condition is NaN, so a
+        // degenerate operation in the predicate reaches the rate guard.
         ResolvedExpr::Cond { pred, then_, else_ } => {
-            if eval_resolved(pred, ctx) > 0.0 {
+            let p = eval_resolved(pred, ctx);
+            if p > 0.0 {
                 eval_resolved(then_, ctx)
+            } else if p.is_nan() {
+                f64::NAN
             } else {
                 eval_resolved(else_, ctx)
             }
@@ -752,6 +764,11 @@ pub fn eval_resolved(expr: &ResolvedExpr, ctx: &EvalCtx<'_>) -> f64 {
         ResolvedExpr::TableLookup { table_idx, oob, table_len, index } => {
             let cached = &ctx.model.table_values_cache[*table_idx];
             let raw = eval_resolved(index, ctx);
+            // `NaN as i64` is 0, an in-range row, which would hide a
+            // degenerate operation in the index from the rate guard.
+            if raw.is_nan() {
+                return f64::NAN;
+            }
             let table_idx_val = raw.floor() as i64;
             let n = *table_len as i64;
             match oob {

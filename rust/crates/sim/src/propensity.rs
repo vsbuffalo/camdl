@@ -189,6 +189,12 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalCtx<'_>) -> Result<f64, SimError> {
                         collapse(ctx, CollapseKind::ModByZero, crate::eval_stats::inc_div_by_zero)
                     } else { Ok(a.rem_euclid(b)) }
                 }
+                // NaN for a NaN operand, as in `eval_resolved` (gh#1382). No
+                // degenerate operation reaches here as NaN, since this
+                // evaluator returns its error or its coerced 0; a NaN operand
+                // comes from arithmetic such as `inf - inf`.
+                BinOp::Min | BinOp::Max | BinOp::Eq | BinOp::Neq | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge
+                    if a.is_nan() || b.is_nan() => Ok(f64::NAN),
                 BinOp::Min => Ok(a.min(b)),
                 BinOp::Max => Ok(a.max(b)),
                 BinOp::Eq  => Ok(if a == b { 1.0 } else { 0.0 }),
@@ -233,9 +239,12 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalCtx<'_>) -> Result<f64, SimError> {
         }
 
         Expr::Cond(w) => {
+            // A NaN predicate makes the condition NaN, as in `eval_resolved`.
             let pred = eval_expr(&w.cond.pred, ctx)?;
             if pred > 0.0 {
                 eval_expr(&w.cond.then, ctx)
+            } else if pred.is_nan() {
+                Ok(f64::NAN)
             } else {
                 eval_expr(&w.cond.else_, ctx)
             }
@@ -284,6 +293,10 @@ pub fn eval_expr(expr: &Expr, ctx: &EvalCtx<'_>) -> Result<f64, SimError> {
                 )));
             }
             let raw = eval_expr(&w.table_lookup.indices[0], ctx)?;
+            // `NaN as i64` is 0, an in-range row; NaN, as in `eval_resolved`.
+            if raw.is_nan() {
+                return Ok(f64::NAN);
+            }
             let table_idx = raw.floor() as i64;
             table_lookup(table, cached, table_idx, ctx)
         }
@@ -612,10 +625,9 @@ fn refuse_propensity(p: f64, tr_idx: usize, ctx: &EvalCtx<'_>) -> Result<f64, Si
             // degenerate operation it meets with the error that names it, so
             // the rate is evaluated once more through it, on this refusal path
             // only; it counts nothing here. A rate it evaluates without error
-            // is non-finite with no degenerate operation in it. The operation
-            // it names is the first in evaluation order, which is the one
-            // whose NaN reached the rate unless an earlier NaN was discarded
-            // (gh#1382).
+            // is non-finite with no degenerate operation in it. When more
+            // than one operation is degenerate, it names the first in
+            // evaluation order.
             return Err(match eval_expr(&transition.rate, ctx) {
                 Err(e) => e,
                 Ok(_) => SimError::NumericalCollapse { kind: CollapseKind::NonFiniteRate, t },

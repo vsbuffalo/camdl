@@ -184,10 +184,10 @@ fn flat_matches_eval_resolved_on_latent_edge_cases() {
             "mixed int+real grouping",
             ResolvedExpr::MixedPopSum { int_indices: vec![0], real_indices: vec![0, 1] },
         ),
-        // A NaN predicate must take the ELSE branch in both evaluators.
-        // `eval_resolved` tests `pred > 0.0`, which is false for NaN; the VM's
-        // `JumpIfFalse` has to agree, and `pred <= 0.0` alone would not — it is
-        // false for NaN too, so the NaN would fall through to THEN.
+        // A NaN predicate makes the condition NaN in both evaluators, taking
+        // neither branch (gh#1382). Both tests are false for NaN: `pred > 0.0`
+        // in `eval_resolved` and `pred <= 0.0` in the VM's `JumpIfFalse`, so
+        // each evaluator tests for NaN explicitly.
         (
             "Cond with a NaN predicate",
             ResolvedExpr::Cond {
@@ -249,10 +249,7 @@ fn flat_matches_eval_resolved_on_latent_edge_cases() {
         },
         &ctx,
     );
-    assert_eq!(
-        nan_cond, 2.0,
-        "a NaN predicate must select the else branch, not then"
-    );
+    assert!(nan_cond.is_nan(), "a NaN predicate selects neither branch, got {nan_cond}");
 }
 
 /// Count `Op::PerEval` across every tape in the VM (rates + binding bodies).

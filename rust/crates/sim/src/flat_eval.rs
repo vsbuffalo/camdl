@@ -71,7 +71,10 @@ pub enum Op {
     BinOther(BinOp),
     Un(UnOp), // pops 1, pushes 1
     SumN(u32), // pops N, pushes left-fold sum (Reduce)
-    JumpIfFalse(u32),
+    /// A condition's branch on the predicate it pops: fall through to the
+    /// then branch when it is positive, jump to `else_` when it is not, and
+    /// when it is NaN push NaN as the condition's value and jump to `end`.
+    JumpIfFalse { else_: u32, end: u32 },
     Jump(u32),
     /// Inlined binding cache lookup; payload is the binding slot. On a hit the
     /// cached value is pushed; on a miss `FlatProg::binding_progs[slot]` runs.
@@ -259,13 +262,15 @@ fn emit(e: &ResolvedExpr, f: &mut FlatProg) {
         ResolvedExpr::Cond { pred, then_, else_ } => {
             emit(pred, f);
             let jf = f.ops.len();
-            f.ops.push(Op::JumpIfFalse(0)); // backpatched
+            f.ops.push(Op::JumpIfFalse { else_: 0, end: 0 }); // backpatched
             emit(then_, f);
             let j = f.ops.len();
             f.ops.push(Op::Jump(0)); // backpatched
-            f.ops[jf] = Op::JumpIfFalse(f.ops.len() as u32); // else target
+            let else_at = f.ops.len() as u32;
             emit(else_, f);
-            f.ops[j] = Op::Jump(f.ops.len() as u32); // end target
+            let end = f.ops.len() as u32;
+            f.ops[jf] = Op::JumpIfFalse { else_: else_at, end };
+            f.ops[j] = Op::Jump(end);
         }
         ResolvedExpr::UncheckedDim { inner } => emit(inner, f), // transparent
         ResolvedExpr::BindingRef(slot) => f.ops.push(Op::Binding(*slot as u32)),
@@ -322,7 +327,9 @@ fn compute_max_depth(f: &FlatProg) -> u32 {
             Op::Add | Op::Sub | Op::Mul | Op::Div | Op::BinOther(_) => depth -= 1, // pop 2, push 1
             Op::Un(_) => {}                  // pop 1, push 1
             Op::SumN(n) => depth -= *n as i64 - 1, // pop n, push 1
-            Op::JumpIfFalse(_) => depth -= 1, // pop predicate
+            // Pop the predicate. A NaN predicate is left in place as the
+            // condition's value, one slot, as either branch would push.
+            Op::JumpIfFalse { .. } => depth -= 1,
             Op::Jump(_) => {}
         }
         if depth > max {
@@ -366,6 +373,9 @@ fn apply_bin(op: &BinOp, a: f64, b: f64, allow: bool) -> f64 {
                 a.rem_euclid(b)
             }
         }
+        // NaN for a NaN operand, as in `eval_resolved` (gh#1382).
+        BinOp::Min | BinOp::Max | BinOp::Eq | BinOp::Neq | BinOp::Lt | BinOp::Gt | BinOp::Le | BinOp::Ge
+            if a.is_nan() || b.is_nan() => f64::NAN,
         BinOp::Min => a.min(b),
         BinOp::Max => a.max(b),
         BinOp::Eq => if a == b { 1.0 } else { 0.0 },
@@ -567,16 +577,24 @@ unsafe fn run(
                 sp = at;
                 push!(s);
             }
-            Op::JumpIfFalse(t) => {
+            Op::JumpIfFalse { else_, end } => {
                 let pred = *buf.add(sp - 1);
-                sp -= 1;
-                // Take the else branch whenever the predicate is not strictly
-                // positive, NaN included — matching `eval_resolved`. The NaN
-                // arm is explicit because `pred <= 0.0` alone is false for NaN.
-                if pred.is_nan() || pred <= 0.0 {
-                    pc = *t as usize;
+                // Matching `eval_resolved`: the then branch for a positive
+                // predicate, the else branch for zero or a negative, and NaN
+                // for a NaN predicate, so a degenerate operation in it reaches
+                // the rate guard (gh#1382). The NaN arm is explicit because
+                // `pred <= 0.0` is false for NaN.
+                if pred <= 0.0 {
+                    sp -= 1;
+                    pc = *else_ as usize;
                     continue;
                 }
+                if pred.is_nan() {
+                    *buf.add(sp - 1) = f64::NAN;
+                    pc = *end as usize;
+                    continue;
+                }
+                sp -= 1;
             }
             Op::Jump(t) => {
                 pc = *t as usize;
