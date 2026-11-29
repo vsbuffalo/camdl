@@ -179,6 +179,14 @@ fn sir() -> Arc<CompiledModel> {
 /// the `cases` stops 21, 35 and 42, and t = 24 opens a period without ending
 /// a row.
 fn bind(compiled: &Arc<CompiledModel>) -> MultiStreamObsModel {
+    bind_with(compiled, false)
+}
+
+/// [`bind`], or with `fill_gap` the same streams with a `recovered` period
+/// [17, 24) holding `NA`: a model that resets the `recovered` bin at t = 17,
+/// where [`bind`]'s keeps it open, as a forecast's targets do at the end of
+/// the training rows.
+fn bind_with(compiled: &Arc<CompiledModel>, fill_gap: bool) -> MultiStreamObsModel {
     let flow = |name: &str| compiled.model.transitions.iter().position(|t| t.name == name).unwrap();
     let cases_ends = [7.0, 14.0, 21.0, 28.0, 35.0, 42.0, 49.0, 56.0, 63.0];
     let cases: Vec<Option<ObsCell>> = vec![
@@ -186,12 +194,16 @@ fn bind(compiled: &Arc<CompiledModel>) -> MultiStreamObsModel {
         Some(ObsCell::Scalar(1500.0)), None, Some(ObsCell::Scalar(700.0)),
         Some(ObsCell::HeldOut(300.0)), Some(ObsCell::HeldOut(100.0)), None,
     ];
-    let rec_periods: Vec<Period> = [(0.0, 10.0), (10.0, 17.0), (24.0, 31.0), (31.0, 45.0), (45.0, 60.0)]
-        .iter().map(|&(a, b)| Period::new(a, b).unwrap()).collect();
-    let recovered: Vec<Option<ObsCell>> = vec![
+    let mut rec_periods: Vec<(f64, f64)> = vec![(0.0, 10.0), (10.0, 17.0), (24.0, 31.0), (31.0, 45.0), (45.0, 60.0)];
+    let mut recovered: Vec<Option<ObsCell>> = vec![
         Some(ObsCell::Scalar(10.0)), Some(ObsCell::Scalar(60.0)), Some(ObsCell::Scalar(500.0)),
         Some(ObsCell::Scalar(1800.0)), Some(ObsCell::HeldOut(900.0)),
     ];
+    if fill_gap {
+        rec_periods.insert(2, (17.0, 24.0));
+        recovered.insert(2, None);
+    }
+    let rec_periods: Vec<Period> = rec_periods.iter().map(|&(a, b)| Period::new(a, b).unwrap()).collect();
     let specs = vec![
         StreamSpec::dense_covering(StreamProjection::FlowSum(vec![flow("infection")]),
             compiled.model.observations[0].clone(), cases, Period::contiguous(0.0, &cases_ends).unwrap()),
@@ -403,4 +415,32 @@ fn a_replicated_swarm_places_bins_by_slot_name() {
     let err = SwarmCheckpoint::replicate(&wrong, 4, &slots, 2, 1, sim::rng::BinomialAlgorithm::Btpe)
         .err().expect("a bin of another slot is refused");
     assert!(err.to_string().contains("\"deaths\""), "{err}");
+}
+
+/// A restart state of one observation model, rebased onto a model that also
+/// resets a slot at the stop, is the state defined directly on that model:
+/// the slot is empty and opened at the stop.
+#[test]
+fn a_restart_state_rebased_onto_a_model_with_a_reset_at_the_stop_has_that_bin_empty() {
+    let compiled = sir();
+    let (fit, forecast) = (bind(&compiled), bind_with(&compiled, true));
+    let (k, kf) = (index_of(&fit, 17.0), index_of(&forecast, 17.0));
+    assert_eq!(fit.resets_at(k).collect::<Vec<_>>(), vec![false, false], "the fit's model keeps both bins open at 17");
+    assert_eq!(forecast.resets_at(kf).collect::<Vec<_>>(), vec![false, true]);
+    let observations: Vec<sim::inference::particle_filter::Observation> = fit.obs_times().iter()
+        .map(|&t| sim::inference::particle_filter::Observation { time: t, value: 0.0 })
+        .collect();
+    for seed in SEEDS {
+        let mut rng = sim::rng::StatefulRng::new(seed);
+        let path = simulate_reference(&compiled, &compiled.default_params, 17.0, DT, &mut rng).unwrap();
+        let map = build_obs_at_substep(&observations[..=k], 0.0, DT).unwrap();
+        let r = RestartState::at_end_of(&path, &fit, &map, 0.0).unwrap();
+        assert!(r.bins[1].count > 0, "seed {seed}: the fit's recovered bin holds flow at 17");
+        let rebased = r.with_resets_of(&forecast, kf).unwrap();
+        let (counts, bins) = direct_restart(&path, &forecast, kf);
+        assert_eq!(rebased.counts, counts);
+        let got: Vec<(String, f64, u64)> = rebased.bins.iter().map(|b| (b.slot.clone(), b.opened_at, b.count)).collect();
+        assert_eq!(got, bins, "seed {seed}");
+        assert_eq!((got[1].1, got[1].2), (17.0, 0));
+    }
 }

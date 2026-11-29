@@ -101,6 +101,40 @@ impl RestartState {
         Ok(RestartState { t, counts, bins })
     }
 
+    /// The state a filter over `obs_model` holds after its stop `stop`, from
+    /// this state of a filter over another observation model with the same
+    /// interval slots and the same stops up to `stop`: the slots `obs_model`
+    /// resets at `stop` (`reset_due_acc`) are zeroed and opened there.
+    ///
+    /// A filter folds a stop's flows into the bins and then zeroes the slots
+    /// due there; a slot is due at the start of each of its declared periods.
+    /// A forecast's observation model is the fit's with the targets appended,
+    /// so at the training end it can reset a slot (a target's period opens
+    /// there) that the fit's model kept open. A reset only zeroes a bin, and
+    /// it is the last thing a filter does to the bins at a stop, so applying
+    /// the extra resets to the fit's state gives the forecast filter's state.
+    /// Refused when `stop` is not at the state's time, or the slots differ.
+    pub fn with_resets_of(mut self, obs_model: &MultiStreamObsModel, stop: usize) -> Result<RestartState, String> {
+        let t = obs_model.obs_time(stop);
+        if (t - self.t).abs() > crate::time::TIME_TIE_EPS {
+            return Err(format!("stop {stop} is at t = {t}, the restart state at t = {}", self.t));
+        }
+        let slots = obs_model.incidence_streams();
+        if slots.len() != self.bins.len() || slots.iter().zip(&self.bins).any(|((n, _), b)| *n != b.slot) {
+            return Err(format!(
+                "the restart state's interval bins {:?} are not the observation model's {:?}",
+                self.bins.iter().map(|b| &b.slot).collect::<Vec<_>>(),
+                slots.iter().map(|(n, _)| n).collect::<Vec<_>>()));
+        }
+        for (bin, due) in self.bins.iter_mut().zip(obs_model.resets_at(stop)) {
+            if due {
+                bin.count = 0;
+                bin.opened_at = self.t;
+            }
+        }
+        Ok(self)
+    }
+
     /// Each of `slots`' bin counts, in that order: the `acc` vector of a
     /// particle of an observation model with these slots. Refused unless the
     /// state's bins name exactly these slots.
