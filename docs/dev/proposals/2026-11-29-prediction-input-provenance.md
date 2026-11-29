@@ -1,6 +1,6 @@
 # Prediction input provenance: forcing rows and design values after the origin
 
-Status: Proposed
+Status: Accepted
 
 Builds on: `2026-11-23-prediction-and-scores.md` (implemented), whose section "A
 forecast that reads a forcing after its origin" introduced
@@ -13,11 +13,27 @@ d_aqmzuhta4o (D6, `--realised-design`). Amends: `docs/camdl-run-spec.md` §2.2.2
 `docs/engineering/forecasting.md` §1.7 and its leakage table, and
 `docs/commands.md` on `--design`.
 
-Four choices in this document follow the recommendation of a decision brief that
-is waiting on the maintainer: the design-provenance flag, `hold` on a forcing
-whose held value depends on a later row, whether the fit's dependence triggers
-the refusal, and scoring a forecast made under a prospective design. Each is
-marked where it applies.
+Decisions:
+
+- **Design provenance.** Every supplied design file states its provenance with
+  `--design-provenance SOURCE=prospective|realised`; none is assumed. A
+  statement for a source no `--design` supplies, and two statements of one
+  source, are refused. The resolved provenance is part of the prediction's
+  identity and of `forecast.json` and `score.json`.
+- **Hold.** `hold` is offered only when the value it carries, the filter before
+  the origin and the fit depend on no row after the origin. No value at or
+  before the origin is changed to make `hold` admissible.
+- **Phases.** The fit's, the filter's and the simulation's dependence on a row
+  after the origin each require a statement and are reported per phase. Each
+  phase judges a parameter lag at the lags of the draws the prediction runs. A
+  statement cannot remove from the posterior a dependence the fit already
+  carries, and the refusal and `forecast.json` say so.
+- **Scoring a design.** A forecast of a design-reading stream is scored only
+  against outcome rows observed under the design values it read, whatever their
+  provenance, compared as the numbers the likelihood reads. `camdl score` checks
+  every target before scoring any; one mismatch refuses the score, naming the
+  target, both values and the remedy, and writes nothing. The observed design is
+  never substituted into the stored prediction.
 
 Claims about current behaviour are marked _verified_ (read, with the file and
 line, or run) or _inferred_. Paths are under `rust/crates/cli/src/` unless given
@@ -126,9 +142,7 @@ it is a statement about when those rows became known, not about how they are
 used. `forecast.json` records which phases depend on which rows, so the reader
 can see whether the parameters themselves carry the dependence.
 
-Whether the fit phase is part of the trigger, or only recorded, is the brief
-`provenance-fit-phase.md`; this document follows its recommendation (part of the
-trigger).
+The fit phase is part of the trigger (Decisions, "Phases").
 
 ### Fitting-input provenance and prediction-input provenance
 
@@ -173,10 +187,8 @@ A design value supplied for a target is by construction dated after the origin:
 `--design` rows are read only for targets ending after it
 (`fit/forecast_plan.rs:819-834`, verified). So every `--design` file needs a
 statement, `--design-provenance SOURCE=prospective|realised`, and a forecast
-given a design file with no statement is refused. Whether the statement is
-required or defaults to `prospective`, and how it is spelled, is the brief
-`provenance-design-flag.md`; this document follows its recommendation (required,
-a separate flag).
+given a design file with no statement is refused (Decisions, "Design
+provenance").
 
 The design statement belongs on `camdl predict` because the design is an input
 of the prediction. A realised design gives a different predictive distribution
@@ -395,18 +407,15 @@ that differs between draws, the phase over all draws reads the union, whose hull
 is `[a − ℓ_max, b − ℓ_min]`. For the rows after the origin only the upper end
 matters, and the hull is exact there.
 
-- **Conditioning and forward phases**: the lag of each draw the forecast runs
-  (after subsampling to `--n-draws`), evaluated from its parameter vector. These
-  phases are computations of those draws, so their dependence is exact. A fixed
-  point's copies share one lag. This fixes the gap (3).
-- **Fit phase**: a constant lag as it is, and a parameter lag at 0. The
-  posterior density at a draw with lag 15 is the likelihood at that draw divided
-  by a normalizing constant, and that constant integrates over every lag the
-  prior allows, so the draws depend on the likelihood at lags near 0 even when
-  none of them is near 0. 0 is the lower end the compiler establishes for every
-  lag (E425); camdl computes no tighter bound from the prior. This is an upper
-  bound on the fit's dependence, stated as such in the manifest
-  (`"lag_judged_at": "0, the smallest lag the model allows"`).
+- **Every phase of a forecast**: the lag of each draw the forecast runs (after
+  subsampling to `--n-draws`), evaluated from its parameter vector. A fixed
+  point's copies share one lag. This fixes the gap (3). With one lag range for
+  every phase, the fit's window `[t_start, E]` lies within the filter's
+  `[t_start, o]`, so the fit's dependence is recorded and never refuses a
+  forecast alone.
+- **A fit's own record** (`fit.meta.json`), made before the fit has draws: a
+  parameter lag at 0, the lower end the compiler establishes for every lag
+  (E425).
 
 Evaluating a draw's lag uses the expression the engine evaluates,
 `CompiledTimeFunc::lag` (`sim/src/compiled_model.rs:361`), with
@@ -431,7 +440,7 @@ runs first (`fit/forecast_output.rs:561` against `:624-626`).
   refused, because `hold` changes only arguments after the origin and cannot
   remove a dependence before it or in the value it carries. This replaces the
   two special cases in `hold_refusal` (a spline, a negative lag) with the one
-  condition, and refuses the case (5). Brief: `provenance-hold.md`.
+  condition, and refuses the case (5) (Decisions, "Hold").
 
 `prospective` and `realised` read the table as it is. The forward phase with
 `hold` reads the forcing's value at the origin for every argument after it, as
@@ -465,18 +474,16 @@ covariates it uses are the stored prediction's. It changes in three ways:
 - `score.json` carries the stored prediction's labels, both kinds, from one
   source (below), as it carries the covariate label today
   (`score_command.rs:1250-1253`, verified).
-- A forecast whose design is `realised` is scored: the outcome was realised
-  under the design the forecast read, which is the realised design as stated.
-- A forecast whose design is `prospective` is scored when each scored target's
-  outcome row has the design values the forecast read, and refused, naming the
-  target and both values, when one differs; the refusal's remedy is a forecast
-  with the realised design stated `realised`. A positivity forecast of `y` out
-  of 400 planned tests is not a forecast of `y` out of the 250 performed, and
-  its log score can be `−∞` when more positives were observed than tests were
-  planned. Brief: `provenance-prospective-score.md`. That the outcome rows carry
-  their design columns is _inferred_ from `ObservedRow::design`
-  (`fit/observed_rows.rs:74-78`) and the outcome binding's row type
-  (`fit/scoring.rs:123-133`); the implementation confirms it with a test.
+- A forecast of a design-reading stream, its design stated `prospective` or
+  `realised`, is scored only when every scored target's outcome row has the
+  design values the forecast read, compared as the parsed numbers the likelihood
+  reads. One that differs refuses the whole score before anything is computed or
+  written, naming each such target, both values and the remedy (a forecast under
+  the performed design, stated `realised`). A positivity forecast of `y` out of
+  400 planned tests is not a forecast of `y` out of the 250 performed, and its
+  log score can be `−∞` when more positives were observed than tests were
+  planned. Held-out rows a prediction itself reads never refuse the prediction;
+  a mismatched one is not scored, with the reason.
 
 ### Labels and `compare`
 
@@ -734,8 +741,7 @@ after:
                 "table": {"source": "temp.tsv", "rows_sha256": "…", "first": {…}, "end": {…}},
                 "lag": {"kind": "parameter", "draws": {"min": 12.0, "max": 17.5}},
                 "rows_after_origin": {
-                  "fit":          {"rows": [{"t": 91, "date": "1961-01-08"}],
-                                   "lag_judged_at": "0, the smallest lag the model allows"},
+                  "fit":          {"rows": [{"t": 91, "date": "1961-01-08"}]},
                   "conditioning": {"rows": [{"t": 91, "date": "1961-01-08"}]},
                   "forward":      {"rows": [{"t": 91, "date": "1961-01-08"}, {"t": 121, "date": "1961-02-07"}]}},
                 "parameters": "the fit's parameters depend on rows of this table after the origin; no statement removes that"}],
@@ -802,11 +808,11 @@ A stream that reads a design column with no `--design`
 stream 'survey' is refused a forecast: its likelihood reads the data column(s) [tested], which have no value for a target past the data unless one is supplied. Pass --design SOURCE=FILE, a file in the stream's own format giving the column(s) for each target, with --design-provenance SOURCE=prospective|realised.
 ```
 
-A score of a prospective design whose outcome was realised under another
-(`fit/forecast_driver.rs:355-358`):
+A score whose outcome rows were observed under other design values than the
+forecast read, of either provenance:
 
 ```text
-the forecast of 'survey' for [1961-01-15, 1961-01-22) read tested = 400 from its design, planned at the origin, and the outcome row was observed with tested = 250. A forecast of a different number tested is not scored against it. To score the forecast under the design that was performed, predict with --design survey=FILE --design-provenance survey=realised.
+error: the score is refused, and nothing is written: the forecast of 'survey' for [1961-01-15, 1961-01-22) read tested = 400 from its design (stated prospective), and the outcome row was observed with tested = 250. A forecast under other design values is not scored against it. To score a forecast of what was performed, predict with --design survey=FILE giving the values the outcome rows were observed under, stated --design-provenance survey=realised, and score that forecast.
 ```
 
 ## What is deleted
@@ -979,7 +985,10 @@ with these differences.
   `provenance-fit-phase.md`) and the hold condition (brief
   `provenance-hold.md`). Commit 7 is two: the flag with `prospective` as the
   default, then the statement required (brief `provenance-design-flag.md`). Each
-  brief's behaviour is one commit, which reverts alone.
+  brief's behaviour is one commit, which reverts alone. The maintainer's
+  decisions then add three commits: the design-provenance checks at the command
+  level, the refusal of a score whose outcome design differs for either
+  provenance, and the fit phase judged at the draws' lags.
 - **The filter's dependence is contained in the simulation's.** The simulation
   over `(o, o + h]` reads arguments from `o − ℓ_max`, which is at or before the
   filter's last argument `o − ℓ_min`, so every row after the origin the filter
@@ -998,10 +1007,6 @@ with these differences.
   it" otherwise, with the last argument and the row.
 - **The design refusal** names the origin and not the number of targets: it is
   made before the plan that knows them.
-- **A planned design whose outcome differs** refuses that target's score, with
-  the message of "Refusals and notes", and the other targets are scored, as for
-  every value the binder cannot score; the score and the prediction are not
-  refused.
 - **The design label** joins `fit::input_labels` with its first reader (commit
   7), not in commit 2, where it would be unused.
 - **A draw's lag** is evaluated by `eval_resolved` in a context built from the
