@@ -303,7 +303,8 @@ uv run plot_predictive.py ppc-r0.svg Poisson=camdl-store/*/fit/sir_r0-*/runs/pmm
 ```
 
 `camdl predict` stores its quantiles as a prediction inside the fit run's folder,
-at `predict/<mode>-<hash>/`: the bands in `predictive/`, next to the observed
+at `predict/all-<hash>/`, a folder named for its two requests, free-forward and
+one-step: the bands in `predictive/`, next to the observed
 counts in `observed/`;
 [`plot_predictive.py`](https://github.com/vsbuffalo/camdl/tree/main/docs/guide/first-fit/plot_predictive.py)
 draws them.

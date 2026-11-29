@@ -822,7 +822,7 @@ fit/sir_r0-<12 hex>/                  a fit problem
   runs/
     <algorithm>-<12 hex>/             group: the method's settings
       seed_1-<12 hex>/                a fit run of this problem
-        predict/<mode>-<12 hex>/      a prediction from this run's posterior
+        predict/<requests>-<12 hex>/  a prediction from this run's posterior
 ```
 
 and a profile's points are grouped by the problem they profile, the focal
@@ -1888,10 +1888,10 @@ Where a prediction is stored depends on its source. A prediction from a stored
 fit run's posterior
 ([`ParameterSource::Posterior`](rust:cli::fit_store::ParameterSource::Posterior),
 a `Dep` on the run's files and its problem's) is nested inside the run at
-`predict/<mode>-…/`. A prediction from a fixed point given with a model file
+`predict/<requests>-…/`. A prediction from a fixed point given with a model file
 ([`ParameterSource::FixedPoint`](rust:cli::fit_store::ParameterSource::FixedPoint):
 the compiled model, the parameter values, the numerics and the training cutoff)
-is placed at `prediction/<model>-…/<mode>-…/`.
+is placed at `prediction/<model>-…/<requests>-…/`.
 
 `predict` writes its files into a scratch directory and then stores each as a
 result file (`fit/predict.rs:1905-1940`). For every mode but a forecast it first
