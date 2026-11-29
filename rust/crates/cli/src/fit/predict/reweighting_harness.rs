@@ -466,36 +466,46 @@ fn run_text(job: &str, training_extent: f64, runs: &[(&str, Result<Prediction, S
     out
 }
 
-/// The measurement's runs: each job of the file `RW_JOBS_FILE` whose index
-/// is `i` modulo `n` (`RW_SHARD = i/n`) and whose result is not yet in
-/// `RW_OUT`, predicted under both policies and written to
-/// `RW_OUT/<job>.tsv`. Started by `make reweighting-measure-runs`, which
-/// writes the jobs file and starts the shards; a stopped run resumes from
-/// the files already written.
+/// The oracle's directory, and the directory of the measurement's runs that
+/// `make reweighting-measure-runs` writes the jobs file into.
+const ORACLE: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../../tests/external/reweighting_oracle");
+const RUNS: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/../../target/reweighting-runs");
+
+/// The measurement's runs: each job of `RUNS/jobs.tsv` whose result is not
+/// yet in `RUNS`, predicted under both policies and written to
+/// `RUNS/<job>.tsv`. `make reweighting-measure-runs` writes the jobs file,
+/// whose `# harness` line gives the training extent and the number of
+/// counts, and starts several of these processes at once: each takes a job
+/// by creating its `<job>.claim` file, which fails when another process has,
+/// so a stopped run resumes from the files already written once the target
+/// has removed the claims of the processes it stopped.
 #[test]
 #[ignore = "the reweighting measurement's runs, started by `make reweighting-measure-runs`"]
 fn reweighting_measurement_runs() {
-    let var = |k: &str| std::env::var(k).unwrap_or_else(|_| panic!("{k} is not set"));
-    let (model, _) = crate::util::load_model(&var("RW_MODEL"), crate::util::CompileSettings::default()).unwrap();
-    let fixed: Vec<(String, f64)> = toml::from_str::<toml::Table>(&std::fs::read_to_string(var("RW_FIXED")).unwrap())
+    let oracle = std::path::Path::new(ORACLE);
+    let out = std::path::Path::new(RUNS);
+    let (model, _) =
+        crate::util::load_model(oracle.join("models/sir20.camdl").to_str().unwrap(), crate::util::CompileSettings::default()).unwrap();
+    let fixed: Vec<(String, f64)> = toml::from_str::<toml::Table>(&std::fs::read_to_string(oracle.join("params/fixed.toml")).unwrap())
         .unwrap()
         .into_iter()
         .map(|(k, v)| (k, v.as_float().or_else(|| v.as_integer().map(|i| i as f64)).expect("a fixed value is a number")))
         .collect();
-    let training_extent: f64 = var("RW_TRAINING_EXTENT").parse().unwrap();
-    let support: usize = var("RW_SUPPORT").parse().unwrap();
-    let out = std::path::PathBuf::from(var("RW_OUT"));
-    let shard = var("RW_SHARD");
-    let (i, n) = shard.split_once('/').map(|(a, b)| (a.parse::<usize>().unwrap(), b.parse::<usize>().unwrap())).unwrap();
-    let jobs = std::fs::read_to_string(var("RW_JOBS_FILE")).unwrap();
-    for (index, line) in jobs.lines().filter(|l| !l.starts_with('#') && !l.starts_with("job\t")).enumerate() {
-        if index % n != i {
-            continue;
-        }
+    let jobs = std::fs::read_to_string(out.join("jobs.tsv")).unwrap();
+    let header = jobs.lines().find_map(|l| l.strip_prefix("# harness\t")).expect("the jobs file's `# harness` line");
+    let [training_extent, support] = header.split('\t').collect::<Vec<_>>()[..] else { panic!("`# harness\t{header}`") };
+    let (training_extent, support): (f64, usize) = (training_extent.parse().unwrap(), support.parse().unwrap());
+    for line in jobs.lines().filter(|l| !l.starts_with('#') && !l.starts_with("job\t")) {
         let [job, data, particles, seed, values] = line.split('\t').collect::<Vec<_>>()[..] else { panic!("job line `{line}`") };
         let file = out.join(format!("{job}.tsv"));
         if file.exists() {
             continue;
+        }
+        let claim = out.join(format!("{job}.claim"));
+        match std::fs::OpenOptions::new().write(true).create_new(true).open(&claim) {
+            Ok(_) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(e) => panic!("{}: {e}", claim.display()),
         }
         let values: Vec<f64> = values.split(',').map(|v| v.parse().unwrap()).collect();
         let harness =
@@ -513,5 +523,6 @@ fn reweighting_measurement_runs() {
         let tmp = file.with_extension("tmp");
         std::fs::write(&tmp, run_text(job, training_extent, &runs)).unwrap();
         std::fs::rename(&tmp, &file).unwrap();
+        std::fs::remove_file(&claim).unwrap();
     }
 }

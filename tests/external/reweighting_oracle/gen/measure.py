@@ -740,7 +740,8 @@ def write_jobs(out: Path) -> None:
     seeds = oracle.usable_seeds(scan)
     plan = [(COMMITTED_SEED, rep, n) for rep in range(R_COMMITTED) for n in PARTICLES]
     plan += [(seed, rep, BAND_PARTICLES) for seed in seeds for rep in range(R_DATASETS)]
-    lines = ["job\tdata\tparticles\tbase_seed\tvalues"]
+    # The harness reads the training extent (the end of week 6, in days) and the number of counts.
+    lines = [f"# harness\t{oracle.TRAINING_WEEKS * oracle.STEPS_PER_WEEK}\t{fx.n0 + 1}", "job\tdata\tparticles\tbase_seed\tvalues"]
     seen = set()
     oracles: dict[int, oracle.Oracle] = {}
     for dataset, rep, n in plan:
@@ -827,7 +828,7 @@ def collect(runs: Path) -> None:
     origin; both are available where the E4 run produced weights."""
     fx = oracle.read_fixed()
     scan = oracle.read_scan()
-    jobs = [ln.split("\t") for ln in (runs / "jobs.tsv").read_text().splitlines()[1:]]
+    jobs = [ln.split("\t") for ln in (runs / "jobs.tsv").read_text().splitlines() if not ln.startswith(("#", "job\t"))]
     oracles: dict[int, oracle.Oracle] = {}
     status, errors, collapses, bands = [], [], [], []
     for job, *_ in jobs:
