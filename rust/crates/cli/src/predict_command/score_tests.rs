@@ -866,7 +866,7 @@ fn the_two_layouts_share_a_core_and_carry_their_own_columns() {
     }
     let core = |folder: &Path, file: &str| -> Vec<String> {
         let h = header_of(folder, file);
-        let end = h.iter().position(|c| c == "n_live").expect("the core ends at n_live") + 1;
+        let end = h.iter().position(|c| c == "weights_reliable").expect("the core ends at weights_reliable") + 1;
         h[..end].to_vec()
     };
     assert_eq!(core(&rows, "scored_rows.tsv"), core(&targets, "scored_targets.tsv"), "one shared core");
@@ -876,10 +876,30 @@ fn the_two_layouts_share_a_core_and_carry_their_own_columns() {
         for r in tsv_rows(&read(&targets, file)) {
             assert_eq!((r["surviving_mass"].as_str(), r["n_particles"].as_str(), r["n_live"].as_str()), ("1", "40", "40"), "{file}: {r:?}");
             assert_eq!(r["log_score"], r["log_score_given_survival"], "{file}: {r:?}");
+            assert_eq!(r["weights_reliable"], "", "a parameter point carries no importance weights: {file}: {r:?}");
         }
     }
+    // The forecast is of a parameter point; the one-step rows are of `@fit`'s
+    // draws, too few for reliable weights: every held-out row after the first
+    // is predicted at importance weights marked unreliable, and no training
+    // row is.
+    for file in ["summary_targets.tsv", "joint_summary_targets.tsv"] {
+        for r in tsv_rows(&read(&targets, file)) {
+            assert_eq!(r["n_unreliable"], "0", "{file}: {r:?}");
+        }
+    }
+    for file in ["summary_rows.tsv", "joint_summary_rows.tsv"] {
+        for r in tsv_rows(&read(&rows, file)) {
+            let (n, k): (usize, usize) = (r["n"].parse().unwrap(), r["n_unreliable"].parse().unwrap());
+            match r["role"].as_str() {
+                "held_out" => assert!(k > 0 && k <= n, "{file}: {r:?}"),
+                _ => assert_eq!(k, 0, "{file}: {r:?}"),
+            }
+        }
+    }
+
     let manifest: serde_json::Value = serde_json::from_str(&read(&targets, "score.json")).unwrap();
-    assert_eq!(manifest["schema"], "camdl.score/v6");
+    assert_eq!(manifest["schema"], "camdl.score/v7");
     assert!(manifest["modes"]["forecast"].is_object(), "score.json records the mode: {manifest:#}");
 }
 

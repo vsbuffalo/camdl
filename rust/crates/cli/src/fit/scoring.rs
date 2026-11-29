@@ -72,6 +72,13 @@ impl CellKind {
             CellKind::Target { .. } => ScoreMode::Forecast,
         }
     }
+
+    /// What the row was predicted from.
+    pub(crate) fn predicted_from(&self) -> &PredictedFrom {
+        match self {
+            CellKind::DataRow { predicted_from, .. } | CellKind::Target { predicted_from, .. } => predicted_from,
+        }
+    }
 }
 
 /// Which of a forecast's targets a joint log score is of.
@@ -99,6 +106,13 @@ impl JointKind {
         match self {
             JointKind::DataRow { .. } => ScoreMode::OneStep,
             JointKind::Target { .. } => ScoreMode::Forecast,
+        }
+    }
+
+    /// What the rows were predicted from.
+    pub(crate) fn predicted_from(&self) -> &PredictedFrom {
+        match self {
+            JointKind::DataRow { predicted_from } | JointKind::Target { predicted_from, .. } => predicted_from,
         }
     }
 }

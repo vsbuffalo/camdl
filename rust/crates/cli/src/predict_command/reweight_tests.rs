@@ -314,9 +314,10 @@ fn only_a_conditioning_row_changes_the_weights_and_only_after_it() {
 
 /// The two policies: the run ids differ; under `fixed` every row after the
 /// first held-out row records equal weights by request (`weights_reliable`
-/// empty), no `weights.tsv` is written, and the prediction says the
-/// parameters were not updated. With no row after the training rows, the two
-/// policies give the same bands, and neither writes weights.
+/// empty), no `weights.tsv` is written, and the prediction and its score say
+/// the parameters were not updated, the score that it is not the prequential
+/// score. With no row after the training rows, the two policies give the
+/// same bands, and neither writes weights.
 #[test]
 fn the_two_policies_are_stored_apart_and_say_what_they_did() {
     let fresh = tempfile::tempdir().unwrap();
@@ -337,6 +338,13 @@ fn the_two_policies_are_stored_apart_and_say_what_they_did() {
     let br = bands(&r);
     assert!(br["56"]["weights_reliable"] == "true" || br["56"]["weights_reliable"] == "false");
     assert_eq!(br["49"]["weights_reliable"], "", "the first held-out row has equal weights");
+    ok(&run(cwd.path(), &root, &["score", "@f", "--data", "cases=cases.tsv"]), "score");
+    let score_dir = std::fs::read_dir(f.join("scores")).unwrap().flatten().next().unwrap().path();
+    let sm: serde_json::Value = serde_json::from_slice(&std::fs::read(score_dir.join("score.json")).unwrap()).unwrap();
+    assert_eq!(sm["parameter_update"], "fixed");
+    let labels: Vec<&str> = sm["labels"].as_array().unwrap().iter().filter_map(|l| l.as_str()).collect();
+    assert!(labels.contains(&crate::fit::draw_weights::PARAMETERS_NOT_UPDATED), "{labels:?}");
+    assert!(labels.contains(&crate::score_command::NOT_PREQUENTIAL), "{labels:?}");
 
     // No row after the training rows: the same bands under either policy.
     let r0 = folder_of(&run(cwd.path(), &root, &line(&[], "reweight", "r0")));

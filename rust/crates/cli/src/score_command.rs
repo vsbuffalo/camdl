@@ -44,7 +44,7 @@ use crate::quantile::{fmt_time, fmt_value};
 const INTERVALS: (f64, f64) = (0.5, 0.9);
 
 /// The `schema` tag of `score.json`.
-pub(crate) const SCORE_SCHEMA: &str = "camdl.score/v6";
+pub(crate) const SCORE_SCHEMA: &str = "camdl.score/v7";
 
 /// `camdl score PREDICTION`.
 pub(crate) fn cmd_score(inv: crate::args::ScoreInvocation) {
@@ -615,6 +615,9 @@ struct CoreLine<'a> {
     /// The log score given that the row's particles survived.
     log_score_given_survival: f64,
     survival: Survival,
+    /// Whether the row's draw weights passed their diagnostics; `None` where
+    /// the draws carry no importance weights.
+    weights_reliable: Option<bool>,
     /// The sample rules, when some draw's state reached the row alive.
     rules: Option<RowScore>,
     /// No draw reached the row: it is counted in its summary's `n_unscored`
@@ -656,6 +659,7 @@ struct JointLine<'a> {
     log_score: f64,
     log_score_given_survival: f64,
     survival: Survival,
+    weights_reliable: Option<bool>,
     unscored: bool,
 }
 
@@ -680,15 +684,18 @@ struct Sums {
     /// surviving mass of any row among `n`.
     n_with_failure: usize,
     min_surviving_mass: Option<f64>,
+    /// Rows among `n` whose draw weights are marked unreliable.
+    n_unreliable: usize,
 }
 
 impl Sums {
-    fn add(&mut self, log_score: f64, survival: &Survival, rules: Option<&RowScore>, unscored: bool) {
+    fn add(&mut self, log_score: f64, survival: &Survival, weights_reliable: Option<bool>, rules: Option<&RowScore>, unscored: bool) {
         if unscored {
             self.n_unscored += 1;
             return;
         }
         self.n += 1;
+        self.n_unreliable += usize::from(weights_reliable == Some(false));
         self.log_score += log_score;
         self.n_with_failure += usize::from(survival.failed());
         let s = survival.surviving_mass;
@@ -708,9 +715,9 @@ impl Sums {
         [self.n.to_string(), self.n_unscored.to_string(), some(self.log_score), some(self.log_score / self.n as f64)]
     }
 
-    /// `n_rows_with_failure` and `min_surviving_mass`.
-    fn survival_cells(&self) -> [String; 2] {
-        [self.n_with_failure.to_string(), self.min_surviving_mass.map(num).unwrap_or_default()]
+    /// `n_rows_with_failure`, `min_surviving_mass` and `n_unreliable`.
+    fn survival_cells(&self) -> [String; 3] {
+        [self.n_with_failure.to_string(), self.min_surviving_mass.map(num).unwrap_or_default(), self.n_unreliable.to_string()]
     }
 
     /// `crps_mean`, `wis_mean`, `coverage_50` and `coverage_90`.
@@ -841,7 +848,7 @@ impl Columns<'_> {
             [
                 "role", "parameters", "quantity", "mean", "q05", "q25", "q50", "q75", "q95", "observed", "log_score",
                 "log_score_given_survival", "crps", "wis", "wis_dispersion", "wis_over", "wis_under", "pit", "in_50", "in_90",
-                "surviving_mass", "n_particles", "n_live",
+                "surviving_mass", "n_particles", "n_live", "weights_reliable",
             ]
             .map(String::from),
         );
@@ -879,7 +886,18 @@ impl Columns<'_> {
             }
         }
         row.extend(survival_cells(&l.survival));
+        row.push(reliable_cell(l.weights_reliable).into());
         row
+    }
+}
+
+/// The `weights_reliable` cell: `true`, `false`, or empty where the draws
+/// carry no importance weights.
+fn reliable_cell(r: Option<bool>) -> &'static str {
+    match r {
+        Some(true) => "true",
+        Some(false) => "false",
+        None => "",
     }
 }
 
@@ -928,6 +946,7 @@ fn lines_of<'a>(scored: &'a Scored, rules: &ScoreRules, forecast: bool) -> Resul
             log_score: log.joint,
             log_score_given_survival: log.given_survival,
             survival: c.mixture.survival(),
+            weights_reliable: c.kind.predicted_from().weights().reliable(),
             rules: s,
             unscored: c.log_liks.is_empty(),
         };
@@ -971,6 +990,7 @@ fn lines_of<'a>(scored: &'a Scored, rules: &ScoreRules, forecast: bool) -> Resul
             log_score: log.joint,
             log_score_given_survival: log.given_survival,
             survival: j.mixture.survival(),
+            weights_reliable: j.kind.predicted_from().weights().reliable(),
             unscored: j.log_liks.is_empty(),
         });
     }
@@ -981,6 +1001,7 @@ fn lines_of<'a>(scored: &'a Scored, rules: &ScoreRules, forecast: bool) -> Resul
 fn joint_score_cells(j: &JointLine) -> Vec<String> {
     let mut row = vec![num(j.log_score), num(j.log_score_given_survival)];
     row.extend(survival_cells(&j.survival));
+    row.push(reliable_cell(j.weights_reliable).into());
     row
 }
 
@@ -1018,9 +1039,10 @@ fn render(
     let cols = Columns { sweep_names, dims, calendar };
     let score_header = [
         "n", "n_unscored", "log_score_sum", "log_score_mean", "crps_mean", "wis_mean", "coverage_50", "coverage_90",
-        "n_rows_with_failure", "min_surviving_mass",
+        "n_rows_with_failure", "min_surviving_mass", "n_unreliable",
     ];
-    let joint_score_header = ["n", "n_unscored", "log_score_sum", "log_score_mean", "n_rows_with_failure", "min_surviving_mass"];
+    let joint_score_header =
+        ["n", "n_unscored", "log_score_sum", "log_score_mean", "n_rows_with_failure", "min_surviving_mass", "n_unreliable"];
     let mut scored_rows: Vec<Vec<String>> = Vec::new();
     let mut groups = Grouped::default();
     let mut joint_rows: Vec<Vec<String>> = Vec::new();
@@ -1030,7 +1052,7 @@ fn render(
             for l in v {
                 let mut key = cols.stream_cells(&l.core);
                 key.extend([l.condition.as_str().to_string(), l.core.role.as_str().to_string()]);
-                groups.entry(key).add(l.core.log_score, &l.core.survival, l.core.rules.as_ref(), l.core.unscored);
+                groups.entry(key).add(l.core.log_score, &l.core.survival, l.core.weights_reliable, l.core.rules.as_ref(), l.core.unscored);
                 if l.core.unscored {
                     continue;
                 }
@@ -1043,7 +1065,7 @@ fn render(
                 let JointKind::DataRow { predicted_from } = j.kind else { unreachable!("checked by lines_of") };
                 let mut key = cols.arm_cells(j.scenario, j.sweep);
                 key.push(j.role.as_str().into());
-                joint_groups.entry(key).add(j.log_score, &j.survival, None, j.unscored);
+                joint_groups.entry(key).add(j.log_score, &j.survival, j.weights_reliable, None, j.unscored);
                 if j.unscored {
                     continue;
                 }
@@ -1064,7 +1086,7 @@ fn render(
                 let lead = fmt_time(l.predicted_from.lead(l.core.stop));
                 let mut key = cols.stream_cells(&l.core);
                 key.extend([l.core.role.as_str().to_string(), lead.clone()]);
-                groups.entry(key).add(l.core.log_score, &l.core.survival, l.core.rules.as_ref(), l.core.unscored);
+                groups.entry(key).add(l.core.log_score, &l.core.survival, l.core.weights_reliable, l.core.rules.as_ref(), l.core.unscored);
                 if l.core.unscored {
                     continue;
                 }
@@ -1081,7 +1103,7 @@ fn render(
                 };
                 let mut key = cols.arm_cells(j.scenario, j.sweep);
                 key.extend([j.role.as_str().to_string(), lead.clone()]);
-                joint_groups.entry(key).add(j.log_score, &j.survival, None, j.unscored);
+                joint_groups.entry(key).add(j.log_score, &j.survival, j.weights_reliable, None, j.unscored);
                 if j.unscored {
                     continue;
                 }
@@ -1112,7 +1134,9 @@ fn render(
             joint_header.extend(["origin", "lead"].map(String::from));
         }
     }
-    joint_header.extend(["log_score", "log_score_given_survival", "surviving_mass", "n_particles", "n_live"].map(String::from));
+    joint_header.extend(
+        ["log_score", "log_score_given_survival", "surviving_mass", "n_particles", "n_live", "weights_reliable"].map(String::from),
+    );
     let mut summary_header = cols.stream_header();
     summary_header.extend(summary_key.map(String::from));
     summary_header.extend(score_header.map(String::from));
@@ -1231,6 +1255,19 @@ fn manifest(
     if labels.training_extent == crate::fit_store::TrainingExtent::Declared && held_out {
         labels_out.push("held out as declared, not verified");
     }
+    let fixed = scored.cells.iter().any(|c| *c.kind.predicted_from().weights() == crate::fit::predicted_from::WeightsAt::Fixed);
+    if fixed {
+        labels_out.push(crate::fit::draw_weights::PARAMETERS_NOT_UPDATED);
+        let held_out_one_step = scored.cells.iter().any(|c| c.kind.mode() == ScoreMode::OneStep && c.role == RowRole::HeldOut);
+        if held_out_one_step {
+            labels_out.push(NOT_PREQUENTIAL);
+        }
+    }
+    let n_unreliable = scored
+        .cells
+        .iter()
+        .filter(|c| !c.log_liks.is_empty() && c.kind.predicted_from().weights().reliable() == Some(false))
+        .count();
     let mut doc = serde_json::json!({
         "schema": SCORE_SCHEMA,
         "prediction": labels.prediction,
@@ -1254,6 +1291,8 @@ fn manifest(
             "pit_seed": rules.pit_seed,
         },
         "covariates": labels.covariates,
+        "parameter_update": crate::fit::prediction_request::ResolvedPredict::from_settings(s)?.parameter_update(),
+        "rows_with_unreliable_weights": n_unreliable,
         "labels": labels_out,
         "survival": survival_record(scored),
         "scored": digests.iter().map(|((stream, mode), (n, text))| serde_json::json!({
@@ -1268,6 +1307,11 @@ fn manifest(
     crate::fit::predict::stamp_engine(&mut doc);
     serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())
 }
+
+/// The label of a held-out one-step score under `--parameter-update fixed`.
+pub(crate) const NOT_PREQUENTIAL: &str =
+    "not the prequential score: under --parameter-update fixed each held-out row is predicted at equal draw \
+     weights, so the per-row log scores do not sum to log p(held-out | training)";
 
 /// `score.json`'s `survival` record: which summaries are the joint score
 /// and which are conditional on the survival of the particles, and how many

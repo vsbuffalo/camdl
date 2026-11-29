@@ -1910,7 +1910,7 @@ ending at one time are scored separately although they share one predicted
 state. That total is `joint_summary_rows.tsv`'s `log_score_sum`. In a forecast
 each target is predicted from the rows through the origin alone.
 
-- `score.json` (schema tag `camdl.score/v6`): the prediction's run id;
+- `score.json` (schema tag `camdl.score/v7`): the prediction's run id;
   `parameters` (`posterior`; `winner`, an optimizer run's winning point, whose
   conditioning is verified from the run's training rows; or `fixed_point`, a
   point given by a file); `conditioning`, what the parameters were fitted to
