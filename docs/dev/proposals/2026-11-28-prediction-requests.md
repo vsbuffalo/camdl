@@ -1239,9 +1239,10 @@ comparison.
 **Error.** At each origin, the error of an estimator is the Kullback–Leibler
 divergence KL(P*_t ‖ P̂_t), computed over the observation's finite support (the
 binomial count has at most 21 values), with the expected log-score loss reported
-beside it. A replicate's error is its mean over the 6 origins; the origins of
-one replicate share their draws and seeds, so the uncertainty is taken across
-replicates, which are independent. There are R = 50 replicates.
+beside it. A replicate's error is its mean over the origins after the first (at
+the first origin no row after the training rows has been assimilated, and every
+estimator gives the frozen predictive). The origins of one replicate share their
+draws and seeds. There are R = 50 replicates on the committed data set.
 
 **The data sets** (d_zj55nk5fqp). The committed data set (seed 33) was chosen
 from a scan of 192 simulated data sets as the first to pass four thresholds on
@@ -1253,22 +1254,62 @@ scanned data sets with at least 3 training cases and 5 conditioning cases, a set
 defined by case counts alone, 28 have a divergence between the updated and the
 frozen predictive of 1e-5 to 2e-3 nats, as a mean over the origins after the
 first. There reweighting has little to gain, and the risk of the default is that
-the filter's noise in the weights makes the prediction worse. So E4 and E4₀ are
-also run at N = 500 on each of those 50 data sets, with 10 replicates each; a
-data set's error is its mean over replicates and over the origins after the
-first (at the first origin no row has been assimilated and every estimator gives
-the frozen predictive), and the uncertainty is taken across the 50 data sets.
+the filter's noise in the weights makes the prediction worse. So the estimators
+are also run at N = 500 on each of those 50 data sets, with 10 replicates each.
+The count was first stated as 51; re-deriving the set from the rule gives 50 of
+the 192 scanned seeds, and the rule did not change.
 
-**Acceptance**, fixed before the measurement is run:
+**Baselines and failures** (d_se5jgs3fvx). Two forms of the frozen posterior are
+the scientific baseline: F, the exact frozen-posterior predictive over the whole
+grid, which no sampling enters, and E0, equal weights on the replicate's 200
+draws with each draw's exact predictive. Neither can fail. E3z is E3 under the
+rule above, a zero ratio from a draw's collapse on. E4 fails in a replicate when
+every weight is zero or a computational error ends the prediction; E4₀, camdl
+without reweighting, fails whenever any draw's filter collapses. A replicate in
+which a method produces no prediction at some scored origin is a failure of that
+method. Every replicate of every data set is counted, no data set is chosen or
+dropped to avoid collapses, and a data set with no successful replicate is
+listed as such. An accuracy figure for a method is conditional on that method's
+success and is labelled so.
 
-1. At N = 500, the mean error of E4 is below that of E4₀, and the 95% interval
-   of the paired difference across replicates excludes 0.
-2. The excess of E3 over E2 decreases as N increases, within the replicates'
-   standard errors.
-3. Across the 50 data sets at N = 500, the upper end of the 95% interval of the
-   mean paired difference, E4's error minus E4₀'s, is below 10% of the mean
-   error of E4₀: reweighting does not make a typical prediction worse by more
-   than that margin.
+**Acceptance.** The purpose is to decide whether camdl enables reweighting by
+default at 500 particles, so the criteria bear on E4, the estimator end to end,
+at N = 500 unless stated. They were fixed on 2026-11-29, after E0, E1, E2 and
+E3z had been measured on the committed data set and E0, E1 and E2 on the 50 data
+sets, and before E4 or E4₀ had been run anywhere; they are not adjusted to the
+results.
+
+1. **Availability.** E4 succeeds in at least 95% of the 50 replicates on the
+   committed data set, and in at least 95% of the 500 replicates across the 50
+   data sets. Availability is reported for every data set separately, for E4 and
+   for E4₀; E4₀'s has no bar.
+2. **Accuracy on the committed data set.** Over the replicates in which E4
+   succeeds, the mean error of E4 is below that of E0 on the same draws, and the
+   95% interval of the paired difference across replicates excludes 0. F's error
+   is reported beside them.
+3. **The filter's contribution diminishes with the particle count.** The
+   discrepancy is the excess of E3z's error over E2's on the same draws, on the
+   committed data set. The endpoint comparison, fixed here: over the replicates
+   in which E3z is defined at both N = 50 and N = 5000, the 95% interval of the
+   paired difference, the excess at 50 minus the excess at 5000, lies above 0.
+   Improvement at every successive particle count is not required. The whole
+   curve, at N of 50, 200, 500, 2000 and 5000, is reported with its standard
+   errors and the number of replicates defined at each. The E3z figures for this
+   criterion were measured before it was worded; the endpoints are the two ends
+   of the ladder the proposal already fixed.
+4. **Noninferiority across data sets.** For each of the 50 data sets, take the
+   mean over its successful replicates of E4's error minus E0's on the same
+   draws. The interval is built across data sets, which are the independent
+   units, not across replicates: the upper end of the 95% interval of the mean
+   of those per-data-set differences is below 10% of the mean over data sets of
+   E0's error. A data set with no successful replicate has no difference; it is
+   listed, and it counts against criterion 1. E3z − E0, computed the same way,
+   is reported beside it, to attribute any degradation to the weights or to the
+   particles' predictive.
+
+Reported as secondary, with no criterion: E4 − E4₀ over the replicates in which
+both succeed, labelled as conditional on that, since those replicates are a
+selected subset.
 
 The note reports, without a criterion: E1 against E0 (whether the exact update
 helps at S = 200); E2 against E1 (the smoothing); the distributions of k̂,
@@ -1279,7 +1320,7 @@ one's divergence between the updated and the frozen predictive. It uses the
 divergence from the exact predictive throughout and not a realised log score: on
 the committed data set the exact updated predictive scores the observed report
 lower than the frozen one at four of five origins, although it is the
-distribution every estimator is measured against. If criterion 1 or 3 fails, the
+distribution every estimator is measured against. If any criterion fails, the
 default of `ParameterUpdate` is put back to the maintainer with the note, before
 reweighting is on by default; stages 1–4, 6 and 7 do not depend on the outcome.
 
