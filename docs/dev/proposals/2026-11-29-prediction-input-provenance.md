@@ -957,6 +957,58 @@ commits 5, 7 and 9.
    `docs/commands.md`; `--help` for `--covariate`, `--design` and
    `--design-provenance`.
 
+## Deviations in the implementation
+
+The implementation on branch `prediction-provenance` follows the plan above,
+with these differences.
+
+- **Order and splits.** The branch first renames the prediction outputs still
+  named `mode`: the identity's and the store attributes' `mode` become
+  `requests` (`RequestKinds`), the constant `mode` column of
+  `forecast/<stream>.tsv` and the constant `"mode": "fixed_origin"` of
+  `forecast.json` are deleted (the request is in `options.requests`), and
+  `score.json`'s `modes` and `scored[].mode`, and compare's `mode` and check
+  `Mode`, become `requests`, `request` and `Request`. The version bumps are made
+  there once and cover the provenance commits: the prediction's identity 10 → 11
+  (from 10 on main), `camdl.forecast/v13` (from v12 on main), `camdl.score/v8`,
+  and the score's identity 5 → 6. Commit 5 is two commits: `rows_read` under
+  `pre_cut_dependence`, with every existing test unchanged, then the forward
+  classification on it, which corrects
+  `a_lagged_table_needs_a_statement_only_once_the_reach_exceeds_its_lag` alone.
+  Commit 6 is three: the per-phase record, the fit phase in the trigger (brief
+  `provenance-fit-phase.md`) and the hold condition (brief
+  `provenance-hold.md`). Commit 7 is two: the flag with `prospective` as the
+  default, then the statement required (brief `provenance-design-flag.md`). Each
+  brief's behaviour is one commit, which reverts alone.
+- **The filter's dependence is contained in the simulation's.** The simulation
+  over `(o, o + h]` reads arguments from `o − ℓ_max`, which is at or before the
+  filter's last argument `o − ℓ_min`, so every row after the origin the filter
+  depends on, the simulation depends on too. No forecast is refused for its
+  conditioning phase alone; it is recorded. The forecasts this proposal newly
+  refuses are those the corrected forward judgement (gap 4) and the fit phase
+  catch. The integration test of commit 6 as described (weekly rows, a linear
+  table, no lag, origin between two rows) is refused on the branch base as well,
+  by the forward check, so it cannot be red; the command-level test is a lagged
+  table read only before the origin
+  (`a_forecast_reading_a_forcing_only_before_its_origin_is_refused_until_stated`),
+  which ran with a note on the base.
+- **The refusal's headline** is chosen by where the simulation reads the table:
+  "read after the forecast origin" when its last argument is after the origin,
+  and "read before the forecast origin in a way that depends on its rows after
+  it" otherwise, with the last argument and the row.
+- **The design refusal** names the origin and not the number of targets: it is
+  made before the plan that knows them.
+- **A planned design whose outcome differs** refuses that target's score, with
+  the message of "Refusals and notes", and the other targets are scored, as for
+  every value the binder cannot score; the score and the prediction are not
+  refused.
+- **The design label** joins `fit::input_labels` with its first reader (commit
+  7), not in commit 2, where it would be unused.
+- **A draw's lag** is evaluated by `eval_resolved` in a context built from the
+  draw's initial state, which the lag does not read (E425).
+- **The input-class fixture** for `--covariate` varies the statement to
+  `realised`, since `hold` is refused on the forced fixture's origin.
+
 ## Tests for the two reported gaps
 
 Both are written in `fit/forecast_covariates.rs`'s test module, using its
