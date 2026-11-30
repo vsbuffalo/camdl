@@ -125,14 +125,20 @@ $$
 $$
 
 the total log probability the model gave each observed count before seeing it.
-The inner average is over $M = 64$ posterior draws $\theta_m$, each with its
+The inner average is over $M = 200$ posterior draws $\theta_m$, each with its
 own particle filter, so the score is that of the model's predictive
 distribution with its parameter uncertainty included, not of one parameter
 value. Higher is better.
 
+<!-- pending: particles default -->
+
 ```{.camdl-run}
 camdl compare @r0 @negbin --replicates 5
 ```
+
+`--replicates 5` predicts and scores each fit five times, at five seeds, so
+that the table can say how much of a difference the particle filters' own noise
+could produce.
 
 Each row is a model. `Δelpd` is its elpd minus the baseline's (the Poisson
 model, `@r0`), and `se(Δ)` the standard error of that difference across days.
@@ -140,7 +146,7 @@ model, `@r0`), and `se(Δ)` the standard error of that difference across days.
 lower being better. `PIT_cov90` is the fraction of days whose count fell inside
 the model's one-day-ahead 90% interval.
 
-The difference in elpd is −0.4, with a standard error of 2.5, so the counts do
+The difference in elpd is −0.4, with a standard error of 2.2, so the counts do
 not prefer either model, and camdl says so (`within noise`). The coverage is
 where they differ. The Poisson model's one-day-ahead 90% intervals contain 71%
 of the counts, 10 of the 14 days; the negative binomial's contain 93%. The
@@ -160,24 +166,18 @@ misses fall in the decline, where the free-forward check showed the model's
 epidemic ending too slowly, and the negative binomial covers those days by
 allowing more scatter, not by explaining why the decline was faster.
 
-The `ⓘ` lines are informational. `StartsAtPrior` says the first day is
-predicted from the model's initial state alone, before the filter has seen any
-count. `EssCollapse` says that on one day the Poisson model's particle filter
-fell below 100 effective particles, a tenth of its 1000, which happens when a
-count is improbable under almost every simulated epidemic: one more sign of the
-Poisson model's overconfidence.
-
 ::: {.internals title="How much can a score difference over fourteen days be trusted?"}
 
 Less than its standard error suggests, for three reasons, each of which camdl
 reports. First, `se(Δ)` treats the fourteen daily differences in log score as
 the data, and a normal approximation to their sum is rough with so few. camdl
 corrects for the differences being correlated from day to day, and prints the
-lag-one autocorrelation it corrected for (+0.29 here), but no correction makes
+lag-one autocorrelation it corrected for (+0.25 here), but no correction makes
 fourteen days into many. Read `se(Δ)` as a description of scatter, not as a
 test. Second, each elpd is itself a Monte Carlo estimate from particle
-filters; the `filter-noise MC SE` note puts that noise at a few hundredths of a
-unit here, negligible next to the difference. Third, the scores are in-sample,
+filters; the `filter-noise MC SE` note, measured over the five replicates, puts
+that noise at about a hundredth of a unit here, negligible next to the
+difference. Third, the scores are in-sample,
 optimistic by roughly the number of parameters fitted according to the footer,
 and the negative binomial fitted one more, so a fair comparison would move
 `Δelpd` slightly further against it; the conclusion, no preference either way,
