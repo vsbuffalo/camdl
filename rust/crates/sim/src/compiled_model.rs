@@ -1187,6 +1187,23 @@ fn collect_binding_refs(expr: &Expr, out: &mut Vec<String>) {
     }
 }
 
+/// One deterministic `init {}` entry and the parameters it reads, from
+/// [`CompiledModel::deterministic_init_reads`]: for `init { S = s0 * N0 }`,
+/// compartment `S`, expression `s0 * N0`, parameters `[s0, N0]`.
+#[derive(Debug, Clone, PartialEq)]
+pub struct InitEntryRead {
+    pub compartment: String,
+    /// The entry's expression as source (`render_expr`); a node it does not
+    /// spell out prints as `…`.
+    pub expr: String,
+    /// The parameters the expression reads, directly or through a binding, in
+    /// encounter order, without repeats.
+    pub params: Vec<String>,
+    /// The parameter the entry is, when the expression is that parameter alone
+    /// (`I = I0`).
+    pub bare_param: Option<String>,
+}
+
 /// A short source-like rendering of `expr` for a diagnostic (`N0 - I`); a node
 /// it does not spell out prints as `…`. Parenthesised by precedence, so a
 /// rendering a user copies into a model parses back to the same tree:
@@ -2022,39 +2039,32 @@ impl CompiledModel {
         }
     }
 
-    /// The first deterministic `init {}` entry (declaration order) whose
-    /// expression reads a parameter for which `wanted` holds, directly or
-    /// through a binding: `(compartment, parameter, the entry as source)`, e.g.
-    /// `("I", "I0", "init { I = I0 }")`. A law entry (`I ~ poisson(..)`) is not
-    /// reported, since its parameters reach the initial-state density. Used by
-    /// `inference::pgas::refuse_unscored_parameters`, which refuses an
+    /// Every deterministic `init {}` entry, in declaration order, with the
+    /// parameters its expression reads directly or through a binding. A law
+    /// entry (`I ~ poisson(..)`) is not listed, since its parameters reach the
+    /// initial-state density. Used by
+    /// `inference::pgas_unscored::refuse_unscored_parameters`, which refuses an
     /// estimated parameter that no term of the PGAS complete-data likelihood
     /// scores.
-    pub fn deterministic_init_param_read(
-        &self,
-        wanted: &dyn Fn(&str) -> bool,
-    ) -> Option<(String, String, String)> {
-        // The first parameter found, reported at the entry that is exactly
-        // that parameter (`I = I0`) when there is one, the entry a law
-        // replaces, else at the first entry that reads it (`S = N0 - I0`).
-        let entry = |name: &str, expr: &Expr| format!("init {{ {name} = {} }}", render_expr(expr));
-        let mut first: Option<(String, String, String)> = None;
-        for (name, spec) in &self.model.initial_conditions {
-            let ir::model::InitSpec::Deterministic(expr) = spec else { continue };
-            if first.is_none() {
-                let mut names = Vec::new();
-                collect_param_names_through_bindings(expr, &self.model.bindings, &mut names);
-                if let Some(p) = names.into_iter().find(|n| wanted(n)) {
-                    first = Some((name.clone(), p, entry(name, expr)));
-                }
-            }
-            if let Some((_, p, _)) = &first {
-                if matches!(expr, Expr::Param(e) if e.param == *p) {
-                    return Some((name.clone(), p.clone(), entry(name, expr)));
-                }
-            }
-        }
-        first
+    pub fn deterministic_init_reads(&self) -> Vec<InitEntryRead> {
+        self.model
+            .initial_conditions
+            .iter()
+            .filter_map(|(name, spec)| {
+                let ir::model::InitSpec::Deterministic(expr) = spec else { return None };
+                let mut params = Vec::new();
+                collect_param_names_through_bindings(expr, &self.model.bindings, &mut params);
+                Some(InitEntryRead {
+                    compartment: name.clone(),
+                    expr: render_expr(expr),
+                    params,
+                    bare_param: match expr {
+                        Expr::Param(e) => Some(e.param.clone()),
+                        _ => None,
+                    },
+                })
+            })
+            .collect()
     }
 
     /// Gillespie's propensity-invalidation graph: compartment (local int index) →

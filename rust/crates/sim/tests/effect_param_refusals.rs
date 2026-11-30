@@ -189,7 +189,8 @@ fn pgas_refuses_an_estimated_effect_schedule() {
 
 /// A parameter in a plain `init {}` assignment is refused under PGAS, pointing
 /// at the law spelling. `sir_basic` has `S = N0 - I0` and `I = I0`; the
-/// refusal names the entry that is the parameter itself.
+/// refusal hints a law at the entry that is the parameter itself, and names
+/// `S = N0 - I0`, which a law for `I` alone leaves refused.
 #[test]
 fn pgas_refuses_an_estimated_plain_init_assignment() {
     let err = run_pgas_estimating(&seeding_model(), &["I0"]).expect_err("must be refused");
@@ -197,8 +198,34 @@ fn pgas_refuses_an_estimated_plain_init_assignment() {
         err,
         "model validation error: pgas: `I0` is estimated and enters `init { I = I0 }`, which the \
          PGAS parameter move cannot score, so the sampler cannot move `I0` through it. Declare a \
-         law, `I ~ poisson(rate = I0)`, or fit with PMMH."
+         law, `I ~ poisson(rate = I0)`, or fit with PMMH. `init { S = N0 - I0 }` also reads `I0`, \
+         so a law for `I` alone does not clear it: write that entry through `I`, or fit with PMMH."
     );
+}
+
+/// Following that refusal clears it: with `I ~ poisson(rate = I0)` and
+/// `S = N0 - I`, `I0` reaches the state only through the law's density, and
+/// PGAS accepts it.
+#[test]
+fn pgas_accepts_an_init_parameter_read_only_through_a_law() {
+    use ir::expr::{BinOp, Expr};
+    use ir::Diffable;
+    use ir::model::{InitCountLaw, InitSpec, InitialConditions};
+    use ir::observation::PoissonLikelihood;
+    let mut model = (*seeding_model().model).clone();
+    model.initial_conditions = InitialConditions(
+        [
+            (
+                "I".to_string(),
+                InitSpec::Count(InitCountLaw::Poisson(PoissonLikelihood { rate: Diffable::new(Expr::param("I0")) })),
+            ),
+            ("S".to_string(), InitSpec::Deterministic(Expr::bin_op(BinOp::Sub, Expr::param("N0"), Expr::pop("I")))),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    let model = Arc::new(CompiledModel::new(model).expect("compile"));
+    run_pgas_estimating(&model, &["beta", "I0"]).expect("a parameter read only by a law is scored by PGAS");
 }
 
 /// A rate parameter alone is not refused: PGAS scores it through the
@@ -206,6 +233,67 @@ fn pgas_refuses_an_estimated_plain_init_assignment() {
 #[test]
 fn pgas_accepts_a_rate_parameter() {
     run_pgas_estimating(&seeding_model(), &["beta"]).expect("a rate parameter is scored by PGAS");
+}
+
+/// The seeding model with the susceptible fraction `s0` estimated through
+/// `init`: `S = s0 * N0`, `I = I0`, `R = N0 - s0 * N0 - I0`. `s0` reaches the
+/// state through two deterministic entries, `S` and `R`.
+fn fraction_init_model() -> Arc<CompiledModel> {
+    use ir::expr::{BinOp, Expr};
+    use ir::model::{InitSpec, InitialConditions};
+    let base = seeding_model();
+    let mut model = (*base.model).clone();
+    model.parameters.push(ir::parameter::Parameter {
+        name: "s0".into(),
+        value: ir::parameter::ParamValue::Fixed { value: 0.9 },
+        param_kind: None,
+        param_dim: None,
+    });
+    let s0_n0 = || Expr::bin_op(BinOp::Mul, Expr::param("s0"), Expr::param("N0"));
+    let r = Expr::bin_op(
+        BinOp::Sub,
+        Expr::bin_op(BinOp::Sub, Expr::param("N0"), s0_n0()),
+        Expr::param("I0"),
+    );
+    // Built in declaration order: a JSON object would sort the entries.
+    model.initial_conditions = InitialConditions(
+        [
+            ("S".to_string(), InitSpec::Deterministic(s0_n0())),
+            ("I".to_string(), InitSpec::Deterministic(Expr::param("I0"))),
+            ("R".to_string(), InitSpec::Deterministic(r)),
+        ]
+        .into_iter()
+        .collect(),
+    );
+    Arc::new(CompiledModel::new(model).expect("compile"))
+}
+
+/// Every parameter PGAS cannot score is named in one refusal, so a user sees
+/// the whole set at once: here the event amount `n_seed` and the init
+/// fraction `s0` (gh#1440).
+#[test]
+fn pgas_refuses_every_unscored_parameter_at_once() {
+    let err = run_pgas_estimating(&fraction_init_model(), &["beta", "n_seed", "s0"]).expect_err("must be refused");
+    assert!(err.starts_with("model validation error: pgas: 2 estimated parameters"), "{err}");
+    assert!(err.contains("`n_seed` is estimated and sets the amount of event `founders_arrive`"), "{err}");
+    assert!(err.contains("`s0` is estimated and enters `init { S = s0 * N0 }`"), "{err}");
+}
+
+/// The law the refusal suggests has the entry's own expression as its rate:
+/// `S = s0 * N0` becomes `S ~ poisson(rate = s0 * N0)`, not `rate = s0`, a
+/// fraction where the entry is a count (gh#1441). The other entry that reads
+/// `s0`, `R`, is named, since a law for `S` alone leaves it refused.
+#[test]
+fn pgas_init_law_hint_keeps_the_entry_expression() {
+    let err = run_pgas_estimating(&fraction_init_model(), &["s0"]).expect_err("must be refused");
+    assert_eq!(
+        err,
+        "model validation error: pgas: `s0` is estimated and enters `init { S = s0 * N0 }`, which \
+         the PGAS parameter move cannot score, so the sampler cannot move `s0` through it. \
+         Declare a law, `S ~ poisson(rate = s0 * N0)`, or fit with PMMH. `init { R = N0 - s0 * \
+         N0 - I0 }` also reads `s0`, so a law for `S` alone does not clear it: write that entry \
+         through `S`, or fit with PMMH."
+    );
 }
 
 /// A spline coefficient is live (proposal 2026-10-27-estimable-bsplines §4.2,

@@ -31,6 +31,7 @@ pub mod pmmh;
 pub mod pgas;
 pub mod pgas_grad;
 pub mod pgas_init;  // X₀ from an unconditional SMC pass
+pub mod pgas_unscored;  // refuses an estimated parameter the θ-move cannot score
 pub mod nuts;
 pub mod linalg;
 pub mod diagnostic;

@@ -2037,7 +2037,8 @@ pub(crate) fn fill_producer_batch(
 /// The effect plan a PGAS run fires by: chain-binomial is discrete-time, so the
 /// plan is on the Grid clock, over the model's declared window
 /// `[t_start, simulation.t_end]` — the plan `simulate` builds, so the data never
-/// move an effect. Built once per run: [`refuse_unscored_parameters`], called
+/// move an effect. Built once per run:
+/// [`refuse_unscored_parameters`](crate::inference::pgas_unscored::refuse_unscored_parameters), called
 /// by [`run_pgas`], rules out an estimated parameter in any schedule, so the
 /// fire steps do not move with θ.
 ///
@@ -3547,71 +3548,6 @@ pub fn nuts_active(use_nuts: bool, model: &CompiledModel) -> bool {
     use_nuts && model.model.transitions.iter().any(|t| !t.rate_grad.is_empty())
 }
 
-/// Refuse an estimated parameter that reaches the state only through a
-/// deterministic map the PGAS θ-move cannot score. `complete_data_loglik`
-/// scores `log p(x₀ | θ)` and each substep's flows given the recorded
-/// pre-state; the effect map between substeps (and between x₀ and
-/// `substeps[0].counts_before`) and a deterministic `init {}` entry appear in
-/// no term. A proposed value there changes no term, the move
-/// accepts on the prior ratio alone, and the reported posterior is the prior,
-/// with no warning. Refused, with the parameter and the effect named:
-///
-/// - an effect action's amount (`add`, `transfer` by `fraction` or `count`,
-///   `set`);
-/// - an effect schedule (`at [<param>]`), events included;
-/// - a plain `init {}` assignment (`init { I = I0 }`), pointing at the law
-///   spelling `I ~ poisson(rate = I0)`, whose density does score it.
-///
-/// PMMH scores all three: its likelihood re-simulates the path at the
-/// proposed θ.
-pub fn refuse_unscored_parameters(
-    model: &CompiledModel,
-    if2_params: &[EstimatedParam],
-) -> Result<(), SimError> {
-    let estimated: Vec<usize> = if2_params.iter().map(|p| p.index).collect();
-    let wanted = |i: usize| estimated.contains(&i);
-    let name_of = |i: usize| model.model.parameters[i].name.clone();
-    for (iv_idx, iv) in model.model.interventions.iter().enumerate() {
-        let kind = if iv.kind.is_event() { "event" } else { "intervention" };
-        if let Some(p) = model.resolved.intervention_exprs[iv_idx]
-            .iter()
-            .find_map(|e| model.first_param_read(e, &wanted))
-        {
-            let p = name_of(p);
-            return Err(SimError::Validation(format!(
-                "pgas: `{p}` is estimated and sets the amount of {kind} `{}`, which the PGAS \
-                 parameter move cannot score, so the sampler cannot move `{p}` through it. Fit \
-                 with PMMH, or fix `{p}`.",
-                iv.name
-            )));
-        }
-        if let Some(p) = model.resolved.intervention_at_time_exprs[iv_idx]
-            .iter()
-            .flatten()
-            .find_map(|e| model.first_param_read(e, &wanted))
-        {
-            let p = name_of(p);
-            return Err(SimError::Validation(format!(
-                "pgas: `{p}` is estimated and sets the fire time of {kind} `{}`, which the \
-                 PGAS parameter move cannot score, so the sampler cannot move `{p}` through it. \
-                 Fit with PMMH, or fix `{p}`.",
-                iv.name
-            )));
-        }
-    }
-    let estimated_names: Vec<&str> = if2_params.iter().map(|p| p.name.as_str()).collect();
-    if let Some((comp, p, entry)) =
-        model.deterministic_init_param_read(&|n: &str| estimated_names.contains(&n))
-    {
-        return Err(SimError::Validation(format!(
-            "pgas: `{p}` is estimated and enters `{entry}`, which the PGAS parameter move \
-             cannot score, so the sampler cannot move `{p}` through it. Declare a law, \
-             `{comp} ~ poisson(rate = {p})`, or fit with PMMH."
-        )));
-    }
-    Ok(())
-}
-
 /// What a PGAS chain says about itself while it runs, beside its sweeps.
 ///
 /// `run_pgas` prints none of these: it hands each to the caller's `on_event`
@@ -3796,8 +3732,8 @@ pub fn run_pgas(
     }
 
     // A parameter the θ-move cannot score is refused, not sampled at its
-    // prior. See `refuse_unscored_parameters`.
-    refuse_unscored_parameters(model, if2_params)?;
+    // prior. See `pgas_unscored`.
+    crate::inference::pgas_unscored::refuse_unscored_parameters(model, if2_params)?;
     if let Some(last) = observations.last() {
         crate::effect_plan::refuse_data_past_end(model, last.time)?;
     }
