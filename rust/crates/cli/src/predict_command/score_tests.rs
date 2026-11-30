@@ -574,6 +574,40 @@ fn a_one_step_score_of_supplied_rows_ties_with_the_pfilter_on_the_whole_file() {
     assert!((sum - loglik).abs() <= 1e-9 * loglik.abs(), "score sum {sum} vs pfilter {loglik}");
 }
 
+/// A held-out row after the end of the run (`simulate { to }`, day 63) is
+/// made predictable only by extending the run or dropping the row, and the
+/// messages about it say so: the free-forward prediction that leaves it out,
+/// and the score that refuses its outcome after the rows a one-step
+/// prediction predicts. Neither names `--data`, which refuses such a row.
+#[test]
+fn a_row_after_the_run_names_the_run_as_its_remedy() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let daily = std::fs::read_to_string(cwd.path().join("daily_cases.tsv")).unwrap();
+    std::fs::write(cwd.path().join("daily_long.tsv"), format!("{daily}64\t0\n65\t0\n")).unwrap();
+    std::fs::write(cwd.path().join("fit_long.toml"), super::FIT.replace("\"daily_cases.tsv\"", "\"daily_long.tsv\"")).unwrap();
+    ok(&predict_in(cwd.path(), &root, &["fit", "run", "fit_long.toml", "--label", "long"]), "fit");
+
+    let err = ok(&predict_in(cwd.path(), &root, &["predict", "@long", "--condition", "none", "--n-draws", "2"]), "ff");
+    let warning = err.lines().find(|l| l.contains("leaves out")).unwrap_or_else(|| panic!("a warning:\n{err}"));
+    assert!(warning.contains("t = 64, t = 65") && warning.contains("extend `simulate { to }`"), "{warning}");
+    assert!(!warning.contains("--data"), "{warning}");
+
+    ok(
+        &predict_in(cwd.path(), &root, &[
+            "predict", "@long", "--condition", "filter", "--stream", "daily_cases", "--n-draws", "2", "--particles",
+            "20", "--data", "daily_cases=daily_cases.tsv", "--label", "os",
+        ]),
+        "one-step",
+    );
+    let out = score_in(cwd.path(), &root, &["@os", "--data", "daily_cases=daily_long.tsv"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert!(!out.status.success(), "{err}");
+    assert!(err.contains("after the end of the run, t = 63") && err.contains("Extend `simulate { to }`"), "{err}");
+    assert!(!err.contains("--data"), "{err}");
+}
+
 /// The one-step prediction at `--seed SEED` of two copies of the point at 3
 /// particles, the rows after day 20 held out when `holdout` is set, and the
 /// store and working directory it ran in.

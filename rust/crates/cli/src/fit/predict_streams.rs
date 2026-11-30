@@ -170,11 +170,11 @@ pub(crate) fn held_out_refusal(
         rows.iter().map(|r| format!("t = {}", fmt_time(r.label))).collect::<Vec<_>>().join(", ")
     };
     let mut why = Vec::new();
-    let late: Vec<_> = rows.iter().filter(|r| r.measures.end() > run_end + sim::time::TIME_TIE_EPS).collect();
+    let late: Vec<_> = rows.iter().filter(|r| ends_after(r, run_end)).collect();
     if !late.is_empty() {
         why.push(format!(
             "its held-out row(s) at {} end after the end of the run, t = {} (`simulate {{ to }}`), which is not \
-             simulated; extend the run or leave the rows out",
+             simulated; extend `simulate {{ to }}` past them to predict them, or drop them from the file",
             at(&late),
             fmt_time(run_end)
         ));
@@ -199,13 +199,14 @@ pub(crate) fn held_out_refusal(
 /// row before it (the rows `--data` supplied are not the fit's file), or
 /// when [`held_out_refusal`] refuses it; every row after the first such row
 /// is left out with it, since a stream's predicted rows follow one another
-/// in file order and are matched to their outcomes by position.
+/// in file order and are matched to their outcomes by position. The rows
+/// left out come with what would make them predictable ([`Remedy`]).
 pub(crate) fn predictable_prefix(
     obs: &ObservationModel,
     last_bound: Option<&crate::fit::observed_rows::ObservedRow>,
     mut rows: Vec<crate::fit::observed_rows::ObservedRow>,
     run_end: f64,
-) -> (Vec<crate::fit::observed_rows::ObservedRow>, Option<super::failures::OmittedRows>) {
+) -> (Vec<crate::fit::observed_rows::ObservedRow>, Option<(super::failures::OmittedRows, Remedy)>) {
     let mut end = last_bound.map(|r| r.measures.end());
     let mut first_bad: Option<usize> = None;
     let mut out_of_order = false;
@@ -233,8 +234,44 @@ pub(crate) fn predictable_prefix(
     if out_of_order || omitted.iter().any(|r| held_out_refusal(obs, std::slice::from_ref(r), run_end).is_none()) {
         reason.push_str("; every held-out row after the first of these is left out with it");
     }
+    let remedy = match omitted.iter().any(|r| ends_after(r, run_end)) {
+        true => Remedy::ExtendRun,
+        false => Remedy::SupplyFile,
+    };
     let times = omitted.iter().map(|r| r.label).collect();
-    (rows, Some(super::failures::OmittedRows { stream: obs.name.clone(), times, reason }))
+    (rows, Some((super::failures::OmittedRows { stream: obs.name.clone(), times, reason }, remedy)))
+}
+
+/// Whether `row` ends after `run_end`, the end of the run.
+pub(crate) fn ends_after(row: &crate::fit::observed_rows::ObservedRow, run_end: f64) -> bool {
+    row.measures.end() > run_end + sim::time::TIME_TIE_EPS
+}
+
+/// What would make the held-out rows a free-forward prediction leaves out
+/// predictable.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum Remedy {
+    /// Some row ends after the end of the run, which no file can change: a
+    /// prediction reads rows only within the run.
+    ExtendRun,
+    /// The rows need the file the fit was given: the stored problem keeps
+    /// no design column of its held-out rows, and a prediction given rows
+    /// that do not follow the supplied ones reads the fit's own.
+    SupplyFile,
+}
+
+impl Remedy {
+    /// The sentence a warning about the rows of the stream bound to
+    /// `source` adds to their reason, which for a row after the end of the
+    /// run already names its remedy.
+    pub(crate) fn sentence(self, source: &str) -> Option<String> {
+        match self {
+            Remedy::ExtendRun => None,
+            Remedy::SupplyFile => {
+                Some(format!("Give the rows with --data {source}=FILE, the file the fit was given, to predict them"))
+            }
+        }
+    }
 }
 
 #[cfg(test)]

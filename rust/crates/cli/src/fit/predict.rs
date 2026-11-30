@@ -3573,15 +3573,14 @@ fn run_predict(
                     rows,
                     model.simulation.t_end,
                 );
-                if let Some(o) = omitted {
+                if let Some((o, remedy)) = omitted {
                     out.say(format_args!(
                         "warning: predict: the free-forward prediction leaves out {} held-out row(s) of stream \
-                         `{stream}`, at {}: {}. Give the rows with --data {}=FILE, the file the fit was given, to \
-                         predict them; the stream's other rows and its one-step band are written.",
+                         `{stream}`, at {}: {}{}; the stream's other rows and its one-step band are written.",
                         o.times.len(),
                         o.times.iter().map(|t| format!("t = {}", crate::quantile::fmt_time(*t))).collect::<Vec<_>>().join(", "),
                         o.reason,
-                        obs.source
+                        remedy.sentence(&obs.source).map(|s| format!(". {s}")).unwrap_or_default()
                     ));
                     omitted_rows.push(o);
                 }
@@ -6306,6 +6305,7 @@ fn one_step_bands(
                     &obs_model.source,
                     rows.last().map(|r| r.measures.end()),
                     after.measures.end(),
+                    model.simulation.t_end,
                     fixed_point,
                 ));
             }
@@ -6657,12 +6657,28 @@ fn one_step_bands(
 /// at `last`). A one-step prediction of a row conditions on every row before
 /// it, and a score gives the filter no row to assimilate, so the prediction
 /// of that row is not the stored prediction's to score.
-fn held_out_one_step_refusal(leaf: &str, source: &str, last: Option<f64>, after: f64, fixed_point: bool) -> String {
+fn held_out_one_step_refusal(
+    leaf: &str,
+    source: &str,
+    last: Option<f64>,
+    after: f64,
+    run_end: f64,
+    fixed_point: bool,
+) -> String {
     use crate::quantile::fmt_time;
     let held = match last {
         Some(t) => format!("the outcome rows of '{leaf}' go on past the last row the prediction predicts one step ahead (ending at t = {}) to a row ending at t = {}", fmt_time(t), fmt_time(after)),
         None => format!("the outcome rows of '{leaf}' hold a row ending at t = {}, and the prediction predicts none of '{leaf}' one step ahead", fmt_time(after)),
     };
+    // A row after the end of the run is predicted by no prediction, so no
+    // file given to `predict` makes it scorable.
+    if after > run_end + sim::time::TIME_TIE_EPS {
+        return format!(
+            "{held}, after the end of the run, t = {} (`simulate {{ to }}`), which no prediction reads. Extend \
+             `simulate {{ to }}` past the row, or drop it from the outcome file.",
+            fmt_time(run_end)
+        );
+    }
     match fixed_point {
         false => format!(
             "{held}. A one-step prediction of a row conditions on the rows before it, and a score assimilates no \
