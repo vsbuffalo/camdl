@@ -152,13 +152,23 @@ stay where a scale is real: data, constants, `let` values, `time_unit`.
 The migration must never let an old annotation compile with a new meaning.
 
 - **A size below 2 is refused.** `real[1]` is "a parameter family needs at least
-  two cells; a single cell is a scalar, written `real`. If this was a dimension
-  annotation, write `real dim 1`." This amends the families proposal's E417,
-  which made a size of 1 legal so a model could later be resized; that
-  convenience is given up because it is the one size that collides with every
-  old `[1]`. The refusal is permanent, not a migration window: a window that
-  later re-legalised `real[1]` would silently reinterpret any file not yet
-  migrated.
+  two cells; a single cell is a scalar, written `real`." This amends the
+  families proposal's E417, which made a size of 1 legal so a model could later
+  be resized; that convenience is given up because it is the one size that
+  collides with every old `[1]`. The refusal is permanent, not a migration
+  window: a window that later re-legalised `real[1]` would silently reinterpret
+  any file not yet migrated.
+
+  The fix for a one-cell bracket removes the bracket and leaves the scalar
+  (`positive [1]` becomes `positive`), whose dimension is inferred from its use.
+  It does not write `dim 1`. An old `[1]` was often written on a parameter whose
+  use fixes a dimension other than 1: an overdispersion variance (`sigma_se` in
+  `overdispersed(rate, sigma_se)`) has dimension T, so
+  `sigma_se : positive dim 1` fails E308 ("overdispersion sigma^2 … must have
+  dimension T"), and a fix that wrote it would turn one error into another. The
+  scalar compiles wherever the bracket was the only error. The hint still names
+  `real dim 1` as the spelling of an explicitly dimensionless parameter, and
+  says that it compiles only where the parameter is used as a pure number.
 - **A non-integer bracket is refused.** `[1/T]`, `[P]`, `[T^-1]`, `[P*T^-1]`
   after a kind give "dimension brackets were replaced by the `dim` clause; write
   `real dim 1/T`".
@@ -281,11 +291,13 @@ and the rewrite is mechanical:
 perl -pi -e 's/\b(real|positive) *\[([^\]]*[A-Za-z][^\]]*|1)\]/$1 dim $2/' model.camdl
 ```
 
-Many of the Ebola `[1]` annotations can simply be deleted. In
-`models/bvd_province_hier3.camdl`, for example, `mu_r`, `tau_r` and `z_r` are
-used only in `exp(mu_r + tau_r * z_r[p])`, and `exp` already forces its argument
-dimensionless. Whether that holds for every annotated parameter is checked per
-file in Stage 2, not assumed.
+The `[1]` arm of this rewrite writes `dim 1`, which fails E308 where the
+parameter's use fixes another dimension (section 3.4); the compiler's own fix
+deletes the bracket instead. Many of the Ebola `[1]` annotations can simply be
+deleted. In `models/bvd_province_hier3.camdl`, for example, `mu_r`, `tau_r` and
+`z_r` are used only in `exp(mu_r + tau_r * z_r[p])`, and `exp` already forces
+its argument dimensionless. Whether that holds for every annotated parameter is
+checked per file in Stage 2, not assumed.
 
 The IR is unchanged by sections 3.2 to 3.4 (`dim` lowers to `param_dim`).
 Section 4 can resolve dimensions that are undetermined today, and resolved
