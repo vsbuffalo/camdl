@@ -460,3 +460,34 @@ fn forecasts_from_different_origins_are_refused() {
     );
     assert_eq!(err.matches("issued from different origins").count(), 1, "{err}");
 }
+
+/// A replicate's prediction that fails is named in the error by its place
+/// among the replicates and its seed, the first's plus its place less one.
+/// A filter of a few particles loses them at some seeds and not others, so
+/// some compare at `--replicates 3` reaches a replicate that fails.
+#[test]
+fn a_failed_replicate_is_named_with_its_seed() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let (seed, err) = ["3", "4", "5"]
+        .into_iter()
+        .flat_map(|particles| (1..=10u64).map(move |seed| (particles, seed)))
+        .find_map(|(particles, seed)| {
+            let seed_text = seed.to_string();
+            let out = run(cwd.path(), &root, &[
+                "compare", "@fit", "@other", "--in-sample", "--condition", "filter", "--draws", "1", "--particles",
+                particles, "--replicates", "3", "--seed", &seed_text,
+            ]);
+            let err = String::from_utf8_lossy(&out.stderr).into_owned();
+            (!out.status.success() && err.contains(" of 3, the prediction at seed ")).then_some((seed, err))
+        })
+        .expect("a compare whose later replicate fails");
+    let key = " of 3, the prediction at seed ";
+    let at = err.find(key).unwrap();
+    let place: u64 = err[..at].rsplit("replicate ").next().unwrap().parse().unwrap_or_else(|e| panic!("{e}: {err}"));
+    let failed: u64 = err[at + key.len()..].split(|c: char| !c.is_ascii_digit()).next().unwrap().parse().unwrap();
+    assert!(err.contains("error loading the scores of '@"), "the input is named: {err}");
+    assert!((2..=3).contains(&place), "a later replicate: {err}");
+    assert_eq!(failed, seed + place - 1, "{err}");
+}

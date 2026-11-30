@@ -271,16 +271,17 @@ pub(super) fn load(
     let info = store::RunInfo::new(&store::Given::__from_fields(serde_json::Map::new()), &(), &request)
         .map_err(|e| e.to_string())?;
     let wanted = req.replicates.unwrap_or(DEFAULT_REPLICATES).max(1);
-    // The first prediction and its score; then, for every later replicate,
-    // the prediction posed again at the next seed.
-    let (first, again): (store::Stored<Score>, Box<dyn Fn(usize) -> Result<store::Stored<Prediction>, String> + '_>) =
+    // The first prediction and its score, and the seed it was made at; then,
+    // for every later replicate, the prediction posed again at the next seed.
+    let (first, first_seed, again): (store::Stored<Score>, u64, Reposer<'_>) =
         match input {
             Input::Run(fit) if !req.outcome_files() && !req.in_sample && mode != Engine::Forecast && !fit.fit.held_out_rows().is_empty() => {
                 // Its held-out rows are scored only by a prediction that holds
                 // them, made with `--data`, which compare is not given here:
                 // the stored score of the one such prediction is read.
                 let (p, s) = stored_held_out_score(&store, &fit, mode, req, selection, text)?;
-                (s, reposer(out, &store, p, &info, &request, req)?)
+                let (seed, again) = reposer(out, &store, p, &info, &request, req)?;
+                (s, seed, again)
             }
             Input::Run(fit) => {
                 let own = fit_settings(&fit)?;
@@ -298,15 +299,17 @@ pub(super) fn load(
                     let args = predict_args(text, mode, req, r, selection, binds);
                     crate::fit::predict::prediction_of_run(out, &args, Arc::clone(&fit), req.compile, info)
                 };
-                (first, Box::new(again))
+                (first, args.flags.seed.unwrap_or(1), Box::new(again))
             }
             Input::Prediction(p) => {
                 let first = score_of(out, &store, &p, mode, req, &info, &request, text)?;
-                (first, reposer(out, &store, p, &info, &request, req)?)
+                let (seed, again) = reposer(out, &store, p, &info, &request, req)?;
+                (first, seed, again)
             }
             Input::Score(s) => {
                 let p = prediction_of(&store, &s, text)?;
-                (s, reposer(out, &store, p, &info, &request, req)?)
+                let (seed, again) = reposer(out, &store, p, &info, &request, req)?;
+                (s, seed, again)
             }
         };
     let n = match deterministic(&first, mode)? {
@@ -323,8 +326,11 @@ pub(super) fn load(
     };
     let mut scores = vec![first];
     for r in 1..n {
-        let p = again(r)?;
-        scores.push(score_against(out, &store, &p, &scores[0], &info, &request)?);
+        // Named by its place among the replicates and its seed, the first's
+        // plus `r`, so the failing prediction can be made alone.
+        let failed = |e: String| format!("replicate {} of {n}, the prediction at seed {}: {e}", r + 1, first_seed + r as u64);
+        let p = again(r).map_err(failed)?;
+        scores.push(score_against(out, &store, &p, &scores[0], &info, &request).map_err(failed)?);
     }
     drop(again);
     drop(info);
@@ -459,6 +465,7 @@ fn stored_held_out_score(
 /// The predictions of the stored prediction `p` at the seeds after its own:
 /// replicate `r` is `p` posed again from its identity with its seed plus
 /// `r`, every other option its own, stored as `camdl predict` stores it.
+/// Returned with `p`'s own seed.
 fn reposer<'a>(
     out: &'a crate::out::Out,
     store: &'a store::Store,
@@ -466,16 +473,20 @@ fn reposer<'a>(
     info: &'a store::RunInfo,
     request: &'a store::StoreRequest,
     req: &'a Request,
-) -> Result<Box<dyn Fn(usize) -> Result<store::Stored<Prediction>, String> + 'a>, String> {
+) -> Result<(u64, Reposer<'a>), String> {
     let seed = settings_of(&p)?["seed"].as_u64().ok_or("internal error: the prediction's options hold no seed")?;
-    Ok(Box::new(move |r: usize| {
+    Ok((seed, Box::new(move |r: usize| {
         let mut posed = crate::fit::predict::repose(out, store, &p, info, request, &|_, _, _| Ok(()))?;
         posed.args.flags.seed = Some(seed + r as u64);
         // The seed alone differs: the prediction holds the rows the stored
         // one was given.
         crate::fit::predict::prediction_of(out, &posed.args, posed.source.clone(), Some(&posed.supplied), req.compile, info)
-    }))
+    })))
 }
+
+/// The prediction of an input's replicate `r`, at its first prediction's
+/// seed plus `r`.
+type Reposer<'a> = Box<dyn Fn(usize) -> Result<store::Stored<Prediction>, String> + 'a>;
 
 /// Whether `s`'s rows of `mode` are an ODE free-forward score, which is the
 /// same at every seed.
