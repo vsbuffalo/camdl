@@ -2345,16 +2345,37 @@ fn mc_se_delta(row: &Row, base: &Row) -> Option<f64> {
     }
 }
 
-/// The note naming each non-baseline row whose evidence label was not checked
-/// against filter noise because only one side of its pair with the baseline
-/// carries a filter-noise MC SE, or `None`.
+/// The note on the evidence labels that were not checked against filter
+/// noise, or `None` when every one was or none could be.
 ///
-/// [`mc_se_delta`] needs both sides; with one, the "within filter noise" gate
-/// is skipped and the label reads as if it had passed. Neither side having
-/// one is the documented cheap mode (no replication requested) and says
-/// nothing new; both having one is the checked case.
+/// [`mc_se_delta`] needs a filter-noise MC SE on both rows of a pair; without
+/// one the "within filter noise" gate is skipped and the label reads as if it
+/// had passed. A pair with an SE on one side only is named. A pair of stored
+/// filtered scores with an SE on neither side is compare's default, one
+/// prediction per input (`--replicates 1`): the note says the SE was not
+/// estimated and how to estimate it, naming no row, since `--replicates`
+/// applies to every input. A pair involving an explicit `prequential.json`
+/// or an unfiltered score with no SE on either side says nothing, since
+/// `--replicates` gives it none.
 fn filter_noise_unassessed_note(rows: &[Row], base_idx: usize) -> Option<String> {
     let base = &rows[base_idx];
+    let one_sided_any = rows.iter().enumerate()
+        .any(|(i, r)| i != base_idx && row_mc_se(r).is_some() != row_mc_se(base).is_some());
+    let unreplicated = rows.iter().enumerate().any(|(i, r)| {
+        i != base_idx
+            && row_mc_se(r).is_none() && row_mc_se(base).is_none()
+            && r.facts.stored && base.facts.stored
+            && r.trace.basis == PredictiveBasis::Filtered
+    });
+    if !one_sided_any && unreplicated {
+        return Some(
+            "filter noise not assessed: compare made one prediction of each input (--replicates 1, the \
+             default), so the Monte Carlo SE of each row's elpd from its particle filters is not estimated, \
+             and the evidence labels are not checked against it. Pass --replicates 5 (any value ≥ 2) to \
+             predict each input at that many seeds, estimate the SE, and check each label against it."
+                .to_string(),
+        );
+    }
     let one_sided: Vec<String> = rows.iter().enumerate()
         .filter(|(i, r)| *i != base_idx && row_mc_se(r).is_some() != row_mc_se(base).is_some())
         .map(|(_, r)| {
@@ -4273,8 +4294,9 @@ mod tests {
     /// The "within filter noise" gate needs a filter-noise MC SE on both rows
     /// of a pair. A derived row with replication against an explicit
     /// prequential.json (no SE) used to skip the gate without saying so; the
-    /// note names the row in every format. Neither side having one (no
-    /// replication requested) or both having one is not noted.
+    /// note names the row in every format. Neither side of a pair of stored
+    /// filtered scores having one (compare's default) is noted once; neither
+    /// side of a pair of explicit traces, and both sides, are not noted.
     #[test]
     fn a_pair_with_filter_noise_on_one_side_only_is_named_in_every_format() {
         let metrics = vec!["elpd".to_string()];
@@ -4312,8 +4334,28 @@ mod tests {
         let note = filter_noise_unassessed_note(&rows, 0).expect("half is one-sided");
         assert!(note.contains("'half'") && !note.contains("'both'"), "{note}");
 
-        // No replication anywhere, and replication everywhere: nothing to say.
+        // No replication of explicit traces, which --replicates cannot give
+        // an SE, and replication everywhere: nothing to say.
         assert!(filter_noise_unassessed_note(&mk([None, None, None]), 0).is_none());
+        // No replication of stored filtered scores (compare's default): one
+        // note naming no row, which says what is not estimated and how to
+        // estimate it, in every format; the JSON's rows record it unmeasured.
+        let mut stored = mk([None, None, None]);
+        for r in &mut stored { r.facts.stored = true; }
+        let note = filter_noise_unassessed_note(&stored, 0).expect("the default is noted");
+        assert!(note.contains("filter noise not assessed") && note.contains("--replicates 1, the default")
+            && note.contains("Pass --replicates 5") && !note.contains("'half'"), "{note}");
+        for (fmt, text) in [("table", render_table(&stored, 0, &metrics, &checked(&stored))),
+                            ("md", render_md(&stored, 0, &metrics, &checked(&stored)))] {
+            assert_eq!(text.matches("filter noise not assessed").count(), 1, "the {fmt} rendering:\n{text}");
+        }
+        let v: serde_json::Value =
+            serde_json::from_str(&render_json(&stored, 0, &metrics, &checked(&stored))).unwrap();
+        assert!(v["filter_noise_unassessed"].as_str().is_some_and(|s| s.contains("not assessed")), "{v}");
+        assert_eq!(v["rows"][1]["filter_noise_measured"], false, "{v}");
+        assert_eq!(v["rows"][2]["filter_noise_measured"], false, "{v}");
+        for r in &mut stored { set_mc_se(r, Some(0.2)); }
+        assert!(filter_noise_unassessed_note(&stored, 0).is_none(), "replicated stored scores are checked");
         let all = mk([Some(0.3), Some(0.2), Some(0.4)]);
         assert!(filter_noise_unassessed_note(&all, 0).is_none());
         let v: serde_json::Value =

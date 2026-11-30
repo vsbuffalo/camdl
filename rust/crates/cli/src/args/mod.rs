@@ -3775,7 +3775,7 @@ pub struct CompareArgs {
     pub draws: Option<usize>,
 
     /// Predictions per input at the seeds seed, seed+1, …, seed+R−1, each
-    /// scored and stored (default 5): a fit run's from compare's seed, a
+    /// scored and stored (default 1): a fit run's from compare's seed, a
     /// stored prediction's or score's from its prediction's seed, posed again
     /// with its other options. Every replicate is scored against the outcome
     /// rows of the first. An ODE free-forward score does not depend on the
@@ -3785,8 +3785,10 @@ pub struct CompareArgs {
     /// suppressed ("within filter noise") when |Δelpd| sits inside twice the
     /// pair's combined MC SE. The sample rules (CRPS, WIS, PIT, coverage) are
     /// the first replicate's: a score keeps no predictive samples to pool.
-    /// `--replicates 1` is the cheap mode: one prediction, no MC SE, and an
-    /// evidence cell that says the filter noise was not measured.
+    /// The default, 1, compares exactly what is stored or predicted once: no
+    /// MC SE, an evidence cell that says the filter noise was not measured,
+    /// and one note saying so. Pass --replicates 5 (any value ≥ 2) to
+    /// estimate the SE and check each label against it.
     #[arg(long)]
     pub replicates: Option<usize>,
 

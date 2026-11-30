@@ -56,9 +56,10 @@ use crate::fit_store::{OpenedFit, ParameterSourceRecord, Prediction, Score};
 use super::{DataIdentity, Loaded, RecordedData, RowFailures, RowStreams, ScoreFacts, UnreliableRows};
 
 /// The predictions compare makes of each input when `--replicates` is not
-/// given: enough for a filter-noise SE, and so the within-filter-noise check,
-/// by default.
-pub(super) const DEFAULT_REPLICATES: usize = 5;
+/// given: the one stored, or the one compare makes. With one prediction per
+/// input no filter-noise SE is estimated, and the comparison says so
+/// (`filter_noise_unassessed_note`); `--replicates 2` or more estimates it.
+pub(super) const DEFAULT_REPLICATES: usize = 1;
 
 /// What compare asks of every stored input: the options of the predictions
 /// it makes and the rows it compares.

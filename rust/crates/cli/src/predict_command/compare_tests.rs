@@ -343,10 +343,12 @@ fn one_particle_count_for_every_prediction_and_a_stored_one_at_another_is_refuse
 
 /// A fit run is compared against a stored score with no waiver: the stored
 /// score's prediction ran its filters at the count compare predicts the fit
-/// run at (its PMMH filter's 50, as `camdl predict` defaults to), and both
-/// are predicted at five seeds.
+/// run at (its PMMH filter's 50, as `camdl predict` defaults to). By default
+/// compare compares the stored score as it is and predicts the fit run once:
+/// one new prediction, no filter-noise SE, and one note saying so and naming
+/// `--replicates 5`.
 #[test]
-fn a_fit_run_compares_against_a_stored_score_with_no_waiver() {
+fn a_fit_run_compares_against_a_stored_score_with_no_waiver_and_one_prediction() {
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
@@ -354,15 +356,27 @@ fn a_fit_run_compares_against_a_stored_score_with_no_waiver() {
         &["predict", "@fit", "--condition", "filter", "--n-draws", "4", "--label", "p"][..], DATA,
     ].concat()), "predict");
     ok(&run(cwd.path(), &root, &[&["score", "@p", "--label", "s"][..], DATA].concat()), "score");
+    let before = predictions(&root).len();
     let out = run(cwd.path(), &root, &[&["compare", "@s", "@other", "--draws", "4", "--format", "json"][..], DATA].concat());
     ok(&out, "compare");
+    assert_eq!(predictions(&root).len(), before + 1, "one prediction of the fit run, and none of the stored score");
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    assert!(
+        doc["filter_noise_unassessed"].as_str().is_some_and(|s| s.contains("not assessed") && s.contains("--replicates 5")),
+        "{doc:#}"
+    );
     let rows = compared(&out);
     assert_eq!(rows.len(), 2);
     for r in rows.values() {
-        assert_eq!(r["derivation"]["replicates"], 5, "{r}");
+        assert_eq!(r["derivation"]["replicates"], 1, "{r}");
         assert_eq!(r["derivation"]["particles"], 50, "{r}");
+        assert!(r["mc_se_elpd"].is_null(), "{r}");
         assert_eq!(r["role"], "held_out", "{r}");
     }
+    let table = run(cwd.path(), &root, &[&["compare", "@s", "@other", "--draws", "4"][..], DATA].concat());
+    let text = format!("{}{}", String::from_utf8_lossy(&table.stdout), ok(&table, "compare table"));
+    assert_eq!(text.matches("filter noise not assessed").count(), 1, "{text}");
+    assert_eq!(predictions(&root).len(), before + 1, "the second compare reuses what the first stored");
 }
 
 /// A fit whose file sets `[predict] particles` is predicted at that count by

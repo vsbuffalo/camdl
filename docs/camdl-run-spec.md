@@ -9619,7 +9619,8 @@ stream is scored there. A free-forward score holds no joint row, so a joint
 table of a free-forward score of several streams observed at one time is
 refused, naming `--streams`. Every number is the score's: no predictive sample
 is read and no rule is recomputed. Every input is predicted `--replicates` times
-(default 5), at the seeds `seed`, `seed+1`, …: a fit run from `--seed`, a stored
+(default 1: the stored prediction, or one prediction of a fit run), at the
+seeds `seed`, `seed+1`, …: a fit run from `--seed`, a stored
 prediction or score from its prediction's seed, posed again with its other
 options. Each prediction is stored and scored against the outcome rows of the
 first score; each step's log score, and each stream's, is the log-mean-exp of
@@ -9628,8 +9629,10 @@ CRPS, WIS, PIT and coverage are the first replicate's. An ODE free-forward score
 does not depend on the seed: it is predicted once, its `replicates` is 1 and it
 has no SE. Under `--replicates 1` no filter-noise SE is measured: an evidence
 cell of two filtered rows outside the se(Δ) band then ends
-`filter noise not measured`, and the JSON row's `filter_noise_measured` is
-`false`. `--draws 1` is one posterior draw, still provenance `posterior`. A
+`filter noise not measured`, the JSON row's `filter_noise_measured` is `false`,
+and when stored filtered scores are compared, one note (the JSON's
+`filter_noise_unassessed`) says the SE was not estimated and to pass
+`--replicates 5` (any value ≥ 2) to estimate it. `--draws 1` is one posterior draw, still provenance `posterior`. A
 plug-in score at the posterior mean, or any one point, is a fixed point's: write
 the point to a params file (for an optimizer run `fit summary --params-only`
 prints its winner; it prints no point for a sampler run), predict it with

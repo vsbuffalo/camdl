@@ -126,7 +126,7 @@ fn fit(root: &Path, name: &str, estimate_gamma: bool) -> PathBuf {
     dir
 }
 
-/// Two ODE fits compared in-sample, with replicates by default: an ODE
+/// Two ODE fits compared in-sample, under --replicates 5: an ODE
 /// free-forward score is the same at every seed, so each is predicted and
 /// scored once, its row records one replicate and no filter-noise SE, the
 /// table prints none, and its elpd is the sum of its stored score's log
@@ -137,7 +137,7 @@ fn an_ode_free_forward_score_is_predicted_once_and_is_its_stored_sum() {
     let root = tmp.path();
     fit(root, "m0", true);
     fit(root, "m1", false);
-    let line = ["compare", "@m0", "@m1", "--in-sample", "--draws", "4"];
+    let line = ["compare", "@m0", "@m1", "--in-sample", "--draws", "4", "--replicates", "5"];
     let out = camdl(root, &[&line[..], &["--format", "json"]].concat());
     let v: serde_json::Value = serde_json::from_str(&ok(&out, "compare")).unwrap();
     let err = String::from_utf8_lossy(&out.stderr);

@@ -2,8 +2,8 @@
 //! run is predicted and scored by compare itself, so no pre-run
 //! `pfilter --save-prequential` or `camdl score` is needed. Two fit handles
 //! give a comparison table, both fits scored on the same data so their
-//! T_score agrees; a sampler's fit is scored on its posterior draws, over the
-//! default 5 replicates; and a per-fit chain exclusion moves only the named
+//! T_score agrees; a sampler's fit is scored on its posterior draws,
+//! predicted once by default; and a per-fit chain exclusion moves only the named
 //! fit. That a one-step score equals `pfilter`'s log-likelihood at the same
 //! point and seed is `camdl score`'s own test.
 
@@ -255,12 +255,12 @@ fn compare_auto_derives_prequential_from_two_pgas_fits() {
             serde_json::json!(4),
             "a Bayesian fit's row must be stamped posterior: {row}");
         // The row records what was predicted: 4 draws (two per chain) of the retained cloud,
-        // over the default 5 replicates.
+        // once, the default.
         let d = &row["derivation"];
         assert_eq!(d["theta"]["posterior_draws"]["n_used"], 4, "{row}");
         assert!(d["theta"]["posterior_draws"]["n_available"].as_u64().is_some_and(|n| n >= 4),
             "thinned from the whole retained cloud: {row}");
-        assert_eq!(d["replicates"], 5, "{row}");
+        assert_eq!(d["replicates"], 1, "{row}");
         assert_eq!(d["particles"], 300, "{row}");
         assert_eq!(d["excluded_chains"], serde_json::json!([]), "{row}");
     }

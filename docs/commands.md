@@ -729,12 +729,15 @@ once, at its winning point, labelled plug-in, whatever `--draws` is. A stored
 prediction or score of a filtered request must have run its filters at
 `--particles` when it is given; without it every input's count, a fit run's
 default included, must agree. Otherwise they are refused before anything is
-computed. Each input is predicted `--replicates` times (default 5) at successive
-seeds (a stored prediction's from its own seed, with its other options), each
-replicate scored against the outcome rows of the first, which gives each row a
-filter-noise SE; with `--replicates 1` the evidence column says the filter noise
-was not measured. An ODE free-forward score does not depend on the seed, and is
-predicted once, with no SE. `--condition` picks the prediction compared, as
+computed. By default (`--replicates 1`) compare compares exactly what is stored,
+or predicts each fit run once: no filter-noise SE is estimated, the evidence
+column says the filter noise was not measured, and one note says so.
+`--replicates R` (R ≥ 2, such as 5) predicts each input at R successive seeds (a
+stored prediction's from its own seed, with its other options), each replicate
+scored against the outcome rows of the first, which gives each row a
+filter-noise SE that the evidence labels are checked against. An ODE
+free-forward score does not depend on the seed, and is predicted once, with no
+SE. `--condition` picks the prediction compared, as
 `camdl predict` names it: one-step (`filter`) by default where the backend runs
 a particle filter and free-forward (`none`) otherwise. `--horizon` compares
 forecasts, each lead in a table of its own.
