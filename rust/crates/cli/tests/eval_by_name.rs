@@ -290,3 +290,99 @@ fn dev_eval_is_refused_naming_camdl_eval() {
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(stderr.contains("`camdl dev eval` is now `camdl eval`"), "stderr: {stderr}");
 }
+
+const SUMMER: &str = r#"
+compartments { S, I, R }
+parameters {
+  beta       : rate
+  gamma      : rate
+  summer_red : probability
+}
+forcing {
+  summer_hol : sinusoidal 'ratio {
+    baseline  = 0.5
+    amplitude = 0.5
+    period    = 365 'days
+    phase     = 0 'days
+  }
+}
+let summer_factor = 1.0 - summer_red * summer_hol(t)
+transitions {
+  infection : S --> I @ beta * summer_factor * S * I / (S + I + R)
+  recovery  : I --> R @ gamma * I
+}
+init {
+  S = 990
+  I = 10
+}
+simulate {
+  from = 0 'days
+  to   = 10 'days
+  dt   = 1 'days
+}
+"#;
+
+fn summer(dir: &Path) {
+    std::fs::write(dir.join("m.camdl"), SUMMER).unwrap();
+    std::fs::write(dir.join("p.toml"), "beta = 0.3\ngamma = 0.1\nsummer_red = 0.4\n").unwrap();
+}
+
+fn eval_define(dir: &Path, model: &str, define: &str) -> Output {
+    camdl(dir, &["eval", model, "--params", "p.toml", "--define", define, "--at", "0,50,91.25,200"])
+}
+
+/// A `--define` is evaluated as the model's own `let` of the same
+/// expression is, and is written after the `--expr` columns.
+#[test]
+fn a_define_equals_the_models_let_of_the_same_expression() {
+    let tmp = tempfile::tempdir().unwrap();
+    summer(tmp.path());
+    let out = camdl(tmp.path(), &[
+        "eval", "m.camdl", "--params", "p.toml", "--expr", "summer_factor",
+        "--define", "sf = 1 - summer_red * summer_hol(t)", "--from", "0", "--to", "365", "--every", "7",
+    ]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(stdout.lines().next(), Some("t\tsummer_factor\tsf"), "stdout: {stdout}");
+    let rs = rows(&stdout);
+    assert_eq!(rs.len(), 53, "stdout: {stdout}");
+    assert!(rs.iter().any(|r| r[1] != 1.0), "the curve must vary, or the comparison shows nothing");
+    for r in rs {
+        assert_eq!(r[1], r[2], "row {r:?}");
+    }
+}
+
+fn define_refused(dir: &Path, model: &str, define: &str) -> String {
+    let out = eval_define(dir, model, define);
+    assert!(!out.status.success(), "'{define}' must be refused; stdout: {}", String::from_utf8_lossy(&out.stdout));
+    String::from_utf8_lossy(&out.stderr).into_owned()
+}
+
+#[test]
+fn a_define_that_is_not_one_valid_scalar_definition_is_refused_with_its_reason() {
+    let tmp = tempfile::tempdir().unwrap();
+    summer(tmp.path());
+    let cases = [
+        ("beta = 2", "E278"),
+        ("x = 1 compartments { Q }", "E127"),
+        ("x[a in age] = 1", "E127"),
+        ("y = nosuch * 2", "undeclared name 'nosuch'"),
+        ("z = beta + 1.0 'days", "dimension mismatch: + in --define 'z'"),
+        ("w : rate = summer_red", "--define 'w' must have dimension"),
+        ("q = I / (S + I + R)", "'q' reads compartment 'I'"),
+    ];
+    for (define, expected) in cases {
+        let stderr = define_refused(tmp.path(), "m.camdl", define);
+        assert!(stderr.contains(expected), "'{define}': expected {expected:?} in\n{stderr}");
+    }
+}
+
+#[test]
+fn a_define_with_a_compiled_model_is_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    summer(tmp.path());
+    let out = camdl(tmp.path(), &["dev", "compile", "m.camdl", "-o", "m.ir.json"]);
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stderr = define_refused(tmp.path(), "m.ir.json", "sf = 1 - summer_red");
+    assert!(stderr.contains("`--define` needs the model's source"), "stderr: {stderr}");
+}

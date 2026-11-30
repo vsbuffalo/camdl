@@ -12,6 +12,9 @@ Usage:
 
 Flags (compile):
   --set NAME=VALUE   override a parameter value
+  --define 'NAME = EXPR'
+                     add a definition to the model's lets for `camdl eval`,
+                     lowered and dimension-checked in the model's scope
   --json-errors      emit diagnostics as a JSON array to stderr
   --no-dim-check     disable dimensional analysis (only for a confirmed false positive)
   --no-state-grad    skip the state-Jacobian (rate_state_grad); smaller IR for
@@ -217,6 +220,9 @@ let () =
       ("--json-errors", Arg.Unit (fun () ->
         Diagnostics.json_errors_mode := true
        ), " emit diagnostics as JSON array to stderr instead of ANSI text");
+      ("--define", Arg.String (fun d -> Compiler.defines := !Compiler.defines @ [d]),
+       "'NAME = EXPR'  add a definition, lowered in the model's scope, to the \
+        model's lets for `camdl eval` (repeatable); nothing else changes");
       ("--no-dim-check", Arg.Unit (fun () ->
         Compiler.no_dim_check := true
        ), " disable dimensional analysis checking");

@@ -129,6 +129,7 @@ val check_model :
   ?prior_args:prior_source list -> ?constant_dims:(string * (int * int)) list ->
   ?table_dims:(string * (int * int)) list ->
   ?typed_lets:(string * (int * int) * expr) list ->
+  ?defines:(string * (int * int) option * expr) list ->
   ?transition_sources:(string * transition_source) list -> model -> result
 (** [constant_dims] are the [dim] clauses of typed constants, which the IR's
     constant record does not carry; [table_dims] the dimensions of tables
@@ -136,7 +137,9 @@ val check_model :
     carry either. [typed_lets] are the expanded bodies of typed, non-constant
     [let]s with their declared dimension; the IR substitutes them into the
     expressions that use them, so it keeps no node for the annotation
-    (E318). [transition_sources] map an expanded transition name to the
+    (E318). [defines] are the [--define] expressions of a compile, each with
+    the dimension its kind declares, if any; each must be consistent and of
+    that dimension. [transition_sources] map an expanded transition name to the
     written transition it was made from; a diagnostic on that transition
     names the written one instead, and the copies of one written member
     give it once. All of these come from the expander; the compiler and

@@ -6348,7 +6348,8 @@ cell of a stratified quantity). A let or quantity is evaluable when it reads onl
 one that reads a compartment, `dt` or a run's observation data is refused, as is a
 compartment itself, since each needs a simulation. A cell of an indexed let is
 named `N_young`. A name that is none of these is refused with a message listing
-the names available.
+the names available. `--define 'NAME = EXPR'` adds an expression the model does
+not name, read in the model's scope and checked as a `let` of the model is.
 
 ### 21.4 Sweeps and scenario grids
 

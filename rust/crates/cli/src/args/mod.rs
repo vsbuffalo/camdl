@@ -3140,6 +3140,10 @@ Examples:
   # Inspect a forcing, or a let that reads parameters and forcings
   camdl eval sir.camdl --params p.toml \\
       --expr \"seasonal,summer_factor\" --from 0 --to 365
+
+  # Evaluate an expression the model does not name
+  camdl eval sir.camdl --params p.toml \\
+      --define 'sf = 1 - summer_red * summer_hol(t)' --from 0 --to 365
 "))]
 pub struct EvalArgs {
     /// IR JSON or .camdl model file
@@ -3154,8 +3158,15 @@ pub struct EvalArgs {
     /// Names to evaluate, comma-separated: forcings, parameters, lets (a
     /// cell of an indexed let by its cell name, `N_young`) and series
     /// quantities that read no compartment
-    #[arg(long, value_delimiter = ',', required = true)]
+    #[arg(long, value_delimiter = ',', required_unless_present = "define")]
     pub expr: Vec<String>,
+
+    /// A definition to evaluate, `NAME = EXPR` (repeatable): an expression
+    /// over the model's parameters, forcings, tables, lets, `t` and units,
+    /// checked as a `let` of the model is and written as a column after the
+    /// `--expr` columns. Needs a .camdl model.
+    #[arg(long, value_name = "NAME = EXPR")]
+    pub define: Vec<String>,
 
     /// Time grid start
     #[arg(long, default_value_t = 0.0, conflicts_with = "at")]

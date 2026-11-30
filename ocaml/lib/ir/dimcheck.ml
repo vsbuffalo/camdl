@@ -1071,7 +1071,7 @@ let as_written (sources : (string, transition_source) Hashtbl.t) (s : Dim_sites.
          | SQuantity _ | SIntervention _ | SLet _ | SForcing _ | STable _ | SBalance _)
   | None -> s
 
-let check_model_exn ?prior_args ~constant_dims ~table_dims ~typed_lets
+let check_model_exn ?prior_args ~constant_dims ~table_dims ~typed_lets ~defines
     ~transition_sources (m : model) : result =
   let constants = Hashtbl.create 16 in
   List.iter (fun (c : constant) -> Hashtbl.replace constants c.c_name c.c_value) m.constants;
@@ -1095,7 +1095,15 @@ let check_model_exn ?prior_args ~constant_dims ~table_dims ~typed_lets
       note = Some "the `let` is declared with a kind or `dim` clause, and its \
                    body must have that dimension; fix the body, or the \
                    annotation if it was mistaken" }) typed_lets in
-  List.iter (add_site st) (sites @ let_sites);
+  (* A `--define`: consistent within itself, and of its declared kind when
+     it has one. *)
+  let define_sites = List.map (fun (name, declared, e) ->
+    { Dim_sites.subject = Some (SLet name);
+      role = Printf.sprintf "--define '%s'" name; expr = Dim_sites.E e;
+      obligation = (match declared with Some (p, t) -> Has (make p t) | None -> Free);
+      literals = Whole_terms; code = "E318"; strength = Binding; stream = None;
+      note = Some "a `--define` is checked as a `let` of the model would be" }) defines in
+  List.iter (add_site st) (sites @ let_sites @ define_sites);
   let out = solve_all st
       (List.rev st.declared @ List.rev st.structure @ List.rev st.obligation) in
   let errors =
@@ -1154,8 +1162,9 @@ let check_model_exn ?prior_args ~constant_dims ~table_dims ~typed_lets
    ...) is reported, never wrapped: the guarantee the solver keeps holds through
    equation generation too. *)
 let check_model ?prior_args ?(constant_dims = []) ?(table_dims = []) ?(typed_lets = [])
-    ?(transition_sources = []) (m : model) : result =
-  try check_model_exn ?prior_args ~constant_dims ~table_dims ~typed_lets ~transition_sources m
+    ?(defines = []) ?(transition_sources = []) (m : model) : result =
+  try check_model_exn ?prior_args ~constant_dims ~table_dims ~typed_lets ~defines
+        ~transition_sources m
   with Dim_solve.Overflow msg ->
     { diagnostics = [ { severity = Error; code = "E319"; subject = None;
                         message = "a dimension exponent in this model is too large to represent";

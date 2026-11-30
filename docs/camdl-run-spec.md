@@ -9867,6 +9867,7 @@ camdl lineage cohort LINE_LIST -o PATH
 
 ```
 camdl eval MODEL --expr "a,b"
+  --define 'NAME = EXPR'      repeatable; a column after the --expr columns (.camdl only)
   --params FILE / --param NAME=VALUE / --table NAME=FILE
   --from T (0) --to T (100) --every DT (1)   |   --at T1,T2,…  (mutually exclusive)
   -o FILE                     default stdout

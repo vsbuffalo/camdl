@@ -241,11 +241,63 @@ let front_end_collect ?(name = "model") ?(filename = "<input>") (src : string)
                declared = lazy (Declared_emit.build_detail ~source ctx decls) },
         ctx.diags, source))
 
+(** The [--define NAME = EXPR] arguments of a compile, in the order given.
+    Each adds one entry to the model's [lets] for [camdl eval], lowered in
+    the model's scope; nothing else in the model changes. Empty unless
+    [camdlc] was given [--define]. *)
+let defines : string list ref = ref []
+
+(** The model of [d] with each of [defines] lowered and appended to its
+    [lets], or [Error] with the rendered diagnostics of the first define that
+    does not parse as one scalar [let] or does not resolve. A define's text
+    is parsed as [let <text>], and its diagnostics are rendered against that
+    text, so a caret points into the define, not into the model file. *)
+let apply_defines (d : compile_detail) : (compile_detail, string) result =
+  let rec go entries = function
+    | [] -> Ok { d with model = { d.model with Ir.lets = d.model.Ir.lets @ List.rev entries } }
+    | arg :: rest ->
+      let label = Printf.sprintf "--define '%s'" arg in
+      let text = "let " ^ arg in
+      let cache = Source_cache.of_string ~filename:label text in
+      let diags = Diagnostics.create () in
+      let fail_with ds =
+        List.iter (fun (x : Diagnostics.diagnostic) ->
+            Diagnostics.emit diags
+              { x with Diagnostics.loc = { x.Diagnostics.loc with Diagnostics.file = label } })
+          ds;
+        Error (Diagnostics.render diags cache)
+      in
+      let not_one_let () =
+        fail_with [ Diagnostics.mk_error ~code:"E127"
+                      ~loc:{ Diagnostics.file = label; line = 1; col = 1;
+                             end_line = 1; end_col = String.length text + 1 }
+                      ~message:"a `--define` is one scalar definition, `NAME = EXPR`"
+                      ~hint:"write the expression after the name and `=`, such as \
+                             `--define 'sf = 1 - summer_red * summer_hol(t)'`; an \
+                             indexed or shaped definition, or anything after the \
+                             expression, is not accepted" () ]
+      in
+      Lexer.pending_warnings := [];
+      Parser_errors.pending_errors := [];
+      (match parse_model diags ~filename:label text with
+       | Error () -> Error (Diagnostics.render diags cache)
+       | Ok _ when !Parser_errors.pending_errors <> [] ->
+         Parser_errors.pending_errors := [];
+         not_one_let ()
+       | Ok [ Ast.DLet lb ] when lb.Ast.lindices = [] && lb.Ast.lshape = None ->
+         (match Expander.lower_define d.ctx lb with
+          | Ok entry -> go (entry :: entries) rest
+          | Error ds -> fail_with ds)
+       | Ok _ -> not_one_let ())
+  in
+  go [] !defines
+
 (** Runs the front end for a compile that renders. If it reported any error
     (a lex, syntax or expansion failure, or an error a parser action or the
     expander recorded), renders the diagnostics and returns [Error] with the
     string {!Diagnostics.render} returned, which [camdlc] and
-    [camdlc inspect] recognise so as not to print the failure again. Otherwise returns [Ok]
+    [camdlc inspect] recognise so as not to print the failure again. Otherwise
+    lowers the [--define] arguments ({!apply_defines}) and returns [Ok]
     without rendering: warnings are rendered once, at the end of
     [finish_compile], so an expansion warning is not printed twice. *)
 let compile_detail_result ?(name = "model") ?(filename = "<input>") (src : string)
@@ -258,7 +310,7 @@ let compile_detail_result ?(name = "model") ?(filename = "<input>") (src : strin
     if Diagnostics.has_errors d.ctx.diags then
       Error (Diagnostics.render d.ctx.diags d.source)
     else
-      Ok d
+      apply_defines d
 
 (** Skip the dimension checker. Off unless [--no-dim-check] is given, to
     [camdlc] or [camdlc check]. With it set, the checker reports nothing and
@@ -537,6 +589,7 @@ let run_dimcheck_full (d : compile_detail)
         ~constant_dims:(Expander.constant_dims d.ctx)
         ~table_dims:(Expander.table_unit_dims d.ctx)
         ~typed_lets:(Expander.typed_let_uses d.ctx)
+        ~defines:(Expander.define_dims d.ctx)
         ~transition_sources:(Expander.lowered_sources d.ctx) d.model in
     let diags =
       List.map (fun (dc : Dimcheck.diagnostic) ->

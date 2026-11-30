@@ -1,5 +1,5 @@
-//! `camdl eval` — evaluate forcings, parameters and `let` bindings on a
-//! time grid without simulation.
+//! `camdl eval` — evaluate forcings, parameters, `let` bindings and series
+//! quantities on a time grid without simulation.
 //!
 //! Evaluates each name at each time of a grid, with every compartment at
 //! zero. No RNG, no trajectories. A `let` is evaluated from the model's
@@ -7,7 +7,8 @@
 //! inlined) when what it reads is a function of `t`, parameters, forcings,
 //! tables and constants alone ([`ir::expr::run_state_read`]); one that reads
 //! a compartment, `dt` or an observation's data is refused, since only a
-//! running simulation supplies those.
+//! running simulation supplies those. A `--define 'NAME = EXPR'` is compiled
+//! by camdlc into one more entry of `lets` and evaluated as a let is.
 
 use sim::{
     compiled_model::CompiledModel,
@@ -167,7 +168,7 @@ pub fn cmd_eval(a: &crate::args::EvalArgs, compile: crate::util::CompileSettings
     let ir_path = a.model.to_string_lossy();
     let at_points: Option<Vec<f64>> = if a.at.is_empty() { None } else { Some(a.at.clone()) };
 
-    let (model_in, _) = crate::util::load_model(&ir_path, compile)
+    let (model_in, _) = crate::util::load_model_defining(&ir_path, compile, &a.define)
         .unwrap_or_else(|e| { out.fail(format!("error: {}", e)); });
 
     // `--params FILE` (repeatable) supplies `fixed_files`, `--param
@@ -225,7 +226,12 @@ pub fn cmd_eval(a: &crate::args::EvalArgs, compile: crate::util::CompileSettings
     let params = compiled.default_params.clone();
 
     let mut resolved: Vec<(String, Expr)> = Vec::new();
-    for name in &a.expr {
+    // A define's name is the text before its `=` (or before the `:` of a
+    // kind); camdlc has checked that the definition is one scalar `let`.
+    let define_names = a.define.iter()
+        .map(|d| d.split(['=', ':']).next().unwrap_or_default().trim().to_string());
+    for name in a.expr.iter().cloned().chain(define_names) {
+        let name = &name;
         match resolve_named_columns(&model, &compiled, name) {
             Ok(columns) => resolved.extend(columns),
             Err(e) => { out.fail(format!("error: {}", e)); }

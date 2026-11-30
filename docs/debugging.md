@@ -89,8 +89,30 @@ camdl eval model.camdl --params p.toml --expr "N"
 
 A let that the model never uses and whose body does not resolve (an undeclared
 name, say) compiles, as it always has; `eval` reports the compiler's error when
-it is asked for that let. An inline expression (`exp(-mu * t)`) is not accepted;
-name it with a `let` or a quantity in the model.
+it is asked for that let.
+
+### Expressions the model does not name: `--define`
+
+`--define 'NAME = EXPR'` (repeatable) evaluates an expression the model does not
+name, written as the body of a `let` and read in the model's scope: its
+parameters, forcings, tables, constants and lets, `t` and unit literals. Each
+definition is a column after the `--expr` columns:
+
+```bash
+camdl eval model.camdl --params p.toml --define 'sf = 1 - summer_red * summer_hol(t)' --from 0 --to 365
+```
+
+A definition is checked as a `let` of the model would be: an undeclared name, or
+a sum of a rate and a duration, is refused with the compiler's diagnostic, a
+kind written in it (`'f : rate = beta * seasonal(t)'`) must match, and one that
+reads a compartment is refused as such a let is. Its name must not be one the
+model declares, and it reads the model's names, not other definitions. It needs
+the model's source, a `.camdl` file.
+
+A definition kept in a Makefile is checked against the model at each run, so a
+renamed parameter fails loudly, but it does not follow a change to the
+expression the model uses. A curve that should track the model belongs in the
+model, as a `let` or a quantity, evaluated by name.
 
 ### Workflow: Comparing Covariates
 

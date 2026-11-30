@@ -420,11 +420,16 @@ fn check_emitted_ir_version(
 /// The indicator draws to stderr only (via `progress::draw_target()`, which
 /// is `hidden()` in plain/none modes); stdout, the IR JSON returned here, is
 /// not touched by it. A non-zero exit returns camdlc's stderr as `Err`.
+///
+/// Each of `defines` is passed as `--define`, adding one entry to the
+/// compiled model's `lets` and changing nothing else; only `camdl eval`
+/// passes any, and it stores nothing.
 pub(crate) fn run_camdlc_compile(
     camdl_path: &str,
     emit_deps: Option<&std::path::Path>,
     needs_state_grad: bool,
     compile: CompileSettings,
+    defines: &[String],
 ) -> Result<String, String> {
     let camdlc = find_camdlc()?;
 
@@ -467,6 +472,9 @@ pub(crate) fn run_camdlc_compile(
     pass_compile_settings(&mut cmd, compile);
     if !needs_state_grad {
         cmd.arg("--no-state-grad");
+    }
+    for d in defines {
+        cmd.arg("--define").arg(d);
     }
     pass_stderr_color_policy(&mut cmd);
     let output = cmd.output();
@@ -1253,7 +1261,7 @@ pub(crate) fn resolve_ir_path(
     let deps_tmp = cache_target.as_ref().map(|(_, key)| {
         std::env::temp_dir().join(format!("camdl_deps_{}_{}.json", std::process::id(), key))
     });
-    let json = run_camdlc_compile(path, deps_tmp.as_deref(), needs_state_grad, compile)?;
+    let json = run_camdlc_compile(path, deps_tmp.as_deref(), needs_state_grad, compile, &[])?;
     let read_deps = match deps_tmp.as_ref() {
         Some(dp) => {
             let built = build_read_deps(dp);
@@ -1320,7 +1328,7 @@ fn ir_text(path: &str, compile: Option<CompileSettings>) -> Result<String, Strin
         // (`--no-state-grad`) lives on the run-producing path
         // (`resolve_ir_path`), which knows the method and so can safely drop
         // the Jacobian.
-        Some(compile) if path.ends_with(".camdl") => run_camdlc_compile(path, None, true, compile),
+        Some(compile) if path.ends_with(".camdl") => run_camdlc_compile(path, None, true, compile, &[]),
         Some(_) => std::fs::read_to_string(path).map_err(|e| format!("cannot read {}: {}", path, e)),
         None => {
             require_compiled(path)?;
@@ -1334,6 +1342,27 @@ fn ir_text(path: &str, compile: Option<CompileSettings>) -> Result<String, Strin
 /// `compile`, the command's settings, to the full IR ([`ir_text`]).
 pub(crate) fn load_model(path: &str, compile: CompileSettings) -> Result<(ir::Model, String), String> {
     parse_model(path, ir_text(path, Some(compile))?)
+}
+
+/// [`load_model`], with each of `defines` (`NAME = EXPR`) added to the
+/// compiled model's `lets`: `camdl eval`'s inline definitions. A compiled
+/// `.ir.json` has no source to parse a definition against, so it is refused
+/// when `defines` is not empty.
+pub(crate) fn load_model_defining(
+    path: &str,
+    compile: CompileSettings,
+    defines: &[String],
+) -> Result<(ir::Model, String), String> {
+    if defines.is_empty() {
+        return load_model(path, compile);
+    }
+    if !path.ends_with(".camdl") {
+        return Err(format!(
+            "`--define` needs the model's source, a .camdl file: {path} is a compiled model, \
+             with no source to read a definition against"
+        ));
+    }
+    parse_model(path, run_camdlc_compile(path, None, true, compile, defines)?)
 }
 
 /// Load a model that is already compiled: a `.ir.json` path a command

@@ -385,6 +385,10 @@ type context = {
           before the prior is folded to numbers, newest first. The IR keeps
           only the numbers, and the dimension checker needs the unit
           literals, as in [mu = -2 'per_day]. *)
+  mutable define_dims     : (string * (int * int) option * Ir.expr) list;
+      (** Each [--define] lowered so far, newest first: its name, the
+          dimension its kind or [dim] clause declares, and its expression,
+          for the dimension checker. *)
   mutable typed_let_uses  : (string * (int * int) * Ir.expr) list;
       (** Each distinct resolved body of a [let] with a declared kind and a
           non-constant body, with the dimension its kind declares, newest
@@ -522,6 +526,7 @@ let empty_context ?(source_dir = "") ?(filename = "<input>") () = {
   hoisted_rev          = [];
   suppress_hoist       = false;
   prior_sources        = [];
+  define_dims          = [];
   typed_let_uses       = [];
   table_unit_dims      = [];
   typed_let_seen       = Hashtbl.create 16;
@@ -1176,6 +1181,8 @@ let transition_loc ctx name =
 let prior_sources ctx = List.rev ctx.prior_sources
 
 let typed_let_uses ctx = List.rev ctx.typed_let_uses
+
+let define_dims ctx = List.rev ctx.define_dims
 
 let lowered_sources ctx = List.rev ctx.lowered_sources
 
@@ -16907,6 +16914,52 @@ let lower_lets_on_own ctx (lbs : let_binding list) : Ir.let_entry list =
           of_result cell (resolve_on_own ctx use))
           (cartesian_product lb.lindices ctx))
     lbs
+
+
+(** A [--define] lowered in the model's scope: its entry, or the error
+    diagnostics its resolution recorded. [lb] is a scalar [let] parsed from
+    the define's text. A define reads the model's names and not other
+    defines. Its body is resolved directly, with hoisting suppressed and every
+    effect of the resolution undone, so it adds nothing to the model but its
+    entry; its declared kind, and its expression, are recorded for the
+    dimension checker. *)
+let lower_define ctx (lb : let_binding) : (Ir.let_entry, Diagnostics.diagnostic list) result =
+  let loc = diag_loc_of_ast_ctx ctx lb.lloc in
+  let taken =
+    match classify_name ctx ~obs_aux_cols:[] ~suppress_hoist:true lb.lname with
+    | Name_unresolved ->
+      List.exists (fun (q : quantity_decl) -> q.qd_name = lb.lname) ctx.quantity_decls
+    | _ -> true
+  in
+  if taken then
+    Error [ Diagnostics.mk_error ~code:"E278" ~loc
+              ~message:(Printf.sprintf "'%s' is already a name in the model" lb.lname)
+              ~hint:"a `--define` adds a name for `camdl eval` to evaluate; \
+                     choose a name the model does not declare, or evaluate the \
+                     model's own name with `--expr`" () ]
+  else begin
+    let saved = save_resolve_state ctx in
+    ctx.suppress_hoist <- true;
+    ctx.diags.Diagnostics.diags <- [];
+    let outcome =
+      match resolve_expr ctx [] lb.lbody with
+      | e -> Ok (normalize_expr e)
+      | exception (Failure m | Invalid_argument m) ->
+        Error [ Diagnostics.mk_error ~code:"E001" ~loc ~message:m () ]
+    in
+    let errors = List.filter (fun (d : Diagnostics.diagnostic) ->
+        d.severity = Diagnostics.Error) (List.rev ctx.diags.Diagnostics.diags) in
+    restore_resolve_state ctx saved;
+    match outcome, errors with
+    | Error ds, _ -> Error ds
+    | Ok _, (_ :: _ as ds) -> Error ds
+    | Ok e, [] ->
+      let declared = match lb.lkind with
+        | Some pk -> (match lb.ldim with Some d -> Some d | None -> Param_annot.kind_dim pk)
+        | None -> None in
+      ctx.define_dims <- (lb.lname, declared, e) :: ctx.define_dims;
+      Ok { Ir.le_name = lb.lname; Ir.le_lowering = Ir.LetLowered e }
+  end
 
 let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (decls : declaration list)
     : Ir.model * context * model_summary =
