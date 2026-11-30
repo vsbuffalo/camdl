@@ -48,7 +48,7 @@ performs a pure utility transform. A few commands delegate to the compiler.
 | `compare`                                  | Paired comparison of stored scores (elpd, CRPS, WIS, PIT) across fits, one table per role and lead; computes and stores any score it needs. In-sample scores carry their optimism caveat.               |
 | `diff`                                     | What differs between two model files, declaration by declaration, with whether the two compile to the same model. Exit 0 identical, 1 different, 2 no report.                                           |
 | `fit {run,summary,diff,table,new,methods}` | Run a fit; inspect, summarize and aggregate fits; scaffold new `fit.toml`s.                                                                                                                             |
-| `dev eval`                                 | Evaluate model expressions (parameters, forcings) on a time grid — pure inspection, no simulation.                                                                                                      |
+| `eval`                                     | Evaluate forcings, parameters, lets and state-free series quantities on a time grid, without simulating.                                                                                                |
 | `lineage {realize,tree,sojourn,cohort}`    | Offline projections over an event log — transmission tree, dwell times, cohort incidence.                                                                                                               |
 
 **Listing fit runs.** `camdl list` prints fits in a `fits` table, one row per
@@ -878,8 +878,8 @@ in §7 of `camdl docs model-comparison`.
   `interpolated` forcing before its first or after its last data point, or a
   `bspline` outside its window, is refused by every command that runs a model
   (`simulate`, `fit run`, `camdl predict`, `pfilter`, `profile`, `compare` when
-  it predicts, `dev eval`). The error names the forcing, its range and the side
-  it was evaluated on. `--allow-forcing-extrapolation` on any of them (in a fit
+  it predicts, `eval`). The error names the forcing, its range and the side it
+  was evaluated on. `--allow-forcing-extrapolation` on any of them (in a fit
   config, `[config] allow_forcing_extrapolation = true`) holds the forcing's end
   value instead, prints one warning per forcing naming its range and the span
   held, and records the override in each `run.json` the command writes. The

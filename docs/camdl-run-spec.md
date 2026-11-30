@@ -9863,13 +9863,18 @@ camdl lineage cohort LINE_LIST -o PATH
   --align-first-event         align windows to the first matching event, not t=0
 ```
 
-### `camdl dev`
+### `camdl eval`
 
 ```
-camdl dev eval MODEL --expr "a,b"
+camdl eval MODEL --expr "a,b"
   --params FILE / --param NAME=VALUE / --table NAME=FILE
   --from T (0) --to T (100) --every DT (1)   |   --at T1,T2,…  (mutually exclusive)
   -o FILE                     default stdout
+```
+
+### `camdl dev`
+
+```
 camdl dev compile / camdl dev doctest      (see "Compiler passthroughs")
 ```
 

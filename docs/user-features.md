@@ -423,19 +423,19 @@ changes.
 
 ## Inspect without simulating
 
-`camdl dev eval` evaluates time-dependent expressions at a grid without running
-a simulation. Useful for verifying forcing curves, covariates, and parameter
-formulas:
+`camdl eval` evaluates a model's time-dependent terms on a grid without running
+a simulation. Useful for verifying forcing curves, covariates and derived terms
+such as a seasonal transmission factor:
 
 ```bash
-camdl dev eval model.camdl --params p.toml --expr "school" --from 0 --to 365 --every 1
+camdl eval model.camdl --params p.toml --expr "school,seas" --from 0 --to 365 --every 1
 ```
 
-`dev eval` resolves forcing functions and parameters; `let`-bindings (such as a
-seasonal `seas` term) are not directly evaluable. Output is TSV — pipe to a
-file, load in polars/R, plot. If an expression references compartment state, the
-error message directs you to run `camdl simulate <model> -o traj.tsv` instead
-(which writes compartment and `flow_*` columns per step).
+`eval` resolves forcings, parameters, `let` bindings (such as a seasonal `seas`
+term) and series quantities, as long as they read no compartment. Output is TSV:
+pipe it to a file, load it in polars or R, plot it. If a name reads compartment
+state, the error message directs you to `camdl simulate <model> -o traj.tsv`
+(compartment and `flow_*` columns per step) or to `quantities { }`.
 
 ---
 

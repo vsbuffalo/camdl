@@ -4,66 +4,93 @@ Tools for inspecting what the simulator computes without guessing.
 
 ---
 
-## `camdl dev eval` — Evaluate Expressions at a Time Grid
+## `camdl eval` — Evaluate Names on a Time Grid
 
-Evaluate time-dependent expressions without running a simulation. No compartment
-state, no RNG, no trajectories. Useful for inspecting forcing curves,
-covariates, and parameter-derived quantities.
+Evaluate a model's time-dependent terms without running a simulation: no
+compartment state, no RNG, no trajectories. Each name is evaluated at every time
+of the grid, with the parameter values given. Useful for inspecting forcing
+curves, covariates, and terms such as a seasonal transmission factor, read from
+the model itself.
 
 ### Usage
 
 ```bash
 # Forcing function over one year
-camdl dev eval model.ir.json --params p.toml --expr "school" --from 0 --to 365 --every 1
+camdl eval model.camdl --params p.toml --expr "school" --from 0 --to 365 --every 1
 
-# Multiple expressions
-camdl dev eval model.ir.json --params p.toml --expr "school,R0,gamma" --from 0 --to 730 --every 7
+# Several names: forcings, parameters and lets
+camdl eval model.camdl --params p.toml --expr "school,seas,R0" --from 0 --to 730 --every 7
 
 # Specific time points
-camdl dev eval model.ir.json --params p.toml --expr "school" --at 0,100,200,300,365
+camdl eval model.camdl --params p.toml --expr "school" --at 0,100,200,300,365
 
 # Parameter override
-camdl dev eval model.ir.json --params p.toml --expr "school" --from 0 --to 365 --every 1 --param amplitude=0.8
+camdl eval model.camdl --params p.toml --expr "seas" --from 0 --to 365 --every 1 --param amplitude=0.8
 ```
 
 ### Output
 
-TSV to stdout. First column is `t`, remaining columns are the requested
-expressions:
+TSV to stdout. The first column is `t`; the others are the requested names, in
+the order given, each value written as the shortest decimal that reads back as
+the same number:
 
 ```
 t       school
-0       0.000000
-7       0.000000
-14      1.000000
-21      1.000000
+0       0
+7       0
+14      1
+21      1
 ...
 ```
 
-### What's Evaluable
+### What's evaluable
 
-A forcing function or a parameter, by name:
+Anything whose value at a time depends only on `t`, parameters, forcings, tables
+and constants:
 
-- **Forcing functions**: `school`, `seasonal`, `pop_trend` — the bare name, not
-  a call (`seasonal`, not `seasonal(t)`)
-- **Parameters**: `R0`, `gamma`, `sigma_se`
+- **Forcing functions**: `school`, `seasonal`, `pop_trend`, by the bare name
+  (`seasonal`, not `seasonal(t)`).
+- **Parameters**: `R0`, `gamma`, `sigma_se`.
+- **`let` bindings** that read none of the things below, directly or through
+  other lets:
+  `let seas = if in_term > 0.5 then 1.0 + amplitude else 1.0 - amplitude`. The
+  compiler lowers each let on its own, with every let it reads inlined, and
+  `eval` evaluates that expression, which equals the let's value inside the
+  transitions that use it. A cell of an indexed let is named as the compiler
+  names its cells: `N_young` for `let N[a in age] = …`; asking for `N` lists
+  them.
+- **Series quantities** in `quantities { }` that read no compartment:
+  `season = 1.0 + amp * seasonal(t)`. A stratified quantity gives one column per
+  cell, `per_age[young]`, `per_age[old]`. Declaring a curve as a quantity keeps
+  it in the model file next to the transitions it summarises.
 
-### What's NOT Evaluable
+### What's not evaluable
 
-A `let` binding, even one that reads only `t`, parameters and forcings. The
-compiler inlines a let into the expressions that use it, so the compiled model
-has no expression for it by name; `dev eval` refuses one, prints its source
-line, and asks for the forcings and parameters it uses. An inline expression
-(`exp(-mu * t)`) is not accepted either.
+A name whose value needs a running simulation or a run's data is refused, with
+what it reads:
 
-Nor an expression referencing compartment populations:
+- a compartment, or a let or quantity that reads one, directly or through
+  another let;
+- a let or quantity that reads `dt` (the integrator's step), `projected`, an
+  observation data column or an observation anchor;
+- an indexed let whose body reads an index that only the transition using it
+  binds, such as `b` in `let w[a in age] = beta * C_age[a, b]`;
+- a shaped let, which is a table of values, and a table;
+- a scalar quantity (`max(I)`, `final(R)`, `value_at(…)`), a quantity over a
+  simulated observation stream, and arithmetic over scalar quantities: each has
+  a value only over a simulation's output.
 
 ```bash
-camdl dev eval model.ir.json --params p.toml --expr "S"
-# error: expression 'S' references compartment state.
-#   Compartment values require a running simulation.
-#   Run 'camdl simulate <model> -o traj.tsv' instead (writes compartment and flow_* columns per step).
+camdl eval model.camdl --params p.toml --expr "N"
+# error: 'N' reads compartment 'S', which only a running simulation supplies.
+#   Run 'camdl simulate <model> -o traj.tsv' for compartment and flow_* columns,
+#   or declare the curve in `quantities { }` and read it with 'camdl simulate --quantities-out'.
 ```
+
+A let that the model never uses and whose body does not resolve (an undeclared
+name, say) compiles, as it always has; `eval` reports the compiler's error when
+it is asked for that let. An inline expression (`exp(-mu * t)`) is not accepted;
+name it with a `let` or a quantity in the model.
 
 ### Workflow: Comparing Covariates
 
@@ -71,7 +98,7 @@ To validate that camdl's cubic spline matches pomp's `smooth.spline()`:
 
 ```bash
 # Dump camdl's interpolated population at weekly points
-camdl dev eval model.ir.json --params p.toml --expr "pop" --from 0 --to 7665 --every 7 > camdl_pop.tsv
+camdl eval model.camdl --params p.toml --expr "pop" --from 0 --to 7665 --every 7 > camdl_pop.tsv
 
 # Compare against pomp output in R/Python
 ```
@@ -103,8 +130,9 @@ over; the compartment columns are read at `t`.
 
 The planned `--trace` flag would add the remaining traced columns (forcing
 functions and let bindings, e.g. `school`, `beta_base`). It is **not yet
-implemented**. Until then, use `camdl dev eval` for time-dependent quantities
-and post-hoc trajectory analysis for state-dependent quantities.
+implemented**. Until then, use `camdl eval` for terms that read no state,
+`quantities { }` with `simulate --quantities-out` for state-dependent ones, and
+post-hoc trajectory analysis for the rest.
 
 ## A model that is slow to compile: `CAMDL_TIME_PASSES`
 

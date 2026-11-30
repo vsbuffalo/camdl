@@ -247,8 +247,8 @@ build directory every stored result is under, so every command that stores a
 result keys them. A prediction's manifests also record `engine_version` and the
 switches that were on, `engine_switches`. `compare` scores a chain-binomial fit
 through a `camdl pfilter` child, which keys them; its in-process ODE scoring and
-`dev eval` store nothing under an address. The switches themselves are fields of
-the evaluator settings each compiled model carries
+`eval` store nothing under an address. The switches themselves are fields of the
+evaluator settings each compiled model carries
 ([`EvalSettings`](rust:sim::compiled_model::EvalSettings)), set by
 [`eval_settings`](rust:cli::env::eval_settings). `CAMDL_NO_CONSTANT_FOLD` and
 `CAMDL_NO_LICM` change the compiled IR. An experimental input is also listed in

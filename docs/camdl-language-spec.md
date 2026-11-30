@@ -6337,14 +6337,18 @@ Observation draws are written with `--obs`, `--obs-dir` or `--obs-only` (§12.4)
 ### 21.3 Expression Evaluation
 
 ```bash
-camdl dev eval MODEL --params P.toml --expr "school,seas,R0" --from 0 --to 365 --every 1
-camdl dev eval MODEL --params P.toml --expr "school" --at 0,100,200,300
+camdl eval MODEL --params P.toml --expr "school,seas,R0" --from 0 --to 365 --every 1
+camdl eval MODEL --params P.toml --expr "school" --at 0,100,200,300
 ```
 
-`dev eval` evaluates forcings and parameters, by name, on a time grid without
-simulating, and writes one column per name. A name that is not a forcing or a
-parameter is refused with a message listing the names available. A `let`
-binding is refused, and so is a compartment, whose value needs a simulation.
+`eval` evaluates forcings, parameters, `let` bindings and series quantities, by
+name, on a time grid without simulating, and writes one column per name (one per
+cell of a stratified quantity). A let or quantity is evaluable when it reads only
+`t`, parameters, forcings, tables and constants, directly or through other lets;
+one that reads a compartment, `dt` or a run's observation data is refused, as is a
+compartment itself, since each needs a simulation. A cell of an indexed let is
+named `N_young`. A name that is none of these is refused with a message listing
+the names available.
 
 ### 21.4 Sweeps and scenario grids
 
