@@ -434,19 +434,18 @@ A table whose last row is at or before the origin has no rows after it, so the
 values the forecast reads there are its last row's, extrapolated: it takes
 `--covariate pop=hold`, and `prospective` or `realised` is refused, saying to
 state `hold` or extend the table. A table read past its last row from an origin
-before it is stated as usual, and `forecast.json` records the span read past
-the end (`extrapolated`) beside the statement.
-A forcing with a positive `lag` reads its table at `t − lag`, so it needs a
-statement only once the reach exceeds the lag; a lag that is a parameter is
-judged at its smallest value over the draws the forecast runs. A spline table
-needs one whenever it has a row after the origin. An indexed forcing is stated
-per level by its underscore-joined name (`--covariate pop_p0=hold`), as
-`--sweep` names an indexed parameter. Periodic forcings, `piecewise` forcings
-and `bspline`s need none, and a statement for one is refused; a forecast whose
-reach passes a `piecewise` breakpoint says so in a note. The statements are part
-of the prediction's identity, so the three forecasts above are three
-predictions. The rules are in the run spec, §2.2.2, "Forcings read after the
-origin".
+before it is stated as usual, and `forecast.json` records the span read past the
+end (`extrapolated`) beside the statement. A forcing with a positive `lag` reads
+its table at `t − lag`, so it needs a statement only once the reach exceeds the
+lag; a lag that is a parameter is judged at its smallest value over the draws
+the forecast runs. A spline table needs one whenever it has a row after the
+origin. An indexed forcing is stated per level by its underscore-joined name
+(`--covariate pop_p0=hold`), as `--sweep` names an indexed parameter. Periodic
+forcings, `piecewise` forcings and `bspline`s need none, and a statement for one
+is refused; a forecast whose reach passes a `piecewise` breakpoint says so in a
+note. The statements are part of the prediction's identity, so the three
+forecasts above are three predictions. The rules are in the run spec, §2.2.2,
+"Forcings read after the origin".
 
 It writes `forecast/<stream>.tsv` (one row per target: `t_start`, `t_stop`,
 `periods_ahead`, `lead`, `quantity`, the mean and the `q05…q95` band),
@@ -725,28 +724,27 @@ method or by `camdl pfilter --save-prequential` and read **as-is**. A prediction
 and `--seed` given to `compare`, the same for every fit run compared (without
 `--particles`, at the count `camdl predict` would use for that run: its fit
 file's `[predict] particles`, else its own filter's count, else 500), and, for
-free-forward and one-step, the outcome files `compare` is
-given, as `--data` and `--data-held-out`, so that it holds the rows it is scored
-on; it and its score are computed in the process and stored, and found again by
-the next `compare` or by `camdl predict` with the same options. `--draws`
-reaches only a sampler's run, which is predicted from that many posterior draws,
-of which `--draws 1` is one draw; an optimizer run (IF2, NLopt) is predicted
-once, at its winning point, labelled plug-in, whatever `--draws` is. A stored
-prediction or score of a filtered request must have run its filters at
-`--particles` when it is given; without it every input's count, a fit run's
-default included, must agree. Otherwise they are refused before anything is
-computed. By default (`--replicates 1`) compare compares exactly what is stored,
-or predicts each fit run once: no filter-noise SE is estimated, the evidence
-column says the filter noise was not measured, and one note says so.
-`--replicates R` (R ≥ 2, such as 5) predicts each input at R successive seeds (a
-stored prediction's from its own seed, with its other options), each replicate
-scored against the outcome rows of the first, which gives each row a
-filter-noise SE that the evidence labels are checked against. An ODE
-free-forward score does not depend on the seed, and is predicted once, with no
-SE. `--condition` picks the prediction compared, as
-`camdl predict` names it: one-step (`filter`) by default where the backend runs
-a particle filter and free-forward (`none`) otherwise. `--horizon` compares
-forecasts, each lead in a table of its own.
+free-forward and one-step, the outcome files `compare` is given, as `--data` and
+`--data-held-out`, so that it holds the rows it is scored on; it and its score
+are computed in the process and stored, and found again by the next `compare` or
+by `camdl predict` with the same options. `--draws` reaches only a sampler's
+run, which is predicted from that many posterior draws, of which `--draws 1` is
+one draw; an optimizer run (IF2, NLopt) is predicted once, at its winning point,
+labelled plug-in, whatever `--draws` is. A stored prediction or score of a
+filtered request must have run its filters at `--particles` when it is given;
+without it every input's count, a fit run's default included, must agree.
+Otherwise they are refused before anything is computed. By default
+(`--replicates 1`) compare compares exactly what is stored, or predicts each fit
+run once: no filter-noise SE is estimated, the evidence column says the filter
+noise was not measured, and one note says so. `--replicates R` (R ≥ 2, such
+as 5) predicts each input at R successive seeds (a stored prediction's from its
+own seed, with its other options), each replicate scored against the outcome
+rows of the first, which gives each row a filter-noise SE that the evidence
+labels are checked against. An ODE free-forward score does not depend on the
+seed, and is predicted once, with no SE. `--condition` picks the prediction
+compared, as `camdl predict` names it: one-step (`filter`) by default where the
+backend runs a particle filter and free-forward (`none`) otherwise. `--horizon`
+compares forecasts, each lead in a table of its own.
 
 A score needs the outcomes of the rows it scores. A stored fit run keeps its
 held-out rows' dates and not their values, so its held-out rows are compared

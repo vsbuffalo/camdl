@@ -1155,8 +1155,8 @@ with the reason. A table that ends before the reach is still refused as
 `forcing-outside-range` past its end, under `prospective` or `realised`, unless
 `--allow-forcing-extrapolation` holds its last value; a held forcing raises none
 after the origin. An estimated `bspline` past its window is refused the same
-way. The statements are in the prediction's
-identity (above) and in `forecast.json` (`covariates`, below).
+way. The statements are in the prediction's identity (above) and in
+`forecast.json` (`covariates`, below).
 
 The free-forward replay projects each row off its own recorded trajectories, so
 it records a snapshot at every time a row reads — each data time and each
@@ -1493,7 +1493,7 @@ The versions do not carry the same numbers under the same column names:
 | `v10` | `fit_rhat_max`, `fit_ess_min`            | the v9 statistics; `surviving_mass`, `n_particles` and `n_live` follow `n_draws`, and the manifest gains `survival`                                                                                 |
 | `v11` | `fit_rhat_max`, `fit_ess_min`            | the v10 statistics; the manifest gains `training_extent`                                                                                                                                            |
 | `v12` | `fit_rhat_max`, `fit_ess_min`            | the v11 statistics; `weights_reliable` follows `n_live`, `n_particles` and `n_live` count the draws of positive weight, and the one-step entry of `conditioning_rows` always carries `draw_weights` |
-| `v13` | `fit_rhat_max`, `fit_ess_min`            | the v12 statistics; the manifest's `particles` gains `source`, where the particle count came from |
+| `v13` | `fit_rhat_max`, `fit_ess_min`            | the v12 statistics; the manifest's `particles` gains `source`, where the particle count came from                                                                                                   |
 
 The v1 → v2 row is why the tag exists at all: the estimator changed and the
 column names did not, so for those two versions the tag is the _only_ signal
@@ -1726,15 +1726,15 @@ reweighted.
   fit's `[predict] particles` (`fit_config`), else the count of a filter the fit
   ran (`fit_filter`: a PMMH fit's `particles`, or an IF2 fit's
   `[method.loglik_eval] n_particles`, the count of its final likelihood
-  re-score), else 500 (`default`: a PGAS fit, whose conditional SMC count is
-  not a filtering count, any other method, and a fixed point). `flag` is
-  `--particles` at a count other than that default; `--particles` equal to it
-  is recorded as the default's source, since it is the same computation.
+  re-score), else 500 (`default`: a PGAS fit, whose conditional SMC count is not
+  a filtering count, any other method, and a fixed point). `flag` is
+  `--particles` at a count other than that default; `--particles` equal to it is
+  recorded as the default's source, since it is the same computation.
   `predictive.json` carries the same block when the one-step band ran. Whenever
-  a filter runs, the output address keys the count `n` (as
-  `options.particles`) and not its source, so `--particles` equal to the
-  default addresses the same output as no flag. `camdl compare` resolves the
-  count of its predictions of a fit run the same way.
+  a filter runs, the output address keys the count `n` (as `options.particles`)
+  and not its source, so `--particles` equal to the default addresses the same
+  output as no flag. `camdl compare` resolves the count of its predictions of a
+  fit run the same way.
 - `filter_diagnostics`, under the filter source: per draw, in the order of
   `draws`, the effective sample size of the filter's weights at its last
   assimilation at or before the origin, before resampling (`ess`), its time `t`,
@@ -5144,7 +5144,7 @@ with the serde list quoted in §6.9.
 | `disable`        | list of strings | no           | `[]`                   | Ad-hoc disable list. Explicit disable beats `always_active`.                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `ic_free`        | bool            | no           | `false`                | Condition the likelihood on `y₁` rather than on a committed initial state. Requires particles that differ in x₀: `if2` always, `pfilter`/`pmmh` only when the model's `init { }` declares a law (gh#732). Also requires a non-missing `y₁`, and — when the model's `init { }` is deterministic — an `if2` method with a `[method.perturbation]` entry that sets `initial_state = true`. `profile --fit` and `pfilter --fit` score the same conditional likelihood. |
 | `[provenance]`   | table           | no           | none                   | Lineage metadata. See §6.7.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
-| `[predict]`      | table           | no           | none                   | `particles = N`: the particle count of the filters of the predictions made from this file's runs, which `predict`, `score` and `compare` take when `--particles` is not given (§2.2.2, `particles`). Any other key is refused. Not part of any identity: a run keeps the fit file that computed it, and its predictions read `[predict]` from there.                                                                                                              |
+| `[predict]`      | table           | no           | none                   | `particles = N`: the particle count of the filters of the predictions made from this file's runs, which `predict`, `score` and `compare` take when `--particles` is not given (§2.2.2, `particles`). Any other key is refused. Not part of any identity: a run keeps the fit file that computed it, and its predictions read `[predict]` from there.                                                                                                               |
 
 `[config]` (`FitBackendConfig`, `config_v2.rs`):
 
@@ -9587,22 +9587,21 @@ stored prediction is scored, and a stored fit run is first predicted, as
 `--condition` or `--horizon` asks, with `--particles` (by default the count
 `camdl predict` resolves for that run: its fit file's `[predict] particles`,
 else its own filter's count, else 500) and `--seed` as the `camdl predict` of
-that run would be given them, and `--draws`
-for a sampler's run; an optimizer run is predicted at its winner whatever
-`--draws` is. Every input is checked before anything is computed: a `--data` or
-`--data-held-out` stream that no compared prediction binds is refused, naming
-it, and so is a stored prediction or score of a filtered request whose filters
-ran at another particle count than `--particles`; without it, inputs whose
-counts differ (a fit run's being its default) are refused, naming each input's
-count and where a fit run's came from (unless `--allow-mismatched-filter-settings`). Inputs
-whose predictions were made under different `--parameter-update` policies are
-refused, naming each input's policy; a fit run compare predicts is predicted
-under `reweight`. For each model, compare reports how many compared rows were
-predicted at draw weights marked unreliable (`weights_reliable` false, of the
-first replicate's score), in a warning line and as
-`rows_with_unreliable_weights` in its JSON row, and compares those rows as the
-others. The prediction and its score are computed in the process, by `predict`
-and `score`'s
+that run would be given them, and `--draws` for a sampler's run; an optimizer
+run is predicted at its winner whatever `--draws` is. Every input is checked
+before anything is computed: a `--data` or `--data-held-out` stream that no
+compared prediction binds is refused, naming it, and so is a stored prediction
+or score of a filtered request whose filters ran at another particle count than
+`--particles`; without it, inputs whose counts differ (a fit run's being its
+default) are refused, naming each input's count and where a fit run's came from
+(unless `--allow-mismatched-filter-settings`). Inputs whose predictions were
+made under different `--parameter-update` policies are refused, naming each
+input's policy; a fit run compare predicts is predicted under `reweight`. For
+each model, compare reports how many compared rows were predicted at draw
+weights marked unreliable (`weights_reliable` false, of the first replicate's
+score), in a warning line and as `rows_with_unreliable_weights` in its JSON row,
+and compares those rows as the others. The prediction and its score are computed
+in the process, by `predict` and `score`'s
 
 own computations, and stored. Each is reused when stored, so a second `compare`
 of the same runs computes nothing, and a prediction made with `camdl predict`
@@ -9637,23 +9636,23 @@ stream is scored there. A free-forward score holds no joint row, so a joint
 table of a free-forward score of several streams observed at one time is
 refused, naming `--streams`. Every number is the score's: no predictive sample
 is read and no rule is recomputed. Every input is predicted `--replicates` times
-(default 1: the stored prediction, or one prediction of a fit run), at the
-seeds `seed`, `seed+1`, …: a fit run from `--seed`, a stored
-prediction or score from its prediction's seed, posed again with its other
-options. Each prediction is stored and scored against the outcome rows of the
-first score; each step's log score, and each stream's, is the log-mean-exp of
-the replicates', the replicate totals give the row's filter-noise SE, and the
-CRPS, WIS, PIT and coverage are the first replicate's. An ODE free-forward score
-does not depend on the seed: it is predicted once, its `replicates` is 1 and it
-has no SE. Under `--replicates 1` no filter-noise SE is measured: an evidence
-cell of two filtered rows outside the se(Δ) band then ends
-`filter noise not measured`, the JSON row's `filter_noise_measured` is `false`,
-and when stored filtered scores are compared, one note (the JSON's
-`filter_noise_unassessed`) says the SE was not estimated and to pass
-`--replicates 5` (any value ≥ 2) to estimate it. `--draws 1` is one posterior draw, still provenance `posterior`. A
-plug-in score at the posterior mean, or any one point, is a fixed point's: write
-the point to a params file (for an optimizer run `fit summary --params-only`
-prints its winner; it prints no point for a sampler run), predict it with
+(default 1: the stored prediction, or one prediction of a fit run), at the seeds
+`seed`, `seed+1`, …: a fit run from `--seed`, a stored prediction or score from
+its prediction's seed, posed again with its other options. Each prediction is
+stored and scored against the outcome rows of the first score; each step's log
+score, and each stream's, is the log-mean-exp of the replicates', the replicate
+totals give the row's filter-noise SE, and the CRPS, WIS, PIT and coverage are
+the first replicate's. An ODE free-forward score does not depend on the seed: it
+is predicted once, its `replicates` is 1 and it has no SE. Under
+`--replicates 1` no filter-noise SE is measured: an evidence cell of two
+filtered rows outside the se(Δ) band then ends `filter noise not measured`, the
+JSON row's `filter_noise_measured` is `false`, and when stored filtered scores
+are compared, one note (the JSON's `filter_noise_unassessed`) says the SE was
+not estimated and to pass `--replicates 5` (any value ≥ 2) to estimate it.
+`--draws 1` is one posterior draw, still provenance `posterior`. A plug-in score
+at the posterior mean, or any one point, is a fixed point's: write the point to
+a params file (for an optimizer run `fit summary --params-only` prints its
+winner; it prints no point for a sampler run), predict it with
 `camdl predict MODEL --params`, score it, and compare the score. Each note of a
 score (a stream not scored, a row with no observed value) is printed on stderr,
 prefixed by its row, and each forcing its computation held is a line under the
