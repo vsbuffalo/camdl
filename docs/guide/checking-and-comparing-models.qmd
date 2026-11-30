@@ -131,7 +131,7 @@ distribution with its parameter uncertainty included, not of one parameter
 value. Higher is better.
 
 ```{.camdl-run}
-camdl compare @r0 @negbin
+camdl compare @r0 @negbin --replicates 5
 ```
 
 Each row is a model. `Δelpd` is its elpd minus the baseline's (the Poisson

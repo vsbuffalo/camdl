@@ -269,15 +269,17 @@ $$\mathrm{se}(\Delta) \;=\; \sqrt{T \cdot \widehat{\mathrm{Var}}_t(d_t)}$$
 - **Filter noise.** Each elpd is itself a Monte Carlo estimate from a particle
   filter, and its bias is model-dependent (the log of an unbiased estimate is
   biased downward, by more for models whose filters have higher weight variance;
-  Bérard, Del Moral & Doucet 2014). With `--replicates R` (default 5), `compare`
-  predicts and scores each input $R$ times at successive seeds and combines the
-  per-step log scores by log-mean-exp — the practice pomp established (King,
-  Nguyen & Ionides 2016) — and prints the resulting MC standard error. A Δelpd
-  within twice the filter noise is labelled as such. Because the bias grows as
-  the particle count falls, `compare` refuses two rows whose traces record
-  different particle or replicate counts (override:
-  `--allow-mismatched-filter-settings`): part of their Δelpd would measure the
-  filters rather than the models.
+  Bérard, Del Moral & Doucet 2014). With `--replicates R` (R ≥ 2, such as 5),
+  `compare` predicts and scores each input $R$ times at successive seeds and
+  combines the per-step log scores by log-mean-exp — the practice pomp
+  established (King, Nguyen & Ionides 2016) — and prints the resulting MC
+  standard error. A Δelpd within twice the filter noise is labelled as such. By
+  default (`--replicates 1`) `compare` compares one prediction of each input,
+  estimates no such SE, and prints a note saying the filter noise was not
+  assessed. Because the bias grows as the particle count falls, `compare`
+  refuses two rows whose traces record different particle or replicate counts
+  (override: `--allow-mismatched-filter-settings`): part of their Δelpd would
+  measure the filters rather than the models.
 - **The limitation:** all of this rests on a normal approximation that is
   unreliable when the scored count is small (tens rather than hundreds) or the
   models predict alike (Sivula, Magnusson, Matamoros & Vehtari,
