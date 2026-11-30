@@ -25,6 +25,7 @@ project:
     - guide/first-fit.qmd
     - guide/fit-goes-wrong.qmd
     - guide/checking-and-comparing-models.qmd
+    - guide/forecasting.qmd
     # Guides (how-to)
     - workflow.md
     - dates.md
@@ -116,6 +117,8 @@ website:
             href: guide/fit-goes-wrong.qmd
           - text: "Checking and comparing models"
             href: guide/checking-and-comparing-models.qmd
+          - text: "Forecasting and scoring forecasts"
+            href: guide/forecasting.qmd
       - section: "Guides"
         contents:
           - text: "The fit workflow"

@@ -1,0 +1,524 @@
+---
+title: "Forecasting and scoring forecasts"
+description: "Holding back the last days of the boarding-school outbreak, predicting them from a fit to the rest, and scoring the predictions: prediction requests, held-out one-step predictions, forecasts from the end of the training rows and from a later origin, reweighted posterior draws, covariates after the origin, and forecasts from a PGAS fit's sampled states."
+camdl-run-scratch: first-fit
+---
+
+The earlier pages fitted all fourteen days of the boarding-school outbreak and
+then checked the fit against the same fourteen days. A check of that kind is
+in-sample: the parameters were chosen to fit the counts being predicted, so the
+predictions look better than they would on counts the fit had not seen. The
+standard test of a model's predictions is to hold back the last part of the
+series, fit the model to the rest, predict the part held back, and score the
+predictions against what happened (Hyndman and Athanasopoulos 2021,
+[*Forecasting: Principles and Practice*](https://otexts.com/fpp3/), 3rd ed.,
+§5.8). That score estimates how well the model predicts data it was not fitted
+to.
+
+This page does that for the school. We fit the negative-binomial model of
+[Checking and comparing models](checking-and-comparing-models.qmd) to days 0 to
+8, which take the epidemic through its peak on day 5, and hold back days 9 to
+13, its decline. We then predict the decline in each of the ways camdl offers,
+score the predictions, and read the files they write. The earlier pages found
+that the model's epidemic ends more slowly than the school's, and a forecast
+of the decline is where that matters most.
+
+The commands run in a copy of
+[`docs/guide/first-fit/`](https://github.com/vsbuffalo/camdl/tree/main/docs/guide/first-fit),
+as on the first page. They need no output of the earlier pages.
+
+## What a prediction is made from
+
+Every prediction camdl makes from a fitted model is a distribution for some
+observations, computed from four things. A *prediction request* fixes three of
+them; the fit supplies the fourth.
+
+- **Conditioning.** Whether observed rows are assimilated into the latent state
+  before a prediction is made. With no conditioning, each posterior draw is
+  simulated forward from the start of the run, and the data reach the
+  prediction only through the parameters. With conditioning, a particle filter
+  runs through the rows first, so the simulated epidemics are those consistent
+  with the counts so far.
+- **Origin.** The time after which the prediction uses no observation.
+- **Targets.** What is predicted: the rows of a data file, or the periods a
+  stream declares it reports on, such as each day for `in_bed`.
+- **Parameters.** The posterior draws of the fit, each simulated in turn, and
+  the weight each carries in the pooled prediction.
+
+camdl computes three requests, each a combination of conditioning, origin and
+targets:
+
+| Request      | Option                                 | Conditioning | Origin of each prediction        | Targets                                     |
+| ------------ | -------------------------------------- | ------------ | -------------------------------- | ------------------------------------------- |
+| free-forward | `--condition none`                     | none         | the start of the run             | the data's rows                             |
+| one-step     | `--condition filter`                   | filter       | the end of the row before        | the data's rows                             |
+| forecast     | `--horizon DURATION` [`--origin TIME`] | filter       | the end of the training rows, or `--origin` | each declared period within the horizon |
+
+The free-forward and one-step predictions are the two bands of the posterior
+predictive check on the first page. A forecast is the third: one origin, and
+every day after it up to a horizon, all predicted from the state the filter
+reached at the origin, with no observation after it assimilated. A one-step
+prediction of a day the fit did not see and a forecast are both predictions of
+data the parameters were not fitted to; they differ in how far ahead each
+prediction is made.
+
+## A fit that holds the last five days back
+
+`fit-holdout.toml` is `fit-negbin.toml` with one more setting:
+
+```{.toml include="first-fit/fit-holdout.toml"}
+```
+
+`holdout_after = 8` makes every row that ends at or before day 8 a *training
+row*, a row the parameters are fitted to, and holds out the rest. The `in_bed`
+stream counts the boys in bed at an instant, so the row labelled 8 ends at 8
+and trains, and the rows of days 9 to 13 are held out. The fit says so before
+it starts:
+
+```{.camdl-run show-match="holdout:|converged|max R̂"}
+camdl fit run fit-holdout.toml --label ho --seed 4
+```
+
+The *training extent*, the end of the latest training row, is day 8. The fit
+records which rows trained, as a count of leading rows per stream with a digest
+of their contents, and keeps the dates of the held-out rows but not their
+values. Every later command reads the split from that record rather than
+cutting the data again, and refuses a data file whose training rows differ from
+the ones the fit saw.
+
+## Predicting the rows the fit saw
+
+`camdl predict` with no request makes the two predictions of the first page,
+free-forward and one-step:
+
+```{.camdl-run show-match="requests="}
+camdl predict @ho --label ho_bands
+```
+
+Each row of the table says which request made it (`condition`), what it was
+predicted from (`origin`, and `lead`, the time from the origin to the row), and
+what part the row played in the fit (`role`):
+
+```{.camdl-run}
+camdl cat @ho_bands predictive/in_bed | cut -f2-5,7,20,22,24 | column -t
+```
+
+The free-forward rows reach day 13: the fit kept the dates of the held-out
+rows, and a free-forward prediction needs nothing else, so they are predicted
+and marked `held_out`. The one-step rows stop at day 8. A one-step prediction
+walks the rows it is given, which without `--data` are the training rows, and
+predicting days 10 to 13 one step ahead needs the counts of the days before
+them, which the fit did not keep. To predict the held-out days one step ahead
+we give `camdl predict` their counts.
+
+## One step ahead through the held-out days
+
+`--data in_bed=FILE` gives a stream's rows after its training rows, in a file
+that begins with the training rows unchanged, as the fit's own data file does:
+
+```{.camdl-run show-match="held-out rows|requests="}
+camdl predict @ho --condition filter --data in_bed=data/in_bed.tsv --label ho_os
+```
+
+Each held-out day is predicted from the state filtered through every day
+before it, held-out days included, and then assimilated. The prediction of a
+day never uses that day's own count. Day 13, from which no later prediction is
+made, enters the prediction's identity with its date and not its value, so
+changing its count changes no stored prediction; changing the count of day 10
+changes the predictions of days 11 to 13. `camdl score` then evaluates the stored predictions against the
+counts:
+
+```{.camdl-run show-match="row(s) scored"}
+camdl score @ho_os --data in_bed=data/in_bed.tsv
+```
+
+```{.camdl-run}
+cut -f4,5,6,9,12,13 camdl-store/*/fit/sir_negbin-*/runs/pmmh-*/seed_4-*/predict/one_step-*/scores/*/summary_rows.tsv | column -t
+```
+
+The summary keeps training and held-out rows apart, and never pools them.
+`log_score_mean` is the mean of the log probability the model gave each count
+before seeing it, higher being better; `coverage_50` and `coverage_90` are the
+fractions of counts inside the central 50% and 90% predictive intervals. On the
+nine training days the 90% intervals hold every count. On the five held-out
+days they hold two, and the mean log score is lower. The misses are days 11 to
+13, each below its interval: given the count of the day before, the model still
+predicts too many boys in bed the next day. This is the finding of the earlier
+pages, now measured on days the parameters were not fitted to, where it cannot
+be blamed on overfitting.
+
+## Reweighting the posterior draws
+
+The one-step prediction of day 11 is made after days 9 and 10 have been
+assimilated. Those two counts are information about the state, which the
+filter of each draw takes in, and also about the parameters, which the fit
+never saw. Let $\theta_1,\dots,\theta_M$ be the posterior draws, $y_{\text{train}}$
+the training rows and $y_C$ the rows assimilated after them. The prediction
+should average over the posterior given both, and Bayes' rule relates that
+posterior to the one the draws sample:
+
+$$
+p(\theta \mid y_{\text{train}}, y_C) \;\propto\; p(y_C \mid y_{\text{train}}, \theta)\, p(\theta \mid y_{\text{train}}).
+$$
+
+So the stored draws stand in for draws from the updated posterior if each is
+weighted by how probable it made the new rows,
+
+$$
+\tilde w_m = \frac{p(y_C \mid y_{\text{train}}, \theta_m)}{\sum_k p(y_C \mid y_{\text{train}}, \theta_k)},
+$$
+
+and the prediction is the mixture $\sum_m \tilde w_m\, p(y \mid y_{\text{train}}, y_C, \theta_m)$.
+This is importance sampling with the training posterior as the proposal. camdl
+does it by default (`--parameter-update reweight`), with each likelihood the
+estimate of the draw's own particle filter, and the weights Pareto-smoothed
+(PSIS, as `psis()` in the R package loo 2.10.1 computes it; Vehtari, Simpson,
+Gelman, Yao and Gabry 2024, "Pareto smoothed importance sampling", *Journal of
+Machine Learning Research* 25(72)). With these weights the held-out days' log
+scores sum to an estimate of $\log p(y_{9:13} \mid y_{0:8})$, the probability
+of the whole held-out series given the training rows (Dawid 1984, "Statistical
+theory: the prequential approach", *Journal of the Royal Statistical Society A*
+147(2):278–292). With equal weights they do not, because each day's prediction
+would ignore what the earlier held-out days say about the parameters.
+
+The weights change only predictions made after a row past the training rows
+has been assimilated. Day 9 is predicted from the state at day 8, at equal
+weights; days 10 to 13 are reweighted, each by the held-out days before it.
+`weights.tsv` holds the weight of every draw at every reweighted origin, and
+the `weights_reliable` column of the bands says whether the smoothing's
+diagnostics passed:
+
+```{.camdl-run}
+camdl cat @ho_os predictive/in_bed | cut -f2,4,7,19-24 | column -t
+camdl cat @ho_os weights | head -4
+```
+
+`log_ratio` is the log of the draw's unnormalised weight, its filter's
+log-likelihood of the rows after day 8 that precede the origin, and `weight` the
+smoothed, normalised weight. The weights are unreliable, and the column says
+`false`, when the Pareto shape estimate $\hat k$ of their largest ratios is above
+$\min(1 - 1/\log_{10} S, 0.7)$ for $S$ draws, when $\hat k$ cannot be estimated,
+or when fewer than ten draws have a positive weight. A large $\hat k$ means a few
+draws carry nearly all the weight: the held-out rows say something about the
+parameters that the training posterior's draws do not cover. camdl keeps such a
+prediction and marks it; the remedy is a fit to the longer series.
+
+::: {.practice title="Turning the reweighting off"}
+
+`--parameter-update fixed` keeps every draw at equal weight, so the rows after
+the training rows update each draw's state and nothing else. It is the
+comparison to make when the weights are marked unreliable. The two are stored
+as different predictions, its manifest says that the parameters were not
+updated, and `camdl compare` will not difference a score under one against a
+score under the other.
+
+:::
+
+## A forecast from the end of the training rows
+
+A forecast predicts every declared period after its origin within a horizon.
+`--horizon "5 days"` asks for the five days after day 8, the end of the
+training rows:
+
+```{.camdl-run show-match="forecast from"}
+camdl predict @ho --horizon "5 days" --label ho_fc
+```
+
+`in_bed` declares `emit_schedule = every 1 'days`, so its targets are days 9 to
+13, whether or not a data row exists for them. The forecast is written to
+`forecast/in_bed.tsv`:
+
+```{.camdl-run}
+camdl cat @ho_fc forecast/in_bed | cut -f2,4,5,8-12 | column -t
+```
+
+`periods_ahead` counts the stream's own periods from the origin, here days, and
+`lead` is the time from the origin to the target's end, in the model's time
+unit. The observed counts were 128, 68, 29, 14 and 4. The forecast's median is
+close on day 9 and too high after it, increasingly so, and the counts of days 11
+to 13 fall below the 90% intervals: the forecast repeats, from five days out,
+the slow decline the one-step predictions showed a day at a time.
+
+`camdl score` evaluates the forecast against the same data file. Only the rows
+after the origin supply outcomes; the training rows must equal the ones the
+forecast conditioned on, or the score is refused:
+
+```{.camdl-run show-match="row(s) scored"}
+camdl score @ho_fc --data in_bed=data/in_bed.tsv
+```
+
+```{.camdl-run}
+cut -f4,5,9,13 camdl-store/*/fit/sir_negbin-*/runs/pmmh-*/seed_4-*/predict/forecast-*/scores/*/summary_targets.tsv | column -t
+cut -f2,3,8 camdl-store/*/fit/sir_negbin-*/runs/pmmh-*/seed_4-*/predict/forecast-*/scores/*/joint_targets.tsv | column -t
+```
+
+The summary has one row per lead, because a forecast one day ahead and one five
+days ahead are different predictions and their scores do not pool. The role of
+every target is `future`: it is a period after the origin, predicted with no
+data row read.
+
+The second table has a row per target and a last row that scores the five days
+together. Its `log_score` is the log probability of the five counts jointly,
+which is not the sum of the five marginal scores. Each of the forecast's
+samples is one simulated epidemic across all five days, so an epidemic that is
+high on day 10 tends to be high on day 11 as well, and the joint score
+measures whether the model's whole predicted decline is plausible, where the
+marginal scores judge each day alone.
+
+::: {.internals title="How is a forecast's log score computed?"}
+
+A forecast's predictive distribution at a target is a mixture over $M$
+posterior draws and $N$ particles per draw, draw $m$ at weight $\tilde w_m$ and
+each of its particles at $\tilde w_m/N$. With $\ell_{m,i}$ the log observation
+density of the outcome $y$ at particle $i$ of draw $m$,
+
+$$
+\log \hat p(y) = \log \sum_{m,i} \frac{\tilde w_m}{N}\, e^{\ell_{m,i}} .
+$$
+
+The joint score sums each particle's $\ell$ over the targets before the sum over
+particles. The score is the log of the mean density, not the mean of per-draw
+log scores, which by Jensen's inequality is smaller. `camdl score` does not read
+the stored bands: it computes the prediction again from its stored identity,
+with each outcome bound as a value the filter evaluates and does not
+assimilate, and refuses to write a score unless the recomputed prediction is
+the stored one, byte for byte. [Forecasting and
+scoring](../engineering/forecasting.md) and the [run
+specification](../camdl-run-spec.md), §2.2.4, give the details, including the
+second log score, `log_score_given_survival`, which differs from `log_score`
+only when some particles' simulation failed.
+
+:::
+
+## A forecast from a later origin
+
+A forecast made on day 10 has the counts of days 9 and 10, which the fit did
+not see. `--origin 10` moves the origin there, and `--data` supplies the rows
+between the training extent and the origin:
+
+```{.camdl-run show-match="forecast from"}
+camdl predict @ho --horizon "3 days" --origin 10 --data in_bed=data/in_bed.tsv --label ho_fc10
+```
+
+The origin must be the end of some row the forecast conditions on, and the
+filter runs through every row ending at or before it and reads none after it,
+so one file serves the prediction and, later, its score. Days 9 and 10 condition
+each draw's state, and, under the default `--parameter-update reweight`, weight
+the draws as above:
+
+```{.camdl-run}
+camdl cat @ho_fc10 forecast/in_bed | cut -f2,4,5,8-12,14 | column -t
+```
+
+The weights are recorded in `forecast.json`, under `conditioning_rows`:
+
+```{.camdl-run show-match="khat|kish_ess|psis_ess|reliability"}
+camdl cat @ho_fc10 forecast
+```
+
+$\hat k$ is well below its threshold, and the effective sample size of the
+weights, $1/\sum_m \tilde w_m^2$ (`kish_ess`), is about 160 of the 200 draws: days 9
+and 10 shift the posterior a little and the draws cover the shift. The
+forecast's medians for days 11 to 13 are lower than those of the forecast from
+day 8, and still above the observed 29, 14 and 4.
+
+## Covariates after the origin
+
+A model may read values it does not simulate, such as a forcing interpolated
+from a table of temperature or vaccine coverage. A forecast that reads the
+table after its origin uses values that may not have been known at the origin,
+and a forecast that silently used observed future values of a covariate would
+score better than any forecast that could have been made. Hyndman and
+Athanasopoulos (2021, §7.6) call a forecast that uses only information
+available in advance *ex-ante*, and one that uses later information on the
+predictors *ex-post*. camdl cannot tell from a table which kind its rows after
+the origin are, so it asks.
+
+`sir-contact.camdl` multiplies the transmission rate by a forcing `contact`,
+read from a table bound when the model is run:
+
+```{.camdl include="first-fit/sir-contact.camdl" lines="32-43"}
+```
+
+The table, `data/contact.tsv`, is invented for this page: it gives a contact of
+1 on days 0 to 9 and 0.6 from day 10, as if the school had decided to cancel
+lessons from day 10. The BMJ note records no such plan. `fit-contact.toml` is
+`fit-holdout.toml` with this model and the table bound under `[data.tables]`:
+
+```{.camdl-run show-match="converged"}
+camdl fit run fit-contact.toml --label contact --seed 4
+```
+
+A forecast from day 8 reads the table on days 9 to 13, and is refused until
+the forcing has a statement:
+
+```{.camdl-run expect="fail" show-match="error|origin t|State one|--covariate"}
+camdl predict @contact --horizon "5 days"
+```
+
+The statements say when the values after the origin were known:
+
+- `prospective`: they were fixed or assumed at the origin, as a schedule
+  announced before day 8 would be. The table is read as it is.
+- `realised`: they were observed after the origin. The table is read as it
+  is, and the forecast and every score of it are labelled "conditional on
+  covariates observed after the origin", so a reader does not take an ex-post
+  forecast for one that could have been made.
+- `hold`: carry the forcing's value at the origin forward, and read nothing of
+  the table after it. This is the forecast someone at the origin would make
+  without knowledge of the change.
+
+```{.camdl-run show-match="after the forecast origin"}
+camdl predict @contact --horizon "5 days" --covariate contact=prospective --label c_pro
+camdl predict @contact --horizon "5 days" --covariate contact=hold --label c_hold
+```
+
+```{.camdl-run}
+camdl cat @c_pro forecast/in_bed | cut -f2,8-12 | column -t
+camdl cat @c_hold forecast/in_bed | cut -f2,8-12 | column -t
+```
+
+The two forecasts agree on days 9 and 10 and differ by a boy or two after it:
+by day 10 most of the school has been infected, and a cut in contact changes
+little. A statement is a declaration, and camdl does not check it;
+`prospective` on a table of observed values is an ex-post forecast labelled as
+ex-ante. The statement is part of the prediction's identity, and
+`forecast.json` records it under `covariates`, with the table rows after the
+origin that the fit, the filter before the origin and the simulation after it
+each depend on.
+
+`hold` is not offered when something before the origin already depends on a
+row after it: a cubic-spline table, whose value at every time depends on every
+row, or a linear table whose origin falls between two rows, whose value at the
+origin interpolates toward the next. A table that ends at or before the origin
+has no row after it, and a forecast past its end needs `hold`.
+<!-- pending: covariate hold past table end -->
+
+A column of the data that the likelihood reads as known, such as the number
+tested in a test-positivity stream, has the same question attached. A forecast
+target past the data has no row to read it from, so it is supplied with
+`--design SOURCE=FILE`, and `--design-provenance SOURCE=prospective|realised`
+says when those values were known.
+
+## A forecast from a PGAS fit's sampled states
+
+Each forecast above starts with one particle filter per posterior draw, run
+through the training rows to the origin. A PGAS fit (particle Gibbs with
+ancestor sampling, a sampler that draws a latent epidemic path along with each
+parameter draw) has already drawn a state at the end of the training rows for
+every draw, from the distribution the filter approximates, and stores it with
+the draw. `--state-source fit` starts the forecast from those states instead,
+simulating each forward in `--replicates` replicates. `fit-holdout-pgas.toml`
+fits the same problem with PGAS:
+
+```{.toml include="first-fit/fit-holdout-pgas.toml" lines="19-25"}
+```
+
+```{.camdl-run show-match="converged|max R̂"}
+camdl fit run fit-holdout-pgas.toml --label pg --seed 4
+```
+
+```{.camdl-run show-match="forecast from"}
+camdl predict @pg --horizon "5 days" --state-source fit --n-draws 800 --label pg_fit
+camdl predict @pg --horizon "5 days" --label pg_filter
+```
+
+```{.camdl-run}
+camdl cat @pg_fit forecast/in_bed | cut -f2,8-13 | column -t
+camdl cat @pg_filter forecast/in_bed | cut -f2,8-13 | column -t
+```
+
+The two sources' medians agree to within a boy, and the upper ends of the fit
+source's 90% intervals are up to four boys higher. The sources condition on the
+same rows and differ in how the state at the origin is computed. One
+stored state per draw carries more Monte Carlo error than a filter's swarm of
+particles, so the fit source's defaults use more draws and fewer trajectories
+per draw: 4000 draws and 25 replicates, where the filter's are 200 draws and,
+unless `--particles` says otherwise, the particle count the fit's own filter
+used. <!-- pending: particles default --> This fit has 800 draws, and
+`--n-draws 800` takes all of them.
+
+The default source is `filter`. The fit source is refused for a fit made by
+another method, for a forecast from a later `--origin` or one conditioned on
+rows after the training rows (the fit stored states only at the end of its
+training rows), for a target whose period began before the origin, for a
+forecast with scenario or sweep arms, and for a PGAS fit
+missing a stored state for any draw; camdl never mixes the two sources across
+draws.
+
+## The files a prediction writes
+
+A prediction is stored inside the fit's folder, at
+`predict/<requests>-<id>/`, where `<requests>` is `all` for the default pair,
+or `free_forward`, `one_step` or `forecast`. `camdl path @LABEL --all` lists
+its files and `camdl cat @LABEL NAME` prints one.
+
+| File                     | Written by          | Holds                                                                                                                      |
+| ------------------------ | ------------------- | -------------------------------------------------------------------------------------------------------------------------- |
+| `predictive/<stream>.tsv` | free-forward, one-step | the bands: one row per data row and request, with `condition`, `origin`, `lead`, `role`, the quantiles `q05` to `q95` and `weights_reliable` |
+| `observed/<stream>.tsv`  | free-forward, one-step | the observed counts, to plot under the bands                                                                               |
+| `target_rows/<stream>.tsv` | with `--data`      | the rows predicted and never assimilated, by date and without their values                                                  |
+| `predictive.json`        | free-forward, one-step | what the bands are: their columns, the training and conditioning rows, the draws' weights and their diagnostics            |
+| `forecast/<stream>.tsv`  | forecast            | one row per target, with `periods_ahead`, `lead`, the mean and the quantiles                                                |
+| `forecast-samples.tsv`   | forecast            | five joint samples per draw: each one simulated epidemic across every target                                                |
+| `forecast.json`          | forecast            | the origin, the targets, the training and conditioning rows, the weights, the state source and any covariate statements    |
+| `weights.tsv`            | a reweighted prediction | each draw's log ratio and weight at each reweighted origin                                                             |
+| `report.json`            | every prediction    | what failed (`failures`), the streams left out (`skipped`), and held-out rows the free-forward prediction left out (`omitted_rows`) |
+| `scores/score-<id>/`     | `camdl score`       | per-row scores (`scored_rows.tsv` or `scored_targets.tsv`), their summaries, the joint scores and `score.json`              |
+
+`report.json` is where a partial prediction says so. A stream camdl could not
+forecast is listed under `skipped` with its reason, and a held-out row of the
+fit's data file that a free-forward prediction could not predict, because it
+reads a design value the fit did not keep, is listed under `omitted_rows`; in
+both cases the command also warns. The [run
+specification](../camdl-run-spec.md), §2.2.2 and §2.2.4, lists every column.
+
+## When camdl refuses a prediction
+
+A prediction reports every draw or none. If the filter of one draw loses its
+particles, pooling the others would leave out the draws under which the data
+were least probable, and narrow the bands. With 5 particles per draw, the
+filter of one of the 200 draws collapses during the epidemic's rise:
+
+```{.camdl-run expect="fail" show-match="error"}
+camdl predict @ho --condition filter --particles 5
+```
+
+The remedy the message names is more particles. A one-step prediction and a
+forecast run, by default, as many particles per draw as the fit's own filter
+did, 1000 here. `--particles` sets the count for one prediction, and
+`[predict] particles = N` in the fit config sets it for every prediction made
+from that fit. <!-- pending: particles default -->
+A filter that collapses at every count you can afford is a sign that the model
+cannot produce the data, which no particle count repairs.
+
+A stream is refused a forecast when nothing declares what its next period is.
+A stream whose rows give their own windows (`window_start`, `window_stop`) or
+read the state at the instants the rows name, with no `emit_schedule`, is
+refused with a message saying that "the spacing between past rows is not a
+declaration", and naming the two ways to declare one: a uniform `covers` form
+or an `emit_schedule`. A stream whose likelihood reads a data column is refused
+until `--design` supplies it. A refused stream is left out of the forecast with
+a warning and listed in `report.json`, and its rows still condition the
+filter; when `--stream` names it, or no stream is left, the whole forecast is
+refused.
+
+A forecast that reads a table forcing after its origin with no `--covariate`
+statement is refused before any filter runs, as shown above. So are requests
+that do not make sense together: `--origin` without `--horizon`, a forecast
+from an unconditioned state (`--condition none` with `--horizon`), an origin
+that is not the end of a row, an origin before the training extent, and an
+origin after the last row supplied. Each message names the reason and what to
+change.
+
+## Where to go next
+
+`camdl compare` scores several fits on the same rows and differences the
+scores. Given `--data`, it predicts and scores each fit's held-out rows one
+step ahead; given `--horizon` as well, it compares forecasts.
+[Model comparison in camdl](../methods/model-comparison.md) explains the scores
+and how to read a difference between two models, and [Forecasting and
+scoring](../engineering/forecasting.md) describes, for a developer, how camdl
+keeps held-out rows out of a fit and a forecast. The [`camdl predict` and
+`camdl score` sections](../commands.md) of the command reference list every
+option.

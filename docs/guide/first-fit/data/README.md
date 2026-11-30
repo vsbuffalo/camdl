@@ -18,3 +18,16 @@ The counts were read from that graph and are distributed as the
 `influenza_england_1978_school` dataset of the R package
 [`outbreaks`](https://cran.r-project.org/package=outbreaks). This file keeps its
 `date` and `in_bed` columns, with `date` replaced by days since 22 January.
+
+## `contact.tsv`
+
+`contact.tsv` is not data. It is an invented schedule of relative contact
+between boys, used by `sir-contact.camdl` to show how a forecast treats a
+forcing read from a table: 1 on days 0 to 9, and 0.6 from day 10 to day 20, as
+if the school had planned to cancel lessons from day 10. The BMJ note records no
+such plan.
+
+| column    | meaning                                                   |
+| --------- | --------------------------------------------------------- |
+| `time`    | days since Sunday 22 January 1978                         |
+| `contact` | the factor that multiplies the transmission rate that day |
