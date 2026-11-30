@@ -1188,8 +1188,25 @@ fn collect_binding_refs(expr: &Expr, out: &mut Vec<String>) {
 }
 
 /// A short source-like rendering of `expr` for a diagnostic (`N0 - I`); a node
-/// it does not spell out prints as `…`.
+/// it does not spell out prints as `…`. Parenthesised by precedence, so a
+/// rendering a user copies into a model parses back to the same tree:
+/// `(a + b) * c`, `a - (b - c)`.
 fn render_expr(expr: &Expr) -> String {
+    /// The operator and its binding strength, for the four operators spelled.
+    fn infix(e: &Expr) -> Option<(&'static str, u8)> {
+        let Expr::BinOp(w) = e else { return None };
+        match w.bin_op.op {
+            BinOp::Add => Some(("+", 1)),
+            BinOp::Sub => Some(("-", 1)),
+            BinOp::Mul => Some(("*", 2)),
+            BinOp::Div => Some(("/", 2)),
+            _ => None,
+        }
+    }
+    let operand = |e: &Expr, parens: bool| {
+        let s = render_expr(e);
+        if parens { format!("({s})") } else { s }
+    };
     match expr {
         Expr::Const(c) => format!("{}", c.value),
         Expr::UnitLiteral(w) => format!("{}", w.unit_literal.value),
@@ -1197,16 +1214,17 @@ fn render_expr(expr: &Expr) -> String {
         Expr::Pop(p) => p.pop.clone(),
         Expr::BindingRef(w) => w.binding_ref.clone(),
         Expr::UncheckedDim(w) => render_expr(&w.unchecked_dim.inner),
-        Expr::UnOp(w) if w.un_op.op == UnOp::Neg => format!("-{}", render_expr(&w.un_op.arg)),
+        Expr::UnOp(w) if w.un_op.op == UnOp::Neg => {
+            format!("-{}", operand(&w.un_op.arg, infix(&w.un_op.arg).is_some()))
+        }
         Expr::BinOp(w) => {
-            let op = match w.bin_op.op {
-                BinOp::Add => "+",
-                BinOp::Sub => "-",
-                BinOp::Mul => "*",
-                BinOp::Div => "/",
-                _ => return "…".to_string(),
-            };
-            format!("{} {op} {}", render_expr(&w.bin_op.left), render_expr(&w.bin_op.right))
+            let Some((op, prec)) = infix(expr) else { return "…".to_string() };
+            let (l, r) = (&w.bin_op.left, &w.bin_op.right);
+            // `-` and `/` do not associate to the right: `a - (b - c)`.
+            let right_assoc_breaks = matches!(w.bin_op.op, BinOp::Sub | BinOp::Div);
+            let lp = infix(l).is_some_and(|(_, p)| p < prec);
+            let rp = infix(r).is_some_and(|(_, p)| p < prec || (p == prec && right_assoc_breaks));
+            format!("{} {op} {}", operand(l, lp), operand(r, rp))
         }
         _ => "…".to_string(),
     }
@@ -3492,6 +3510,22 @@ mod tests {
     use ir::expr::{BinOp, Expr, UnOp, UncheckedDimExpr, UncheckedDimWrap};
     use std::collections::HashMap;
     use std::path::PathBuf;
+
+    /// The rendering parses back to the tree it came from: a child of lower
+    /// precedence, and a right operand of `-` or `/` at equal precedence, is
+    /// parenthesised; nothing else is.
+    #[test]
+    fn render_expr_parenthesises_by_precedence() {
+        use super::render_expr;
+        let p = Expr::param;
+        let b = Expr::bin_op;
+        assert_eq!(render_expr(&b(BinOp::Mul, b(BinOp::Add, p("a"), p("b")), p("c"))), "(a + b) * c");
+        assert_eq!(render_expr(&b(BinOp::Sub, p("a"), b(BinOp::Sub, p("b"), p("c")))), "a - (b - c)");
+        assert_eq!(render_expr(&b(BinOp::Div, p("a"), b(BinOp::Mul, p("b"), p("c")))), "a / (b * c)");
+        assert_eq!(render_expr(&b(BinOp::Sub, b(BinOp::Sub, p("a"), p("b")), p("c"))), "a - b - c");
+        assert_eq!(render_expr(&b(BinOp::Sub, p("a"), b(BinOp::Mul, p("b"), p("c")))), "a - b * c");
+        assert_eq!(render_expr(&Expr::un_op(UnOp::Neg, b(BinOp::Add, p("a"), p("b")))), "-(a + b)");
+    }
 
     /// Wrap `inner` in the dimensional-escape node (`unchecked_dim`). The node is
     /// a transparent identity at runtime; every AST analysis must see through it.
