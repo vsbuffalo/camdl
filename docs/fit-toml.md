@@ -80,15 +80,17 @@ Every fit records which rows it trained on in `fit.meta.json` as
 `training_partition`: per stream the number of leading rows that trained and
 their row digest, and the training extent. The fit prints the rows trained, the
 extent and the first held-out row of each stream. A stored fit keeps the
-held-out rows' dates and not their values, so `camdl compare` refuses to score
-the held-out rows of a stored fit run, and `--in-sample` compares fits on their
-training rows. To score a held-out window by hand, score the **full** series
-with `camdl pfilter --save-prequential --score-from <extent>`, summing the
-`log_score` of the `{STEM}.tsv` rows (the joint score per step). Scoring the
-full series matters: scoring the held-out file on its own starts the filter from
-the prior with nothing assimilated from the training window, which is a
-different (and unfairly harsh) quantity. The recipe is spelled out under
-"Out-of-sample validation" in `camdl docs inference`.
+held-out rows' dates and not their values, so scoring them needs the values
+again: `camdl predict @fit --condition filter --data STREAM=FILE` predicts each
+held-out row one step ahead from the file (the fit's data file, held-out rows
+included; `--data-held-out STREAM=FILE` takes the held-out rows alone), and
+`camdl score` scores that prediction against the same file.
+`camdl compare @a @b --data STREAM=FILE` does both for each fit and compares the
+held-out rows; `--in-sample` compares fits on their training rows instead. The
+one-step prediction of a held-out row is filtered through every row before it,
+training rows included; scoring the held-out file on its own, from a filter that
+starts at the prior with nothing assimilated from the training window, would be
+a different (and unfairly harsh) quantity.
 
 A table forcing can carry information from after the training extent into the
 fit: a cubic-spline table (`method = spline`) depends on every row, so its

@@ -540,10 +540,18 @@ emit every one that applies to the fit's backend:
   training rows; `--data STREAM=FILE` gives it the rows after them, and it
   predicts each held-out row from the rows before it.
 
+A third request is a forecast: `--horizon DURATION` filters the rows up to the
+forecast origin, the end of the training rows or a later `--origin TIME`, and
+predicts each stream's declared periods ending within the reach into
+`forecast/<stream>.tsv` and `forecast.json`. `camdl score` scores any of the
+three against an outcome file
+([Score a prediction](commands.md#score-a-prediction)).
+
 A run of an optimizer (IF2 / NLopt) returns one best-fit point, not a
-distribution, and `camdl predict` predicts it once at that point: its bands
-carry process and observation noise and no parameter uncertainty (`treatment` is
-`plug_in`). Any other point is predicted with
+distribution, and `camdl predict` predicts it at that point, in `--n-draws`
+copies (default 200) under seeds of their own: its bands carry process and
+observation noise and no parameter uncertainty (`treatment` is `plug_in`). Any
+other point is predicted with
 `camdl predict <model> --params params.toml --data …` (see
 [Predict from a fixed point](commands.md#predict-from-a-fixed-point)).
 
@@ -573,18 +581,22 @@ camdl compare @baseline @candidate --particles 2000 --seed 7
 ```
 
 `camdl compare` ranks models by prequential elpd / CRPS / PIT. Passed two fit
-handles, it **auto-derives** each model's prequential at θ̂ via `pfilter` — the
-same particle count and seed for both, so the scores stay commensurable — so you
-no longer hand-run `pfilter --save-prequential` first. (You still can: an
-explicit `prequential.json` path is read as-is, for a custom filter
-configuration.) Its scores are **plug-in and in-sample-optimistic** — computed
-at a single θ that was fit to the whole series — so they are not a
-leave-future-out forecast score. Nor does the optimism cancel in a difference:
-it grows with the effective number of parameters a model was free to tune
-against the same observations, so Δelpd tilts toward the more flexible model.
-Treat a comparison as indicative rather than decisive, and read it with `se(Δ)`
-— when `|Δelpd| < 2·se(Δ)` the evidence column says `within noise` and gives no
-tier. `compare` prints these caveats with the table on every run.
+handles, it predicts each one as `camdl predict` does (one-step by default, from
+the posterior draws of a sampler's fit, or copies of an optimizer's winner),
+with the same particle count and seed for both, so the scores stay
+commensurable; scores them as `camdl score` does; and stores both. (An explicit
+`prequential.json` path is read as-is, for a custom filter configuration.) A fit
+that held rows out is compared on its held-out rows, whose values come from
+`--data STREAM=FILE` or `--data-held-out STREAM=FILE`, since a stored fit keeps
+only their dates. A fit that held nothing out, or `--in-sample`, is compared on
+its training rows, and those scores are **in-sample-optimistic**: the parameters
+were fitted to the rows being scored, so they are not a forecast score. Nor does
+the optimism cancel in a difference: it grows with the effective number of
+parameters a model was free to tune against the same observations, so Δelpd
+tilts toward the more flexible model. Treat an in-sample comparison as
+indicative rather than decisive, and read any comparison with `se(Δ)` — when
+`|Δelpd| < 2·se(Δ)` the evidence column says `within noise` and gives no tier.
+`compare` prints these caveats with the table on every run.
 
 ## Decisions that belong to the modeler
 
