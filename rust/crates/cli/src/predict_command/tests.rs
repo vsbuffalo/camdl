@@ -182,7 +182,8 @@ fn fixed_point_files() -> Vec<(&'static str, String)> {
 
 /// The binaries under test, the fixture directory, and the store holding
 /// `@fit` and `@other`, `@hoisted`, a fit of [`hoisted_model`], `@ode`, an
-/// MH fit on the ODE backend, and `@pgas`, a PGAS fit of `@fit`'s problem,
+/// MH fit on the ODE backend, and `@pgas`, a PGAS fit of `@fit`'s problem
+/// holding 220 draws, more than a filter forecast takes by default,
 /// made once.
 struct Fixture {
     camdl: PathBuf,
@@ -226,7 +227,7 @@ fn fixture() -> &'static Fixture {
             dir.join("fit_pgas.toml"),
             FIT.split("[method]").next().unwrap().to_string()
                 + "[method]\nalgorithm = \"pgas\"\nbackend = \"chain_binomial\"\nchains = 2\nparticles = 20\n\
-                   sweeps = 30\nburn_in = 10\n",
+                   sweeps = 120\nburn_in = 10\nthin = 1\n",
         )
         .unwrap();
         std::fs::write(dir.join("reported.camdl"), model().replace("peak_I = max(I)", "peak_R = max(R)")).unwrap();
@@ -1967,11 +1968,13 @@ fn a_forecast_from_a_pgas_fits_states_runs_and_each_request_it_cannot_serve_is_r
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     assert_eq!(forecast_manifest(&root, "filter", None)["state_source"]["source"], "filter", "the default is the filter");
     // The fit source's defaults: 25 replicates of up to 4000 draws, here the
-    // whole cloud.
+    // whole cloud, which holds more draws than the filter source's default:
+    // the parameter sets and the stored states are one selection of them.
     let out = run(&["@pgas", "--horizon", "1 weeks", "--stream", "daily_cases", "--state-source", "fit"]);
     assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
     let m = forecast_manifest(&root, "fit", Some(25));
     assert_eq!(m["options"]["n_draws"], 4000);
+    assert!(m["state_source"]["draws"]["posterior"].as_u64().unwrap() > crate::fit::predict::DEFAULT_PREDICT_DRAWS as u64, "{m}");
     assert_eq!(m["state_source"]["draws"]["selected"], m["state_source"]["draws"]["posterior"]);
 
     refused(&["@fit", "--horizon", "1 weeks", "--stream", "daily_cases", "--n-draws", "4", "--state-source", "fit"],

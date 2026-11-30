@@ -622,8 +622,18 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
             out.say(format_args!("{note}"));
         }
     }
-    // The posterior draws, subsampled as the other modes do.
-    let cap = job.args.flags.n_draws.unwrap_or(crate::fit::predict::DEFAULT_PREDICT_DRAWS);
+    // The state source, resolved once, and the posterior draws the forecast
+    // runs, subsampled once to `--n-draws` or the source's default: the
+    // parameter sets, the stored states under the fit source and the lag
+    // ranges below are all of these draws. The fit source's defaults take
+    // more draws and fewer forward trajectories per draw than the filter's:
+    // one state per draw carries more Monte Carlo error than a filter's
+    // swarm, and a draw costs no filtering.
+    let source = resolve_state_source(&job, &plan)?;
+    let cap = job.args.flags.n_draws.unwrap_or(match source {
+        StateSource::Filter => crate::fit::predict::DEFAULT_PREDICT_DRAWS,
+        StateSource::Fit => crate::fit::predict::DEFAULT_FIT_STATE_DRAWS,
+    });
     let idx = job.posterior.subsample(cap);
     let param_sets: Vec<Vec<f64>> = idx.iter()
         .map(|&i| {
@@ -664,18 +674,8 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
         Some(b) => HeldOutValues::from_outcomes(&plan, b, model)?,
         None => HeldOutValues::from_rows(&plan, &held_out, model)?,
     };
-    // The posterior draws, subsampled as the other modes do.
-    // The state source, resolved once, and under the fit source the stored
-    // states of the selected draws, which the address holds by digest. The
-    // fit source's defaults take more draws and fewer forward trajectories
-    // per draw than the filter's: one state per draw carries more Monte Carlo
-    // error than a filter's swarm, and a draw costs no filtering.
-    let source = resolve_state_source(&job, &plan)?;
-    let cap = job.args.flags.n_draws.unwrap_or(match source {
-        StateSource::Filter => crate::fit::predict::DEFAULT_PREDICT_DRAWS,
-        StateSource::Fit => crate::fit::predict::DEFAULT_FIT_STATE_DRAWS,
-    });
-    let idx = job.posterior.subsample(cap);
+    // Under the fit source, the stored states of the selected draws, which
+    // the address holds by digest.
     let ensemble = match source {
         StateSource::Filter => None,
         StateSource::Fit => Some(crate::fit::origin_ensemble::OriginEnsemble::from_fit(job.posterior, &idx,
