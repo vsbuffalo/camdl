@@ -251,6 +251,10 @@ pub enum NotCheckedReason {
     /// from a fit's stored states, `--state-source fit`), so it has no
     /// filter settings to compare with those of members a filter produced.
     NoFilter,
+    /// The member's predictions are free-forward, simulated from the start
+    /// of the run and never conditioned on the data by a filter, so it has
+    /// no filter settings to compare with those of members a filter produced.
+    FreeForward,
 }
 
 /// A member a check covered on weaker evidence.

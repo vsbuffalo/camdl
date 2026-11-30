@@ -1548,10 +1548,11 @@ fn hash_groups(items: Vec<(Option<String>, String)>) -> (pf::Groups<Option<Strin
 /// record their settings take part; the others are listed as not checked.
 ///
 /// The settings compared are a filter's, so when some rows were produced by
-/// a filter, a row no filter produced (particles 0: a forecast from a fit's
-/// stored states) takes no part and is listed as not checked, with a note
-/// that its Δelpd against a filtered row also measures how each origin state
-/// was computed. Rows of which none ran a filter are compared as recorded.
+/// a filter, a row no filter produced (particles 0) takes no part and is
+/// listed as not checked: a forecast from a fit's stored states, whose note
+/// says its Δelpd against a filtered row also measures how each origin state
+/// was computed, or a free-forward row, told apart by its predictive basis,
+/// whose note says it was never conditioned on the data. Rows of which none ran a filter are compared as recorded.
 fn check_filter_settings(rows: &[Row]) -> CheckResult {
     let recorded: Vec<(&str, &score::trace::Derivation)> = rows.iter()
         .filter_map(|r| r.trace.derivation.as_ref().map(|d| (r.name.as_str(), d)))
@@ -1565,8 +1566,15 @@ fn check_filter_settings(rows: &[Row]) -> CheckResult {
     let replicates = counts(|d| d.replicates);
     let failure = (particles.len() > 1 || replicates.len() > 1)
         .then_some(Finding::FilterSettingsDiffer { particles, replicates });
+    // A row with no filter is free-forward, or a forecast from the fit's
+    // stored states, whose basis is the filtered one-step predictive's.
+    let free_forward = |name: &str| rows.iter()
+        .any(|r| r.name == name && r.trace.basis != score::trace::PredictiveBasis::Filtered);
     let unfiltered_unchecked = (!filtered.is_empty()).then_some(&unfiltered).into_iter().flatten()
-        .map(|(name, _)| Unchecked { member: name.to_string(), reason: NotCheckedReason::NoFilter });
+        .map(|(name, _)| Unchecked {
+            member: name.to_string(),
+            reason: if free_forward(name) { NotCheckedReason::FreeForward } else { NotCheckedReason::NoFilter },
+        });
     let mut not_checked: Vec<Unchecked> = unfiltered_unchecked.chain(rows.iter()
         .filter(|r| r.trace.derivation.is_none())
         .map(|r| Unchecked {
@@ -1973,6 +1981,10 @@ fn filter_settings_unchecked_note(checks: &Preflight, rows: &[Row]) -> Option<St
                 "'{}' was predicted without a particle filter (its origin states are the fit's, \
                  --state-source fit), so its filter settings are not compared; its Δelpd against a \
                  filtered prediction also measures how each origin state was computed", u.member),
+            NotCheckedReason::FreeForward => format!(
+                "'{}' is a free-forward prediction, which no particle filter conditioned on the data, so \
+                 its filter settings are not compared; its Δelpd against a filtered prediction also \
+                 measures conditioning on the earlier rows against none", u.member),
             other => format!("filter settings not recorded for '{}' ({other:?}); not checked",
                 u.member),
         }).collect();
@@ -4241,6 +4253,15 @@ mod tests {
         let note = filter_settings_unchecked_note(&Preflight { results: vec![result] }, &rows).expect("named");
         assert!(note.contains("'fit' was predicted without a particle filter") && !note.contains("'filter'"), "{note}");
         assert!(note.contains("how each origin state was computed"), "{note}");
+
+        // A free-forward row also records 0 particles, and its note says
+        // what it is, not that its origin states are the fit's.
+        let mut with_free = rows.clone();
+        with_free[0].trace.basis = score::trace::PredictiveBasis::SimulatedFreeForward;
+        let result = check_filter_settings(&with_free);
+        assert!(!matches!(result.outcome, CheckOutcome::Failed { .. }), "{result:?}");
+        let note = filter_settings_unchecked_note(&Preflight { results: vec![result] }, &with_free).expect("named");
+        assert!(note.contains("'fit' is a free-forward prediction") && !note.contains("origin states"), "{note}");
 
         rows.push(row_at("cheap", &[7.0, 14.0], &[-5.0, -6.0]));
         rows[2].trace.derivation = Some(derivation(200, 1));
