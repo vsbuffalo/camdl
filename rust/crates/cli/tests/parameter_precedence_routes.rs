@@ -466,7 +466,7 @@ fn dev_eval_reports_param_over_a_params_file_and_evaluates_the_winner() {
     assert_eq!(override_lines(&stderr),
         vec!["info: --param/--fixed replaced beta = 0.15 (from base.toml) with 0.3"]);
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(stdout.lines().nth(1), Some("0\t0.300000"), "stdout: {stdout}");
+    assert_eq!(stdout.lines().nth(1), Some("0\t0.3"), "stdout: {stdout}");
 }
 
 // ─── profile: --fixed-file, scenario, --fixed ───────────────────────────────

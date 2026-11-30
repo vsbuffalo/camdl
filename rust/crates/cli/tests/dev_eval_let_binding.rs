@@ -67,7 +67,7 @@ fn a_forcing_evaluates_by_name() {
     let out = camdl(tmp.path(), &["dev", "eval", "m.camdl", "--params", "p.toml", "--expr", "seasonal", "--at", "0"]);
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8_lossy(&out.stdout);
-    assert_eq!(stdout.lines().nth(1), Some("0\t1.000000"), "stdout: {stdout}");
+    assert_eq!(stdout.lines().nth(1), Some("0\t1"), "stdout: {stdout}");
 }
 
 #[test]
@@ -80,4 +80,20 @@ fn a_let_binding_is_refused_as_a_let_with_its_source_line() {
     assert!(stderr.contains("'doy' is a `let` binding"), "stderr: {stderr}");
     assert!(stderr.contains("let doy = mod(t, 365.0 'days) / (1.0 'days)"), "stderr: {stderr}");
     assert!(!stderr.contains("unknown expression"), "a declared let is not unknown: {stderr}");
+}
+
+/// A value is written as the shortest decimal that reads back as the same
+/// `f64`, so a small rate is not rounded to zero by a fixed number of places.
+#[test]
+fn a_small_value_is_written_without_rounding() {
+    let tmp = tempfile::tempdir().unwrap();
+    fixture(tmp.path());
+    let out = camdl(
+        tmp.path(),
+        &["dev", "eval", "m.camdl", "--params", "p.toml", "--param", "beta=3e-8", "--expr", "beta", "--at", "0"],
+    );
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    let value = stdout.lines().nth(1).and_then(|l| l.split('\t').nth(1)).expect("a value row");
+    assert_eq!(value.parse::<f64>().unwrap(), 3e-8, "stdout: {stdout}");
 }

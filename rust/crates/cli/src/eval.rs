@@ -235,7 +235,8 @@ pub fn cmd_eval(a: &crate::args::EvalArgs, compile: crate::util::CompileSettings
         let ctx = EvalCtx { model: &compiled, int_s: &int_s, real_s: &real_s, params: &params, t, dt: 0.0, projected: None, aux: None, int_float_override: None, per_eval: None };
         for (name, expr) in &resolved {
             match eval_expr(expr, &ctx) {
-                Ok(val) => write!(w, "\t{:.6}", val).unwrap(),
+                // `{}` writes the shortest decimal that reads back as `val`.
+                Ok(val) => write!(w, "\t{}", val).unwrap(),
                 Err(e) => {
                     out.fail(format!("error evaluating '{}' at t={}: {:?}", name, t, e));
                 }
