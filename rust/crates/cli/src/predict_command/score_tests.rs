@@ -934,7 +934,7 @@ fn the_two_layouts_share_a_core_and_carry_their_own_columns() {
     }
 
     let manifest: serde_json::Value = serde_json::from_str(&read(&targets, "score.json")).unwrap();
-    assert_eq!(manifest["schema"], "camdl.score/v8");
+    assert_eq!(manifest["schema"], "camdl.score/v9");
     assert!(manifest["requests"]["forecast"].is_object(), "score.json records the request: {manifest:#}");
 }
 
@@ -1427,5 +1427,48 @@ fn every_predicted_row_records_its_origin_and_its_lead() {
     for r in &targets {
         assert_eq!(r["origin"], "24", "{r:?}");
         assert_eq!(num(r, "lead"), num(r, "t_stop") - 24.0, "{r:?}");
+    }
+}
+
+/// A forecast's score records how its draws' states at the origin were
+/// computed, read from the prediction's own options: from the PGAS fit's
+/// stored states, each draw's samples are its forward replicates and no
+/// filter ran; from a filter, each draw's samples are its particles.
+#[test]
+fn a_forecast_score_records_the_state_source_and_samples_per_draw() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let forecast = |extra: &[&str], label: &str| -> serde_json::Value {
+        let base = ["predict", "@pgas", "--horizon", "1 weeks", "--stream", "daily_cases", "--n-draws", "4"];
+        ok(&predict_in(cwd.path(), &root, &[&base[..], extra, &["--label", label]].concat()), "predict");
+        let before: Vec<PathBuf> = scores(&root).into_iter().map(|(p, _)| p).collect();
+        let (handle, score_label) = (format!("@{label}"), format!("s_{label}"));
+        ok(&score_in(cwd.path(), &root, &[&handle, "--data", "daily_cases=daily_cases.tsv", "--label", &score_label]), "score");
+        let folder = scores(&root).into_iter().map(|(p, _)| p).find(|p| !before.contains(p)).expect("a new score");
+        let manifest: serde_json::Value = serde_json::from_str(&read(&folder, "score.json")).unwrap();
+        manifest["requests"]["forecast"].clone()
+    };
+    let fit = forecast(&["--state-source", "fit", "--replicates", "5"], "from_states");
+    assert_eq!(fit["basis"], serde_json::json!({"fit_states": {"replicates_per_draw": 5}}), "{fit:#}");
+    assert_eq!((fit["n_draws"].as_u64(), fit["samples_per_draw"].as_u64()), (Some(4), Some(5)), "{fit:#}");
+    assert_eq!(fit["provenance"], serde_json::json!({"posterior": {"n_draws": 4}}), "{fit:#}");
+    let filter = forecast(&["--particles", "20"], "from_filter");
+    assert_eq!(filter["basis"], "filtered", "{filter:#}");
+    assert_eq!((filter["n_draws"].as_u64(), filter["samples_per_draw"].as_u64()), (Some(4), Some(20)), "{filter:#}");
+
+    // compare reads each basis back, differences the two at every lead, and
+    // names the forecast no filter produced.
+    let out = camdl(cwd.path(), &root, &["compare", "@s_from_states", "@s_from_filter", "--format", "json"].map(String::from), &[]);
+    ok(&out, "compare");
+    let doc: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let tables = doc["tables"].as_array().unwrap_or_else(|| panic!("{doc:#}"));
+    assert_eq!(tables.len(), 7, "one table per lead: {doc:#}");
+    for t in tables {
+        let basis = |name: &str| t["rows"].as_array().unwrap().iter().find(|r| r["name"] == name).map(|r| r["basis"].clone());
+        assert_eq!(basis("@s_from_states"), Some(serde_json::json!({"fit_states": {"replicates_per_draw": 5}})), "{t:#}");
+        assert_eq!(basis("@s_from_filter"), Some(serde_json::json!("filtered")), "{t:#}");
+        assert!(t["filter_settings_unchecked"].as_str()
+            .is_some_and(|n| n.contains("'@s_from_states' was predicted without a particle filter")), "{t:#}");
     }
 }

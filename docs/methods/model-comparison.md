@@ -98,6 +98,11 @@ governing the caveats under the table.
 - `ode_free_forward`: for a fit on the ODE backend, the deterministic trajectory
   run from the start of the simulation at $\theta$, never re-anchored to data,
   with each observation scored by its exact density there (§8).
+- `fit_states`: a forecast whose state at the origin for each draw is the latent
+  state a PGAS fit stored with it (`camdl predict --state-source fit`),
+  simulated forward `replicates_per_draw` times. Like a filtered forecast it is
+  a Monte-Carlo mixture over sampled states, so `compare` differences the two
+  and notes that their Δ also measures how each origin state was computed.
 
 The axes are independent: a posterior-mixture score can still be in-sample, and
 a held-out score can still be plug-in. `compare` refuses to difference rows

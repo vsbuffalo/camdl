@@ -111,12 +111,14 @@ fn conditioning_line(trace: &PrequentialTrace) -> String {
 }
 
 /// What predictive the scores come from, in one line, from the traces'
-/// `PredictiveBasis` stamp; `None` for the particle filter's, which the JSON
-/// states per row. One line, not per row: the basis preflight refuses a
-/// cohort whose rows disagree, so the baseline's stamp is the cohort's.
+/// `PredictiveBasis` stamp; `None` for the particle filter's and the fit's
+/// stored states', which the JSON states per row and the filter-settings
+/// note names. One line, not per row: the basis preflight refuses a cohort
+/// whose rows disagree, except on those two, so the baseline's stamp is the
+/// cohort's whenever this returns a line.
 fn basis_line(trace: &PrequentialTrace) -> Option<&'static str> {
     match trace.basis {
-        PredictiveBasis::Filtered => None,
+        PredictiveBasis::Filtered | PredictiveBasis::FitStates { .. } => None,
         PredictiveBasis::OdeFreeForward { .. } => Some(
             "Predictive: ODE free-forward — the deterministic skeleton run from \
              t_start at each θ, never re-anchored to data; each step scored by \
@@ -233,6 +235,7 @@ impl ScoreFacts {
             request: match trace.basis {
                 PredictiveBasis::Filtered => "one_step",
                 PredictiveBasis::OdeFreeForward { .. } | PredictiveBasis::SimulatedFreeForward => "free_forward",
+                PredictiveBasis::FitStates { .. } => "forecast",
             }
             .to_string(),
             role: match trace.conditioning {
@@ -993,6 +996,9 @@ fn basis_kind(b: &PredictiveBasis) -> String {
              exactly; {samples_per_draw} observation-model draws per θ)"),
         PredictiveBasis::SimulatedFreeForward =>
             "simulated_free_forward (one stochastic trajectory per θ from t_start)".to_string(),
+        PredictiveBasis::FitStates { replicates_per_draw } => format!(
+            "fit_states (each draw's state at the origin stored by the PGAS fit, simulated forward; \
+             {replicates_per_draw} replicates per draw)"),
     }
 }
 
@@ -1178,16 +1184,27 @@ fn variants_differ<V>(groups: &[(V, Vec<String>)]) -> bool {
 /// an amount that depends on the model and the particle count; an ODE
 /// trace's is exact. Their Δ would carry that bias as if it were a model
 /// difference, and no setting makes the two estimators agree, so there is
-/// no override.
+/// no override. A forecast from the fit's stored states is a Monte-Carlo
+/// mixture over sampled states at the origin, as a filter's forecast is, and
+/// is differenced against one; the filter-settings note states that their Δ
+/// also measures how each origin state was computed.
 fn check_basis(rows: &[Row]) -> CheckResult {
     let key = |b: &PredictiveBasis| match b {
         PredictiveBasis::Filtered => (0, 0),
         PredictiveBasis::OdeFreeForward { samples_per_draw } => (1, *samples_per_draw),
         PredictiveBasis::SimulatedFreeForward => (2, 0),
+        PredictiveBasis::FitStates { replicates_per_draw } => (3, *replicates_per_draw),
+    };
+    // The estimators no two rows may differ in.
+    let estimator = |b: &PredictiveBasis| match b {
+        PredictiveBasis::Filtered | PredictiveBasis::FitStates { .. } => 0,
+        PredictiveBasis::OdeFreeForward { .. } => 1,
+        PredictiveBasis::SimulatedFreeForward => 2,
     };
     let groups = pf::partition(by_row(rows, |r| r.trace.basis),
         |a, b| key(a).cmp(&key(b)), |a, b| a == b);
-    let failure = variants_differ(&groups).then_some(Finding::BasisDiffers { groups });
+    let failure = groups.windows(2).any(|w| estimator(&w[0].0) != estimator(&w[1].0))
+        .then_some(Finding::BasisDiffers { groups });
     simple_result(CheckId::Basis, failure, rows.len() >= 2)
 }
 
@@ -1566,10 +1583,10 @@ fn check_filter_settings(rows: &[Row]) -> CheckResult {
     let replicates = counts(|d| d.replicates);
     let failure = (particles.len() > 1 || replicates.len() > 1)
         .then_some(Finding::FilterSettingsDiffer { particles, replicates });
-    // A row with no filter is free-forward, or a forecast from the fit's
-    // stored states, whose basis is the filtered one-step predictive's.
-    let free_forward = |name: &str| rows.iter()
-        .any(|r| r.name == name && r.trace.basis != score::trace::PredictiveBasis::Filtered);
+    // A row with no filter is a forecast from the fit's stored states, or
+    // free-forward.
+    let free_forward = |name: &str| rows.iter().any(|r| r.name == name && matches!(r.trace.basis,
+        PredictiveBasis::OdeFreeForward { .. } | PredictiveBasis::SimulatedFreeForward));
     let unfiltered_unchecked = (!filtered.is_empty()).then_some(&unfiltered).into_iter().flatten()
         .map(|(name, _)| Unchecked {
             member: name.to_string(),
@@ -4235,19 +4252,25 @@ mod tests {
     }
 
     /// A row no filter produced (particles 0, a forecast from a fit's stored
-    /// states) is not refused against a filtered row for its particle count:
-    /// it takes no part in the comparison of filter settings and is named as
-    /// not checked, with what its Δelpd also measures. Filtered rows are
-    /// still compared among themselves, and rows of which none ran a filter
-    /// are compared as recorded.
+    /// states) is not refused against a filtered row for its particle count
+    /// or its basis: it takes no part in the comparison of filter settings
+    /// and is named as not checked, with what its Δelpd also measures.
+    /// Filtered rows are still compared among themselves, and rows of which
+    /// none ran a filter are compared as recorded.
     #[test]
     fn a_row_no_filter_produced_is_not_compared_on_filter_settings() {
         let mut rows = vec![
             row_at("fit", &[7.0, 14.0], &[-6.0, -6.0]),
             row_at("filter", &[7.0, 14.0], &[-5.0, -6.0]),
         ];
+        rows[0].trace.basis = PredictiveBasis::FitStates { replicates_per_draw: 25 };
         rows[0].trace.derivation = Some(derivation(0, 1));
         rows[1].trace.derivation = Some(derivation(2000, 1));
+        let basis = check_basis(&rows);
+        assert!(!matches!(basis.outcome, CheckOutcome::Failed { .. }), "{basis:?}");
+        let mut against_ode = rows.clone();
+        against_ode[1].trace.basis = PredictiveBasis::OdeFreeForward { samples_per_draw: 1 };
+        assert!(matches!(check_basis(&against_ode).outcome, CheckOutcome::Failed { .. }), "an exact score is not");
         let result = check_filter_settings(&rows);
         assert!(!matches!(result.outcome, CheckOutcome::Failed { .. }), "{result:?}");
         let note = filter_settings_unchecked_note(&Preflight { results: vec![result] }, &rows).expect("named");

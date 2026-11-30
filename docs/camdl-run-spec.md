@@ -2142,7 +2142,7 @@ ending at one time are scored separately although they share one predicted
 state. That total is `joint_summary_rows.tsv`'s `log_score_sum`. In a forecast
 each target is predicted from the rows through the origin alone.
 
-- `score.json` (schema tag `camdl.score/v8`): the prediction's run id;
+- `score.json` (schema tag `camdl.score/v9`): the prediction's run id;
   `parameters` (`posterior`; `winner`, an optimizer run's winning point, whose
   conditioning is verified from the run's training rows; or `fixed_point`, a
   point given by a file); `conditioning`, what the parameters were fitted to
@@ -2151,11 +2151,12 @@ each target is predicted from the rows through the origin alone.
   otherwise; `hold_out_declared` for a fixed point's `--holdout-after`,
   `unknown` without one); `training_extent`, as `predictive.json` records it
   (§2.2.2); per request, under `requests` keyed `free_forward`, `one_step` or
-  `forecast`, the provenance, the basis (`filtered`, `ode_free_forward`,
-  `simulated_free_forward`) and the draws and samples per draw; the reach, the
-  particle count and the seed; the rules' settings; the forecast's covariate
-  statements (`covariates`) and design provenance (`design`); `labels` (the
-  stored forecast's labels,
+  `forecast`, the provenance, the basis (`filtered`, `fit_states` for a forecast
+  from a PGAS fit's stored states with its `replicates_per_draw`,
+  `ode_free_forward`, `simulated_free_forward`) and the draws and samples per
+  draw; the reach, the particle count and the seed; the rules' settings; the
+  forecast's covariate statements (`covariates`) and design provenance
+  (`design`); `labels` (the stored forecast's labels,
   `conditional on covariates observed after the
   origin` and
   `conditional on design values observed after the origin`,

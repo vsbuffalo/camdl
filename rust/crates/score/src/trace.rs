@@ -97,6 +97,14 @@ pub enum PredictiveBasis {
     /// a row is the observation density at that trajectory's state, a
     /// one-sample Monte-Carlo estimate of the free-forward predictive at θ.
     SimulatedFreeForward,
+    /// A forecast whose state at the origin for draw θ_m is the latent state
+    /// the PGAS fit stored with that draw (`camdl predict --state-source
+    /// fit`), simulated forward `replicates_per_draw` times; no filter runs.
+    /// The draw's predictive is the mixture of its replicates, a Monte-Carlo
+    /// estimate whose log is biased downward like a filter's, so `compare`
+    /// differences it against a `Filtered` forecast and notes that the Δ
+    /// also measures how each origin state was computed.
+    FitStates { replicates_per_draw: usize },
 }
 
 /// How the parameters were conditioned on the data when scoring — the **second**

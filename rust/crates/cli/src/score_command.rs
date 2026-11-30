@@ -44,7 +44,7 @@ use crate::quantile::{fmt_time, fmt_value};
 const INTERVALS: (f64, f64) = (0.5, 0.9);
 
 /// The `schema` tag of `score.json`.
-pub(crate) const SCORE_SCHEMA: &str = "camdl.score/v8";
+pub(crate) const SCORE_SCHEMA: &str = "camdl.score/v9";
 
 /// `camdl score PREDICTION`.
 pub(crate) fn cmd_score(inv: crate::args::ScoreInvocation) {
@@ -1211,6 +1211,17 @@ fn manifest(
     let s = &labels.settings;
     let reach = crate::fit::prediction_request::ResolvedPredict::from_settings(s)?.forecast_reach();
     let particles = s["particles"].as_u64().map(|n| n as usize);
+    // A forecast's state source, as its prediction resolved it: from the
+    // fit's stored states, each draw's samples are its forward replicates
+    // and no filter ran; from a filter, they are its particles.
+    let state_source: Option<crate::fit::prediction_request::StateSource> =
+        serde_json::from_value(s["state_source"].clone()).map_err(|e| format!("the prediction's state_source: {e}"))?;
+    let fit_replicates = match state_source {
+        Some(crate::fit::prediction_request::StateSource::Fit) => Some(
+            s["replicates"].as_u64().map(|n| n as usize)
+                .ok_or("internal error: a forecast from the fit's stored states records no replicates")?),
+        _ => None,
+    };
     let posterior = labels.parameters == "posterior";
     let mut modes: BTreeMap<&'static str, serde_json::Value> = BTreeMap::new();
     for c in &scored.cells {
@@ -1218,18 +1229,20 @@ fn manifest(
         if modes.contains_key(mode.as_str()) {
             continue;
         }
-        let per_draw = match mode {
-            ScoreMode::FreeForward => 1,
-            ScoreMode::OneStep | ScoreMode::Forecast => particles.unwrap_or(1).max(1),
+        let per_draw = match (mode, fit_replicates) {
+            (ScoreMode::FreeForward, _) => 1,
+            (ScoreMode::Forecast, Some(r)) => r,
+            (ScoreMode::OneStep | ScoreMode::Forecast, _) => particles.unwrap_or(1).max(1),
         };
         let n_draws = c.samples.len() / per_draw;
         let provenance = if posterior { score::trace::Provenance::Posterior { n_draws } } else { score::trace::Provenance::PlugIn };
-        let basis = match mode {
-            ScoreMode::OneStep | ScoreMode::Forecast => score::trace::PredictiveBasis::Filtered,
-            ScoreMode::FreeForward if scored.ode => {
+        let basis = match (mode, fit_replicates) {
+            (ScoreMode::Forecast, Some(r)) => score::trace::PredictiveBasis::FitStates { replicates_per_draw: r },
+            (ScoreMode::OneStep | ScoreMode::Forecast, _) => score::trace::PredictiveBasis::Filtered,
+            (ScoreMode::FreeForward, _) if scored.ode => {
                 score::trace::PredictiveBasis::OdeFreeForward { samples_per_draw: 1 }
             }
-            ScoreMode::FreeForward => score::trace::PredictiveBasis::SimulatedFreeForward,
+            (ScoreMode::FreeForward, _) => score::trace::PredictiveBasis::SimulatedFreeForward,
         };
         modes.insert(mode.as_str(), serde_json::json!({
             "provenance": provenance,
