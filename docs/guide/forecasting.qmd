@@ -391,8 +391,10 @@ each depend on.
 row after it: a cubic-spline table, whose value at every time depends on every
 row, or a linear table whose origin falls between two rows, whose value at the
 origin interpolates toward the next. A table that ends at or before the origin
-has no row after it, and a forecast past its end needs `hold`.
-<!-- pending: covariate hold past table end -->
+has no row after it to be prospective or realised, so `hold`, which carries its
+last value forward, is the only statement it takes, and a forecast that reads it
+after the origin needs it; a cubic-spline table that ends by the origin cannot
+be held, and the refusal says to extend the table.
 
 A column of the data that the likelihood reads as known, such as the number
 tested in a test-positivity stream, has the same question attached. A forecast
@@ -434,9 +436,8 @@ same rows and differ in how the state at the origin is computed. One
 stored state per draw carries more Monte Carlo error than a filter's swarm of
 particles, so the fit source's defaults use more draws and fewer trajectories
 per draw: 4000 draws and 25 replicates, where the filter's are 200 draws and,
-unless `--particles` says otherwise, the particle count the fit's own filter
-used. <!-- pending: particles default --> This fit has 800 draws, and
-`--n-draws 800` takes all of them.
+for a PGAS fit, whose conditional SMC particles are not a filtering count, 500
+particles. This fit has 800 draws, and `--n-draws 800` takes all of them.
 
 The default source is `filter`. The fit source is refused for a fit made by
 another method, for a forecast from a later `--origin` or one conditioned on
@@ -484,11 +485,15 @@ filter of one of the 200 draws collapses during the epidemic's rise:
 camdl predict @ho --condition filter --particles 5
 ```
 
-The remedy the message names is more particles. A one-step prediction and a
-forecast run, by default, as many particles per draw as the fit's own filter
-did, 1000 here. `--particles` sets the count for one prediction, and
-`[predict] particles = N` in the fit config sets it for every prediction made
-from that fit. <!-- pending: particles default -->
+The remedy the message names is more particles. `--particles` sets the count
+for one prediction, and `[predict] particles = N` in the fit config sets it for
+every prediction made from that fit's runs; it is not part of the fit's
+identity, so adding it computes nothing again. Without either, a one-step
+prediction or a forecast runs as many particles per draw as a filter the fit ran
+(a PMMH fit's `particles`, 1000 here, or an IF2 fit's
+`[method.loglik_eval] n_particles`), else 500. The manifest records the count
+and where it came from (`particles`, with `source` one of `flag`, `fit_config`,
+`fit_filter` or `default`).
 A filter that collapses at every count you can afford is a sign that the model
 cannot produce the data, which no particle count repairs.
 

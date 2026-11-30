@@ -538,12 +538,16 @@ until each such forcing has a statement
   origin, since `hold` changes only values after it; a linear table whose origin
   falls between two rows cannot be held, and neither can a cubic-spline table.
 
-A table whose last row is at or before the origin has no row after it, and the
-forecast's simulation would evaluate it past its range. Such a forecast is
-refused until the forcing is stated `hold`, which carries the last row's value
-forward and says so in `forecast.json`.
-
-<!-- pending: covariate hold past table end -->
+A table whose last row is at or before the origin, and which the simulation
+after the origin reads, has no row after the origin to be prospective or
+realised: its values there are its last row's, extrapolated. For such a forcing
+`hold` is the only statement accepted and the one required; it carries that last
+value forward. `prospective` and `realised` are refused with the advice to state
+`hold` or extend the table, and a cubic-spline table, which cannot be held, is
+refused with the advice to extend it. A table with rows after the origin whose
+reach also passes its last row is stated as any other, and `forecast.json`
+records the span of arguments read past the end beside the statement
+(`extrapolated`, with `after`, `to` and `on`).
 
 The statements are part of the prediction's identity and are written to
 `forecast.json`, with the rows after the origin each phase depends on. Which

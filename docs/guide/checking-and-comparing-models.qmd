@@ -130,8 +130,6 @@ own particle filter, so the score is that of the model's predictive
 distribution with its parameter uncertainty included, not of one parameter
 value. Higher is better.
 
-<!-- pending: particles default -->
-
 ```{.camdl-run}
 camdl compare @r0 @negbin --replicates 5
 ```
