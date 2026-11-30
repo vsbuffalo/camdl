@@ -224,7 +224,10 @@ The _training rows_ are the rows the parameters were fitted to. The
 _conditioning rows_ are the rows the latent state at the origin was conditioned
 on. To condition the state on rows is to run a particle filter through them, so
 that the particles at the origin approximate the distribution of the state given
-those rows.
+those rows. A PGAS fit already holds such a state for each of its draws, the
+last state of the latent path the sampler drew with it, and `--state-source fit`
+starts a forecast from that state instead of running a filter (§3.5); the
+conditioning rows are the training rows either way.
 
 camdl records the two separately because they answer different questions about a
 prediction. Whether the parameters were fitted to a row decides whether that
@@ -533,7 +536,14 @@ until each such forcing has a statement
   does not read the table after it. It is offered only when the value it
   carries, the filter before the origin and the fit depend on no row after the
   origin, since `hold` changes only values after it; a linear table whose origin
-  falls between two rows cannot be held.
+  falls between two rows cannot be held, and neither can a cubic-spline table.
+
+A table whose last row is at or before the origin has no row after it, and the
+forecast's simulation would evaluate it past its range. Such a forecast is
+refused until the forcing is stated `hold`, which carries the last row's value
+forward and says so in `forecast.json`.
+
+<!-- pending: covariate hold past table end -->
 
 The statements are part of the prediction's identity and are written to
 `forecast.json`, with the rows after the origin each phase depends on. Which
@@ -975,8 +985,10 @@ caller that reaches it has cut the streams wrongly.
 [`fixed_origin_forecast`](rust:cli::fit::forecast_driver::fixed_origin_forecast)
 is the driver. It takes the plan, each stream cut to its conditioning rows, one
 parameter vector per draw, and the held-out value of each target where one is
-bound. For each draw it runs the bootstrap particle filter over the conditioning
-rows with the targets appended to their streams.
+bound. Under the filter state source, the default, it runs for each draw the
+bootstrap particle filter over the conditioning rows with the targets appended
+to their streams; the fit source, which starts each draw from its stored state,
+is described at the end of this section.
 
 A target is appended as a row with no value, or with its held-out value wrapped
 as [`ObsCell::HeldOut`](rust:sim::inference::multi_stream_obs::ObsCell). The
@@ -1039,8 +1051,30 @@ the data, would stand in every later row's mixture. A forecast from the end of
 the training rows assimilates no row after them, so its draws keep equal weights
 under either policy; a forecast from a later origin is weighted as above.
 
-The driver runs a fresh filter per draw whatever method produced the draws. A
-PGAS fit also stores sampled state paths, and the forecast does not read them.
+The state at the origin has two sources, chosen with `--state-source`
+([`StateSource`](rust:cli::fit::prediction_request::StateSource)). Under
+`filter`, the default, the driver runs the filter above, of `--particles`
+particles, per draw, whatever method produced the draws. Under `fit` it reads,
+for each selected draw, the restart state its PGAS fit stored at the end of the
+training rows (`chain_N/restart_states.tsv`: the compartment counts and each
+stream's running total since its last reset), checks that the state was stored
+with the draw's own parameters, at the origin and for the same model
+([`OriginEnsemble::from_fit`](rust:cli::fit::origin_ensemble::OriginEnsemble::from_fit)),
+and simulates `--replicates` trajectories forward from it. A PGAS draw is a pair
+(θ_m, X_m) with the latent path X_m drawn from p(X | θ_m, training rows), so the
+last state of X_m is a draw from the distribution the filter approximates; one
+state per draw carries more Monte Carlo error than a filter's swarm and costs no
+filtering, so the fit source's defaults are 4000 draws and 25 replicates per
+draw where the filter's are 200 draws. The fit source is refused for a fit of
+another method, a fit missing a state for any draw, a forecast from a later
+`--origin` or with rows conditioned on after the training rows, a target whose
+period began before the origin (§1.6), and a forecast with scenario or sweep
+arms; it is never mixed with the filter across draws. `--replicates` is refused
+under the filter source and `--particles` under the fit source. The default
+stays `filter` because the measurement of the two sources
+(`docs/dev/notes/2026-11-29-pgas-state-source-measurement.md`) did not pass its
+criteria for a change. `forecast.json` records the source under `state_source`,
+with the ensemble's digest under the fit source.
 
 ### 3.6 What is not a type
 
@@ -1080,14 +1114,22 @@ columns of the score files are in the run specification, §2.2.4.
 ### 4.2 The log score of a forecast target
 
 The predictive distribution of a fixed-origin forecast at a target is the
-equal-weight mixture over _M_ draws and _N_ particles per draw (§3.5). Its
-density at an observed value `y` is estimated by the mean, over the `M·N`
-samples, of the observation density of `y` at each particle's state:
+mixture over _M_ draws and _N_ particles per draw (§3.5), draw _m_ at weight w̃_m
+and each of its particles at w̃_m / N. The weights are equal, w̃_m = 1/M, from the
+training extent and under `--parameter-update fixed`, and the Pareto-smoothed
+importance weights of §3.5 from a later origin. Under the fit source _N_ is the
+number of replicates per draw. The density at an observed value `y` is estimated
+by the weighted mean, over the `M·N` samples, of the observation density of `y`
+at each particle's state:
 
 ```text
-p̂(y) = (1 / MN) · Σ_{m,i} p(y | x_{m,i}, θ_m)
-log p̂(y) = logsumexp_{m,i} ℓ_{m,i} − log(MN),   ℓ_{m,i} = log p(y | x_{m,i}, θ_m)
+p̂(y) = Σ_m (w̃_m / N) · Σ_i p(y | x_{m,i}, θ_m)
+log p̂(y) = logsumexp_{m,i} (log w̃_m + ℓ_{m,i}) − log N,   ℓ_{m,i} = log p(y | x_{m,i}, θ_m)
 ```
+
+With equal weights this is `logsumexp_{m,i} ℓ_{m,i} − log(MN)`, which is what
+[`log_mean_exp`](rust:cli::fit::forecast_score::log_mean_exp) computes in the
+driver's tests.
 
 No particle fails after the origin: the driver refuses the forecast at any
 non-finite weight there. So the forecast's joint predictive with survival and
@@ -1102,7 +1144,8 @@ value at each particle at the target's end. This uses the likelihood code a fit
 uses, at a stop where nothing has been assimilated, and the result enters no
 weight. The driver returns the values as
 [`Forecast::held_out_log_liks`](rust:cli::fit::forecast_driver::Forecast), and
-[`log_mean_exp`](rust:cli::fit::forecast_score::log_mean_exp) reduces them.
+`camdl score` reduces them over the row's mixture
+([`Mixture`](rust:cli::fit::mixture::Mixture)) with the draws' weights.
 
 The score is the log of the mean density. The mean of per-draw log scores is a
 different quantity. By Jensen's inequality it is no larger, and it measures the
@@ -1281,9 +1324,14 @@ Each of these is refused or absent.
   extent, or one after the last row given. Each is refused.
 - A forecast from an unconditioned state (`--condition none` with `--horizon`).
   It is refused.
-- Updating the parameters by rows after the training rows. Rows supplied to a
-  one-step prediction, or before a later origin, condition each draw's state,
-  and every draw keeps its weight in the training posterior (§1.3).
+- Refitting the parameters to rows after the training rows. Rows supplied to a
+  one-step prediction, or before a later origin, condition each draw's state
+  and, under `--parameter-update reweight`, reweight the training posterior's
+  draws (§1.3); no command draws new parameter values from the posterior given
+  those rows. When the weights are marked unreliable, the remedy is a fit to the
+  longer series.
+- A forecast from a PGAS fit's stored states at a later origin. The fit stores
+  each draw's state at the end of its training rows only (§3.5).
 - A fixed-origin forecast on the ODE backend. The value of a flow target would
   be the difference of the cumulative flow at the target's two ends on each
   draw's trajectory, plus observation noise. It is refused, and an ODE fit is
@@ -1313,6 +1361,9 @@ Each of these is refused or absent.
 | `fit/forecast_covariates.rs`       | which forcings a forecast reads after its origin, and the `--covariate` statements  |
 | `fit/forecast_output.rs`           | `camdl predict --horizon`: the refusals, the plan, the tables, `forecast.json`      |
 | `fit/forecast_score.rs`            | the marginal and joint log scores                                                   |
+| `fit/draw_weights.rs`              | the draws' importance ratios, their Pareto smoothing and the reliability record     |
+| `fit/origin_ensemble.rs`           | a PGAS fit's stored states at the origin, under `--state-source fit`                |
+| `fit/mixture.rs`                   | a row's predictive mixture: draw weights, surviving particles, the log scores       |
 | `fit/scoring.rs`                   | the rules applied to each scored row, and `OutcomeBinding`                          |
 | `score_command.rs`                 | `camdl score`: the outcome files, the agreement check, the recomputation            |
 | `fit/predict.rs`                   | the free-forward and one-step engines, `RowRole`, the prediction's options          |
