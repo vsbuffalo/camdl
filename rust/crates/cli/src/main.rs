@@ -158,7 +158,7 @@ pub(crate) struct GlobalArgs {
     #[arg(long, global = true, help_heading = "Global options")]
     no_ir_cache: bool,
 
-    /// Disable loop-invariant code motion (gh#272). LICM is ON by default: it
+    /// Disable loop-invariant code motion. LICM is ON by default: it
     /// hoists param/table-only subexpressions (e.g. an in-model gravity coupling
     /// kernel) out of the per-step rate evaluation so a fittable kernel runs at
     /// precomputed-kernel speed. It is value-preserving, so `--no-licm` is just
@@ -3135,7 +3135,7 @@ fn check_obs_times_on_snapshot_grid(
          between snapshots would read the earlier snapshot — a flow would \
          report its whole interval on one boundary and zeros elsewhere, and a \
          stock would step. The output would still carry the requested \
-         timestamps, so the error is invisible in the file (gh#589).\n  \
+         timestamps, so the error is invisible in the file.\n  \
          Required: every observation time must also be an output time.\n  \
          Note the output schedule defaults to every 1.0 {}, independent of \
          `dt` — so sub-unit observation times need an explicit \
@@ -3146,7 +3146,7 @@ fn check_obs_times_on_snapshot_grid(
          not an `emit_schedule` — the output schedule must be fine enough to \
          include them. If the run's horizon comes from a scenario's \
          `simulate {{ to }}` or a `--to` override extending past an \
-         `at = [...]` output list (gh#561, gh#626), the recording grid does \
+         `at = [...]` output list, the recording grid does \
          not extend with it — add the extended window's times to the `at` \
          list, or drop the per-scenario `to` / the `--to`.",
         stream,

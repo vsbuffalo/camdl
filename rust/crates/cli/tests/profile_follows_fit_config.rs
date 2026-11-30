@@ -342,7 +342,7 @@ fn a_profile_without_a_fit_problem_is_refused() {
     let mut args: Vec<&str> = vec!["--sweep", "gamma=0.15", "--rw-sd", "beta=auto"];
     args.extend_from_slice(&NL);
     let o = profile(tmp.path(), &args);
-    assert_refused(&o, "no --fit", &["--fit", "gh#1354"]);
+    assert_refused(&o, "no --fit", &["--fit", "not accepted yet"]);
     assert!(point_files(tmp.path(), "mle.toml").is_empty(),
         "a refused profile must store no cell");
 }

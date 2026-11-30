@@ -44,7 +44,7 @@ pub fn check_fit_summary_schema(v: &serde_json::Value, filename: &str) -> Result
         )),
         None => Err(format!(
             "{filename} carries no `schema` tag, so it predates the tag \
-             altogether (gh#728) and this camdl reads \
+             altogether and this camdl reads \
              `{FIT_SUMMARY_SCHEMA}`. Its `rhat` is the classic \
              Gelman–Rubin statistic and its `ess` a suppressed per-chain sum, \
              not the rank-normalized and bulk statistics this camdl reports \

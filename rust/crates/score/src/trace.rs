@@ -58,6 +58,11 @@ pub enum Provenance {
     Posterior { n_draws: usize },
 }
 
+/// What a score carrying an optimism caveat is not: a leave-future-out score
+/// refits the model at each forecast origin to the rows before it.
+pub const NOT_LFO: &str =
+    "such a score is not a leave-future-out score, which would refit the model at each forecast origin.";
+
 /// How the predictive at one θ was formed — the basis axis (gh#312),
 /// orthogonal to [`Provenance`] (how θ enters) and [`Conditioning`] (what θ
 /// saw).
@@ -501,11 +506,10 @@ impl PrequentialTrace {
         out
     }
 
-    /// A one-line caveat when the score is optimistic on either axis — plug-in
-    /// (under-dispersed: scored at a single θ) and/or in-sample (θ fit to all
-    /// the data, so it has seen the future). Returns `None` only when the score
-    /// is honest on both axes (out-of-sample posterior). #295: the number must
-    /// never be silently read as a true out-of-sample forecast score.
+    /// The reasons the score is optimistic, one clause each: plug-in
+    /// (under-dispersed: scored at a single θ), of unknown conditioning, and/or
+    /// in-sample (θ fit to all the data, so it has seen the future). Empty only
+    /// when the score is honest on every axis (out-of-sample posterior).
     ///
     /// The in-sample clause names the bias in *differences* as well as in the
     /// level, because a difference is what model comparison reads. The
@@ -514,31 +518,29 @@ impl PrequentialTrace {
     /// observations (the bias term the AIC/DIC/WAIC corrections estimate), so
     /// the more flexible of two models collects more of it and Δelpd tilts its
     /// way.
-    pub fn optimism_caveat(&self) -> Option<String> {
-        let plug_in = self.provenance == Provenance::PlugIn;
-        let in_sample = self.conditioning == Conditioning::InSample;
-        let unknown = self.conditioning == Conditioning::Unknown;
-        if !plug_in && !in_sample && !unknown {
-            return None;
-        }
-        let mut why: Vec<&str> = Vec::new();
-        if plug_in {
+    pub fn optimism_clauses(&self) -> Vec<&'static str> {
+        let mut why: Vec<&'static str> = Vec::new();
+        if self.provenance == Provenance::PlugIn {
             why.push("plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed)");
         }
-        if unknown {
+        if self.conditioning == Conditioning::Unknown {
             why.push("of unknown conditioning (nothing records which rows θ was fitted to, so any scored row may have trained it)");
         }
-        if in_sample {
+        if self.conditioning == Conditioning::InSample {
             why.push(
                 "in-sample (θ fit to all the data → optimistic in absolute level, by \
                  roughly the effective number of parameters fit, which does not cancel \
                  in a Δelpd and so biases differences toward the more flexible model)",
             );
         }
-        Some(format!(
-            "scores are {} — not a leave-future-out forecast score. See LFO (#295).",
-            why.join("; and "),
-        ))
+        why
+    }
+
+    /// A one-line caveat when the score is optimistic on any axis of
+    /// [`Self::optimism_clauses`]; `None` when it is honest on all of them.
+    pub fn optimism_caveat(&self) -> Option<String> {
+        let why = self.optimism_clauses();
+        (!why.is_empty()).then(|| format!("scores are {}; {NOT_LFO}", why.join("; and ")))
     }
 
     /// The streams the trace scored, in the order they first appear. Empty

@@ -324,8 +324,8 @@ impl WeightsRecord {
 /// The label a prediction under `--parameter-update fixed` carries where
 /// conditioning rows after the training rows have values.
 pub(crate) const PARAMETERS_NOT_UPDATED: &str =
-    "the parameters were not updated: under --parameter-update fixed every draw keeps equal weight after the rows \
-     after the training rows";
+    "the parameters were not updated: under --parameter-update fixed every draw keeps equal weight, so the rows \
+     assimilated after the training rows update each draw's latent state and not the weights";
 
 /// The name a manifest gives a reason weights are unreliable.
 fn why_name(why: WhyUnreliable) -> &'static str {

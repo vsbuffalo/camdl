@@ -3096,11 +3096,40 @@ fn warning_lines(rows: &[Row], base_idx: usize, checks: &Preflight, accuracy: &[
 
 /// The optimism caveat carried by the compared traces — plug-in, in-sample
 /// or of unknown conditioning, and what that does to the level and to the
-/// differences — from the first row whose trace carries one
-/// (`PrequentialTrace::optimism_caveat`); `None` when every trace is a
-/// posterior mixture scored held out.
+/// differences (`PrequentialTrace::optimism_clauses`); `None` when every
+/// trace is a posterior mixture scored held out. When every row carries the
+/// same clauses the caveat says "scores are"; when they differ it names the
+/// rows each set of clauses applies to, and the rows with none.
 fn optimism_caveat(rows: &[Row]) -> Option<String> {
-    rows.iter().find_map(|r| r.trace.optimism_caveat())
+    let clauses: Vec<Vec<&str>> = rows.iter().map(|r| r.trace.optimism_clauses()).collect();
+    let mut groups: Vec<(&Vec<&str>, Vec<&str>)> = Vec::new();
+    for (row, why) in rows.iter().zip(&clauses) {
+        if why.is_empty() {
+            continue;
+        }
+        match groups.iter_mut().find(|(w, _)| *w == why) {
+            Some((_, names)) => names.push(&row.name),
+            None => groups.push((why, vec![&row.name])),
+        }
+    }
+    let covered: usize = groups.iter().map(|(_, names)| names.len()).sum();
+    match groups.as_slice() {
+        [] => None,
+        [(why, _)] if covered == rows.len() =>
+            Some(format!("scores are {}; {}", why.join("; and "), score::trace::NOT_LFO)),
+        _ => {
+            let quote = |names: &[&str]| names.iter().map(|n| format!("'{n}'")).collect::<Vec<_>>().join(", ");
+            let mut parts: Vec<String> = groups.iter()
+                .map(|(why, names)| format!("the scores of {} are {}", quote(names), why.join("; and ")))
+                .collect();
+            if covered < rows.len() {
+                let free: Vec<&str> = rows.iter().zip(&clauses)
+                    .filter(|(_, w)| w.is_empty()).map(|(r, _)| r.name.as_str()).collect();
+                parts.push(format!("the scores of {} carry none of these", quote(&free)));
+            }
+            Some(format!("{}; {}", parts.join("; "), score::trace::NOT_LFO))
+        }
+    }
 }
 
 fn fmt_table_row(cells: &[String], widths: &[usize]) -> String {
@@ -3730,7 +3759,7 @@ mod tests {
                 "the {fmt} rendering carries the miscalibration flag:\n{text}");
             assert!(text.contains("SamplesNotSaved"),
                 "the {fmt} rendering carries the trace warning:\n{text}");
-            assert!(text.contains("not a leave-future-out forecast score"),
+            assert!(text.contains("not a leave-future-out score"),
                 "the {fmt} rendering carries the optimism caveat:\n{text}");
         }
 
@@ -3740,7 +3769,7 @@ mod tests {
         assert_eq!(v["rows"][0]["provenance"], "plug_in",
             "and how the predictive was built:\n{json}");
         assert!(v["optimism_caveat"].as_str()
-                .is_some_and(|s| s.contains("not a leave-future-out forecast score")),
+                .is_some_and(|s| s.contains("not a leave-future-out score")),
             "the caveat is a top-level field:\n{json}");
         assert_eq!(v["rows"][1]["warnings"][0]["kind"], "samples_not_saved",
             "the trace's own warnings ride with its row:\n{json}");
@@ -4558,7 +4587,7 @@ Conditioning: in-sample — θ fit to all scored data; Δelpd favors the more fl
 ⓘ not checked for a shared observation set: 'a' (a test fixture); 'b' (a test fixture). A difference against such a row may be a data difference, not a model difference.
 ⓘ filter settings not recorded for 'a' (trace older than schema 5); not checked; filter settings not recorded for 'b' (trace older than schema 5); not checked
 note: lag-1 autocorrelation of the per-step Δelpd vs baseline: b +0.25
-note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model) — not a leave-future-out forecast score. See LFO (#295).
+note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model); such a score is not a leave-future-out score, which would refit the model at each forecast origin.
 Definitions and caveats: `camdl compare --explain` (or `camdl docs model-comparison`).
 "#;
     const SINGLE_STREAM_MD: &str = r#"| Model | T_score | elpd | Δelpd | LR | se(Δ) | evidence | crps | Δcrps | PIT_cov90 |
@@ -4573,7 +4602,7 @@ _Conditioning: in-sample — θ fit to all scored data; Δelpd favors the more f
 - ⓘ not checked for a shared observation set: 'a' (a test fixture); 'b' (a test fixture). A difference against such a row may be a data difference, not a model difference.
 - ⓘ filter settings not recorded for 'a' (trace older than schema 5); not checked; filter settings not recorded for 'b' (trace older than schema 5); not checked
 - note: lag-1 autocorrelation of the per-step Δelpd vs baseline: b +0.25
-- note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model) — not a leave-future-out forecast score. See LFO (#295).
+- note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model); such a score is not a leave-future-out score, which would refit the model at each forecast origin.
 
 _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-comparison`)._
 "#;
@@ -5373,7 +5402,7 @@ _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-compar
     "crps",
     "pit_cov90"
   ],
-  "optimism_caveat": "scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model) — not a leave-future-out forecast score. See LFO (#295).",
+  "optimism_caveat": "scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model); such a score is not a leave-future-out score, which would refit the model at each forecast origin.",
   "overrides": [],
   "rows": [
     {
@@ -5638,7 +5667,7 @@ Conditioning: in-sample — θ fit to all scored data; Δelpd favors the more fl
 ⓘ not checked for a shared observation set: 'a' (a test fixture, built from scores alone); 'b' (a test fixture, built from scores alone). A difference against such a row may be a data difference, not a model difference.
 ⓘ filter settings not recorded for 'a' (trace older than schema 5); not checked; filter settings not recorded for 'b' (trace older than schema 5); not checked
 ⚠ 'b' stream 'south': PIT 90%-coverage 0.00 (nominal 0.90) — likely overconfident.
-note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model) — not a leave-future-out forecast score. See LFO (#295).
+note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model); such a score is not a leave-future-out score, which would refit the model at each forecast origin.
 Definitions and caveats: `camdl compare --explain` (or `camdl docs model-comparison`).
 "#;
     const TWO_STREAM_MD: &str = r#"| Model | T_score | elpd | Δelpd | LR | se(Δ) | evidence |
@@ -5662,7 +5691,7 @@ _Conditioning: in-sample — θ fit to all scored data; Δelpd favors the more f
 - ⓘ not checked for a shared observation set: 'a' (a test fixture, built from scores alone); 'b' (a test fixture, built from scores alone). A difference against such a row may be a data difference, not a model difference.
 - ⓘ filter settings not recorded for 'a' (trace older than schema 5); not checked; filter settings not recorded for 'b' (trace older than schema 5); not checked
 - ⚠ 'b' stream 'south': PIT 90%-coverage 0.00 (nominal 0.90) — likely overconfident.
-- note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model) — not a leave-future-out forecast score. See LFO (#295).
+- note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model); such a score is not a leave-future-out score, which would refit the model at each forecast origin.
 
 _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-comparison`)._
 "#;
@@ -5679,7 +5708,7 @@ Conditioning: held-out tail (train_end = 3) — θ sealed before the scored wind
 Assimilated: 'full' assimilated cases, deaths; 'cases_only' assimilated cases.
 ⓘ not checked for a shared observation set: 'full' (a test fixture, built from scores alone); 'cases_only' (a test fixture, built from scores alone). A difference against such a row may be a data difference, not a model difference.
 ⓘ filter settings not recorded for 'full' (trace older than schema 5); not checked; filter settings not recorded for 'cases_only' (trace older than schema 5); not checked
-note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed) — not a leave-future-out forecast score. See LFO (#295).
+note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); such a score is not a leave-future-out score, which would refit the model at each forecast origin.
 Definitions and caveats: `camdl compare --explain` (or `camdl docs model-comparison`).
 "#;
     const ABLATION_MD: &str = r#"### Stream `cases`
@@ -5699,7 +5728,7 @@ _Assimilated: 'full' assimilated cases, deaths; 'cases_only' assimilated cases._
 
 - ⓘ not checked for a shared observation set: 'full' (a test fixture, built from scores alone); 'cases_only' (a test fixture, built from scores alone). A difference against such a row may be a data difference, not a model difference.
 - ⓘ filter settings not recorded for 'full' (trace older than schema 5); not checked; filter settings not recorded for 'cases_only' (trace older than schema 5); not checked
-- note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed) — not a leave-future-out forecast score. See LFO (#295).
+- note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); such a score is not a leave-future-out score, which would refit the model at each forecast origin.
 
 _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-comparison`)._
 "#;
@@ -5714,7 +5743,7 @@ Conditioning: in-sample — θ fit to all scored data; Δelpd favors the more fl
 ⓘ not checked for a shared observation set: 'a' (a test fixture, built from scores alone); 'b' (a test fixture, built from scores alone). A difference against such a row may be a data difference, not a model difference.
 ⓘ filter settings not recorded for 'a' (trace older than schema 5); not checked; filter settings not recorded for 'b' (trace older than schema 5); not checked
 ⓘ CRPS and PIT calibration not available for 'a' (trace predates the per-stream breakdown), 'b' (trace predates the per-stream breakdown).
-note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model) — not a leave-future-out forecast score. See LFO (#295).
+note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model); such a score is not a leave-future-out score, which would refit the model at each forecast origin.
 Definitions and caveats: `camdl compare --explain` (or `camdl docs model-comparison`).
 "#;
     const NONFINITE_MD: &str = r#"| Model | T_score | elpd | Δelpd | LR | se(Δ) | evidence |
@@ -5729,7 +5758,7 @@ _Conditioning: in-sample — θ fit to all scored data; Δelpd favors the more f
 - ⓘ not checked for a shared observation set: 'a' (a test fixture, built from scores alone); 'b' (a test fixture, built from scores alone). A difference against such a row may be a data difference, not a model difference.
 - ⓘ filter settings not recorded for 'a' (trace older than schema 5); not checked; filter settings not recorded for 'b' (trace older than schema 5); not checked
 - ⓘ CRPS and PIT calibration not available for 'a' (trace predates the per-stream breakdown), 'b' (trace predates the per-stream breakdown).
-- note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model) — not a leave-future-out forecast score. See LFO (#295).
+- note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model); such a score is not a leave-future-out score, which would refit the model at each forecast origin.
 
 _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-comparison`)._
 "#;
@@ -5744,7 +5773,7 @@ Conditioning: in-sample — θ fit to all scored data; Δelpd favors the more fl
 ⓘ not checked for a shared observation set: 'a' (a test fixture, built from scores alone); 'b' (a test fixture, built from scores alone). A difference against such a row may be a data difference, not a model difference.
 ⓘ filter settings not recorded for 'a' (trace older than schema 5); not checked; filter settings not recorded for 'b' (trace older than schema 5); not checked
 ⓘ CRPS and PIT calibration not available for 'a' (trace predates the per-stream breakdown), 'b' (trace predates the per-stream breakdown).
-note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model) — not a leave-future-out forecast score. See LFO (#295).
+note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model); such a score is not a leave-future-out score, which would refit the model at each forecast origin.
 Definitions and caveats: `camdl compare --explain` (or `camdl docs model-comparison`).
 "#;
     const WAIVED_MISMATCHED_HORIZON_MD: &str = r#"| Model | T_score | elpd | Δelpd | LR | se(Δ) | evidence |
@@ -5758,7 +5787,7 @@ _Conditioning: in-sample — θ fit to all scored data; Δelpd favors the more f
 - ⓘ not checked for a shared observation set: 'a' (a test fixture, built from scores alone); 'b' (a test fixture, built from scores alone). A difference against such a row may be a data difference, not a model difference.
 - ⓘ filter settings not recorded for 'a' (trace older than schema 5); not checked; filter settings not recorded for 'b' (trace older than schema 5); not checked
 - ⓘ CRPS and PIT calibration not available for 'a' (trace predates the per-stream breakdown), 'b' (trace predates the per-stream breakdown).
-- note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model) — not a leave-future-out forecast score. See LFO (#295).
+- note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model); such a score is not a leave-future-out score, which would refit the model at each forecast origin.
 
 _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-comparison`)._
 "#;
@@ -5775,7 +5804,7 @@ Conditioning: in-sample — θ fit to all scored data; Δelpd favors the more fl
 ⓘ filter settings not recorded for 'a' (trace older than schema 5); not checked; filter settings not recorded for 'b' (trace older than schema 5); not checked
 ⓘ CRPS and PIT calibration not available for 'a' (trace predates the per-stream breakdown), 'b' (trace predates the per-stream breakdown).
 note: lag-1 autocorrelation of the per-step Δelpd vs baseline: b -0.17
-note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model) — not a leave-future-out forecast score. See LFO (#295).
+note: the scores of 'a' are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model); the scores of 'b' are in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model); such a score is not a leave-future-out score, which would refit the model at each forecast origin.
 Definitions and caveats: `camdl compare --explain` (or `camdl docs model-comparison`).
 "#;
     const WAIVED_MIXED_PROVENANCE_MD: &str = r#"| Model | T_score | elpd | Δelpd | LR | se(Δ) | evidence |
@@ -5792,7 +5821,7 @@ _Conditioning: in-sample — θ fit to all scored data; Δelpd favors the more f
 - ⓘ filter settings not recorded for 'a' (trace older than schema 5); not checked; filter settings not recorded for 'b' (trace older than schema 5); not checked
 - ⓘ CRPS and PIT calibration not available for 'a' (trace predates the per-stream breakdown), 'b' (trace predates the per-stream breakdown).
 - note: lag-1 autocorrelation of the per-step Δelpd vs baseline: b -0.17
-- note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model) — not a leave-future-out forecast score. See LFO (#295).
+- note: the scores of 'a' are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model); the scores of 'b' are in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model); such a score is not a leave-future-out score, which would refit the model at each forecast origin.
 
 _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-comparison`)._
 "#;
@@ -5809,7 +5838,7 @@ Conditioning: in-sample — θ fit to all scored data; Δelpd favors the more fl
 ⓘ filter settings not recorded for 'a' (trace older than schema 5); not checked; filter settings not recorded for 'b' (trace older than schema 5); not checked
 ⓘ CRPS and PIT calibration not available for 'a' (trace predates the per-stream breakdown), 'b' (trace predates the per-stream breakdown).
 note: lag-1 autocorrelation of the per-step Δelpd vs baseline: b -0.17
-note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model) — not a leave-future-out forecast score. See LFO (#295).
+note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model); such a score is not a leave-future-out score, which would refit the model at each forecast origin.
 Definitions and caveats: `camdl compare --explain` (or `camdl docs model-comparison`).
 "#;
     const WAIVED_DATA_MISMATCH_MD: &str = r#"| Model | T_score | elpd | Δelpd | LR | se(Δ) | evidence |
@@ -5826,7 +5855,7 @@ _Conditioning: in-sample — θ fit to all scored data; Δelpd favors the more f
 - ⓘ filter settings not recorded for 'a' (trace older than schema 5); not checked; filter settings not recorded for 'b' (trace older than schema 5); not checked
 - ⓘ CRPS and PIT calibration not available for 'a' (trace predates the per-stream breakdown), 'b' (trace predates the per-stream breakdown).
 - note: lag-1 autocorrelation of the per-step Δelpd vs baseline: b -0.17
-- note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model) — not a leave-future-out forecast score. See LFO (#295).
+- note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model); such a score is not a leave-future-out score, which would refit the model at each forecast origin.
 
 _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-comparison`)._
 "#;
@@ -5842,7 +5871,7 @@ Conditioning: in-sample — θ fit to all scored data; Δelpd favors the more fl
 ⓘ not checked for a shared observation set: 'a' (a test fixture, built from scores alone); 'b' (a test fixture, built from scores alone). A difference against such a row may be a data difference, not a model difference.
 ⓘ CRPS and PIT calibration not available for 'a' (trace predates the per-stream breakdown), 'b' (trace predates the per-stream breakdown).
 note: lag-1 autocorrelation of the per-step Δelpd vs baseline: b -0.17
-note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model) — not a leave-future-out forecast score. See LFO (#295).
+note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model); such a score is not a leave-future-out score, which would refit the model at each forecast origin.
 Definitions and caveats: `camdl compare --explain` (or `camdl docs model-comparison`).
 "#;
     const WAIVED_MISMATCHED_FILTER_SETTINGS_MD: &str = r#"| Model | T_score | elpd | Δelpd | LR | se(Δ) | evidence |
@@ -5858,7 +5887,7 @@ _Conditioning: in-sample — θ fit to all scored data; Δelpd favors the more f
 - ⓘ not checked for a shared observation set: 'a' (a test fixture, built from scores alone); 'b' (a test fixture, built from scores alone). A difference against such a row may be a data difference, not a model difference.
 - ⓘ CRPS and PIT calibration not available for 'a' (trace predates the per-stream breakdown), 'b' (trace predates the per-stream breakdown).
 - note: lag-1 autocorrelation of the per-step Δelpd vs baseline: b -0.17
-- note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model) — not a leave-future-out forecast score. See LFO (#295).
+- note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model); such a score is not a leave-future-out score, which would refit the model at each forecast origin.
 
 _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-comparison`)._
 "#;
@@ -5876,7 +5905,7 @@ Assimilated: 'a' assimilated cases, deaths; 'b' assimilated cases.
 ⚠ --allow-in-sample-ablation was set for 'a', 'b': the compared fits assimilated different streams and are scored in-sample: 'b' assimilated cases; 'a' assimilated cases, deaths. Scored in-sample, Δelpd leans toward the fit that assimilated fewer streams: its θ̂ was chosen to fit the shared stream alone, while the other fit's traded that stream off against the rest, so on its own training data it fits it no better and usually slightly worse, whatever the extra streams contribute to prediction.
 ⓘ not checked for a shared observation set: 'a' (a test fixture, built from scores alone); 'b' (a test fixture, built from scores alone). A difference against such a row may be a data difference, not a model difference.
 ⓘ filter settings not recorded for 'a' (trace older than schema 5); not checked; filter settings not recorded for 'b' (trace older than schema 5); not checked
-note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model) — not a leave-future-out forecast score. See LFO (#295).
+note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model); such a score is not a leave-future-out score, which would refit the model at each forecast origin.
 Definitions and caveats: `camdl compare --explain` (or `camdl docs model-comparison`).
 "#;
     const WAIVED_IN_SAMPLE_ABLATION_MD: &str = r#"### Stream `cases`
@@ -5897,7 +5926,7 @@ _Assimilated: 'a' assimilated cases, deaths; 'b' assimilated cases._
 - ⚠ --allow-in-sample-ablation was set for 'a', 'b': the compared fits assimilated different streams and are scored in-sample: 'b' assimilated cases; 'a' assimilated cases, deaths. Scored in-sample, Δelpd leans toward the fit that assimilated fewer streams: its θ̂ was chosen to fit the shared stream alone, while the other fit's traded that stream off against the rest, so on its own training data it fits it no better and usually slightly worse, whatever the extra streams contribute to prediction.
 - ⓘ not checked for a shared observation set: 'a' (a test fixture, built from scores alone); 'b' (a test fixture, built from scores alone). A difference against such a row may be a data difference, not a model difference.
 - ⓘ filter settings not recorded for 'a' (trace older than schema 5); not checked; filter settings not recorded for 'b' (trace older than schema 5); not checked
-- note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model) — not a leave-future-out forecast score. See LFO (#295).
+- note: scores are plug-in (scored at a single θ, dropping parameter uncertainty → under-dispersed); and in-sample (θ fit to all the data → optimistic in absolute level, by roughly the effective number of parameters fit, which does not cancel in a Δelpd and so biases differences toward the more flexible model); such a score is not a leave-future-out score, which would refit the model at each forecast origin.
 
 _Definitions and caveats: `camdl compare --explain` (or `camdl docs model-comparison`)._
 "#;

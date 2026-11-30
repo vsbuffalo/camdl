@@ -3133,7 +3133,7 @@ pub fn check_reactive_baked_emit_end(
              reactive policies and stream '{}''s emit schedule is baked to \
              end at the model horizon t = {old_end} — the policies would \
              silently stop monitoring at the old horizon while the dynamics \
-             run on (gh#626).\n  Fix: declare the emit schedule's end \
+             run on.\n  Fix: declare the emit schedule's end \
              explicitly past the intended horizon, or run without --to.",
             o.name,
         ));
@@ -3824,8 +3824,8 @@ pub fn simulate_compiled(
             crate::out::detached().say(format_args!(
                 "{w} every `at = [...]` output time is beyond the \
                  simulation horizon (t_end = {t_end}); the trajectory will have no rows \
-                 (gh#125). Add output times within [t_start, t_end], raise t_end, \
-                 or drop a shortening `--to` (gh#626)."
+                . Add output times within [t_start, t_end], raise t_end, \
+                 or drop a shortening `--to`."
             ));
         }
     }

@@ -4087,7 +4087,7 @@ fn run_predict(
                          free-forward replay. The saved smoothing path carries the \
                          conditioned projection (`inc_<stream>`, a mean), not a draw from \
                          it, so there is nothing conditioned to sample the observation \
-                         from (gh#722).\n  \
+                         from.\n  \
                          Fix: express the quantity over latent state \
                          (`value_at(<state expr>, last_obs)`), which IS read on the \
                          smoothing path.",
@@ -4135,7 +4135,7 @@ fn run_predict(
                         out.say(format_args!(
                             "predict: quantity `{names}` is anchored at or before \
                              last_obs — reported on the conditioned smoothing path \
-                             p(x|y), not on the free-forward replay (gh#722). \
+                             p(x|y), not on the free-forward replay. \
                              {}/{} replayed draws have a saved path; the other {} are \
                              censored for these quantities, never substituted from the \
                              replay.",
@@ -4150,7 +4150,7 @@ fn run_predict(
                              last_obs, but `--enable`/`--disable` makes every arm of this \
                              run a counterfactual, for which no conditioned path exists. \
                              They are reported on the free-forward replay, which ignores \
-                             the observations they are anchored inside (gh#722)."
+                             the observations they are anchored inside."
                         ));
                     }
                     _ if treatment_kind == TreatmentKind::PlugIn => {
@@ -4169,7 +4169,7 @@ fn run_predict(
                              draw — there is nothing conditioned to read them on. They are \
                              reported as fully censored rather than taken from the \
                              free-forward replay, which ignores every observation they are \
-                             anchored inside (gh#722).\n  \
+                             anchored inside.\n  \
                              Fix: re-fit with a PGAS method and `n_trajectories` > 0 \
                              (only PGAS saves the smoothing paths; PMMH and \
                              particle-filter methods write none), then re-run \

@@ -136,11 +136,11 @@ pub(crate) struct ProfileGates {
 pub(crate) fn refuse_data_beside_fit(a: &crate::args::ProfileArgs, out: &crate::out::Out) {
     if !a.data.is_empty() {
         out.fail("error: --data binds data beside --fit, whose problem names its own data; \
-            put the data in the fit file's [data] (gh#1354).");
+            put the data in the fit file's [data].");
     }
     if a.obs.is_some() {
         out.fail("error: --obs selects a stream beside --fit, whose problem binds its own streams; \
-            bind the streams in the fit file's [data.observations] (gh#1354).");
+            bind the streams in the fit file's [data.observations].");
     }
 }
 
@@ -268,7 +268,7 @@ pub(crate) fn resolve(
         out.fail(
             "error: a profile is of a fit problem: pass `--fit FIT.toml` (the problem the file poses, \
              stored as `camdl fit run` stores it) or `--fit @RUN` (a stored fit's). A problem posed \
-             by `--data` and the other flags alone is not accepted yet (gh#1354).",
+             by `--data` and the other flags alone is not accepted yet.",
         );
     };
     let fit = Some(fit);

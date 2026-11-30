@@ -509,7 +509,7 @@ fn rel_to_root(root: &Path, file: &Path) -> Result<String, String> {
             format!(
                 "input escapes the project directory: {}\n  \
                  `camdl mre` requires every input to live under the fit.toml's \
-                 directory ({}). Absolute or `../` paths aren't portable (gh#211) \
+                 directory ({}). Absolute or `../` paths aren't portable \
                  — move the file under the project, or make its path relative.",
                 file.display(),
                 rc.display()

@@ -595,7 +595,7 @@ pub(crate) fn check_data_columns_supplied(
         "observation stream '{}': its likelihood reads the data column(s) {} — values a \
          data file supplies and the model has no term to generate. A simulated dataset \
          has no file to read them from, and writing 0 would assert an observation the \
-         run never made (gh#829), which is then scored as real when the file is fitted \
+         run never made, which is then scored as real when the file is fitted \
          back.\n  {fix}",
         obs.name,
         aux.iter().map(|c| format!("`{c}`")).collect::<Vec<_>>().join(", "),
@@ -1377,8 +1377,8 @@ mod tests {
         let bound = bind(&run, &data);
         let err = design_of(&run, &data, &bound)
             .expect_err("a covariate stream must be refused, not written as zeros");
-        assert!(err.contains("'cases'") && err.contains("`tested`") && err.contains("gh#829"),
-            "the refusal names the stream, the column and the issue: {err}");
+        assert!(err.contains("'cases'") && err.contains("`tested`"),
+            "the refusal names the stream, and the column: {err}");
     }
 
     // ── The window fraction against the instant ratio (proposal 2026-09-09) ──

@@ -403,7 +403,7 @@ pub struct SimulateArgs {
     #[input(identity, vary = crate::input_fixtures::sim_other_model)]
     pub model: PathBuf,
 
-    /// Override the run's horizon (`simulation.t_end`), gh#626. SPEC is a
+    /// Override the run's horizon (`simulation.t_end`). SPEC is a
     /// model-time number ("120"), a calendar date (date("YYYY-MM-DD") or
     /// bare YYYY-MM-DD; needs a model origin), or an observation anchor
     /// with optional offset: "last_obs", "last_obs + 8 weeks",
@@ -439,12 +439,12 @@ pub struct SimulateArgs {
     /// `--to "last_obs + 8 weeks"` for the horizon. chain-binomial only.
     /// Two sources:
     ///   FILE — a `camdl pfilter --save-final-state` TSV, drawn from
-    ///     p(x_T | y_{1:T}) at the filter's ONE θ (gh#641). Replicate i
+    ///     p(x_T | y_{1:T}) at the filter's ONE θ. Replicate i
     ///     restores row i, so `--replicates` must equal the row count, and
     ///     `--draws` is refused (unrelated θ crossed with these states is an
     ///     incoherent (θ, x_T) product).
     ///   fit — the paired (θ_i, X_i(T)) posterior of the `--fit` run: draw i
-    ///     restores its OWN terminal latent state under its OWN θ (gh#697).
+    ///     restores its OWN terminal latent state under its OWN θ.
     ///     Requires `--draws posterior`; forecasts over the subset of draws
     ///     that have a saved latent path, and reports that count.
     #[arg(long, value_name = "FILE|fit")]
@@ -562,11 +562,11 @@ pub struct SimulateArgs {
     /// With `--draws <file.tsv>`, a fit.toml or a stored fit run whose
     /// `[fixed]` block gives the parameters absent from the file's
     /// columns their value, at the fit.toml `[fixed]` tier: `--params` and the
-    /// scenario outrank it, and a column the file provides outranks it (#273).
+    /// scenario outrank it, and a column the file provides outranks it.
     /// Also consulted (without --draws) by an anchored `--to`: the fit's
     /// [data.observations] supplies the observed times the anchor resolves
     /// against — a manual check requires --fit to come with --draws and/or
-    /// an anchored --to (gh#626).
+    /// an anchored --to.
     #[arg(long)]
     #[input(identity, vary = crate::input_fixtures::sim_fit)]
     pub fit: Option<PathBuf>,
@@ -583,7 +583,7 @@ pub struct SimulateArgs {
     /// Number of parameter draws. For --draws uniform/prior: how many to
     /// generate. For --draws posterior: a strided subsample cap across the
     /// whole cloud (default 200, matching `camdl predict` — never silently
-    /// replay a full 60k-draw posterior; gh#630).
+    /// replay a full 60k-draw posterior).
     #[arg(short = 'n', long)]
     #[input(expands)]
     pub n_draws: Option<usize>,
@@ -604,9 +604,9 @@ pub struct SimulateArgs {
     #[input(expands)]
     pub exclude_chains: Option<String>,
 
-    /// Write the sampled per-draw parameter vectors to this TSV (gh#157).
+    /// Write the sampled per-draw parameter vectors to this TSV.
     /// One row per draw, one column per parameter the draw source carries —
-    /// for `--draws prior|uniform`, only the sampled parameters (gh#949) —
+    /// for `--draws prior|uniform`, only the sampled parameters —
     /// in the column-per-param format `--draws PATH` reads back.
     /// Only written when given; written from the resolved draws, it stores
     /// nothing.
@@ -634,7 +634,7 @@ pub struct SimulateArgs {
     pub stdout: bool,
 
     /// Override the cadence at which synthetic observations are EMITTED
-    /// (`emit_schedule`), gh#656 — so one model serves a daily and a weekly
+    /// (`emit_schedule`) — so one model serves a daily and a weekly
     /// emission without editing its source. N is a plain number in the model's
     /// own `time_unit` (not the DSL `8 'weeks` spelling, which is a
     /// shell-quoting hazard): `--emit-every 7` sets every stream, and
@@ -670,7 +670,7 @@ pub struct SimulateArgs {
     pub obs_only_dir: Option<PathBuf>,
 
     /// Simulate on the observation design a fit config binds, instead of on
-    /// the model's `emit_schedule` (gh#831). FIT_TOML's `[data.observations]`
+    /// the model's `emit_schedule`. FIT_TOML's `[data.observations]`
     /// is loaded exactly as `fit run` loads it, and each stream's rows are
     /// reproduced: its observed labels, each row's own period — per-row
     /// `window_start`/`window_stop` widths included — and each `NA` hole,
@@ -684,7 +684,7 @@ pub struct SimulateArgs {
     /// from --draws (one `ds_NN/` subdirectory per draw). What it produces is
     /// a dataset, not a run: no trajectory and no store leaf are written, with
     /// --obs-dir as with --obs-only-dir. A stream whose likelihood reads a
-    /// data column is refused by name (gh#829), except a binomial `n` over a
+    /// data column is refused by name, except a binomial `n` over a
     /// ratio of flows, which the model generates and this writes. Refused
     /// with --scenario: the dataset is written from the parameter vector
     /// alone, with no scenario applied.
@@ -703,7 +703,7 @@ pub struct SimulateArgs {
     /// precision; a row that is a hole in the data still gets its value. With
     /// --draws, one `ds_NN/` subdirectory per draw. The value is a
     /// deterministic function of the run, so no data column is needed and
-    /// gh#829 does not apply. It is not a dataset: the column is named
+    /// a likelihood that reads a data column is not refused. It is not a dataset: the column is named
     /// `projected`, not the stream's observed column, so it cannot be bound
     /// back as data by accident. A likelihood may transform the projection
     /// (`mean = 0.86 * projected`); this writes the projection itself. Like
@@ -766,8 +766,7 @@ pub struct SimulateArgs {
     #[input(store)]
     pub label: Option<String>,
 
-    /// Record the Layer-1 lineage **event log** (2026-05-20 three-layer
-    /// architecture). Requires a model with `#[lineage]` annotations and a
+    /// Record the lineage **event log**. Requires a model with `#[lineage]` annotations and a
     /// backend that declares the LINEAGES capability (Gillespie /
     /// chain-binomial). The event log is a by-product of the cell, stored
     /// inside it, so asking for it never changes the cell's id (read it with
@@ -991,7 +990,7 @@ pub struct FitProblemFlags {
     pub forcing_extrapolation: ForcingExtrapolationArg,
 
     /// Override the cadence at which `[synthetic]` data is GENERATED
-    /// (`emit_schedule`), gh#656. Same grammar as `camdl simulate
+    /// (`emit_schedule`). Same grammar as `camdl simulate
     /// --emit-every`: a plain number in the model's own `time_unit` for every
     /// stream, or `NAME=N` (repeatable) for one stream by its
     /// observation-block label. This is the only fit path the emission cadence
@@ -1046,7 +1045,7 @@ pub struct FitRunFlags {
     /// rule `--starts` or the file names; any other rule is refused. The
     /// selected chains must agree (their own R̂ is checked in place of the
     /// source's whole-run verdict), and the subset is keyed into the run's
-    /// identity (gh#1056).
+    /// identity.
     #[arg(long, value_name = "IDS", value_parser = crate::fit::starts::parse_starts_chains)]
     #[input(identity, vary = crate::input_fixtures::fit_starts_chains)]
     pub starts_chains: Option<crate::chain_selection::ChainSelection>,
@@ -1098,7 +1097,7 @@ pub struct FitMethodFlags {
 
     /// Binomial sampler for the chain-binomial draws of a `pgas`, `pmmh`,
     /// `if2` or `pfilter` method: `btpe` (default) or `btrs` (Hörmann 1993;
-    /// faster, gh#747). The two samplers are not bit-compatible — a different
+    /// faster). The two samplers are not bit-compatible — a different
     /// rejection scheme accepts different draws from the same stream — so
     /// this is resolved into the method's `binomial` field and keyed into
     /// the run's identity.
@@ -1107,7 +1106,7 @@ pub struct FitMethodFlags {
     #[input(identity, vary = crate::input_fixtures::other_binomial)]
     pub binomial: Option<sim::rng::BinomialAlgorithm>,
 
-    /// Override `n_halvings` on the dt-check (gh#52). Default 2
+    /// Override `n_halvings` on the dt-check. Default 2
     /// (evaluates at dt_fit, dt_fit/2, dt_fit/4 — 7× the
     /// loglik-eval cost). Use 3 for ambiguous cases at 15×. The ladder
     /// result is stored in the run, so the override is keyed into its
@@ -1384,7 +1383,7 @@ pub struct FitSummaryArgs {
     /// mle_params.toml disagrees, fit_state.toml winner doesn't match
     /// final_params.toml, stale camdl version, etc.). Auto-enabled
     /// when `CI=true` or `CI=1` is set in the environment, matching
-    /// cargo / pytest convention. See proposal §1, §6.
+    /// cargo / pytest convention.
     #[arg(long)]
     pub strict: bool,
 
@@ -1476,7 +1475,7 @@ The role column says what part each row played in the fit:
   future     this prediction read no data row for this period: a
              free-forward row past the last row of the bound data. Without
              --data-held-out, the periods a fit's [data.holdout] file covers
-             are future too: that file is not read (gh#1309).
+             are future too: that file is not read.
   unknown    a data row of a fixed-point prediction given no
              --holdout-after: nothing records which rows the point was
              fitted to.
@@ -1484,8 +1483,8 @@ predictive.json records both sets: training_rows (the rows the parameters
 were fitted to) and conditioning_rows (the rows each band's state was filtered
 through).
 For a stream labelled by each period's start, one-step rows carry the
-period's end in `time` while free-forward rows and observed/ carry the label
-(gh#1152); the role is read by row position and is right on both.
+period's end in `time` while free-forward rows and observed/ carry the label;
+the role is read by row position and is right on both.
 Under --exclude-chains the bands land in predictive-excl<ids>/ instead, so a
 chain subset never overwrites the pooled artifact; `camdl show <fit>` lists
 every address the fit holds.
@@ -1632,7 +1631,7 @@ pub struct PredictFlags {
     /// replay is looped over every scenario and the bands are tagged by a leading
     /// `scenario` column, the same way `condition`/`treatment` already stack. No
     /// `--scenario` → a single `fitted` row (the fitted model, no overlay).
-    /// `fitted` is a reserved name: a preset cannot use it. Layer-1 emits each
+    /// `fitted` is a reserved name: a preset cannot use it. `camdl predict` emits each
     /// scenario's bands only — never a between-scenario difference ("cases averted"
     /// lives in the conditioned counterfactual fork).
     #[arg(long = "scenario", conflicts_with_all = ["enable", "disable"])]
@@ -1676,10 +1675,11 @@ pub struct PredictFlags {
     pub condition: Option<crate::fit::prediction_request::Conditioning>,
 
     /// Forecast each stream's declared periods ending within DURATION of the
-    /// end of the fit's training rows, after filtering the training rows:
-    /// `4 weeks`, `28 days`, or a bare number in the model's time unit. A
-    /// target's horizon counts that stream's own periods from the one under
-    /// way. Refused with `--condition none`.
+    /// forecast origin: the end of the fit's training rows, or the time
+    /// `--origin` names. The filter runs through the rows up to the origin
+    /// first. DURATION is `4 weeks`, `28 days`, or a bare number in the
+    /// model's time unit. A target's horizon counts that stream's own periods
+    /// from the one under way. Refused with `--condition none`.
     #[arg(long, value_name = "DURATION")]
     #[input(identity, vary = crate::input_fixtures::predict_horizon)]
     pub horizon: Option<String>,
@@ -1863,7 +1863,7 @@ pub struct PosteriorFlags {
     /// rather than extrapolation uncertainty. The one-step cell also pools over
     /// filter particles, but that affects a per-chain band's width exactly as it
     /// already affects the pooled band's; it is why those rows carry no
-    /// `rhat_*`/`ess_*` (gh#798), not a reason to leave them pooled.
+    /// `rhat_*`/`ess_*`, not a reason to leave them pooled.
     ///
     /// Composes with `--exclude-chains`, and adds no address of its own: the
     /// keyed directory is the exclusion's (`predictive-excl3_5/`), because a
@@ -2646,8 +2646,7 @@ pub struct PfilterArgs {
     /// {STEM}.streams.tsv (each stream's observed value, predictive band,
     /// log score, CRPS and PIT per step) + {STEM}.json (full typed
     /// PrequentialTrace) for the plug-in one-step-ahead predictive at the
-    /// fixed parameters, a by-product of the run. See
-    /// docs/dev/proposals/2026-04-20-prequential-evaluation.md.
+    /// fixed parameters, a by-product of the run.
     #[arg(long)]
     #[input(adds)]
     pub save_prequential: Option<String>,
@@ -2917,7 +2916,7 @@ pub struct ProfileArgs {
     /// comma-separated (`0,1,2,4`), as on `fit run`. Any other rule,
     /// the default included, is refused. The selected chains must agree
     /// (their own R̂ is checked in place of the source's whole-run verdict),
-    /// and the subset is keyed into the run's identity (gh#1056).
+    /// and the subset is keyed into the run's identity.
     #[arg(long, value_name = "IDS", value_parser = crate::fit::starts::parse_starts_chains)]
     #[input(identity, vary = crate::input_fixtures::profile_starts_chains)]
     pub starts_chains: Option<crate::chain_selection::ChainSelection>,
@@ -3728,8 +3727,8 @@ pub struct CompareArgs {
     #[arg(long)]
     pub allow_mismatched_horizon: bool,
 
-    /// Render even if the compared fits are bound to different observed data
-    /// (gh#713). By default, two fits whose `fit.meta.json` records different
+    /// Render even if the compared fits are bound to different observed data.
+    /// By default, two fits whose `fit.meta.json` records different
     /// content hashes for a shared observation stream are refused: Δelpd would
     /// then mix a model difference with a data difference, and nothing in the
     /// table would say so. Use this only when the difference is understood and
@@ -3846,7 +3845,7 @@ pub struct CompareArgs {
     #[arg(long, value_name = "[@FIT:]IDS")]
     pub chains: Vec<String>,
 
-    /// Write the per-observation Δelpd vector to PATH as a TSV (gh#706).
+    /// Write the per-observation Δelpd vector to PATH as a TSV.
     ///
     /// `Δelpd = 12 nats` says a model won; this says WHERE it won — on three
     /// weeks around an intervention, on one district, on a single reporting
@@ -3859,8 +3858,8 @@ pub struct CompareArgs {
     /// quantity is already computed to form `se(Δelpd)`; this stops discarding
     /// it. The natural consumer is a plot faceted by stream.
     ///
-    /// The per-step PIT is deliberately NOT published here until gh#629 (tie
-    /// bias in the PIT estimator) is fixed.
+    /// The per-step PIT is deliberately NOT published here because the PIT
+    /// estimator is biased where predictive draws tie with the observation.
     #[arg(long, value_name = "PATH")]
     pub pointwise: Option<PathBuf>,
 

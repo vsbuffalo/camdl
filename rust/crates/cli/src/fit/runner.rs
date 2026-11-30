@@ -2170,8 +2170,9 @@ pub(crate) fn partition_lines(
         PartitionRule::Cutoff { at } => {
             lines.push(format!(
                 "  {h} trained on {trained} row(s) through {}; {} observation row(s) \
-                 ending after {} withheld from training (their dates are stored; \
-                 scoring them arrives with the run store's scores)",
+                 ending after {} withheld from training (their dates are stored, \
+                 not their values; to score them, run `camdl predict --data \
+                 STREAM=FILE` with those rows, then `camdl score`)",
                 q(partition.extent()), total - trained, q(at)));
             for (stream, rs) in rows {
                 if let Some(r) = rs.get(partition.rows(stream)) {
@@ -2191,7 +2192,8 @@ pub(crate) fn partition_lines(
             lines.push(format!(
                 "  {h} trained on {trained} row(s) through {}; {held_out_file_rows} \
                  held-out observation row(s) bound as the tail (their dates are \
-                 stored; scoring them arrives with the run store's scores)",
+                 stored, not their values; to score them, run `camdl predict --data \
+                 STREAM=FILE` with those rows, then `camdl score`)",
                 q(partition.extent())));
         }
     }

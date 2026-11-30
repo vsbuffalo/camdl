@@ -492,9 +492,8 @@ fn design_from_refuses_the_real_shaped_survey_by_name() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(),
         "a covariate stream must be refused, not written:\n{stderr}");
-    assert!(stderr.contains("'survey'") && stderr.contains("`tested`")
-            && stderr.contains("gh#829"),
-        "the refusal names the stream, the column and the issue:\n{stderr}");
+    assert!(stderr.contains("'survey'") && stderr.contains("`tested`"),
+        "the refusal names the stream, the column:\n{stderr}");
     assert!(!out_dir.join("survey.tsv").exists() && !out_dir.join("cases.tsv").exists(),
         "nothing is written once one stream of the design cannot be drawn");
 }
@@ -597,9 +596,8 @@ fn design_from_refuses_a_covariate_stream_by_name_and_writes_nothing() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(),
         "a covariate stream must be refused, not written:\n{stderr}");
-    assert!(stderr.contains("'survey'") && stderr.contains("`tested`")
-            && stderr.contains("gh#829"),
-        "the refusal names the stream, the column and the issue:\n{stderr}");
+    assert!(stderr.contains("'survey'") && stderr.contains("`tested`"),
+        "the refusal names the stream, the column:\n{stderr}");
     assert!(!out_dir.join("survey.tsv").exists(),
         "nothing is written for a stream that cannot be drawn honestly");
 }
@@ -708,9 +706,8 @@ fn plain_simulate_obs_refuses_a_covariate_stream_by_name_and_writes_nothing() {
         let stderr = String::from_utf8_lossy(&output.stderr);
         assert!(!output.status.success(),
             "{flag}: a covariate stream must be refused, not written as zeros:\n{stderr}");
-        assert!(stderr.contains("'survey'") && stderr.contains("`tested`")
-                && stderr.contains("gh#829"),
-            "{flag}: the refusal names the stream, the column and the issue:\n{stderr}");
+        assert!(stderr.contains("'survey'") && stderr.contains("`tested`"),
+            "{flag}: the refusal names the stream, the column:\n{stderr}");
         assert!(!target.exists() || tsv_files_under(&target).is_empty(),
             "{flag}: no observation file is written for a stream that cannot be drawn");
         let in_store: Vec<PathBuf> = tsv_files_under(&store).into_iter()
@@ -743,9 +740,8 @@ fn a_quantity_over_a_covariate_stream_is_refused_by_name() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(),
         "a quantity over a covariate stream must be refused:\n{stderr}");
-    assert!(stderr.contains("'survey'") && stderr.contains("`tested`")
-            && stderr.contains("gh#829"),
-        "the refusal names the stream, the column and the issue:\n{stderr}");
+    assert!(stderr.contains("'survey'") && stderr.contains("`tested`"),
+        "the refusal names the stream, the column:\n{stderr}");
 }
 
 /// gh#829 on the multi-cell store path, the other writer that draws with no
@@ -771,9 +767,8 @@ fn multi_cell_obs_refuses_a_covariate_stream_by_name_and_writes_nothing() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(),
         "a multi-cell observation run over a covariate stream must be refused:\n{stderr}");
-    assert!(stderr.contains("'survey'") && stderr.contains("`tested`")
-            && stderr.contains("gh#829"),
-        "the refusal names the stream, the column and the issue:\n{stderr}");
+    assert!(stderr.contains("'survey'") && stderr.contains("`tested`"),
+        "the refusal names the stream, the column:\n{stderr}");
     assert!(!synth.exists() || tsv_files_under(&synth).is_empty(),
         "no observation file is written for a stream that cannot be drawn");
     let in_store: Vec<PathBuf> = tsv_files_under(&store).into_iter()
@@ -804,9 +799,8 @@ fn a_synthetic_fit_refuses_a_covariate_stream_by_name() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(),
         "a [synthetic] fit on a covariate stream must be refused:\n{stderr}");
-    assert!(stderr.contains("'survey'") && stderr.contains("`tested`")
-            && stderr.contains("gh#829"),
-        "the refusal names the stream, the column and the issue:\n{stderr}");
+    assert!(stderr.contains("'survey'") && stderr.contains("`tested`"),
+        "the refusal names the stream, the column:\n{stderr}");
     let mut written: Vec<PathBuf> = Vec::new();
     let mut stack = vec![out.clone()];
     while let Some(d) = stack.pop() {

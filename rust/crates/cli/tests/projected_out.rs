@@ -105,7 +105,7 @@ fn a_stream_reading_a_data_column_is_projected_but_not_sampled() {
     let sampled = camdl(dir.path(), &["--design-from", "fit.toml", "--obs-only-dir", "synth"]);
     assert!(!sampled.status.success(), "a sampled dataset for this stream must stay refused");
     let err = String::from_utf8_lossy(&sampled.stderr);
-    assert!(err.contains("gh#829"), "the refusal names gh#829: {err}");
+    assert!(err.contains("has no term to generate"), "the refusal says the model cannot generate the column: {err}");
 
     let projected = camdl(dir.path(), &["--design-from", "fit.toml", "--projected-out", "proj"]);
     assert!(projected.status.success(),

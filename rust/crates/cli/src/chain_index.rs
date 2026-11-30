@@ -39,7 +39,7 @@ pub fn refuse_one_based_layout(method_dir: &Path) -> Result<(), String> {
         return Err(format!(
             "{}: this leaf was written by a camdl that counted chains from 1 \
              (it holds chain_1/ and no chain_0/). camdl now counts every chain \
-             index from 0 (gh#990), the same numbering as the `chain` column of \
+             index from 0, the same numbering as the `chain` column of \
              draws.tsv, so this leaf's directories, `best_chain` and \
              `chain_eval_ids` cannot be read without shifting every chain by \
              one. Re-run the fit to rewrite the leaf under the current camdl.",
@@ -80,7 +80,7 @@ mod tests {
         // chain_1/ without chain_0/: the old numbering.
         std::fs::create_dir(dir.join("chain_1")).unwrap();
         let e = refuse_one_based_layout(&dir).unwrap_err();
-        assert!(e.contains("counted chains from 1") && e.contains("gh#990"), "{e}");
+        assert!(e.contains("counted chains from 1"), "{e}");
         // chain_0/ present: the current numbering, whatever else is there.
         std::fs::create_dir(dir.join("chain_0")).unwrap();
         assert!(refuse_one_based_layout(&dir).is_ok());

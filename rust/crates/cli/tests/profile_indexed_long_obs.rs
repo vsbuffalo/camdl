@@ -126,7 +126,7 @@ k = 5.0
 
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(!output.status.success(), "--data beside --fit must be refused:\n{stderr}");
-    assert!(stderr.contains("gh#1354"), "the refusal must name gh#1354:\n{stderr}");
+    assert!(stderr.contains("put the data in the fit file's [data]"), "the refusal says where the data goes:\n{stderr}");
     assert!(collect_logliks(&out_root).is_empty(), "a refused profile must store no point");
 }
 

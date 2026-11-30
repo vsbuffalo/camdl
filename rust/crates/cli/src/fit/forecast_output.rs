@@ -539,9 +539,9 @@ pub(crate) fn run_forecast(out: &crate::out::Out, job: ForecastJob) -> Result<Fo
         held_out.insert(s.name.clone(), rows);
     }
     if job.binding.is_none() && held_out.values().any(|r| !r.is_empty()) {
-        out.say("predict: a forecast from a stored fit computes no held-out score: the fit holds its \
-                 held-out rows' dates and not their values. `camdl score` scores the forecast against \
-                 an outcome file.");
+        out.say("predict: `camdl predict` scores no held-out row, whether the row comes from the fit (which \
+                 keeps its date and not its value) or from --data. `camdl score` scores the forecast \
+                 against an outcome file.");
     }
     for s in &mut streams {
         s.truncate_rows(partition.rows(&s.name));
