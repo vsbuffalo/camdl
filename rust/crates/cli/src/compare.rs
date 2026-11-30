@@ -615,7 +615,7 @@ pub(crate) fn cmd_compare(a: &crate::args::CompareArgs, compile: crate::util::Co
                 return None;
             }
             prepare_table(&out, rows, &waivers, baseline.as_deref())
-                .map_err(|e| refusals.extend(e)).ok()
+                .map_err(|e| push_distinct(&mut refusals, e)).ok()
         }).collect();
         if !refusals.is_empty() {
             refuse(&out, refusals.join("\n"));
@@ -657,7 +657,7 @@ pub(crate) fn cmd_compare(a: &crate::args::CompareArgs, compile: crate::util::Co
         });
         match stream_tables(&out, rows, &mine, &waivers, baseline.as_deref()) {
             Ok(t) => tables.extend(t),
-            Err(e) => refusals.extend(e),
+            Err(e) => push_distinct(&mut refusals, e),
         }
         for l in mine {
             if !leaves.contains(&l) {
@@ -685,6 +685,18 @@ pub(crate) fn cmd_compare(a: &crate::args::CompareArgs, compile: crate::util::Co
     };
     write_manifest();
     out.report_raw(rendered);
+}
+
+/// Add each of `more` to `refusals` that it does not already hold: a
+/// forecast's leads are compared as separate tables, and a refusal that
+/// does not depend on the lead (different origins, a row no table can
+/// compare) is the same sentence in every one of them.
+fn push_distinct(refusals: &mut Vec<String>, more: Vec<String>) {
+    for r in more {
+        if !refusals.contains(&r) {
+            refusals.push(r);
+        }
+    }
 }
 
 /// The distinct store roots among `roots`, in first-seen order, two

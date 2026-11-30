@@ -438,7 +438,8 @@ fn compare_differences_the_joint_score_and_reports_the_rows_with_failures() {
 }
 
 /// Two forecasts of one reach from different origins, the end of `@fit`'s
-/// training rows (day 24) and day 25, are refused, naming the origins.
+/// training rows (day 24) and day 25, are refused, naming the origins once
+/// although each of the three leads is its own table.
 #[test]
 fn forecasts_from_different_origins_are_refused() {
     let fresh = tempfile::tempdir().unwrap();
@@ -457,4 +458,5 @@ fn forecasts_from_different_origins_are_refused() {
         err.contains("the compared forecasts are issued from different origins (origin): '@end' t = 24; '@later' t = 25"),
         "{err}"
     );
+    assert_eq!(err.matches("issued from different origins").count(), 1, "{err}");
 }
