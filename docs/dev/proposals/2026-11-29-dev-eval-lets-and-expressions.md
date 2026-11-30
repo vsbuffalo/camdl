@@ -243,11 +243,29 @@ pub enum RunStateRead {
 The match is exhaustive over `Expr`, with no wildcard arm, so a new expression
 node must be classified to compile. `eval` uses it for a let's `Lowered`
 expression and for a quantity's state expression. It is written over `ir::Expr`
-because that is what `eval` holds. `sim::resolved_expr::
-references_state`
-answers a narrower question (compartments only; `dt` and `projected` fall to its
-`_ => false` arm) and is not used here, since `eval` sets `dt` to 0 and would
-otherwise write a `dt`-reading expression's value as if the step were zero.
+because that is what `eval` holds.
+
+The classification is made here, where the expression is evaluated, and not by
+the compiler, for three reasons. Quantities are already compiled into the IR,
+and `eval` needs the same answer for a quantity's expression as for a let's, so
+a compiler-side classification of lets would still need a Rust one for
+quantities: two implementations of one rule. A marker such as `ReadsRunState`
+stored in the IR would be a second copy of a fact the expression determines,
+free to disagree with it in an IR file from elsewhere, which `eval` also
+accepts. And the walk sees the expression `eval_expr` computes, shared bindings
+followed into their bodies.
+
+Two existing classifiers answer other questions and are not reused.
+`sim::resolved_expr::references_state` asks whether an expression reads
+compartment state, over resolved expressions; `dt` and `projected` fall to its
+`_ => false` arm, which is right for its callers and wrong here, since `eval`
+sets `dt` to 0 and would write a `dt`-reading expression's value as if the step
+were zero. The compiler's `Expr_analysis.dep_of_expr`
+(`ocaml/lib/ir/expr_analysis.ml`) ranks how far an expression varies (constant,
+data, parameter, time, state, projected) for the cost report of
+`camdlc inspect`; it ranks `dt` with `t`, and observation columns and anchors
+with table cells, so it would pass a `dt`-reading expression as evaluable.
+Merging the three would need a parameter saying which question is asked.
 
 ### `eval`: resolving a name
 
