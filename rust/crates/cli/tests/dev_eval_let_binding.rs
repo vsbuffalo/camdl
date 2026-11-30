@@ -195,6 +195,75 @@ fn indexed_lets_evaluate_by_cell_and_a_use_site_index_is_refused() {
     assert!(stderr.contains("reads the index 'b'"), "stderr: {stderr}");
 }
 
+const QUANTITIES: &str = r#"
+compartments { S, I, R }
+dimensions { age = [young, old] }
+stratify(by = age)
+tables {
+  k_age : age = [1.0, 2.5]
+}
+parameters {
+  beta  : rate
+  gamma : rate
+  amp   : probability
+}
+forcing {
+  seasonal : sinusoidal 'ratio {
+    baseline  = 1.0
+    amplitude = 0.2
+    period    = 365 'days
+    phase     = 0 'days
+  }
+}
+transitions {
+  infection[a in age] : S[a] --> I[a] @ beta * S[a] * I[a] / (S[a] + I[a] + R[a] + 1.0 'count)
+  recovery[a in age] : I[a] --> R[a] @ gamma * I[a]
+}
+quantities {
+  season          = 1.0 + amp * seasonal(t)
+  per_age[a in age] = beta * k_age[a]
+  prevalence      = I[young] / 1000.0
+  peak            = max(I[young])
+}
+init {
+  S[young] = 990
+  I[young] = 10
+}
+simulate {
+  from = 0 'days
+  to   = 10 'days
+  dt   = 1 'days
+}
+"#;
+
+/// A series quantity that reads no compartment is a curve over time: one
+/// column, or one per stratum cell. A series that reads state and a scalar
+/// reduction are refused.
+#[test]
+fn a_state_free_series_quantity_evaluates_and_others_are_refused() {
+    let tmp = tempfile::tempdir().unwrap();
+    std::fs::write(tmp.path().join("m.camdl"), QUANTITIES).unwrap();
+    std::fs::write(tmp.path().join("p.toml"), "beta = 0.2\ngamma = 0.1\namp = 0.5\n").unwrap();
+
+    let out = eval(tmp.path(), "seasonal,season,per_age", "0,91.25");
+    assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
+    let stdout = String::from_utf8_lossy(&out.stdout);
+    assert_eq!(
+        stdout.lines().next(),
+        Some("t\tseasonal\tseason\tper_age[young]\tper_age[old]"),
+        "stdout: {stdout}"
+    );
+    for r in rows(&stdout) {
+        assert_eq!(r[2], 1.0 + 0.5 * r[1], "row {r:?}");
+        assert_eq!(&r[3..], &[0.2, 0.2 * 2.5], "row {r:?}");
+    }
+
+    let stderr = refused(tmp.path(), "prevalence");
+    assert!(stderr.contains("'prevalence' reads compartment 'I_young'"), "stderr: {stderr}");
+    let stderr = refused(tmp.path(), "peak");
+    assert!(stderr.contains("'peak' is a scalar quantity"), "stderr: {stderr}");
+}
+
 /// A value is written as the shortest decimal that reads back as the same
 /// `f64`, so a small rate is not rounded to zero by a fixed number of places.
 #[test]

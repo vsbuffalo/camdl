@@ -16,6 +16,7 @@ use sim::{
 };
 use ir::expr::{run_state_read, Expr, RunStateRead};
 use ir::model::LetLowering;
+use ir::quantity::{Quantity, QuantityBody, QuantitySource};
 
 /// What a run-state read is, in a refusal.
 fn describe_run_state_read(r: &RunStateRead) -> String {
@@ -40,29 +41,31 @@ fn reads_run_state(name: &str, r: &RunStateRead) -> String {
     )
 }
 
-/// The expression `dev eval` evaluates for `name`: a reference to the forcing
-/// or the parameter of that name, or the lowered body of a `let`.
+/// The columns `dev eval` writes for `name`, each a header and the expression
+/// evaluated under it: one for a forcing, a parameter or a `let`, and one per
+/// stratum cell of a series quantity.
 ///
-/// Refused, with a message naming what to do instead: a `let` that reads run
-/// state, a shaped let, an indexed let that reads its use site's index, a let
-/// that does not resolve on its own, a compartment, a table, and an unknown
-/// name.
-fn resolve_named_expr(model: &ir::Model, compiled: &CompiledModel, name: &str) -> Result<Expr, String> {
+/// Refused, with a message naming what to do instead: a `let` or a quantity
+/// that reads run state, a shaped let, an indexed let that reads its use
+/// site's index, a let that does not resolve on its own, a quantity that is
+/// not a series of state, a compartment, a table, and an unknown name.
+fn resolve_named_columns(model: &ir::Model, compiled: &CompiledModel, name: &str) -> Result<Vec<(String, Expr)>, String> {
+    let one = |e: Expr| Ok(vec![(name.to_string(), e)]);
     if compiled.time_func_index.contains_key(name) {
-        return Ok(Expr::TimeFunc(ir::expr::TimeFuncWrap {
+        return one(Expr::TimeFunc(ir::expr::TimeFuncWrap {
             time_func: ir::expr::TimeFuncRef { name: name.into() },
         }));
     }
 
     if compiled.param_index.contains_key(name) {
-        return Ok(Expr::Param(ir::expr::ParamExpr { param: name.into() }));
+        return one(Expr::Param(ir::expr::ParamExpr { param: name.into() }));
     }
 
     if let Some(l) = model.lets.iter().find(|l| l.name == name) {
         return match &l.lowering {
             LetLowering::Lowered { expr } => {
                 match run_state_read(expr, &model.bindings, &model.per_eval_bindings) {
-                    None => Ok(expr.clone()),
+                    None => one(expr.clone()),
                     Some(r) => Err(reads_run_state(name, &r)),
                 }
             }
@@ -78,6 +81,11 @@ fn resolve_named_expr(model: &ir::Model, compiled: &CompiledModel, name: &str) -
                 Err(format!("'{name}' is a `let` that does not resolve on its own: {message}"))
             }
         };
+    }
+
+    let leaves: Vec<&Quantity> = model.quantities.iter().filter(|q| q.name == name).collect();
+    if !leaves.is_empty() {
+        return leaves.into_iter().map(|q| series_column(model, q)).collect();
     }
 
     if compiled.comp_index.contains_key(name) {
@@ -105,13 +113,46 @@ fn resolve_named_expr(model: &ir::Model, compiled: &CompiledModel, name: &str) -
 
     Err(format!(
         "unknown expression '{}'. `dev eval` evaluates a forcing function, a parameter or a \
-         `let` by name (not a call such as `f(t)`). Available forcing functions: {:?}, \
-         parameters: {:?}, lets: {:?}",
+         `let` or a series quantity by name (not a call such as `f(t)`). Available forcing \
+         functions: {:?}, parameters: {:?}, lets: {:?}",
         name,
         model.time_functions.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
         model.parameters.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
         model.lets.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
     ))
+}
+
+/// The column of one quantity leaf: its header (the quantity's name, with its
+/// stratum's levels in brackets for a stratified leaf, as an indexed
+/// reference is written) and its state expression, when the leaf is a series
+/// of state that reads nothing a simulation supplies.
+fn series_column(model: &ir::Model, q: &Quantity) -> Result<(String, Expr), String> {
+    let header = if q.stratum.is_empty() {
+        q.name.clone()
+    } else {
+        let levels: Vec<&str> = q.stratum.iter().map(|k| k.level.as_str()).collect();
+        format!("{}[{}]", q.name, levels.join(", "))
+    };
+    let simulate = "Run 'camdl simulate --quantities-out' to read it over a simulation.";
+    match &q.body {
+        QuantityBody::Reduced { source: QuantitySource::State(e), reduce: None } => {
+            match run_state_read(e, &model.bindings, &model.per_eval_bindings) {
+                None => Ok((header, e.clone())),
+                Some(r) => Err(reads_run_state(&header, &r)),
+            }
+        }
+        QuantityBody::Reduced { reduce: Some(_), .. } => Err(format!(
+            "'{header}' is a scalar quantity, a reduction over a simulation's output times, \
+             not a curve over time. {simulate}"
+        )),
+        QuantityBody::Reduced { source: QuantitySource::Observation { stream }, reduce: None } => Err(format!(
+            "'{header}' is the simulated observation stream '{stream}', which only a \
+             simulation draws. {simulate}"
+        )),
+        QuantityBody::Derived(_) => Err(format!(
+            "'{header}' is arithmetic over scalar quantities, not a curve over time. {simulate}"
+        )),
+    }
 }
 
 pub fn cmd_eval(a: &crate::args::EvalArgs, compile: crate::util::CompileSettings) {
@@ -185,8 +226,8 @@ pub fn cmd_eval(a: &crate::args::EvalArgs, compile: crate::util::CompileSettings
 
     let mut resolved: Vec<(String, Expr)> = Vec::new();
     for name in &a.expr {
-        match resolve_named_expr(&model, &compiled, name) {
-            Ok(expr) => resolved.push((name.clone(), expr)),
+        match resolve_named_columns(&model, &compiled, name) {
+            Ok(columns) => resolved.extend(columns),
             Err(e) => { out.fail(format!("error: {}", e)); }
         }
     }
