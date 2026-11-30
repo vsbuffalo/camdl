@@ -197,6 +197,18 @@ pub(crate) struct ForecastFailure {
     /// The model time of the failure, when one is known.
     pub time: Option<f64>,
     pub cause: String,
+    /// The option that changes the failure, when it is a loss of particles
+    /// that more of them can prevent.
+    pub remedy: Option<LostParticles>,
+}
+
+/// A draw's particles lost (`SimError::PFDegenerate`), and the option that
+/// sets how many it had: `--particles` for a filter's swarm, `--replicates`
+/// for the trajectories simulated from a fit's stored state.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub(crate) enum LostParticles {
+    Filter,
+    FitStates,
 }
 
 impl ForecastFailure {
@@ -211,7 +223,16 @@ impl ForecastFailure {
         if let Some(t) = self.time {
             s += &format!(" at t = {t}");
         }
-        s + &format!(": {}. No draw is dropped from a forecast, so none was written.", self.cause)
+        s += &format!(": {}. No draw is dropped from a forecast, so none was written.", self.cause);
+        match self.remedy {
+            Some(LostParticles::Filter) => {
+                s + " Rerun with more particles (--particles), or check the fit and the rows before the origin."
+            }
+            Some(LostParticles::FitStates) => {
+                s + " Rerun with more replicates (--replicates), or check the fit and the rows before the origin."
+            }
+            None => s,
+        }
     }
 }
 
@@ -222,7 +243,7 @@ impl std::fmt::Display for ForecastFailure {
 }
 
 fn setup(cause: impl Into<String>) -> ForecastFailure {
-    ForecastFailure { draw: None, time: None, cause: cause.into() }
+    ForecastFailure { draw: None, time: None, cause: cause.into(), remedy: None }
 }
 
 /// The driver's settings.
@@ -547,13 +568,16 @@ pub(crate) fn fixed_origin_forecast(
     };
     let mut filters: Vec<crate::fit::draw_weights::DrawFilter> = Vec::with_capacity(param_sets.len());
     for (d, params) in param_sets.iter().enumerate() {
-        let fail = |time: Option<f64>, cause: String| ForecastFailure { draw: Some(d), time, cause };
+        let fail = |time: Option<f64>, cause: String| ForecastFailure { draw: Some(d), time, cause, remedy: None };
         let stopped = |e: sim::SimError| {
-            let time = match &e {
-                sim::SimError::PFDegenerate { obs_window, .. } => union_times.get(*obs_window).copied(),
-                _ => None,
+            let (time, remedy) = match &e {
+                sim::SimError::PFDegenerate { obs_window, .. } => (
+                    union_times.get(*obs_window).copied(),
+                    Some(if ensemble.is_some() { LostParticles::FitStates } else { LostParticles::Filter }),
+                ),
+                _ => (None, None),
             };
-            fail(time, format!("the particle filter stopped: {e}"))
+            ForecastFailure { remedy, ..fail(time, format!("the particle filter stopped: {e}")) }
         };
         // Under the fit source, the draw's stored state as the forecast's
         // observation model holds it after the origin's stop, replicated.

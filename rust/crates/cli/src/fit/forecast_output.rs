@@ -1640,7 +1640,7 @@ mod tests {
     #[test]
     fn a_failure_names_the_posterior_draw_by_its_key() {
         let refs = [DrawRef { cloud_row: 0, key: Some((0, 3)) }, DrawRef { cloud_row: 40, key: Some((1, 7)) }];
-        let f = ForecastFailure { draw: Some(1), time: Some(26.0), cause: "particle 4 died".into() };
+        let f = ForecastFailure { draw: Some(1), time: Some(26.0), cause: "particle 4 died".into(), remedy: None };
         let msg = f.describe(|d| refs[d].describe());
         assert!(msg.contains("posterior draw (chain 1, draw 7), row 40 of draws.tsv at t = 26"), "{msg}");
         let unkeyed = DrawRef { cloud_row: 12, key: None };

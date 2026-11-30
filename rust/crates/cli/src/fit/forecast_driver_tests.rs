@@ -449,6 +449,20 @@ fn a_draw_whose_filter_collapses_fails_the_forecast() {
     assert!(err.to_string().contains("No draw is dropped"), "{err}");
 }
 
+/// A draw whose filter loses its particles before the origin fails the
+/// forecast naming `--particles`, the option that sets how many it had, as
+/// the one-step prediction's failure does.
+#[test]
+fn a_draw_whose_filter_loses_its_particles_names_the_particle_count() {
+    let (daily, weekly) = daily_through(24);
+    let s = setup(with_truth(compile(&fixture_source(), "lost")), &daily, &weekly, "lost").unwrap();
+    let err = (1..=20)
+        .find_map(|seed| s.run(s.plan(7.0, &["weekly_cases"]), 1, 2, seed).err())
+        .expect("a filter of two particles loses them at some seed");
+    assert_eq!(err.remedy, Some(LostParticles::Filter), "{err}");
+    assert!(err.to_string().contains("--particles"), "{err}");
+}
+
 /// Run extent (D49): a model whose run ends at the origin is extended to the
 /// latest target, and an intervention scheduled after the original end fires
 /// there. Without the extension the filter refuses the target rows.
