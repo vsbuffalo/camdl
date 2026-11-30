@@ -926,7 +926,9 @@ in `time_unit` (§2.4).
   dimension in brackets (`real [1/T]`, `positive [P*T^-1]`) is
   **E116**, with the fix `real dim 1/T`. A size below two (`real[1]`) is
   **E417**: one cell is a scalar, written `real`, and `[1]` meant as a
-  dimension is `real dim 1`.
+  dimension is `real dim 1`. Its fix writes the scalar, whose dimension is
+  inferred from its use, so the fixed model compiles where the use fixes a
+  dimension other than 1 (an overdispersion variance's is T).
 - A unit literal on a parameter (`gamma : positive 'per_year`) is **E117**, with
   the fix `positive dim 1/T`, because a parameter's value has no scale for the
   literal to convert.

@@ -37,7 +37,8 @@
 
     A refused unit literal or dimension bracket gets a machine-applicable fix
     that rewrites it as a [dim] clause, or removes it on a kind that needs
-    none; so do a one-cell size bracket ([real[1]], rewritten as [dim 1]) and
+    none; so do a one-cell size bracket ([real[1]], removed, leaving the
+    scalar whose dimension is inferred from its use) and
     a [dim] clause that repeats its kind's dimension (removed). At most one
     fix is attached per declaration, covering every refused annotation on it,
     so two fixes never overlap.
@@ -199,13 +200,22 @@ let resolve ~(kind : param_type) ~(kind_end : pos)
      if List.for_all Option.is_some sizes then begin
        match List.filter_map Fun.id sizes with
        | [ n ] when n < 2 ->
-         let fix = if n = 1 then fix_for (Some (0, 0)) else None in
+         (* The fix writes the scalar, whose dimension a kind that takes a
+            [dim] clause infers from the parameter's use. Read as a
+            dimension, an old [1] says dimensionless, which is wrong for a
+            parameter whose use fixes another dimension (an overdispersion
+            variance has dimension T), so [dim 1] is offered in the hint and
+            not applied. *)
+         let fix = if n = 1 then fix_for None else None in
          push ~sp ~ep ~code:"E417"
            ~msg:(Printf.sprintf "a parameter family needs at least two cells; `%s[%d]` \
                                  has %d" kname n n)
            ~hint:(Printf.sprintf "a single cell is a scalar, written `%s`.%s %s" kname
                     (if inferred_kind && n = 1 then
-                       Printf.sprintf " If this was a dimension annotation, write `%s dim 1`." kname
+                       Printf.sprintf " Its dimension is then inferred from its use; if \
+                                       `[1]` was a dimension annotation, `%s dim 1` \
+                                       states it, and compiles only where the parameter \
+                                       is used as a pure number." kname
                      else "")
                     see_changes) ?fix ()
        | [ _ ] ->

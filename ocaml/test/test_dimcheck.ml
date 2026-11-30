@@ -1317,11 +1317,29 @@ let test_old_annotations_refused () =
       ("x : real[6]", "E119");
       ("x : real[6, 3]", "E417") ]
 
+(* [one_param]'s model with the infection rate overdispersed by the
+   declared parameter [x], whose use fixes its dimension at T. *)
+let one_overdispersed_param decl = Printf.sprintf {camdl|
+compartments { S, I, R }
+parameters {
+  beta  : rate
+  gamma : rate
+  %s
+}
+let N = S + I + R
+transitions {
+  infection : S --> I @ overdispersed(beta * S * I / N, x)
+  recovery  : I --> R @ gamma * I
+}
+|camdl} decl
+
 (* Each refusal carries one machine-applicable fix-it; applying it yields a
-   model that compiles clean. *)
+   model that compiles clean. A one-cell bracket's fix leaves the dimension
+   to be inferred, so it compiles where the parameter's use fixes a
+   dimension other than 1, as an overdispersion variance's does. *)
 let test_old_annotations_fixits_apply () =
-  List.iter (fun (decl, want) ->
-    let src = one_param decl in
+  List.iter (fun (of_decl, decl, want) ->
+    let src = of_decl decl in
     let diags = Compiler.collect_diagnostics ~filename:"<fixit>" src in
     let fixes = List.concat_map (fun (d : Diagnostics.diagnostic) -> d.fixes) diags in
     match fixes with
@@ -1338,13 +1356,14 @@ let test_old_annotations_fixits_apply () =
       Alcotest.(check (list string)) (decl ^ " then compiles clean") []
         (List.filter (fun c -> c.[0] = 'E') (codes_of fixed))
     | fs -> Alcotest.failf "%s: expected one fix-it, got %d" decl (List.length fs))
-    [ ("x : real [1/T] in [-1, 1]", "x : real dim 1/T in [-1, 1]");
-      ("x : positive[P*T^-1]", "x : positive dim P/T");
-      ("x : positive 'per_year in [0.1, 10.0]", "x : positive dim 1/T in [0.1, 10.0]");
-      ("x : real [1]", "x : real dim 1");
-      ("x : positive 'ratio [1]", "x : positive dim 1");
-      ("x : rate 'per_day", "x : rate");
-      ("x : rate dim T^-1", "x : rate") ]
+    [ (one_param, "x : real [1/T] in [-1, 1]", "x : real dim 1/T in [-1, 1]");
+      (one_param, "x : positive[P*T^-1]", "x : positive dim P/T");
+      (one_param, "x : positive 'per_year in [0.1, 10.0]", "x : positive dim 1/T in [0.1, 10.0]");
+      (one_param, "x : real [1]", "x : real");
+      (one_param, "x : positive 'ratio [1]", "x : positive");
+      (one_param, "x : rate 'per_day", "x : rate");
+      (one_param, "x : rate dim T^-1", "x : rate");
+      (one_overdispersed_param, "x : positive [1] in [0.001, 25.0]", "x : positive in [0.001, 25.0]") ]
 
 (* A bare `positive` (no `dim` clause) is under-determined, and emits I300
    when its dimension is not fixed by its use. *)
