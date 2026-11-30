@@ -296,7 +296,8 @@ free-forward one). `--horizon DURATION` asks for a forecast, from the end of the
 training rows or from `--origin TIME`; `--condition none` with `--horizon` is
 refused, since a forecast filters the rows before its origin, and so is
 `--origin` without `--horizon`. A run of an optimizer (IF2, NLopt) is predicted
-once, at its winning point, labelled `plug_in`.
+at its winning point, repeated `--n-draws` times (default 200) under seeds of
+their own as a fixed point is, and labelled `plug_in`.
 
 Without more data, the one-step band covers the training rows: a stored fit
 keeps its held-out rows' dates and not their values, and filtering through a row
@@ -448,14 +449,26 @@ forecasts above are three predictions. The rules are in the run spec, §2.2.2,
 "Forcings read after the origin".
 
 It writes `forecast/<stream>.tsv` (one row per target: `t_start`, `t_stop`,
-`periods_ahead`, `lead`, `quantity`, the mean and the `q05…q95` band),
-`forecast-samples.tsv` (joint samples, each one trajectory across every target),
-and `forecast.json` (the origin, the reach, the rows that conditioned the
-parameters and the state, each target's design values and the design mode with
-its label, and the calendar). A forecast is computed on the chain-binomial
-backend, from a posterior (PMMH, PGAS), an optimizer's winner (IF2) or a point
-given with a model file; an ODE or Gillespie fit, `--enable`, `--disable`,
-`--model` and `--by-chain` are refused with `--horizon`.
+`periods_ahead`, `lead`, `quantity`, the mean, the `q05…q95` band, `n_samples`
+and `weights_reliable`), `forecast-samples.tsv` (joint samples, each one
+trajectory across every target), and `forecast.json` (the origin, the reach, the
+rows that conditioned the parameters and the state, the state source, each
+target's design values with each design file's provenance, each forcing's
+`--covariate` statement with the rows after the origin each phase read, and the
+calendar). A forecast is computed on the chain-binomial backend, from a
+posterior (PMMH, PGAS), an optimizer's winner (IF2) or a point given with a
+model file; an ODE or Gillespie fit, `--enable`, `--disable`, `--model` and
+`--by-chain` are refused with `--horizon`.
+
+`--state-source` says where each posterior draw's latent state at the origin
+comes from. `filter`, the default, runs a bootstrap particle filter per draw
+through the conditioning rows, of `--particles` particles. `fit` starts each
+draw from the restart state a PGAS fit stored with it at the end of its training
+rows and simulates it forward in `--replicates` replicates (default 25, with
+4000 draws unless `--n-draws` is given); it runs no filter. It is refused for a
+fit other than PGAS, for a later `--origin` or with rows conditioned on after
+the training rows, with scenario or sweep arms, and for a PGAS fit missing a
+stored state for any draw. The source is part of the prediction's identity.
 
 `--scenario NAME` and `--sweep` add _arms_ to a forecast: the fitted model is
 the first arm, each scenario and each sweep point another, and every table gains
@@ -476,16 +489,18 @@ pre-origin difference no observation reads is caught only by the check before
 the run.
 
 `--particles N` sets the particle count per posterior draw of the filters
-`predict` runs, the one-step band's and the forecast's. The default is the fit's
-own filter's count for a PMMH fit and 500 otherwise (PGAS's conditional SMC
-count is not a bootstrap-filter count). The manifest records the count and where
-it came from (`flag`, `fit_pmmh` or `default`); the count is part of the output
-address, so each count writes to its own directory. `forecast.json` also
-records, per draw, the effective sample size of the filter's weights at its last
-assimilation before the origin (before resampling), its time and ESS/N: a
-measure of the Monte Carlo reliability of the state the forecast starts from,
-not of its accuracy. `--particles` where no filter runs (`--condition none`, or
-the default on an ODE fit, which has no one-step band) is refused.
+`predict` runs, the one-step band's and the forecast's. Without it the count is
+the fit config's `[predict] particles`, else the count of a filter the fit ran
+(a PMMH fit's `particles`, or an IF2 fit's `[method.loglik_eval] n_particles`,
+default 4000), else 500. The manifest records the count and where it came from
+(`flag`, `fit_config`, `fit_filter` or `default`); the count is part of the
+output address and its source is not, so `--particles` equal to the default
+writes to the same directory as no flag. `forecast.json` also records, per draw,
+the effective sample size of the filter's weights at its last assimilation
+before the origin (before resampling), its time and ESS/N: a measure of the
+Monte Carlo reliability of the state the forecast starts from, not of its
+accuracy. `--particles` where no filter runs (`--condition none`, or the default
+on an ODE fit, which has no one-step band) is refused.
 
 With more than one arm the forecast also writes `forecast-contrasts.tsv`: per
 arm and target, the arm's predictive mean (`mean`), the fitted model's
@@ -619,11 +634,15 @@ camdl score @sir_fc --data cases=london.tsv
 For a stored fit the outcome file is the file the fit was given, held-out rows
 included; for a fixed point it is the file the prediction was given, extended
 past `--holdout-after`. Every row the prediction conditioned on must be in it
-unchanged, or the score is refused naming the first row that differs. The score
-computes the prediction again, with each outcome of a target bound as a value
-the filter evaluates and does not assimilate, and checks that it writes the
-stored prediction's files byte for byte before storing anything, so a score
-costs about what its prediction cost.
+unchanged, or the score is refused naming the first row that differs.
+`--data-held-out STREAM=FILE` gives the rows after the conditioning rows alone,
+which the command joins to the stored conditioning rows, so both spellings of
+one outcome give one score. The draw weights of a reweighted prediction are the
+prediction's, recomputed with it; the score adds none. The score computes the
+prediction again, with each outcome of a target bound as a value the filter
+evaluates and does not assimilate, and checks that it writes the stored
+prediction's files byte for byte before storing anything, so a score costs about
+what its prediction cost.
 
 The score is stored inside the prediction, at `scores/score-<12 hex>/`. A
 free-forward or one-step score writes `scored_rows.tsv` (one row per scored data
@@ -729,22 +748,25 @@ free-forward and one-step, the outcome files `compare` is given, as `--data` and
 are computed in the process and stored, and found again by the next `compare` or
 by `camdl predict` with the same options. `--draws` reaches only a sampler's
 run, which is predicted from that many posterior draws, of which `--draws 1` is
-one draw; an optimizer run (IF2, NLopt) is predicted once, at its winning point,
-labelled plug-in, whatever `--draws` is. A stored prediction or score of a
-filtered request must have run its filters at `--particles` when it is given;
-without it every input's count, a fit run's default included, must agree.
-Otherwise they are refused before anything is computed. By default
+one draw; an optimizer run (IF2, NLopt) is predicted at its winning point in
+`--draws` copies, each under its own seed, labelled plug-in. A stored prediction
+or score of a filtered request must have run its filters at `--particles` when
+it is given; without it every input's count, a fit run's default included, must
+agree. Otherwise they are refused before anything is computed. By default
 (`--replicates 1`) compare compares exactly what is stored, or predicts each fit
 run once: no filter-noise SE is estimated, the evidence column says the filter
 noise was not measured, and one note says so. `--replicates R` (R ≥ 2, such
 as 5) predicts each input at R successive seeds (a stored prediction's from its
 own seed, with its other options), each replicate scored against the outcome
 rows of the first, which gives each row a filter-noise SE that the evidence
-labels are checked against. An ODE free-forward score does not depend on the
-seed, and is predicted once, with no SE. `--condition` picks the prediction
-compared, as `camdl predict` names it: one-step (`filter`) by default where the
-backend runs a particle filter and free-forward (`none`) otherwise. `--horizon`
-compares forecasts, each lead in a table of its own.
+labels are checked against. Each row's log score is then the log-mean-exp of its
+replicates', the SE is `mc_se_elpd`, and the evidence cell reads
+`within filter noise` when `|Δelpd|` is inside twice the pair's combined SE. An
+ODE free-forward score does not depend on the seed, and is predicted once, with
+no SE. `--condition` picks the prediction compared, as `camdl predict` names it:
+one-step (`filter`) by default where the backend runs a particle filter and
+free-forward (`none`) otherwise. `--horizon` compares forecasts, each lead in a
+table of its own.
 
 A score needs the outcomes of the rows it scores. A stored fit run keeps its
 held-out rows' dates and not their values, so its held-out rows are compared
@@ -788,9 +810,10 @@ naming the field that differs, with no override: scores of rows predicted by
 different requests (free-forward, one-step, forecast), of different roles
 (training rows against held-out ones), at different forecast leads, of forecasts
 whose reach is written differently, issued from different origins, or whose
-covariates after the origin are stated differently (`realised` against not); a
-stored fit's verified held-out rows against a fixed point's declared ones; and
-rows on different predictive bases (a filter's log-likelihood estimate is biased
+covariates after the origin are stated differently (`realised` against not);
+predictions made under different `--parameter-update` policies; a stored fit's
+verified held-out rows against a fixed point's declared ones; and rows on
+different predictive bases (a filter's log-likelihood estimate is biased
 downward and an ODE score is exact). It also refuses a differing `T_score`
 (override: `--allow-mismatched-horizon`, which suppresses the Δ columns and
 waives only the times one row scored and the other did not — at every time both
