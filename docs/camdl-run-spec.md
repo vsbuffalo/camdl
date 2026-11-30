@@ -8263,8 +8263,8 @@ Two honest limitations:
   dataset and asks whether the estimator recovers that one point.
 - The cross-cell roll-up — the parameter-recovery coverage and bias table — is
   **not built**. The run prints
-  ``note: grid summary / coverage are derived views — owed by `fit recovery`
-  (gh#150 / gh#154)``.
+  ``note: grid summary / coverage are derived views, and `fit recovery` does
+  not compute them yet; see https://github.com/vsbuffalo/camdl/issues/154``.
   Until then the per-cell fits are there and the aggregation is the reader's to
   do (`camdl fit table <root> --format csv` is the starting point).
 

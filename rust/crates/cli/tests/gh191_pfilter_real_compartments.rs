@@ -56,8 +56,8 @@ fn pfilter_rejects_real_coupled_model() {
         String::from_utf8_lossy(&out.stdout), stderr,
     );
     assert!(
-        stderr.contains("gh#191"),
-        "rejection must cite the tracking issue; stderr={stderr}"
+        stderr.contains("frozen"),
+        "rejection must say why the model is refused; stderr={stderr}"
     );
     assert!(
         stderr.contains("REAL_COMPARTMENTS"),
@@ -82,8 +82,8 @@ fn pfilter_does_not_over_reject_real_free_model() {
         .expect("spawn camdl pfilter");
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        !stderr.contains("gh#191"),
-        "a real-compartment-free model must not trip the gh#191 gate; stderr={stderr}"
+        !stderr.contains("REAL_COMPARTMENTS"),
+        "a real-compartment-free model must not trip the real-compartments gate; stderr={stderr}"
     );
 }
 

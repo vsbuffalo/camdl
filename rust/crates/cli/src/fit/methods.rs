@@ -603,15 +603,15 @@ pub fn validate_ic_free(
              observation, which requires the particles to DIFFER in their \
              initial state — otherwise the first reweight scores every particle \
              identically and ic_free degenerates to silently dropping y₁ \
-             instead of conditioning on it (gh#732).\n\n  \
+             instead of conditioning on it.\n\n  \
              `{algorithm}` runs the bootstrap particle filter, which DOES draw \
              x₀ per particle — but a deterministic `init {{ }}` returns the same \
              state on every draw, so the swarm has no spread at t=0. Declaring \
              the initial state as a law gives it that spread:\n\n      \
              init {{ I ~ poisson(rate = I0) }}\n\n  \
              Otherwise use `algorithm = if2`, which perturbs θ per particle at \
-             t=0 and lets each particle draw its own x₀ from its own θ \
-             (gh#364), or remove `ic_free = true` from the fit."
+             t=0 and lets each particle draw its own x₀ from its own θ, \
+             or remove `ic_free = true` from the fit."
         )),
         A::Pgas => Err(
             "ic_free = true is not supported with the `pgas` algorithm. PGAS \
@@ -777,7 +777,7 @@ pub(crate) fn capability_hint(name: &str, flag: sim::Capabilities) -> String {
              \"chain_binomial\") does not yet advance real-valued \
              (ODE-coupled) compartments — they would be held frozen at their \
              initial value, silently mis-fitting any transition rate that \
-             couples to them (gh#191). For a deterministic-skeleton fit use \
+             couples to them. For a deterministic-skeleton fit use \
              backend = \"ode\" (which integrates the real compartments); \
              otherwise remove the real compartments, or use forward \
              simulation (`camdl simulate`) for real-coupled stochastic \
@@ -800,7 +800,7 @@ pub(crate) fn capability_hint(name: &str, flag: sim::Capabilities) -> String {
             "REACTIVE_INTERVENTIONS: the model has a `reactive_interventions{}` \
              policy (a state/observation-triggered campaign). It is parsed and \
              validated, but the reactive agenda is not yet executed by any \
-             backend (gh#204) — running it would silently drop the policy. \
+             backend — running it would silently drop the policy. \
              Remove the reactive policy, or replace it with an equivalent fixed \
              schedule (`interventions {}` with `at [...]`) for now.".to_string(),
         Capabilities::TIME_VARYING_RATES =>
@@ -1254,8 +1254,6 @@ mod tests {
                 "{algo}: must name the mechanism that fails: {err}");
             assert!(err.contains("no spread at t=0"),
                 "{algo}: must say what is missing: {err}");
-            assert!(err.contains("gh#732"),
-                "{algo}: must cite the issue: {err}");
             // …and the two ways out, the model one first.
             assert!(err.contains("poisson(rate = I0)"),
                 "{algo}: must show the init-law form that fixes it: {err}");
@@ -1442,7 +1440,7 @@ mod tests {
         );
         let err = check_model_capabilities(InferenceBackend::ChainBinomial, &compiled)
             .expect_err("chain_binomial inference must reject real-coupled models");
-        assert!(err.contains("gh#191"), "should cite the tracking issue: {err}");
+        assert!(!err.contains("gh#"), "must not cite an issue number: {err}");
         assert!(err.contains("frozen"), "should explain the frozen-reservoir reason: {err}");
         // ode integrates real compartments — still accepted.
         assert!(check_model_capabilities(InferenceBackend::Ode, &compiled).is_ok());

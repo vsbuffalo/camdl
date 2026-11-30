@@ -552,7 +552,7 @@ impl PathRenewal {
         let as_accept_values: Vec<String> =
             self.as_accept_bins.iter().map(|&v| cell(v)).collect();
         let mut s = format!(
-            "\npath renewal (gh#791; mean over {} retained post-burn-in sweep(s) \
+            "\npath renewal (mean over {} retained post-burn-in sweep(s) \
              across {} chain(s)):\n  bin        {}\n  renewal    {}\n  as accept  {}\n",
             self.n_sweeps,
             self.n_chains,

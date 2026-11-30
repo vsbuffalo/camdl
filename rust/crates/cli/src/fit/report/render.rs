@@ -1546,8 +1546,7 @@ pub(crate) fn chains_section(
                 "⚠ chain {}: log-posterior -inf on {:.1}% of retained draws \
                  ({}/{}) — a DEGENERATE chain; its draws are in draws.tsv \
                  and every pooled number in this block. View without it: \
-                 --exclude-chains {} (exclusion stays explicit — \
-                 gh#419).",
+                 --exclude-chains {} (exclusion stays explicit).",
                 d.chain,
                 100.0 * d.n_neginf as f64 / d.n_retained as f64,
                 d.n_neginf, d.n_retained, d.chain,
@@ -1565,7 +1564,7 @@ pub(crate) fn chains_section(
             "⚠ chain {c}: took no step after burn-in — its retained draws are one \
              parameter vector, a point mass in draws.tsv and in every pooled number \
              in this block. View without it: --exclude-chains {c} (exclusion stays \
-             explicit — gh#419).",
+             explicit).",
         )));
     }
 

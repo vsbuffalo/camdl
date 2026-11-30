@@ -470,8 +470,8 @@ fn parameter_only_contrast_skips_with_a_located_note_and_no_file() {
     assert!(
         stderr.contains("skipping contrast 'param_only'")
             && stderr.contains("no toggled intervention")
-            && stderr.contains("gh#327"),
-        "the skip note must name the contrast, the missing toggle, and gh#327, got: {stderr}"
+            && stderr.contains("issues/327"),
+        "the skip note must name the contrast, the missing toggle, and the issue URL, got: {stderr}"
     );
     assert!(
         find_artifact(&tmp.join("results"), "contrasts", "param_only").is_none(),
@@ -581,8 +581,8 @@ I0 = 10
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("skipping") && stderr.contains("ode") && stderr.contains("gh#325"),
-        "the ODE skip note must name the deferral and gh#325, got: {stderr}"
+        stderr.contains("skipping") && stderr.contains("ode") && stderr.contains("issues/325"),
+        "the ODE skip note must name the deferral and the issue URL, got: {stderr}"
     );
     assert!(
         find_artifact(&tmp.join("results"), "contrasts", "averted").is_none(),
@@ -665,8 +665,8 @@ fn obs_sourced_contrast_skips_with_gh326_state_sourced_emits() {
     );
     let stderr = String::from_utf8_lossy(&out.stderr);
     assert!(
-        stderr.contains("skipping contrast 'obs_diff'") && stderr.contains("gh#326"),
-        "the obs-sourced skip note must name the contrast and gh#326, got: {stderr}"
+        stderr.contains("skipping contrast 'obs_diff'") && stderr.contains("issues/326"),
+        "the obs-sourced skip note must name the contrast and the issue URL, got: {stderr}"
     );
 
     // The state-sourced contrast emits; the obs-sourced one writes no file.

@@ -695,7 +695,7 @@ impl LatentConvergence {
     /// saved paths each, and the shape of the block.
     pub fn headline(&self) -> String {
         format!(
-            "latent-path convergence (gh#822; {} chain(s) [{}] × {} saved path(s), {} substeps × {} columns):\n",
+            "latent-path convergence ({} chain(s) [{}] × {} saved path(s), {} substeps × {} columns):\n",
             self.n_chains,
             self.chain_ids.iter().map(|c| c.to_string()).collect::<Vec<_>>().join(", "),
             self.n_draws,

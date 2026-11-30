@@ -2097,7 +2097,8 @@ particle-filter fit, which never writes any — is refused by name rather than
 falling back to `init {}`, which would look like a forecast and be a
 free-forward replay. An ODE fit is refused separately and for a different
 reason: it stores no paths because X is recomputed from θ, and the post-origin
-re-integration seam is not wired (gh#325).
+re-integration seam is not supported
+(see <https://github.com/vsbuffalo/camdl/issues/325>).
 
 The refusals for a reactive policy, a non-chain-binomial `--backend` and an
 off-grid origin apply here exactly as they do to the file source. `--scenario`

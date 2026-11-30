@@ -1777,7 +1777,7 @@ mod tests {
         let method = chain_binomial_if2_method();
         let err = gate_run_method_against_model(&method, &compiled, 1.0)
             .expect_err("real-coupled model on a chain_binomial fit method must be rejected");
-        assert!(err.contains("gh#191"), "should cite the tracking issue: {err}");
+        assert!(!err.contains("gh#"), "must not cite an issue number: {err}");
         assert!(
             err.contains("frozen"),
             "should explain the frozen-reservoir reason: {err}"

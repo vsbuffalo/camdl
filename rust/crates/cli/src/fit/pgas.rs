@@ -1757,7 +1757,7 @@ pub fn run_method(
              impossible region — check those first (try `--starts lhs`, or \
              `starts = \"lhs\"` under `[method]`, or a different start); less \
              often the data are impossible under this model, or a recoverable \
-             error fires at every θ (gh#226). Also check the observation \
+             error fires at every θ. Also check the observation \
              model and parameter bounds.",
             n_chains, best_sweep.log_complete_data_ll));
     }

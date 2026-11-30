@@ -991,7 +991,7 @@ pub fn run_method(
              so check those first (try `--starts lhs`, or `starts = \"lhs\"` \
              under `[method]`, or a different start); less often the data are \
              impossible under this model, or a recoverable \
-             error fires at every θ (gh#226). Also check the observation model \
+             error fires at every θ. Also check the observation model \
              and parameter bounds; run with --verbosity debug for per-substep \
              diagnostics.",
             method_name, results.len()));

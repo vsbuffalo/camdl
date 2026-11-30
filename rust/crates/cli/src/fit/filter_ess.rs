@@ -341,7 +341,7 @@ impl FilterEss {
     /// rows when there are any.
     pub fn report(&self) -> String {
         let mut s = format!(
-            "\nfilter ESS (gh#685; over {} retained post-burn-in sweep(s) across {} \
+            "\nfilter ESS (over {} retained post-burn-in sweep(s) across {} \
              chain(s), {} particles):\n  mean ESS over sweeps, by observation: \
              min {:.1}   {:.0}% quantile {:.1}   median {:.1}\n",
             self.n_sweeps,

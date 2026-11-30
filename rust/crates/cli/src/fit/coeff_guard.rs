@@ -501,7 +501,7 @@ pub fn nuts_guard_error(offenders: &[String]) -> String {
         "NUTS cannot estimate parameter(s) [{}]: each reaches a forcing or \
          inline-table coefficient ONLY through an initial condition (`init`), \
          and camdl emits no gradient for initial-condition expressions (IC/state \
-         sensitivity is gh#275), so NUTS would sample against an incomplete \
+         sensitivity is not implemented), so NUTS would sample against an incomplete \
          gradient and silently mis-estimate them. These parameters still evaluate \
          live, so estimate them with IF2 or the bootstrap particle filter \
          (gradient-free), or run PGAS with --no-nuts. Alternatively, drive the \

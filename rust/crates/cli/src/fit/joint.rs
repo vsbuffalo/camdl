@@ -222,7 +222,8 @@ pub fn resolve_forecast_ensemble(
         return Err(
             "--init-state fit: this fit ran on the ode backend, which stores no \
              latent paths — X is recomputed from θ, and the re-integration seam a \
-             forecast would need is not wired (gh#325).\n  \
+             forecast would need is not supported (see \
+             https://github.com/vsbuffalo/camdl/issues/325).\n  \
              Fix: forecast from a chain_binomial (PGAS) fit, or run the ODE forward \
              from the model's own t_start with --draws posterior."
                 .to_string(),

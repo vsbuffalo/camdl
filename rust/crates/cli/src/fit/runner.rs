@@ -2789,7 +2789,7 @@ pub fn run_chains_with_per_chain_params(
              check those first (try `--starts lhs`, or `starts = \"lhs\"` \
              under `[method]`, or a different start); less often the data are \
              impossible under this model, or a recoverable \
-             error fires at every θ (gh#226). Also check the observation model \
+             error fires at every θ. Also check the observation model \
              and parameter bounds.",
             config.n_chains, best_loglik));
     }

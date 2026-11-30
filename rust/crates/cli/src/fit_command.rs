@@ -726,7 +726,7 @@ fn run_fit(mut out: Out, cx: FitCommand<'_>) -> Vec<String> {
         }
     }
     if cells.len() > 1 || config.problem.is_synthetic_fit() {
-        out.say("note: grid summary / coverage are derived views — owed by `fit recovery` (gh#150 / gh#154)");
+        out.say("note: grid summary / coverage are derived views, and `fit recovery` does not compute them yet; see https://github.com/vsbuffalo/camdl/issues/154");
     }
     failures
 }

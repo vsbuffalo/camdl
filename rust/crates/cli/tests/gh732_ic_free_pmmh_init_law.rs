@@ -236,7 +236,6 @@ fn ic_free_pmmh_is_refused_when_the_model_computes_its_initial_state() {
          stderr:\n{stderr}"
     );
     assert!(stderr.contains("ic_free"), "must name ic_free:\n{stderr}");
-    assert!(stderr.contains("gh#732"), "must cite the issue:\n{stderr}");
     assert!(
         stderr.contains("poisson(rate = I0)"),
         "must show the init-law form that fixes it:\n{stderr}"

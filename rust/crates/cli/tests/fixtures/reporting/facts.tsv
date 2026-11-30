@@ -284,7 +284,7 @@ pgas.summary	stdout	line	ESS/iter =	0.0211  (min-param ESS 4 / 200 raw sampling 
 pgas.summary	stdout	line	chain         obs ll  Δ others	Z   transition ll    complete ll   paths   forkable   flag
 pgas.summary	stdout	line	      0         -41.80	-0.54    0.80          -82.74        -124.54      20         20
 pgas.summary	stdout	line	      1         -41.27	+0.54    0.80          -80.20        -121.47      20         20
-pgas.summary	stdout	line	filter ESS (gh#685;	over 40 retained post-burn-in sweep(s) across 2 chain(s), 50 particles
+pgas.summary	stdout	line	filter ESS (over	40 retained post-burn-in sweep(s) across 2 chain(s), 50 particles
 pgas.summary	stdout	line	mean ESS over sweeps, by observation:	min 22.4   10% quantile 27.3   median 39.1
 pgas.summary	stdout	line	observations starved	0 of 14 observations starved (mean ESS below 0, 1% of the particle count)
 pgas.summary	stdout	line	per chain and observation:	filter_ess.tsv

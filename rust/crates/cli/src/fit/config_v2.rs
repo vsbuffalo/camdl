@@ -2928,7 +2928,7 @@ fn validate_method_keys(contents: &str, method: &Method) -> Result<(), String> {
                     .to_string(),
             ),
             "tempering" => Some(
-                "`tempering` was removed with PGAS parallel tempering (gh#789): every \
+                "`tempering` was removed with PGAS parallel tempering: every \
                  PGAS chain samples the posterior directly, as the ladder's cold rung \
                  did. Delete the line. Fits stored before the removal are not reused \
                  and cannot be resumed; they run again."
@@ -2961,7 +2961,7 @@ fn validate_method_keys(contents: &str, method: &Method) -> Result<(), String> {
             "unknown key `{key}` in [method] (algorithm = \"{}\").\n  \
              allowed keys: {}\n  \
              A typo on an optional method key is otherwise silently ignored \
-             (serde cannot deny unknown fields on the tagged `Algorithm` enum) — gh#241.",
+             (serde cannot deny unknown fields on the tagged `Algorithm` enum).",
             method.algorithm.method_name(),
             allowed.iter().map(|s| s.as_str()).collect::<Vec<_>>().join(", "),
         ));
@@ -8156,7 +8156,6 @@ iterations = 100
         assert!(err.contains("pmmh"), "error must name the offending algorithm: {err}");
         assert!(err.contains("bootstrap particle filter"),
             "error must name the mechanism that fails, not just refuse: {err}");
-        assert!(err.contains("gh#732"), "error must cite the issue: {err}");
         assert!(err.contains("if2"), "error must name the algorithm that works: {err}");
     }
 

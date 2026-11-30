@@ -220,7 +220,7 @@ pub fn emit_contrasts(
         out.say(format_args!(
             "predict: skipping {} contrast(s) — counterfactual contrasts fork only \
              chain_binomial posterior fits in this build; this fit ran on {}. (ODE \
-             deterministic forking is a named gh#325 follow-up.)",
+             deterministic forking is not supported; see https://github.com/vsbuffalo/camdl/issues/325.)",
             model.contrasts.len(),
             backend.as_str(),
         ));
@@ -788,7 +788,8 @@ fn derive_fork(
         return Err(
             "this contrast has no toggled intervention to derive a fork from; \
              parameter-only counterfactuals need the time-scheduled-parameter \
-             primitive (gh#327)"
+             primitive, which is not supported yet (see \
+             https://github.com/vsbuffalo/camdl/issues/327)"
                 .to_string(),
         );
     }
@@ -1000,16 +1001,17 @@ fn validate_contrast(c: &Contrast, model: &ir::Model) -> Result<(), String> {
     fn walk(expr: &ContrastExpr, model: &ir::Model) -> Result<(), String> {
         match expr {
             ContrastExpr::RunMember { ns: RunNamespace::Observations, member, run } => Err(format!(
-                "the observations namespace (`{run}.observations.{member}`) is deferred in \
-                 this build (gh#326); reduce the stream inside a `quantities {{}}` entry and \
+                "the observations namespace (`{run}.observations.{member}`) is not supported in \
+                 this build (see https://github.com/vsbuffalo/camdl/issues/326); reduce the stream inside a `quantities {{}}` entry and \
                  contrast the named quantity instead"
             )),
             ContrastExpr::RunMember { ns: RunNamespace::Quantities, member, .. } => {
                 if quantity_reduces_observations(model, member) {
                     Err(format!(
                         "quantity '{member}' reduces an `observations.<stream>` source; \
-                         observation-sourced contrasts are deferred in this build (gh#326 — the \
-                         obs-time axis over a counterfactual window is unspecified)"
+                         observation-sourced contrasts are not supported in this build (the \
+                         obs-time axis over a counterfactual window is unspecified; see \
+                         https://github.com/vsbuffalo/camdl/issues/326)"
                     ))
                 } else {
                     Ok(())

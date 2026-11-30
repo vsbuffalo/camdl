@@ -449,7 +449,7 @@ fn render_terminal_report(result: &DtCheckResult, p: crate::out::paint::Painter)
             let _ = writeln!(w,
                 "    independent reference (e.g. pomp's pfilter at the same θ̂");
             let _ = writeln!(w,
-                "    and finer delta.t) before re-fitting. See gh#53.");
+                "    and finer delta.t) before re-fitting.");
         }
         let _ = writeln!(w);
         let _ = writeln!(w,
