@@ -241,10 +241,10 @@ fn leaf_arg() -> String {
 }
 
 #[test]
-fn dev_eval() {
+fn eval() {
     assert_every_compile_follows_the_flag(
-        "dev eval",
-        &["dev", "eval", "model.camdl", "--params", "p.toml", "--expr", "beta", "--at", "0"],
+        "eval",
+        &["eval", "model.camdl", "--params", "p.toml", "--expr", "beta", "--at", "0"],
     );
 }
 

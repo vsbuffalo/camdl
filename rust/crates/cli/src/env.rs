@@ -34,7 +34,7 @@
 //! which stays the build. `CAMDL_NO_CONSTANT_FOLD` and `CAMDL_NO_LICM` change
 //! the IR the compiler emits and are keyed through the compiled model.
 //! `compare` scores a chain-binomial fit through a `camdl pfilter` child,
-//! which keys them; its in-process ODE scoring and `dev eval` store nothing
+//! which keys them; its in-process ODE scoring and `eval` store nothing
 //! under an address, so they key no switch.
 //!
 //! Not here:

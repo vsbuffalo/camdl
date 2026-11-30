@@ -1,4 +1,4 @@
-//! A `let` lowered on its own (`Model.lets`, what `camdl dev eval` evaluates)
+//! A `let` lowered on its own (`Model.lets`, what `camdl eval` evaluates)
 //! has the value the simulator gives the same `let` inside a transition rate.
 //!
 //! The two are different lowerings of one `let`: inlined or hoisted at the

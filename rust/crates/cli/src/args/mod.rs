@@ -3133,13 +3133,13 @@ pub struct DesignLhsArgs {
 #[derive(Args)]
 #[command(after_help = colored_help!("\
 Examples:
-  # Evaluate one or more expressions on a time grid
-  camdl dev eval sir.camdl --params p.toml \\
+  # Evaluate one or more names on a time grid
+  camdl eval sir.camdl --params p.toml \\
       --expr \"beta,gamma\" --from 0 --to 730 --every 1
 
-  # Inspect a forcing function over time
-  camdl dev eval sir.camdl --params p.toml \\
-      --expr \"seasonal\" --from 0 --to 365
+  # Inspect a forcing, or a let that reads parameters and forcings
+  camdl eval sir.camdl --params p.toml \\
+      --expr \"seasonal,summer_factor\" --from 0 --to 365
 "))]
 pub struct EvalArgs {
     /// IR JSON or .camdl model file
@@ -3151,7 +3151,9 @@ pub struct EvalArgs {
     #[command(flatten)]
     pub model_overrides: ModelOverrides,
 
-    /// Expression names to evaluate (comma-separated)
+    /// Names to evaluate, comma-separated: forcings, parameters, lets (a
+    /// cell of an indexed let by its cell name, `N_young`) and series
+    /// quantities that read no compartment
     #[arg(long, value_delimiter = ',', required = true)]
     pub expr: Vec<String>,
 

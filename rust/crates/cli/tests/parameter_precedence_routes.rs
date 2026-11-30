@@ -453,16 +453,16 @@ fn pfilter_reports_a_later_params_file_over_an_earlier_one() {
     }]));
 }
 
-// ─── dev eval ────────────────────────────────────────────────────────────────
+// ─── eval ────────────────────────────────────────────────────────────────────
 
 #[test]
-fn dev_eval_reports_param_over_a_params_file_and_evaluates_the_winner() {
+fn eval_reports_param_over_a_params_file_and_evaluates_the_winner() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     routes_fixture(dir);
-    let out = camdl(dir, &["dev", "eval", "m.camdl", "--params", "base.toml",
+    let out = camdl(dir, &["eval", "m.camdl", "--params", "base.toml",
         "--param", "beta=0.3", "--expr", "beta", "--at", "0"]);
-    let stderr = ok(&out, "dev eval");
+    let stderr = ok(&out, "eval");
     assert_eq!(override_lines(&stderr),
         vec!["info: --param/--fixed replaced beta = 0.15 (from base.toml) with 0.3"]);
     let stdout = String::from_utf8_lossy(&out.stdout);

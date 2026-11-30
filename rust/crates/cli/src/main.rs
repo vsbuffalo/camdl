@@ -175,6 +175,10 @@ pub(crate) enum Command {
     #[command(alias = "sim")]
     Simulate(args::SimulateArgs),
 
+    /// Evaluate forcings, parameters, lets and state-free quantities on a
+    /// time grid, without simulating
+    Eval(args::EvalArgs),
+
     /// Inference pipeline (MLE, posterior sampling, evaluation)
     #[command(subcommand)]
     Fit(FitCmd),
@@ -316,8 +320,9 @@ Render a model for reading or display (delegates to camdlc).
 #[derive(Subcommand)]
 #[command(arg_required_else_help = true)]
 pub(crate) enum DevCmd {
-    /// Evaluate time-dependent expressions against a model
-    Eval(args::EvalArgs),
+    /// Refused: the command is `camdl eval`.
+    #[command(hide = true)]
+    Eval(Passthrough),
 
     /// Compile a .camdl model to IR JSON (delegates to camdlc)
     #[command(after_help = colored_help!("\
@@ -634,7 +639,10 @@ fn main() {
         Command::Clean(a)   => store_commands::cmd_store(store::StoreCommand::Clean, a.store.store),
         Command::Reindex(a) => store_commands::cmd_store(store::StoreCommand::Reindex, a.store.store),
         Command::Import(a) => store_commands::cmd_import(a),
-        Command::Dev(DevCmd::Eval(a))    => eval::cmd_eval(&a, compile),
+        Command::Eval(a)                 => eval::cmd_eval(&a, compile),
+        Command::Dev(DevCmd::Eval(_))    => {
+            crate::out::detached().fail("error: `camdl dev eval` is now `camdl eval`, with the same arguments.");
+        }
         Command::Dev(DevCmd::Compile(a)) => {
             let refs: Vec<&str> = a.args.iter().map(String::as_str).collect();
             util::delegate_to_camdlc(&refs, compile).unwrap_or_else(|e| {

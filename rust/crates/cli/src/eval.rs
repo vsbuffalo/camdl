@@ -1,4 +1,4 @@
-//! `camdl dev eval` — evaluate forcings, parameters and `let` bindings on a
+//! `camdl eval` — evaluate forcings, parameters and `let` bindings on a
 //! time grid without simulation.
 //!
 //! Evaluates each name at each time of a grid, with every compartment at
@@ -41,7 +41,7 @@ fn reads_run_state(name: &str, r: &RunStateRead) -> String {
     )
 }
 
-/// The columns `dev eval` writes for `name`, each a header and the expression
+/// The columns `camdl eval` writes for `name`, each a header and the expression
 /// evaluated under it: one for a forcing, a parameter or a `let`, and one per
 /// stratum cell of a series quantity.
 ///
@@ -112,7 +112,7 @@ fn resolve_named_columns(model: &ir::Model, compiled: &CompiledModel, name: &str
     }
 
     Err(format!(
-        "unknown expression '{}'. `dev eval` evaluates a forcing function, a parameter or a \
+        "unknown expression '{}'. `camdl eval` evaluates a forcing function, a parameter or a \
          `let` or a series quantity by name (not a call such as `f(t)`). Available forcing \
          functions: {:?}, parameters: {:?}, lets: {:?}",
         name,

@@ -1,4 +1,4 @@
-//! `camdl dev eval` evaluates a forcing, a parameter or a `let` binding by
+//! `camdl eval` evaluates a forcing, a parameter or a `let` binding by
 //! name, and refuses a let that has no value without a simulation, saying
 //! what it reads.
 //!
@@ -71,7 +71,7 @@ fn rows(stdout: &str) -> Vec<Vec<f64>> {
 }
 
 fn eval(dir: &Path, expr: &str, at: &str) -> Output {
-    camdl(dir, &["dev", "eval", "m.camdl", "--params", "p.toml", "--expr", expr, "--at", at])
+    camdl(dir, &["eval", "m.camdl", "--params", "p.toml", "--expr", expr, "--at", at])
 }
 
 #[test]
@@ -272,10 +272,21 @@ fn a_small_value_is_written_without_rounding() {
     fixture(tmp.path());
     let out = camdl(
         tmp.path(),
-        &["dev", "eval", "m.camdl", "--params", "p.toml", "--param", "beta=3e-8", "--expr", "beta", "--at", "0"],
+        &["eval", "m.camdl", "--params", "p.toml", "--param", "beta=3e-8", "--expr", "beta", "--at", "0"],
     );
     assert!(out.status.success(), "stderr: {}", String::from_utf8_lossy(&out.stderr));
     let stdout = String::from_utf8_lossy(&out.stdout);
     let value = stdout.lines().nth(1).and_then(|l| l.split('\t').nth(1)).expect("a value row");
     assert_eq!(value.parse::<f64>().unwrap(), 3e-8, "stdout: {stdout}");
+}
+
+/// The command left `dev`; the old spelling is refused with the new one.
+#[test]
+fn dev_eval_is_refused_naming_camdl_eval() {
+    let tmp = tempfile::tempdir().unwrap();
+    fixture(tmp.path());
+    let out = camdl(tmp.path(), &["dev", "eval", "m.camdl", "--params", "p.toml", "--expr", "beta", "--at", "0"]);
+    assert!(!out.status.success());
+    let stderr = String::from_utf8_lossy(&out.stderr);
+    assert!(stderr.contains("`camdl dev eval` is now `camdl eval`"), "stderr: {stderr}");
 }
