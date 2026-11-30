@@ -244,6 +244,30 @@ different computations), and `fit run
 --allow-forcing-extrapolation` sets it.
 `camdl predict` of such a fit runs under it too.
 
+**`[predict]`** — defaults of the predictions made from this fit's runs.
+`particles = N` is the particle count of each filter a one-step prediction or a
+forecast runs per posterior draw, which `camdl predict`, `camdl score` and
+`camdl compare` take when `--particles` is not given:
+
+```toml
+[predict]
+particles = 2000
+```
+
+Without it a prediction's filters run at the count of a filter the fit itself
+ran: a `pmmh` fit's `particles`, or an `if2` fit's
+`[method.loglik_eval] n_particles`, the count of its final likelihood re-score.
+A `pgas` fit has no such count (its conditional SMC particles are not a
+filtering count), nor does any other method, and its predictions default to
+500. `--particles` overrides each. `[predict]` changes nothing the fit
+computes, so it is in neither the problem's nor the method's identity: a file
+that differs from another only in it names the same stored run. The run keeps
+the fit file that computed it and its predictions read `[predict]` from there;
+a later `fit run` that reuses the run with a different `[predict]` says so and
+does not change it (pass `--particles`, or `--force` to compute the run again).
+Each prediction records the count it used and where it came from in its
+manifest (`particles`, `{"n", "source"}`).
+
 Observation times need not lie on the grid `t_start + k·dt`. `if2`, `pfilter`
 and `pmmh` step exactly to every observed period's start and end; `pgas` steps
 only on its grid and refuses a run in which any period starts or ends off it,

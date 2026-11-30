@@ -55,7 +55,7 @@ impl DrawRef {
 }
 
 /// The `schema` tag of `forecast.json`.
-pub(crate) const FORECAST_SCHEMA: &str = "camdl.forecast/v13";
+pub(crate) const FORECAST_SCHEMA: &str = "camdl.forecast/v14";
 
 /// The file [`write_manifest`] writes in a forecast's directory.
 pub(crate) const FORECAST_MANIFEST: &str = "forecast.json";

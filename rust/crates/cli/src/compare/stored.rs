@@ -60,10 +60,6 @@ use super::{DataIdentity, Loaded, RecordedData, RowFailures, RowStreams, ScoreFa
 /// by default.
 pub(super) const DEFAULT_REPLICATES: usize = 5;
 
-/// The particle count of the filters of every prediction compare makes when
-/// `--particles` is not given.
-pub(crate) const DEFAULT_DERIVE_PARTICLES: usize = 1000;
-
 /// What compare asks of every stored input: the options of the predictions
 /// it makes and the rows it compares.
 pub(super) struct Request<'a> {
@@ -73,7 +69,8 @@ pub(super) struct Request<'a> {
     pub horizon: Option<&'a str>,
     /// `--draws`, for a fit run with a posterior.
     pub draws: Option<usize>,
-    /// `--particles`; `None` is [`DEFAULT_DERIVE_PARTICLES`].
+    /// `--particles`; `None` predicts a fit run at its own default, as
+    /// `camdl predict` does ([`crate::fit::predict::FitParticles::of`]).
     pub particles: Option<usize>,
     pub seed: Option<u64>,
     /// `--replicates`; `None` is [`DEFAULT_REPLICATES`].
@@ -104,11 +101,6 @@ impl Request<'_> {
         })
     }
 
-    /// The particle count of every filter compare runs.
-    fn particles(&self) -> usize {
-        self.particles.unwrap_or(DEFAULT_DERIVE_PARTICLES)
-    }
-
     fn outcome_files(&self) -> bool {
         !self.data.is_empty() || !self.data_held_out.is_empty()
     }
@@ -133,12 +125,40 @@ pub(super) struct Prepared {
     /// source its prediction conditions on, and each observation block that
     /// reads one.
     binds: Vec<String>,
-    /// For a stored prediction or score read in a filtered mode, the particle
-    /// count its prediction's filters ran at.
-    stored_particles: Option<usize>,
+    /// For an input read in a filtered mode, the particle count its
+    /// prediction's filters run at; `None` in free-forward mode, and for a
+    /// stored prediction that ran no filter.
+    particles: Option<FilterCount>,
     /// The parameter-update policy its predictions are under: the stored
     /// prediction's, or the default for a fit run compare predicts.
     policy: crate::fit::prediction_request::ParameterUpdate,
+}
+
+/// The particle count of a compared input's filters.
+#[derive(Clone, Copy)]
+enum FilterCount {
+    /// The count a stored prediction's filters ran at.
+    Stored(usize),
+    /// The count compare predicts a fit run at, resolved as `camdl predict`
+    /// resolves it.
+    Predicted(crate::fit::predict::PredictParticles),
+}
+
+impl FilterCount {
+    fn n(self) -> usize {
+        match self {
+            FilterCount::Stored(n) => n,
+            FilterCount::Predicted(p) => p.n,
+        }
+    }
+
+    /// The count of a prediction compare makes; `None` for a stored one.
+    fn predicted(this: Option<FilterCount>) -> Option<usize> {
+        match this {
+            Some(FilterCount::Predicted(p)) => Some(p.n),
+            _ => None,
+        }
+    }
 }
 
 impl Prepared {
@@ -158,28 +178,41 @@ pub(super) fn prepare(text: &str, req: &Request) -> Result<Prepared, String> {
     let policy_of = |p: &store::Stored<Prediction>| -> Result<crate::fit::prediction_request::ParameterUpdate, String> {
         Ok(ResolvedPredict::from_settings(&settings_of(p)?)?.parameter_update())
     };
-    let (mode, binds, stored_particles, policy) = match &input {
-        Input::Run(fit) => (mode_of_run(fit, req)?, binds_of_fit(fit)?, None, Default::default()),
+    let stored = |p: &store::Stored<Prediction>, mode| -> Result<Option<FilterCount>, String> {
+        Ok(particles_of(p, mode)?.map(FilterCount::Stored))
+    };
+    let (mode, binds, particles, policy) = match &input {
+        Input::Run(fit) => {
+            let mode = mode_of_run(fit, req)?;
+            let particles = match mode {
+                Engine::FreeForward => None,
+                _ => Some(FilterCount::Predicted(crate::fit::predict::PredictParticles::resolve(
+                    req.particles,
+                    crate::fit::predict::FitParticles::of(&fit.fit.config),
+                )?)),
+            };
+            (mode, binds_of_fit(fit)?, particles, Default::default())
+        }
         Input::Score(s) => {
             let p = prediction_of(&store, s, text)?;
             let mode = mode_of_prediction(&p, req)?;
-            (mode, binds_of_prediction(&store, &p)?, particles_of(&p, mode)?, policy_of(&p)?)
+            (mode, binds_of_prediction(&store, &p)?, stored(&p, mode)?, policy_of(&p)?)
         }
         Input::Prediction(p) => {
             let mode = mode_of_prediction(p, req)?;
-            (mode, binds_of_prediction(&store, p)?, particles_of(p, mode)?, policy_of(p)?)
+            (mode, binds_of_prediction(&store, p)?, stored(p, mode)?, policy_of(p)?)
         }
     };
-    Ok(Prepared { text: text.to_string(), store, root, input, mode, binds, stored_particles, policy })
+    Ok(Prepared { text: text.to_string(), store, root, input, mode, binds, particles, policy })
 }
 
 /// Refuse inputs that cannot be compared, before any is predicted or scored:
 /// an outcome file whose stream no input binds, and a stored prediction read
 /// in a filtered mode whose filters ran at a particle count other than
-/// compare's, `--particles` or, when compare predicts a fit run, its default;
-/// with neither, stored predictions that ran at different counts (unless
-/// `--allow-mismatched-filter-settings`). `inputs` pairs
-/// each input with its row name.
+/// `--particles`; without it, inputs whose counts differ, a fit run's being
+/// the count it is predicted at by default (unless
+/// `--allow-mismatched-filter-settings`). `inputs` pairs each input with its
+/// row name.
 pub(super) fn preflight(inputs: &[(&str, &Prepared)], req: &Request) -> Result<(), String> {
     // A prediction whose draws were reweighted by the rows after the training
     // rows and one whose draws were not answer different questions after
@@ -218,31 +251,34 @@ pub(super) fn preflight(inputs: &[(&str, &Prepared)], req: &Request) -> Result<(
     }
     let filtered: Vec<(&str, &Prepared)> =
         inputs.iter().copied().filter(|(_, p)| p.mode != Engine::FreeForward).collect();
-    // The count every filter must run at: `--particles`, or compare's default
-    // when it predicts a fit run; with neither, the stored inputs' own count,
-    // which they must share.
-    let predicts = filtered.iter().any(|(_, p)| matches!(p.input, Input::Run(_)));
-    let resolved = req.particles.or(predicts.then(|| req.particles()));
-    let mut stored: Vec<usize> = filtered.iter().filter_map(|(_, p)| p.stored_particles).collect();
-    stored.sort_unstable();
-    stored.dedup();
-    let agree = match resolved {
-        Some(n) => stored.iter().all(|m| *m == n),
-        None => stored.len() <= 1,
-    };
-    if agree {
+    // Every filter must run at one count: `--particles` when given, which a
+    // stored prediction must have run at; otherwise the count each fit run is
+    // predicted at by default and each stored prediction ran at, which must
+    // agree.
+    let mut counts: Vec<usize> = filtered.iter().filter_map(|(_, p)| p.particles.map(FilterCount::n)).collect();
+    counts.extend(req.particles);
+    counts.sort_unstable();
+    counts.dedup();
+    if counts.len() <= 1 {
         return Ok(());
     }
     let each: Vec<String> = filtered
         .iter()
-        .map(|(name, p)| match (&p.input, p.stored_particles) {
-            (Input::Run(_), _) => format!("'{name}' {} (a fit run, which compare predicts)", req.particles()),
-            (_, Some(m)) => format!("'{name}' {m} (stored)"),
-            (_, None) => format!("'{name}' (stored, with no filter)"),
+        .map(|(name, p)| match p.particles {
+            Some(FilterCount::Predicted(c)) => {
+                format!("'{name}' {} (a fit run, which compare predicts at {})", c.n, c.source.describe())
+            }
+            Some(FilterCount::Stored(m)) => format!("'{name}' {m} (stored)"),
+            None => format!("'{name}' (stored, with no filter)"),
         })
         .collect();
+    let mut stored: Vec<usize> =
+        filtered.iter().filter_map(|(_, p)| match p.particles { Some(FilterCount::Stored(m)) => Some(m), _ => None }).collect();
+    stored.sort_unstable();
+    stored.dedup();
     let hint = match stored.as_slice() {
         [m] => format!("pass --particles {m}, so every prediction compare makes runs its filters at the stored count"),
+        [] => "pass --particles N, so every prediction compare makes runs its filters at one count".to_string(),
         _ => "predict the stored inputs again at one count (`camdl predict … --particles N`) and pass the same \
               --particles N here"
             .to_string(),
@@ -265,7 +301,8 @@ pub(super) fn load(
     req: &Request,
     selection: Option<&ChainSelection>,
 ) -> Result<(Vec<Loaded>, Vec<store::Key>), String> {
-    let Prepared { text, store, root, input, mode, binds, .. } = prepared;
+    let Prepared { text, store, root, input, mode, binds, particles, .. } = prepared;
+    let particles = FilterCount::predicted(particles);
     let text = text.as_str();
     let request = crate::camdl_store::unlabelled_request(Some(root.clone()));
     let info = store::RunInfo::new(&store::Given::__from_fields(serde_json::Map::new()), &(), &request)
@@ -279,7 +316,7 @@ pub(super) fn load(
                 // Its held-out rows are scored only by a prediction that holds
                 // them, made with `--data`, which compare is not given here:
                 // the stored score of the one such prediction is read.
-                let (p, s) = stored_held_out_score(&store, &fit, mode, req, selection, text)?;
+                let (p, s) = stored_held_out_score(&store, &fit, mode, req, particles, selection, text)?;
                 let (seed, again) = reposer(out, &store, p, &info, &request, req)?;
                 (s, seed, again)
             }
@@ -290,13 +327,13 @@ pub(super) fn load(
                 {
                     out.say(format_args!("{note}"));
                 }
-                let args = predict_args(text, mode, req, 0, selection, &binds);
+                let args = predict_args(text, mode, req, particles, 0, selection, &binds);
                 let p = crate::fit::predict::prediction_of_run(out, &args, Arc::clone(&fit), req.compile, &info)?;
                 let first = score_of(out, &store, &p, mode, req, &info, &request, text)?;
                 let info = &info;
                 let binds = &binds;
                 let again = move |r: usize| {
-                    let args = predict_args(text, mode, req, r, selection, binds);
+                    let args = predict_args(text, mode, req, particles, r, selection, binds);
                     crate::fit::predict::prediction_of_run(out, &args, Arc::clone(&fit), req.compile, info)
                 };
                 (first, args.flags.seed.unwrap_or(1), Box::new(again))
@@ -400,11 +437,13 @@ pub(super) fn load(
 /// ([`predict_args`]), with the prediction it scores. Refused when there is
 /// none, naming the `camdl predict` and `camdl score` to run, or more than
 /// one. A chain selection is matched by no stored prediction here.
+/// `particles` is the count compare predicts the run's filters at.
 fn stored_held_out_score(
     store: &store::Store,
     fit: &OpenedFit,
     mode: Engine,
     req: &Request,
+    particles: Option<usize>,
     selection: Option<&ChainSelection>,
     text: &str,
 ) -> Result<(store::Stored<Prediction>, store::Stored<Score>), String> {
@@ -419,7 +458,7 @@ fn stored_held_out_score(
         n_draws: req.draws.unwrap_or(crate::fit::predict::DEFAULT_PREDICT_DRAWS),
         seed: req.seed.unwrap_or(1),
         allow_forcing_extrapolation: req.allow_forcing_extrapolation,
-        particles: (mode != Engine::FreeForward).then(|| req.particles()),
+        particles,
         ..crate::fit::predict::PredictOptions::defaults()
     };
     let settings = crate::fit::predict::settings_text(&options)?;
@@ -646,7 +685,8 @@ fn settings_of(p: &store::Stored<Prediction>) -> Result<serde_json::Value, Strin
 
 /// The `camdl predict` compare runs for replicate `r` of the fit run `text`:
 /// `--draws` posterior draws, or copies of an optimizer run's winner, and
-/// compare's particle count wherever a filter runs.
+/// `particles`, the count compare resolved for the run, wherever a filter
+/// runs.
 ///
 /// A free-forward or one-step prediction compared on its outcome files is
 /// given them, `--data` and `--data-held-out` as compare was, for the streams
@@ -660,6 +700,7 @@ fn predict_args(
     text: &str,
     mode: Engine,
     req: &Request,
+    particles: Option<usize>,
     r: usize,
     selection: Option<&ChainSelection>,
     binds: &[String],
@@ -673,7 +714,7 @@ fn predict_args(
             0 => req.seed,
             _ => Some(req.seed.unwrap_or(1) + r as u64),
         },
-        particles: (mode != Engine::FreeForward).then(|| req.particles()),
+        particles,
         ..Default::default()
     };
     flags.forcing_extrapolation.allow_forcing_extrapolation = req.allow_forcing_extrapolation;

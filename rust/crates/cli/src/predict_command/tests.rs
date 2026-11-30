@@ -1122,6 +1122,16 @@ fn an_optimizer_run_is_predicted_at_its_winner_with_verified_conditioning() {
     assert_eq!(manifest["parameters"], "winner", "{manifest:#}");
     assert_eq!(manifest["requests"]["one_step"]["provenance"], "plug_in", "{manifest:#}");
     assert_eq!(manifest["conditioning"]["hold_out_tail"]["train_end"], serde_json::json!(24.0), "{manifest:#}");
+
+    // Without --particles the winner's filters run at the count of the IF2
+    // fit's final likelihood re-score (`[method.loglik_eval] n_particles`,
+    // 4000 by default), not its in-run 30.
+    let before: Vec<PathBuf> = predictions(&root).into_iter().map(|(p, _)| p).collect();
+    let out = run(&["predict", "@scout", "--condition", "filter", "--stream", "daily_cases"]);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    let new: Vec<PathBuf> = predictions(&root).into_iter().map(|(p, _)| p).filter(|p| !before.contains(p)).collect();
+    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(new[0].join("predictive.json")).unwrap()).unwrap();
+    assert_eq!(doc["particles"], serde_json::json!({ "n": 4000, "source": "fit_filter" }), "{doc:#}");
 }
 
 /// The note on a one-step prediction's held-out rows counts the rows it
@@ -1229,7 +1239,7 @@ const ARM64: Pins = &[
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive.json", "6cb8e12e36bea7a8"),
+        ("predictive.json", "53a01949f0f904d3"),
         ("predictive/daily_cases.tsv", "3e5cb7443a2d0b53"),
         ("predictive/survey.tsv", "010024018133bfb1"),
         ("predictive/weekly_cases.tsv", "e53f3d5d9a1116ec"),
@@ -1242,7 +1252,7 @@ const ARM64: Pins = &[
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive-excl1.json", "034f03894e8a03c0"),
+        ("predictive-excl1.json", "e0cd7cbee57a728a"),
         ("predictive-excl1/daily_cases.tsv", "d33e1e7b545b7d28"),
         ("predictive-excl1/survey.tsv", "e8bcfca6caa50f14"),
         ("predictive-excl1/weekly_cases.tsv", "81e7ec69ff45b3b0"),
@@ -1252,7 +1262,7 @@ const ARM64: Pins = &[
     ]),
     ("forecast", &[
         ("forecast-samples.tsv", "f15f0650c3b36849"),
-        ("forecast.json", "00ad3dda29c7d224"),
+        ("forecast.json", "f699863610f94657"),
         ("forecast/daily_cases.tsv", "597f8b732d0e53f2"),
         ("forecast/survey.tsv", "7de8bb76f89110ba"),
         ("report.json", "115a04ad7a5c2369"),
@@ -1262,7 +1272,7 @@ const ARM64: Pins = &[
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive.json", "fd6b7fa3a1ec4f08"),
+        ("predictive.json", "8bd89f4c28df1c43"),
         ("predictive/daily_cases.tsv", "a7953a73cd4dfdab"),
         ("predictive/survey.tsv", "829cdfc70707b334"),
         ("predictive/weekly_cases.tsv", "f276f7a7412734d6"),
@@ -1273,7 +1283,7 @@ const ARM64: Pins = &[
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive.json", "1eb58532ccede940"),
+        ("predictive.json", "c539b0dab607e3ca"),
         ("predictive/daily_cases.tsv", "22a0a5f83fe220b6"),
         ("predictive/survey.tsv", "03f74da98c8338b1"),
         ("predictive/weekly_cases.tsv", "0c1a5d52a0bfd527"),
@@ -1286,7 +1296,7 @@ const ARM64: Pins = &[
         ("observed/daily_cases.tsv", "ee9d3cb76b7457fc"),
         ("observed/survey.tsv", "739e02d5718619d2"),
         ("observed/weekly_cases.tsv", "884f26939b41d3c2"),
-        ("predictive.json", "9509d323e88284df"),
+        ("predictive.json", "ca2fd8f04c560ca4"),
         ("predictive/daily_cases.tsv", "6c0a83aac0bcdaea"),
         ("predictive/survey.tsv", "efabb47da65a732f"),
         ("predictive/weekly_cases.tsv", "4a5d0d944051f2b4"),

@@ -661,6 +661,9 @@ fn run_fit(mut out: Out, cx: FitCommand<'_>) -> Vec<String> {
                 out.say(format_args!("  {}", crate::out::paint::stderr().paint(
                     &format!("cache hit — reusing {}", relative(stored.folder(), store.root())),
                     crate::out::paint::Style::Warn)));
+                if let Some(note) = kept_predict_note(&stored, &config.inference.predict) {
+                    out.say(format_args!("  {note}"));
+                }
                 continue;
             }
             Some(Begin::Busy(owner)) => {
@@ -749,6 +752,29 @@ struct PlannedRun {
 }
 
 /// `name_value__name_value`, the way a sweep point is printed and labelled.
+/// The note for a reused run whose kept fit file sets `[predict]` other than
+/// the file this `fit run` was given (`given`), or `None` when they agree. The
+/// run's predictions take the kept file's settings, since the file given is
+/// not stored with a run it did not compute.
+fn kept_predict_note(stored: &store::Stored<crate::fit_store::FitRun>, given: &config_v2::PredictDefaults) -> Option<String> {
+    let kept = match crate::fit_store::predict_defaults(stored) {
+        Ok(kept) if kept == *given => return None,
+        Ok(kept) => kept,
+        Err(e) => return Some(format!("the reused run's [predict] cannot be read ({e})")),
+    };
+    let shown = |p: &config_v2::PredictDefaults| match p.particles {
+        Some(n) => format!("particles = {n}"),
+        None => "no particles".to_string(),
+    };
+    Some(format!(
+        "this file's [predict] ({}) is not the reused run's ({}): the run keeps the fit file that computed \
+         it, and its predictions default to that one's. Pass --particles to camdl predict, score or compare \
+         to override it, or --force to compute the run again under this file.",
+        shown(given),
+        shown(&kept)
+    ))
+}
+
 fn point_slug(point: &[(String, f64)]) -> String {
     point.iter().map(|(k, v)| format!("{k}_{v:.3}")).collect::<Vec<_>>().join("__")
 }

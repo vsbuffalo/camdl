@@ -693,6 +693,47 @@ fn the_step_belongs_to_the_run() {
     assert_eq!(by_problem.config.problem.estimate["beta"].start, None, "a problem holds no start");
 }
 
+/// `[predict]` changes nothing a run computes: two fit files that differ only
+/// in it pose one problem and key one run. A run read back carries the
+/// `[predict]` of the fit file it keeps, and a run that keeps none, or a
+/// problem, carries none.
+#[test]
+fn the_predict_table_is_kept_with_the_run_and_keys_nothing() {
+    let fx = fixture();
+    let o = open();
+    let text = fit_toml("file = \"wide.tsv\"", 0.02);
+    let with_text = format!("{text}[predict]\nparticles = 1234\n");
+    let (plain, with) = (fx.config(&text), fx.config(&with_text));
+    let (pp, pw) = (resolved(&fx, &o, &plain), resolved(&fx, &o, &with));
+    assert_eq!(pp.identity.key(), pw.identity.key(), "[predict] is not the problem's");
+    let problem = store_problem(&o, &pp);
+    let (rp, _) = run_identity(&fx.model, &problem, &plain);
+    let (rw, attributes) = run_identity(&fx.model, &problem, &with);
+    assert_eq!(rp.key(), rw.key(), "[predict] is not the run's");
+
+    use crate::result_files::fit_run::{CommonFile, FitRunFile};
+    let declared = [FitRunFile::Common(CommonFile::Method), FitRunFile::Common(CommonFile::FitConfig)];
+    let run = match crate::camdl_store::begin::<FitRun>(&o.store, &rw, &attributes, &o.info, Reuse::IfCompleted, declared).unwrap() {
+        Begin::Claimed(mut run) => {
+            write_method(&mut run, with.inference.method.as_ref().unwrap()).unwrap();
+            run.provenance_file(FIT_TOML_FILE).unwrap().write_all(with_text.as_bytes()).unwrap();
+            run.finish().unwrap()
+        }
+        _ => panic!("the run is new"),
+    };
+    let fit = read_fit(&o.store, &Handle::IdPrefix(run.id().key().to_hex())).unwrap();
+    assert_eq!(fit.config.inference.predict, with.inference.predict);
+    assert_eq!(fit.config.inference.predict.particles.map(|n| n.get()), Some(1234));
+    assert_eq!(predict_defaults(&run).unwrap(), with.inference.predict);
+    let by_problem = read_fit(&o.store, &Handle::IdPrefix(problem.id().key().to_hex())).unwrap();
+    assert_eq!(by_problem.config.inference.predict, config_v2::PredictDefaults::default());
+
+    let o = open();
+    let problem = store_problem(&o, &pp);
+    let bare = store_run(&o, &fx.model, &problem, &plain);
+    assert_eq!(predict_defaults(&bare).unwrap(), config_v2::PredictDefaults::default(), "a run that keeps no fit file");
+}
+
 /// An IF2 file and a PGAS file of one problem pose one problem: the step
 /// table and the initial-state flag are the IF2 method's, not the problem's.
 #[test]

@@ -2797,9 +2797,9 @@ struct SourceReads {
     /// What the manifests name as the source the bands replay: the fit run's
     /// id, or a fixed point's key.
     run_id: String,
-    /// The PMMH fit's own filter's particle count, the filters' default; `None`
-    /// for another method and for a fixed point.
-    fit_pmmh_particles: Option<usize>,
+    /// The particle count the fit gives its predictions' filters
+    /// ([`FitParticles::of`]); [`FitParticles::DEFAULT`] for a fixed point.
+    fit_particles: FitParticles,
     selection: Option<ChainSelection>,
     /// The posterior cloud, or the point's copies.
     posterior: PosteriorDraws,
@@ -2856,7 +2856,7 @@ impl SourceReads {
                     // rows after the cut: the prediction's identity without
                     // its options.
                     run_id: store::Identity::key(&(identity.source, (identity.data, identity.target_rows))).to_hex(),
-                    fit_pmmh_particles: None,
+                    fit_particles: FitParticles::DEFAULT,
                     selection: None,
                     posterior: point,
                     compiled_ir: p.model_ir.to_string_lossy().into_owned(),
@@ -2887,8 +2887,8 @@ impl SourceReads {
         // run it read, so a second run's predict cannot overwrite this one's and
         // every file is attributable to one run.
         let run_id: String = fit.fit.run.as_ref().expect("a run handle names a run").id().key().to_hex();
-        // D85: the filters' particle count, the PMMH fit's own by default.
-        let fit_pmmh_particles = fit_pmmh_particles(&run_dir)?;
+        // The filters' particle count when no flag sets it.
+        let fit_particles = FitParticles::of(&config);
         // The problem half is all a replay reads: model, data, fixed, estimate.
         let config = config.problem;
 
@@ -2932,7 +2932,7 @@ impl SourceReads {
             config,
             binomial,
             run_id,
-            fit_pmmh_particles,
+            fit_particles,
             selection,
             posterior,
             compiled_ir,
@@ -3004,7 +3004,7 @@ fn run_predict(
         config,
         binomial,
         run_id,
-        fit_pmmh_particles,
+        fit_particles,
         selection,
         posterior,
         compiled_ir,
@@ -3020,7 +3020,7 @@ fn run_predict(
     // prediction.
     let scratch = tempfile::Builder::new().prefix("camdl-predict-").tempdir()
         .map_err(|e| format!("cannot make a scratch directory: {e}"))?;
-    let particles = PredictParticles::resolve(args.flags.particles, fit_pmmh_particles)?;
+    let particles = PredictParticles::resolve(args.flags.particles, fit_particles)?;
     // The label the artifact carries, read off the cloud: `posterior` for a
     // fit's draws, `plug_in` for a fixed point's copies.
     let treatment_kind = posterior.treatment();
@@ -4718,8 +4718,8 @@ fn run_predict(
             // D78: the binomial sampler every simulation of this predict drew
             // with — the fit's.
             "binomial": binomial,
-            // The one-step band's particle count per draw, as `{"n": N}`;
-            // absent when no filter ran.
+            // The one-step band's particle count per draw and where it came
+            // from, as `{"n": N, "source": …}`; absent when no filter ran.
             "particles": one_step_fit.is_some().then_some(particles),
             // The two information sets (`docs/engineering/forecasting.md`
             // §1.3). The training rows are the fit's recorded training
@@ -5334,7 +5334,7 @@ pub(crate) const DEFAULT_PREDICT_REPLICATES: usize = 25;
 pub(crate) const DEFAULT_FIT_STATE_DRAWS: usize = 4000;
 
 /// The `schema` tag of `predictive.json`.
-pub(crate) const PREDICTIVE_SCHEMA: &str = "camdl.predictive/v12";
+pub(crate) const PREDICTIVE_SCHEMA: &str = "camdl.predictive/v13";
 
 /// Every input that changes what `camdl predict` writes, beyond the run it
 /// reads, resolved to the values the predict used. Together with the run and
@@ -5654,46 +5654,95 @@ static EMPTY_CHAIN_COUNTS: BTreeMap<usize, usize> = BTreeMap::new();
 
 // ── The one-step-ahead posterior predictive producer ───────────────────────
 
-/// The particle count of `camdl predict`'s filters when neither `--particles`
-/// nor the fit gives one (D85): the fit is not PMMH (PGAS's conditional SMC
-/// count is not a bootstrap-filter count).
+/// The particle count of a prediction's filters when neither `--particles`,
+/// the fit's `[predict] particles` nor a filter of the fit's own gives one:
+/// a PGAS fit (its conditional SMC count is not a bootstrap-filter count),
+/// any method but PMMH and IF2, and a fixed point.
 pub(crate) const DEFAULT_PREDICT_PARTICLES: usize = 500;
 
-/// The particle count of a PMMH fit's own filter, read from the leaf's
-/// `run.json` (`inputs.algorithm`, written by `fit run`), as the forecast
-/// reads the fit's binomial sampler there; `None` for any other method (D85).
-pub(crate) fn fit_pmmh_particles(leaf: &Path) -> Result<Option<usize>, String> {
-    let path = leaf.join(crate::fit_store::RUN_INPUTS_FILE);
-    let inputs = crate::fit_store::read_run_inputs(leaf)?;
-    let algorithm = inputs.get("algorithm");
-    if algorithm.and_then(|a| a.get("algorithm")).and_then(|a| a.as_str()) != Some("pmmh") {
-        return Ok(None);
-    }
-    algorithm.and_then(|a| a.get("particles")).and_then(|n| n.as_u64())
-        .map(|n| Some(n as usize))
-        .ok_or_else(|| format!(
-            "{} records a PMMH fit but not its particle count; re-run the fit, or pass \
-             --particles", path.display()))
+/// Where the particle count of a prediction's filters came from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum ParticleSource {
+    /// `--particles`, at a count other than the fit's default.
+    Flag,
+    /// The fit file's `[predict] particles`.
+    FitConfig,
+    /// A filter the fit itself ran: a PMMH fit's filter, or the likelihood
+    /// re-score that ends an IF2 fit (`[method.loglik_eval] n_particles`).
+    FitFilter,
+    /// [`DEFAULT_PREDICT_PARTICLES`].
+    Default,
 }
 
-/// The particle count every filter `camdl predict` runs per posterior draw
-/// uses (the one-step band's and the forecast's), as resolved. Where the
-/// count came from is not recorded: `--particles` equal to the default is the
-/// same computation, under one identity, so a record of the flag would make
-/// the stored bytes depend on which invocation computed them.
+/// The particle count a fit gives its predictions' filters when no flag does,
+/// and where that count comes from.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct FitParticles {
+    pub n: usize,
+    pub source: ParticleSource,
+}
+
+impl FitParticles {
+    /// A source with no fit (a fixed point), or a fit with no filtering count.
+    pub(crate) const DEFAULT: FitParticles =
+        FitParticles { n: DEFAULT_PREDICT_PARTICLES, source: ParticleSource::Default };
+
+    /// The fit's `[predict] particles`, else the count of a filter the fit ran
+    /// (PMMH's, or IF2's final likelihood re-score), else
+    /// [`DEFAULT_PREDICT_PARTICLES`]. `config` is a stored fit's, as
+    /// `fit_store::read_fit` reads it back.
+    pub(crate) fn of(config: &crate::fit::config_v2::FitConfig) -> FitParticles {
+        use crate::fit::config_v2::Algorithm;
+        if let Some(n) = config.inference.predict.particles {
+            return FitParticles { n: n.get(), source: ParticleSource::FitConfig };
+        }
+        match config.inference.method.as_ref().map(|m| &m.algorithm) {
+            Some(Algorithm::PMMH { particles, .. }) => {
+                FitParticles { n: *particles, source: ParticleSource::FitFilter }
+            }
+            Some(Algorithm::IF2 { loglik_eval, .. }) => {
+                FitParticles { n: loglik_eval.n_particles, source: ParticleSource::FitFilter }
+            }
+            _ => FitParticles::DEFAULT,
+        }
+    }
+}
+
+impl ParticleSource {
+    /// The source as a message names it.
+    pub(crate) fn describe(self) -> &'static str {
+        match self {
+            ParticleSource::Flag => "--particles",
+            ParticleSource::FitConfig => "its fit's [predict] particles",
+            ParticleSource::FitFilter => "the count of its fit's own filter",
+            ParticleSource::Default => "the default",
+        }
+    }
+}
+
+/// The particle count every filter a prediction runs per posterior draw uses
+/// (the one-step band's and the forecast's), as resolved, and where it came
+/// from. Only `n` is in the prediction's identity. `source` is a function of
+/// `n` and the fit the identity names: `--particles` equal to the fit's
+/// default is the same computation as no flag and is recorded as the
+/// default's source, so the stored bytes do not depend on which invocation
+/// computed them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub(crate) struct PredictParticles {
     pub n: usize,
+    pub source: ParticleSource,
 }
 
 impl PredictParticles {
-    /// `--particles` when given, else the PMMH fit's count, else
-    /// [`DEFAULT_PREDICT_PARTICLES`].
-    pub(crate) fn resolve(flag: Option<usize>, fit_pmmh: Option<usize>) -> Result<Self, String> {
-        match (flag, fit_pmmh) {
-            (Some(0), _) => Err("--particles must be at least 1".into()),
-            (Some(n), _) | (None, Some(n)) => Ok(PredictParticles { n }),
-            (None, None) => Ok(PredictParticles { n: DEFAULT_PREDICT_PARTICLES }),
+    /// `--particles` when given, else the fit's default
+    /// ([`FitParticles::of`]): the one resolution `camdl predict`,
+    /// `camdl score` and `camdl compare` share.
+    pub(crate) fn resolve(flag: Option<usize>, fit: FitParticles) -> Result<Self, String> {
+        match flag {
+            Some(0) => Err("--particles must be at least 1".into()),
+            Some(n) if n != fit.n => Ok(PredictParticles { n, source: ParticleSource::Flag }),
+            _ => Ok(PredictParticles { n: fit.n, source: fit.source }),
         }
     }
 }
@@ -7090,6 +7139,47 @@ mod tests {
     const FREE_FORWARD_KEY: &str = "5da9159dfc9f5d9bcebe19767ba5701c";
     const SCENARIOS_AB_KEY: &str = "2fb5f5cf7ca5cf70361eb82a197172fb";
     const STREAM_ONSET_KEY: &str = "22d6ff12217cfd8a4df0e633f3620f9e";
+
+    /// The particle count a prediction's filters default to: the fit file's
+    /// `[predict] particles`, else a PMMH fit's filter count or an IF2 fit's
+    /// final likelihood re-score count, else 500 (PGAS, MH, a fixed point).
+    /// `--particles` overrides each, and is recorded as the default's source
+    /// when it equals the default.
+    #[test]
+    fn a_predictions_particle_count_is_the_flag_the_fit_config_the_fits_filter_or_500() {
+        use super::{FitParticles, ParticleSource as S, PredictParticles};
+        let cfg = |method: &str, predict: &str| {
+            crate::fit::config_v2::FitConfig::from_toml_str(&format!(
+                "[model]\ncamdl = \"m.camdl\"\n[data.observations]\ncases = \"c.tsv\"\n\
+                 [estimate]\nbeta = {{ bounds = [0.01, 2.0] }}\n[fixed]\nN0 = 1000\n\
+                 [method]\nbackend = \"chain_binomial\"\nchains = 2\n{method}\n{predict}"
+            ))
+            .unwrap()
+        };
+        let if2 = "algorithm = \"if2\"\nparticles = 100\niterations = 5\ncooling = 0.7";
+        let pmmh = "algorithm = \"pmmh\"\nparticles = 70\niterations = 5";
+        let pgas = "algorithm = \"pgas\"\nparticles = 20\nsweeps = 5";
+        let of = |m: &str, p: &str| FitParticles::of(&cfg(m, p));
+        assert_eq!(of(if2, ""), FitParticles { n: 4000, source: S::FitFilter }, "IF2's re-score, not its 100");
+        assert_eq!(
+            of(&format!("{if2}\n[method.loglik_eval]\nn_particles = 3000"), ""),
+            FitParticles { n: 3000, source: S::FitFilter }
+        );
+        assert_eq!(of(pmmh, ""), FitParticles { n: 70, source: S::FitFilter });
+        assert_eq!(of(pgas, ""), FitParticles { n: 500, source: S::Default }, "PGAS's 20 is not a filtering count");
+        for m in [if2, pmmh, pgas] {
+            assert_eq!(of(m, "[predict]\nparticles = 2000"), FitParticles { n: 2000, source: S::FitConfig });
+        }
+        let fit = of(pgas, "[predict]\nparticles = 2000");
+        assert_eq!(PredictParticles::resolve(None, fit).unwrap(), PredictParticles { n: 2000, source: S::FitConfig });
+        assert_eq!(PredictParticles::resolve(Some(30), fit).unwrap(), PredictParticles { n: 30, source: S::Flag });
+        assert_eq!(PredictParticles::resolve(Some(2000), fit).unwrap(), PredictParticles { n: 2000, source: S::FitConfig });
+        assert!(PredictParticles::resolve(Some(0), fit).is_err());
+        assert_eq!(
+            PredictParticles::resolve(None, FitParticles::DEFAULT).unwrap(),
+            PredictParticles { n: 500, source: S::Default }
+        );
+    }
 
     /// A prediction from a stored fit stores in, and records through, the
     /// store the fit was opened in, so the command reads the invocation

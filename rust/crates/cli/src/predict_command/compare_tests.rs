@@ -300,11 +300,13 @@ fn store_text(root: &Path) -> String {
 }
 
 /// Every prediction compare makes runs its filters at one particle count,
-/// `--particles` or 1000. A stored prediction at another count is refused
-/// before anything is computed, naming each input's count and the
-/// `--particles` that agrees with it; given that count, the stored score is
-/// compared against a fit run, each predicted at five seeds by default, the
-/// stored one posed again from its own seed.
+/// `--particles` or, for a fit run, the count `camdl predict` would use (the
+/// fixture's PMMH filter's 50). A stored prediction at another count is
+/// refused before anything is computed, naming each input's count, where a
+/// fit run's came from, and the `--particles` that agrees with it; given
+/// that count, the stored score is compared against a fit run, each predicted
+/// at five seeds under `--replicates 5`, the stored one posed again from its
+/// own seed.
 #[test]
 fn one_particle_count_for_every_prediction_and_a_stored_one_at_another_is_refused_first() {
     let fresh = tempfile::tempdir().unwrap();
@@ -318,11 +320,18 @@ fn one_particle_count_for_every_prediction_and_a_stored_one_at_another_is_refuse
     let out = run(cwd.path(), &root, &[&["compare", "@p20", "@other", "--draws", "4"][..], DATA].concat());
     let err = String::from_utf8_lossy(&out.stderr);
     assert_eq!(out.status.code(), Some(2), "{err}");
-    assert!(err.contains("'@p20' 20 (stored)") && err.contains("'@other' 1000 (a fit run"), "{err}");
+    assert!(err.contains("'@p20' 20 (stored)"), "{err}");
+    assert!(
+        err.contains("'@other' 50 (a fit run, which compare predicts at the count of its fit's own filter)"),
+        "{err}"
+    );
     assert!(err.contains("pass --particles 20"), "{err}");
     assert_eq!(folders(&root).len(), before, "refused before anything is computed");
 
-    let out = run(cwd.path(), &root, &[&["compare", "@p20", "@other", "--draws", "4", "--particles", "20", "--format", "json"][..], DATA].concat());
+    let out = run(cwd.path(), &root, &[
+        &["compare", "@p20", "@other", "--draws", "4", "--particles", "20", "--replicates", "5", "--format", "json"][..],
+        DATA,
+    ].concat());
     ok(&out, "compare at the stored count");
     for r in compared(&out).values() {
         assert_eq!(r["derivation"]["particles"], 20, "{r}");
@@ -333,15 +342,16 @@ fn one_particle_count_for_every_prediction_and_a_stored_one_at_another_is_refuse
 }
 
 /// A fit run is compared against a stored score with no waiver: the stored
-/// score's prediction ran its filters at compare's count, and both are
-/// predicted at five seeds.
+/// score's prediction ran its filters at the count compare predicts the fit
+/// run at (its PMMH filter's 50, as `camdl predict` defaults to), and both
+/// are predicted at five seeds.
 #[test]
 fn a_fit_run_compares_against_a_stored_score_with_no_waiver() {
     let fresh = tempfile::tempdir().unwrap();
     let root = fresh.path().join("camdl-store");
     let cwd = workdir(&root);
     ok(&predict_in(cwd.path(), &root, &[
-        &["predict", "@fit", "--condition", "filter", "--n-draws", "4", "--particles", "1000", "--label", "p"][..], DATA,
+        &["predict", "@fit", "--condition", "filter", "--n-draws", "4", "--label", "p"][..], DATA,
     ].concat()), "predict");
     ok(&run(cwd.path(), &root, &[&["score", "@p", "--label", "s"][..], DATA].concat()), "score");
     let out = run(cwd.path(), &root, &[&["compare", "@s", "@other", "--draws", "4", "--format", "json"][..], DATA].concat());
@@ -350,7 +360,50 @@ fn a_fit_run_compares_against_a_stored_score_with_no_waiver() {
     assert_eq!(rows.len(), 2);
     for r in rows.values() {
         assert_eq!(r["derivation"]["replicates"], 5, "{r}");
+        assert_eq!(r["derivation"]["particles"], 50, "{r}");
         assert_eq!(r["role"], "held_out", "{r}");
+    }
+}
+
+/// A fit whose file sets `[predict] particles` is predicted at that count by
+/// `camdl predict` and by `camdl compare` when no `--particles` is given, and
+/// the manifest records the count and its source; `--particles` overrides
+/// it. A PGAS fit, with no filtering count of its own, is predicted at 500.
+#[test]
+fn a_fits_predict_particles_sets_predict_and_compare_and_the_flag_overrides_it() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    let set = FIT.replace("[method]", "[predict]\nparticles = 37\n\n[method]");
+    std::fs::write(cwd.path().join("fit_set.toml"), set).unwrap();
+    ok(&run(cwd.path(), &root, &["fit", "run", "fit_set.toml", "--seed", "3", "--label", "set", "--progress", "none"]), "fit");
+    // The manifest of the prediction `line` stores, or `None` when it reuses
+    // one already stored.
+    let predict = |fit: &str, extra: &[&str], label: &str| -> Option<serde_json::Value> {
+        let before: Vec<PathBuf> = predictions(&root).into_iter().map(|(p, _)| p).collect();
+        ok(&predict_in(cwd.path(), &root, &[
+            &["predict", fit, "--condition", "filter", "--n-draws", "2", "--label", label][..], extra, DATA,
+        ].concat()), label);
+        let new: Vec<PathBuf> = predictions(&root).into_iter().map(|(p, _)| p).filter(|p| !before.contains(p)).collect();
+        assert!(new.len() <= 1, "{new:?}");
+        new.first().map(|f| serde_json::from_slice(&std::fs::read(f.join("predictive.json")).unwrap()).unwrap())
+    };
+    let m = predict("@set", &[], "by_config").expect("a new prediction");
+    assert_eq!(m["particles"], serde_json::json!({ "n": 37, "source": "fit_config" }), "{m:#}");
+    assert_eq!(m["options"]["particles"], 37, "{m:#}");
+    let m = predict("@set", &["--particles", "20"], "by_flag").expect("a new prediction");
+    assert_eq!(m["particles"], serde_json::json!({ "n": 20, "source": "flag" }), "{m:#}");
+    assert!(
+        predict("@set", &["--particles", "37"], "equal_flag").is_none(),
+        "--particles at the fit's default is the prediction the default made"
+    );
+    let m = predict("@pgas", &[], "pgas_default").expect("a new prediction");
+    assert_eq!(m["particles"], serde_json::json!({ "n": 500, "source": "default" }), "{m:#}");
+
+    let out = run(cwd.path(), &root, &[&["compare", "@set", "@by_config", "--draws", "2", "--format", "json"][..], DATA].concat());
+    ok(&out, "compare at the fit's [predict] particles");
+    for r in compared(&out).values() {
+        assert_eq!(r["derivation"]["particles"], 37, "{r}");
     }
 }
 

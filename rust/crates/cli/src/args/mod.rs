@@ -1757,9 +1757,12 @@ pub struct PredictFlags {
     pub n_draws: Option<usize>,
 
     /// Particles per draw in the filters this command runs (the one-step
-    /// band's and the forecast's). Default: the fit's own filter's count for a
-    /// PMMH fit, else 500. The resolved count is part of the
-    /// output directory's key and is recorded in the manifest.
+    /// band's and the forecast's). Default: the fit file's `[predict]
+    /// particles`, else the count of a filter the fit ran (a PMMH fit's
+    /// `particles`, an IF2 fit's `[method.loglik_eval] n_particles`), else
+    /// 500 (PGAS and every other method). The resolved count is part of the
+    /// output directory's key, and it and where it came from are recorded in
+    /// the manifest.
     #[arg(long, value_name = "N")]
     #[input(identity, vary = crate::input_fixtures::predict_particles)]
     pub particles: Option<usize>,
@@ -3804,11 +3807,13 @@ pub struct CompareArgs {
 
     /// The particle count of the one-step and forecast filters of every
     /// prediction compare makes: the `--particles` of the `camdl predict`
-    /// compare runs (default 1000). A stored prediction or score read in a
-    /// filtered mode must have run its filters at this count when it is given
-    /// or compare predicts a fit run, and stored inputs alone at one count;
-    /// otherwise they are refused before anything is computed. Not used under
-    /// --condition none, which runs no filter.
+    /// compare runs. Without it a fit run is predicted at the count
+    /// `camdl predict` would use: its fit file's `[predict] particles`, else
+    /// its own filter's count (PMMH, IF2's final re-score), else 500. A stored
+    /// prediction or score read in a filtered mode must have run its filters
+    /// at this count when it is given; without it every input's count must
+    /// agree. Otherwise they are refused before anything is computed. Not
+    /// used under --condition none, which runs no filter.
     #[arg(long)]
     pub particles: Option<usize>,
 

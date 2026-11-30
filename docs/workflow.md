@@ -448,9 +448,10 @@ the run directory:
   ones that do. `weights_reliable` is `true` or `false` on a one-step row
   predicted at importance weights of the draws (after rows past the training
   rows, under `--parameter-update reweight`), and empty otherwise. The sibling
-  `predictive.json` tags this contract `camdl.predictive/v12`. Earlier tags are
+  `predictive.json` tags this contract `camdl.predictive/v13`. Earlier tags are
   not join-compatible with it and **must not be joined without keying on the
-  tag**: `/v11` had no `weights_reliable` column, `/v10` had no
+  tag**: `/v12` recorded no `source` of the manifest's `particles`, `/v11` had
+  no `weights_reliable` column, `/v10` had no
   `training_extent`, `/v9` had no `surviving_mass`, `n_particles` or `n_live`
   columns, `/v8` listed a `failed` key of streams that could not be produced,
   `/v7` named the `condition` column `mode` (`free_forward`, `one_step`) and had

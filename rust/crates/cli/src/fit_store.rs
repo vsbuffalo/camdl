@@ -1298,6 +1298,20 @@ fn read_method_toml(text: &str) -> Result<MethodToml, String> {
     raw.try_into().map_err(|e| format!("{METHOD_FILE}: {e}"))
 }
 
+/// The `[predict]` table of the fit file the run `run` keeps
+/// ([`FIT_TOML_FILE`]), unset when the run keeps no fit file or the file has
+/// no such table. It is a provenance file: the first `fit run` that computed
+/// the run wrote it, and a later one reusing the run does not replace it.
+pub(crate) fn predict_defaults(run: &Stored<FitRun>) -> Result<config_v2::PredictDefaults, String> {
+    if !run.provenance_files().contains(&FIT_TOML_FILE) {
+        return Ok(config_v2::PredictDefaults::default());
+    }
+    let mut text = String::new();
+    std::io::Read::read_to_string(&mut run.open_provenance(FIT_TOML_FILE).map_err(|e| e.to_string())?, &mut text)
+        .map_err(|e| format!("the run's {FIT_TOML_FILE}: {e}"))?;
+    config_v2::PredictDefaults::of_fit_toml(&text).map_err(|e| format!("the run's {FIT_TOML_FILE}: {e}"))
+}
+
 /// Write a claimed run's `method.toml`.
 pub(crate) fn write_method(run: &mut Run<FitRun>, method: &Method) -> Result<(), String> {
     let text = method_toml(method, &run.identity().chain)?;
@@ -1470,6 +1484,7 @@ pub(crate) fn read_fit(store: &Store, handle: &Handle) -> Result<StoredFit, Stri
             spec.start = start;
         }
         config.inference.method = Some(method);
+        config.inference.predict = predict_defaults(r)?;
     }
     Ok(StoredFit { problem, run, model, config, training, tables, held_out, partition, synthetic_truth })
 }

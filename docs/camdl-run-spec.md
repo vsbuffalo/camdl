@@ -1432,7 +1432,7 @@ tidy keys. A hole — a scheduled but unobserved cell — renders as an empty
 per stratum, using `index_dims` from the `fit.meta.json` schema and no
 run-store, DSL, or likelihood knowledge.
 
-`predictive.json` (schema tag `camdl.predictive/v12`) records the `run_id` whose
+`predictive.json` (schema tag `camdl.predictive/v13`) records the `run_id` whose
 draws it replays and declares, per stream, which columns are join coordinates
 versus band versus per-cell diagnostics, the `value_kind`, and the band's
 quantile levels; it also carries a `chain_selection` block when
@@ -1478,6 +1478,7 @@ The versions do not carry the same numbers under the same column names:
 | `v10` | `fit_rhat_max`, `fit_ess_min`            | the v9 statistics; `surviving_mass`, `n_particles` and `n_live` follow `n_draws`, and the manifest gains `survival`                                                                                 |
 | `v11` | `fit_rhat_max`, `fit_ess_min`            | the v10 statistics; the manifest gains `training_extent`                                                                                                                                            |
 | `v12` | `fit_rhat_max`, `fit_ess_min`            | the v11 statistics; `weights_reliable` follows `n_live`, `n_particles` and `n_live` count the draws of positive weight, and the one-step entry of `conditioning_rows` always carries `draw_weights` |
+| `v13` | `fit_rhat_max`, `fit_ess_min`            | the v12 statistics; the manifest's `particles` gains `source`, where the particle count came from |
 
 The v1 → v2 row is why the tag exists at all: the estimator changed and the
 column names did not, so for those two versions the tag is the _only_ signal
@@ -1529,7 +1530,7 @@ follows:
 | an eligible stream fails while it is produced                     | 1    |
 
 The manifest — `predictive.json` for free-forward and one-step predictions,
-`forecast.json` (`camdl.forecast/v13`) for a forecast — lists `produced` (leaf
+`forecast.json` (`camdl.forecast/v14`) for a forecast — lists `produced` (leaf
 names) and `skipped` (`{"stream", "reason"}`), so a consumer reads completeness
 off the artifact rather than the exit status. A stream asked for that cannot be
 produced refuses the request, so no written artifact lists one. A forecast also
@@ -1703,11 +1704,19 @@ reweighted.
   a supported quantity: its spread is set by how the arms' random numbers are
   coupled. Only the difference of means in `forecast-contrasts.tsv` is.
 - `particles`, under the filter source: `{"n", "source"}`, the filters' particle
-  count per draw and where it came from: `flag` (`--particles`), `fit_pmmh` (the
-  PMMH fit's own count) or `default` (500). `predictive.json` carries the same
-  block when the one-step band ran. Whenever a filter runs, the output address
-  keys the count `n` (as `options.particles`) and not its source, so
-  `--particles` equal to the default addresses the same output as no flag.
+  count per draw and where it came from. Without `--particles` the count is the
+  fit's `[predict] particles` (`fit_config`), else the count of a filter the fit
+  ran (`fit_filter`: a PMMH fit's `particles`, or an IF2 fit's
+  `[method.loglik_eval] n_particles`, the count of its final likelihood
+  re-score), else 500 (`default`: a PGAS fit, whose conditional SMC count is
+  not a filtering count, any other method, and a fixed point). `flag` is
+  `--particles` at a count other than that default; `--particles` equal to it
+  is recorded as the default's source, since it is the same computation.
+  `predictive.json` carries the same block when the one-step band ran. Whenever
+  a filter runs, the output address keys the count `n` (as
+  `options.particles`) and not its source, so `--particles` equal to the
+  default addresses the same output as no flag. `camdl compare` resolves the
+  count of its predictions of a fit run the same way.
 - `filter_diagnostics`, under the filter source: per draw, in the order of
   `draws`, the effective sample size of the filter's weights at its last
   assimilation at or before the origin, before resampling (`ess`), its time `t`,
@@ -5117,6 +5126,7 @@ with the serde list quoted in §6.9.
 | `disable`        | list of strings | no           | `[]`                   | Ad-hoc disable list. Explicit disable beats `always_active`.                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `ic_free`        | bool            | no           | `false`                | Condition the likelihood on `y₁` rather than on a committed initial state. Requires particles that differ in x₀: `if2` always, `pfilter`/`pmmh` only when the model's `init { }` declares a law (gh#732). Also requires a non-missing `y₁`, and — when the model's `init { }` is deterministic — an `if2` method with a `[method.perturbation]` entry that sets `initial_state = true`. `profile --fit` and `pfilter --fit` score the same conditional likelihood. |
 | `[provenance]`   | table           | no           | none                   | Lineage metadata. See §6.7.                                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `[predict]`      | table           | no           | none                   | `particles = N`: the particle count of the filters of the predictions made from this file's runs, which `predict`, `score` and `compare` take when `--particles` is not given (§2.2.2, `particles`). Any other key is refused. Not part of any identity: a run keeps the fit file that computed it, and its predictions read `[predict]` from there.                                                                                                              |
 
 `[config]` (`FitBackendConfig`, `config_v2.rs`):
 
@@ -9556,15 +9566,17 @@ PATHS                       ≥2 when --config is absent. Each is a stored score
 
 `compare` differences stored scores (§2.2.4). A stored score is read as it is. A
 stored prediction is scored, and a stored fit run is first predicted, as
-`--condition` or `--horizon` asks, with `--particles` (default 1000) and
-`--seed` as the `camdl predict` of that run would be given them, and `--draws`
+`--condition` or `--horizon` asks, with `--particles` (by default the count
+`camdl predict` resolves for that run: its fit file's `[predict] particles`,
+else its own filter's count, else 500) and `--seed` as the `camdl predict` of
+that run would be given them, and `--draws`
 for a sampler's run; an optimizer run is predicted at its winner whatever
 `--draws` is. Every input is checked before anything is computed: a `--data` or
 `--data-held-out` stream that no compared prediction binds is refused, naming
 it, and so is a stored prediction or score of a filtered request whose filters
-ran at another particle count than compare's (`--particles`, or its default when
-a fit run is predicted; with neither, the stored inputs must share one count),
-naming each input's count (unless `--allow-mismatched-filter-settings`). Inputs
+ran at another particle count than `--particles`; without it, inputs whose
+counts differ (a fit run's being its default) are refused, naming each input's
+count and where a fit run's came from (unless `--allow-mismatched-filter-settings`). Inputs
 whose predictions were made under different `--parameter-update` policies are
 refused, naming each input's policy; a fit run compare predicts is predicted
 under `reweight`. For each model, compare reports how many compared rows were

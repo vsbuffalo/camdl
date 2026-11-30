@@ -716,17 +716,19 @@ or a `prequential.json` (or a directory holding one), written by a `pfilter`
 method or by `camdl pfilter --save-prequential` and read **as-is**. A prediction
 `compare` makes from a fit run is `camdl predict RUN --condition C` (or
 `--horizon DURATION`, from the end of the training rows) with the `--particles`
-(default 1000) and `--seed` given to `compare`, the same for every fit run
-compared, and, for free-forward and one-step, the outcome files `compare` is
+and `--seed` given to `compare`, the same for every fit run compared (without
+`--particles`, at the count `camdl predict` would use for that run: its fit
+file's `[predict] particles`, else its own filter's count, else 500), and, for
+free-forward and one-step, the outcome files `compare` is
 given, as `--data` and `--data-held-out`, so that it holds the rows it is scored
 on; it and its score are computed in the process and stored, and found again by
 the next `compare` or by `camdl predict` with the same options. `--draws`
 reaches only a sampler's run, which is predicted from that many posterior draws,
 of which `--draws 1` is one draw; an optimizer run (IF2, NLopt) is predicted
 once, at its winning point, labelled plug-in, whatever `--draws` is. A stored
-prediction or score of a filtered request must have run its filters at compare's
-particle count when `--particles` is given or a fit run is predicted, and stored
-inputs alone at one count; otherwise they are refused before anything is
+prediction or score of a filtered request must have run its filters at
+`--particles` when it is given; without it every input's count, a fit run's
+default included, must agree. Otherwise they are refused before anything is
 computed. Each input is predicted `--replicates` times (default 5) at successive
 seeds (a stored prediction's from its own seed, with its other options), each
 replicate scored against the outcome rows of the first, which gives each row a

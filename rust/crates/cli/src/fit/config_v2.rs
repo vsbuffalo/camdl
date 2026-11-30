@@ -69,6 +69,8 @@ struct FitConfigWire {
     ic_free: Option<bool>,
     #[serde(default)]
     provenance: Option<FitProvenance>,
+    #[serde(default, skip_serializing_if = "PredictDefaults::is_unset")]
+    predict: PredictDefaults,
 }
 
 /// The inference problem: what is estimated, from what, on which model.
@@ -176,7 +178,8 @@ pub struct Problem {
     pub compiled_digest: Option<store::Key>,
 }
 
-/// The inference half: what only `fit run` reads.
+/// The inference half: what `fit run` reads and the prediction defaults its
+/// runs keep, none of which a reader of the problem takes.
 #[derive(Debug, Clone, Serialize)]
 pub struct Inference {
     /// `[method]`. `None` is a complete problem with no method, which every
@@ -191,6 +194,40 @@ pub struct Inference {
     /// refused by [`Inference::validate`]: two fits with one seed would
     /// collide on their provenance hash.
     pub fit_seeds: Option<Vec<u64>>,
+
+    /// `[predict]`: the defaults of the predictions made from this file's
+    /// runs. It changes nothing a run computes, so neither the problem's nor
+    /// the method's identity holds it; a run keeps it in its copy of the fit
+    /// file (`fit_store::FIT_TOML_FILE`), from which `fit_store::read_fit`
+    /// reads it back.
+    pub predict: PredictDefaults,
+}
+
+/// `[predict]`: settings of the predictions made from a fit's runs, which
+/// `camdl predict`, `camdl score` and `camdl compare` take when no flag sets
+/// them.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct PredictDefaults {
+    /// The particle count of each filter a prediction runs per draw (the
+    /// one-step band's and the forecast's): what `--particles` sets.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub particles: Option<std::num::NonZeroUsize>,
+}
+
+impl PredictDefaults {
+    fn is_unset(&self) -> bool {
+        *self == PredictDefaults::default()
+    }
+
+    /// The `[predict]` table of the fit file `text`, unset when it has none.
+    pub fn of_fit_toml(text: &str) -> Result<PredictDefaults, String> {
+        let doc: toml::Table = text.parse().map_err(|e| format!("{e}"))?;
+        match doc.get("predict") {
+            None => Ok(PredictDefaults::default()),
+            Some(v) => v.clone().try_into().map_err(|e| format!("[predict]: {e}")),
+        }
+    }
 }
 
 /// The file: a problem and the inference half. `fit run` reads both;
@@ -205,7 +242,7 @@ impl FitConfigWire {
     fn split(self) -> FitConfig {
         let FitConfigWire {
             model, data, synthetic, fit_seeds, simplex_groups, store, estimate, fixed,
-            method, config, simulate, scenario, enable, disable, ic_free, provenance,
+            method, config, simulate, scenario, enable, disable, ic_free, provenance, predict,
         } = self;
         FitConfig {
             problem: Problem {
@@ -213,7 +250,7 @@ impl FitConfigWire {
                 simulate, scenario, enable, disable, ic_free, provenance, compiled_ir: None,
                 compiled_digest: None,
             },
-            inference: Inference { method, fit_seeds },
+            inference: Inference { method, fit_seeds, predict },
         }
     }
 }
@@ -226,10 +263,10 @@ impl FitConfig {
             simulate, scenario, enable, disable, ic_free, provenance, compiled_ir: _,
             compiled_digest: _,
         } = self.problem.clone();
-        let Inference { method, fit_seeds } = self.inference.clone();
+        let Inference { method, fit_seeds, predict } = self.inference.clone();
         FitConfigWire {
             model, data, synthetic, fit_seeds, simplex_groups, store, estimate, fixed,
-            method, config, simulate, scenario, enable, disable, ic_free, provenance,
+            method, config, simulate, scenario, enable, disable, ic_free, provenance, predict,
         }
     }
 
@@ -5375,6 +5412,25 @@ cooling = 0.7
         }
         let without = format!("{model}{obs}{estimate}[config]\ndt = 1.0\n{rest}");
         FitConfig::from_toml_str(&without).expect("the same file without the key parses");
+    }
+
+    /// `[predict] particles` is parsed into the inference half, not the
+    /// problem, and read back from a fit file's text; an unknown key under
+    /// `[predict]` and a count of 0 are refused.
+    #[test]
+    fn a_predict_table_sets_the_predictions_particles_and_refuses_anything_else() {
+        let base = "[model]\ncamdl = \"models/sir.camdl\"\n[data.observations]\nweekly_cases = \"data/cases.tsv\"\n\
+                    [estimate]\nbeta = { bounds = [0.01, 2.0] }\n[fixed]\nN0 = 1000000\n";
+        let with = format!("{base}[predict]\nparticles = 2000\n");
+        let cfg = FitConfig::from_toml_str(&with).unwrap();
+        assert_eq!(cfg.inference.predict.particles.map(|n| n.get()), Some(2000));
+        assert_eq!(PredictDefaults::of_fit_toml(&with).unwrap(), cfg.inference.predict);
+        assert_eq!(PredictDefaults::of_fit_toml(base).unwrap(), PredictDefaults::default());
+        assert_eq!(FitConfig::from_toml_str(base).unwrap().inference.predict, PredictDefaults::default());
+        let err = FitConfig::from_toml_str(&format!("{base}[predict]\nparticle = 2000\n")).unwrap_err();
+        assert!(err.contains("unknown field `particle`"), "{err}");
+        let err = FitConfig::from_toml_str(&format!("{base}[predict]\nparticles = 0\n")).unwrap_err();
+        assert!(err.contains("nonzero"), "{err}");
     }
 
     /// Regression test for gh#241: serde cannot apply `deny_unknown_fields`
