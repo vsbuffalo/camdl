@@ -391,7 +391,7 @@ fn bind_outcomes(
         for leaf in &leaves {
             let conditioned = load(conditioned_path, leaf)?;
             let all = load(path, leaf).map_err(|e| format!("--data {spec}: {e}"))?;
-            check_agreement(leaf, &conditioned, &all, path)?;
+            check_agreement(&source, leaf, &conditioned, &all, path)?;
             counts.insert(leaf.to_string(), conditioned.len());
             binding.conditioning.insert(leaf.to_string(), conditioned.len());
             binding.rows.insert(leaf.to_string(), all);
@@ -414,9 +414,30 @@ fn bind_outcomes(
 }
 
 /// Refuse an outcome file of `leaf` whose rows do not begin with the rows the
-/// prediction conditioned on, naming the first row that differs.
-fn check_agreement(leaf: &str, conditioned: &[ObservedRow], all: &[ObservedRow], path: &str) -> Result<(), String> {
+/// prediction conditioned on, naming the first row that differs. A file
+/// whose rows all come after the conditioning rows holds the held-out rows
+/// alone, which `--data-held-out` (of the stream bound to `source`) takes.
+fn check_agreement(
+    source: &str,
+    leaf: &str,
+    conditioned: &[ObservedRow],
+    all: &[ObservedRow],
+    path: &str,
+) -> Result<(), String> {
     use crate::fit::training_partition::row_digest;
+    if let (Some(first), Some(last)) = (all.first(), conditioned.last()) {
+        if first.label > last.label + sim::time::TIME_TIE_EPS {
+            return Err(format!(
+                "the outcome file {path} holds none of the {} row(s) of '{leaf}' the prediction conditioned on \
+                 (through time {}): its first row is at time {}. A file given with --data holds the conditioning \
+                 rows and the rows after them; a file of the rows after them alone is given with \
+                 --data-held-out {source}={path}.",
+                conditioned.len(),
+                fmt_time(last.label),
+                fmt_time(first.label)
+            ));
+        }
+    }
     for (i, row) in conditioned.iter().enumerate() {
         let Some(given) = all.get(i) else {
             return Err(format!(

@@ -461,6 +461,27 @@ fn forecasts_from_different_origins_are_refused() {
     assert_eq!(err.matches("issued from different origins").count(), 1, "{err}");
 }
 
+/// An outcome file given with `--data` that holds only the rows after the
+/// ones the prediction conditioned on is refused as such, naming
+/// `--data-held-out` as the flag that takes it, rather than as a file whose
+/// first row differs from the prediction's.
+#[test]
+fn a_held_out_only_file_given_with_data_names_data_held_out() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    write_held_out_files(cwd.path());
+    ok(&predict_in(cwd.path(), &root, &[
+        &["predict", "@fit", "--condition", "filter", "--n-draws", "4", "--particles", "20", "--label", "p"][..], DATA,
+    ].concat()), "predict");
+    let out = run(cwd.path(), &root, &["score", "@p", "--data", "daily_cases=held_daily_cases.tsv"]);
+    let err = String::from_utf8_lossy(&out.stderr);
+    assert_eq!(out.status.code(), Some(1), "{err}");
+    assert!(err.contains("holds none of the") && err.contains("(through time 24): its first row is at time 25"), "{err}");
+    assert!(err.contains("--data-held-out daily_cases=held_daily_cases.tsv"), "{err}");
+    assert!(score_folders(&root).is_empty(), "nothing is stored");
+}
+
 /// A replicate's prediction that fails is named in the error by its place
 /// among the replicates and its seed, the first's plus its place less one.
 /// A filter of a few particles loses them at some seeds and not others, so
