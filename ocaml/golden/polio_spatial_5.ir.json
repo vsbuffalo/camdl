@@ -1,4 +1,4 @@
-{"ir_version":"0.49","validated_by":"ocaml-compiler-v0.49","model":{"name":"polio_spatial_5","version":"0.3","time_unit":"days","description":null,"compartments":[
+{"ir_version":"0.50","validated_by":"ocaml-compiler-v0.50","model":{"name":"polio_spatial_5","version":"0.3","time_unit":"days","description":null,"compartments":[
 {"name":"S_north","kind":"integer"},
 {"name":"S_south","kind":"integer"},
 {"name":"S_east","kind":"integer"},
@@ -99,6 +99,17 @@
 {"name":"N_east","expr":{"pop_sum":["S_east","E_east","I_east","R_east","V_east"]}},
 {"name":"N_west","expr":{"pop_sum":["S_west","E_west","I_west","R_west","V_west"]}},
 {"name":"N_center","expr":{"pop_sum":["S_center","E_center","I_center","R_center","V_center"]}}
+],"lets":[
+{"name":"N_north","lowering":{"lowered":{"expr":{"pop_sum":["S_north","E_north","I_north","R_north","V_north"]}}}},
+{"name":"N_south","lowering":{"lowered":{"expr":{"pop_sum":["S_south","E_south","I_south","R_south","V_south"]}}}},
+{"name":"N_east","lowering":{"lowered":{"expr":{"pop_sum":["S_east","E_east","I_east","R_east","V_east"]}}}},
+{"name":"N_west","lowering":{"lowered":{"expr":{"pop_sum":["S_west","E_west","I_west","R_west","V_west"]}}}},
+{"name":"N_center","lowering":{"lowered":{"expr":{"pop_sum":["S_center","E_center","I_center","R_center","V_center"]}}}},
+{"name":"beta_north","lowering":{"lowered":{"expr":{"bin_op":{"op":"mul","left":{"param":"R0_north"},"right":{"param":"gamma"}}}}}},
+{"name":"beta_south","lowering":{"lowered":{"expr":{"bin_op":{"op":"mul","left":{"param":"R0_south"},"right":{"param":"gamma"}}}}}},
+{"name":"beta_east","lowering":{"lowered":{"expr":{"bin_op":{"op":"mul","left":{"param":"R0_east"},"right":{"param":"gamma"}}}}}},
+{"name":"beta_west","lowering":{"lowered":{"expr":{"bin_op":{"op":"mul","left":{"param":"R0_west"},"right":{"param":"gamma"}}}}}},
+{"name":"beta_center","lowering":{"lowered":{"expr":{"bin_op":{"op":"mul","left":{"param":"R0_center"},"right":{"param":"gamma"}}}}}}
 ]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
 {"name":"patch","source":"inline","levels":["north","south","east","west","center"],"source_text":"patch = [north, south, east, west, center]"}
 ],"compartments":[

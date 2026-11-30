@@ -1,6 +1,6 @@
 {
-  "ir_version": "0.49",
-  "validated_by": "ocaml-compiler-v0.49",
+  "ir_version": "0.50",
+  "validated_by": "ocaml-compiler-v0.50",
   "model": {
     "name": "seir_spatial_5_inference",
     "version": "0.3",

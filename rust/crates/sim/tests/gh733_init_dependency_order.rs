@@ -92,6 +92,7 @@ fn model(a0: f64, init: Vec<(&str, InitSpec)>, bindings: Vec<Binding>) -> Model 
         identity_tracked_compartments: vec![],
         quantities: vec![],
         contrasts: vec![],
+        lets: Vec::new(),
     }
 }
 

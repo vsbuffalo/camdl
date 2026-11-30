@@ -1,4 +1,4 @@
-{"ir_version":"0.49","validated_by":"ocaml-compiler-v0.49","model":{"name":"flu_data_forcing","version":"0.3","time_unit":"days","description":null,"compartments":[
+{"ir_version":"0.50","validated_by":"ocaml-compiler-v0.50","model":{"name":"flu_data_forcing","version":"0.3","time_unit":"days","description":null,"compartments":[
 {"name":"S","kind":"integer"},
 {"name":"E","kind":"integer"},
 {"name":"I","kind":"integer"},
@@ -23,6 +23,8 @@
 {"name":"baseline","label":"climate-forced seasonal influenza","params":{"beta":0.55,"sigma":0.5,"gamma":0.33,"rho":0.05,"k":3.0,"N0":500000.0,"I0":50.0},"enable":[],"disable":[],"t_end":null}
 ],"model_structure":{"dimensions":[],"compartment_dims":{"S":[],"E":[],"I":[],"R":[]},"base_compartments":["S","E","I","R"],"transmission_transitions":["infection"],"infectious_compartments":["I"]},"bindings":[
 {"name":"N","expr":{"pop_sum":["S","E","I","R"]}}
+],"lets":[
+{"name":"N","lowering":{"lowered":{"expr":{"pop_sum":["S","E","I","R"]}}}}
 ]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[{"path":"data/flu_forcing.tsv","sha256":"908fb5d7e89d7140b1858bd0c83773e14b3b5c40ff397d04c4031e217249f030"}]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
 {"name":"S","kind":"integer","dims":[],"expands_to":["S"],"source_text":"S"},
 {"name":"E","kind":"integer","dims":[],"expands_to":["E"],"source_text":"E"},

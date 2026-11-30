@@ -63,6 +63,7 @@ pub(crate) fn tiny_model() -> ir::Model {
         identity_tracked_compartments: vec![],
         quantities: vec![],
         contrasts: vec![],
+        lets: Vec::new(),
     }
 }
 

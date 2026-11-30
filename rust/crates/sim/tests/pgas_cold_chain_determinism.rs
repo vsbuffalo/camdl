@@ -85,6 +85,7 @@ fn pure_death_model() -> (Arc<CompiledModel>, Vec<f64>) {
         },
         presets: vec![],
         model_structure: None, balance: None, identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
+        lets: Vec::new(),
     };
 
     let compiled = Arc::new(CompiledModel::new(model).unwrap());

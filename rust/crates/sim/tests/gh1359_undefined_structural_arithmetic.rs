@@ -81,6 +81,7 @@ fn model_with_v(kind: TimeFuncKind, v: f64) -> Model {
         identity_tracked_compartments: vec![],
         quantities: vec![],
         contrasts: vec![],
+        lets: Vec::new(),
     }
 }
 

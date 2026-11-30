@@ -440,6 +440,7 @@ fn prior_only_model() -> Arc<CompiledModel> {
         identity_tracked_compartments: vec![],
         quantities: vec![],
         contrasts: vec![],
+        lets: Vec::new(),
     };
     let m = Arc::new(CompiledModel::new(model).expect("prior-only model must compile"));
     assert_eq!((m.param_index["tau"], m.param_index["z"], m.param_index["kappa"]),

@@ -203,6 +203,7 @@ fn representative_model() -> Model {
         }),
         balance: Some(BalanceSpec { target: "R".into(), expr: Expr::pop("R") }),
         identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
+        lets: Vec::new(),
     }
 }
 

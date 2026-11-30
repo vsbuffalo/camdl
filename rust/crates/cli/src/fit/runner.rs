@@ -4011,6 +4011,7 @@ mod tests {
             output: OutputConfig { times: OutputSchedule::AtTimes(vec![0.0, 80.0]), trajectory: true, observations: false },
             simulation: SimulationConfig { t_start: 0.0, t_end: 80.0, dt: Some(1.0), rng_seed: Some(42), integrator: Default::default() , t_end_anchor: None, t_start_anchor: None },
             presets: vec![], model_structure: None, balance: None, identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
+            lets: Vec::new(),
         };
 
         let compiled = CompiledModel::new(model).unwrap();
@@ -4182,6 +4183,7 @@ mod tests {
                 t_end_anchor: None, t_start_anchor: None,
             },
             presets: vec![], model_structure: None, balance: None, identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
+            lets: Vec::new(),
         };
         let compiled = CompiledModel::new(model).unwrap();
 
@@ -4282,6 +4284,7 @@ mod tests {
                 t_end_anchor: None, t_start_anchor: None,
             },
             presets: vec![], model_structure: None, balance: None, identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
+            lets: Vec::new(),
         };
         let compiled = CompiledModel::new(model).unwrap();
 
@@ -4446,6 +4449,7 @@ mod tests {
                 t_end_anchor: None, t_start_anchor: None,
             },
             presets: vec![], model_structure: None, balance: None, identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
+            lets: Vec::new(),
         };
 
         let est_with_normal = |name: &str, mean: f64, sd: f64| {
@@ -4513,6 +4517,7 @@ mod tests {
             },
             presets: vec![], model_structure: None, balance: None,
             identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
+            lets: Vec::new(),
         }
     }
 
@@ -5255,6 +5260,7 @@ dt = 1.0
                 t_end_anchor: None, t_start_anchor: None,
             },
             presets: vec![], model_structure: None, balance: None, identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
+            lets: Vec::new(),
         };
         let compiled = sim::CompiledModel::new(model.clone()).expect("compile");
         (model, compiled)
@@ -6687,6 +6693,7 @@ dt = 1.0
             },
             presets: vec![],
             model_structure: None, balance: None, identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
+            lets: Vec::new(),
         };
         let compiled = Arc::new(CompiledModel::new(m).unwrap());
         let params = compiled.default_params.clone();

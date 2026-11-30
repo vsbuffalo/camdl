@@ -464,6 +464,7 @@ fn zero_rate_model(
         identity_tracked_compartments: vec![],
         quantities: vec![],
         contrasts: vec![],
+        lets: Vec::new(),
     };
     CompiledModel::new(m).unwrap_or_else(|e| panic!("compile {name}: {e:?}"))
 }

@@ -352,6 +352,7 @@ fn pure_ic_sir_model() -> (CompiledModel, Vec<f64>) {
         identity_tracked_compartments: vec![],
         quantities: vec![],
         contrasts: vec![],
+        lets: Vec::new(),
     };
 
     let compiled = CompiledModel::new(model).unwrap();

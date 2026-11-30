@@ -2023,6 +2023,27 @@ let binding_to_json (b : binding) : Yojson.Safe.t =
 let binding_of_json (j : Yojson.Safe.t) : binding =
   { bname = as_string (member "name" j); bexpr = expr_of_json (member "expr" j) }
 
+let let_lowering_to_json : let_lowering -> Yojson.Safe.t = function
+  | LetLowered e          -> obj [("lowered", obj [("expr", expr_to_json e)])]
+  | LetShaped dims        -> obj [("shaped", obj [("dims", arr (List.map str dims))])]
+  | LetDependsOnUseSite i -> obj [("depends_on_use_site", obj [("index", str i)])]
+  | LetUnlowerable m      -> obj [("unlowerable", obj [("message", str m)])]
+
+let let_lowering_of_json (j : Yojson.Safe.t) : let_lowering =
+  match j with
+  | `Assoc [("lowered", v)]             -> LetLowered (expr_of_json (member "expr" v))
+  | `Assoc [("shaped", v)]              -> LetShaped (List.map as_string (as_list (member "dims" v)))
+  | `Assoc [("depends_on_use_site", v)] -> LetDependsOnUseSite (as_string (member "index" v))
+  | `Assoc [("unlowerable", v)]         -> LetUnlowerable (as_string (member "message" v))
+  | _ -> fail "a let's lowering must be one of lowered, shaped, depends_on_use_site, unlowerable"
+
+let let_entry_to_json (l : let_entry) : Yojson.Safe.t =
+  obj [("name", str l.le_name); ("lowering", let_lowering_to_json l.le_lowering)]
+
+let let_entry_of_json (j : Yojson.Safe.t) : let_entry =
+  { le_name = as_string (member "name" j);
+    le_lowering = let_lowering_of_json (member "lowering" j) }
+
 let model_to_json (m : model) : Yojson.Safe.t =
   obj ([
     ("name",               str m.name);
@@ -2073,6 +2094,9 @@ let model_to_json (m : model) : Yojson.Safe.t =
     @ (match m.contrasts with
        | [] -> []
        | cs -> [("contrasts", arr (List.map contrast_to_json cs))])
+    @ (match m.lets with
+       | [] -> []
+       | ls -> [("lets", arr (List.map let_entry_to_json ls))])
   )
 
 let model_of_json (j : Yojson.Safe.t) : model =
@@ -2125,6 +2149,8 @@ let model_of_json (j : Yojson.Safe.t) : model =
                           | Some (`List v) -> List.map quantity_of_json v | _ -> []);
     contrasts          = (match member_opt "contrasts" j with
                           | Some (`List v) -> List.map contrast_of_json v | _ -> []);
+    lets               = (match member_opt "lets" j with
+                          | Some (`List v) -> List.map let_entry_of_json v | _ -> []);
   }
 
 (* IR schema version, the contents of `ir/VERSION` at build time. The

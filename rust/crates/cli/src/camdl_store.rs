@@ -406,7 +406,7 @@ const INITIAL_CONDITIONS: &str = "initial_conditions";
 
 /// The fields of `ir::Model` that belong to other parts, left out of the
 /// model part's bytes.
-const NOT_THE_MODEL_PART: [&str; 4] = ["name", "description", "quantities", "contrasts"];
+const NOT_THE_MODEL_PART: [&str; 5] = ["name", "description", "quantities", "contrasts", "lets"];
 
 /// The canonical JSON bytes of any value.
 fn canonical_bytes(v: &impl serde::Serialize) -> Vec<u8> {
@@ -573,6 +573,10 @@ impl CompiledParts {
             identity_tracked_compartments,
             quantities,
             contrasts,
+            // Stored in no part: a deterministic function of the model source
+            // and the compile's defines, read only by `camdl eval`, which
+            // compiles fresh or reads an IR file and never the store.
+            lets: _,
         } = model;
         let model_part = ir::Model {
             name: String::new(),
@@ -602,6 +606,7 @@ impl CompiledParts {
             identity_tracked_compartments,
             quantities: Vec::new(),
             contrasts: Vec::new(),
+            lets: Vec::new(),
         };
         let quantities = Hashed::new(QuantitiesContent {
             bytes: canonical_bytes(&serde_json::json!({ "quantities": quantities, "contrasts": contrasts })),

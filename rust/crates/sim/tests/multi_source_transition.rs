@@ -129,6 +129,7 @@ fn build(
         identity_tracked_compartments: vec![],
         quantities: vec![],
         contrasts: vec![],
+        lets: Vec::new(),
     }
 }
 

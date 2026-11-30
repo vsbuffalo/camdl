@@ -1,4 +1,4 @@
-{"ir_version":"0.49","validated_by":"ocaml-compiler-v0.49","model":{"name":"seir_spatial_5_inference","version":"0.3","time_unit":"days","description":null,"compartments":[
+{"ir_version":"0.50","validated_by":"ocaml-compiler-v0.50","model":{"name":"seir_spatial_5_inference","version":"0.3","time_unit":"days","description":null,"compartments":[
 {"name":"S_p1","kind":"integer"},
 {"name":"S_p2","kind":"integer"},
 {"name":"S_p3","kind":"integer"},
@@ -95,6 +95,15 @@
 {"name":"N_p3","expr":{"pop_sum":["S_p3","E_p3","I_p3","R_p3"]}},
 {"name":"N_p4","expr":{"pop_sum":["S_p4","E_p4","I_p4","R_p4"]}},
 {"name":"N_p5","expr":{"pop_sum":["S_p5","E_p5","I_p5","R_p5"]}}
+],"lets":[
+{"name":"N_p1","lowering":{"lowered":{"expr":{"pop_sum":["S_p1","E_p1","I_p1","R_p1"]}}}},
+{"name":"N_p2","lowering":{"lowered":{"expr":{"pop_sum":["S_p2","E_p2","I_p2","R_p2"]}}}},
+{"name":"N_p3","lowering":{"lowered":{"expr":{"pop_sum":["S_p3","E_p3","I_p3","R_p3"]}}}},
+{"name":"N_p4","lowering":{"lowered":{"expr":{"pop_sum":["S_p4","E_p4","I_p4","R_p4"]}}}},
+{"name":"N_p5","lowering":{"lowered":{"expr":{"pop_sum":["S_p5","E_p5","I_p5","R_p5"]}}}},
+{"name":"beta","lowering":{"lowered":{"expr":{"bin_op":{"op":"mul","left":{"param":"R0"},"right":{"param":"gamma"}}}}}},
+{"name":"seas","lowering":{"lowered":{"expr":{"bin_op":{"op":"add","left":{"bin_op":{"op":"sub","left":{"const":1.0},"right":{"param":"amplitude"}}},"right":{"bin_op":{"op":"mul","left":{"bin_op":{"op":"mul","left":{"param":"amplitude"},"right":{"const":2.0}}},"right":{"time_func":{"name":"school"}}}}}}}}},
+{"name":"waning_rate","lowering":{"lowered":{"expr":{"const_ref":"waning_rate"}}}}
 ]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
 {"name":"patch","source":"inline","levels":["p1","p2","p3","p4","p5"],"source_text":"patch = [p1, p2, p3, p4, p5]"}
 ],"compartments":[

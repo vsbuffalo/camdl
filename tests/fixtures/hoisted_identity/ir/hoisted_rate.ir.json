@@ -1,4 +1,4 @@
-{"ir_version":"0.49","validated_by":"ocaml-compiler-v0.49","model":{"name":"hoisted_rate","version":"0.3","time_unit":"days","description":null,"compartments":[
+{"ir_version":"0.50","validated_by":"ocaml-compiler-v0.50","model":{"name":"hoisted_rate","version":"0.3","time_unit":"days","description":null,"compartments":[
 {"name":"S","kind":"integer"},
 {"name":"I","kind":"integer"},
 {"name":"R","kind":"integer"}
@@ -17,6 +17,8 @@
 {"name":"__licm_0","expr":{"bin_op":{"op":"mul","left":{"param":"gamma"},"right":{"un_op":{"op":"exp","arg":{"un_op":{"op":"neg","arg":{"param":"kappa"}}}}}}}},
 {"name":"__licm_1","expr":{"un_op":{"op":"exp","arg":{"un_op":{"op":"neg","arg":{"param":"kappa"}}}}}},
 {"name":"__licm_2","expr":{"bin_op":{"op":"mul","left":{"param":"gamma"},"right":{"bin_op":{"op":"mul","left":{"un_op":{"op":"exp","arg":{"un_op":{"op":"neg","arg":{"param":"kappa"}}}}},"right":{"const":-1.0}}}}}}
+],"lets":[
+{"name":"N","lowering":{"lowered":{"expr":{"pop_sum":["S","I","R"]}}}}
 ]},"docs":{"parameters":{"beta":{"text":"per-capita transmission rate"},"gamma":{"text":"base recovery rate"},"kappa":{"text":"attenuation of recovery; enters only as exp(-kappa)"},"N0":{"text":"total population size"},"I0":{"text":"initial number infectious"}}},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
 {"name":"S","kind":"integer","dims":[],"expands_to":["S"],"source_text":"S"},
 {"name":"I","kind":"integer","dims":[],"expands_to":["I"],"source_text":"I"},

@@ -151,6 +151,7 @@ fn sir_model_at(
         balance: None,
         identity_tracked_compartments: vec![],
         quantities: vec![], contrasts: vec![],
+        lets: Vec::new(),
     };
 
     let compiled = CompiledModel::new(model).unwrap();

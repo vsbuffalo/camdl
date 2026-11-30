@@ -1,4 +1,4 @@
-{"ir_version":"0.49","validated_by":"ocaml-compiler-v0.49","model":{"name":"sparse_coupling_ab_div","version":"0.3","time_unit":"days","description":null,"compartments":[
+{"ir_version":"0.50","validated_by":"ocaml-compiler-v0.50","model":{"name":"sparse_coupling_ab_div","version":"0.3","time_unit":"days","description":null,"compartments":[
 {"name":"S_p0_a0","kind":"integer"},
 {"name":"S_p1_a0","kind":"integer"},
 {"name":"S_p2_a0","kind":"integer"},

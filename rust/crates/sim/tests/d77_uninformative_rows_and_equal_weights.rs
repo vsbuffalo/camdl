@@ -175,6 +175,7 @@ fn model() -> Arc<CompiledModel> {
         model_structure: None,
         balance: None,
         identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
+        lets: Vec::new(),
     };
     Arc::new(CompiledModel::new(m).unwrap())
 }

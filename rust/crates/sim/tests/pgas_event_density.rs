@@ -144,6 +144,7 @@ fn sir_with_seed_event() -> Model {
         bindings: vec![],
         per_eval_bindings: vec![],
         model_structure: None, balance: None, identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
+        lets: Vec::new(),
     }
 }
 
@@ -236,6 +237,7 @@ fn seir_with_seed_event(n_seed: i64, tau: f64) -> Model {
         bindings: vec![],
         per_eval_bindings: vec![],
         model_structure: None, balance: None, identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
+        lets: Vec::new(),
     }
 }
 

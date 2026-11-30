@@ -497,6 +497,44 @@ pub struct Model {
     /// empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub contrasts: Vec<Contrast>,
+    /// Every `let` of the model, and every `--define` of the compile, lowered
+    /// on its own for `camdl eval`. Reporting only: neither the model hash
+    /// nor any stored part covers it, and the simulator does not read it.
+    /// Omitted from the JSON when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lets: Vec<LetEntry>,
+}
+
+/// One `let`, or one cell of an indexed `let`, by the name `camdl eval`
+/// accepts: the let's name, or a cell's name formed as a hoisted binding's
+/// is (`N_young`).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LetEntry {
+    pub name: String,
+    pub lowering: LetLowering,
+}
+
+/// What the compiler could make of a `let` lowered on its own, outside any
+/// transition. Whether a lowered expression reads something only a running
+/// simulation supplies is decided by [`crate::expr::run_state_read`], not
+/// here.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum LetLowering {
+    /// The body with every nested `let` inlined (no `BindingRef`, no
+    /// `PerEvalRef`), before constant folding and loop-invariant hoisting.
+    Lowered { expr: Expr },
+    /// A shaped `let` (a literal with declared dimensions): a table of
+    /// values, not a curve.
+    Shaped { dims: Vec<String> },
+    /// An indexed `let` whose body reads `index`, bound neither by its own
+    /// binders nor by an enclosing `sum`: its value is defined only inside a
+    /// transition that binds `index`.
+    DependsOnUseSite { index: String },
+    /// The body does not resolve on its own; the diagnostic's message. A
+    /// `let` the model never uses is not resolved by the compile, so its
+    /// errors surface only here.
+    Unlowerable { message: String },
 }
 
 impl Model {
@@ -535,6 +573,32 @@ impl Model {
 pub struct Binding {
     pub name: String,
     pub expr: Expr,
+}
+
+#[cfg(test)]
+mod let_entry_serde_tests {
+    use super::{LetEntry, LetLowering};
+    use crate::expr::Expr;
+
+    // Each variant in exactly the form `Serde.let_entry_to_json` writes.
+    #[test]
+    fn every_lowering_reads_the_form_the_compiler_writes() {
+        let cases = [
+            (r#"{"name":"x","lowering":{"lowered":{"expr":{"const":2.0}}}}"#,
+             LetLowering::Lowered { expr: Expr::const_(2.0) }),
+            (r#"{"name":"m","lowering":{"shaped":{"dims":["age","patch"]}}}"#,
+             LetLowering::Shaped { dims: vec!["age".into(), "patch".into()] }),
+            (r#"{"name":"w","lowering":{"depends_on_use_site":{"index":"b"}}}"#,
+             LetLowering::DependsOnUseSite { index: "b".into() }),
+            (r#"{"name":"u","lowering":{"unlowerable":{"message":"undeclared name 'q'"}}}"#,
+             LetLowering::Unlowerable { message: "undeclared name 'q'".into() }),
+        ];
+        for (json, lowering) in cases {
+            let e: LetEntry = serde_json::from_str(json).expect(json);
+            assert_eq!(e.lowering, lowering, "{json}");
+            assert_eq!(serde_json::to_string(&e).unwrap(), json);
+        }
+    }
 }
 
 #[cfg(test)]

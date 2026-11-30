@@ -259,6 +259,7 @@ fn mixed_death_model() -> Arc<CompiledModel> {
         identity_tracked_compartments: vec![],
         quantities: vec![],
         contrasts: vec![],
+        lets: Vec::new(),
     };
     Arc::new(CompiledModel::new(m).expect("compile mixed_death"))
 }
@@ -330,6 +331,7 @@ fn carrier(observations: Vec<IrObs>) -> Arc<CompiledModel> {
         identity_tracked_compartments: vec![],
         quantities: vec![],
         contrasts: vec![],
+        lets: Vec::new(),
     };
     Arc::new(CompiledModel::new(m).expect("compile carrier"))
 }

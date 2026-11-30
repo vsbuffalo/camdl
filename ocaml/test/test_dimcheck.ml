@@ -83,6 +83,7 @@ let empty_model
     doc_index = empty_doc_index;
     quantities = [];
     contrasts = [];
+    lets = [];
   }
 
 let mk_compartment name : compartment = { name; kind = Integer }

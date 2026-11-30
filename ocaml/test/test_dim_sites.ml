@@ -14,7 +14,11 @@
    A node is an object with exactly one key naming an expression constructor.
    The keys exempted are derivative maps written by autodiff (a test of
    autodiff, not of the user's model), the lineage weights the expander
-   derives from a rate, and the bindings LICM creates after the checker runs. *)
+   derives from a rate, the bindings LICM creates after the checker runs, and
+   [lets]: each [let] lowered on its own for [camdl eval], a copy of an
+   expression the checker meets at the let's use sites. An unused [let] is
+   in no solve, so that a dimensional error in it does not refuse a model
+   that does not use it. *)
 
 let expr_keys = [
   "const"; "param"; "const_ref"; "pop"; "pop_sum"; "reduce"; "binding_ref";
@@ -26,6 +30,7 @@ let expr_keys = [
 let exempt_keys = [
   "rate_grad"; "rate_state_grad"; "sigma_sq_grad"; "grad"; "proj_grad";
   "ic_grad"; "projection_state_grad"; "per_eval_bindings"; "lineage";
+  "lets";
 ]
 
 (* The leaves without payload are written with a null value; a reducer such

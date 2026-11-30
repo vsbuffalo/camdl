@@ -1,4 +1,4 @@
-{"ir_version":"0.49","validated_by":"ocaml-compiler-v0.49","model":{"name":"parameter_added","version":"0.3","time_unit":"days","description":null,"compartments":[
+{"ir_version":"0.50","validated_by":"ocaml-compiler-v0.50","model":{"name":"parameter_added","version":"0.3","time_unit":"days","description":null,"compartments":[
 {"name":"S","kind":"integer"},
 {"name":"I","kind":"integer"},
 {"name":"R","kind":"integer"}
@@ -18,6 +18,9 @@
 {"name":"N","expr":{"pop_sum":["S","I","R"]}}
 ],"quantities":[
 {"name":"peak_infectious","body":{"reduced":{"source":{"state":{"pop":"I"}},"reduce":{"value":"max"}}},"dimension":[1,0]}
+],"lets":[
+{"name":"N","lowering":{"lowered":{"expr":{"pop_sum":["S","I","R"]}}}},
+{"name":"foi","lowering":{"lowered":{"expr":{"bin_op":{"op":"div","left":{"bin_op":{"op":"mul","left":{"param":"beta"},"right":{"pop":"I"}}},"right":{"pop_sum":["S","I","R"]}}}}}}
 ]},"docs":{"parameters":{"beta":{"text":"per-capita transmission rate"},"gamma":{"text":"recovery rate; the mean infectious period is 1/gamma"},"rho":{"text":"fraction of infections that are reported"},"kappa":{"text":"scaling of the recovery rate"},"N0":{"text":"total population size"},"I0":{"text":"initial number infectious"}}},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
 {"name":"S","kind":"integer","dims":[],"expands_to":["S"],"source_text":"S"},
 {"name":"I","kind":"integer","dims":[],"expands_to":["I"],"source_text":"I"},

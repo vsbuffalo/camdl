@@ -1,4 +1,4 @@
-{"ir_version":"0.49","validated_by":"ocaml-compiler-v0.49","model":{"name":"malaria_two_species","version":"0.3","time_unit":"days","description":null,"compartments":[
+{"ir_version":"0.50","validated_by":"ocaml-compiler-v0.50","model":{"name":"malaria_two_species","version":"0.3","time_unit":"days","description":null,"compartments":[
 {"name":"L_B","kind":"integer"},
 {"name":"S_B","kind":"integer"},
 {"name":"E_B","kind":"integer"},
@@ -93,6 +93,11 @@
 {"name":"funestus_dominant","label":"An. funestus dominant","params":{"Pi_H":0.45,"mu_H":4.5e-05,"tau":0.0001,"eps_H":0.083,"gamma":0.02,"omega":0.005,"beta_BH":0.5,"beta_AH":0.05,"beta_HB":0.12,"beta_HA":0.02,"mu_L":0.05,"tau_L":0.1,"pi_B":800.0,"phi_B":0.3,"mu_B":0.05,"mu_R":0.05,"eps_B":0.067,"eps_R":0.067,"sigma_B":0.33,"sigma_R":0.5,"pi_A":100.0,"phi_A":0.3,"mu_A":0.06,"mu_r":0.06,"eps_A":0.067,"eps_r":0.067,"sigma_A":0.33,"sigma_r":0.5},"enable":[],"disable":[],"t_end":280.0}
 ],"model_structure":{"dimensions":[],"compartment_dims":{"L_B":[],"S_B":[],"E_B":[],"I_B":[],"S_R":[],"E_R":[],"I_R":[],"S_H":[],"E_H":[],"I_H":[],"R_H":[],"L_A":[],"S_A":[],"E_A":[],"I_A":[],"S_r":[],"E_r":[],"I_r":[]},"base_compartments":["L_B","S_B","E_B","I_B","S_R","E_R","I_R","S_H","E_H","I_H","R_H","L_A","S_A","E_A","I_A","S_r","E_r","I_r"],"transmission_transitions":["infection_H","infection_B","infection_R","infection_A","infection_r"],"infectious_compartments":["I_A","I_r","I_B","I_R","I_H"]},"bindings":[
 {"name":"N_H","expr":{"pop_sum":["S_H","E_H","I_H","R_H"]}}
+],"lets":[
+{"name":"N_H","lowering":{"lowered":{"expr":{"pop_sum":["S_H","E_H","I_H","R_H"]}}}},
+{"name":"lambda_H","lowering":{"lowered":{"expr":{"bin_op":{"op":"div","left":{"bin_op":{"op":"add","left":{"bin_op":{"op":"mul","left":{"param":"beta_BH"},"right":{"pop_sum":["I_B","I_R"]}}},"right":{"bin_op":{"op":"mul","left":{"param":"beta_AH"},"right":{"pop_sum":["I_A","I_r"]}}}}},"right":{"pop_sum":["S_H","E_H","I_H","R_H"]}}}}}},
+{"name":"lambda_B","lowering":{"lowered":{"expr":{"bin_op":{"op":"div","left":{"bin_op":{"op":"mul","left":{"param":"beta_HB"},"right":{"pop":"I_H"}}},"right":{"pop_sum":["S_H","E_H","I_H","R_H"]}}}}}},
+{"name":"lambda_A","lowering":{"lowered":{"expr":{"bin_op":{"op":"div","left":{"bin_op":{"op":"mul","left":{"param":"beta_HA"},"right":{"pop":"I_H"}}},"right":{"pop_sum":["S_H","E_H","I_H","R_H"]}}}}}}
 ]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
 {"name":"L_B","kind":"integer","dims":[],"expands_to":["L_B"],"source_text":"L_B"},
 {"name":"S_B","kind":"integer","dims":[],"expands_to":["S_B"],"source_text":"S_B"},

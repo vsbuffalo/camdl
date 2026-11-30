@@ -98,6 +98,7 @@ fn model_with_lag(lag: Option<Expr>, params: Vec<Parameter>) -> Model {
         identity_tracked_compartments: vec![],
         quantities: vec![],
         contrasts: vec![],
+        lets: Vec::new(),
     }
 }
 

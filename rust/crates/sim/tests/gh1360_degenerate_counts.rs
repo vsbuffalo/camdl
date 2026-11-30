@@ -154,6 +154,7 @@ fn model(rates: &[Expr], bindings: Vec<Binding>) -> Model {
         identity_tracked_compartments: vec![],
         quantities: vec![],
         contrasts: vec![],
+        lets: Vec::new(),
     }
 }
 

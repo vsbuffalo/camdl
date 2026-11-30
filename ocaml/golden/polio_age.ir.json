@@ -1,4 +1,4 @@
-{"ir_version":"0.49","validated_by":"ocaml-compiler-v0.49","model":{"name":"polio_age","version":"0.3","time_unit":"days","description":null,"compartments":[
+{"ir_version":"0.50","validated_by":"ocaml-compiler-v0.50","model":{"name":"polio_age","version":"0.3","time_unit":"days","description":null,"compartments":[
 {"name":"S_under5","kind":"integer"},
 {"name":"S_over5","kind":"integer"},
 {"name":"E_under5","kind":"integer"},
@@ -37,6 +37,9 @@
 ],"model_structure":{"dimensions":[{"name":"age","values":["under5","over5"]}],"compartment_dims":{"S":["age"],"E":["age"],"I":["age"],"R":["age"],"V":["age"]},"base_compartments":["S","E","I","R","V"],"transmission_transitions":[],"infectious_compartments":[]},"bindings":[
 {"name":"N_under5","expr":{"pop_sum":["S_under5","E_under5","I_under5","R_under5","V_under5"]}},
 {"name":"N_over5","expr":{"pop_sum":["S_over5","E_over5","I_over5","R_over5","V_over5"]}}
+],"lets":[
+{"name":"N_under5","lowering":{"lowered":{"expr":{"pop_sum":["S_under5","E_under5","I_under5","R_under5","V_under5"]}}}},
+{"name":"N_over5","lowering":{"lowered":{"expr":{"pop_sum":["S_over5","E_over5","I_over5","R_over5","V_over5"]}}}}
 ]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
 {"name":"age","source":"inline","levels":["under5","over5"],"source_text":"age = [under5, over5]"}
 ],"compartments":[

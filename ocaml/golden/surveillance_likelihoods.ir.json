@@ -1,4 +1,4 @@
-{"ir_version":"0.49","validated_by":"ocaml-compiler-v0.49","model":{"name":"surveillance_likelihoods","version":"0.3","time_unit":"days","description":null,"compartments":[
+{"ir_version":"0.50","validated_by":"ocaml-compiler-v0.50","model":{"name":"surveillance_likelihoods","version":"0.3","time_unit":"days","description":null,"compartments":[
 {"name":"S","kind":"integer"},
 {"name":"E","kind":"integer"},
 {"name":"I","kind":"integer"},
@@ -29,6 +29,8 @@
 {"name":"baseline","label":"multi-stream surveillance","params":{"beta":0.45,"sigma":0.2,"gamma":0.1,"mu_d":0.002,"rho":0.2,"sigma_rel":0.3,"kappa":40.0,"phi":60.0,"n_sero":1000.0,"N0":1000000.0,"I0":100.0},"enable":[],"disable":[],"t_end":null}
 ],"model_structure":{"dimensions":[],"compartment_dims":{"S":[],"E":[],"I":[],"R":[]},"base_compartments":["S","E","I","R"],"transmission_transitions":["infection"],"infectious_compartments":["I"]},"bindings":[
 {"name":"N","expr":{"pop_sum":["S","E","I","R"]}}
+],"lets":[
+{"name":"N","lowering":{"lowered":{"expr":{"pop_sum":["S","E","I","R"]}}}}
 ]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
 {"name":"S","kind":"integer","dims":[],"expands_to":["S"],"source_text":"S"},
 {"name":"E","kind":"integer","dims":[],"expands_to":["E"],"source_text":"E"},

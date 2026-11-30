@@ -154,6 +154,7 @@ fn dt_hidden_in_binding_requires_runtime_dt() {
         identity_tracked_compartments: vec![],
         quantities: vec![],
         contrasts: vec![],
+        lets: Vec::new(),
     };
 
     let compiled = CompiledModel::new(m).expect("hoisted-dt model compiles");

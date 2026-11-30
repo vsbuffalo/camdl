@@ -1642,6 +1642,7 @@ mod tests {
             model_structure: None,
             balance: None,
             identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
+            lets: Vec::new(),
         };
         ResolvedParameters {
             params, estimate_set, model, pinned_over_estimate: vec![], context: Default::default(),

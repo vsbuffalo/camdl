@@ -4350,34 +4350,42 @@ let body_refs_param_or_let ctx (e : expr) : bool =
   in
   go e
 
-(* Every index-position variable in the body must be bound by the let's own
-   declared indices or an enclosing `sum`; otherwise the resolved body depends
-   on the enclosing transition's indices (the `inner_env @ env` join) and is
-   not a context-independent shared value. Literal dimension levels in index
-   position are conservatively rejected (treated as unbound) — none of the
-   extractable per-coordinate aggregates use them. *)
-let free_index_var_clean (lb : let_binding) : bool =
+(* The names in index position in a let's body that are bound neither by the
+   let's own declared indices nor by an enclosing `sum`, in order, with
+   repeats. A literal dimension level in index position is such a name too:
+   the walk does not tell a level from a variable.
+
+   [free_index_var_clean]: every index-position name is bound, so the resolved
+   body does not depend on the enclosing transition's indices (the
+   `inner_env @ env` join) and is a context-independent shared value. Literal
+   levels are conservatively rejected; none of the extractable per-coordinate
+   aggregates use them. *)
+let unbound_index_idents (lb : let_binding) : string list =
   let declared = List.concat_map (function
     | IBind (v, _)       -> [v]
     | IConsec (v, vn, _) -> [v; vn]
     | IComp v | IStages (v, _)            -> [v]) lb.lindices in
-  let rec ok bound (e : expr) = match e with
-    | EConst _ | EUnit _ | EIdent _ -> true
+  let rec go bound (e : expr) = match e with
+    | EConst _ | EUnit _ | EIdent _ -> []
     | EIndex (_, items, _) ->
-      List.for_all (function
-        | IPosn (EIdent (v, _)) | INamed (_, EIdent (v, _)) -> List.mem v bound
-        | IPosn e | INamed (_, e) | IStage e -> ok bound e) items
-    | EBinOp (_, l, r) -> ok bound l && ok bound r
-    | EUnOp (_, e)     -> ok bound e
-    | (ESum (v, _, _, b, _) | ESumStages (v, _, b, _)) -> ok (v :: bound) b
-    | ECond (p, t, f)  -> ok bound p && ok bound t && ok bound f
-    | EFuncCall (_, args) -> List.for_all (fun (_, e) -> ok bound e) args
-    | EList es            -> List.for_all (ok bound) es
-    | ERange (lo, hi)     -> ok bound lo && ok bound hi
-    | EObsAccess _        -> true
-    | ERunMember _        -> true
+      List.concat_map (function
+        | IPosn (EIdent (v, _)) | INamed (_, EIdent (v, _)) ->
+          if List.mem v bound then [] else [v]
+        | IPosn e | INamed (_, e) | IStage e -> go bound e) items
+    | EBinOp (_, l, r) -> go bound l @ go bound r
+    | EUnOp (_, e)     -> go bound e
+    | (ESum (v, _, _, b, _) | ESumStages (v, _, b, _)) -> go (v :: bound) b
+    | ECond (p, t, f)  -> go bound p @ go bound t @ go bound f
+    | EFuncCall (_, args) -> List.concat_map (fun (_, e) -> go bound e) args
+    | EList es            -> List.concat_map (go bound) es
+    | ERange (lo, hi)     -> go bound lo @ go bound hi
+    | EObsAccess _        -> []
+    | ERunMember _        -> []
   in
-  ok declared lb.lbody
+  go declared lb.lbody
+
+let free_index_var_clean (lb : let_binding) : bool =
+  unbound_index_idents lb = []
 
 (* Memoized hoist-eligibility for a `let` (by name). Eligible ⇒ extract once
    into `model.bindings`; ineligible ⇒ inline at every use. *)
@@ -16795,6 +16803,111 @@ let lower_stage_forms ctx : unit =
 
 (* ── Top-level expand ─────────────────────────────────────────────────────── *)
 
+(* ── Lets lowered on their own ─────────────────────────────────────────── *)
+
+(** The state [resolve_expr] writes as it goes, saved so that lowering a [let]
+    on its own leaves the model, its diagnostics and every later check exactly
+    as they were. The hash tables are copies, restored in place, since other
+    code holds the table itself. *)
+type resolve_state = {
+  rs_hoisted_rev   : (string * Ir.expr) list;
+  rs_hoisted_tbl   : (string, unit) Hashtbl.t;
+  rs_typed_uses    : (string * (int * int) * Ir.expr) list;
+  rs_typed_seen    : (string * Ir.expr, unit) Hashtbl.t;
+  rs_prior_sources : Dimcheck.prior_source list;
+  rs_undeclared    : (string, unit) Hashtbl.t;
+  rs_reads         : (string * string) list;
+  rs_lowered       : (string * Ast.loc * Ast.expr, bool) Hashtbl.t;
+  rs_diags         : Diagnostics.diagnostic list;
+  rs_suppress      : bool;
+}
+
+let save_resolve_state ctx = {
+  rs_hoisted_rev   = ctx.hoisted_rev;
+  rs_hoisted_tbl   = Hashtbl.copy ctx.hoisted_tbl;
+  rs_typed_uses    = ctx.typed_let_uses;
+  rs_typed_seen    = Hashtbl.copy ctx.typed_let_seen;
+  rs_prior_sources = ctx.prior_sources;
+  rs_undeclared    = Hashtbl.copy ctx.reported_undeclared_dims;
+  rs_reads         = ctx.reads;
+  rs_lowered       = Hashtbl.copy ctx.lowered;
+  rs_diags         = ctx.diags.Diagnostics.diags;
+  rs_suppress      = ctx.suppress_hoist;
+}
+
+let restore_resolve_state ctx (rs : resolve_state) =
+  let refill dst src = Hashtbl.reset dst; Hashtbl.iter (Hashtbl.replace dst) src in
+  ctx.hoisted_rev <- rs.rs_hoisted_rev;
+  ctx.hoisted_tbl <- rs.rs_hoisted_tbl;
+  ctx.typed_let_uses <- rs.rs_typed_uses;
+  refill ctx.typed_let_seen rs.rs_typed_seen;
+  ctx.prior_sources <- rs.rs_prior_sources;
+  ctx.reported_undeclared_dims <- rs.rs_undeclared;
+  ctx.reads <- rs.rs_reads;
+  refill ctx.lowered rs.rs_lowered;
+  ctx.diags.Diagnostics.diags <- rs.rs_diags;
+  ctx.suppress_hoist <- rs.rs_suppress
+
+(** [use] resolved as a use site that binds no index, with hoisting
+    suppressed so every [let] it reaches is inlined, and with every effect of
+    the resolution undone. [Error] carries the message of the first error the
+    resolution recorded. *)
+let resolve_on_own ctx (use : expr) : (Ir.expr, string) result =
+  let saved = save_resolve_state ctx in
+  let n_before = List.length saved.rs_diags in
+  ctx.suppress_hoist <- true;
+  let result =
+    match resolve_expr ctx [] use with
+    | e ->
+      let all = ctx.diags.Diagnostics.diags in
+      (* Newest first: the first [length all - n_before] are this resolution's. *)
+      let fresh = List.filteri (fun i _ -> i < List.length all - n_before) all in
+      (match List.rev (List.filter (fun (d : Diagnostics.diagnostic) ->
+                 d.severity = Diagnostics.Error) fresh) with
+       | d :: _ -> Error d.Diagnostics.message
+       | [] -> Ok (normalize_expr e))
+    | exception (Failure m | Invalid_argument m) -> Error m
+    | exception Not_found -> Error "a name the expression reads was not found"
+  in
+  restore_resolve_state ctx saved;
+  result
+
+(** Every [let] in [lbs], lowered on its own: one entry per name, and one per
+    cell of an indexed [let]. Each is lowered by resolving a reference to it
+    ([x], or [N[young]] for a cell), the path a use in a rate takes, so a
+    [let] is lowered by one function here and at its uses. *)
+let lower_lets_on_own ctx (lbs : let_binding list) : Ir.let_entry list =
+  let entry name lowering = { Ir.le_name = name; Ir.le_lowering = lowering } in
+  let of_result name = function
+    | Ok e    -> entry name (Ir.LetLowered e)
+    | Error m -> entry name (Ir.LetUnlowerable m)
+  in
+  let is_level v = List.exists (fun (_, lvls) -> List.mem v lvls) ctx.dim_registry in
+  List.concat_map (fun (lb : let_binding) ->
+    let loc = lb.lloc in
+    if Hashtbl.mem ctx.cyclic_lets lb.lname then
+      [entry lb.lname (Ir.LetUnlowerable
+         (Printf.sprintf "'%s' is on a definition cycle (E201)" lb.lname))]
+    else match lb.lshape with
+    | Some dims -> [entry lb.lname (Ir.LetShaped dims)]
+    | None when lb.lindices = [] ->
+      [of_result lb.lname (resolve_on_own ctx (EIdent (lb.lname, loc)))]
+    | None ->
+      match List.find_opt (fun v -> not (is_level v)) (unbound_index_idents lb) with
+      | Some v -> [entry lb.lname (Ir.LetDependsOnUseSite v)]
+      | None ->
+        let var_of = function
+          | IBind (v, _) | IConsec (v, _, _) | IComp v | IStages (v, _) -> v in
+        List.map (fun env ->
+          let levels = List.map (fun ib ->
+              Option.value ~default:"?" (List.assoc_opt (var_of ib) env)) lb.lindices in
+          let cell = String.concat "_" (lb.lname :: levels) in
+          let use = EIndex (lb.lname,
+                            List.map (fun l -> IPosn (EIdent (l, loc))) levels, loc) in
+          of_result cell (resolve_on_own ctx use))
+          (cartesian_product lb.lindices ctx))
+    lbs
+
 let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (decls : declaration list)
     : Ir.model * context * model_summary =
   let ctx = empty_context ~source_dir ~filename () in
@@ -16943,6 +17056,7 @@ let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (de
     Ir.doc_index;
     Ir.quantities;
     Ir.contrasts;
+    Ir.lets               = [];   (* filled last, by [lower_lets_on_own] *)
   } in
   (* Every section is bound above, so every resolve_expr call (transitions,
      ode, observations, balance) has run and ctx.hoisted_rev holds all
@@ -16960,6 +17074,9 @@ let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (de
   (* Every resolution in the expander has run, so the per-site check counts
      are final. Drain them into one diagnostic per site. *)
   flush_site_tallies ctx;
+  (* Last, so that no check above can see the lowering's effects; it undoes
+     them in any case. *)
+  let model = { model with Ir.lets = lower_lets_on_own ctx ctx.let_bindings } in
   let summary = {
     base_compartment_count     = List.length ctx.comp_decls;
     expanded_compartment_count = List.length expanded_comps;

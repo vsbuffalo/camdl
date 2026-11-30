@@ -73,6 +73,7 @@ fn model_with_per_eval_bindings(per_eval_bindings: Vec<Binding>) -> Model {
         model_structure: None,
         balance: None,
         identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
+        lets: Vec::new(),
     }
 }
 

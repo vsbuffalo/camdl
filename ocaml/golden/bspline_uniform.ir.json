@@ -1,4 +1,4 @@
-{"ir_version":"0.49","validated_by":"ocaml-compiler-v0.49","model":{"name":"bspline_uniform","version":"0.3","time_unit":"days","description":null,"compartments":[
+{"ir_version":"0.50","validated_by":"ocaml-compiler-v0.50","model":{"name":"bspline_uniform","version":"0.3","time_unit":"days","description":null,"compartments":[
 {"name":"S","kind":"integer"},
 {"name":"I","kind":"integer"},
 {"name":"R","kind":"integer"}
@@ -16,6 +16,8 @@
 {"name":"baseline_scenario","label":"baseline","params":{"beta":0.4,"gamma":0.2,"N0":10000.0,"I0":10.0},"enable":[],"disable":[],"t_end":null}
 ],"model_structure":{"dimensions":[],"compartment_dims":{"S":[],"I":[],"R":[]},"base_compartments":["S","I","R"],"transmission_transitions":["infection"],"infectious_compartments":["I"]},"bindings":[
 {"name":"N","expr":{"pop_sum":["S","I","R"]}}
+],"lets":[
+{"name":"N","lowering":{"lowered":{"expr":{"pop_sum":["S","I","R"]}}}}
 ]},"docs":{"model":{"text":"SIR whose transmission is scaled by a smooth multiplier that changes through time: a clamped cubic B-spline over the first 120 days, equal knot spacing. Past day 120 the multiplier holds its last value, so the run to day 160 carries the curve's end value rather than an extrapolated trend.\n@base sir_basic.camdl\n@adds a bspline transmission multiplier over a uniform window\n@changes the horizon is 160 days, past the window, to exercise the hold"},"parameters":{"beta":{"text":"per-capita transmission rate before the multiplier","symbol":"β"},"gamma":{"text":"recovery rate; the mean infectious period is 1/gamma","symbol":"γ"},"N0":{"text":"total population size"},"I0":{"text":"initial number infectious"}}},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
 {"name":"S","kind":"integer","dims":[],"expands_to":["S"],"source_text":"S"},
 {"name":"I","kind":"integer","dims":[],"expands_to":["I"],"source_text":"I"},

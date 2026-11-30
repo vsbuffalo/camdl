@@ -103,6 +103,7 @@ fn model_with_obs(
         },
         presets: vec![],
         model_structure: None, balance: None, identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
+        lets: Vec::new(),
     }
 }
 
@@ -382,6 +383,7 @@ fn snapshot_reads_post_intervention_state() {
         },
         presets: vec![],
         model_structure: None, balance: None, identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
+        lets: Vec::new(),
     };
 
     let compiled = Arc::new(CompiledModel::new(model).unwrap());

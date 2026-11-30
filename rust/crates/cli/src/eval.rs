@@ -1,34 +1,53 @@
-//! `camdl dev eval` — evaluate forcings and parameters on a time grid without
-//! simulation.
+//! `camdl dev eval` — evaluate forcings, parameters and `let` bindings on a
+//! time grid without simulation.
 //!
-//! Evaluates a forcing function or a parameter, by name, at each time of a
-//! grid. No compartment state, no RNG, no trajectories. Useful for inspecting
-//! covariates and forcing curves.
-//!
-//! A `let` binding is not evaluable by name: the compiler inlines a let into
-//! the expressions that use it, so the IR has no expression for it (only the
-//! declared section's display tree, which no evaluator reads). Asking for one
-//! is refused with its source line, naming what to evaluate instead.
+//! Evaluates each name at each time of a grid, with every compartment at
+//! zero. No RNG, no trajectories. A `let` is evaluated from the model's
+//! `lets` (each let lowered on its own by the compiler, every nested let
+//! inlined) when what it reads is a function of `t`, parameters, forcings,
+//! tables and constants alone ([`ir::expr::run_state_read`]); one that reads
+//! a compartment, `dt` or an observation's data is refused, since only a
+//! running simulation supplies those.
 
 use sim::{
     compiled_model::CompiledModel,
     propensity::{eval_expr, EvalCtx},
     state::{IntState, RealState},
 };
-use ir::expr::Expr;
+use ir::expr::{run_state_read, Expr, RunStateRead};
+use ir::model::LetLowering;
+
+/// What a run-state read is, in a refusal.
+fn describe_run_state_read(r: &RunStateRead) -> String {
+    match r {
+        RunStateRead::Compartment(c) => format!("compartment '{c}'"),
+        RunStateRead::StepSize => "`dt`, the integrator's step".into(),
+        RunStateRead::Projected => "`projected`, an observation projection's output".into(),
+        RunStateRead::ObservedColumn(c) => format!("the observation data column '{c}'"),
+        RunStateRead::ObservationAnchor => "an observation anchor, which a run's data sets".into(),
+        RunStateRead::UnknownBinding(b) => format!("the binding '{b}', which the model does not hold"),
+    }
+}
+
+/// The refusal of `name`, which reads `r`.
+fn reads_run_state(name: &str, r: &RunStateRead) -> String {
+    format!(
+        "'{name}' reads {}, which only a running simulation supplies.\n  \
+         Run 'camdl simulate <model> -o traj.tsv' for compartment and flow_* columns, \
+         or declare the curve in `quantities {{ }}` and read it with \
+         'camdl simulate --quantities-out'.",
+        describe_run_state_read(r)
+    )
+}
 
 /// The expression `dev eval` evaluates for `name`: a reference to the forcing
-/// function or, failing that, the parameter of that name.
+/// or the parameter of that name, or the lowered body of a `let`.
 ///
-/// Refused, with a message naming what to do instead: a `let` binding (from
-/// `lets`, the declared section's record, since the compiled model has none),
-/// a compartment, a table, and an unknown name.
-fn resolve_named_expr(
-    model: &ir::Model,
-    compiled: &CompiledModel,
-    lets: &[DeclaredLet],
-    name: &str,
-) -> Result<Expr, String> {
+/// Refused, with a message naming what to do instead: a `let` that reads run
+/// state, a shaped let, an indexed let that reads its use site's index, a let
+/// that does not resolve on its own, a compartment, a table, and an unknown
+/// name.
+fn resolve_named_expr(model: &ir::Model, compiled: &CompiledModel, name: &str) -> Result<Expr, String> {
     if compiled.time_func_index.contains_key(name) {
         return Ok(Expr::TimeFunc(ir::expr::TimeFuncWrap {
             time_func: ir::expr::TimeFuncRef { name: name.into() },
@@ -39,23 +58,30 @@ fn resolve_named_expr(
         return Ok(Expr::Param(ir::expr::ParamExpr { param: name.into() }));
     }
 
-    if let Some(l) = lets.iter().find(|l| l.name == name) {
-        return Err(format!(
-            "'{name}' is a `let` binding, which `dev eval` cannot evaluate: the compiler \
-             inlines a let into the expressions that use it, so the compiled model has no \
-             expression for it by name.\n  {}\n  Evaluate the forcings and parameters it \
-             uses instead.",
-            l.source_text
-        ));
+    if let Some(l) = model.lets.iter().find(|l| l.name == name) {
+        return match &l.lowering {
+            LetLowering::Lowered { expr } => {
+                match run_state_read(expr, &model.bindings, &model.per_eval_bindings) {
+                    None => Ok(expr.clone()),
+                    Some(r) => Err(reads_run_state(name, &r)),
+                }
+            }
+            LetLowering::Shaped { dims } => Err(format!(
+                "'{name}' is a shaped `let`, a table of values over {}, not a curve over time.",
+                dims.join(" × ")
+            )),
+            LetLowering::DependsOnUseSite { index } => Err(format!(
+                "'{name}' is an indexed `let` whose body reads the index '{index}', which only \
+                 a transition that binds '{index}' supplies, so it has no value on its own."
+            )),
+            LetLowering::Unlowerable { message } => {
+                Err(format!("'{name}' is a `let` that does not resolve on its own: {message}"))
+            }
+        };
     }
 
     if compiled.comp_index.contains_key(name) {
-        return Err(format!(
-            "expression '{}' references compartment state.\n  \
-             Compartment values require a running simulation.\n  \
-             Run 'camdl simulate <model> -o traj.tsv' instead (writes compartment \
-             and flow_* columns per step).", name
-        ));
+        return Err(reads_run_state(name, &RunStateRead::Compartment(name.into())));
     }
 
     if compiled.table_index.contains_key(name) {
@@ -64,54 +90,28 @@ fn resolve_named_expr(
         ));
     }
 
+    let cell_prefix = format!("{name}_");
+    let cells: Vec<&str> = model.lets.iter()
+        .map(|l| l.name.as_str())
+        .filter(|n| n.starts_with(&cell_prefix))
+        .collect();
+    if !cells.is_empty() {
+        return Err(format!(
+            "unknown expression '{name}'. An indexed `let` is evaluated one cell at a time, \
+             by the cell's name: {}",
+            cells.join(", ")
+        ));
+    }
+
     Err(format!(
-        "unknown expression '{}'. `dev eval` evaluates a forcing function or a parameter \
-         by name (not a call such as `f(t)`). Available forcing functions: {:?}, parameters: {:?}",
+        "unknown expression '{}'. `dev eval` evaluates a forcing function, a parameter or a \
+         `let` by name (not a call such as `f(t)`). Available forcing functions: {:?}, \
+         parameters: {:?}, lets: {:?}",
         name,
         model.time_functions.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(),
         model.parameters.iter().map(|p| p.name.as_str()).collect::<Vec<_>>(),
+        model.lets.iter().map(|l| l.name.as_str()).collect::<Vec<_>>(),
     ))
-}
-
-/// A `let` as the declared section records it: its name and its source line.
-struct DeclaredLet {
-    name: String,
-    source_text: String,
-}
-
-/// The `let` bindings of the declared section of the IR JSON, or none when
-/// the section is absent (an IR written without the compiler).
-fn declared_lets(ir_json: &str) -> Vec<DeclaredLet> {
-    let Ok(v) = serde_json::from_str::<serde_json::Value>(ir_json) else { return vec![] };
-    let Some(defs) = v.pointer("/declared/definitions").and_then(|d| d.as_array()) else {
-        return vec![];
-    };
-    defs.iter()
-        .filter_map(|d| {
-            let name = d.get("name")?.as_str()?.to_string();
-            let source_text = d.get("source_text").and_then(|s| s.as_str()).unwrap_or(&name).to_string();
-            Some(DeclaredLet { name, source_text })
-        })
-        .collect()
-}
-
-/// The first compartment, or hoisted state-derived binding, that `expr`
-/// reads, if any.
-fn references_compartments(expr: &Expr) -> Option<String> {
-    match expr {
-        Expr::Pop(w) => Some(w.pop.clone()),
-        Expr::PopSum(w) => Some(w.pop_sum.first().cloned().unwrap_or_default()),
-        Expr::BinOp(w) => references_compartments(&w.bin_op.left)
-            .or_else(|| references_compartments(&w.bin_op.right)),
-        Expr::UnOp(w) => references_compartments(&w.un_op.arg),
-        Expr::Cond(w) => references_compartments(&w.cond.pred)
-            .or_else(|| references_compartments(&w.cond.then))
-            .or_else(|| references_compartments(&w.cond.else_)),
-        Expr::Reduce(w) => w.reduce.iter().find_map(references_compartments),
-        // A hoisted binding is a state-derived quantity, so it reads compartments.
-        Expr::BindingRef(w) => Some(w.binding_ref.clone()),
-        _ => None,
-    }
 }
 
 pub fn cmd_eval(a: &crate::args::EvalArgs, compile: crate::util::CompileSettings) {
@@ -126,7 +126,7 @@ pub fn cmd_eval(a: &crate::args::EvalArgs, compile: crate::util::CompileSettings
     let ir_path = a.model.to_string_lossy();
     let at_points: Option<Vec<f64>> = if a.at.is_empty() { None } else { Some(a.at.clone()) };
 
-    let (model_in, model_json) = crate::util::load_model(&ir_path, compile)
+    let (model_in, _) = crate::util::load_model(&ir_path, compile)
         .unwrap_or_else(|e| { out.fail(format!("error: {}", e)); });
 
     // `--params FILE` (repeatable) supplies `fixed_files`, `--param
@@ -183,18 +183,10 @@ pub fn cmd_eval(a: &crate::args::EvalArgs, compile: crate::util::CompileSettings
         .unwrap_or_else(|e| { out.fail(format!("compile error: {:?}", e)); });
     let params = compiled.default_params.clone();
 
-    let lets = declared_lets(&model_json);
     let mut resolved: Vec<(String, Expr)> = Vec::new();
     for name in &a.expr {
-        match resolve_named_expr(&model, &compiled, &lets, name) {
-            Ok(expr) => {
-                if let Some(comp) = references_compartments(&expr) {
-                    out.say(format_args!("error: expression '{}' references compartment '{}'.", name, comp));
-                    out.say("  Compartment state requires a running simulation.");
-                    out.fail("  Run 'camdl simulate <model> -o traj.tsv' instead (compartment + flow_* columns).");
-                }
-                resolved.push((name.clone(), expr));
-            }
+        match resolve_named_expr(&model, &compiled, name) {
+            Ok(expr) => resolved.push((name.clone(), expr)),
             Err(e) => { out.fail(format!("error: {}", e)); }
         }
     }

@@ -136,6 +136,7 @@ fn flow_model() -> CompiledModel {
         },
         presets: vec![],
         model_structure: None, balance: None, identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
+        lets: Vec::new(),
     };
     CompiledModel::new(model).unwrap()
 }

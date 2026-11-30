@@ -1,4 +1,4 @@
-{"ir_version":"0.49","validated_by":"ocaml-compiler-v0.49","model":{"name":"init_laws","version":"0.3","time_unit":"days","description":null,"compartments":[
+{"ir_version":"0.50","validated_by":"ocaml-compiler-v0.50","model":{"name":"init_laws","version":"0.3","time_unit":"days","description":null,"compartments":[
 {"name":"S","kind":"integer"},
 {"name":"E","kind":"integer"},
 {"name":"I","kind":"integer"},
@@ -27,6 +27,8 @@
 {"name":"baseline","label":"drawn introduction","params":{"beta":0.6,"sigma":0.2,"gamma":0.1,"shed":0.5,"decay":0.2,"N0":100000.0,"I0":50.0,"exposed_per_infectious":1.5,"exposed_k":5.0,"frac_immune":0.2,"W0":10.0,"W0_sd":2.0},"enable":[],"disable":[],"t_end":null}
 ],"model_structure":{"dimensions":[],"compartment_dims":{"S":[],"E":[],"I":[],"R":[],"W":[]},"base_compartments":["S","E","I","R","W"],"transmission_transitions":["infection"],"infectious_compartments":["I"]},"bindings":[
 {"name":"N","expr":{"pop_sum":["S","E","I","R"]}}
+],"lets":[
+{"name":"N","lowering":{"lowered":{"expr":{"pop_sum":["S","E","I","R"]}}}}
 ]},"docs":{"parameters":{"beta":{"text":"per-capita person-to-person transmission rate","symbol":"β"},"sigma":{"text":"rate of leaving the exposed class; 1/sigma is the mean latent period","symbol":"σ"},"gamma":{"text":"recovery rate; 1/gamma is the mean infectious period","symbol":"γ"},"shed":{"text":"shedding rate into the reservoir, per infectious person per day"},"decay":{"text":"first-order decay rate of the reservoir"},"N0":{"text":"living population at t_start"},"I0":{"text":"EXPECTED number of infectious people at t_start. The realized number is a Poisson draw around it: an introduction is a counting process, and at a seed of this size the difference between the mean and a draw is the difference between a fitted outbreak and an over-confident one."},"exposed_per_infectious":{"text":"expected exposed people per infectious person at t_start. A growing epidemic carries more latent than infectious infections, so this exceeds 1."},"exposed_k":{"text":"clustering of the exposed count around its mean. NegBinomial rather than Poisson because introductions are clustered rather than independent (Lloyd-Smith et al. 2005, Nature 438:355-359); as k grows the two agree.","symbol":"k"},"frac_immune":{"text":"probability that a member of the population is already immune at t_start"},"W0":{"text":"expected reservoir concentration at t_start, in shedding-days per litre"},"W0_sd":{"text":"standard deviation of the reservoir's starting concentration"}}},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[],"compartments":[
 {"name":"S","kind":"integer","dims":[],"expands_to":["S"],"source_text":"S"},
 {"name":"E","kind":"integer","dims":[],"expands_to":["E"],"source_text":"E"},

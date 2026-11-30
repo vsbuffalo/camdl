@@ -1557,6 +1557,9 @@ impl HashFields for Model {
             // deliberately excluded from `Model::hash_into`: a different
             // vocabulary over one model is one model.
             quantities: _, contrasts: _,
+            // Each `let` lowered on its own, for `camdl eval`: the
+            // simulator does not read it, so it is not the model.
+            lets: _,
         } = self;
         header(h, "ir::model::Model");
         h.write_str(version);

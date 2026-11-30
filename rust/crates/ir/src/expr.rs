@@ -337,6 +337,70 @@ pub enum Expr {
     ForcingBasis(ForcingBasisWrap),
 }
 
+// ── What only a simulation supplies ───────────────────────────────────────────
+
+/// A leaf whose value only a running simulation, or a run's data, supplies.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum RunStateRead {
+    /// A compartment's count, by its expanded name.
+    Compartment(String),
+    /// `dt`, the integrator's step.
+    StepSize,
+    /// `projected`, an observation projection's output.
+    Projected,
+    /// A per-observation auxiliary data column.
+    ObservedColumn(String),
+    /// An observation anchor, resolved only once a run binds its data.
+    ObservationAnchor,
+    /// A `BindingRef` or `PerEvalRef` to a name `bindings` does not hold.
+    UnknownBinding(String),
+}
+
+/// The first leaf of `expr`, in evaluation order, whose value only a running
+/// simulation supplies, following `BindingRef` and `PerEvalRef` into their
+/// bodies in `bindings` and `per_eval`. `None` when `expr` is a function of
+/// `t`, parameters, forcings, tables and constants alone, and so has a value
+/// at each time without a simulation.
+///
+/// The match has no wildcard arm: a new expression node is classified here
+/// before it compiles.
+pub fn run_state_read(
+    expr: &Expr,
+    bindings: &[crate::model::Binding],
+    per_eval: &[crate::model::Binding],
+) -> Option<RunStateRead> {
+    let read = |e: &Expr| run_state_read(e, bindings, per_eval);
+    let body = |name: &str, table: &[crate::model::Binding]| match table.iter().find(|b| b.name == name) {
+        Some(b) => run_state_read(&b.expr, bindings, per_eval),
+        None => Some(RunStateRead::UnknownBinding(name.to_string())),
+    };
+    match expr {
+        Expr::Pop(w) => Some(RunStateRead::Compartment(w.pop.clone())),
+        Expr::PopSum(w) => w.pop_sum.first().map(|c| RunStateRead::Compartment(c.clone())),
+        Expr::Dt(_) => Some(RunStateRead::StepSize),
+        Expr::Projected(_) => Some(RunStateRead::Projected),
+        Expr::ObsColumnRef(w) => Some(RunStateRead::ObservedColumn(w.obs_column_ref.clone())),
+        Expr::ObsAnchor(_) => Some(RunStateRead::ObservationAnchor),
+        Expr::BindingRef(w) => body(&w.binding_ref, bindings),
+        Expr::PerEvalRef(w) => body(&w.per_eval_ref, per_eval),
+        Expr::BinOp(w) => read(&w.bin_op.left).or_else(|| read(&w.bin_op.right)),
+        Expr::UnOp(w) => read(&w.un_op.arg),
+        Expr::Cond(w) => read(&w.cond.pred)
+            .or_else(|| read(&w.cond.then))
+            .or_else(|| read(&w.cond.else_)),
+        Expr::TableLookup(w) => w.table_lookup.indices.iter().find_map(read),
+        Expr::UncheckedDim(w) => read(&w.unchecked_dim.inner),
+        Expr::Reduce(w) => w.reduce.iter().find_map(read),
+        Expr::Const(_)
+        | Expr::Param(_)
+        | Expr::ConstRef(_)
+        | Expr::Time(_)
+        | Expr::TimeFunc(_)
+        | Expr::UnitLiteral(_)
+        | Expr::ForcingBasis(_) => None,
+    }
+}
+
 // ── Convenience constructors ──────────────────────────────────────────────────
 
 impl Expr {

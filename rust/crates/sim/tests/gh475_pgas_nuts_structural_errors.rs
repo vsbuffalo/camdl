@@ -165,6 +165,7 @@ fn death_model(d_rate_d_n0: Expr) -> Arc<CompiledModel> {
         identity_tracked_compartments: vec![],
         quantities: vec![],
         contrasts: vec![],
+        lets: Vec::new(),
     };
     Arc::new(CompiledModel::new(model).expect("fixture model must compile"))
 }

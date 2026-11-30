@@ -493,6 +493,7 @@ fn spine_oracle_deterministic_inflow_not_poisson_scored() {
             t_end_anchor: None, t_start_anchor: None,
         },
         presets: vec![], model_structure: None, balance: None, identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
+        lets: Vec::new(),
     };
     let compiled = Arc::new(CompiledModel::new(m).unwrap());
     let (params, _names) = build_params_and_names(&compiled);

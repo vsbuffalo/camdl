@@ -514,6 +514,8 @@ let sites (m : model) : site list =
         constants = _;            (* declarations, read as K_param *)
         per_eval_bindings = _;    (* created by LICM, which runs after dimcheck *)
         ic_grad = _;              (* derivative map *)
+        lets = _;                 (* a let is checked at its use sites; a
+                                     `--define` arrives as its own site *)
         transitions; ode_equations; time_functions; tables; interventions;
         observations; parameters; bindings; initial_conditions; balance;
         quantities; contrasts } = m in

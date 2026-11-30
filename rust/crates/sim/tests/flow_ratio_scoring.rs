@@ -145,6 +145,7 @@ fn model(kc: f64, kf: f64, observations: Vec<IrObs>) -> Arc<CompiledModel> {
         identity_tracked_compartments: vec![],
         quantities: vec![],
         contrasts: vec![],
+        lets: Vec::new(),
     };
     Arc::new(CompiledModel::new(m).unwrap())
 }

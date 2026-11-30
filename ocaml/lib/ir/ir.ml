@@ -1456,6 +1456,32 @@ type contrast = {
   c_body:   contrast_expr;
 }
 
+(** What the compiler could make of a [let] lowered on its own, outside any
+    transition. Read by [camdl eval]; the simulator ignores it. *)
+type let_lowering =
+  | LetLowered of expr
+      (** The body with every nested [let] inlined: no [BindingRef] and no
+          [PerEvalRef], before constant folding and loop-invariant hoisting. *)
+  | LetShaped of string list
+      (** A shaped [let] (a literal with declared dimensions), with those
+          dimensions: a table of values, not a curve. *)
+  | LetDependsOnUseSite of string
+      (** An indexed [let] whose body reads this index variable, bound
+          neither by its own binders nor by an enclosing [sum]; its value is
+          defined only inside a transition that binds it. *)
+  | LetUnlowerable of string
+      (** The body does not resolve on its own; the diagnostic's message. A
+          [let] the model never uses is never resolved by the compile, so its
+          errors surface only here. *)
+
+(** One [let], or one cell of an indexed [let], by the name [camdl eval]
+    accepts: the let's name, or the cell's name formed as a hoisted
+    binding's is ([N_young]). *)
+type let_entry = {
+  le_name:     string;
+  le_lowering: let_lowering;
+}
+
 (** A compiled model: the whole of a [.camdl] file, expanded. *)
 type model = {
   name:               string;
@@ -1500,4 +1526,8 @@ type model = {
   doc_index:          doc_index;  (** Serialised beside the model in the envelope, under ["docs"]. *)
   quantities: quantity list;
   contrasts: contrast list;
+  lets: let_entry list;
+      (** Every [let] of the model, and every [--define] of the compile,
+          lowered on its own. Reporting only: the model hash and every stored
+          part leave it out. *)
 }

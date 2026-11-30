@@ -1001,6 +1001,7 @@ mod tests {
             identity_tracked_compartments: vec![],
             quantities: vec![],
             contrasts: vec![],
+            lets: Vec::new(),
         };
         let compiled = sim::CompiledModel::new(model).expect("mixed model still compiles");
 
@@ -1131,6 +1132,7 @@ mod tests {
                 identity_tracked_compartments: vec![],
                 quantities: vec![],
                 contrasts: vec![],
+                lets: Vec::new(),
             };
             sim::CompiledModel::new(model).expect("compile")
         };

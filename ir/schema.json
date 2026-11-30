@@ -130,6 +130,12 @@
       "items": { "$ref": "#/definitions/contrast" }
     },
 
+    "lets": {
+      "comment": "Every `let` of the model, and every `--define` of the compile, lowered on its own for `camdl eval`. One entry per name, one per cell of an indexed let. Reporting only: outside the model hash and every stored part; the simulator ignores it. Omitted when empty.",
+      "type": "array",
+      "items": { "$ref": "#/definitions/let_entry" }
+    },
+
     "scenarios": {
       "comment": "Named presets (the `scenarios {}` block). Omitted when empty.",
       "type": "array",
@@ -1958,6 +1964,43 @@
           "additionalProperties": false
         }
       ]
+    },
+
+    "let_entry": {
+      "type": "object",
+      "required": ["name", "lowering"],
+      "additionalProperties": false,
+      "properties": {
+        "name": { "type": "string" },
+        "lowering": {
+          "oneOf": [
+            {
+              "type": "object", "additionalProperties": false, "required": ["lowered"],
+              "properties": { "lowered": {
+                "type": "object", "additionalProperties": false, "required": ["expr"],
+                "properties": { "expr": { "$ref": "#/definitions/expr" } } } }
+            },
+            {
+              "type": "object", "additionalProperties": false, "required": ["shaped"],
+              "properties": { "shaped": {
+                "type": "object", "additionalProperties": false, "required": ["dims"],
+                "properties": { "dims": { "type": "array", "items": { "type": "string" } } } } }
+            },
+            {
+              "type": "object", "additionalProperties": false, "required": ["depends_on_use_site"],
+              "properties": { "depends_on_use_site": {
+                "type": "object", "additionalProperties": false, "required": ["index"],
+                "properties": { "index": { "type": "string" } } } }
+            },
+            {
+              "type": "object", "additionalProperties": false, "required": ["unlowerable"],
+              "properties": { "unlowerable": {
+                "type": "object", "additionalProperties": false, "required": ["message"],
+                "properties": { "message": { "type": "string" } } } }
+            }
+          ]
+        }
+      }
     },
 
     "quantity": {

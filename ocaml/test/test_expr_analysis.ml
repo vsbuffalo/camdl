@@ -93,6 +93,7 @@ let model_with_bindings bs =
     doc_index = empty_doc_index;
     quantities = [];
     contrasts = [];
+    lets = [];
   }
 
 let test_binding_deps_topo () =

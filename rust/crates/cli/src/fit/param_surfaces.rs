@@ -160,6 +160,8 @@ pub fn param_surfaces(model: &ir::Model) -> Classification {
         // Outputs: they change no simulated or scored quantity.
         quantities: _,
         contrasts: _,
+        // Read only by `camdl eval`; the simulator does not evaluate them.
+        lets: _,
     } = model;
 
     let mut walk = Walk {

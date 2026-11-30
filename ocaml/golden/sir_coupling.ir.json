@@ -1,4 +1,4 @@
-{"ir_version":"0.49","validated_by":"ocaml-compiler-v0.49","model":{"name":"sir_coupling","version":"0.3","time_unit":"days","description":null,"compartments":[
+{"ir_version":"0.50","validated_by":"ocaml-compiler-v0.50","model":{"name":"sir_coupling","version":"0.3","time_unit":"days","description":null,"compartments":[
 {"name":"S_young","kind":"integer"},
 {"name":"S_old","kind":"integer"},
 {"name":"I_young","kind":"integer"},
@@ -23,6 +23,9 @@
 ],"model_structure":{"dimensions":[{"name":"age","values":["young","old"]}],"compartment_dims":{"S":["age"],"I":["age"],"R":["age"]},"base_compartments":["S","I","R"],"transmission_transitions":[],"infectious_compartments":[]},"bindings":[
 {"name":"N_young","expr":{"pop_sum":["S_young","I_young","R_young"]}},
 {"name":"N_old","expr":{"pop_sum":["S_old","I_old","R_old"]}}
+],"lets":[
+{"name":"N_young","lowering":{"lowered":{"expr":{"pop_sum":["S_young","I_young","R_young"]}}}},
+{"name":"N_old","lowering":{"lowered":{"expr":{"pop_sum":["S_old","I_old","R_old"]}}}}
 ]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
 {"name":"age","source":"inline","levels":["young","old"],"source_text":"age = [young, old]"}
 ],"compartments":[

@@ -1,4 +1,4 @@
-{"ir_version":"0.49","validated_by":"ocaml-compiler-v0.49","model":{"name":"sia_anchored_dates","version":"0.3","time_unit":"days","description":null,"origin":"2013-01-01","origin_rata_die":41272,"compartments":[
+{"ir_version":"0.50","validated_by":"ocaml-compiler-v0.50","model":{"name":"sia_anchored_dates","version":"0.3","time_unit":"days","description":null,"origin":"2013-01-01","origin_rata_die":41272,"compartments":[
 {"name":"S_north","kind":"integer"},
 {"name":"S_south","kind":"integer"},
 {"name":"I_north","kind":"integer"},
@@ -33,6 +33,9 @@
 ],"model_structure":{"dimensions":[{"name":"region","values":["north","south"]}],"compartment_dims":{"S":["region"],"I":["region"],"R":["region"],"V":["region"]},"base_compartments":["S","I","R","V"],"transmission_transitions":["infection"],"infectious_compartments":["I"]},"bindings":[
 {"name":"N_north","expr":{"pop_sum":["S_north","I_north","R_north","V_north"]}},
 {"name":"N_south","expr":{"pop_sum":["S_south","I_south","R_south","V_south"]}}
+],"lets":[
+{"name":"N_north","lowering":{"lowered":{"expr":{"pop_sum":["S_north","I_north","R_north","V_north"]}}}},
+{"name":"N_south","lowering":{"lowered":{"expr":{"pop_sum":["S_south","I_south","R_south","V_south"]}}}}
 ]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[{"path":"data/sia_anchored_dates_schedule.tsv","sha256":"2711dda0c7db109f3d4084682aed0d4f2043d05ba3a6fc3fcceafcb494bd67ac"}]},"time_unit":"days","description":null,"origin":"2013-01-01","dimensions":[
 {"name":"region","source":"inline","levels":["north","south"],"source_text":"region = [north, south]"},
 {"name":"round","source":"inline","levels":["r0","r1","r2"],"source_text":"round  = [r0, r1, r2]"}

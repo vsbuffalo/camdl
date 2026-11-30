@@ -113,6 +113,7 @@ fn model_with_obs_param() -> (Arc<CompiledModel>, Vec<f64>) {
         model_structure: None,
         balance: None,
         identity_tracked_compartments: vec![], quantities: vec![], contrasts: vec![],
+        lets: Vec::new(),
     };
 
     let compiled = Arc::new(CompiledModel::new(model).unwrap());

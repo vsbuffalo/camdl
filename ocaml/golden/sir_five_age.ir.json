@@ -1,4 +1,4 @@
-{"ir_version":"0.49","validated_by":"ocaml-compiler-v0.49","model":{"name":"sir_five_age","version":"0.3","time_unit":"days","description":null,"compartments":[
+{"ir_version":"0.50","validated_by":"ocaml-compiler-v0.50","model":{"name":"sir_five_age","version":"0.3","time_unit":"days","description":null,"compartments":[
 {"name":"S_age_0_5","kind":"integer"},
 {"name":"S_age_5_15","kind":"integer"},
 {"name":"S_age_15_50","kind":"integer"},
@@ -68,6 +68,12 @@
 {"name":"N_local_age_15_50","expr":{"pop_sum":["S_age_15_50","I_age_15_50","R_age_15_50"]}},
 {"name":"N_local_age_50_65","expr":{"pop_sum":["S_age_50_65","I_age_50_65","R_age_50_65"]}},
 {"name":"N_local_age_65p","expr":{"pop_sum":["S_age_65p","I_age_65p","R_age_65p"]}}
+],"lets":[
+{"name":"N_local_age_0_5","lowering":{"lowered":{"expr":{"pop_sum":["S_age_0_5","I_age_0_5","R_age_0_5"]}}}},
+{"name":"N_local_age_5_15","lowering":{"lowered":{"expr":{"pop_sum":["S_age_5_15","I_age_5_15","R_age_5_15"]}}}},
+{"name":"N_local_age_15_50","lowering":{"lowered":{"expr":{"pop_sum":["S_age_15_50","I_age_15_50","R_age_15_50"]}}}},
+{"name":"N_local_age_50_65","lowering":{"lowered":{"expr":{"pop_sum":["S_age_50_65","I_age_50_65","R_age_50_65"]}}}},
+{"name":"N_local_age_65p","lowering":{"lowered":{"expr":{"pop_sum":["S_age_65p","I_age_65p","R_age_65p"]}}}}
 ]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[]},"time_unit":"days","description":null,"origin":null,"dimensions":[
 {"name":"age","source":"inline","levels":["age_0_5","age_5_15","age_15_50","age_50_65","age_65p"],"source_text":"age = [age_0_5, age_5_15, age_15_50, age_50_65, age_65p]"}
 ],"compartments":[
