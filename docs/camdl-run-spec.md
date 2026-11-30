@@ -949,17 +949,33 @@ records the weights and their diagnostics (`conditioning_rows.draw_weights`),
 `weights_reliable` whether the diagnostics passed, and `forecast-samples.tsv`
 each sample's `weight`.
 
+`--state-source` says how each draw's latent state at a forecast's origin is
+computed. `filter`, the default, runs a bootstrap particle filter per draw
+through the conditioning rows, with the particle count `particles` records
+(below). `fit` starts each draw's simulation after the origin from the restart
+state its PGAS fit stored with it (`chain_*/restart_states.tsv`), in
+`--replicates` replicates per draw (default 25), with `--n-draws` defaulting to
+4000; no filter runs. The fit source is refused, naming the reason and pointing
+to `--state-source filter`, for a fit other than PGAS and for a fixed point
+(neither stores a state), for a later `--origin` and for rows conditioned on
+after the training rows (the stored states are conditioned on the training rows
+alone), for a forecast with scenario or sweep arms, for a target whose period
+begins before the origin, and for a PGAS fit missing a state for any draw; no
+other source is substituted for some draws. Without the flag the source is
+`filter`. `--replicates` is refused under the filter source and `--particles`
+under the fit source.
+
 A run of an optimizer (IF2, or an NLopt method) has one best-fit point and no
 posterior, and is predicted from that point: its winner, as
-`fit summary --params-only` prints it, in `--n-draws` copies (default 200),
-each under its own seed, labelled `plug_in` as a fixed point's bands are. A
+`fit summary --params-only` prints it, in `--n-draws` copies (default 200), each
+under its own seed, labelled `plug_in` as a fixed point's bands are. A
 free-forward band therefore pools that many trajectories, and carries process
-and observation noise and no parameter uncertainty.
-Its training rows are the run's problem's, so its scores are conditioned as a
-sampler's are: `in_sample`, or `hold_out_tail` from the training extent when
-scored rows end after it (§2.2.4); never declared or unknown. Its score records
-`parameters = "winner"`, which a fixed point's `fixed_point` does not share. A
-sampler run whose draws are not yet written is refused, naming its method.
+and observation noise and no parameter uncertainty. Its training rows are the
+run's problem's, so its scores are conditioned as a sampler's are: `in_sample`,
+or `hold_out_tail` from the training extent when scored rows end after it
+(§2.2.4); never declared or unknown. Its score records `parameters = "winner"`,
+which a fixed point's `fixed_point` does not share. A sampler run whose draws
+are not yet written is refused, naming its method.
 
 `camdl predict RUN --model FILE` evaluates the quantities and contrasts of the
 model file `FILE` in place of those of the model file the run's invocation
@@ -1972,9 +1988,11 @@ draw; `N = 1` for free-forward):
 - `log_score`: the joint log score, the log density of the outcome under the
   row's predictive mixture with survival:
   `log Σ_{m, i live} (w_m/N_m) exp(ℓ_mi)`, `ℓ_mi` the log density of the outcome
-  at particle (or trajectory) `i` of draw `m`, each draw at weight `w_m = 1/M`,
-  and a particle whose step failed at weight zero. It is the log of the mean
-  density, never the mean of per-draw logs. Where no particle failed it is
+  at particle (or trajectory) `i` of draw `m`, each draw at its weight `w_m`
+  (`1/M` at equal weights, its Pareto-smoothed importance weight where the
+  prediction reweighted the draws, §2.2.2), and a particle whose step failed at
+  weight zero. It is the log of the mean density, never the mean of per-draw
+  logs. Where no particle failed and the draws have equal weights it is
   `logsumexp_s ℓ_s − log S`. It is the quantity the filter's likelihood
   increments estimate: at a fixed point with `--n-draws 1` under one-step, each
   row's score is the log of the filter's incremental likelihood at that row
@@ -9552,7 +9570,7 @@ PATHS                       ≥2 when --config is absent. Each is a stored score
 --replicates N              predictions per input at seeds seed..seed+N−1, each
                             scored against the first's outcome rows; log scores
                             combined by log-mean-exp, their totals give each
-                            row's MC SE (default 5; 1 = one prediction, no MC
+                            row's MC SE (default 1, one prediction and no MC
                             SE); an ODE free-forward score is predicted once
 --allow-mixed-provenance    render rows whose provenance kinds differ
                             (plug-in vs posterior mixture) rather than refusing
