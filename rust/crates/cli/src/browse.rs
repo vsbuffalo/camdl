@@ -251,8 +251,39 @@ fn print_stored_fit_table(out: &crate::out::Out, rows: &[StoredFitRow], now: Sys
 enum StoredFitResult {
     Run(store::Stored<crate::fit_store::FitRun>, RunExtras),
     Problem(store::Stored<crate::fit_store::FitProblem>),
-    Prediction(store::Stored<crate::fit_store::Prediction>),
+    Prediction(store::Stored<crate::fit_store::Prediction>, Vec<ScoreUnder>),
     Score(store::Stored<crate::fit_store::Score>),
+}
+
+/// A score stored inside a prediction's folder: its folder relative to the
+/// prediction's, and the label of the latest invocation that asked for it.
+struct ScoreUnder {
+    dir: String,
+    label: Option<String>,
+    score: store::Stored<crate::fit_store::Score>,
+}
+
+impl ScoreUnder {
+    /// Every completed score of `p`, by folder.
+    fn of(store: &store::Store, p: &store::Stored<crate::fit_store::Prediction>) -> Result<Vec<ScoreUnder>, String> {
+        let mut scores: Vec<ScoreUnder> = store
+            .children_of::<crate::fit_store::Score, crate::fit_store::Prediction>(p)
+            .map_err(|e| e.to_string())?
+            .into_iter()
+            .map(|score| ScoreUnder {
+                dir: score.folder().strip_prefix(p.folder()).unwrap_or(score.folder()).display().to_string(),
+                label: latest_label(store, score.id().key()),
+                score,
+            })
+            .collect();
+        scores.sort_by(|a, b| a.dir.cmp(&b.dir));
+        Ok(scores)
+    }
+
+    /// The streams whose outcomes it scored.
+    fn outcomes(&self) -> Vec<&str> {
+        self.score.identity().outcomes.keys().map(String::as_str).collect()
+    }
 }
 
 /// What the store records of a fit run beside its own files: the label of
@@ -299,7 +330,7 @@ impl StoredFitResult {
         match self {
             StoredFitResult::Run(..) => "fit_run",
             StoredFitResult::Problem(_) => "fit",
-            StoredFitResult::Prediction(_) => "prediction",
+            StoredFitResult::Prediction(..) => "prediction",
             StoredFitResult::Score(_) => "score",
         }
     }
@@ -308,7 +339,7 @@ impl StoredFitResult {
         match self {
             StoredFitResult::Run(s, _) => s.folder(),
             StoredFitResult::Problem(s) => s.folder(),
-            StoredFitResult::Prediction(s) => s.folder(),
+            StoredFitResult::Prediction(s, _) => s.folder(),
             StoredFitResult::Score(s) => s.folder(),
         }
     }
@@ -317,7 +348,7 @@ impl StoredFitResult {
         match self {
             StoredFitResult::Run(s, _) => s.id().key().to_hex(),
             StoredFitResult::Problem(s) => s.id().key().to_hex(),
-            StoredFitResult::Prediction(s) => s.id().key().to_hex(),
+            StoredFitResult::Prediction(s, _) => s.id().key().to_hex(),
             StoredFitResult::Score(s) => s.id().key().to_hex(),
         }
     }
@@ -326,7 +357,7 @@ impl StoredFitResult {
         let names = match self {
             StoredFitResult::Run(s, _) => s.result_files(),
             StoredFitResult::Problem(s) => s.result_files(),
-            StoredFitResult::Prediction(s) => s.result_files(),
+            StoredFitResult::Prediction(s, _) => s.result_files(),
             StoredFitResult::Score(s) => s.result_files(),
         };
         names.into_iter().map(str::to_string).collect()
@@ -336,7 +367,7 @@ impl StoredFitResult {
         match self {
             StoredFitResult::Run(s, _) => serde_json::to_value(s.identity()),
             StoredFitResult::Problem(s) => serde_json::to_value(s.identity()),
-            StoredFitResult::Prediction(s) => serde_json::to_value(s.identity()),
+            StoredFitResult::Prediction(s, _) => serde_json::to_value(s.identity()),
             StoredFitResult::Score(s) => serde_json::to_value(s.identity()),
         }
         .unwrap_or(serde_json::Value::Null)
@@ -344,13 +375,27 @@ impl StoredFitResult {
 
     fn json(&self) -> serde_json::Value {
         let cwd = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
-        serde_json::json!({
+        let mut v = serde_json::json!({
             "kind": self.kind(),
             "run_id": self.run_id(),
             "path": pathdiff_str(self.folder(), &cwd),
             "identity": self.identity(),
             "files": self.result_files(),
-        })
+        });
+        if let StoredFitResult::Prediction(_, scores) = self {
+            v["scores"] = scores
+                .iter()
+                .map(|s| {
+                    serde_json::json!({
+                        "run_id": s.score.id().key().to_hex(),
+                        "path": pathdiff_str(s.score.folder(), &cwd),
+                        "label": s.label,
+                        "outcomes": s.outcomes(),
+                    })
+                })
+                .collect();
+        }
+        v
     }
 
     /// `camdl show`: what the result is, where it is, and its files.
@@ -376,7 +421,7 @@ impl StoredFitResult {
                 field("resumed from", &base.id().key().to_hex());
             }
         }
-        if let StoredFitResult::Prediction(s) = self {
+        if let StoredFitResult::Prediction(s, _) = self {
             match &s.identity().source {
                 crate::fit_store::ParameterSourceRecord::Posterior { draws, .. } => {
                     field("draws of", &draws.id().key().to_hex());
@@ -402,6 +447,17 @@ impl StoredFitResult {
         out.report_line(format_args!("{}", style::stdout().paint("files", Style::Dim)));
         for f in self.result_files() {
             out.report_line(format_args!("  {f}"));
+        }
+        // The scores stored inside a prediction, each by its folder, label
+        // and the streams whose outcomes it scored.
+        if let StoredFitResult::Prediction(_, scores) = self {
+            if !scores.is_empty() {
+                out.report_line(format_args!("{}", style::stdout().paint("scores", Style::Dim)));
+            }
+            for s in scores {
+                let label = s.label.as_ref().map(|l| format!(" @{l}")).unwrap_or_default();
+                out.report_line(format_args!("  {}/{label}  outcomes of {}", s.dir, s.outcomes().join(", ")));
+            }
         }
         let StoredFitResult::Run(_, extras) = self else { return };
         if extras.predictions.is_empty() {
@@ -893,7 +949,11 @@ fn show_result(out: &crate::out::Out, store: &store::Store, c: &crate::resolve_f
                     StoredFitResult::Run(s, extras)
                 }
                 k if k == fs::FitProblem::KIND => StoredFitResult::Problem(store.stored_as(located).unwrap_or_else(|e| fail(e))),
-                k if k == fs::Prediction::KIND => StoredFitResult::Prediction(store.stored_as(located).unwrap_or_else(|e| fail(e))),
+                k if k == fs::Prediction::KIND => {
+                    let p = store.stored_as(located).unwrap_or_else(|e| fail(e));
+                    let scores = ScoreUnder::of(store, &p).unwrap_or_else(|e| out.fail(format!("error: {e}")));
+                    StoredFitResult::Prediction(p, scores)
+                }
                 _ => StoredFitResult::Score(store.stored_as(located).unwrap_or_else(|e| fail(e))),
             };
             if json {

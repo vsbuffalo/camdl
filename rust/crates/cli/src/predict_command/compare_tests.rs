@@ -461,6 +461,40 @@ fn forecasts_from_different_origins_are_refused() {
     assert_eq!(err.matches("issued from different origins").count(), 1, "{err}");
 }
 
+/// `camdl show` of a forecast lists the scores stored inside it, each by its
+/// folder, label and the streams whose outcomes it scored, in the text and
+/// in the JSON.
+#[test]
+fn show_of_a_forecast_lists_its_scores() {
+    let fresh = tempfile::tempdir().unwrap();
+    let root = fresh.path().join("camdl-store");
+    let cwd = workdir(&root);
+    ok(&predict_in(cwd.path(), &root, &[
+        "predict", "@fit", "--horizon", "3 days", "--stream", "daily_cases", "--n-draws", "3", "--particles", "20",
+        "--label", "fc",
+    ]), "predict");
+    let out = run(cwd.path(), &root, &["show", "@fc"]);
+    ok(&out, "show before a score");
+    assert!(!String::from_utf8_lossy(&out.stdout).contains("scores"), "{}", String::from_utf8_lossy(&out.stdout));
+    ok(&run(cwd.path(), &root, &[&["score", "@fc", "--label", "sc"][..], DATA].concat()), "score");
+    let folder = score_folders(&root).pop().expect("a score");
+    let dir = folder.file_name().unwrap().to_string_lossy().into_owned();
+
+    let out = run(cwd.path(), &root, &["show", "@fc"]);
+    ok(&out, "show");
+    let text = String::from_utf8_lossy(&out.stdout);
+    let line = text.lines().skip_while(|l| l.trim() != "scores").nth(1).unwrap_or_else(|| panic!("a scores field:\n{text}"));
+    assert!(line.contains(&format!("scores/{dir}/ @sc")) && line.contains("outcomes of ") && line.contains("daily_cases"), "{text}");
+
+    let out = run(cwd.path(), &root, &["show", "@fc", "--format", "json"]);
+    ok(&out, "show --format json");
+    let v: serde_json::Value = serde_json::from_slice(&out.stdout).unwrap();
+    let scores = v["scores"].as_array().unwrap_or_else(|| panic!("{v:#}"));
+    assert_eq!(scores.len(), 1, "{v:#}");
+    assert_eq!(scores[0]["label"], "sc", "{v:#}");
+    assert!(scores[0]["path"].as_str().unwrap().ends_with(&dir), "{v:#}");
+}
+
 /// An outcome file given with `--data` that holds only the rows after the
 /// ones the prediction conditioned on is refused as such, naming
 /// `--data-held-out` as the flag that takes it, rather than as a file whose
