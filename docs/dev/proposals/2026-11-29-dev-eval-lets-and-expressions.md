@@ -173,10 +173,15 @@ let declaration. Anything else (`--define 'x = 1 compartments { … }'` parses a
 two declarations) is refused. An indexed or shaped `--define` is refused: a
 define names one curve.
 
-The definition is lowered by the standalone pass above, in the model's scope
-(parameters, forcings, tables, constants, the model's lets, `t`, unit literals),
-and appears only in `Model.lets`: never in the declared section, the transitions
-or the source.
+The definition's body is resolved in the model's scope (parameters, forcings,
+tables, constants, the model's lets, `t`, unit literals) with hoisting
+suppressed and the resolver's state restored afterwards, as in the standalone
+pass above, and appears only in `Model.lets`: never in the declared section, the
+transitions or the source. The body is resolved directly rather than through a
+reference to the define's name, because a typed define with a constant body
+(`'k : rate = 0.3'`) would otherwise resolve to a reference to a model constant
+that the model does not have. A define therefore reads the model's names and not
+other defines.
 
 Unlike a model's let, a `--define` is dimension-checked, because its author
 wrote it in order to read its value. Each define is passed to
@@ -196,9 +201,11 @@ Refused with a diagnostic:
 - an expression that does not resolve, or fails the dimension check, with the
   compiler's own diagnostic.
 
-A diagnostic in a define is rendered against the define's own text, which is
-quoted with the caret under the offending span, not against the model file: the
-define's source locations are offsets into the argument.
+A parse or resolution diagnostic in a define is rendered against the define's
+own text, `let NAME = EXPR`, with the caret under the offending span, not
+against the model file: the define's source locations are offsets into that
+text. A dimension diagnostic names the define (`--define 'z'`) and carries no
+caret, since the dimension checker reports by subject, not by position.
 
 The CLI flag is `camdl dev eval … --define 'NAME = EXPR'`, repeatable. It is a
 flag separate from `--expr`, which keeps its meaning (a comma-separated list of
@@ -338,11 +345,15 @@ red.
 2. `feat(ir)`: `Model.lets` with standalone lowering; `ir/VERSION`, schema, both
    languages, goldens; `ir::expr::run_state_read`; `eval` resolves lets; deletes
    `declared_lets` and `references_compartments`. The golden diff is the
-   commit's subject.
+   commit's subject. The dimension-site coverage test
+   (`ocaml/test/test_dim_sites.ml`) exempts `lets`, since a let's expression is
+   checked at its use sites.
 3. `feat(eval)`: state-free series quantities.
-4. `feat(eval)`: `--define`, in camdlc and the CLI.
-5. `docs`: `docs/debugging.md`, `docs/commands.md`.
-6. `refactor(cli)`: `dev eval` → `camdl eval`.
+4. `refactor(cli)`: `dev eval` → `camdl eval`.
+5. `docs`: `docs/debugging.md`, `docs/commands.md` and the specs.
+6. `feat(eval)`: `--define`, in camdlc and the CLI, with its docs.
+
+`--define` lands last, so that lets and quantities by name do not wait on it.
 
 ## Follow-up, not built here
 
