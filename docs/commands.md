@@ -430,6 +430,12 @@ offered only when nothing before the origin depends on a row after it: it is
 refused when the value it carries does (a `linear` table whose origin falls
 between two rows), when the filter before the origin or the fit does, and for a
 cubic-spline table (`method = spline`), whose every value depends on every row.
+A table whose last row is at or before the origin has no rows after it, so the
+values the forecast reads there are its last row's, extrapolated: it takes
+`--covariate pop=hold`, and `prospective` or `realised` is refused, saying to
+state `hold` or extend the table. A table read past its last row from an origin
+before it is stated as usual, and `forecast.json` records the span read past
+the end (`extrapolated`) beside the statement.
 A forcing with a positive `lag` reads its table at `t − lag`, so it needs a
 statement only once the reach exceeds the lag; a lag that is a parameter is
 judged at its smallest value over the draws the forecast runs. A spline table

@@ -235,6 +235,18 @@ pub(crate) struct TableRead {
     /// The rows the value at the origin depends on, the rows `hold` would
     /// carry forward.
     pub value_at_origin_rows: Vec<f64>,
+    /// The last table argument the simulation after the origin reads,
+    /// `reach_end − ℓ_min`. Past `end` its values are the table's last row's,
+    /// extrapolated.
+    pub reads_to: f64,
+}
+
+impl TableRead {
+    /// The span of table arguments after its last row the simulation reads,
+    /// `(end, reads_to)`, or `None` when it reads none.
+    fn extrapolated(&self) -> Option<(f64, f64)> {
+        (self.reads_to > self.end + TIME_TIE_EPS).then_some((self.end, self.reads_to))
+    }
 }
 
 /// Why a forcing needs no statement.
@@ -248,8 +260,8 @@ pub(crate) enum Unread {
     Piecewise { in_reach: Vec<f64>, last: Option<f64> },
     /// A `bspline`: a curve with coefficients over a window, not a table.
     Window,
-    /// A table whose last row is at or before the origin: the forecast reads
-    /// no row of it after the origin.
+    /// A table whose last row is at or before the origin, which the
+    /// simulation after the origin reads at no argument after the origin.
     TableEndsByOrigin { end: f64 },
     /// A lagged table whose lag, the smallest over the draws for a parameter
     /// lag, is at least the reach.
@@ -274,6 +286,12 @@ pub(crate) enum ReadKind {
     /// the same fact whichever computation reads them; no statement removes
     /// the dependence from the parameters.
     Table(TableRead),
+    /// A table whose last row is at or before the origin, which the
+    /// simulation after the origin reads at arguments after the origin: its
+    /// values there are its last row's, extrapolated, with no row to be
+    /// prospective or realised. Only `hold`, which carries the value at the
+    /// origin (that last value) forward, states them.
+    Extrapolated(TableRead),
     NoStatement(Unread),
 }
 
@@ -325,11 +343,12 @@ pub(crate) fn classify(
                 CompiledTimeFuncKind::CubicSpline(s) => table(TableMethod::Spline, &s.xs, &s.ys, s.eval(origin)),
             };
             // A table is read in a way that depends on its rows after the
-            // origin when the values some phase takes depend on one. When no
-            // phase's do, the reason is the first that applies: the table has
-            // no row after the origin; the last argument read is at or before
-            // the origin; or, for a step table, its next row is past the last
-            // argument.
+            // origin when the values some phase takes depend on one. A table
+            // with no row after the origin that the simulation reads after it
+            // is read past its end. Otherwise the reason no statement is
+            // needed is the first that applies: the table has no row after
+            // the origin; the last argument read is at or before the origin;
+            // or, for a step table, its next row is past the last argument.
             let kind = match kind {
                 ReadKind::Table(t) => {
                     let times = table_times(&tf.kind);
@@ -347,14 +366,17 @@ pub(crate) fn classify(
                         .filter(|(_, rows)| !rows.is_empty())
                         .collect(),
                     );
+                    let read = |rows: AfterOrigin| TableRead {
+                        lag,
+                        source: decl.data_source.as_ref().map(|d| d.path.clone()),
+                        after_origin: rows,
+                        value_at_origin_rows: rows_read(t.method, times, ArgumentWindow { lo: origin, hi: origin }),
+                        reads_to: reach_arg,
+                        ..t.clone()
+                    };
                     match times.iter().copied().find(|&x| after_origin(x)) {
-                        _ if !after_origin_by_phase.is_empty() => ReadKind::Table(TableRead {
-                            lag,
-                            source: decl.data_source.as_ref().map(|d| d.path.clone()),
-                            after_origin: after_origin_by_phase,
-                            value_at_origin_rows: rows_read(t.method, times, ArgumentWindow { lo: origin, hi: origin }),
-                            ..t
-                        }),
+                        _ if !after_origin_by_phase.is_empty() => ReadKind::Table(read(after_origin_by_phase)),
+                        None if after_origin(reach_arg) => ReadKind::Extrapolated(read(AfterOrigin::default())),
                         None => ReadKind::NoStatement(Unread::TableEndsByOrigin { end: t.end }),
                         Some(_) if !after_origin(reach_arg) => ReadKind::NoStatement(Unread::WithinLag { lag }),
                         Some(next) => ReadKind::NoStatement(Unread::NoStepInReach { next }),
@@ -526,6 +548,7 @@ fn table(method: TableMethod, times: &[f64], values: &[f64], value_at_origin: f6
         value_at_origin,
         after_origin: AfterOrigin::default(),
         value_at_origin_rows: Vec::new(),
+        reads_to: f64::NAN,
     })
 }
 
@@ -625,13 +648,38 @@ impl Covariates {
                     }
                 }
                 ReadKind::Table(_) => {}
+                ReadKind::Extrapolated(t) => match s.statement {
+                    CovariateStatement::Hold => {
+                        if let Some(why) = hold_refusal(t, ctx) {
+                            return Err(format!(
+                                "--covariate {f}=hold: forcing `{f}` cannot be held: {why}. Its table has no rows \
+                                 after the origin, so the forecast has no values of it there but extrapolated ones; \
+                                 extend the table past the origin.",
+                                f = s.forcing
+                            ));
+                        }
+                    }
+                    CovariateStatement::Known(_) => {
+                        return Err(format!(
+                            "--covariate {f}={st}: the table of forcing `{f}` has no rows after the origin (its \
+                             last is at {end}), so the forecast's values of it after the origin are its last \
+                             row's, extrapolated, and no rows after the origin are {st}. State --covariate \
+                             {f}=hold, which carries that value forward, or extend the table past the origin.",
+                            f = s.forcing,
+                            st = s.statement.as_str(),
+                            end = ctx.at(t.end),
+                        ));
+                    }
+                },
             }
         }
         let missing: Vec<String> = readings
             .iter()
             .filter_map(|r| match &r.kind {
-                ReadKind::Table(t) if !given.contains_key(r.forcing.as_str()) => Some(refusal(&r.forcing, t, ctx)),
-                _ => None,
+                _ if given.contains_key(r.forcing.as_str()) => None,
+                ReadKind::Table(t) => Some(refusal(&r.forcing, t, ctx)),
+                ReadKind::Extrapolated(t) => Some(extrapolated_refusal(&r.forcing, t, ctx)),
+                ReadKind::NoStatement(_) => None,
             })
             .collect();
         if !missing.is_empty() {
@@ -640,7 +688,9 @@ impl Covariates {
         let stated = readings
             .iter()
             .filter_map(|r| match &r.kind {
-                ReadKind::Table(t) => Some(Stated { forcing: r.forcing.clone(), statement: given[r.forcing.as_str()], table: t.clone() }),
+                ReadKind::Table(t) | ReadKind::Extrapolated(t) => {
+                    Some(Stated { forcing: r.forcing.clone(), statement: given[r.forcing.as_str()], table: t.clone() })
+                }
                 ReadKind::NoStatement(_) => None,
             })
             .collect();
@@ -709,14 +759,27 @@ impl Covariates {
                         "the fit's parameters depend on rows of this table after the origin; no statement removes that"
                     );
                 }
-                if s.statement == CovariateStatement::Hold {
-                    // The hold is on the table's argument: the forcing is held
-                    // for every model time t with t − lag after the origin.
-                    f["held"] = serde_json::json!({
-                        "after": point(origin),
-                        "on": "the table's argument, t − lag",
-                        "value": s.table.value_at_origin,
-                    });
+                match (s.statement, s.table.extrapolated()) {
+                    (CovariateStatement::Hold, _) => {
+                        // The hold is on the table's argument: the forcing is
+                        // held for every model time t with t − lag after the
+                        // origin.
+                        f["held"] = serde_json::json!({
+                            "after": point(origin),
+                            "on": "the table's argument, t − lag",
+                            "value": s.table.value_at_origin,
+                        });
+                    }
+                    // Read as it is past its last row: the statement covers its
+                    // rows, and the values there are the last row's.
+                    (CovariateStatement::Known(_), Some((after, to))) => {
+                        f["extrapolated"] = serde_json::json!({
+                            "after": point(after),
+                            "to": point(to),
+                            "on": "the table's argument, t − lag",
+                        });
+                    }
+                    (CovariateStatement::Known(_), None) => {}
                 }
                 f
             })
@@ -743,7 +806,16 @@ impl Covariates {
                         )
                     }
                 };
-                format!("forcing `{}` after the forecast origin: {what}", s.forcing)
+                let past_end = match (s.statement, s.table.extrapolated()) {
+                    (CovariateStatement::Known(_), Some((after, to))) => format!(
+                        "; its table ends at t = {}, and its values at arguments from there to t = {} are its last \
+                         row's, extrapolated",
+                        crate::quantile::fmt_time(after),
+                        crate::quantile::fmt_time(to)
+                    ),
+                    _ => String::new(),
+                };
+                format!("forcing `{}` after the forecast origin: {what}{past_end}", s.forcing)
             })
             .chain(self.notes.iter().cloned())
             .collect()
@@ -864,6 +936,31 @@ fn refusal(forcing: &str, t: &TableRead, ctx: &ReachContext) -> String {
     msg
 }
 
+/// The refusal of a forecast that reads the table of `forcing` past its last
+/// row, at or before the origin, with no statement: the values it reads after
+/// the origin are that row's, extrapolated, and `hold` is the statement that
+/// says so.
+fn extrapolated_refusal(forcing: &str, t: &TableRead, ctx: &ReachContext) -> String {
+    let source = t.source.as_ref().map(|s| format!(" `{s}`")).unwrap_or_default();
+    let mut msg = format!(
+        "forcing `{forcing}` is read after the forecast origin, past the end of its table, and nothing says \
+         how.\n  origin {}, reach {} (to {}); its table{source} has rows to {}, at or before the origin, so its \
+         values after the origin are its last row's, extrapolated.\n",
+        ctx.at(ctx.origin),
+        ctx.span(ctx.reach_end - ctx.origin),
+        ctx.at(ctx.reach_end),
+        ctx.at(t.end),
+    );
+    match hold_refusal(t, ctx) {
+        None => msg += &format!(
+            "  State --covariate {forcing}=hold, which carries the value at the origin (its last row's) forward, \
+             or extend the table past the origin."
+        ),
+        Some(why) => msg += &format!("  It cannot be held: {why}. Extend the table past the origin."),
+    }
+    msg
+}
+
 /// Why a table forcing cannot be held at the origin, if it cannot: a hold
 /// must leave every value at and before the origin, in model time, as it is.
 ///
@@ -930,9 +1027,8 @@ fn describe_unread(why: &Unread, ctx: &ReachContext) -> String {
                            window it is refused as forcing-outside-range"
             .to_string(),
         Unread::TableEndsByOrigin { end } => format!(
-            "its table ends at {}, at or before the origin, so the forecast reads no row of it after \
-             the origin (past its end it is refused as forcing-outside-range, or held under \
-             --allow-forcing-extrapolation)",
+            "its table ends at {}, at or before the origin, and the forecast reads it at no argument \
+             t − lag after the origin",
             ctx.at(*end)
         ),
         Unread::WithinLag { lag } => match *lag {
@@ -1154,22 +1250,97 @@ mod tests {
         }
     }
 
-    /// A table whose last row is at the origin, and a step table whose next
+    /// A table through (0, 1), (12, 2), (24, 3): its last row at day 24.
+    fn ends(m: InterpMethod) -> TimeFuncKind {
+        let t = [0.0, 12.0, 24.0].map(Expr::const_).to_vec();
+        let v = [1.0, 2.0, 3.0].map(Expr::const_).to_vec();
+        TimeFuncKind::Interpolated(Interpolated::knots(t, v, m))
+    }
+
+    /// A table whose last row is at or before the origin, read after the
+    /// origin, gives values there only by extrapolating its last row: no
+    /// statement is refused naming `hold`, `prospective` and `realised` are
+    /// refused saying the table has no rows after the origin, and `hold`
+    /// resolves, held at the last row's value and in the key. A cubic spline
+    /// cannot be held, so its refusal says to extend the table.
+    #[test]
+    fn a_table_that_ends_by_the_origin_and_is_read_after_it_must_be_held() {
+        let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
+        for origin in [24.0, 30.0] {
+            let r = readings(vec![forcing("ended", ends(InterpMethod::Linear), None)], origin, origin + 14.0);
+            let ReadKind::Extrapolated(t) = kind_of(&r, "ended") else { panic!("{:?}", kind_of(&r, "ended")) };
+            assert_eq!(t.end, 24.0);
+            let c = ctx(&cal, origin, 14.0);
+            let err = Covariates::resolve(&r, &[], &c).unwrap_err();
+            for want in ["forcing `ended` is read after the forecast origin, past the end of its table",
+                         "its table has rows to t = 24", "State --covariate ended=hold"] {
+                assert!(err.contains(want), "missing {want:?} in:\n{err}");
+            }
+            for st in ["prospective", "realised"] {
+                let err = Covariates::resolve(&r, &[spec(&format!("ended={st}"))], &c).unwrap_err();
+                assert!(
+                    err.contains("has no rows after the origin (its last is at t = 24)")
+                        && err.contains("State --covariate ended=hold")
+                        && err.contains("extend the table"),
+                    "{err}"
+                );
+            }
+            let held = Covariates::resolve(&r, &[spec("ended=hold")], &c).unwrap();
+            assert_eq!(held.key(), BTreeMap::from([("ended".to_string(), CovariateStatement::Hold)]));
+            let block = held.manifest(origin, |t| serde_json::json!({ "t": t })).unwrap();
+            assert_eq!(block["forcings"][0]["held"]["value"], serde_json::json!(3.0), "{block}");
+            assert!(block["forcings"][0].get("extrapolated").is_none(), "{block}");
+        }
+        let r = readings(vec![forcing("spline", ends(InterpMethod::Spline), None)], 24.0, 38.0);
+        assert!(matches!(kind_of(&r, "spline"), ReadKind::Extrapolated(_)));
+        let c = ctx(&cal, 24.0, 14.0);
+        let err = Covariates::resolve(&r, &[], &c).unwrap_err();
+        assert!(err.contains("It cannot be held") && err.contains("Extend the table past the origin"), "{err}");
+        let err = Covariates::resolve(&r, &[spec("spline=hold")], &c).unwrap_err();
+        assert!(err.contains("cannot be held") && err.contains("extend the table past the origin"), "{err}");
+    }
+
+    /// A forecast from before a table's end that reads past it is stated by
+    /// `prospective` or `realised`, which cover its rows; `forecast.json`
+    /// records the span of arguments past the last row beside the statement,
+    /// and the run's note says so. A reach within the table, and `hold`,
+    /// record none.
+    #[test]
+    fn a_statement_records_the_span_read_past_the_tables_end() {
+        let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
+        let point = |t: f64| serde_json::json!({ "t": t });
+        let r = readings(vec![forcing("pop", table(InterpMethod::Linear), None)], 60.0, 120.0);
+        let c = ctx(&cal, 60.0, 60.0);
+        let known = Covariates::resolve(&r, &[spec("pop=prospective")], &c).unwrap();
+        let block = known.manifest(60.0, point).unwrap();
+        assert_eq!(block["forcings"][0]["extrapolated"]["after"], point(100.0), "{block}");
+        assert_eq!(block["forcings"][0]["extrapolated"]["to"], point(120.0), "{block}");
+        let line = &known.describe()[0];
+        assert!(line.contains("its table ends at t = 100") && line.contains("to t = 120") && line.contains("extrapolated"), "{line}");
+        let held = Covariates::resolve(&r, &[spec("pop=hold")], &c).unwrap();
+        assert!(held.manifest(60.0, point).unwrap()["forcings"][0].get("extrapolated").is_none());
+        let within = readings(vec![forcing("pop", table(InterpMethod::Linear), None)], 20.0, 34.0);
+        let c = ctx(&cal, 20.0, 14.0);
+        let known = Covariates::resolve(&within, &[spec("pop=realised")], &c).unwrap();
+        assert!(known.manifest(20.0, point).unwrap()["forcings"][0].get("extrapolated").is_none());
+        assert!(!known.describe()[0].contains("extrapolated"));
+    }
+
+    /// A table whose last row is at the origin, read only at arguments up to
+    /// the origin under a lag at least the reach, and a step table whose next
     /// row is past the reach, read no table value after the origin.
     #[test]
     fn a_table_read_only_up_to_the_origin_needs_no_statement() {
-        let ends = |m: InterpMethod| {
-            let t = [0.0, 12.0, 24.0].map(Expr::const_).to_vec();
-            let v = [1.0, 2.0, 3.0].map(Expr::const_).to_vec();
-            TimeFuncKind::Interpolated(Interpolated::knots(t, v, m))
-        };
         let r = readings(
-            vec![forcing("ended", ends(InterpMethod::Linear), None), forcing("step", table(InterpMethod::Constant), None)],
+            vec![forcing("ended", ends(InterpMethod::Linear), Some(14.0)), forcing("step", table(InterpMethod::Constant), None)],
             24.0,
             38.0,
         );
         assert_eq!(kind_of(&r, "ended"), &ReadKind::NoStatement(Unread::TableEndsByOrigin { end: 24.0 }));
         assert_eq!(kind_of(&r, "step"), &ReadKind::NoStatement(Unread::NoStepInReach { next: 40.0 }));
+        let cal = ir::caltime::CalendarAxis::parse("days", None).unwrap();
+        let err = Covariates::resolve(&r, &[spec("ended=hold")], &ctx(&cal, 24.0, 14.0)).unwrap_err();
+        assert!(err.contains("forcing `ended` needs no statement") && err.contains("no argument"), "{err}");
         let r = readings(vec![forcing("step", table(InterpMethod::Constant), None)], 24.0, 44.0);
         assert!(matches!(kind_of(&r, "step"), ReadKind::Table(_)), "a reach past the next step reads it");
     }

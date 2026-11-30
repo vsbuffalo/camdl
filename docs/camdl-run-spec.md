@@ -1135,12 +1135,27 @@ An indexed forcing (`pop[p in patch]`) is one forcing per level, and each is
 stated by its underscore-joined name (`--covariate pop_p0=hold`), as `--sweep`
 names an indexed parameter; the refusal names each level that needs a statement.
 
+A table whose last row is at or before the origin, which the simulation after
+the origin reads at an argument after it, has no rows there to be prospective or
+realised: its values after the origin are its last row's, extrapolated. Such a
+forcing takes `hold`, which carries the value at the origin (that last value)
+forward; with no statement the forecast is refused naming `hold`, and
+`prospective` or `realised` is refused saying that the table has no rows after
+the origin and to state `hold` or extend the table. A cubic-spline table cannot
+be held, so the refusal says to extend it. A table with rows after the origin
+whose reach also reads past its last row is stated `prospective` or `realised`
+as any other: the statement covers its rows, and the span of arguments past the
+last row is recorded beside it in `forecast.json` (`extrapolated`, below) and in
+the run's note. A periodic, sinusoidal, Fourier or piecewise forcing needs no
+statement.
+
 `--covariate` is refused outside a forecast, for a forcing the model does not
 declare, for a forcing named twice, and for a forcing that needs no statement,
 with the reason. A table that ends before the reach is still refused as
 `forcing-outside-range` past its end, under `prospective` or `realised`, unless
-`--allow-forcing-extrapolation` holds its last value; an estimated `bspline`
-past its window is refused the same way. The statements are in the prediction's
+`--allow-forcing-extrapolation` holds its last value; a held forcing raises none
+after the origin. An estimated `bspline` past its window is refused the same
+way. The statements are in the prediction's
 identity (above) and in `forecast.json` (`covariates`, below).
 
 The free-forward replay projects each row off its own recorded trajectories, so
@@ -1688,8 +1703,11 @@ reweighted.
   origin; no statement removes that"`)
   and, under `hold`, `held` (`after`, the origin as a value of the table's
   argument, `on`, which says so, `"the table's argument, t − lag"`, and the
-  `value` carried); `notes`, one per `piecewise` forcing whose breakpoints the
-  reach passes.
+  `value` carried), or, under `prospective` or `realised` when the reach reads
+  the table past its last row, `extrapolated` (`after`, the last row's time,
+  `to`, the last argument read, and `on`, as for `held`): the arguments at which
+  its values are the last row's; `notes`, one per `piecewise` forcing whose
+  breakpoints the reach passes.
 - `chain_selection`, under a chain selection: the block `predictive.json`
   carries.
 - `arms`: the fitted model (`"baseline": true`), then each `--scenario` and
