@@ -251,6 +251,87 @@ pub enum SimError {
              keep dt * k * r at or below 1). If a smaller dt does not help, a rate in \
              the model does not fall to zero as its source compartment empties.")]
     OdeStepNegative { compartment: String, value: f64, t: f64, dt: f64 },
+
+    /// A candidate parameter vector produced an invalid environmental noise
+    /// intensity or variance-allocation matrix (negative or non-finite
+    /// intensity, fraction outside `[0, 1]`, or output row sum outside
+    /// `1 ± FRACTION_ROW_SUM_TOL`).
+    ///
+    /// Deterministic in `θ`: forward simulation and fixed-`θ` particle
+    /// filtering fail immediately before propagation; PMMH rejects the
+    /// candidate `θ` (`!is_structural()`); IF2 marks only the particle with
+    /// the invalid perturbed `θ` dead (`is_per_particle_recoverable()`).
+    #[error("invalid environmental noise allocation for process '{process}': {reason}")]
+    InvalidNoiseAllocation {
+        process: String,
+        reason: NoiseAllocationError,
+    },
+
+    /// Positive finite gamma-noise parameters `(fraction, intensity, dt)` fall
+    /// outside the numerically representable `f64` shape regime (true shape
+    /// `fraction * dt / intensity` underflows to `0.0` below the smallest
+    /// positive subnormal, where variance diverges to infinity and the
+    /// distribution cannot be sampled in `f64`).
+    ///
+    /// Deterministic in `(θ, dt)` — never silently replaced by `1.0`. Not
+    /// structural (rejects candidate `θ` in PMMH) and per-particle recoverable
+    /// in IF2 where each particle carries its own perturbed `θ`.
+    #[error("unsupported numerical regime for gamma white noise: shape \
+             (fraction={fraction} * dt={dt} / intensity={intensity}) underflows \
+             to 0 in f64 (infinite-variance limit cannot be sampled)")]
+    GammaRegimeUnsupported {
+        fraction: f64,
+        intensity: f64,
+        dt: f64,
+    },
+
+    /// A stochastic gamma draw (or accumulation of random component draws)
+    /// overflowed `f64` to a non-finite value at finite valid `(shape, scale)`.
+    ///
+    /// Like `NegativeCount { cause: InitialStateDrawn }`, this is a random
+    /// draw failure, NOT a deterministic property of `θ`: killing only the
+    /// particle whose draw overflowed would truncate the upper tail of the
+    /// gamma distribution and bias the particle likelihood estimator and PMMH.
+    /// It is therefore `is_structural() == true` and
+    /// `is_per_particle_recoverable() == false` so the run stops explicitly.
+    #[error("stochastic gamma noise draw overflowed f64 at shape={shape:.6e}, scale={scale:.6e}")]
+    GammaDrawOverflow {
+        shape: f64,
+        scale: f64,
+    },
+}
+
+/// Specific constraint violated by a candidate parameter evaluation of an
+/// environmental noise process ([`SimError::InvalidNoiseAllocation`]).
+#[derive(Debug, Clone, PartialEq)]
+pub enum NoiseAllocationError {
+    NonFiniteIntensity { value: f64 },
+    NegativeIntensity { value: f64 },
+    NonFiniteFraction { component: String, value: f64 },
+    FractionOutOfRange { component: String, value: f64 },
+    RowSumMismatch { output: String, sum: f64 },
+}
+
+impl std::fmt::Display for NoiseAllocationError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            NoiseAllocationError::NonFiniteIntensity { value } => {
+                write!(f, "intensity is non-finite ({value})")
+            }
+            NoiseAllocationError::NegativeIntensity { value } => {
+                write!(f, "intensity is negative ({value}); must be >= 0")
+            }
+            NoiseAllocationError::NonFiniteFraction { component, value } => {
+                write!(f, "component '{component}' has non-finite fraction ({value})")
+            }
+            NoiseAllocationError::FractionOutOfRange { component, value } => {
+                write!(f, "component '{component}' fraction {value} is outside [0, 1]")
+            }
+            NoiseAllocationError::RowSumMismatch { output, sum } => {
+                write!(f, "output '{output}' variance fractions sum to {sum} (expected 1.0)")
+            }
+        }
+    }
 }
 
 /// Which operation in a rate expression had no defined value
@@ -543,6 +624,8 @@ impl SimError {
             | SimError::NegativeCount { cause: NegativeCountCause::InitialState, .. }
             | SimError::NonFiniteParameter { .. }
             | SimError::TableLookup(..)
+            | SimError::InvalidNoiseAllocation { .. }
+            | SimError::GammaRegimeUnsupported { .. }
         )
     }
 
@@ -588,6 +671,10 @@ impl SimError {
             // A simulator bug: no parameter value avoids it, and it must
             // never be absorbed as a rejected θ or a dead particle.
             | SimError::SimulatorInvariant { .. }
+            // A stochastic gamma draw overflowing f64 is a random draw failure
+            // (like InitialStateDrawn): zero-weighting or scoring -inf would
+            // truncate the gamma tail and bias PF/PMMH.
+            | SimError::GammaDrawOverflow { .. }
             // Deterministic compute-budget bail: trips identically for
             // every chain/iteration; meant to be fatal, not retried.
             | SimError::PFIterationBudget { .. } => true,
@@ -611,6 +698,8 @@ impl SimError {
             | SimError::NegativePropensity { .. }
             | SimError::NumericalCollapse { .. }
             | SimError::NonFiniteParameter { .. }
+            | SimError::InvalidNoiseAllocation { .. }
+            | SimError::GammaRegimeUnsupported { .. }
             // A coarse ODE step overshooting below zero depends on θ.
             | SimError::OdeStepNegative { .. }
             | SimError::PFDegenerate { .. }
@@ -907,5 +996,32 @@ mod tests {
         assert!(InitSource::UnconditionalFilter.fallback().is_none());
         let f = InitFallback::AllParticlesDied { substep: 7 };
         assert_eq!(InitSource::ForwardDraw(f.clone()).fallback(), Some(&f));
+    }
+
+    /// Proposal 2026-12-02 (Caution 1): distinguish deterministic invalid noise
+    /// arguments / unsupported regimes from stochastic draw overflow. Killing
+    /// only a particle whose random draw overflowed would truncate the gamma
+    /// tail and bias PF/PMMH, so `GammaDrawOverflow` is structural and not
+    /// per-particle recoverable.
+    #[test]
+    fn gamma_error_classifications_separate_deterministic_from_stochastic() {
+        let invalid_alloc = SimError::InvalidNoiseAllocation {
+            process: "env".into(),
+            reason: NoiseAllocationError::RowSumMismatch { output: "env_pre".into(), sum: 1.2 },
+        };
+        assert!(!invalid_alloc.is_structural());
+        assert!(invalid_alloc.is_per_particle_recoverable());
+
+        let unsupported = SimError::GammaRegimeUnsupported {
+            fraction: 1e-300,
+            intensity: 1e100,
+            dt: 1e-100,
+        };
+        assert!(!unsupported.is_structural());
+        assert!(unsupported.is_per_particle_recoverable());
+
+        let overflow = SimError::GammaDrawOverflow { shape: 1e-10, scale: 1e305 };
+        assert!(overflow.is_structural());
+        assert!(!overflow.is_per_particle_recoverable());
     }
 }

@@ -88,33 +88,37 @@ fn binomial_tiny_p() {
 
 #[test]
 fn gamma_multiplier_zero_sigma() {
-    assert_eq!(rng().gamma_multiplier(0.0, 1.0), 1.0);
+    assert_eq!(rng().gamma_multiplier(0.0, 1.0).unwrap(), 1.0);
 }
 
 #[test]
 fn gamma_multiplier_negative_sigma() {
-    assert_eq!(rng().gamma_multiplier(-1.0, 1.0), 1.0);
+    let err = rng().gamma_multiplier(-1.0, 1.0).unwrap_err();
+    assert!(matches!(err, sim::error::SimError::InvalidNoiseAllocation { .. }), "got {err:?}");
 }
 
 #[test]
 fn gamma_multiplier_huge_sigma() {
-    // sigma_sq = 1000, dt = 1 → shape = 0.001, above the 1e-6 degenerate
-    // guard, so this is a Gamma draw with most of its mass near zero
-    let v = rng().gamma_multiplier(1000.0, 1.0);
-    assert!(v.is_finite());
+    // sigma_sq = 1000, dt = 1 → shape = 0.001, sampled in log space without
+    // deterministic fallback
+    let v = rng().gamma_multiplier(1000.0, 1.0).unwrap();
+    assert!(v.is_finite() && v >= 0.0);
 }
 
 #[test]
 fn gamma_multiplier_extreme_sigma() {
-    // sigma_sq = 1e10 → shape = 1e-10 → degenerate guard
-    let v = rng().gamma_multiplier(1e10, 1.0);
-    assert_eq!(v, 1.0);
+    // sigma_sq = 1e10 → shape = 1e-10 → genuine small-shape Gamma draw (NOT
+    // deterministic 1.0; almost all draws are tiny or round to 0.0)
+    let mut r = rng();
+    let draws: Vec<f64> = (0..32).map(|_| r.gamma_multiplier(1e10, 1.0).unwrap()).collect();
+    assert!(draws.iter().all(|v| v.is_finite() && *v >= 0.0));
+    assert!(draws.iter().any(|&v| v != 1.0), "small-shape draws must not collapse to 1.0");
 }
 
 #[test]
 fn gamma_multiplier_tiny_sigma() {
     // sigma_sq = 1e-10 → shape = 1e10 → very concentrated around 1.0
-    let v = rng().gamma_multiplier(1e-10, 1.0);
+    let v = rng().gamma_multiplier(1e-10, 1.0).unwrap();
     assert!(v.is_finite());
     assert!(v > 0.0);
 }
@@ -123,26 +127,27 @@ fn gamma_multiplier_tiny_sigma() {
 
 #[test]
 fn neg_binomial_zero_mean() {
-    assert_eq!(rng().neg_binomial(0.0, 1.0, 1.0).0, 0);
+    assert_eq!(rng().neg_binomial(0.0, 1.0, 1.0).unwrap().0, 0);
 }
 
 #[test]
 fn neg_binomial_negative_mean() {
-    assert_eq!(rng().neg_binomial(-5.0, 1.0, 1.0).0, 0);
+    assert_eq!(rng().neg_binomial(-5.0, 1.0, 1.0).unwrap().0, 0);
 }
 
 #[test]
 fn neg_binomial_huge_sigma() {
-    // sigma_sq = 1e6, dt = 1 → shape = 1e-6, equal to the degenerate guard's
-    // threshold and so not below it: this takes the Gamma-Poisson path
-    let v = rng().neg_binomial(100.0, 1e6, 1.0).0;
-    assert!(v < 10000); // finite, reasonable
+    // sigma_sq = 1e6, dt = 1 → shape = 1e-6 → small-shape Gamma-Poisson draw
+    let (v, g) = rng().neg_binomial(100.0, 1e6, 1.0).unwrap();
+    assert!(g.is_finite() && g >= 0.0);
+    assert!(v < 10_000_000);
 }
 
 #[test]
 fn neg_binomial_zero_sigma() {
     // sigma_sq = 0 → plain Poisson
-    let v = rng().neg_binomial(100.0, 0.0, 1.0).0;
+    let (v, g) = rng().neg_binomial(100.0, 0.0, 1.0).unwrap();
+    assert_eq!(g, 1.0);
     assert!(v > 0);
 }
 

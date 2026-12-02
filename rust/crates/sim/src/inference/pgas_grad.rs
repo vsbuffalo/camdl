@@ -408,17 +408,19 @@ fn gamma_density_value_and_grad_substep(
             let shape = dt / sigma_sq;
             let scale = sigma_sq / dt;
             *log_p += gamma_multiplier_log_density(shape, scale, g);
-            if g > 0.0 {
-                let dlg_dshape = g.ln() - scale.ln() - digamma(shape);
-                let dlg_dscale = g / (scale * scale) - shape / scale;
-                let dshape_dsq = -dt / (sigma_sq * sigma_sq);
-                let dscale_dsq = 1.0 / dt;
-                let dlg_dsq = dlg_dshape * dshape_dsq + dlg_dscale * dscale_dsq;
+            // Match `gamma_multiplier_log_density`'s floor on `ln(g)` so the
+            // analytical derivative agrees with the energy even when a
+            // small-shape draw underflows to `g == 0.0` or `g < LOG_PROB_FLOOR`.
+            let g_ln = g.max(crate::inference::types::LOG_PROB_FLOOR).ln();
+            let dlg_dshape = g_ln - scale.ln() - digamma(shape);
+            let dlg_dscale = g / (scale * scale) - shape / scale;
+            let dshape_dsq = -dt / (sigma_sq * sigma_sq);
+            let dscale_dsq = 1.0 / dt;
+            let dlg_dsq = dlg_dshape * dshape_dsq + dlg_dscale * dscale_dsq;
 
-                for (est_idx, &model_idx) in estimated_to_model.iter().enumerate() {
-                    let d_sigma_sq = eval_emitted_grad(od_grad, model_idx, &ctx);
-                    grad[est_idx] += dlg_dsq * d_sigma_sq;
-                }
+            for (est_idx, &model_idx) in estimated_to_model.iter().enumerate() {
+                let d_sigma_sq = eval_emitted_grad(od_grad, model_idx, &ctx);
+                grad[est_idx] += dlg_dsq * d_sigma_sq;
             }
         }
     }
@@ -464,18 +466,20 @@ fn gamma_density_value_and_grad_substep(
                     // bit-exact for any number of gammas per substep.
                     *log_p += gamma_multiplier_log_density(shape, scale, g);
 
-                    // Gradient: d/dθ log Γ(g; shape, scale).
-                    if g > 0.0 {
-                        let dlg_dshape = g.ln() - scale.ln() - digamma(shape);
-                        let dlg_dscale = g / (scale * scale) - shape / scale;
-                        let dshape_dsq = -dt / (sigma_sq * sigma_sq);
-                        let dscale_dsq = 1.0 / dt;
-                        let dlg_dsq = dlg_dshape * dshape_dsq + dlg_dscale * dscale_dsq;
+                    // Gradient: d/dθ log Γ(g; shape, scale). Uses the same
+                    // `LOG_PROB_FLOOR` on `ln(g)` as `gamma_multiplier_log_density`
+                    // so value and gradient agree when small-shape draws round
+                    // to zero or fall below `LOG_PROB_FLOOR`.
+                    let g_ln = g.max(crate::inference::types::LOG_PROB_FLOOR).ln();
+                    let dlg_dshape = g_ln - scale.ln() - digamma(shape);
+                    let dlg_dscale = g / (scale * scale) - shape / scale;
+                    let dshape_dsq = -dt / (sigma_sq * sigma_sq);
+                    let dscale_dsq = 1.0 / dt;
+                    let dlg_dsq = dlg_dshape * dshape_dsq + dlg_dscale * dscale_dsq;
 
-                        for (est_idx, &model_idx) in estimated_to_model.iter().enumerate() {
-                            let d_sigma_sq = eval_emitted_grad(od_grad, model_idx, &ctx);
-                            grad[est_idx] += dlg_dsq * d_sigma_sq;
-                        }
+                    for (est_idx, &model_idx) in estimated_to_model.iter().enumerate() {
+                        let d_sigma_sq = eval_emitted_grad(od_grad, model_idx, &ctx);
+                        grad[est_idx] += dlg_dsq * d_sigma_sq;
                     }
                 }
                 gamma_idx_local += 1;

@@ -637,7 +637,7 @@ fn req5_and_req6_subdivision_exact_equivalence_and_covariance_structure() {
     let mut g_rng = StatefulRng::new(9999);
     let ps: Vec<f64> = (0..200_000)
         .map(|_| {
-            let g = g_rng.gamma_multiplier(sigma_sq, dt);
+            let g = g_rng.gamma_multiplier(sigma_sq, dt).unwrap();
             let r_i = g * lambda;
             let r_tot = r_i + mu;
             if r_tot <= 0.0 {

@@ -592,3 +592,61 @@ fn spine_oracle_two_overdispersed_multi_gamma_bit_exact() {
         value - energy,
     );
 }
+
+/// Proposal 2026-12-02 (Caution 2): when a small-shape gamma draw underflows
+/// to `g == 0.0` (or falls below `LOG_PROB_FLOOR = 1e-300`), `pgas_grad` must
+/// still differentiate `gamma_multiplier_log_density` consistently with its
+/// `LOG_PROB_FLOOR` floor on `ln(g)`, agreeing bit-for-bit on energy and to
+/// central-difference tolerance on `d/d(sigma_sq)`.
+#[test]
+fn pgas_grad_matches_fd_when_gamma_underflows_to_zero() {
+    let mut model = load_model("../../../ocaml/golden/sir_overdispersion.ir.json");
+    set_param_defaults(&mut model, &[
+        ("beta", 0.3), ("gamma", 0.1), ("sigma_se", 5.0),
+        ("N0", 1000.0), ("I0", 10.0),
+    ]);
+    let compiled = Arc::new(CompiledModel::new(model).unwrap());
+    let (params, param_names) = build_params_and_names(&compiled);
+    let dt = 1.0;
+
+    let mut rng = StatefulRng::new(99);
+    let mut trajectory = simulate_reference(&compiled, &params, 5.0, dt, &mut rng).unwrap();
+    // Force a substep where the overdispersed infection had zero flow to hold
+    // g = 0.0 (and another to hold 1e-310 < LOG_PROB_FLOOR) so both sub-floor
+    // regimes are exercised directly.
+    let mut injected_zero = false;
+    let mut injected_subfloor = false;
+    for rec in &mut trajectory.substeps {
+        if !rec.gammas.is_empty() && rec.flows[0] == 0 {
+            if !injected_zero {
+                rec.gammas[0] = 0.0;
+                injected_zero = true;
+            } else if !injected_subfloor {
+                rec.gammas[0] = 1e-310;
+                injected_subfloor = true;
+            }
+        }
+    }
+    if !injected_zero {
+        // Guarantee at least one zero-flow, zero-gamma substep even if every step fired.
+        if let Some(rec) = trajectory.substeps.iter_mut().find(|r| !r.gammas.is_empty()) {
+            rec.flows[0] = 0;
+            rec.gammas[0] = 0.0;
+            injected_zero = true;
+        }
+    }
+    assert!(injected_zero, "test must inject g = 0.0 into a substep");
+
+    let observations: Vec<Observation> = vec![];
+    let obs_model = MultiStreamObsModel::empty(compiled.clone());
+    let estimated_indices: Vec<usize> = (0..compiled.param_index.len()).collect();
+    let sigma_idx = compiled.param_index["sigma_se"];
+
+    fd_check(
+        &compiled, &trajectory, &observations, &obs_model,
+        &params, &param_names, &estimated_indices,
+        &[sigma_idx],
+        dt, 1e-4,
+        "pgas_grad_zero_and_subfloor_gamma",
+    );
+}

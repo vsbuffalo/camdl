@@ -793,7 +793,7 @@ pub fn step_one(
     scratch.draws.clear();
     {
         let ctx = EvalCtx { model, int_s: &scratch.int_s, real_s: &scratch.real_s, params, t, dt, projected: None, aux: None, int_float_override: None, per_eval };
-        for nd_sigma_sq in &model.resolved.noise_driver_sigma_sq {
+        for (d_idx, nd_sigma_sq) in model.resolved.noise_driver_sigma_sq.iter().enumerate() {
             let mut sigma_sq = eval_resolved(nd_sigma_sq, &ctx);
             if !sigma_sq.is_finite() {
                 if model.eval.allow_degenerate_rates {
@@ -805,7 +805,13 @@ pub fn step_one(
                     });
                 }
             }
-            let g = rng.gamma_multiplier(sigma_sq, dt);
+            let g = rng.gamma_multiplier(sigma_sq, dt).map_err(|e| match e {
+                SimError::InvalidNoiseAllocation { reason, .. } => SimError::InvalidNoiseAllocation {
+                    process: model.model.noise_drivers[d_idx].name.clone(),
+                    reason,
+                },
+                other => other,
+            })?;
             scratch.gamma_used.push(g);
         }
         for (i, tr) in model.model.transitions.iter().enumerate() {
@@ -920,7 +926,15 @@ pub fn step_one(
             }
             let effective = match &scratch.draws[tr_idx] {
                 ResolvedDraw::Overdispersed(sigma_sq) => {
-                    let g = rng.gamma_multiplier(*sigma_sq, dt);
+                    let g = rng.gamma_multiplier(*sigma_sq, dt).map_err(|e| match e {
+                        SimError::InvalidNoiseAllocation { reason, .. } => {
+                            SimError::InvalidNoiseAllocation {
+                                process: model.model.transitions[tr_idx].name.clone(),
+                                reason,
+                            }
+                        }
+                        other => other,
+                    })?;
                     scratch.gamma_used.push(g);
                     scratch.noise_drawn.push((tr_idx, g));
                     per_capita * g
@@ -997,7 +1011,15 @@ pub fn step_one(
             ResolvedDraw::Poisson => rng.poisson(mean),
             ResolvedDraw::Deterministic => mean.round() as u64,
             ResolvedDraw::Overdispersed(sigma_sq) => {
-                let (count, g) = rng.neg_binomial(mean, *sigma_sq, dt);
+                let (count, g) = rng.neg_binomial(mean, *sigma_sq, dt).map_err(|e| match e {
+                    SimError::InvalidNoiseAllocation { reason, .. } => {
+                        SimError::InvalidNoiseAllocation {
+                            process: model.model.transitions[i].name.clone(),
+                            reason,
+                        }
+                    }
+                    other => other,
+                })?;
                 scratch.noise_drawn.push((i, g));
                 count
             }

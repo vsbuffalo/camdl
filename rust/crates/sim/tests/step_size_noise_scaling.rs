@@ -64,7 +64,7 @@ fn per_step_multiplier_has_unit_mean_and_variance_sigma_sq_over_dt() {
     let n = 200_000;
     for (k, &dt) in DTS.iter().enumerate() {
         let mut rng = StatefulRng::new(1000 + k as u64);
-        let g: Vec<f64> = (0..n).map(|_| rng.gamma_multiplier(SIGMA_SQ, dt)).collect();
+        let g: Vec<f64> = (0..n).map(|_| rng.gamma_multiplier(SIGMA_SQ, dt).unwrap()).collect();
         let (m, v) = mean_var(&g);
         let want_v = SIGMA_SQ / dt;
         let (bm, bv) = bands(n, want_v, dt / SIGMA_SQ);
@@ -84,7 +84,7 @@ fn multiplier_integrated_over_one_day_has_variance_sigma_sq_at_every_dt() {
         let steps = (1.0 / dt).round() as usize;
         let mut rng = StatefulRng::new(2000 + k as u64);
         let w: Vec<f64> = (0..n)
-            .map(|_| (0..steps).map(|_| rng.gamma_multiplier(SIGMA_SQ, dt) * dt).sum())
+            .map(|_| (0..steps).map(|_| rng.gamma_multiplier(SIGMA_SQ, dt).unwrap() * dt).sum())
             .collect();
         let (m, v) = mean_var(&w);
         let (bm, bv) = bands(n, SIGMA_SQ, 1.0 / SIGMA_SQ);

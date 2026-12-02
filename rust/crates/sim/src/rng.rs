@@ -1,6 +1,41 @@
 use rand::SeedableRng;
 use rand_chacha::ChaCha8Rng;
-use rand_distr::{Distribution, Poisson, Exp, Gamma, Binomial, StandardNormal};
+use rand_distr::{Distribution, Poisson, Exp, Exp1, Gamma, Binomial, StandardNormal};
+use crate::error::{NoiseAllocationError, SimError};
+
+/// Shape threshold above which [`StatefulRng::gamma_component_multiplier`]
+/// returns the finite-intensity deterministic approximation `fraction`.
+///
+/// For `alpha >= 1e300`, Marsaglia–Tsang's `9 * (alpha - 1/3)` overflows
+/// `f64::MAX`, and the true relative standard deviation `1 / sqrt(alpha) <=
+/// 1e-150` is more than 130 orders of magnitude below `f64::EPSILON`.
+/// Returning `fraction` here is an explicit finite-intensity numerical
+/// approximation (the distribution is mathematically degenerate only at
+/// `intensity == 0.0`).
+const LARGE_SHAPE_APPROX_THRESHOLD: f64 = 1e300;
+
+/// Combine `Y ~ Gamma(alpha + 1, 1)` and `E ~ Exp(1)` in log space via the
+/// Stuart / Ahrens–Dieter identity `ln H = ln Y - E / alpha + log_scale`.
+///
+/// Factored out so deterministic / scripted-RNG tests can verify extreme small
+/// shapes (`alpha = 1e-6`, `1e-8`) against reference arithmetic without
+/// requiring billions of Monte Carlo draws.
+pub(crate) fn small_shape_gamma_from_ye(
+    alpha: f64,
+    log_scale: f64,
+    y: f64,
+    e: f64,
+) -> Result<f64, SimError> {
+    let log_h = y.ln() - e / alpha + log_scale;
+    let h = log_h.exp();
+    if !h.is_finite() {
+        return Err(SimError::GammaDrawOverflow {
+            shape: alpha,
+            scale: log_scale.exp(),
+        });
+    }
+    Ok(h)
+}
 
 /// Below `n * min(p, 1-p) < 10`, inverse-transform (BINV) beats the
 /// accept/reject scheme. Must equal `rand_distr` 0.4.3's `BINV_THRESHOLD`
@@ -527,34 +562,32 @@ impl StatefulRng {
 
     /// Multiplicative Gamma-Poisson compound (He et al. 2010).
     ///
-    /// Draw a unit-mean Gamma multiplier G ~ Gamma(dt/σ², σ²/dt), then
-    /// Poisson(mean × G).  E[count] = mean, Var[count] = mean + mean²·σ²/dt.
-    /// The dt scaling ensures aggregate noise is invariant to step size:
-    /// halving dt halves per-step noise but doubles the number of steps.
+    /// Draw a unit-mean Gamma multiplier `G ~ Gamma(dt/σ², σ²/dt)` via
+    /// [`Self::gamma_component_multiplier`], then `Poisson(mean × G)`.
+    /// `E[count] = mean`, `Var[count] = mean + mean²·σ²/dt`.
     ///
-    /// Returns the count and the multiplier G it was drawn with; G is 1 on
-    /// each path that draws no Gamma (σ² ≤ 0, a degenerate shape, an invalid
-    /// Gamma). The multiplier is the realised environmental noise that
-    /// `pfilter --save-paths` reports per row.
-    pub fn neg_binomial(&mut self, mean: f64, sigma_sq: f64, dt: f64) -> (u64, f64) {
-        if mean <= 0.0 || sigma_sq <= 0.0 {
+    /// Returns the count and the multiplier `G` it was drawn with (`G = 1.0`
+    /// when `mean <= 0` or `sigma_sq == 0`). Errors on invalid `sigma_sq < 0`,
+    /// non-finite inputs, unsupported shape underflow, or stochastic draw
+    /// overflow rather than silently falling back to Poisson.
+    pub fn neg_binomial(&mut self, mean: f64, sigma_sq: f64, dt: f64) -> Result<(u64, f64), SimError> {
+        if mean <= 0.0 {
             crate::eval_stats::inc_neg_binomial_pois();
-            return (self.poisson(mean), 1.0);
+            return Ok((0, 1.0));
         }
-        let shape = dt / sigma_sq;
-        // shape < 1e-6 means sigma_sq >> dt: the Gamma is degenerate
-        // (nearly all mass at zero, occasional extreme spikes), so draw a
-        // plain Poisson with no multiplicative noise.
-        if shape < 1e-6 {
+        if sigma_sq == 0.0 {
             crate::eval_stats::inc_neg_binomial_pois();
-            return (self.poisson(mean), 1.0);
+            return Ok((self.poisson(mean), 1.0));
         }
-        let scale = sigma_sq / dt;
-        let g = match Gamma::new(shape, scale) {
-            Ok(g) => g.sample(&mut self.inner),
-            Err(_) => 1.0, // fallback: no overdispersion
-        };
-        (self.poisson(mean * g), g)
+        let g = self.gamma_component_multiplier(1.0, sigma_sq, dt)?;
+        let eff_mean = mean * g;
+        if !eff_mean.is_finite() {
+            return Err(SimError::GammaDrawOverflow {
+                shape: (dt.ln() - sigma_sq.ln()).exp(),
+                scale: (sigma_sq.ln() - dt.ln()).exp(),
+            });
+        }
+        Ok((self.poisson(eff_mean), g))
     }
 
     /// NB2 draw with the observation parameterization: mean `mu`, dispersion
@@ -587,25 +620,144 @@ impl StatefulRng {
         self.poisson(mean * g)
     }
 
-    /// Unit-mean Gamma multiplier for overdispersed rates (He et al. 2010).
-    /// G ~ Gamma(dt/σ², σ²/dt), E[G] = 1, Var[G] = σ²/dt.
-    /// Used by chain-binomial to noise the rate before probability conversion.
-    pub fn gamma_multiplier(&mut self, sigma_sq: f64, dt: f64) -> f64 {
-        if sigma_sq <= 0.0 { return 1.0; }
-        let shape = dt / sigma_sq;
-        // Degenerate guard: Gamma(1e-6, scale) puts >99.9999% of mass at zero.
-        // Returning 1.0 (no noise) is the physically correct limit — "no
-        // overdispersion." The transition from meaningful noise to deterministic
-        // is smooth; any threshold in [1e-10, 1e-3] works identically in practice.
-        // This path only triggers for particles with extreme sigma_se values
-        // during IF2 exploration — such particles get terrible logliks and are
-        // resampled away immediately. The fallback value is irrelevant.
-        if shape < 1e-6 { return 1.0; }
-        let scale = sigma_sq / dt;
-        match Gamma::new(shape, scale) {
-            Ok(g) => g.sample(&mut self.inner),
-            Err(_) => 1.0,
+    /// Sample one multiplier-unit Gamma component
+    /// `H ~ Gamma(shape = fraction * dt / intensity, scale = intensity / dt)`
+    /// with `E[H] = fraction` and `Var[H] = fraction * intensity / dt`.
+    ///
+    /// Authoritative core sampler shared by independent drivers (`fraction = 1.0`)
+    /// and correlated `JointGamma` components (`fraction = w_s`, accumulated as
+    /// `G_i = sum_s A_{is} H_s`).
+    ///
+    /// Boundary contract:
+    /// - `dt <= 0` or non-finite → `Err(SimError::Validation)`.
+    /// - `fraction` outside `[0, 1]` or `intensity < 0` or non-finite →
+    ///   `Err(SimError::InvalidNoiseAllocation)`.
+    /// - `fraction == 0.0` → exact `Ok(0.0)` with zero RNG consumed.
+    /// - `intensity == 0.0` → exact zero-variance limit `Ok(fraction)` with zero
+    ///   RNG consumed.
+    /// - True shape `>= LARGE_SHAPE_APPROX_THRESHOLD` (`1e300`, including
+    ///   overflow to `+inf`) → finite-intensity large-shape deterministic
+    ///   approximation `Ok(fraction)` (not mathematically exact, since finite
+    ///   positive `intensity` retains non-zero variance `fraction * intensity /
+    ///   dt`, whose relative SD `<= 1e-150` is far below `f64::EPSILON`).
+    /// - True shape underflowing to `0.0` for positive inputs →
+    ///   `Err(SimError::GammaRegimeUnsupported)` (never silently `1.0`).
+    /// - `1.0 <= alpha < LARGE_SHAPE_APPROX_THRESHOLD` → Marsaglia–Tsang
+    ///   (`rand_distr::Gamma`), falling back to log-space scaling when direct
+    ///   intermediate products would overflow/underflow.
+    /// - `0.0 < alpha < 1.0` → Stuart / Ahrens–Dieter shape augmentation in log
+    ///   space using `Gamma(alpha + 1, 1)` and `Exp1`.
+    /// - Any non-finite stochastic draw → `Err(SimError::GammaDrawOverflow)`.
+    pub fn gamma_component_multiplier(
+        &mut self,
+        fraction: f64,
+        intensity: f64,
+        dt: f64,
+    ) -> Result<f64, SimError> {
+        if !dt.is_finite() || dt <= 0.0 {
+            return Err(SimError::Validation(format!(
+                "gamma_component_multiplier: dt must be finite and positive, got {dt}"
+            )));
         }
+        if !fraction.is_finite() {
+            return Err(SimError::InvalidNoiseAllocation {
+                process: String::new(),
+                reason: NoiseAllocationError::NonFiniteFraction {
+                    component: String::new(),
+                    value: fraction,
+                },
+            });
+        }
+        if !(0.0..=1.0).contains(&fraction) {
+            return Err(SimError::InvalidNoiseAllocation {
+                process: String::new(),
+                reason: NoiseAllocationError::FractionOutOfRange {
+                    component: String::new(),
+                    value: fraction,
+                },
+            });
+        }
+        if !intensity.is_finite() {
+            return Err(SimError::InvalidNoiseAllocation {
+                process: String::new(),
+                reason: NoiseAllocationError::NonFiniteIntensity { value: intensity },
+            });
+        }
+        if intensity < 0.0 {
+            return Err(SimError::InvalidNoiseAllocation {
+                process: String::new(),
+                reason: NoiseAllocationError::NegativeIntensity { value: intensity },
+            });
+        }
+        if fraction == 0.0 {
+            return Ok(0.0);
+        }
+        if intensity == 0.0 {
+            return Ok(fraction);
+        }
+
+        // Fast path for ordinary shapes: bit-identical to `Gamma::new(dt/σ², σ²/dt)`
+        // whenever no intermediate overflow/underflow occurs and shape >= 1.
+        let direct_alpha = if fraction == 1.0 {
+            dt / intensity
+        } else {
+            (fraction * dt) / intensity
+        };
+        let direct_scale = intensity / dt;
+        if direct_alpha >= 1.0
+            && direct_alpha < LARGE_SHAPE_APPROX_THRESHOLD
+            && direct_scale > 0.0
+            && direct_scale.is_finite()
+        {
+            let g = Gamma::new(direct_alpha, direct_scale)
+                .map_err(|_| SimError::GammaRegimeUnsupported { fraction, intensity, dt })?
+                .sample(&mut self.inner);
+            if !g.is_finite() {
+                return Err(SimError::GammaDrawOverflow {
+                    shape: direct_alpha,
+                    scale: direct_scale,
+                });
+            }
+            return Ok(g);
+        }
+
+        // Log-space calculation avoids unnecessary intermediate overflow/underflow
+        // in `(fraction * dt) / intensity` and `intensity / dt`.
+        let log_alpha = fraction.ln() + dt.ln() - intensity.ln();
+        let log_scale = intensity.ln() - dt.ln();
+        if log_alpha >= LARGE_SHAPE_APPROX_THRESHOLD.ln() {
+            return Ok(fraction);
+        }
+        let alpha = log_alpha.exp();
+        if alpha == 0.0 {
+            return Err(SimError::GammaRegimeUnsupported { fraction, intensity, dt });
+        }
+        if alpha >= 1.0 {
+            let z = Gamma::new(alpha, 1.0)
+                .map_err(|_| SimError::GammaRegimeUnsupported { fraction, intensity, dt })?
+                .sample(&mut self.inner);
+            let h = (z.ln() + log_scale).exp();
+            if !h.is_finite() {
+                return Err(SimError::GammaDrawOverflow {
+                    shape: alpha,
+                    scale: log_scale.exp(),
+                });
+            }
+            return Ok(h);
+        }
+        let y = Gamma::new(alpha + 1.0, 1.0)
+            .map_err(|_| SimError::GammaRegimeUnsupported { fraction, intensity, dt })?
+            .sample(&mut self.inner);
+        let e: f64 = Exp1.sample(&mut self.inner);
+        small_shape_gamma_from_ye(alpha, log_scale, y, e)
+    }
+
+    /// Unit-mean Gamma multiplier for overdispersed rates (He et al. 2010).
+    /// `G ~ Gamma(dt/σ², σ²/dt)`, `E[G] = 1`, `Var[G] = σ²/dt`.
+    /// Delegates to [`Self::gamma_component_multiplier`] with `fraction = 1.0`
+    /// so independent and joint drivers share identical marginal semantics.
+    pub fn gamma_multiplier(&mut self, sigma_sq: f64, dt: f64) -> Result<f64, SimError> {
+        self.gamma_component_multiplier(1.0, sigma_sq, dt)
     }
 
     /// Binomial(n, p) draw. The chain-binomial step uses it for the exact
@@ -1874,5 +2026,150 @@ mod btrs_tests {
             worst > 0.90 && worst <= 1.0,
             "boundary margin moved: max V = {worst:.6}, expected just under 1"
         );
+    }
+}
+
+#[cfg(test)]
+mod gamma_component_multiplier_tests {
+    use super::*;
+
+    #[test]
+    fn zero_fraction_and_zero_intensity_consume_no_rng() {
+        let mut r1 = StatefulRng::new(77);
+        let mut r2 = StatefulRng::new(77);
+        assert_eq!(r1.gamma_component_multiplier(0.0, 0.5, 0.25).unwrap(), 0.0);
+        assert_eq!(r1.gamma_component_multiplier(0.3, 0.0, 0.25).unwrap(), 0.3);
+        assert_eq!(r1.gamma_multiplier(0.0, 0.25).unwrap(), 1.0);
+        // Zero RNG advancement: next uniform draw matches untouched stream.
+        assert_eq!(r1.uniform(), r2.uniform());
+    }
+
+    #[test]
+    fn invalid_inputs_and_numerical_boundaries_are_classified() {
+        let mut r = StatefulRng::new(11);
+        assert!(matches!(
+            r.gamma_component_multiplier(0.5, 0.2, 0.0),
+            Err(SimError::Validation(_))
+        ));
+        assert!(matches!(
+            r.gamma_component_multiplier(0.5, 0.2, -1.0),
+            Err(SimError::Validation(_))
+        ));
+        assert!(matches!(
+            r.gamma_component_multiplier(0.5, 0.2, f64::NAN),
+            Err(SimError::Validation(_))
+        ));
+        assert!(matches!(
+            r.gamma_component_multiplier(-0.1, 0.2, 1.0),
+            Err(SimError::InvalidNoiseAllocation {
+                reason: NoiseAllocationError::FractionOutOfRange { .. }, ..
+            })
+        ));
+        assert!(matches!(
+            r.gamma_component_multiplier(1.1, 0.2, 1.0),
+            Err(SimError::InvalidNoiseAllocation {
+                reason: NoiseAllocationError::FractionOutOfRange { .. }, ..
+            })
+        ));
+        assert!(matches!(
+            r.gamma_component_multiplier(f64::NAN, 0.2, 1.0),
+            Err(SimError::InvalidNoiseAllocation {
+                reason: NoiseAllocationError::NonFiniteFraction { .. }, ..
+            })
+        ));
+        assert!(matches!(
+            r.gamma_component_multiplier(0.5, -0.2, 1.0),
+            Err(SimError::InvalidNoiseAllocation {
+                reason: NoiseAllocationError::NegativeIntensity { .. }, ..
+            })
+        ));
+        assert!(matches!(
+            r.gamma_component_multiplier(0.5, f64::INFINITY, 1.0),
+            Err(SimError::InvalidNoiseAllocation {
+                reason: NoiseAllocationError::NonFiniteIntensity { .. }, ..
+            })
+        ));
+
+        // Shape genuinely underflows below smallest positive subnormal -> GammaRegimeUnsupported.
+        assert!(matches!(
+            r.gamma_component_multiplier(1e-300, 1e100, 1e-100),
+            Err(SimError::GammaRegimeUnsupported { .. })
+        ));
+
+        // Large-shape deterministic approximation when alpha >= 1e300.
+        assert_eq!(r.gamma_component_multiplier(0.4, 1e-305, 1.0).unwrap(), 0.4);
+
+        // Intermediate product `(fraction * dt)` underflows to 0.0, while true
+        // `alpha = fraction * dt / intensity = 1e-50` is finite -> log-space
+        // avoids false underflow and succeeds.
+        let v = r.gamma_component_multiplier(1e-250, 1e-300, 1e-100).unwrap();
+        assert!(v.is_finite() && v >= 0.0);
+
+        // Intermediate `dt / intensity` overflows to +inf while `fraction` keeps
+        // true `alpha = 1e100` finite -> log-space avoids false approximation.
+        let v2 = r.gamma_component_multiplier(1e-200, 1e-150, 1e150).unwrap();
+        assert!(v2.is_finite() && v2 >= 0.0);
+    }
+
+    #[test]
+    fn scripted_small_shape_log_space_matches_reference_and_catches_overflow() {
+        // Exact Stuart / Ahrens-Dieter check at alpha = 1e-6 and 1e-8 without
+        // requiring billions of Monte Carlo draws.
+        for &(alpha, q, dt) in &[(1e-6_f64, 1.0_f64, 1e-6_f64), (1e-8, 100.0, 1e-6)] {
+            let log_scale = q.ln() - dt.ln();
+            let y = 1.25_f64;
+            // Rare upper-tail exponential draw E = O(alpha) produces a large non-zero draw.
+            let e_tail = 0.5 * alpha;
+            let got = small_shape_gamma_from_ye(alpha, log_scale, y, e_tail).unwrap();
+            let expected = (y.ln() - 0.5 + log_scale).exp();
+            assert!((got - expected).abs() <= 1e-12 * expected, "got={got}, expected={expected}");
+            assert!(got > 0.0 && got != 1.0);
+
+            // Typical exponential draw E = 1.0 at alpha = 1e-8 cleanly underflows to 0.0.
+            let got_zero = small_shape_gamma_from_ye(alpha, log_scale, y, 1.0).unwrap();
+            assert_eq!(got_zero, 0.0);
+        }
+
+        // Stochastic draw overflow -> GammaDrawOverflow (structural, not recoverable).
+        let err = small_shape_gamma_from_ye(1e-6, 709.5, 5.0, 1e-10).unwrap_err();
+        assert!(matches!(err, SimError::GammaDrawOverflow { .. }), "got {err:?}");
+        assert!(err.is_structural());
+        assert!(!err.is_per_particle_recoverable());
+    }
+
+    #[test]
+    fn ordinary_and_moderate_small_shapes_match_theoretical_moments() {
+        let n = 120_000usize;
+        // Ordinary shapes (alpha = 5, 1, 0.25) with fraction w_s < 1.
+        for &(w, q, dt) in &[(0.3, 0.06, 1.0), (0.5, 0.5, 1.0), (0.4, 1.6, 1.0)] {
+            let mut rng = StatefulRng::new(9001);
+            let draws: Vec<f64> = (0..n)
+                .map(|_| rng.gamma_component_multiplier(w, q, dt).unwrap())
+                .collect();
+            let mean = draws.iter().sum::<f64>() / n as f64;
+            let var = draws.iter().map(|&x| (x - mean).powi(2)).sum::<f64>() / (n - 1) as f64;
+            let want_mean = w;
+            let want_var = w * q / dt;
+            let alpha = w * dt / q;
+            let se_mean = (want_var / n as f64).sqrt();
+            let se_var = want_var * (2.0 / (n as f64 - 1.0) + 6.0 / (alpha * n as f64)).sqrt();
+            assert!((mean - want_mean).abs() < 4.5 * se_mean,
+                "alpha={alpha}: mean={mean} want={want_mean} (se={se_mean})");
+            assert!((var - want_var).abs() < 4.5 * se_var,
+                "alpha={alpha}: var={var} want={want_var} (se={se_var})");
+        }
+
+        // Moderately small shape (alpha = 0.05): verify mean, variance, and upper-tail
+        // probability P(H > 1.0) is strictly positive and non-degenerate.
+        let (w, q, dt) = (0.25, 5.0, 1.0); // alpha = 0.05, scale = 5.0, E[H]=0.25, Var=1.25
+        let mut rng = StatefulRng::new(9002);
+        let draws: Vec<f64> = (0..n)
+            .map(|_| rng.gamma_component_multiplier(w, q, dt).unwrap())
+            .collect();
+        let mean = draws.iter().sum::<f64>() / n as f64;
+        let p_gt_1 = draws.iter().filter(|&&x| x > 1.0).count() as f64 / n as f64;
+        let se_mean = ((w * q / dt) / n as f64).sqrt();
+        assert!((mean - w).abs() < 4.5 * se_mean, "alpha=0.05: mean={mean} want={w}");
+        assert!(p_gt_1 > 0.04 && p_gt_1 < 0.09, "alpha=0.05: P(H > 1) = {p_gt_1}");
     }
 }
