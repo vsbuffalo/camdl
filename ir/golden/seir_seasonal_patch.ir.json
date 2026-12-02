@@ -1,5 +1,5 @@
 {
-  "ir_version": "0.52",
+  "ir_version": "0.53",
   "validated_by": "ocaml-compiler-v0.52",
   "model": {
     "name": "seir_seasonal_patch",

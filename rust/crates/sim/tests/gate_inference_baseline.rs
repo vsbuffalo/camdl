@@ -119,7 +119,7 @@ fn build_sir(obs_times: Vec<f64>) -> (MultiStreamObsModel, Arc<CompiledModel>, V
                 mul(p("gamma"), c("I")),
             ),
         ],
-        noise_drivers: vec![],
+        noise_processes: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],

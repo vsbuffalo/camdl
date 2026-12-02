@@ -119,7 +119,7 @@ fn sir() -> Arc<CompiledModel> {
                 vec![StoichiometryEntry("I".into(), -1), StoichiometryEntry("R".into(), 1)],
                 mul(p("gamma"), c("I"))),
         ],
-        noise_drivers: vec![],
+        noise_processes: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],

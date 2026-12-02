@@ -43,10 +43,10 @@
       "items": { "$ref": "#/definitions/transition" }
     },
 
-    "noise_drivers": {
-      "comment": "Shared environmental stochasticity drivers declared in `noise {}` (proposal 2026-12-01-shared-environmental-noise.md). Each driver draws one unit-mean Gamma(dt/sigma_sq, sigma_sq/dt) multiplier per substep per particle, shared by every transition whose draw_method references it. Omitted when empty.",
+    "noise_processes": {
+      "comment": "Declared environmental stochasticity processes from `noise {}` (proposals 2026-12-01 and 2026-12-02). Each entry is either an `independent_gamma` driver or a `joint_gamma` correlated process with sparse variance-allocation components. Omitted when empty.",
       "type": "array",
-      "items": { "$ref": "#/definitions/noise_driver" }
+      "items": { "$ref": "#/definitions/noise_process" }
     },
 
     "ode_equations": {
@@ -471,16 +471,86 @@
       "additionalProperties": false
     },
 
-    "noise_driver": {
+    "noise_axis": {
       "type": "object",
-      "description": "One shared environmental gamma white-noise driver; `sigma_sq` has dimension T and `sigma_sq_grad` is its compiler-derived d(sigma^2)/d(parameter), omitted when empty.",
-      "required": ["name", "sigma_sq"],
+      "description": "One nominal axis of a joint noise process: its label, declared dimension name, and ordered levels.",
+      "required": ["label", "dim", "levels"],
       "properties": {
-        "name": { "type": "string" },
-        "sigma_sq": { "$ref": "#/definitions/expr" },
-        "sigma_sq_grad": { "$ref": "#/definitions/grad_map" }
+        "label": { "type": "string" },
+        "dim": { "type": "string" },
+        "levels": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
       },
       "additionalProperties": false
+    },
+
+    "gamma_component": {
+      "type": "object",
+      "description": "One independent latent gamma component of a `joint_gamma` process: unique name within the process, dimensionless variance fraction w_s in [0, 1], and strictly increasing 0-based consumer output indices.",
+      "required": ["name", "fraction", "consumers"],
+      "properties": {
+        "name": { "type": "string" },
+        "fraction": { "$ref": "#/definitions/expr" },
+        "consumers": { "type": "array", "items": { "type": "integer", "minimum": 0 } }
+      },
+      "additionalProperties": false
+    },
+
+    "variance_allocation": {
+      "description": "How a `joint_gamma` process obtains its sparse variance allocation: compiled `components` or an `external_table` bound at run time.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["source", "components"],
+          "properties": {
+            "source": { "const": "components" },
+            "components": { "type": "array", "items": { "$ref": "#/definitions/gamma_component" } }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "required": ["source", "table"],
+          "properties": {
+            "source": { "const": "external_table" },
+            "table": { "type": "string" }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+
+    "noise_process": {
+      "description": "One environmental gamma white-noise process declared in `noise {}`.",
+      "oneOf": [
+        {
+          "type": "object",
+          "description": "One independent unit-mean gamma white-noise driver; `sigma_sq` has dimension T and `sigma_sq_grad` is its compiler-derived d(sigma^2)/d(parameter), omitted when empty.",
+          "required": ["kind", "name", "sigma_sq"],
+          "properties": {
+            "kind": { "const": "independent_gamma" },
+            "name": { "type": "string" },
+            "sigma_sq": { "$ref": "#/definitions/expr" },
+            "sigma_sq_grad": { "$ref": "#/definitions/grad_map" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "object",
+          "description": "One joint correlated gamma white-noise process with sparse independent gamma components and common marginal intensity `sigma_sq` (dim T).",
+          "required": ["kind", "name", "output_axes", "outputs", "sigma_sq", "allocation"],
+          "properties": {
+            "kind": { "const": "joint_gamma" },
+            "name": { "type": "string" },
+            "output_axes": { "type": "array", "items": { "$ref": "#/definitions/noise_axis" }, "minItems": 1 },
+            "outputs": { "type": "array", "items": { "type": "string" }, "minItems": 1 },
+            "component_axis": { "$ref": "#/definitions/noise_axis" },
+            "source_table": { "type": "string" },
+            "sigma_sq": { "$ref": "#/definitions/expr" },
+            "allocation": { "$ref": "#/definitions/variance_allocation" }
+          },
+          "additionalProperties": false
+        }
+      ]
     },
 
     "draw_method": {
@@ -499,7 +569,7 @@
         },
         {
           "type": "object",
-          "description": "Multiplicative Gamma-Poisson noise sharing the named driver in `model.noise_drivers`.",
+          "description": "Multiplicative Gamma-Poisson noise sharing the named output driver in `model.noise_processes`.",
           "required": ["shared_overdispersed"],
           "properties": {
             "shared_overdispersed": { "type": "string" }

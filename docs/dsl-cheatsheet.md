@@ -369,19 +369,35 @@ another compartment's stage variable, `E372` a stage variable used elsewhere,
 `E373` `hyper_erlang`, `E374` `stages(...)` misused. Full section: language spec
 §9.4.1.
 
-## Shared environmental noise — `noise {}`
+## Shared and correlated environmental noise — `noise {}`
 
 Share one Gamma white-noise shock across multiple transitions (e.g., birth
-cohorts within a contact group, or unvaccinated and vaccinated susceptibles) so
-subdividing a population does not collapse aggregate environmental variance:
+cohorts within a contact group) or correlate shocks across groups via an
+explicit variance-allocation table (`fractions = W`) with exact marginal
+Gamma-white-noise dynamics:
 
 ```
 parameters {
   sigma_env[group] : positive dim T
+  q : positive dim T
+  u : probability
+  r : probability
+}
+
+tables {
+  # Leading axes match output axes of env[...]; trailing axis is latent shock
+  W[a: age, s: shock] : probability = [
+    [u, (1-u)*r, (1-u)*(1-r),           0,     0],
+    [u, (1-u)*r,           0, (1-u)*(1-r),     0],
+    [u,       0,           0,           0, 1 - u]
+  ]
 }
 
 noise {
+  # Independent family (binder `in`)
   transmission[g in group] : gamma_white_noise(intensity = sigma_env[g])
+  # Correlated joint process (bare output axes + fractions table)
+  env[age]                 : gamma_white_noise(intensity = q, fractions = W)
 }
 
 transitions {
@@ -391,13 +407,19 @@ transitions {
 }
 ```
 
-- `intensity` has dimension `T` (`E308`) and must be state-independent (`E390`).
+- `intensity` has dimension `T` (`E308`) and must be state-independent (`E390`);
+  for correlated joint processes, `intensity` and `W` may read only constants
+  and parameters (`E394`), every non-zero entry in a shock column must match
+  (`E395`), and every output row must sum to `1 ± 1e-9` (`E396`, validated at
+  run time for parameter-dependent tables — never silently normalized).
 - Always pass the explicit `noise =` keyword; positional `overdispersed(r, drv)`
   is `E389`.
-- Unused drivers emit `W204` and are pruned from the IR after validation and
-  dimensional checking.
-- Chain-binomial only (forward simulation, `pfilter`, and PGAS/NUTS); Gillespie
-  and ODE refuse `OVERDISPERSION` at dispatch.
+- Inspect structure with `camdlc inspect model.camdl --noise [NAME]`; evaluate
+  numeric fractions and implied correlation matrices at parameters/external
+  tables with `camdl eval model.camdl --noise [NAME] --params p.toml`.
+- Unused drivers emit `W204`. Chain-binomial only (`pfilter`, `if2`, `pmmh`;
+  PGAS/NUTS supports independent drivers and refuses correlated joint
+  processes). Gillespie and ODE refuse `OVERDISPERSION` at dispatch.
 - Full section: language spec §9.8.1.
 
 ## Generated quantities — `quantities {}`
@@ -481,7 +503,13 @@ The compiler issues E-codes with source locations and fix-hints.
 | E388 | noise    | `overdispersed(..., noise = ...)` does not name a declared `noise {}` driver                                                                                                                 |
 | E389 | noise    | declared `noise {}` driver used outside `overdispersed(..., noise = ...)` (including positionally)                                                                                           |
 | E390 | noise    | `noise {}` driver `intensity` depends on compartment state (directly or via a `let`)                                                                                                         |
-| W204 | noise    | declared `noise {}` driver never referenced by any transition (pruned from the IR)                                                                                                           |
+| E391 | noise    | mismatched indexing and `fractions` on `noise {}` (bare axes without `fractions`, `fractions` on scalar/binder, or mixed)                                                                    |
+| E392 | noise    | invalid `fractions = TABLE` target on correlated `noise {}` (missing table, non-`probability`, or list table `probability[]`)                                                                |
+| E393 | noise    | nominal axis mismatch between correlated `noise {}` output axes and `fractions` table (wrong rank or differing leading dims)                                                                 |
+| E394 | noise    | disallowed dependency (`t`, `dt`, forcing, state) or non-scalar `intensity` on correlated `noise {}`                                                                                         |
+| E395 | noise    | non-uniform shock column in correlated `noise {}` allocation table (two differing non-zero entries in one shock column)                                                                      |
+| E396 | noise    | constant correlated `noise {}` constraint violation (cell outside `[0, 1]`, row sum `!= 1 ± 1e-9`, or negative constant `q`)                                                                 |
+| W204 | noise    | declared `noise {}` driver or joint output never referenced by any transition                                                                                                                |
 | E309 | dim      | forcing `lag` must be a duration (dimension T)                                                                                                                                               |
 | E314 | dim      | intervention `fraction` not dimensionless, or `count`/assigned value not a count                                                                                                             |
 | E315 | dim      | intervention or schedule time not T, or trigger threshold not its stream's dimension                                                                                                         |

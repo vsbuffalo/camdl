@@ -537,7 +537,7 @@ let decl_found ~instant_params (d : declaration) : found =
       in_exprs [tvalue]) tds)
   | DForcing fs -> cat (List.map forcing_found fs)
   | DNoise ns ->
-    cat (List.map (fun { ndname = _; ndindices = _; ndkind = _; ndargs; nddoc = _; ndloc = _; ndspan = _ } ->
+    cat (List.map (fun { ndname = _; ndindexing = _; ndkind = _; ndargs; nddoc = _; ndloc = _; ndspan = _ } ->
       in_exprs (List.map snd ndargs)) ns)
   | DTransitions trs -> cat (List.map transition_found trs)
   | DObservations obs -> cat (List.map obs_found obs)

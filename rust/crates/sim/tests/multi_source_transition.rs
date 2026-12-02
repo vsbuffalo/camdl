@@ -99,7 +99,7 @@ fn build(
             .map(|c| Compartment { name: (*c).into(), kind: CompartmentKind::Integer })
             .collect(),
         transitions,
-        noise_drivers: vec![],
+        noise_processes: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],

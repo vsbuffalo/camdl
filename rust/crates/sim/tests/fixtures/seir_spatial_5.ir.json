@@ -1,5 +1,5 @@
 {
-  "ir_version": "0.52",
+  "ir_version": "0.53",
   "validated_by": "hand-curated-fixture",
   "model": {
     "name": "seir_spatial_5",

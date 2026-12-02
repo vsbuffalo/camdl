@@ -68,6 +68,7 @@ pub fn log_transition_density_grad(
     d: usize,
     rate_grads_for_run: &[ResolvedGradMap],
 ) -> Result<(f64, Vec<f64>), SimError> {
+    crate::inference::pgas::refuse_joint_gamma_in_pgas(model)?;
     let n_int = model.int_local_to_global.len();
     let n_tr = model.model.transitions.len();
 
@@ -85,7 +86,7 @@ pub fn log_transition_density_grad(
         model, int_s: &int_s, real_s: &real_s, params, t, dt, projected: None, aux: None, int_float_override: None, per_eval,
     };
 
-    let n_drivers = model.model.noise_drivers.len();
+    let n_drivers = model.n_noise_drivers;
     if gammas.len() < n_drivers {
         return Ok((f64::NEG_INFINITY, vec![0.0; d]));
     }
@@ -380,9 +381,10 @@ fn gamma_density_value_and_grad_substep(
 ) -> Result<Vec<f64>, SimError> {
     use crate::chain_binomial::RATE_EPSILON;
 
+    crate::inference::pgas::refuse_joint_gamma_in_pgas(model)?;
     let d = estimated_to_model.len();
     let mut grad = vec![0.0; d];
-    let n_drivers = model.model.noise_drivers.len();
+    let n_drivers = model.n_noise_drivers;
     if (gammas.is_empty() && n_drivers == 0) || gammas.len() < n_drivers {
         return Ok(grad);
     }
@@ -397,12 +399,21 @@ fn gamma_density_value_and_grad_substep(
         projected: None, aux: None, int_float_override: None, per_eval,
     };
 
-    // Shared environmental noise drivers occupy `gammas[0..n_drivers]`,
+    // Independent shared environmental noise drivers occupy `gammas[0..n_drivers]`,
     // scored once per driver in the same left-fold order as
     // `pgas::fold_gamma_multiplier_log_density_substep`.
-    for drv_idx in 0..n_drivers {
-        let sigma_sq = eval_resolved(&model.resolved.noise_driver_sigma_sq[drv_idx], &ctx);
-        let od_grad = &model.resolved.noise_driver_sigma_sq_grad[drv_idx];
+    for np in &model.noise_processes {
+        let crate::compiled_model::CompiledNoiseProcess::IndependentGamma {
+            driver: drv_idx,
+            sigma_sq: nd_sigma_sq,
+            sigma_sq_grad: od_grad,
+            ..
+        } = np
+        else {
+            continue;
+        };
+        let drv_idx = *drv_idx;
+        let sigma_sq = eval_resolved(nd_sigma_sq, &ctx);
         if sigma_sq > OVERDISP_SIGMA_SQ_FLOOR {
             let g = gammas[drv_idx];
             let shape = dt / sigma_sq;
@@ -518,6 +529,7 @@ pub fn complete_data_loglik_grad(
     obs_at_substep: &super::pgas::ObsAtSubstep,
     estimated_to_model: &[usize],
 ) -> Result<(f64, Vec<f64>), SimError> {
+    crate::inference::pgas::refuse_joint_gamma_in_pgas(model)?;
     debug_assert_eq!(estimated_to_model.len(), d,
         "estimated_to_model length {} must match d={}", estimated_to_model.len(), d);
 

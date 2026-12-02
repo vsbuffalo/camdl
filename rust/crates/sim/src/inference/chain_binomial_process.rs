@@ -65,7 +65,7 @@ impl ProcessModel for ChainBinomialProcess {
         params: &[f64],
         t: f64,
         dt: f64,
-        per_eval: Option<&[f64]>,
+        staged: Option<&crate::resolved_expr::StagedEval>,
         rng: &mut StatefulRng,
         scratch: &mut StepScratch,
         due_effects: &[usize],
@@ -95,11 +95,10 @@ impl ProcessModel for ChainBinomialProcess {
             &mut state.counts,
             &mut state.flow_accumulators,
             &mut real,
-            // `per_eval` is the scratch staged at the filter's θ-stable boundary
-            // (or `None`, evaluated on demand). It is passed through, not staged
-            // here: staging it per substep would undo the hoist out of the
-            // substep loop.
-            params, t, dt, per_eval, rng, scratch,
+            // `staged` holds per-eval bindings and validated JointGamma
+            // allocations staged at the filter's θ-stable boundary (or `None`,
+            // evaluated on demand). Passed through, not re-staged per substep.
+            params, t, dt, staged, rng, scratch,
         )?;
         for &(tr, g) in &scratch.noise_drawn {
             state.noise[tr].add(g, dt);
@@ -113,6 +112,10 @@ impl ProcessModel for ChainBinomialProcess {
 
     fn try_compiled_model(&self) -> Option<&CompiledModel> {
         Some(&self.compiled)
+    }
+
+    fn validate_params(&self, params: &[f64], t: f64, dt: f64) -> Result<(), SimError> {
+        crate::resolved_expr::stage_eval(&self.compiled, params, t, dt).map(|_| ())
     }
 
     fn apply_origin(

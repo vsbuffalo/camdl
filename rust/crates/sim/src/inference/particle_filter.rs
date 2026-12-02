@@ -461,14 +461,15 @@ pub fn bootstrap_filter_from<P: ProcessModel<State = ParticleState>>(
         .map(|_| process.new_scratch())
         .collect();
 
-    // gh#272 LICM: stage the per-eval prologue ONCE for this filter. θ (`params`)
-    // is fixed for the whole `bootstrap_filter` call, so the param/table-only
-    // per_eval_bindings are evaluated here and lent into every particle's every
-    // substep — NOT recomputed per step. `None` when LICM is off / nothing
-    // hoistable (`PerEvalRef` then falls through to on-demand, byte-identical).
-    let per_eval_scratch: Option<Vec<f64>> = process.try_compiled_model()
-        .and_then(|m| crate::resolved_expr::stage_per_eval(m, params, config.t_start, dt));
-    let per_eval = per_eval_scratch.as_deref();
+    // Stage per-eval bindings and validate/stage any JointGamma noise
+    // processes ONCE for this filter (outside DeathMask). Fixed-θ particle
+    // filters fail fast on invalid variance allocations before running any
+    // particle; PMMH maps `!err.is_structural()` to -inf and rejects θ.
+    let staged_eval = match process.try_compiled_model() {
+        Some(m) => crate::resolved_expr::stage_eval(m, params, config.t_start, dt)?,
+        None => None,
+    };
+    let staged = staged_eval.as_ref();
 
     let mut total_loglik = 0.0;
     let mut ess_trace = Vec::with_capacity(n_obs);
@@ -729,7 +730,7 @@ pub fn bootstrap_filter_from<P: ProcessModel<State = ParticleState>>(
                     // this particle dead — the caller folds it into the mask and
                     // the outer loop sets log_weight = −∞.
                     if DeathMask::classify(
-                        process.step(state, params, t_local, step_dt, per_eval, rng, scratch, due_iv)
+                        process.step(state, params, t_local, step_dt, staged, rng, scratch, due_iv)
                     )? {
                         return Ok(true);
                     }

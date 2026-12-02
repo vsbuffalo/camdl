@@ -19477,11 +19477,13 @@ let test_shared_noise_scalar_and_grad () =
     simulate { from = 0 'days  to = 30 'days  dt = 1 'days }
   |} in
   let m = compile_expect_ok src in
-  Alcotest.(check int) "1 noise driver" 1 (List.length m.noise_drivers);
-  let nd = List.hd m.noise_drivers in
-  Alcotest.(check string) "driver name" "transmission" nd.nd_name;
-  Alcotest.(check bool) "sigma_sq_grad has sigma_env" true
-    (List.mem_assoc "sigma_env" nd.nd_sigma_sq_grad);
+  Alcotest.(check int) "1 noise process" 1 (List.length m.noise_processes);
+  (match List.hd m.noise_processes with
+   | Ir.IndependentGamma nd ->
+     Alcotest.(check string) "driver name" "transmission" nd.nd_name;
+     Alcotest.(check bool) "sigma_sq_grad has sigma_env" true
+       (List.mem_assoc "sigma_env" nd.nd_sigma_sq_grad)
+   | Ir.JointGamma _ -> Alcotest.fail "expected IndependentGamma");
   let check_shared name =
     let tr = List.find (fun (t : Ir.transition) -> t.name = name) m.transitions in
     match tr.draw_method with
@@ -19525,7 +19527,7 @@ let test_shared_noise_indexed_multi_dim () =
     simulate { from = 0 'days  to = 10 'days  dt = 1 'days }
   |} in
   let m = compile_expect_ok src in
-  let names = List.map (fun (d : Ir.noise_driver) -> d.nd_name) m.noise_drivers in
+  let names = List.concat_map Ir.noise_process_outputs m.noise_processes in
   Alcotest.(check (list string)) "4 expanded multi-index drivers"
     [ "env_north_child"; "env_north_adult"; "env_south_child"; "env_south_adult" ]
     names
@@ -19801,7 +19803,7 @@ let test_shared_noise_w204_unused_pruned () =
       d.code = "W204" && d.severity = Diagnostics.Warning) diags.Diagnostics.diags in
   Alcotest.(check bool) "W204 warning emitted for env_adult" true has_w204;
   let m = compile_expect_ok src in
-  let names = List.map (fun (d : Ir.noise_driver) -> d.nd_name) m.noise_drivers in
+  let names = List.concat_map Ir.noise_process_outputs m.noise_processes in
   Alcotest.(check (list string)) "unused adult driver pruned" [ "env_child" ] names
 
 let test_shared_noise_e260_bad_overdispersed () =
@@ -19837,12 +19839,349 @@ let shared_noise_tests = [
   "E260 malformed overdispersed keyword argument", test_shared_noise_e260_bad_overdispersed;
 ]
 
+(* ── Correlated environmental noise (JointGamma, proposal 2026-12-02) ──── *)
+
+let test_correlated_noise_london_3age_and_roundtrip () =
+  let src = {|
+    time_unit = 'days
+    dimensions {
+      age   = [pre, school, adult]
+      shock = [common, children, pre_only, school_only, adult_only]
+    }
+    compartments { S, I, R }
+    stratify(by = age)
+    parameters {
+      beta : rate  gamma : rate  q : positive dim T
+      u : probability  r : probability
+    }
+    let v = (1 - u) * r
+    let private_child = (1 - u) * (1 - r)
+    let private_adult = 1 - u
+    tables {
+      W[a: age, s: shock] : probability = [
+        [u, v, private_child,             0,             0],
+        [u, v,             0, private_child,             0],
+        [u, 0,             0,             0, private_adult]
+      ]
+    }
+    noise {
+      env[age] : gamma_white_noise(intensity = q, fractions = W)
+    }
+    let N = S + I + R
+    transitions {
+      inf[a in age] : S[a] --> I[a]
+        @ overdispersed(beta * S[a] * I / N, noise = env[a])
+      rec[a in age] : I[a] --> R[a] @ gamma * I[a]
+    }
+    init { S[a in age] = 500  I[a in age] = 5 }
+    simulate { from = 0 'days  to = 10 'days  dt = 1 'days }
+  |} in
+  let m = compile_expect_ok src in
+  Alcotest.(check int) "1 joint noise process" 1 (List.length m.noise_processes);
+  (match List.hd m.noise_processes with
+   | Ir.JointGamma jg ->
+     Alcotest.(check string) "name" "env" jg.jg_name;
+     Alcotest.(check (list string)) "outputs"
+       [ "env_pre"; "env_school"; "env_adult" ] jg.jg_outputs;
+     Alcotest.(check (option string)) "source_table" (Some "W") jg.jg_source_table;
+     (match jg.jg_output_axes with
+      | [ ax ] ->
+        Alcotest.(check string) "output axis label" "a" ax.na_label;
+        Alcotest.(check string) "output axis dim" "age" ax.na_dim
+      | _ -> Alcotest.fail "expected 1 output axis");
+     (match jg.jg_component_axis with
+      | Some ax ->
+        Alcotest.(check string) "comp axis label" "s" ax.na_label;
+        Alcotest.(check string) "comp axis dim" "shock" ax.na_dim
+      | None -> Alcotest.fail "expected component_axis");
+     (match jg.jg_allocation with
+      | Ir.AllocComponents cs ->
+        Alcotest.(check int) "5 components" 5 (List.length cs);
+        let c0 = List.nth cs 0 and c1 = List.nth cs 1 in
+        Alcotest.(check string) "c0 name" "common" c0.gc_name;
+        Alcotest.(check (list int)) "c0 consumers" [0; 1; 2] c0.gc_consumers;
+        Alcotest.(check string) "c1 name" "children" c1.gc_name;
+        Alcotest.(check (list int)) "c1 consumers" [0; 1] c1.gc_consumers
+      | Ir.AllocExternalTable _ -> Alcotest.fail "expected AllocComponents")
+   | Ir.IndependentGamma _ -> Alcotest.fail "expected JointGamma");
+  (* JSON round-trip check *)
+  let j = Serde.model_to_json m in
+  let m2 = Serde.model_of_json j in
+  Alcotest.(check bool) "IR JSON round-trip matches" true (m = m2)
+
+let test_correlated_noise_multi_axis_and_external () =
+  let src = {|
+    time_unit = 'days
+    dimensions {
+      age   = [child, adult]
+      patch = [north, south]
+      shock = [s1, s2, s3]
+    }
+    compartments { S, I, R }
+    stratify(by = age)
+    stratify(by = patch)
+    parameters { beta : rate  gamma : rate  q : positive dim T }
+    tables {
+      W[age, patch, shock] : probability = external("noise_alloc")
+    }
+    noise {
+      env[age, patch] : gamma_white_noise(intensity = q, fractions = W)
+    }
+    let N = S + I + R
+    transitions {
+      inf[a in age, p in patch] : S[a, p] --> I[a, p]
+        @ overdispersed(beta * S[a, p] * I / N, noise = env[a, p])
+      rec[a in age, p in patch] : I[a, p] --> R[a, p] @ gamma * I[a, p]
+    }
+    init { S[a in age, p in patch] = 500  I[a in age, p in patch] = 5 }
+    simulate { from = 0 'days  to = 10 'days  dt = 1 'days }
+  |} in
+  let m = compile_expect_ok src in
+  match m.noise_processes with
+  | [ Ir.JointGamma jg ] ->
+    Alcotest.(check (list string)) "4 row-major outputs"
+      [ "env_child_north"; "env_child_south"; "env_adult_north"; "env_adult_south" ]
+      jg.jg_outputs;
+    (match jg.jg_allocation with
+     | Ir.AllocExternalTable "W" -> ()
+     | _ -> Alcotest.fail "expected AllocExternalTable W")
+  | _ -> Alcotest.fail "expected 1 JointGamma"
+
+let test_correlated_noise_e391_indexing_mismatches () =
+  let base noise_line = Printf.sprintf {|
+    time_unit = 'days
+    dimensions { age = [a1, a2]  patch = [p1, p2]  shock = [s1, s2] }
+    compartments { S, I, R }
+    stratify(by = age)
+    parameters { beta : rate  gamma : rate  q : positive dim T }
+    tables { W[age, shock] : probability = [[1, 0], [0, 1]] }
+    noise { %s }
+    transitions {
+      inf[a in age] : S[a] --> I[a] @ overdispersed(beta * S[a] * I / (S + I + R), noise = env[a])
+      rec[a in age] : I[a] --> R[a] @ gamma * I[a]
+    }
+    init { S[a in age] = 500  I[a in age] = 5 }
+    simulate { from = 0 'days  to = 10 'days }
+  |} noise_line in
+  (* binder + fractions -> E391 *)
+  compile_expect_error_code ~code:"E391" ~contains:"fractions"
+    (base "env[a in age] : gamma_white_noise(intensity = q, fractions = W)");
+  (* bare axis without fractions -> E391 *)
+  compile_expect_error_code ~code:"E391" ~contains:"fractions = W"
+    (base "env[age] : gamma_white_noise(intensity = q)");
+  (* mixed binder + bare axis -> E391 *)
+  compile_expect_error_code ~code:"E391" ~contains:"mixes"
+    (base "env[p in patch, age] : gamma_white_noise(intensity = q, fractions = W)")
+
+let test_correlated_noise_e392_e393_table_shape_and_nominal_axes () =
+  (* Wrong cell kind (positive instead of probability) -> E392 *)
+  let bad_kind = {|
+    time_unit = 'days
+    dimensions { age = [a1, a2]  shock = [s1, s2] }
+    compartments { S, I, R }
+    stratify(by = age)
+    parameters { beta : rate  gamma : rate  q : positive dim T }
+    tables { W[age, shock] : positive = [[1, 0], [0, 1]] }
+    noise { env[age] : gamma_white_noise(intensity = q, fractions = W) }
+    transitions {
+      inf[a in age] : S[a] --> I[a] @ overdispersed(beta * S[a] * I / (S + I + R), noise = env[a])
+      rec[a in age] : I[a] --> R[a] @ gamma * I[a]
+    }
+    init { S[a in age] = 500  I[a in age] = 5 }
+    simulate { from = 0 'days  to = 10 'days }
+  |} in
+  compile_expect_error_code ~code:"E392" ~contains:"probability" bad_kind;
+  (* Same-length different nominal dimension -> E393 *)
+  let bad_nominal = {|
+    time_unit = 'days
+    dimensions { age = [a1, a2]  other = [o1, o2]  shock = [s1, s2] }
+    compartments { S, I, R }
+    stratify(by = age)
+    parameters { beta : rate  gamma : rate  q : positive dim T }
+    tables { W[other, shock] : probability = [[1, 0], [0, 1]] }
+    noise { env[age] : gamma_white_noise(intensity = q, fractions = W) }
+    transitions {
+      inf[a in age] : S[a] --> I[a] @ overdispersed(beta * S[a] * I / (S + I + R), noise = env[a])
+      rec[a in age] : I[a] --> R[a] @ gamma * I[a]
+    }
+    init { S[a in age] = 500  I[a in age] = 5 }
+    simulate { from = 0 'days  to = 10 'days }
+  |} in
+  compile_expect_error_code ~code:"E393" ~contains:"nominal dimension" bad_nominal
+
+let test_correlated_noise_e394_disallowed_deps_and_nonscalar_intensity () =
+  (* Time-dependent joint intensity -> E394 *)
+  let time_dep = {|
+    time_unit = 'days
+    dimensions { age = [a1, a2]  shock = [s1, s2] }
+    compartments { S, I, R }
+    stratify(by = age)
+    parameters { beta : rate  gamma : rate  q : positive dim T }
+    forcing { f : sinusoidal 'ratio { amplitude = 0.2  period = 10 'days  phase = 0 'days  baseline = 1.0 } }
+    tables { W[age, shock] : probability = [[1, 0], [0, 1]] }
+    noise { env[age] : gamma_white_noise(intensity = q * f, fractions = W) }
+    transitions {
+      inf[a in age] : S[a] --> I[a] @ overdispersed(beta * S[a] * I / (S + I + R), noise = env[a])
+      rec[a in age] : I[a] --> R[a] @ gamma * I[a]
+    }
+    init { S[a in age] = 500  I[a in age] = 5 }
+    simulate { from = 0 'days  to = 10 'days }
+  |} in
+  compile_expect_error_code ~code:"E394" ~contains:"forcing" time_dep;
+  (* Non-scalar indexed parameter as joint intensity -> E394 *)
+  let non_scalar = {|
+    time_unit = 'days
+    dimensions { age = [a1, a2]  shock = [s1, s2] }
+    compartments { S, I, R }
+    stratify(by = age)
+    parameters { beta : rate  gamma : rate  q[age] : positive dim T }
+    tables { W[age, shock] : probability = [[1, 0], [0, 1]] }
+    noise { env[age] : gamma_white_noise(intensity = q, fractions = W) }
+    transitions {
+      inf[a in age] : S[a] --> I[a] @ overdispersed(beta * S[a] * I / (S + I + R), noise = env[a])
+      rec[a in age] : I[a] --> R[a] @ gamma * I[a]
+    }
+    init { S[a in age] = 500  I[a in age] = 5 }
+    simulate { from = 0 'days  to = 10 'days }
+  |} in
+  compile_expect_error_code ~code:"E394" ~contains:"scalar" non_scalar
+
+let test_correlated_noise_e395_column_uniformity_and_e396_row_sum () =
+  (* Non-uniform shock column -> E395 *)
+  let bad_col = {|
+    time_unit = 'days
+    dimensions { age = [a1, a2]  shock = [s1, s2, s3] }
+    compartments { S, I, R }
+    stratify(by = age)
+    parameters { beta : rate  gamma : rate  q : positive dim T }
+    tables { W[age, shock] : probability = [[0.3, 0.7, 0], [0.4, 0, 0.6]] }
+    noise { env[age] : gamma_white_noise(intensity = q, fractions = W) }
+    transitions {
+      inf[a in age] : S[a] --> I[a] @ overdispersed(beta * S[a] * I / (S + I + R), noise = env[a])
+      rec[a in age] : I[a] --> R[a] @ gamma * I[a]
+    }
+    init { S[a in age] = 500  I[a in age] = 5 }
+    simulate { from = 0 'days  to = 10 'days }
+  |} in
+  compile_expect_error_code ~code:"E395" ~contains:"shock column" bad_col;
+  (* Constant row sum != 1 -> E396 *)
+  let bad_row = {|
+    time_unit = 'days
+    dimensions { age = [a1, a2]  shock = [s1, s2] }
+    compartments { S, I, R }
+    stratify(by = age)
+    parameters { beta : rate  gamma : rate  q : positive dim T }
+    tables { W[age, shock] : probability = [[0.5, 0.3], [0, 1]] }
+    noise { env[age] : gamma_white_noise(intensity = q, fractions = W) }
+    transitions {
+      inf[a in age] : S[a] --> I[a] @ overdispersed(beta * S[a] * I / (S + I + R), noise = env[a])
+      rec[a in age] : I[a] --> R[a] @ gamma * I[a]
+    }
+    init { S[a in age] = 500  I[a in age] = 5 }
+    simulate { from = 0 'days  to = 10 'days }
+  |} in
+  compile_expect_error_code ~code:"E396" ~contains:"sums to" bad_row
+
+let test_correlated_noise_w204_partial_and_full_unused () =
+  (* Partially used: retains full JointGamma while warning on unused output *)
+  let partial = {|
+    time_unit = 'days
+    dimensions { age = [a1, a2]  shock = [s1, s2] }
+    compartments { S, I, R }
+    stratify(by = age)
+    parameters { beta : rate  gamma : rate  q : positive dim T }
+    tables { W[age, shock] : probability = [[1, 0], [0, 1]] }
+    noise { env[age] : gamma_white_noise(intensity = q, fractions = W) }
+    transitions {
+      inf_a1 : S[a1] --> I[a1] @ overdispersed(beta * S[a1] * I / (S + I + R), noise = env[a1])
+      rec[a in age] : I[a] --> R[a] @ gamma * I[a]
+    }
+    init { S[a in age] = 500  I[a in age] = 5 }
+    simulate { from = 0 'days  to = 10 'days }
+  |} in
+  let (_, diags, _) = Compiler.collect_detail ~name:"t" partial in
+  let has_w204 = List.exists (fun (d : Diagnostics.diagnostic) ->
+      d.code = "W204" && d.severity = Diagnostics.Warning) diags.Diagnostics.diags in
+  Alcotest.(check bool) "W204 on unused output env_a2" true has_w204;
+  let m = compile_expect_ok partial in
+  Alcotest.(check int) "partially used JointGamma retained" 1 (List.length m.noise_processes);
+  (* Fully unused: compile-time checks run, W204 emitted, process pruned *)
+  let unused = {|
+    time_unit = 'days
+    dimensions { age = [a1, a2]  shock = [s1, s2] }
+    compartments { S, I, R }
+    stratify(by = age)
+    parameters { beta : rate  gamma : rate  q : positive dim T }
+    tables { W[age, shock] : probability = [[1, 0], [0, 1]] }
+    noise { env[age] : gamma_white_noise(intensity = q, fractions = W) }
+    transitions {
+      inf[a in age] : S[a] --> I[a] @ beta * S[a] * I / (S + I + R)
+      rec[a in age] : I[a] --> R[a] @ gamma * I[a]
+    }
+    init { S[a in age] = 500  I[a in age] = 5 }
+    simulate { from = 0 'days  to = 10 'days }
+  |} in
+  let m_unused = compile_expect_ok unused in
+  Alcotest.(check int) "fully unused JointGamma pruned" 0 (List.length m_unused.noise_processes)
+
+let test_correlated_noise_inspect_symbolic_and_numeric () =
+  let src = {|
+    time_unit = 'days
+    dimensions {
+      age   = [pre, school, adult]
+      shock = [common, children, pre_only, school_only, adult_only]
+    }
+    compartments { S, I, R }
+    stratify(by = age)
+    parameters { beta : rate  gamma : rate  q : positive dim T  u : probability  r : probability }
+    let v = (1 - u) * r
+    let private_child = (1 - u) * (1 - r)
+    let private_adult = 1 - u
+    tables {
+      W[a: age, s: shock] : probability = [
+        [u, v, private_child,             0,             0],
+        [u, v,             0, private_child,             0],
+        [u, 0,             0,             0, private_adult]
+      ]
+    }
+    noise { env[age] : gamma_white_noise(intensity = q, fractions = W) }
+    transitions {
+      inf[a in age] : S[a] --> I[a] @ overdispersed(beta * S[a] * I / (S + I + R), noise = env[a])
+      rec[a in age] : I[a] --> R[a] @ gamma * I[a]
+    }
+    init { S[a in age] = 500  I[a in age] = 5 }
+    simulate { from = 0 'days  to = 10 'days }
+  |} in
+  match Compiler.compile_detail_result ~name:"t" ~filename:"t.camdl" src with
+  | Error e -> Alcotest.failf "compile failed: %s" e
+  | Ok { model; ctx; _ } ->
+    let out = Fmt.str "%a" (fun ppf () -> Inspect.run_noise ppf model ctx None ~ascii:true) () in
+    Alcotest.(check bool) "mentions output axis a: age" true
+      (String.length out > 0 && contains_substring ~needle:"a: age" out);
+    Alcotest.(check bool) "mentions component axis s: shock" true
+      (contains_substring ~needle:"s: shock" out);
+    Alcotest.(check bool) "mentions implied correlation matrix" true
+      (contains_substring ~needle:"Implied correlation matrix (symbolic" out)
+
+let correlated_noise_tests = [
+  "London 3-age JointGamma compiles and JSON round-trips", test_correlated_noise_london_3age_and_roundtrip;
+  "multi-axis JointGamma with external allocation table", test_correlated_noise_multi_axis_and_external;
+  "E391 indexing vs fractions mismatches and mixed binders", test_correlated_noise_e391_indexing_mismatches;
+  "E392 wrong kind and E393 nominal axis mismatch", test_correlated_noise_e392_e393_table_shape_and_nominal_axes;
+  "E394 disallowed dependencies and non-scalar intensity", test_correlated_noise_e394_disallowed_deps_and_nonscalar_intensity;
+  "E395 column uniformity and E396 constant row sum", test_correlated_noise_e395_column_uniformity_and_e396_row_sum;
+  "W204 partial vs full unused JointGamma semantics", test_correlated_noise_w204_partial_and_full_unused;
+  "camdlc inspect --noise symbolic output", test_correlated_noise_inspect_symbolic_and_numeric;
+]
+
 let () =
   Alcotest.run "compiler" [
     "tables_lists_one_format",
       List.map (fun (name, f) -> Alcotest.test_case name `Quick f) tables_lists_one_format_tests;
     "shared_noise",
       List.map (fun (name, f) -> Alcotest.test_case name `Quick f) shared_noise_tests;
+    "correlated_noise",
+      List.map (fun (name, f) -> Alcotest.test_case name `Quick f) correlated_noise_tests;
     "gh1211_let_cycle_under_origin",
       List.map (fun (name, f) -> Alcotest.test_case name `Quick f) gh1211_tests;
     "gh1202_simulate_requires_to",

@@ -1618,7 +1618,7 @@ mod tests {
             origin_rata_die: None,
             compartments: vec![],
             transitions: vec![],
-            noise_drivers: vec![],
+            noise_processes: vec![],
             ode_equations: vec![],
             time_functions: vec![],
             tables: vec![],

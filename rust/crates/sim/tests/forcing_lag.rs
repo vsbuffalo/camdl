@@ -64,7 +64,7 @@ fn model_with_lag(lag: Option<Expr>, params: Vec<Parameter>) -> Model {
         origin_rata_die: None,
         compartments: vec![Compartment { name: "S".into(), kind: CompartmentKind::Integer }],
         transitions: vec![],
-        noise_drivers: vec![],
+        noise_processes: vec![],
         ode_equations: vec![],
         time_functions: vec![TimeFunction {
             name: "vc".into(),

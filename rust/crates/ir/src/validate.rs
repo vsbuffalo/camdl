@@ -23,6 +23,12 @@ pub enum ValidationError {
     #[error("transition '{transition}' references unknown noise driver '{driver}'")]
     UnknownNoiseDriver { transition: String, driver: String },
 
+    /// E526 in the OCaml validator. Malformed `joint_gamma` noise process
+    /// (axis/output mismatch, invalid consumers, disallowed dependencies,
+    /// external allocation table mismatch, etc.).
+    #[error("noise process '{process}' {reason}")]
+    MalformedNoiseProcess { process: String, reason: String },
+
     #[error("transition '{transition}' stoichiometry references unknown compartment '{compartment}'")]
     UnknownCompartmentInStoichiometry { transition: String, compartment: String },
 
@@ -360,9 +366,11 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
     }
 
     let mut noise_names: HashSet<&str> = HashSet::new();
-    for nd in &model.noise_drivers {
-        if !noise_names.insert(nd.name.as_str()) {
-            errors.push(ValidationError::DuplicateNoiseDriver(nd.name.clone()));
+    for np in &model.noise_processes {
+        for out in np.outputs() {
+            if !noise_names.insert(out.as_str()) {
+                errors.push(ValidationError::DuplicateNoiseDriver(out.clone()));
+            }
         }
     }
     for tr in &model.transitions {
@@ -430,9 +438,7 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
     for tr in &model.transitions {
         check_expr(&tr.rate, &ctx, false, &mut errors);
     }
-    for nd in &model.noise_drivers {
-        check_expr(&nd.sigma_sq, &ctx, false, &mut errors);
-    }
+    check_noise_processes(model, &ctx, &mut errors);
     check_gradient_forcing_basis(model, &mut errors);
     for eq in &model.ode_equations {
         check_expr(&eq.derivative, &ctx, false, &mut errors);
@@ -1015,7 +1021,16 @@ fn check_misplaced_forcing_basis(model: &Model, errors: &mut Vec<ValidationError
             sites.push(sigma_sq);
         }
     }
-    sites.extend(model.noise_drivers.iter().map(|nd| &nd.sigma_sq));
+    for np in &model.noise_processes {
+        sites.push(np.sigma_sq());
+        if let crate::transition::NoiseProcess::JointGamma {
+            allocation: crate::transition::VarianceAllocation::Components { components },
+            ..
+        } = np
+        {
+            sites.extend(components.iter().map(|c| &c.fraction));
+        }
+    }
     sites.extend(model.ode_equations.iter().map(|eq| &eq.derivative));
     sites.extend(model.bindings.iter().map(|b| &b.expr));
     sites.extend(model.per_eval_bindings.iter().map(|b| &b.expr));
@@ -1173,8 +1188,10 @@ fn check_gradient_forcing_basis(model: &Model, errors: &mut Vec<ValidationError>
             sigma_sq_grad.values().for_each(&mut each);
         }
     }
-    for nd in &model.noise_drivers {
-        nd.sigma_sq_grad.values().for_each(&mut each);
+    for np in &model.noise_processes {
+        if let crate::transition::NoiseProcess::IndependentGamma { sigma_sq_grad, .. } = np {
+            sigma_sq_grad.values().for_each(&mut each);
+        }
     }
     for obs in &model.observations {
         obs.projection_state_grad.iter().for_each(|(_, d)| each(d));
@@ -1187,6 +1204,343 @@ fn check_gradient_forcing_basis(model: &Model, errors: &mut Vec<ValidationError>
     }
     for grads in model.ic_grad.values() {
         grads.values().for_each(&mut each);
+    }
+}
+
+fn first_disallowed_joint_dep<'a>(
+    e: &'a Expr,
+    bindings: &std::collections::HashMap<&'a str, &'a Expr>,
+    visited: &mut HashSet<&'a str>,
+) -> Option<String> {
+    match e {
+        Expr::Const(_) | Expr::UnitLiteral(_) | Expr::Param(_) | Expr::ConstRef(_) => None,
+        Expr::Pop(w) => Some(format!("compartment '{}'", w.pop)),
+        Expr::PopSum(w) => Some(format!("compartments [{}]", w.pop_sum.join(", "))),
+        Expr::Time(_) => Some("simulation time `t`".into()),
+        Expr::Dt(_) => Some("substep `dt`".into()),
+        Expr::TimeFunc(w) => Some(format!("forcing '{}'", w.time_func.name)),
+        Expr::ForcingBasis(w) => Some(format!("forcing '{}'", w.forcing_basis.name)),
+        Expr::ObsColumnRef(w) => Some(format!("observation column '{}'", w.obs_column_ref)),
+        Expr::ObsAnchor(_) => Some("observation anchor".into()),
+        Expr::Projected(_) => Some("`projected`".into()),
+        Expr::BindingRef(w) => {
+            let name = w.binding_ref.as_str();
+            if !visited.insert(name) {
+                return None;
+            }
+            let res = bindings
+                .get(name)
+                .and_then(|be| first_disallowed_joint_dep(be, bindings, visited));
+            visited.remove(name);
+            res
+        }
+        Expr::PerEvalRef(w) => {
+            let name = w.per_eval_ref.as_str();
+            if !visited.insert(name) {
+                return None;
+            }
+            let res = bindings
+                .get(name)
+                .and_then(|be| first_disallowed_joint_dep(be, bindings, visited));
+            visited.remove(name);
+            res
+        }
+        Expr::UnOp(w) => first_disallowed_joint_dep(&w.un_op.arg, bindings, visited),
+        Expr::UncheckedDim(w) => first_disallowed_joint_dep(&w.unchecked_dim.inner, bindings, visited),
+        Expr::BinOp(w) => first_disallowed_joint_dep(&w.bin_op.left, bindings, visited)
+            .or_else(|| first_disallowed_joint_dep(&w.bin_op.right, bindings, visited)),
+        Expr::Cond(w) => first_disallowed_joint_dep(&w.cond.pred, bindings, visited)
+            .or_else(|| first_disallowed_joint_dep(&w.cond.then, bindings, visited))
+            .or_else(|| first_disallowed_joint_dep(&w.cond.else_, bindings, visited)),
+        Expr::Reduce(w) => w
+            .reduce
+            .iter()
+            .find_map(|t| first_disallowed_joint_dep(t, bindings, visited)),
+        Expr::TableLookup(w) => w
+            .table_lookup
+            .indices
+            .iter()
+            .find_map(|i| first_disallowed_joint_dep(i, bindings, visited)),
+    }
+}
+
+fn cartesian_levels(axes: &[crate::transition::NoiseAxis]) -> Vec<Vec<String>> {
+    let mut acc: Vec<Vec<String>> = vec![vec![]];
+    for ax in axes {
+        let mut next = Vec::with_capacity(acc.len().saturating_mul(ax.levels.len()));
+        for prefix in &acc {
+            for lv in &ax.levels {
+                let mut row = prefix.clone();
+                row.push(lv.clone());
+                next.push(row);
+            }
+        }
+        acc = next;
+    }
+    acc
+}
+
+fn check_noise_processes(model: &Model, ctx: &RefCtx<'_>, errors: &mut Vec<ValidationError>) {
+    use crate::parameter::ParamKind;
+    use crate::table::{CellCount, ExternalTable, Table, TableValues};
+    use crate::transition::{NoiseAxis, NoiseProcess, VarianceAllocation};
+
+    let binding_map: std::collections::HashMap<&str, &Expr> = model
+        .bindings
+        .iter()
+        .chain(model.per_eval_bindings.iter())
+        .map(|b| (b.name.as_str(), &b.expr))
+        .collect();
+    let table_map: std::collections::HashMap<&str, &Table> =
+        model.tables.iter().map(|t| (t.name.as_str(), t)).collect();
+    let strat_dims: Option<std::collections::HashMap<&str, &[String]>> = model
+        .model_structure
+        .as_ref()
+        .map(|ms| ms.dimensions.iter().map(|d| (d.name.as_str(), d.values.as_slice())).collect());
+
+    let check_axis = |proc_name: &str,
+                      kind: &str,
+                      ax: &NoiseAxis,
+                      errors: &mut Vec<ValidationError>| {
+        if ax.levels.is_empty() {
+            errors.push(ValidationError::MalformedNoiseProcess {
+                process: proc_name.to_string(),
+                reason: format!("{kind} axis '{}' (dim '{}') has no levels", ax.label, ax.dim),
+            });
+            return;
+        }
+        let mut seen: HashSet<&str> = HashSet::with_capacity(ax.levels.len());
+        for lv in &ax.levels {
+            if !seen.insert(lv.as_str()) {
+                errors.push(ValidationError::MalformedNoiseProcess {
+                    process: proc_name.to_string(),
+                    reason: format!("{kind} axis '{}' repeats level '{lv}'", ax.label),
+                });
+            }
+        }
+        if let Some(ds) = &strat_dims {
+            if let Some(strat_lv) = ds.get(ax.dim.as_str()) {
+                if *strat_lv != ax.levels.as_slice() {
+                    errors.push(ValidationError::MalformedNoiseProcess {
+                        process: proc_name.to_string(),
+                        reason: format!(
+                            "{kind} axis '{}' levels do not match dimension '{}'",
+                            ax.label, ax.dim
+                        ),
+                    });
+                }
+            }
+        }
+    };
+
+    let check_table_axes = |proc_name: &str,
+                            tname: &str,
+                            t: &Table,
+                            output_axes: &[NoiseAxis],
+                            component_axis: Option<&NoiseAxis>,
+                            errors: &mut Vec<ValidationError>| {
+        let k = output_axes.len();
+        if t.axes.len() != k + 1 {
+            errors.push(ValidationError::MalformedNoiseProcess {
+                process: proc_name.to_string(),
+                reason: format!(
+                    "allocation table '{tname}' has rank {} (expected {})",
+                    t.axes.len(),
+                    k + 1
+                ),
+            });
+            return;
+        }
+        for (idx, (na, ta)) in output_axes.iter().zip(t.axes.iter()).enumerate() {
+            if ta.dim != na.dim || ta.levels != na.levels {
+                errors.push(ValidationError::MalformedNoiseProcess {
+                    process: proc_name.to_string(),
+                    reason: format!(
+                        "allocation table '{tname}' axis {idx} has dimension '{}' (expected '{}' with matching levels)",
+                        ta.dim, na.dim
+                    ),
+                });
+            }
+        }
+        if let Some(cax) = component_axis {
+            let comp_ta = &t.axes[k];
+            if comp_ta.dim != cax.dim || comp_ta.levels != cax.levels {
+                errors.push(ValidationError::MalformedNoiseProcess {
+                    process: proc_name.to_string(),
+                    reason: format!(
+                        "allocation table '{tname}' trailing axis ('{}') does not match component_axis ('{}')",
+                        comp_ta.dim, cax.dim
+                    ),
+                });
+            }
+        }
+    };
+
+    for np in &model.noise_processes {
+        match np {
+            NoiseProcess::IndependentGamma { sigma_sq, .. } => {
+                check_expr(sigma_sq, ctx, false, errors);
+            }
+            NoiseProcess::JointGamma {
+                name,
+                output_axes,
+                outputs,
+                component_axis,
+                source_table,
+                sigma_sq,
+                allocation,
+            } => {
+                check_expr(sigma_sq, ctx, false, errors);
+                let mut visited = HashSet::new();
+                if let Some(what) = first_disallowed_joint_dep(sigma_sq, &binding_map, &mut visited) {
+                    errors.push(ValidationError::MalformedNoiseProcess {
+                        process: name.clone(),
+                        reason: format!(
+                            "intensity depends on {what} (only constants and parameters are allowed)"
+                        ),
+                    });
+                }
+                if output_axes.is_empty() {
+                    errors.push(ValidationError::MalformedNoiseProcess {
+                        process: name.clone(),
+                        reason: "has no output_axes".into(),
+                    });
+                } else {
+                    for ax in output_axes {
+                        check_axis(name, "output", ax, errors);
+                    }
+                    if output_axes.iter().all(|a| !a.levels.is_empty()) {
+                        let expected_outputs: Vec<String> = cartesian_levels(output_axes)
+                            .into_iter()
+                            .map(|combo| format!("{name}_{}", combo.join("_")))
+                            .collect();
+                        if outputs.len() != expected_outputs.len() {
+                            errors.push(ValidationError::MalformedNoiseProcess {
+                                process: name.clone(),
+                                reason: format!(
+                                    "has {} outputs (expected {} from output_axes)",
+                                    outputs.len(),
+                                    expected_outputs.len()
+                                ),
+                            });
+                        } else if *outputs != expected_outputs {
+                            errors.push(ValidationError::MalformedNoiseProcess {
+                                process: name.clone(),
+                                reason: "outputs do not match row-major expansion of output_axes".into(),
+                            });
+                        }
+                    }
+                }
+                if let Some(cax) = component_axis {
+                    check_axis(name, "component", cax, errors);
+                }
+                let n_out = outputs.len();
+                match allocation {
+                    VarianceAllocation::Components { components } => {
+                        let mut seen_comp: HashSet<&str> = HashSet::with_capacity(components.len());
+                        for c in components {
+                            if !seen_comp.insert(c.name.as_str()) {
+                                errors.push(ValidationError::MalformedNoiseProcess {
+                                    process: name.clone(),
+                                    reason: format!("repeats component name '{}'", c.name),
+                                });
+                            }
+                            check_expr(&c.fraction, ctx, false, errors);
+                            visited.clear();
+                            if let Some(what) =
+                                first_disallowed_joint_dep(&c.fraction, &binding_map, &mut visited)
+                            {
+                                errors.push(ValidationError::MalformedNoiseProcess {
+                                    process: name.clone(),
+                                    reason: format!(
+                                        "component '{}' fraction depends on {what} (only constants and parameters are allowed)",
+                                        c.name
+                                    ),
+                                });
+                            }
+                            let mut prev: Option<usize> = None;
+                            for &idx in &c.consumers {
+                                if idx >= n_out {
+                                    errors.push(ValidationError::MalformedNoiseProcess {
+                                        process: name.clone(),
+                                        reason: format!(
+                                            "component '{}' has out-of-range consumer index {idx} (n_outputs = {n_out})",
+                                            c.name
+                                        ),
+                                    });
+                                } else if let Some(p) = prev {
+                                    if idx <= p {
+                                        errors.push(ValidationError::MalformedNoiseProcess {
+                                            process: name.clone(),
+                                            reason: format!(
+                                                "component '{}' consumers must be strictly increasing (got {idx} after {p})",
+                                                c.name
+                                            ),
+                                        });
+                                    }
+                                }
+                                prev = Some(idx);
+                            }
+                        }
+                        if let Some(cax) = component_axis {
+                            let names_match = components.len() == cax.levels.len()
+                                && components.iter().zip(cax.levels.iter()).all(|(c, l)| &c.name == l);
+                            if !names_match {
+                                errors.push(ValidationError::MalformedNoiseProcess {
+                                    process: name.clone(),
+                                    reason: format!(
+                                        "component names do not match component_axis '{}' levels",
+                                        cax.dim
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                    VarianceAllocation::ExternalTable { table } => match table_map.get(table.as_str()) {
+                        None => errors.push(ValidationError::MalformedNoiseProcess {
+                            process: name.clone(),
+                            reason: format!("external allocation references unknown table '{table}'"),
+                        }),
+                        Some(t) => {
+                            if t.kind != ParamKind::Probability {
+                                errors.push(ValidationError::MalformedNoiseProcess {
+                                    process: name.clone(),
+                                    reason: format!(
+                                        "external allocation table '{table}' has kind '{}' (expected 'probability')",
+                                        t.kind
+                                    ),
+                                });
+                            }
+                            match &t.values {
+                                TableValues::Scalars(_)
+                                | TableValues::External(ExternalTable { cell: CellCount::One, .. }) => {}
+                                TableValues::Lists { .. }
+                                | TableValues::External(ExternalTable { cell: CellCount::Many, .. }) => {
+                                    errors.push(ValidationError::MalformedNoiseProcess {
+                                        process: name.clone(),
+                                        reason: format!(
+                                            "external allocation table '{table}' must hold scalar cells, not lists"
+                                        ),
+                                    });
+                                }
+                            }
+                            check_table_axes(name, table, t, output_axes, component_axis.as_ref(), errors);
+                        }
+                    },
+                }
+                if let Some(tname) = source_table {
+                    match table_map.get(tname.as_str()) {
+                        None => errors.push(ValidationError::MalformedNoiseProcess {
+                            process: name.clone(),
+                            reason: format!("source_table references unknown table '{tname}'"),
+                        }),
+                        Some(t) => {
+                            check_table_axes(name, tname, t, output_axes, component_axis.as_ref(), errors);
+                        }
+                    }
+                }
+            }
+        }
     }
 }
 
@@ -2204,17 +2558,17 @@ mod tests {
     }
 
     #[test]
-    fn noise_driver_validation_rejects_duplicate_and_unknown() {
+    fn noise_process_validation_rejects_duplicate_unknown_and_malformed_joint() {
         use std::collections::HashMap;
-        use crate::transition::{DrawMethod, NoiseDriver};
+        use crate::transition::{DrawMethod, GammaComponent, NoiseAxis, NoiseProcess, VarianceAllocation};
 
         let mut m = load_sir();
-        m.noise_drivers.push(NoiseDriver {
+        m.noise_processes.push(NoiseProcess::IndependentGamma {
             name: "env".into(),
             sigma_sq: Expr::const_(0.1),
             sigma_sq_grad: HashMap::new(),
         });
-        m.noise_drivers.push(NoiseDriver {
+        m.noise_processes.push(NoiseProcess::IndependentGamma {
             name: "env".into(),
             sigma_sq: Expr::const_(0.2),
             sigma_sq_grad: HashMap::new(),
@@ -2230,5 +2584,36 @@ mod tests {
             ValidationError::UnknownNoiseDriver { transition, driver }
                 if *transition == m2.transitions[0].name && driver == "missing")),
             "expected UnknownNoiseDriver, got: {errs2:?}");
+
+        // Malformed JointGamma: non-increasing consumers + time-dependent fraction + output mismatch.
+        let mut m3 = load_sir();
+        m3.noise_processes.push(NoiseProcess::JointGamma {
+            name: "env".into(),
+            output_axes: vec![NoiseAxis {
+                label: "a".into(),
+                dim: "age".into(),
+                levels: vec!["c".into(), "a".into()],
+            }],
+            outputs: vec!["env_c".into(), "env_a".into()],
+            component_axis: None,
+            source_table: None,
+            sigma_sq: Expr::time(),
+            allocation: VarianceAllocation::Components {
+                components: vec![GammaComponent {
+                    name: "s0".into(),
+                    fraction: Expr::const_(0.5),
+                    consumers: vec![1, 0],
+                }],
+            },
+        });
+        let errs3 = validate(&m3).expect_err("malformed JointGamma must fail");
+        assert!(errs3.iter().any(|e| matches!(e,
+            ValidationError::MalformedNoiseProcess { process, reason }
+                if process == "env" && reason.contains("simulation time"))),
+            "expected time dependency error, got: {errs3:?}");
+        assert!(errs3.iter().any(|e| matches!(e,
+            ValidationError::MalformedNoiseProcess { process, reason }
+                if process == "env" && reason.contains("strictly increasing"))),
+            "expected strictly increasing consumer error, got: {errs3:?}");
     }
 }

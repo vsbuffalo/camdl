@@ -352,8 +352,17 @@ pub fn ic_coefficient_only_estimated(model: &ir::Model, estimated: &HashSet<Stri
     for t in &model.transitions {
         collect_forcing_table_refs(&t.rate, &mut rate_forcings, &mut rate_tables);
     }
-    for nd in &model.noise_drivers {
-        collect_forcing_table_refs(&nd.sigma_sq, &mut rate_forcings, &mut rate_tables);
+    for np in &model.noise_processes {
+        collect_forcing_table_refs(np.sigma_sq(), &mut rate_forcings, &mut rate_tables);
+        if let ir::transition::NoiseProcess::JointGamma {
+            allocation: ir::transition::VarianceAllocation::Components { components },
+            ..
+        } = np
+        {
+            for c in components {
+                collect_forcing_table_refs(&c.fraction, &mut rate_forcings, &mut rate_tables);
+            }
+        }
     }
     let mut ic_forcings = HashSet::new();
     let mut ic_tables = HashSet::new();
@@ -389,8 +398,17 @@ pub fn ic_coefficient_only_estimated(model: &ir::Model, estimated: &HashSet<Stri
     for t in &model.transitions {
         collect(&t.rate, &mut body);
     }
-    for nd in &model.noise_drivers {
-        collect(&nd.sigma_sq, &mut body);
+    for np in &model.noise_processes {
+        collect(np.sigma_sq(), &mut body);
+        if let ir::transition::NoiseProcess::JointGamma {
+            allocation: ir::transition::VarianceAllocation::Components { components },
+            ..
+        } = np
+        {
+            for c in components {
+                collect(&c.fraction, &mut body);
+            }
+        }
     }
     for o in &model.observations {
         collect_likelihood(&o.likelihood, &mut body);
@@ -483,10 +501,12 @@ pub fn ic_coefficient_only_estimated(model: &ir::Model, estimated: &HashSet<Stri
             }
         }
     }
-    for nd in &model.noise_drivers {
-        for (name, entry) in &nd.sigma_sq_grad {
-            if matches!(entry, DerivEntry::Grad(_)) {
-                has_grad.insert(name.as_str());
+    for np in &model.noise_processes {
+        if let ir::transition::NoiseProcess::IndependentGamma { sigma_sq_grad, .. } = np {
+            for (name, entry) in sigma_sq_grad {
+                if matches!(entry, DerivEntry::Grad(_)) {
+                    has_grad.insert(name.as_str());
+                }
             }
         }
     }
@@ -547,7 +567,7 @@ mod tests {
                 kind: ir::model::CompartmentKind::Integer,
             }],
             transitions: vec![],
-            noise_drivers: vec![],
+            noise_processes: vec![],
             ode_equations: vec![],
             time_functions: vec![],
             tables: vec![],

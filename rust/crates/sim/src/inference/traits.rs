@@ -92,13 +92,12 @@ pub trait ProcessModel: Send + Sync {
         params: &[f64],
         t: f64,
         dt: f64,
-        // The per-eval prologue (the rate bindings that depend only on
-        // parameters and tables), staged once at this filter's θ-stable boundary (the whole filter for
-        // PF/PMMH; per particle for IF2; per sweep for PGAS) and lent into the
-        // rate eval. `None` ⇒ evaluated on demand, with identical results. The
-        // implementation must not stage it here: that would re-stage it every
-        // substep, defeating the hoist.
-        per_eval: Option<&[f64]>,
+        // Staged per-eval bindings and validated JointGamma allocations for
+        // this filter's θ-stable boundary (the whole filter for PF/PMMH; per
+        // particle for IF2). `None` ⇒ evaluated on demand, with identical
+        // results. The implementation must not re-stage it here: that would
+        // defeat the hoist out of the substep loop.
+        staged: Option<&crate::resolved_expr::StagedEval>,
         rng: &mut StatefulRng,
         scratch: &mut Self::Scratch,
         due_effects: &[usize],

@@ -1411,21 +1411,34 @@ type dimensions_entry = {
     ]} *)
 type balance_decl = { bcomp: string; bexpr: expr; bspan: loc }
 
-(** One entry of the [noise] block: a shared stochastic driving process.
+(** Indexing form on a [noise {}] declaration.
+    - [NoiseBinders []]: scalar independent driver (`tx : gamma_white_noise(...)`).
+    - [NoiseBinders [a in age, ...]]: family of independent drivers.
+    - [NoiseAxes [age, ...]]: one joint correlated process (`env[age] : gamma_white_noise(intensity = q, fractions = W)`).
+    - [NoiseMixed]: mixed binder and bare axis (`env[p in patch, age]`), caught
+      explicitly in the expander with E391. *)
+type noise_indexing =
+  | NoiseBinders of index_binding list
+  | NoiseAxes    of string list
+  | NoiseMixed
+
+(** One entry of the [noise] block: a shared or correlated stochastic driving
+    process.
 
     {@camdl[
       noise {
         transmission[g in group] : gamma_white_noise(intensity = sigma_env[g])
+        env[age]                 : gamma_white_noise(intensity = q, fractions = W)
       }
     ]} *)
 type noise_decl = {
-  ndname    : string;
-  ndindices : index_binding list;
-  ndkind    : string;
-  ndargs    : (string * expr) list;
-  nddoc     : doc option;
-  ndloc     : loc;
-  ndspan    : loc;
+  ndname     : string;
+  ndindexing : noise_indexing;
+  ndkind     : string;
+  ndargs     : (string * expr) list;
+  nddoc      : doc option;
+  ndloc      : loc;
+  ndspan     : loc;
 }
 
 (** One top-level item of a model file. A file parses to a list of these, in

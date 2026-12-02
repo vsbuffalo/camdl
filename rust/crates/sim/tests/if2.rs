@@ -100,7 +100,7 @@ fn sir_model() -> (CompiledModel, Vec<f64>) {
                 draw_method: DrawMethod::Poisson, rate_grad: Default::default(), lineage: None,
             },
         ],
-        noise_drivers: vec![],
+        noise_processes: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],
@@ -661,7 +661,7 @@ mod death_mask_tests {
             params: &[f64],
             t: f64,
             _dt: f64,
-            _per_eval: Option<&[f64]>,
+            _staged: Option<&sim::resolved_expr::StagedEval>,
             _rng: &mut StatefulRng,
             _scratch: &mut (),
             _due_effects: &[usize],
@@ -686,7 +686,7 @@ mod death_mask_tests {
             Ok(())
         }
 
-        fn new_scratch(&self) -> () {}
+        fn new_scratch(&self) {}
 
         fn validate_params(&self, params: &[f64], _t: f64, _dt: f64) -> Result<(), SimError> {
             if let Some((lo, hi)) = self.infeasible_mean_band {
@@ -847,9 +847,9 @@ mod death_mask_tests {
             }
             fn step(
                 &self, _: &mut ParticleState, _: &[f64], _: f64, _: f64,
-                _: Option<&[f64]>, _: &mut StatefulRng, _: &mut (), _: &[usize],
+                _: Option<&sim::resolved_expr::StagedEval>, _: &mut StatefulRng, _: &mut (), _: &[usize],
             ) -> Result<(), SimError> { Ok(()) }
-            fn new_scratch(&self) -> () {}
+            fn new_scratch(&self) {}
             fn validate_params(&self, params: &[f64], _t: f64, _dt: f64) -> Result<(), SimError> {
                 if params[0] > 0.25 && params[0] < 0.75 {
                     return Err(SimError::InvalidNoiseAllocation {

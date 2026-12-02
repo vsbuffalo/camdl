@@ -215,7 +215,7 @@ impl StepScratch {
             draws: Vec::with_capacity(n_tr),
             pending_deltas: Vec::with_capacity(n_tr * 2),
             handled: vec![false; n_tr],
-            gamma_used: Vec::new(),
+            gamma_used: Vec::with_capacity(model.n_noise_drivers),
             noise_drawn: Vec::new(),
             event_deltas: crate::effects::EffectDeltas::default(),
             effect_batch: crate::schedule::EffectBatch::default(),
@@ -434,15 +434,13 @@ pub fn run_chain_binomial_with_observer(
     let mut scratch = StepScratch::new(model);
     let mut flows = vec![0u64; n_transitions];
 
-    // Stage the per-eval prologue once for this θ-stable run. `params`
-    // is fixed for the whole run, so the param/table-only `per_eval_bindings` are
-    // evaluated here and lent into every `step_one` rate eval — not recomputed per
-    // step. Owned here and passed as data (no shared cache to alias). `None` for
-    // models without per-eval bindings (`PerEvalRef` falls through to on-demand).
-    // `t`/`dt` are inert (a per-eval body reads no `Time`/`Dt`).
-    let per_eval_scratch =
-        crate::resolved_expr::stage_per_eval(model, params, cfg.t_start, cfg.dt);
-    let per_eval = per_eval_scratch.as_deref();
+    // Stage per-eval bindings and validate/stage any JointGamma noise
+    // processes ONCE before substep 0 for this θ-stable run. Fails fast on
+    // invalid parameter-dependent variance allocations. `None` when the model
+    // has neither per-eval bindings nor JointGamma processes (zero allocation).
+    let staged_eval =
+        crate::resolved_expr::stage_eval(model, params, cfg.t_start, cfg.dt)?;
+    let staged = staged_eval.as_ref();
 
     // Merged timeline spine. chain_binomial is the Snap policy: it steps a full
     // dt every substep (never clipped to a boundary) and emits outputs at grid
@@ -593,7 +591,7 @@ pub fn run_chain_binomial_with_observer(
                 scratch.effect_batch.intervention_idx.push(iv_idx);
             }
         }
-        step_one(model, &mut int_s.counts, &mut flows, &mut real_s, params, t_grid, dt, per_eval, &mut rng, &mut scratch)?;
+        step_one(model, &mut int_s.counts, &mut flows, &mut real_s, params, t_grid, dt, staged, &mut rng, &mut scratch)?;
 
         // Lineage observer: feed each transition's per-step flow count against
         // the frozen start-of-step state. step_one has already drawn from the
@@ -737,12 +735,11 @@ pub fn step_one(
     params: &[f64],
     t: f64,
     dt: f64,
-    // The per-eval prologue for this θ-span (param/table-only invariants),
-    // staged once by the caller and lent into the rate eval below. Forward
-    // chain-binomial stages it once before its step loop; the inference callers
-    // pass what they staged at their own θ-stable boundary. `None` evaluates
-    // the bindings on demand, with byte-identical results.
-    per_eval: Option<&[f64]>,
+    // Staged per-eval bindings and validated JointGamma allocations for this
+    // θ-span, staged once by the caller and lent into every substep. `None`
+    // evaluates bindings and JointGamma allocations on demand with identical
+    // results and validation.
+    staged: Option<&crate::resolved_expr::StagedEval>,
     rng: &mut StatefulRng,
     scratch: &mut StepScratch,
 ) -> Result<(), SimError> {
@@ -776,43 +773,117 @@ pub fn step_one(
     // any real-compartment intervention mutations (apply_post_advance) below.
     scratch.real_s.values.copy_from_slice(&real.values);
 
+    let per_eval = staged.and_then(|s| s.bindings());
+
     // Reset per-step output buffer. Without this, overdispersed() models
     // accumulate one f64 per source-group per substep per particle for the
     // entire life of the scratch — an unbounded leak in IF2/PF/PMMH which
     // reuse a single scratch across iterations.
     scratch.gamma_used.clear();
+    scratch.gamma_used.resize(model.n_noise_drivers, 0.0);
     scratch.noise_drawn.clear();
 
     eval_propensities(model, &scratch.int_s, &scratch.real_s, params, t, dt,
                       per_eval, &mut scratch.propensities)?;
 
-    // Pre-evaluate draw methods from start-of-step state, and draw each shared
-    // environmental noise driver once per substep (unconditionally, in
-    // `model.noise_drivers` order) into the fixed prefix
-    // `scratch.gamma_used[0..n_drivers]`.
+    // Pre-evaluate draw methods from start-of-step state, and draw each
+    // environmental noise process once per substep (unconditionally, in
+    // `model.noise_processes` order) into the fixed prefix
+    // `scratch.gamma_used[0..model.n_noise_drivers]`.
     scratch.draws.clear();
     {
         let ctx = EvalCtx { model, int_s: &scratch.int_s, real_s: &scratch.real_s, params, t, dt, projected: None, aux: None, int_float_override: None, per_eval };
-        for (d_idx, nd_sigma_sq) in model.resolved.noise_driver_sigma_sq.iter().enumerate() {
-            let mut sigma_sq = eval_resolved(nd_sigma_sq, &ctx);
-            if !sigma_sq.is_finite() {
-                if model.eval.allow_degenerate_rates {
-                    sigma_sq = 0.0;
-                } else {
-                    return Err(SimError::NumericalCollapse {
-                        kind: crate::error::CollapseKind::UnOpNan,
-                        t,
-                    });
+        let staged_joint = staged.map(|s| s.joint_noise());
+        let mut jg_idx = 0usize;
+        for np in &model.noise_processes {
+            match np {
+                crate::compiled_model::CompiledNoiseProcess::IndependentGamma {
+                    driver,
+                    name,
+                    sigma_sq: nd_sigma_sq,
+                    ..
+                } => {
+                    let mut sigma_sq = eval_resolved(nd_sigma_sq, &ctx);
+                    if !sigma_sq.is_finite() {
+                        if model.eval.allow_degenerate_rates {
+                            sigma_sq = 0.0;
+                        } else {
+                            return Err(SimError::NumericalCollapse {
+                                kind: crate::error::CollapseKind::UnOpNan,
+                                t,
+                            });
+                        }
+                    }
+                    let g = rng.gamma_multiplier(sigma_sq, dt).map_err(|e| match e {
+                        SimError::InvalidNoiseAllocation { reason, .. } => {
+                            SimError::InvalidNoiseAllocation {
+                                process: name.clone(),
+                                reason,
+                            }
+                        }
+                        other => other,
+                    })?;
+                    scratch.gamma_used[*driver] = g;
+                }
+                crate::compiled_model::CompiledNoiseProcess::JointGamma(jg) => {
+                    let on_demand;
+                    let sg = match staged_joint.and_then(|slice| slice.get(jg_idx)) {
+                        Some(s) => s,
+                        None => {
+                            on_demand =
+                                crate::resolved_expr::StagedJointGamma::evaluate(jg, &ctx)?;
+                            &on_demand
+                        }
+                    };
+                    jg_idx += 1;
+
+                    if !dt.is_finite() || dt <= 0.0 {
+                        return Err(SimError::Validation(format!(
+                            "gamma noise substep dt must be finite and positive, got {dt}"
+                        )));
+                    }
+
+                    let q = sg.intensity();
+                    if q == 0.0 {
+                        for &d in &jg.outputs {
+                            scratch.gamma_used[d] = 1.0;
+                        }
+                    } else {
+                        let fracs = sg.fractions();
+                        for (c_idx, comp) in jg.components.iter().enumerate() {
+                            if !comp.active {
+                                continue;
+                            }
+                            let w_s = fracs[c_idx];
+                            if w_s == 0.0 {
+                                continue;
+                            }
+                            let h_s = rng
+                                .gamma_component_multiplier(w_s, q, dt)
+                                .map_err(|e| match e {
+                                    SimError::InvalidNoiseAllocation { reason, .. } => {
+                                        SimError::InvalidNoiseAllocation {
+                                            process: jg.name.clone(),
+                                            reason,
+                                        }
+                                    }
+                                    other => other,
+                                })?;
+                            for &d in &comp.consumers {
+                                scratch.gamma_used[d] += h_s;
+                            }
+                        }
+                        for &d in &jg.active_outputs {
+                            if !scratch.gamma_used[d].is_finite() {
+                                return Err(SimError::GammaDrawOverflow {
+                                    shape: dt / q,
+                                    scale: q / dt,
+                                });
+                            }
+                        }
+                    }
                 }
             }
-            let g = rng.gamma_multiplier(sigma_sq, dt).map_err(|e| match e {
-                SimError::InvalidNoiseAllocation { reason, .. } => SimError::InvalidNoiseAllocation {
-                    process: model.model.noise_drivers[d_idx].name.clone(),
-                    reason,
-                },
-                other => other,
-            })?;
-            scratch.gamma_used.push(g);
         }
         for (i, tr) in model.model.transitions.iter().enumerate() {
             scratch.draws.push(match &tr.draw_method {

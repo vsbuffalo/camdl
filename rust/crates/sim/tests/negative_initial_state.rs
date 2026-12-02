@@ -116,7 +116,7 @@ fn model_full(
             ),
             transition("rec", rec_stoich, rec_rate),
         ],
-        noise_drivers: vec![],
+        noise_processes: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],

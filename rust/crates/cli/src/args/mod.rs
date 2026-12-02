@@ -3144,6 +3144,9 @@ Examples:
   # Evaluate an expression the model does not name
   camdl eval sir.camdl --params p.toml \\
       --define 'sf = 1 - summer_red * summer_hol(t)' --from 0 --to 365
+
+  # Evaluate correlated noise process allocations and implied correlations
+  camdl eval sir_correlated_noise.camdl --noise env --params p.toml
 "))]
 pub struct EvalArgs {
     /// IR JSON or .camdl model file
@@ -3158,7 +3161,7 @@ pub struct EvalArgs {
     /// Names to evaluate, comma-separated: forcings, parameters, lets (a
     /// cell of an indexed let by its cell name, `N_young`) and series
     /// quantities that read no compartment
-    #[arg(long, value_delimiter = ',', required_unless_present = "define")]
+    #[arg(long, value_delimiter = ',', required_unless_present_any = ["define", "noise"])]
     pub expr: Vec<String>,
 
     /// A definition to evaluate, `NAME = EXPR` (repeatable): an expression
@@ -3167,6 +3170,21 @@ pub struct EvalArgs {
     /// `--expr` columns. Needs a .camdl model.
     #[arg(long, value_name = "NAME = EXPR")]
     pub define: Vec<String>,
+
+    /// Evaluate environmental noise process(es) at the supplied parameters
+    /// and bound external tables: prints evaluated marginal intensity,
+    /// component variance fractions, row sums, and the implied correlation
+    /// matrix. Pass `--noise` for all declared processes or `--noise NAME`
+    /// for one process. Non-time-grid mode (conflicts with --expr, --define,
+    /// --from, --to, --every, --at).
+    #[arg(
+        long,
+        num_args = 0..=1,
+        default_missing_value = "",
+        value_name = "NAME",
+        conflicts_with_all = ["expr", "define", "from", "to", "every", "at"]
+    )]
+    pub noise: Option<String>,
 
     /// Time grid start
     #[arg(long, default_value_t = 0.0, conflicts_with = "at")]

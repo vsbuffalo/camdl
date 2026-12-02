@@ -3439,11 +3439,16 @@ let check_declaration_names ctx =
     List.iter (fun n -> add n "forcing" Diagnostics.no_loc)
       (expand_indexed_decl_names ctx fd.fname dims)
   ) ctx.func_decls;
-  (* Noise drivers — base name + expanded cells over declared indices. *)
+  (* Noise drivers — base name + expanded cells over declared indices/axes. *)
   List.iter (fun (nd : noise_decl) ->
     let loc = diag_loc_of_ast_ctx ctx nd.ndloc in
-    let dims = List.filter_map (function
-      | IBind (_, d) | IConsec (_, _, d) -> Some d | IComp _ | IStages _ -> None) nd.ndindices in
+    let dims = match nd.ndindexing with
+      | NoiseBinders ibs ->
+        List.filter_map (function
+          | IBind (_, d) | IConsec (_, _, d) -> Some d | IComp _ | IStages _ -> None) ibs
+      | NoiseAxes ds -> ds
+      | NoiseMixed -> []
+    in
     let expanded = expand_indexed_decl_names ctx nd.ndname dims in
     let names =
       if dims = [] then expanded else nd.ndname :: expanded in
@@ -3532,8 +3537,12 @@ let build_lookup_tables ctx =
   let ent = Hashtbl.create 16 in
   List.iter (fun (nd : noise_decl) ->
     Hashtbl.replace nt nd.ndname nd;
-    let dims = List.filter_map (function
-      | IBind (_, d) -> Some d | _ -> None) nd.ndindices in
+    let dims = match nd.ndindexing with
+      | NoiseBinders ibs ->
+        List.filter_map (function IBind (_, d) -> Some d | _ -> None) ibs
+      | NoiseAxes ds -> ds
+      | NoiseMixed -> []
+    in
     List.iter (fun nm -> Hashtbl.replace ent nm ())
       (expand_indexed_decl_names ctx nd.ndname dims)
   ) ctx.noise_decls;
@@ -5230,7 +5239,10 @@ let classify_indexed_name ctx (base_name : string) : indexed_name_class =
     | Some fd when fd.findices <> [] -> Indexed_forcing fd
     | _ ->
       match Hashtbl.find_opt ctx.noise_tbl base_name with
-      | Some nd when nd.ndindices <> [] -> Indexed_noise nd
+      | Some nd when (match nd.ndindexing with
+          | NoiseBinders [] | NoiseMixed -> false
+          | NoiseBinders (_ :: _) | NoiseAxes (_ :: _) -> true
+          | NoiseAxes [] -> false) -> Indexed_noise nd
       | _ ->
         if is_indexed_param ctx base_name then Indexed_param else Indexed_cell
 
@@ -7289,12 +7301,104 @@ let first_state_in_ir ctx (e : Ir.expr) : string option =
   in
   go [] e
 
-(* Expand all `noise {}` declarations into IR noise drivers, checking:
-   - only dimension binders (`[g in group]`),
-   - constructor is `gamma_white_noise` (E386),
-   - argument list is exactly `intensity = <expr>` (E387),
-   - resolved intensity reads no compartment state (E390). *)
-let expand_noise_drivers ctx : Ir.noise_driver list =
+(* Floating-point row-sum tolerance for compile-time variance-allocation checks
+   (mirrors Rust's `FRACTION_ROW_SUM_TOL = 1e-9`). *)
+let fraction_row_sum_tol = 1e-9
+
+(* Walk a resolved IR expression for dependencies disallowed in a JointGamma
+   process (t, dt, forcings, observations, or compartment state — transitively
+   through hoisted `let` bindings). Only constants and parameters are allowed
+   in v1. *)
+let first_disallowed_joint_dep ctx (e : Ir.expr) : string option =
+  let rec go visiting = function
+    | Ir.Const _ | Ir.UnitLiteral _ | Ir.Param _ | Ir.ConstRef _ -> None
+    | Ir.Pop c -> Some (Printf.sprintf "compartment '%s'" c)
+    | Ir.PopSum (c :: _) -> Some (Printf.sprintf "compartment '%s'" c)
+    | Ir.PopSum [] -> None
+    | Ir.Time -> Some "simulation time `t`"
+    | Ir.Dt -> Some "substep `dt`"
+    | Ir.TimeFunc tf -> Some (Printf.sprintf "forcing '%s'" tf)
+    | Ir.ForcingBasis { forcing; _ } -> Some (Printf.sprintf "forcing '%s'" forcing)
+    | Ir.ObsColumnRef col -> Some (Printf.sprintf "observation column '%s'" col)
+    | Ir.ObsAnchor _ -> Some "observation anchor"
+    | Ir.Projected -> Some "`projected`"
+    | Ir.BindingRef b when not (List.mem b visiting) ->
+      (match List.assoc_opt b ctx.hoisted_rev with
+       | Some body -> go (b :: visiting) body
+       | None -> None)
+    | Ir.BindingRef _ | Ir.PerEvalRef _ -> None
+    | Ir.BinOp { left; right; _ } ->
+      (match go visiting left with Some _ as s -> s | None -> go visiting right)
+    | Ir.UnOp { arg; _ } -> go visiting arg
+    | Ir.UncheckedDim { inner; _ } -> go visiting inner
+    | Ir.Cond { pred; then_; else_ } ->
+      (match go visiting pred with
+       | Some _ as s -> s
+       | None ->
+         (match go visiting then_ with Some _ as s -> s | None -> go visiting else_))
+    | Ir.Reduce es | Ir.TableLookup (_, es) ->
+      List.find_map (go visiting) es
+  in
+  go [] e
+
+(* Explicitly check whether an AST expression for a joint process's `intensity`
+   directly names a non-scalar (indexed) declaration (indexed parameter, table,
+   indexed/shaped `let`, or indexed forcing), rather than relying solely on the
+   absence of a loop binder. *)
+let first_non_scalar_in_ast ctx (e : expr) : string option =
+  let rec go = function
+    | EIdent (name, _) ->
+      if is_indexed_param ctx name then
+        Some (Printf.sprintf "indexed parameter '%s'" name)
+      else (match find_table_decl ctx name with
+        | Some td when td.taxes <> [] || td.tcell = TCellList ->
+          Some (Printf.sprintf "table '%s'" name)
+        | _ ->
+          match Hashtbl.find_opt ctx.let_tbl name with
+          | Some lb when lb.lindices <> [] || lb.lshape <> None ->
+            Some (Printf.sprintf "indexed let '%s'" name)
+          | _ ->
+            match Hashtbl.find_opt ctx.func_tbl name with
+            | Some fd when fd.findices <> [] ->
+              Some (Printf.sprintf "indexed forcing '%s'" name)
+            | _ -> None)
+    | EBinOp (_, l, r) -> (match go l with Some _ as s -> s | None -> go r)
+    | EUnOp (_, a) -> go a
+    | ECond (c, t, f) ->
+      (match go c with
+       | Some _ as s -> s
+       | None -> (match go t with Some _ as s -> s | None -> go f))
+    | EFuncCall (_, args) -> List.find_map (fun (_, a) -> go a) args
+    | EList _ -> Some "list literal"
+    | EConst _ | EUnit _ | EIndex _ | ESum _ | ESumStages _ | ERange _
+    | EObsAccess _ | ERunMember _ -> None
+  in
+  go e
+
+let ir_const_float_opt = function
+  | Ir.Const f -> Some f
+  | Ir.UnitLiteral { value; _ } -> Some value
+  | _ -> None
+
+let is_structural_zero (e : Ir.expr) : bool =
+  match ir_const_float_opt e with
+  | Some f -> f = 0.0
+  | None -> false
+
+let rec cartesian_axis_levels (axes : Ir.noise_axis list) : string list list =
+  match axes with
+  | [] -> [[]]
+  | ax :: rest ->
+    let tails = cartesian_axis_levels rest in
+    List.concat_map (fun lv -> List.map (fun tl -> lv :: tl) tails) ax.na_levels
+
+(* Expand all `noise {}` declarations into IR noise processes (both
+   `IndependentGamma` and `JointGamma`), checking E386-E387, E390, and
+   E391-E396. *)
+let expand_noise_processes ctx (resolved_tables : Ir.table list) : Ir.noise_process list =
+  let fold_tbls = Constant_fold.inline_table_values resolved_tables in
+  let table_by_name = Hashtbl.create (List.length resolved_tables) in
+  List.iter (fun (t : Ir.table) -> Hashtbl.replace table_by_name t.name t) resolved_tables;
   List.concat_map (fun (nd : noise_decl) ->
     let loc = diag_loc_of_ast_ctx ctx nd.ndloc in
     (* Check constructor name *)
@@ -7302,73 +7406,453 @@ let expand_noise_drivers ctx : Ir.noise_driver list =
       Diagnostics.error ctx.diags ~code:"E386" ~loc
         ~message:(Printf.sprintf
           "unknown noise process '%s' for driver '%s'" nd.ndkind nd.ndname)
-        ~hint:"the supported noise process is `gamma_white_noise(intensity = <expr>)`"
+        ~hint:"the supported noise process is `gamma_white_noise(intensity = <expr>)` \
+               or `gamma_white_noise(intensity = <expr>, fractions = <table_name>)`"
         ();
       []
     end else
-    (* Check arguments: exactly `intensity = <expr>` *)
-    let intensity_opt = match nd.ndargs with
-      | [ ("intensity", expr) ] -> Some expr
-      | args ->
-        let has_pos = List.exists (fun (k, _) -> k = "") args in
-        Diagnostics.error ctx.diags ~code:"E387" ~loc
+    match nd.ndindexing with
+    | NoiseMixed ->
+      Diagnostics.error ctx.diags ~code:"E391" ~loc
+        ~message:(Printf.sprintf
+          "noise declaration '%s' mixes iteration binders (`x in dim`) with bare \
+           output axes (`dim`), which is not supported" nd.ndname)
+        ~hint:(Printf.sprintf
+          "use `[a in dim, ...]` for independent processes (`%s[a in dim] : \
+           gamma_white_noise(intensity = ...)`), or bare dimensions `[dim, ...]` \
+           with `fractions = W` for a joint correlated process" nd.ndname)
+        ();
+      []
+
+    | NoiseBinders ibs ->
+      let has_fractions = List.exists (fun (k, _) -> k = "fractions") nd.ndargs in
+      if has_fractions then begin
+        let suggest_axes =
+          let ds = List.filter_map (function IBind (_, d) -> Some d | _ -> None) ibs in
+          if ds = [] then "[dim]" else "[" ^ String.concat ", " ds ^ "]"
+        in
+        Diagnostics.error ctx.diags ~code:"E391" ~loc
           ~message:(Printf.sprintf
-            "noise driver '%s': `gamma_white_noise` takes a single named \
-             argument `intensity = <expr>`" nd.ndname)
-          ~hint:(if has_pos then
-                   Printf.sprintf
-                     "write `%s : gamma_white_noise(intensity = sigma_sq)` \
-                      (named `intensity =` is required)" nd.ndname
-                 else
-                   Printf.sprintf
-                     "write `%s : gamma_white_noise(intensity = sigma_sq)`"
-                     nd.ndname)
-          ();
-        None
-    in
-    match intensity_opt with
-    | None -> []
-    | Some intensity_expr ->
-      let bad_binder = List.exists (function IBind _ -> false | _ -> true) nd.ndindices in
-      if bad_binder then begin
-        Diagnostics.error ctx.diags ~code:"E387" ~loc
-          ~message:(Printf.sprintf
-            "noise driver '%s' may only be indexed over declared dimensions (`[g in dim]`)"
-            nd.ndname)
-          ~hint:"`compartments`, `consecutive(...)`, and `stages(...)` binders \
-                 are not supported on `noise {}` declarations"
+            "noise declaration '%s': `fractions =` is only valid on a joint process \
+             declared with bare output axes (`%s%s`), not on a scalar or `in`-binder \
+             declaration" nd.ndname nd.ndname suggest_axes)
+          ~hint:(Printf.sprintf
+            "write `%s%s : gamma_white_noise(intensity = q, fractions = W)` for a \
+             joint correlated process, or omit `fractions =` for independent drivers"
+            nd.ndname suggest_axes)
           ();
         []
-      end else begin
-        let combos = cartesian_product ~loc nd.ndindices ctx in
-        let emitted = ref [] in
-        let drivers = List.map (fun env ->
-          let parts = name_parts_from_bindings nd.ndindices env in
-          let expanded_name =
-            if parts = [] then nd.ndname
-            else nd.ndname ^ "_" ^ String.concat "_" parts
+      end else
+      let intensity_opt = match nd.ndargs with
+        | [ ("intensity", expr) ] -> Some expr
+        | args ->
+          let has_pos = List.exists (fun (k, _) -> k = "") args in
+          Diagnostics.error ctx.diags ~code:"E387" ~loc
+            ~message:(Printf.sprintf
+              "noise driver '%s': independent `gamma_white_noise` takes a single \
+               named argument `intensity = <expr>`" nd.ndname)
+            ~hint:(if has_pos then
+                     Printf.sprintf
+                       "write `%s : gamma_white_noise(intensity = sigma_sq)` \
+                        (named `intensity =` is required)" nd.ndname
+                   else
+                     Printf.sprintf
+                       "write `%s : gamma_white_noise(intensity = sigma_sq)`"
+                       nd.ndname)
+            ();
+          None
+      in
+      (match intensity_opt with
+       | None -> []
+       | Some intensity_expr ->
+         let bad_binder = List.exists (function IBind _ -> false | _ -> true) ibs in
+         if bad_binder then begin
+           Diagnostics.error ctx.diags ~code:"E387" ~loc
+             ~message:(Printf.sprintf
+               "noise driver '%s' may only be indexed over declared dimensions (`[g in dim]`)"
+               nd.ndname)
+             ~hint:"`compartments`, `consecutive(...)`, and `stages(...)` binders \
+                    are not supported on `noise {}` declarations"
+             ();
+           []
+         end else begin
+           let combos = cartesian_product ~loc ibs ctx in
+           let emitted = ref [] in
+           let procs = List.map (fun env ->
+             let parts = name_parts_from_bindings ibs env in
+             let expanded_name =
+               if parts = [] then nd.ndname
+               else nd.ndname ^ "_" ^ String.concat "_" parts
+             in
+             let sigma_sq = normalize_expr (resolve_expr ctx env intensity_expr) in
+             (match first_state_in_ir ctx sigma_sq with
+              | Some comp ->
+                Diagnostics.error ctx.diags ~code:"E390" ~loc
+                  ~message:(Printf.sprintf
+                    "noise driver '%s': intensity expression references \
+                     compartment '%s', which is not supported"
+                    expanded_name comp)
+                  ~hint:"a noise driver's intensity must depend only on \
+                         parameters, time, and constants"
+                  ()
+              | None -> ());
+             emitted := expanded_name :: !emitted;
+             Ir.IndependentGamma {
+               nd_name = expanded_name;
+               nd_sigma_sq = sigma_sq;
+               nd_sigma_sq_grad = [];
+             }
+           ) combos in
+           ctx.emitted_noise <- (nd.ndname, List.rev !emitted) :: ctx.emitted_noise;
+           procs
+         end)
+
+    | NoiseAxes dims ->
+      (* Validate keyword arguments: require `intensity = ...` and `fractions = ...`. *)
+      let has_pos = List.exists (fun (k, _) -> k = "") nd.ndargs in
+      let seen_keys = Hashtbl.create 4 in
+      let dup_key = ref None in
+      let unknown_key = ref None in
+      let intensity_ref = ref None in
+      let fractions_ref = ref None in
+      List.iter (fun (k, e) ->
+        if k <> "" then begin
+          if Hashtbl.mem seen_keys k then dup_key := Some k
+          else Hashtbl.replace seen_keys k ();
+          match k with
+          | "intensity" -> intensity_ref := Some e
+          | "fractions" -> fractions_ref := Some e
+          | other -> unknown_key := Some other
+        end
+      ) nd.ndargs;
+      if has_pos || !dup_key <> None || !unknown_key <> None then begin
+        let detail = match !dup_key, !unknown_key with
+          | Some k, _ -> Printf.sprintf "duplicate argument `%s =`" k
+          | None, Some k -> Printf.sprintf "unknown argument `%s =`" k
+          | None, None -> "positional arguments are not allowed"
+        in
+        Diagnostics.error ctx.diags ~code:"E387" ~loc
+          ~message:(Printf.sprintf
+            "noise process '%s': invalid arguments to `gamma_white_noise` (%s)"
+            nd.ndname detail)
+          ~hint:(Printf.sprintf
+            "write `%s[%s] : gamma_white_noise(intensity = q, fractions = W)`"
+            nd.ndname (String.concat ", " dims))
+          ();
+        []
+      end else
+      match !intensity_ref, !fractions_ref with
+      | Some _, None ->
+        let binder_hint =
+          String.concat ", " (List.mapi (fun i d ->
+            Printf.sprintf "i%d in %s" (i + 1) d) dims)
+        in
+        Diagnostics.error ctx.diags ~code:"E391" ~loc
+          ~message:(Printf.sprintf
+            "noise declaration `%s[%s]` uses bare output axes without `fractions = W`"
+            nd.ndname (String.concat ", " dims))
+          ~hint:(Printf.sprintf
+            "supply `fractions = W` for a joint correlated process, or write \
+             `%s[%s] : gamma_white_noise(intensity = ...)` for independent drivers"
+            nd.ndname binder_hint)
+          ();
+        []
+      | None, _ ->
+        Diagnostics.error ctx.diags ~code:"E387" ~loc
+          ~message:(Printf.sprintf
+            "noise process '%s': `gamma_white_noise` requires named arguments \
+             `intensity = <expr>` and `fractions = <table_name>`" nd.ndname)
+          ~hint:(Printf.sprintf
+            "write `%s[%s] : gamma_white_noise(intensity = q, fractions = W)`"
+            nd.ndname (String.concat ", " dims))
+          ();
+        []
+      | Some intensity_expr, Some fractions_expr ->
+        (* Check every declared output dimension exists (E214). *)
+        let dims_ok = ref true in
+        List.iter (fun d ->
+          if dim_values ctx d = None then begin
+            dims_ok := false;
+            Diagnostics.error ctx.diags ~code:"E214" ~loc
+              ~message:(Printf.sprintf
+                "noise process '%s': unknown dimension '%s'" nd.ndname d)
+              ~hint:"declare the dimension in `dimensions { ... }`"
+              ()
+          end
+        ) dims;
+        (* Explicit scalar check on intensity (E394). *)
+        (match first_non_scalar_in_ast ctx intensity_expr with
+         | Some what ->
+           Diagnostics.error ctx.diags ~code:"E394" ~loc
+             ~message:(Printf.sprintf
+               "noise process '%s': joint `intensity` must be a scalar expression, \
+                but references non-scalar %s" nd.ndname what)
+             ~hint:"all outputs of a joint gamma process share a single scalar \
+                    marginal intensity `q` (dimension T)"
+             ()
+         | None -> ());
+        let sigma_sq =
+          Constant_fold.fold fold_tbls
+            (normalize_expr (resolve_expr ctx [] intensity_expr)) in
+        (match first_state_in_ir ctx sigma_sq with
+         | Some comp ->
+           Diagnostics.error ctx.diags ~code:"E390" ~loc
+             ~message:(Printf.sprintf
+               "noise process '%s': intensity expression references compartment '%s', \
+                which is not supported" nd.ndname comp)
+             ~hint:"a joint noise process's intensity must depend only on parameters \
+                    and constants"
+             ()
+         | None ->
+           (match first_disallowed_joint_dep ctx sigma_sq with
+            | Some what ->
+              Diagnostics.error ctx.diags ~code:"E394" ~loc
+                ~message:(Printf.sprintf
+                  "noise process '%s': joint `intensity` references %s, which is not \
+                   supported in v1" nd.ndname what)
+                ~hint:"joint `gamma_white_noise` intensity must depend only on \
+                       constants and parameters (time-varying joint intensity is deferred)"
+                ()
+            | None -> ()));
+        (match ir_const_float_opt sigma_sq with
+         | Some v when not (Float.is_finite v) || v < 0.0 ->
+           Diagnostics.error ctx.diags ~code:"E396" ~loc
+             ~message:(Printf.sprintf
+               "noise process '%s': constant `intensity` evaluates to %g (must be finite and >= 0)"
+               nd.ndname v)
+             ~hint:"use a non-negative finite intensity (dim T)"
+             ()
+         | _ -> ());
+        (* Validate `fractions = W` target table (E392 / E393). *)
+        let table_opt = match fractions_expr with
+          | EIdent (tname, _) ->
+            (match Hashtbl.find_opt table_by_name tname with
+             | Some t -> Some (tname, t)
+             | None ->
+               Diagnostics.error ctx.diags ~code:"E392" ~loc
+                 ~message:(Printf.sprintf
+                   "noise process '%s': `fractions = %s` does not name a declared table"
+                   nd.ndname tname)
+                 ~hint:(Printf.sprintf
+                   "declare `%s[%s, shock] : probability = [...]` in `tables {}`"
+                   tname (String.concat ", " dims))
+                 ();
+               None)
+          | _ ->
+            Diagnostics.error ctx.diags ~code:"E392" ~loc
+              ~message:(Printf.sprintf
+                "noise process '%s': `fractions =` must name a declared `probability` table"
+                nd.ndname)
+              ~hint:(Printf.sprintf
+                "declare `W[%s, shock] : probability = [...]` in `tables {}` and pass \
+                 `fractions = W`" (String.concat ", " dims))
+              ();
+            None
+        in
+        if not !dims_ok then []
+        else match table_opt with
+        | None -> []
+        | Some (tname, (t : Ir.table)) ->
+          let kind_ok =
+            if t.kind <> Ir.Probability then begin
+              let kind_str = match t.kind with
+                | Ir.Rate -> "rate" | Ir.Probability -> "probability"
+                | Ir.Positive -> "positive" | Ir.Count -> "count"
+                | Ir.Duration -> "duration" | Ir.Real -> "real" | Ir.Instant -> "instant"
+              in
+              Diagnostics.error ctx.diags ~code:"E392" ~loc
+                ~message:(Printf.sprintf
+                  "noise process '%s': allocation table '%s' must have cell kind \
+                   `probability`, got `%s`"
+                  nd.ndname tname kind_str)
+                ~hint:(Printf.sprintf
+                  "declare `%s[%s, shock] : probability = ...`"
+                  tname (String.concat ", " dims))
+                ();
+              false
+            end else true
           in
-          let sigma_sq = normalize_expr (resolve_expr ctx env intensity_expr) in
-          (match first_state_in_ir ctx sigma_sq with
-           | Some comp ->
-             Diagnostics.error ctx.diags ~code:"E390" ~loc
-               ~message:(Printf.sprintf
-                 "noise driver '%s': intensity expression references \
-                  compartment '%s', which is not supported"
-                 expanded_name comp)
-               ~hint:"a noise driver's intensity must depend only on \
-                      parameters, time, and constants"
-               ()
-           | None -> ());
-          emitted := expanded_name :: !emitted;
-          { Ir.nd_name = expanded_name;
-            Ir.nd_sigma_sq = sigma_sq;
-            Ir.nd_sigma_sq_grad = [] }
-        ) combos in
-        ctx.emitted_noise <- (nd.ndname, List.rev !emitted) :: ctx.emitted_noise;
-        drivers
-      end
+          let scalar_ok = match t.values with
+            | Ir.Scalars _ | Ir.External { ext_cell = Ir.CellOne; _ } -> true
+            | Ir.Lists _ | Ir.External { ext_cell = Ir.CellMany; _ } ->
+              Diagnostics.error ctx.diags ~code:"E392" ~loc
+                ~message:(Printf.sprintf
+                  "noise process '%s': allocation table '%s' holds list cells (`[]`), \
+                   but variance-allocation fractions must be scalar `probability` cells"
+                  nd.ndname tname)
+                ~hint:"remove `[]` from the table declaration"
+                ();
+              false
+          in
+          let k = List.length dims in
+          let axes_ok =
+            if List.length t.axes <> k + 1 then begin
+              let got = String.concat ", " (List.map (fun (a : Ir.table_axis) -> a.axis_dim) t.axes) in
+              Diagnostics.error ctx.diags ~code:"E393" ~loc
+                ~message:(Printf.sprintf
+                  "noise process '%s': allocation table '%s' has %d axis/axes ([%s]), \
+                   expected %d ([%s, <shock>])"
+                  nd.ndname tname (List.length t.axes) got (k + 1) (String.concat ", " dims))
+                ~hint:"the allocation table must have the process's declared output axes \
+                       in order, followed by one independent shock component axis"
+                ();
+              false
+            end else begin
+              let leading_dims =
+                List.map (fun (a : Ir.table_axis) -> a.axis_dim)
+                  (List.filteri (fun i _ -> i < k) t.axes) in
+              if leading_dims <> dims then begin
+                Diagnostics.error ctx.diags ~code:"E393" ~loc
+                  ~message:(Printf.sprintf
+                    "noise process '%s': allocation table '%s' leading axes are [%s], \
+                     expected [%s] (matched by nominal dimension identity and order)"
+                    nd.ndname tname
+                    (String.concat ", " leading_dims)
+                    (String.concat ", " dims))
+                  ~hint:"reorder or rename the table's leading axes to match the \
+                         output dimensions declared on the noise process"
+                  ();
+                false
+              end else true
+            end
+          in
+          if not (kind_ok && scalar_ok && axes_ok) then []
+          else begin
+            let to_noise_axis (a : Ir.table_axis) : Ir.noise_axis =
+              { Ir.na_label = a.axis_label; na_dim = a.axis_dim; na_levels = a.axis_levels }
+            in
+            let output_axes =
+              List.map to_noise_axis (List.filteri (fun i _ -> i < k) t.axes) in
+            let comp_axis = to_noise_axis (List.nth t.axes k) in
+            let outputs =
+              List.map (fun combo -> nd.ndname ^ "_" ^ String.concat "_" combo)
+                (cartesian_axis_levels output_axes) in
+            let output_arr = Array.of_list outputs in
+            let n_out = Array.length output_arr in
+            let comp_levels = Array.of_list comp_axis.na_levels in
+            let n_comp = Array.length comp_levels in
+            let allocation_opt = match t.values with
+              | Ir.External _ -> Some (Ir.AllocExternalTable tname)
+              | Ir.Lists _ -> None
+              | Ir.Scalars raw_cells ->
+                let cells =
+                  Array.of_list (List.map (fun c ->
+                    Constant_fold.fold fold_tbls (normalize_expr c)) raw_cells) in
+                if Array.length cells <> n_out * n_comp then None
+                else begin
+                  (* Dependency check (E394) and constant cell bounds (E396). *)
+                  for i = 0 to n_out - 1 do
+                    for s = 0 to n_comp - 1 do
+                      let c = cells.(i * n_comp + s) in
+                      (match first_disallowed_joint_dep ctx c with
+                       | Some what ->
+                         Diagnostics.error ctx.diags ~code:"E394" ~loc
+                           ~message:(Printf.sprintf
+                             "noise process '%s': allocation table '%s' cell [%s, %s] \
+                              references %s (only constants and parameters are allowed)"
+                             nd.ndname tname output_arr.(i) comp_levels.(s) what)
+                           ~hint:"variance-allocation fractions may depend only on \
+                                  constants and parameters"
+                           ()
+                       | None -> ());
+                      (match ir_const_float_opt c with
+                       | Some v when not (Float.is_finite v) || v < 0.0 || v > 1.0 ->
+                         Diagnostics.error ctx.diags ~code:"E396" ~loc
+                           ~message:(Printf.sprintf
+                             "noise process '%s': allocation table '%s' cell [%s, %s] \
+                              evaluates to %g (must be finite and in [0, 1])"
+                             nd.ndname tname output_arr.(i) comp_levels.(s) v)
+                           ~hint:"every variance-allocation fraction must lie in [0, 1]"
+                           ()
+                       | _ -> ())
+                    done
+                  done;
+                  (* Column uniformity check (E395) + sparse component construction. *)
+                  let components = List.init n_comp (fun s ->
+                    let common = ref None in
+                    let consumers = ref [] in
+                    let reported_col = ref false in
+                    for i = 0 to n_out - 1 do
+                      let c = cells.(i * n_comp + s) in
+                      if not (is_structural_zero c) then begin
+                        consumers := i :: !consumers;
+                        match !common with
+                        | None -> common := Some (i, c)
+                        | Some (first_i, first_c) ->
+                          let equal = match ir_const_float_opt first_c, ir_const_float_opt c with
+                            | Some a, Some b -> Float.equal a b
+                            | _ -> first_c = c
+                          in
+                          if not equal && not !reported_col then begin
+                            reported_col := true;
+                            Diagnostics.error ctx.diags ~code:"E395" ~loc
+                              ~message:(Printf.sprintf
+                                "noise process '%s': shock column '%s' in table '%s' \
+                                 has distinct non-zero fractions in rows '%s' (`%s`) \
+                                 and '%s' (`%s`)"
+                                nd.ndname comp_levels.(s) tname
+                                output_arr.(first_i) (Pp_expr.to_string first_c)
+                                output_arr.(i) (Pp_expr.to_string c))
+                              ~hint:"every consuming row of a shock column must share \
+                                     one common fraction expression (and structural 0 \
+                                     for non-consumers); bind shared expressions with `let`"
+                              ()
+                          end
+                      end
+                    done;
+                    let gc_fraction = match !common with
+                      | None -> Ir.Const 0.0
+                      | Some (_, c) -> c
+                    in
+                    { Ir.gc_name = comp_levels.(s);
+                      gc_fraction;
+                      gc_consumers = List.rev !consumers }
+                  ) in
+                  (* Constant row-sum check (E396). *)
+                  for i = 0 to n_out - 1 do
+                    let all_const = ref true in
+                    let sum = ref 0.0 in
+                    for s = 0 to n_comp - 1 do
+                      match ir_const_float_opt cells.(i * n_comp + s) with
+                      | Some v -> sum := !sum +. v
+                      | None -> all_const := false
+                    done;
+                    if !all_const && abs_float (!sum -. 1.0) > fraction_row_sum_tol then
+                      Diagnostics.error ctx.diags ~code:"E396" ~loc
+                        ~message:(Printf.sprintf
+                          "noise process '%s': allocation row for output '%s' in table '%s' \
+                           sums to %.12g (expected 1.0 within %.0e)"
+                          nd.ndname output_arr.(i) tname !sum fraction_row_sum_tol)
+                        ~hint:"each output row of a variance-allocation matrix must sum \
+                               to 1 so marginal Gamma(dt/q, q/dt) laws are preserved"
+                        ()
+                  done;
+                  Some (Ir.AllocComponents components)
+                end
+            in
+            match allocation_opt with
+            | None -> []
+            | Some jg_allocation ->
+              ctx.emitted_noise <- (nd.ndname, outputs) :: ctx.emitted_noise;
+              [ Ir.JointGamma {
+                  jg_name = nd.ndname;
+                  jg_output_axes = output_axes;
+                  jg_outputs = outputs;
+                  jg_component_axis = Some comp_axis;
+                  jg_source_table = Some tname;
+                  jg_sigma_sq = sigma_sq;
+                  jg_allocation;
+                } ]
+          end
   ) ctx.noise_decls
+
+(* Helper: declared axis dimension names of a noise declaration, for index
+   resolution in `overdispersed(..., noise = env[...])`. *)
+let noise_decl_axes (nd : noise_decl) : string list =
+  match nd.ndindexing with
+  | NoiseBinders ibs -> dims_of_index_bindings ibs
+  | NoiseAxes dims -> dims
+  | NoiseMixed -> []
 
 (* Resolve the `noise = <expr>` argument of `overdispersed(rate, noise = <expr>)`
    to an expanded noise driver name in `ctx.expanded_noise_tbl`. Emits E388 /
@@ -7379,8 +7863,8 @@ let resolve_noise_driver_ref ctx env ~tr_loc (e : expr) : string option =
     let loc = if l.line > 0 then diag_loc_of_ast_ctx ctx l else tr_loc in
     let name = Option.value ~default:raw_name (List.assoc_opt raw_name env) in
     (match Hashtbl.find_opt ctx.noise_tbl name with
-     | Some nd when nd.ndindices <> [] ->
-       let axes = dims_of_index_bindings nd.ndindices in
+     | Some nd when noise_decl_axes nd <> [] ->
+       let axes = noise_decl_axes nd in
        ignore (check_index_arity ctx ~loc ~axes ~kind:"noise driver" ~name
                  ~declared:(List.length axes) ~provided:0 ());
        None
@@ -7407,7 +7891,7 @@ let resolve_noise_driver_ref ctx env ~tr_loc (e : expr) : string option =
     let base_name = Option.value ~default:raw_name (List.assoc_opt raw_name env) in
     (match Hashtbl.find_opt ctx.noise_tbl base_name with
      | Some nd ->
-       let axes = dims_of_index_bindings nd.ndindices in
+       let axes = noise_decl_axes nd in
        if not (check_index_arity ctx ~loc ~kind:"noise driver" ~name:base_name
                  ~axes ~declared:(List.length axes) ~provided:(List.length items) ())
        then None
@@ -7465,21 +7949,49 @@ let direct_noise_driver_name ctx env = function
 let is_noise_driver_used ctx name =
   Hashtbl.mem ctx.used_noise_drivers name
 
-let unused_noise_warnings ctx (drivers : Ir.noise_driver list) : Diagnostics.diagnostic list =
-  List.filter_map (fun (nd : Ir.noise_driver) ->
-    if Hashtbl.mem ctx.used_noise_drivers nd.nd_name then None
-    else
-      Some (Diagnostics.mk_warning
-        ~code:"W204"
-        ~loc:(noise_loc ctx nd.nd_name)
-        ~message:(Printf.sprintf
-          "noise driver '%s' is declared but never referenced by any transition"
-          nd.nd_name)
-        ~hint:"remove the unused declaration or pass `noise = ...` to an \
-               `overdispersed(...)` transition (unused drivers are omitted \
-               from the compiled IR)"
-        ())
-  ) drivers
+let unused_noise_warnings ctx (processes : Ir.noise_process list) : Diagnostics.diagnostic list =
+  List.concat_map (function
+    | Ir.IndependentGamma { nd_name; _ } ->
+      if Hashtbl.mem ctx.used_noise_drivers nd_name then []
+      else
+        [ Diagnostics.mk_warning
+            ~code:"W204"
+            ~loc:(noise_loc ctx nd_name)
+            ~message:(Printf.sprintf
+              "noise driver '%s' is declared but never referenced by any transition"
+              nd_name)
+            ~hint:"remove the unused declaration or pass `noise = ...` to an \
+                   `overdispersed(...)` transition (unused drivers are omitted \
+                   from the compiled IR)"
+            () ]
+    | Ir.JointGamma { jg_name; jg_outputs; _ } ->
+      let used = List.filter (Hashtbl.mem ctx.used_noise_drivers) jg_outputs in
+      if used = [] then
+        [ Diagnostics.mk_warning
+            ~code:"W204"
+            ~loc:(noise_loc ctx jg_name)
+            ~message:(Printf.sprintf
+              "joint noise process '%s' is declared but none of its outputs are \
+               referenced by any transition" jg_name)
+            ~hint:"remove the unused declaration or pass `noise = ...` to an \
+                   `overdispersed(...)` transition (completely unused processes are \
+                   omitted from the compiled IR)"
+            () ]
+      else
+        List.filter_map (fun out ->
+          if Hashtbl.mem ctx.used_noise_drivers out then None
+          else
+            Some (Diagnostics.mk_warning
+              ~code:"W204"
+              ~loc:(noise_loc ctx jg_name)
+              ~message:(Printf.sprintf
+                "output '%s' of joint noise process '%s' is never referenced by any \
+                 transition" out jg_name)
+              ~hint:"its allocation row is still validated at runtime; components \
+                     serving only unused outputs draw no RNG"
+              ())
+        ) jg_outputs
+  ) processes
 
 let expand_transitions_counted ctx =
   let filtered = ref 0 in
@@ -18018,7 +18530,7 @@ let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (de
   let resolved_tables = expand_tables ctx in
   build_table_index ctx resolved_tables;
   let expanded_comps = expand_compartments ctx in
-  let expanded_noise_drivers = expand_noise_drivers ctx in
+  let expanded_noise_processes = expand_noise_processes ctx resolved_tables in
   let (expanded_trs, filtered_n) = expand_transitions_counted ctx in
   lint_l401 ctx expanded_trs;
   let ms = build_model_structure ctx expanded_trs in
@@ -18079,7 +18591,7 @@ let expand_detail ?(source_dir = "") ?(filename = "<input>") (name : string) (de
     Ir.origin_rata_die;
     Ir.compartments       = expanded_comps;
     Ir.transitions        = expanded_trs;
-    Ir.noise_drivers      = expanded_noise_drivers;
+    Ir.noise_processes    = expanded_noise_processes;
     Ir.ode_equations;
     Ir.time_functions     = expanded_time_functions;
     Ir.tables             = resolved_tables;

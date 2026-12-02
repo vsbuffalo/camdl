@@ -1,0 +1,61 @@
+# Golden fixture: correlated environmental noise via variance-allocation matrix
+# (proposal 2026-12-02-correlated-environmental-noise.md).
+time_unit = 'days
+
+dimensions {
+  age   = [pre, school, adult]
+  shock = [common, children, pre_only, school_only, adult_only]
+}
+
+compartments { S, E, I, R }
+stratify(by = age)
+
+parameters {
+  beta  : rate
+  sigma : rate
+  gamma : rate
+  q     : positive dim T
+  u     : probability
+  r     : probability
+  S0    : count
+  I0    : count
+}
+
+let v             = (1 - u) * r
+let private_child = (1 - u) * (1 - r)
+let private_adult = 1 - u
+
+tables {
+  W[a: age, s: shock] : probability = [
+    [u, v, private_child,             0,             0],
+    [u, v,             0, private_child,             0],
+    [u, 0,             0,             0, private_adult]
+  ]
+}
+
+noise {
+  #' Partially shared environmental transmission noise across age bands
+  env[age] : gamma_white_noise(intensity = q, fractions = W)
+}
+
+let N = S + E + I + R
+
+transitions {
+  infection[a in age] : S[a] --> E[a]
+    @ overdispersed(beta * S[a] * I / N, noise = env[a])
+  progression[a in age] : E[a] --> I[a] @ sigma * E[a]
+  recovery[a in age]    : I[a] --> R[a] @ gamma * I[a]
+}
+
+init {
+  S[a in age] = S0
+  E[a in age] = 0
+  I[a in age] = I0
+  R[a in age] = 0
+}
+
+simulate {
+  from = 0 'days
+  to   = 30 'days
+  dt   = 1 'days
+}

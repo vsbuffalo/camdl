@@ -93,7 +93,7 @@ fn representative_model() -> Model {
             rate_grad,
             lineage: None,
         }],
-        noise_drivers: vec![],
+        noise_processes: vec![],
         ode_equations: vec![OdeEquation {
             compartment: "R".into(),
             derivative: Expr::bin_op(BinOp::Mul, Expr::param("gamma"), Expr::pop("I")),
@@ -1181,14 +1181,14 @@ fn a_grouped_transfer_is_model_identity_in_every_field() {
 }
 
 #[test]
-fn shared_noise_drivers_affect_hash_and_grad_map_does_not() {
+fn shared_noise_processes_affect_hash_and_grad_map_does_not() {
     use crate::deriv::DerivEntry;
     use crate::model_hash::model_ir_hash;
-    use crate::transition::NoiseDriver;
+    use crate::transition::{GammaComponent, NoiseAxis, NoiseProcess, VarianceAllocation};
 
     let base = representative_model();
     let mut with_driver = base.clone();
-    with_driver.noise_drivers.push(NoiseDriver {
+    with_driver.noise_processes.push(NoiseProcess::IndependentGamma {
         name: "env".into(),
         sigma_sq: Expr::param("beta"),
         sigma_sq_grad: HashMap::new(),
@@ -1200,9 +1200,9 @@ fn shared_noise_drivers_affect_hash_and_grad_map_does_not() {
 
     // Changing only sigma_sq_grad must NOT re-key.
     let mut with_grad = with_driver.clone();
-    with_grad.noise_drivers[0]
-        .sigma_sq_grad
-        .insert("beta".into(), DerivEntry::Grad(Expr::const_(1.0)));
+    if let NoiseProcess::IndependentGamma { sigma_sq_grad, .. } = &mut with_grad.noise_processes[0] {
+        sigma_sq_grad.insert("beta".into(), DerivEntry::Grad(Expr::const_(1.0)));
+    }
     assert_eq!(
         model_ir_hash(&with_driver),
         model_ir_hash(&with_grad),
@@ -1211,11 +1211,67 @@ fn shared_noise_drivers_affect_hash_and_grad_map_does_not() {
 
     // Changing driver name or sigma_sq MUST re-key.
     let mut renamed = with_driver.clone();
-    renamed.noise_drivers[0].name = "env2".into();
+    if let NoiseProcess::IndependentGamma { name, .. } = &mut renamed.noise_processes[0] {
+        *name = "env2".into();
+    }
     renamed.transitions[0].draw_method = DrawMethod::SharedOverdispersed { driver: "env2".into() };
     assert_ne!(model_ir_hash(&with_driver), model_ir_hash(&renamed));
 
     let mut changed_sigma = with_driver.clone();
-    changed_sigma.noise_drivers[0].sigma_sq = Expr::const_(0.25);
+    if let NoiseProcess::IndependentGamma { sigma_sq, .. } = &mut changed_sigma.noise_processes[0] {
+        *sigma_sq = Expr::const_(0.25);
+    }
     assert_ne!(model_ir_hash(&with_driver), model_ir_hash(&changed_sigma));
+
+    // JointGamma: fractions, consumers, component order re-key; descriptive labels do not.
+    let mut with_joint = base.clone();
+    with_joint.noise_processes.push(NoiseProcess::JointGamma {
+        name: "env".into(),
+        output_axes: vec![NoiseAxis {
+            label: "a".into(),
+            dim: "age".into(),
+            levels: vec!["c".into(), "a".into()],
+        }],
+        outputs: vec!["env_c".into(), "env_a".into()],
+        component_axis: Some(NoiseAxis {
+            label: "s".into(),
+            dim: "shock".into(),
+            levels: vec!["all".into(), "c_only".into(), "a_only".into()],
+        }),
+        source_table: Some("W".into()),
+        sigma_sq: Expr::const_(0.2),
+        allocation: VarianceAllocation::Components {
+            components: vec![
+                GammaComponent { name: "all".into(), fraction: Expr::const_(0.5), consumers: vec![0, 1] },
+                GammaComponent { name: "c_only".into(), fraction: Expr::const_(0.5), consumers: vec![0] },
+                GammaComponent { name: "a_only".into(), fraction: Expr::const_(0.5), consumers: vec![1] },
+            ],
+        },
+    });
+    assert_ne!(model_ir_hash(&base), model_ir_hash(&with_joint));
+
+    // Changing only descriptive labels/source_table keeps the same hash.
+    let mut relabeled = with_joint.clone();
+    if let NoiseProcess::JointGamma { output_axes, component_axis, source_table, allocation, .. } =
+        &mut relabeled.noise_processes[0]
+    {
+        output_axes[0].label = "age_lbl".into();
+        *component_axis = None;
+        *source_table = None;
+        if let VarianceAllocation::Components { components } = allocation {
+            components[0].name = "shared_all".into();
+        }
+    }
+    assert_eq!(model_ir_hash(&with_joint), model_ir_hash(&relabeled));
+
+    // Reordering components changes RNG order and MUST re-key.
+    let mut reordered = with_joint.clone();
+    if let NoiseProcess::JointGamma {
+        allocation: VarianceAllocation::Components { components },
+        ..
+    } = &mut reordered.noise_processes[0]
+    {
+        components.swap(1, 2);
+    }
+    assert_ne!(model_ir_hash(&with_joint), model_ir_hash(&reordered));
 }

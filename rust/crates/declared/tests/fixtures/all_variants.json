@@ -799,7 +799,11 @@
     "noise": [
       {
         "name": "env",
-        "indices": [ { "in": { "var": "a", "dim": "age" } } ],
+        "form": {
+          "independent": {
+            "indices": [ { "in": { "var": "a", "dim": "age" } } ]
+          }
+        },
         "kind": "gamma_white_noise",
         "intensity": {
           "tree": {
@@ -810,6 +814,21 @@
           "reads": [ { "name": "sigma_se", "kind": "parameter" } ]
         },
         "expands_to": [ "env_child", "env_adult" ],
+        "source_text": "as written"
+      },
+      {
+        "name": "corr_env",
+        "form": { "correlated": { "axes": [ "age" ], "fractions": "W" } },
+        "kind": "gamma_white_noise",
+        "intensity": {
+          "tree": {
+            "ident": { "name": { "name": "q", "kind": "parameter" } }
+          },
+          "katex": "x",
+          "katex_loss": [],
+          "reads": [ { "name": "q", "kind": "parameter" } ]
+        },
+        "expands_to": [ "corr_env_child", "corr_env_adult" ],
         "source_text": "as written"
       }
     ],

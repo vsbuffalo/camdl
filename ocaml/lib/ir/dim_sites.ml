@@ -213,13 +213,31 @@ let transition_sites acc (tr : transition) =
        the expander from the rate checked above. *)
     ()
 
-let noise_driver_site acc ({ nd_name; nd_sigma_sq; nd_sigma_sq_grad = _ } : noise_driver) =
-  add acc ~subject:(SNoiseDriver nd_name)
-    ~role:(Printf.sprintf "noise driver '%s' intensity" nd_name)
-    ~code:"E308"
-    ~note:"intensity is the variance of the integrated noise per unit time; \
-           with time_unit = 'days it is in days. Declare it `positive dim T`."
-    (Has time) (E nd_sigma_sq)
+let noise_process_sites acc = function
+  | IndependentGamma { nd_name; nd_sigma_sq; nd_sigma_sq_grad = _ } ->
+    add acc ~subject:(SNoiseDriver nd_name)
+      ~role:(Printf.sprintf "noise driver '%s' intensity" nd_name)
+      ~code:"E308"
+      ~note:"intensity is the variance of the integrated noise per unit time; \
+             with time_unit = 'days it is in days. Declare it `positive dim T`."
+      (Has time) (E nd_sigma_sq)
+  | JointGamma { jg_name; jg_sigma_sq; jg_allocation; _ } ->
+    add acc ~subject:(SNoiseDriver jg_name)
+      ~role:(Printf.sprintf "noise process '%s' intensity" jg_name)
+      ~code:"E308"
+      ~note:"intensity is the variance of the integrated noise per unit time; \
+             with time_unit = 'days it is in days. Declare it `positive dim T`."
+      (Has time) (E jg_sigma_sq);
+    (match jg_allocation with
+     | AllocComponents cs ->
+       List.iter (fun (c : gamma_component) ->
+         add acc ~subject:(SNoiseDriver jg_name)
+           ~role:(Printf.sprintf "noise process '%s' component '%s' fraction" jg_name c.gc_name)
+           ~code:"E308"
+           ~note:"variance-allocation fractions are dimensionless probabilities in [0, 1]."
+           (Has dimensionless) (E c.gc_fraction)
+       ) cs
+     | AllocExternalTable _ -> ())
 
 let ode_site acc ({ compartment; derivative } : ode_equation) =
   add acc ~subject:(SOde compartment)
@@ -535,7 +553,7 @@ let sites (m : model) : site list =
         ic_grad = _;              (* derivative map *)
         lets = _;                 (* a let is checked at its use sites; a
                                      `--define` arrives as its own site *)
-        transitions; noise_drivers; ode_equations; time_functions; tables; interventions;
+        transitions; noise_processes; ode_equations; time_functions; tables; interventions;
         observations; parameters; bindings; initial_conditions; balance;
         quantities; contrasts } = m in
   let acc = { out = [] } in
@@ -543,7 +561,7 @@ let sites (m : model) : site list =
      explains. *)
   List.iter (binding_site acc) bindings;
   List.iter (transition_sites acc) transitions;
-  List.iter (noise_driver_site acc) noise_drivers;
+  List.iter (noise_process_sites acc) noise_processes;
   List.iter (ode_site acc) ode_equations;
   List.iter (forcing_sites acc) time_functions;
   List.iter (table_sites acc) tables;

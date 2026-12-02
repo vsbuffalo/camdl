@@ -211,10 +211,16 @@ let model : declared_model =
             [ { ta_name = "file"; ta_value = TvStr "data/pop.tsv" };
               { ta_name = "period"; ta_value = TvExpr (ex (TUnit (1.0, UYears))) } ] } ];
     dm_noise =
-      [ { nd_text = written; nd_name = "env"; nd_indices = [ BIn ("a", "age") ];
+      [ { nd_text = written; nd_name = "env";
+          nd_form = NoiseIndependent [ BIn ("a", "age") ];
           nd_kind = "gamma_white_noise";
           nd_intensity = ex ~reads:[ nr KParameter "sigma_se" ] (param "sigma_se");
-          nd_expands_to = Some [ "env_child"; "env_adult" ] } ];
+          nd_expands_to = Some [ "env_child"; "env_adult" ] };
+        { nd_text = written; nd_name = "corr_env";
+          nd_form = NoiseCorrelated { nf_axes = [ "age" ]; nf_fractions = "W" };
+          nd_kind = "gamma_white_noise";
+          nd_intensity = ex ~reads:[ nr KParameter "q" ] (param "q");
+          nd_expands_to = Some [ "corr_env_child"; "corr_env_adult" ] } ];
     dm_timepoints = [ { tp_text = written; tp_name = "sia1"; tp_time = ex (TUnit (30.0, UDays)) } ];
     dm_transitions =
       [ { tn_text = written_transition; tn_name = "infection"; tn_indices = [ BIn ("a", "age") ];

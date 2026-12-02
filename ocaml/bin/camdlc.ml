@@ -36,6 +36,7 @@ Reports (one per run; when several are given, the first listed here wins):
   --dims                   the physical dimension inferred for each parameter
   --tables [PATTERN]       each table's source and values
   --forcings [PATTERN]     each forcing and its definition
+  --noise [PATTERN]        each noise process, its components and implied correlation matrix
   --compartments           each compartment, its dimensions and expanded names
   --parameters             the parameters, grouped by kind
   --count                  how many expanded transitions each declaration yields;
@@ -120,6 +121,8 @@ let () =
     let tables_pat = ref None in
     let do_forcings = ref false in
     let forcings_pat = ref None in
+    let do_noise = ref false in
+    let noise_pat = ref None in
     let do_parameters = ref false in
     let rec parse = function
       | [] -> ()
@@ -152,6 +155,12 @@ let () =
          | s :: tl2 when not (String.length s > 0 && s.[0] = '-') ->
            forcings_pat := Some s; parse tl2
          | _ -> parse tl)
+      | "--noise" :: tl ->
+        do_noise := true;
+        (match tl with
+         | s :: tl2 when not (String.length s > 0 && s.[0] = '-') ->
+           noise_pat := Some s; parse tl2
+         | _ -> parse tl)
       | ("--help" | "-h") :: _ -> print_string inspect_usage_text; exit 0
       | "--ascii"    :: tl -> ascii     := true; parse tl
       | "--no-color" :: tl -> no_color  := true; parse tl
@@ -175,6 +184,7 @@ let () =
       else if !dims         then Inspect.Dims
       else if !do_tables    then Inspect.Tables !tables_pat
       else if !do_forcings  then Inspect.Forcings !forcings_pat
+      else if !do_noise     then Inspect.Noise !noise_pat
       else if !comps             then Inspect.Compartments
       else if !do_parameters then Inspect.Parameters
       (* `--count` reshapes `--transitions` / `--transition` into counts,

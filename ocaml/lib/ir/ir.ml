@@ -293,22 +293,62 @@ type draw_method =
           not computed. *)
   | DrawSharedOverdispersed of { driver : string }
       (** [overdispersed(rate, noise = driver)]: the rate is multiplied in each
-          step by the unit-mean Gamma multiplier of the named entry in
-          {!model.noise_drivers}, shared across every transition that references
-          [driver]. *)
+          step by the unit-mean Gamma multiplier of the named output driver in
+          {!model.noise_processes}, shared across every transition that
+          references [driver]. *)
   | DrawDeterministic
       (** [deterministic(rate)]: the transition fires [rate * dt] times,
           rounded to the nearest integer, with no noise. *)
 
-(** One shared environmental gamma white-noise driver declared in [noise {}].
-    Over a substep of duration [dt], the runtime draws one multiplier
-    [G ~ Gamma(dt / nd_sigma_sq, nd_sigma_sq / dt)] per particle and multiplies
-    the propensity of every transition whose [draw_method] names [nd_name]. *)
-type noise_driver = {
-  nd_name:          string;
-  nd_sigma_sq:      expr;
-  nd_sigma_sq_grad: (string * deriv_entry) list;
+(** One nominal axis of a joint environmental noise process: its label (from
+    the allocation table or dimension name), declared nominal dimension name,
+    and ordered level names. *)
+type noise_axis = {
+  na_label  : string;
+  na_dim    : string;
+  na_levels : string list;
 }
+
+(** One independent latent gamma component of a {!JointGamma} process. *)
+type gamma_component = {
+  gc_name      : string;
+  gc_fraction  : expr;
+  gc_consumers : int list;
+}
+
+(** How a {!JointGamma} process obtains its variance allocation: compiled
+    sparse components (from an inline or [read] table) or an [external] table
+    bound at run time. *)
+type variance_allocation =
+  | AllocComponents    of gamma_component list
+  | AllocExternalTable of string
+
+(** One environmental gamma white-noise process declared in [noise {}]. *)
+type noise_process =
+  | IndependentGamma of {
+      nd_name          : string;
+      nd_sigma_sq      : expr;
+      nd_sigma_sq_grad : (string * deriv_entry) list;
+    }
+  | JointGamma of {
+      jg_name           : string;
+      jg_output_axes    : noise_axis list;
+      jg_outputs        : string list;
+      jg_component_axis : noise_axis option;
+      jg_source_table   : string option;
+      jg_sigma_sq       : expr;
+      jg_allocation     : variance_allocation;
+    }
+
+(** Every expanded output driver name owned by a {!noise_process}. *)
+let noise_process_outputs = function
+  | IndependentGamma { nd_name; _ } -> [nd_name]
+  | JointGamma { jg_outputs; _ } -> jg_outputs
+
+(** Declared name of a {!noise_process}. *)
+let noise_process_name = function
+  | IndependentGamma { nd_name; _ } -> nd_name
+  | JointGamma { jg_name; _ } -> jg_name
 
 (** How a [#[lineage]] transition chooses which existing individual caused
     each firing, so that the runtime can record a genealogy. The compiler
@@ -1551,10 +1591,10 @@ type model = {
   origin_rata_die:    int option;       (** The proleptic Gregorian day number of [origin], so the runtime need not parse the date. *)
   compartments:       compartment list;
   transitions:        transition list;
-  noise_drivers:      noise_driver list;
-      (** Shared environmental gamma white-noise drivers referenced by
-          {!DrawSharedOverdispersed} transitions; empty when the model declares
-          none. *)
+  noise_processes:    noise_process list;
+      (** Environmental gamma white-noise processes (independent drivers and
+          joint correlated processes) referenced by {!DrawSharedOverdispersed}
+          transitions; empty when the model declares none. *)
   ode_equations:      ode_equation list;
   time_functions:     time_function list;
   tables:             table list;

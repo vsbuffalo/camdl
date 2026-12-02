@@ -72,7 +72,8 @@ use crate::time_func::{
     Sinusoidal, SplineCoefs, SplineLink, TimeFuncKind, TimeFunction,
 };
 use crate::transition::{
-    DrawMethod, NoiseDriver, StoichiometryEntry, Transition, TransitionLineage, TransitionMetadata,
+    DrawMethod, GammaComponent, NoiseProcess, StoichiometryEntry, Transition, TransitionLineage,
+    TransitionMetadata, VarianceAllocation,
 };
 
 use super::hash::{CanonicalHasher, ContentAddressed};
@@ -341,16 +342,77 @@ impl ContentAddressed for TransitionMetadata {
     }
 }
 
-impl ContentAddressed for NoiseDriver {
+impl ContentAddressed for GammaComponent {
     fn hash_into(&self, h: &mut CanonicalHasher) {
         // Exhaustive destructure: a new IR field must not silently escape the
         // model hash — add it below, or bind it `_` with the reason.
-        let NoiseDriver { name, sigma_sq, sigma_sq_grad: _ } = self;
-        header(h, "ir::transition::NoiseDriver");
-        h.write_str(name);
-        // Only the semantic σ² expr is identity; `sigma_sq_grad` is
-        // compiler-derived and not hashed.
-        sigma_sq.hash_into(h);
+        let GammaComponent {
+            // Descriptive component label does not alter the mathematical
+            // process; component order (vector position), fraction expression,
+            // and consumer indices are what determine RNG draws and covariance.
+            name: _,
+            fraction,
+            consumers,
+        } = self;
+        header(h, "ir::transition::GammaComponent");
+        fraction.hash_into(h);
+        // Consumer indices (in order) enter identity.
+        h.write_len(consumers.len() as u64);
+        for &idx in consumers {
+            h.write_u64(idx as u64);
+        }
+    }
+}
+
+impl ContentAddressed for VarianceAllocation {
+    fn hash_into(&self, h: &mut CanonicalHasher) {
+        header(h, "ir::transition::VarianceAllocation");
+        match self {
+            VarianceAllocation::Components { components } => {
+                h.write_u32(0);
+                components.hash_into(h);
+            }
+            VarianceAllocation::ExternalTable { table } => {
+                h.write_u32(1);
+                h.write_str(table);
+            }
+        }
+    }
+}
+
+impl ContentAddressed for NoiseProcess {
+    fn hash_into(&self, h: &mut CanonicalHasher) {
+        header(h, "ir::transition::NoiseProcess");
+        match self {
+            NoiseProcess::IndependentGamma {
+                name,
+                sigma_sq,
+                // Compiler-derived ∂σ²/∂θ is not identity.
+                sigma_sq_grad: _,
+            } => {
+                h.write_u32(0);
+                h.write_str(name);
+                sigma_sq.hash_into(h);
+            }
+            NoiseProcess::JointGamma {
+                name,
+                // Descriptive axis metadata (`output_axes`, `component_axis`)
+                // and `source_table` provenance do not alter the mathematical
+                // process once `outputs`, `sigma_sq`, and `allocation` are fixed.
+                output_axes: _,
+                outputs,
+                component_axis: _,
+                source_table: _,
+                sigma_sq,
+                allocation,
+            } => {
+                h.write_u32(1);
+                h.write_str(name);
+                outputs.hash_into(h);
+                sigma_sq.hash_into(h);
+                allocation.hash_into(h);
+            }
+        }
     }
 }
 
@@ -1649,7 +1711,7 @@ impl HashFields for Model {
             // copying the file must not re-key the model.
             name: _,
             version, time_unit, description, origin, origin_rata_die,
-            compartments, transitions, noise_drivers, ode_equations, time_functions, tables,
+            compartments, transitions, noise_processes, ode_equations, time_functions, tables,
             interventions, observations, parameters, constants, bindings,
             // Not hashed as a list; see below, at `bindings`.
             per_eval_bindings: _,
@@ -1697,13 +1759,13 @@ impl HashFields for Model {
         model_structure.hash_into(h);
         balance.hash_into(h);
         identity_tracked_compartments.hash_into(h);
-        // Shared environmental noise drivers are model identity, hashed only
-        // when present with a domain-separated tag after the fixed fields so
-        // models without `noise {}` keep their exact `model_ir_hash` and never
-        // re-key stored fits.
-        if !noise_drivers.is_empty() {
-            h.write_type_tag("ir::model::Model::noise_drivers");
-            noise_drivers.hash_into(h);
+        // Environmental noise processes are model identity, hashed only when
+        // present with a domain-separated tag after the fixed fields so models
+        // without `noise {}` keep their exact `model_ir_hash` and never re-key
+        // stored fits.
+        if !noise_processes.is_empty() {
+            h.write_type_tag("ir::model::Model::noise_processes");
+            noise_processes.hash_into(h);
         }
     }
 }

@@ -725,15 +725,26 @@ let build_detail ~(source : Source_cache.t) (ctx : Expander.context)
       | DNoise ns ->
         List.map (fun (n : noise_decl) ->
           at "noise" n.ndname (fun env (n : noise_decl) ->
-            let pos = with_binders top n.ndindices in
             let intensity_expr = match List.assoc_opt "intensity" n.ndargs with
               | Some e -> e
               | None ->
                 (match n.ndargs with (_, e) :: _ -> e | [] -> EConst 0.0)
             in
             let expands_to = List.assoc_opt n.ndname env.ctx.emitted_noise in
+            let (pos, nd_form) = match n.ndindexing with
+              | NoiseBinders ibs ->
+                (with_binders top ibs, D.NoiseIndependent (bindings ibs))
+              | NoiseAxes dims ->
+                let fractions = match List.assoc_opt "fractions" n.ndargs with
+                  | Some (EIdent (tname, _)) -> tname
+                  | _ -> ""
+                in
+                (top, D.NoiseCorrelated { nf_axes = dims; nf_fractions = fractions })
+              | NoiseMixed ->
+                (top, D.NoiseIndependent [])
+            in
             { D.nd_name = n.ndname;
-              nd_indices = bindings n.ndindices;
+              nd_form;
               nd_kind = n.ndkind;
               nd_intensity = dexpr env pos intensity_expr;
               nd_expands_to = expands_to;

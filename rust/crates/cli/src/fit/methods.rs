@@ -652,6 +652,27 @@ pub fn validate_ic_free(
 /// `util::run_simulation`.
 ///
 /// Call from every dispatch site that resolves a (algorithm, backend,
+/// Axis-3 capability check (model-feature × algorithm): refuse algorithm/model
+/// pairings that cannot share a backend capability bit alone.
+///
+/// Currently enforces that PGAS/NUTS refuses correlated `JointGamma`
+/// environmental noise processes (correlated gamma-sum multipliers do not
+/// factorize into independent marginal densities for CSMC-AS / NUTS).
+pub fn check_algorithm_capabilities(
+    algorithm: FitAlgorithm,
+    compiled: &sim::CompiledModel,
+) -> Result<(), String> {
+    if matches!(algorithm, FitAlgorithm::Pgas) && compiled.has_joint_gamma {
+        let names = compiled.joint_gamma_names().join(", ");
+        return Err(format!(
+            "PGAS does not support correlated joint environmental noise processes ({names}): \
+             correlated gamma-sum multipliers do not factorize into independent marginal \
+             densities for CSMC-AS / NUTS. Use `algorithm = pmmh` or `algorithm = if2` instead."
+        ));
+    }
+    Ok(())
+}
+
 /// model) triple. For backends whose capability set covers everything
 /// the model needs, this is a no-op.
 pub fn check_model_capabilities(
@@ -968,7 +989,7 @@ mod tests {
                 tr("recover", "R", DrawMethod::Deterministic, rate("gamma", "I")),
                 tr("die", "D", DrawMethod::Poisson, rate("mu", "I")),
             ],
-            noise_drivers: vec![],
+            noise_processes: vec![],
             ode_equations: vec![],
             time_functions: vec![],
             tables: vec![],
@@ -1103,7 +1124,7 @@ mod tests {
                     rate_grad: Default::default(),
                     lineage: None,
                 }],
-                noise_drivers: vec![],
+                noise_processes: vec![],
                 ode_equations: vec![],
                 time_functions: vec![],
                 tables: vec![],

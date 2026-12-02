@@ -20,18 +20,99 @@ pub struct TransitionMetadata {
     pub dest_compartment:   Option<String>,
 }
 
-/// One shared environmental gamma white-noise driver declared in `noise {}`.
+/// One nominal axis of a [`NoiseProcess::JointGamma`]: its label, declared
+/// dimension name, and ordered levels.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NoiseAxis {
+    pub label:  String,
+    pub dim:    String,
+    pub levels: Vec<String>,
+}
+
+/// One independent latent gamma component of a [`NoiseProcess::JointGamma`].
 ///
-/// Over a substep of duration `dt`, the runtime draws one unit-mean multiplier
-/// `G ~ Gamma(shape = dt/σ², scale = σ²/dt)` per particle and applies it to
-/// every transition whose [`DrawMethod::SharedOverdispersed`] names `name`.
+/// Over a substep of duration `dt`, component `s` has variance fraction
+/// `w_s = fraction ∈ [0, 1]` and contributes a single draw
+/// `H_s ~ Gamma(shape = w_s * dt / σ², scale = σ² / dt)` to every output index
+/// in `consumers` (strictly increasing 0-based indices into `outputs`).
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
-pub struct NoiseDriver {
-    pub name: String,
-    pub sigma_sq: Expr,
-    /// `∂σ²/∂param` for each parameter (empty ⇒ not computed; absent key ⇒ zero).
-    #[serde(default, skip_serializing_if = "HashMap::is_empty")]
-    pub sigma_sq_grad: HashMap<String, DerivEntry>,
+pub struct GammaComponent {
+    pub name:      String,
+    pub fraction:  Expr,
+    pub consumers: Vec<usize>,
+}
+
+/// How a [`NoiseProcess::JointGamma`] obtains its sparse variance allocation.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "source", rename_all = "snake_case")]
+pub enum VarianceAllocation {
+    /// Compiled sparse list of independent gamma components.
+    Components { components: Vec<GammaComponent> },
+    /// Runtime-bound `external(...)` probability table lowered at
+    /// `CompiledModel::new`.
+    ExternalTable { table: String },
+}
+
+/// One environmental gamma white-noise process declared in `noise {}`.
+///
+/// Either an independent single-output driver (`IndependentGamma`) or a joint
+/// correlated multi-output process (`JointGamma`) whose outputs share sparse
+/// independent gamma components with common marginal intensity `σ²`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum NoiseProcess {
+    /// One independent unit-mean gamma white-noise driver.
+    ///
+    /// Over a substep of duration `dt`, the runtime draws one multiplier
+    /// `G ~ Gamma(shape = dt/σ², scale = σ²/dt)` per particle and applies it
+    /// to every transition whose [`DrawMethod::SharedOverdispersed`] names
+    /// `name`.
+    IndependentGamma {
+        name: String,
+        sigma_sq: Expr,
+        /// `∂σ²/∂param` for each parameter (empty ⇒ not computed; absent key ⇒ zero).
+        #[serde(default, skip_serializing_if = "HashMap::is_empty")]
+        sigma_sq_grad: HashMap<String, DerivEntry>,
+    },
+    /// One joint correlated gamma white-noise process with sparse independent
+    /// gamma components and common marginal intensity `sigma_sq` (dim T).
+    JointGamma {
+        name: String,
+        output_axes: Vec<NoiseAxis>,
+        outputs: Vec<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        component_axis: Option<NoiseAxis>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        source_table: Option<String>,
+        sigma_sq: Expr,
+        allocation: VarianceAllocation,
+    },
+}
+
+impl NoiseProcess {
+    /// The declared process name (for `IndependentGamma`, also its sole output name).
+    pub fn name(&self) -> &str {
+        match self {
+            NoiseProcess::IndependentGamma { name, .. } => name,
+            NoiseProcess::JointGamma { name, .. } => name,
+        }
+    }
+
+    /// Output driver names produced by this process, in deterministic order.
+    pub fn outputs(&self) -> &[String] {
+        match self {
+            NoiseProcess::IndependentGamma { name, .. } => std::slice::from_ref(name),
+            NoiseProcess::JointGamma { outputs, .. } => outputs,
+        }
+    }
+
+    /// The process's marginal intensity `σ²` expression.
+    pub fn sigma_sq(&self) -> &Expr {
+        match self {
+            NoiseProcess::IndependentGamma { sigma_sq, .. } => sigma_sq,
+            NoiseProcess::JointGamma { sigma_sq, .. } => sigma_sq,
+        }
+    }
 }
 
 /// How event counts are drawn for this transition.
@@ -55,7 +136,7 @@ pub enum DrawMethod {
     /// argument's counterpart of the transition `rate_grad`.
     Overdispersed { sigma_sq: Expr, sigma_sq_grad: HashMap<String, DerivEntry> },
     /// Multiplicative Gamma-Poisson sharing the realization of the named
-    /// [`NoiseDriver`] in `Model::noise_drivers`.
+    /// output driver produced by `Model::noise_processes`.
     SharedOverdispersed { driver: String },
     /// Deterministic rounding: count = nearbyint(rate × dt).
     /// Used for demographic flows where Poisson noise is unphysical

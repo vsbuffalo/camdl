@@ -100,7 +100,7 @@ fn periodic_xfer_model(at_day: f64, period: f64, end: f64, model_dt: Option<f64>
         origin: None, origin_rata_die: None,
         compartments: vec![int_comp("S"), int_comp("V")],
         transitions: vec![],
-        noise_drivers: vec![],
+        noise_processes: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],

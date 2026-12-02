@@ -543,6 +543,15 @@ let diagnose_validate_error ctx (err : Validate.error) : Diagnostics.diagnostic 
             with a valid cell index — a bare E523 here means the IR was \
             hand-written or has drifted",
       Diagnostics.no_loc
+    | MalformedNoiseProcess (proc, what) ->
+      "E526",
+      Printf.sprintf "noise process '%s' %s" proc what,
+      Some "a `joint_gamma` noise process must have valid output_axes/outputs, \
+            unique component names, strictly increasing valid consumers, \
+            matching nominal allocation table axes, and constant/parameter-only \
+            expressions — a bare E526 here means the IR was hand-written or \
+            has drifted",
+      Expander.noise_loc ctx proc
     | InitLawOnBalanceTarget comp ->
       "E517",
       Printf.sprintf
@@ -811,7 +820,7 @@ let run_analysis (d : compile_detail)
   else begin
     let (ddiags, qdims) = Passtime.time "dimcheck" (fun () -> run_dimcheck_full d) in
     emit_all ddiags;
-    emit_all (Expander.unused_noise_warnings d.ctx d.model.Ir.noise_drivers);
+    emit_all (Expander.unused_noise_warnings d.ctx d.model.Ir.noise_processes);
     emit_all (Passtime.time "lint" (fun () -> run_lint d));
     if Diagnostics.has_errors d.ctx.diags then None
     else begin
@@ -852,16 +861,17 @@ let finish_compile (d : compile_detail) : (Ir.model, string) result =
     let transitions =
       Passtime.time "autodiff-sigma"
         (fun () -> Autodiff.differentiate_overdispersion transitions param_names tfs tbls) in
-    (* Prune declared noise drivers that no emitted transition references
+    (* Prune declared noise processes with zero referenced outputs
        (W204 was already emitted during run_analysis, after Validate and
-       Dimcheck checked all declared drivers). *)
-    let active_noise_drivers =
-      List.filter (fun (nd : Ir.noise_driver) ->
-        Expander.is_noise_driver_used d.ctx nd.nd_name)
-        d.model.Ir.noise_drivers in
-    let noise_drivers =
+       Dimcheck checked all declared processes). Partially used JointGamma
+       processes are retained whole so all rows remain validated at runtime. *)
+    let active_noise_processes =
+      List.filter (fun (np : Ir.noise_process) ->
+        List.exists (Expander.is_noise_driver_used d.ctx) (Ir.noise_process_outputs np))
+        d.model.Ir.noise_processes in
+    let noise_processes =
       Passtime.time "autodiff-noise"
-        (fun () -> Autodiff.differentiate_noise_drivers active_noise_drivers param_names tfs tbls) in
+        (fun () -> Autodiff.differentiate_noise_processes active_noise_processes param_names tfs tbls) in
     let observations =
       Passtime.time "autodiff-obs"
         (fun () -> Autodiff.differentiate_observations d.model.Ir.observations param_names tfs tbls) in
@@ -930,7 +940,7 @@ let finish_compile (d : compile_detail) : (Ir.model, string) result =
        be written before them. *)
     let m = annotate_quantity_dims qdims
               { d.model with Ir.transitions = transitions;
-                             Ir.noise_drivers;
+                             Ir.noise_processes;
                              Ir.observations = observations;
                              Ir.interventions;
                              Ir.initial_conditions;

@@ -242,6 +242,9 @@ fn gate_run_method_against_model(
         if let Err(msg) = methods::check_model_capabilities(method.backend(), compiled) {
             return Err(format!("method '{}': {}", method_name, msg));
         }
+        if let Err(msg) = methods::check_algorithm_capabilities(method.method_kind(), compiled) {
+            return Err(format!("method '{}': {}", method_name, msg));
+        }
         // gh#449: the recurring-fire collision guard (gh#447) lived only at the
         // three forward backends' entry points; check it here too, per method,
         // so a coarse-`dt` fit fails loudly instead of quietly losing fires.

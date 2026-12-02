@@ -147,7 +147,7 @@ fn pure_death_model() -> (Arc<CompiledModel>, Vec<f64>) {
             rate_grad,
             lineage: None,
         }],
-        noise_drivers: vec![],
+        noise_processes: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],

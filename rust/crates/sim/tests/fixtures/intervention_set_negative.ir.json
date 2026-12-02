@@ -1,5 +1,5 @@
 {
-  "ir_version": "0.52",
+  "ir_version": "0.53",
   "validated_by": "hand-curated-guard-fixture",
   "model": {
     "name": "intervention_set_negative",

@@ -90,7 +90,7 @@ impl ProcessModel for ThetaStampProcess {
         params: &[f64],
         _t: f64,
         _dt: f64,
-        _per_eval: Option<&[f64]>,
+        _staged: Option<&sim::resolved_expr::StagedEval>,
         _rng: &mut StatefulRng,
         _scratch: &mut (),
         _due_effects: &[usize],

@@ -124,7 +124,7 @@ fn death_model(d_rate_d_n0: Expr) -> Arc<CompiledModel> {
             rate_grad,
             lineage: None,
         }],
-        noise_drivers: vec![],
+        noise_processes: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],

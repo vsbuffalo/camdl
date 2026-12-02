@@ -54,7 +54,7 @@ pub enum Surface {
     InitialCondition { compartment: String },
     TransitionRate { transition: String },
     Overdispersion { transition: String },
-    NoiseDriver { driver: String },
+    NoiseProcess { process: String },
     LineageWeight { transition: String },
     OdeEquation { compartment: String },
     InterventionAction { intervention: String },
@@ -71,7 +71,7 @@ impl std::fmt::Display for Surface {
             Surface::InitialCondition { compartment } => write!(f, "the initial condition of `{compartment}`"),
             Surface::TransitionRate { transition } => write!(f, "the rate of transition `{transition}`"),
             Surface::Overdispersion { transition } => write!(f, "the overdispersion σ² of transition `{transition}`"),
-            Surface::NoiseDriver { driver } => write!(f, "the intensity σ² of noise driver `{driver}`"),
+            Surface::NoiseProcess { process } => write!(f, "noise process `{process}`"),
             Surface::LineageWeight { transition } => write!(f, "a lineage parent-pool weight of transition `{transition}`"),
             Surface::OdeEquation { compartment } => write!(f, "the ODE equation of `{compartment}`"),
             Surface::InterventionAction { intervention } => write!(f, "an action of intervention `{intervention}`"),
@@ -133,7 +133,7 @@ pub fn param_surfaces(model: &ir::Model) -> Classification {
         origin_rata_die: _,
         compartments: _,
         transitions,
-        noise_drivers,
+        noise_processes,
         ode_equations,
         // Read through `TimeFunc`, `ForcingBasis` and `TableLookup` nodes.
         time_functions,
@@ -175,7 +175,7 @@ pub fn param_surfaces(model: &ir::Model) -> Classification {
         memo: HashMap::new(),
     };
     let mut out = ParamSurfaces::default();
-    match classify(&mut walk, &mut out, transitions, noise_drivers, ode_equations, interventions, observations,
+    match classify(&mut walk, &mut out, transitions, noise_processes, ode_equations, interventions, observations,
         initial_conditions, balance.as_ref())
     {
         Ok(()) => Classification::Resolved(out),
@@ -190,7 +190,7 @@ fn classify<'m>(
     walk: &mut Walk<'m>,
     out: &mut ParamSurfaces,
     transitions: &'m [ir::transition::Transition],
-    noise_drivers: &'m [ir::transition::NoiseDriver],
+    noise_processes: &'m [ir::transition::NoiseProcess],
     ode_equations: &'m [ir::ode_equation::OdeEquation],
     interventions: &'m [ir::intervention::Intervention],
     observations: &'m [ir::observation::ObservationModel],
@@ -240,8 +240,36 @@ fn classify<'m>(
         }
     }
 
-    for ir::transition::NoiseDriver { name, sigma_sq, sigma_sq_grad: _ } in noise_drivers {
-        walk.surface(&mut out.dynamics, &Surface::NoiseDriver { driver: name.clone() }, [sigma_sq])?;
+    for np in noise_processes {
+        match np {
+            ir::transition::NoiseProcess::IndependentGamma {
+                name,
+                sigma_sq,
+                sigma_sq_grad: _,
+            } => {
+                walk.surface(
+                    &mut out.dynamics,
+                    &Surface::NoiseProcess { process: name.clone() },
+                    [sigma_sq],
+                )?;
+            }
+            ir::transition::NoiseProcess::JointGamma {
+                name,
+                output_axes: _,
+                outputs: _,
+                component_axis: _,
+                source_table: _,
+                sigma_sq,
+                allocation,
+            } => {
+                let surface = Surface::NoiseProcess { process: name.clone() };
+                let mut exprs: Vec<&Expr> = vec![sigma_sq];
+                if let ir::transition::VarianceAllocation::Components { components } = allocation {
+                    exprs.extend(components.iter().map(|c| &c.fraction));
+                }
+                walk.surface(&mut out.dynamics, &surface, exprs)?;
+            }
+        }
     }
 
     for ir::ode_equation::OdeEquation { compartment, derivative } in ode_equations {

@@ -51,7 +51,7 @@ impl ProcessModel for DyingCounter {
         _params: &[f64],
         t: f64,
         _dt: f64,
-        _per_eval: Option<&[f64]>,
+        _staged: Option<&sim::resolved_expr::StagedEval>,
         rng: &mut StatefulRng,
         _scratch: &mut (),
         _due_effects: &[usize],

@@ -930,6 +930,287 @@ pub fn eval_per_eval_scratch(
     scratch
 }
 
+/// Tolerance for variance-allocation output row sums `|sum_s w_{i,s} - 1.0|`.
+///
+/// Matches the compiler's constant row-sum check (`E396`). No silent
+/// normalization or repair is ever performed: rows outside `1 ± 1e-9` are
+/// rejected explicitly.
+pub const FRACTION_ROW_SUM_TOL: f64 = 1e-9;
+
+/// Returns `Some(reason)` if `expr` references any node disallowed inside a
+/// `JointGamma` intensity or variance-fraction expression (compartment state,
+/// simulation time `t`, substep `dt`, forcings, or observation-context nodes),
+/// directly or transitively through hoisted bindings.
+pub fn first_disallowed_joint_noise_dep(
+    expr: &ResolvedExpr,
+    bindings: &[ResolvedExpr],
+    per_eval_bindings: &[ResolvedExpr],
+) -> Option<&'static str> {
+    let check = |e: &ResolvedExpr| first_disallowed_joint_noise_dep(e, bindings, per_eval_bindings);
+    match expr {
+        ResolvedExpr::Const(_) | ResolvedExpr::Param(_) => None,
+        ResolvedExpr::IntPop(_)
+        | ResolvedExpr::RealPop(_)
+        | ResolvedExpr::IntPopSum(_)
+        | ResolvedExpr::MixedPopSum { .. } => Some("compartment state"),
+        ResolvedExpr::Time => Some("simulation time `t`"),
+        ResolvedExpr::Dt => Some("substep `dt`"),
+        ResolvedExpr::TimeFunc(_) | ResolvedExpr::ForcingBasis { .. } => Some("a time-varying forcing"),
+        ResolvedExpr::Projected => Some("`projected`"),
+        ResolvedExpr::ObsColumnRef(_) => Some("an observation data column"),
+        ResolvedExpr::BinOp { left, right, .. } => check(left).or_else(|| check(right)),
+        ResolvedExpr::UnOp { arg, .. } => check(arg),
+        ResolvedExpr::Cond { pred, then_, else_ } => {
+            check(pred).or_else(|| check(then_)).or_else(|| check(else_))
+        }
+        ResolvedExpr::TableLookup { index, .. } => check(index),
+        ResolvedExpr::UncheckedDim { inner } => check(inner),
+        ResolvedExpr::Reduce(terms) => terms.iter().find_map(check),
+        ResolvedExpr::BindingRef(slot) => bindings
+            .get(*slot)
+            .map_or(Some("an out-of-range binding"), check),
+        ResolvedExpr::PerEvalRef(slot) => per_eval_bindings
+            .get(*slot)
+            .map_or(Some("an out-of-range per-eval binding"), check),
+    }
+}
+
+/// Validated intensity and component variance fractions for one
+/// [`crate::compiled_model::CompiledJointGamma`] process at a fixed parameter
+/// vector `θ`.
+///
+/// Private fields guarantee that downstream stepping code can only ever receive
+/// an allocation checked by [`StagedJointGamma::evaluate`]: finite `intensity >= 0`,
+/// every component fraction `w_s ∈ [0, 1]`, and every output row sum within
+/// `1 ± FRACTION_ROW_SUM_TOL`.
+#[derive(Debug, Clone)]
+pub struct StagedJointGamma {
+    intensity: f64,
+    fractions: Vec<f64>,
+    row_sums: Vec<f64>,
+}
+
+impl StagedJointGamma {
+    /// Evaluate and validate a compiled joint-gamma process against `eval_ctx`.
+    ///
+    /// Evaluates `sigma_sq` and every component's `fraction` (including
+    /// inactive components, so the declared allocation matrix is always
+    /// validated as a whole). Fails with [`SimError::InvalidNoiseAllocation`]
+    /// on any violated constraint; never clamps or renormalizes.
+    pub fn evaluate(
+        process: &crate::compiled_model::CompiledJointGamma,
+        eval_ctx: &EvalCtx<'_>,
+    ) -> Result<Self, SimError> {
+        use crate::error::NoiseAllocationError;
+
+        let intensity = eval_resolved(&process.sigma_sq, eval_ctx);
+        if !intensity.is_finite() {
+            return Err(SimError::InvalidNoiseAllocation {
+                process: process.name.clone(),
+                reason: NoiseAllocationError::NonFiniteIntensity { value: intensity },
+            });
+        }
+        if intensity < 0.0 {
+            return Err(SimError::InvalidNoiseAllocation {
+                process: process.name.clone(),
+                reason: NoiseAllocationError::NegativeIntensity { value: intensity },
+            });
+        }
+
+        let mut fractions = Vec::with_capacity(process.components.len());
+        let mut row_sums = vec![0.0_f64; process.outputs.len()];
+        for comp in &process.components {
+            let w = eval_resolved(&comp.fraction, eval_ctx);
+            if !w.is_finite() {
+                return Err(SimError::InvalidNoiseAllocation {
+                    process: process.name.clone(),
+                    reason: NoiseAllocationError::NonFiniteFraction {
+                        component: comp.name.clone(),
+                        value: w,
+                    },
+                });
+            }
+            if !(0.0..=1.0).contains(&w) {
+                return Err(SimError::InvalidNoiseAllocation {
+                    process: process.name.clone(),
+                    reason: NoiseAllocationError::FractionOutOfRange {
+                        component: comp.name.clone(),
+                        value: w,
+                    },
+                });
+            }
+            fractions.push(w);
+            for &driver in &comp.consumers {
+                let local_i = driver - process.base_driver;
+                row_sums[local_i] += w;
+            }
+        }
+
+        for (i, &r) in row_sums.iter().enumerate() {
+            if !r.is_finite() || (r - 1.0).abs() > FRACTION_ROW_SUM_TOL {
+                return Err(SimError::InvalidNoiseAllocation {
+                    process: process.name.clone(),
+                    reason: NoiseAllocationError::RowSumMismatch {
+                        output: process.output_names[i].clone(),
+                        sum: r,
+                    },
+                });
+            }
+        }
+
+        Ok(Self {
+            intensity,
+            fractions,
+            row_sums,
+        })
+    }
+
+    #[inline]
+    pub fn intensity(&self) -> f64 {
+        self.intensity
+    }
+
+    #[inline]
+    pub fn fractions(&self) -> &[f64] {
+        &self.fractions
+    }
+
+    #[inline]
+    pub fn row_sums(&self) -> &[f64] {
+        &self.row_sums
+    }
+
+    /// Implied symmetric correlation / variance-sharing matrix
+    /// `R[i][j] = (Σ_{s: i,j ∈ consumers_s} w_s) / sqrt(r_i * r_j)`.
+    pub fn implied_correlation_matrix(
+        &self,
+        process: &crate::compiled_model::CompiledJointGamma,
+    ) -> Vec<Vec<f64>> {
+        let n = process.outputs.len();
+        let mut shared = vec![vec![0.0_f64; n]; n];
+        for (c_idx, comp) in process.components.iter().enumerate() {
+            let w = self.fractions[c_idx];
+            for &di in &comp.consumers {
+                let i = di - process.base_driver;
+                for &dj in &comp.consumers {
+                    let j = dj - process.base_driver;
+                    shared[i][j] += w;
+                }
+            }
+        }
+        let mut corr = vec![vec![0.0_f64; n]; n];
+        for i in 0..n {
+            corr[i][i] = 1.0;
+            for j in (i + 1)..n {
+                let denom = (self.row_sums[i] * self.row_sums[j]).sqrt();
+                let r = if denom > 0.0 {
+                    (shared[i][j] / denom).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                corr[i][j] = r;
+                corr[j][i] = r;
+            }
+        }
+        corr
+    }
+}
+
+/// Per-parameter-vector staged values for a θ-stable execution span:
+/// hoisted `per_eval_bindings` plus validated [`StagedJointGamma`] allocations
+/// for every `JointGamma` noise process in declaration order.
+///
+/// Private fields ensure `joint_noise` can only come from [`StagedEval::evaluate`].
+#[derive(Debug, Clone)]
+pub struct StagedEval {
+    bindings: Vec<f64>,
+    joint_noise: Vec<StagedJointGamma>,
+}
+
+impl StagedEval {
+    /// Stage per-eval bindings and evaluate/validate every `JointGamma` noise
+    /// process once for `params`.
+    ///
+    /// Returns `Ok(None)` with zero allocation when the model has neither
+    /// `per_eval_bindings` nor any `JointGamma` noise process.
+    pub fn evaluate(
+        model: &crate::CompiledModel,
+        params: &[f64],
+        t: f64,
+        dt: f64,
+    ) -> Result<Option<Self>, SimError> {
+        let has_pe = !model.resolved.per_eval_bindings.is_empty();
+        let has_jg = model.has_joint_gamma;
+        if !has_pe && !has_jg {
+            return Ok(None);
+        }
+        let bindings = if has_pe {
+            eval_per_eval_scratch(model, params, t, dt)
+        } else {
+            Vec::new()
+        };
+        let joint_noise = if has_jg {
+            let int_s = crate::state::IntState::new(model.int_local_to_global.len());
+            let real_s = crate::state::RealState::new(model.real_local_to_global.len());
+            let pe_ref = if bindings.is_empty() {
+                None
+            } else {
+                Some(bindings.as_slice())
+            };
+            let ctx = EvalCtx {
+                model,
+                int_s: &int_s,
+                real_s: &real_s,
+                params,
+                t,
+                dt,
+                projected: None,
+                aux: None,
+                int_float_override: None,
+                per_eval: pe_ref,
+            };
+            let mut staged = Vec::new();
+            for np in &model.noise_processes {
+                if let crate::compiled_model::CompiledNoiseProcess::JointGamma(jg) = np {
+                    staged.push(StagedJointGamma::evaluate(jg, &ctx)?);
+                }
+            }
+            staged
+        } else {
+            Vec::new()
+        };
+        Ok(Some(Self {
+            bindings,
+            joint_noise,
+        }))
+    }
+
+    #[inline]
+    pub fn bindings(&self) -> Option<&[f64]> {
+        if self.bindings.is_empty() {
+            None
+        } else {
+            Some(self.bindings.as_slice())
+        }
+    }
+
+    #[inline]
+    pub fn joint_noise(&self) -> &[StagedJointGamma] {
+        &self.joint_noise
+    }
+}
+
+/// Convenience wrapper for [`StagedEval::evaluate`].
+#[inline]
+pub fn stage_eval(
+    model: &crate::CompiledModel,
+    params: &[f64],
+    t: f64,
+    dt: f64,
+) -> Result<Option<StagedEval>, SimError> {
+    StagedEval::evaluate(model, params, t, dt)
+}
+
 /// Stage the per-eval bindings for one θ-stable span, or `None` when the model
 /// has no per-eval bindings (LICM off, or nothing hoistable). The backends and
 /// inference methods call this at each θ-stable boundary: `Some` is computed

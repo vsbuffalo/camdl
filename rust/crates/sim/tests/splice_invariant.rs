@@ -115,7 +115,7 @@ fn sir_model_at(
             tr("infection", "S", "I", infection_rate),
             tr("recovery", "I", "R", recovery_rate),
         ],
-        noise_drivers: vec![],
+        noise_processes: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],

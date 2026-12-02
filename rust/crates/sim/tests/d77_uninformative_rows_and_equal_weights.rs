@@ -129,7 +129,7 @@ fn model() -> Arc<CompiledModel> {
             transition("inflow", vec![StoichiometryEntry("D".into(), 1)],
                 konst(10.0), DrawMethod::Deterministic),
         ],
-        noise_drivers: vec![],
+        noise_processes: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],

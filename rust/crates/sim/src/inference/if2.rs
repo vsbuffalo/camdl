@@ -659,23 +659,32 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
                     if already_dead {
                         return Ok((false, false));
                     }
-                    // Validate process-level parameter invariants for this
-                    // particle before stepping.
-                    if let Err(e) = process.validate_params(pp, t_start, config.dt) {
-                        let is_noise = matches!(e, SimError::InvalidNoiseAllocation { .. });
-                        if DeathMask::classify(Err(e))? {
-                            return Ok((true, is_noise));
+                    // Stage per-eval bindings and validate/stage any JointGamma
+                    // allocations ONCE for this particle's perturbed θ (`pp`)
+                    // across this window. For mock processes without a
+                    // CompiledModel, fall back to `process.validate_params`.
+                    let staged_eval = match process.try_compiled_model() {
+                        Some(m) => match crate::resolved_expr::stage_eval(m, pp, t_start, config.dt) {
+                            Ok(s) => s,
+                            Err(e) => {
+                                let is_noise = matches!(e, SimError::InvalidNoiseAllocation { .. });
+                                if DeathMask::classify(Err(e))? {
+                                    return Ok((true, is_noise));
+                                }
+                                None
+                            }
+                        },
+                        None => {
+                            if let Err(e) = process.validate_params(pp, t_start, config.dt) {
+                                let is_noise = matches!(e, SimError::InvalidNoiseAllocation { .. });
+                                if DeathMask::classify(Err(e))? {
+                                    return Ok((true, is_noise));
+                                }
+                            }
+                            None
                         }
-                    }
-                    // Loop-invariant hoisting: stage the per-eval prologue from this particle's
-                    // θ (`pp`), once before its substep walk — `pp` is fixed across
-                    // the window (IF2 perturbs θ at observation boundaries, not
-                    // within a window). Per-particle because each carries a distinct
-                    // perturbed θ; the scratch is structurally bound to the `pp` it
-                    // was computed from, so no cross-particle aliasing is possible.
-                    let pe_scratch = process.try_compiled_model()
-                        .and_then(|m| crate::resolved_expr::stage_per_eval(m, pp, t_start, config.dt));
-                    let per_eval = pe_scratch.as_deref();
+                    };
+                    let staged = staged_eval.as_ref();
                     // Shared inner-substep walk (Schedule::substeps); IF2's body is
                     // just the kernel step with the per-particle perturbed params.
                     // `fired` lands the cursor-keyed scheduled-intervention batch.
@@ -684,7 +693,7 @@ pub fn run_if2_with_progress<P: ProcessModel<State = ParticleState>>(
                             Some(idx) => plan.batch(idx),
                             None => &[],
                         };
-                        if let Err(e) = process.step(state, pp, t_local, step_dt, per_eval, rng, scratch, due_iv) {
+                        if let Err(e) = process.step(state, pp, t_local, step_dt, staged, rng, scratch, due_iv) {
                             let is_noise = matches!(e, SimError::InvalidNoiseAllocation { .. });
                             if DeathMask::classify(Err(e))? {
                                 return Ok((true, is_noise));

@@ -201,8 +201,10 @@ pub(crate) fn scan_unsupported_gradients(
             note(sigma_sq_grad, &mut refused);
         }
     }
-    for nd in &model.noise_drivers {
-        note(&nd.sigma_sq_grad, &mut refused);
+    for np in &model.noise_processes {
+        if let ir::transition::NoiseProcess::IndependentGamma { sigma_sq_grad, .. } = np {
+            note(sigma_sq_grad, &mut refused);
+        }
     }
     // (c) An estimated param reaching a Binomial/BetaBinomial `n` (after
     //     projection inlining). `n` carries no grad field, so scan it directly.

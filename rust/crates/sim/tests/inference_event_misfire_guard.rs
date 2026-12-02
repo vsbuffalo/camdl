@@ -97,7 +97,7 @@ fn death_model(event_times: Option<Vec<f64>>) -> CompiledModel {
             metadata: None,
             draw_method: DrawMethod::Poisson, rate_grad: Default::default(), lineage: None,
         }],
-        noise_drivers: vec![],
+        noise_processes: vec![],
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],

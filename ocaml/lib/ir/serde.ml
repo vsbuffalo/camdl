@@ -495,17 +495,101 @@ let draw_method_of_json j =
     Ir.DrawSharedOverdispersed { driver = as_string d }
   | _ -> fail "draw_method must be \"poisson\", \"deterministic\", {\"overdispersed\": expr}, or {\"shared_overdispersed\": string}"
 
-let noise_driver_to_json (nd : noise_driver) : Yojson.Safe.t =
-  obj ([ ("name",     str nd.nd_name);
-         ("sigma_sq", expr_to_json nd.nd_sigma_sq) ]
-       @ grad_field "sigma_sq_grad" nd.nd_sigma_sq_grad)
+let noise_axis_to_json (na : noise_axis) : Yojson.Safe.t =
+  obj [
+    ("label",  str na.na_label);
+    ("dim",    str na.na_dim);
+    ("levels", arr (List.map str na.na_levels));
+  ]
 
-let noise_driver_of_json (j : Yojson.Safe.t) : noise_driver =
-  { nd_name = as_string (member "name" j);
-    nd_sigma_sq = expr_of_json (member "sigma_sq" j);
-    nd_sigma_sq_grad = match member_opt "sigma_sq_grad" j with
-      | None | Some `Null -> []
-      | Some g -> grad_map_of_json g }
+let noise_axis_of_json (j : Yojson.Safe.t) : noise_axis =
+  { na_label  = as_string (member "label" j);
+    na_dim    = as_string (member "dim" j);
+    na_levels = List.map as_string (as_list (member "levels" j)) }
+
+let gamma_component_to_json (gc : gamma_component) : Yojson.Safe.t =
+  obj [
+    ("name",      str gc.gc_name);
+    ("fraction",  expr_to_json gc.gc_fraction);
+    ("consumers", arr (List.map (fun i -> `Int i) gc.gc_consumers));
+  ]
+
+let gamma_component_of_json (j : Yojson.Safe.t) : gamma_component =
+  { gc_name      = as_string (member "name" j);
+    gc_fraction  = expr_of_json (member "fraction" j);
+    gc_consumers = List.map as_int (as_list (member "consumers" j)) }
+
+let variance_allocation_to_json : variance_allocation -> Yojson.Safe.t = function
+  | AllocComponents cs ->
+    obj [
+      ("source",     str "components");
+      ("components", arr (List.map gamma_component_to_json cs));
+    ]
+  | AllocExternalTable t ->
+    obj [
+      ("source", str "external_table");
+      ("table",  str t);
+    ]
+
+let variance_allocation_of_json (j : Yojson.Safe.t) : variance_allocation =
+  match as_string (member "source" j) with
+  | "components" ->
+    AllocComponents (List.map gamma_component_of_json (as_list (member "components" j)))
+  | "external_table" ->
+    AllocExternalTable (as_string (member "table" j))
+  | other ->
+    fail "unknown variance_allocation source '%s'" other
+
+let noise_process_to_json : noise_process -> Yojson.Safe.t = function
+  | IndependentGamma { nd_name; nd_sigma_sq; nd_sigma_sq_grad } ->
+    obj ([ ("kind",     str "independent_gamma");
+           ("name",     str nd_name);
+           ("sigma_sq", expr_to_json nd_sigma_sq) ]
+         @ grad_field "sigma_sq_grad" nd_sigma_sq_grad)
+  | JointGamma { jg_name; jg_output_axes; jg_outputs; jg_component_axis;
+                 jg_source_table; jg_sigma_sq; jg_allocation } ->
+    obj ([
+      ("kind",        str "joint_gamma");
+      ("name",        str jg_name);
+      ("output_axes", arr (List.map noise_axis_to_json jg_output_axes));
+      ("outputs",     arr (List.map str jg_outputs));
+    ] @ (match jg_component_axis with
+         | None -> []
+         | Some ax -> [("component_axis", noise_axis_to_json ax)])
+      @ (match jg_source_table with
+         | None -> []
+         | Some t -> [("source_table", str t)])
+      @ [
+      ("sigma_sq",    expr_to_json jg_sigma_sq);
+      ("allocation",  variance_allocation_to_json jg_allocation);
+    ])
+
+let noise_process_of_json (j : Yojson.Safe.t) : noise_process =
+  match as_string (member "kind" j) with
+  | "independent_gamma" ->
+    IndependentGamma {
+      nd_name = as_string (member "name" j);
+      nd_sigma_sq = expr_of_json (member "sigma_sq" j);
+      nd_sigma_sq_grad = match member_opt "sigma_sq_grad" j with
+        | None | Some `Null -> []
+        | Some g -> grad_map_of_json g;
+    }
+  | "joint_gamma" ->
+    JointGamma {
+      jg_name = as_string (member "name" j);
+      jg_output_axes = List.map noise_axis_of_json (as_list (member "output_axes" j));
+      jg_outputs = List.map as_string (as_list (member "outputs" j));
+      jg_component_axis = (match member_opt "component_axis" j with
+        | None | Some `Null -> None
+        | Some ax -> Some (noise_axis_of_json ax));
+      jg_source_table = (match member_opt "source_table" j with
+        | None | Some `Null -> None
+        | Some s -> Some (as_string s));
+      jg_sigma_sq = expr_of_json (member "sigma_sq" j);
+      jg_allocation = variance_allocation_of_json (member "allocation" j);
+    }
+  | other ->
+    fail "unknown noise_process kind '%s'" other
 
 let transition_lineage_to_json (l : transition_lineage) : Yojson.Safe.t =
   obj [
@@ -2149,9 +2233,9 @@ let model_to_json (m : model) : Yojson.Safe.t =
     @ (match m.origin_rata_die with None -> [] | Some n -> [("origin_rata_die", `Int n)]) @ [
     ("compartments",       arr (List.map compartment_to_json m.compartments));
     ("transitions",        arr (List.map transition_to_json m.transitions));
-  ] @ (match m.noise_drivers with
+  ] @ (match m.noise_processes with
        | [] -> []
-       | ds -> [("noise_drivers", arr (List.map noise_driver_to_json ds))])
+       | ps -> [("noise_processes", arr (List.map noise_process_to_json ps))])
     @ [
     ("ode_equations",      arr (List.map ode_equation_to_json m.ode_equations));
     ("time_functions",     arr (List.map time_function_to_json m.time_functions));
@@ -2207,8 +2291,8 @@ let model_of_json (j : Yojson.Safe.t) : model =
     origin_rata_die    = (match member_opt "origin_rata_die" j with Some (`Int n) -> Some n | _ -> None);
     compartments       = List.map compartment_of_json      (as_list (member "compartments"   j));
     transitions        = List.map transition_of_json       (as_list (member "transitions"    j));
-    noise_drivers      = (match member_opt "noise_drivers" j with
-                          | Some (`List v) -> List.map noise_driver_of_json v | _ -> []);
+    noise_processes    = (match member_opt "noise_processes" j with
+                          | Some (`List v) -> List.map noise_process_of_json v | _ -> []);
     ode_equations      = List.map ode_equation_of_json     (as_list (member "ode_equations"  j));
     time_functions     = List.map time_function_of_json    (as_list (member "time_functions" j));
     tables             = List.map table_of_json            (as_list (member "tables"         j));

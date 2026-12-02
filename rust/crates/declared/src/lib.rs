@@ -817,12 +817,23 @@ pub enum TimeInputValue {
     Expr { value: DeclaredExpr },
 }
 
-/// An entry of a `noise {}` block: a shared environmental stochasticity driver.
+/// Whether a `noise {}` declaration defines an independent family of drivers
+/// (via index binders) or a joint correlated process (via output axes and a
+/// variance-allocation table).
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case", deny_unknown_fields)]
+pub enum NoiseForm {
+    Independent { indices: Vec<IndexBinding> },
+    Correlated { axes: Vec<String>, fractions: String },
+}
+
+/// An entry of a `noise {}` block: a shared or correlated environmental
+/// stochasticity process.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct NoiseDecl {
     pub name: String,
-    pub indices: Vec<IndexBinding>,
+    pub form: NoiseForm,
     /// The noise process constructor as written: `gamma_white_noise`.
     pub kind: String,
     pub intensity: DeclaredExpr,

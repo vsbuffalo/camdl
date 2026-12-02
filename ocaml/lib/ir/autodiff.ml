@@ -1371,20 +1371,23 @@ let differentiate_overdispersion (transitions : transition list)
       | DrawSharedOverdispersed _ | DrawPoisson | DrawDeterministic -> t)
     transitions
 
-(** Differentiate the intensity σ² of every shared {!noise_driver} w.r.t. all
-    parameters, filling [nd_sigma_sq_grad]. Mirrors {!differentiate_overdispersion}. *)
-let differentiate_noise_drivers (drivers : noise_driver list)
+(** Differentiate the intensity σ² of every {!IndependentGamma} entry in
+    [noise_processes] w.r.t. all parameters, filling [nd_sigma_sq_grad].
+    {!JointGamma} entries carry no gradient map and pass through unchanged. *)
+let differentiate_noise_processes (processes : noise_process list)
     (param_names : string list) (tfs : time_function list) (tbls : table list)
-    : noise_driver list =
+    : noise_process list =
   List.map
-    (fun (nd : noise_driver) ->
-      let nd_sigma_sq_grad =
-        List.filter_map
-          (fun p ->
-            match obs_deriv_entry (differentiate nd.nd_sigma_sq (WrtParam p) tfs tbls) with
-            | Some de -> Some (p, de)
-            | None -> None)
-          param_names
-      in
-      { nd with nd_sigma_sq_grad })
-    drivers
+    (function
+      | IndependentGamma nd ->
+        let nd_sigma_sq_grad =
+          List.filter_map
+            (fun p ->
+              match obs_deriv_entry (differentiate nd.nd_sigma_sq (WrtParam p) tfs tbls) with
+              | Some de -> Some (p, de)
+              | None -> None)
+            param_names
+        in
+        IndependentGamma { nd with nd_sigma_sq_grad }
+      | JointGamma _ as jg -> jg)
+    processes

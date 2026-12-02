@@ -266,6 +266,7 @@ Common options (all parsed by camdlc):
   --transitions       List transitions with their rate expressions
   --tables            Show loaded table values
   --forcings          List forcings, and the data file each was read from
+  --noise [PATTERN]   Show environmental noise processes and implied correlations
   --ascii             Write operators in ASCII (`*` rather than `×`)
   --no-color          Turn colour off
 
@@ -278,6 +279,9 @@ Examples:
 
   # Transition rates only
   camdl inspect sir.camdl --transitions
+
+  # Environmental noise processes, variance fractions, and symbolic correlations
+  camdl inspect sir_correlated_noise.camdl --noise
 
   # Which data file did each forcing compile against, and what was in it?
   # (For the machine-readable set of ALL compile-time reads — forcing data,

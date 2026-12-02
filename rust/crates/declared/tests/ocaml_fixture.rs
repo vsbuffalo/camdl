@@ -155,7 +155,8 @@ fn all_variants_uses_every_declaration_level_variant() {
     assert!(arg_values().any(|v| matches!(v, TimeInputValue::Str { .. })));
     assert!(arg_values().any(|v| matches!(v, TimeInputValue::Expr { .. })));
 
-    assert!(!m.noise.is_empty());
+    assert!(m.noise.iter().any(|n| matches!(n.form, NoiseForm::Independent { .. })));
+    assert!(m.noise.iter().any(|n| matches!(n.form, NoiseForm::Correlated { .. })));
     assert!(m.transitions.iter().any(|t| matches!(t.to, Destination::Sum { .. })));
     assert!(m.transitions.iter().any(|t| matches!(t.to, Destination::Branch { .. })));
     assert!(m.transitions.iter().any(|t| matches!(t.dynamics, Dynamics::Rate { .. })));

@@ -356,11 +356,11 @@ fn gate_licm_inference_producer_byte_identical() {
     // The producers stage from these. Non-vacuity: ON stages a non-empty kernel
     // scratch (the producer takes the staged arm); OFF stages nothing (the
     // producer takes the on-demand arm). Without this, byte-identity is vacuous.
-    let pe_off = sim::resolved_expr::stage_per_eval(&compiled_off, &params_off, t_start, dt);
-    let pe_on = sim::resolved_expr::stage_per_eval(&compiled_on, &params_on, t_start, dt);
+    let pe_off = sim::resolved_expr::stage_eval(&compiled_off, &params_off, t_start, dt).unwrap();
+    let pe_on = sim::resolved_expr::stage_eval(&compiled_on, &params_on, t_start, dt).unwrap();
     assert!(pe_off.is_none(), "OFF fixture unexpectedly has per_eval bindings");
     assert!(
-        pe_on.as_ref().is_some_and(|s| !s.is_empty()),
+        pe_on.as_ref().and_then(|s| s.bindings()).is_some_and(|b| !b.is_empty()),
         "ON fixture staged an empty scratch — the LICM pass did not fire"
     );
 
@@ -380,10 +380,10 @@ fn gate_licm_inference_producer_byte_identical() {
         // csmc_as do); OFF takes the on-demand arm. The fixture has no events or
         // interventions, so the due batch is empty.
         proc_on
-            .step(&mut s_on, &params_on, t, dt, pe_on.as_deref(), &mut rng_on, &mut scr_on, &[])
+            .step(&mut s_on, &params_on, t, dt, pe_on.as_ref(), &mut rng_on, &mut scr_on, &[])
             .expect("on producer step");
         proc_off
-            .step(&mut s_off, &params_off, t, dt, pe_off.as_deref(), &mut rng_off, &mut scr_off, &[])
+            .step(&mut s_off, &params_off, t, dt, pe_off.as_ref(), &mut rng_off, &mut scr_off, &[])
             .expect("off producer step");
         assert_eq!(
             s_off.counts, s_on.counts,

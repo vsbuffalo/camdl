@@ -573,16 +573,25 @@ type transition_decl = {
   tn_text : source_text;
 }
 
-(** One entry of the [noise] block: a shared stochastic driving process.
+(** Form of a [noise {}] declaration: either an independent scalar/indexed
+    family or a joint correlated process with output axes and an allocation
+    table. *)
+type noise_form =
+  | NoiseIndependent of index_binding list
+  | NoiseCorrelated  of { nf_axes : string list; nf_fractions : string }
+
+(** One entry of the [noise] block: a shared or correlated stochastic driving
+    process.
 
     {@camdl[
       noise {
         transmission[g in group] : gamma_white_noise(intensity = sigma_env[g])
+        env[age] : gamma_white_noise(intensity = q, fractions = W)
       }
     ]} *)
 type noise_decl = {
   nd_name       : string;
-  nd_indices    : index_binding list;
+  nd_form       : noise_form;
   nd_kind       : string;
   nd_intensity  : declared_expr;
   nd_expands_to : string list option;
@@ -1904,19 +1913,36 @@ let contrast_of_json j =
   { ct_name = as_str (g "name"); ct_body = xd (g "body");
     ct_text = source_text_of_json (g "source_text") }
 
+let noise_form_to_json : noise_form -> json = function
+  | NoiseIndependent ibs ->
+    obj [ ("independent", obj [ ("indices", bindings ibs) ]) ]
+  | NoiseCorrelated { nf_axes; nf_fractions } ->
+    obj [ ("correlated", obj [ ("axes", strs nf_axes); ("fractions", str nf_fractions) ]) ]
+
+let noise_form_of_json j : noise_form =
+  match tagged "noise_form" j with
+  | "independent", b ->
+    let g = record "noise_form.independent" [ "indices" ] b in
+    NoiseIndependent (of_bindings (g "indices"))
+  | "correlated", b ->
+    let g = record "noise_form.correlated" [ "axes"; "fractions" ] b in
+    NoiseCorrelated { nf_axes = of_strs (g "axes"); nf_fractions = as_str (g "fractions") }
+  | other, _ ->
+    fail "noise_form: unknown variant '%s'" other
+
 let noise_to_json (n : noise_decl) : json =
   obj
     [ ("name", str n.nd_name);
-      ("indices", bindings n.nd_indices);
+      ("form", noise_form_to_json n.nd_form);
       ("kind", str n.nd_kind);
       ("intensity", dx n.nd_intensity);
       ("expands_to", opt strs n.nd_expands_to);
       ("source_text", source_text_to_json n.nd_text) ]
 
 let noise_of_json j : noise_decl =
-  let g = record "noise" [ "name"; "indices"; "kind"; "intensity"; "expands_to"; "source_text" ] j in
+  let g = record "noise" [ "name"; "form"; "kind"; "intensity"; "expands_to"; "source_text" ] j in
   { nd_name = as_str (g "name");
-    nd_indices = of_bindings (g "indices");
+    nd_form = noise_form_of_json (g "form");
     nd_kind = as_str (g "kind");
     nd_intensity = xd (g "intensity");
     nd_expands_to = of_opt of_strs (g "expands_to");

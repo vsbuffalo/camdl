@@ -30,7 +30,7 @@ use ir::model::{
     OutputSchedule, RegularOutputSchedule, SimulationConfig,
 };
 use ir::parameter::{ParamKind, ParamValue, Parameter};
-use ir::transition::{DrawMethod, NoiseDriver, StoichiometryEntry, Transition};
+use ir::transition::{DrawMethod, NoiseProcess, StoichiometryEntry, Transition};
 use sim::chain_binomial::{step_one, StepScratch};
 use sim::compiled_model::CompiledModel;
 use sim::config::{ChainBinomialConfig, SimConfig};
@@ -93,7 +93,7 @@ fn base_model(
     name: &str,
     compartments: Vec<Compartment>,
     transitions: Vec<Transition>,
-    noise_drivers: Vec<NoiseDriver>,
+    noise_processes: Vec<NoiseProcess>,
     parameters: Vec<Parameter>,
     init: Vec<(&str, f64)>,
     t_end: f64,
@@ -112,7 +112,7 @@ fn base_model(
         origin_rata_die: None,
         compartments,
         transitions,
-        noise_drivers,
+        noise_processes,
         ode_equations: vec![],
         time_functions: vec![],
         tables: vec![],
@@ -265,11 +265,11 @@ fn build_cohort_hazard_model(
             });
         }
     }
-    let noise_drivers = match mode {
+    let noise_processes = match mode {
         NoiseMode::Shared => {
             let mut sgrad = HashMap::new();
             sgrad.insert("sigma_env".into(), DerivEntry::Grad(Expr::const_(1.0)));
-            vec![NoiseDriver {
+            vec![NoiseProcess::IndependentGamma {
                 name: "env".into(),
                 sigma_sq: Expr::param("sigma_env"),
                 sigma_sq_grad: sgrad,
@@ -289,7 +289,7 @@ fn build_cohort_hazard_model(
         "cohort_hazard",
         comps,
         transitions,
-        noise_drivers,
+        noise_processes,
         params,
         init_refs,
         t_end,
@@ -302,7 +302,7 @@ fn build_cohort_hazard_model(
 #[test]
 fn req1_existing_unshared_overdispersion_unchanged() {
     let mut model = load_golden("../../../ocaml/golden/sir_overdispersion.ir.json");
-    assert!(model.noise_drivers.is_empty());
+    assert!(model.noise_processes.is_empty());
     let defaults = [
         ("beta", 0.4),
         ("gamma", 0.1),
@@ -444,8 +444,8 @@ fn req3_distinct_drivers_with_identical_intensity_are_independent() {
             },
         ],
         vec![
-            NoiseDriver { name: "d1".into(), sigma_sq: Expr::param("sigma"), sigma_sq_grad: HashMap::new() },
-            NoiseDriver { name: "d2".into(), sigma_sq: Expr::param("sigma"), sigma_sq_grad: HashMap::new() },
+            NoiseProcess::IndependentGamma { name: "d1".into(), sigma_sq: Expr::param("sigma"), sigma_sq_grad: HashMap::new() },
+            NoiseProcess::IndependentGamma { name: "d2".into(), sigma_sq: Expr::param("sigma"), sigma_sq_grad: HashMap::new() },
         ],
         vec![
             fixed_param("lam", 0.2, ParamKind::Rate),
@@ -710,7 +710,7 @@ fn req5_multigroup_partition_within_vs_between_covariance() {
     let mut init = Vec::new();
     let mut drivers = Vec::new();
     for g in 0..n_groups {
-        drivers.push(NoiseDriver {
+        drivers.push(NoiseProcess::IndependentGamma {
             name: format!("drv_{g}"),
             sigma_sq: Expr::param("sigma_env"),
             sigma_sq_grad: HashMap::new(),
@@ -818,7 +818,7 @@ fn req6_shared_driver_inflows_exact_poisson_additivity() {
             "inflow",
             comps,
             transitions,
-            vec![NoiseDriver {
+            vec![NoiseProcess::IndependentGamma {
                 name: "env".into(),
                 sigma_sq: Expr::const_(sigma_sq),
                 sigma_sq_grad: HashMap::new(),
@@ -922,7 +922,7 @@ fn req7_erlang_stage_count_invariance_with_shared_noise() {
             "erlang_shared_exit",
             comps,
             transitions,
-            vec![NoiseDriver {
+            vec![NoiseProcess::IndependentGamma {
                 name: "mort_env".into(),
                 sigma_sq: Expr::param("sigma"),
                 sigma_sq_grad: HashMap::new(),
@@ -978,7 +978,7 @@ fn req7_erlang_stage_count_invariance_with_shared_noise() {
 fn req7_compiled_model_boundary_rejects_malformed_drivers() {
     // 1. Duplicate driver name.
     let mut dup = build_cohort_hazard_model(1, 100.0, 0.1, 0.0, 0.1, 1.0, 1.0, NoiseMode::Shared);
-    dup.noise_drivers.push(dup.noise_drivers[0].clone());
+    dup.noise_processes.push(dup.noise_processes[0].clone());
     assert!(CompiledModel::new(dup).is_err(), "duplicate driver must be rejected");
 
     // 2. Unknown driver referenced by transition.
@@ -988,7 +988,9 @@ fn req7_compiled_model_boundary_rejects_malformed_drivers() {
 
     // 3. State-dependent driver sigma_sq.
     let mut st = build_cohort_hazard_model(1, 100.0, 0.1, 0.0, 0.1, 1.0, 1.0, NoiseMode::Shared);
-    st.noise_drivers[0].sigma_sq = Expr::bin_op(BinOp::Mul, Expr::const_(0.001), Expr::pop("S_0"));
+    if let NoiseProcess::IndependentGamma { sigma_sq, .. } = &mut st.noise_processes[0] {
+        *sigma_sq = Expr::bin_op(BinOp::Mul, Expr::const_(0.001), Expr::pop("S_0"));
+    }
     assert!(CompiledModel::new(st).is_err(), "state-dependent driver intensity must be rejected");
 }
 
@@ -1167,7 +1169,7 @@ fn req9_pgas_grad_matches_fd_for_shared_golden_and_mixed_and_inflows() {
                 lineage: None,
             })
             .collect(),
-        vec![NoiseDriver {
+        vec![NoiseProcess::IndependentGamma {
             name: "imp_env".into(),
             sigma_sq: Expr::param("sigma_imp"),
             sigma_sq_grad: sgrad,

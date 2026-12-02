@@ -1017,10 +1017,24 @@ noise_decl_sep:
   | n = noise_decl       { n }
   | n = noise_decl COMMA { comma_sep_error ~sp:$startpos ~ep:$endpos "noise"; n }
 
+noise_index_item:
+  | ib = index_binding { `Binder ib }
+  | d  = IDENT         { `Axis d }
+
+noise_indexing_opt:
+  | (* empty *) { NoiseBinders [] }
+  | LBRACKET items = separated_nonempty_list(COMMA, noise_index_item) RBRACKET
+      { let binders = List.filter_map (function `Binder b -> Some b | `Axis _ -> None) items in
+        let axes    = List.filter_map (function `Axis d   -> Some d | `Binder _ -> None) items in
+        match binders, axes with
+        | bs, [] -> NoiseBinders bs
+        | [], ds -> NoiseAxes ds
+        | _,  _  -> NoiseMixed }
+
 noise_decl:
-  | d = doc_opt name = IDENT ibs = index_bindings_opt COLON kind = IDENT
+  | d = doc_opt name = IDENT idx = noise_indexing_opt COLON kind = IDENT
     LPAREN args = separated_list(COMMA, kw_expr) RPAREN
-      { { ndname = name; ndindices = ibs; ndkind = kind; ndargs = args; nddoc = d;
+      { { ndname = name; ndindexing = idx; ndkind = kind; ndargs = args; nddoc = d;
           ndloc  = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos;
           ndspan = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos } }
 

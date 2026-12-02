@@ -199,6 +199,16 @@ same backend by another**. Representative confirmed cases:
   `validate_priors_present`. PGAS additionally refuses _implicit flat_ priors at
   runtime (`pgas.rs`). IF2/NLopt ignore priors (and warn if you declare unused
   ones).
+- **PGAS rejects correlated joint environmental noise (`JointGamma`); `if2` and
+  `pmmh` accept it.** Same `chain_binomial` backend (which provides
+  `OVERDISPERSION`), decided purely by algorithm: correlated gamma-sum
+  multipliers do not factorize into independent marginal densities for CSMC-AS /
+  NUTS. Enforced in two layers so neither CLI nor direct Rust library callers
+  can bypass it: CLI pre-flight (`fit/methods.rs::check_algorithm_capabilities`
+  called from `fit/mod.rs::gate_run_method_against_model`) and every PGAS /
+  PGAS-grad entry point (`pgas.rs::refuse_joint_gamma_in_pgas`). Both name the
+  joint process(es) and recommend `pmmh` or `if2`. Independent shared drivers
+  (`IndependentGamma`) remain fully supported by PGAS and NUTS.
 - **PGAS rejects hierarchical priors; PMMH accepts them.** Same backend, same
   model — decided purely by algorithm. PGAS errors with "does not support
   hierarchical priors … the NUTS gradient for hierarchical leaves is not yet

@@ -88,7 +88,8 @@ val differentiate_overdispersion :
   transition list -> string list -> time_function list -> table list ->
   transition list
 
-(** Fill the per-parameter gradients of each shared noise driver's intensity. *)
-val differentiate_noise_drivers :
-  noise_driver list -> string list -> time_function list -> table list ->
-  noise_driver list
+(** Fill the per-parameter gradients of each {!Ir.IndependentGamma} entry in
+    [noise_processes]; {!Ir.JointGamma} entries pass through unchanged. *)
+val differentiate_noise_processes :
+  noise_process list -> string list -> time_function list -> table list ->
+  noise_process list

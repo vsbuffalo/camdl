@@ -108,6 +108,11 @@ type error =
       (** [E523]: (intervention, what is wrong) for an [AtUnbound] schedule
           entry targeting a missing, non-list, non-instant, or out-of-range
           table cell. *)
+  | MalformedNoiseProcess of string * string
+      (** [E526]: (process, what is wrong) for a {!JointGamma} process violating
+          output cardinality/order, component uniqueness/consumers, external-table
+          nominal axis identity, metadata consistency, or disallowed transitive
+          dependencies. *)
   | NonFiniteConstant of expr * float * site
       (** [E520]: a sub-expression made only of literals whose value is NaN or
           infinite, such as [(0 - 8) ^ 0.5], with that value. The innermost
@@ -155,6 +160,8 @@ let error_to_string = function
     Printf.sprintf "table '%s' %s" tbl what
   | MalformedSchedule (iv, what) ->
     Printf.sprintf "schedule of '%s' %s" iv what
+  | MalformedNoiseProcess (proc, what) ->
+    Printf.sprintf "noise process '%s' %s" proc what
   | NonFiniteConstant (_, v, _) ->
     Printf.sprintf "a sub-expression of literals evaluates to %F" v
 
@@ -347,7 +354,9 @@ let validate (m : model) : (unit, error list) result =
   let comp_names = uniq_check (fun (c: compartment)     -> c.name) m.compartments (fun n -> DuplicateCompartment n) errors in
   let tr_set     = uniq_check (fun (t: transition)      -> t.name) m.transitions  (fun n -> DuplicateTransition  n) errors in
   let params     = uniq_check (fun (p: parameter)       -> p.name) m.parameters   (fun n -> DuplicateParameter   n) errors in
-  let noise_set  = uniq_check (fun (nd: noise_driver)   -> nd.nd_name) m.noise_drivers (fun n -> DuplicateNoiseDriver n) errors in
+  let all_noise_outputs =
+    List.concat_map Ir.noise_process_outputs m.noise_processes in
+  let noise_set  = uniq_check (fun n -> n) all_noise_outputs (fun n -> DuplicateNoiseDriver n) errors in
 
   let real_comps = List.filter_map (fun (c: compartment)     -> if c.kind = Real then Some c.name else None) m.compartments |> SS.of_list in
   let tables     = List.map (fun (t: table)         -> t.name) m.tables        |> SS.of_list in
@@ -488,10 +497,176 @@ let validate (m : model) : (unit, error list) result =
      | DrawPoisson | DrawDeterministic -> ())
   ) m.transitions;
 
-  (* shared noise drivers *)
-  List.iter (fun (nd : noise_driver) ->
-    check_expr_r ~site:(InNoiseDriver nd.nd_name) nd.nd_sigma_sq
-  ) m.noise_drivers;
+  (* Build lookup map of hoisted bindings + per_eval_bindings for transitive
+     dependency checks on JointGamma expressions. *)
+  let binding_expr_map = Hashtbl.create (List.length m.bindings + List.length m.per_eval_bindings) in
+  List.iter (fun (b : binding) -> Hashtbl.replace binding_expr_map b.bname b.bexpr) m.bindings;
+  List.iter (fun (b : binding) -> Hashtbl.replace binding_expr_map b.bname b.bexpr) m.per_eval_bindings;
+  let rec first_disallowed_joint_dep visited (e : expr) : string option =
+    match e with
+    | Const _ | UnitLiteral _ | Param _ | ConstRef _ -> None
+    | Pop c -> Some (Printf.sprintf "compartment '%s'" c)
+    | PopSum cs -> Some (Printf.sprintf "compartment sum (%s)" (String.concat ", " cs))
+    | Time -> Some "simulation time `t`"
+    | Dt -> Some "substep `dt`"
+    | TimeFunc tf -> Some (Printf.sprintf "forcing '%s'" tf)
+    | ForcingBasis { forcing; _ } -> Some (Printf.sprintf "forcing '%s'" forcing)
+    | ObsColumnRef col -> Some (Printf.sprintf "observation column '%s'" col)
+    | ObsAnchor _ -> Some "observation anchor"
+    | Projected -> Some "`projected`"
+    | BindingRef b | PerEvalRef b ->
+      if SS.mem b visited then None
+      else (match Hashtbl.find_opt binding_expr_map b with
+        | None -> None
+        | Some be -> first_disallowed_joint_dep (SS.add b visited) be)
+    | UnOp { arg; _ } -> first_disallowed_joint_dep visited arg
+    | UncheckedDim { inner; _ } -> first_disallowed_joint_dep visited inner
+    | BinOp { left; right; _ } ->
+      (match first_disallowed_joint_dep visited left with
+       | Some _ as r -> r
+       | None -> first_disallowed_joint_dep visited right)
+    | Cond { pred; then_; else_ } ->
+      (match first_disallowed_joint_dep visited pred with
+       | Some _ as r -> r
+       | None ->
+         match first_disallowed_joint_dep visited then_ with
+         | Some _ as r -> r
+         | None -> first_disallowed_joint_dep visited else_)
+    | Reduce terms | TableLookup (_, terms) ->
+      List.find_map (first_disallowed_joint_dep visited) terms
+  in
+  let rec cartesian_levels (axes : noise_axis list) : string list list =
+    match axes with
+    | [] -> [[]]
+    | ax :: rest ->
+      let tails = cartesian_levels rest in
+      List.concat_map (fun lv -> List.map (fun tl -> lv :: tl) tails) ax.na_levels
+  in
+  let check_axis_valid bad kind (ax : noise_axis) =
+    if ax.na_levels = [] then
+      bad (Printf.sprintf "%s axis '%s' (dim '%s') has no levels" kind ax.na_label ax.na_dim)
+    else begin
+      let seen = Hashtbl.create (List.length ax.na_levels) in
+      List.iter (fun lv ->
+        if Hashtbl.mem seen lv then
+          bad (Printf.sprintf "%s axis '%s' repeats level '%s'" kind ax.na_label lv)
+        else Hashtbl.replace seen lv ()
+      ) ax.na_levels;
+      (match strat_dims with
+       | Some ds ->
+         (match Hashtbl.find_opt ds ax.na_dim with
+          | Some strat_lv when strat_lv <> ax.na_levels ->
+            bad (Printf.sprintf "%s axis '%s' levels do not match dimension '%s'" kind ax.na_label ax.na_dim)
+          | _ -> ())
+       | None -> ())
+    end
+  in
+  let check_table_axes_match bad tname (t : table) output_axes component_axis =
+    let k = List.length output_axes in
+    if List.length t.axes <> k + 1 then
+      bad (Printf.sprintf "allocation table '%s' has rank %d (expected %d)"
+             tname (List.length t.axes) (k + 1))
+    else begin
+      let rec check_leading idx oa ta =
+        match oa, ta with
+        | [], [comp_ta] ->
+          (match component_axis with
+           | Some cax when comp_ta.axis_dim <> cax.na_dim || comp_ta.axis_levels <> cax.na_levels ->
+             bad (Printf.sprintf "allocation table '%s' trailing axis ('%s') does not match component_axis ('%s')"
+                    tname comp_ta.axis_dim cax.na_dim)
+           | _ -> ())
+        | na :: orest, ta1 :: trest ->
+          if ta1.axis_dim <> na.na_dim || ta1.axis_levels <> na.na_levels then
+            bad (Printf.sprintf "allocation table '%s' axis %d has dimension '%s' (expected '%s' with matching levels)"
+                   tname idx ta1.axis_dim na.na_dim);
+          check_leading (idx + 1) orest trest
+        | _ -> ()
+      in
+      check_leading 0 output_axes t.axes
+    end
+  in
+
+  (* noise processes *)
+  List.iter (function
+    | IndependentGamma { nd_name; nd_sigma_sq; _ } ->
+      check_expr_r ~site:(InNoiseDriver nd_name) nd_sigma_sq
+    | JointGamma { jg_name; jg_output_axes; jg_outputs; jg_component_axis;
+                   jg_source_table; jg_sigma_sq; jg_allocation } ->
+      let bad msg = errors := MalformedNoiseProcess (jg_name, msg) :: !errors in
+      check_expr_r ~site:(InNoiseDriver jg_name) jg_sigma_sq;
+      (match first_disallowed_joint_dep SS.empty jg_sigma_sq with
+       | Some what -> bad (Printf.sprintf "intensity depends on %s (only constants and parameters are allowed)" what)
+       | None -> ());
+      if jg_output_axes = [] then
+        bad "has no output_axes"
+      else begin
+        List.iter (check_axis_valid bad "output") jg_output_axes;
+        let all_nonempty = List.for_all (fun a -> a.na_levels <> []) jg_output_axes in
+        if all_nonempty then begin
+          let expected_outputs =
+            List.map (fun combo -> jg_name ^ "_" ^ String.concat "_" combo)
+              (cartesian_levels jg_output_axes) in
+          if List.length jg_outputs <> List.length expected_outputs then
+            bad (Printf.sprintf "has %d outputs (expected %d from output_axes)"
+                   (List.length jg_outputs) (List.length expected_outputs))
+          else if jg_outputs <> expected_outputs then
+            bad "outputs do not match row-major expansion of output_axes"
+        end
+      end;
+      Option.iter (check_axis_valid bad "component") jg_component_axis;
+      let n_out = List.length jg_outputs in
+      (match jg_allocation with
+       | AllocComponents cs ->
+         let seen_comp = Hashtbl.create (List.length cs) in
+         List.iter (fun (c : gamma_component) ->
+           if Hashtbl.mem seen_comp c.gc_name then
+             bad (Printf.sprintf "repeats component name '%s'" c.gc_name)
+           else Hashtbl.replace seen_comp c.gc_name ();
+           check_expr_r ~site:(InNoiseDriver jg_name) c.gc_fraction;
+           (match first_disallowed_joint_dep SS.empty c.gc_fraction with
+            | Some what ->
+              bad (Printf.sprintf "component '%s' fraction depends on %s (only constants and parameters are allowed)"
+                     c.gc_name what)
+            | None -> ());
+           let rec check_consumers prev = function
+             | [] -> ()
+             | idx :: rest ->
+               if idx < 0 || idx >= n_out then
+                 bad (Printf.sprintf "component '%s' has out-of-range consumer index %d (n_outputs = %d)"
+                        c.gc_name idx n_out)
+               else if idx <= prev then
+                 bad (Printf.sprintf "component '%s' consumers must be strictly increasing (got %d after %d)"
+                        c.gc_name idx prev);
+               check_consumers idx rest
+           in
+           check_consumers (-1) c.gc_consumers
+         ) cs;
+         (match jg_component_axis with
+          | Some cax when List.map (fun (c : gamma_component) -> c.gc_name) cs <> cax.na_levels ->
+            bad (Printf.sprintf "component names do not match component_axis '%s' levels" cax.na_dim)
+          | _ -> ())
+       | AllocExternalTable tname ->
+         (match Hashtbl.find_opt table_map tname with
+          | None ->
+            bad (Printf.sprintf "external allocation references unknown table '%s'" tname)
+          | Some t ->
+            if t.kind <> Probability then
+              bad (Printf.sprintf "external allocation table '%s' has kind '%s' (expected 'probability')"
+                     tname (param_kind_name t.kind));
+            (match t.values with
+             | External { ext_cell = CellOne; _ } | Scalars _ -> ()
+             | External { ext_cell = CellMany; _ } | Lists _ ->
+               bad (Printf.sprintf "external allocation table '%s' must hold scalar cells, not lists" tname));
+            check_table_axes_match bad tname t jg_output_axes jg_component_axis));
+      (match jg_source_table with
+       | None -> ()
+       | Some tname ->
+         (match Hashtbl.find_opt table_map tname with
+          | None ->
+            bad (Printf.sprintf "source_table references unknown table '%s'" tname)
+          | Some t ->
+            check_table_axes_match bad tname t jg_output_axes jg_component_axis))
+  ) m.noise_processes;
 
   (* ODE equations *)
   let ode_comps = List.map (fun (e: ode_equation) -> e.compartment) m.ode_equations |> SS.of_list in

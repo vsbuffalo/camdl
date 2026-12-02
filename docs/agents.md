@@ -616,16 +616,18 @@ camdl predict @jigawa-baseline --model models/jigawa.camdl
 It is refused if the file is not the model the fit ran on apart from its
 `quantities {}` and `contrasts {}`.
 
-**Share environmental noise across subdivided strata with `noise {}`.** Do not
-put independent `@ overdispersed(rate, sigma_se)` on every birth cohort or
+**Share and correlate environmental noise across strata with `noise {}`.** Do
+not put independent `@ overdispersed(rate, sigma_se)` on every birth cohort or
 sub-compartment that represents a single contact group: independent draws shrink
 aggregate environmental variance by $1/K$ and eliminate cross-cohort covariance.
-Declare one process per group in `noise {}` and bind transitions to it with
-`noise =`:
+Declare independent processes with `in` binders, or a **correlated joint
+process** with bare output axes and a variance-allocation table
+(`fractions = W`), and bind transitions to it with `noise =`:
 
 ```
 noise {
   transmission[g in group] : gamma_white_noise(intensity = sigma_env[g])
+  env[age]                 : gamma_white_noise(intensity = q, fractions = W)
 }
 transitions {
   infection[c in cohort, g in group] : S[c] --> E[c]
@@ -635,7 +637,15 @@ transitions {
 ```
 
 `intensity` must have dimension `T` (`positive dim T`) and be state-independent.
-This also enables overdispersed competing exits out of `via erlang` compartments
+For correlated `env[age]`, `W[age, shock] : probability` decomposes variance
+across independent latent shocks (same value for all non-zero entries in a
+column, rows summing to 1) while preserving exact marginal `Gamma(dt/q, q/dt)`
+dynamics. Inspect symbolic structure with `camdlc inspect FILE --noise` and
+evaluate numeric correlation matrices at parameters with
+`camdl eval FILE --noise --params ...`. Correlated joint processes run on
+chain-binomial (`simulate`, `pfilter`, `if2`, `pmmh`); PGAS/NUTS supports
+independent shared drivers and refuses correlated joint processes. Shared noise
+also enables overdispersed competing exits out of `via erlang` compartments
 (where independent `overdispersed(rate, sigma)` is refused with `E361`).
 
 **Don't reach for these escape hatches without understanding them:**

@@ -14,7 +14,7 @@ use crate::{
     quantity::Quantity,
     table::Table,
     time_func::TimeFunction,
-    transition::{NoiseDriver, Transition},
+    transition::{NoiseProcess, Transition},
 };
 
 fn default_time_unit() -> String { "days".to_string() }
@@ -436,11 +436,11 @@ pub struct Model {
     pub origin_rata_die:    Option<i64>,
     pub compartments:       Vec<Compartment>,
     pub transitions:        Vec<Transition>,
-    /// Shared environmental stochasticity drivers declared in `noise {}`,
-    /// referenced by [`crate::transition::DrawMethod::SharedOverdispersed`].
+    /// Environmental stochasticity processes declared in `noise {}`, whose
+    /// output drivers are referenced by [`crate::transition::DrawMethod::SharedOverdispersed`].
     /// Omitted from the JSON when empty.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub noise_drivers:      Vec<NoiseDriver>,
+    pub noise_processes:    Vec<NoiseProcess>,
     pub ode_equations:      Vec<OdeEquation>,
     pub time_functions:     Vec<TimeFunction>,
     pub tables:             Vec<Table>,

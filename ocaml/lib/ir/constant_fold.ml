@@ -244,12 +244,28 @@ let fold_model (m : model) : model =
                      rate_state_grad = fold_grad_map fe t.rate_state_grad;
                      draw_method = fold_draw_method fe t.draw_method })
           m.transitions;
-      noise_drivers =
+      noise_processes =
         List.map
-          (fun (nd : noise_driver) ->
-            { nd with nd_sigma_sq = fe nd.nd_sigma_sq;
-                      nd_sigma_sq_grad = fold_grad_map fe nd.nd_sigma_sq_grad })
-          m.noise_drivers;
+          (function
+            | IndependentGamma nd ->
+              IndependentGamma {
+                nd with
+                nd_sigma_sq = fe nd.nd_sigma_sq;
+                nd_sigma_sq_grad = fold_grad_map fe nd.nd_sigma_sq_grad;
+              }
+            | JointGamma jg ->
+              let jg_allocation = match jg.jg_allocation with
+                | AllocComponents cs ->
+                  AllocComponents (List.map (fun (c : gamma_component) ->
+                    { c with gc_fraction = fe c.gc_fraction }) cs)
+                | AllocExternalTable _ as ext -> ext
+              in
+              JointGamma {
+                jg with
+                jg_sigma_sq = fe jg.jg_sigma_sq;
+                jg_allocation;
+              })
+          m.noise_processes;
       bindings = List.map (fun (b : binding) -> { b with bexpr = fe b.bexpr }) m.bindings;
       ode_equations =
         List.map (fun (eq : ode_equation) -> { eq with derivative = fe eq.derivative }) m.ode_equations;

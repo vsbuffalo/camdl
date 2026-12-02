@@ -1551,9 +1551,20 @@ pub struct CompiledModel {
     /// and is a modelling error.
     pub init_depends_on_law: Vec<bool>,
 
+    /// Compiled environmental noise processes in deterministic IR order.
+    pub noise_processes: Vec<CompiledNoiseProcess>,
+
+    /// Total output driver slots across all `noise_processes` (the prefix
+    /// length of `StepScratch::gamma_used`).
+    pub n_noise_drivers: usize,
+
+    /// True iff any entry of `noise_processes` is `JointGamma`. O(1) gate for
+    /// PGAS/NUTS refusal and parameter-staging fast-path.
+    pub has_joint_gamma: bool,
+
     /// Pre-resolved shared noise driver index per transition (`Some(d)` iff
-    /// `DrawMethod::SharedOverdispersed` naming `model.noise_drivers[d]`).
-    pub transition_noise_driver: Vec<Option<usize>>,
+    /// `DrawMethod::SharedOverdispersed` naming output driver slot `d`).
+    pub transition_noise_driver: Vec<Option<DriverId>>,
 
     /// Whether any transition uses independent `DrawMethod::Overdispersed`.
     /// Gates the per-source-group propensity walk in PGAS gamma-density
@@ -1562,6 +1573,51 @@ pub struct CompiledModel {
 
     /// Pre-resolved expression trees for all hot-path evaluations.
     pub resolved: ResolvedModel,
+}
+
+/// Dense index of one environmental noise driver slot in
+/// `StepScratch::gamma_used[0..n_noise_drivers]`.
+pub type DriverId = usize;
+
+/// One independent latent gamma component of a compiled `JointGamma` process.
+#[derive(Debug, Clone)]
+pub struct CompiledGammaComponent {
+    pub name: String,
+    pub fraction: ResolvedExpr,
+    /// Global driver slots receiving this component's draw, strictly increasing.
+    pub consumers: Vec<DriverId>,
+    /// False if `consumers` is empty or no consumer is referenced by any
+    /// transition. Inactive components still participate in row-sum validation
+    /// in [`crate::resolved_expr::StagedJointGamma::evaluate`], but consume no
+    /// RNG during stepping.
+    pub active: bool,
+}
+
+/// One compiled joint correlated gamma white-noise process.
+#[derive(Debug, Clone)]
+pub struct CompiledJointGamma {
+    pub name: String,
+    /// First global [`DriverId`] in this process's contiguous output block.
+    pub base_driver: DriverId,
+    /// Contiguous global driver slots `base_driver .. base_driver + output_names.len()`.
+    pub outputs: Vec<DriverId>,
+    /// Subset of `outputs` referenced by at least one transition.
+    pub active_outputs: Vec<DriverId>,
+    pub output_names: Vec<String>,
+    pub sigma_sq: ResolvedExpr,
+    pub components: Vec<CompiledGammaComponent>,
+}
+
+/// One compiled environmental noise process in deterministic IR order.
+#[derive(Debug, Clone)]
+pub enum CompiledNoiseProcess {
+    IndependentGamma {
+        driver: DriverId,
+        name: String,
+        sigma_sq: ResolvedExpr,
+        sigma_sq_grad: crate::resolved_expr::ResolvedGradMap,
+    },
+    JointGamma(CompiledJointGamma),
 }
 
 /// Pre-resolved balance constraint.
@@ -1594,10 +1650,6 @@ pub struct ResolvedModel {
     /// consumed by the PGAS gamma-density gradient via `eval_emitted_grad`. An
     /// empty map means every σ² derivative is zero.
     pub overdispersion_grad: Vec<Option<crate::resolved_expr::ResolvedGradMap>>,
-    /// Per-noise-driver resolved intensity σ², in `model.noise_drivers` order.
-    pub noise_driver_sigma_sq: Vec<ResolvedExpr>,
-    /// Per-noise-driver resolved `∂σ²/∂θ` map, in `model.noise_drivers` order.
-    pub noise_driver_sigma_sq_grad: Vec<crate::resolved_expr::ResolvedGradMap>,
     /// Per-transition resolved rate gradient map, model-param-indexed. Each
     /// entry is a `Grad` expression or a carried `Unsupported` refusal;
     /// consumed by the PGAS transition-density gradient via
@@ -2889,39 +2941,323 @@ impl CompiledModel {
             }
         }
 
-        // Validate and resolve shared environmental noise drivers (`noise {}`).
+        // Validate and compile environmental noise processes (`noise {}`).
         // Checked here in addition to `ir::validate` so direct library callers
         // that construct `CompiledModel::new` without running `ir::validate`
-        // cannot bypass duplicate-name, unknown-driver, or state-read guards.
-        let mut noise_driver_index: HashMap<String, usize> = HashMap::with_capacity(model.noise_drivers.len());
-        let mut noise_driver_sigma_sq: Vec<ResolvedExpr> = Vec::with_capacity(model.noise_drivers.len());
-        let mut noise_driver_sigma_sq_grad: Vec<crate::resolved_expr::ResolvedGradMap> =
-            Vec::with_capacity(model.noise_drivers.len());
-        for (idx, nd) in model.noise_drivers.iter().enumerate() {
-            if noise_driver_index.insert(nd.name.clone(), idx).is_some() {
-                return Err(SimError::Validation(format!(
-                    "duplicate noise driver name '{}'",
-                    nd.name
-                )));
-            }
-            let resolved_sq = resolve_expr(&nd.sigma_sq, &resolve_ctx)?;
-            if crate::resolved_expr::references_state(&resolved_sq, &resolved_bindings) {
-                return Err(SimError::Validation(format!(
-                    "noise driver '{}': intensity σ² expression references \
-                     compartment state (Pop / PopSum), which is not supported. \
-                     σ² must be a function of parameters, time, and constants only.",
-                    nd.name
-                )));
-            }
-            let resolved_grad = crate::resolved_expr::resolve_grad_map(&nd.sigma_sq_grad, &resolve_ctx)
-                .map_err(|e| SimError::Validation(format!(
-                    "noise driver '{}' sigma_sq_grad: {e}", nd.name
-                )))?;
-            noise_driver_sigma_sq.push(resolved_sq);
-            noise_driver_sigma_sq_grad.push(resolved_grad);
-        }
+        // cannot bypass duplicate-name, unknown-driver, external-table Stage 2,
+        // or state/time/forcing dependency guards.
+        let mut noise_driver_index: HashMap<String, DriverId> = HashMap::new();
+        let mut compiled_noise_processes: Vec<CompiledNoiseProcess> =
+            Vec::with_capacity(model.noise_processes.len());
+        let mut next_driver_id: DriverId = 0;
+        let mut has_joint_gamma = false;
 
-        let mut transition_noise_driver: Vec<Option<usize>> = Vec::with_capacity(model.transitions.len());
+        for np in &model.noise_processes {
+            match np {
+                ir::transition::NoiseProcess::IndependentGamma {
+                    name,
+                    sigma_sq,
+                    sigma_sq_grad,
+                } => {
+                    let d_id = next_driver_id;
+                    next_driver_id += 1;
+                    if noise_driver_index.insert(name.clone(), d_id).is_some() {
+                        return Err(SimError::Validation(format!(
+                            "duplicate noise driver name '{name}'"
+                        )));
+                    }
+                    let resolved_sq = resolve_expr(sigma_sq, &resolve_ctx)?;
+                    if crate::resolved_expr::references_state(&resolved_sq, &resolved_bindings) {
+                        return Err(SimError::Validation(format!(
+                            "noise driver '{name}': intensity σ² expression references \
+                             compartment state (Pop / PopSum), which is not supported. \
+                             σ² must be a function of parameters, time, and constants only."
+                        )));
+                    }
+                    let resolved_grad =
+                        crate::resolved_expr::resolve_grad_map(sigma_sq_grad, &resolve_ctx)
+                            .map_err(|e| {
+                                SimError::Validation(format!(
+                                    "noise driver '{name}' sigma_sq_grad: {e}"
+                                ))
+                            })?;
+                    compiled_noise_processes.push(CompiledNoiseProcess::IndependentGamma {
+                        driver: d_id,
+                        name: name.clone(),
+                        sigma_sq: resolved_sq,
+                        sigma_sq_grad: resolved_grad,
+                    });
+                }
+                ir::transition::NoiseProcess::JointGamma {
+                    name,
+                    output_axes,
+                    outputs,
+                    component_axis,
+                    source_table: _,
+                    sigma_sq,
+                    allocation,
+                } => {
+                    has_joint_gamma = true;
+                    if outputs.is_empty() {
+                        return Err(SimError::Validation(format!(
+                            "joint noise process '{name}' has no outputs"
+                        )));
+                    }
+                    let base_driver = next_driver_id;
+                    let mut out_ids = Vec::with_capacity(outputs.len());
+                    for out_name in outputs {
+                        let d_id = next_driver_id;
+                        next_driver_id += 1;
+                        if noise_driver_index.insert(out_name.clone(), d_id).is_some() {
+                            return Err(SimError::Validation(format!(
+                                "duplicate noise driver name '{out_name}'"
+                            )));
+                        }
+                        out_ids.push(d_id);
+                    }
+
+                    let resolved_sq = resolve_expr(sigma_sq, &resolve_ctx)?;
+                    if let Some(what) = crate::resolved_expr::first_disallowed_joint_noise_dep(
+                        &resolved_sq,
+                        &resolved_bindings,
+                        &resolved_per_eval_bindings,
+                    ) {
+                        return Err(SimError::Validation(format!(
+                            "joint noise process '{name}': intensity σ² depends on {what} \
+                             (only constants and parameters are allowed)"
+                        )));
+                    }
+
+                    let components: Vec<CompiledGammaComponent> = match allocation {
+                        ir::transition::VarianceAllocation::Components { components } => {
+                            let mut compiled = Vec::with_capacity(components.len());
+                            for c in components {
+                                let resolved_frac = resolve_expr(&c.fraction, &resolve_ctx)?;
+                                if let Some(what) =
+                                    crate::resolved_expr::first_disallowed_joint_noise_dep(
+                                        &resolved_frac,
+                                        &resolved_bindings,
+                                        &resolved_per_eval_bindings,
+                                    )
+                                {
+                                    return Err(SimError::Validation(format!(
+                                        "joint noise process '{name}', component '{}': fraction \
+                                         depends on {what} (only constants and parameters are allowed)",
+                                        c.name
+                                    )));
+                                }
+                                let mut prev: Option<usize> = None;
+                                let mut consumers = Vec::with_capacity(c.consumers.len());
+                                for &local_idx in &c.consumers {
+                                    if local_idx >= outputs.len() {
+                                        return Err(SimError::Validation(format!(
+                                            "joint noise process '{name}', component '{}': \
+                                             consumer index {local_idx} out of range (n_outputs = {})",
+                                            c.name,
+                                            outputs.len()
+                                        )));
+                                    }
+                                    if let Some(p) = prev {
+                                        if local_idx <= p {
+                                            return Err(SimError::Validation(format!(
+                                                "joint noise process '{name}', component '{}': \
+                                                 consumers must be strictly increasing (got {local_idx} after {p})",
+                                                c.name
+                                            )));
+                                        }
+                                    }
+                                    prev = Some(local_idx);
+                                    consumers.push(base_driver + local_idx);
+                                }
+                                compiled.push(CompiledGammaComponent {
+                                    name: c.name.clone(),
+                                    fraction: resolved_frac,
+                                    consumers,
+                                    active: false, // populated after transition scan below
+                                });
+                            }
+                            compiled
+                        }
+                        ir::transition::VarianceAllocation::ExternalTable { table } => {
+                            // Stage 2 validation: external allocation table must be bound to
+                            // constant finite scalars in [0, 1], with exact f64 equality of
+                            // non-zero entries per shock column and row sums within
+                            // FRACTION_ROW_SUM_TOL. Any failure is a fatal SimError::Validation.
+                            let tbl = model.tables.iter().find(|t| &t.name == table).ok_or_else(|| {
+                                SimError::Validation(format!(
+                                    "joint noise process '{name}': external allocation references \
+                                     unknown table '{table}'"
+                                ))
+                            })?;
+                            if tbl.kind != ir::parameter::ParamKind::Probability {
+                                return Err(SimError::Validation(format!(
+                                    "joint noise process '{name}': external allocation table \
+                                     '{table}' has kind '{}' (expected 'probability')",
+                                    tbl.kind
+                                )));
+                            }
+                            let k = output_axes.len();
+                            if tbl.axes.len() != k + 1 {
+                                return Err(SimError::Validation(format!(
+                                    "joint noise process '{name}': external allocation table \
+                                     '{table}' has rank {} (expected {})",
+                                    tbl.axes.len(),
+                                    k + 1
+                                )));
+                            }
+                            for (idx, (na, ta)) in output_axes.iter().zip(tbl.axes.iter()).enumerate() {
+                                if ta.dim != na.dim || ta.levels != na.levels {
+                                    return Err(SimError::Validation(format!(
+                                        "joint noise process '{name}': external allocation table \
+                                         '{table}' axis {idx} has dimension '{}' (expected '{}' with matching levels)",
+                                        ta.dim, na.dim
+                                    )));
+                                }
+                            }
+                            let comp_axis_tbl = &tbl.axes[k];
+                            if let Some(cax) = component_axis {
+                                if comp_axis_tbl.dim != cax.dim || comp_axis_tbl.levels != cax.levels {
+                                    return Err(SimError::Validation(format!(
+                                        "joint noise process '{name}': external allocation table \
+                                         '{table}' trailing axis '{}' does not match component_axis '{}'",
+                                        comp_axis_tbl.dim, cax.dim
+                                    )));
+                                }
+                            }
+                            let scalars = match &tbl.values {
+                                ir::table::TableValues::Scalars(vs) => vs,
+                                ir::table::TableValues::External(ext) => {
+                                    return Err(SimError::Validation(format!(
+                                        "joint noise process '{name}': external allocation table \
+                                         '{table}' (external '{}') has not been bound — pass \
+                                         --table {}=<FILE> (or [data.tables] in a fit config)",
+                                        ext.external, ext.external
+                                    )));
+                                }
+                                ir::table::TableValues::Lists { .. } => {
+                                    return Err(SimError::Validation(format!(
+                                        "joint noise process '{name}': external allocation table \
+                                         '{table}' holds lists, not scalar probabilities"
+                                    )));
+                                }
+                            };
+                            let n_out = outputs.len();
+                            let n_comp = comp_axis_tbl.levels.len();
+                            let expected_cells = n_out.checked_mul(n_comp).ok_or_else(|| {
+                                SimError::Validation(format!(
+                                    "joint noise process '{name}': allocation table '{table}' size overflow"
+                                ))
+                            })?;
+                            if scalars.len() != expected_cells {
+                                return Err(SimError::Validation(format!(
+                                    "joint noise process '{name}': bound allocation table '{table}' \
+                                     has {} cells (expected {n_out} × {n_comp} = {expected_cells})",
+                                    scalars.len()
+                                )));
+                            }
+
+                            // Extract and range-check all constant cells.
+                            let mut grid = vec![0.0_f64; expected_cells];
+                            for i in 0..n_out {
+                                let mut row_sum = 0.0_f64;
+                                for s in 0..n_comp {
+                                    let cell_expr = &scalars[i * n_comp + s];
+                                    let val = match cell_expr {
+                                        Expr::Const(w) => w.value,
+                                        Expr::UnitLiteral(w) => w.unit_literal.value,
+                                        _ => {
+                                            return Err(SimError::Validation(format!(
+                                                "joint noise process '{name}': bound external \
+                                                 allocation table '{table}' cell ({}, {}) is not \
+                                                 a constant number",
+                                                outputs[i], comp_axis_tbl.levels[s]
+                                            )));
+                                        }
+                                    };
+                                    if !val.is_finite() || !(0.0..=1.0).contains(&val) {
+                                        return Err(SimError::Validation(format!(
+                                            "joint noise process '{name}': bound external \
+                                             allocation table '{table}' cell ({}, {}) has invalid \
+                                             variance fraction {val} (must be finite in [0, 1])",
+                                            outputs[i], comp_axis_tbl.levels[s]
+                                        )));
+                                    }
+                                    grid[i * n_comp + s] = val;
+                                    row_sum += val;
+                                }
+                                if !row_sum.is_finite()
+                                    || (row_sum - 1.0).abs()
+                                        > crate::resolved_expr::FRACTION_ROW_SUM_TOL
+                                {
+                                    return Err(SimError::Validation(format!(
+                                        "joint noise process '{name}': bound external allocation \
+                                         table '{table}' row '{}' sums to {row_sum} \
+                                         (expected 1 ± {:.0e}; camdl never silently normalizes)",
+                                        outputs[i],
+                                        crate::resolved_expr::FRACTION_ROW_SUM_TOL
+                                    )));
+                                }
+                            }
+
+                            // Exact f64 equality of all non-zero entries in each shock column.
+                            let mut compiled = Vec::with_capacity(n_comp);
+                            for s in 0..n_comp {
+                                let mut col_val: Option<(usize, f64)> = None;
+                                let mut consumers = Vec::new();
+                                for i in 0..n_out {
+                                    let v = grid[i * n_comp + s];
+                                    if v != 0.0 {
+                                        match col_val {
+                                            None => col_val = Some((i, v)),
+                                            Some((first_i, first_v)) if v != first_v => {
+                                                return Err(SimError::Validation(format!(
+                                                    "joint noise process '{name}': bound external \
+                                                     allocation table '{table}' shock column '{}' \
+                                                     has unequal non-zero fractions: row '{}' has \
+                                                     {first_v:?}, row '{}' has {v:?} \
+                                                     (every non-zero entry in a shock column must \
+                                                     be identically equal)",
+                                                    comp_axis_tbl.levels[s],
+                                                    outputs[first_i],
+                                                    outputs[i]
+                                                )));
+                                            }
+                                            Some(_) => {}
+                                        }
+                                        consumers.push(base_driver + i);
+                                    }
+                                }
+                                let w_s = col_val.map_or(0.0, |(_, v)| v);
+                                compiled.push(CompiledGammaComponent {
+                                    name: comp_axis_tbl.levels[s].clone(),
+                                    fraction: ResolvedExpr::Const(w_s),
+                                    consumers,
+                                    active: false, // populated after transition scan below
+                                });
+                            }
+                            compiled
+                        }
+                    };
+
+                    compiled_noise_processes.push(CompiledNoiseProcess::JointGamma(
+                        CompiledJointGamma {
+                            name: name.clone(),
+                            base_driver,
+                            outputs: out_ids,
+                            active_outputs: Vec::new(), // populated after transition scan below
+                            output_names: outputs.clone(),
+                            sigma_sq: resolved_sq,
+                            components,
+                        },
+                    ));
+                }
+            }
+        }
+        let n_noise_drivers = next_driver_id;
+
+        let mut used_noise_drivers = vec![false; n_noise_drivers];
+        let mut transition_noise_driver: Vec<Option<DriverId>> =
+            Vec::with_capacity(model.transitions.len());
         for tr in &model.transitions {
             match &tr.draw_method {
                 ir::transition::DrawMethod::SharedOverdispersed { driver } => {
@@ -2931,9 +3267,23 @@ impl CompiledModel {
                             tr.name, driver
                         ))
                     })?;
+                    used_noise_drivers[d_idx] = true;
                     transition_noise_driver.push(Some(d_idx));
                 }
                 _ => transition_noise_driver.push(None),
+            }
+        }
+        for np in &mut compiled_noise_processes {
+            if let CompiledNoiseProcess::JointGamma(jg) = np {
+                jg.active_outputs = jg
+                    .outputs
+                    .iter()
+                    .copied()
+                    .filter(|&d| used_noise_drivers[d])
+                    .collect();
+                for comp in &mut jg.components {
+                    comp.active = comp.consumers.iter().any(|&d| used_noise_drivers[d]);
+                }
             }
         }
         let has_unshared_overdispersion = overdispersion.iter().any(Option::is_some);
@@ -3104,8 +3454,6 @@ impl CompiledModel {
             per_eval_bindings: resolved_per_eval_bindings,
             overdispersion,
             overdispersion_grad,
-            noise_driver_sigma_sq,
-            noise_driver_sigma_sq_grad,
             rate_grads_indexed,
             rate_state_grads_indexed,
             ode_derivatives,
@@ -3151,10 +3499,24 @@ impl CompiledModel {
             init_order,
             has_init_law,
             init_depends_on_law,
+            noise_processes: compiled_noise_processes,
+            n_noise_drivers,
+            has_joint_gamma,
             transition_noise_driver,
             has_unshared_overdispersion,
             resolved,
         })
+    }
+
+    /// Names of all declared `JointGamma` correlated noise processes in this model.
+    pub fn joint_gamma_names(&self) -> Vec<&str> {
+        self.noise_processes
+            .iter()
+            .filter_map(|np| match np {
+                CompiledNoiseProcess::JointGamma(jg) => Some(jg.name.as_str()),
+                CompiledNoiseProcess::IndependentGamma { .. } => None,
+            })
+            .collect()
     }
 
     /// This model, evaluated under `eval` ([`EvalSettings`]).
@@ -3196,7 +3558,7 @@ impl CompiledModel {
     /// Features this model requires from a backend.
     pub fn required_capabilities(&self) -> crate::Capabilities {
         let mut caps = crate::Capabilities::empty();
-        if !self.model.noise_drivers.is_empty()
+        if !self.model.noise_processes.is_empty()
             || self.model.transitions.iter().any(|t| matches!(
                 t.draw_method,
                 ir::transition::DrawMethod::Overdispersed { .. }
@@ -4100,7 +4462,7 @@ mod tests {
             origin_rata_die: None,
             compartments: vec![Compartment { name: "S".into(), kind: CompartmentKind::Integer }],
             transitions: vec![],
-            noise_drivers: vec![],
+            noise_processes: vec![],
             ode_equations: vec![],
             time_functions: vec![],
             tables: vec![],

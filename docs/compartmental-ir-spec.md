@@ -931,18 +931,29 @@ transition: {
   draw_method: DrawPoisson                    -- omitted in JSON when Poisson (default)
              | DrawDeterministic              -- string "deterministic"
              | DrawOverdispersed(expr)        -- {"overdispersed": expr} — requires chain-binomial
-             | DrawSharedOverdispersed(name)  -- {"shared_overdispersed": name} — references model.noise_drivers
+             | DrawSharedOverdispersed(name)  -- {"shared_overdispersed": name} — references an output driver in model.noise_processes
 
   rate_grad: { param_name: expr, ... } -- ∂rate/∂param for each estimated param (autodiff output).
                                        -- omitted when empty (forward-simulation-only models).
                                        -- absent entries = zero gradient (Rust backend contract).
 }
 
-noise_driver: {                        -- model.noise_drivers (omitted when empty)
-  name: string,                        -- unique expanded driver name
-  sigma_sq: expr,                      -- state-independent intensity (dim T)
-  sigma_sq_grad: { param_name: deriv_entry, ... } -- ∂sigma_sq/∂param (omitted when empty)
-}
+noise_process:                         -- model.noise_processes (omitted when empty; IR >= 0.53)
+  | { kind: "independent_gamma",
+      name: string,                    -- unique expanded output driver name
+      sigma_sq: expr,                  -- state-independent intensity (dim T)
+      sigma_sq_grad?: { param_name: deriv_entry, ... } }
+  | { kind: "joint_gamma",
+      name: string,
+      output_axes: [{ label, dim, levels }]+,
+      outputs: [string]+,              -- row-major expanded output driver names
+      component_axis?: { label, dim, levels },
+      source_table?: string,
+      sigma_sq: expr,                  -- scalar constant/param intensity (dim T)
+      allocation:
+        | { source: "components",
+            components: [{ name, fraction: expr, consumers: [int] }] }
+        | { source: "external_table", table: string } }
 ```
 
 ---

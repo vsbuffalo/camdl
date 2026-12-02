@@ -100,15 +100,37 @@ fn an_overdispersion_variance_is_the_dynamics() {
 }
 
 #[test]
-fn a_noise_driver_intensity_is_the_dynamics() {
+fn a_noise_process_intensity_and_fraction_are_the_dynamics() {
+    use ir::transition::{GammaComponent, NoiseAxis, NoiseProcess, VarianceAllocation};
     let s = resolved(&model(|m| {
-        m.noise_drivers.push(ir::transition::NoiseDriver {
+        m.noise_processes.push(NoiseProcess::IndependentGamma {
             name: "transmission".into(),
             sigma_sq: Expr::param("sigma_env"),
             sigma_sq_grad: Default::default(),
         });
+        m.noise_processes.push(NoiseProcess::JointGamma {
+            name: "corr_env".into(),
+            output_axes: vec![NoiseAxis {
+                label: "a".into(),
+                dim: "age".into(),
+                levels: vec!["c".into(), "a".into()],
+            }],
+            outputs: vec!["corr_env_c".into(), "corr_env_a".into()],
+            component_axis: None,
+            source_table: None,
+            sigma_sq: Expr::param("q"),
+            allocation: VarianceAllocation::Components {
+                components: vec![GammaComponent {
+                    name: "shared".into(),
+                    fraction: Expr::param("u"),
+                    consumers: vec![0, 1],
+                }],
+            },
+        });
     }));
-    assert_eq!(s.dynamics["sigma_env"], Surface::NoiseDriver { driver: "transmission".into() });
+    assert_eq!(s.dynamics["sigma_env"], Surface::NoiseProcess { process: "transmission".into() });
+    assert_eq!(s.dynamics["q"], Surface::NoiseProcess { process: "corr_env".into() });
+    assert_eq!(s.dynamics["u"], Surface::NoiseProcess { process: "corr_env".into() });
 }
 
 #[test]

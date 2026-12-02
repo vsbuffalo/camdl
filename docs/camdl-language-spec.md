@@ -3560,7 +3560,7 @@ recovery  : I --> R  @ overdispersed(gamma * I, sigma_rec)
 waning    : R --> S  @ omega * R   # no extra noise
 ```
 
-#### 9.8.1 Shared Environmental Noise (`noise {}`)
+#### 9.8.1 Shared and Correlated Environmental Noise (`noise {}`)
 
 When a population is stratified (for example into birth cohorts within a broad
 contact group, or into unvaccinated and vaccinated susceptibles), writing
@@ -3569,9 +3569,13 @@ multiplier per transition. Subdividing a group into $K$ identical cohorts then
 shrinks the aggregate environmental variance by a factor of $K$ and eliminates
 cross-cohort covariance.
 
-To share one environmental noise process across multiple transitions, declare
-the driving process in a `noise {}` block and reference it via the explicit
-`noise =` argument of `overdispersed`:
+To share one environmental noise process across multiple transitions — or to
+induce **partial correlation** across groups (such as preschool, school-age, and
+adult age bands) while preserving exact marginal Gamma-white-noise dynamics —
+declare the driving process in a `noise {}` block and reference it via the
+explicit `noise =` argument of `overdispersed`.
+
+**Independent drivers (scalar or binder-indexed).**
 
 ```camdl
 time_unit = 'days
@@ -3626,41 +3630,123 @@ simulate {
 }
 ```
 
+**Correlated joint processes (bare output axes + `fractions = W`).**
+
+To model partial correlation across strata, declare a **joint** gamma
+white-noise process using bare output dimension names (not `in` binders) and an
+explicit variance-allocation table `fractions = W`:
+
+```camdl
+dimensions {
+  age   = [pre, school, adult]
+  shock = [common, children, pre_only, school_only, adult_only]
+}
+
+parameters {
+  q : positive dim T
+  u : probability
+  r : probability
+}
+
+let v             = (1 - u) * r
+let private_child = (1 - u) * (1 - r)
+let private_adult = 1 - u
+
+tables {
+  W[a: age, s: shock] : probability = [
+    [u, v, private_child,             0,             0],
+    [u, v,             0, private_child,             0],
+    [u, 0,             0,             0, private_adult]
+  ]
+}
+
+noise {
+  env[age] : gamma_white_noise(intensity = q, fractions = W)
+}
+```
+
+The trailing axis of `W` (`shock`) indexes independent latent gamma components
+$s \in \{1, \dots, S\}$; its leading $K \ge 1$ axes must match the declared
+output dimensions of `env[...]` in nominal dimension identity and order. On each
+substep of length $\mathrm{dt}$ with marginal intensity $q > 0$, each active
+component $s$ with variance fraction $w_s \in (0, 1]$ is drawn once from
+
+$$H_s \sim \mathrm{Gamma}\!\left(\text{shape} = \frac{w_s\,\mathrm{dt}}{q},\;\text{scale} = \frac{q}{\mathrm{dt}}\right)$$
+
+and summed across its consuming outputs: $G_i = \sum_{s : W_{i,s} > 0} H_s$.
+Because every component shares the common scale $q/\mathrm{dt}$, every non-zero
+entry in a component column is identical ($W_{i,s} \in \{0, w_s\}$), and every
+output row sums to $1$ ($\sum_s W_{i,s} = 1$), each output has the **exact**
+marginal law $G_i \sim \mathrm{Gamma}(\mathrm{dt}/q, q/\mathrm{dt})$ and exact
+pairwise correlation $\mathrm{Corr}(G_i, G_j) = \sum_{s} \mathbf{1}[W_{i,s} > 0 \wedge W_{j,s} > 0]\,w_s$
+independent of $\mathrm{dt}$ and $q > 0$. Multiple demographic groups (for
+example, 45 birth cohorts mapped to `pre` and `school` plus an adult band) can
+consume `env[age]` without expanding `W` to 46 rows.
+
 **Declaration semantics.**
 
 - `noise {}` is a repeatable top-level block (multiple `noise {}` blocks
   concatenate). Entries are separated by newlines and accept `#'` doc comments.
-- Each entry declares a scalar driver `NAME : gamma_white_noise(intensity = EXPR)`
-  or an indexed family `NAME[g in dim, ...] : gamma_white_noise(intensity = EXPR)`
-  with dimension binders (`in <dim>`). Other binder forms (`in compartments`,
-  `consecutive(...)`, `stages(...)`) are **E387**.
+- Two declaration forms exist (never mixed):
+  - **Independent:** `NAME : gamma_white_noise(intensity = EXPR)` (scalar) or
+    `NAME[g in dim, ...] : gamma_white_noise(intensity = EXPR)` (binder-indexed
+    family). Other binder forms (`in compartments`, `consecutive(...)`,
+    `stages(...)`) are **E387**.
+  - **Correlated joint:** `NAME[dim1, ...] : gamma_white_noise(intensity = EXPR, fractions = TABLE)`
+    (bare output axes, $K \ge 1$). Mixing binders and bare axes
+    (`env[p in patch, age]`), writing bare axes without `fractions =`, or
+    passing `fractions =` to a scalar or binder-indexed declaration is **E391**.
 - `gamma_white_noise` is the only process constructor (**E386** for any other
-  name) and requires a single named `intensity = EXPR` argument (**E387** for
-  positional, missing, or unknown arguments).
-- `intensity` has dimension `T` (**E308**) and must be state-independent: it may
-  read parameters, constants, tables, `t`, and forcings, but not compartment
-  state, directly or through a `let` (**E390**).
+  name); positional, missing, or unknown keyword arguments are **E387**.
+- `intensity` has dimension `T` (**E308**). For independent drivers it must be
+  state-independent (parameters, constants, tables, `t`, and forcings only;
+  **E390**). For correlated joint processes, `intensity` must be a scalar
+  expression and both `intensity` and every cell of `fractions` may depend only
+  on constants and parameters — no compartment state, `t`, `dt`, or forcings,
+  directly or through a `let` (**E394**).
+- For correlated joint processes, `fractions = TABLE` must name a scalar
+  `probability` table (not a list `probability[]`; **E392**) of rank $K + 1$
+  whose leading $K$ axes nominally match the declared output dimensions in
+  identity and order (**E393**). Every non-zero entry in each trailing shock
+  column must be identical (**E395** at compile time; exact `f64` equality for
+  `external(...)` tables at bind/load time). Constant cells outside $[0, 1]$,
+  constant rows not summing to $1 \pm 10^{-9}$, or negative/non-finite constant
+  intensities are **E396**; parameter-dependent allocations are validated once
+  per parameter vector $\theta$ at run time (never silently normalized or
+  clamped).
 - Drivers have process identity, not value semantics: two declarations with
   identical intensities (`env1`, `env2`) are independent processes. A driver
   name may only appear as the right-hand side of `noise =` inside
   `overdispersed(rate, noise = driver)`. Using a driver in arithmetic, a `let`,
   or positionally as `overdispersed(rate, env)` is **E389**; passing an unknown
   name or non-driver expression to `noise =` is **E388**.
-- A declared driver (or member of an indexed family) never referenced by any
-  emitted transition emits **W204**, is still validated and dimension-checked,
-  and is pruned from the compiled IR.
+- Unused drivers emit **W204**. Unreferenced independent drivers and entirely
+  unused joint processes are pruned from the compiled IR after validation and
+  dimensional checking. Partially used joint processes are kept whole so
+  row-sum validation and inspection remain intact; components with no active
+  consuming transition consume zero RNG.
+- Inspect symbolic allocation structure with `camdlc inspect FILE.camdl --noise [NAME]`,
+  and evaluate numeric component fractions and implied correlation matrices at
+  supplied parameters or bound external tables with
+  `camdl eval FILE.camdl --noise [NAME] [--params ...] [--table ...]`.
 
 **Step and subdivision semantics.**
 
 - On every simulation substep of length `dt` and independently for every
-  particle and replicate, each active driver $d$ draws a single multiplier
-  $G_d \sim \mathrm{Gamma}(\text{shape} = \mathrm{dt}/\sigma_d^2, \text{scale} = \sigma_d^2/\mathrm{dt})$
-  (or $G_d = 1$ without consuming RNG state when $\sigma_d^2 \le 0$ or
-  $\mathrm{dt}/\sigma_d^2 < 10^{-6}$).
+  particle and replicate, each active independent driver $d$ draws a single
+  multiplier $G_d \sim \mathrm{Gamma}(\text{shape} = \mathrm{dt}/\sigma_d^2, \text{scale} = \sigma_d^2/\mathrm{dt})$,
+  and each active joint process draws its active components $H_s$ with $w_s > 0$
+  and sums them into its outputs. When intensity is $0$, multipliers are
+  identically $1$ without consuming RNG state; when intensity is negative or
+  non-finite, or when a joint allocation violates $w_s \in [0, 1]$ or
+  $\sum_s W_{i,s} = 1 \pm 10^{-9}$, execution fails explicitly rather than
+  falling back to $1$. Small shapes $\alpha \in (0, 1)$ are sampled accurately
+  in log-space ($\mathrm{Gamma}(\alpha + 1, 1)$ augmented with an exponential
+  variate) rather than clamped to $1$.
 - Every transition referencing driver $d$ multiplies its instantaneous rate by
   the *same* realization $G_d$ on that step. Transitions referencing different
-  drivers receive independent draws; independent particles and simulation
-  replicates never share realizations.
+  independent drivers receive independent draws; independent particles and
+  simulation replicates never share realizations.
 - **Exact vs. approximate subdivision equivalence.** When a population
   $S = \sum_c S_c$ is subdivided into cohorts with identical per-capita hazards
   $\lambda$ and identical competing exit rates $\mu$ sharing one driver $G$, the
@@ -3676,18 +3762,29 @@ simulate {
   $\lambda_c$, exact lumpability does not hold at finite `dt` because
   $1 - \exp(-G \lambda_c \mathrm{dt})$ is nonlinear in $\lambda_c$; agreement
   with a lumped model is then an $O(\mathrm{dt})$ approximation.
-- **Time-step additivity caveat.** Integrated gamma white noise
+- **Time-step additivity.** Integrated gamma white noise
   $W(\Delta) = \sum G_d \cdot \mathrm{dt} \sim \mathrm{Gamma}(\Delta/\sigma_d^2, \sigma_d^2)$
-  is strictly invariant to step subdivision when $\sigma_d^2$ is constant over
-  the interval and $\mathrm{dt}/\sigma_d^2 \ge 10^{-6}$. When $\sigma_d^2(t)$
-  varies with time, the discrete increments are independent Gammas with
-  time-varying scale $\sigma_d^2(t_k)$ whose sum is not a single Gamma
-  distribution; and at very small `dt` where $\mathrm{dt}/\sigma_d^2 < 10^{-6}$,
-  the numerical guard clamps $G_d = 1$.
-- **Inference.** In PGAS and NUTS, each active shared driver contributes its
-  Gamma density $\log p(G_d \mid \sigma_d^2, \mathrm{dt})$ and parameter
-  gradient *once per driver per substep*, regardless of how many transitions
-  consume it.
+  is strictly invariant to step subdivision whenever intensity is constant over
+  the interval (including for correlated joint processes, whose component sums
+  preserve both exact marginals and pairwise correlations under arbitrary
+  substep refinement). When an independent driver's $\sigma_d^2(t)$ varies with
+  time, the discrete increments are independent Gammas with time-varying scale
+  $\sigma_d^2(t_k)$ whose sum is not a single Gamma distribution. At extreme
+  large-shape regimes ($\alpha \ge 10^{300}$ at finite positive intensity), the
+  sampler returns the deterministic limit $w_s$ as a numerical approximation
+  (mathematically exact at the zero-intensity limit); unrepresentably small
+  shapes whose IEEE-754 shape underflows to $0$ fail explicitly.
+- **Inference.**
+  - Both independent and correlated `noise {}` processes are supported by
+    chain-binomial forward simulation, `pfilter`, `if2`, and `pmmh`. Gillespie
+    and ODE refuse `OVERDISPERSION` at dispatch.
+  - In PGAS and NUTS, each active *independent* shared driver contributes its
+    Gamma density $\log p(G_d \mid \sigma_d^2, \mathrm{dt})$ and parameter
+    gradient *once per driver per substep*, regardless of how many transitions
+    consume it. Correlated joint processes (`JointGamma`) are refused by PGAS
+    and NUTS (both at CLI pre-flight and in the Rust algorithm entry points)
+    because correlated gamma-sum multipliers do not factorize into independent
+    marginal densities; use `pmmh` or `if2`.
 
 ---
 
@@ -7789,13 +7886,20 @@ information.
 | E384 | Error   | Invalid `default = ...` argument on a `read(...)` or `external(...)` table for its cell cardinality or kind (§6.2) |
 | E385 | Error   | List table (`kind[]`) used where a scalar or dimension is expected, or a non-`instant[]` list passed to an `at` schedule (§6.1, §13.2) |
 | E386 | Error   | Unknown process constructor in a `noise {}` declaration — only `gamma_white_noise(intensity = ...)` is supported (§9.8.1) |
-| E387 | Error   | Invalid arguments or binder in a `noise {}` declaration — `gamma_white_noise` requires a single named `intensity = EXPR` argument and dimension binders (`in <dim>`) (§9.8.1) |
+| E387 | Error   | Invalid arguments or binder in a `noise {}` declaration — `gamma_white_noise` accepts named `intensity = EXPR` and optional `fractions = TABLE`; independent binders must use `in <dim>` (§9.8.1) |
 | E388 | Error   | `overdispersed(..., noise = ...)` does not name a declared `noise {}` driver (§9.8.1) |
 | E389 | Error   | A declared `noise {}` driver is referenced outside `overdispersed(..., noise = ...)` — including as a positional second argument (§9.8.1) |
 | E390 | Error   | A `noise {}` driver's `intensity` expression depends on compartment state directly or via a `let` (§9.8.1) |
-| E524 | Error   | IR backstop: duplicate `noise_drivers` name after expansion (§9.8.1) |
-| E525 | Error   | IR backstop: `shared_overdispersed` draw method names an unknown driver in `noise_drivers` (§9.8.1) |
-| W204 | Warning | A declared `noise {}` driver is never referenced by any transition and is pruned from the compiled IR (§9.8.1) |
+| E391 | Error   | Mismatched indexing and `fractions` on a `noise {}` declaration: bare axes without `fractions =`, `fractions =` on a scalar or binder-indexed declaration, or mixed binders and bare axes (§9.8.1) |
+| E392 | Error   | Invalid `fractions = TABLE` target on a correlated `noise {}` declaration: not a declared table, wrong cell kind (expected `probability`), or a list table `probability[]` (§9.8.1) |
+| E393 | Error   | Nominal axis mismatch between a correlated `noise {}` process's output axes and its `fractions` table (wrong rank or differing leading dimension names) (§9.8.1) |
+| E394 | Error   | Disallowed dependency (`t`, `dt`, forcing, or compartment state) or non-scalar `intensity` on a correlated `noise {}` process (§9.8.1) |
+| E395 | Error   | Non-uniform shock column in a correlated `noise {}` allocation table: two non-zero entries in the same trailing component column are not identical (§9.8.1) |
+| E396 | Error   | Constant allocation or intensity constraint violation on a correlated `noise {}` process: cell outside `[0, 1]`, row sum outside `1 ± 1e-9`, or negative/non-finite constant intensity (§9.8.1) |
+| E524 | Error   | IR backstop: duplicate output driver name across `noise_processes` after expansion (§9.8.1) |
+| E525 | Error   | IR backstop: `shared_overdispersed` draw method names an unknown driver absent from `noise_processes` (§9.8.1) |
+| E526 | Error   | IR backstop: malformed `joint_gamma` process in `noise_processes` (axis/output mismatch, invalid consumer indices, disallowed dependency, or external/source table mismatch) (§9.8.1) |
+| W204 | Warning | A declared `noise {}` driver or joint process output is never referenced by any transition (independent drivers and entirely unused joint processes are pruned; partially used joint processes are retained with inactive components skipped) (§9.8.1) |
 | E423 | Error   | A destination split's constant weights are not a probability distribution: a weight is not finite or lies outside [0, 1], or all are constant and do not sum to 1 (within `1e-9`) (§9.1.2) |
 | E424 | Error   | A forcing's `lag` is a constant below 0, or not a finite number (§7, "Lagged forcing") |
 | E425 | Error   | A forcing's `lag` that the compiler cannot establish is zero or more: it reads a parameter whose declared range admits a negative value or an `instant` parameter, or is an expression such as a difference (§7, "Lagged forcing") |

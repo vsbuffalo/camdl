@@ -222,8 +222,18 @@ pub fn cmd_eval(a: &crate::args::EvalArgs, compile: crate::util::CompileSettings
     }
 
     let compiled = CompiledModel::new(model.clone())
-        .unwrap_or_else(|e| { out.fail(format!("compile error: {:?}", e)); });
+        .unwrap_or_else(|e| { out.fail(format!("compile error: {}", e)); });
     let params = compiled.default_params.clone();
+
+    if let Some(ref noise_filter) = a.noise {
+        let filter = if noise_filter.is_empty() {
+            None
+        } else {
+            Some(noise_filter.as_str())
+        };
+        eval_noise(&compiled, &params, filter, &out, a.output.as_ref());
+        return;
+    }
 
     let mut resolved: Vec<(String, Expr)> = Vec::new();
     // A define's name is the text before its `=` (or before the `:` of a
@@ -286,6 +296,209 @@ pub fn cmd_eval(a: &crate::args::EvalArgs, compile: crate::util::CompileSettings
     drop(w);
 
     if let Some(ref path) = a.output {
+        out.say(format_args!("eval written to {}", path.display()));
+    }
+}
+
+/// Evaluate and display environmental noise process(es) at the supplied
+/// parameters and bound external tables (`camdl eval --noise [NAME]`).
+fn eval_noise(
+    compiled: &CompiledModel,
+    params: &[f64],
+    filter: Option<&str>,
+    out: &crate::out::Out,
+    output_path: Option<&std::path::PathBuf>,
+) {
+    use sim::compiled_model::CompiledNoiseProcess;
+    use sim::resolved_expr::{eval_resolved, StagedJointGamma};
+    use std::io::Write;
+
+    if compiled.noise_processes.is_empty() {
+        out.fail("error: model declares no environmental noise processes (`noise {}`)".to_string());
+    }
+
+    let selected: Vec<&CompiledNoiseProcess> = match filter {
+        None => compiled.noise_processes.iter().collect(),
+        Some(target) => {
+            let matches: Vec<&CompiledNoiseProcess> = compiled
+                .noise_processes
+                .iter()
+                .filter(|np| match np {
+                    CompiledNoiseProcess::IndependentGamma { name, .. } => name == target,
+                    CompiledNoiseProcess::JointGamma(jg) => jg.name == target,
+                })
+                .collect();
+            if matches.is_empty() {
+                let avail: Vec<&str> = compiled
+                    .noise_processes
+                    .iter()
+                    .map(|np| match np {
+                        CompiledNoiseProcess::IndependentGamma { name, .. } => name.as_str(),
+                        CompiledNoiseProcess::JointGamma(jg) => jg.name.as_str(),
+                    })
+                    .collect();
+                out.fail(format!(
+                    "error: unknown noise process '{target}'. Declared noise processes: {}",
+                    avail.join(", ")
+                ));
+            }
+            matches
+        }
+    };
+
+    let int_s = IntState::new(compiled.int_local_to_global.len());
+    let real_s = RealState::new(compiled.real_local_to_global.len());
+    let per_eval_scratch = sim::resolved_expr::stage_per_eval(
+        compiled,
+        params,
+        compiled.model.simulation.t_start,
+        compiled.model.simulation.dt.unwrap_or(1.0),
+    );
+    let ctx = EvalCtx {
+        model: compiled,
+        int_s: &int_s,
+        real_s: &real_s,
+        params,
+        t: compiled.model.simulation.t_start,
+        dt: compiled.model.simulation.dt.unwrap_or(1.0),
+        projected: None,
+        aux: None,
+        int_float_override: None,
+        per_eval: per_eval_scratch.as_deref(),
+    };
+
+    // Evaluate and validate all selected processes BEFORE opening output so
+    // an invalid parameter vector fails cleanly with non-zero exit status and
+    // no partial output.
+    enum EvaluatedNoise<'a> {
+        Independent { name: &'a str, q: f64 },
+        Joint { jg: &'a sim::compiled_model::CompiledJointGamma, staged: StagedJointGamma },
+    }
+    let mut evaluated = Vec::with_capacity(selected.len());
+    for np in selected {
+        match np {
+            CompiledNoiseProcess::IndependentGamma { name, sigma_sq, .. } => {
+                let q = eval_resolved(sigma_sq, &ctx);
+                if !q.is_finite() {
+                    let err = sim::error::SimError::InvalidNoiseAllocation {
+                        process: name.clone(),
+                        reason: sim::error::NoiseAllocationError::NonFiniteIntensity { value: q },
+                    };
+                    out.fail(format!("error: {err}"));
+                }
+                if q < 0.0 {
+                    let err = sim::error::SimError::InvalidNoiseAllocation {
+                        process: name.clone(),
+                        reason: sim::error::NoiseAllocationError::NegativeIntensity { value: q },
+                    };
+                    out.fail(format!("error: {err}"));
+                }
+                evaluated.push(EvaluatedNoise::Independent { name: name.as_str(), q });
+            }
+            CompiledNoiseProcess::JointGamma(jg) => {
+                let staged = StagedJointGamma::evaluate(jg, &ctx)
+                    .unwrap_or_else(|e| out.fail(format!("error: {e}")));
+                evaluated.push(EvaluatedNoise::Joint { jg, staged });
+            }
+        }
+    }
+
+    let mut w: Box<dyn Write> = match output_path {
+        Some(path) => {
+            let f = std::fs::File::create(path)
+                .unwrap_or_else(|e| out.fail(format!("cannot create {}: {}", path.display(), e)));
+            Box::new(std::io::BufWriter::new(f))
+        }
+        None => Box::new(std::io::BufWriter::new(out.data())),
+    };
+
+    for (idx, item) in evaluated.iter().enumerate() {
+        if idx > 0 {
+            writeln!(w).unwrap();
+        }
+        match item {
+            EvaluatedNoise::Independent { name, q } => {
+                writeln!(w, "Noise process: {name} (independent_gamma, evaluated)").unwrap();
+                writeln!(w, "Marginal intensity: q = {q:.4}").unwrap();
+            }
+            EvaluatedNoise::Joint { jg, staged } => {
+                let q = staged.intensity();
+                writeln!(w, "Noise process: {} (evaluated)", jg.name).unwrap();
+                writeln!(w, "Marginal intensity: q = {q:.4}").unwrap();
+
+                let prefix = format!("{}_", jg.name);
+                let labels: Vec<&str> = jg
+                    .output_names
+                    .iter()
+                    .map(|n| n.strip_prefix(&prefix).unwrap_or(n.as_str()))
+                    .collect();
+
+                writeln!(w).unwrap();
+                writeln!(w, "Components:").unwrap();
+                let fracs = staged.fractions();
+                for (c_idx, comp) in jg.components.iter().enumerate() {
+                    let consumers: Vec<&str> = comp
+                        .consumers
+                        .iter()
+                        .map(|&d| labels[d - jg.base_driver])
+                        .collect();
+                    let status = if comp.active { "" } else { " [inactive]" };
+                    writeln!(
+                        w,
+                        "  {:<16} w = {:.6}  consumers = [{}]{status}",
+                        comp.name,
+                        fracs[c_idx],
+                        consumers.join(", ")
+                    )
+                    .unwrap();
+                }
+
+                let max_resid = staged
+                    .row_sums()
+                    .iter()
+                    .map(|&r| (r - 1.0).abs())
+                    .fold(0.0_f64, f64::max);
+                if max_resid > 0.0 {
+                    writeln!(w).unwrap();
+                    writeln!(w, "Row sums (max |sum - 1| = {max_resid:.2e}):").unwrap();
+                    for (i, &r) in staged.row_sums().iter().enumerate() {
+                        writeln!(w, "  {:<16} sum = {:.12}", labels[i], r).unwrap();
+                    }
+                }
+
+                writeln!(w).unwrap();
+                if q == 0.0 {
+                    writeln!(
+                        w,
+                        "Nominal variance-sharing matrix (q = 0: all multipliers are identically 1 and Pearson correlation is undefined)"
+                    )
+                    .unwrap();
+                } else {
+                    writeln!(w, "Implied correlation matrix:").unwrap();
+                }
+
+                let corr = staged.implied_correlation_matrix(jg);
+                let label_w = labels.iter().map(|s| s.len()).max().unwrap_or(6).max(6) + 2;
+                let col_w = labels.iter().map(|s| s.len()).max().unwrap_or(6).max(8) + 2;
+
+                write!(w, "  {:label_w$}", "").unwrap();
+                for lbl in &labels {
+                    write!(w, "{lbl:>col_w$}").unwrap();
+                }
+                writeln!(w).unwrap();
+                for (i, lbl) in labels.iter().enumerate() {
+                    write!(w, "  {lbl:<label_w$}").unwrap();
+                    for j in 0..labels.len() {
+                        write!(w, "{:>col_w$.4}", corr[i][j]).unwrap();
+                    }
+                    writeln!(w).unwrap();
+                }
+            }
+        }
+    }
+    drop(w);
+
+    if let Some(path) = output_path {
         out.say(format_args!("eval written to {}", path.display()));
     }
 }

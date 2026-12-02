@@ -650,7 +650,7 @@ mod tests {
                 rate_grad: HashMap::new(),
                 lineage: None,
             }],
-            noise_drivers: vec![],
+            noise_processes: vec![],
             ode_equations: vec![],
             time_functions: vec![],
             tables: vec![],

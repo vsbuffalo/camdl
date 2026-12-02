@@ -1426,6 +1426,7 @@ type inspect_cmd =
   | Dims                                (** [--dims]: the physical dimension inferred for each parameter, such as [T^-1] for a rate; not the model's [dimensions]. *)
   | Tables of string option             (** [--tables [PATTERN]]: each table's source and values, labelled by level. *)
   | Forcings of string option           (** [--forcings [PATTERN]]: each forcing and its definition. *)
+  | Noise of string option              (** [--noise [PATTERN]]: each noise process, its components, and implied correlation matrix. *)
   | CostReport                          (** [--cost-report]: where the work of evaluating the rates lies. *)
 
 (** The options of one [camdlc inspect] run. *)
@@ -1434,6 +1435,145 @@ type inspect_opts = {
   ascii    : bool;   (** [--ascii]: write operators in ASCII, [*] rather than [×]. Only the [--transitions] and [--count] reports read it. *)
   no_color : bool;   (** [--no-color]: turn colour off, overriding the environment. *)
 }
+
+(* ── Noise process inspection (`--noise [PATTERN]`) ──────────────────────── *)
+
+let format_axis (ax : Ir.noise_axis) : string =
+  if ax.na_label = ax.na_dim then ax.na_dim
+  else Printf.sprintf "%s: %s" ax.na_label ax.na_dim
+
+let expr_const_opt = function
+  | Ir.Const f -> Some f
+  | Ir.UnitLiteral { value; _ } -> Some value
+  | _ -> None
+
+let pp_noise_expr ~ascii ppf e =
+  let split = Pp_expr.make_split_map [] [] in
+  Pp_expr.pp ~mode:Pp_expr.Dsl ~split ~ascii ppf e
+
+let render_noise_expr ~ascii e =
+  Fmt.str "%a" (pp_noise_expr ~ascii) e
+
+let run_noise ppf (model : Ir.model) ctx (pat : string option) ~ascii =
+  let matches name = match pat with
+    | None -> true
+    | Some p -> glob_match p name
+  in
+  let procs = List.filter (fun np -> matches (Ir.noise_process_name np)) model.noise_processes in
+  if procs = [] then begin
+    (match pat with
+     | None -> Fmt.pf ppf "No noise processes declared.@\n"
+     | Some p -> Fmt.pf ppf "No noise processes matching '%s'.@\n" p);
+    ()
+  end else
+  List.iteri (fun idx np ->
+    if idx > 0 then Fmt.pf ppf "@\n";
+    match np with
+    | Ir.IndependentGamma { nd_name; nd_sigma_sq; _ } ->
+      let used = Expander.is_noise_driver_used ctx nd_name in
+      Fmt.pf ppf "Noise process: %s@\n" nd_name;
+      Fmt.pf ppf "Kind:          gamma_white_noise (independent)@\n";
+      Fmt.pf ppf "Status:        %s@\n" (if used then "active" else "inactive (unused)");
+      Fmt.pf ppf "Intensity:     %s@\n" (render_noise_expr ~ascii nd_sigma_sq)
+    | Ir.JointGamma { jg_name; jg_output_axes; jg_outputs; jg_component_axis;
+                      jg_source_table; jg_sigma_sq; jg_allocation } ->
+      let n_out = List.length jg_outputs in
+      let used_outputs = List.filter (Expander.is_noise_driver_used ctx) jg_outputs in
+      let n_used = List.length used_outputs in
+      let status =
+        if n_used = 0 then "inactive (unused)"
+        else if n_used = n_out then Printf.sprintf "active (%d/%d outputs used)" n_used n_out
+        else Printf.sprintf "partially active (%d/%d outputs used)" n_used n_out
+      in
+      let short_labels =
+        let prefix = jg_name ^ "_" in
+        let plen = String.length prefix in
+        List.map (fun o ->
+          if String.length o > plen && String.sub o 0 plen = prefix then
+            String.sub o plen (String.length o - plen)
+          else o) jg_outputs
+      in
+      let short_arr = Array.of_list short_labels in
+      Fmt.pf ppf "Noise process: %s@\n" jg_name;
+      Fmt.pf ppf "Kind:          gamma_white_noise (joint)@\n";
+      Fmt.pf ppf "Status:        %s@\n" status;
+      Option.iter (fun t -> Fmt.pf ppf "Source table:  %s@\n" t) jg_source_table;
+      Fmt.pf ppf "Output axes:   %s (%d outputs)@\n"
+        (String.concat ", " (List.map format_axis jg_output_axes)) n_out;
+      Option.iter (fun cax ->
+        Fmt.pf ppf "Component axis: %s (%d components)@\n"
+          (format_axis cax) (List.length cax.na_levels)
+      ) jg_component_axis;
+      Fmt.pf ppf "Marginal intensity: %s@\n" (render_noise_expr ~ascii jg_sigma_sq);
+      if n_used > 0 && n_used < n_out then begin
+        let unused_labels = List.filter_map (fun (o, lbl) ->
+          if Expander.is_noise_driver_used ctx o then None else Some lbl)
+          (List.combine jg_outputs short_labels) in
+        Fmt.pf ppf "Unused outputs: %s@\n" (String.concat ", " unused_labels)
+      end;
+      (match jg_allocation with
+       | Ir.AllocExternalTable tname ->
+         Fmt.pf ppf "@\nAllocation: external table '%s' (values supplied at run time; \
+                     run `camdl eval --noise %s --params ... --table %s=...` for \
+                     evaluated correlations)@\n" tname jg_name tname
+       | Ir.AllocComponents comps ->
+         Fmt.pf ppf "@\nComponents:@\n";
+         let name_w = List.fold_left (fun acc (c : Ir.gamma_component) -> max acc (String.length c.gc_name)) 4 comps in
+         let frac_strs = List.map (fun (c : Ir.gamma_component) -> render_noise_expr ~ascii c.gc_fraction) comps in
+         let frac_w = List.fold_left (fun acc s -> max acc (String.length s)) 4 frac_strs in
+         List.iter2 (fun (c : Ir.gamma_component) fs ->
+           let cons = match c.gc_consumers with
+             | [] -> "none"
+             | cs -> String.concat ", " (List.map (fun i -> short_arr.(i)) cs)
+           in
+           Fmt.pf ppf "  %-*s  fraction = %-*s  consumers = %s@\n"
+             name_w c.gc_name frac_w fs cons
+         ) comps frac_strs;
+         (* Build implied correlation matrix R_{ij} = sum_{s: i,j in consumers(s)} w_s *)
+         let all_const = List.for_all (fun (c : Ir.gamma_component) ->
+           expr_const_opt c.gc_fraction <> None) comps in
+         let cells = Array.init n_out (fun i ->
+           Array.init n_out (fun j ->
+             if i = j then
+               if all_const then "1.0000" else "1"
+             else
+               let shared = List.filter (fun (c : Ir.gamma_component) ->
+                 List.mem i c.gc_consumers && List.mem j c.gc_consumers) comps in
+               if all_const then
+                 let sum = List.fold_left (fun acc (c : Ir.gamma_component) ->
+                   match expr_const_opt c.gc_fraction with Some v -> acc +. v | None -> acc) 0.0 shared in
+                 Printf.sprintf "%.4f" sum
+               else
+                 match shared with
+                 | [] -> "0"
+                 | cs ->
+                   String.concat " + " (List.map (fun (c : Ir.gamma_component) ->
+                     render_noise_expr ~ascii c.gc_fraction) cs)
+           )
+         ) in
+         let mode_label =
+           if all_const then "numeric; defined for q > 0"
+           else "symbolic; defined for q > 0"
+         in
+         Fmt.pf ppf "@\nImplied correlation matrix (%s):@\n" mode_label;
+         let row_w = List.fold_left (fun acc s -> max acc (String.length s)) 4 short_labels in
+         let col_w = Array.init n_out (fun j ->
+           let w = ref (String.length short_arr.(j)) in
+           for i = 0 to n_out - 1 do w := max !w (String.length cells.(i).(j)) done;
+           !w) in
+         Fmt.pf ppf "  %*s" row_w "";
+         for j = 0 to n_out - 1 do
+           Fmt.pf ppf "  %-*s" col_w.(j) short_arr.(j)
+         done;
+         Fmt.pf ppf "@\n";
+         for i = 0 to n_out - 1 do
+           Fmt.pf ppf "  %-*s" row_w short_arr.(i);
+           for j = 0 to n_out - 1 do
+             Fmt.pf ppf "  %-*s" col_w.(j) cells.(i).(j)
+           done;
+           Fmt.pf ppf "@\n"
+         done)
+  ) procs
 
 let run_inspect path opts =
   let name = Filename.basename path |> Filename.remove_extension in
@@ -1473,6 +1613,8 @@ let run_inspect path opts =
        run_tables ppf model ctx pat
      | Forcings pat ->
        run_forcings ppf model pat
+     | Noise pat ->
+       run_noise ppf model ctx pat ~ascii:opts.ascii
      | CostReport ->
        run_cost_report ppf model ctx)
 

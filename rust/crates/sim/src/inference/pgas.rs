@@ -1525,6 +1525,21 @@ fn exit_and_split_log_density(
 /// and split ordering as step_one. If this function computes p_split
 /// differently from how step_one drew the split, ancestor weights will
 /// be wrong and the sampler will degenerate silently.
+/// Axis-3 capability guard: PGAS and NUTS refuse models with correlated
+/// `JointGamma` environmental noise processes because multiplying independent
+/// marginal densities for correlated outputs targets the wrong posterior.
+pub(crate) fn refuse_joint_gamma_in_pgas(model: &CompiledModel) -> Result<(), SimError> {
+    if !model.has_joint_gamma {
+        return Ok(());
+    }
+    let names = model.joint_gamma_names().join(", ");
+    Err(SimError::Validation(format!(
+        "PGAS does not support correlated joint environmental noise processes ({names}): \
+         correlated gamma-sum multipliers do not factorize into independent marginal \
+         densities for CSMC-AS / NUTS. Use `algorithm = pmmh` or `algorithm = if2` instead."
+    )))
+}
+
 pub fn log_transition_density_substep(
     model: &CompiledModel,
     counts_before: &[i64],
@@ -1538,6 +1553,7 @@ pub fn log_transition_density_substep(
     // these `params`, as in step_one.
     per_eval: Option<&[f64]>,
 ) -> Result<f64, SimError> {
+    refuse_joint_gamma_in_pgas(model)?;
     let n_int = model.int_local_to_global.len();
     let n_tr = model.model.transitions.len();
 
@@ -1566,7 +1582,7 @@ pub fn log_transition_density_substep(
         }
     }
 
-    let n_drivers = model.model.noise_drivers.len();
+    let n_drivers = model.n_noise_drivers;
     if gammas.len() < n_drivers {
         log::debug!(
             "log_transition_density_substep: record holds {} gamma multipliers \
@@ -1735,16 +1751,17 @@ pub fn fold_gamma_multiplier_log_density_substep(
     dt: f64,
     per_eval: Option<&[f64]>,
     acc: &mut f64,
-) -> usize {
-    let n_drivers = model.model.noise_drivers.len();
+) -> Result<usize, SimError> {
+    refuse_joint_gamma_in_pgas(model)?;
+    let n_drivers = model.n_noise_drivers;
     if gammas.is_empty() && n_drivers == 0 {
-        return 0;
+        return Ok(0);
     }
     if gammas.len() < n_drivers {
         // Force the caller's desync check (`consumed != gammas.len()`) to
         // reject a truncated record (including in `splice_log_ratio` where
         // `log_transition_density_substep` is skipped at `t == substep`).
-        return n_drivers;
+        return Ok(n_drivers);
     }
     let n_tr = model.model.transitions.len();
     let mut int_s_local = IntState::new(model.int_local_to_global.len());
@@ -1755,18 +1772,26 @@ pub fn fold_gamma_multiplier_log_density_substep(
         params, t, dt,
         projected: None, aux: None, int_float_override: None, per_eval,
     };
-    // Shared noise drivers live in the fixed prefix `gammas[0..n_drivers]`,
-    // scored once per driver regardless of how many transitions consume them.
-    for d in 0..n_drivers {
-        let sigma_sq = eval_resolved(&model.resolved.noise_driver_sigma_sq[d], &ctx);
-        if sigma_sq > OVERDISP_SIGMA_SQ_FLOOR {
-            *acc += crate::inference::obs_loglik::gamma_multiplier_log_density(
-                dt / sigma_sq, sigma_sq / dt, gammas[d]);
+    // Independent shared noise drivers live in the fixed prefix
+    // `gammas[0..n_drivers]`, scored once per driver regardless of how many
+    // transitions consume them.
+    for np in &model.noise_processes {
+        if let crate::compiled_model::CompiledNoiseProcess::IndependentGamma {
+            driver,
+            sigma_sq: nd_sigma_sq,
+            ..
+        } = np
+        {
+            let sigma_sq = eval_resolved(nd_sigma_sq, &ctx);
+            if sigma_sq > OVERDISP_SIGMA_SQ_FLOOR {
+                *acc += crate::inference::obs_loglik::gamma_multiplier_log_density(
+                    dt / sigma_sq, sigma_sq / dt, gammas[*driver]);
+            }
         }
     }
     let mut consumed = n_drivers;
     if !model.has_unshared_overdispersion {
-        return consumed;
+        return Ok(consumed);
     }
     let mut local_props = vec![0.0; n_tr];
     let _ = eval_propensities(model, &int_s_local, &real_s_local,
@@ -1792,7 +1817,7 @@ pub fn fold_gamma_multiplier_log_density_substep(
             }
         }
     }
-    consumed
+    Ok(consumed)
 }
 
 /// Complete-data log-likelihood: sum of transition densities + observation
@@ -1816,6 +1841,7 @@ pub fn complete_data_loglik(
     obs_model: &super::multi_stream_obs::MultiStreamObsModel,
     obs_at_substep: &ObsAtSubstep,
 ) -> Result<LogLikComponents, SimError> {
+    refuse_joint_gamma_in_pgas(model)?;
     let n_substeps = trajectory.substeps.len();
     let n_tr = model.model.transitions.len();
     // Stage the per-eval prologue once for this θ (`params` fixed for the whole
@@ -1952,8 +1978,8 @@ pub fn complete_data_loglik(
         let gamma_consumed = fold_gamma_multiplier_log_density_substep(
             model, &rec.counts_before, &rec.gammas, params, t, dt_s, per_eval,
             &mut transition_ll,
-        );
-        if (!rec.gammas.is_empty() || !model.model.noise_drivers.is_empty())
+        )?;
+        if (!rec.gammas.is_empty() || model.n_noise_drivers > 0)
             && gamma_consumed != rec.gammas.len()
         {
             // Unreachable via `td` above, which refuses a state that cannot
@@ -2222,11 +2248,12 @@ pub fn simulate_reference_on_grid(
     let (init_int, _) = model.initial_state_draw(params, rng)?;
     let n_tr = model.model.transitions.len();
 
-    // Stage the per-eval prologue once for this θ (`params` fixed for the whole
+    // Stage per-eval prologue once for this θ (`params` fixed for the whole
     // reference walk) and thread it into every substep's rate eval.
-    let per_eval_scratch =
-        crate::resolved_expr::stage_per_eval(model, params, model.model.simulation.t_start, dt);
-    let per_eval = per_eval_scratch.as_deref();
+    let staged_eval =
+        crate::resolved_expr::stage_eval(model, params, model.model.simulation.t_start, dt)?;
+    let staged = staged_eval.as_ref();
+    let per_eval = staged.and_then(|s| s.bindings());
 
     // The effects at t_start act on x₀ before the first substep.
     let mut counts = init_int.counts.clone();
@@ -2247,7 +2274,7 @@ pub fn simulate_reference_on_grid(
         let counts_before = counts.clone();
         // Populate the due batch step_one applies: the plan's batch for step s + 1.
         fill_producer_batch(model, plan, s, &mut scratch.effect_batch);
-        step_one(model, &mut counts, &mut flows, &mut real, params, t0, dt_s, per_eval, rng, &mut scratch)?;
+        step_one(model, &mut counts, &mut flows, &mut real, params, t0, dt_s, staged, rng, &mut scratch)?;
 
         // Verify: density evaluation of this record won't produce k > n.
         // This catches state/flow mismatches before they cause -inf later.
@@ -2527,7 +2554,7 @@ pub fn reference_baseline(
         fold_gamma_multiplier_log_density_substep(
             model, &rec.counts_before, &rec.gammas, params,
             rec.t0, rec.dt_substep, per_eval, &mut gamma[t],
-        );
+        )?;
         for (i, &f) in rec.flows.iter().enumerate() {
             cum_flows[i] += f;
         }
@@ -2684,7 +2711,7 @@ pub fn splice_log_ratio(
         let gamma_consumed = fold_gamma_multiplier_log_density_substep(
             model, &shifted_before, &rec.gammas, params,
             rec.t0, rec.dt_substep, per_eval, &mut gamma_ll,
-        );
+        )?;
         if gamma_consumed != rec.gammas.len() {
             // The shifted state skips a source group or a zero-rate member that
             // the record's positional gamma binding assumed. Unproducible noise.
@@ -2873,14 +2900,16 @@ pub fn csmc_as(
     // the filter alone" on a real fit.
     ancestor_sampling: bool,
 ) -> Result<(PGASTrajectory, CSMCDiagnostics), SimError> {
+    refuse_joint_gamma_in_pgas(model)?;
     let t_start = model.model.simulation.t_start;
     let n_substeps = reference.substeps.len();
     // Stage the per-eval prologue once for this sweep (θ = `params` fixed
     // across the conditional filter; NUTS perturbs θ only between sweeps)
     // and thread it into every producer/density eval below. `None` ⇒ on-demand.
-    let per_eval_scratch =
-        crate::resolved_expr::stage_per_eval(model, params, t_start, dt);
-    let per_eval = per_eval_scratch.as_deref();
+    let staged_eval =
+        crate::resolved_expr::stage_eval(model, params, t_start, dt)?;
+    let staged = staged_eval.as_ref();
+    let per_eval = staged.and_then(|s| s.bindings());
     let n_tr = model.model.transitions.len();
     let j_ref = n_particles - 1; // reference particle is the last slot
 
@@ -3163,8 +3192,8 @@ pub fn csmc_as(
                 step_one(
                     model, cnt, flows, real,
                     // `step_dt` is the realized substep (clipped under Exact).
-                    // `per_eval`: staged once for this sweep, threaded in.
-                    params, t, step_dt, per_eval, rng, scratch,
+                    // `staged`: staged once for this sweep, threaded in.
+                    params, t, step_dt, staged, rng, scratch,
                 )?;
 
                 std::mem::swap(gammas, &mut scratch.gamma_used);
@@ -3763,6 +3792,7 @@ pub fn run_pgas(
     config_hash: String,
 ) -> Result<PGASResult, SimError> {
     let say = |e: PgasEvent| if let Some(f) = on_event { f(e) };
+    refuse_joint_gamma_in_pgas(model)?;
     let d = if2_params.len();
     assert_eq!(d, priors.len(), "priors must match if2_params length");
 

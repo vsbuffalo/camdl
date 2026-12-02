@@ -704,8 +704,7 @@ impl StatefulRng {
             (fraction * dt) / intensity
         };
         let direct_scale = intensity / dt;
-        if direct_alpha >= 1.0
-            && direct_alpha < LARGE_SHAPE_APPROX_THRESHOLD
+        if (1.0..LARGE_SHAPE_APPROX_THRESHOLD).contains(&direct_alpha)
             && direct_scale > 0.0
             && direct_scale.is_finite()
         {

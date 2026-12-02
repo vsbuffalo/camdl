@@ -194,10 +194,12 @@ pub fn unconditional_smc_pass(
     let n_substeps = grid.len();
     let n_tr = model.model.transitions.len();
 
-    // Stage the per-eval prologue once for this θ, as every other
+    crate::inference::pgas::refuse_joint_gamma_in_pgas(model)?;
+    // Stage per-eval prologue once for this θ, as every other
     // producer/density loop does, and lend it into each substep's rate eval.
-    let per_eval_scratch = crate::resolved_expr::stage_per_eval(model, params, t_start, dt);
-    let per_eval = per_eval_scratch.as_deref();
+    let staged_eval = crate::resolved_expr::stage_eval(model, params, t_start, dt)?;
+    let staged = staged_eval.as_ref();
+    let per_eval = staged.and_then(|s| s.bindings());
 
     let seed = seed ^ INIT_SEED_SALT;
     let mut rngs = init_particle_rngs(seed, n_particles, 0, binomial);
@@ -353,7 +355,7 @@ pub fn unconditional_smc_pass(
                     // `classify` is the shared policy: `?` tears the pass down on
                     // a non-recoverable error, `true` kills this particle only.
                     let died = DeathMask::classify(step_one(
-                        model, cnt, flows, real, params, t, step_dt, per_eval, rng, scratch,
+                        model, cnt, flows, real, params, t, step_dt, staged, rng, scratch,
                     ))?;
                     std::mem::swap(gammas, &mut scratch.gamma_used);
                     Ok(died)
