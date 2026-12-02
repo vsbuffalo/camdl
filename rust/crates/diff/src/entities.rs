@@ -175,8 +175,8 @@ pub fn entities(model: &DeclaredModel) -> Vec<Entity> {
         out.push(provided(e, "definition", std::slice::from_ref(&d.name)));
     }
     for t in tables {
-        let e = entity(Category::Table, t.names.join(", "), t, &t.source_text);
-        out.push(provided(e, "table", &t.names));
+        let e = entity(Category::Table, t.name.clone(), t, &t.source_text);
+        out.push(provided(e, "table", std::slice::from_ref(&t.name)));
     }
     for t in time_inputs {
         let e = entity(Category::TimeInput, t.name.clone(), t, &t.source_text);

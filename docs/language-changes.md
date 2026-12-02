@@ -13,6 +13,150 @@ How to read an entry: **what changed**, the **migration** (old → new), and the
 
 ---
 
+## 2026-12-01 — list tables (`kind[]`), `at LIST` schedules, and same-step collision refusal
+
+**What.** Tables can now hold a variable-length list per cell by writing `[]`
+after the kind and optional unit: unindexed lists (`summer_start : instant[]`)
+or ragged per-level lists (`campaigns[patch] : instant[]`). Event and
+intervention schedules (`at` on `transfer`/`add` and `at =` on block-form `set`)
+now accept any `instant[]` list table directly (`at summer_start`,
+`at campaigns[p]`), a bare `date_range(...)`, or a bracketed list that splices
+lists (`at [0, summer_start]`). Empty schedules are legal and fire nothing (with
+an informational notice grouped by declared event name when no occurrences fall
+in the simulation window).
+
+**Breaking change to listed schedules (was spec §13.2).** Two in-window
+occurrences of one listed schedule that would be applied at the same time are
+now **refused** at run start and at fit pre-flight instead of silently
+deduplicating to one fire: on a discrete-time backend (chain-binomial), two
+in-window instants that snap to the same step (including the shortened last step
+at `t_end`, or exact duplicates such as `at [2.0, 2.0]`); on continuous-time
+backends (ODE, Gillespie), two in-window instants within `1e-10` (or exact
+duplicates). The check covers constant entries and entries read from tables
+(list tables and constant scalar lookups), including constant entries inside a
+mixed schedule (`at [2.3, 2.4, campaign_day]`). Collisions involving a
+parameter-dependent entry still deduplicate. Out-of-window dates do not trigger
+a refusal, and two separate events on the same step still both apply.
+
+**Migration.** For a schedule that intentionally deduplicated two close times on
+a discrete grid (such as `at [2.3, 2.4]` at `dt = 1`), either remove the
+duplicate time, use a finer `dt` so the two occurrences land on separate steps,
+or split them into two separate events if both firings were meant. To pass a
+list of dates to a schedule, declare it as `instant[]` (not `real[]` or another
+kind) and pass it directly to `at` rather than indexing it (`summer_start[3]`
+and `[i in summer_start]` are refused).
+
+**Diagnostic.** For a non-`instant[]` list in a schedule or using a list table
+where a scalar or dimension is expected: **E385**. For a same-step or
+same-instant schedule collision: runtime / fit pre-flight error naming the
+event, both conflicting instants, and the shared step or instant.
+
+---
+
+## 2026-12-01 — one long-format file format for `read()` and `external()`
+
+**What.** `read("path")` and `external("NAME")` now read the exact same unquoted
+delimited long-format TSV/CSV file: `.tsv` (tab) or `.csv` (comma), leading
+UTF-8 BOM stripped, `\r\n`/`\n` line endings stripped (never trailing tabs),
+blank and `#` comment lines skipped anywhere, and every data row matching the
+header column count. The old headerless row-major CSV/TSV and JSON array formats
+for `external("NAME")` are removed.
+
+Columns are now matched strictly **by header name** (in any order), never by
+position: each index column's header must equal its axis label and the value
+column's header must equal the table's name. Blank or duplicate column headers
+anywhere in the file are refused. An unread column whose header matches any
+declared dimension not on the table is refused by default unless acknowledged
+with `ignore = ["col"]` on `read(...)` or `external(...)`; stale or redundant
+`ignore` entries are refused. Multiple tables sharing one file are declared one
+table per line (each reading its own value column by name).
+
+ISO dates (`YYYY-MM-DD`) in file cells are accepted only on `instant` tables (in
+a model with `origin`) and are now refused on `duration` tables. `default` must
+match the table's cell cardinality: a signed constant number (or
+`date("YYYY-MM-DD")` for `instant`) on a one-value table, `default = []` only on
+an indexed list table, and no `default` on an unindexed list table.
+
+**Migration.** Convert headerless or JSON `external("NAME")` files to
+long-format TSV/CSV with a header row naming each axis label and the table name
+(e.g. `src	dst	contact`). Ensure every `read()` file's headers match its axis
+labels and table name (or label an axis in the declaration, such as
+`pop[lga: patch]`). If a file includes a metadata column that shares a name with
+an unrelated declared dimension, pass `ignore = ["col"]`. Change `duration`
+tables holding calendar dates to `instant`.
+
+**Diagnostic.** **E383** for blank/duplicate headers, missing expected axis or
+value columns, unread dimension-named columns without `ignore`, or invalid
+`ignore` entries; **E384** for a `default` argument that does not match the
+table's cell cardinality or is non-constant; **E209** for an ISO date in a
+`duration` table; and at bind time for `external()`, a runtime error naming the
+expected headers when given a headerless or JSON file.
+
+---
+
+## 2026-12-01 — table declarations put axes in brackets and require kind, unit, and range checks
+
+**What.** Table declarations now match indexed parameter syntax:
+`NAME[AXIS, ...] : KIND [UNIT]? ([]?) = SOURCE` (or
+`NAME : KIND [UNIT]? [] =
+SOURCE` for an unindexed list).
+
+- **Axes and labels.** Index dimensions move into `[...]` on the table name
+  instead of `NAME : D1 × D2`. An axis is `dim` (label defaults to `dim`) or
+  `label: dim` (`from` and `to` are allowed as labels). Whenever a table repeats
+  the same dimension on more than one axis, every repeated axis must carry a
+  distinct explicit label (`C[a: age, b: age]`,
+  `mobility[src: patch, dst:
+  patch]`). Lookups accept named indices by axis
+  label (`mobility[src = q, dst =
+  p]`) as well as positional indices.
+  Duplicate axis labels, an axis label equal to the table name, and an explicit
+  label matching another declared dimension are refused.
+- **One table per declaration.** Multi-name declarations
+  (`pop, init_sus : patch
+  = read(...)`) are removed; write one declaration per
+  table.
+- **Mandatory cell kind and units.** Every table states one of `count`, `rate`,
+  `probability`, `duration`, `instant`, `positive`, or `real`. `rate` requires a
+  per-time unit (`'per_day`, `'per_week`, `'per_month`, `'per_year`); `duration`
+  requires a duration unit (`'days`, `'weeks`, `'months`, `'years`); `positive`
+  and `real` take an optional unit; `count`, `probability`, and `instant` take
+  no unit.
+- **Constant range checks.** Constant table cells (inline or file-loaded) and
+  `default` values are checked for finiteness (before and after unit scaling)
+  and against the kind's range: `rate`, `positive`, `count`, and `duration`
+  `>= 0` (0 accepted); `probability` in `[0, 1]`; `real` and `instant` finite.
+  (Compound parameter expressions in inline cells are not yet range-checked at
+  evaluation time.)
+- **Fixed-size cell brackets.** `real[6]` on a table cell is reserved and
+  refused rather than giving a bare syntax error.
+
+**Migration.** Rewrite every table declaration to the bracketed form with an
+explicit kind and required unit:
+
+```camdl
+# old
+pop, init_sus : patch = read("data/demographics.tsv")
+fertility     : age 'per_year = [0.0, 0.04]
+C_age         : age × age 'ratio = [[12.0, 4.0], [4.0, 8.0]]
+start         : patch : instant = read("data/start.tsv")
+
+# new
+pop[patch]            : count          = read("data/demographics.tsv")
+init_sus[patch]       : probability    = read("data/demographics.tsv")
+fertility[age]        : rate 'per_year = [0.0, 0.04]
+C_age[a: age, b: age] : real 'ratio    = [[12.0, 4.0], [4.0, 8.0]]
+start[patch]          : instant        = read("data/start.tsv")
+```
+
+**Diagnostic.** **E128** for removed declaration forms (with a hint giving the
+exact replacement); **E129** for reserved fixed-size cell brackets (`real[6]`);
+**E380** for missing, forbidden, or mismatched table units; **E381** for missing
+or colliding axis labels; **E382** for non-finite or out-of-range constant cells
+or defaults.
+
+---
+
 ## 2026-11-28 — a forcing's fixed value must be defined arithmetic
 
 **What.** Some values of a forcing are computed once, when the model is built: a

@@ -149,7 +149,7 @@ def gen_camdl(P: int, A: int, coupling: str, grad: str, observe: bool = False,
     if coupling == "on":
         w_lit = _w_matrix_sparse(P, coupling_degree) if coupling_degree > 0 else _w_matrix(P)
         L.append("tables {")
-        L.append(f"  W : patch × patch = {w_lit}")
+        L.append(f"  W[from: patch, to: patch] : real = {w_lit}")
         L.append("}")
         L.append("")
 
@@ -346,8 +346,8 @@ def gen_polio(P: int, A: int, grad: str, observe: bool = False,
 
     L.append("tables {")
     if coupling_degree > 0:
-        L.append(f"  W_patch : patch × patch = {_w_matrix_sparse(P, coupling_degree)}")
-    L.append(f"  C_age   : age × age     = {_c_matrix(A)}")
+        L.append(f"  W_patch[from: patch, to: patch] : real = {_w_matrix_sparse(P, coupling_degree)}")
+    L.append(f"  C_age[from: age, to: age]       : positive = {_c_matrix(A)}")
     L.append("}")
     L.append("")
 

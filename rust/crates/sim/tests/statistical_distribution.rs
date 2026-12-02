@@ -326,6 +326,7 @@ fn test_fraction_transfer_edge_cases() {
                 fraction: Expr::Const(ConstExpr { value: frac }),
                 fraction_grad: Default::default(),
             })],
+            schedule_sources: vec![],
         };
         let model = Model {
             constants: vec![],

@@ -15,8 +15,8 @@ use std::collections::HashMap;
 use ir::{
     expr::{Expr, TableLookupExpr, TableLookupWrap},
     model::{Compartment, CompartmentKind, InitialConditions, OutputConfig, OutputSchedule, SimulationConfig},
-    parameter::{ParamValue, Parameter},
-    table::{OobPolicy, Table, TableSource},
+    parameter::{ParamKind, ParamValue, Parameter},
+    table::{OobPolicy, Table, TableValues},
     transition::{DrawMethod, StoichiometryEntry, Transition},
     Model,
 };
@@ -66,9 +66,10 @@ fn decay_model() -> Model {
         time_functions: vec![],
         tables: vec![Table {
             name: "k_tbl".into(),
-            source: TableSource::Inline { values: vec![Expr::param("k")] },
+            axes: vec![],
+            kind: ParamKind::Real,
+            values: TableValues::Scalars(vec![Expr::param("k")]),
             out_of_bounds: OobPolicy::Error,
-            cell_kind: None,
         }],
         interventions: vec![],
         observations: vec![],

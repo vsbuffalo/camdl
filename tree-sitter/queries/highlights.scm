@@ -174,7 +174,8 @@
 (index_binding dim:  (identifier) @type)
 (index_binding next: (identifier) @variable)
 
-(table_dim_entry dim:        (identifier) @type)
+(table_axis label: (identifier) @property)
+(table_axis dim:   (identifier) @type)
 
 (param_index dim: (identifier) @type)
 (param_prior dist: (identifier) @function.builtin)
@@ -196,7 +197,7 @@
 ; can color distinctly from user functions.
 ((call_expr func: (identifier) @function.builtin)
   (#match? @function.builtin
-   "^(date|add_calendar_days|add_calendar_weeks|add_calendar_months|add_calendar_years|date_range|read|read_levels|read_long|defines|incidence|cumulative|prevalence|overdispersed|deterministic|exp|log|min|max|mod|abs|sqrt|floor|ceil|round)$"))
+   "^(date|add_calendar_days|add_calendar_weeks|add_calendar_months|add_calendar_years|date_range|read|read_levels|read_long|external|defines|incidence|cumulative|prevalence|overdispersed|deterministic|exp|log|min|max|mod|abs|sqrt|floor|ceil|round)$"))
 
 ; Distribution names (in priors and likelihoods).
 ((call_expr func: (identifier) @function.builtin)

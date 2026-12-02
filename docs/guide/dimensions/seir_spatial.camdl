@@ -17,8 +17,8 @@ parameters {
 let N[p in patch] = S[p] + E[p] + I[p] + R[p]
 
 tables {
-  pop : patch         = read("data/patch_pop.tsv")
-  adj : patch × patch = read("data/spatial_adj.tsv", default = 0.0)
+  pop[patch]                  : count = read("data/patch_pop.tsv")
+  adj[from: patch, to: patch] : real  = read("data/spatial_adj.tsv", default = 0.0)
 }
 
 transitions {

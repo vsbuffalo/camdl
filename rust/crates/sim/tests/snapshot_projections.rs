@@ -343,6 +343,7 @@ fn snapshot_reads_post_intervention_state() {
                 fraction: Expr::Const(ConstExpr { value: 0.5 }),
                 fraction_grad: Default::default(),
             })],
+            schedule_sources: vec![],
         }],
         observations: vec![IrObservationModel {
             name: "obs".into(),

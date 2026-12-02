@@ -1,4 +1,4 @@
-{"ir_version":"0.50","validated_by":"ocaml-compiler-v0.50","model":{"name":"table_time_dimension","version":"0.3","time_unit":"days","description":null,"compartments":[
+{"ir_version":"0.51","validated_by":"ocaml-compiler-v0.51","model":{"name":"table_time_dimension","version":"0.3","time_unit":"days","description":null,"compartments":[
 {"name":"S_north","kind":"integer"},
 {"name":"S_south","kind":"integer"},
 {"name":"I_north","kind":"integer"},
@@ -12,7 +12,7 @@
 {"name":"contact_north","kind":{"interpolated":{"times":[{"const":0.0},{"const":10.0},{"const":20.0}],"values":[{"const":1.0},{"const":2.0},{"const":1.5}],"method":"linear"}},"dim":[0,0]},
 {"name":"contact_south","kind":{"interpolated":{"times":[{"const":0.0},{"const":10.0},{"const":20.0}],"values":[{"const":0.5},{"const":0.8},{"const":0.6}],"method":"linear"}},"dim":[0,0]}
 ],"tables":[
-{"name":"contact_data","values":[{"const":1.0},{"const":2.0},{"const":1.5},{"const":0.5},{"const":0.8},{"const":0.6}],"out_of_bounds":"error"}
+{"name":"contact_data","axes":[{"label":"patch","dim":"patch","levels":["north","south"]},{"label":"week","dim":"week","levels":["0","10","20"]}],"kind":"positive","values":{"scalars":[{"const":1.0},{"const":2.0},{"const":1.5},{"const":0.5},{"const":0.8},{"const":0.6}]},"out_of_bounds":"error"}
 ],"interventions":[],"observations":[],"parameters":[
 {"name":"beta","value":{"mode":"estimated","bounds":[0.001,2.0],"prior":"flat"},"param_kind":"rate","param_dim":null},
 {"name":"gamma","value":{"mode":"estimated","bounds":[0.01,1.0],"prior":"flat"},"param_kind":"rate","param_dim":null}
@@ -22,7 +22,7 @@
 ],"lets":[
 {"name":"N_north","lowering":{"lowered":{"expr":{"pop_sum":["S_north","I_north"]}}}},
 {"name":"N_south","lowering":{"lowered":{"expr":{"pop_sum":["S_south","I_south"]}}}}
-]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[{"path":"data/weeks.tsv","sha256":"22d5675e845400ecb1dd30fd00e6fcd22447ea0f93fb7e012a872ee3f10677f7"},{"path":"data/contact_by_week.tsv","sha256":"dc0dad281ba18de67f3742ef9f3a264ec9c08c2cb51f34bddaed934557072924"}]},"time_unit":"days","description":null,"origin":null,"dimensions":[
+]},"declared":{"schema_version":1,"compile_inputs":{"set_values":[],"files":[{"path":"data/weeks.tsv","sha256":"22d5675e845400ecb1dd30fd00e6fcd22447ea0f93fb7e012a872ee3f10677f7"},{"path":"data/contact_by_week.tsv","sha256":"c08050078210a014b8590d111b05398cd6b6e4d13ca8c8763f095b3bc1f8d1a9"}]},"time_unit":"days","description":null,"origin":null,"dimensions":[
 {"name":"patch","source":"inline","levels":["north","south"],"source_text":"patch = [north, south]"},
 {"name":"week","source":{"read":{"path":"data/weeks.tsv","column":"week"}},"levels":["0","10","20"],"source_text":"week  = read(\"data/weeks.tsv\", column = \"week\")"}
 ],"compartments":[
@@ -36,7 +36,7 @@
 ],"definitions":[
 {"name":"N","indices":[{"in":{"var":"p","dim":"patch"}}],"shape":null,"kind":null,"dim":null,"body":{"tree":{"bin_op":{"op":"add","lhs":{"index":{"name":{"name":"S","kind":"compartment"},"indices":[{"positional":{"value":{"ident":{"name":{"name":"p","kind":"index_var"}}}}}]}},"rhs":{"index":{"name":{"name":"I","kind":"compartment"},"indices":[{"positional":{"value":{"ident":{"name":{"name":"p","kind":"index_var"}}}}}]}}}},"katex":"S_{p} + I_{p}","katex_loss":[],"reads":[{"name":"S","kind":"compartment"},{"name":"p","kind":"index_var"},{"name":"I","kind":"compartment"}]},"source_text":"let N[p in patch] = S[p] + I[p]"}
 ],"tables":[
-{"names":["contact_data"],"dims":[{"dim":"patch","unit":null},{"dim":"week","unit":null}],"cell_kind":null,"value":{"tree":{"call":{"function":"read","args":[{"name":"","value":{"str":{"value":"data/contact_by_week.tsv"}}}]}},"katex":"\\mathrm{read}\\!\\left(\\mathrm{data/contact\\_by\\_week.tsv}\\right)","katex_loss":["string_as_name"],"reads":[]},"source_text":"contact_data : patch × week = read(\"data/contact_by_week.tsv\")"}
+{"name":"contact_data","axes":[{"label":"patch","dim":"patch"},{"label":"week","dim":"week"}],"kind":"positive","unit":null,"cell":"one","value":{"tree":{"call":{"function":"read","args":[{"name":"","value":{"str":{"value":"data/contact_by_week.tsv"}}}]}},"katex":"\\mathrm{read}\\!\\left(\\mathrm{data/contact\\_by\\_week.tsv}\\right)","katex_loss":["string_as_name"],"reads":[]},"source_text":"contact_data[patch, week] : positive = read(\"data/contact_by_week.tsv\")"}
 ],"time_inputs":[
 {"name":"contact","indices":[{"in":{"var":"p","dim":"patch"}}],"kind":"interpolated","unit":"ratio","args":[{"name":"table","value":{"expr":{"value":{"tree":{"ident":{"name":{"name":"contact_data","kind":"table"}}},"katex":"\\mathrm{contact\\_data}","katex_loss":[],"reads":[{"name":"contact_data","kind":"table"}]}}}},{"name":"time_dim","value":{"expr":{"value":{"tree":{"ident":{"name":{"name":"week","kind":"dimension"}}},"katex":"\\mathrm{week}","katex_loss":[],"reads":[{"name":"week","kind":"dimension"}]}}}},{"name":"method","value":{"expr":{"value":{"tree":{"ident":{"name":{"name":"linear","kind":"keyword"}}},"katex":"\\mathrm{linear}","katex_loss":[],"reads":[{"name":"linear","kind":"keyword"}]}}}}],"source_text":"contact[p in patch] : interpolated 'ratio {\n    table    = contact_data\n    time_dim = week\n    method   = linear\n  }"}
 ],"timepoints":[],"transitions":[

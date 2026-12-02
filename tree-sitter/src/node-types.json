@@ -15,6 +15,33 @@
     }
   },
   {
+    "type": "at_schedule",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": false,
+      "types": [
+        {
+          "type": "call_expr",
+          "named": true
+        },
+        {
+          "type": "expr",
+          "named": true
+        },
+        {
+          "type": "identifier",
+          "named": true
+        },
+        {
+          "type": "index_expr",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
     "type": "attribute",
     "named": true,
     "fields": {
@@ -1116,16 +1143,22 @@
             "named": true
           }
         ]
+      },
+      "schedule": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "at_schedule",
+            "named": true
+          }
+        ]
       }
     },
     "children": {
       "multiple": true,
       "required": false,
       "types": [
-        {
-          "type": "expr",
-          "named": true
-        },
         {
           "type": "iv_kv",
           "named": true
@@ -1163,7 +1196,18 @@
   {
     "type": "iv_kv",
     "named": true,
-    "fields": {},
+    "fields": {
+      "schedule": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "at_schedule",
+            "named": true
+          }
+        ]
+      }
+    },
     "children": {
       "multiple": true,
       "required": false,
@@ -2197,6 +2241,7 @@
   {
     "type": "source_file",
     "named": true,
+    "root": true,
     "fields": {},
     "children": {
       "multiple": true,
@@ -2418,21 +2463,26 @@
     }
   },
   {
-    "type": "table_decl",
+    "type": "table_axes",
+    "named": true,
+    "fields": {},
+    "children": {
+      "multiple": true,
+      "required": true,
+      "types": [
+        {
+          "type": "table_axis",
+          "named": true
+        }
+      ]
+    }
+  },
+  {
+    "type": "table_axis",
     "named": true,
     "fields": {
-      "dims": {
+      "dim": {
         "multiple": false,
-        "required": false,
-        "types": [
-          {
-            "type": "table_dims",
-            "named": true
-          }
-        ]
-      },
-      "name": {
-        "multiple": true,
         "required": true,
         "types": [
           {
@@ -2441,12 +2491,12 @@
           }
         ]
       },
-      "value": {
+      "label": {
         "multiple": false,
-        "required": true,
+        "required": false,
         "types": [
           {
-            "type": "expr",
+            "type": "identifier",
             "named": true
           }
         ]
@@ -2454,12 +2504,48 @@
     }
   },
   {
-    "type": "table_dim_entry",
+    "type": "table_cell_bracket",
     "named": true,
     "fields": {
-      "cell_kind": {
+      "size": {
         "multiple": false,
         "required": false,
+        "types": [
+          {
+            "type": "number",
+            "named": true
+          }
+        ]
+      }
+    }
+  },
+  {
+    "type": "table_decl",
+    "named": true,
+    "fields": {
+      "axes": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "table_axes",
+            "named": true
+          }
+        ]
+      },
+      "cell": {
+        "multiple": false,
+        "required": false,
+        "types": [
+          {
+            "type": "table_cell_bracket",
+            "named": true
+          }
+        ]
+      },
+      "kind": {
+        "multiple": false,
+        "required": true,
         "types": [
           {
             "type": "param_kind",
@@ -2467,7 +2553,7 @@
           }
         ]
       },
-      "dim": {
+      "name": {
         "multiple": false,
         "required": true,
         "types": [
@@ -2486,22 +2572,17 @@
             "named": true
           }
         ]
+      },
+      "value": {
+        "multiple": false,
+        "required": true,
+        "types": [
+          {
+            "type": "expr",
+            "named": true
+          }
+        ]
       }
-    }
-  },
-  {
-    "type": "table_dims",
-    "named": true,
-    "fields": {},
-    "children": {
-      "multiple": true,
-      "required": true,
-      "types": [
-        {
-          "type": "table_dim_entry",
-          "named": true
-        }
-      ]
     }
   },
   {
@@ -2979,7 +3060,8 @@
   },
   {
     "type": "comment",
-    "named": true
+    "named": true,
+    "extra": true
   },
   {
     "type": "compartments",

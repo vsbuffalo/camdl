@@ -531,41 +531,42 @@ type param_decl =
       (** [rho_a[age] : rate]: one value per level of the dimensions listed
           in [pdims]. *)
 
-(** One axis of a table's declared shape: a dimension, which may carry the
-    unit of the table's cells. The unit belongs to the cells, not the axis;
-    the expander rejects a table that writes a unit on more than one axis
-    (error E216). *)
-type table_dim_entry =
-  | TDim     of string
-      (** [age]. *)
-  | TDimUnit of string * unit_lit
-      (** [age 'years]: the [age] axis, with the cells in years. *)
+(** One axis of a table's declared shape: its label (defaulting to the
+    dimension name when omitted) and its declared dimension. *)
+type table_axis_decl = {
+  ta_label          : string;
+  ta_dim            : string;
+  ta_explicit_label : bool;
+}
 
-(** One entry of the [tables] block: constant data indexed by dimensions,
-    written inline or read from a file.
+(** Whether one cell of a table holds a single value or a variable-length list. *)
+type table_cell_decl =
+  | TCellOne
+  | TCellList
+
+(** One entry of the [tables] block: indexed scalars or variable-length lists,
+    written inline, read at compile time, or bound at run time.
 
     {@camdl[
-      C : age × age = [[12.0, 4.0], [4.0, 8.0]]
-      ifr : age : probability = [0.001, 0.02]
-      dur : age 'years = [5, 60]
+      C[a: age, b: age] : real 'ratio = [[12.0, 4.0], [4.0, 8.0]]
+      ifr[age]          : probability = [0.001, 0.02]
+      age_dur[age]      : duration 'years = [5, 60]
+      summer_start      : instant[] = external("calendar")
     ]} *)
 type table_decl = {
-  tnames     : string list;
-      (** The table's names. Several names, [pop, init_sus : patch = read(...)],
-          declare one table per value column of the file. *)
-  tdims      : table_dim_entry list;
-      (** The axes, in order; empty for the form [name = value], which has
-          none. *)
-  tcell_kind : param_type option;
-      (** The kind of every cell, from [: probability] after the axes. *)
-  tvalue     : expr;
-      (** The data: a list literal, or a call such as [read("pop.tsv")]. *)
-  tloc       : loc;
-      (** The span of the axes ([age × patch]), or of the name when there are
-          none. A diagnostic about an undeclared axis points here rather than
-          at the whole declaration, whose inline value can run to many
-          lines. *)
-  tspan      : loc;
+  tname  : string;
+  taxes  : table_axis_decl list;
+  tkind  : param_type;
+  tunit  : unit_lit option;
+  tcell  : table_cell_decl;
+  tvalue : expr;
+      (** The data: a list literal, or a call such as [read("pop.tsv")] or
+          [external("calendar")]. *)
+  tloc   : loc;
+      (** The span of the axes (or of the name when there are none). A
+          diagnostic about an undeclared axis points here rather than at the
+          whole declaration, whose inline value can run to many lines. *)
+  tspan  : loc;
 }
 
 (** A compartment named on either side of a transition's arrow, with its
@@ -1060,6 +1061,10 @@ type schedule_decl =
       (** [at [180, 545]], or [at = [...]] in the block form: at each listed
           instant. A block form that states no schedule also parses to
           [SAtTimes []], which never fires. *)
+  | SAtList of Time_pos.instant Time_pos.t
+      (** [at summer_start], [at campaigns[p]], [at date_range(...)], or
+          [at = summer_start] in the block form: a list-valued schedule without
+          outer brackets. *)
   | SRecurring of { every : Time_pos.cadence Time_pos.t;
                     from  : Time_pos.instant Time_pos.t option;
                     until : Time_pos.instant Time_pos.t option }

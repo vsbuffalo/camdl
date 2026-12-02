@@ -84,6 +84,16 @@ pub enum ValidationError {
     #[error("the grouped transfer of intervention '{intervention}' {reason}")]
     MalformedGroupedTransfer { intervention: String, reason: String },
 
+    /// E522 in the OCaml validator. Table shape, axis-label, CSR offset,
+    /// external scale/default/ignore, or lookup-target invariant violation.
+    #[error("table '{table}' {reason}")]
+    MalformedTable { table: String, reason: String },
+
+    /// E523 in the OCaml validator. An `AtUnbound` schedule list entry targets
+    /// a missing, non-list, non-instant, or out-of-range table cell.
+    #[error("schedule of intervention '{intervention}' {reason}")]
+    MalformedSchedule { intervention: String, reason: String },
+
     #[error("balance constraint targets unknown compartment '{0}'")]
     UnknownCompartmentInBalance(String),
 
@@ -175,6 +185,9 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
     // a compile-time-constant lookup index. External tables are absent from the
     // map → no static range check (the runtime handles them).
     let mut table_lens:  std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut list_tables: HashSet<&str> = HashSet::new();
+    let mut table_cell_counts: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    let mut table_map: std::collections::HashMap<&str, &crate::table::Table> = std::collections::HashMap::new();
     let mut tf_names:    HashSet<&str> = HashSet::new();
     let mut tr_names:    HashSet<&str> = HashSet::new();
 
@@ -195,12 +208,140 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
         // (A parameter with both a distribution and a hierarchical prior is
         // not representable: `PriorSpec` is a single slot.)
     }
+
+    let strat_dims: Option<std::collections::HashMap<&str, &[String]>> =
+        model.model_structure.as_ref().map(|ms| {
+            ms.dimensions.iter().map(|d| (d.name.as_str(), d.values.as_slice())).collect()
+        });
+
     for t in &model.tables {
         table_names.insert(t.name.as_str());
-        // Inline tables carry their cell exprs, so their linear length is known.
-        // External tables are filled at runtime, so their length is not static.
-        if let Some(values) = t.source.values() {
+        table_map.insert(t.name.as_str(), t);
+        if t.values.is_lists() {
+            list_tables.insert(t.name.as_str());
+        }
+        if let Some(values) = t.values.scalars() {
             table_lens.insert(t.name.as_str(), values.len());
+        }
+
+        let mut bad = |reason: String| {
+            errors.push(ValidationError::MalformedTable { table: t.name.clone(), reason });
+        };
+
+        let mut seen_labels: HashSet<&str> = HashSet::new();
+        for a in &t.axes {
+            if a.label == t.name {
+                bad(format!("has axis label '{}' equal to the table's own name", a.label));
+            }
+            if !seen_labels.insert(a.label.as_str()) {
+                bad(format!("repeats axis label '{}'", a.label));
+            }
+            if a.levels.is_empty() {
+                bad(format!("axis '{}' has no levels", a.label));
+            } else {
+                let mut seen_lv: HashSet<&str> = HashSet::new();
+                for lv in &a.levels {
+                    if !seen_lv.insert(lv.as_str()) {
+                        bad(format!("axis '{}' repeats level '{lv}'", a.label));
+                    }
+                }
+                if let Some(ds) = &strat_dims {
+                    if let Some(&strat_lv) = ds.get(a.dim.as_str()) {
+                        if strat_lv != a.levels.as_slice() {
+                            bad(format!(
+                                "axis '{}' levels do not match dimension '{}'",
+                                a.label, a.dim
+                            ));
+                        }
+                    }
+                }
+            }
+        }
+
+        let expected_cells: Option<usize> = {
+            let mut prod: Option<usize> = Some(1);
+            for a in &t.axes {
+                let sz = a.levels.len();
+                if sz == 0 {
+                    prod = None;
+                } else if let Some(p) = prod {
+                    match p.checked_mul(sz) {
+                        Some(next) => prod = Some(next),
+                        None => {
+                            bad("axis cardinalities overflow cell count".into());
+                            prod = None;
+                        }
+                    }
+                }
+            }
+            prod
+        };
+        if let Some(n) = expected_cells {
+            table_cell_counts.insert(t.name.as_str(), n);
+        }
+
+        match &t.values {
+            crate::table::TableValues::Scalars(vs) => {
+                if let Some(n) = expected_cells {
+                    if vs.len() != n {
+                        bad(format!("has {} scalar values for {n} cells", vs.len()));
+                    }
+                }
+            }
+            crate::table::TableValues::Lists { offsets, values } => {
+                if offsets.is_empty() {
+                    bad("has empty offsets list".into());
+                } else {
+                    if offsets[0] != 0 {
+                        bad(format!("has offsets[0] = {} (must be 0)", offsets[0]));
+                    }
+                    if let Some(n) = expected_cells {
+                        if offsets.len() != n + 1 {
+                            bad(format!("has {} offsets for {n} cells (expected {})", offsets.len(), n + 1));
+                        }
+                    }
+                    for w in offsets.windows(2) {
+                        if w[1] < w[0] {
+                            bad(format!("has decreasing offsets ({} followed by {})", w[0], w[1]));
+                        }
+                    }
+                    if let Some(&last) = offsets.last() {
+                        if last != values.len() {
+                            bad(format!("ends at offset {last} but holds {} values", values.len()));
+                        }
+                    }
+                }
+            }
+            crate::table::TableValues::External(e) => {
+                if !e.scale.is_finite() || e.scale <= 0.0 {
+                    bad(format!("has non-positive or non-finite scale {}", e.scale));
+                }
+                match (&e.default, e.cell) {
+                    (None, _) => {}
+                    (Some(crate::table::TableDefault::Value(v)), crate::table::CellCount::One) => {
+                        if !crate::table::kind_accepts_value(t.kind, *v) {
+                            bad(format!("has default {v} outside the range of kind '{}'", t.kind));
+                        } else if !(v * e.scale).is_finite() {
+                            bad(format!("has default {v} that overflows after scaling by {}", e.scale));
+                        }
+                    }
+                    (Some(crate::table::TableDefault::Value(_)), crate::table::CellCount::Many) => {
+                        bad("has scalar default on a list table".into());
+                    }
+                    (Some(crate::table::TableDefault::EmptyList), crate::table::CellCount::One) => {
+                        bad("has empty-list default on a one-value table".into());
+                    }
+                    (Some(crate::table::TableDefault::EmptyList), crate::table::CellCount::Many) if t.axes.is_empty() => {
+                        bad("has empty-list default on a zero-axis list table".into());
+                    }
+                    (Some(crate::table::TableDefault::EmptyList), crate::table::CellCount::Many) => {}
+                }
+                for col in &e.ignore {
+                    if col == &t.name || t.axes.iter().any(|a| &a.label == col) {
+                        bad(format!("ignore list names column '{col}' which is read by the table"));
+                    }
+                }
+            }
         }
     }
     for tf in &model.time_functions {
@@ -261,7 +402,7 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
 
     // ── Expression reference checks ───────────────────────────────────────────
 
-    let ctx = RefCtx { comp_names: &comp_names, param_names: &param_names, const_names: &const_names, table_names: &table_names, table_lens: &table_lens, tf_names: &tf_names };
+    let ctx = RefCtx { comp_names: &comp_names, param_names: &param_names, const_names: &const_names, table_names: &table_names, list_tables: &list_tables, table_lens: &table_lens, tf_names: &tf_names };
 
     for tr in &model.transitions {
         check_expr(&tr.rate, &ctx, false, &mut errors);
@@ -346,6 +487,59 @@ pub fn validate(model: &Model) -> Result<(), Vec<ValidationError>> {
                 });
             }
         };
+        match iv.fire.schedule() {
+            Some(crate::intervention::InterventionSchedule::AtTimesExpr(es)) => {
+                for e in es {
+                    check_expr(e, &ctx, false, &mut errors);
+                }
+            }
+            Some(crate::intervention::InterventionSchedule::AtUnbound(entries)) => {
+                for entry in entries {
+                    match entry {
+                        crate::intervention::ScheduleEntry::Time(e) => {
+                            check_expr(e, &ctx, false, &mut errors);
+                        }
+                        crate::intervention::ScheduleEntry::List { table, cell } => {
+                            match table_map.get(table.as_str()) {
+                                None => {
+                                    errors.push(ValidationError::MalformedSchedule {
+                                        intervention: iv.name.clone(),
+                                        reason: format!("references unknown table '{table}'"),
+                                    });
+                                }
+                                Some(t) => {
+                                    if !t.values.is_lists() {
+                                        errors.push(ValidationError::MalformedSchedule {
+                                            intervention: iv.name.clone(),
+                                            reason: format!("references non-list table '{table}'"),
+                                        });
+                                    } else if t.kind != crate::parameter::ParamKind::Instant {
+                                        errors.push(ValidationError::MalformedSchedule {
+                                            intervention: iv.name.clone(),
+                                            reason: format!(
+                                                "references list table '{table}' of kind '{}' (expected 'instant')",
+                                                t.kind
+                                            ),
+                                        });
+                                    }
+                                    if let Some(&n) = table_cell_counts.get(table.as_str()) {
+                                        if *cell >= n {
+                                            errors.push(ValidationError::MalformedSchedule {
+                                                intervention: iv.name.clone(),
+                                                reason: format!(
+                                                    "references cell {cell} of table '{table}' (has {n} cells)"
+                                                ),
+                                            });
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
         for action in &iv.actions {
             use crate::intervention::Action;
             match action {
@@ -835,11 +1029,20 @@ fn check_misplaced_forcing_basis(model: &Model, errors: &mut Vec<ValidationError
                 Action::Add(a) => &a.count,
             });
         }
-        if let crate::intervention::FireSource::Scheduled(
-            crate::intervention::InterventionSchedule::AtTimesExpr(ts),
-        ) = &iv.fire
-        {
-            sites.extend(ts);
+        match &iv.fire {
+            crate::intervention::FireSource::Scheduled(
+                crate::intervention::InterventionSchedule::AtTimesExpr(ts),
+            ) => sites.extend(ts),
+            crate::intervention::FireSource::Scheduled(
+                crate::intervention::InterventionSchedule::AtUnbound(entries),
+            ) => {
+                for entry in entries {
+                    if let crate::intervention::ScheduleEntry::Time(e) = entry {
+                        sites.push(e);
+                    }
+                }
+            }
+            _ => {}
         }
     }
     if let Some(b) = &model.balance {
@@ -962,7 +1165,8 @@ struct RefCtx<'a> {
     param_names: &'a HashSet<&'a str>,
     const_names: &'a HashSet<&'a str>,
     table_names: &'a HashSet<&'a str>,
-    /// Inline-table name → linear length, for constant-index
+    list_tables: &'a HashSet<&'a str>,
+    /// Inline scalar table name → linear length, for constant-index
     /// range checks. External tables are absent (length not static).
     table_lens:  &'a std::collections::HashMap<&'a str, usize>,
     tf_names:    &'a HashSet<&'a str>,
@@ -1026,6 +1230,11 @@ fn check_expr(expr: &Expr, ctx: &RefCtx<'_>, allow_projected: bool, errors: &mut
         Expr::TableLookup(w) => {
             if !ctx.table_names.contains(w.table_lookup.table.as_str()) {
                 errors.push(ValidationError::UnknownTable(w.table_lookup.table.clone()));
+            } else if ctx.list_tables.contains(w.table_lookup.table.as_str()) {
+                errors.push(ValidationError::MalformedTable {
+                    table: w.table_lookup.table.clone(),
+                    reason: "is a list table and cannot be targeted by TableLookup".into(),
+                });
             }
             // Arity check: the IR table is rank-1 — the OCaml compiler pre-flattens any
             // multi-dimensional table to a single linear index, and the
@@ -1194,9 +1403,41 @@ mod tests {
     use crate::intervention::{
         Action, FractionTransfer, Intervention, InterventionSchedule, SetAction,
     };
-    use crate::model::{BalanceSpec, InitialConditions};
+    use crate::model::{BalanceSpec, Dimension, InitialConditions, ModelStructure};
     use crate::expr::{Expr, TableLookupExpr, TableLookupWrap};
-    use crate::table::{OobPolicy, Table, TableSource};
+    use crate::parameter::ParamKind;
+    use crate::table::{OobPolicy, Table, TableAxis, TableValues};
+
+    fn add_two_cell_table(m: &mut Model, name: &str) {
+        let dim = Dimension { name: "d".into(), values: vec!["a".into(), "b".into()] };
+        match &mut m.model_structure {
+            Some(ms) => {
+                if !ms.dimensions.iter().any(|d| d.name == "d") {
+                    ms.dimensions.push(dim);
+                }
+            }
+            None => {
+                m.model_structure = Some(ModelStructure {
+                    dimensions: vec![dim],
+                    compartment_dims: Default::default(),
+                    base_compartments: vec![],
+                    transmission_transitions: vec![],
+                    infectious_compartments: vec![],
+                });
+            }
+        }
+        m.tables.push(Table {
+            name: name.into(),
+            axes: vec![TableAxis {
+                label: "d".into(),
+                dim: "d".into(),
+                levels: vec!["a".into(), "b".into()],
+            }],
+            kind: ParamKind::Real,
+            values: TableValues::Scalars(vec![Expr::const_(1.0), Expr::const_(2.0)]),
+            out_of_bounds: OobPolicy::Error,
+        });
+    }
 
     /// (1a) An intervention `set`/`add` action whose target compartment does
     /// not exist must be rejected. The runtime would otherwise silently no-op
@@ -1214,6 +1455,7 @@ mod tests {
                 value_grad: Default::default(),
             })],
             kind: crate::intervention::InterventionKind::Scenario,
+            schedule_sources: vec![],
         });
         let errs = validate(&m).expect_err("must reject intervention targeting unknown 'Q'");
         assert!(
@@ -1240,6 +1482,7 @@ mod tests {
                 fraction_grad: Default::default(),
             })],
             kind: crate::intervention::InterventionKind::Event,
+            schedule_sources: vec![],
         });
         let errs = validate(&m).expect_err("must reject transfer to unknown 'Nowhere'");
         assert!(
@@ -1269,6 +1512,7 @@ mod tests {
                     },
                 })],
                 kind: crate::intervention::InterventionKind::Event,
+                schedule_sources: vec![],
             });
             m
         };
@@ -1404,14 +1648,7 @@ mod tests {
     #[test]
     fn table_lookup_wrong_arity_is_rejected() {
         let mut m = load_sir();
-        m.tables.push(Table {
-            name: "kernel".into(),
-            source: TableSource::Inline {
-                values: vec![Expr::const_(1.0), Expr::const_(2.0)],
-            },
-            out_of_bounds: OobPolicy::Error,
-            cell_kind: None,
-        });
+        add_two_cell_table(&mut m, "kernel");
         // A two-index lookup against the rank-1 IR table: wrong arity.
         let two_index_lookup = Expr::TableLookup(TableLookupWrap {
             table_lookup: TableLookupExpr {
@@ -1432,14 +1669,7 @@ mod tests {
     #[test]
     fn table_lookup_single_index_is_accepted() {
         let mut m = load_sir();
-        m.tables.push(Table {
-            name: "kernel".into(),
-            source: TableSource::Inline {
-                values: vec![Expr::const_(1.0), Expr::const_(2.0)],
-            },
-            out_of_bounds: OobPolicy::Error,
-            cell_kind: None,
-        });
+        add_two_cell_table(&mut m, "kernel");
         m.transitions[0].rate = Expr::TableLookup(TableLookupWrap {
             table_lookup: TableLookupExpr {
                 table: "kernel".into(),
@@ -1463,15 +1693,7 @@ mod tests {
     #[test]
     fn table_lookup_constant_index_above_range_is_rejected() {
         let mut m = load_sir();
-        m.tables.push(Table {
-            name: "kernel".into(),
-            source: TableSource::Inline {
-                // length 2 → valid indices are {0, 1}.
-                values: vec![Expr::const_(1.0), Expr::const_(2.0)],
-            },
-            out_of_bounds: OobPolicy::Error,
-            cell_kind: None,
-        });
+        add_two_cell_table(&mut m, "kernel");
         // index 5 is out of range for a 2-cell table.
         m.transitions[0].rate = Expr::TableLookup(TableLookupWrap {
             table_lookup: TableLookupExpr {
@@ -1492,14 +1714,7 @@ mod tests {
     #[test]
     fn table_lookup_constant_index_negative_is_rejected() {
         let mut m = load_sir();
-        m.tables.push(Table {
-            name: "kernel".into(),
-            source: TableSource::Inline {
-                values: vec![Expr::const_(1.0), Expr::const_(2.0)],
-            },
-            out_of_bounds: OobPolicy::Error,
-            cell_kind: None,
-        });
+        add_two_cell_table(&mut m, "kernel");
         m.transitions[0].rate = Expr::TableLookup(TableLookupWrap {
             table_lookup: TableLookupExpr {
                 table: "kernel".into(),
@@ -1520,14 +1735,7 @@ mod tests {
     #[test]
     fn table_lookup_constant_fractional_index_uses_floor() {
         let mut m = load_sir();
-        m.tables.push(Table {
-            name: "kernel".into(),
-            source: TableSource::Inline {
-                values: vec![Expr::const_(1.0), Expr::const_(2.0)],
-            },
-            out_of_bounds: OobPolicy::Error,
-            cell_kind: None,
-        });
+        add_two_cell_table(&mut m, "kernel");
         m.transitions[0].rate = Expr::TableLookup(TableLookupWrap {
             table_lookup: TableLookupExpr {
                 table: "kernel".into(),
@@ -1548,14 +1756,7 @@ mod tests {
     #[test]
     fn table_lookup_constant_index_in_range_is_accepted() {
         let mut m = load_sir();
-        m.tables.push(Table {
-            name: "kernel".into(),
-            source: TableSource::Inline {
-                values: vec![Expr::const_(1.0), Expr::const_(2.0)],
-            },
-            out_of_bounds: OobPolicy::Error,
-            cell_kind: None,
-        });
+        add_two_cell_table(&mut m, "kernel");
         m.transitions[0].rate = Expr::TableLookup(TableLookupWrap {
             table_lookup: TableLookupExpr {
                 table: "kernel".into(),
@@ -1572,14 +1773,7 @@ mod tests {
     #[test]
     fn table_lookup_nonconstant_index_is_not_range_checked() {
         let mut m = load_sir();
-        m.tables.push(Table {
-            name: "kernel".into(),
-            source: TableSource::Inline {
-                values: vec![Expr::const_(1.0), Expr::const_(2.0)],
-            },
-            out_of_bounds: OobPolicy::Error,
-            cell_kind: None,
-        });
+        add_two_cell_table(&mut m, "kernel");
         // pop("I") is state-dependent — its value is unknown at validate time.
         m.transitions[0].rate = Expr::TableLookup(TableLookupWrap {
             table_lookup: TableLookupExpr {

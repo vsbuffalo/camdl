@@ -510,31 +510,95 @@ type time_function = {
 (** What a lookup outside a table does. The only policy is a runtime error. *)
 type oob_policy = Error
 
-(** One axis of a table: the dimension it runs over and how many levels that
-    dimension has. *)
-type table_axis = { axis_dim : string; axis_levels : int }
+(** The kind keyword of a parameter, constant, table cell or observation
+    column, which fixes its dimension unless an explicit [dim] annotation does:
+    [Rate] is per time, [Probability] dimensionless, [Count] population,
+    [Instant] and [Duration] time; [Positive] and [Real] leave the dimension to
+    be inferred. *)
+type param_kind =
+  | Rate
+  | Probability
+  | Count
+  | Positive
+  | Real
+  | Instant
+  | Duration
 
-(** Where a table's values come from. *)
-type table_source =
-  | Inline   of expr list  (** The values in row-major order (the last index varies fastest), each an expression of constants and parameters. *)
-  | External of { name : string; shape : table_axis list }
-      (** Values supplied when the model is run, under [name], from
-          [external("name")]; the runtime refuses to build a model whose
-          external table was not supplied. [shape] is the declaration's axes in
-          order, so the runtime can refuse a bound file that does not hold
-          exactly one number per cell (the product of the levels). *)
+let param_kind_name = function
+  | Rate        -> "rate"
+  | Probability -> "probability"
+  | Count       -> "count"
+  | Positive    -> "positive"
+  | Real        -> "real"
+  | Instant     -> "instant"
+  | Duration    -> "duration"
 
-(** A table of the expanded model, read by {!expr.TableLookup}. A table over
-    [patch × patch] declared as [[[0.9, 0.1], [0.1, 0.9]]] holds the four
-    values [[0.9; 0.1; 0.1; 0.9]]. *)
+let param_kind_of_name = function
+  | "rate"        -> Some Rate
+  | "probability" -> Some Probability
+  | "count"       -> Some Count
+  | "positive"    -> Some Positive
+  | "real"        -> Some Real
+  | "instant"     -> Some Instant
+  | "duration"    -> Some Duration
+  | _             -> None
+
+(** One axis of a table: its label (for file headers and named lookups), its
+    declared dimension name, and its ordered levels (covers both stratifying
+    and non-stratifying dimensions). *)
+type table_axis = {
+  axis_label  : string;
+  axis_dim    : string;
+  axis_levels : string list;
+}
+
+(** Whether one cell of a table holds one value or a variable-length list. *)
+type cell_count =
+  | CellOne
+  | CellMany
+
+(** Fallback for cells absent from a bound external file. *)
+type table_default =
+  | DefaultValue of float
+      (** In the table's declared unit (same scale as the file's cells; an
+          [Instant] date default is resolved to model time with [scale = 1.0]). *)
+  | DefaultEmptyList
+
+(** An external table bound when the model is run (`--table NAME=FILE` or
+    `[data.tables] NAME = "FILE"`). *)
+type external_table = {
+  ext_name          : string;
+  ext_cell          : cell_count;
+  ext_default       : table_default option;
+  ext_scale         : float;
+  ext_ignore        : string list;
+  ext_declared_dims : string list;
+      (** All declared dimension names of the model (stratifying and
+          non-stratifying), used by the runtime binder to refuse unread
+          dimension-named columns unless listed in [ext_ignore]. *)
+}
+
+(** Where a table's values live and how many values each cell holds. *)
+type table_values =
+  | Scalars  of expr list
+      (** One value per cell in row-major order (last axis varies fastest). *)
+  | Lists    of { offsets : int list; values : expr list }
+      (** A list per cell: cell [i] is [values[offsets[i]..offsets[i + 1]]]. *)
+  | External of external_table
+      (** Values supplied when the model is run; [bind] replaces this with
+          [Scalars] or [Lists] before simulation. *)
+
+(** A table of the expanded model: indexed scalars (read by {!expr.TableLookup})
+    or lists (read by schedules). *)
 type table = {
   name:          string;
-  source:        table_source;
+  axes:          table_axis list;
+  kind:          param_kind;
+      (** The declared kind of every cell (same shared value-kind enum as
+          parameters, constants, and observation columns; renaming to
+          [value_kind] is a separate cleanup). *)
+  values:        table_values;
   out_of_bounds: oob_policy;
-  cell_kind:     string option;
-      (** The declared kind of every cell, from a table declared
-          [aging_rate : age :rate = [...]]: a {!param_kind} keyword, as a
-          string such as ["rate"]. Absent, the cells are dimensionless. *)
 }
 
 (* ── Interventions ───────────────────────────────────────────────────────────── *)
@@ -546,17 +610,24 @@ type table = {
     an unresolved {!anchored_time}. *)
 type recurring_schedule = { start: float; period: float; end_: float; at_day: float option }
 
+(** One entry of an {!AtUnbound} schedule before [bind] expands external tables. *)
+type schedule_entry =
+  | SchedTime of expr
+  | SchedList of { table : string; cell : int }
+
 (** When a scheduled intervention or event fires. *)
 type intervention_schedule =
   | AtTimes     of float list
       (** At these model times, from an [at [...]] list whose entries are
-          all plain numbers once compiled. *)
+          all plain numbers once compiled (or folded by [bind]). *)
   | AtTimesExpr of expr list
       (** At these times, each an expression the runtime evaluates against
           the parameters when a simulation starts, so a fire time can be a
-          parameter: [at [t_seed]]. The compiler writes this form for any list
-          with an entry that does not compile to a bare number, including a
-          constant date expression such as [at [origin + 20 'weeks]]. *)
+          parameter: [at [t_seed]]. *)
+  | AtUnbound   of schedule_entry list
+      (** An [at] list with at least one entry that reads an external table
+          (list or scalar). [bind] expands and folds this into [AtTimes] or
+          [AtTimesExpr]; [CompiledModel::new] refuses one that remains. *)
   | Recurring of recurring_schedule
 
 (** [transfer(fraction = f, from = src, to = dst)]: moves the fraction [f] of
@@ -687,14 +758,18 @@ type fire_source =
 (** One intervention or event of the expanded model: actions applied to the
     state when its fire source says so. *)
 type intervention = {
-  name:          string;
-  base_name:     string option;
+  name:             string;
+  base_name:        string option;
       (** For a cell of an indexed intervention, the name it was declared
           under, by which scenarios enable or disable the whole family;
           [None] for an intervention declared without indices. *)
-  fire:          fire_source;
-  actions:       action list;
-  kind:          intervention_kind;
+  fire:             fire_source;
+  actions:          action list;
+  kind:             intervention_kind;
+  schedule_sources: string list;
+      (** External table input names that contributed to this schedule;
+          preserved across [bind] as provenance and omitted on the wire when
+          empty. *)
 }
 
 (* ── Observation model ───────────────────────────────────────────────────────── *)
@@ -789,38 +864,6 @@ type likelihood =
   | Beta                 of beta_likelihood
   | Bernoulli            of bernoulli_likelihood
   | ZeroInflatedNegBinomial of zi_neg_binomial_likelihood
-
-(** The kind keyword of a parameter, constant or data column, which fixes its
-    dimension unless an explicit [dim] annotation does: [Rate] is per time,
-    [Probability] dimensionless, [Count] population, [Instant] and [Duration]
-    time; [Positive] and [Real] leave the dimension to be inferred. *)
-type param_kind =
-  | Rate
-  | Probability
-  | Count
-  | Positive
-  | Real
-  | Instant
-  | Duration
-
-let param_kind_name = function
-  | Rate        -> "rate"
-  | Probability -> "probability"
-  | Count       -> "count"
-  | Positive    -> "positive"
-  | Real        -> "real"
-  | Instant     -> "instant"
-  | Duration    -> "duration"
-
-let param_kind_of_name = function
-  | "rate"        -> Some Rate
-  | "probability" -> Some Probability
-  | "count"       -> Some Count
-  | "positive"    -> Some Positive
-  | "real"        -> Some Real
-  | "instant"     -> Some Instant
-  | "duration"    -> Some Duration
-  | _             -> None
 
 (** [emit_schedule = every step]: from [start] to [end_], in model time units.
     The compiler sets [start] and [end_] to the model's horizon; [end_] is NaN,

@@ -52,6 +52,17 @@ pub enum RunNote {
     /// A forward chain-binomial run's step was large against some
     /// compartment's per-capita exit rate ([`crate::chain_binomial::CoarseStep`]).
     CoarseStep(crate::chain_binomial::CoarseStep),
+    /// A scheduled event or intervention (grouped by its declared base name)
+    /// has zero occurrences inside the run's `[t_start, t_end]` window.
+    /// Informational (`Severity::Info`), not a warning.
+    EmptyScheduleWindow {
+        name: String,
+        is_event: bool,
+        empty_members: usize,
+        total_members: usize,
+        t_start: f64,
+        t_end: f64,
+    },
 }
 
 impl RunNote {
@@ -67,6 +78,7 @@ impl RunNote {
             RunNote::GammaIndexMismatch { .. } => "gamma-index-mismatch",
             RunNote::ForcingOutsideRange(_) => "forcing-outside-range",
             RunNote::CoarseStep(_) => "chain-binomial-coarse-step",
+            RunNote::EmptyScheduleWindow { .. } => "empty-schedule-window",
         }
     }
 
@@ -95,6 +107,10 @@ impl RunNote {
                 names.sort_unstable();
                 format!("{}\u{0}{}", c.dt.to_bits(), names.join("\u{0}"))
             }
+            // One note per declared event/intervention name and run window.
+            RunNote::EmptyScheduleWindow { name, t_start, t_end, .. } => {
+                format!("{name}\u{0}{}\u{0}{}", t_start.to_bits(), t_end.to_bits())
+            }
             other => other.to_string(),
         }
     }
@@ -122,6 +138,35 @@ impl std::fmt::Display for RunNote {
             ),
             RunNote::ForcingOutsideRange(o) => write!(f, "{o}"),
             RunNote::CoarseStep(c) => write!(f, "{c}"),
+            RunNote::EmptyScheduleWindow {
+                name,
+                is_event,
+                empty_members,
+                total_members,
+                t_start,
+                t_end,
+            } => {
+                let kind = if *is_event { "event" } else { "intervention" };
+                if *total_members <= 1 {
+                    write!(
+                        f,
+                        "{kind} `{name}` has no scheduled fires in [{t_start}, {t_end}] \
+                         and will not fire during this run"
+                    )
+                } else if empty_members == total_members {
+                    write!(
+                        f,
+                        "{kind} `{name}` has no scheduled fires in [{t_start}, {t_end}] \
+                         across all {total_members} members and will not fire during this run"
+                    )
+                } else {
+                    write!(
+                        f,
+                        "{kind} `{name}` has no scheduled fires in [{t_start}, {t_end}] \
+                         for {empty_members} of {total_members} members"
+                    )
+                }
+            }
         }
     }
 }

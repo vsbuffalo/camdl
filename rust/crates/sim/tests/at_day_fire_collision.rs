@@ -68,6 +68,7 @@ fn model_with_schedule(schedule: InterventionSchedule, end: f64) -> CompiledMode
                 count_grad: Default::default(),
             })],
             kind: InterventionKind::Scenario,
+            schedule_sources: vec![],
         }],
         observations: vec![],
         bindings: vec![],

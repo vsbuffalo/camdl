@@ -389,7 +389,8 @@ fn a_degenerate_operation_in_a_table_index_is_refused_without_the_setting() {
     let _guard = COUNTERS.lock().unwrap_or_else(|e| e.into_inner());
     use ir::{
         expr::{TableLookupExpr, TableLookupWrap},
-        table::{OobPolicy, Table, TableSource},
+        parameter::ParamKind,
+        table::{OobPolicy, Table, TableValues},
     };
     let lookup = Expr::TableLookup(TableLookupWrap {
         table_lookup: TableLookupExpr { table: "rows".into(), indices: vec![bin(BinOp::Div, s(), s_minus(1.0))] },
@@ -397,9 +398,10 @@ fn a_degenerate_operation_in_a_table_index_is_refused_without_the_setting() {
     let mut ir = model(&[lookup], vec![]);
     ir.tables.push(Table {
         name: "rows".into(),
-        source: TableSource::Inline { values: vec![c(2.0), c(3.0)] },
+        axes: vec![],
+        kind: ParamKind::Real,
+        values: TableValues::Scalars(vec![c(2.0), c(3.0)]),
         out_of_bounds: OobPolicy::Error,
-        cell_kind: None,
     });
     for (path, settings) in [("default", STRICT), ("eval_unresolved", STRICT_UNRESOLVED)] {
         let got = propensities(&compiled(&ir, settings));
@@ -427,7 +429,8 @@ fn a_nan_from_arithmetic_that_is_not_degenerate_gives_the_same_outcome_on_both_p
     let _guard = COUNTERS.lock().unwrap_or_else(|e| e.into_inner());
     use ir::{
         expr::{TableLookupExpr, TableLookupWrap},
-        table::{OobPolicy, Table, TableSource},
+        parameter::ParamKind,
+        table::{OobPolicy, Table, TableValues},
     };
     let nan = || bin(BinOp::Sub, overflow(), overflow());
     let rates = [
@@ -445,9 +448,10 @@ fn a_nan_from_arithmetic_that_is_not_degenerate_gives_the_same_outcome_on_both_p
         let mut ir = model(std::slice::from_ref(&rate), vec![]);
         ir.tables.push(Table {
             name: "rows".into(),
-            source: TableSource::Inline { values: vec![c(2.0), c(3.0)] },
+            axes: vec![],
+            kind: ParamKind::Real,
+            values: TableValues::Scalars(vec![c(2.0), c(3.0)]),
             out_of_bounds: OobPolicy::Error,
-            cell_kind: None,
         });
         for (path, settings) in [("default", STRICT), ("eval_unresolved", STRICT_UNRESOLVED)] {
             let got = propensities(&compiled(&ir, settings));

@@ -70,6 +70,7 @@ fn death_model(event_times: Option<Vec<f64>>) -> CompiledModel {
                 count_grad: Default::default(),
             })],
             kind: ir::intervention::InterventionKind::Event,
+            schedule_sources: vec![],
         }],
         None => vec![],
     };

@@ -49,7 +49,7 @@ let waning_rate : rate = 1 / (730 'days)
 
 tables {
   # Gravity coupling weights — asymmetric, center-heavy
-  W : patch × patch = [[0.00, 0.15, 0.05, 0.05, 0.20],
+  W[from: patch, to: patch] : real = [[0.00, 0.15, 0.05, 0.05, 0.20],
                         [0.15, 0.00, 0.15, 0.05, 0.10],
                         [0.05, 0.15, 0.00, 0.15, 0.10],
                         [0.05, 0.05, 0.15, 0.00, 0.20],

@@ -107,6 +107,7 @@ fn sir_with_seed_event() -> Model {
             count_grad: Default::default(),
         })],
         kind: ir::intervention::InterventionKind::Event,
+        schedule_sources: vec![],
     };
 
     let mut init = HashMap::new();
@@ -194,6 +195,7 @@ fn seir_with_seed_event(n_seed: i64, tau: f64) -> Model {
             count_grad: Default::default(),
         })],
         kind: ir::intervention::InterventionKind::Event,
+        schedule_sources: vec![],
     };
 
     let mut init = HashMap::new();

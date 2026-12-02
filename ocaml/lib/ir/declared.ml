@@ -452,26 +452,27 @@ type definition_decl = {
   df_text : source_text;
 }
 
-(** One axis of a table's shape: a dimension and, when written on it, the
-    unit of the table's cells, as in [age 'years]. *)
-type table_dim = { td_dim : string; td_unit : unit_lit option }
+(** One axis of a table's declared shape: its label (for file headers and named
+    lookups) and its declared dimension. *)
+type table_axis = { ta_label : string; ta_dim : string }
 
-(** One entry of the [tables] block: constant data indexed by dimensions,
-    written inline or read from a file.
+(** One entry of the [tables] block: data indexed by dimensions (or an unindexed
+    list), written inline or read from a file.
 
     {@camdl[
-      C : patch × patch = [[0.9, 0.1], [0.1, 0.9]]
+      C[src: patch, dst: patch] : real 'ratio = [[0.9, 0.1], [0.1, 0.9]]
+      summer_start              : instant[]   = external("calendar")
     ]} *)
 type table_decl = {
-  tb_names     : string list;
-      (** Several names, [pop, init_sus : patch = read(...)], declare one
-          table per value column of the file. *)
-  tb_dims      : table_dim list;
-  tb_cell_kind : Ir.param_kind option;
-  tb_value     : declared_expr;
+  tb_name  : string;
+  tb_axes  : table_axis list;
+  tb_kind  : Ir.param_kind;
+  tb_unit  : unit_lit option;
+  tb_cell  : Ir.cell_count;
+  tb_value : declared_expr;
       (** The data: a list literal, or the call that reads it, such as
           [read("dist.tsv", default = 1000000.0)]. *)
-  tb_text : source_text;
+  tb_text  : source_text;
 }
 
 (** The value of one argument of a forcing declaration. A quoted string
@@ -713,6 +714,9 @@ type action =
     [every 365 'days at_day 100 'days]). *)
 type schedule =
   | ShAtTimes    of declared_expr list
+  | ShAtList     of declared_expr
+      (** A list expression given directly to [at], such as [at summer_start],
+          [at campaigns[p]], or [at date_range(...)]. *)
   | ShRecurring  of { sh_every : declared_expr; sh_from : declared_expr option;
                       sh_to : declared_expr option }
   | ShEveryAtDay of { sh_period : declared_expr; sh_at_day : declared_expr }
@@ -1369,29 +1373,41 @@ let definition_of_json j =
     df_dim = of_opt dim_annotation_of_json (g "dim"); df_body = xd (g "body");
     df_text = source_text_of_json (g "source_text") }
 
+let cell_count_to_json = function
+  | Ir.CellOne  -> str "one"
+  | Ir.CellMany -> str "many"
+
+let cell_count_of_json j =
+  match as_str j with
+  | "one"  -> Ir.CellOne
+  | "many" -> Ir.CellMany
+  | s -> fail "unknown cell count '%s'" s
+
 let table_to_json t =
   obj
-    [ ("names", strs t.tb_names);
-      ("dims",
+    [ ("name", str t.tb_name);
+      ("axes",
        list
-         (fun d ->
-           obj [ ("dim", str d.td_dim); ("unit", opt unit_lit_to_json d.td_unit) ])
-         t.tb_dims);
-      ("cell_kind", opt param_kind_to_json t.tb_cell_kind);
+         (fun a -> obj [ ("label", str a.ta_label); ("dim", str a.ta_dim) ])
+         t.tb_axes);
+      ("kind", param_kind_to_json t.tb_kind);
+      ("unit", opt unit_lit_to_json t.tb_unit);
+      ("cell", cell_count_to_json t.tb_cell);
       ("value", dx t.tb_value);
       ("source_text", source_text_to_json t.tb_text) ]
 
 let table_of_json j =
-  let g = record "table" [ "names"; "dims"; "cell_kind"; "value"; "source_text" ] j in
-  { tb_names = of_strs (g "names");
-    tb_dims =
+  let g = record "table" [ "name"; "axes"; "kind"; "unit"; "cell"; "value"; "source_text" ] j in
+  { tb_name = as_str (g "name");
+    tb_axes =
       of_list
         (fun j ->
-          let g = record "table dimension" [ "dim"; "unit" ] j in
-          { td_dim = as_str (g "dim");
-            td_unit = of_opt unit_lit_of_json (g "unit") })
-        (g "dims");
-    tb_cell_kind = of_opt param_kind_of_json (g "cell_kind");
+          let g = record "table axis" [ "label"; "dim" ] j in
+          { ta_label = as_str (g "label"); ta_dim = as_str (g "dim") })
+        (g "axes");
+    tb_kind = param_kind_of_json (g "kind");
+    tb_unit = of_opt unit_lit_of_json (g "unit");
+    tb_cell = cell_count_of_json (g "cell");
     tb_value = xd (g "value");
     tb_text = source_text_of_json (g "source_text") }
 
@@ -1685,6 +1701,7 @@ let action_of_json j =
 
 let schedule_to_json = function
   | ShAtTimes ts -> variant "at_times" [ ("times", list dx ts) ]
+  | ShAtList l   -> variant "at_list"  [ ("list", dx l) ]
   | ShRecurring r ->
     variant "recurring"
       [ ("every", dx r.sh_every); ("from", opt dx r.sh_from);
@@ -1697,6 +1714,8 @@ let schedule_of_json j =
   match tagged "intervention schedule" j with
   | "at_times", b ->
     ShAtTimes (of_list xd (record "at_times" [ "times" ] b "times"))
+  | "at_list", b ->
+    ShAtList (xd (record "at_list" [ "list" ] b "list"))
   | "recurring", b ->
     let g = record "recurring" [ "every"; "from"; "to" ] b in
     ShRecurring

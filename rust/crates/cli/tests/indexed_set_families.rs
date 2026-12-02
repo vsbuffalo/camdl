@@ -42,8 +42,8 @@ dimensions {{ age = [a0, a1, a2] }}
 stratify(by = age)
 parameters {{ gamma : rate }}
 tables {{
-  age_out : age = [0.9, 0.5, 0.0]
-  younger : age × age = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
+  age_out[age]              : probability = [0.9, 0.5, 0.0]
+  younger[from: age, to: age] : real      = [[0.0, 0.0, 0.0], [1.0, 0.0, 0.0], [0.0, 1.0, 0.0]]
 }}
 transitions {{ recover[a in age] : I[a] --> S[a] @ gamma * I[a] }}
 init {{ S[a0] = 100  S[a1] = 20  S[a2] = 3  I[a0] = 10  I[a1] = 2  I[a2] = 0 }}

@@ -12,7 +12,7 @@ dimensions {
 stratify(by = age)
 
 tables {
-  C_age : age × age = [[10.0, 3.0], [3.0, 7.0]]
+  C_age[from: age, to: age] : positive = [[10.0, 3.0], [3.0, 7.0]]
 }
 
 parameters {

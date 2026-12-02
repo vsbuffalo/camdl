@@ -191,7 +191,7 @@ pub(crate) fn resolve(
     // the simulator's integrator, as `simulate` gives it: the compile the
     // identity holds and the engine runs.
     let ir_path = crate::fit::resolve_anchors_into_temp_ir(Some(out), &ir_path, &problem)?;
-    let (ir_path, _tables) = crate::fit::bind_tables_into_temp_ir(&ir_path, &problem)
+    let (ir_path, _tables) = crate::fit::bind_tables_into_temp_ir(Some(out), &ir_path, &problem)
         .map_err(|e| format!("--table: {e}"))?;
     let mut envelope = crate::util::load_ir_envelope(&ir_path)?;
     simulator.apply_to(&mut envelope.model);

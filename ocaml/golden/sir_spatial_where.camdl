@@ -29,7 +29,7 @@ parameters {
 tables {
   # Pairwise distance, read from data. Only in-radius (adjacent) pairs are
   # listed; every other pair defaults huge and is excluded by `< 50`.
-  dist : patch × patch = read("data/sir_spatial_where_dist.tsv", default = 1000000.0)
+  dist[from: patch, to: patch] : positive = read("data/sir_spatial_where_dist.tsv", default = 1000000.0)
 }
 
 let N[p in patch] = S[p] + I[p] + R[p]

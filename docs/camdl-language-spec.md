@@ -735,30 +735,33 @@ under inference (§4.1).
 
 ### 2.5 Table Unit Annotations
 
-A table carries one unit for all its values:
+A table carries one cell kind, and a unit when its kind takes one (§6.1):
 
 ```camdl
 tables {
-  fertility  : age 'per_year  = [0.0, 0.04]
-  age_dur    : age 'years     = [5, 60]
-  C_age      : age × age 'ratio = [[12.0, 4.0], [4.0, 8.0]]  # dimensionless
-  w          : age            = [1.0, 0.5]                  # no declared dimension
+  fertility[age]        : rate 'per_year  = [0.0, 0.04]
+  age_dur[age]          : duration 'years = [5, 60]
+  C_age[a: age, b: age] : real 'ratio     = [[12.0, 4.0], [4.0, 8.0]]  # dimensionless
+  w[age]                : positive        = [1.0, 0.5]                 # no declared dimension
 }
 ```
 
-`fertility : age 'per_year` declares every value of the table in `'per_year`;
-the compiler converts the values to `time_unit` (under `'days`, `age_dur` is
-stored as 1826.2125 and 21914.55). `'ratio` declares a dimensionless table,
-such as a contact matrix or a set of weights. A table value whose dimension
-disagrees with the annotation is **E302** (§2.2.1).
+`fertility[age] : rate 'per_year` declares every value of the table in
+`'per_year`; the compiler converts the values to `time_unit` (under `'days`,
+`age_dur` is stored as 1826.2125 and 21914.55). `rate` and `duration` tables
+require a unit of their dimension (**E380**); `count`, `probability` and
+`instant` tables take no unit (**E380**); `positive` and `real` tables take an
+optional unit. `'ratio` declares a dimensionless table, such as a contact
+matrix or a set of weights. A table use whose dimension disagrees with the
+declared kind or unit is **E302** (§2.2.1).
 
-A table without an annotation, such as `w`, has no declared dimension. Its
-cells' dimension is solved from its uses, as a `positive` parameter's is
-(§2.2.1), and its values are not converted. A use that is dimensionally wrong
-can therefore be absorbed into the table: with `w` unannotated,
-`beta * gamma * w[a] * S[a] * I[a] / N` compiles as a rate, with `w` solved as
-a time. A table meant to be dimensionless is annotated `'ratio` so that the
-check applies. Tables are specified in §6.
+A `positive` or `real` table without a unit, such as `w`, has no declared
+dimension. Its cells' dimension is solved from its uses, as a `positive`
+parameter's is (§2.2.1), and its values are not converted. A use that is
+dimensionally wrong can therefore be absorbed into the table: with `w`
+unannotated, `beta * gamma * w[a] * S[a] * I[a] / N` compiles as a rate, with
+`w` solved as a time. A table meant to be dimensionless is written with `'ratio`
+(e.g. `real 'ratio`) so that the check applies. Tables are specified in §6.
 
 ---
 
@@ -1251,68 +1254,159 @@ S[a, e1]                       # ERROR (E100): S has no latent_stage dimension.
 
 ## 6. Tables
 
-A table is indexed data: a value for each cell of one or more dimensions, such
-as a contact matrix or a population per patch. Its values are given inline, read
-from a file when the model is compiled, or bound to a file when the model is
-run.
+A table is structured data a model reads: a value per cell of one or more
+dimensions (such as a contact matrix or a population per patch), or a list of
+values (such as event dates, unindexed or one list per level). Its values are
+written inline, read from a file when the model is compiled, or bound to a file
+when the model is run.
 
 ```camdl
 tables {
-  C_age      : age × age          = [[12.0, 4.0], [4.0, 8.0]]
-  B_sex      : sex × sex          = [[0.0, beta_mf], [beta_fm, 0.0]]
-  mu_age     : age 'per_day       = [0.0000685, 0.0000411]
-  fertility  : age 'per_day       = [0.0, 0.02]
-  age_dur    : age 'years         = [5, 60]
+  C_age[a: age, b: age]            : real 'ratio     = [[12.0, 4.0], [4.0, 8.0]]
+  B_sex[a: sex, b: sex]            : rate 'per_day   = [[0.0, beta_mf], [beta_fm, 0.0]]
+  mu_age[age]                      : rate 'per_day   = [0.0000685, 0.0000411]
+  fertility[age]                   : rate 'per_year  = [0.0, 0.04]
+  age_dur[age]                     : duration 'years = [5, 60]
+  ifr[age]                         : probability     = [0.001, 0.02]
 
-  # File-based data (long format)
-  kernel     : patch × patch      = read("data/spatial_kernel.tsv")
-  distances  : patch × patch      = read("data/lga_dist.tsv", default = 0.0)
+  # File-based data (unified long format)
+  kernel[src: patch, dst: patch]    : positive        = read("data/spatial_kernel.tsv")
+  distances[src: patch, dst: patch] : positive        = read("data/lga_dist.tsv", default = 0.0)
+  pop[patch]                        : count           = read("data/lga_pop.tsv")
 
-  # Patch population (levels were declared in dimensions block)
-  pop        : patch              = read("data/lga_pop.tsv")
+  # List tables (unindexed or one list per level)
+  summer_start                      : instant[]       = external("calendar")
+  campaigns[patch]                  : instant[]       = external("campaigns", default = [])
 }
 ```
 
-A declaration is `NAME : D1 × D2 × … = VALUE`, where `VALUE` is an inline
-nested list (§6.1, §6.6), `read(...)` (§6.2, §6.4) or `external("NAME")`
-(§6.5). A table has at least one dimension: `read(...)` with none is **E222**, and an
-inline value without `: dims` (`c = 3.0`) is not a table an expression can read
-(a use of `c` is **E100**). A single number, including one
-computed by a preprocessing step, is a parameter (§4.2), whose value the
-pipeline can write to the parameter file.
+A table declaration has the form:
+
+```
+NAME[AXIS, ...] : KIND [UNIT]? ([]?) = SOURCE
+NAME            : KIND [UNIT]? []    = SOURCE
+```
+
+The brackets on the name hold the table's index axes, as on an indexed
+parameter (§4.3). What follows `:` describes one cell: its kind, an optional or
+required unit, and `[]` when each cell holds a variable-length list. `SOURCE`
+is an inline nested list (§6.1, §6.6), `read(...)` (§6.2) or `external("NAME")`
+(§6.5).
+
+A table with no axes and one value per cell (`x : count = 5` or
+`x = read(...)`) is not a table (**E222**): a single number, including one
+computed by a preprocessing step, is a parameter (§4.2) or a `let` constant
+(§8.4). Removed declaration forms — `name : dim = …`, `dim × dim` / `dim * dim`,
+a second colon `name : dim : kind`, a unit on the axes, comma-separated names
+`a, b : dim = …`, or omitting `: KIND` — are refused with **E128**, whose hint
+gives the replacement.
 
 Related sections: §2.5 (table units), §5 (dimensions), §8.2.1 (constant tables
-in `where` predicates), §15.3 (initial conditions from tables).
+in `where` predicates), §13.2 (list tables in schedules), §15.3 (initial
+conditions from tables).
 
-### 6.1 Dimension and Unit Annotations
+### 6.1 Axes, Kinds, Units, and Lists
 
-The dimension annotation fixes the table's shape and the dimension of each
-index. An inline value lists one entry per cell, in row-major order (the last
-dimension varies fastest), as nested lists for several dimensions; a cell count
-that differs from the product of the dimension sizes is **E202**. An index is
-checked against the levels of its declared dimension: `C_age[i, s]` with `s`
-ranging over `sex` is **E263**. When two dimensions share level names, an index
-of the wrong dimension is not detected.
+**Axes and axis labels.** Each `AXIS` in `NAME[AXIS, ...]` is either a declared
+dimension `DIM` (whose axis label defaults to `DIM`) or `LABEL: DIM` (which
+gives the axis an explicit label). The keywords `from` and `to` are accepted as
+axis labels (`mobility[from: patch, to: patch]`). Naming an undeclared
+dimension is **E263**.
 
-The dimension product is written with `×` (U+00D7) or, identically, ASCII `*`:
-`age * age` and `age × age` declare the same table.
+An explicit label is required whenever a table uses the same dimension on more
+than one axis, because the dimension name alone cannot distinguish them. Four
+axis-label errors are refused with **E381**:
 
-A unit literal after the dimensions (`mu_age : age 'per_day`) gives the unit of
-every value; the compiler converts the values to the model's `time_unit` and
-uses the unit's dimension in dimensional analysis (§2.5). A table without one
-is dimensionless.
+- a repeated dimension without distinct explicit labels (such as
+  `C[age, age]`);
+- duplicate axis labels on one table (such as `foo[a: age, a: patch]`);
+- an axis label equal to the table's own name (such as
+  `age[age] : duration 'years`, where one file column would be both index and
+  value — write `age[group: age]`);
+- an explicit axis label whose name matches a _different_ declared dimension.
 
-A cell kind after the dimensions states what each value is:
-`start : patch : instant = read("data/start.tsv")`. In a model with an `origin`
-(§2.3), a cell of an `instant` or `duration` table may be an ISO date
-(`YYYY-MM-DD`), converted to model time through `origin` and `time_unit`. A
-date cell in any other table, or in a model without `origin`, is **E209**.
+A lookup may index a table positionally (`mobility[q, p]`) or by axis label
+(`mobility[src = q, dst = p]`), using the named-index rules of §5.1 (an unknown
+label is **E332**; mixing positional and named indices is **E326**). Named
+lookups prevent accidental transposition of symmetric-dimension tables. A wrong
+index count is **E202**, and a level not in the axis's dimension is **E263**.
+
+**Inline scalar shape.** An inline one-value table lists one entry per cell in
+row-major order (the last axis varies fastest), nested one bracket layer per
+axis; a cell count or nesting mismatch is **E202**.
+
+**Cell kinds and range checks.** Every table states one of the seven parameter
+kinds (§4.1): `count`, `rate`, `probability`, `duration`, `instant`, `positive`
+or `real`. Compile-time constant values (inline literals and file-loaded cells)
+and `default` values are checked when loaded for finiteness (both as written
+and after unit conversion) and against the kind's range (**E382**):
+
+- `rate`, `positive`, `count`, `duration`: `>= 0` (0 accepted);
+- `probability`: in `[0, 1]`;
+- `real`, `instant`: any finite number.
+
+A non-finite value (`NaN`, `inf`, `-inf`) or a value outside the kind's range
+is refused with **E382**, naming the table, the row or cell, and the value as
+written before unit scaling. Compound parameter expressions in inline cells
+(§6.6) are not range-checked at evaluation time: only their constituent
+parameters are checked against their own kinds and bounds.
+
+**Units.** A unit literal follows the kind (and precedes `[]` on a list table).
+It states the scale of every value in the table, inline or read from a file,
+and the compiler converts values to the model's `time_unit` (§2.5):
+
+| Kind | Unit | Rule |
+| --- | --- | --- |
+| `rate` | required: `'per_day`, `'per_week`, `'per_month`, `'per_year` | omitting or wrong dimension is **E380** |
+| `duration` | required: `'days`, `'weeks`, `'months`, `'years` | omitting or wrong dimension is **E380** |
+| `positive`, `real` | optional; any unit | without a unit, dimension is solved from uses (§2.5) |
+| `count` | none | any unit is **E380** |
+| `probability` | none | any unit is **E380** |
+| `instant` | none | any unit is **E380** |
+
+**Dates.** In a model with an `origin` (§2.3), a cell of an `instant` table may
+be an ISO date (`YYYY-MM-DD` in a file, or `date("YYYY-MM-DD")` inline),
+converted to model time through `origin` and `time_unit`. An ISO date in a
+`duration` table or any other non-`instant` table, or in a model without
+`origin`, is **E209**.
+
+**List tables (`kind[]`).** Appending `[]` after the kind and optional unit
+declares a variable-length list per cell:
+
+- an unindexed list (`summer_start : instant[]`) has no axes and holds one
+  list of any length (including empty);
+- an indexed list table (`campaigns[patch] : instant[]`) holds one list per
+  level combination, and the lists may differ in length (ragged);
+- with a unit, `[]` comes last (`delays : duration 'days[]`).
+
+Written inline, a list table has `axes.len()` outer bracket layers matching its
+declared dimension sizes, plus one innermost `[...]` per cell (which may be
+empty `[]`):
+
+```camdl
+tables {
+  sia_rounds       : instant[] = [date("1955-03-01"), date("1955-09-01")]
+  campaigns[patch] : instant[] = [[date("2025-03-01"), date("2025-09-01")], []]
+}
+```
+
+Every kind can be declared as a list (`count[]`, `rate 'per_year[]`,
+`instant[]`, …) and is loaded and range-checked in the same way. Schedules
+(`at` / `at =`, §13.2) read `instant[]` lists. Passing a list of another kind
+to a schedule, or using a list table where a scalar or dimension is expected
+(indexing a list in an expression such as `summer_start[3]`, referencing a bare
+list in an expression, binding `[i in summer_start]`, using a list in a `where`
+guard, or passing a list to a `table =` forcing) is **E385**.
+
+Fixed-size cell brackets (`coefs[patch] : real[6]`) are reserved for future
+fixed-width consumers and are refused with **E129**.
 
 ### 6.2 Loading from Files: `read`
 
-`read("path")` loads a table from a **long-format** file when the model is
-compiled: one row per cell, the index columns first, in the order of the
-declared dimensions, and then the value column.
+`read("path")` loads a table from a **long-format** delimited file when the
+model is compiled. `external("NAME")` (§6.5) reads the exact same format when
+the model is run; switching between the two changes one word in the model and
+nothing in the file.
 
 ```
 # data/lga_pop.tsv
@@ -1324,37 +1418,85 @@ borno_gwoza      78000
 
 ```camdl
 tables {
-  pop : patch = read("data/lga_pop.tsv")
+  pop[patch] : count = read("data/lga_pop.tsv")
 }
 ```
 
-The columns are matched to the declaration by position. A header name that
-differs from its dimension's name draws **W201**. A row with the wrong number of
-columns is **E206**. Paths are relative to the `.camdl` file.
+**File structure.** Paths in `read(...)` are relative to the `.camdl` file. The
+extension sets the separator: `.tsv` is tab-separated, `.csv` is
+comma-separated, and any other extension is **E205**. A leading UTF-8 BOM
+(`\u{FEFF}`) on line 1 is stripped. Line splitting strips only line endings
+(`\r\n` or `\n`), never trailing tabs, and trims ASCII spaces around each cell;
+quotes are not parsed or escaped (embedded commas or quotes fail column-count
+or value parsing). Whitespace-only lines and lines whose first non-space
+character is `#` are skipped both before the header and among data rows, so a
+file may carry provenance comments above the header. The first remaining line
+is the header (a file with none is **E210**), and every data row must have the
+same number of columns as the header (**E206**).
 
-The extension sets the separator: `.tsv` is tab-separated, `.csv`
-comma-separated, and any other extension is **E205**. The first line that is
-neither blank nor a `#` comment is the header. Blank lines and lines beginning
-with `#` are skipped wherever they appear, so a file may carry provenance
-comments (source URL, fetch date) above the header.
+**Matching columns by header name.** Columns are matched strictly by header
+name, in any order:
 
-Each index value is a level name, checked against the dimension's levels; an
-unknown level is **E207**. Without `default`, every cell must have a row, and a
-missing cell is **E211**. `default = value` fills the cells that have no row:
+- each index column's header must match its axis label;
+- the value column's header must match the table's name.
+
+To read a file whose index column has a different name from the dimension,
+label the axis (`pop[lga: patch] : count = read("data/lga_pop.tsv")`). A blank
+header, a duplicate header anywhere in the file, or a missing expected axis or
+value column is **E383**.
+
+**Unread columns and `ignore`.** A file may contain extra columns that the
+table does not read (such as a `year` metadata column, or value columns read by
+other tables). However, an unread column whose header matches the name of any
+declared dimension not on this table is refused with **E383** — for example, a
+`patch` column in a file read by an unindexed list `summer_start : instant[]`,
+which would otherwise collapse every patch's dates into one list. When such a
+column is genuinely metadata, acknowledge it explicitly with `ignore = [...]`:
 
 ```camdl
 tables {
-  distances : patch × patch = read("data/lga_dist.tsv", default = 0.0)
+  summer_start : instant[] = read("data/calendar.tsv", ignore = ["year"])
+}
+```
+
+An `ignore` entry that is not a string, does not match any header in the file,
+or names one of the table's axis or value columns is **E383**, so stale ignores
+cannot hide mistakes.
+
+**Values, missing cells, and `default`.** Each index cell is checked against
+its axis dimension's levels (**E207**). A blank or unparseable value cell (or
+an ISO date in a non-`instant` table or a model without `origin`) is **E209**.
+A non-finite or out-of-range value is **E382**.
+
+| Table form | Duplicate key in file | Missing cell in file | Allowed `default` |
+| --- | --- | --- | --- |
+| One-value (`kind`) | refused (**E208**) | refused (**E211**) unless `default = VALUE` | signed constant number (in the table's unit) or `date("YYYY-MM-DD")` for `instant` |
+| Indexed list (`[axes] : kind[]`) | collected in file order | refused (**E211**) unless `default = []` | `default = []` only |
+| Unindexed list (`: kind[]`) | collected in file order | header with no rows yields `[]` | none (refused) |
+
+A `default` value is range-checked against the table's kind (**E382**). A
+mismatched `default` (`default = []` on a one-value or unindexed table, a
+scalar `default` on a list table, or a non-constant `default`) is **E384**.
+
+```camdl
+tables {
+  distances[src: patch, dst: patch] : positive = read("data/lga_dist.tsv", default = 0.0)
+  campaigns[patch]                  : instant[] = read("data/campaigns.tsv", default = [])
 }
 ```
 
 ```
 # data/lga_dist.tsv — only nonzero pairs listed
-src             dst             distance
+src             dst             distances
 kano_dala       borno_maiduguri 245.3
 kano_dala       kano_fagge      18.1
 borno_maiduguri kano_dala       245.3
 ```
+
+**Row order.** Rows are kept in file order and never sorted, and no row is
+silently dropped (any unreadable row is an error). Multiple list tables with
+the same axes reading the same file therefore have equal cell lengths and
+correspond by position.
 
 ### 6.3 Data-Derived Dimension Levels: `dimensions { dim = read(...) }`
 
@@ -1370,7 +1512,7 @@ dimensions {
 stratify(by = patch)
 
 tables {
-  pop : patch = read("data/lga_pop.tsv")
+  pop[patch] : count = read("data/lga_pop.tsv")
 }
 ```
 
@@ -1379,10 +1521,10 @@ dimension is declared once, inline or by `read(...)` (**E212**). A table that
 names an undeclared dimension is **E263**, and the hint lists the declared
 dimensions.
 
-### 6.4 Multi-Value Columns
+### 6.4 Multiple Tables from One File
 
-A file with several value columns declares one table per column, named on the
-left of `:` in column order:
+Several tables can read different value columns from the same file by declaring
+one table per column, each with its own name and cell kind:
 
 ```camdl-doctest-preamble tables-demo
 compartments { S, I, R }
@@ -1410,7 +1552,8 @@ borno_gwoza	78000	0.79
 
 ```camdl preamble=tables-demo
 tables {
-  pop, init_sus : patch = read("data/demographics.tsv")
+  pop[patch]      : count       = read("data/demographics.tsv")
+  init_sus[patch] : probability = read("data/demographics.tsv")
 }
 ```
 
@@ -1422,10 +1565,10 @@ borno_maiduguri 345000  0.91
 borno_gwoza      78000  0.79
 ```
 
-This declares `pop` and `init_sus`, both indexed by `patch`:
-`pop[kano_dala] = 485000` and `init_sus[kano_dala] = 0.88`. Each row has one
-index column per dimension and one value column per name; any other count is
-**E206**. Several names on an inline or `external` value are **E215**.
+Each declaration reads its own value column by header name (`pop` and
+`init_sus`, both indexed by `patch`): `pop[kano_dala] = 485000` and
+`init_sus[kano_dala] = 0.88`. The old comma-separated multi-name form
+(`pop, init_sus : patch = read(...)`) is refused with **E128**.
 
 ### 6.5 External Table Loading
 
@@ -1436,30 +1579,40 @@ compiled and becomes part of the compiled model, which names no file.
 
 ```camdl
 tables {
-  C : patch × patch = external("contact")
+  C[src: patch, dst: patch] : real 'ratio = external("contact")
+  mobility[src: patch, dst: patch] : rate 'per_day = external("mobility", default = 0.0)
+  summer_start : instant[] = external("calendar", ignore = ["year"])
+  campaigns[patch] : instant[] = external("campaigns", default = [])
 }
 ```
 
 The file is bound with `--table contact=FILE` on the command line, or with
 `[data.tables] contact = "FILE"` in a fit config (see
 [`docs/fit-toml.md`](fit-toml.md)); the command line wins where both bind the
-same name. The file holds the table's cells as numbers in row-major order (the
-last index varies fastest): a CSV or TSV of numbers with no header, with blank
-and `#` lines skipped, or a JSON array. It must hold exactly one number per
-cell, the product of the declared dimensions' sizes; a file with more or fewer
-is refused, naming the table and both counts. A run with an external table left
-unbound, or with a binding for a name the model does not declare, is refused.
+same name. `external("NAME")` accepts the same `default = ...` and
+`ignore = [...]` keyword arguments as `read(...)`, and reads the exact same
+long-format TSV/CSV file (§6.2): header row matching axis labels and table
+name, level checks against the declared dimensions, kind range checks, unit
+conversion, ISO dates on `instant` tables, and list cells. A headerless numeric
+file or JSON array is refused with a diagnostic naming the expected headers.
 
-The model's identity covers the declaration (`external("contact")` and its
-dimensions), and the file's bytes are an input of each run: the same model run
-under two files is one model and two runs (§19.1). An external table has no
-values when the model is compiled, so it cannot appear in a `where` predicate
-(**E284**, §8.2.1).
+Multiple tables may reference the same external name (`external("demographics")`);
+the bound file is read once and each table reads its own value column by header
+name. When files are bound, the runtime emits one informational notice per
+bound file naming the columns read and those left unread. A run with an
+external table left unbound, or with a binding for a name the model does not
+declare, is refused.
+
+The model's identity covers the declaration (`external("contact")`, its axes,
+kind and cardinality), and the bound file's bytes are an input of each run: the
+same model run under two files is one model and two runs (§19.1). An external
+table has no values when the model is compiled, so it cannot appear in a
+`where` predicate (**E284**, §8.2.1).
 
 ### 6.6 Parameterized Table Entries
 
-An inline entry may be a parameter or an arithmetic expression over parameters,
-mixed freely with numeric literals:
+An inline one-value entry may be a parameter or an arithmetic expression over
+parameters, mixed freely with numeric literals:
 
 ```camdl-doctest-preamble table-bsex
 compartments { S, I, R }
@@ -1479,17 +1632,21 @@ transitions {
 
 ```camdl preamble=table-bsex
 tables {
-  B_sex : sex × sex = [[0.0,     beta_mf],
-                        [beta_fm, 0.0    ]]
+  B_sex[a: sex, b: sex] : rate 'per_day = [[0.0,     beta_mf],
+                                           [beta_fm, 0.0    ]]
 }
 ```
 
 `beta_mf` and `beta_fm` are parameters. The entries are evaluated when
 parameter values are supplied, so the table's entries can be estimated like any
 other parameter. A table with a parameter entry is not a compile-time constant
-and cannot appear in a `where` predicate (**E284**, §8.2.1). A table with a
-parameter entry takes no unit annotation: `B : sex 'per_week = [beta_mf, 0.7]`
-is **E217**, since a parameter's value is already in `time_unit` (§2.4).
+and cannot appear in a `where` predicate (**E284**, §8.2.1). Unlike constant
+cells (§6.1), a cell written as a compound parameter expression is not
+range-checked against the table's kind at evaluation time; only its constituent
+parameters are checked against their own kinds and bounds. A table with a
+parameter entry cannot take a unit whose scale differs from `time_unit`:
+`B[s: sex] : rate 'per_week = [beta_mf, 0.7]` under `time_unit = 'days` is
+**E217**, since a parameter's value is already in `time_unit` (§2.4).
 
 ---
 
@@ -2398,15 +2555,15 @@ compartments { S, I, R }
 parameters {
   beta        : rate
   gamma       : rate
-  import_rate : rate
+  import_rate : positive dim P/T
 }
 dimensions {
   age   = [child, adult]
   patch = [north, south]
 }
 tables {
-  age_weights   : age   = [0.4, 0.6]
-  patch_weights : patch = [0.5, 0.5]
+  age_weights[age]     : probability = [0.4, 0.6]
+  patch_weights[patch] : probability = [0.5, 0.5]
 }
 stratify(by = age)
 stratify(by = patch)
@@ -2704,7 +2861,7 @@ dimensions {
   age   = [a0_5, a5_15, a15_50, a50_65, a65p]
   patch = [north, south]
 }
-tables { age_dur : age = [5.0, 10.0, 35.0, 15.0, 20.0] }
+tables { age_dur[age] : duration 'years = [5.0, 10.0, 35.0, 15.0, 20.0] }
 stratify(by = age)
 stratify(by = patch)
 ```
@@ -3152,7 +3309,7 @@ stratify(by = setting)
 stratify(by = age)
 
 tables {
-  age_dur : age 'years = [2, 3, 5, 5, 0]   # the last band is open-ended
+  age_dur[age] : duration 'years = [2, 3, 5, 5, 0]   # the last band is open-ended
 }
 
 transitions {
@@ -3181,8 +3338,8 @@ dimensions {
   patch = [north, south]
 }
 tables {
-  mig : patch × patch = [[0.0, 0.1],
-                         [0.1, 0.0]]
+  mig[dst: patch, src: patch] : rate 'per_day = [[0.0, 0.1],
+                                                 [0.1, 0.0]]
 }
 stratify(by = age)
 stratify(by = patch)
@@ -3466,10 +3623,10 @@ transitions {
 ```camdl preamble=table-matrices
 tables {
   # Dense: general age mixing
-  C_age : age × age = [[12.0, 4.0], [4.0, 8.0]]
+  C_age[a: age, b: age] : real 'ratio   = [[12.0, 4.0], [4.0, 8.0]]
 
   # Off-diagonal: directed STI transmission (female ↔ male only)
-  B_sex : sex × sex = [[0.0, beta_mf], [beta_fm, 0.0]]
+  B_sex[a: sex, b: sex] : rate 'per_day = [[0.0, beta_mf], [beta_fm, 0.0]]
 }
 ```
 
@@ -3504,9 +3661,9 @@ parameters {
 }
 
 tables {
-  C_age    : age × age 'ratio      = [[12.0, 4.0], [4.0, 8.0]]
+  C_age[a: age, b: age]       : real 'ratio = [[12.0, 4.0], [4.0, 8.0]]
   # X[w,v] = protection against strain v conferred by recovery from strain w
-  X_strain : strain × strain 'ratio = [[1.0, 0.3], [0.3, 1.0]]
+  X_strain[w: strain, v: strain] : real 'ratio = [[1.0, 0.3], [0.3, 1.0]]
 }
 
 let N_local[a in age] = S[a] + sum(v in strain, E[a,v] + I[a,v] + R[a,v])
@@ -4362,10 +4519,10 @@ a single cell.
 
 ### 13.2 Scheduling
 
-A schedule is a list of times or a recurring cadence.
+A schedule is a list of instants or a recurring cadence.
 
 ```
-NAME : ACTION at [TIME, ...]     # times in model time_unit
+NAME : ACTION at LIST              # instant[] list table, [TIME, ...], or date_range(...)
 ```
 
 ```
@@ -4377,15 +4534,33 @@ NAME : ACTION {
 ```
 
 A `transfer` or `add` takes either form. A `set` takes only a list, written
-inside its block as `at = [...]`. An `at` list accepts instants and splices
-`date_range(...)` (§2.1), and inside an indexed family it may read a table or
-parameter indexed by the family's binders (§13.3). `every … at_day …` is a
-third form, for `add` only (§13.7).
+inside its block as `at = LIST`. `every … at_day …` is a third form, for `add`
+only (§13.7).
+
+A schedule `LIST` may be:
+
+- a bracketed list `[TIME, ...]` in model `time_unit`, which accepts instants,
+  `date_range(...)` (§2.1), `instant[]` list tables (`at [0, summer_start]`,
+  `at [0, campaigns[p]]`), and inside an indexed family a table cell or
+  parameter indexed by the family's binders (§13.3);
+- a bare `instant[]` list table (`at summer_start`, `at = summer_start`) or
+  indexed list cell (`at campaigns[p]`, `at campaigns[patch = p]`);
+- a bare `date_range(...)` call (`at date_range(...)`).
+
+Inside a bracketed `at [...]`, any entry that is itself an `instant[]` list
+splices all of its instants into the schedule. Passing a list table whose kind
+is not `instant[]` is **E385**.
+
+**Empty schedules.** A schedule with no instants (for example, an empty
+`instant[]` table or a level with `default = []`) is legal and its action never
+fires. Events and interventions with no occurrences inside the run's window
+`[t_start, t_end]` are reported as informational notices, grouped by declared
+name so an indexed family with many empty strata emits one notice.
 
 **Anchored mode.** Under `origin = date(...)`, `every` must be an Exact
 duration (§2.1): a calendar cadence such as `every = 1 'months` is **E322**,
 whose hint names `date_range(<start>, <end>, calendar_months = 1)` in an `at`
-list for month-aligned firings and `every = 30 'days` for a fixed cadence.
+schedule for month-aligned firings and `every = 30 'days` for a fixed cadence.
 `from`, `to` and the entries of an `at` list are instant positions, under the
 one-step calendar rule of §2.1: `from = 6 'months` is
 `add_calendar_months(origin, 6)`, and a form that rule refuses is **E321**.
@@ -4397,7 +4572,8 @@ on the same backend apply the same effects.
 
 - An effect fires only inside the run's window, `t_start ≤ t ≤ t_end`, to
   within `1e-9 · dt` on a discrete-time backend and `1e-10` on a continuous
-  one. A declared time outside the window does not fire.
+  one. A declared time outside the window does not fire (and does not trigger
+  a same-step collision below).
 - **Discrete-time backend** (chain-binomial, in simulation and under every
   inference method that steps it). An effect fires at the end of a step of the
   run's grid `t_start + k·dt`, with `k = ⌊(t − t_start)/dt + ½⌋`: the nearest
@@ -4408,14 +4584,27 @@ on the same backend apply the same effects.
   off the grid. When `t_end` is
   off the grid the last step is shortened to end at `t_end`, and an effect
   inside that step fires at the nearer of its two ends, a tie going to `t_end`,
-  with a warning naming the effect, its time and the end it fires at. One
-  intervention fires at most once per step: `at [2.3, 2.4]` at `dt = 1` fires
-  once, at 2. A recurring schedule whose period is shorter than `dt` would put
-  two fires on one step; the run is refused at its start (and a fit at its
-  pre-flight) with an error naming the two times, and the fix is a finer `dt`
-  or a longer period.
+  with a warning naming the effect, its time and the end it fires at. A
+  recurring schedule whose period is shorter than `dt` would put two fires on
+  one step; the run is refused at its start (and a fit at its pre-flight) with
+  an error naming the two times, and the fix is a finer `dt` or a longer
+  period.
 - **Continuous-time backends** (ODE, Gillespie) fire an effect at its declared
   time, so `at [2.3, 2.4]` fires twice.
+- **Same-step / same-instant collision refusal.** Two in-window occurrences of
+  one listed schedule that would be applied at the same time are refused at run
+  start (and at a fit's pre-flight), naming the event, both instants, and the
+  time they share. On the discrete-time backend that is two in-window instants
+  that snap to the same step (including the shortened last step at `t_end`, or
+  exact duplicates such as `at [2.0, 2.0]`): `at [2.3, 2.4]` at `dt = 1` is
+  refused. On a continuous-time backend that is two in-window instants within
+  `1e-10` of each other (including exact duplicates). The check applies to
+  instants known once the run's files are bound — constants, `instant[]` list
+  tables, and constant scalar table lookups — including constant entries inside
+  a mixed schedule (`at [2.3, 2.4, campaign_day]`). Collisions involving a
+  parameter-dependent entry in a schedule still collapse to one fire on that
+  step or instant. Two separate events or interventions scheduled on the same
+  step remain distinct and both apply (§13.10).
 - An effect at `t_start` (`k = 0` on the discrete-time backend; within `1e-10`
   of `t_start` on a continuous one) applies to the starting state, before the
   `t_start` row is recorded or an observation there is scored (§13.10). A
@@ -4507,22 +4696,24 @@ its right-hand side would be ambiguous between the cell and the stratum total:
 unindexed dimension. Named indices (`S[vx = v, age = a]`) are placed in
 declaration order, as everywhere else.
 
-**Per-level times from a table.** The binder is in scope in the schedule, so a
-table holds a schedule that differs by level:
+**Per-level times from a table.** The binder is in scope in the schedule, so an
+indexed `instant[]` list table holds a ragged schedule that differs by level
+(positionally as `campaigns[p]` or by axis label as `campaigns[patch = p]`):
 
 ```camdl
 tables {
-  sia_day : patch × round = read("data/sia_schedule.tsv")
+  campaigns[patch] : instant[] = external("campaigns", default = [])
 }
 
 interventions {
   sia[p in patch] : transfer(fraction = vacc_eff * sia_cov, from = S[p], to = V[p])
-    at [sia_day[p, 0], sia_day[p, 1]]
+    at campaigns[p]
 }
 ```
 
-`sia_day[p, 0]` is looked up at compile time, so each member has its own
-constant fire times.
+Each patch may have zero, one, or many campaign dates in the file without
+declaring a separate round dimension. Fixed-count per-level schedules can also
+read individual cells of a scalar `instant` table (`at [sia_day[p, r1], sia_day[p, r2]]`).
 
 ### 13.4 Activation
 
@@ -5104,7 +5295,7 @@ south	80000
 
 ```camdl preamble=init-table
 tables {
-  N0 : patch = read("data/population.tsv")
+  N0[patch] : count = read("data/population.tsv")
 }
 
 parameters {
@@ -6611,7 +6802,7 @@ parameters {
 }
 
 tables {
-  C_age : age × age = [[12.0, 4.0], [4.0, 8.0]]
+  C_age[a: age, b: age] : real 'ratio = [[12.0, 4.0], [4.0, 8.0]]
 }
 
 transitions {
@@ -6648,8 +6839,8 @@ parameters {
 
 tables {
   # Off-diagonal: females are only infected BY males and vice versa
-  B_sex : sex × sex = [[0.0,     beta_mf],
-                        [beta_fm, 0.0    ]]
+  B_sex[a: sex, b: sex] : rate 'per_day = [[0.0,     beta_mf],
+                                           [beta_fm, 0.0    ]]
 }
 
 transitions {
@@ -6708,7 +6899,7 @@ iterates over integer compartments only, so it does not include `W` (§9.5).
 ### 22.6 Five-Age-Group Model with Consecutive Aging
 
 <!-- camdl-doctest-data: data/polymod_5x5.tsv
-age_i	age_j	contact
+age_i	age_j	C_age
 age_0_5	age_0_5	1.5
 age_0_5	age_5_15	1.5
 age_0_5	age_15_50	1.5
@@ -6751,9 +6942,9 @@ parameters {
 }
 
 tables {
-  C_age   : age × age 'per_day = read("data/polymod_5x5.tsv")
-  age_dur : age 'years          = [5, 10, 35, 15, 20]
-  mu_age  : age 'per_day        = [0.00008, 0.00002, 0.00003, 0.0001, 0.0005]
+  C_age[age_i: age, age_j: age] : rate 'per_day   = read("data/polymod_5x5.tsv")
+  age_dur[age]                  : duration 'years = [5, 10, 35, 15, 20]
+  mu_age[age]                   : rate 'per_day   = [0.00008, 0.00002, 0.00003, 0.0001, 0.0005]
 }
 
 let N_local[a in age] = S[a] + I[a] + R[a]
@@ -6838,7 +7029,7 @@ p2	850000
 -->
 
 <!-- camdl-doctest-data: data/lga_dist.tsv
-patch	patch	distance
+src	dst	distance
 p1	p2	140.0
 p2	p1	140.0
 -->
@@ -6880,12 +7071,12 @@ parameters {
 ## ── Tables ─────────────────────────────────────────────
 
 tables {
-  C_age     : age × age 'ratio      = [[12.0, 4.0], [4.0, 8.0]]
-  mu_age    : age 'per_day          = [0.0000685, 0.0000411]
-  fertility : age 'per_year         = [0.0, 0.04]
-  age_dur   : age 'years            = [5, 60]
-  pop       : patch 'count          = read("data/lga_pop.tsv")
-  distance  : patch × patch 'ratio  = read("data/lga_dist.tsv", default = 0.0)  # km, as a number
+  C_age[a: age, b: age]            : real 'ratio     = [[12.0, 4.0], [4.0, 8.0]]
+  mu_age[age]                      : rate 'per_day   = [0.0000685, 0.0000411]
+  fertility[age]                   : rate 'per_year  = [0.0, 0.04]
+  age_dur[age]                     : duration 'years = [5, 60]
+  pop[patch]                       : count           = read("data/lga_pop.tsv")
+  distance[src: patch, dst: patch] : positive 'ratio = read("data/lga_dist.tsv", default = 0.0)  # km, as a number
 }
 
 ## ── Computed quantities ────────────────────────────────
@@ -7290,7 +7481,7 @@ level has no successor and generates no transition.
 
 ```camdl
 # DSL, with age = [age_0_5, age_5_15, age_15_50], compartments = [S, I, R]
-# and age_dur : age 'days = [5 'years, 10 'years, 35 'years]:
+# and age_dur[age] : duration 'years = [5, 10, 35]:
 aging[c in compartments, (a, a_next) in consecutive(age)]
   : c[a] --> c[a_next]
   @ (1 / age_dur[a]) * c[a]
@@ -7421,6 +7612,8 @@ information.
 | E122 | Error   | An observation block gives the same key (`columns`, `covers`, `projected`, `emit_schedule`, or the `~` line) twice (§12) |
 | E123 | Error   | A scenario `enable`/`disable`/`compose` value is not a bracketed list of names — write `enable = [NAME]` (§17.1) |
 | E124 | Error   | A scenario field other than `set`/`scale` written as a `{ ... }` block (§17.1) |
+| E128 | Error   | Removed table declaration form (`name : dim = …`, `dim × dim`, `a, b : dim = …`, missing `: KIND`) — use `NAME[AXIS, ...] : KIND [UNIT]? ([]?) = SOURCE` (§6) |
+| E129 | Error   | Fixed-size table cell cardinality (`real[6]`) is reserved and not yet supported (§6.1) |
 | E140 | Error   | A singleton declaration (`time_unit`, `description`, `origin`, `simulate`, `output`, `balance`) written twice |
 | E200 | Error   | A `read()` data file is not found, or `read()` has no positional path argument             |
 | E202 | Error   | Table arity / shape mismatch (e.g. `table '%s' expects %d indices`)                        |
@@ -7455,6 +7648,12 @@ information.
 | E377 | Error   | A stratified compartment is named without indices in a transition's stoichiometry (§8.3) |
 | E378 | Error   | A reactive trigger's threshold is neither a constant nor a parameter (§13.9) |
 | E379 | Error   | A probability-valued distribution argument (`p`, `pi`, a `diagnostic_test` `sens` or `spec`) that is a constant outside `[0, 1]`, or a `beta`/`beta_binomial` `mean` that is a constant outside `(0, 1)`, or either not a finite number, in a measurement or an initial-value law (§12.2) |
+| E380 | Error   | Table kind/unit mismatch: `rate` requires a per-time unit, `duration` requires a duration unit, `count`/`probability`/`instant` take no unit (§6.1) |
+| E381 | Error   | Table axis label error: repeated dimension without distinct labels, duplicate axis label, axis label colliding with the table name, or explicit label shadowing another declared dimension (§6.1) |
+| E382 | Error   | A constant table cell or `default` value is non-finite (before or after unit conversion) or outside its declared kind's range (§6.1) |
+| E383 | Error   | Table file header or `ignore = [...]` error: blank or duplicate header, missing expected axis or value column, unread dimension-named column without `ignore`, or invalid/stale `ignore` entry (§6.2) |
+| E384 | Error   | Invalid `default = ...` argument on a `read(...)` or `external(...)` table for its cell cardinality or kind (§6.2) |
+| E385 | Error   | List table (`kind[]`) used where a scalar or dimension is expected, or a non-`instant[]` list passed to an `at` schedule (§6.1, §13.2) |
 | E423 | Error   | A destination split's constant weights are not a probability distribution: a weight is not finite or lies outside [0, 1], or all are constant and do not sum to 1 (within `1e-9`) (§9.1.2) |
 | E424 | Error   | A forcing's `lag` is a constant below 0, or not a finite number (§7, "Lagged forcing") |
 | E425 | Error   | A forcing's `lag` that the compiler cannot establish is zero or more: it reads a parameter whose declared range admits a negative value or an `instant` parameter, or is an expression such as a difference (§7, "Lagged forcing") |
@@ -7482,7 +7681,7 @@ naming each level that is not a level of the slot's dimension.
 recovery[a in age] : I[a, s] --> R[a]  @ gamma * I[a, s]
 # error[E100]: undeclared name 'I_child_s'
 
-# A binder of the wrong dimension (C_age : age × age, j bound to sex)
+# A binder of the wrong dimension (C_age[a: age, b: age], j bound to sex)
 infection[a in age] : S[a] --> E[a]
   @ beta * S[a] * sum(j in sex, C_age[a, j] * I[j] / N[j])
 # error[E263]: 'f' is not a level of dimension 'age'
@@ -7692,9 +7891,10 @@ NAME[indices] : SRC --> @ RATE       outflow (death)
 @ deterministic(RATE)                nearbyint(rate × dt), no stochasticity
 
 # Data
-table : dim × dim 'UNIT = [...]      typed, shape-checked, unit-annotated
-let name[indices] = expr             computed quantity (family of values)
-let name : TYPE = expr               typed let (§8.4)
+NAME[axis, ...] : KIND ['UNIT] = [...]   typed, shape-checked, unit-annotated table
+NAME[axis, ...] : KIND ['UNIT][] = ...   list table (unindexed or per-level)
+let name[indices] = expr                 computed quantity (family of values)
+let name : TYPE = expr                   typed let (§8.4)
 
 # Math functions
 exp(x), log(x), sqrt(x)              standard math (unary)

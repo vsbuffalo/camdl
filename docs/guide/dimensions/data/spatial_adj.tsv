@@ -1,4 +1,4 @@
-patch	patch	rate
+from	to	adj
 north	south	0.008
 north	east	0.003
 south	north	0.008

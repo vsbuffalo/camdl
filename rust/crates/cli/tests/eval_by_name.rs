@@ -150,8 +150,8 @@ compartments { S, I, R }
 dimensions { age = [young, old] }
 stratify(by = age)
 tables {
-  C_age : age × age = [[10.0, 3.0], [3.0, 7.0]]
-  k_age : age = [1.0, 2.5]
+  C_age[from: age, to: age] : positive = [[10.0, 3.0], [3.0, 7.0]]
+  k_age[age]                : positive = [1.0, 2.5]
 }
 parameters {
   beta  : rate
@@ -200,7 +200,7 @@ compartments { S, I, R }
 dimensions { age = [young, old] }
 stratify(by = age)
 tables {
-  k_age : age = [1.0, 2.5]
+  k_age[age] : positive = [1.0, 2.5]
 }
 parameters {
   beta  : rate

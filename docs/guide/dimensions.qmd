@@ -190,22 +190,24 @@ after every edit.
 ## Tables: dimensionally-typed data
 
 The bridge between dimensions and data is the **table**. A table
-declaration carries a type signature that says which dimensions index it:
+declaration puts its index axes in brackets on the name and states its
+cell kind (and unit where required) after `:`:
 
 ```camdl
 tables {
-  C_age : age × age      = [[12.0, 4.0], [4.0, 8.0]]
-  pop   : patch           = read("data/pop.tsv")
-  W     : patch × patch   = read("data/gravity.tsv", default = 0.0)
+  C_age[a: age, b: age]       : real 'ratio     = [[12.0, 4.0], [4.0, 8.0]]
+  pop[patch]                  : count           = read("data/pop.tsv")
+  W[src: patch, dst: patch]   : positive 'ratio = read("data/gravity.tsv", default = 0.0)
 }
 ```
 
-The annotation `: age × age` is not documentation — it is a type the
-compiler enforces. `C_age[a, b]` requires both `a` and `b` to be bound
-to the `age` dimension. Writing `C_age[a, p]` where `p` is a `patch`
-variable is a compile-time error. This catches a category of bug that
-in array-indexed frameworks (pomp, odin) only surfaces as wrong numbers
-at runtime.
+The axes `[a: age, b: age]` are not documentation — they are a type the
+compiler enforces, with explicit axis labels required whenever a
+dimension repeats. `C_age[a, b]` (or named `C_age[a = child, b = adult]`)
+requires both indices to be levels of `age`. Writing `C_age[a, p]` where
+`p` is a `patch` variable is a compile-time error. This catches a
+category of bug that in array-indexed frameworks (pomp, odin) only
+surfaces as wrong numbers at runtime.
 
 ### Inline vs. file-based tables
 
@@ -213,7 +215,7 @@ Small tables — contact matrices, duration vectors — are written inline.
 Large tables — spatial kernels, patch populations, district-level
 demographics — are loaded from TSV/CSV files:
 
-```{.camdl include="dimensions/seir_spatial_data.camdl" lines="23-26"}
+```{.camdl include="dimensions/seir_spatial_data.camdl" lines="23-27"}
 ```
 
 ::: {.callout-note}
@@ -227,29 +229,30 @@ location is the anchor, so models work regardless of where you invoke
 the compiler from.
 :::
 
-The file is **long-format**: index columns followed by value columns.
-The number of index columns is determined by the type signature — one
-column per dimension in the `×`-separated type. Here are the two files
-the declarations above read:
+The file is **long-format** with a header row: each index column's
+header matches its axis label (the dimension name by default, or the
+explicit label in `label: dim`), and the value column's header matches
+the table's name. Here are the two files the declarations above read:
 
 ```{.tsv include="dimensions/data/demographics.tsv"}
 ```
 
-The type signature `pop, init_sus : patch` tells the compiler: one index
-column (`patch`), two value columns (`pop` and `init_sus`). Multiple
-value columns loaded from the same file create separate tables sharing
-the same index.
+`pop[patch] : count` and `init_sus[patch] : probability` each read one
+value column from `data/demographics.tsv` by header name (`pop` and
+`init_sus`), both indexed by the `patch` column.
 
 For a two-dimensional table like the adjacency matrix:
 
 ```{.tsv include="dimensions/data/adjacency.tsv"}
 ```
 
-The type signature `adj : patch × patch` means two index columns (both
-`patch`), one value column. Each row is a (source, destination, weight)
-triple. The compiler validates that every index value is a declared
-level of its dimension — a typo like `nroth` for `north` is a compile
-error (E207) naming the file, the column, and the unrecognised level.
+The declaration `adj[from: patch, to: patch] : real` labels the two
+`patch` axes `from` and `to`, matching the file's `from`, `to`, and
+`adj` columns by header name. Each row is a (source, destination,
+weight) triple. The compiler validates that every index value is a
+declared level of its dimension — a typo like `nroth` for `north` is a
+compile error (E207) naming the file, the column, and the unrecognised
+level.
 
 `default = 0.0` marks a **sparse table** — index combinations missing
 from the file get the default value rather than raising an error. Without
@@ -269,13 +272,12 @@ simulation or inference:
 camdl inspect dimensions/seir_spatial_data.camdl --tables
 ```
 
-The `pop, init_sus` multi-value declaration produced two separate tables
-from the same file. The adjacency matrix — loaded sparse with
-`default = 0.0` — is rendered as a full matrix with zeros filled in,
-making the connectivity pattern immediately visible. `loaded:` names
-the file each table came from; a table written in the model file itself
-is marked `inline` instead, as in the larger example at the end of this
-page.
+`pop` and `init_sus` are loaded as two separate tables from the same
+file. The adjacency matrix — loaded sparse with `default = 0.0` — is
+rendered as a full matrix with zeros filled in, making the connectivity
+pattern immediately visible. `loaded:` names the file each table came
+from; a table written in the model file itself is marked `inline`
+instead, as in the larger example at the end of this page.
 
 ### Data-derived dimensions
 
@@ -299,7 +301,7 @@ with it — no code edits needed.
 
 The structure of a dimension's mixing is encoded in its coupling table.
 Different diseases demand different patterns, and camdl handles them all
-through the same mechanism: a table indexed by `dim × dim`, used inside
+through the same mechanism: a table indexed by `[a: dim, b: dim]`, used inside
 a `sum()` in the force of infection.
 
 ### Dense symmetric: childhood infections
@@ -384,7 +386,7 @@ dimensions {
 }
 
 tables {
-  W : patch × patch = read("data/gravity_kernel.tsv", default = 0.0)
+  W[src: patch, dst: patch] : positive 'ratio = read("data/gravity_kernel.tsv", default = 0.0)
 }
 ```
 
@@ -623,9 +625,9 @@ stratify(by = age)
 stratify(by = patch)
 
 tables {
-  C_age : age × age     = [[12.0, 4.0], [4.0, 8.0]]
-  W     : patch × patch  = read("data/gravity.tsv", default = 0.0)
-  pop   : patch           = read("data/pop.tsv")
+  C_age[a: age, b: age]     : real 'ratio     = [[12.0, 4.0], [4.0, 8.0]]
+  W[src: patch, dst: patch] : positive 'ratio = read("data/gravity.tsv", default = 0.0)
+  pop[patch]                : count           = read("data/pop.tsv")
 }
 
 let N[a in age, p in patch] = S[a, p] + E[a, p] + I[a, p] + R[a, p]

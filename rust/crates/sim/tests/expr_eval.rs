@@ -84,7 +84,8 @@ const ALLOW: sim::EvalSettings =
 fn test_runtime_oob_table_lookup_returns_err_not_panic() {
     use ir::{
         expr::{TableLookupExpr, TableLookupWrap},
-        table::{OobPolicy, Table, TableSource},
+        parameter::ParamKind,
+        table::{OobPolicy, Table, TableValues},
         transition::{StoichiometryEntry, Transition},
     };
     use sim::propensity::eval_propensities;
@@ -97,12 +98,13 @@ fn test_runtime_oob_table_lookup_returns_err_not_panic() {
     let mut m = minimal_model(vec![int_comp("S")], vec![]);
     m.tables.push(Table {
         name: "kernel".into(),
-        source: TableSource::Inline {
-            values: vec![Expr::Const(ConstExpr { value: 1.0 }),
-                         Expr::Const(ConstExpr { value: 2.0 })],
-        },
+        axes: vec![],
+        kind: ParamKind::Real,
+        values: TableValues::Scalars(vec![
+            Expr::Const(ConstExpr { value: 1.0 }),
+            Expr::Const(ConstExpr { value: 2.0 }),
+        ]),
         out_of_bounds: OobPolicy::Error,
-        cell_kind: None,
     });
     m.transitions.push(Transition {
         rate_state_grad: Default::default(),

@@ -749,26 +749,36 @@ pub struct DefinitionDecl {
     pub source_text: SourceText,
 }
 
-/// A table declaration: values indexed by one or more dimensions.
+/// Whether one cell of a table holds a single value or a variable-length list.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CellCount {
+    One,
+    Many,
+}
+
+/// A table declaration: indexed scalar values or variable-length lists.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct TableDecl {
-    /// One or more names, for multi-value columns.
-    pub names: Vec<String>,
-    pub dims: Vec<TableDim>,
-    pub cell_kind: Option<ParamKind>,
+    pub name: String,
+    pub axes: Vec<TableAxis>,
+    pub kind: ParamKind,
+    pub unit: Option<UnitLit>,
+    pub cell: CellCount,
     /// An inline literal, or the call that reads the table from a file.
     pub value: DeclaredExpr,
     /// The declaration exactly as its author wrote it; see [`SourceText`].
     pub source_text: SourceText,
 }
 
-/// One dimension a table is indexed by, with its unit if one is written.
+/// One axis a table is indexed by: its label (for file headers and named
+/// lookups) and its declared dimension.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-pub struct TableDim {
+pub struct TableAxis {
+    pub label: String,
     pub dim: String,
-    pub unit: Option<UnitLit>,
 }
 
 /// A `forcing` declaration: a function of time supplied to the model.
@@ -1054,6 +1064,9 @@ pub enum Action {
 #[serde(rename_all = "snake_case", deny_unknown_fields)]
 pub enum Schedule {
     AtTimes { times: Vec<DeclaredExpr> },
+    /// A list expression given directly to `at`: `at summer_start`,
+    /// `at campaigns[p]`, or `at date_range(...)`.
+    AtList { list: DeclaredExpr },
     /// The two optional bounds are boxed to keep the variants near one size;
     /// boxing does not change the serialized form.
     Recurring { every: DeclaredExpr, from: Option<Box<DeclaredExpr>>, to: Option<Box<DeclaredExpr>> },

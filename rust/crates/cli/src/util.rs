@@ -58,15 +58,19 @@ impl Drop for EvalStatsReportGuard {
 }
 
 /// How the CLI says a note the engine records mid-run
-/// (`sim::run_notes::RunNote`): as a warning notice, written whole through
-/// the live handle, since the engine may record one from any worker thread.
-/// Installed once, at start-up, by `main`.
+/// (`sim::run_notes::RunNote`): written whole through the live handle, since
+/// the engine may record one from any worker thread. Installed once, at
+/// start-up, by `main`.
 pub fn report_run_note(note: &sim::run_notes::RunNote) {
     if let sim::run_notes::RunNote::ForcingOutsideRange(o) = note {
         return crate::forcing_extrapolation::report(o);
     }
+    let severity = match note {
+        sim::run_notes::RunNote::EmptyScheduleWindow { .. } => crate::out::notice::Severity::Info,
+        _ => crate::out::notice::Severity::Warning,
+    };
     let notice = crate::out::notice::Notice {
-        severity: crate::out::notice::Severity::Warning,
+        severity,
         code: note.code(),
         message: note.to_string(),
     };
@@ -2286,62 +2290,6 @@ mod gh90_warning_tests {
 
 // ─── Loader helpers ──────────────────────────────────────────────────────────
 
-/// Parse an external table file's `content`, read from `path`, into its
-/// cells: a flat row-major list of `Expr::Const`. The format follows the
-/// extension: a JSON array (of numbers, or of arrays of numbers), otherwise
-/// CSV (`,`) or TSV (`.tsv`) numbers with blank and `#` lines skipped and no
-/// header. Long format (`read_long`) is resolved at compile time by the
-/// compiler, never here; the cell order must be the one the compiler uses for
-/// an inline table (the last index varies fastest).
-pub fn parse_table_text(content: &str, path: &std::path::Path) -> Result<Vec<ir::expr::Expr>, String> {
-    use ir::expr::Expr;
-    let ext = path.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
-    let path = path.display();
-
-    if ext == "json" {
-        let v: serde_json::Value = serde_json::from_str(content)
-            .map_err(|e| format!("JSON parse error in {}: {}", path, e))?;
-        let mut out = Vec::new();
-        match &v {
-            serde_json::Value::Array(rows) => {
-                for row in rows {
-                    match row {
-                        serde_json::Value::Array(cols) => {
-                            for cell in cols {
-                                let f = cell.as_f64().ok_or_else(||
-                                    format!("expected number in {}", path))?;
-                                out.push(Expr::const_(f));
-                            }
-                        }
-                        _ => {
-                            let f = row.as_f64().ok_or_else(||
-                                format!("expected number in {}", path))?;
-                            out.push(Expr::const_(f));
-                        }
-                    }
-                }
-            }
-            _ => return Err(format!("expected JSON array in {}", path)),
-        }
-        Ok(out)
-    } else {
-        // CSV or TSV
-        let sep = if ext == "tsv" { '\t' } else { ',' };
-        let mut out = Vec::new();
-        for line in content.lines() {
-            let line = line.trim();
-            if line.is_empty() || line.starts_with('#') { continue; }
-            for cell in line.split(sep) {
-                let cell = cell.trim();
-                let f: f64 = cell.parse()
-                    .map_err(|_| format!("expected number, got '{}' in {}", cell, path))?;
-                out.push(Expr::const_(f));
-            }
-        }
-        Ok(out)
-    }
-}
-
 /// Load parameter overrides from a TOML file.
 #[expect(clippy::disallowed_methods, reason = "parses the params file its caller names: `--params` and `--fixed-file` (declared `#[input(identity)]`) in `params_resolver` and `profile`, a `[synthetic]` truth file, a stored run's files copied out through the store, or the `--dry-run` listing, which stores nothing")]
 pub fn load_params_toml(path: &str) -> Result<HashMap<String, f64>, String> {
@@ -4545,6 +4493,7 @@ mod anchored_horizon_guard_tests {
             ),
             actions: vec![],
             kind: ir::intervention::InterventionKind::Scenario,
+            schedule_sources: vec![],
         });
         assert!(
             check_baked_recurring_ends(&m, None, 80.0, true).is_err(),
@@ -5114,6 +5063,7 @@ mod tests {
             fire: ir::intervention::FireSource::Scheduled(InterventionSchedule::AtTimes(vec![10.0])),
             actions: vec![],
             kind: if always_active { ir::intervention::InterventionKind::Event } else { ir::intervention::InterventionKind::Scenario },
+            schedule_sources: vec![],
         }
     }
 

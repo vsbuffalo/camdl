@@ -477,6 +477,7 @@ fn scheduled(name: &str, at: Vec<f64>, action: Action) -> Intervention {
         fire: FireSource::Scheduled(InterventionSchedule::AtTimes(at)),
         actions: vec![action],
         kind: InterventionKind::Scenario,
+        schedule_sources: vec![],
     }
 }
 
@@ -502,9 +503,11 @@ fn is_grid(backend: &str) -> bool {
     backend == "chain_binomial"
 }
 
-/// gh#198 (i), Add: one intervention firing `add(V, 10)` at both 2.3 and 2.4
-/// (dt=1). Chain-binomial fires it once, on the step ending at 2 (V=10); the ODE
-/// and Gillespie fire it once per declared time (V=20).
+/// gh#198 (i) / proposal `2026-11-30-tables-lists-and-one-file-format`, Add:
+/// one intervention firing `add(V, 10)` at both 2.3 and 2.4 (dt=1). On the
+/// Grid clock (chain-binomial) both instants map to step 2 and are refused so
+/// neither is silently dropped; on the Exact clock (ODE, Gillespie) each
+/// declared instant fires once (V=20).
 #[test]
 fn within_dt_pair_fires_once_per_step_on_grid_and_once_per_time_on_exact() {
     let compiled = collision_model(vec![scheduled(
@@ -513,20 +516,30 @@ fn within_dt_pair_fires_once_per_step_on_grid_and_once_per_time_on_exact() {
         Action::Add(AddAction { compartment: "V".into(), count: Expr::const_(10.0), count_grad: Default::default() }),
     )]);
     for (name, sim, cfg) in battery_backends(0.0, 5.0) {
-        let (s, v) = collision_final_s_v(&compiled, &*sim, &cfg);
-        let expected = if is_grid(name) { (100, 10) } else { (100, 20) };
-        assert_eq!(
-            (s, v),
-            expected,
-            "{name}: add(V,10) at [2.3,2.4] (dt=1) fires once per step on the Grid \
-             clock (V=10) and once per declared instant on the Exact clock (V=20)."
-        );
+        if is_grid(name) {
+            let err = sim
+                .run(&compiled, &compiled.default_params, SEED, &cfg)
+                .expect_err("Grid clock must refuse two occurrences of one schedule on the same step");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("campaign") && msg.contains("2.3") && msg.contains("2.4"),
+                "{name}: unexpected error message: {msg}"
+            );
+        } else {
+            let (s, v) = collision_final_s_v(&compiled, &*sim, &cfg);
+            assert_eq!(
+                (s, v),
+                (100, 20),
+                "{name}: add(V,10) at [2.3,2.4] fires once per declared instant on the Exact clock (V=20)."
+            );
+        }
     }
 }
 
-/// gh#198 (i), Transfer: one intervention moving `transfer(S -> V, 30)` at both
-/// 2.3 and 2.4. Chain-binomial moves 30 once (S=70, V=30); the ODE and Gillespie
-/// move 30 at each instant (S=40, V=60).
+/// gh#198 (i) / proposal `2026-11-30-tables-lists-and-one-file-format`, Transfer:
+/// one intervention moving `transfer(S -> V, 30)` at both 2.3 and 2.4. On the
+/// Grid clock (chain-binomial) both map to step 2 and are refused; on the Exact
+/// clock (ODE, Gillespie) each moves 30 (S=40, V=60).
 #[test]
 fn within_dt_pair_transfer_fires_once_per_step_on_grid_and_once_per_time_on_exact() {
     let compiled = collision_model(vec![scheduled(
@@ -539,14 +552,23 @@ fn within_dt_pair_transfer_fires_once_per_step_on_grid_and_once_per_time_on_exac
         }),
     )]);
     for (name, sim, cfg) in battery_backends(0.0, 5.0) {
-        let (s, v) = collision_final_s_v(&compiled, &*sim, &cfg);
-        let expected = if is_grid(name) { (70, 30) } else { (40, 60) };
-        assert_eq!(
-            (s, v),
-            expected,
-            "{name}: transfer S->V of 30 at [2.3,2.4] (dt=1): once per step on the Grid \
-             clock (S=70, V=30), once per instant on the Exact clock (S=40, V=60)."
-        );
+        if is_grid(name) {
+            let err = sim
+                .run(&compiled, &compiled.default_params, SEED, &cfg)
+                .expect_err("Grid clock must refuse two occurrences of one schedule on the same step");
+            let msg = err.to_string();
+            assert!(
+                msg.contains("vaccinate") && msg.contains("2.3") && msg.contains("2.4"),
+                "{name}: unexpected error message: {msg}"
+            );
+        } else {
+            let (s, v) = collision_final_s_v(&compiled, &*sim, &cfg);
+            assert_eq!(
+                (s, v),
+                (40, 60),
+                "{name}: transfer S->V of 30 at [2.3,2.4] fires once per instant on the Exact clock (S=40, V=60)."
+            );
+        }
     }
 }
 
@@ -673,6 +695,7 @@ fn event(name: &str, at: Vec<f64>, action: Action) -> Intervention {
         fire: FireSource::Scheduled(InterventionSchedule::AtTimes(at)),
         actions: vec![action],
         kind: InterventionKind::Event,
+        schedule_sources: vec![],
     }
 }
 

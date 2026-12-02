@@ -1,47 +1,65 @@
 # camdl Data Model
 
-How external data enters a `.camdl` model, how CSV columns map to DSL objects,
-and how dimensions are derived from data.
+How external data enters a `.camdl` model, how TSV/CSV columns map to DSL tables
+and forcings, how dimensions are derived from data, and how observation files
+are read.
 
 ---
 
 ## Long-format data
 
-All external data in camdl is **long-format**: one row per observation, columns
-are either **index columns** (keys into dimensions) or **value columns** (the
-numbers the model uses).
+All table data in camdl — whether compiled in with `read("path")` or bound at
+run time with `external("NAME")` — uses one **long-format** TSV/CSV format: one
+row per value, with a header row naming each column. Columns are either **index
+columns** (keys into dimensions, matched by axis label) or **value columns**
+(matched by table name), plus any extra metadata columns.
 
-Each row is one fact. Each column has one role. This is the tidy data principle
-applied to compartmental models.
+Each row is one fact. Each column has one role. Switching a table between
+`read("path")` and `external("NAME")` changes one word in the model and nothing
+in the file.
 
 **Example: population by district**
 
 ```tsv
-patch	population
+patch	pop
 kano_dala	485000
 borno_maiduguri	345000
 borno_gwoza	78000
 ```
 
-One index column (`patch`), one value column (`population`). Each row says: "the
+One index column (`patch`), one value column (`pop`). Each row says: "the
 population of this patch is this number."
 
 **Example: spatial adjacency**
 
 ```tsv
-src	dst	weight
+src	dst	adj
 kano_dala	borno_maiduguri	0.10
 kano_dala	kano_fagge	0.15
 borno_maiduguri	kano_dala	0.10
 ```
 
-Two index columns (`src`, `dst`), one value column (`weight`). Pairs not listed
-have weight 0 (sparse — most patches aren't adjacent).
+Two index columns (`src`, `dst`), one value column (`adj`). Pairs not listed
+have weight 0 via `default = 0.0` (sparse — most patches aren't adjacent).
 
-**Example: SIA campaign records**
+**Example: ragged campaign dates per patch (list table)**
 
 ```tsv
-patch	day	coverage
+patch	campaigns
+kano_dala	2025-03-01
+kano_dala	2025-09-01
+borno_maiduguri	2025-04-15
+```
+
+One index column (`patch`), one value column (`campaigns`). A list table
+(`campaigns[patch] : instant[]`) collects 0 to N rows per key in file order.
+Kano has 2 dates, Borno has 1, and patches with no rows get `[]` when declared
+with `default = []`.
+
+**Example: SIA campaign records with per-event coverage**
+
+```tsv
+patch	day	sia_cov
 kano_dala	180	0.82
 kano_dala	365	0.75
 kano_dala	540	0.71
@@ -50,65 +68,112 @@ borno_maiduguri	370	0.55
 borno_gwoza	190	0.45
 ```
 
-Two index columns (`patch`, `day`), one value column (`coverage`). Kano has 3
-rows (3 campaigns), Gwoza has 1. Patches with no campaigns have no rows —
-coverage is 0 by default (no event).
-
-**The pattern:** every table is `(index₁, index₂, ...) → value`. The type
-signature in the DSL declares which columns are indices (by naming dimensions)
-and which are values (everything remaining).
+Two index columns (`patch`, `day`), one value column (`sia_cov`). Patches with
+no campaign on a given day take `default = 0.0`.
 
 ---
 
-## The type signature is the mapping
+## Table declarations and header matching
 
-A table declaration maps CSV structure to DSL objects:
+A table declaration specifies its axes (with optional axis labels), its cell
+kind, any required or optional unit, whether each cell holds one value or a list
+(`[]`), and where the data comes from:
 
 ```camdl
-name : dim₁ × dim₂ × ... = read("file.tsv")
+NAME[AXIS, ...] : KIND [UNIT]? ([]?) = read("file.tsv")
+NAME[AXIS, ...] : KIND [UNIT]? ([]?) = external("NAME")
+NAME            : KIND [UNIT]? []    = external("NAME")   # unindexed list
 ```
 
-The dimensions map **positionally** to index columns in the CSV. The remaining
-column(s) are the value(s). A CSV with `n_dims + 1` columns has exactly one
-value column (the last).
+Columns in the file are matched **strictly by header name**, in any column
+order:
+
+- Each **index column** is matched to an axis by its **axis label** (the
+  dimension name by default, or `label` when declared as `label: dim`).
+- The **value column** is matched to the **table's name**.
+
+Nothing is matched by position.
 
 ```camdl
 tables {
-  pop : patch = read("data/pop.tsv")
+  pop[patch] : count = read("data/pop.tsv")
 }
 ```
 
-The type says 1 dimension (`patch`). The CSV has 2 columns. Positional mapping:
-
 ```
-Column 1 (patch)      → patch dimension index
-Column 2 (population) → table value
+Column "patch" → patch dimension index
+Column "pop"   → table value (count >= 0)
 
 kano_dala   485000    → pop[kano_dala] = 485000
 borno_gwoza  78000    → pop[borno_gwoza] = 78000
 ```
 
-For a 2D table:
+When a file uses a different index column name, label the axis in the
+declaration:
 
 ```camdl
 tables {
-  adj : patch × patch = read("data/adj.tsv", default = 0.0)
+  pop[lga: patch] : count = read("data/lga_pop.tsv")
 }
 ```
 
-The type says 2 dimensions. The CSV has 3 columns:
+When a table repeats the same dimension on more than one axis, every repeated
+axis **must** have a distinct explicit label (`from` and `to` are allowed as
+labels):
 
 ```camdl
-Column 1 (src)    → first patch dimension
-Column 2 (dst)    → second patch dimension
-Column 3 (weight) → table value
-
-kano_dala   borno_maiduguri   0.10  → adj[kano_dala, borno_maiduguri] = 0.10
+tables {
+  adj[src: patch, dst: patch] : positive 'ratio = read("data/adj.tsv", default = 0.0)
+}
 ```
 
-Column names in the CSV are for human readability. The compiler uses positional
-mapping from the type signature only. (It does require a header row and skips
-it.)
+```
+Column "src" → first patch axis
+Column "dst" → second patch axis
+Column "adj" → table value
+
+kano_dala   borno_maiduguri   0.10  → adj[src = kano_dala, dst = borno_maiduguri] = 0.10
+```
+
+Because columns match by header name, `dst  src  adj` and `src  dst  adj` read
+the exact same matrix without silent transposition.
+
+### Cell kinds, units, and value validation
+
+Every table declares one of the seven cell kinds: `count`, `rate`,
+`probability`, `duration`, `instant`, `positive`, or `real`.
+
+- **Units:** `rate` requires a per-time unit (`'per_day`, `'per_week`,
+  `'per_month`, `'per_year`); `duration` requires a duration unit (`'days`,
+  `'weeks`, `'months`, `'years`); `positive` and `real` take an optional unit;
+  `count`, `probability`, and `instant` take no unit. Values read from files are
+  converted from the declared unit to the model's `time_unit`.
+- **Range checks:** every numeric cell (and `default`) is checked for finiteness
+  (both as written and after unit conversion) and against its kind: `rate`,
+  `positive`, `count`, and `duration` must be `>= 0` (0 accepted); `probability`
+  must lie in `[0, 1]`; `real` and `instant` accept any finite number.
+- **ISO dates:** in a model with `origin = date("YYYY-MM-DD")`, cells of an
+  `instant` table (`instant` or `instant[]`) may be ISO dates (`YYYY-MM-DD`),
+  converted through `origin` and `time_unit`. An ISO date in a `duration` or any
+  other non-`instant` table is refused (a duration is a length of time, not a
+  date).
+
+### External tables (`external("NAME")`)
+
+A table declared `external("NAME")` is bound at run time via `--table NAME=FILE`
+or `[data.tables] NAME = "FILE"` in `fit.toml`. It uses the **exact same
+long-format TSV/CSV reader** as `read("path")`:
+
+- header row matching axis labels and table name (headerless numeric files and
+  JSON arrays are refused, naming the expected headers);
+- level names checked against the model's declared dimensions;
+- values checked against the declared kind and converted from the declared unit;
+- `default = ...` and `ignore = [...]` behave identically to `read(...)`;
+- multiple tables may share one external name (`external("demographics")`); the
+  bound file is read once and each table extracts its own value column by name.
+
+When external files are bound, camdl emits an informational notice once per
+bound file naming the columns read and any columns left unread.
 
 ---
 
@@ -153,8 +218,8 @@ stratify(by = age)
 stratify(by = patch)
 
 tables {
-  pop : patch = read("data/pop.tsv")
-  adj : patch × patch = read("data/adj.tsv", default = 0.0)
+  pop[patch]                  : count           = read("data/pop.tsv")
+  adj[src: patch, dst: patch] : positive 'ratio = read("data/adj.tsv", default = 0.0)
 }
 ```
 
@@ -166,8 +231,8 @@ tables {
 # OK: patch defined once, referenced by two tables
 dimensions { patch = read("data/pop.tsv", column = "patch") }
 tables {
-  pop : patch = read("data/pop.tsv")
-  adj : patch × patch = read("data/adj.tsv", default = 0.0)
+  pop[patch]                  : count           = read("data/pop.tsv")
+  adj[src: patch, dst: patch] : positive 'ratio = read("data/adj.tsv", default = 0.0)
 }
 
 # ERROR: "dimension 'patch' declared twice in dimensions block"
@@ -179,20 +244,19 @@ dimensions {
 
 **2. Validation is exhaustive and strict.**
 
-When a table references a known dimension, the compiler checks the CSV column
-values against the dimension's known levels:
+When a table references a known dimension, camdl checks every index cell against
+the dimension's known levels:
 
-- CSV value not in dimension → **error**:
-  `"'kano_dala_north' in
-  column 1 of adj.tsv is not a valid 'patch' level"`
-- Dimension level not in CSV → depends on `default`:
-  - With `default = 0.0` → missing cells filled with default (sparse)
-  - Without `default` → **error**:
-    `"patch level 'borno_abadam' has
-    no entry in adj.tsv"` (dense — every
-    level must appear)
+- File value not in dimension → **error** (**E207**):
+  `"'kano_dala_north' in column 'src' (row 4) of adj.tsv is not a valid 'patch' level"`
+- Dimension level not in file → depends on `default`:
+  - With `default = 0.0` (one-value table) or `default = []` (indexed list
+    table) → missing cells filled with default
+  - Without `default` → **error** (**E211**):
+    `"missing entry for (borno_abadam) in adj.tsv"` (dense — every cell must
+    appear)
 
-**3. Dimension levels are exhaustively validated.**
+**3. Dimension levels are valid identifiers.**
 
 If `stratify(by = patch)` appears, the levels from the `dimensions {}` block
 become the compartment expansion set. The compiler ensures every level produces
@@ -200,10 +264,8 @@ a valid identifier (no spaces, no special characters beyond `_`).
 
 **4. Bare dimension names must already be declared.**
 
-Unknown bare name in a type signature → **error**:
-`"unknown dimension
-'ptach' — did you mean 'patch'?"` (with Levenshtein
-suggestion). This catches typos that implicit derivation would silently accept.
+An unknown dimension name in a table axis is **E263** with a suggestion naming
+the declared dimensions.
 
 **5. Inline `[...]` and `read(...)` are mutually exclusive for the same dim.**
 
@@ -214,9 +276,7 @@ dimensions { age = [under5, over5] }
 # OK: data-derived levels
 dimensions { patch = read("data/pop.tsv", column = "patch") }
 
-# ERROR: "dimension 'age' declared with both inline levels and read()"
-dimensions { age = [under5, over5] }
-# (cannot also have age = read(...) in the same block)
+# ERROR (E212): dimension declared twice
 ```
 
 ---
@@ -226,8 +286,8 @@ dimensions { age = [under5, over5] }
 | Source           | Declaration                                                           | Stratifies compartments? | Levels from |
 | ---------------- | --------------------------------------------------------------------- | ------------------------ | ----------- |
 | Inline           | `dimensions { age = [under5, over5] }` + `stratify(by = age)`         | yes                      | inline list |
-| Data, stratified | `dimensions { patch = read(f, column="c") }` + `stratify(by = patch)` | yes                      | CSV column  |
-| Data, index-only | `dimensions { sia_time = read(f, column="c") }` (no `stratify`)       | no                       | CSV column  |
+| Data, stratified | `dimensions { patch = read(f, column="c") }` + `stratify(by = patch)` | yes                      | file column |
+| Data, index-only | `dimensions { sia_time = read(f, column="c") }` (no `stratify`)       | no                       | file column |
 
 All three produce the same thing internally: a named set of levels. They differ
 in: (a) whether the dimension stratifies compartments, and (b) where the levels
@@ -240,76 +300,136 @@ orthogonal — you can declare a dimension from data without stratifying (e.g.,
 
 ---
 
-## Multiple value columns
+## Multiple tables from one file
 
-When a CSV has more columns than `n_dims + 1`, there are multiple value columns.
-List multiple table names on the left of `:`:
+When a file holds several value columns, declare one table per column, each with
+its own cell kind and unit:
 
 ```camdl
 tables {
-  pop, sex_ratio : patch = read("data/demographics.tsv")
+  pop[patch]       : count       = read("data/demographics.tsv")
+  sex_ratio[patch] : probability = read("data/demographics.tsv")
 }
 ```
 
 ```tsv
-patch	population	sex_ratio
+patch	pop	sex_ratio
 kano_dala	485000	0.51
 borno_maiduguri	345000	0.49
 ```
 
-One index column, two value columns. Creates two tables with the same index:
-`pop[kano_dala] = 485000`, `sex_ratio[kano_dala] = 0.51`.
-
-Value columns map positionally to the names on the left of `:`. The compiler
-validates: number of names must match number of non-index columns.
-
-**All values are `f64`.** Table values are always numeric. Dimension levels are
-strings (or numeric-coercible strings). These are different things: levels are
-the index space, values are what the table stores.
+Each declaration reads its own value column by header name (`pop` and
+`sex_ratio`), ignoring the other value column: `pop[kano_dala] = 485000`,
+`sex_ratio[kano_dala] = 0.51`. The same pattern works with
+`external("demographics")`.
 
 ---
 
-## Sparsity and defaults
+## Unread columns and `ignore`
 
-`default = 0.0` fills index combinations with no CSV row:
+A file may contain extra metadata columns that no table reads, such as a `year`
+label column in a calendar file:
+
+```tsv
+year	summer_start
+1950	1950-04-20
+1951	1951-04-05
+```
 
 ```camdl
-dimensions {
-  sia_time = read("data/sia.tsv", column = "day")
-}
-
 tables {
-  adj     : patch × patch          = read("data/adj.tsv", default = 0.0)
-  sia_cov : patch × sia_time       = read("data/sia.tsv", default = 0.0)
+  summer_start : instant[] = external("calendar")
 }
 ```
 
-| Table                    | What default means                      |
-| ------------------------ | --------------------------------------- |
-| `adj`, default = 0.0     | Non-adjacent patches have zero coupling |
-| `sia_cov`, default = 0.0 | No campaign event → zero coverage       |
+One case is refused by default (**E383**): an unread column whose header matches
+the name of any **declared dimension** not on that table. For example, if the
+model declares a `patch` dimension and `calendar.tsv` has a `patch` column,
+reading it into an unindexed `summer_start : instant[]` would silently collapse
+every patch's dates into one list. To acknowledge that a dimension-named column
+is genuinely metadata, pass `ignore = [...]`:
 
-Without `default`, the table is **dense**: every index combination MUST have a
-row. Missing rows → compile error. Dense is the right default for things like
-population — every patch must have a value.
+```camdl
+tables {
+  summer_start : instant[] = external("calendar", ignore = ["year"])
+}
+```
 
-**Future: `default = missing`.** For observation data with genuinely absent
-measurements. The inference engine conditions on present values and skips
-missing ones. Same table structure, different default semantics. Not needed for
-forward simulation.
+An `ignore` entry that is not present in the file, or that names one of the
+table's axis or value columns, is refused (**E383**) so stale ignores cannot
+hide mistakes.
 
 ---
 
-## SIA campaigns: the complete pattern
+## List tables (`kind[]`), sparsity, and defaults
 
-This is where the data model earns its keep. Campaign data is ragged (different
-patches get different numbers of rounds), indexed by time (which is continuous
-in the model), and has per-event values (coverage).
+A one-value table (`kind`) holds exactly one value per key; a duplicate key in
+the file is refused (**E208**). A list table (`kind[]`) holds 0 to N values per
+key, collected in **file order** (never sorted):
 
-The data:
+- **Unindexed list** (`summer_start : instant[]`): no index columns; reads its
+  value column row by row. A header with no data rows yields the empty list
+  `[]`, and `default` is refused (**E384**).
+- **Indexed list** (`campaigns[patch] : instant[]`): one list per key; lists may
+  differ in length across levels. Missing keys are refused (**E211**) unless
+  `default = []` is given.
+
+```camdl
+tables {
+  adj[src: patch, dst: patch]        : positive 'ratio = read("data/adj.tsv", default = 0.0)
+  sia_cov[patch, day: sia_time]      : probability     = read("data/sia.tsv", default = 0.0)
+  campaigns[patch]                   : instant[]       = external("campaigns", default = [])
+  summer_start                       : instant[]       = external("calendar")
+}
+```
+
+| Table form                       | Duplicate key in file   | Missing key in file                         | Allowed `default`                                                                  |
+| -------------------------------- | ----------------------- | ------------------------------------------- | ---------------------------------------------------------------------------------- |
+| One-value (`[axes] : kind`)      | refused (**E208**)      | refused (**E211**) unless `default = VALUE` | signed constant number (in the table's unit) or `date("YYYY-MM-DD")` for `instant` |
+| Indexed list (`[axes] : kind[]`) | collected in file order | refused (**E211**) unless `default = []`    | `default = []` only                                                                |
+| Unindexed list (`: kind[]`)      | collected in file order | header with no rows yields `[]`             | none (**E384**)                                                                    |
+
+Passing `default = []` on a one-value table, a numeric `default` on a list
+table, or any `default` on an unindexed list is **E384**.
+
+---
+
+## SIA campaigns: list schedules and per-event coverage
+
+Two patterns handle campaign schedules depending on whether coverage varies per
+event:
+
+**1. Ragged campaign dates with shared or per-patch coverage (`instant[]`):**
+when every round in patch `p` uses the patch's coverage `cov[p]`, store the
+dates directly as an indexed `instant[]` list table — no round dimension needed:
 
 ```tsv
-patch	day	coverage
+patch	campaigns
+kano_dala	2025-03-01
+kano_dala	2025-09-01
+borno_maiduguri	2025-04-15
+```
+
+```camdl
+tables {
+  campaigns[patch] : instant[]   = external("campaigns", default = [])
+  cov[patch]       : probability = read("data/cov.tsv")
+}
+
+interventions {
+  sia[p in patch] : transfer(fraction = vacc_eff * cov[p], from = S[under5, p], to = V[under5, p])
+    at campaigns[p]
+}
+```
+
+Patches with no rows in `campaigns.tsv` receive an empty schedule and never
+fire.
+
+**2. Per-event coverage (`patch × sia_time`):** when each `(patch, day)` event
+has its own coverage value:
+
+```tsv
+patch	day	sia_cov
 kano_dala	180	0.82
 kano_dala	365	0.75
 kano_dala	540	0.71
@@ -318,55 +438,29 @@ borno_maiduguri	370	0.55
 borno_gwoza	190	0.45
 ```
 
-The model:
-
 ```camdl
 dimensions {
   sia_time = read("data/sia.tsv", column = "day")
 }
 
 tables {
-  sia_cov : patch × sia_time = read("data/sia.tsv", default = 0.0)
+  sia_cov[patch, day: sia_time] : probability = read("data/sia.tsv", default = 0.0)
 }
 
 interventions {
   sia[p in patch, t in sia_time] : transfer(
     fraction = vacc_eff * sia_cov[p, t],
-    from = S[under5, p], to = V[under5, p],
-    at = t
-  ) where sia_cov[p, t] > 0
+    from = S[under5, p], to = V[under5, p]
+  ) at [t] where sia_cov[p, t] > 0
 }
 ```
 
-**What the compiler does:**
+The compiler builds the sparse `sia_cov` table, filters out zero-coverage
+combinations at compile time with `where sia_cov[p, t] > 0`, and emits one
+intervention per nonzero `(patch, day)` row.
 
-1. Reads `sia.tsv`. Column "day" → `sia_time` levels (unique values:
-   `[180, 182, 190, 365, 370, 540]`). Column 1 → `patch` (known, validated).
-   Column 3 → value.
-
-2. Builds `sia_cov` as sparse `238 × 6` table. Most cells are 0.0.
-
-3. Expands `sia[p in patch, t in sia_time]`: Cartesian product of 238 × 6 =
-   1,428 candidate interventions.
-
-4. Applies `where sia_cov[p, t] > 0`: evaluates at compile time (table values
-   are known). ~1,422 zero-coverage cells eliminated. 6 survive.
-
-5. Each surviving intervention:
-   - `sia_kano_dala_180`: at = 180.0, fraction = vacc_eff × 0.82
-   - `sia_kano_dala_365`: at = 365.0, fraction = vacc_eff × 0.75
-   - etc.
-
-6. IR contains 6 flat interventions. No dimension metadata, no table references.
-   Concrete names, times, expressions.
-
-**Numeric dimension levels.** `sia_time` has levels `[180, 182, 190, ...]`.
-These are numeric strings from the CSV. They coerce to `f64` in expression
-contexts like `at = t`. The compiler tracks which dimensions have all-numeric
-levels and allows this coercion. Non-numeric levels (`at = child`) would be a
-type error.
-
-**Two campaign data sources.** If routine and outbreak campaigns are separate:
+**Two campaign data sources.** Routine and outbreak campaigns stay separate
+tables and intervention families:
 
 ```camdl
 dimensions {
@@ -375,22 +469,20 @@ dimensions {
 }
 
 tables {
-  routine_cov  : patch × routine_time  = read("data/routine.tsv",  default = 0.0)
-  outbreak_cov : patch × outbreak_time = read("data/outbreak.tsv", default = 0.0)
+  routine_cov[patch, day: routine_time]   : probability = read("data/routine.tsv",  default = 0.0)
+  outbreak_cov[patch, day: outbreak_time] : probability = read("data/outbreak.tsv", default = 0.0)
 }
 
 interventions {
   sia_routine[p in patch, t in routine_time] : transfer(
     fraction = vacc_eff * routine_cov[p, t],
-    from = S[under5, p], to = V[under5, p],
-    at = t
-  ) where routine_cov[p, t] > 0
+    from = S[under5, p], to = V[under5, p]
+  ) at [t] where routine_cov[p, t] > 0
 
   sia_outbreak[p in patch, t in outbreak_time] : transfer(
     fraction = vacc_eff * outbreak_cov[p, t],
-    from = S[under5, p], to = V[under5, p],
-    at = t
-  ) where outbreak_cov[p, t] > 0
+    from = S[under5, p], to = V[under5, p]
+  ) at [t] where outbreak_cov[p, t] > 0
 }
 
 scenarios {
@@ -399,45 +491,32 @@ scenarios {
 }
 ```
 
-Two dimensions, two tables, two intervention families. No union, no
-intersection, no ambiguity. The scenario system composes them.
-
 ---
 
 ## Time: `time_unit` and the interpolation boundary
 
-**What `time_unit` does today:** normalizes unit literals at compile time.
-`5 'years` with `time_unit = 'days` becomes `5 × 365.25 = 1826.25`. All rate
-expressions and schedule times are in the declared time unit after compilation.
-The runtime operates in a single unit — no conversions at simulation time.
+**What `time_unit` does:** normalizes unit literals and table units at compile
+time (and at bind time for `external()` tables). `5 'years` or a
+`duration 'years` table cell `5` with `time_unit = 'days` becomes
+`5 × 365.25 = 1826.25`. All rate expressions and schedule times are in the
+declared time unit after loading.
 
-**The convention:** all _numeric_ time values in CSVs are in the model's
-`time_unit`. Campaign day 180 means day 180. Climate week 26 means... day 26? No
-— the user converts. If `time_unit = 'days` and the CSV has weekly data, the
-time column should be `7, 14, 21, ...` (days), not `1, 2, 3, ...` (weeks). The
-DSL doesn't do unit conversion on numeric CSV columns.
+**Numeric time values:** numeric cells in an `instant` table or a forcing's
+`time_col` are in the model's `time_unit`. Rate and duration tables state their
+unit explicitly (`rate 'per_year`, `duration 'weeks`) and are converted to
+`time_unit` automatically.
 
-**ISO-date time columns, however, _are_ converted.** If the time column holds
-ISO dates (`2020-03-15, …`) instead of numbers, camdl auto-detects this and
-converts each to internal time via the model's `origin` + `time_unit` — so dated
-surveillance data loads directly, no hand-anchoring. Numeric columns stay
-untouched (the convention above). See [`docs/dates.md`](dates.md) for the full
-rules (auto-detection, `--time-format`, timezones, output rendering).
-
-**Where this matters for `at = t`:** when `sia_time` has levels
-`[180, 365, 540]`, `at = t` produces fire times `180.0, 365.0, 540.0` in the
-model's time unit (days). The runtime schedules interventions at exactly these
-times. No interpolation needed — discrete events at exact times.
+**ISO-date cells:** in a model with `origin = date(...)`, an `instant` table
+cell (or a forcing's `time_col` / observation time column) may be an ISO date
+(`YYYY-MM-DD`), converted to internal time via `origin` + `time_unit`. ISO dates
+are accepted on `instant` tables only and refused on `duration` and all other
+table kinds (**E209**). See [`docs/dates.md`](dates.md) for the full date rules.
 
 **Where interpolation IS needed: continuous time-varying covariates.**
 
 Climate data, seasonal contact rates, rainfall — these vary continuously but are
-measured at discrete intervals. The table stores
-`patch × climate_week → temperature`, but the Gillespie algorithm asks "what's
-the temperature at t = 14.73 days?"
-
-This is NOT a table lookup problem — it's a time function problem. Tables are
-compile-time lookups. Time-varying covariates need runtime interpolation.
+measured at discrete intervals. Time-varying covariates use an interpolated
+forcing rather than a direct table lookup.
 
 **Per-stratum data-driven forcing: an indexed interpolated time function.**
 
@@ -480,18 +559,14 @@ level; the binder name (`p`) and the column name (`patch`) need not coincide,
 and a level with no matching rows is a compile error (**E227**), not a silent
 zero-forcing.
 
-This is a natural extension, not a new concept: time functions already do
-runtime interpolation, and indexing one by a dimension is the same
-`[p in patch]` pattern used everywhere else.
-
-**Two data sources.** The form above reads its own long-format file
-(`data = …`). Alternatively the series can come from a table already in the
-central `tables {}` block — the same road population, contact matrices, and
-adjacency travel — with `table =` and `time_dim =`:
+**Two data sources.** The form above reads its own long-format file (`data = …`,
+or `data = external("NAME")` bound at run time). Alternatively the series can
+come from a scalar table already in `tables {}` with `table =` and `time_dim =`
+(a list table `kind[]` is refused with **E385**):
 
 ```camdl
 tables {
-  temp_data : patch × climate_week = read("data/temperature.tsv")
+  temp_data[patch, climate_week] : real 'ratio = read("data/temperature.tsv")
 }
 
 forcing {
@@ -506,89 +581,63 @@ forcing {
 The forcing's own index (`[p in patch]`) binds the stratum; `time_dim` names the
 time axis; every table dimension must be **either** indexed by the forcing
 **or** the `time_dim`. A dimension left unaccounted for is a compile error
-(**E229**) that names it — never a silent guess:
-
-```
-# clim : patch × season × week, but the forcing only indexes patch —
-temperature[p in patch] : interpolated 'ratio { table = clim  time_dim = week }
-# E229: table 'clim' has dimension 'season' that is neither indexed by the
-#   forcing nor the time axis — index it ([p in patch, s in season]) or
-#   aggregate it out.
-```
-
-Use `data =` for a forcing whose data is a standalone long-format file; use
-`table =` when the data is (or should be) a `tables {}` matrix — reused
-elsewhere in the model, or when the forcing is stratified over more than one
-dimension (a single `data =` file has one key column, whereas `table =` composes
-to `[p in patch, s in season]` + `time_dim = week`). The knots are sorted by
-their numeric time, so the dimension's declaration order does not matter.
-
-**For the immediate Nigeria model:** per-patch sinusoidal approximation via
-parameters works:
-
-```camdl
-forcing {
-  seasonal = sinusoidal(amplitude = 1.0, period = 365.25 'days,
-    phase = phi_season, baseline = 1.0)
-}
-
-transitions {
-  infection[p in patch] : S[p] --> I[p]
-    @ beta[p] * seasonal * S[p] * I[p] / N[p]
-}
-```
-
-Shared waveform, per-patch R0 absorbs amplitude differences. Good enough for the
-forward generative model.
+(**E229**) that names it — never a silent guess.
 
 ---
 
 ## Stress test: every epi data type
 
-| Data type                      | Type signature                 | Works?                                    |
-| ------------------------------ | ------------------------------ | ----------------------------------------- |
-| Population                     | `patch → f64`                  | ✅                                        |
-| Population × age               | `patch × age → f64`            | ✅                                        |
-| Contact matrix                 | `age × age → f64`              | ✅                                        |
-| Spatial adjacency (sparse)     | `patch × patch → f64`          | ✅ `default = 0.0`                        |
-| SIA campaigns (ragged)         | `patch × sia_time → f64`       | ✅ `where > 0` filter                     |
-| Demographics (multi-value)     | `patch → (f64, f64)`           | ✅ `pop, sex_ratio : patch = read(...)`   |
-| Seroprevalence                 | `patch × age → f64`            | ✅                                        |
-| Environmental covariates       | `patch → f64`                  | ✅                                        |
-| Routine immunization           | `patch × age × ri_month → f64` | ✅ 3D table                               |
-| Detection probability          | `patch → f64`                  | ✅                                        |
-| Genetic distances              | `strain × strain → f64`        | ✅                                        |
-| Climate / time-varying spatial | `patch × week → f64`           | ✅ indexed forcing (long-format `data =`) |
-| Case data (for fitting)        | observation data               | separate pipeline (observations block)    |
-
-Per-patch time-varying covariates load as an indexed interpolated forcing (a
-long-format file, one series per stratum — see above). Everything else works
-with `dims → scalar` tables, the `dimensions {}` block, and the existing
-`[i in dim]` iteration.
+| Data type                      | Table / forcing declaration                                                 | Notes                                  |
+| ------------------------------ | --------------------------------------------------------------------------- | -------------------------------------- |
+| Population                     | `pop[patch] : count = read(...)`                                            | dense, `>= 0`                          |
+| Population × age               | `pop[patch, age] : count = read(...)`                                       | 2D scalar table                        |
+| Contact matrix                 | `C[a: age, b: age] : real 'ratio = read(...)`                               | explicit labels on repeated dim        |
+| Spatial adjacency (sparse)     | `adj[src: patch, dst: patch] : positive 'ratio = read(..., default = 0.0)`  | sparse with default                    |
+| Calendar dates (unindexed)     | `summer_start : instant[] = external("calendar")`                           | unindexed list, used in `at`           |
+| SIA dates (ragged per patch)   | `campaigns[patch] : instant[] = external("campaigns", default = [])`        | ragged list per level                  |
+| SIA per-event coverage         | `sia_cov[patch, day: sia_time] : probability = read(..., default = 0.0)`    | `where > 0` filter                     |
+| Demographics (multi-column)    | `pop[patch] : count = read(f)` + `sex_ratio[patch] : probability = read(f)` | one table per column                   |
+| Seroprevalence                 | `sero[patch, age] : probability = read(...)`                                | checked in `[0, 1]`                    |
+| Routine immunization           | `ri[patch, age, ri_month] : probability = read(...)`                        | 3D table                               |
+| Genetic distances              | `dist[a: strain, b: strain] : positive = read(...)`                         | explicit labels on repeated dim        |
+| Climate / time-varying spatial | `temp[p in patch] : interpolated 'ratio { data = ... }`                     | indexed forcing (long-format `data =`) |
+| Case data (for fitting)        | `observations {}`                                                           | separate pipeline (observations block) |
 
 ---
 
-## File format rules
+## File format rules (tables)
 
-**Extension determines separator:**
+Both `read("path")` (compile time) and `external("NAME")` (run time) enforce the
+exact same unquoted delimited long-format rules:
 
-- `.csv` → comma-separated
-- `.tsv` → tab-separated
-- Other → error: `"unrecognized extension '.txt'; use .csv or .tsv"`
-
-**Validation:**
-
-- Compiler checks that the detected separator is actually present
-- `.csv` file with tabs but no commas → error:
-  `"file 'data.csv' has
-  .csv extension but appears tab-separated; rename to .tsv"`
-- First row is always a header (required)
-- No-header detection: if first row parses as all-numeric when subsequent rows
-  are also all-numeric, warn:
-  `"first row of
-  'data.tsv' looks like data, not a header; add a header row"`
-- Comment lines: off by default. `read(..., comment = "#")` enables skipping
-  lines starting with `#`
+- **Extension determines separator:** `.tsv` is tab-separated, `.csv` is
+  comma-separated; any other extension is refused (**E205**).
+- **UTF-8 BOM:** a leading UTF-8 BOM (`\u{FEFF}`) on line 1 is stripped.
+- **Line endings and whitespace:** only `\r\n` or `\n` is stripped from each
+  line — trailing tabs are never stripped, so a trailing blank TSV cell stays a
+  blank cell (**E209**) rather than a short row (**E206**). ASCII spaces are
+  trimmed around each cell.
+- **Unquoted:** quotes are not parsed or escaped; embedded commas or quotes fail
+  column-count or value parsing.
+- **Blank lines and `#` comments:** whitespace-only lines and lines whose first
+  non-space character is `#` are skipped both before the header and among data
+  rows.
+- **Header row:** the first remaining line is the header (an empty file is
+  **E210**). Blank headers and duplicate headers anywhere in the file are
+  refused (**E383**). Every expected axis label and the table name must appear
+  in the header (**E383**).
+- **Row width and order:** every data row must have the same number of columns
+  as the header (**E206**). Rows are kept in file order (never sorted), and no
+  row is silently dropped.
+- **Unread dimension columns:** any unread column whose header matches a
+  declared dimension not on the table is refused (**E383**) unless listed in
+  `ignore = [...]`; stale or redundant `ignore` entries are also **E383**.
+- **Cell validation:** index cells must match declared levels (**E207**); value
+  cells must be non-blank, parseable (ISO dates only on `instant` tables with
+  `origin`, **E209**), finite before and after unit conversion, and within the
+  declared kind's range (**E382**).
+- **No headerless or JSON external tables:** external table files must follow
+  this long format; headerless numeric files and JSON arrays are refused.
 
 ---
 
@@ -1033,11 +1082,12 @@ let N[a in age, p in patch] = S[a, p] + E[a, p] + I[a, p] + R[a, p] + V[a, p]
 
 tables {
   # patch levels derived from demographics.tsv (238 LGAs)
-  pop, init_sus : patch                = read("data/demographics.tsv")
+  pop[patch]                    : count           = read("data/demographics.tsv")
+  init_sus[patch]               : probability     = read("data/demographics.tsv")
 
-  adj      : patch × patch             = read("data/adj.tsv", default = 0.0)
-  age_frac : age                       = [0.18, 0.82]
-  sia_cov  : patch × sia_time          = read("data/sia.tsv", default = 0.0)
+  adj[src: patch, dst: patch]   : positive 'ratio = read("data/adj.tsv", default = 0.0)
+  age_frac[age]                 : probability     = [0.18, 0.82]
+  sia_cov[patch, day: sia_time] : probability     = read("data/sia.tsv", default = 0.0)
 }
 
 transitions {
@@ -1045,7 +1095,7 @@ transitions {
     @ beta[p] * S[a, p] * I[a, p] / N[a, p]
 
   importation[a in age, p in patch, q in patch] : S[a, p] --> E[a, p]
-    @ kappa * adj[p, q] * S[a, p] * I[a, q] / N[a, q]
+    @ kappa * adj[src = p, dst = q] * S[a, p] * I[a, q] / N[a, q]
     where p != q
 
   progression[a in age, p in patch] : E[a, p] --> I[a, p]  @ sigma * E[a, p]
@@ -1056,9 +1106,8 @@ transitions {
 interventions {
   sia[p in patch, t in sia_time] : transfer(
     fraction = vacc_eff * sia_cov[p, t],
-    from = S[under5, p], to = V[under5, p],
-    at = t
-  ) where sia_cov[p, t] > 0
+    from = S[under5, p], to = V[under5, p]
+  ) at [t] where sia_cov[p, t] > 0
 }
 
 init {
@@ -1086,20 +1135,21 @@ scenarios {
 
 ## Summary
 
-| Concept                     | Mechanism                                | Example                                    |
-| --------------------------- | ---------------------------------------- | ------------------------------------------ |
-| Small structural dimension  | `dimensions { X = [...] }`               | `age = [under5, over5]`                    |
-| Large data-driven dimension | `dimensions { X = read(f, column="c") }` | `patch = read("pop.tsv", column="patch")`  |
-| Index-only dimension        | `dimensions { X = ... }` (no stratify)   | `sia_time = read("sia.tsv", column="day")` |
-| Dimension validation        | bare `X` in type signature               | adj references known `patch`               |
-| Table loading               | `read("file.tsv")`                       | positional column → dimension mapping      |
-| Sparse tables               | `default = 0.0`                          | missing index combinations → default       |
-| Multiple values             | `a, b : dims = read(...)`                | two tables from one CSV                    |
-| Numeric level coercion      | `at = t` where `t` iterates numeric dim  | campaign times as floats                   |
-| Compile-time filtering      | `where expr > 0`                         | skip zero-coverage events                  |
-| Time-varying spatial        | indexed forcing, long-format `data =`    | `temperature[p in patch]`                  |
+| Concept                     | Mechanism                                            | Example                                                                    |
+| --------------------------- | ---------------------------------------------------- | -------------------------------------------------------------------------- |
+| Small structural dimension  | `dimensions { X = [...] }`                           | `age = [under5, over5]`                                                    |
+| Large data-driven dimension | `dimensions { X = read(f, column = "c") }`           | `patch = read("pop.tsv", column = "patch")`                                |
+| Index-only dimension        | `dimensions { X = ... }` (no stratify)               | `sia_time = read("sia.tsv", column = "day")`                               |
+| Table loading (unified)     | `NAME[axes] : KIND [UNIT]? = read(f)` / `external()` | header-by-name matching (axis labels + table name)                         |
+| Repeated-dimension axes     | `NAME[a: dim, b: dim]`                               | `adj[src: patch, dst: patch] : positive 'ratio`                            |
+| Sparse tables               | `default = VALUE` / `default = []`                   | missing keys filled with default                                           |
+| Multiple columns, one file  | one declaration per table                            | `pop[patch] : count = read(f)` + `init_sus[patch] : probability = read(f)` |
+| List tables                 | `NAME[axes]? : KIND [UNIT]? []`                      | `campaigns[patch] : instant[] = external("campaigns", default = [])`       |
+| Unread dimension column     | `ignore = ["col"]`                                   | `summer_start : instant[] = external("cal", ignore = ["year"])`            |
+| Compile-time filtering      | `where expr > 0`                                     | skip zero-coverage events                                                  |
+| Time-varying spatial        | indexed forcing, long-format `data =`                | `temperature[p in patch]`                                                  |
 
-**One loader, one table type, one iteration syntax.** All external data is
-`dims → scalar`. All iteration is `[i in dim]`. Dimensions are declared in the
-`dimensions {}` block, validated everywhere. No union, no intersection, no
-implicit derivation. Every mapping from CSV to model is explicit and traceable.
+**One declaration form, one long-format file reader.** Every table — compiled in
+with `read()` or bound at run time with `external()`, one value per cell or a
+variable-length list — uses header-by-name matching, level checking, and kind
+range validation. Every mapping from file to model is explicit and traceable.

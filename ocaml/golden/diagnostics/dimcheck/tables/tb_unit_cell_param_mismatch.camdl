@@ -13,7 +13,7 @@ parameters {
   cov   : probability in [0, 1]
 }
 
-tables { mu : age 'per_day = [cov, cov] }
+tables { mu[age] : rate 'per_day = [cov, cov] }
 
 let N = S + I + R
 

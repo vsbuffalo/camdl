@@ -186,17 +186,24 @@ let model : declared_model =
             ex ~katex:"\\frac{a}{b}" ~loss:every_katex_loss ~reads:all_name_kinds
               every_expression_node } ];
     dm_tables =
-      [ { tb_text = written; tb_names = [ "contact"; "contact_se" ];
-          tb_dims =
-            [ { td_dim = "age"; td_unit = None };
-              { td_dim = "week"; td_unit = Some UWeeks } ];
-          tb_cell_kind = Some Ir.Probability;
+      [ { tb_text = written; tb_name = "contact";
+          tb_axes =
+            [ { ta_label = "src"; ta_dim = "age" };
+              { ta_label = "dst"; ta_dim = "age" } ];
+          tb_kind = Ir.Rate;
+          tb_unit = Some UPerDay;
+          tb_cell = Ir.CellOne;
           tb_value =
             ex
               (TCall
-                 ("read_long", [ arg "path" (id KBuiltin "contact_file") ])) };
-        { tb_text = written; tb_names = [ "w" ]; tb_dims = []; tb_cell_kind = None;
-          tb_value = ex (TList [ TList [ num 1.0; num 2.0 ]; TList [ num 3.0; num 4.0 ] ]) } ];
+                 ("read", [ arg "" (TStr "data/contact.tsv") ])) };
+        { tb_text = written; tb_name = "campaigns";
+          tb_axes = [ { ta_label = "patch"; ta_dim = "patch" } ];
+          tb_kind = Ir.Instant;
+          tb_unit = None;
+          tb_cell = Ir.CellMany;
+          tb_value =
+            ex (TList [ TList [ num 1.0; num 2.0 ]; TList [ num 3.0 ] ]) } ];
     dm_time_inputs =
       [ { ti_text = written; ti_name = "pop"; ti_indices = [ BIn ("p", "patch") ];
           ti_kind = "interpolated"; ti_unit = UCount;
@@ -297,6 +304,18 @@ let model : declared_model =
             ShRecurring
               { sh_every = ex (TUnit (1.0, UMonths)); sh_from = Some (const 0.0);
                 sh_to = None };
+          iv_guard = None };
+        { iv_text = written; iv_name = "listed_sia"; iv_indices = [ BIn ("p", "patch") ];
+          iv_actions =
+            [ AcTransfer
+                [ arg "fraction" (param "coverage"); arg "from" (comp "S");
+                  arg "to" (comp "R") ] ];
+          iv_schedule =
+            ShAtList
+              (ex
+                 (TIndex
+                    (nr KTable "campaigns",
+                     [ IPositional (id KIndexVar "p") ])));
           iv_guard = None } ];
     dm_events =
       [ { iv_text = written; iv_name = "import"; iv_indices = [];

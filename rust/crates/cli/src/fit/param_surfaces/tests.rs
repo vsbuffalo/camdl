@@ -58,6 +58,7 @@ fn reactive(name: &str, threshold: &str) -> Intervention {
         }),
         actions: vec![],
         kind: Default::default(),
+        schedule_sources: vec![],
     }
 }
 
@@ -68,6 +69,7 @@ fn add_at(name: &str, at: Vec<Expr>, count: Expr) -> Intervention {
         fire: FireSource::Scheduled(InterventionSchedule::AtTimesExpr(at)),
         actions: vec![Action::Add(AddAction { compartment: "I".into(), count, count_grad: Default::default() })],
         kind: Default::default(),
+        schedule_sources: vec![],
     }
 }
 
@@ -213,13 +215,15 @@ fn a_time_function_coefficient_and_its_lag_reach_the_rate() {
 
 #[test]
 fn a_table_cell_and_its_index_reach_the_rate() {
-    use ir::table::{OobPolicy, Table, TableSource};
+    use ir::parameter::ParamKind;
+    use ir::table::{OobPolicy, Table, TableValues};
     let s = resolved(&model(|m| {
         m.tables.push(Table {
             name: "stage".into(),
-            source: TableSource::Inline { values: vec![Expr::param("sigma_1"), Expr::param("sigma_2")] },
+            axes: vec![],
+            kind: ParamKind::Real,
+            values: TableValues::Scalars(vec![Expr::param("sigma_1"), Expr::param("sigma_2")]),
             out_of_bounds: OobPolicy::Error,
-            cell_kind: None,
         });
         m.transitions.push(transition("progression", Expr::TableLookup(ir::expr::TableLookupWrap {
             table_lookup: ir::expr::TableLookupExpr { table: "stage".into(), indices: vec![Expr::param("which")] },

@@ -426,11 +426,11 @@ let declare_model st ~constant_dims ~table_dims (m : model) =
     | Some (dp, dt) -> declare st key (make dp dt)
     | None -> Option.iter (declare st key) (kind_dim c.c_kind)) m.constants;
   List.iter (fun (t : table) ->
-    (match Option.bind (Option.bind t.cell_kind param_kind_of_name) kind_dim with
+    (match kind_dim t.kind with
      | Some v -> declare st (Dim_sites.K_table t.name) v
      | None -> ());
-    (* A table's unit annotation (`mu : age 'per_day = [...]`) declares its
-       cells' dimension; the IR keeps only the scaled values. *)
+    (* A table's unit annotation (`fertility[age] : rate 'per_year = [...]`)
+       declares its cells' dimension; the IR keeps only the scaled values. *)
     match List.assoc_opt t.name table_dims with
     | Some (dp, dt) -> declare st (Dim_sites.K_table t.name) (make dp dt)
     | None -> ()) m.tables;

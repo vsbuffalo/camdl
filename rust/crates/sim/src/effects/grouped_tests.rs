@@ -65,6 +65,7 @@ fn model(effects: Vec<(&str, Vec<Action>)>) -> CompiledModel {
                 fire: FireSource::Scheduled(InterventionSchedule::AtTimes(vec![1.0])),
                 actions,
                 kind: InterventionKind::Event,
+                schedule_sources: vec![],
             })
             .collect(),
         observations: vec![],

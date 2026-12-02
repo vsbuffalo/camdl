@@ -480,7 +480,7 @@ events {
   intake   : transfer(fraction = entry_s, from = S[pre], to = S[sch]) at summer_start
   seeding  : add(I, 10) at [30, 60]
   monthly  : add(I, 1)  at date_range(date("1950-01-01"), date("1960-12-01"), calendar_months = 1)
-  reset    : { I = 0; at = summer_start }
+  reset    : { I = 0  at = summer_start }
 }
 ```
 
@@ -605,7 +605,7 @@ pub struct Table {
     pub values: TableValues,
     pub out_of_bounds: OobPolicy,
 }
-pub struct TableAxis { pub label: String, pub dim: String }
+pub struct TableAxis { pub label: String, pub dim: String, pub levels: Vec<String> }
 
 pub enum TableValues {
     /// One value per cell, row-major.
@@ -628,6 +628,10 @@ pub struct ExternalTable {
     /// when a column shares a name with a declared dimension not on this table.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub ignore:   Vec<String>,
+    /// All declared dimension names of the model (stratifying and
+    /// non-stratifying) for the unread dimension-column check at bind time.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub declared_dimensions: Vec<String>,
 }
 ```
 

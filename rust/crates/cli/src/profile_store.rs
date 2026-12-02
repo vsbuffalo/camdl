@@ -186,7 +186,7 @@ pub(crate) fn pose_problem(
                 }
             }
             let ir = crate::fit::resolve_anchors_into_temp_ir(Some(out), &source_ir, &problem)?;
-            let (ir, _bound) = crate::fit::bind_tables_into_temp_ir(&ir, &problem)?;
+            let (ir, _bound) = crate::fit::bind_tables_into_temp_ir(Some(out), &ir, &problem)?;
             let (model_ir, _) = crate::util::load_ir(&ir)?;
             problem.config.dt =
                 crate::dt_rule::effective_dt_for_command(overrides.dt, crate::fit::config_v2::written_config_dt(fit.config_text()), model_ir.simulation.dt, crate::dt_rule::FitFile::Flag)?;
@@ -301,7 +301,7 @@ pub(crate) fn jacobian_compile(
     let bytes = std::fs::read(model).map_err(|e| format!("cannot read the model {model}: {e}"))?;
     let (full, _tmp) = crate::util::resolve_ir_path(model, true, compile)?;
     let full = crate::fit::resolve_anchors_into_temp_ir(Some(out), &full, &posed.config.problem)?;
-    let (full, _bound) = crate::fit::bind_tables_into_temp_ir(&full, &posed.config.problem)?;
+    let (full, _bound) = crate::fit::bind_tables_into_temp_ir(None, &full, &posed.config.problem)?;
     if structural_hash(problem_ir)? != structural_hash(&full)? {
         return Err("internal error: the compile with the state Jacobian is not the same model as the problem's".into());
     }
@@ -356,7 +356,7 @@ fn refuse_another_model(
     let problem = &opened.config.problem;
     let (ir, _tmp) = crate::util::resolve_ir_path(model, false, compile)?;
     let ir = crate::fit::resolve_anchors_into_temp_ir(Some(out), &ir, problem)?;
-    let (ir, _bound) = crate::fit::bind_tables_into_temp_ir(&ir, problem)?;
+    let (ir, _bound) = crate::fit::bind_tables_into_temp_ir(None, &ir, problem)?;
     if structural_hash(&ir)? != structural_hash(&opened.model_ir.to_string_lossy())? {
         return Err(format!(
             "the model {model} is not the model the stored fit {handle} was posed on; a profile of a \

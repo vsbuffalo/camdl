@@ -27,7 +27,7 @@ let beta[p in patch] = R0[p] * gamma
 tables {
   # Gravity coupling weights: row p, col q = coupling from q into p.
   # Center connects to all; edges connect to neighbors.
-  W : patch × patch = [[0.00, 0.10, 0.05, 0.05, 0.15],
+  W[from: patch, to: patch] : real = [[0.00, 0.10, 0.05, 0.05, 0.15],
                         [0.10, 0.00, 0.10, 0.05, 0.10],
                         [0.05, 0.10, 0.00, 0.10, 0.10],
                         [0.05, 0.05, 0.10, 0.00, 0.15],

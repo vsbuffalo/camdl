@@ -68,15 +68,15 @@ let inline_table_values (tables : table list) : (string, float array) Hashtbl.t 
   let h = Hashtbl.create 16 in
   List.iter
     (fun (t : table) ->
-      match t.source with
-      | Inline vals ->
+      match t.values with
+      | Scalars vals ->
           let arr = Array.make (List.length vals) 0.0 in
           let all_const = ref true in
           List.iteri
             (fun i e -> match e with Const f -> arr.(i) <- f | _ -> all_const := false)
             vals;
           if !all_const then Hashtbl.replace h t.name arr
-      | External _ -> ())
+      | Lists _ | External _ -> ())
     tables;
   h
 

@@ -922,6 +922,7 @@ pub(crate) fn intervention_earliest_fire(iv: &Intervention) -> FireTime {
             }
             min.map_or(FireTime::Empty, FireTime::Const)
         }
+        Some(InterventionSchedule::AtUnbound(_)) => FireTime::Parametric,
         Some(InterventionSchedule::Recurring(rs)) => {
             if rs.period <= 0.0 {
                 return FireTime::Empty;
@@ -1776,6 +1777,7 @@ mod tests {
             fire: FireSource::Scheduled(sched),
             actions: Vec::<Action>::new(),
             kind: ir::intervention::InterventionKind::Scenario,
+            schedule_sources: vec![],
         }
     }
 

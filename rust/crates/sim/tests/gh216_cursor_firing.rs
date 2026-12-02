@@ -100,6 +100,7 @@ fn firing_model(schedule: InterventionSchedule, kind: InterventionKind) -> Compi
             count: Expr::const_(TRANSFER),
         })],
         kind,
+        schedule_sources: vec![],
     };
     build_model(vec![intervention])
 }

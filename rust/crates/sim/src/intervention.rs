@@ -101,6 +101,9 @@ pub fn intervention_fire_times(
             };
             resolved.iter().map(|e| eval_resolved(e, &ctx)).collect()
         }
+        InterventionSchedule::AtUnbound(_) => {
+            unreachable!("AtUnbound schedules are refused by CompiledModel::new")
+        }
         InterventionSchedule::Recurring(rs) => {
             let mut times = Vec::new();
             if let Some(at_day) = rs.at_day {

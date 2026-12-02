@@ -280,10 +280,10 @@ let sparse_ring_src = {|
     stratify(by = patch)
     parameters { beta : rate  kappa : probability in [0.0, 1.0] }
     tables {
-      W : patch × patch = [[0.0, 0.5, 0.0, 0.5],
-                           [0.5, 0.0, 0.5, 0.0],
-                           [0.0, 0.5, 0.0, 0.5],
-                           [0.5, 0.0, 0.5, 0.0]]
+      W[src: patch, dst: patch] : positive = [[0.0, 0.5, 0.0, 0.5],
+                                              [0.5, 0.0, 0.5, 0.0],
+                                              [0.0, 0.5, 0.0, 0.5],
+                                              [0.5, 0.0, 0.5, 0.0]]
     }
     let N[l in patch] = S[l] + I[l]
     transitions {
@@ -328,10 +328,10 @@ let sparse_ring_unguarded_src foi = Printf.sprintf {|
     stratify(by = patch)
     parameters { beta : rate }
     tables {
-      W : patch × patch = [[0.0, 0.5, 0.0, 0.5],
-                           [0.5, 0.0, 0.5, 0.0],
-                           [0.0, 0.5, 0.0, 0.5],
-                           [0.5, 0.0, 0.5, 0.0]]
+      W[src: patch, dst: patch] : positive = [[0.0, 0.5, 0.0, 0.5],
+                                              [0.5, 0.0, 0.5, 0.0],
+                                              [0.0, 0.5, 0.0, 0.5],
+                                              [0.5, 0.0, 0.5, 0.0]]
     }
     let N[l in patch] = S[l] + I[l]
     transitions {
@@ -399,7 +399,7 @@ let test_constant_fold_keeps_a_zero_numerator_division () =
     compartments { S, I }
     stratify(by = patch)
     parameters { beta : rate }
-    tables { W : patch × patch = [[0.0, 1.0], [1.0, 0.0]] }
+    tables { W[src: patch, dst: patch] : positive = [[0.0, 1.0], [1.0, 0.0]] }
     let N[l in patch] = S[l] + I[l]
     transitions {
       infection[l in patch] : S[l] --> I[l]
@@ -510,7 +510,7 @@ let tbls_of (ts : Ir.table list) : (string, Ir.table) Hashtbl.t =
   h
 
 let inline_table name cells : Ir.table =
-  { name; source = Ir.Inline cells; out_of_bounds = Ir.Error; cell_kind = None }
+  { name; axes = []; kind = Ir.Real; values = Ir.Scalars cells; out_of_bounds = Ir.Error }
 
 let test_licm_invariant_classification () =
   let open Ir in
@@ -564,7 +564,11 @@ let test_licm_table_cell_invariance () =
     (Licm.is_invariant state_cell_tbls
        (BinOp { op = Pow; left = TableLookup ("badtab", [Const 0.0]); right = Const 2.0 }));
   let ext_tbls = tbls_of
-    [{ name = "ext"; source = External { name = "ext.csv"; shape = [] }; out_of_bounds = Error; cell_kind = None }] in
+    [{ name = "ext"; axes = []; kind = Ir.Real;
+       values = External { ext_name = "ext.csv"; ext_cell = CellOne;
+                           ext_default = None; ext_scale = 1.0;
+                           ext_ignore = []; ext_declared_dims = [] };
+       out_of_bounds = Error }] in
   Alcotest.(check bool) "lookup into external table is invariant" true
     (Licm.is_invariant ext_tbls (TableLookup ("ext", [Const 0.0])));
   Alcotest.(check bool) "lookup into unknown table is variant (conservative)" false
@@ -595,8 +599,8 @@ let licm_kernel_src = {|
       gamma_k : positive in [0.5, 10.0]
     }
     tables {
-      N0 : patch = [1000.0, 2000.0]
-      dratio : patch × patch = [[1.0, 2.0], [2.0, 1.0]]
+      N0[patch] : count = [1000.0, 2000.0]
+      dratio[src: patch, dst: patch] : positive = [[1.0, 2.0], [2.0, 1.0]]
     }
     let N[l in patch] = S[l] + E[l] + I[l] + R[l]
     transitions {
@@ -1282,7 +1286,7 @@ let test_parameterised_table () =
       I0      : count
     }
     tables {
-      B_sex : sex × sex = [[0.0, beta_mf], [beta_fm, 0.0]]
+      B_sex[a: sex, b: sex] : rate 'per_day = [[0.0, beta_mf], [beta_fm, 0.0]]
     }
     let N = S_m + I_m + R_m + S_f + I_f + R_f
     transitions {
@@ -1304,9 +1308,10 @@ let test_parameterised_table () =
      | None -> Alcotest.fail "B_sex table not found"
      | Some tbl ->
        (* The 2nd entry (index 1) should be Ir.Param "beta_mf" *)
-       let values = match tbl.Ir.source with
-         | Ir.Inline vs -> vs
-         | Ir.External _ -> Alcotest.fail "expected Inline table, got External"
+       let values = match tbl.Ir.values with
+         | Ir.Scalars vs -> vs
+         | Ir.Lists _ -> Alcotest.fail "expected Scalars table, got Lists"
+         | Ir.External _ -> Alcotest.fail "expected Scalars table, got External"
        in
        let second = List.nth values 1 in
        (match second with
@@ -1315,15 +1320,12 @@ let test_parameterised_table () =
         | other ->
           Alcotest.failf "expected Ir.Param \"beta_mf\", got: %s"
             (Serde.model_to_string
-               { m with Ir.tables = [{tbl with Ir.source = Ir.Inline [other]}] })))
+               { m with Ir.tables = [{tbl with Ir.values = Ir.Scalars [other]}] })))
 
-(* ── ASCII `*` as an alias for `×` in dimension position ─────────────────────
-   The dimension-product separator (table shapes `d × d`, typed `let` shapes)
-   accepts both the canonical Unicode `×` and the ASCII `*`, so a model can be
-   typed by hand without the glyph. The separator is purely syntactic — it names
-   which dimensions a table ranges over — so `×` and `*` must yield byte-
-   identical IR. Docs recommend `×` for readability; `*` is the typeable escape
-   hatch. *)
+(* ── Old `×` / `*` table-dimension syntax now emits E128 ─────────────────────
+   The old `name : d × d = …` / `name : d * d = …` declaration syntax was
+   replaced by `name[a: d, b: d] : kind = …`. Both separators must produce
+   E128 suggesting the bracketed form. *)
 let dim_sep_table_src sep = Printf.sprintf {|
     dimensions { sex = [m, f] }
     compartments { S, I, R }
@@ -1353,12 +1355,10 @@ let dim_sep_table_src sep = Printf.sprintf {|
   |} sep
 
 let test_dim_sep_asterisk_equals_cross () =
-  let s_cross = Serde.model_to_string (compile_expect_ok (dim_sep_table_src "×")) in
-  let s_star  = Serde.model_to_string (compile_expect_ok (dim_sep_table_src "*")) in
-  if not (String.equal s_cross s_star) then
-    Alcotest.failf
-      "IR differs between `×` and `*` dim separators:\n× =\n%s\n\n* =\n%s"
-      s_cross s_star
+  compile_expect_error_code ~code:"E128" ~contains:"B_sex[a: sex, b: sex]"
+    (dim_sep_table_src "×");
+  compile_expect_error_code ~code:"E128" ~contains:"B_sex[a: sex, b: sex]"
+    (dim_sep_table_src "*")
 
 (* ── Unicode `→` as an alias for `-->` in transitions ─────────────────────────
    The flow arrow accepts both the canonical ASCII `-->` and the Unicode `→`
@@ -1402,9 +1402,10 @@ let test_flow_arrow_unicode_equals_ascii () =
    `docs/dev/incidents/2026-04-21-table-unit-annotations-ignored.md`. *)
 
 let assert_inline_const ~epsilon tbl idx expected =
-  let values = match tbl.Ir.source with
-    | Ir.Inline vs -> vs
-    | Ir.External _ -> Alcotest.fail "expected Inline, got External"
+  let values = match tbl.Ir.values with
+    | Ir.Scalars vs -> vs
+    | Ir.Lists _ -> Alcotest.fail "expected Scalars, got Lists"
+    | Ir.External _ -> Alcotest.fail "expected Scalars, got External"
   in
   match List.nth values idx with
   | Ir.Const f when Float.abs (f -. expected) < epsilon -> ()
@@ -1420,7 +1421,7 @@ let test_table_years_annotation_scales_to_days () =
     compartments { S, I }
     stratify(by = group)
     parameters { beta : rate }
-    tables { age_dur : group 'years = [5, 60] }
+    tables { age_dur[group] : duration 'years = [5, 60] }
     let N = S_young + I_young + S_old + I_old
     transitions {
       recovery[g in group] : I[g] --> S[g]
@@ -1443,7 +1444,7 @@ let test_table_per_day_annotation_with_weeks_unit () =
     compartments { S, I }
     stratify(by = group)
     parameters { beta : rate }
-    tables { mort : group 'per_day = [0.1] }
+    tables { mort[group] : rate 'per_day = [0.1] }
     let N = S_adult + I_adult
     transitions {
       death[g in group] : I[g] -->   @ mort[g] * I[g]
@@ -1460,9 +1461,9 @@ let test_table_read_path_scales_unit () =
      unit-annotated table loaded from a TSV file must have its values
      scaled. *)
   let tmp = Filename.temp_file "camdl_read_unit" ".tsv" in
-  (* TSV: one row per stratum, columns are `group` + `x`. *)
+  (* TSV: one row per stratum, columns are `group` + `age_dur`. *)
   let oc = open_out tmp in
-  output_string oc "group\tx\n";
+  output_string oc "group\tage_dur\n";
   output_string oc "a\t5\n";
   output_string oc "b\t60\n";
   close_out oc;
@@ -1472,7 +1473,7 @@ let test_table_read_path_scales_unit () =
     compartments { S, I }
     stratify(by = group)
     parameters { beta : rate }
-    tables { age_dur : group 'years = read("%s") }
+    tables { age_dur[group] : duration 'years = read("%s") }
     let N = S_a + I_a + S_b + I_b
     transitions {
       recovery[g in group] : I[g] --> S[g]  @ (1.0 / age_dur[g]) * I[g]
@@ -1493,7 +1494,7 @@ let test_table_read_path_scales_unit () =
 let test_emit_deps_records_read_closure () =
   let tmp = Filename.temp_file "camdl_emit_deps" ".tsv" in
   let oc = open_out tmp in
-  output_string oc "group\tx\n";
+  output_string oc "group\tage_dur\n";
   output_string oc "a\t5\n";
   output_string oc "b\t60\n";
   close_out oc;
@@ -1503,7 +1504,7 @@ let test_emit_deps_records_read_closure () =
     compartments { S, I }
     stratify(by = group)
     parameters { beta : rate }
-    tables { age_dur : group 'years = read("%s") }
+    tables { age_dur[group] : duration 'years = read("%s") }
     let N = S_a + I_a + S_b + I_b
     transitions {
       recovery[g in group] : I[g] --> S[g]  @ (1.0 / age_dur[g]) * I[g]
@@ -1558,7 +1559,7 @@ let test_table_read_skips_leading_comment () =
      The comments are tab-free single columns; the table has two dims. *)
   output_string oc "# source: https://example.org/contact_matrix\n";
   output_string oc "# fetched: 2026-05-31\n";
-  output_string oc "row\tcol\tw\n";
+  output_string oc "row\tcol\tC\n";
   output_string oc "a\ta\t1.0\n";
   output_string oc "a\tb\t0.5\n";
   output_string oc "b\ta\t0.5\n";
@@ -1571,7 +1572,7 @@ let test_table_read_skips_leading_comment () =
     stratify(by = row)
     stratify(by = col)
     parameters { beta : rate }
-    tables { C : row × col = read("%s") }
+    tables { C[row, col] : positive = read("%s") }
     let N = S_a_a + S_a_b + S_b_a + S_b_b
     transitions {
       dummy[r in row, c in col] : S[r, c] -->   @ beta * C[r, c] * S[r, c]
@@ -1588,13 +1589,12 @@ let test_table_read_skips_leading_comment () =
   assert_inline_const ~epsilon:1e-12 tbl 3 1.0;
   Sys.remove tmp
 
-(* (b) A genuinely malformed header (too few columns, no comment) diagnoses
-   cleanly with E221 instead of crashing the compiler. *)
+(* (b) A genuinely malformed header (missing axis/value columns) diagnoses
+   cleanly with E383 instead of crashing the compiler. *)
 let test_table_read_malformed_header_e221 () =
   let tmp = Filename.temp_file "camdl_read_badhdr" ".tsv" in
   let oc = open_out tmp in
-  (* Header has one column but the table is 2-D (row × col): the dim-column
-     count can't be read off this header. *)
+  (* Header has one column but the table is 2-D (row, col) + value column C. *)
   output_string oc "row\n";
   output_string oc "a\ta\t1.0\n";
   close_out oc;
@@ -1605,7 +1605,7 @@ let test_table_read_malformed_header_e221 () =
     stratify(by = row)
     stratify(by = col)
     parameters { beta : rate }
-    tables { C : row × col = read("%s") }
+    tables { C[row, col] : positive = read("%s") }
     let N = S_a_a + S_a_b + S_b_a + S_b_b
     transitions {
       dummy[r in row, c in col] : S[r, c] -->   @ beta * C[r, c] * S[r, c]
@@ -1613,7 +1613,7 @@ let test_table_read_malformed_header_e221 () =
     init { S_a_a = 1 S_a_b = 1 S_b_a = 1 S_b_b = 1 }
     simulate { from = 0 'days  to = 1 'days }
   |} tmp in
-  compile_expect_error_code ~code:"E221" ~contains:"row" src;
+  compile_expect_error_code ~code:"E383" ~contains:"col" src;
   Sys.remove tmp
 
 (* A `read(...)` table with no index dimensions is the scalar-via-table
@@ -1640,7 +1640,7 @@ let test_table_no_unit_annotation_leaves_values_alone () =
     compartments { S }
     stratify(by = group)
     parameters { beta : rate }
-    tables { C : group × group = [[1.0, 0.5], [0.5, 1.0]] }
+    tables { C[a: group, b: group] : positive = [[1.0, 0.5], [0.5, 1.0]] }
     let N = S_a + S_b
     transitions {
       dummy[g in group] : S[g] -->   @ beta * C[g, g] * S[g]
@@ -1655,14 +1655,13 @@ let test_table_no_unit_annotation_leaves_values_alone () =
   assert_inline_const ~epsilon:1e-12 tbl 2 0.5;
   assert_inline_const ~epsilon:1e-12 tbl 3 1.0
 
-(* ── gh#32 — table cell-type annotations ────────────────────────────────────
-   `tables { x : dim :rate = [...] }` stamps every cell with the declared
-   dimensional kind, so a per-bin rate table can drive a transition rate
-   position without tripping E300. The annotation parallels scalar parameter
-   syntax (`p : rate`); without an annotation the cells carry no kind. *)
+(* ── Table cell kinds in IR ──────────────────────────────────────────────────
+   `tables { x[dim] : kind [unit]? = [...] }` stamps every table with its
+   mandatory `Ir.param_kind`, so a per-bin rate table drives a transition rate
+   position without tripping E300. Omitting the kind is refused with E128. *)
 
 let test_table_cell_type_rate_parses_and_stamps_ir () =
-  (* :rate annotation on a 1-D age table — the typhoid aging-rate motivator. *)
+  (* rate 'per_day annotation on a 1-D age table — the typhoid aging-rate motivator. *)
   let src = {|
     time_unit = 'days
     dimensions { age = [a02, a25, a510, a1015, a15] }
@@ -1670,7 +1669,7 @@ let test_table_cell_type_rate_parses_and_stamps_ir () =
     stratify(by = age)
     parameters { gamma : rate }
     tables {
-      aging_rate : age :rate = [
+      aging_rate[age] : rate 'per_day = [
         1.0 / (2.0 * 365.0),
         1.0 / (3.0 * 365.0),
         1.0 / (5.0 * 365.0),
@@ -1690,9 +1689,9 @@ let test_table_cell_type_rate_parses_and_stamps_ir () =
   |} in
   let m = compile_expect_ok src in
   let tbl = List.find (fun (t : Ir.table) -> t.Ir.name = "aging_rate") m.Ir.tables in
-  Alcotest.(check (option string))
-    "aging_rate.cell_kind = Some \"rate\""
-    (Some "rate") tbl.Ir.cell_kind
+  Alcotest.(check string)
+    "aging_rate.kind = Rate"
+    "rate" (Ir.param_kind_name tbl.Ir.kind)
 
 let test_table_cell_type_probability_parses () =
   let src = {|
@@ -1701,7 +1700,7 @@ let test_table_cell_type_probability_parses () =
     compartments { S, I }
     stratify(by = age)
     parameters { gamma : rate }
-    tables { p_severe : age :probability = [0.1, 0.5] }
+    tables { p_severe[age] : probability = [0.1, 0.5] }
     let N = S_a + I_a + S_b + I_b
     transitions {
       recovery[g in age] : I[g] --> S[g]  @ gamma * p_severe[g] * I[g]
@@ -1711,31 +1710,26 @@ let test_table_cell_type_probability_parses () =
   |} in
   let m = compile_expect_ok src in
   let tbl = List.find (fun (t : Ir.table) -> t.Ir.name = "p_severe") m.Ir.tables in
-  Alcotest.(check (option string))
-    "p_severe.cell_kind = Some \"probability\""
-    (Some "probability") tbl.Ir.cell_kind
+  Alcotest.(check string)
+    "p_severe.kind = Probability"
+    "probability" (Ir.param_kind_name tbl.Ir.kind)
 
 let test_table_no_cell_type_annotation_remains_none () =
-  (* No annotation = absent cell_kind. *)
-  let src = {|
+  (* Omitting the cell kind is now refused with E128. *)
+  compile_expect_error_code ~code:"E128" ~contains:"cell kind" {|
     time_unit = 'days
     dimensions { age = [a, b] }
     compartments { S }
     stratify(by = age)
     parameters { beta : rate }
-    tables { C : age × age = [[1.0, 0.5], [0.5, 1.0]] }
+    tables { C[a: age, b: age] = [[1.0, 0.5], [0.5, 1.0]] }
     let N = S_a + S_b
     transitions {
       dummy[g in age] : S[g] -->   @ beta * C[g, g] * S[g]
     }
     init { S_a = 1 S_b = 1 }
     simulate { from = 0 'days  to = 1 'days }
-  |} in
-  let m = compile_expect_ok src in
-  let tbl = List.find (fun (t : Ir.table) -> t.Ir.name = "C") m.Ir.tables in
-  Alcotest.(check (option string))
-    "C.cell_kind = None"
-    None tbl.Ir.cell_kind
+  |}
 
 (* An `instant` cell-kind table read from a file accepts ISO-date value
    cells, resolved to internal time via origin + time_unit at compile time
@@ -1752,7 +1746,7 @@ let test_table_cell_kind_instant_resolves_dates () =
     dimensions { round = [r0, r1] }
     compartments { S, V }
     parameters { r : rate in [0.0, 1.0]  vc : probability in [0.0, 1.0] }
-    tables { sched : round : instant = read("%s") }
+    tables { sched[round] : instant = read("%s") }
     transitions { waste : S --> V @ r * S }
     interventions {
       sia[k in round] : transfer(fraction = vc, from = S, to = V) at [ sched[k] ]
@@ -1763,14 +1757,15 @@ let test_table_cell_kind_instant_resolves_dates () =
   let m = compile_expect_ok src in
   Sys.remove tsv;
   let tbl = List.find (fun (t : Ir.table) -> t.Ir.name = "sched") m.Ir.tables in
-  Alcotest.(check (option string)) "sched cell_kind" (Some "instant") tbl.Ir.cell_kind;
+  Alcotest.(check string) "sched kind" "instant" (Ir.param_kind_name tbl.Ir.kind);
   let vals =
-    match tbl.Ir.source with
-    | Ir.Inline exprs ->
+    match tbl.Ir.values with
+    | Ir.Scalars exprs ->
         List.map (function
           | Ir.Const f -> f
           | _ -> Alcotest.fail "expected compile-resolved Const cells") exprs
-    | Ir.External _ -> Alcotest.fail "expected inline (resolved) table source"
+    | Ir.Lists _ -> Alcotest.fail "expected scalar (resolved) table values, got Lists"
+    | Ir.External _ -> Alcotest.fail "expected scalar (resolved) table values, got External"
   in
   Alcotest.(check (list (float 1e-9)))
     "ISO date cells resolve to day-offsets via origin" [ 304.0; 438.0 ] vals
@@ -1789,7 +1784,7 @@ let test_table_cell_kind_instant_needs_origin () =
     dimensions { round = [r0] }
     compartments { S, V }
     parameters { r : rate in [0.0, 1.0]  vc : probability in [0.0, 1.0] }
-    tables { sched : round : instant = read("%s") }
+    tables { sched[round] : instant = read("%s") }
     transitions { waste : S --> V @ r * S }
     interventions {
       sia[k in round] : transfer(fraction = vc, from = S, to = V) at [ sched[k] ]
@@ -1806,7 +1801,7 @@ let with_dim_check_enabled f =
   Fun.protect ~finally:(fun () -> Compiler.no_dim_check := prev) f
 
 let test_table_cell_type_dim_check_passes_in_rate_position () =
-  (* gh#32 motivator: with :rate annotation the dim checker must accept
+  (* gh#32 motivator: with `rate 'per_day` annotation the dim checker must accept
      `aging_rate[a] * S[a]` as P*T^-1 (population-level rate). *)
   let src = {|
     time_unit = 'days
@@ -1815,7 +1810,7 @@ let test_table_cell_type_dim_check_passes_in_rate_position () =
     stratify(by = age)
     parameters { gamma : rate }
     tables {
-      aging_rate : age :rate = [
+      aging_rate[age] : rate 'per_day = [
         1.0 / (2.0 * 365.0),
         1.0 / (3.0 * 365.0),
         0.0
@@ -1836,15 +1831,15 @@ let test_table_cell_type_dim_check_passes_in_rate_position () =
     | Error e -> Alcotest.failf "expected dim-check pass, got: %s" e)
 
 let test_table_cell_type_ir_round_trips_through_serde () =
-  (* Compile a model with :rate cell type, serialise to JSON, deserialise,
-     confirm the cell_kind survives the round trip. *)
+  (* Compile a model with `rate 'per_day`, serialise to JSON, deserialise,
+     confirm the kind survives the round trip. *)
   let src = {|
     time_unit = 'days
     dimensions { age = [a, b] }
     compartments { S, I }
     stratify(by = age)
     parameters { gamma : rate }
-    tables { aging : age :rate = [0.001, 0.002] }
+    tables { aging[age] : rate 'per_day = [0.001, 0.002] }
     let N = S_a + I_a + S_b + I_b
     transitions {
       recovery[g in age] : I[g] --> S[g]  @ gamma * I[g]
@@ -1859,9 +1854,9 @@ let test_table_cell_type_ir_round_trips_through_serde () =
     | Error e -> Alcotest.failf "round-trip parse failed: %s" e
   in
   let tbl = List.find (fun (t : Ir.table) -> t.Ir.name = "aging") m2.Ir.tables in
-  Alcotest.(check (option string))
-    "round-tripped cell_kind"
-    (Some "rate") tbl.Ir.cell_kind
+  Alcotest.(check string)
+    "round-tripped kind"
+    "rate" (Ir.param_kind_name tbl.Ir.kind)
 
 (* ── Let-binding extraction (language spec §25.1) ───────────────────────────
    A `let` that reads no parameter, such as `let N = S + I + R`, is a shared
@@ -3048,7 +3043,7 @@ let test_tfam_binder_in_rate_coinciding_table_compiles () =
      with w = [1.0, 1.1]. Fails if the check is moved after table folding, which
      would make compilation depend on the data. *)
   let m = compile_expect_ok
-    (tfam_src ~compartments:"S, I" ~extra:"tables { w : round = [1.0, 1.0] }"
+    (tfam_src ~compartments:"S, I" ~extra:"tables { w[round] : positive = [1.0, 1.0] }"
        "inf[r in round] : S --> I @ beta * w[r] * S") in
   Alcotest.(check int) "two transitions" 2 (List.length m.Ir.transitions)
 
@@ -3058,7 +3053,7 @@ let test_tfam_used_coinciding_and_unused_binder_rejected () =
      identical, and the message must name `r`. *)
   compile_expect_error_code ~code:"E422" ~contains:"binder 'r' does not"
     (tfam_src ~dims:"round = [r1, r2]  age = [child, adult]"
-       ~compartments:"S, I" ~extra:"tables { w : age = [1.0, 1.0] }"
+       ~compartments:"S, I" ~extra:"tables { w[age] : positive = [1.0, 1.0] }"
        "inf[r in round, a in age] : S --> I @ beta * w[a] * S")
 
 let test_tfam_binder_in_parameter_compiles () =
@@ -4228,7 +4223,7 @@ let test_gh345_table_backed_forcing () =
   let oc  = open_out tsv in
   (* week first-occurrence order is 10, 0, 20 — deliberately unsorted *)
   output_string oc
-    "patch\tweek\tcval\n\
+    "patch\tweek\ttemp_data\n\
      north\t10\t2.0\nnorth\t0\t1.0\nnorth\t20\t1.5\n\
      south\t10\t0.8\nsouth\t0\t0.5\nsouth\t20\t0.6\n";
   close_out oc;
@@ -4243,7 +4238,7 @@ let test_gh345_table_backed_forcing () =
     let N[p in patch] = S[p] + I[p]
     parameters { beta : rate  gamma : rate }
     tables {
-      temp_data : patch × climate_week = read("camdl_gh345t.tsv")
+      temp_data[patch, week: climate_week] : real 'ratio = read("camdl_gh345t.tsv")
     }
     forcing {
       cforce[p in patch] : interpolated 'ratio {
@@ -4290,7 +4285,7 @@ let test_gh345_table_unaccounted_dim_rejected () =
   let tsv = Filename.concat dir "camdl_gh345u.tsv" in
   let oc  = open_out tsv in
   output_string oc
-    "patch\tseason\tweek\tcval\n\
+    "patch\tseason\tweek\tclim\n\
      north\twet\t0\t1.0\nnorth\twet\t10\t2.0\n\
      north\tdry\t0\t1.1\nnorth\tdry\t10\t2.1\n\
      south\twet\t0\t0.5\nsouth\twet\t10\t0.8\n\
@@ -4308,7 +4303,7 @@ let test_gh345_table_unaccounted_dim_rejected () =
     let N[p in patch] = S[p] + I[p]
     parameters { beta : rate  gamma : rate }
     tables {
-      clim : patch × season × week = read("camdl_gh345u.tsv")
+      clim[patch, season, week] : real 'ratio = read("camdl_gh345u.tsv")
     }
     forcing {
       cforce[p in patch] : interpolated 'ratio {
@@ -4350,7 +4345,7 @@ let repeated_dim_src ~binders = Printf.sprintf {|
     }
     stratify(by = age)
     parameters { beta : rate }
-    tables { W_data : age × age × yr = read("camdl_tbl_rep.tsv") }
+    tables { W_data[a: age, b: age, yr] : real 'ratio = read("camdl_tbl_rep.tsv") }
     forcing {
       W[%s] : interpolated 'ratio { table = W_data  time_dim = yr  method = constant }
     }
@@ -4363,7 +4358,7 @@ let repeated_dim_src ~binders = Printf.sprintf {|
 
 let write_repeated_dim_tsv dir =
   let oc = open_out (Filename.concat dir "camdl_tbl_rep.tsv") in
-  output_string oc "age\tage\tyr\tW\n";
+  output_string oc "a\tb\tyr\tW_data\n";
   for i = 0 to 2 do for j = 0 to 2 do for y = 0 to 1 do
     Printf.fprintf oc "g%d\tg%d\t%d\t%d\n" i j y (100 * i + 10 * j + y)
   done done done;
@@ -4727,7 +4722,7 @@ parameters {
   sigma : positive dim 1
   I0    : count
 }
-tables { rel_inf : age = [1.0, sigma] }
+tables { rel_inf[age] : positive = [1.0, sigma] }
 let N = sum(a in age, S[a] + I[a] + R[a])
 let wI = sum(a in age, rel_inf[a] * I[a])
 transitions {
@@ -5042,7 +5037,7 @@ let test_constant_fold_does_not_fold_an_overflow () =
     compartments { S, I }
     stratify(by = patch)
     parameters { beta : rate }
-    tables { W : patch × patch = [[0.0, 1e300], [1e300, 0.0]] }
+    tables { W[src: patch, dst: patch] : positive = [[0.0, 1e300], [1e300, 0.0]] }
     let N[l in patch] = S[l] + I[l]
     transitions {
       infection[l in patch] : S[l] --> I[l]
@@ -5901,14 +5896,14 @@ let write_tmp_file dir name content =
 
 let test_read_long_1d () =
   let dir = Filename.get_temp_dir_name () in
-  let _tsv_path = write_tmp_file dir "test_rates.tsv" "grp\trate\na\t0.5\nb\t1.5\nc\t2.5\n" in
+  let _tsv_path = write_tmp_file dir "test_rates.tsv" "grp\trates\na\t0.5\nb\t1.5\nc\t2.5\n" in
   let src = {|
     dimensions { grp = [a, b, c] }
     compartments { S, I }
     stratify(by = grp)
     parameters { gamma : rate }
     tables {
-      rates : grp = read("test_rates.tsv")
+      rates[grp] : rate 'per_day = read("test_rates.tsv")
     }
     transitions {
       recovery[g in grp] : I[g] --> S[g] @ rates[g] * I[g]
@@ -5923,9 +5918,10 @@ let test_read_long_1d () =
     (match List.find_opt (fun (t : Ir.table) -> t.Ir.name = "rates") m.Ir.tables with
      | None -> Alcotest.fail "table 'rates' not found"
      | Some tbl ->
-       let values = match tbl.Ir.source with
-         | Ir.Inline vs -> vs
-         | Ir.External _ -> Alcotest.fail "expected Inline table, got External"
+       let values = match tbl.Ir.values with
+         | Ir.Scalars vs -> vs
+         | Ir.Lists _ -> Alcotest.fail "expected Scalars table, got Lists"
+         | Ir.External _ -> Alcotest.fail "expected Scalars table, got External"
        in
        Alcotest.(check int) "three values" 3 (List.length values);
        let vals = List.map (function
@@ -5944,7 +5940,7 @@ let test_read_long_defines () =
     parameters { beta : rate }
     stratify(by = grp)
     tables {
-      pop : grp = read("test_pop.tsv")
+      pop[grp] : count = read("test_pop.tsv")
     }
     transitions {
       infection[g in grp] : S[g] --> I[g] @ beta * S[g] * I[g]
@@ -5972,7 +5968,7 @@ let test_read_long_missing_file () =
     compartments { S }
     stratify(by = grp)
     tables {
-      rates : grp = read("nonexistent_xyz_12345.tsv")
+      rates[grp] : rate 'per_day = read("nonexistent_xyz_12345.tsv")
     }
     simulate { from = 0  to = 10 }
   |} in
@@ -6007,36 +6003,35 @@ let test_read_long_missing_file () =
   Alcotest.(check bool) "error message contains filename" true found_filename
 
 let test_read_header_reordered () =
-  (* Header columns in wrong order → E216 *)
+  (* Columns are matched by header name regardless of column order. *)
   let dir = Filename.get_temp_dir_name () in
-  (* File has columns 'sex' then 'age' but model expects 'age' then 'sex' *)
+  (* File has columns 'sex' then 'age' while model declares mx[age, sex]. *)
   let _tsv = write_tmp_file dir "test_reorder.tsv"
-    "sex\tage\tvalue\nm\tyoung\t1.0\nm\told\t2.0\nf\tyoung\t3.0\nf\told\t4.0\n" in
+    "sex\tage\tmx\nm\tyoung\t1.0\nm\told\t2.0\nf\tyoung\t3.0\nf\told\t4.0\n" in
   let src = {|
     dimensions { age = [young, old]  sex = [m, f] }
     compartments { S }
     stratify(by = age)
     stratify(by = sex)
     tables {
-      mx : age × sex = read("test_reorder.tsv")
+      mx[age, sex] : positive = read("test_reorder.tsv")
     }
     simulate { from = 0  to = 10 }
   |} in
   let fake_src_file = Filename.concat dir "model.camdl" in
-  let lexbuf = Lexing.from_string src in
-  let decls = try Parser.file Lexer.token lexbuf
-              with _ -> Alcotest.fail "parse failed" in
-  let (_model, ctx, _summary) =
-    Expander.expand_detail ~source_dir:(Filename.dirname fake_src_file)
-      "test_reorder" decls
+  let m = match Compiler.compile ~name:"test_reorder" ~filename:fake_src_file src with
+    | Ok m -> m
+    | Error e -> Alcotest.failf "reordered columns must compile by header name: %s" e
   in
-  let errors = ctx.diags.Diagnostics.diags
-    |> List.filter (fun d -> d.Diagnostics.severity = Diagnostics.Error) in
-  let found_e216 = List.exists (fun d -> d.Diagnostics.code = "E216") errors in
-  Alcotest.(check bool) "E216 emitted for reordered columns" true found_e216
+  let tbl = List.find (fun (t : Ir.table) -> t.Ir.name = "mx") m.Ir.tables in
+  (* Row-major over (age=[young,old], sex=[m,f]): (young,m)=1, (young,f)=3, (old,m)=2, (old,f)=4 *)
+  assert_inline_const ~epsilon:1e-12 tbl 0 1.0;
+  assert_inline_const ~epsilon:1e-12 tbl 1 3.0;
+  assert_inline_const ~epsilon:1e-12 tbl 2 2.0;
+  assert_inline_const ~epsilon:1e-12 tbl 3 4.0
 
 let test_read_header_mismatch () =
-  (* Header names don't match dim names → W201 *)
+  (* Header names don't match axis label / table name → E383 *)
   let dir = Filename.get_temp_dir_name () in
   let _tsv = write_tmp_file dir "test_mismatch.tsv"
     "zone\tvalue\na\t1.0\nb\t2.0\n" in
@@ -6045,7 +6040,7 @@ let test_read_header_mismatch () =
     compartments { S }
     stratify(by = patch)
     tables {
-      pop : patch = read("test_mismatch.tsv")
+      pop[patch] : count = read("test_mismatch.tsv")
     }
     simulate { from = 0  to = 10 }
   |} in
@@ -6057,10 +6052,10 @@ let test_read_header_mismatch () =
     Expander.expand_detail ~source_dir:(Filename.dirname fake_src_file)
       "test_mismatch" decls
   in
-  let warnings = ctx.diags.Diagnostics.diags
-    |> List.filter (fun d -> d.Diagnostics.severity = Diagnostics.Warning) in
-  let found_w201 = List.exists (fun d -> d.Diagnostics.code = "W201") warnings in
-  Alcotest.(check bool) "W201 emitted for mismatched column name" true found_w201
+  let errors = ctx.diags.Diagnostics.diags
+    |> List.filter (fun d -> d.Diagnostics.severity = Diagnostics.Error) in
+  let found_e383 = List.exists (fun d -> d.Diagnostics.code = "E383") errors in
+  Alcotest.(check bool) "E383 emitted for mismatched header column names" true found_e383
 
 (* ── Indexed parameter tests ─────────────────────────────────────────────────
    These tests verify that indexed parameter declarations like `R0[patch]` are
@@ -7651,7 +7646,7 @@ let stratified_age_seir_with_obs obs_block =
       gamma : rate in [0.01, 1.0]
       k     : real in [0.1, 100.0]
     }
-    tables { C_age : age × age = [[12.0, 4.0], [4.0, 8.0]] }
+    tables { C_age[a: age, b: age] : positive = [[12.0, 4.0], [4.0, 8.0]] }
     transitions {
       infection[a in age] : S[a] --> E[a]
         @ beta * S[a] * sum(b in age, C_age[a, b] * I[b] / N_local[b])
@@ -8627,7 +8622,7 @@ let test_unknown_reduction_dim_reports_once () =
     dimensions { age = [child, adult] }
     stratify(by = age)
     parameters { beta : rate }
-    tables { C : age × age = [[1.0,2.0],[3.0,4.0]] }
+    tables { C[a: age, b: age] : positive = [[1.0,2.0],[3.0,4.0]] }
     transitions {
       infection[a in age] : S[a] --> I[a] @ beta * S[a] * sum(b in aeg, C[a,b] * I[b]) / 100.0
     }
@@ -10848,7 +10843,7 @@ let age_lineage_src = {|
     stratify(by = age)
     let N_local[a in age] = S[a] + E[a] + I[a] + R[a]
     parameters { beta : rate  sigma : rate  gamma : rate }
-    tables { C_age : age × age = [[12.0, 4.0], [4.0, 8.0]] }
+    tables { C_age[a: age, b: age] : positive = [[12.0, 4.0], [4.0, 8.0]] }
     transitions {
       #[lineage]
       infection[a in age] : S[a] --> E[a]
@@ -11187,7 +11182,7 @@ let test_typed_time_pos_5months_table_value () =
     compartments { S, I, R }
     stratify(by = age)
     tables {
-      delay_by_age : age 'months = [3, 6]
+      delay_by_age[age] : duration 'months = [3, 6]
     }
     parameters { beta : rate  gamma : rate  N0 : count  I0 : count }
     let N[a in age] = S[a] + I[a] + R[a]
@@ -14097,7 +14092,7 @@ dimensions { age = [child, adult] }
 stratify(by = age)
 let N_local[a in age] = S[a] + E[a] + I[a] + R[a]
 parameters { beta : rate in [0.001, 0.5] }
-tables { C_age : age × age = [[12.0, 4.0], [4.0, 8.0]] }
+tables { C_age[a: age, b: age] : positive = [[12.0, 4.0], [4.0, 8.0]] }
 transitions {
   infection[a in age] : S[a] --> E[a]
     @ beta * S[a] * sum(b in age, %s * I[b] / N_local[b])
@@ -14214,7 +14209,7 @@ parameters {
   beta : rate in [0.001, 0.5]
   gamma : rate in [0.01, 1.0]
 }
-tables { C : age × age = [[12.0, 4.0], [4.0, 8.0]] }
+tables { C[a: age, b: age] : positive = [[12.0, 4.0], [4.0, 8.0]] }
 transitions {
   infection[a in age] : S[a] --> I[a]
     @ beta * S[a] * sum(b in age, C[a, b] * I[b] / N[b])
@@ -14896,7 +14891,7 @@ let where_radius_src =
    dimensions { patch = [a, b, c, d] }\n\
    stratify(by = patch)\n\
    parameters { beta : rate in [0,2]  gamma : rate in [0,1]  rho : probability in [0,1] }\n\
-   tables { dist : patch × patch = [[0.0,30.0,99.0,99.0],[30.0,0.0,30.0,99.0],[99.0,30.0,0.0,30.0],[99.0,99.0,30.0,0.0]] }\n\
+   tables { dist[src: patch, dst: patch] : positive = [[0.0,30.0,99.0,99.0],[30.0,0.0,30.0,99.0],[99.0,30.0,0.0,30.0],[99.0,99.0,30.0,0.0]] }\n\
    let N[p in patch] = S[p] + I[p] + R[p]\n\
    transitions {\n\
    infection[p in patch] : S[p] --> I[p] @ beta * S[p] * (I[p]/N[p] + rho * sum(q in patch where dist[p,q] < 50 and q != p, I[q]/N[q]))\n\
@@ -14936,7 +14931,7 @@ let test_where_fitted_threshold_rejected () =
      dimensions { patch = [a, b, c] }\n\
      stratify(by = patch)\n\
      parameters { beta : rate in [0,2]  gamma : rate in [0,1]  thr : positive in [0,100] }\n\
-     tables { dist : patch × patch = [[0.0,30.0,99.0],[30.0,0.0,30.0],[99.0,30.0,0.0]] }\n\
+     tables { dist[src: patch, dst: patch] : positive = [[0.0,30.0,99.0],[30.0,0.0,30.0],[99.0,30.0,0.0]] }\n\
      let N[p in patch] = S[p] + I[p] + R[p]\n\
      transitions {\n\
      infection[p in patch] : S[p] --> I[p] @ beta * S[p] * sum(q in patch where dist[p,q] < thr, I[q]/N[q])\n\
@@ -15005,7 +15000,7 @@ let where_empty_src =
    dimensions { patch = [a, b] }\n\
    stratify(by = patch)\n\
    parameters { beta : rate in [0,2]  gamma : rate in [0,1] }\n\
-   tables { dist : patch × patch = [[0.0, 99.0],[99.0, 0.0]] }\n\
+   tables { dist[src: patch, dst: patch] : positive = [[0.0, 99.0],[99.0, 0.0]] }\n\
    let N[p in patch] = S[p] + I[p] + R[p]\n\
    transitions {\n\
    infection[p in patch] : S[p] --> I[p] @ beta * S[p] * sum(q in patch where dist[p,q] < 50 and q != p, I[q]/N[q])\n\
@@ -15036,7 +15031,7 @@ let where_mask_src =
    dimensions { patch = [p0, p1, p2] }\n\
    stratify(by = patch)\n\
    parameters { beta : rate in [0,2]  gamma : rate in [0,1]  rho : probability in [0,1] }\n\
-   tables { mask : patch × patch = [[0.0,1.0,0.0],[1.0,0.0,1.0],[0.0,1.0,0.0]] }\n\
+   tables { mask[src: patch, dst: patch] : positive = [[0.0,1.0,0.0],[1.0,0.0,1.0],[0.0,1.0,0.0]] }\n\
    let N[p in patch] = S[p] + I[p] + R[p]\n\
    transitions {\n\
    infection[p in patch] : S[p] --> I[p] @ beta * S[p] * (I[p]/N[p] + rho * sum(q in patch where mask[p,q] != 0, I[q]/N[q]))\n\
@@ -15064,7 +15059,7 @@ let where_boundary_src =
    dimensions { patch = [p0, p1] }\n\
    stratify(by = patch)\n\
    parameters { beta : rate in [0,2]  gamma : rate in [0,1]  rho : probability in [0,1] }\n\
-   tables { dist : patch × patch = [[0.0,50.0],[50.0,0.0]] }\n\
+   tables { dist[src: patch, dst: patch] : positive = [[0.0,50.0],[50.0,0.0]] }\n\
    let N[p in patch] = S[p] + I[p] + R[p]\n\
    transitions {\n\
    infection[p in patch] : S[p] --> I[p] @ beta * S[p] * (I[p]/N[p] + rho * sum(q in patch where dist[p,q] < 50 and q != p, I[q]/N[q]))\n\
@@ -15118,7 +15113,7 @@ let fitted_kernel_src =
    G     : positive in [0.0, 10.0]\n\
    rho   : positive in [0.0, 5.0]\n\
    }\n\
-   tables { dist : patch × patch = [[0.0,30.0,99.0],[30.0,0.0,30.0],[99.0,30.0,0.0]] }\n\
+   tables { dist[src: patch, dst: patch] : positive = [[0.0,30.0,99.0],[30.0,0.0,30.0],[99.0,30.0,0.0]] }\n\
    let N[p in patch] = S[p] + I[p] + R[p]\n\
    transitions {\n\
    infection[p in patch] : S[p] --> I[p] @ beta * S[p] * (I[p]/N[p] + G * sum(q in patch where dist[p,q] < 50 and q != p, dist[p,q]^(-rho) * I[q]/N[q]))\n\
@@ -15147,7 +15142,7 @@ let perpair_src =
    dimensions { patch = [a, b, c] }\n\
    stratify(by = patch)\n\
    parameters { kappa : rate in [0,2]  gamma : rate in [0,1] }\n\
-   tables { w : patch × patch = [[0.0,1.0,1.0],[1.0,0.0,1.0],[1.0,1.0,0.0]] }\n\
+   tables { w[src: patch, dst: patch] : positive = [[0.0,1.0,1.0],[1.0,0.0,1.0],[1.0,1.0,0.0]] }\n\
    let N[p in patch] = S[p] + I[p] + R[p]\n\
    transitions {\n\
    imp[p in patch, q in patch] : S[p] --> I[p] @ kappa * w[p,q] * I[q]/N[q]  where p != q\n\
@@ -16029,7 +16024,7 @@ let empty_guard_src =
    dimensions { patch = [north, south, island] }\n\
    stratify(by = patch)\n\
    parameters { beta : rate in [0,2]  gamma : rate in [0,1]  rho : probability in [0,1] }\n\
-   tables { dist : patch × patch = [[0.0,10.0,1000.0],[10.0,0.0,1000.0],[1000.0,1000.0,0.0]] }\n\
+   tables { dist[src: patch, dst: patch] : positive = [[0.0,10.0,1000.0],[10.0,0.0,1000.0],[1000.0,1000.0,0.0]] }\n\
    let N[p in patch] = S[p] + I[p] + R[p]\n\
    transitions {\n\
    infection[p in patch] : S[p] --> I[p] @ beta * S[p] * (I[p]/N[p] + rho * sum(q in patch where dist[p,q] < 50 and q != p, I[q]/N[q]))\n\
@@ -16046,7 +16041,7 @@ let nonempty_guard_src =
    dimensions { patch = [north, south, island] }\n\
    stratify(by = patch)\n\
    parameters { beta : rate in [0,2]  gamma : rate in [0,1]  rho : probability in [0,1] }\n\
-   tables { dist : patch × patch = [[0.0,10.0,10.0],[10.0,0.0,10.0],[10.0,10.0,0.0]] }\n\
+   tables { dist[src: patch, dst: patch] : positive = [[0.0,10.0,10.0],[10.0,0.0,10.0],[10.0,10.0,0.0]] }\n\
    let N[p in patch] = S[p] + I[p] + R[p]\n\
    transitions {\n\
    infection[p in patch] : S[p] --> I[p] @ beta * S[p] * (I[p]/N[p] + rho * sum(q in patch where dist[p,q] < 50 and q != p, I[q]/N[q]))\n\
@@ -16105,7 +16100,7 @@ let undeclared_table_dim_src =
    dimensions { age = [child, adult] }\n\
    stratify(by = age)\n\
    parameters { beta : rate in [0,2]  gamma : rate in [0,1] }\n\
-   tables { C : age × aeg = [[1.0,2.0],[3.0,4.0]] }\n\
+   tables { C[age, aeg] : positive = [[1.0,2.0],[3.0,4.0]] }\n\
    let N[a in age] = S[a] + I[a] + R[a]\n\
    transitions {\n\
    infection[a in age] : S[a] --> I[a] @ beta * C[a, child] * S[a] * I[a] / N[a]\n\
@@ -16126,7 +16121,7 @@ let mistyped_level_src =
    dimensions { age = [child, adult] }\n\
    stratify(by = age)\n\
    parameters { beta : rate in [0,2]  gamma : rate in [0,1] }\n\
-   tables { C : age × age = [[1.0,2.0],[3.0,4.0]] }\n\
+   tables { C[a: age, b: age] : positive = [[1.0,2.0],[3.0,4.0]] }\n\
    let N[a in age] = S[a] + I[a] + R[a]\n\
    transitions {\n\
    infection[a in age] : S[a] --> I[a] @ beta * C[a, chidl] * S[a] * I[a] / N[a]\n\
@@ -16156,7 +16151,7 @@ let unindexed_undeclared_table_dim_src = {|
     dimensions { age = [child, adult] }
     stratify(by = age)
     parameters { beta : rate in [0,2] }
-    tables { C : age × aeg = [[1.0,2.0],[3.0,4.0]] }
+    tables { C[age, aeg] : positive = [[1.0,2.0],[3.0,4.0]] }
     let N[a in age] = S[a] + I[a]
     transitions {
       infection[a in age] : S[a] --> I[a] @ beta * S[a] * I[a] / N[a]
@@ -16222,8 +16217,8 @@ let test_gh490_declared_table_dims_still_compile () =
     stratify(by = age)
     stratify(by = patch)
     parameters { beta : rate in [0,2] }
-    tables { C : age × age = [[1.0,2.0],[3.0,4.0]]
-             dur : patch 'days = [3.0, 5.0] }
+    tables { C[a: age, b: age] : positive = [[1.0,2.0],[3.0,4.0]]
+             dur[patch] : duration 'days = [3.0, 5.0] }
     transitions {
       infection[a in age, p in patch] : S[a,p] --> I[a,p]
         @ beta * S[a,p] * C[a, child] / dur[p]
@@ -16252,7 +16247,7 @@ let undeclared_time_dim_forcing_src = {|
     dimensions { patch = [north, south] }
     stratify(by = patch)
     parameters { gamma : rate in [0,1] }
-    tables { temp_data : patch × week = [[1.0,2.0,3.0],[4.0,5.0,6.0]] }
+    tables { temp_data[patch, week] : real 'ratio = [[1.0,2.0,3.0],[4.0,5.0,6.0]] }
     forcing {
       temperature[p in patch] : interpolated 'ratio {
         table    = temp_data
@@ -16451,8 +16446,8 @@ let sum_model ~body =
      stratify(by = age)\n\
      stratify(by = patch)\n\
      parameters { beta : rate in [0,2]  gamma : rate in [0,1] }\n\
-     tables { C : age × age = [[12.0,4.0],[4.0,8.0]]\n\
-              dist : patch × patch = [[0.0,10.0],[10.0,0.0]] }\n\
+     tables { C[a: age, b: age] : positive = [[12.0,4.0],[4.0,8.0]]\n\
+              dist[src: patch, dst: patch] : positive = [[0.0,10.0],[10.0,0.0]] }\n\
      let N[a in age, p in patch] = S[a,p] + I[a,p] + R[a,p]\n\
      let TOT = S + I + R\n\
      transitions {\n\
@@ -16635,7 +16630,7 @@ let test_gh492_self_reference_in_index_position_is_not_a_cycle () =
     dimensions { age = [child, adult] }
     stratify(by = age)
     parameters { beta : rate in [0,2] }
-    tables { C : age × age = [[1.0,2.0],[3.0,4.0]] }
+    tables { C[a: age, b: age] : positive = [[1.0,2.0],[3.0,4.0]] }
     let N[a in age] = S[a] + I[a]
     transitions {
       infection[a in age] : S[a] --> I[a] @ beta * S[a] * C[a, child] / N[a]
@@ -16663,7 +16658,7 @@ let empty_index_model ~body =
      dimensions { age = [child, adult] }\n\
      stratify(by = age)\n\
      parameters { beta : rate in [0,2]  gamma : rate in [0,1] }\n\
-     tables { C : age × age = [[12.0,4.0],[4.0,8.0]] }\n\
+     tables { C[a: age, b: age] : positive = [[12.0,4.0],[4.0,8.0]] }\n\
      let N[a in age] = S[a] + I[a] + R[a]\n\
      transitions {\n\
      infection[a in age] : S[a] --> I[a] @ %s\n\
@@ -16833,7 +16828,7 @@ let reduction_binder_model ~body =
      stratify(by = age)\n\
      stratify(by = patch)\n\
      parameters { beta : rate in [0,2]  gamma : rate in [0,1] }\n\
-     tables { dist : patch × patch = [[0.0,10.0],[10.0,0.0]] }\n\
+     tables { dist[src: patch, dst: patch] : positive = [[0.0,10.0],[10.0,0.0]] }\n\
      let N[a in age, p in patch] = S[a,p] + I[a,p] + R[a,p]\n\
      transitions {\n\
      infection[a in age, p in patch] : S[a,p] --> I[a,p] @ beta * S[a,p] * (%s)\n\
@@ -18822,8 +18817,644 @@ let gh1211_tests = [
   "a cycle through instant arithmetic is E201", test_gh1211_cycle_through_instant_arithmetic;
 ]
 
+(* ── Tables, lists, and one file format (2026-11-30 proposal) ────────────────── *)
+
+let tbl_proposal_model ?(origin = "") ?(dims = "patch = [a, b]") ?(tables = "")
+    ?(forcing = "") ?(rate = "beta * S[p]") ?(events = "") () =
+  Printf.sprintf {|
+    time_unit = 'days
+    %s
+    dimensions { %s }
+    compartments { S, I }
+    stratify(by = patch)
+    parameters { beta : rate in [0.0, 2.0] }
+    %s
+    %s
+    transitions {
+      inf[p in patch] : S[p] --> I[p] @ %s
+    }
+    %s
+    init { S[a] = 100  S[b] = 100 }
+    simulate { from = 0 'days  to = 60 'days }
+  |} origin dims
+    (if tables = "" then "" else "tables { " ^ tables ^ " }")
+    forcing rate events
+
+let with_temp_tsv ~prefix content f =
+  let tmp = Filename.temp_file prefix ".tsv" in
+  let oc = open_out_bin tmp in
+  output_string oc content;
+  close_out oc;
+  Fun.protect ~finally:(fun () -> if Sys.file_exists tmp then Sys.remove tmp)
+    (fun () -> f tmp)
+
+let find_table_exn (m : Ir.model) name =
+  match List.find_opt (fun (t : Ir.table) -> t.Ir.name = name) m.Ir.tables with
+  | Some t -> t
+  | None -> Alcotest.failf "table '%s' not found in IR" name
+
+let find_intervention_exn (m : Ir.model) name =
+  match List.find_opt (fun (iv : Ir.intervention) -> iv.Ir.name = name) m.Ir.interventions with
+  | Some iv -> iv
+  | None -> Alcotest.failf "intervention '%s' not found in IR" name
+
+(* 1. E128 migration forms and E129 fixed-size cells *)
+
+let test_tbl_e128_migration_forms () =
+  (* Old 1-D without kind *)
+  compile_expect_error_code ~code:"E128" ~contains:"pop[patch]"
+    (tbl_proposal_model ~tables:"pop : patch = [100, 200]" ());
+  (* Old cross & star 2-D *)
+  compile_expect_error_code ~code:"E128" ~contains:"C[a: patch, b: patch]"
+    (tbl_proposal_model ~tables:"C : patch × patch = [[1, 2], [3, 4]]" ());
+  compile_expect_error_code ~code:"E128" ~contains:"C[a: patch, b: patch]"
+    (tbl_proposal_model ~tables:"C : patch * patch = [[1, 2], [3, 4]]" ());
+  (* Old :kind suffix *)
+  compile_expect_error_code ~code:"E128" ~contains:"pop[patch] : count"
+    (tbl_proposal_model ~tables:"pop : patch : count = [100, 200]" ());
+  (* Old unit before `=` *)
+  compile_expect_error_code ~code:"E128" ~contains:"dur[patch] : duration 'years"
+    (tbl_proposal_model ~tables:"dur : patch 'years = [5, 10]" ());
+  (* Old comma-separated multi-name *)
+  compile_expect_error_code ~code:"E128" ~contains:"multi-name"
+    (tbl_proposal_model ~tables:{|p1, p2 : patch = read("x.tsv")|} ());
+  compile_expect_error_code ~code:"E128" ~contains:"multi-name"
+    (tbl_proposal_model ~tables:{|p1, p2 : patch : probability = read("x.tsv")|} ());
+  (* New bracketed axes missing `: kind` *)
+  compile_expect_error_code ~code:"E128" ~contains:"missing its cell kind"
+    (tbl_proposal_model ~tables:"pop[patch] = [100, 200]" ())
+
+let test_tbl_e129_fixed_size_cells () =
+  compile_expect_error_code ~code:"E129" ~contains:"[6]"
+    (tbl_proposal_model ~tables:"coefs[patch] : real[6] = [[1,2,3,4,5,6],[1,2,3,4,5,6]]" ());
+  compile_expect_error_code ~code:"E129" ~contains:"[6]"
+    (tbl_proposal_model ~tables:"coefs : real[6] = [1,2,3,4,5,6]" ())
+
+(* 2. E380 kind / unit pairing *)
+
+let test_tbl_e380_kind_unit_mismatch () =
+  (* Missing required unit on rate and duration *)
+  compile_expect_error_code ~code:"E380" ~contains:"rate unit"
+    (tbl_proposal_model ~tables:"r[patch] : rate = [0.1, 0.2]" ());
+  compile_expect_error_code ~code:"E380" ~contains:"duration unit"
+    (tbl_proposal_model ~tables:"d[patch] : duration = [5, 10]" ());
+  (* Forbidden unit on count, probability, instant *)
+  compile_expect_error_code ~code:"E380" ~contains:"count"
+    (tbl_proposal_model ~tables:"n[patch] : count 'count = [10, 20]" ());
+  compile_expect_error_code ~code:"E380" ~contains:"probability"
+    (tbl_proposal_model ~tables:"pr[patch] : probability 'ratio = [0.1, 0.2]" ());
+  compile_expect_error_code ~code:"E380" ~contains:"instant"
+    (tbl_proposal_model ~tables:"ts[patch] : instant 'days = [10, 20]" ());
+  (* Wrong unit category *)
+  compile_expect_error_code ~code:"E380" ~contains:"rate"
+    (tbl_proposal_model ~tables:"r[patch] : rate 'years = [0.1, 0.2]" ());
+  compile_expect_error_code ~code:"E380" ~contains:"duration"
+    (tbl_proposal_model ~tables:"d[patch] : duration 'per_day = [5, 10]" ());
+  compile_expect_error_code ~code:"E380" ~contains:"rate"
+    (tbl_proposal_model ~tables:"r[patch] : rate 'ratio = [0.1, 0.2]" ());
+  compile_expect_error_code ~code:"E380" ~contains:"duration"
+    (tbl_proposal_model ~tables:"d[patch] : duration 'count = [5, 10]" ());
+  (* Positive controls: positive and real accept optional unit of any category *)
+  ignore (compile_expect_ok
+    (tbl_proposal_model ~tables:"\
+      x1[patch] : positive = [1.0, 2.0]\n\
+      x2[patch] : positive 'per_year = [1.0, 2.0]\n\
+      x3[patch] : real = [-1.0, 2.0]\n\
+      x4[patch] : real 'ratio = [-1.0, 2.0]\n\
+      x5[patch] : real 'days = [1.0, 2.0]" ()))
+
+(* 3. E381 axis label rules *)
+
+let test_tbl_e381_axis_label_errors () =
+  (* Repeated dimension without distinct labels *)
+  compile_expect_error_code ~code:"E381" ~contains:"repeats dimension"
+    (tbl_proposal_model ~tables:"C[patch, patch] : positive = [[1, 2], [3, 4]]" ());
+  (* Duplicate explicit axis labels *)
+  compile_expect_error_code ~code:"E381" ~contains:"repeats axis label"
+    (tbl_proposal_model ~dims:"patch = [a, b]  age = [c, d]"
+       ~tables:"C[x: patch, x: age] : positive = [[1, 2], [3, 4]]" ());
+  (* Axis label collides with table's own name *)
+  compile_expect_error_code ~code:"E381" ~contains:"collides"
+    (tbl_proposal_model ~tables:"patch[patch] : count = [10, 20]" ());
+  (* Repair: giving the axis a distinct label compiles *)
+  ignore (compile_expect_ok
+    (tbl_proposal_model ~tables:"patch[p: patch] : count = [10, 20]" ()));
+  (* Explicit axis label shadows another declared dimension *)
+  compile_expect_error_code ~code:"E381" ~contains:"shadows another declared dimension"
+    (tbl_proposal_model ~dims:"patch = [a, b]  age = [c, d]"
+       ~tables:"w[age: patch] : positive = [1, 2]" ())
+
+(* 4. E382 kind range & non-finite value/default checks *)
+
+let test_tbl_e382_inline_upper_overflow_and_boundaries () =
+  (* Probability > 1 *)
+  compile_expect_error_code ~code:"E382" ~contains:"probability"
+    (tbl_proposal_model ~tables:"pr[patch] : probability = [0.5, 1.5]" ());
+  (* Overflow after unit conversion *)
+  compile_expect_error_code ~code:"E382" ~contains:"overflows"
+    (tbl_proposal_model ~tables:"d[patch] : duration 'years = [1e308, 1.0]" ());
+  (* Boundary values accepted: 0 for non-negative kinds, [0,1] for prob, negatives for real/instant *)
+  ignore (compile_expect_ok
+    (tbl_proposal_model ~tables:"\
+      r[patch]  : rate 'per_day = [0.0, 0.5]\n\
+      pr[patch] : probability   = [0.0, 1.0]\n\
+      n[patch]  : count         = [0, 10]\n\
+      w[patch]  : positive      = [0.0, 2.5]\n\
+      d[patch]  : duration 'days = [0.0, 5.0]\n\
+      z[patch]  : real          = [-10.0, 10.0]\n\
+      ts[patch] : instant       = [-5.0, 5.0]" ()))
+
+let test_tbl_e382_inline_negative_constants () =
+  (* Negative inline constants must be refused with E382 for every non-negative kind *)
+  compile_expect_error_code ~code:"E382" ~contains:"rate"
+    (tbl_proposal_model ~tables:"r[patch] : rate 'per_day = [-0.1, 0.2]" ());
+  compile_expect_error_code ~code:"E382" ~contains:"probability"
+    (tbl_proposal_model ~tables:"pr[patch] : probability = [-0.01, 0.5]" ());
+  compile_expect_error_code ~code:"E382" ~contains:"count"
+    (tbl_proposal_model ~tables:"n[patch] : count = [-1, 10]" ());
+  compile_expect_error_code ~code:"E382" ~contains:"positive"
+    (tbl_proposal_model ~tables:"w[patch] : positive = [-0.5, 1.0]" ());
+  compile_expect_error_code ~code:"E382" ~contains:"duration"
+    (tbl_proposal_model ~tables:"d[patch] : duration 'days = [-1.0, 5.0]" ())
+
+let test_tbl_e382_read_and_default_range_checks () =
+  (* File value out of range for every constrained kind + non-finite *)
+  with_temp_tsv ~prefix:"e382_rate" "patch\tr\na\t-0.1\nb\t0.2\n" (fun path ->
+    compile_expect_error_code ~code:"E382" ~contains:"rate"
+      (tbl_proposal_model ~tables:(Printf.sprintf {|r[patch] : rate 'per_day = read("%s")|} path) ()));
+  with_temp_tsv ~prefix:"e382_prob_neg" "patch\tpr\na\t-0.1\nb\t0.5\n" (fun path ->
+    compile_expect_error_code ~code:"E382" ~contains:"probability"
+      (tbl_proposal_model ~tables:(Printf.sprintf {|pr[patch] : probability = read("%s")|} path) ()));
+  with_temp_tsv ~prefix:"e382_prob_hi" "patch\tpr\na\t0.5\nb\t1.2\n" (fun path ->
+    compile_expect_error_code ~code:"E382" ~contains:"probability"
+      (tbl_proposal_model ~tables:(Printf.sprintf {|pr[patch] : probability = read("%s")|} path) ()));
+  with_temp_tsv ~prefix:"e382_count" "patch\tn\na\t-1\nb\t10\n" (fun path ->
+    compile_expect_error_code ~code:"E382" ~contains:"count"
+      (tbl_proposal_model ~tables:(Printf.sprintf {|n[patch] : count = read("%s")|} path) ()));
+  with_temp_tsv ~prefix:"e382_pos" "patch\tw\na\t-0.5\nb\t1.0\n" (fun path ->
+    compile_expect_error_code ~code:"E382" ~contains:"positive"
+      (tbl_proposal_model ~tables:(Printf.sprintf {|w[patch] : positive = read("%s")|} path) ()));
+  with_temp_tsv ~prefix:"e382_dur" "patch\td\na\t-2.0\nb\t5.0\n" (fun path ->
+    compile_expect_error_code ~code:"E382" ~contains:"duration"
+      (tbl_proposal_model ~tables:(Printf.sprintf {|d[patch] : duration 'days = read("%s")|} path) ()));
+  with_temp_tsv ~prefix:"e382_nan" "patch\tz\na\tNaN\nb\t1.0\n" (fun path ->
+    compile_expect_error_code ~code:"E382" ~contains:"not finite"
+      (tbl_proposal_model ~tables:(Printf.sprintf {|z[patch] : real = read("%s")|} path) ()));
+  with_temp_tsv ~prefix:"e382_inf" "patch\tz\na\tinf\nb\t1.0\n" (fun path ->
+    compile_expect_error_code ~code:"E382" ~contains:"not finite"
+      (tbl_proposal_model ~tables:(Printf.sprintf {|z[patch] : real = read("%s")|} path) ()));
+  with_temp_tsv ~prefix:"e382_ninf" "patch\tz\na\t-inf\nb\t1.0\n" (fun path ->
+    compile_expect_error_code ~code:"E382" ~contains:"not finite"
+      (tbl_proposal_model ~tables:(Printf.sprintf {|z[patch] : real = read("%s")|} path) ()));
+  with_temp_tsv ~prefix:"e382_ovf" "patch\td\na\t1e308\nb\t1.0\n" (fun path ->
+    compile_expect_error_code ~code:"E382" ~contains:"overflows"
+      (tbl_proposal_model ~tables:(Printf.sprintf {|d[patch] : duration 'years = read("%s")|} path) ()));
+  (* Out-of-range defaults on read() and external() *)
+  with_temp_tsv ~prefix:"e382_def" "patch\tr\na\t0.1\n" (fun path ->
+    compile_expect_error_code ~code:"E382" ~contains:"default"
+      (tbl_proposal_model ~tables:(Printf.sprintf {|r[patch] : rate 'per_day = read("%s", default = -0.1)|} path) ()));
+  compile_expect_error_code ~code:"E382" ~contains:"default"
+    (tbl_proposal_model ~tables:{|pr[patch] : probability = external("p", default = 1.5)|} ());
+  compile_expect_error_code ~code:"E382" ~contains:"default"
+    (tbl_proposal_model ~tables:{|d[patch] : duration 'years = external("d", default = 1e308)|} ())
+
+(* 5. E383 file header, column matching, and ignore = [...] *)
+
+let test_tbl_e383_header_and_ignore_errors () =
+  (* Blank header column *)
+  with_temp_tsv ~prefix:"e383_blank" "patch\t\tpop\na\tx\t10\nb\ty\t20\n" (fun path ->
+    compile_expect_error_code ~code:"E383" ~contains:"blank column name"
+      (tbl_proposal_model ~tables:(Printf.sprintf {|pop[patch] : count = read("%s")|} path) ()));
+  (* Duplicate header column *)
+  with_temp_tsv ~prefix:"e383_dup" "patch\tmeta\tmeta\tpop\na\tx\ty\t10\nb\tx\ty\t20\n" (fun path ->
+    compile_expect_error_code ~code:"E383" ~contains:"duplicate column header"
+      (tbl_proposal_model ~tables:(Printf.sprintf {|pop[patch] : count = read("%s")|} path) ()));
+  (* Missing axis column *)
+  with_temp_tsv ~prefix:"e383_noaxis" "zone\tpop\na\t10\nb\t20\n" (fun path ->
+    compile_expect_error_code ~code:"E383" ~contains:"expects axis column 'patch'"
+      (tbl_proposal_model ~tables:(Printf.sprintf {|pop[patch] : count = read("%s")|} path) ()));
+  (* Missing value column *)
+  with_temp_tsv ~prefix:"e383_noval" "patch\tother\na\t10\nb\t20\n" (fun path ->
+    compile_expect_error_code ~code:"E383" ~contains:"expects value column 'pop'"
+      (tbl_proposal_model ~tables:(Printf.sprintf {|pop[patch] : count = read("%s")|} path) ()));
+  (* Unread dimension-named column refused by default, accepted with ignore = ["year"] *)
+  with_temp_tsv ~prefix:"e383_dimcol" "year\tsummer_start\ny1\t10\ny2\t20\n" (fun path ->
+    compile_expect_error_code ~code:"E383" ~contains:"matches declared dimension 'year'"
+      (tbl_proposal_model ~dims:"patch = [a, b]  year = [y1, y2]"
+         ~tables:(Printf.sprintf {|summer_start : instant[] = read("%s")|} path) ());
+    let m_ok = compile_expect_ok
+      (tbl_proposal_model ~dims:"patch = [a, b]  year = [y1, y2]"
+         ~tables:(Printf.sprintf {|summer_start : instant[] = read("%s", ignore = ["year"])|} path) ()) in
+    let tbl = find_table_exn m_ok "summer_start" in
+    (match tbl.Ir.values with
+     | Ir.Lists { offsets = [0; 2]; values = [Ir.Const 10.0; Ir.Const 20.0] } -> ()
+     | _ -> Alcotest.fail "expected 2-element list after ignore = [\"year\"]");
+    (* External records ext_ignore and ext_declared_dims *)
+    let m_ext = compile_expect_ok
+      (tbl_proposal_model ~dims:"patch = [a, b]  year = [y1, y2]"
+         ~tables:{|summer_start : instant[] = external("cal", ignore = ["year"])|} ()) in
+    let ext_tbl = find_table_exn m_ext "summer_start" in
+    (match ext_tbl.Ir.values with
+     | Ir.External e ->
+       Alcotest.(check (list string)) "ext_ignore" ["year"] e.ext_ignore;
+       Alcotest.(check (list string)) "ext_declared_dims" ["patch"; "year"] e.ext_declared_dims
+     | _ -> Alcotest.fail "expected External table");
+    (* ignore naming column absent from file *)
+    compile_expect_error_code ~code:"E383" ~contains:"no column 'ghost'"
+      (tbl_proposal_model ~dims:"patch = [a, b]  year = [y1, y2]"
+         ~tables:(Printf.sprintf {|summer_start : instant[] = read("%s", ignore = ["year", "ghost"])|} path) ());
+    (* ignore naming value column *)
+    compile_expect_error_code ~code:"E383" ~contains:"which is read by this table"
+      (tbl_proposal_model ~dims:"patch = [a, b]  year = [y1, y2]"
+         ~tables:(Printf.sprintf {|summer_start : instant[] = read("%s", ignore = ["summer_start"])|} path) ());
+    (* duplicate entry in ignore *)
+    compile_expect_error_code ~code:"E383" ~contains:"more than once"
+      (tbl_proposal_model ~dims:"patch = [a, b]  year = [y1, y2]"
+         ~tables:(Printf.sprintf {|summer_start : instant[] = read("%s", ignore = ["year", "year"])|} path) ());
+    (* non-string / non-list ignore *)
+    compile_expect_error_code ~code:"E383" ~contains:"quoted column name"
+      (tbl_proposal_model ~dims:"patch = [a, b]  year = [y1, y2]"
+         ~tables:(Printf.sprintf {|summer_start : instant[] = read("%s", ignore = [year])|} path) ());
+    compile_expect_error_code ~code:"E383" ~contains:"list of quoted column names"
+      (tbl_proposal_model ~dims:"patch = [a, b]  year = [y1, y2]"
+         ~tables:(Printf.sprintf {|summer_start : instant[] = read("%s", ignore = "year")|} path) ()));
+  (* ignore naming an axis column *)
+  compile_expect_error_code ~code:"E383" ~contains:"which is read by this table"
+    (tbl_proposal_model ~tables:{|pop[patch] : count = external("pop", ignore = ["patch"])|} ())
+
+(* 6. E384 invalid default *)
+
+let test_tbl_e384_invalid_default () =
+  (* Non-constant default (parameter) *)
+  compile_expect_error_code ~code:"E384" ~contains:"constant number"
+    (tbl_proposal_model ~tables:{|w[patch] : positive = external("w", default = beta)|} ());
+  (* date(...) default on non-instant table *)
+  compile_expect_error_code ~code:"E384" ~contains:"only on an `instant` table"
+    (tbl_proposal_model ~origin:{|origin = date("2020-01-01")|}
+       ~tables:{|w[patch] : real = external("w", default = date("2020-01-15"))|} ());
+  (* default = [] on scalar table *)
+  compile_expect_error_code ~code:"E384" ~contains:"only on an indexed list table"
+    (tbl_proposal_model ~tables:{|w[patch] : positive = external("w", default = [])|} ());
+  (* default = [] on zero-axis list table *)
+  compile_expect_error_code ~code:"E384" ~contains:"meaningless on a list with no axes"
+    (tbl_proposal_model ~tables:{|dates : instant[] = external("d", default = [])|} ());
+  (* Scalar default on indexed list table *)
+  compile_expect_error_code ~code:"E384" ~contains:"cannot take a scalar `default`"
+    (tbl_proposal_model ~tables:{|campaigns[patch] : instant[] = external("c", default = 0.0)|} ());
+  (* Scalar default on zero-axis list table *)
+  compile_expect_error_code ~code:"E384" ~contains:"cannot take a scalar `default`"
+    (tbl_proposal_model ~tables:{|dates : instant[] = external("d", default = 0.0)|} ())
+
+(* 7. E385 list misuse *)
+
+let test_tbl_e385_list_misuse () =
+  (* Indexed list in rate expression (both indexed and positional on unindexed list) *)
+  compile_expect_error_code ~code:"E385" ~contains:"cannot be indexed as a scalar"
+    (tbl_proposal_model
+       ~tables:"campaigns[patch] : instant[] = [[10, 20], []]"
+       ~rate:"beta * campaigns[p] * S[p]" ());
+  compile_expect_error_code ~code:"E385" ~contains:"cannot be indexed as a scalar"
+    (tbl_proposal_model
+       ~tables:"dates : instant[] = [10, 20]"
+       ~rate:"beta * dates[0] * S[p]" ());
+  (* Bare list in rate expression *)
+  compile_expect_error_code ~code:"E385" ~contains:"cannot be used as a scalar"
+    (tbl_proposal_model
+       ~tables:"dates : instant[] = [10, 20]"
+       ~rate:"beta * dates * S[p]" ());
+  (* Family binder over a list table *)
+  compile_expect_error_code ~code:"E385" ~contains:"cannot bind"
+    (tbl_proposal_model
+       ~tables:"dates : instant[] = [10, 20]"
+       ~events:"events { ev[i in dates] : add(I[a], 1) at [10] }" ());
+  (* List table in `where` guard *)
+  compile_expect_error_code ~code:"E385" ~contains:"where"
+    (tbl_proposal_model
+       ~tables:"campaigns[patch] : instant[] = [[10, 20], []]"
+       ~rate:"beta * S[p] * sum(q in patch where campaigns[q] < 50, I[q])" ());
+  (* List table in `table =` forcing *)
+  compile_expect_error_code ~code:"E385" ~contains:"interpolated"
+    (tbl_proposal_model
+       ~tables:"campaigns[patch] : instant[] = [[10, 20], []]"
+       ~forcing:"forcing { f : interpolated 'ratio { table = campaigns  time_dim = patch  method = linear } }" ());
+  (* Non-instant list (`real[]`) passed to `at` (bare and inside brackets) *)
+  compile_expect_error_code ~code:"E385" ~contains:"instant[]"
+    (tbl_proposal_model
+       ~tables:"xs : real[] = [1.0, 2.0]"
+       ~events:"events { ev : add(I[a], 1) at xs }" ());
+  compile_expect_error_code ~code:"E385" ~contains:"instant[]"
+    (tbl_proposal_model
+       ~tables:"xs : real[] = [1.0, 2.0]"
+       ~events:"events { ev : add(I[a], 1) at [0, xs] }" ());
+  (* Non-list passed to bare `at` *)
+  compile_expect_error_code ~code:"E385" ~contains:"without brackets"
+    (tbl_proposal_model
+       ~tables:"st[patch] : instant = [10, 20]"
+       ~events:"events { ev : add(I[a], 1) at st }" ())
+
+(* 8. Named indexing in both orders on an asymmetric 2x2 matrix *)
+
+let test_tbl_named_indexing_both_orders_asymmetric () =
+  let compile_with_lookup tables lookup =
+    let m = compile_expect_ok
+      (tbl_proposal_model ~tables ~rate:("beta * " ^ lookup ^ " * S[p]") ()) in
+    (find_transition m "inf_a").Ir.rate
+  in
+  let mob_tables = "mobility[src: patch, dst: patch] : positive = [[1.0, 2.0], [3.0, 4.0]]" in
+  let r_ab_1 = compile_with_lookup mob_tables "mobility[src = a, dst = b]" in
+  let r_ab_2 = compile_with_lookup mob_tables "mobility[dst = b, src = a]" in
+  let r_ba_1 = compile_with_lookup mob_tables "mobility[src = b, dst = a]" in
+  let r_ba_2 = compile_with_lookup mob_tables "mobility[dst = a, src = b]" in
+  let r_pos_ab = compile_with_lookup mob_tables "mobility[a, b]" in
+  Alcotest.(check bool) "mobility[src=a, dst=b] == mobility[dst=b, src=a]" true (r_ab_1 = r_ab_2);
+  Alcotest.(check bool) "mobility[src=a, dst=b] == mobility[a, b]" true (r_ab_1 = r_pos_ab);
+  Alcotest.(check bool) "mobility[src=b, dst=a] == mobility[dst=a, src=b]" true (r_ba_1 = r_ba_2);
+  Alcotest.(check bool) "asymmetric: (a,b) != (b,a)" true (r_ab_1 <> r_ba_1);
+  (* Also verify `from` and `to` keywords as axis labels + named indexing *)
+  let ft_tables = "M[from: patch, to: patch] : positive = [[1.0, 2.0], [3.0, 4.0]]" in
+  let f_ab_1 = compile_with_lookup ft_tables "M[from = a, to = b]" in
+  let f_ab_2 = compile_with_lookup ft_tables "M[to = b, from = a]" in
+  let f_ba   = compile_with_lookup ft_tables "M[from = b, to = a]" in
+  Alcotest.(check bool) "M[from=a, to=b] == M[to=b, from=a]" true (f_ab_1 = f_ab_2);
+  Alcotest.(check bool) "M asymmetric (a,b) != (b,a)" true (f_ab_1 <> f_ba)
+
+(* 9. Inline jagged list tables + CSR offsets & Serde round-trip *)
+
+let test_tbl_inline_jagged_lists_and_serde () =
+  let m = compile_expect_ok
+    (tbl_proposal_model
+       ~tables:"\
+         campaigns[patch] : instant[] = [[10, 20], []]\n\
+         dates : instant[] = [10, 20, 30]" ()) in
+  let check_model (mdl : Ir.model) =
+    let camp = find_table_exn mdl "campaigns" in
+    Alcotest.(check string) "campaigns kind" "instant" (Ir.param_kind_name camp.Ir.kind);
+    Alcotest.(check int) "campaigns 1 axis" 1 (List.length camp.Ir.axes);
+    let ax = List.hd camp.Ir.axes in
+    Alcotest.(check string) "axis_label" "patch" ax.Ir.axis_label;
+    Alcotest.(check string) "axis_dim" "patch" ax.Ir.axis_dim;
+    Alcotest.(check (list string)) "axis_levels" ["a"; "b"] ax.Ir.axis_levels;
+    (match camp.Ir.values with
+     | Ir.Lists { offsets; values } ->
+       Alcotest.(check (list int)) "campaigns CSR offsets" [0; 2; 2] offsets;
+       let fs = List.map (function Ir.Const x -> x | _ -> Alcotest.fail "non-const") values in
+       Alcotest.(check (list (float 1e-9))) "campaigns CSR values" [10.0; 20.0] fs
+     | _ -> Alcotest.fail "expected Lists for campaigns");
+    let dates = find_table_exn mdl "dates" in
+    Alcotest.(check int) "dates 0 axes" 0 (List.length dates.Ir.axes);
+    (match dates.Ir.values with
+     | Ir.Lists { offsets; values } ->
+       Alcotest.(check (list int)) "dates CSR offsets" [0; 3] offsets;
+       let fs = List.map (function Ir.Const x -> x | _ -> Alcotest.fail "non-const") values in
+       Alcotest.(check (list (float 1e-9))) "dates CSR values" [10.0; 20.0; 30.0] fs
+     | _ -> Alcotest.fail "expected Lists for dates")
+  in
+  check_model m;
+  let m2 = match Serde.model_of_string (Serde.model_to_string m) with
+    | Ok m2 -> m2
+    | Error e -> Alcotest.failf "serde round-trip failed: %s" e
+  in
+  check_model m2
+
+(* 10. Valid default forms: [], signed numeric, and date(...) *)
+
+let test_tbl_valid_defaults () =
+  (* read() with default = [], default = -1.5, default = date("2020-01-15") *)
+  with_temp_tsv ~prefix:"def_list" "patch\tcampaigns\na\t10\na\t20\n" (fun p_list ->
+  with_temp_tsv ~prefix:"def_real" "patch\tshift\na\t1.0\n" (fun p_real ->
+  with_temp_tsv ~prefix:"def_date" "patch\tstart\na\t2020-01-06\n" (fun p_date ->
+    let m = compile_expect_ok
+      (tbl_proposal_model
+         ~origin:{|origin = date("2020-01-01")|}
+         ~tables:(Printf.sprintf
+           {|campaigns[patch] : instant[] = read("%s", default = [])
+             shift[patch]     : real      = read("%s", default = -1.5)
+             start[patch]     : instant   = read("%s", default = date("2020-01-15"))
+             ext_camp[patch]  : instant[] = external("ec", default = [])
+             ext_shift[patch] : real      = external("es", default = -1.5)
+             ext_start[patch] : instant   = external("et", default = date("2020-01-15"))|}
+           p_list p_real p_date) ()) in
+    (* Verify read() defaults *)
+    (match (find_table_exn m "campaigns").Ir.values with
+     | Ir.Lists { offsets = [0; 2; 2]; values = [Ir.Const 10.0; Ir.Const 20.0] } -> ()
+     | _ -> Alcotest.fail "read() default=[] should yield empty slice for missing level b");
+    assert_inline_const ~epsilon:1e-9 (find_table_exn m "shift") 0 1.0;
+    assert_inline_const ~epsilon:1e-9 (find_table_exn m "shift") 1 (-1.5);
+    assert_inline_const ~epsilon:1e-9 (find_table_exn m "start") 0 5.0;
+    assert_inline_const ~epsilon:1e-9 (find_table_exn m "start") 1 14.0;
+    (* Verify external() defaults survive Serde round-trip *)
+    let m2 = match Serde.model_of_string (Serde.model_to_string m) with
+      | Ok m2 -> m2 | Error e -> Alcotest.failf "serde failed: %s" e in
+    (match (find_table_exn m2 "ext_camp").Ir.values with
+     | Ir.External { ext_cell = Ir.CellMany; ext_default = Some Ir.DefaultEmptyList; _ } -> ()
+     | _ -> Alcotest.fail "ext_camp should have CellMany + DefaultEmptyList");
+    (match (find_table_exn m2 "ext_shift").Ir.values with
+     | Ir.External { ext_cell = Ir.CellOne; ext_default = Some (Ir.DefaultValue v); _ }
+       when Float.abs (v -. (-1.5)) < 1e-9 -> ()
+     | _ -> Alcotest.fail "ext_shift should have DefaultValue (-1.5)");
+    (match (find_table_exn m2 "ext_start").Ir.values with
+     | Ir.External { ext_cell = Ir.CellOne; ext_default = Some (Ir.DefaultValue v); ext_scale; _ }
+       when Float.abs (v -. 14.0) < 1e-9 && Float.abs (ext_scale -. 1.0) < 1e-9 -> ()
+     | _ -> Alcotest.fail "ext_start should have DefaultValue 14.0 with ext_scale = 1.0"))))
+
+(* 11. Schedules: at LIST / at = LIST, date_range, mixed, indexed, scalar lookup, schedule_sources *)
+
+let test_tbl_schedules_at_list_forms () =
+  let m = compile_expect_ok
+    (tbl_proposal_model
+       ~origin:{|origin = date("2020-01-01")|}
+       ~tables:"summer_start : instant[] = [10, 20, 30]"
+       ~events:{|
+         events {
+           ev_tr  : transfer(fraction = 0.5, from = S[a], to = I[a]) at summer_start
+           ev_add : add(I[a], 5) at summer_start
+           ev_set : { at = summer_start  I[a] = 10 }
+           ev_dr  : add(I[b], 1) at date_range(date("2020-01-01"), date("2020-01-15"), every = 7 'days)
+           ev_mix : add(I[a], 2) at [0, summer_start]
+         }
+       |} ()) in
+  let expect_at name expected =
+    let iv = find_intervention_exn m name in
+    Alcotest.(check (list string)) (name ^ " schedule_sources empty") [] iv.Ir.schedule_sources;
+    match iv.Ir.fire with
+    | Ir.Scheduled (Ir.AtTimes ts) ->
+      Alcotest.(check (list (float 1e-9))) name expected ts
+    | _ -> Alcotest.failf "%s: expected AtTimes" name
+  in
+  expect_at "ev_tr"  [10.0; 20.0; 30.0];
+  expect_at "ev_add" [10.0; 20.0; 30.0];
+  expect_at "ev_set" [10.0; 20.0; 30.0];
+  expect_at "ev_dr"  [0.0; 7.0; 14.0];
+  expect_at "ev_mix" [0.0; 10.0; 20.0; 30.0]
+
+let test_tbl_schedules_indexed_and_scalar_and_external () =
+  with_temp_tsv ~prefix:"sched_start" "patch\tr_start\na\t12\nb\t24\n" (fun p_start ->
+  with_temp_tsv ~prefix:"sched_camp" "patch\tr_camp\na\t5\na\t15\n" (fun p_camp ->
+    let m = compile_expect_ok
+      (tbl_proposal_model
+         ~tables:(Printf.sprintf
+           {|r_start[patch]  : instant   = read("%s")
+             r_camp[patch]   : instant[] = read("%s", default = [])
+             e_cal           : instant[] = external("cal")
+             e_camp[patch]   : instant[] = external("camp", default = [])
+             e_start[patch]  : instant   = external("starts")|}
+           p_start p_camp)
+         ~events:{|
+           events {
+             ev_rcamp_pos[p in patch]   : add(I[p], 1) at r_camp[p]
+             ev_rcamp_named[p in patch] : add(I[p], 1) at r_camp[patch = p]
+             ev_rstart[p in patch]      : add(I[p], 1) at [r_start[p]]
+             ev_ecal_mix                : add(I[a], 1) at [0, e_cal]
+             ev_ecamp_pos[p in patch]   : add(I[p], 1) at e_camp[p]
+             ev_ecamp_named[p in patch] : add(I[p], 1) at e_camp[patch = p]
+             ev_estart[p in patch]      : add(I[p], 1) at [e_start[p], e_start[p]]
+           }
+         |} ()) in
+    let expect_times name expected =
+      let iv = find_intervention_exn m name in
+      Alcotest.(check (list string)) (name ^ " sources") [] iv.Ir.schedule_sources;
+      match iv.Ir.fire with
+      | Ir.Scheduled (Ir.AtTimes ts) ->
+        Alcotest.(check (list (float 1e-9))) name expected ts
+      | _ -> Alcotest.failf "%s: expected AtTimes" name
+    in
+    (* Read/inline indexed list (positional & named) and scalar lookup fold to AtTimes *)
+    expect_times "ev_rcamp_pos_a"   [5.0; 15.0];
+    expect_times "ev_rcamp_pos_b"   [];
+    expect_times "ev_rcamp_named_a" [5.0; 15.0];
+    expect_times "ev_rcamp_named_b" [];
+    expect_times "ev_rstart_a"      [12.0];
+    expect_times "ev_rstart_b"      [24.0];
+    (* External list & scalar schedules emit AtUnbound + schedule_sources, and survive Serde *)
+    let m2 = match Serde.model_of_string (Serde.model_to_string m) with
+      | Ok m2 -> m2 | Error e -> Alcotest.failf "serde round-trip failed: %s" e in
+    let iv_mix = find_intervention_exn m2 "ev_ecal_mix" in
+    Alcotest.(check (list string)) "ev_ecal_mix sources" ["cal"] iv_mix.Ir.schedule_sources;
+    (match iv_mix.Ir.fire with
+     | Ir.Scheduled (Ir.AtUnbound [Ir.SchedTime (Ir.Const 0.0); Ir.SchedList { table = "e_cal"; cell = 0 }]) -> ()
+     | _ -> Alcotest.fail "ev_ecal_mix: expected AtUnbound [Const 0; SchedList e_cal 0]");
+    let check_ecamp name expected_cell =
+      let iv = find_intervention_exn m2 name in
+      Alcotest.(check (list string)) (name ^ " sources") ["camp"] iv.Ir.schedule_sources;
+      match iv.Ir.fire with
+      | Ir.Scheduled (Ir.AtUnbound [Ir.SchedList { table = "e_camp"; cell }]) ->
+        Alcotest.(check int) (name ^ " cell") expected_cell cell
+      | _ -> Alcotest.failf "%s: expected AtUnbound [SchedList e_camp]" name
+    in
+    check_ecamp "ev_ecamp_pos_a" 0;
+    check_ecamp "ev_ecamp_pos_b" 1;
+    check_ecamp "ev_ecamp_named_a" 0;
+    check_ecamp "ev_ecamp_named_b" 1;
+    let iv_es = find_intervention_exn m2 "ev_estart_b" in
+    Alcotest.(check (list string)) "ev_estart_b deduped sources" ["starts"] iv_es.Ir.schedule_sources;
+    (match iv_es.Ir.fire with
+     | Ir.Scheduled (Ir.AtUnbound [Ir.SchedTime (Ir.TableLookup ("e_start", [Ir.Const 1.0]));
+                                   Ir.SchedTime (Ir.TableLookup ("e_start", [Ir.Const 1.0]))]) -> ()
+     | _ -> Alcotest.fail "ev_estart_b: expected AtUnbound with TableLookup e_start[1]")))
+
+(* 12. File format edge cases in read() *)
+
+let test_tbl_read_bom_crlf_and_row_shape () =
+  (* UTF-8 BOM + CRLF + comments + blank lines *)
+  let bom_crlf = "\xef\xbb\xbf# comment\r\n\r\npatch\tpop\r\na\t100\r\n# mid comment\r\nb\t250\r\n" in
+  with_temp_tsv ~prefix:"bom_crlf" bom_crlf (fun path ->
+    let m = compile_expect_ok
+      (tbl_proposal_model ~tables:(Printf.sprintf {|pop[patch] : count = read("%s")|} path) ()) in
+    let tbl = find_table_exn m "pop" in
+    assert_inline_const ~epsilon:1e-9 tbl 0 100.0;
+    assert_inline_const ~epsilon:1e-9 tbl 1 250.0);
+  (* Trailing blank TSV cell must NOT be stripped: triggers E209 blank value *)
+  with_temp_tsv ~prefix:"blank_cell" "patch\tpop\na\t\nb\t20\n" (fun path ->
+    compile_expect_error_code ~code:"E209" ~contains:"blank value"
+      (tbl_proposal_model ~tables:(Printf.sprintf {|pop[patch] : count = read("%s")|} path) ()));
+  (* Short row and long row trigger E206 *)
+  with_temp_tsv ~prefix:"short_row" "patch\tpop\na\nb\t20\n" (fun path ->
+    compile_expect_error_code ~code:"E206" ~contains:"expected 2"
+      (tbl_proposal_model ~tables:(Printf.sprintf {|pop[patch] : count = read("%s")|} path) ()));
+  with_temp_tsv ~prefix:"long_row" "patch\tpop\na\t10\textra\nb\t20\n" (fun path ->
+    compile_expect_error_code ~code:"E206" ~contains:"expected 2"
+      (tbl_proposal_model ~tables:(Printf.sprintf {|pop[patch] : count = read("%s")|} path) ()))
+
+let test_tbl_read_iso_dates_and_duration_refusal () =
+  (* Pre-origin date + leap year 2024-02-29 *)
+  with_temp_tsv ~prefix:"iso_ok" "patch\tts\na\t2023-12-27\nb\t2024-02-29\n" (fun path ->
+    let m = compile_expect_ok
+      (tbl_proposal_model
+         ~origin:{|origin = date("2024-01-01")|}
+         ~tables:(Printf.sprintf {|ts[patch] : instant = read("%s")|} path) ()) in
+    let tbl = find_table_exn m "ts" in
+    assert_inline_const ~epsilon:1e-9 tbl 0 (-5.0);
+    assert_inline_const ~epsilon:1e-9 tbl 1 59.0);
+  (* Invalid leap date 2023-02-29 refused with E209 *)
+  with_temp_tsv ~prefix:"iso_badleap" "patch\tts\na\t2023-02-29\nb\t2024-01-01\n" (fun path ->
+    compile_expect_error_code ~code:"E209" ~contains:"2023-02-29"
+      (tbl_proposal_model
+         ~origin:{|origin = date("2024-01-01")|}
+         ~tables:(Printf.sprintf {|ts[patch] : instant = read("%s")|} path) ()));
+  (* ISO date refused on a duration table *)
+  with_temp_tsv ~prefix:"iso_dur" "patch\tdur\na\t2024-01-15\nb\t10\n" (fun path ->
+    compile_expect_error_code ~code:"E209" ~contains:"duration"
+      (tbl_proposal_model
+         ~origin:{|origin = date("2024-01-01")|}
+         ~tables:(Printf.sprintf {|dur[patch] : duration 'days = read("%s")|} path) ()))
+
+let test_tbl_read_row_order_scalar_vs_list () =
+  (* Scalar row-order invariance *)
+  with_temp_tsv ~prefix:"ord_ab" "patch\tpop\na\t100\nb\t200\n" (fun p_ab ->
+  with_temp_tsv ~prefix:"ord_ba" "patch\tpop\nb\t200\na\t100\n" (fun p_ba ->
+    let m_ab = compile_expect_ok
+      (tbl_proposal_model ~tables:(Printf.sprintf {|pop[patch] : count = read("%s")|} p_ab) ()) in
+    let m_ba = compile_expect_ok
+      (tbl_proposal_model ~tables:(Printf.sprintf {|pop[patch] : count = read("%s")|} p_ba) ()) in
+    Alcotest.(check bool) "scalar table invariant to file row order" true
+      ((find_table_exn m_ab "pop").Ir.values = (find_table_exn m_ba "pop").Ir.values)));
+  (* List row-order preservation (unindexed & indexed) + empty zero-axis list *)
+  with_temp_tsv ~prefix:"ord_list" "dates\n30\n10\n20\n" (fun p_list ->
+  with_temp_tsv ~prefix:"ord_idx_list" "patch\tcampaigns\na\t30\nb\t5\na\t10\nb\t2\n" (fun p_idx ->
+  with_temp_tsv ~prefix:"empty_list" "empty_dates\n" (fun p_empty ->
+    let m = compile_expect_ok
+      (tbl_proposal_model
+         ~tables:(Printf.sprintf
+           {|dates            : instant[] = read("%s")
+             campaigns[patch] : instant[] = read("%s")
+             empty_dates      : instant[] = read("%s")|}
+           p_list p_idx p_empty) ()) in
+    (match (find_table_exn m "dates").Ir.values with
+     | Ir.Lists { offsets = [0; 3]; values = [Ir.Const 30.0; Ir.Const 10.0; Ir.Const 20.0] } -> ()
+     | _ -> Alcotest.fail "unindexed list must preserve file row order [30; 10; 20]");
+    (match (find_table_exn m "campaigns").Ir.values with
+     | Ir.Lists { offsets = [0; 2; 4];
+                  values = [Ir.Const 30.0; Ir.Const 10.0; Ir.Const 5.0; Ir.Const 2.0] } -> ()
+     | _ -> Alcotest.fail "indexed list must preserve per-level file row order");
+    (match (find_table_exn m "empty_dates").Ir.values with
+     | Ir.Lists { offsets = [0; 0]; values = [] } -> ()
+     | _ -> Alcotest.fail "header-only zero-axis list must produce empty Lists"))))
+
+let tables_lists_one_format_tests = [
+  "E128 old table declaration forms and missing kind", test_tbl_e128_migration_forms;
+  "E129 fixed-size table cells (real[6])",             test_tbl_e129_fixed_size_cells;
+  "E380 kind/unit pairing rules",                      test_tbl_e380_kind_unit_mismatch;
+  "E381 axis label rules",                             test_tbl_e381_axis_label_errors;
+  "E382 inline upper bound, scaling overflow & limits", test_tbl_e382_inline_upper_overflow_and_boundaries;
+  "E382 inline negative constants refused",            test_tbl_e382_inline_negative_constants;
+  "E382 read() and default range/non-finite checks",   test_tbl_e382_read_and_default_range_checks;
+  "E383 file header, missing/dim cols, ignore=[...]",  test_tbl_e383_header_and_ignore_errors;
+  "E384 invalid default forms",                        test_tbl_e384_invalid_default;
+  "E385 list misuse in expr/binder/where/forcing/at",  test_tbl_e385_list_misuse;
+  "named indexing in both orders on asymmetric 2x2",   test_tbl_named_indexing_both_orders_asymmetric;
+  "inline jagged list tables CSR + Serde round-trip",  test_tbl_inline_jagged_lists_and_serde;
+  "valid defaults ([], signed numeric, date())",       test_tbl_valid_defaults;
+  "schedules: at LIST / at = LIST / date_range / mix", test_tbl_schedules_at_list_forms;
+  "schedules: indexed/scalar/external + sources",      test_tbl_schedules_indexed_and_scalar_and_external;
+  "read() edge cases: UTF-8 BOM, CRLF, blank/row len", test_tbl_read_bom_crlf_and_row_shape;
+  "read() edge cases: ISO dates, leap year, duration", test_tbl_read_iso_dates_and_duration_refusal;
+  "read() row order: scalar invariant vs list order",  test_tbl_read_row_order_scalar_vs_list;
+]
+
 let () =
   Alcotest.run "compiler" [
+    "tables_lists_one_format",
+      List.map (fun (name, f) -> Alcotest.test_case name `Quick f) tables_lists_one_format_tests;
     "gh1211_let_cycle_under_origin",
       List.map (fun (name, f) -> Alcotest.test_case name `Quick f) gh1211_tests;
     "gh1202_simulate_requires_to",
@@ -19204,7 +19835,7 @@ let () =
       Alcotest.test_case "param survives as Ir.Param" `Quick test_parameterised_table;
     ];
     "dim_separator", [
-      Alcotest.test_case "ASCII `*` and Unicode `×` yield byte-identical IR"
+      Alcotest.test_case "old `*` and `×` table declarations both emit E128"
         `Quick test_dim_sep_asterisk_equals_cross;
     ];
     "flow_arrow", [
@@ -19230,25 +19861,25 @@ let () =
     "table_read_header_gh144", [
       Alcotest.test_case "leading # comment block is skipped before header"
         `Quick test_table_read_skips_leading_comment;
-      Alcotest.test_case "malformed header (too few columns) is E221, not a crash"
+      Alcotest.test_case "malformed header (missing columns) is E383, not a crash"
         `Quick test_table_read_malformed_header_e221;
       Alcotest.test_case "scalar read() (0-dim table) is E222 naming the parameter seam"
         `Quick test_scalar_read_table_e222;
     ];
     "table_cell_type_annotation_gh32", [
-      Alcotest.test_case ":rate annotation parses + stamps IR.cell_kind"
+      Alcotest.test_case "rate 'per_day parses + stamps IR.kind"
         `Quick test_table_cell_type_rate_parses_and_stamps_ir;
-      Alcotest.test_case ":probability annotation parses"
+      Alcotest.test_case "probability kind parses"
         `Quick test_table_cell_type_probability_parses;
-      Alcotest.test_case "no annotation = cell_kind None (back-compat)"
+      Alcotest.test_case "missing cell kind is refused with E128"
         `Quick test_table_no_cell_type_annotation_remains_none;
       Alcotest.test_case "instant cells: ISO dates resolve via origin"
         `Quick test_table_cell_kind_instant_resolves_dates;
       Alcotest.test_case "instant date cell without origin is E209"
         `Quick test_table_cell_kind_instant_needs_origin;
-      Alcotest.test_case "dim-check passes with :rate-typed table in rate position"
+      Alcotest.test_case "dim-check passes with rate-typed table in rate position"
         `Quick test_table_cell_type_dim_check_passes_in_rate_position;
-      Alcotest.test_case "cell_kind survives JSON serde round-trip"
+      Alcotest.test_case "kind survives JSON serde round-trip"
         `Quick test_table_cell_type_ir_round_trips_through_serde;
     ];
     "spec_claims_v1", [
@@ -19595,8 +20226,8 @@ let () =
       Alcotest.test_case "1D array from TSV file"            `Quick test_read_long_1d;
       Alcotest.test_case "defines() stratify dimension"      `Quick test_read_long_defines;
       Alcotest.test_case "missing file handled gracefully"   `Quick test_read_long_missing_file;
-      Alcotest.test_case "reordered columns → E216"          `Quick test_read_header_reordered;
-      Alcotest.test_case "mismatched column name → W201"     `Quick test_read_header_mismatch;
+      Alcotest.test_case "reordered columns succeed by header name" `Quick test_read_header_reordered;
+      Alcotest.test_case "mismatched column name → E383"            `Quick test_read_header_mismatch;
     ];
     "indexed_params", [
       Alcotest.test_case "scalar expansion per stratum"      `Quick test_indexed_param_scalar_expansion;

@@ -132,6 +132,7 @@ fn sir() -> Arc<CompiledModel> {
                 dst: "R".into(),
                 count: Expr::Const(ConstExpr { value: 300.0 }),
             })],
+            schedule_sources: vec![],
         }],
         observations: vec![
             incidence_block("cases", "infection", Likelihood::NegBinomial(NegBinomialLikelihood {

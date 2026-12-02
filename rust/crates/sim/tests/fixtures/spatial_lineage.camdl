@@ -36,7 +36,7 @@ parameters {
 tables {
   # Asymmetric mixing: C[p, q] = contact weight that patch-p susceptibles
   # have with patch-q infectious. Row p, column q. C[a,b]=0.3 != C[b,a]=1.5.
-  C : patch × patch = [[1.0, 0.3],
+  C[from: patch, to: patch] : positive = [[1.0, 0.3],
                         [1.5, 0.2]]
 }
 

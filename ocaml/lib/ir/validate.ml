@@ -98,6 +98,13 @@ type error =
       (** [E521]: (intervention, what is wrong) for a grouped transfer with
           fewer than two pairs, a repeated source cell, or cells that are
           not all integer or all real. *)
+  | MalformedTable of string * string
+      (** [E522]: (table, what is wrong) for a table violating IR shape,
+          axis-label, offset, scale, default, or lookup-target invariants. *)
+  | MalformedSchedule of string * string
+      (** [E523]: (intervention, what is wrong) for an [AtUnbound] schedule
+          entry targeting a missing, non-list, non-instant, or out-of-range
+          table cell. *)
   | NonFiniteConstant of expr * float * site
       (** [E520]: a sub-expression made only of literals whose value is NaN or
           infinite, such as [(0 - 8) ^ 0.5], with that value. The innermost
@@ -139,6 +146,10 @@ let error_to_string = function
       comp
   | MalformedGroupedTransfer (iv, what) ->
     Printf.sprintf "grouped transfer of '%s' %s" iv what
+  | MalformedTable (tbl, what) ->
+    Printf.sprintf "table '%s' %s" tbl what
+  | MalformedSchedule (iv, what) ->
+    Printf.sprintf "schedule of '%s' %s" iv what
   | NonFiniteConstant (_, v, _) ->
     Printf.sprintf "a sub-expression of literals evaluates to %F" v
 
@@ -284,7 +295,7 @@ let check_finite ~site errors e =
   | Some (node, v) -> errors := NonFiniteConstant (node, v, site) :: !errors
   | None -> ()
 
-let check_expr_refs ~site ~comps ~params ~constants ~tables ~tfs errors e =
+let check_expr_refs ~site ~comps ~params ~constants ~tables ~list_tables ~tfs errors e =
   let rec go = function
     | Const _ | UnitLiteral _ | Time | Dt | Projected | ObsColumnRef _ | ObsAnchor _ -> ()
     | Param p -> if not (SS.mem p params) then errors := UnknownParameter (p, site) :: !errors
@@ -299,7 +310,9 @@ let check_expr_refs ~site ~comps ~params ~constants ~tables ~tfs errors e =
     (* Model expressions only (gradients are not walked here). *)
     | ForcingBasis { forcing; _ } -> errors := ForcingBasisOutsideGradient (forcing, site) :: !errors
     | TableLookup (t, idxs) ->
-      (if not (SS.mem t tables) then errors := UnknownTable (t, site) :: !errors);
+      (if not (SS.mem t tables) then errors := UnknownTable (t, site) :: !errors
+       else if SS.mem t list_tables then
+         errors := MalformedTable (t, "is a list table and cannot be targeted by TableLookup") :: !errors);
       List.iter go idxs
     | UncheckedDim u -> go u.inner
     | Reduce terms -> List.iter go terms
@@ -308,6 +321,18 @@ let check_expr_refs ~site ~comps ~params ~constants ~tables ~tfs errors e =
   in
   go e;
   check_finite ~site errors e
+
+let checked_mul a b =
+  if a = 0 || b = 0 then Some 0
+  else if a > max_int / b then None
+  else Some (a * b)
+
+let kind_accepts_value (k : param_kind) (v : float) : bool =
+  if not (Float.is_finite v) then false
+  else match k with
+    | Rate | Positive | Count | Duration -> v >= 0.0
+    | Probability -> v >= 0.0 && v <= 1.0
+    | Real | Instant -> true
 
 let validate (m : model) : (unit, error list) result =
   let errors = ref [] in
@@ -320,10 +345,122 @@ let validate (m : model) : (unit, error list) result =
 
   let real_comps = List.filter_map (fun (c: compartment)     -> if c.kind = Real then Some c.name else None) m.compartments |> SS.of_list in
   let tables     = List.map (fun (t: table)         -> t.name) m.tables        |> SS.of_list in
+  let list_tables =
+    List.filter_map (fun (t: table) ->
+      match t.values with
+      | Lists _ | External { ext_cell = CellMany; _ } -> Some t.name
+      | Scalars _ | External { ext_cell = CellOne; _ } -> None
+    ) m.tables |> SS.of_list
+  in
   let tfs        = List.map (fun (f: time_function) -> f.name) m.time_functions |> SS.of_list in
 
   let constants  = List.map (fun (c : constant) -> c.c_name) m.constants |> SS.of_list in
-  let check_expr_r ~site e = check_expr_refs ~site ~comps:comp_names ~params ~constants ~tables ~tfs errors e in
+  let check_expr_r ~site e = check_expr_refs ~site ~comps:comp_names ~params ~constants ~tables ~list_tables ~tfs errors e in
+
+  (* Table structural invariants (mirrors rust/crates/ir/src/validate.rs). *)
+  let strat_dims =
+    match m.model_structure with
+    | Some ms ->
+      let h = Hashtbl.create (List.length ms.dimensions) in
+      List.iter (fun (d : dimension) -> Hashtbl.replace h d.dim_name d.dim_values) ms.dimensions;
+      Some h
+    | None -> None
+  in
+  let table_cell_counts = Hashtbl.create (List.length m.tables) in
+  let table_map = Hashtbl.create (List.length m.tables) in
+  List.iter (fun (t : table) ->
+    Hashtbl.replace table_map t.name t;
+    let bad msg = errors := MalformedTable (t.name, msg) :: !errors in
+    let seen_labels = Hashtbl.create 8 in
+    let axis_labels = List.map (fun a -> a.axis_label) t.axes in
+    List.iter (fun (a : table_axis) ->
+      if a.axis_label = t.name then
+        bad (Printf.sprintf "has axis label '%s' equal to the table's own name" a.axis_label);
+      if Hashtbl.mem seen_labels a.axis_label then
+        bad (Printf.sprintf "repeats axis label '%s'" a.axis_label)
+      else Hashtbl.replace seen_labels a.axis_label ();
+      if a.axis_levels = [] then
+        bad (Printf.sprintf "axis '%s' has no levels" a.axis_label)
+      else begin
+        let seen_lv = Hashtbl.create (List.length a.axis_levels) in
+        List.iter (fun lv ->
+          if Hashtbl.mem seen_lv lv then
+            bad (Printf.sprintf "axis '%s' repeats level '%s'" a.axis_label lv)
+          else Hashtbl.replace seen_lv lv ()
+        ) a.axis_levels;
+        (match strat_dims with
+         | Some ds ->
+           (match Hashtbl.find_opt ds a.axis_dim with
+            | Some strat_lv when strat_lv <> a.axis_levels ->
+              bad (Printf.sprintf "axis '%s' levels do not match dimension '%s'" a.axis_label a.axis_dim)
+            | _ -> ())
+         | None -> ())
+      end
+    ) t.axes;
+    let expected_cells =
+      List.fold_left (fun acc (a : table_axis) ->
+        match acc with
+        | None -> None
+        | Some prod ->
+          let sz = List.length a.axis_levels in
+          if sz = 0 then None
+          else match checked_mul prod sz with
+          | Some p -> Some p
+          | None ->
+            bad "axis cardinalities overflow cell count";
+            None
+      ) (Some 1) t.axes
+    in
+    Option.iter (fun n -> Hashtbl.replace table_cell_counts t.name n) expected_cells;
+    match t.values with
+    | Scalars vs ->
+      (match expected_cells with
+       | Some n when List.length vs <> n ->
+         bad (Printf.sprintf "has %d scalar values for %d cells" (List.length vs) n)
+       | _ -> ())
+    | Lists { offsets; values } ->
+      let n_vals = List.length values in
+      (match offsets with
+       | [] -> bad "has empty offsets list"
+       | first :: _ ->
+         if first <> 0 then
+           bad (Printf.sprintf "has offsets[0] = %d (must be 0)" first);
+         (match expected_cells with
+          | Some n when List.length offsets <> n + 1 ->
+            bad (Printf.sprintf "has %d offsets for %d cells (expected %d)" (List.length offsets) n (n + 1))
+          | _ -> ());
+         let rec check_mono prev = function
+           | [] ->
+             if prev <> n_vals then
+               bad (Printf.sprintf "ends at offset %d but holds %d values" prev n_vals)
+           | x :: rest ->
+             if x < prev then
+               bad (Printf.sprintf "has decreasing offsets (%d followed by %d)" prev x)
+             else check_mono x rest
+         in
+         check_mono first (List.tl offsets))
+    | External e ->
+      if not (Float.is_finite e.ext_scale) || e.ext_scale <= 0.0 then
+        bad (Printf.sprintf "has non-positive or non-finite scale %g" e.ext_scale);
+      (match e.ext_default, e.ext_cell with
+       | None, _ -> ()
+       | Some (DefaultValue v), CellOne ->
+         if not (kind_accepts_value t.kind v) then
+           bad (Printf.sprintf "has default %g outside the range of kind '%s'" v (param_kind_name t.kind))
+         else if not (Float.is_finite (v *. e.ext_scale)) then
+           bad (Printf.sprintf "has default %g that overflows after scaling by %g" v e.ext_scale)
+       | Some (DefaultValue _), CellMany ->
+         bad "has scalar default on a list table"
+       | Some DefaultEmptyList, CellOne ->
+         bad "has empty-list default on a one-value table"
+       | Some DefaultEmptyList, CellMany when t.axes = [] ->
+         bad "has empty-list default on a zero-axis list table"
+       | Some DefaultEmptyList, CellMany -> ());
+      List.iter (fun col ->
+        if col = t.name || List.mem col axis_labels then
+          bad (Printf.sprintf "ignore list names column '%s' which is read by the table" col)
+      ) e.ext_ignore
+  ) m.tables;
 
   (* stoichiometry *)
   List.iter (fun (tr: transition) ->
@@ -466,6 +603,32 @@ let validate (m : model) : (unit, error list) result =
      in agreement. *)
   List.iter (fun (iv : intervention) ->
     let site = InIntervention iv.name in
+    (match iv.fire with
+     | Scheduled (AtTimesExpr es) ->
+       List.iter (check_expr_r ~site) es
+     | Scheduled (AtUnbound entries) ->
+       List.iter (function
+         | SchedTime e -> check_expr_r ~site e
+         | SchedList { table; cell } ->
+           (match Hashtbl.find_opt table_map table with
+            | None ->
+              errors := MalformedSchedule (iv.name, Printf.sprintf "references unknown table '%s'" table) :: !errors
+            | Some t ->
+              let is_list = match t.values with
+                | Lists _ | External { ext_cell = CellMany; _ } -> true
+                | Scalars _ | External { ext_cell = CellOne; _ } -> false
+              in
+              if not is_list then
+                errors := MalformedSchedule (iv.name, Printf.sprintf "references non-list table '%s'" table) :: !errors
+              else if t.kind <> Instant then
+                errors := MalformedSchedule (iv.name, Printf.sprintf "references list table '%s' of kind '%s' (expected 'instant')" table (param_kind_name t.kind)) :: !errors;
+              (match Hashtbl.find_opt table_cell_counts table with
+               | Some n when cell < 0 || cell >= n ->
+                 errors := MalformedSchedule (iv.name, Printf.sprintf "references cell %d of table '%s' (has %d cells)" cell table n) :: !errors
+               | _ when cell < 0 ->
+                 errors := MalformedSchedule (iv.name, Printf.sprintf "references negative cell %d of table '%s'" cell table) :: !errors
+               | _ -> ()))) entries
+     | Scheduled (AtTimes _ | Recurring _) | Reactive _ -> ());
     let check_target c =
       if not (SS.mem c comp_names)
       then errors := UnknownCompartment (c, site) :: !errors

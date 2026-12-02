@@ -13,7 +13,7 @@ compartments { S, I, R }
 stratify(by = patch)
 
 tables {
-  N0 : patch = read("pop.tsv")
+  N0[patch] : count = read("pop.tsv")
 }
 
 parameters {

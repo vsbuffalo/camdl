@@ -97,8 +97,9 @@ let is_invariant (tbls : (string, table) Hashtbl.t) (e : expr) : bool =
     if List.mem name visited then false
     else
       match Hashtbl.find_opt tbls name with
-      | Some { source = Inline cells; _ } -> List.for_all (go (name :: visited)) cells
-      | Some { source = External _; _ } -> true
+      | Some { values = Scalars cells; _ } -> List.for_all (go (name :: visited)) cells
+      | Some { values = Lists { values = cells; _ }; _ } -> List.for_all (go (name :: visited)) cells
+      | Some { values = External _; _ } -> true
       | None -> false
   in
   go [] e

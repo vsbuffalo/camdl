@@ -406,7 +406,7 @@ pub fn ic_coefficient_only_estimated(model: &ir::Model, estimated: &HashSet<Stri
         if !table_is_ic_only(&tbl.name) {
             continue;
         }
-        if let Some(values) = tbl.source.values() {
+        if let Some(values) = tbl.values.scalars() {
             for e in values {
                 collect(e, &mut coeff);
             }
@@ -695,9 +695,10 @@ mod tests {
         let mut m = base_model();
         m.tables = vec![ir::table::Table {
             name: "k_tbl".into(),
-            source: ir::table::TableSource::Inline { values: vec![Expr::param("k")] },
+            axes: vec![],
+            kind: ir::parameter::ParamKind::Real,
+            values: ir::table::TableValues::Scalars(vec![Expr::param("k")]),
             out_of_bounds: ir::table::OobPolicy::Error,
-            cell_kind: None,
         }];
         ic_referencing(&mut m, table_lookup("k_tbl", 0.0));
         let estimated: HashSet<String> = ["k".to_string()].into_iter().collect();

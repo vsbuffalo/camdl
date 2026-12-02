@@ -23,12 +23,12 @@ let N_total[p in patch]     = sum(a in age, N[p, a])
 let I_total[p in patch]     = sum(a in age, I[p, a])
 
 tables {
-  pop_pa  : patch × age   = read("data/patch_age_pop3.tsv")
-  adj     : patch × patch = read("data/spatial_adj.tsv", default = 0.0)
+  pop_pa[patch, age]          : count          = read("data/patch_age_pop3.tsv")
+  adj[from: patch, to: patch] : real           = read("data/spatial_adj.tsv", default = 0.0)
 
-  age_dur : age = [5475, 16425, 36500]   # days: ~15yr child, ~45yr adult, 100yr elder
+  age_dur[age]                : duration 'days = [5475, 16425, 36500]   # days: ~15yr child, ~45yr adult, 100yr elder
 
-  C : age × age = [[18.0,  6.0, 1.0],   # child mixes heavily with children
+  C[from: age, to: age]       : positive       = [[18.0,  6.0, 1.0],   # child mixes heavily with children
                    [ 6.0, 12.0, 2.0],   # adults: moderate mixing across groups
                    [ 1.0,  2.0, 5.0]]   # elders: mostly with other elders
 }

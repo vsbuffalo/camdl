@@ -306,12 +306,15 @@ let run_summary ppf (model : Ir.model) ctx (sum : Expander.model_summary) =
     Fmt.pf ppf " (";
     List.iteri (fun i td ->
       if i > 0 then Fmt.pf ppf ", ";
-      Term_style.table Fmt.string ppf (String.concat ", " td.tnames);
-      let dim_names = List.map (function TDim d -> d | TDimUnit (d,_) -> d) td.tdims in
-      if dim_names <> [] then (
-        Term_style.dim_style Fmt.string ppf ": ";
-        Term_style.dim_style Fmt.string ppf (String.concat " \xc3\x97 " dim_names)
-      )
+      Term_style.table Fmt.string ppf td.tname;
+      if td.taxes <> [] then (
+        let axis_strs = List.map (fun (a : table_axis_decl) ->
+          if a.ta_label = a.ta_dim then a.ta_dim
+          else a.ta_label ^ ": " ^ a.ta_dim) td.taxes in
+        Term_style.dim_style Fmt.string ppf ("[" ^ String.concat ", " axis_strs ^ "]")
+      );
+      if td.tcell = TCellList then
+        Term_style.dim_style Fmt.string ppf "[]"
     ) ctx.table_decls;
     Fmt.pf ppf ")"
   );
@@ -1167,9 +1170,6 @@ let run_dims ppf (model : Ir.model) ctx =
 
 (* ── Tables ──────────────────────────────────────────────────────────────── *)
 
-let dim_of_entry = function
-  | TDim d | TDimUnit (d, _) -> d
-
 (** Recover source annotation from the AST table declaration. *)
 let table_source_label (td : table_decl) =
   let find_path args =
@@ -1225,24 +1225,29 @@ let run_tables ppf (model : Ir.model) ctx (pattern : string option) =
     ()
   ) else
   List.iter (fun (t : Ir.table) ->
-    let decl_opt = List.find_opt (fun td -> List.mem t.name td.tnames)
+    let decl_opt = List.find_opt (fun (td : table_decl) -> td.tname = t.name)
                      ctx.Expander.table_decls in
-    let tdim_names = match decl_opt with
-      | Some td -> List.map dim_of_entry td.tdims
-      | None    -> []
-    in
+    let tdim_names = List.map (fun (a : Ir.table_axis) -> a.axis_dim) t.axes in
     let dim_levels = List.map (fun d ->
       Option.value ~default:[] (Expander.dim_values ctx d)) tdim_names in
     (* ── Header ── *)
     Term_style.bold (Term_style.table Fmt.string) ppf t.name;
-    (if tdim_names <> [] then (
-      Fmt.pf ppf "  [";
-      List.iteri (fun i d ->
-        if i > 0 then faint " \xc3\x97 ";   (* × *)
-        Term_style.dimension Fmt.string ppf d
-      ) tdim_names;
+    (if t.axes <> [] then (
+      Fmt.pf ppf "[";
+      List.iteri (fun i (a : Ir.table_axis) ->
+        if i > 0 then faint ", ";
+        if a.axis_label <> a.axis_dim then (
+          faint (a.axis_label ^ ": ")
+        );
+        Term_style.dimension Fmt.string ppf a.axis_dim
+      ) t.axes;
       Fmt.pf ppf "]"
     ));
+    let kind_suffix = match t.values with
+      | Ir.Lists _ | Ir.External { ext_cell = Ir.CellMany; _ } -> "[]"
+      | Ir.Scalars _ | Ir.External { ext_cell = Ir.CellOne; _ } -> ""
+    in
+    faint (Printf.sprintf " : %s%s" (Ir.param_kind_name t.kind) kind_suffix);
     (match decl_opt with
      | None    -> ()
      | Some td ->
@@ -1252,11 +1257,35 @@ let run_tables ppf (model : Ir.model) ctx (pattern : string option) =
        | `External _ -> Term_style.warning_style Fmt.string ppf "  runtime: external()");
     Fmt.pf ppf "@\n";
     (* ── Values ── *)
-    (match t.source with
-     | Ir.External { name; _ } ->
+    (match t.values with
+     | Ir.External e ->
        Fmt.pf ppf "  (values for '%s' supplied when the model is run: --table %s=FILE, \
-                   or [data.tables] in a fit config)@\n" name name
-     | Ir.Inline vals ->
+                   or [data.tables] in a fit config)@\n" e.ext_name e.ext_name
+     | Ir.Lists { offsets; values = vals } ->
+       let offs = Array.of_list offsets in
+       let vals_arr = Array.of_list vals in
+       let pp_cell_list lo hi =
+         Fmt.pf ppf "[";
+         for k = lo to hi - 1 do
+           if k > lo then Fmt.pf ppf ", ";
+           pp_val ppf vals_arr.(k)
+         done;
+         Fmt.pf ppf "]"
+       in
+       let n_cells = max 0 (Array.length offs - 1) in
+       if dim_levels = [] then (
+         if n_cells = 1 then (
+           Fmt.pf ppf "  "; pp_cell_list offs.(0) offs.(1); Fmt.pf ppf "@\n"
+         )
+       ) else (
+         for ci = 0 to n_cells - 1 do
+           let lbl = multi_index_label dim_levels ci in
+           Fmt.pf ppf "  "; bar (); Fmt.pf ppf " [%s]  " lbl;
+           pp_cell_list offs.(ci) offs.(ci + 1);
+           Fmt.pf ppf "@\n"
+         done
+       )
+     | Ir.Scalars vals ->
        match dim_levels with
        | [] ->
          (match vals with

@@ -387,7 +387,7 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
   in
   let table_value_mentions param name =
     match find_table tbls name with
-    | Some { source = Inline vals; _ } -> List.exists (mentions param) vals
+    | Some { values = Scalars vals; _ } -> List.exists (mentions param) vals
     | _ -> false
   in
   (* Does [param] drive the forcing's evaluation-time shift ([lag])? The
@@ -637,12 +637,12 @@ let differentiate ?(bindings = []) (top : expr) (target : diff_target)
        cell, else a genuine zero. *)
     | TableLookup (name, [ Const fi ]) ->
       (match find_table tbls name with
-       | Some { source = Inline vals; _ } ->
+       | Some { values = Scalars vals; _ } ->
          let i = int_of_float (Float.floor fi) in
          (match List.nth_opt vals i with
           | Some v -> d v
           | None -> Known (Const 0.0))  (* out of range: the runtime's IR validation refuses it *)
-       | _ -> Known (Const 0.0))  (* external table: values are runtime data *)
+       | _ -> Known (Const 0.0))  (* external or list table: no scalar cell to differentiate *)
     | TableLookup (name, args) ->
       (match target with
        | WrtParam param ->

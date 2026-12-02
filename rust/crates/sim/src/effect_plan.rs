@@ -177,7 +177,7 @@ pub fn grid_instant(t: f64, t_start: f64, dt: f64, t_end: f64) -> Option<f64> {
 }
 
 /// The end of step `k` of an `n`-step Grid run.
-fn step_end(k: u64, n: u64, t_start: f64, dt: f64, t_end: f64) -> f64 {
+pub(crate) fn step_end(k: u64, n: u64, t_start: f64, dt: f64, t_end: f64) -> f64 {
     if k == n && n > 0 {
         t_end
     } else {
@@ -187,7 +187,7 @@ fn step_end(k: u64, n: u64, t_start: f64, dt: f64, t_end: f64) -> f64 {
 
 /// [`fire_step`] plus whether the shortened-last-step rule, rather than the
 /// nominal key, decided it.
-fn grid_key(t: f64, t_start: f64, dt: f64, t_end: f64) -> Option<(u64, bool)> {
+pub(crate) fn grid_key(t: f64, t_start: f64, dt: f64, t_end: f64) -> Option<(u64, bool)> {
     let u = (t - t_start) / dt;
     let span = (t_end - t_start) / dt;
     if !(-GRID_TOL..=span + GRID_TOL).contains(&u) {
@@ -212,7 +212,8 @@ fn grid_key(t: f64, t_start: f64, dt: f64, t_end: f64) -> Option<(u64, bool)> {
 
 impl EffectPlan {
     /// Build the plan for one run of `model` at `params` over `[t_start, t_end]`
-    /// on `clock`. Errors on a non-finite fire time or (Grid) an invalid `dt`.
+    /// on `clock`. Errors on a non-finite fire time, a listed-schedule collision
+    /// in `[t_start, t_end]`, or (Grid) an invalid `dt`.
     pub fn build(
         model: &CompiledModel,
         params: &[f64],
@@ -225,7 +226,8 @@ impl EffectPlan {
         for times in &fire_times {
             crate::time::validate_fire_times(times)?;
         }
-        let mut plan = match clock {
+        model.validate_listed_schedule_collisions(t_start, t_end, clock)?;
+        let (mut plan, in_window) = match clock {
             FireClock::Grid { dt } => {
                 crate::time::validate_dt(dt)?;
                 Self::build_grid(model, &fire_times, t_start, t_end, dt)
@@ -238,6 +240,7 @@ impl EffectPlan {
         for note in &plan.notes {
             crate::run_notes::record(crate::run_notes::RunNote::EffectSnapped(note.clone()));
         }
+        record_empty_schedule_notes(model, &in_window, t_start, t_end);
         Ok(plan)
     }
 
@@ -247,10 +250,11 @@ impl EffectPlan {
         t_start: f64,
         t_end: f64,
         dt: f64,
-    ) -> Self {
+    ) -> (Self, Vec<usize>) {
         let n = n_substeps(t_start, t_end, dt);
         let mut by_step: BTreeMap<u64, Vec<usize>> = BTreeMap::new();
         let mut notes = Vec::new();
+        let mut in_window = Vec::with_capacity(fire_times.len());
         for (iv_idx, times) in fire_times.iter().enumerate() {
             // One intervention fires once per step, however many of its
             // declared times share it: a discrete-time model has one boundary
@@ -283,6 +287,7 @@ impl EffectPlan {
                     keys.push(k);
                 }
             }
+            in_window.push(n_fires);
             if let Some((declared, fires_at)) = first_moved {
                 notes.push(SnapNote {
                     effect: name.clone(),
@@ -302,18 +307,20 @@ impl EffectPlan {
             plan.steps.push(k);
             plan.batches.push(batch);
         }
-        plan
+        (plan, in_window)
     }
 
-    fn build_exact(fire_times: &[Vec<f64>], t_start: f64, t_end: f64) -> Self {
+    fn build_exact(fire_times: &[Vec<f64>], t_start: f64, t_end: f64) -> (Self, Vec<usize>) {
         let mut at_origin = Vec::new();
         let mut pairs: Vec<(f64, usize)> = Vec::new();
+        let mut in_window = Vec::with_capacity(fire_times.len());
         for (iv_idx, times) in fire_times.iter().enumerate() {
             let mut own: Vec<f64> = times
                 .iter()
                 .copied()
                 .filter(|&t| t >= t_start - EFFECT_EPS && t <= t_end + EFFECT_EPS)
                 .collect();
+            in_window.push(own.len());
             own.sort_by(|a, b| a.total_cmp(b));
             // One fire per instant: times within EFFECT_EPS of the first of a
             // run are that one fire.
@@ -350,7 +357,7 @@ impl EffectPlan {
             batch.sort_unstable();
             batch.dedup();
         }
-        plan
+        (plan, in_window)
     }
 
     /// The effects applied to the starting state, declaration order.
@@ -395,6 +402,62 @@ impl EffectPlan {
     }
 }
 
+/// Record informational `EmptyScheduleWindow` notices for scheduled events and
+/// interventions with zero in-window occurrences, grouped by declared name
+/// (`base_name` when part of an indexed family, otherwise `name`). Reactive
+/// policies have no static schedule and are skipped.
+fn record_empty_schedule_notes(
+    model: &CompiledModel,
+    in_window: &[usize],
+    t_start: f64,
+    t_end: f64,
+) {
+    struct Group {
+        name: String,
+        is_event: bool,
+        empty_members: usize,
+        total_members: usize,
+    }
+    let mut groups: Vec<Group> = Vec::new();
+    let mut index: std::collections::HashMap<&str, usize> = std::collections::HashMap::new();
+    for (iv_idx, iv) in model.model.interventions.iter().enumerate() {
+        if iv.fire.schedule().is_none() {
+            continue;
+        }
+        let declared = iv.base_name.as_deref().unwrap_or(&iv.name);
+        let slot = match index.get(declared) {
+            Some(&i) => i,
+            None => {
+                let i = groups.len();
+                index.insert(declared, i);
+                groups.push(Group {
+                    name: declared.to_string(),
+                    is_event: iv.kind.is_event(),
+                    empty_members: 0,
+                    total_members: 0,
+                });
+                i
+            }
+        };
+        groups[slot].total_members += 1;
+        if in_window.get(iv_idx).copied().unwrap_or(0) == 0 {
+            groups[slot].empty_members += 1;
+        }
+    }
+    for g in groups {
+        if g.empty_members > 0 {
+            crate::run_notes::record(crate::run_notes::RunNote::EmptyScheduleWindow {
+                name: g.name,
+                is_event: g.is_event,
+                empty_members: g.empty_members,
+                total_members: g.total_members,
+                t_start,
+                t_end,
+            });
+        }
+    }
+}
+
 /// Refuse a fit whose data run past the model's simulation end. A fit scores
 /// the model the backend simulates over `[t_start, simulation.t_end]`;
 /// an observation after `t_end` would be scored against a state `simulate`
@@ -435,7 +498,7 @@ mod tests {
                     own.push(candidates[(seed >> 32) as usize % candidates.len()]);
                 }
             }
-            let actual = EffectPlan::build_exact(&times, 0.0, 1.0);
+            let (actual, _) = EffectPlan::build_exact(&times, 0.0, 1.0);
             let expected = build_exact_scan(&times, 0.0, 1.0);
             assert_eq!(actual.at_origin, expected.at_origin);
             assert_eq!(actual.times, expected.times);
@@ -544,6 +607,7 @@ mod tests {
                     fire: FireSource::Scheduled(sched.clone()),
                     actions: vec![Action::Add(AddAction { compartment: "A".into(), count: Expr::const_(1.0), count_grad: Default::default() })],
                     kind: if *event { InterventionKind::Event } else { InterventionKind::Scenario },
+                    schedule_sources: vec![],
                 })
                 .collect(),
             observations: vec![],
@@ -707,23 +771,72 @@ mod tests {
         assert!(!r.is_empty());
     }
 
-    /// Batching follows the clock (gh#198 under Grid only): `at [2.3, 2.4]` at
-    /// `dt = 1` fires once under Grid and twice under Exact; under Exact
-    /// `at [2.0, 2.0 + 1e-12]` on one intervention is one fire, and two
-    /// interventions at one instant are one batch in declaration order.
+    /// Listed schedule collision refusal and cross-event batching:
+    /// - `at [2.3, 2.4]` at `dt = 1` is REFUSED under Grid (same step) and
+    ///   fires twice under Exact.
+    /// - `at [2.0, 2.0 + 1e-12]` is REFUSED under both Exact (within
+    ///   `EFFECT_EPS`) and Grid (same step), as is an exact duplicate `[2.0, 2.0]`.
+    /// - Out-of-window collisions do not refuse a shorter run.
+    /// - Parametric `AtTimesExpr` collisions still deduplicate (legacy
+    ///   behavior), while constant entries inside a mixed schedule
+    ///   `[2.3, 2.4, param]` are still checked and refused.
+    /// - Two separate interventions at one instant still form one batch in
+    ///   declaration order.
     #[test]
     fn batching_follows_the_clock() {
         let m = model(&[("pair", at(&[2.3, 2.4]), false)]);
-        assert_eq!(grid(&m, 0.0, 5.0, 1.0).times(), &[2.0]);
-        assert_eq!(grid(&m, 0.0, 5.0, 1.0).batch(0), &[0], "one fire for the step");
+        let err = EffectPlan::build(&m, &m.default_params, 0.0, 5.0, FireClock::Grid { dt: 1.0 }, Origin::Init)
+            .expect_err("at [2.3, 2.4] on dt=1 shares step 2 and must be refused");
+        let msg = err.to_string();
+        assert!(msg.contains("pair") && msg.contains("2.3") && msg.contains("2.4"), "{msg}");
         assert_eq!(exact(&m, 0.0, 5.0).times(), &[2.3, 2.4]);
 
         let m = model(&[("dup", at(&[2.0, 2.0 + 1e-12]), false)]);
-        let e = exact(&m, 0.0, 5.0);
-        assert_eq!(e.times(), &[2.0]);
-        assert_eq!(e.batch(0), &[0], "one fire, not two");
+        let err_exact = EffectPlan::build(&m, &m.default_params, 0.0, 5.0, FireClock::Exact, Origin::Init)
+            .expect_err("at [2.0, 2.0 + 1e-12] under Exact must be refused");
+        assert!(err_exact.to_string().contains("dup"), "{err_exact}");
+        let err_grid = EffectPlan::build(&m, &m.default_params, 0.0, 5.0, FireClock::Grid { dt: 1.0 }, Origin::Init)
+            .expect_err("at [2.0, 2.0 + 1e-12] under Grid must be refused");
+        assert!(err_grid.to_string().contains("dup"), "{err_grid}");
 
-        // Declared out of time order, within EFFECT_EPS: one batch, declaration order.
+        // Exact duplicate on both clocks is refused.
+        let m_exact_dup = model(&[("same", at(&[2.0, 2.0]), true)]);
+        assert!(EffectPlan::build(&m_exact_dup, &m_exact_dup.default_params, 0.0, 5.0, FireClock::Grid { dt: 1.0 }, Origin::Init).is_err());
+        assert!(EffectPlan::build(&m_exact_dup, &m_exact_dup.default_params, 0.0, 5.0, FireClock::Exact, Origin::Init).is_err());
+
+        // Out-of-window colliding dates do not block a shorter run.
+        let m_oob = model(&[("later", at(&[1.0, 20.3, 20.4]), true)]);
+        assert_eq!(grid(&m_oob, 0.0, 5.0, 1.0).times(), &[1.0]);
+
+        // Parametric AtTimesExpr collisions still deduplicate as legacy behavior.
+        let m_param = model(&[(
+            "param_pair",
+            InterventionSchedule::AtTimesExpr(vec![
+                Expr::param("p"),
+                Expr::bin_op(ir::expr::BinOp::Add, Expr::param("p"), Expr::const_(0.1)),
+            ]),
+            false,
+        )]);
+        let gp = EffectPlan::build(&m_param, &[2.3], 0.0, 5.0, FireClock::Grid { dt: 1.0 }, Origin::Init)
+            .expect("parametric collision deduplicates");
+        assert_eq!(gp.times(), &[2.0]);
+        assert_eq!(gp.batch(0), &[0]);
+
+        // Mixed [2.3, 2.4, param] refuses the constant collision.
+        let m_mixed = model(&[(
+            "mixed_pair",
+            InterventionSchedule::AtTimesExpr(vec![
+                Expr::const_(2.3),
+                Expr::const_(2.4),
+                Expr::param("p"),
+            ]),
+            false,
+        )]);
+        let err_mixed = EffectPlan::build(&m_mixed, &[4.0], 0.0, 5.0, FireClock::Grid { dt: 1.0 }, Origin::Init)
+            .expect_err("mixed schedule with colliding constant entries must be refused");
+        assert!(err_mixed.to_string().contains("mixed_pair"), "{err_mixed}");
+
+        // Declared out of time order, within EFFECT_EPS: two separate interventions form one batch in declaration order.
         let m = model(&[("first", at(&[3.0 + 1e-11]), false), ("second", at(&[3.0]), true)]);
         let e = exact(&m, 0.0, 5.0);
         assert_eq!(e.times(), &[3.0]);
@@ -819,6 +932,7 @@ mod tests {
                 count_grad: Default::default(),
             })],
             kind: InterventionKind::Event,
+            schedule_sources: vec![],
         }];
         m = CompiledModel::new(ir_model).unwrap();
         let mut notes = Vec::new();
@@ -840,5 +954,52 @@ mod tests {
         let p = grid(&m, 0.0, 5.0, 1.0);
         assert!(p.is_empty());
         assert!(p.batch_ending_substep(0).is_empty());
+    }
+
+    #[test]
+    fn empty_window_events_record_grouped_info_note() {
+        let mut m = model(&[]);
+        let mut ir_model = (*m.model).clone();
+        let add_a = vec![Action::Add(AddAction {
+            compartment: "A".into(),
+            count: Expr::const_(1.0),
+            count_grad: Default::default(),
+        })];
+        ir_model.interventions = vec![
+            Intervention {
+                name: "empty_family_north".into(),
+                base_name: Some("empty_family_grouped_test".into()),
+                fire: FireSource::Scheduled(at(&[2.0])),
+                actions: add_a.clone(),
+                kind: InterventionKind::Event,
+                schedule_sources: vec![],
+            },
+            Intervention {
+                name: "empty_family_south".into(),
+                base_name: Some("empty_family_grouped_test".into()),
+                fire: FireSource::Scheduled(at(&[])),
+                actions: add_a.clone(),
+                kind: InterventionKind::Event,
+                schedule_sources: vec![],
+            },
+            Intervention {
+                name: "empty_family_east".into(),
+                base_name: Some("empty_family_grouped_test".into()),
+                fire: FireSource::Scheduled(at(&[99.0])),
+                actions: add_a,
+                kind: InterventionKind::Event,
+                schedule_sources: vec![],
+            },
+        ];
+        m = CompiledModel::new(ir_model).unwrap();
+        let _ = EffectPlan::build(&m, &m.default_params, 0.0, 10.0, FireClock::Grid { dt: 1.0 }, Origin::Init).unwrap();
+        let notes: Vec<_> = crate::run_notes::take()
+            .into_iter()
+            .filter(|n| matches!(n, crate::run_notes::RunNote::EmptyScheduleWindow { name, .. } if name == "empty_family_grouped_test"))
+            .collect();
+        assert_eq!(notes.len(), 1, "expected one grouped notice, got {notes:?}");
+        assert_eq!(notes[0].code(), "empty-schedule-window");
+        let msg = notes[0].to_string();
+        assert!(msg.contains("empty_family_grouped_test") && msg.contains("2 of 3"), "{msg}");
     }
 }

@@ -27,7 +27,7 @@ parameters {
 }
 
 tables {
-  contact_data : patch × week = read("data/contact_by_week.tsv")
+  contact_data[patch, week] : positive = read("data/contact_by_week.tsv")
 }
 
 forcing {

@@ -715,23 +715,21 @@
     ],
     "tables": [
       {
-        "names": [ "contact", "contact_se" ],
-        "dims": [
-          { "dim": "age", "unit": null }, { "dim": "week", "unit": "weeks" }
+        "name": "contact",
+        "axes": [
+          { "label": "src", "dim": "age" }, { "label": "dst", "dim": "age" }
         ],
-        "cell_kind": "probability",
+        "kind": "rate",
+        "unit": "per_day",
+        "cell": "one",
         "value": {
           "tree": {
             "call": {
-              "function": "read_long",
+              "function": "read",
               "args": [
                 {
-                  "name": "path",
-                  "value": {
-                    "ident": {
-                      "name": { "name": "contact_file", "kind": "builtin" }
-                    }
-                  }
+                  "name": "",
+                  "value": { "str": { "value": "data/contact.tsv" } }
                 }
               ]
             }
@@ -743,9 +741,11 @@
         "source_text": "as written"
       },
       {
-        "names": [ "w" ],
-        "dims": [],
-        "cell_kind": null,
+        "name": "campaigns",
+        "axes": [ { "label": "patch", "dim": "patch" } ],
+        "kind": "instant",
+        "unit": null,
+        "cell": "many",
         "value": {
           "tree": {
             "list": {
@@ -758,14 +758,7 @@
                     ]
                   }
                 },
-                {
-                  "list": {
-                    "items": [
-                      { "const": { "value": 3.0 } },
-                      { "const": { "value": 4.0 } }
-                    ]
-                  }
-                }
+                { "list": { "items": [ { "const": { "value": 3.0 } } ] } }
               ]
             }
           },
@@ -1598,6 +1591,69 @@
               "reads": []
             },
             "to": null
+          }
+        },
+        "guard": null,
+        "source_text": "as written"
+      },
+      {
+        "name": "listed_sia",
+        "indices": [ { "in": { "var": "p", "dim": "patch" } } ],
+        "actions": [
+          {
+            "transfer": {
+              "args": [
+                {
+                  "name": "fraction",
+                  "value": {
+                    "ident": {
+                      "name": { "name": "coverage", "kind": "parameter" }
+                    }
+                  }
+                },
+                {
+                  "name": "from",
+                  "value": {
+                    "ident": {
+                      "name": { "name": "S", "kind": "compartment" }
+                    }
+                  }
+                },
+                {
+                  "name": "to",
+                  "value": {
+                    "ident": {
+                      "name": { "name": "R", "kind": "compartment" }
+                    }
+                  }
+                }
+              ]
+            }
+          }
+        ],
+        "schedule": {
+          "at_list": {
+            "list": {
+              "tree": {
+                "index": {
+                  "name": { "name": "campaigns", "kind": "table" },
+                  "indices": [
+                    {
+                      "positional": {
+                        "value": {
+                          "ident": {
+                            "name": { "name": "p", "kind": "index_var" }
+                          }
+                        }
+                      }
+                    }
+                  ]
+                }
+              },
+              "katex": "x",
+              "katex_loss": [],
+              "reads": []
+            }
           }
         },
         "guard": null,

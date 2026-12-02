@@ -18,7 +18,7 @@ compartments { S, I, R }
 stratify(by = patch)
 
 tables {
-  N0 : patch = read("/home/alice/data/w104_n0.tsv")
+  N0[patch] : count = read("/home/alice/data/w104_n0.tsv")
 }
 
 parameters {

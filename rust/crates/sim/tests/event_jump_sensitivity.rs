@@ -46,7 +46,7 @@ parameters {
 }
 
 tables {
-  C_age : age × age = [[10.0, 3.0], [3.0, 6.0]]
+  C_age[from: age, to: age] : positive = [[10.0, 3.0], [3.0, 6.0]]
 }
 
 transitions {

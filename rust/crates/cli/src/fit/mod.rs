@@ -64,6 +64,7 @@ pub(crate) fn resolve_anchors_into_temp_ir(
 /// is refused here, before anything runs.
 #[expect(clippy::disallowed_methods, reason = "reads the compiled IR `util::resolve_ir_path` produced from the fit's `[model]`; `fit run` and `profile` store the model rewritten from it as the `CompiledModel` the problem's identity names")]
 pub(crate) fn bind_tables_into_temp_ir(
+    out: Option<&crate::out::Out>,
     ir_path: &str,
     config: &config_v2::Problem,
 ) -> Result<(String, crate::external_inputs::BoundFiles), String> {
@@ -73,6 +74,9 @@ pub(crate) fn bind_tables_into_temp_ir(
         .map_err(|e| format!("IR load error from {ir_path}: {e}"))?;
     let bound = crate::external_inputs::bind(&mut env.model, &config.external_bindings())
         .map_err(|e| e.to_string())?;
+    if let Some(out) = out {
+        crate::external_inputs::emit_column_notices(out, &bound);
+    }
     if bound.is_empty() {
         return Ok((ir_path.to_string(), bound));
     }
@@ -255,6 +259,23 @@ fn gate_run_method_against_model(
             compiled.validate_recurring_dt_collisions(compiled.model.simulation.t_start, clock)
         {
             return Err(format!("method '{}' (dt = {}): {}", method_name, dt, e));
+        }
+        // Check listed-schedule in-window collisions (proposal 2026-11-30 §5)
+        // at fit pre-flight whenever the run window is known (skip only if
+        // `t_end` or `t_start` is NaN, e.g. an unresolved anchor).
+        let t_start = compiled.model.simulation.t_start;
+        let t_end = compiled.model.simulation.t_end;
+        if t_start.is_finite() && t_end.is_finite() {
+            if let Err(e) = compiled.validate_listed_schedule_collisions(t_start, t_end, clock) {
+                return Err(match clock {
+                    sim::effect_plan::FireClock::Grid { .. } => {
+                        format!("method '{}' (dt = {}): {}", method_name, dt, e)
+                    }
+                    sim::effect_plan::FireClock::Exact => {
+                        format!("method '{}': {}", method_name, e)
+                    }
+                });
+            }
         }
     }
     // gh#166 B2: warn if an ODE-backed method will fit a `dt`-in-rate model

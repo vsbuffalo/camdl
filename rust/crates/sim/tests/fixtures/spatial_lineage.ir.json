@@ -1,31 +1,62 @@
 {
-  "ir_version": "0.50",
-  "validated_by": "ocaml-compiler-v0.50",
+  "ir_version": "0.51",
+  "validated_by": "ocaml-compiler-v0.51",
   "model": {
     "name": "spatial_lineage",
     "version": "0.3",
     "time_unit": "days",
     "description": null,
     "compartments": [
-      { "name": "S_a", "kind": "integer" },
-      { "name": "S_b", "kind": "integer" },
-      { "name": "I_a", "kind": "integer" },
-      { "name": "I_b", "kind": "integer" },
-      { "name": "R_a", "kind": "integer" },
-      { "name": "R_b", "kind": "integer" }
+      {
+        "name": "S_a",
+        "kind": "integer"
+      },
+      {
+        "name": "S_b",
+        "kind": "integer"
+      },
+      {
+        "name": "I_a",
+        "kind": "integer"
+      },
+      {
+        "name": "I_b",
+        "kind": "integer"
+      },
+      {
+        "name": "R_a",
+        "kind": "integer"
+      },
+      {
+        "name": "R_b",
+        "kind": "integer"
+      }
     ],
     "transitions": [
       {
         "name": "infection_a",
-        "stoichiometry": [["S_a", -1], ["I_a", 1]],
+        "stoichiometry": [
+          [
+            "S_a",
+            -1
+          ],
+          [
+            "I_a",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
             "left": {
               "bin_op": {
                 "op": "mul",
-                "left": { "param": "beta" },
-                "right": { "pop": "S_a" }
+                "left": {
+                  "param": "beta"
+                },
+                "right": {
+                  "pop": "S_a"
+                }
               }
             },
             "right": {
@@ -40,13 +71,25 @@
                         "left": {
                           "table_lookup": {
                             "table": "C",
-                            "indices": [{ "const": 0.0 }]
+                            "indices": [
+                              {
+                                "const": 0.0
+                              }
+                            ]
                           }
                         },
-                        "right": { "pop": "I_a" }
+                        "right": {
+                          "pop": "I_a"
+                        }
                       }
                     },
-                    "right": { "pop_sum": ["S_a", "I_a", "R_a"] }
+                    "right": {
+                      "pop_sum": [
+                        "S_a",
+                        "I_a",
+                        "R_a"
+                      ]
+                    }
                   }
                 },
                 "right": {
@@ -58,13 +101,25 @@
                         "left": {
                           "table_lookup": {
                             "table": "C",
-                            "indices": [{ "const": 1.0 }]
+                            "indices": [
+                              {
+                                "const": 1.0
+                              }
+                            ]
                           }
                         },
-                        "right": { "pop": "I_b" }
+                        "right": {
+                          "pop": "I_b"
+                        }
                       }
                     },
-                    "right": { "pop_sum": ["S_b", "I_b", "R_b"] }
+                    "right": {
+                      "pop_sum": [
+                        "S_b",
+                        "I_b",
+                        "R_b"
+                      ]
+                    }
                   }
                 }
               }
@@ -164,8 +219,12 @@
                   "left": {
                     "bin_op": {
                       "op": "mul",
-                      "left": { "param": "beta" },
-                      "right": { "pop": "S_a" }
+                      "left": {
+                        "param": "beta"
+                      },
+                      "right": {
+                        "pop": "S_a"
+                      }
                     }
                   },
                   "right": {
@@ -174,10 +233,20 @@
                       "left": {
                         "table_lookup": {
                           "table": "C",
-                          "indices": [{ "const": 0.0 }]
+                          "indices": [
+                            {
+                              "const": 0.0
+                            }
+                          ]
                         }
                       },
-                      "right": { "pop_sum": ["S_a", "I_a", "R_a"] }
+                      "right": {
+                        "pop_sum": [
+                          "S_a",
+                          "I_a",
+                          "R_a"
+                        ]
+                      }
                     }
                   }
                 }
@@ -191,8 +260,12 @@
                   "left": {
                     "bin_op": {
                       "op": "mul",
-                      "left": { "param": "beta" },
-                      "right": { "pop": "S_a" }
+                      "left": {
+                        "param": "beta"
+                      },
+                      "right": {
+                        "pop": "S_a"
+                      }
                     }
                   },
                   "right": {
@@ -201,10 +274,20 @@
                       "left": {
                         "table_lookup": {
                           "table": "C",
-                          "indices": [{ "const": 1.0 }]
+                          "indices": [
+                            {
+                              "const": 1.0
+                            }
+                          ]
                         }
                       },
-                      "right": { "pop_sum": ["S_b", "I_b", "R_b"] }
+                      "right": {
+                        "pop_sum": [
+                          "S_b",
+                          "I_b",
+                          "R_b"
+                        ]
+                      }
                     }
                   }
                 }
@@ -215,15 +298,28 @@
       },
       {
         "name": "infection_b",
-        "stoichiometry": [["S_b", -1], ["I_b", 1]],
+        "stoichiometry": [
+          [
+            "S_b",
+            -1
+          ],
+          [
+            "I_b",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
             "left": {
               "bin_op": {
                 "op": "mul",
-                "left": { "param": "beta" },
-                "right": { "pop": "S_b" }
+                "left": {
+                  "param": "beta"
+                },
+                "right": {
+                  "pop": "S_b"
+                }
               }
             },
             "right": {
@@ -238,13 +334,25 @@
                         "left": {
                           "table_lookup": {
                             "table": "C",
-                            "indices": [{ "const": 2.0 }]
+                            "indices": [
+                              {
+                                "const": 2.0
+                              }
+                            ]
                           }
                         },
-                        "right": { "pop": "I_a" }
+                        "right": {
+                          "pop": "I_a"
+                        }
                       }
                     },
-                    "right": { "pop_sum": ["S_a", "I_a", "R_a"] }
+                    "right": {
+                      "pop_sum": [
+                        "S_a",
+                        "I_a",
+                        "R_a"
+                      ]
+                    }
                   }
                 },
                 "right": {
@@ -256,13 +364,25 @@
                         "left": {
                           "table_lookup": {
                             "table": "C",
-                            "indices": [{ "const": 3.0 }]
+                            "indices": [
+                              {
+                                "const": 3.0
+                              }
+                            ]
                           }
                         },
-                        "right": { "pop": "I_b" }
+                        "right": {
+                          "pop": "I_b"
+                        }
                       }
                     },
-                    "right": { "pop_sum": ["S_b", "I_b", "R_b"] }
+                    "right": {
+                      "pop_sum": [
+                        "S_b",
+                        "I_b",
+                        "R_b"
+                      ]
+                    }
                   }
                 }
               }
@@ -362,8 +482,12 @@
                   "left": {
                     "bin_op": {
                       "op": "mul",
-                      "left": { "param": "beta" },
-                      "right": { "pop": "S_b" }
+                      "left": {
+                        "param": "beta"
+                      },
+                      "right": {
+                        "pop": "S_b"
+                      }
                     }
                   },
                   "right": {
@@ -372,10 +496,20 @@
                       "left": {
                         "table_lookup": {
                           "table": "C",
-                          "indices": [{ "const": 2.0 }]
+                          "indices": [
+                            {
+                              "const": 2.0
+                            }
+                          ]
                         }
                       },
-                      "right": { "pop_sum": ["S_a", "I_a", "R_a"] }
+                      "right": {
+                        "pop_sum": [
+                          "S_a",
+                          "I_a",
+                          "R_a"
+                        ]
+                      }
                     }
                   }
                 }
@@ -389,8 +523,12 @@
                   "left": {
                     "bin_op": {
                       "op": "mul",
-                      "left": { "param": "beta" },
-                      "right": { "pop": "S_b" }
+                      "left": {
+                        "param": "beta"
+                      },
+                      "right": {
+                        "pop": "S_b"
+                      }
                     }
                   },
                   "right": {
@@ -399,10 +537,20 @@
                       "left": {
                         "table_lookup": {
                           "table": "C",
-                          "indices": [{ "const": 3.0 }]
+                          "indices": [
+                            {
+                              "const": 3.0
+                            }
+                          ]
                         }
                       },
-                      "right": { "pop_sum": ["S_b", "I_b", "R_b"] }
+                      "right": {
+                        "pop_sum": [
+                          "S_b",
+                          "I_b",
+                          "R_b"
+                        ]
+                      }
                     }
                   }
                 }
@@ -413,12 +561,25 @@
       },
       {
         "name": "recovery_a",
-        "stoichiometry": [["I_a", -1], ["R_a", 1]],
+        "stoichiometry": [
+          [
+            "I_a",
+            -1
+          ],
+          [
+            "R_a",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
-            "left": { "param": "gamma" },
-            "right": { "pop": "I_a" }
+            "left": {
+              "param": "gamma"
+            },
+            "right": {
+              "pop": "I_a"
+            }
           }
         },
         "metadata": {
@@ -426,16 +587,35 @@
           "source_compartment": "I_a",
           "dest_compartment": "R_a"
         },
-        "rate_grad": {"gamma":{"grad":{"pop":"I_a"}}}
+        "rate_grad": {
+          "gamma": {
+            "grad": {
+              "pop": "I_a"
+            }
+          }
+        }
       },
       {
         "name": "recovery_b",
-        "stoichiometry": [["I_b", -1], ["R_b", 1]],
+        "stoichiometry": [
+          [
+            "I_b",
+            -1
+          ],
+          [
+            "R_b",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
-            "left": { "param": "gamma" },
-            "right": { "pop": "I_b" }
+            "left": {
+              "param": "gamma"
+            },
+            "right": {
+              "pop": "I_b"
+            }
           }
         },
         "metadata": {
@@ -443,7 +623,13 @@
           "source_compartment": "I_b",
           "dest_compartment": "R_b"
         },
-        "rate_grad": {"gamma":{"grad":{"pop":"I_b"}}}
+        "rate_grad": {
+          "gamma": {
+            "grad": {
+              "pop": "I_b"
+            }
+          }
+        }
       }
     ],
     "ode_equations": [],
@@ -451,29 +637,105 @@
     "tables": [
       {
         "name": "C",
-        "values": [
-          { "const": 1.0 },
-          { "const": 0.3 },
-          { "const": 1.5 },
-          { "const": 0.2 }
+        "axes": [
+          {
+            "label": "from",
+            "dim": "patch",
+            "levels": [
+              "a",
+              "b"
+            ]
+          },
+          {
+            "label": "to",
+            "dim": "patch",
+            "levels": [
+              "a",
+              "b"
+            ]
+          }
         ],
+        "kind": "positive",
+        "values": {
+          "scalars": [
+            {
+              "const": 1.0
+            },
+            {
+              "const": 0.3
+            },
+            {
+              "const": 1.5
+            },
+            {
+              "const": 0.2
+            }
+          ]
+        },
         "out_of_bounds": "error"
       }
     ],
     "interventions": [],
     "observations": [],
     "parameters": [
-      {"name": "beta", "value": {"mode": "estimated", "bounds": [0.0, 5.0], "prior": "flat", "transform": "identity"}, "param_kind": "rate", "param_dim": null},
-      {"name": "gamma", "value": {"mode": "estimated", "bounds": [0.0, 1.0], "prior": "flat", "transform": "identity"}, "param_kind": "rate", "param_dim": null}
+      {
+        "name": "beta",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            0.0,
+            5.0
+          ],
+          "prior": "flat",
+          "transform": "identity"
+        },
+        "param_kind": "rate",
+        "param_dim": null
+      },
+      {
+        "name": "gamma",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            0.0,
+            1.0
+          ],
+          "prior": "flat",
+          "transform": "identity"
+        },
+        "param_kind": "rate",
+        "param_dim": null
+      }
     ],
     "initial_conditions": {
-      "S_a": { "deterministic": { "const": 4000.0 } },
-      "I_a": { "deterministic": { "const": 5.0 } },
-      "S_b": { "deterministic": { "const": 2000.0 } },
-      "I_b": { "deterministic": { "const": 40.0 } }
+      "S_a": {
+        "deterministic": {
+          "const": 4000.0
+        }
+      },
+      "I_a": {
+        "deterministic": {
+          "const": 5.0
+        }
+      },
+      "S_b": {
+        "deterministic": {
+          "const": 2000.0
+        }
+      },
+      "I_b": {
+        "deterministic": {
+          "const": 40.0
+        }
+      }
     },
     "output": {
-      "times": { "regular": { "start": 0.0, "step": 1.0 } },
+      "times": {
+        "regular": {
+          "start": 0.0,
+          "step": 1.0
+        }
+      },
       "trajectory": true,
       "observations": true
     },
@@ -485,16 +747,43 @@
     },
     "scenarios": [],
     "model_structure": {
-      "dimensions": [{ "name": "patch", "values": ["a", "b"] }],
+      "dimensions": [
+        {
+          "name": "patch",
+          "values": [
+            "a",
+            "b"
+          ]
+        }
+      ],
       "compartment_dims": {
-        "S": ["patch"],
-        "I": ["patch"],
-        "R": ["patch"]
+        "S": [
+          "patch"
+        ],
+        "I": [
+          "patch"
+        ],
+        "R": [
+          "patch"
+        ]
       },
-      "base_compartments": ["S", "I", "R"],
-      "transmission_transitions": ["infection"],
-      "infectious_compartments": ["I"]
+      "base_compartments": [
+        "S",
+        "I",
+        "R"
+      ],
+      "transmission_transitions": [
+        "infection"
+      ],
+      "infectious_compartments": [
+        "I"
+      ]
     },
-    "identity_tracked_compartments": ["I_a", "I_b", "R_a", "R_b"]
+    "identity_tracked_compartments": [
+      "I_a",
+      "I_b",
+      "R_a",
+      "R_b"
+    ]
   }
 }

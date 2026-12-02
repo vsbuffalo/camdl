@@ -19,7 +19,7 @@ parameters {
 }
 
 tables {
-  sigma_stage : latent_stage = [sigma_e1, sigma_e2, sigma_e3]
+  sigma_stage[latent_stage] : rate 'per_day = [sigma_e1, sigma_e2, sigma_e3]
 }
 
 let N = S + E + I + R

@@ -4,6 +4,9 @@
 // tree-sitter grammar for the camdl DSL.
 //
 // Refresh history:
+//   2026-12-01 — table declarations (`name[axis, ...] : kind 'unit? ([]|[N])? = expr`)
+//                and schedule list expressions (`at summer_start`, `at campaigns[p]`,
+//                `at date_range(...)`, `at = <schedule>`).
 //   2026-07-02 — via dwell-laws, quantities/contrasts, reactive_interventions,
 //                the gh#171 observation surface, tagged integrator, filtered
 //                sum + table guards (see README).
@@ -174,29 +177,30 @@ module.exports = grammar({
 
     tables_block: ($) => seq("tables", "{", repeat($.table_decl), "}"),
 
+    // NAME [AXIS, ...]? : KIND [UNIT]? ([] | [INT])? = EXPR
     table_decl: ($) =>
-      choice(
-        // Multi-name shared declaration: `pop, init_sus : patch = read(...)`.
-        seq(
-          commaSep1(field("name", $.identifier)),
-          ":",
-          field("dims", $.table_dims),
-          "=",
-          field("value", $.expr),
-        ),
-        seq(field("name", $.identifier), "=", field("value", $.expr)),
-      ),
-
-    table_dims: ($) => sep1($.table_dim_entry, "×"),
-
-    // dim, optionally with cell-kind annotation (`age :rate`, gh#32) and/or
-    // a tier-3 unit literal.
-    table_dim_entry: ($) =>
       seq(
-        field("dim", $.identifier),
-        optional(seq(":", field("cell_kind", $.param_kind))),
+        field("name", $.identifier),
+        optional(field("axes", $.table_axes)),
+        ":",
+        field("kind", $.param_kind),
         optional(field("unit", $.unit_literal)),
+        optional(field("cell", $.table_cell_bracket)),
+        "=",
+        field("value", $.expr),
       ),
+
+    table_axes: ($) => seq("[", commaSep1($.table_axis), "]"),
+
+    table_axis: ($) =>
+      choice(
+        seq(field("label", $.identifier), ":", field("dim", $.identifier)),
+        field("dim", $.identifier),
+      ),
+
+    // Cell cardinality after the kind/unit: `[]` (variable-length list) or
+    // `[N]` (fixed-size cell, e.g. `real[6]`).
+    table_cell_bracket: ($) => seq("[", optional(field("size", $.number)), "]"),
 
     // ── Functions and forcing (time-varying) ─────────────────────────────
 
@@ -529,7 +533,7 @@ module.exports = grammar({
           "}",
           optional($.where_clause),
         ),
-        // transfer(...) at [...] — one-shot
+        // transfer(...) at <schedule> — one-shot
         seq(
           field("name", $.identifier),
           optional(field("indices", $.index_bindings)),
@@ -539,9 +543,7 @@ module.exports = grammar({
           commaSep($.transfer_kwarg),
           ")",
           "at",
-          "[",
-          commaSep($.expr),
-          "]",
+          field("schedule", $.at_schedule),
           optional($.where_clause),
         ),
         // transfer(...) { every = ..., from = ..., until = ... } — recurring
@@ -558,7 +560,7 @@ module.exports = grammar({
           "}",
           optional($.where_clause),
         ),
-        // add(COMP, EXPR) at [...] — one-shot
+        // add(COMP, EXPR) at <schedule> — one-shot
         seq(
           field("name", $.identifier),
           optional(field("indices", $.index_bindings)),
@@ -570,9 +572,7 @@ module.exports = grammar({
           field("count", $.expr),
           ")",
           "at",
-          "[",
-          commaSep($.expr),
-          "]",
+          field("schedule", $.at_schedule),
           optional($.where_clause),
         ),
         // add(COMP, EXPR) { every = ..., from = ..., until = ... } — recurring
@@ -618,9 +618,20 @@ module.exports = grammar({
         seq("count", "=", field("value", $.expr)),
       ),
 
+    // Schedule list after `at` or `at =`: inline `[t1, ...]`, a list table
+    // (`summer_start`), an indexed list table (`campaigns[p]`,
+    // `campaigns[patch = p]`), or a schedule-returning call (`date_range(...)`).
+    at_schedule: ($) =>
+      choice(
+        seq("[", commaSep($.expr), "]"),
+        $.call_expr,
+        $.index_expr,
+        $.identifier,
+      ),
+
     iv_kv: ($) =>
       choice(
-        seq("at", "=", "[", commaSep($.expr), "]"),
+        seq("at", "=", field("schedule", $.at_schedule)),
         seq("every", "=", $.expr, "from", "=", $.expr, "to", "=", $.expr),
         seq($.stoich_ref, "=", $.expr),
       ),

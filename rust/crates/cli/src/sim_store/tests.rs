@@ -83,9 +83,9 @@ compartments { S, I, R }
 stratify(by = patch)
 parameters { beta : rate in [0.01, 2.0]  gamma : rate in [0.01, 1.0] }
 tables {
-  w : patch = external("w")
-  W : patch × patch = [[0.0, 0.5],
-                       [0.5, 0.0]]
+  w[patch]                  : positive = external("w")
+  W[from: patch, to: patch] : real     = [[0.0, 0.5],
+                                          [0.5, 0.0]]
 }
 let N[l in patch] = S[l] + I[l] + R[l]
 transitions {
@@ -137,8 +137,8 @@ fn fixture_files() -> Vec<(&'static str, String)> {
         ("p.toml", "beta_a = 0.4\nbeta_b = 0.2\ngamma = 0.2\nrho = 0.5\n".into()),
         ("p2.toml", "beta_a = 0.5\nbeta_b = 0.2\ngamma = 0.2\nrho = 0.5\n".into()),
         ("patch.toml", "beta = 0.4\ngamma = 0.2\n".into()),
-        ("w1.tsv", "1.0\n0.5\n".into()),
-        ("w2.tsv", "1.0\n0.7\n".into()),
+        ("w1.tsv", "patch\tw\np0\t1.0\np1\t0.5\n".into()),
+        ("w2.tsv", "patch\tw\np0\t1.0\np1\t0.7\n".into()),
         ("beta_vec.tsv", "a\t0.45\nb\t0.25\n".into()),
         ("cases.tsv", "time\tcases\n1\t3\n2\t4\n3\t5\n".into()),
         ("fit.toml", fit_toml(0.2)),

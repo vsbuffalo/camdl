@@ -96,6 +96,7 @@ fn flow_model() -> CompiledModel {
                     count_grad: Default::default(),
                 })],
                 kind: ir::intervention::InterventionKind::Event,
+                schedule_sources: vec![],
             },
             // scheduled intervention: set V to 50 at t=8.
             Intervention {
@@ -108,6 +109,7 @@ fn flow_model() -> CompiledModel {
                     value_grad: Default::default(),
                 })],
                 kind: ir::intervention::InterventionKind::Scenario,
+                schedule_sources: vec![],
             },
         ],
         observations: vec![],

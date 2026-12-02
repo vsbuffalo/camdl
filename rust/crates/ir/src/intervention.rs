@@ -22,6 +22,18 @@ pub struct RecurringSchedule {
     pub at_day: Option<f64>,
 }
 
+/// One entry of an [`InterventionSchedule::AtUnbound`] schedule before
+/// `bind` expands external list tables and folds external scalar lookups.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ScheduleEntry {
+    /// A single fire-time expression (which may reference an external scalar
+    /// table, a constant, or a parameter).
+    Time(Expr),
+    /// Every instant of one cell of a list table (`summer_start`, `campaigns[p]`).
+    List { table: String, cell: usize },
+}
+
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
 pub enum InterventionSchedule {
@@ -32,6 +44,11 @@ pub enum InterventionSchedule {
     /// at least one entry references a parameter (or another non-constant
     /// expression); a fully constant list is `AtTimes`.
     AtTimesExpr(Vec<Expr>),
+    /// An `at` list with an entry reading an external table (list or scalar).
+    /// `bind` replaces this with `AtTimes` (if every entry resolves to a
+    /// constant) or `AtTimesExpr`; `CompiledModel::new` refuses one that
+    /// reaches it.
+    AtUnbound(Vec<ScheduleEntry>),
     Recurring(RecurringSchedule),
 }
 
@@ -383,6 +400,13 @@ pub struct Intervention {
     /// `interventions {}`). Absent on the wire ⇒ `Scenario` (the default).
     #[serde(default, skip_serializing_if = "InterventionKind::is_scenario")]
     pub kind: InterventionKind,
+    /// External table input names that contributed to this schedule (e.g.
+    /// `["calendar"]`). Populated at compile time for `AtUnbound` schedules
+    /// and preserved when `bind` lowers them to `AtTimes`/`AtTimesExpr`.
+    /// Provenance metadata only (excluded from the model hash), omitted on
+    /// the wire when empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub schedule_sources: Vec<String>,
 }
 
 #[cfg(test)]

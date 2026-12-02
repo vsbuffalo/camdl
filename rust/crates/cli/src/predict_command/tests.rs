@@ -88,9 +88,9 @@ compartments { S, I, R }
 stratify(by = patch)
 parameters { beta : rate in [0.01, 2.0]  gamma : rate in [0.01, 1.0]  rho : probability in [0.05, 0.95] }
 tables {
-  w : patch = external("w")
-  W : patch × patch = [[0.0, 0.5],
-                       [0.5, 0.0]]
+  w[patch]                  : positive = external("w")
+  W[from: patch, to: patch] : real     = [[0.0, 0.5],
+                                          [0.5, 0.0]]
 }
 let N[l in patch] = S[l] + I[l] + R[l]
 transitions {
@@ -175,8 +175,8 @@ fn fixed_point_files() -> Vec<(&'static str, String)> {
         ("point_lagged.toml", format!("{POINT}tau = 5.0\n")),
         ("patch.toml", "beta = 0.4\ngamma = 0.2\nrho = 0.5\n".into()),
         ("patch_cases.tsv", (1..=10).fold("time\tcases\n".to_string(), |s, t| s + &format!("{t}\t{}\n", 2 + t))),
-        ("w1.tsv", "1.0\n0.5\n".into()),
-        ("w2.tsv", "1.0\n0.7\n".into()),
+        ("w1.tsv", "patch\tw\np0\t1.0\np1\t0.5\n".into()),
+        ("w2.tsv", "patch\tw\np0\t1.0\np1\t0.7\n".into()),
     ]
 }
 

@@ -463,6 +463,90 @@
       in
       Parser_errors.push_error ~sp ~ep ~code:"E114" ~msg;
       EConst 0.0
+
+  (* Migration helper for the old table declaration syntax (`name : dim × dim = …`,
+     `name : dim : kind = …`, `a, b : dim = …`, `name : dim 'unit = …`). Emits E128
+     naming the exact replacement form so models written against the old grammar get
+     a direct rewrite rather than a bare E001. *)
+  let unit_lit_spell = function
+    | Days -> "'days" | Weeks -> "'weeks" | Months -> "'months" | Years -> "'years"
+    | PerDay -> "'per_day" | PerWeek -> "'per_week" | PerMonth -> "'per_month"
+    | PerYear -> "'per_year" | Count -> "'count" | Ratio -> "'ratio"
+
+  let param_type_spell = function
+    | PRate -> "rate" | PProbability -> "probability" | PPositive -> "positive"
+    | PCount -> "count" | PReal -> "real" | PInstant -> "instant" | PDuration -> "duration"
+
+  let format_migrated_axes (dims : (string * unit_lit option) list) =
+    let counts = Hashtbl.create 4 in
+    List.iter (fun (d, _) ->
+      Hashtbl.replace counts d (1 + Option.value ~default:0 (Hashtbl.find_opt counts d))
+    ) dims;
+    let label_idx = ref 0 in
+    let letters = [| "a"; "b"; "c"; "d" |] in
+    let axes = List.map (fun (d, _) ->
+      if Option.value ~default:0 (Hashtbl.find_opt counts d) > 1 then begin
+        let lbl =
+          if !label_idx < Array.length letters then letters.(!label_idx)
+          else Printf.sprintf "ax%d" (!label_idx + 1)
+        in
+        incr label_idx;
+        Printf.sprintf "%s: %s" lbl d
+      end else d
+    ) dims in
+    "[" ^ String.concat ", " axes ^ "]"
+
+  let suggested_kind_unit (kind_opt : param_type option) (unit_opt : unit_lit option) =
+    match kind_opt, unit_opt with
+    | Some k, Some u -> Printf.sprintf "%s %s" (param_type_spell k) (unit_lit_spell u)
+    | Some k, None   -> param_type_spell k
+    | None, Some (PerDay | PerWeek | PerMonth | PerYear as u) ->
+      Printf.sprintf "rate %s" (unit_lit_spell u)
+    | None, Some (Days | Weeks | Months | Years as u) ->
+      Printf.sprintf "duration %s" (unit_lit_spell u)
+    | None, Some Count -> "count"
+    | None, Some Ratio -> "real 'ratio"
+    | None, None -> "positive"
+
+  let old_table_decl_error ~sp ~ep ~axes_sp ~axes_ep
+      (names : string list) (dims : (string * unit_lit option) list)
+      (kind_opt : param_type option) (v : expr) : table_decl =
+    let unit_opt = List.find_map snd dims in
+    let axes_str = format_migrated_axes dims in
+    let ku = suggested_kind_unit kind_opt unit_opt in
+    let replacement =
+      match names with
+      | [name] ->
+        let extra =
+          if kind_opt = None && unit_opt = None then " (or `real`, `count`, `probability`, …)"
+          else ""
+        in
+        Printf.sprintf "write `%s%s : %s = …`%s — see `camdl docs language-changes`"
+          name axes_str ku extra
+      | _ ->
+        let lines = List.map (fun n -> Printf.sprintf "`%s%s : %s = …`" n axes_str ku) names in
+        Printf.sprintf "declare each table separately: %s — see `camdl docs language-changes`"
+          (String.concat " and " lines)
+    in
+    let msg = match names with
+      | _ :: _ :: _ ->
+        "multi-name table declarations (`a, b : dim = …`) were removed; \
+         declare one table per line with its own kind"
+      | _ ->
+        "tables now put index axes in brackets on the name and require a cell kind after `:`"
+    in
+    Parser_errors.push_error_hint ~sp ~ep ~code:"E128" ~msg ~hint:replacement;
+    let recovered_axes =
+      List.map (fun (d, _) -> { ta_label = d; ta_dim = d; ta_explicit_label = false }) dims
+    in
+    { tname  = List.hd names;
+      taxes  = recovered_axes;
+      tkind  = Option.value ~default:PReal kind_opt;
+      tunit  = unit_opt;
+      tcell  = TCellOne;
+      tvalue = v;
+      tloc   = Parser_errors.ast_loc_of ~sp:axes_sp ~ep:axes_ep;
+      tspan  = Parser_errors.ast_loc_of ~sp ~ep }
 %}
 
 (* ── Literals & identifiers ────────────────────────────────────────────── *)
@@ -802,34 +886,84 @@ table_decl_sep:
   | t = table_decl COMMA { comma_sep_error ~sp:$startpos ~ep:$endpos "tables"; t }
 
 table_decl:
-  | names = separated_nonempty_list(COMMA, IDENT) COLON dims = table_dims_nonempty COLON kind = param_kind EQ v = expr
-      { { tnames = names; tdims = dims; tcell_kind = Some kind; tvalue = v;
-          tloc = Parser_errors.ast_loc_of ~sp:$startpos(dims) ~ep:$endpos(dims);
+  (* Canonical form with axes: NAME[AXIS, ...] : KIND [UNIT]? ([] | [N])? = VALUE *)
+  | name = IDENT LBRACKET axes = separated_nonempty_list(COMMA, table_axis) RBRACKET COLON kind = param_kind u = table_unit_opt cell = table_cell_opt EQ v = expr
+      { { tname = name; taxes = axes; tkind = kind; tunit = u; tcell = cell; tvalue = v;
+          tloc = Parser_errors.ast_loc_of ~sp:$startpos(axes) ~ep:$endpos(axes);
           tspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
-  | names = separated_nonempty_list(COMMA, IDENT) COLON dims = table_dims_nonempty EQ v = expr
-      { { tnames = names; tdims = dims; tcell_kind = None; tvalue = v;
-          tloc = Parser_errors.ast_loc_of ~sp:$startpos(dims) ~ep:$endpos(dims);
+  (* Canonical form with no axes (unindexed list): NAME : KIND [UNIT]? ([] | [N])? = VALUE *)
+  | name = IDENT COLON kind = param_kind u = table_unit_opt cell = table_cell_opt EQ v = expr
+      { { tname = name; taxes = []; tkind = kind; tunit = u; tcell = cell; tvalue = v;
+          tloc = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos(name);
           tspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
+  (* Bracketed axes with missing `: KIND` — e.g. `pop[patch] = ...` *)
+  | name = IDENT LBRACKET axes = separated_nonempty_list(COMMA, table_axis) RBRACKET EQ v = expr
+      { let axes_str = "[" ^ String.concat ", " (List.map (fun a ->
+            if a.ta_explicit_label then a.ta_label ^ ": " ^ a.ta_dim else a.ta_dim) axes) ^ "]" in
+        Parser_errors.push_error_hint ~sp:$startpos ~ep:$endpos ~code:"E128"
+          ~msg:(Printf.sprintf "table '%s' is missing its cell kind after `:`" name)
+          ~hint:(Printf.sprintf "write `%s%s : positive = …` (or `real`, `count`, `probability`, `rate 'per_day`, `duration 'days`, `instant`) — see `camdl docs language-changes`"
+                   name axes_str);
+        { tname = name; taxes = axes; tkind = PReal; tunit = None; tcell = TCellOne; tvalue = v;
+          tloc = Parser_errors.ast_loc_of ~sp:$startpos(axes) ~ep:$endpos(axes);
+          tspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
+  (* Old forms: refused with E128 naming the exact replacement. *)
+  | name = IDENT COLON dims = old_table_dims COLON kind = param_kind EQ v = expr
+      { old_table_decl_error ~sp:$startpos ~ep:$endpos
+          ~axes_sp:$startpos(dims) ~axes_ep:$endpos(dims) [name] dims (Some kind) v }
+  | name = IDENT COLON dims = old_table_dims EQ v = expr
+      { old_table_decl_error ~sp:$startpos ~ep:$endpos
+          ~axes_sp:$startpos(dims) ~axes_ep:$endpos(dims) [name] dims None v }
+  | first = IDENT COMMA rest = separated_nonempty_list(COMMA, IDENT) COLON dims = old_table_dims COLON kind = param_kind EQ v = expr
+      { old_table_decl_error ~sp:$startpos ~ep:$endpos
+          ~axes_sp:$startpos(dims) ~axes_ep:$endpos(dims) (first :: rest) dims (Some kind) v }
+  | first = IDENT COMMA rest = separated_nonempty_list(COMMA, IDENT) COLON dims = old_table_dims EQ v = expr
+      { old_table_decl_error ~sp:$startpos ~ep:$endpos
+          ~axes_sp:$startpos(dims) ~axes_ep:$endpos(dims) (first :: rest) dims None v }
   | name = IDENT EQ v = expr
-      { { tnames = [name]; tdims = []; tcell_kind = None; tvalue = v;
+      { (* Untyped 0-axis table (`x = read(...)` or `x = 5`): still flows to
+           expander E222 / migration check so existing scalar-seam error fires
+           or emits E128 for non-read scalars. *)
+        { tname = name; taxes = []; tkind = PReal; tunit = None; tcell = TCellOne; tvalue = v;
           tloc = Parser_errors.ast_loc_of ~sp:$startpos(name) ~ep:$endpos(name);
           tspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
 
-(* Dimension-product separator. The canonical form is the Unicode `×` (CROSS);
-   the ASCII `*` (STAR) is accepted as a hand-typeable alias so a model can be
-   written without the glyph. Purely syntactic — both name the same Cartesian
-   product of index sets, so they lower identically. (This mirrors expressions,
-   where `×` and `*` are already interchangeable as `Mul`.) *)
+axis_label:
+  | id = IDENT { id }
+  | FROM       { "from" }
+  | TO         { "to" }
+
+table_axis:
+  | dim = IDENT
+      { { ta_label = dim; ta_dim = dim; ta_explicit_label = false } }
+  | label = axis_label COLON dim = IDENT
+      { { ta_label = label; ta_dim = dim; ta_explicit_label = true } }
+
+table_unit_opt:
+  | (* empty *) { None }
+  | u = unit_lit { Some u }
+
+table_cell_opt:
+  | (* empty *) { TCellOne }
+  | LBRACKET RBRACKET { TCellList }
+  | LBRACKET n = INT RBRACKET
+      { Parser_errors.push_error_hint ~sp:$startpos ~ep:$endpos ~code:"E129"
+          ~msg:(Printf.sprintf "fixed-size table cells (`[%d]`) are not yet supported" n)
+          ~hint:"use `[]` for a variable-length list (e.g. `instant[]`), or index the table by a declared dimension";
+        TCellList }
+
+(* Old dimension-product separator (`×` / `*`), retained only for E128 migration
+   diagnostics on old-syntax table declarations. *)
 dim_sep:
   | CROSS { () }
   | STAR  { () }
 
-table_dims_nonempty:
-  | ds = separated_nonempty_list(dim_sep, table_dim_entry) { ds }
+old_table_dims:
+  | ds = separated_nonempty_list(dim_sep, old_table_dim_entry) { ds }
 
-table_dim_entry:
-  | name = IDENT { TDim name }
-  | name = IDENT u = unit_lit { TDimUnit (name, u) }
+old_table_dim_entry:
+  | name = IDENT { (name, None) }
+  | name = IDENT u = unit_lit { (name, Some u) }
 
 (* ── Function block ─────────────────────────────────────────────────────── *)
 
@@ -1006,7 +1140,7 @@ index_items_opt:
 
 index_item:
   | e = expr { IPosn e }
-  | name = IDENT EQ e = expr { INamed (name, e) }
+  | name = axis_label EQ e = expr { INamed (name, e) }
 
 where_clause_opt:
   | (* empty *) { None }
@@ -1252,6 +1386,20 @@ intervention_decl_sep:
   | i = intervention_decl COMMA
       { comma_sep_error ~sp:$startpos ~ep:$endpos "interventions/events"; i }
 
+schedule_at:
+  | LBRACKET ts = separated_list(COMMA, instant_entry) RBRACKET
+      { SAtTimes ts }
+  | e = schedule_list_expr
+      { SAtList (tpos Time_pos.Instant e ~sp:$startpos ~ep:$endpos) }
+
+schedule_list_expr:
+  | name = IDENT
+      { EIdent (name, Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos) }
+  | name = IDENT LBRACKET items = separated_nonempty_list(COMMA, index_item) RBRACKET
+      { EIndex (name, items, Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos) }
+  | name = IDENT LPAREN args = separated_list(COMMA, kw_expr) RPAREN
+      { EFuncCall (name, args) }
+
 intervention_decl:
   | name = IDENT ibs = index_bindings_opt COLON LBRACE iv_kvs = list(iv_kv) RBRACE guard = where_clause_opt
       { (* Keep ALL `Action` items in source order — a block `set` may carry
@@ -1263,8 +1411,8 @@ intervention_decl:
         { ivname = name; ivindices = ibs; ivaction = actions; ivschedule = sched; ivguard = guard;
           ivloc = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos;
           ivspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
-  | name = IDENT ibs = index_bindings_opt COLON TRANSFER LPAREN kwargs = separated_list(COMMA, transfer_kwarg) RPAREN AT_KW LBRACKET ts = separated_list(COMMA, instant_entry) RBRACKET guard = where_clause_opt
-      { { ivname = name; ivindices = ibs; ivaction = [ATransfer kwargs]; ivschedule = SAtTimes ts; ivguard = guard;
+  | name = IDENT ibs = index_bindings_opt COLON TRANSFER LPAREN kwargs = separated_list(COMMA, transfer_kwarg) RPAREN AT_KW sched = schedule_at guard = where_clause_opt
+      { { ivname = name; ivindices = ibs; ivaction = [ATransfer kwargs]; ivschedule = sched; ivguard = guard;
           ivloc = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos;
           ivspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
   (* transfer(...) { every = T, from = T0, to = T1 } — recurring schedule *)
@@ -1272,9 +1420,9 @@ intervention_decl:
       { { ivname = name; ivindices = ibs; ivaction = [ATransfer kwargs]; ivschedule = sched; ivguard = guard;
           ivloc = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos;
           ivspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
-  (* add(COMP, EXPR) at [...] *)
-  | name = IDENT ibs = index_bindings_opt COLON ADD LPAREN tgt = stoich_ref_item COMMA count = expr RPAREN AT_KW LBRACKET ts = separated_list(COMMA, instant_entry) RBRACKET guard = where_clause_opt
-      { { ivname = name; ivindices = ibs; ivaction = [AAdd (fst tgt, snd tgt, count)]; ivschedule = SAtTimes ts; ivguard = guard;
+  (* add(COMP, EXPR) at ... *)
+  | name = IDENT ibs = index_bindings_opt COLON ADD LPAREN tgt = stoich_ref_item COMMA count = expr RPAREN AT_KW sched = schedule_at guard = where_clause_opt
+      { { ivname = name; ivindices = ibs; ivaction = [AAdd (fst tgt, snd tgt, count)]; ivschedule = sched; ivguard = guard;
           ivloc = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos;
           ivspan = Parser_errors.ast_loc_of ~sp:$startpos ~ep:$endpos } }
   (* add(COMP, EXPR) { every = T, from = T0, to = T1 } — recurring schedule *)
@@ -1421,8 +1569,8 @@ transfer_kwarg:
   | COUNT EQ e = expr      { ("count", e) }
 
 iv_kv:
-  | AT_KW EQ LBRACKET ts = separated_list(COMMA, instant_entry) RBRACKET
-      { `Schedule (SAtTimes ts) }
+  | AT_KW EQ sched = schedule_at
+      { `Schedule sched }
   | EVERY EQ e = expr FROM EQ f = expr TO EQ t = expr
       { `Schedule (SRecurring {
           every = tpos Time_pos.Cadence e ~sp:$startpos(e) ~ep:$endpos(e);

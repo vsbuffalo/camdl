@@ -71,7 +71,7 @@ compartments { S, I }
 dimensions { patch = [a, b, c] }
 stratify(by = patch)
 parameters { gamma : rate }
-tables { w : patch = external("w") }
+tables { w[patch] : positive = external("w") }
 transitions { recovery[p in patch] : I[p] --> S[p] @ gamma * w[p] * I[p] }
 init { S[a] = 10  S[b] = 10  S[c] = 10  I[a] = 5  I[b] = 5  I[c] = 5 }
 simulate { from = 0 'days  to = 5 'days }
@@ -249,15 +249,19 @@ fn forcing_file_without_rows_for_a_stratum_is_refused() {
 }
 
 #[test]
-fn table_file_with_the_wrong_cell_count_is_refused() {
+fn table_file_with_unknown_or_missing_level_is_refused() {
     let fx = Fixture::new();
-    fx.write("w3.tsv", "1\n2\n3\n");
-    fx.write("w4.tsv", "1\n2\n3\n4\n");
+    fx.write("w3.tsv", "patch\tw\na\t1\nb\t2\nc\t3\n");
+    fx.write("w4.tsv", "patch\tw\na\t1\nb\t2\nc\t3\nd\t4\n");
+    fx.write("w2.tsv", "patch\tw\na\t1\nb\t2\n");
     let args = |w: &'static str| vec!["table.camdl", "--param", "gamma=0.1", "--seed", "1", "--table", w];
     ok(&fx.simulate("s3", &args("w=w3.tsv")));
     let err = refused(&fx.simulate("s4", &args("w=w4.tsv")));
     assert!(err.contains("external input 'w'") && err.contains("table 'w'"), "{err}");
-    assert!(err.contains("patch (3 levels) — 3 cells") && err.contains("holds 4 numbers"), "{err}");
+    assert!(err.contains("unknown level 'd'"), "{err}");
+    let err2 = refused(&fx.simulate("s2", &args("w=w2.tsv")));
+    assert!(err2.contains("external input 'w'") && err2.contains("table 'w'"), "{err2}");
+    assert!(err2.contains("missing cell") && err2.contains("patch=c"), "{err2}");
 }
 
 #[test]

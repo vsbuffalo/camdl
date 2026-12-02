@@ -20,8 +20,8 @@ use crate::observation::{
     Likelihood, ObservationModel, ObservationSchedule, PoissonLikelihood, Projection, RegularSchedule,
 };
 use crate::ode_equation::OdeEquation;
-use crate::parameter::{Parameter, PriorDist, UniformPrior};
-use crate::table::{OobPolicy, Table, TableSource};
+use crate::parameter::{ParamKind, Parameter, PriorDist, UniformPrior};
+use crate::table::{OobPolicy, Table, TableAxis, TableValues};
 use crate::time_func::{Sinusoidal, TimeFuncKind, TimeFunction};
 use crate::transition::{DrawMethod, StoichiometryEntry, Transition, TransitionMetadata};
 
@@ -111,9 +111,14 @@ fn representative_model() -> Model {
         }],
         tables: vec![Table {
             name: "contact".into(),
-            source: TableSource::Inline { values: vec![Expr::const_(1.0), Expr::const_(0.5)] },
+            axes: vec![TableAxis {
+                label: "age".into(),
+                dim: "age".into(),
+                levels: vec!["young".into(), "old".into()],
+            }],
+            kind: ParamKind::Real,
+            values: TableValues::Scalars(vec![Expr::const_(1.0), Expr::const_(0.5)]),
             out_of_bounds: OobPolicy::Error,
-            cell_kind: None,
         }],
         interventions: vec![Intervention {
             name: "pulse_vax".into(),
@@ -130,6 +135,7 @@ fn representative_model() -> Model {
                 value_grad: Default::default(),
             })],
             kind: crate::intervention::InterventionKind::Scenario,
+            schedule_sources: vec![],
         }],
         observations: vec![ObservationModel {
             name: "cases".into(),
@@ -214,7 +220,7 @@ fn representative_model() -> Model {
 fn model_golden_hash() {
     // A change that moves this value is a re-key of every model; it lands with
     // an `ir/VERSION` or `HASH_VERSION` bump and says so in its commit.
-    const GOLDEN: &str = "8775b6c24a6393402f3bf493415fd409fae05bc8677dd2b347170fe9c9654b46";
+    const GOLDEN: &str = "b8e5092be2a1f253c79bf4dcf8292d346f1c80f39cffcebba0c5db4f1437ffc8";
     let got = representative_model().content_hash().to_hex();
     assert_eq!(got, GOLDEN, "ir Model golden hash changed (got {got})");
 }

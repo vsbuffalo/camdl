@@ -35,7 +35,7 @@ parameters {
 tables {
   # Mobility coupling: w[p, q] = infection pressure contributed by district q
   # onto district p. Symmetric here; the outpost column/row stays small.
-  w : patch × patch = [[0.0, 0.4, 0.1],
+  w[from: patch, to: patch] : real = [[0.0, 0.4, 0.1],
                        [0.4, 0.0, 0.1],
                        [0.1, 0.1, 0.0]]
 }

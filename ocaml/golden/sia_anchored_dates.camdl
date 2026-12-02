@@ -25,7 +25,7 @@ stratify(by = region)
 
 tables {
   # instant cell-kind: value cells are ISO dates, resolved via origin.
-  sia_time : region × round : instant = read("data/sia_anchored_dates_schedule.tsv")
+  sia_time[region, round] : instant = read("data/sia_anchored_dates_schedule.tsv")
 }
 
 parameters {

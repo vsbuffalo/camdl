@@ -96,6 +96,7 @@ fn sir_model_at(
             fraction: Expr::Const(ConstExpr { value: frac }),
             fraction_grad: Default::default(),
         })],
+        schedule_sources: vec![],
     };
 
     let int_comp = |name: &str| Compartment { name: name.into(), kind: CompartmentKind::Integer };

@@ -1,5 +1,5 @@
-left   age_base.ir.json  model 21951c9db42648e0
-right  age_level_added.ir.json  model 87e368e30580d237
+left   age_base.ir.json  model bb445b1304c0d861
+right  age_level_added.ir.json  model 365ae634bf8c9142
 
 Model: different.
 
@@ -8,8 +8,8 @@ Model
       left   age = [child, adult]
       right  age = [child, adult, elder]
   table C_age: changed: value
-      left   C_age : age × age = [[12.0, 4.0], [4.0, 8.0]]
-      right  C_age : age × age = [[12.0, 4.0, 1.0], [4.0, 8.0, 2.0], [1.0, 2.0, 3.0]]
+      left   C_age[from: age, to: age] : positive = [[12.0, 4.0], [4.0, 8.0]]
+      right  C_age[from: age, to: age] : positive = [[12.0, 4.0, 1.0], [4.0, 8.0, 2.0], [1.0, 2.0, 3.0]]
       note   the two render to the same formula; compare the text as written
   transition infection: unchanged as written; reads changed: table C_age
       both   infection[a in age] : S[a] --> E[a]

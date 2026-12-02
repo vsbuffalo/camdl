@@ -1396,6 +1396,7 @@ mod tests {
             fire: FireSource::Scheduled(InterventionSchedule::AtTimes(times)),
             actions,
             kind: InterventionKind::Event,
+            schedule_sources: vec![],
         }
     }
 

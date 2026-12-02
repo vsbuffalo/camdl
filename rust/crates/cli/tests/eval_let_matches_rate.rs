@@ -42,7 +42,7 @@ forcing {
   }
 }
 tables {
-  k_age : age = [1.0, 2.5]
+  k_age[age] : positive = [1.0, 2.5]
 }
 let seas = 1.0 + amp * seasonal(t)
 let doy = mod(t, 365.0 'days) / (1.0 'days)

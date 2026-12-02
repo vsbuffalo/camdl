@@ -71,6 +71,7 @@ fn model_with_real_event() -> CompiledModel {
                 count_grad: Default::default(),
             })],
             kind: ir::intervention::InterventionKind::Event,
+            schedule_sources: vec![],
         }],
         observations: vec![],
         bindings: vec![],

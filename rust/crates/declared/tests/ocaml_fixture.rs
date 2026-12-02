@@ -197,7 +197,10 @@ fn all_variants_uses_every_declaration_level_variant() {
     assert!(actions().any(|a| matches!(a, Action::Transfer { .. })));
     assert!(actions().any(|a| matches!(a, Action::Set { .. })));
     assert!(actions().any(|a| matches!(a, Action::Add { .. })));
+    assert!(m.tables.iter().any(|t| t.cell == CellCount::One));
+    assert!(m.tables.iter().any(|t| t.cell == CellCount::Many));
     assert!(entries().any(|i| matches!(i.schedule, Schedule::AtTimes { .. })));
+    assert!(entries().any(|i| matches!(i.schedule, Schedule::AtList { .. })));
     assert!(entries().any(|i| matches!(i.schedule, Schedule::Recurring { .. })));
     assert!(entries().any(|i| matches!(i.schedule, Schedule::EveryAtDay { .. })));
 

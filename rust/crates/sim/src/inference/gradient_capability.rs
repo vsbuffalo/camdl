@@ -878,6 +878,7 @@ mod tests {
             fire: FireSource::Scheduled(InterventionSchedule::AtTimes(times)),
             actions,
             kind: InterventionKind::Event,
+            schedule_sources: vec![],
         }
     }
 
@@ -1109,6 +1110,7 @@ mod tests {
                 fraction_grad: Default::default(),
             })],
             kind: InterventionKind::Scenario,
+            schedule_sources: vec![],
         }];
         let msg = gate_err(m, &["beta"]);
         assert!(msg.contains("sia") && msg.contains("reactive"), "{msg}");

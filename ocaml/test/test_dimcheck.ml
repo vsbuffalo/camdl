@@ -801,8 +801,11 @@ let test_unknown_unknown_linking_catches_conflict () =
    every index to a literal level, so only a hand-built model can carry another
    one; the rule holds for the IR anyway. *)
 let test_table_index_is_dimensionless () =
-  let table = { Ir.name = "w"; source = Ir.Inline [ Const 0.1; Const 0.2 ];
-                out_of_bounds = Ir.Error; cell_kind = Some "rate" } in
+  let table = { Ir.name = "w";
+                axes = [{ Ir.axis_label = "a"; axis_dim = "a"; axis_levels = ["a0"; "a1"] }];
+                kind = Ir.Rate;
+                values = Ir.Scalars [ Const 0.1; Const 0.2 ];
+                out_of_bounds = Ir.Error } in
   let model idx = empty_model
     ~compartments:[mk_compartment "S"; mk_compartment "I"]
     ~tables:[table]

@@ -198,6 +198,7 @@ fn model_with_recurring_period(period: f64) -> ir::Model {
             count_grad: Default::default(),
         })],
         kind: Default::default(),
+        schedule_sources: vec![],
     });
     model
 }

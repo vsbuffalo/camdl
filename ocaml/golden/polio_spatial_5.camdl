@@ -32,7 +32,7 @@ tables {
   # Gravity coupling weights (off-diagonal only; used in importation transitions).
   # Row p, col q = relative coupling strength from patch q into patch p.
   # Values reflect geographic proximity (center connects to all; edges connect to neighbors).
-  W_patch : patch × patch = [[0.00, 0.10, 0.05, 0.05, 0.15],
+  W_patch[from: patch, to: patch] : real = [[0.00, 0.10, 0.05, 0.05, 0.15],
                               [0.10, 0.00, 0.10, 0.05, 0.10],
                               [0.05, 0.10, 0.00, 0.10, 0.10],
                               [0.05, 0.05, 0.10, 0.00, 0.15],

@@ -113,6 +113,7 @@ fn test_fraction_transfer_uses_floor_not_round() {
                 fraction_grad: Default::default(),
             }),
         ],
+        schedule_sources: vec![],
     };
 
     let model = CompiledModel::new(minimal_model_with_interventions(
@@ -147,6 +148,7 @@ fn test_fraction_transfer_floor_larger() {
                 fraction_grad: Default::default(),
             }),
         ],
+        schedule_sources: vec![],
     };
 
     let model = CompiledModel::new(minimal_model_with_interventions(
@@ -191,6 +193,7 @@ fn chain_binomial_fires_scheduled_intervention_exactly_once() {
             fraction: Expr::Const(ConstExpr { value: 0.5 }),
             fraction_grad: Default::default(),
         })],
+        schedule_sources: vec![],
     };
 
     // Build a model with a known starting state (S=1000, V=0) and

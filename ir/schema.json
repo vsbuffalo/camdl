@@ -860,35 +860,125 @@
       "additionalProperties": false
     },
 
-    "table": {
-      "description": "A lookup table: inline `values`, or a reference to an `external` table supplied at runtime (exactly one of the two).",
+    "table_axis": {
+      "description": "One axis of a table: its label (for file headers and named lookups), declared dimension name, and ordered levels (covers both stratifying and non-stratifying dimensions; must match `model_structure.dimensions` when stratifying).",
       "type": "object",
-      "required": ["name", "out_of_bounds"],
-      "oneOf": [
-        { "required": ["values"], "not": { "anyOf": [{ "required": ["external"] }, { "required": ["shape"] }] } },
-        { "required": ["external", "shape"], "not": { "required": ["values"] } }
-      ],
+      "required": ["label", "dim", "levels"],
       "properties": {
-        "name": { "type": "string" },
-        "values": { "type": "array", "items": { "$ref": "#/definitions/expr" } },
-        "external": { "type": "string" },
-        "shape": {
-          "description": "An external table's declared axes, in order; the bound file must hold one number per cell (the product of the levels).",
-          "type": "array",
-          "items": {
-            "type": "object",
-            "required": ["dim", "levels"],
-            "properties": {
-              "dim": { "type": "string" },
-              "levels": { "type": "integer", "minimum": 0 }
-            },
-            "additionalProperties": false
-          }
-        },
-        "out_of_bounds": { "type": "string", "enum": ["error"] },
-        "cell_kind": { "type": "string" }
+        "label": { "type": "string" },
+        "dim": { "type": "string" },
+        "levels": { "type": "array", "items": { "type": "string" }, "minItems": 1 }
       },
       "additionalProperties": false
+    },
+
+    "table_default": {
+      "description": "Fallback for cells absent from a bound external file: a scalar number (in the table's declared unit) or an empty list.",
+      "oneOf": [
+        {
+          "type": "object",
+          "required": ["value"],
+          "properties": {
+            "value": { "type": "number" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "type": "string",
+          "const": "empty_list"
+        }
+      ]
+    },
+
+    "table_values": {
+      "description": "A table's values: flat row-major scalars, CSR ragged lists, or an external binding replaced by `bind` before simulation.",
+      "type": "object",
+      "oneOf": [
+        {
+          "required": ["scalars"],
+          "properties": {
+            "scalars": { "type": "array", "items": { "$ref": "#/definitions/expr" } }
+          },
+          "additionalProperties": false
+        },
+        {
+          "required": ["lists"],
+          "properties": {
+            "lists": {
+              "type": "object",
+              "required": ["offsets", "values"],
+              "properties": {
+                "offsets": { "type": "array", "items": { "type": "integer", "minimum": 0 } },
+                "values": { "type": "array", "items": { "$ref": "#/definitions/expr" } }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "required": ["external"],
+          "properties": {
+            "external": {
+              "type": "object",
+              "required": ["external", "cell", "scale"],
+              "properties": {
+                "external": { "type": "string" },
+                "cell": { "type": "string", "enum": ["one", "many"] },
+                "default": { "$ref": "#/definitions/table_default" },
+                "scale": { "type": "number" },
+                "ignore": { "type": "array", "items": { "type": "string" } },
+                "declared_dimensions": { "type": "array", "items": { "type": "string" } }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
+    },
+
+    "table": {
+      "description": "A lookup or list table: axes, cell value kind, values (inline scalars, ragged lists, or external binding), and out-of-bounds policy.",
+      "type": "object",
+      "required": ["name", "axes", "kind", "values", "out_of_bounds"],
+      "properties": {
+        "name": { "type": "string" },
+        "axes": { "type": "array", "items": { "$ref": "#/definitions/table_axis" } },
+        "kind": { "type": "string", "enum": ["rate", "probability", "count", "positive", "real", "instant", "duration"] },
+        "values": { "$ref": "#/definitions/table_values" },
+        "out_of_bounds": { "type": "string", "enum": ["error"] }
+      },
+      "additionalProperties": false
+    },
+
+    "schedule_entry": {
+      "description": "One entry of an `at_unbound` schedule: a single time expression (which may reference an external scalar table) or every instant of one cell of a list table.",
+      "type": "object",
+      "oneOf": [
+        {
+          "required": ["time"],
+          "properties": {
+            "time": { "$ref": "#/definitions/expr" }
+          },
+          "additionalProperties": false
+        },
+        {
+          "required": ["list"],
+          "properties": {
+            "list": {
+              "type": "object",
+              "required": ["table", "cell"],
+              "properties": {
+                "table": { "type": "string" },
+                "cell": { "type": "integer", "minimum": 0 }
+              },
+              "additionalProperties": false
+            }
+          },
+          "additionalProperties": false
+        }
+      ]
     },
 
     "intervention_schedule": {
@@ -907,6 +997,16 @@
             "at_times_expr": {
               "type": "array",
               "items": { "$ref": "#/definitions/expr" }
+            }
+          },
+          "additionalProperties": false
+        },
+        {
+          "required": ["at_unbound"],
+          "properties": {
+            "at_unbound": {
+              "type": "array",
+              "items": { "$ref": "#/definitions/schedule_entry" }
             }
           },
           "additionalProperties": false
@@ -1161,7 +1261,12 @@
         "base_name": { "type": "string" },
         "fire": { "$ref": "#/definitions/fire_source" },
         "actions": { "type": "array", "items": { "$ref": "#/definitions/action" } },
-        "kind": { "type": "string", "enum": ["scenario", "event"] }
+        "kind": { "type": "string", "enum": ["scenario", "event"] },
+        "schedule_sources": {
+          "type": "array",
+          "items": { "type": "string" },
+          "description": "External table input names that contributed to this schedule; preserved across bind as provenance and omitted when empty."
+        }
       },
       "additionalProperties": false
     },

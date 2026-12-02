@@ -1,37 +1,106 @@
 {
-  "ir_version": "0.50",
-  "validated_by": "ocaml-compiler-v0.50",
+  "ir_version": "0.51",
+  "validated_by": "ocaml-compiler-v0.51",
   "model": {
     "name": "seir_spatial_5_inference",
     "version": "0.3",
     "time_unit": "days",
     "description": null,
     "compartments": [
-      { "name": "S_p1", "kind": "integer" },
-      { "name": "S_p2", "kind": "integer" },
-      { "name": "S_p3", "kind": "integer" },
-      { "name": "S_p4", "kind": "integer" },
-      { "name": "S_p5", "kind": "integer" },
-      { "name": "E_p1", "kind": "integer" },
-      { "name": "E_p2", "kind": "integer" },
-      { "name": "E_p3", "kind": "integer" },
-      { "name": "E_p4", "kind": "integer" },
-      { "name": "E_p5", "kind": "integer" },
-      { "name": "I_p1", "kind": "integer" },
-      { "name": "I_p2", "kind": "integer" },
-      { "name": "I_p3", "kind": "integer" },
-      { "name": "I_p4", "kind": "integer" },
-      { "name": "I_p5", "kind": "integer" },
-      { "name": "R_p1", "kind": "integer" },
-      { "name": "R_p2", "kind": "integer" },
-      { "name": "R_p3", "kind": "integer" },
-      { "name": "R_p4", "kind": "integer" },
-      { "name": "R_p5", "kind": "integer" }
+      {
+        "name": "S_p1",
+        "kind": "integer"
+      },
+      {
+        "name": "S_p2",
+        "kind": "integer"
+      },
+      {
+        "name": "S_p3",
+        "kind": "integer"
+      },
+      {
+        "name": "S_p4",
+        "kind": "integer"
+      },
+      {
+        "name": "S_p5",
+        "kind": "integer"
+      },
+      {
+        "name": "E_p1",
+        "kind": "integer"
+      },
+      {
+        "name": "E_p2",
+        "kind": "integer"
+      },
+      {
+        "name": "E_p3",
+        "kind": "integer"
+      },
+      {
+        "name": "E_p4",
+        "kind": "integer"
+      },
+      {
+        "name": "E_p5",
+        "kind": "integer"
+      },
+      {
+        "name": "I_p1",
+        "kind": "integer"
+      },
+      {
+        "name": "I_p2",
+        "kind": "integer"
+      },
+      {
+        "name": "I_p3",
+        "kind": "integer"
+      },
+      {
+        "name": "I_p4",
+        "kind": "integer"
+      },
+      {
+        "name": "I_p5",
+        "kind": "integer"
+      },
+      {
+        "name": "R_p1",
+        "kind": "integer"
+      },
+      {
+        "name": "R_p2",
+        "kind": "integer"
+      },
+      {
+        "name": "R_p3",
+        "kind": "integer"
+      },
+      {
+        "name": "R_p4",
+        "kind": "integer"
+      },
+      {
+        "name": "R_p5",
+        "kind": "integer"
+      }
     ],
     "transitions": [
       {
         "name": "infection_p1",
-        "stoichiometry": [["S_p1", -1], ["E_p1", 1]],
+        "stoichiometry": [
+          [
+            "S_p1",
+            -1
+          ],
+          [
+            "E_p1",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -47,8 +116,12 @@
                         "left": {
                           "bin_op": {
                             "op": "mul",
-                            "left": { "param": "R0" },
-                            "right": { "param": "gamma" }
+                            "left": {
+                              "param": "R0"
+                            },
+                            "right": {
+                              "param": "gamma"
+                            }
                           }
                         },
                         "right": {
@@ -57,8 +130,12 @@
                             "left": {
                               "bin_op": {
                                 "op": "sub",
-                                "left": { "const": 1.0 },
-                                "right": { "param": "amplitude" }
+                                "left": {
+                                  "const": 1.0
+                                },
+                                "right": {
+                                  "param": "amplitude"
+                                }
                               }
                             },
                             "right": {
@@ -67,12 +144,18 @@
                                 "left": {
                                   "bin_op": {
                                     "op": "mul",
-                                    "left": { "param": "amplitude" },
-                                    "right": { "const": 2.0 }
+                                    "left": {
+                                      "param": "amplitude"
+                                    },
+                                    "right": {
+                                      "const": 2.0
+                                    }
                                   }
                                 },
                                 "right": {
-                                  "time_func": { "name": "school" }
+                                  "time_func": {
+                                    "name": "school"
+                                  }
                                 }
                               }
                             }
@@ -80,19 +163,32 @@
                         }
                       }
                     },
-                    "right": { "pop": "S_p1" }
+                    "right": {
+                      "pop": "S_p1"
+                    }
                   }
                 },
                 "right": {
                   "bin_op": {
                     "op": "add",
-                    "left": { "pop": "I_p1" },
-                    "right": { "param": "iota" }
+                    "left": {
+                      "pop": "I_p1"
+                    },
+                    "right": {
+                      "param": "iota"
+                    }
                   }
                 }
               }
             },
-            "right": { "pop_sum": ["S_p1", "E_p1", "I_p1", "R_p1"] }
+            "right": {
+              "pop_sum": [
+                "S_p1",
+                "E_p1",
+                "I_p1",
+                "R_p1"
+              ]
+            }
           }
         },
         "metadata": {
@@ -100,7 +196,11 @@
           "source_compartment": "S_p1",
           "dest_compartment": "E_p1"
         },
-        "draw_method": { "overdispersed": { "param": "sigma_se" } },
+        "draw_method": {
+          "overdispersed": {
+            "param": "sigma_se"
+          }
+        },
         "rate_grad": {
           "R0": {
             "grad": {
@@ -530,7 +630,16 @@
       },
       {
         "name": "infection_p2",
-        "stoichiometry": [["S_p2", -1], ["E_p2", 1]],
+        "stoichiometry": [
+          [
+            "S_p2",
+            -1
+          ],
+          [
+            "E_p2",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -546,8 +655,12 @@
                         "left": {
                           "bin_op": {
                             "op": "mul",
-                            "left": { "param": "R0" },
-                            "right": { "param": "gamma" }
+                            "left": {
+                              "param": "R0"
+                            },
+                            "right": {
+                              "param": "gamma"
+                            }
                           }
                         },
                         "right": {
@@ -556,8 +669,12 @@
                             "left": {
                               "bin_op": {
                                 "op": "sub",
-                                "left": { "const": 1.0 },
-                                "right": { "param": "amplitude" }
+                                "left": {
+                                  "const": 1.0
+                                },
+                                "right": {
+                                  "param": "amplitude"
+                                }
                               }
                             },
                             "right": {
@@ -566,12 +683,18 @@
                                 "left": {
                                   "bin_op": {
                                     "op": "mul",
-                                    "left": { "param": "amplitude" },
-                                    "right": { "const": 2.0 }
+                                    "left": {
+                                      "param": "amplitude"
+                                    },
+                                    "right": {
+                                      "const": 2.0
+                                    }
                                   }
                                 },
                                 "right": {
-                                  "time_func": { "name": "school" }
+                                  "time_func": {
+                                    "name": "school"
+                                  }
                                 }
                               }
                             }
@@ -579,19 +702,32 @@
                         }
                       }
                     },
-                    "right": { "pop": "S_p2" }
+                    "right": {
+                      "pop": "S_p2"
+                    }
                   }
                 },
                 "right": {
                   "bin_op": {
                     "op": "add",
-                    "left": { "pop": "I_p2" },
-                    "right": { "param": "iota" }
+                    "left": {
+                      "pop": "I_p2"
+                    },
+                    "right": {
+                      "param": "iota"
+                    }
                   }
                 }
               }
             },
-            "right": { "pop_sum": ["S_p2", "E_p2", "I_p2", "R_p2"] }
+            "right": {
+              "pop_sum": [
+                "S_p2",
+                "E_p2",
+                "I_p2",
+                "R_p2"
+              ]
+            }
           }
         },
         "metadata": {
@@ -599,7 +735,11 @@
           "source_compartment": "S_p2",
           "dest_compartment": "E_p2"
         },
-        "draw_method": { "overdispersed": { "param": "sigma_se" } },
+        "draw_method": {
+          "overdispersed": {
+            "param": "sigma_se"
+          }
+        },
         "rate_grad": {
           "R0": {
             "grad": {
@@ -1029,7 +1169,16 @@
       },
       {
         "name": "infection_p3",
-        "stoichiometry": [["S_p3", -1], ["E_p3", 1]],
+        "stoichiometry": [
+          [
+            "S_p3",
+            -1
+          ],
+          [
+            "E_p3",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -1045,8 +1194,12 @@
                         "left": {
                           "bin_op": {
                             "op": "mul",
-                            "left": { "param": "R0" },
-                            "right": { "param": "gamma" }
+                            "left": {
+                              "param": "R0"
+                            },
+                            "right": {
+                              "param": "gamma"
+                            }
                           }
                         },
                         "right": {
@@ -1055,8 +1208,12 @@
                             "left": {
                               "bin_op": {
                                 "op": "sub",
-                                "left": { "const": 1.0 },
-                                "right": { "param": "amplitude" }
+                                "left": {
+                                  "const": 1.0
+                                },
+                                "right": {
+                                  "param": "amplitude"
+                                }
                               }
                             },
                             "right": {
@@ -1065,12 +1222,18 @@
                                 "left": {
                                   "bin_op": {
                                     "op": "mul",
-                                    "left": { "param": "amplitude" },
-                                    "right": { "const": 2.0 }
+                                    "left": {
+                                      "param": "amplitude"
+                                    },
+                                    "right": {
+                                      "const": 2.0
+                                    }
                                   }
                                 },
                                 "right": {
-                                  "time_func": { "name": "school" }
+                                  "time_func": {
+                                    "name": "school"
+                                  }
                                 }
                               }
                             }
@@ -1078,19 +1241,32 @@
                         }
                       }
                     },
-                    "right": { "pop": "S_p3" }
+                    "right": {
+                      "pop": "S_p3"
+                    }
                   }
                 },
                 "right": {
                   "bin_op": {
                     "op": "add",
-                    "left": { "pop": "I_p3" },
-                    "right": { "param": "iota" }
+                    "left": {
+                      "pop": "I_p3"
+                    },
+                    "right": {
+                      "param": "iota"
+                    }
                   }
                 }
               }
             },
-            "right": { "pop_sum": ["S_p3", "E_p3", "I_p3", "R_p3"] }
+            "right": {
+              "pop_sum": [
+                "S_p3",
+                "E_p3",
+                "I_p3",
+                "R_p3"
+              ]
+            }
           }
         },
         "metadata": {
@@ -1098,7 +1274,11 @@
           "source_compartment": "S_p3",
           "dest_compartment": "E_p3"
         },
-        "draw_method": { "overdispersed": { "param": "sigma_se" } },
+        "draw_method": {
+          "overdispersed": {
+            "param": "sigma_se"
+          }
+        },
         "rate_grad": {
           "R0": {
             "grad": {
@@ -1528,7 +1708,16 @@
       },
       {
         "name": "infection_p4",
-        "stoichiometry": [["S_p4", -1], ["E_p4", 1]],
+        "stoichiometry": [
+          [
+            "S_p4",
+            -1
+          ],
+          [
+            "E_p4",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -1544,8 +1733,12 @@
                         "left": {
                           "bin_op": {
                             "op": "mul",
-                            "left": { "param": "R0" },
-                            "right": { "param": "gamma" }
+                            "left": {
+                              "param": "R0"
+                            },
+                            "right": {
+                              "param": "gamma"
+                            }
                           }
                         },
                         "right": {
@@ -1554,8 +1747,12 @@
                             "left": {
                               "bin_op": {
                                 "op": "sub",
-                                "left": { "const": 1.0 },
-                                "right": { "param": "amplitude" }
+                                "left": {
+                                  "const": 1.0
+                                },
+                                "right": {
+                                  "param": "amplitude"
+                                }
                               }
                             },
                             "right": {
@@ -1564,12 +1761,18 @@
                                 "left": {
                                   "bin_op": {
                                     "op": "mul",
-                                    "left": { "param": "amplitude" },
-                                    "right": { "const": 2.0 }
+                                    "left": {
+                                      "param": "amplitude"
+                                    },
+                                    "right": {
+                                      "const": 2.0
+                                    }
                                   }
                                 },
                                 "right": {
-                                  "time_func": { "name": "school" }
+                                  "time_func": {
+                                    "name": "school"
+                                  }
                                 }
                               }
                             }
@@ -1577,19 +1780,32 @@
                         }
                       }
                     },
-                    "right": { "pop": "S_p4" }
+                    "right": {
+                      "pop": "S_p4"
+                    }
                   }
                 },
                 "right": {
                   "bin_op": {
                     "op": "add",
-                    "left": { "pop": "I_p4" },
-                    "right": { "param": "iota" }
+                    "left": {
+                      "pop": "I_p4"
+                    },
+                    "right": {
+                      "param": "iota"
+                    }
                   }
                 }
               }
             },
-            "right": { "pop_sum": ["S_p4", "E_p4", "I_p4", "R_p4"] }
+            "right": {
+              "pop_sum": [
+                "S_p4",
+                "E_p4",
+                "I_p4",
+                "R_p4"
+              ]
+            }
           }
         },
         "metadata": {
@@ -1597,7 +1813,11 @@
           "source_compartment": "S_p4",
           "dest_compartment": "E_p4"
         },
-        "draw_method": { "overdispersed": { "param": "sigma_se" } },
+        "draw_method": {
+          "overdispersed": {
+            "param": "sigma_se"
+          }
+        },
         "rate_grad": {
           "R0": {
             "grad": {
@@ -2027,7 +2247,16 @@
       },
       {
         "name": "infection_p5",
-        "stoichiometry": [["S_p5", -1], ["E_p5", 1]],
+        "stoichiometry": [
+          [
+            "S_p5",
+            -1
+          ],
+          [
+            "E_p5",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -2043,8 +2272,12 @@
                         "left": {
                           "bin_op": {
                             "op": "mul",
-                            "left": { "param": "R0" },
-                            "right": { "param": "gamma" }
+                            "left": {
+                              "param": "R0"
+                            },
+                            "right": {
+                              "param": "gamma"
+                            }
                           }
                         },
                         "right": {
@@ -2053,8 +2286,12 @@
                             "left": {
                               "bin_op": {
                                 "op": "sub",
-                                "left": { "const": 1.0 },
-                                "right": { "param": "amplitude" }
+                                "left": {
+                                  "const": 1.0
+                                },
+                                "right": {
+                                  "param": "amplitude"
+                                }
                               }
                             },
                             "right": {
@@ -2063,12 +2300,18 @@
                                 "left": {
                                   "bin_op": {
                                     "op": "mul",
-                                    "left": { "param": "amplitude" },
-                                    "right": { "const": 2.0 }
+                                    "left": {
+                                      "param": "amplitude"
+                                    },
+                                    "right": {
+                                      "const": 2.0
+                                    }
                                   }
                                 },
                                 "right": {
-                                  "time_func": { "name": "school" }
+                                  "time_func": {
+                                    "name": "school"
+                                  }
                                 }
                               }
                             }
@@ -2076,19 +2319,32 @@
                         }
                       }
                     },
-                    "right": { "pop": "S_p5" }
+                    "right": {
+                      "pop": "S_p5"
+                    }
                   }
                 },
                 "right": {
                   "bin_op": {
                     "op": "add",
-                    "left": { "pop": "I_p5" },
-                    "right": { "param": "iota" }
+                    "left": {
+                      "pop": "I_p5"
+                    },
+                    "right": {
+                      "param": "iota"
+                    }
                   }
                 }
               }
             },
-            "right": { "pop_sum": ["S_p5", "E_p5", "I_p5", "R_p5"] }
+            "right": {
+              "pop_sum": [
+                "S_p5",
+                "E_p5",
+                "I_p5",
+                "R_p5"
+              ]
+            }
           }
         },
         "metadata": {
@@ -2096,7 +2352,11 @@
           "source_compartment": "S_p5",
           "dest_compartment": "E_p5"
         },
-        "draw_method": { "overdispersed": { "param": "sigma_se" } },
+        "draw_method": {
+          "overdispersed": {
+            "param": "sigma_se"
+          }
+        },
         "rate_grad": {
           "R0": {
             "grad": {
@@ -2526,7 +2786,16 @@
       },
       {
         "name": "importation_p1_p2",
-        "stoichiometry": [["S_p1", -1], ["E_p1", 1]],
+        "stoichiometry": [
+          [
+            "S_p1",
+            -1
+          ],
+          [
+            "E_p1",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -2539,22 +2808,39 @@
                     "left": {
                       "bin_op": {
                         "op": "mul",
-                        "left": { "param": "kappa" },
+                        "left": {
+                          "param": "kappa"
+                        },
                         "right": {
                           "table_lookup": {
                             "table": "W",
-                            "indices": [{ "const": 1.0 }]
+                            "indices": [
+                              {
+                                "const": 1.0
+                              }
+                            ]
                           }
                         }
                       }
                     },
-                    "right": { "pop": "S_p1" }
+                    "right": {
+                      "pop": "S_p1"
+                    }
                   }
                 },
-                "right": { "pop": "I_p2" }
+                "right": {
+                  "pop": "I_p2"
+                }
               }
             },
-            "right": { "pop_sum": ["S_p2", "E_p2", "I_p2", "R_p2"] }
+            "right": {
+              "pop_sum": [
+                "S_p2",
+                "E_p2",
+                "I_p2",
+                "R_p2"
+              ]
+            }
           }
         },
         "metadata": {
@@ -2634,7 +2920,16 @@
       },
       {
         "name": "importation_p1_p3",
-        "stoichiometry": [["S_p1", -1], ["E_p1", 1]],
+        "stoichiometry": [
+          [
+            "S_p1",
+            -1
+          ],
+          [
+            "E_p1",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -2647,22 +2942,39 @@
                     "left": {
                       "bin_op": {
                         "op": "mul",
-                        "left": { "param": "kappa" },
+                        "left": {
+                          "param": "kappa"
+                        },
                         "right": {
                           "table_lookup": {
                             "table": "W",
-                            "indices": [{ "const": 2.0 }]
+                            "indices": [
+                              {
+                                "const": 2.0
+                              }
+                            ]
                           }
                         }
                       }
                     },
-                    "right": { "pop": "S_p1" }
+                    "right": {
+                      "pop": "S_p1"
+                    }
                   }
                 },
-                "right": { "pop": "I_p3" }
+                "right": {
+                  "pop": "I_p3"
+                }
               }
             },
-            "right": { "pop_sum": ["S_p3", "E_p3", "I_p3", "R_p3"] }
+            "right": {
+              "pop_sum": [
+                "S_p3",
+                "E_p3",
+                "I_p3",
+                "R_p3"
+              ]
+            }
           }
         },
         "metadata": {
@@ -2742,7 +3054,16 @@
       },
       {
         "name": "importation_p1_p4",
-        "stoichiometry": [["S_p1", -1], ["E_p1", 1]],
+        "stoichiometry": [
+          [
+            "S_p1",
+            -1
+          ],
+          [
+            "E_p1",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -2755,22 +3076,39 @@
                     "left": {
                       "bin_op": {
                         "op": "mul",
-                        "left": { "param": "kappa" },
+                        "left": {
+                          "param": "kappa"
+                        },
                         "right": {
                           "table_lookup": {
                             "table": "W",
-                            "indices": [{ "const": 3.0 }]
+                            "indices": [
+                              {
+                                "const": 3.0
+                              }
+                            ]
                           }
                         }
                       }
                     },
-                    "right": { "pop": "S_p1" }
+                    "right": {
+                      "pop": "S_p1"
+                    }
                   }
                 },
-                "right": { "pop": "I_p4" }
+                "right": {
+                  "pop": "I_p4"
+                }
               }
             },
-            "right": { "pop_sum": ["S_p4", "E_p4", "I_p4", "R_p4"] }
+            "right": {
+              "pop_sum": [
+                "S_p4",
+                "E_p4",
+                "I_p4",
+                "R_p4"
+              ]
+            }
           }
         },
         "metadata": {
@@ -2850,7 +3188,16 @@
       },
       {
         "name": "importation_p1_p5",
-        "stoichiometry": [["S_p1", -1], ["E_p1", 1]],
+        "stoichiometry": [
+          [
+            "S_p1",
+            -1
+          ],
+          [
+            "E_p1",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -2863,22 +3210,39 @@
                     "left": {
                       "bin_op": {
                         "op": "mul",
-                        "left": { "param": "kappa" },
+                        "left": {
+                          "param": "kappa"
+                        },
                         "right": {
                           "table_lookup": {
                             "table": "W",
-                            "indices": [{ "const": 4.0 }]
+                            "indices": [
+                              {
+                                "const": 4.0
+                              }
+                            ]
                           }
                         }
                       }
                     },
-                    "right": { "pop": "S_p1" }
+                    "right": {
+                      "pop": "S_p1"
+                    }
                   }
                 },
-                "right": { "pop": "I_p5" }
+                "right": {
+                  "pop": "I_p5"
+                }
               }
             },
-            "right": { "pop_sum": ["S_p5", "E_p5", "I_p5", "R_p5"] }
+            "right": {
+              "pop_sum": [
+                "S_p5",
+                "E_p5",
+                "I_p5",
+                "R_p5"
+              ]
+            }
           }
         },
         "metadata": {
@@ -2958,7 +3322,16 @@
       },
       {
         "name": "importation_p2_p1",
-        "stoichiometry": [["S_p2", -1], ["E_p2", 1]],
+        "stoichiometry": [
+          [
+            "S_p2",
+            -1
+          ],
+          [
+            "E_p2",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -2971,22 +3344,39 @@
                     "left": {
                       "bin_op": {
                         "op": "mul",
-                        "left": { "param": "kappa" },
+                        "left": {
+                          "param": "kappa"
+                        },
                         "right": {
                           "table_lookup": {
                             "table": "W",
-                            "indices": [{ "const": 5.0 }]
+                            "indices": [
+                              {
+                                "const": 5.0
+                              }
+                            ]
                           }
                         }
                       }
                     },
-                    "right": { "pop": "S_p2" }
+                    "right": {
+                      "pop": "S_p2"
+                    }
                   }
                 },
-                "right": { "pop": "I_p1" }
+                "right": {
+                  "pop": "I_p1"
+                }
               }
             },
-            "right": { "pop_sum": ["S_p1", "E_p1", "I_p1", "R_p1"] }
+            "right": {
+              "pop_sum": [
+                "S_p1",
+                "E_p1",
+                "I_p1",
+                "R_p1"
+              ]
+            }
           }
         },
         "metadata": {
@@ -3066,7 +3456,16 @@
       },
       {
         "name": "importation_p2_p3",
-        "stoichiometry": [["S_p2", -1], ["E_p2", 1]],
+        "stoichiometry": [
+          [
+            "S_p2",
+            -1
+          ],
+          [
+            "E_p2",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -3079,22 +3478,39 @@
                     "left": {
                       "bin_op": {
                         "op": "mul",
-                        "left": { "param": "kappa" },
+                        "left": {
+                          "param": "kappa"
+                        },
                         "right": {
                           "table_lookup": {
                             "table": "W",
-                            "indices": [{ "const": 7.0 }]
+                            "indices": [
+                              {
+                                "const": 7.0
+                              }
+                            ]
                           }
                         }
                       }
                     },
-                    "right": { "pop": "S_p2" }
+                    "right": {
+                      "pop": "S_p2"
+                    }
                   }
                 },
-                "right": { "pop": "I_p3" }
+                "right": {
+                  "pop": "I_p3"
+                }
               }
             },
-            "right": { "pop_sum": ["S_p3", "E_p3", "I_p3", "R_p3"] }
+            "right": {
+              "pop_sum": [
+                "S_p3",
+                "E_p3",
+                "I_p3",
+                "R_p3"
+              ]
+            }
           }
         },
         "metadata": {
@@ -3174,7 +3590,16 @@
       },
       {
         "name": "importation_p2_p4",
-        "stoichiometry": [["S_p2", -1], ["E_p2", 1]],
+        "stoichiometry": [
+          [
+            "S_p2",
+            -1
+          ],
+          [
+            "E_p2",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -3187,22 +3612,39 @@
                     "left": {
                       "bin_op": {
                         "op": "mul",
-                        "left": { "param": "kappa" },
+                        "left": {
+                          "param": "kappa"
+                        },
                         "right": {
                           "table_lookup": {
                             "table": "W",
-                            "indices": [{ "const": 8.0 }]
+                            "indices": [
+                              {
+                                "const": 8.0
+                              }
+                            ]
                           }
                         }
                       }
                     },
-                    "right": { "pop": "S_p2" }
+                    "right": {
+                      "pop": "S_p2"
+                    }
                   }
                 },
-                "right": { "pop": "I_p4" }
+                "right": {
+                  "pop": "I_p4"
+                }
               }
             },
-            "right": { "pop_sum": ["S_p4", "E_p4", "I_p4", "R_p4"] }
+            "right": {
+              "pop_sum": [
+                "S_p4",
+                "E_p4",
+                "I_p4",
+                "R_p4"
+              ]
+            }
           }
         },
         "metadata": {
@@ -3282,7 +3724,16 @@
       },
       {
         "name": "importation_p2_p5",
-        "stoichiometry": [["S_p2", -1], ["E_p2", 1]],
+        "stoichiometry": [
+          [
+            "S_p2",
+            -1
+          ],
+          [
+            "E_p2",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -3295,22 +3746,39 @@
                     "left": {
                       "bin_op": {
                         "op": "mul",
-                        "left": { "param": "kappa" },
+                        "left": {
+                          "param": "kappa"
+                        },
                         "right": {
                           "table_lookup": {
                             "table": "W",
-                            "indices": [{ "const": 9.0 }]
+                            "indices": [
+                              {
+                                "const": 9.0
+                              }
+                            ]
                           }
                         }
                       }
                     },
-                    "right": { "pop": "S_p2" }
+                    "right": {
+                      "pop": "S_p2"
+                    }
                   }
                 },
-                "right": { "pop": "I_p5" }
+                "right": {
+                  "pop": "I_p5"
+                }
               }
             },
-            "right": { "pop_sum": ["S_p5", "E_p5", "I_p5", "R_p5"] }
+            "right": {
+              "pop_sum": [
+                "S_p5",
+                "E_p5",
+                "I_p5",
+                "R_p5"
+              ]
+            }
           }
         },
         "metadata": {
@@ -3390,7 +3858,16 @@
       },
       {
         "name": "importation_p3_p1",
-        "stoichiometry": [["S_p3", -1], ["E_p3", 1]],
+        "stoichiometry": [
+          [
+            "S_p3",
+            -1
+          ],
+          [
+            "E_p3",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -3403,22 +3880,39 @@
                     "left": {
                       "bin_op": {
                         "op": "mul",
-                        "left": { "param": "kappa" },
+                        "left": {
+                          "param": "kappa"
+                        },
                         "right": {
                           "table_lookup": {
                             "table": "W",
-                            "indices": [{ "const": 10.0 }]
+                            "indices": [
+                              {
+                                "const": 10.0
+                              }
+                            ]
                           }
                         }
                       }
                     },
-                    "right": { "pop": "S_p3" }
+                    "right": {
+                      "pop": "S_p3"
+                    }
                   }
                 },
-                "right": { "pop": "I_p1" }
+                "right": {
+                  "pop": "I_p1"
+                }
               }
             },
-            "right": { "pop_sum": ["S_p1", "E_p1", "I_p1", "R_p1"] }
+            "right": {
+              "pop_sum": [
+                "S_p1",
+                "E_p1",
+                "I_p1",
+                "R_p1"
+              ]
+            }
           }
         },
         "metadata": {
@@ -3498,7 +3992,16 @@
       },
       {
         "name": "importation_p3_p2",
-        "stoichiometry": [["S_p3", -1], ["E_p3", 1]],
+        "stoichiometry": [
+          [
+            "S_p3",
+            -1
+          ],
+          [
+            "E_p3",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -3511,22 +4014,39 @@
                     "left": {
                       "bin_op": {
                         "op": "mul",
-                        "left": { "param": "kappa" },
+                        "left": {
+                          "param": "kappa"
+                        },
                         "right": {
                           "table_lookup": {
                             "table": "W",
-                            "indices": [{ "const": 11.0 }]
+                            "indices": [
+                              {
+                                "const": 11.0
+                              }
+                            ]
                           }
                         }
                       }
                     },
-                    "right": { "pop": "S_p3" }
+                    "right": {
+                      "pop": "S_p3"
+                    }
                   }
                 },
-                "right": { "pop": "I_p2" }
+                "right": {
+                  "pop": "I_p2"
+                }
               }
             },
-            "right": { "pop_sum": ["S_p2", "E_p2", "I_p2", "R_p2"] }
+            "right": {
+              "pop_sum": [
+                "S_p2",
+                "E_p2",
+                "I_p2",
+                "R_p2"
+              ]
+            }
           }
         },
         "metadata": {
@@ -3606,7 +4126,16 @@
       },
       {
         "name": "importation_p3_p4",
-        "stoichiometry": [["S_p3", -1], ["E_p3", 1]],
+        "stoichiometry": [
+          [
+            "S_p3",
+            -1
+          ],
+          [
+            "E_p3",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -3619,22 +4148,39 @@
                     "left": {
                       "bin_op": {
                         "op": "mul",
-                        "left": { "param": "kappa" },
+                        "left": {
+                          "param": "kappa"
+                        },
                         "right": {
                           "table_lookup": {
                             "table": "W",
-                            "indices": [{ "const": 13.0 }]
+                            "indices": [
+                              {
+                                "const": 13.0
+                              }
+                            ]
                           }
                         }
                       }
                     },
-                    "right": { "pop": "S_p3" }
+                    "right": {
+                      "pop": "S_p3"
+                    }
                   }
                 },
-                "right": { "pop": "I_p4" }
+                "right": {
+                  "pop": "I_p4"
+                }
               }
             },
-            "right": { "pop_sum": ["S_p4", "E_p4", "I_p4", "R_p4"] }
+            "right": {
+              "pop_sum": [
+                "S_p4",
+                "E_p4",
+                "I_p4",
+                "R_p4"
+              ]
+            }
           }
         },
         "metadata": {
@@ -3714,7 +4260,16 @@
       },
       {
         "name": "importation_p3_p5",
-        "stoichiometry": [["S_p3", -1], ["E_p3", 1]],
+        "stoichiometry": [
+          [
+            "S_p3",
+            -1
+          ],
+          [
+            "E_p3",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -3727,22 +4282,39 @@
                     "left": {
                       "bin_op": {
                         "op": "mul",
-                        "left": { "param": "kappa" },
+                        "left": {
+                          "param": "kappa"
+                        },
                         "right": {
                           "table_lookup": {
                             "table": "W",
-                            "indices": [{ "const": 14.0 }]
+                            "indices": [
+                              {
+                                "const": 14.0
+                              }
+                            ]
                           }
                         }
                       }
                     },
-                    "right": { "pop": "S_p3" }
+                    "right": {
+                      "pop": "S_p3"
+                    }
                   }
                 },
-                "right": { "pop": "I_p5" }
+                "right": {
+                  "pop": "I_p5"
+                }
               }
             },
-            "right": { "pop_sum": ["S_p5", "E_p5", "I_p5", "R_p5"] }
+            "right": {
+              "pop_sum": [
+                "S_p5",
+                "E_p5",
+                "I_p5",
+                "R_p5"
+              ]
+            }
           }
         },
         "metadata": {
@@ -3822,7 +4394,16 @@
       },
       {
         "name": "importation_p4_p1",
-        "stoichiometry": [["S_p4", -1], ["E_p4", 1]],
+        "stoichiometry": [
+          [
+            "S_p4",
+            -1
+          ],
+          [
+            "E_p4",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -3835,22 +4416,39 @@
                     "left": {
                       "bin_op": {
                         "op": "mul",
-                        "left": { "param": "kappa" },
+                        "left": {
+                          "param": "kappa"
+                        },
                         "right": {
                           "table_lookup": {
                             "table": "W",
-                            "indices": [{ "const": 15.0 }]
+                            "indices": [
+                              {
+                                "const": 15.0
+                              }
+                            ]
                           }
                         }
                       }
                     },
-                    "right": { "pop": "S_p4" }
+                    "right": {
+                      "pop": "S_p4"
+                    }
                   }
                 },
-                "right": { "pop": "I_p1" }
+                "right": {
+                  "pop": "I_p1"
+                }
               }
             },
-            "right": { "pop_sum": ["S_p1", "E_p1", "I_p1", "R_p1"] }
+            "right": {
+              "pop_sum": [
+                "S_p1",
+                "E_p1",
+                "I_p1",
+                "R_p1"
+              ]
+            }
           }
         },
         "metadata": {
@@ -3930,7 +4528,16 @@
       },
       {
         "name": "importation_p4_p2",
-        "stoichiometry": [["S_p4", -1], ["E_p4", 1]],
+        "stoichiometry": [
+          [
+            "S_p4",
+            -1
+          ],
+          [
+            "E_p4",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -3943,22 +4550,39 @@
                     "left": {
                       "bin_op": {
                         "op": "mul",
-                        "left": { "param": "kappa" },
+                        "left": {
+                          "param": "kappa"
+                        },
                         "right": {
                           "table_lookup": {
                             "table": "W",
-                            "indices": [{ "const": 16.0 }]
+                            "indices": [
+                              {
+                                "const": 16.0
+                              }
+                            ]
                           }
                         }
                       }
                     },
-                    "right": { "pop": "S_p4" }
+                    "right": {
+                      "pop": "S_p4"
+                    }
                   }
                 },
-                "right": { "pop": "I_p2" }
+                "right": {
+                  "pop": "I_p2"
+                }
               }
             },
-            "right": { "pop_sum": ["S_p2", "E_p2", "I_p2", "R_p2"] }
+            "right": {
+              "pop_sum": [
+                "S_p2",
+                "E_p2",
+                "I_p2",
+                "R_p2"
+              ]
+            }
           }
         },
         "metadata": {
@@ -4038,7 +4662,16 @@
       },
       {
         "name": "importation_p4_p3",
-        "stoichiometry": [["S_p4", -1], ["E_p4", 1]],
+        "stoichiometry": [
+          [
+            "S_p4",
+            -1
+          ],
+          [
+            "E_p4",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -4051,22 +4684,39 @@
                     "left": {
                       "bin_op": {
                         "op": "mul",
-                        "left": { "param": "kappa" },
+                        "left": {
+                          "param": "kappa"
+                        },
                         "right": {
                           "table_lookup": {
                             "table": "W",
-                            "indices": [{ "const": 17.0 }]
+                            "indices": [
+                              {
+                                "const": 17.0
+                              }
+                            ]
                           }
                         }
                       }
                     },
-                    "right": { "pop": "S_p4" }
+                    "right": {
+                      "pop": "S_p4"
+                    }
                   }
                 },
-                "right": { "pop": "I_p3" }
+                "right": {
+                  "pop": "I_p3"
+                }
               }
             },
-            "right": { "pop_sum": ["S_p3", "E_p3", "I_p3", "R_p3"] }
+            "right": {
+              "pop_sum": [
+                "S_p3",
+                "E_p3",
+                "I_p3",
+                "R_p3"
+              ]
+            }
           }
         },
         "metadata": {
@@ -4146,7 +4796,16 @@
       },
       {
         "name": "importation_p4_p5",
-        "stoichiometry": [["S_p4", -1], ["E_p4", 1]],
+        "stoichiometry": [
+          [
+            "S_p4",
+            -1
+          ],
+          [
+            "E_p4",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -4159,22 +4818,39 @@
                     "left": {
                       "bin_op": {
                         "op": "mul",
-                        "left": { "param": "kappa" },
+                        "left": {
+                          "param": "kappa"
+                        },
                         "right": {
                           "table_lookup": {
                             "table": "W",
-                            "indices": [{ "const": 19.0 }]
+                            "indices": [
+                              {
+                                "const": 19.0
+                              }
+                            ]
                           }
                         }
                       }
                     },
-                    "right": { "pop": "S_p4" }
+                    "right": {
+                      "pop": "S_p4"
+                    }
                   }
                 },
-                "right": { "pop": "I_p5" }
+                "right": {
+                  "pop": "I_p5"
+                }
               }
             },
-            "right": { "pop_sum": ["S_p5", "E_p5", "I_p5", "R_p5"] }
+            "right": {
+              "pop_sum": [
+                "S_p5",
+                "E_p5",
+                "I_p5",
+                "R_p5"
+              ]
+            }
           }
         },
         "metadata": {
@@ -4254,7 +4930,16 @@
       },
       {
         "name": "importation_p5_p1",
-        "stoichiometry": [["S_p5", -1], ["E_p5", 1]],
+        "stoichiometry": [
+          [
+            "S_p5",
+            -1
+          ],
+          [
+            "E_p5",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -4267,22 +4952,39 @@
                     "left": {
                       "bin_op": {
                         "op": "mul",
-                        "left": { "param": "kappa" },
+                        "left": {
+                          "param": "kappa"
+                        },
                         "right": {
                           "table_lookup": {
                             "table": "W",
-                            "indices": [{ "const": 20.0 }]
+                            "indices": [
+                              {
+                                "const": 20.0
+                              }
+                            ]
                           }
                         }
                       }
                     },
-                    "right": { "pop": "S_p5" }
+                    "right": {
+                      "pop": "S_p5"
+                    }
                   }
                 },
-                "right": { "pop": "I_p1" }
+                "right": {
+                  "pop": "I_p1"
+                }
               }
             },
-            "right": { "pop_sum": ["S_p1", "E_p1", "I_p1", "R_p1"] }
+            "right": {
+              "pop_sum": [
+                "S_p1",
+                "E_p1",
+                "I_p1",
+                "R_p1"
+              ]
+            }
           }
         },
         "metadata": {
@@ -4362,7 +5064,16 @@
       },
       {
         "name": "importation_p5_p2",
-        "stoichiometry": [["S_p5", -1], ["E_p5", 1]],
+        "stoichiometry": [
+          [
+            "S_p5",
+            -1
+          ],
+          [
+            "E_p5",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -4375,22 +5086,39 @@
                     "left": {
                       "bin_op": {
                         "op": "mul",
-                        "left": { "param": "kappa" },
+                        "left": {
+                          "param": "kappa"
+                        },
                         "right": {
                           "table_lookup": {
                             "table": "W",
-                            "indices": [{ "const": 21.0 }]
+                            "indices": [
+                              {
+                                "const": 21.0
+                              }
+                            ]
                           }
                         }
                       }
                     },
-                    "right": { "pop": "S_p5" }
+                    "right": {
+                      "pop": "S_p5"
+                    }
                   }
                 },
-                "right": { "pop": "I_p2" }
+                "right": {
+                  "pop": "I_p2"
+                }
               }
             },
-            "right": { "pop_sum": ["S_p2", "E_p2", "I_p2", "R_p2"] }
+            "right": {
+              "pop_sum": [
+                "S_p2",
+                "E_p2",
+                "I_p2",
+                "R_p2"
+              ]
+            }
           }
         },
         "metadata": {
@@ -4470,7 +5198,16 @@
       },
       {
         "name": "importation_p5_p3",
-        "stoichiometry": [["S_p5", -1], ["E_p5", 1]],
+        "stoichiometry": [
+          [
+            "S_p5",
+            -1
+          ],
+          [
+            "E_p5",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -4483,22 +5220,39 @@
                     "left": {
                       "bin_op": {
                         "op": "mul",
-                        "left": { "param": "kappa" },
+                        "left": {
+                          "param": "kappa"
+                        },
                         "right": {
                           "table_lookup": {
                             "table": "W",
-                            "indices": [{ "const": 22.0 }]
+                            "indices": [
+                              {
+                                "const": 22.0
+                              }
+                            ]
                           }
                         }
                       }
                     },
-                    "right": { "pop": "S_p5" }
+                    "right": {
+                      "pop": "S_p5"
+                    }
                   }
                 },
-                "right": { "pop": "I_p3" }
+                "right": {
+                  "pop": "I_p3"
+                }
               }
             },
-            "right": { "pop_sum": ["S_p3", "E_p3", "I_p3", "R_p3"] }
+            "right": {
+              "pop_sum": [
+                "S_p3",
+                "E_p3",
+                "I_p3",
+                "R_p3"
+              ]
+            }
           }
         },
         "metadata": {
@@ -4578,7 +5332,16 @@
       },
       {
         "name": "importation_p5_p4",
-        "stoichiometry": [["S_p5", -1], ["E_p5", 1]],
+        "stoichiometry": [
+          [
+            "S_p5",
+            -1
+          ],
+          [
+            "E_p5",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "div",
@@ -4591,22 +5354,39 @@
                     "left": {
                       "bin_op": {
                         "op": "mul",
-                        "left": { "param": "kappa" },
+                        "left": {
+                          "param": "kappa"
+                        },
                         "right": {
                           "table_lookup": {
                             "table": "W",
-                            "indices": [{ "const": 23.0 }]
+                            "indices": [
+                              {
+                                "const": 23.0
+                              }
+                            ]
                           }
                         }
                       }
                     },
-                    "right": { "pop": "S_p5" }
+                    "right": {
+                      "pop": "S_p5"
+                    }
                   }
                 },
-                "right": { "pop": "I_p4" }
+                "right": {
+                  "pop": "I_p4"
+                }
               }
             },
-            "right": { "pop_sum": ["S_p4", "E_p4", "I_p4", "R_p4"] }
+            "right": {
+              "pop_sum": [
+                "S_p4",
+                "E_p4",
+                "I_p4",
+                "R_p4"
+              ]
+            }
           }
         },
         "metadata": {
@@ -4686,12 +5466,25 @@
       },
       {
         "name": "progression_p1",
-        "stoichiometry": [["E_p1", -1], ["I_p1", 1]],
+        "stoichiometry": [
+          [
+            "E_p1",
+            -1
+          ],
+          [
+            "I_p1",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
-            "left": { "param": "sigma" },
-            "right": { "pop": "E_p1" }
+            "left": {
+              "param": "sigma"
+            },
+            "right": {
+              "pop": "E_p1"
+            }
           }
         },
         "metadata": {
@@ -4699,16 +5492,35 @@
           "source_compartment": "E_p1",
           "dest_compartment": "I_p1"
         },
-        "rate_grad": {"sigma":{"grad":{"pop":"E_p1"}}}
+        "rate_grad": {
+          "sigma": {
+            "grad": {
+              "pop": "E_p1"
+            }
+          }
+        }
       },
       {
         "name": "progression_p2",
-        "stoichiometry": [["E_p2", -1], ["I_p2", 1]],
+        "stoichiometry": [
+          [
+            "E_p2",
+            -1
+          ],
+          [
+            "I_p2",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
-            "left": { "param": "sigma" },
-            "right": { "pop": "E_p2" }
+            "left": {
+              "param": "sigma"
+            },
+            "right": {
+              "pop": "E_p2"
+            }
           }
         },
         "metadata": {
@@ -4716,16 +5528,35 @@
           "source_compartment": "E_p2",
           "dest_compartment": "I_p2"
         },
-        "rate_grad": {"sigma":{"grad":{"pop":"E_p2"}}}
+        "rate_grad": {
+          "sigma": {
+            "grad": {
+              "pop": "E_p2"
+            }
+          }
+        }
       },
       {
         "name": "progression_p3",
-        "stoichiometry": [["E_p3", -1], ["I_p3", 1]],
+        "stoichiometry": [
+          [
+            "E_p3",
+            -1
+          ],
+          [
+            "I_p3",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
-            "left": { "param": "sigma" },
-            "right": { "pop": "E_p3" }
+            "left": {
+              "param": "sigma"
+            },
+            "right": {
+              "pop": "E_p3"
+            }
           }
         },
         "metadata": {
@@ -4733,16 +5564,35 @@
           "source_compartment": "E_p3",
           "dest_compartment": "I_p3"
         },
-        "rate_grad": {"sigma":{"grad":{"pop":"E_p3"}}}
+        "rate_grad": {
+          "sigma": {
+            "grad": {
+              "pop": "E_p3"
+            }
+          }
+        }
       },
       {
         "name": "progression_p4",
-        "stoichiometry": [["E_p4", -1], ["I_p4", 1]],
+        "stoichiometry": [
+          [
+            "E_p4",
+            -1
+          ],
+          [
+            "I_p4",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
-            "left": { "param": "sigma" },
-            "right": { "pop": "E_p4" }
+            "left": {
+              "param": "sigma"
+            },
+            "right": {
+              "pop": "E_p4"
+            }
           }
         },
         "metadata": {
@@ -4750,16 +5600,35 @@
           "source_compartment": "E_p4",
           "dest_compartment": "I_p4"
         },
-        "rate_grad": {"sigma":{"grad":{"pop":"E_p4"}}}
+        "rate_grad": {
+          "sigma": {
+            "grad": {
+              "pop": "E_p4"
+            }
+          }
+        }
       },
       {
         "name": "progression_p5",
-        "stoichiometry": [["E_p5", -1], ["I_p5", 1]],
+        "stoichiometry": [
+          [
+            "E_p5",
+            -1
+          ],
+          [
+            "I_p5",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
-            "left": { "param": "sigma" },
-            "right": { "pop": "E_p5" }
+            "left": {
+              "param": "sigma"
+            },
+            "right": {
+              "pop": "E_p5"
+            }
           }
         },
         "metadata": {
@@ -4767,16 +5636,35 @@
           "source_compartment": "E_p5",
           "dest_compartment": "I_p5"
         },
-        "rate_grad": {"sigma":{"grad":{"pop":"E_p5"}}}
+        "rate_grad": {
+          "sigma": {
+            "grad": {
+              "pop": "E_p5"
+            }
+          }
+        }
       },
       {
         "name": "recovery_p1",
-        "stoichiometry": [["I_p1", -1], ["R_p1", 1]],
+        "stoichiometry": [
+          [
+            "I_p1",
+            -1
+          ],
+          [
+            "R_p1",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
-            "left": { "param": "gamma" },
-            "right": { "pop": "I_p1" }
+            "left": {
+              "param": "gamma"
+            },
+            "right": {
+              "pop": "I_p1"
+            }
           }
         },
         "metadata": {
@@ -4784,16 +5672,35 @@
           "source_compartment": "I_p1",
           "dest_compartment": "R_p1"
         },
-        "rate_grad": {"gamma":{"grad":{"pop":"I_p1"}}}
+        "rate_grad": {
+          "gamma": {
+            "grad": {
+              "pop": "I_p1"
+            }
+          }
+        }
       },
       {
         "name": "recovery_p2",
-        "stoichiometry": [["I_p2", -1], ["R_p2", 1]],
+        "stoichiometry": [
+          [
+            "I_p2",
+            -1
+          ],
+          [
+            "R_p2",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
-            "left": { "param": "gamma" },
-            "right": { "pop": "I_p2" }
+            "left": {
+              "param": "gamma"
+            },
+            "right": {
+              "pop": "I_p2"
+            }
           }
         },
         "metadata": {
@@ -4801,16 +5708,35 @@
           "source_compartment": "I_p2",
           "dest_compartment": "R_p2"
         },
-        "rate_grad": {"gamma":{"grad":{"pop":"I_p2"}}}
+        "rate_grad": {
+          "gamma": {
+            "grad": {
+              "pop": "I_p2"
+            }
+          }
+        }
       },
       {
         "name": "recovery_p3",
-        "stoichiometry": [["I_p3", -1], ["R_p3", 1]],
+        "stoichiometry": [
+          [
+            "I_p3",
+            -1
+          ],
+          [
+            "R_p3",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
-            "left": { "param": "gamma" },
-            "right": { "pop": "I_p3" }
+            "left": {
+              "param": "gamma"
+            },
+            "right": {
+              "pop": "I_p3"
+            }
           }
         },
         "metadata": {
@@ -4818,16 +5744,35 @@
           "source_compartment": "I_p3",
           "dest_compartment": "R_p3"
         },
-        "rate_grad": {"gamma":{"grad":{"pop":"I_p3"}}}
+        "rate_grad": {
+          "gamma": {
+            "grad": {
+              "pop": "I_p3"
+            }
+          }
+        }
       },
       {
         "name": "recovery_p4",
-        "stoichiometry": [["I_p4", -1], ["R_p4", 1]],
+        "stoichiometry": [
+          [
+            "I_p4",
+            -1
+          ],
+          [
+            "R_p4",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
-            "left": { "param": "gamma" },
-            "right": { "pop": "I_p4" }
+            "left": {
+              "param": "gamma"
+            },
+            "right": {
+              "pop": "I_p4"
+            }
           }
         },
         "metadata": {
@@ -4835,16 +5780,35 @@
           "source_compartment": "I_p4",
           "dest_compartment": "R_p4"
         },
-        "rate_grad": {"gamma":{"grad":{"pop":"I_p4"}}}
+        "rate_grad": {
+          "gamma": {
+            "grad": {
+              "pop": "I_p4"
+            }
+          }
+        }
       },
       {
         "name": "recovery_p5",
-        "stoichiometry": [["I_p5", -1], ["R_p5", 1]],
+        "stoichiometry": [
+          [
+            "I_p5",
+            -1
+          ],
+          [
+            "R_p5",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
-            "left": { "param": "gamma" },
-            "right": { "pop": "I_p5" }
+            "left": {
+              "param": "gamma"
+            },
+            "right": {
+              "pop": "I_p5"
+            }
           }
         },
         "metadata": {
@@ -4852,22 +5816,43 @@
           "source_compartment": "I_p5",
           "dest_compartment": "R_p5"
         },
-        "rate_grad": {"gamma":{"grad":{"pop":"I_p5"}}}
+        "rate_grad": {
+          "gamma": {
+            "grad": {
+              "pop": "I_p5"
+            }
+          }
+        }
       },
       {
         "name": "waning_p1",
-        "stoichiometry": [["R_p1", -1], ["S_p1", 1]],
+        "stoichiometry": [
+          [
+            "R_p1",
+            -1
+          ],
+          [
+            "S_p1",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
             "left": {
               "bin_op": {
                 "op": "div",
-                "left": { "const": 1.0 },
-                "right": { "const": 730.0 }
+                "left": {
+                  "const": 1.0
+                },
+                "right": {
+                  "const": 730.0
+                }
               }
             },
-            "right": { "pop": "R_p1" }
+            "right": {
+              "pop": "R_p1"
+            }
           }
         },
         "metadata": {
@@ -4878,18 +5863,33 @@
       },
       {
         "name": "waning_p2",
-        "stoichiometry": [["R_p2", -1], ["S_p2", 1]],
+        "stoichiometry": [
+          [
+            "R_p2",
+            -1
+          ],
+          [
+            "S_p2",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
             "left": {
               "bin_op": {
                 "op": "div",
-                "left": { "const": 1.0 },
-                "right": { "const": 730.0 }
+                "left": {
+                  "const": 1.0
+                },
+                "right": {
+                  "const": 730.0
+                }
               }
             },
-            "right": { "pop": "R_p2" }
+            "right": {
+              "pop": "R_p2"
+            }
           }
         },
         "metadata": {
@@ -4900,18 +5900,33 @@
       },
       {
         "name": "waning_p3",
-        "stoichiometry": [["R_p3", -1], ["S_p3", 1]],
+        "stoichiometry": [
+          [
+            "R_p3",
+            -1
+          ],
+          [
+            "S_p3",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
             "left": {
               "bin_op": {
                 "op": "div",
-                "left": { "const": 1.0 },
-                "right": { "const": 730.0 }
+                "left": {
+                  "const": 1.0
+                },
+                "right": {
+                  "const": 730.0
+                }
               }
             },
-            "right": { "pop": "R_p3" }
+            "right": {
+              "pop": "R_p3"
+            }
           }
         },
         "metadata": {
@@ -4922,18 +5937,33 @@
       },
       {
         "name": "waning_p4",
-        "stoichiometry": [["R_p4", -1], ["S_p4", 1]],
+        "stoichiometry": [
+          [
+            "R_p4",
+            -1
+          ],
+          [
+            "S_p4",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
             "left": {
               "bin_op": {
                 "op": "div",
-                "left": { "const": 1.0 },
-                "right": { "const": 730.0 }
+                "left": {
+                  "const": 1.0
+                },
+                "right": {
+                  "const": 730.0
+                }
               }
             },
-            "right": { "pop": "R_p4" }
+            "right": {
+              "pop": "R_p4"
+            }
           }
         },
         "metadata": {
@@ -4944,18 +5974,33 @@
       },
       {
         "name": "waning_p5",
-        "stoichiometry": [["R_p5", -1], ["S_p5", 1]],
+        "stoichiometry": [
+          [
+            "R_p5",
+            -1
+          ],
+          [
+            "S_p5",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
             "left": {
               "bin_op": {
                 "op": "div",
-                "left": { "const": 1.0 },
-                "right": { "const": 730.0 }
+                "left": {
+                  "const": 1.0
+                },
+                "right": {
+                  "const": 730.0
+                }
               }
             },
-            "right": { "pop": "R_p5" }
+            "right": {
+              "pop": "R_p5"
+            }
           }
         },
         "metadata": {
@@ -4973,413 +6018,1228 @@
           "periodic": {
             "period": {
               "unchecked_dim": {
-                "inner": { "const": 365.25 },
-                "dim": [0, 1],
+                "inner": {
+                  "const": 365.25
+                },
+                "dim": [
+                  0,
+                  1
+                ],
                 "reason": "unit literal 'days"
               }
             },
             "values": [
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 1.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 },
-              { "const": 0.0 }
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 1.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              },
+              {
+                "const": 0.0
+              }
             ]
           }
         },
-        "dim": [0, 0]
+        "dim": [
+          0,
+          0
+        ]
       }
     ],
     "tables": [
       {
         "name": "W",
-        "values": [
-          { "const": 0.0 },
-          { "const": 0.15 },
-          { "const": 0.05 },
-          { "const": 0.05 },
-          { "const": 0.2 },
-          { "const": 0.15 },
-          { "const": 0.0 },
-          { "const": 0.15 },
-          { "const": 0.05 },
-          { "const": 0.1 },
-          { "const": 0.05 },
-          { "const": 0.15 },
-          { "const": 0.0 },
-          { "const": 0.15 },
-          { "const": 0.1 },
-          { "const": 0.05 },
-          { "const": 0.05 },
-          { "const": 0.15 },
-          { "const": 0.0 },
-          { "const": 0.2 },
-          { "const": 0.2 },
-          { "const": 0.1 },
-          { "const": 0.1 },
-          { "const": 0.2 },
-          { "const": 0.0 }
+        "axes": [
+          {
+            "label": "from",
+            "dim": "patch",
+            "levels": [
+              "p1",
+              "p2",
+              "p3",
+              "p4",
+              "p5"
+            ]
+          },
+          {
+            "label": "to",
+            "dim": "patch",
+            "levels": [
+              "p1",
+              "p2",
+              "p3",
+              "p4",
+              "p5"
+            ]
+          }
         ],
+        "kind": "real",
+        "values": {
+          "scalars": [
+            {
+              "const": 0.0
+            },
+            {
+              "const": 0.15
+            },
+            {
+              "const": 0.05
+            },
+            {
+              "const": 0.05
+            },
+            {
+              "const": 0.2
+            },
+            {
+              "const": 0.15
+            },
+            {
+              "const": 0.0
+            },
+            {
+              "const": 0.15
+            },
+            {
+              "const": 0.05
+            },
+            {
+              "const": 0.1
+            },
+            {
+              "const": 0.05
+            },
+            {
+              "const": 0.15
+            },
+            {
+              "const": 0.0
+            },
+            {
+              "const": 0.15
+            },
+            {
+              "const": 0.1
+            },
+            {
+              "const": 0.05
+            },
+            {
+              "const": 0.05
+            },
+            {
+              "const": 0.15
+            },
+            {
+              "const": 0.0
+            },
+            {
+              "const": 0.2
+            },
+            {
+              "const": 0.2
+            },
+            {
+              "const": 0.1
+            },
+            {
+              "const": 0.1
+            },
+            {
+              "const": 0.2
+            },
+            {
+              "const": 0.0
+            }
+          ]
+        },
         "out_of_bounds": "error"
       }
     ],
@@ -5389,15 +7249,33 @@
         "name": "cases_p1",
         "source": "cases_p1",
         "columns": [
-          { "name": "time", "role": "time" },
-          { "name": "cases_p1", "role": { "value": "count" } }
+          {
+            "name": "time",
+            "role": "time"
+          },
+          {
+            "name": "cases_p1",
+            "role": {
+              "value": "count"
+            }
+          }
         ],
         "scored": "cases_p1",
         "emit_schedule": {
-          "regular": { "start": 0.0, "step": 7.0, "end": 365.0 }
+          "regular": {
+            "start": 0.0,
+            "step": 7.0,
+            "end": 365.0
+          }
         },
-        "covers": { "kind": "until", "offset": 0.0, "span": 7.0 },
-        "projection": { "cumulative_flow": "recovery_p1" },
+        "covers": {
+          "kind": "until",
+          "offset": 0.0,
+          "span": 7.0
+        },
+        "projection": {
+          "cumulative_flow": "recovery_p1"
+        },
         "likelihood": {
           "neg_binomial": {
             "mean": {
@@ -5425,15 +7303,33 @@
         "name": "cases_p2",
         "source": "cases_p2",
         "columns": [
-          { "name": "time", "role": "time" },
-          { "name": "cases_p2", "role": { "value": "count" } }
+          {
+            "name": "time",
+            "role": "time"
+          },
+          {
+            "name": "cases_p2",
+            "role": {
+              "value": "count"
+            }
+          }
         ],
         "scored": "cases_p2",
         "emit_schedule": {
-          "regular": { "start": 0.0, "step": 7.0, "end": 365.0 }
+          "regular": {
+            "start": 0.0,
+            "step": 7.0,
+            "end": 365.0
+          }
         },
-        "covers": { "kind": "until", "offset": 0.0, "span": 7.0 },
-        "projection": { "cumulative_flow": "recovery_p2" },
+        "covers": {
+          "kind": "until",
+          "offset": 0.0,
+          "span": 7.0
+        },
+        "projection": {
+          "cumulative_flow": "recovery_p2"
+        },
         "likelihood": {
           "neg_binomial": {
             "mean": {
@@ -5461,15 +7357,33 @@
         "name": "cases_p3",
         "source": "cases_p3",
         "columns": [
-          { "name": "time", "role": "time" },
-          { "name": "cases_p3", "role": { "value": "count" } }
+          {
+            "name": "time",
+            "role": "time"
+          },
+          {
+            "name": "cases_p3",
+            "role": {
+              "value": "count"
+            }
+          }
         ],
         "scored": "cases_p3",
         "emit_schedule": {
-          "regular": { "start": 0.0, "step": 7.0, "end": 365.0 }
+          "regular": {
+            "start": 0.0,
+            "step": 7.0,
+            "end": 365.0
+          }
         },
-        "covers": { "kind": "until", "offset": 0.0, "span": 7.0 },
-        "projection": { "cumulative_flow": "recovery_p3" },
+        "covers": {
+          "kind": "until",
+          "offset": 0.0,
+          "span": 7.0
+        },
+        "projection": {
+          "cumulative_flow": "recovery_p3"
+        },
         "likelihood": {
           "neg_binomial": {
             "mean": {
@@ -5497,15 +7411,33 @@
         "name": "cases_p4",
         "source": "cases_p4",
         "columns": [
-          { "name": "time", "role": "time" },
-          { "name": "cases_p4", "role": { "value": "count" } }
+          {
+            "name": "time",
+            "role": "time"
+          },
+          {
+            "name": "cases_p4",
+            "role": {
+              "value": "count"
+            }
+          }
         ],
         "scored": "cases_p4",
         "emit_schedule": {
-          "regular": { "start": 0.0, "step": 7.0, "end": 365.0 }
+          "regular": {
+            "start": 0.0,
+            "step": 7.0,
+            "end": 365.0
+          }
         },
-        "covers": { "kind": "until", "offset": 0.0, "span": 7.0 },
-        "projection": { "cumulative_flow": "recovery_p4" },
+        "covers": {
+          "kind": "until",
+          "offset": 0.0,
+          "span": 7.0
+        },
+        "projection": {
+          "cumulative_flow": "recovery_p4"
+        },
         "likelihood": {
           "neg_binomial": {
             "mean": {
@@ -5533,15 +7465,33 @@
         "name": "cases_p5",
         "source": "cases_p5",
         "columns": [
-          { "name": "time", "role": "time" },
-          { "name": "cases_p5", "role": { "value": "count" } }
+          {
+            "name": "time",
+            "role": "time"
+          },
+          {
+            "name": "cases_p5",
+            "role": {
+              "value": "count"
+            }
+          }
         ],
         "scored": "cases_p5",
         "emit_schedule": {
-          "regular": { "start": 0.0, "step": 7.0, "end": 365.0 }
+          "regular": {
+            "start": 0.0,
+            "step": 7.0,
+            "end": 365.0
+          }
         },
-        "covers": { "kind": "until", "offset": 0.0, "span": 7.0 },
-        "projection": { "cumulative_flow": "recovery_p5" },
+        "covers": {
+          "kind": "until",
+          "offset": 0.0,
+          "span": 7.0
+        },
+        "projection": {
+          "cumulative_flow": "recovery_p5"
+        },
         "likelihood": {
           "neg_binomial": {
             "mean": {
@@ -5567,20 +7517,188 @@
       }
     ],
     "parameters": [
-      {"name": "R0", "value": {"mode": "estimated", "bounds": [5.0, 80.0], "prior": "flat"}, "param_kind": "positive", "param_dim": null},
-      {"name": "sigma", "value": {"mode": "estimated", "bounds": [0.01, 0.3], "prior": "flat"}, "param_kind": "rate", "param_dim": null},
-      {"name": "gamma", "value": {"mode": "estimated", "bounds": [0.01, 0.3], "prior": "flat"}, "param_kind": "rate", "param_dim": null},
-      {"name": "kappa", "value": {"mode": "estimated", "bounds": [0.001, 0.5], "prior": "flat"}, "param_kind": "positive", "param_dim": null},
-      {"name": "amplitude", "value": {"mode": "estimated", "bounds": [0.05, 0.7], "prior": "flat"}, "param_kind": "probability", "param_dim": null},
-      {"name": "iota", "value": {"mode": "estimated", "bounds": [1e-08, 0.01], "prior": "flat"}, "param_kind": "positive", "param_dim": null},
-      {"name": "rho", "value": {"mode": "estimated", "bounds": [0.1, 0.9], "prior": "flat"}, "param_kind": "probability", "param_dim": null},
-      {"name": "sigma_se", "value": {"mode": "estimated", "bounds": [0.001, 1.0], "prior": "flat"}, "param_kind": "positive", "param_dim": null},
-      {"name": "N0_p1", "value": {"mode": "estimated", "bounds": [1000.0, 500000.0], "prior": "flat"}, "param_kind": "count", "param_dim": null},
-      {"name": "N0_p2", "value": {"mode": "estimated", "bounds": [1000.0, 500000.0], "prior": "flat"}, "param_kind": "count", "param_dim": null},
-      {"name": "N0_p3", "value": {"mode": "estimated", "bounds": [1000.0, 500000.0], "prior": "flat"}, "param_kind": "count", "param_dim": null},
-      {"name": "N0_p4", "value": {"mode": "estimated", "bounds": [1000.0, 500000.0], "prior": "flat"}, "param_kind": "count", "param_dim": null},
-      {"name": "N0_p5", "value": {"mode": "estimated", "bounds": [1000.0, 500000.0], "prior": "flat"}, "param_kind": "count", "param_dim": null},
-      {"name": "k", "value": {"mode": "estimated", "bounds": [1.0, 100.0], "prior": "flat"}, "param_kind": "positive", "param_dim": null}
+      {
+        "name": "R0",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            5.0,
+            80.0
+          ],
+          "prior": "flat"
+        },
+        "param_kind": "positive",
+        "param_dim": null
+      },
+      {
+        "name": "sigma",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            0.01,
+            0.3
+          ],
+          "prior": "flat"
+        },
+        "param_kind": "rate",
+        "param_dim": null
+      },
+      {
+        "name": "gamma",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            0.01,
+            0.3
+          ],
+          "prior": "flat"
+        },
+        "param_kind": "rate",
+        "param_dim": null
+      },
+      {
+        "name": "kappa",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            0.001,
+            0.5
+          ],
+          "prior": "flat"
+        },
+        "param_kind": "positive",
+        "param_dim": null
+      },
+      {
+        "name": "amplitude",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            0.05,
+            0.7
+          ],
+          "prior": "flat"
+        },
+        "param_kind": "probability",
+        "param_dim": null
+      },
+      {
+        "name": "iota",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            1e-08,
+            0.01
+          ],
+          "prior": "flat"
+        },
+        "param_kind": "positive",
+        "param_dim": null
+      },
+      {
+        "name": "rho",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            0.1,
+            0.9
+          ],
+          "prior": "flat"
+        },
+        "param_kind": "probability",
+        "param_dim": null
+      },
+      {
+        "name": "sigma_se",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            0.001,
+            1.0
+          ],
+          "prior": "flat"
+        },
+        "param_kind": "positive",
+        "param_dim": null
+      },
+      {
+        "name": "N0_p1",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            1000.0,
+            500000.0
+          ],
+          "prior": "flat"
+        },
+        "param_kind": "count",
+        "param_dim": null
+      },
+      {
+        "name": "N0_p2",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            1000.0,
+            500000.0
+          ],
+          "prior": "flat"
+        },
+        "param_kind": "count",
+        "param_dim": null
+      },
+      {
+        "name": "N0_p3",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            1000.0,
+            500000.0
+          ],
+          "prior": "flat"
+        },
+        "param_kind": "count",
+        "param_dim": null
+      },
+      {
+        "name": "N0_p4",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            1000.0,
+            500000.0
+          ],
+          "prior": "flat"
+        },
+        "param_kind": "count",
+        "param_dim": null
+      },
+      {
+        "name": "N0_p5",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            1000.0,
+            500000.0
+          ],
+          "prior": "flat"
+        },
+        "param_kind": "count",
+        "param_dim": null
+      },
+      {
+        "name": "k",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            1.0,
+            100.0
+          ],
+          "prior": "flat"
+        },
+        "param_kind": "positive",
+        "param_dim": null
+      }
     ],
     "initial_conditions": {
       "S_p1": {
@@ -5590,11 +7708,17 @@
             "left": {
               "bin_op": {
                 "op": "mul",
-                "left": { "const": 0.06 },
-                "right": { "param": "N0_p1" }
+                "left": {
+                  "const": 0.06
+                },
+                "right": {
+                  "param": "N0_p1"
+                }
               }
             },
-            "right": { "const": 50.0 }
+            "right": {
+              "const": 50.0
+            }
           }
         }
       },
@@ -5602,8 +7726,12 @@
         "deterministic": {
           "bin_op": {
             "op": "mul",
-            "left": { "const": 0.06 },
-            "right": { "param": "N0_p2" }
+            "left": {
+              "const": 0.06
+            },
+            "right": {
+              "param": "N0_p2"
+            }
           }
         }
       },
@@ -5611,8 +7739,12 @@
         "deterministic": {
           "bin_op": {
             "op": "mul",
-            "left": { "const": 0.06 },
-            "right": { "param": "N0_p3" }
+            "left": {
+              "const": 0.06
+            },
+            "right": {
+              "param": "N0_p3"
+            }
           }
         }
       },
@@ -5620,8 +7752,12 @@
         "deterministic": {
           "bin_op": {
             "op": "mul",
-            "left": { "const": 0.06 },
-            "right": { "param": "N0_p4" }
+            "left": {
+              "const": 0.06
+            },
+            "right": {
+              "param": "N0_p4"
+            }
           }
         }
       },
@@ -5629,22 +7765,36 @@
         "deterministic": {
           "bin_op": {
             "op": "mul",
-            "left": { "const": 0.06 },
-            "right": { "param": "N0_p5" }
+            "left": {
+              "const": 0.06
+            },
+            "right": {
+              "param": "N0_p5"
+            }
           }
         }
       },
-      "I_p1": { "deterministic": { "const": 50.0 } },
+      "I_p1": {
+        "deterministic": {
+          "const": 50.0
+        }
+      },
       "R_p1": {
         "deterministic": {
           "bin_op": {
             "op": "sub",
-            "left": { "param": "N0_p1" },
+            "left": {
+              "param": "N0_p1"
+            },
             "right": {
               "bin_op": {
                 "op": "mul",
-                "left": { "const": 0.06 },
-                "right": { "param": "N0_p1" }
+                "left": {
+                  "const": 0.06
+                },
+                "right": {
+                  "param": "N0_p1"
+                }
               }
             }
           }
@@ -5654,12 +7804,18 @@
         "deterministic": {
           "bin_op": {
             "op": "sub",
-            "left": { "param": "N0_p2" },
+            "left": {
+              "param": "N0_p2"
+            },
             "right": {
               "bin_op": {
                 "op": "mul",
-                "left": { "const": 0.06 },
-                "right": { "param": "N0_p2" }
+                "left": {
+                  "const": 0.06
+                },
+                "right": {
+                  "param": "N0_p2"
+                }
               }
             }
           }
@@ -5669,12 +7825,18 @@
         "deterministic": {
           "bin_op": {
             "op": "sub",
-            "left": { "param": "N0_p3" },
+            "left": {
+              "param": "N0_p3"
+            },
             "right": {
               "bin_op": {
                 "op": "mul",
-                "left": { "const": 0.06 },
-                "right": { "param": "N0_p3" }
+                "left": {
+                  "const": 0.06
+                },
+                "right": {
+                  "param": "N0_p3"
+                }
               }
             }
           }
@@ -5684,12 +7846,18 @@
         "deterministic": {
           "bin_op": {
             "op": "sub",
-            "left": { "param": "N0_p4" },
+            "left": {
+              "param": "N0_p4"
+            },
             "right": {
               "bin_op": {
                 "op": "mul",
-                "left": { "const": 0.06 },
-                "right": { "param": "N0_p4" }
+                "left": {
+                  "const": 0.06
+                },
+                "right": {
+                  "param": "N0_p4"
+                }
               }
             }
           }
@@ -5699,12 +7867,18 @@
         "deterministic": {
           "bin_op": {
             "op": "sub",
-            "left": { "param": "N0_p5" },
+            "left": {
+              "param": "N0_p5"
+            },
             "right": {
               "bin_op": {
                 "op": "mul",
-                "left": { "const": 0.06 },
-                "right": { "param": "N0_p5" }
+                "left": {
+                  "const": 0.06
+                },
+                "right": {
+                  "param": "N0_p5"
+                }
               }
             }
           }
@@ -5712,7 +7886,12 @@
       }
     },
     "output": {
-      "times": { "regular": { "start": 0.0, "step": 1.0 } },
+      "times": {
+        "regular": {
+          "start": 0.0,
+          "step": 1.0
+        }
+      },
       "trajectory": true,
       "observations": true
     },
@@ -5749,17 +7928,44 @@
     ],
     "model_structure": {
       "dimensions": [
-        { "name": "patch", "values": ["p1", "p2", "p3", "p4", "p5"] }
+        {
+          "name": "patch",
+          "values": [
+            "p1",
+            "p2",
+            "p3",
+            "p4",
+            "p5"
+          ]
+        }
       ],
       "compartment_dims": {
-        "S": ["patch"],
-        "E": ["patch"],
-        "I": ["patch"],
-        "R": ["patch"]
+        "S": [
+          "patch"
+        ],
+        "E": [
+          "patch"
+        ],
+        "I": [
+          "patch"
+        ],
+        "R": [
+          "patch"
+        ]
       },
-      "base_compartments": ["S", "E", "I", "R"],
-      "transmission_transitions": ["infection", "importation"],
-      "infectious_compartments": ["I"]
+      "base_compartments": [
+        "S",
+        "E",
+        "I",
+        "R"
+      ],
+      "transmission_transitions": [
+        "infection",
+        "importation"
+      ],
+      "infectious_compartments": [
+        "I"
+      ]
     }
   }
 }

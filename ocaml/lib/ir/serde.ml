@@ -773,58 +773,127 @@ let oob_policy_of_json j =
   | "error" -> Error
   | s -> fail "unknown oob_policy '%s'" s
 
-let table_to_json (t : table) : Yojson.Safe.t =
-  let source_field = match t.source with
-    | Inline vs  -> ("values",   arr (List.map expr_to_json vs))
-    | External { name; _ } -> ("external", str name)
-  in
-  let shape_field = match t.source with
-    | Inline _ -> []
-    | External { shape; _ } ->
-      [("shape", arr (List.map (fun a ->
-           obj [("dim", str a.axis_dim); ("levels", `Int a.axis_levels)]) shape))]
-  in
-  let base = [
-    ("name",          str t.name);
-    source_field;
-  ] @ shape_field @ [
-    ("out_of_bounds", oob_policy_to_json t.out_of_bounds);
-  ] in
-  let with_cell_kind = match t.cell_kind with
-    | None   -> base
-    | Some k -> base @ [("cell_kind", str k)]
-  in
-  obj with_cell_kind
+let cell_count_to_json = function
+  | CellOne  -> str "one"
+  | CellMany -> str "many"
 
-let table_source_of_json j =
+let cell_count_of_json j =
+  match as_string j with
+  | "one"  -> CellOne
+  | "many" -> CellMany
+  | s -> fail "unknown cell_count '%s'" s
+
+let table_default_to_json = function
+  | DefaultValue v   -> obj [("value", flt v)]
+  | DefaultEmptyList -> str "empty_list"
+
+let table_default_of_json = function
+  | `String "empty_list" -> DefaultEmptyList
+  | `Assoc [("value", v)] -> DefaultValue (as_float v)
+  | _ -> fail "table_default must be \"empty_list\" or {\"value\": number}"
+
+let table_axis_to_json (a : table_axis) =
+  obj [
+    ("label",  str a.axis_label);
+    ("dim",    str a.axis_dim);
+    ("levels", arr (List.map str a.axis_levels));
+  ]
+
+let table_axis_of_json j =
+  { axis_label  = as_string (member "label" j);
+    axis_dim    = as_string (member "dim" j);
+    axis_levels = List.map as_string (as_list (member "levels" j)) }
+
+let table_values_to_json (tv : table_values) : Yojson.Safe.t =
+  match tv with
+  | Scalars vs ->
+    obj [("scalars", arr (List.map expr_to_json vs))]
+  | Lists { offsets; values } ->
+    obj [("lists", obj [
+      ("offsets", arr (List.map (fun i -> `Int i) offsets));
+      ("values",  arr (List.map expr_to_json values));
+    ])]
+  | External e ->
+    obj [("external", obj (
+      [ ("external", str e.ext_name);
+        ("cell",     cell_count_to_json e.ext_cell); ]
+      @ (match e.ext_default with None -> [] | Some d -> [("default", table_default_to_json d)])
+      @ [ ("scale", flt e.ext_scale) ]
+      @ (if e.ext_ignore = [] then [] else [("ignore", arr (List.map str e.ext_ignore))])
+      @ (if e.ext_declared_dims = [] then [] else [("declared_dimensions", arr (List.map str e.ext_declared_dims))])
+    ))]
+
+let table_values_of_json j : table_values =
   match j with
-  | `Assoc kvs when List.mem_assoc "external" kvs ->
-    let name = as_string (List.assoc "external" kvs) in
-    let shape = List.map (fun a ->
-        { Ir.axis_dim = as_string (member "dim" a); Ir.axis_levels = as_int (member "levels" a) })
-        (as_list (member "shape" j)) in
-    (Ir.External { name; shape } : Ir.table_source)
-  | _ ->
-    (Ir.Inline (List.map expr_of_json (as_list (member "values" j))) : Ir.table_source)
+  | `Assoc [(key, v)] -> (
+    match key with
+    | "scalars" -> Scalars (List.map expr_of_json (as_list v))
+    | "lists" ->
+      Lists {
+        offsets = List.map as_int (as_list (member "offsets" v));
+        values  = List.map expr_of_json (as_list (member "values" v));
+      }
+    | "external" ->
+      External {
+        ext_name          = as_string (member "external" v);
+        ext_cell          = cell_count_of_json (member "cell" v);
+        ext_default       = (match member_opt "default" v with
+                             | Some `Null | None -> None
+                             | Some d -> Some (table_default_of_json d));
+        ext_scale         = as_float (member "scale" v);
+        ext_ignore        = (match member_opt "ignore" v with
+                             | Some `Null | None -> []
+                             | Some xs -> List.map as_string (as_list xs));
+        ext_declared_dims = (match member_opt "declared_dimensions" v with
+                             | Some `Null | None -> []
+                             | Some xs -> List.map as_string (as_list xs));
+      }
+    | k -> fail "unknown table_values '%s'" k
+  )
+  | _ -> fail "table_values must be a single-key object"
+
+let table_to_json (t : table) : Yojson.Safe.t =
+  obj [
+    ("name",          str t.name);
+    ("axes",          arr (List.map table_axis_to_json t.axes));
+    ("kind",          str (param_kind_name t.kind));
+    ("values",        table_values_to_json t.values);
+    ("out_of_bounds", oob_policy_to_json t.out_of_bounds);
+  ]
 
 let table_of_json j =
+  let kind_str = as_string (member "kind" j) in
+  let kind = match param_kind_of_name kind_str with
+    | Some k -> k
+    | None -> fail "unknown table kind '%s'" kind_str
+  in
   { Ir.name          = as_string (member "name" j);
-    Ir.source        = table_source_of_json j;
-    Ir.out_of_bounds = oob_policy_of_json (member "out_of_bounds" j);
-    Ir.cell_kind     = (match member_opt "cell_kind" j with
-                        | Some `Null | None -> None
-                        | Some k -> Some (as_string k)); }
+    Ir.axes          = List.map table_axis_of_json (as_list (member "axes" j));
+    Ir.kind;
+    Ir.values        = table_values_of_json (member "values" j);
+    Ir.out_of_bounds = oob_policy_of_json (member "out_of_bounds" j); }
 
 (* ── Interventions ───────────────────────────────────────────────────────── *)
+
+let schedule_entry_to_json = function
+  | SchedTime e -> obj [("time", expr_to_json e)]
+  | SchedList { table; cell } ->
+    obj [("list", obj [("table", str table); ("cell", `Int cell)])]
+
+let schedule_entry_of_json = function
+  | `Assoc [("time", v)] -> SchedTime (expr_of_json v)
+  | `Assoc [("list", v)] ->
+    SchedList { table = as_string (member "table" v); cell = as_int (member "cell" v) }
+  | _ -> fail "schedule_entry must be {\"time\": ..} or {\"list\": ..}"
 
 let intervention_schedule_to_json (s : intervention_schedule) : Yojson.Safe.t =
   match s with
   | AtTimes ts ->
     obj [("at_times", arr (List.map flt ts))]
   | AtTimesExpr exprs ->
-    (* Parametric `at [...]`. Its JSON key is distinct from `at_times`, so
-       the decoder tells the two apart by key. *)
     obj [("at_times_expr", arr (List.map expr_to_json exprs))]
+  | AtUnbound entries ->
+    obj [("at_unbound", arr (List.map schedule_entry_to_json entries))]
   | Recurring r ->
     obj [("recurring", obj (
       [(* A start baked from an anchored `simulate { from }` is NaN: null. *)
@@ -842,6 +911,7 @@ let intervention_schedule_of_json j =
     match key with
     | "at_times"      -> AtTimes     (List.map as_float (as_list v))
     | "at_times_expr" -> AtTimesExpr (List.map expr_of_json (as_list v))
+    | "at_unbound"    -> AtUnbound   (List.map schedule_entry_of_json (as_list v))
     | "recurring" ->
       Recurring {
         start  = (match member "start" v with `Null -> Float.nan | x -> as_float x);
@@ -1056,6 +1126,8 @@ let intervention_to_json (iv : intervention) : Yojson.Safe.t =
     (* The default kind is not written: a scenario intervention carries no
        `kind` member, an event carries `"kind": "event"`. *)
     @ (match iv.kind with Event -> [("kind", str "event")] | Scenario -> [])
+    @ (if iv.schedule_sources = [] then []
+       else [("schedule_sources", arr (List.map str iv.schedule_sources))])
   )
 
 let intervention_of_json j =
@@ -1072,6 +1144,9 @@ let intervention_of_json j =
                  | Some _ ->
                    fail "intervention '%s': kind must be \"scenario\" or \"event\""
                      (as_string (member "name" j)));
+    schedule_sources = (match member_opt "schedule_sources" j with
+                        | Some `Null | None -> []
+                        | Some xs -> List.map as_string (as_list xs));
   }
 
 (* ── Observation model ───────────────────────────────────────────────────── *)

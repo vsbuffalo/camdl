@@ -14,7 +14,7 @@ compartments { S, I, R }
 stratify(by = patch)
 parameters { beta : rate in [0.01, 2.0]  gamma : rate in [0.01, 1.0]  rho : probability in [0.05, 0.95] }
 tables {
-  w : patch = external("w")
+  w[patch] : positive = external("w")
 }
 let N[l in patch] = S[l] + I[l] + R[l]
 transitions {
@@ -87,8 +87,8 @@ fn profile_applies_the_table_flag() {
     let tmp = tempfile::tempdir().unwrap();
     let dir = tmp.path();
     std::fs::write(dir.join("patch.camdl"), PATCH).unwrap();
-    std::fs::write(dir.join("w1.tsv"), "1.0\n0.5\n").unwrap();
-    std::fs::write(dir.join("w2.tsv"), "1.0\n0.7\n").unwrap();
+    std::fs::write(dir.join("w1.tsv"), "patch\tw\np0\t1.0\np1\t0.5\n").unwrap();
+    std::fs::write(dir.join("w2.tsv"), "patch\tw\np0\t1.0\np1\t0.7\n").unwrap();
     std::fs::write(dir.join("start.toml"), "beta = 0.4\n").unwrap();
     std::fs::write(dir.join("cases.tsv"), (1..=10).fold("time\tcases\n".to_string(), |s, t| s + &format!("{t}\t{}\n", 2 + t))).unwrap();
     std::fs::write(dir.join("fit.toml"),

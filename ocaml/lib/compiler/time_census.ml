@@ -431,6 +431,7 @@ let schedule_core_found (s : schedule_core) : found =
 let schedule_found (s : schedule_decl) : found =
   match s with
   | SAtTimes ps -> fields ps
+  | SAtList p -> field p
   | SRecurring { every; from; until } -> field every ++ opt field from ++ opt field until
   | SEveryAtDay { every; at_day } -> field every ++ field at_day
 
@@ -532,7 +533,7 @@ let decl_found ~instant_params (d : declaration) : found =
   | DCompartments _ | DStratify _ -> none
   | DParameters ps -> cat (List.map param_found ps)
   | DTables tds ->
-    cat (List.map (fun { tnames = _; tdims = _; tcell_kind = _; tvalue; tloc = _; tspan = _ } ->
+    cat (List.map (fun { tname = _; taxes = _; tkind = _; tunit = _; tcell = _; tvalue; tloc = _; tspan = _ } ->
       in_exprs [tvalue]) tds)
   | DForcing fs -> cat (List.map forcing_found fs)
   | DTransitions trs -> cat (List.map transition_found trs)

@@ -128,9 +128,10 @@ the synthetic block records the truth a recovery check reads.
 
 **`[data.tables]`** — one key per external input the model declares, each mapped
 to the file that supplies it. A model declares an external input as a table,
-`C : patch × patch = external("contact")`, or as a forcing's data,
-`data = external("school")` (language spec §6.5 and §7). Each needs a file when
-the model is run, and `[data.tables]` is where a fit config gives it:
+`C[src: patch, dst: patch] : real 'ratio = external("contact")`, or as a
+forcing's data, `data = external("school")` (language spec §6.5 and §7). Each
+needs a file when the model is run, and `[data.tables]` is where a fit config
+gives it:
 
 ```toml
 [data.tables]
@@ -146,8 +147,10 @@ replaces the config's file for that name, as `--data` replaces a
 declares an external input that nothing binds, when `[data.tables]` or `--table`
 names one the model does not declare, or when the file does not hold what the
 declaration reads: a forcing's file without its `time_col`, `value_col` or
-`key_col`, or with no row for one of its levels; a table's file without exactly
-one number per cell.
+`key_col`, or with no row for one of its levels; or a table's long-format
+TSV/CSV file missing its expected axis or value headers, containing an unknown
+level or out-of-range value, or missing a cell without `default` (language spec
+§6.2, §6.5).
 
 A bound file enters the fit's identity by its bytes, not its path: the same
 bytes under another path are the same fit (and are reused), and one changed byte

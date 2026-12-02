@@ -409,11 +409,12 @@ let definition env (lb : let_binding) : D.definition_decl =
     df_text = text env lb.lspan }
 
 let table env (t : Ast.table_decl) : D.table_decl =
-  { tb_names = t.tnames;
-    tb_dims = List.map (function
-      | TDim d -> { D.td_dim = d; td_unit = None }
-      | TDimUnit (d, u) -> { D.td_dim = d; td_unit = Some (unit_lit u) }) t.tdims;
-    tb_cell_kind = Option.map param_kind t.tcell_kind;
+  { tb_name = t.tname;
+    tb_axes = List.map (fun (a : Ast.table_axis_decl) ->
+      { D.ta_label = a.ta_label; ta_dim = a.ta_dim }) t.taxes;
+    tb_kind = param_kind t.tkind;
+    tb_unit = Option.map unit_lit t.tunit;
+    tb_cell = (match t.tcell with TCellOne -> Ir.CellOne | TCellList -> Ir.CellMany);
     tb_value = dexpr env top t.tvalue;
     tb_text = text env t.tspan }
 
@@ -527,6 +528,7 @@ let intervention env (iv : Ast.intervention_decl) : D.intervention_decl =
     iv_actions = List.map (action env pos) iv.ivaction;
     iv_schedule = (match iv.ivschedule with
       | SAtTimes ps -> ShAtTimes (List.map (fun p -> dexpr env pos (Time_pos.expr p)) ps)
+      | SAtList p   -> ShAtList (dexpr env pos (Time_pos.expr p))
       | SRecurring { every; from; until } ->
         ShRecurring { sh_every = dexpr env pos (Time_pos.expr every);
                       sh_from = Option.map (fun p -> dexpr env pos (Time_pos.expr p)) from;
@@ -711,8 +713,7 @@ let build_detail ~(source : Source_cache.t) (ctx : Expander.context)
       | DLet lb -> [ at "let" lb.lname definition lb ] | _ -> []);
     dm_tables = each (function
       | DTables ts ->
-        List.map (fun (t : Ast.table_decl) ->
-          at "table" (String.concat ", " t.tnames) table t) ts
+        List.map (fun (t : Ast.table_decl) -> at "table" t.tname table t) ts
       | _ -> []);
     dm_time_inputs = each (function
       | DForcing fs ->

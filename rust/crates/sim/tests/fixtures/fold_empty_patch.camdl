@@ -15,7 +15,7 @@ compartments { S, I, R }
 stratify(by = patch)
 parameters { beta : rate in [0.01, 2.0]  gamma : rate in [0.01, 1.0] }
 tables {
-  W : patch × patch = [[0.0, 0.5, 0.0],
+  W[from: patch, to: patch] : real = [[0.0, 0.5, 0.0],
                        [0.5, 0.0, 0.0],
                        [0.0, 0.0, 0.0]]
 }

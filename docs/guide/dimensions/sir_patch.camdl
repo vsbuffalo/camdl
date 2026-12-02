@@ -17,7 +17,9 @@ parameters {
 let N[p in patch] = S[p] + I[p] + R[p]
 
 tables {
-  pop, area_km2, density : patch = read("data/patch_features.tsv")
+  pop[patch]      : count    = read("data/patch_features.tsv")
+  area_km2[patch] : positive = read("data/patch_features.tsv")
+  density[patch]  : positive = read("data/patch_features.tsv")
 }
 
 transitions {

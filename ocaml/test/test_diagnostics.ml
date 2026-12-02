@@ -999,7 +999,7 @@ let located_cases = [
             values = [1.0, 0.5] } }";
   "E302 table cell, at the table", "E302", 9,
   sir_with ~transitions:recovery
-    ~extra:"dimensions { age = [young, old] }\ntables { mu : age 'count = [beta, beta] }";
+    ~extra:"dimensions { age = [young, old] }\ntables { mu[age] : count = [beta, beta] }";
   "E305 balance expression, at the balance", "E305", 21,
   sir_with ~extra:"" ~transitions:recovery ^ "balance {\n  R = beta\n}\n";
 ]

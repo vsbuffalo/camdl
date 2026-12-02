@@ -209,7 +209,7 @@ let test_indexed_kinds () =
   dimensions { age = [child, adult] }
   compartments { S, I }
   stratify(by = age, only = [S])
-  tables { w : age = [1.0, 2.0] }
+  tables { w[age] : positive = [1.0, 2.0] }
   let per_age[a in age] = S[a]
   let shaped : age = [1.0, 2.0]
   parameters {

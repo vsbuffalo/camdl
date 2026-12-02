@@ -303,17 +303,20 @@ let forcing_sites acc (tf : time_function) =
            (Has dimensionless) (E e)) modes)
 
 let table_sites acc (tbl : table) =
-  let { name; source; out_of_bounds = _; cell_kind = _ } = tbl in
-  match source with
-  | External _ -> ()
-  | Inline values ->
+  let { name; axes = _; kind = _; values; out_of_bounds = _ } = tbl in
+  let check_values vs =
     List.iteri (fun k e ->
       let role = Printf.sprintf "table '%s' value %d" name k in
       (* A literal cell is read in the table's declared unit, like a constant
          forcing argument. *)
       let obligation =
         if is_constant_expr e then Exempt Constant_argument else Equals (K_table name) in
-      add acc ~subject:(STable name) ~role ~code:"E302" obligation (E e)) values
+      add acc ~subject:(STable name) ~role ~code:"E302" obligation (E e)) vs
+  in
+  match values with
+  | External _ -> ()
+  | Scalars vs -> check_values vs
+  | Lists { offsets = _; values = vs } -> check_values vs
 
 (* A transfer moves a fraction of a compartment, or a number of people; an
    assignment or an addition is a number of people. *)
@@ -349,7 +352,7 @@ let rec trigger_sites acc ~scored_of ?subject ~role (t : trigger_expr) =
   | TENot a -> trigger_sites acc ~scored_of ?subject ~role a
 
 let intervention_sites acc ~scored_of (iv : intervention) =
-  let { name; base_name = _; fire; actions; kind = _ } = iv in
+  let { name; base_name = _; fire; actions; kind = _; schedule_sources = _ } = iv in
   let subject = Some (SIntervention name) in
   let role = Printf.sprintf "intervention '%s'" name in
   (match fire with
@@ -358,7 +361,13 @@ let intervention_sites acc ~scored_of (iv : intervention) =
       | AtTimes _ | Recurring _ -> ()
       | AtTimesExpr es ->
         List.iter (fun e -> add acc ?subject ~role:(role ^ " time") ~code:"E315"
-                              ~literals:Whole_terms (Has time) (E e)) es)
+                              ~literals:Whole_terms (Has time) (E e)) es
+      | AtUnbound entries ->
+        List.iter (function
+          | SchedTime e ->
+            add acc ?subject ~role:(role ^ " time") ~code:"E315"
+              ~literals:Whole_terms (Has time) (E e)
+          | SchedList _ -> ()) entries)
    | Reactive { when_; after = _; once = _; cooldown = _ } ->
      trigger_sites acc ~scored_of ?subject ~role when_);
   List.iter (action_sites acc ?subject ~role) actions

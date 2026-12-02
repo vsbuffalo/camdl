@@ -1,4 +1,4 @@
-patch	age	pop
+patch	age	pop_pa
 north	child	22000
 north	adult	72000
 north	elder	26000

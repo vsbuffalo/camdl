@@ -37,6 +37,7 @@ fn intervention_set_on_real_compartment_is_exact() {
             value_grad: Default::default(),
         })],
         kind: ir::intervention::InterventionKind::Scenario,
+        schedule_sources: vec![],
     });
 
     let compiled = CompiledModel::new(model.clone()).unwrap();
@@ -83,6 +84,7 @@ fn intervention_set_negative_on_real_compartment_errors() {
             value_grad: Default::default(),
         })],
         kind: ir::intervention::InterventionKind::Scenario,
+        schedule_sources: vec![],
     });
 
     let compiled = CompiledModel::new(model.clone()).unwrap();

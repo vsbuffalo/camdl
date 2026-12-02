@@ -1,4 +1,4 @@
-patch	patch	weight
+from	to	adj
 north	south	0.10
 north	east	0.05
 south	north	0.10

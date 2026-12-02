@@ -18,7 +18,7 @@ parameters {
 
 tables {
   # Off-diagonal only: no within-sex transmission.
-  B_sex : sex × sex = [[0.0,     beta_mf],
+  B_sex[to: sex, from: sex] : rate 'per_day = [[0.0,     beta_mf],
                         [beta_fm, 0.0    ]]
 }
 

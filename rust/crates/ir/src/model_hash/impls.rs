@@ -45,8 +45,8 @@ use crate::expr::{
 use crate::intervention::{
     AbsoluteTransfer, Action, AddAction, CmpOp, FractionTransfer, GroupedAmount, GroupedTransfer,
     SetAction, FireSource, Intervention, InterventionKind,
-    InterventionSchedule, ObsReducer, ReactiveTrigger, RecurringSchedule, TriggerExpr,
-    TriggerQuantity, TriggerThreshold,
+    InterventionSchedule, ObsReducer, ReactiveTrigger, RecurringSchedule, ScheduleEntry,
+    TriggerExpr, TriggerQuantity, TriggerThreshold,
 };
 use crate::model::{
     BalanceSpec, Binding, Compartment, CompartmentKind, Dimension, InitCountLaw, InitRealLaw,
@@ -65,7 +65,7 @@ use crate::parameter::{
     BetaPrior, ExponentialPrior, GammaPrior, HalfNormalPrior, LogNormalPrior, LogUniformPrior,
     Constant, NormalPrior, TruncatedNormalPrior, UniformPrior, HierarchicalKind, HierarchicalPrior, ParamKind, ParamValue, Parameter, PriorDist, PriorSpec,
 };
-use crate::table::{OobPolicy, Table, TableAxis, TableSource};
+use crate::table::{CellCount, ExternalTable, OobPolicy, Table, TableAxis, TableDefault, TableValues};
 use crate::time_func::{
     BSpline, BSplineKnots, ExternalSeries, Fourier, InterpMethod, InterpSource, Interpolated,
     Periodic, PeriodicSpline, Piecewise, SeriesKey,
@@ -816,24 +816,83 @@ impl ContentAddressed for OobPolicy {
     }
 }
 
-impl ContentAddressed for TableSource {
+impl ContentAddressed for TableAxis {
     fn hash_into(&self, h: &mut CanonicalHasher) {
-        header(h, "ir::table::TableSource");
+        let TableAxis { label, dim, levels } = self;
+        header(h, "ir::table::TableAxis");
+        h.write_str(label);
+        h.write_str(dim);
+        h.write_len(levels.len() as u64);
+        for lv in levels {
+            h.write_str(lv);
+        }
+    }
+}
+
+impl ContentAddressed for CellCount {
+    fn hash_into(&self, h: &mut CanonicalHasher) {
+        header(h, "ir::table::CellCount");
+        let idx: u32 = match self {
+            CellCount::One  => 0,
+            CellCount::Many => 1,
+        };
+        h.write_u32(idx);
+    }
+}
+
+impl ContentAddressed for TableDefault {
+    fn hash_into(&self, h: &mut CanonicalHasher) {
+        header(h, "ir::table::TableDefault");
         match self {
-            TableSource::Inline { values } => {
+            TableDefault::Value(v) => {
+                h.write_u32(0);
+                h.write_f64_bits(*v);
+            }
+            TableDefault::EmptyList => {
+                h.write_u32(1);
+            }
+        }
+    }
+}
+
+impl ContentAddressed for ExternalTable {
+    fn hash_into(&self, h: &mut CanonicalHasher) {
+        let ExternalTable { external, cell, default, scale, ignore, declared_dimensions } = self;
+        header(h, "ir::table::ExternalTable");
+        h.write_str(external);
+        cell.hash_into(h);
+        default.hash_into(h);
+        h.write_f64_bits(*scale);
+        h.write_len(ignore.len() as u64);
+        for col in ignore {
+            h.write_str(col);
+        }
+        h.write_len(declared_dimensions.len() as u64);
+        for dim in declared_dimensions {
+            h.write_str(dim);
+        }
+    }
+}
+
+impl ContentAddressed for TableValues {
+    fn hash_into(&self, h: &mut CanonicalHasher) {
+        header(h, "ir::table::TableValues");
+        match self {
+            TableValues::Scalars(values) => {
                 h.write_u32(0);
                 values.hash_into(h);
             }
-            TableSource::External { external, shape } => {
+            TableValues::Lists { offsets, values } => {
                 h.write_u32(1);
-                h.write_str(external);
-                // The declared shape is what the bound file is checked against;
-                // the file itself is a run input, hashed with the run's inputs.
-                h.write_len(shape.len() as u64);
-                for TableAxis { dim, levels } in shape {
-                    h.write_str(dim);
-                    h.write_u64(*levels as u64);
+                h.write_len(offsets.len() as u64);
+                for &o in offsets {
+                    h.write_u64(o as u64);
                 }
+                values.hash_into(h);
+            }
+            TableValues::External(ext) => {
+                h.write_u32(2);
+                ext.hash_into(h);
             }
         }
     }
@@ -843,12 +902,13 @@ impl ContentAddressed for Table {
     fn hash_into(&self, h: &mut CanonicalHasher) {
         // Exhaustive destructure: a new IR field must not silently escape the
         // model hash — add it below, or bind it `_` with the reason.
-        let Table { name, source, out_of_bounds, cell_kind } = self;
+        let Table { name, axes, kind, values, out_of_bounds } = self;
         header(h, "ir::table::Table");
         h.write_str(name);
-        source.hash_into(h);
+        axes.hash_into(h);
+        kind.hash_into(h);
+        values.hash_into(h);
         out_of_bounds.hash_into(h);
-        cell_kind.hash_into(h);
     }
 }
 
@@ -1026,6 +1086,23 @@ impl ContentAddressed for RecurringSchedule {
     }
 }
 
+impl ContentAddressed for ScheduleEntry {
+    fn hash_into(&self, h: &mut CanonicalHasher) {
+        header(h, "ir::intervention::ScheduleEntry");
+        match self {
+            ScheduleEntry::Time(expr) => {
+                h.write_u32(0);
+                expr.hash_into(h);
+            }
+            ScheduleEntry::List { table, cell } => {
+                h.write_u32(1);
+                h.write_str(table);
+                h.write_u64(*cell as u64);
+            }
+        }
+    }
+}
+
 impl ContentAddressed for InterventionSchedule {
     fn hash_into(&self, h: &mut CanonicalHasher) {
         header(h, "ir::intervention::InterventionSchedule");
@@ -1041,6 +1118,10 @@ impl ContentAddressed for InterventionSchedule {
             InterventionSchedule::Recurring(r) => {
                 h.write_u32(2);
                 r.hash_into(h);
+            }
+            InterventionSchedule::AtUnbound(entries) => {
+                h.write_u32(3);
+                entries.hash_into(h);
             }
         }
     }
@@ -1221,7 +1302,11 @@ impl ContentAddressed for Intervention {
     fn hash_into(&self, h: &mut CanonicalHasher) {
         // Exhaustive destructure: a new IR field must not silently escape the
         // model hash — add it below, or bind it `_` with the reason.
-        let Intervention { name, base_name, fire, actions, kind } = self;
+        // `schedule_sources` is provenance metadata (which external table names
+        // contributed to this schedule), analogous to `TimeFunction::data_source`;
+        // the unbound declaration (`AtUnbound`) or bound fire times (`AtTimes`)
+        // already enter the hash via `fire`.
+        let Intervention { name, base_name, fire, actions, kind, schedule_sources: _ } = self;
         header(h, "ir::intervention::Intervention");
         h.write_str(name);
         base_name.hash_into(h);

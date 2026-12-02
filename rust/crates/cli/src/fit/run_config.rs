@@ -308,7 +308,7 @@ pub(crate) fn resolve(
     // `[data.tables]` names, once, the same way: every loader after this reads
     // the bound model, and what was read is kept for the identity and the fit
     // folder.
-    let (compiled_ir, tables) = super::bind_tables_into_temp_ir(&compiled_ir, &config.problem)
+    let (compiled_ir, tables) = super::bind_tables_into_temp_ir(Some(out), &compiled_ir, &config.problem)
         .unwrap_or_else(|e| {
             out.fail(format!("error: {fit_path}: {e}"));
         });
@@ -323,7 +323,7 @@ pub(crate) fn resolve(
             .unwrap_or_else(|e| out.fail(format!("error: {}", e)));
         let lean = super::resolve_anchors_into_temp_ir(None, &lean, &config.problem)
             .unwrap_or_else(|e| out.fail(format!("error: {}", e)));
-        let (lean, _) = super::bind_tables_into_temp_ir(&lean, &config.problem)
+        let (lean, _) = super::bind_tables_into_temp_ir(None, &lean, &config.problem)
             .unwrap_or_else(|e| out.fail(format!("error: {fit_path}: {e}")));
         Some(lean)
     } else {

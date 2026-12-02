@@ -1430,16 +1430,39 @@ fn offset_origin_effects_fire_on_the_runs_grid() {
 }
 
 /// `at [2.3, 2.4]` on one intervention keys both times to the step ending at
-/// 2, so it acts once there, not twice.
+/// 2 on the dt=1 grid; under proposal `2026-11-30-tables-lists-and-one-file-format`,
+/// the particle filter refuses two occurrences of one listed schedule landing on
+/// the same step rather than silently dropping one.
 #[test]
-fn two_times_in_one_step_fire_once() {
+fn two_times_in_one_step_are_refused() {
     let mut cfg = base(
         "intervention S->R x1 at [2.3, 2.4], dt=1",
         vec![prev("p", POIS, daily(4), some(&[2.0, 3.0, 3.0, 2.0]))],
     );
     cfg.effects = vec![Effect { ts: &[2.3, 2.4], act: Act::SToR(1.0), event: false }];
-    assert_unbiased(&cfg, NP, REPS);
-    assert_if2_unbiased(&cfg);
+    let (compiled, params, obs_model) = build(&cfg);
+    let process = ChainBinomialProcess::new(compiled);
+    let smc = SMCConfig {
+        n_particles: 16,
+        dt: cfg.dt,
+        t_start: cfg.t_start,
+        skip_first_obs_from_loglik: cfg.skip_first,
+        record_ancestry: false,
+        path_recording: Default::default(),
+        record_prequential: false,
+        record_predictions: false,
+        record_stream_means: false,
+        max_substeps: sim::inference::degeneracy::ITER_BUDGET,
+        binomial: sim::rng::BinomialAlgorithm::Btpe,
+    };
+    let msg = match bootstrap_filter(&process, &obs_model, &params, &smc, 1) {
+        Ok(_) => panic!("bootstrap_filter must refuse two listed fire times on the same grid step"),
+        Err(e) => e.to_string(),
+    };
+    assert!(
+        msg.contains("2.3") && msg.contains("2.4") && msg.contains("step 2"),
+        "unexpected error: {msg}"
+    );
 }
 
 /// An effect in the model's shortened last step: `to = 4.5`, dt = 1, an

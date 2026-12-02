@@ -486,7 +486,7 @@ let test_err_stratified_hyper_deferred () =
      dimensions { age = [child, adult] }\n\
      stratify(by = age)\n\
      parameters { beta : rate  p : probability  tau_typ : positive  tau_pro : positive }\n\
-     tables { C_age : age \xc3\x97 age = [[12.0, 4.0], [4.0, 8.0]] }\n\
+     tables { C_age[from: age, to: age] : positive = [[12.0, 4.0], [4.0, 8.0]] }\n\
      transitions {\n\
     \  infection[a in age] : S[a] --> I[a] @ beta * S[a] * sum(b in age, C_age[a,b] * I[b])\n\
     \  clearance[a in age] : I[a] --> R[a] via hyper_erlang(\

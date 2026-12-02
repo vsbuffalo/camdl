@@ -1,6 +1,6 @@
 {
-  "ir_version": "0.50",
-  "validated_by": "ocaml-compiler-v0.50",
+  "ir_version": "0.51",
+  "validated_by": "ocaml-compiler-v0.51",
   "model": {
     "name": "sirv_anchored_calendar",
     "version": "0.3",

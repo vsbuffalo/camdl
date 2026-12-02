@@ -194,28 +194,33 @@ expression fragments. The substituted expression evaluates fresh at every use
 So `N` always reflects the current total population, even though it's "just" a
 textual substitution.
 
-### Tables: fixed data arrays
+### Tables: fixed data arrays and lists
 
 ```camdl
 tables {
-  C_age    : age × age  = [[12.0, 4.0], [4.0, 8.0]]
-  pop      : patch      = read("data/lga_pop.tsv")
-  adj      : patch × patch = read("data/lga_adj.tsv", default = 0.0)
-  coverage : patch      = read("data/lga_coverage.tsv")
+  C_age[a: age, b: age]       : real 'ratio     = [[12.0, 4.0], [4.0, 8.0]]
+  pop[patch]                  : count           = read("data/lga_pop.tsv")
+  adj[src: patch, dst: patch] : positive 'ratio = read("data/lga_adj.tsv", default = 0.0)
+  coverage[patch]             : probability     = read("data/lga_coverage.tsv")
+  campaigns[patch]            : instant[]       = external("campaigns", default = [])
 }
 ```
 
-Tables hold fixed data that doesn't change during simulation: contact matrices,
-population sizes, spatial adjacency weights, vaccination coverage estimates,
-distance matrices, historical immunization records. Anything that's
+Tables hold structured data that doesn't change during simulation: contact
+matrices, population sizes, spatial adjacency weights, vaccination coverage
+estimates, distance matrices, and lists of event dates. Anything that's
 observational or structural input to the model — not a quantity you'd infer.
 
-**Table dimensions come from the `dimensions {}` block.** The `age × age` in
-`C_age : age × age` refers to the `age` dimension declared in
-`dimensions { age
-= [child, adult] }`. The compiler uses the dimension levels to
-compute table sizes and resolve indexed lookups like `C_age[a, b]` into linear
-indices.
+**Table axes come from the `dimensions {}` block.** The `[a: age, b: age]` on
+`C_age` refers to the `age` dimension declared in
+`dimensions { age = [child,
+adult] }`, with explicit axis labels (`a`, `b`)
+required whenever a dimension repeats. Every table also declares its cell kind
+(`count`, `probability`, `rate 'per_day`, `duration 'years`, `instant`,
+`positive`, `real`) — and `[]` when each cell holds a variable-length list. The
+compiler checks cell ranges and resolves indexed lookups like `C_age[a, b]` (or
+named `C_age[a = child, b =
+adult]`) into linear indices.
 
 **Table lookups are resolved at compile time.** `C_age[child, adult]` becomes
 `TableLookup("C_age", Const(1))` in the IR — the index is a pre-computed
@@ -266,8 +271,8 @@ parameters {
 let N[a in age] = S[a] + I[a] + R[a]
 
 tables {
-  C : age × age = [[12.0, 4.0],
-                    [4.0,  8.0]]
+  C[a: age, b: age] : real 'ratio = [[12.0, 4.0],
+                                     [4.0,  8.0]]
 }
 
 transitions {
@@ -339,7 +344,7 @@ parameters {
 }
 
 tables {
-  coverage : patch = read("data/lga_coverage.tsv")  # per-LGA field data (fixed)
+  coverage[patch] : probability = read("data/lga_coverage.tsv")  # per-LGA field data (fixed)
 }
 
 interventions {
@@ -494,8 +499,8 @@ parameters {
 let beta[p in patch] = R0[p] * gamma
 
 tables {
-  adj      : patch × patch = read("data/lga_adj.tsv", default = 0.0)
-  coverage : patch         = read("data/lga_coverage.tsv")
+  adj[src: patch, dst: patch] : positive 'ratio = read("data/lga_adj.tsv", default = 0.0)
+  coverage[patch]             : probability     = read("data/lga_coverage.tsv")
 }
 
 transitions {
@@ -541,19 +546,19 @@ scenarios {
 
 ## Quick reference
 
-| Concern            | Syntax                                          | Notes                             |
-| ------------------ | ----------------------------------------------- | --------------------------------- |
-| Compartments       | `compartments { S, I, R }`                      | what exists                       |
-| Dimensions         | `dimensions { age = [...] }` + `stratify(by=X)` | Cartesian product                 |
-| Derived quantities | `let N = S + I + R`                             | inlined at compile time           |
-| Parameters         | `parameters { beta : rate }`                    | external, supplied at runtime     |
-| Tables             | `tables { C : age × age = [...] }`              | fixed data arrays                 |
-| Continuous flow    | `src --> dst @ propensity`                      | Gillespie / chain-binomial events |
-| Scheduled events   | `transfer(...) at [times]`                      | interventions, discrete           |
-| Observations       | `incidence(...)`, likelihood                    | inference + synthetic data        |
-| Initial state      | `init { S = expr }`                             | override-by-source-order          |
-| Scenarios          | `enable`, `set`, `scale`, `compose`             | counterfactual selection          |
-| Time range         | `simulate { from, to }`                         | defaults, overridable             |
+| Concern            | Syntax                                               | Notes                             |
+| ------------------ | ---------------------------------------------------- | --------------------------------- |
+| Compartments       | `compartments { S, I, R }`                           | what exists                       |
+| Dimensions         | `dimensions { age = [...] }` + `stratify(by=X)`      | Cartesian product                 |
+| Derived quantities | `let N = S + I + R`                                  | inlined at compile time           |
+| Parameters         | `parameters { beta : rate }`                         | external, supplied at runtime     |
+| Tables             | `tables { C[a: age, b: age] : real 'ratio = [...] }` | fixed data arrays & lists         |
+| Continuous flow    | `src --> dst @ propensity`                           | Gillespie / chain-binomial events |
+| Scheduled events   | `transfer(...) at [times]` / `at list_table`         | interventions, discrete           |
+| Observations       | `incidence(...)`, likelihood                         | inference + synthetic data        |
+| Initial state      | `init { S = expr }`                                  | override-by-source-order          |
+| Scenarios          | `enable`, `set`, `scale`, `compose`                  | counterfactual selection          |
+| Time range         | `simulate { from, to }`                              | defaults, overridable             |
 
 ---
 
@@ -561,9 +566,10 @@ scenarios {
 
 **Index-only dimensions require a `dimensions {}` entry.** You can declare
 `dimensions { round = [r1, r2, r3] }` without a `stratify` to create a dimension
-that indexes tables but doesn't expand compartments. This supports per-patch
-scheduling tables like `sia_day : patch × round`. Table-only dimensions are
-declared the same way as stratification dimensions.
+that indexes tables (such as `sia_day[patch, round] : instant`) without
+expanding compartments. For ragged schedules where patches have different
+numbers of dates, use an `instant[]` list table (`campaigns[patch] : instant[]`)
+directly in `at campaigns[p]` instead of introducing a round dimension.
 
 **String literals in scenarios are fragile.** `label = "multi word"` may not
 parse correctly for all token patterns. Labels are cosmetic and don't affect

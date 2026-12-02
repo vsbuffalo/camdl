@@ -27,7 +27,7 @@ parameters {
 tables {
   # Age-specific contact rates (under5 × under5, under5 × over5, etc.)
   # Under-5s have higher within-group contacts; over-5s dominate cross-group.
-  C_age : age × age = [[8.0, 3.0],
+  C_age[from: age, to: age] : positive = [[8.0, 3.0],
                         [3.0, 6.0]]
 }
 

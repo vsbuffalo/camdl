@@ -19,7 +19,7 @@ parameters {
 tables {
   # WAIFW matrix (who-acquires-infection-from-whom)
   # School-age children drive transmission; adults less so.
-  C_age : age × age = [[4.0,  8.0,  1.5],
+  C_age[from: age, to: age] : positive = [[4.0,  8.0,  1.5],
                         [8.0, 14.0,  3.0],
                         [1.5,  3.0,  5.0]]
 }

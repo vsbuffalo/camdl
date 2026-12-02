@@ -1975,6 +1975,106 @@ impl CompiledModel {
         Ok(())
     }
 
+    /// Refuses two in-window constant occurrences of one listed schedule
+    /// (`AtTimes`, or constant `ResolvedExpr::Const` entries of `AtTimesExpr`)
+    /// that would be applied together:
+    ///
+    /// - On [`FireClock::Grid`]: two in-window instants mapped to the same step
+    ///   by `effect_plan::grid_key(t, t_start, dt, t_end)`, including exact
+    ///   duplicates (`t1 == t2`).
+    /// - On [`FireClock::Exact`]: two in-window instants within `EFFECT_EPS` of
+    ///   each other, including exact duplicates.
+    ///
+    /// Called inside [`crate::effect_plan::EffectPlan::build`] (covering every
+    /// forward backend and inference path) and in fit pre-flight
+    /// (`gate_run_method_against_model`).
+    ///
+    /// [`FireClock::Grid`]: crate::effect_plan::FireClock::Grid
+    /// [`FireClock::Exact`]: crate::effect_plan::FireClock::Exact
+    pub fn validate_listed_schedule_collisions(
+        &self,
+        t_start: f64,
+        t_end: f64,
+        clock: crate::effect_plan::FireClock,
+    ) -> Result<(), SimError> {
+        use crate::effect_plan::{grid_key, n_substeps, step_end, FireClock};
+        use crate::schedule::EFFECT_EPS;
+        if let FireClock::Grid { dt } = clock {
+            crate::time::validate_dt(dt)?;
+        }
+        for (iv_idx, iv) in self.model.interventions.iter().enumerate() {
+            let const_times: Vec<f64> = match iv.fire.schedule() {
+                Some(ir::intervention::InterventionSchedule::AtTimes(ts)) => ts.clone(),
+                Some(ir::intervention::InterventionSchedule::AtTimesExpr(_)) => {
+                    self.resolved.intervention_at_time_exprs[iv_idx]
+                        .as_deref()
+                        .map(|exprs| {
+                            exprs
+                                .iter()
+                                .filter_map(|e| match e {
+                                    ResolvedExpr::Const(t) => Some(*t),
+                                    _ => None,
+                                })
+                                .collect()
+                        })
+                        .unwrap_or_default()
+                }
+                Some(ir::intervention::InterventionSchedule::Recurring(_))
+                | Some(ir::intervention::InterventionSchedule::AtUnbound(_))
+                | None => continue,
+            };
+            if const_times.is_empty() {
+                continue;
+            }
+            crate::time::validate_fire_times(&const_times)?;
+            let what = if iv.kind.is_event() { "event" } else { "intervention" };
+            match clock {
+                FireClock::Grid { dt } => {
+                    let n = n_substeps(t_start, t_end, dt);
+                    let mut by_step: std::collections::BTreeMap<u64, f64> =
+                        std::collections::BTreeMap::new();
+                    for t in const_times {
+                        let Some((k, _)) = grid_key(t, t_start, dt, t_end) else { continue };
+                        if let Some(&prev) = by_step.get(&k) {
+                            let fires_at = step_end(k, n, t_start, dt, t_end);
+                            return Err(SimError::Validation(format!(
+                                "{what} '{}': listed fire times {prev} and {t} both map to \
+                                 step {k} (t = {fires_at}) on the dt={dt} grid over \
+                                 [{t_start}, {t_end}]. Two occurrences of one schedule on \
+                                 the same step are refused so neither is silently dropped. \
+                                 Use a finer `dt`, remove the duplicate instant, or declare \
+                                 separate {what}s if both should fire at that step.",
+                                iv.name,
+                            )));
+                        }
+                        by_step.insert(k, t);
+                    }
+                }
+                FireClock::Exact => {
+                    let mut in_window: Vec<f64> = const_times
+                        .into_iter()
+                        .filter(|&t| t >= t_start - EFFECT_EPS && t <= t_end + EFFECT_EPS)
+                        .collect();
+                    in_window.sort_by(|a, b| a.total_cmp(b));
+                    for w in in_window.windows(2) {
+                        if w[1] - w[0] <= EFFECT_EPS {
+                            return Err(SimError::Validation(format!(
+                                "{what} '{}': listed fire times {} and {} fall at the same \
+                                 instant (within tolerance {EFFECT_EPS}) over \
+                                 [{t_start}, {t_end}]. Two occurrences of one schedule at \
+                                 the same instant are refused so neither is silently \
+                                 dropped. Remove the duplicate instant, or declare separate \
+                                 {what}s if both should fire.",
+                                iv.name, w[0], w[1],
+                            )));
+                        }
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+
     /// The first parameter index `expr` reads for which `wanted` holds —
     /// directly (`Param`), through a hoisted binding body (`BindingRef`,
     /// `PerEvalRef`), or through a forcing's live coefficients (`TimeFunc`) — or
@@ -2307,26 +2407,32 @@ impl CompiledModel {
 
         // Resolve table value expressions to live `ResolvedExpr`, evaluated at
         // lookup time against the params slice. The CLI replaces every
-        // external table (`TableSource::External`) with inline values from
-        // `--table` before calling `CompiledModel::new`, so one that reaches
-        // here was never bound and is refused.
+        // external table (`TableValues::External`) with `Scalars` or `Lists`
+        // from `--table` / `[data.tables]` before calling `CompiledModel::new`,
+        // so one that reaches here was never bound and is refused.
         let mut table_values_cache: Vec<Vec<ResolvedExpr>> = Vec::with_capacity(model.tables.len());
         for table in &model.tables {
-            match &table.source {
-                ir::table::TableSource::Inline { values } => {
+            match &table.values {
+                ir::table::TableValues::Scalars(values) => {
                     let vals: Result<Vec<ResolvedExpr>, SimError> = values.iter()
                         .map(|expr| resolve_coeff(expr, &param_index, &const_values))
                         .collect();
                     table_values_cache.push(vals?);
                 }
-                ir::table::TableSource::External { external, .. } => {
+                ir::table::TableValues::Lists { .. } => {
+                    // List tables are never indexed via `TableLookup` (IR
+                    // validation refuses `TableLookup` on lists); push an empty
+                    // slot to keep `table_index` aligned with `model.tables`.
+                    table_values_cache.push(Vec::new());
+                }
+                ir::table::TableValues::External(e) => {
                     // An empty value list here would be indexed during
                     // propensity evaluation and panic.
                     return Err(SimError::Validation(format!(
-                        "table '{}' is declared external() but was not replaced \
-                         before CompiledModel::new; populate TableSource::Inline \
-                         from the runtime input first",
-                        external
+                        "table '{}' reads external(\"{}\") but was not bound \
+                         before CompiledModel::new; supply a file with \
+                         --table {}=FILE or [data.tables] {} = \"FILE\" in the fit config",
+                        table.name, e.external, e.external, e.external
                     )));
                 }
             }
@@ -2530,9 +2636,18 @@ impl CompiledModel {
                 // times are found during the run by the reactive agenda
                 // (forward chain-binomial; every other backend refuses a
                 // reactive model at dispatch).
-                None => Vec::new(),
-                Some(ir::intervention::InterventionSchedule::AtTimes(ts)) => ts.clone(),
-                Some(ir::intervention::InterventionSchedule::AtTimesExpr(_)) => Vec::new(),
+                None => Ok(Vec::new()),
+                Some(ir::intervention::InterventionSchedule::AtTimes(ts)) => Ok(ts.clone()),
+                Some(ir::intervention::InterventionSchedule::AtTimesExpr(_)) => Ok(Vec::new()),
+                Some(ir::intervention::InterventionSchedule::AtUnbound(_)) => {
+                    let what = if iv.kind.is_event() { "event" } else { "intervention" };
+                    Err(SimError::Validation(format!(
+                        "{what} '{}' has an unbound schedule (`AtUnbound`) that was not \
+                         expanded before CompiledModel::new; bind its external table \
+                         inputs first",
+                        iv.name,
+                    )))
+                }
                 Some(ir::intervention::InterventionSchedule::Recurring(rs)) => {
                     let mut times = Vec::new();
                     if let Some(at_day) = rs.at_day {
@@ -2549,10 +2664,10 @@ impl CompiledModel {
                             t += rs.period;
                         }
                     }
-                    times
+                    Ok(times)
                 }
             })
-            .collect();
+            .collect::<Result<_, SimError>>()?;
 
         // ── Pre-resolve all expression trees ─────────────────────────────
         // Build ResolveCtx from the index maps we just constructed.
@@ -3821,6 +3936,110 @@ mod tests {
         }
     }
 
+    #[test]
+    fn unbound_table_and_schedule_rejected_and_lists_compile() {
+        use ir::intervention::{FireSource, Intervention, InterventionKind, InterventionSchedule, ScheduleEntry};
+        use ir::model::{Compartment, CompartmentKind, InitialConditions, OutputConfig, OutputSchedule, SimulationConfig};
+        use ir::parameter::ParamKind;
+        use ir::table::{CellCount, ExternalTable, OobPolicy, Table, TableValues};
+
+        let minimal = || ir::Model {
+            name: "tbl_check".into(),
+            version: "0.1".into(),
+            time_unit: "days".into(),
+            description: None,
+            origin: None,
+            origin_rata_die: None,
+            compartments: vec![Compartment { name: "S".into(), kind: CompartmentKind::Integer }],
+            transitions: vec![],
+            ode_equations: vec![],
+            time_functions: vec![],
+            tables: vec![],
+            interventions: vec![],
+            observations: vec![],
+            parameters: vec![],
+            constants: vec![],
+            bindings: vec![],
+            per_eval_bindings: vec![],
+            initial_conditions: InitialConditions::constants([("S".into(), 10.0)]),
+            ic_grad: Default::default(),
+            output: OutputConfig {
+                times: OutputSchedule::AtTimes(vec![0.0, 5.0]),
+                trajectory: true,
+                observations: false,
+            },
+            simulation: SimulationConfig {
+                t_start: 0.0,
+                t_end: 5.0,
+                dt: Some(1.0),
+                rng_seed: Some(1),
+                integrator: Default::default(),
+                t_end_anchor: None,
+                t_start_anchor: None,
+            },
+            presets: vec![],
+            model_structure: None,
+            balance: None,
+            identity_tracked_compartments: vec![],
+            quantities: vec![],
+            contrasts: vec![],
+            lets: vec![],
+        };
+
+        // Bound list table compiles cleanly with an empty cache slot.
+        let mut m_list = minimal();
+        m_list.tables.push(Table {
+            name: "summer".into(),
+            axes: vec![],
+            kind: ParamKind::Instant,
+            values: TableValues::Lists { offsets: vec![0, 2], values: vec![Expr::const_(1.0), Expr::const_(2.0)] },
+            out_of_bounds: OobPolicy::Error,
+        });
+        let compiled = CompiledModel::new(m_list).expect("bound list table must compile");
+        assert_eq!(compiled.table_values_cache.len(), 1);
+        assert!(compiled.table_values_cache[0].is_empty());
+
+        // Unbound external table is refused.
+        let mut m_ext = minimal();
+        m_ext.tables.push(Table {
+            name: "summer".into(),
+            axes: vec![],
+            kind: ParamKind::Instant,
+            values: TableValues::External(ExternalTable {
+                external: "calendar".into(),
+                cell: CellCount::Many,
+                default: None,
+                scale: 1.0,
+                ignore: vec![],
+                declared_dimensions: vec![],
+            }),
+            out_of_bounds: OobPolicy::Error,
+        });
+        let msg = match CompiledModel::new(m_ext) {
+            Ok(_) => panic!("unbound external table must be refused"),
+            Err(e) => e.to_string(),
+        };
+        assert!(msg.contains("summer") && msg.contains("calendar"), "{msg}");
+
+        // Unbound AtUnbound schedule is refused.
+        let mut m_sched = minimal();
+        m_sched.interventions.push(Intervention {
+            name: "intake".into(),
+            base_name: None,
+            fire: FireSource::Scheduled(InterventionSchedule::AtUnbound(vec![
+                ScheduleEntry::List { table: "summer".into(), cell: 0 },
+            ])),
+            actions: vec![],
+            kind: InterventionKind::Event,
+            schedule_sources: vec!["calendar".into()],
+        });
+        let msg = match CompiledModel::new(m_sched) {
+            Ok(_) => panic!("AtUnbound schedule must be refused"),
+            Err(e) => e.to_string(),
+        };
+        assert!(msg.contains("intake") && msg.contains("AtUnbound"), "{msg}");
+    }
+
     /// gh#204: a model carrying a reactive (state/observation-triggered) fire
     /// source compiles, and `required_capabilities()` raises
     /// `REACTIVE_INTERVENTIONS`, so the dispatch gate
@@ -3875,6 +4094,7 @@ mod tests {
                 fraction_grad: Default::default(),
             })],
             kind: InterventionKind::Scenario,
+            schedule_sources: vec![],
         });
 
         let compiled = CompiledModel::new(model)

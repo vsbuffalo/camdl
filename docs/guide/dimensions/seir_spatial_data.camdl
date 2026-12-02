@@ -21,8 +21,9 @@ parameters {
 let N[p in patch] = S[p] + E[p] + I[p] + R[p]
 
 tables {
-  pop, init_sus : patch          = read("data/demographics.tsv")
-  adj           : patch × patch  = read("data/adjacency.tsv", default = 0.0)
+  pop[patch]                  : count       = read("data/demographics.tsv")
+  init_sus[patch]             : probability = read("data/demographics.tsv")
+  adj[from: patch, to: patch] : real        = read("data/adjacency.tsv", default = 0.0)
 }
 
 transitions {

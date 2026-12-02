@@ -1,5 +1,5 @@
 {
-  "ir_version": "0.50",
+  "ir_version": "0.51",
   "validated_by": "hand-curated-fixture",
   "model": {
     "name": "seir_spatial_5",
@@ -9067,83 +9067,110 @@
     "tables": [
       {
         "name": "W",
-        "values": [
+        "axes": [
           {
-            "const": 0.0
+            "label": "from",
+            "dim": "patch",
+            "levels": [
+              "p1",
+              "p2",
+              "p3",
+              "p4",
+              "p5"
+            ]
           },
           {
-            "const": 0.15
-          },
-          {
-            "const": 0.05
-          },
-          {
-            "const": 0.05
-          },
-          {
-            "const": 0.2
-          },
-          {
-            "const": 0.15
-          },
-          {
-            "const": 0.0
-          },
-          {
-            "const": 0.15
-          },
-          {
-            "const": 0.05
-          },
-          {
-            "const": 0.1
-          },
-          {
-            "const": 0.05
-          },
-          {
-            "const": 0.15
-          },
-          {
-            "const": 0.0
-          },
-          {
-            "const": 0.15
-          },
-          {
-            "const": 0.1
-          },
-          {
-            "const": 0.05
-          },
-          {
-            "const": 0.05
-          },
-          {
-            "const": 0.15
-          },
-          {
-            "const": 0.0
-          },
-          {
-            "const": 0.2
-          },
-          {
-            "const": 0.2
-          },
-          {
-            "const": 0.1
-          },
-          {
-            "const": 0.1
-          },
-          {
-            "const": 0.2
-          },
-          {
-            "const": 0.0
+            "label": "to",
+            "dim": "patch",
+            "levels": [
+              "p1",
+              "p2",
+              "p3",
+              "p4",
+              "p5"
+            ]
           }
         ],
+        "kind": "real",
+        "values": {
+          "scalars": [
+            {
+              "const": 0.0
+            },
+            {
+              "const": 0.15
+            },
+            {
+              "const": 0.05
+            },
+            {
+              "const": 0.05
+            },
+            {
+              "const": 0.2
+            },
+            {
+              "const": 0.15
+            },
+            {
+              "const": 0.0
+            },
+            {
+              "const": 0.15
+            },
+            {
+              "const": 0.05
+            },
+            {
+              "const": 0.1
+            },
+            {
+              "const": 0.05
+            },
+            {
+              "const": 0.15
+            },
+            {
+              "const": 0.0
+            },
+            {
+              "const": 0.15
+            },
+            {
+              "const": 0.1
+            },
+            {
+              "const": 0.05
+            },
+            {
+              "const": 0.05
+            },
+            {
+              "const": 0.15
+            },
+            {
+              "const": 0.0
+            },
+            {
+              "const": 0.2
+            },
+            {
+              "const": 0.2
+            },
+            {
+              "const": 0.1
+            },
+            {
+              "const": 0.1
+            },
+            {
+              "const": 0.2
+            },
+            {
+              "const": 0.0
+            }
+          ]
+        },
         "out_of_bounds": "error"
       }
     ],
@@ -9153,8 +9180,16 @@
         "name": "cases_p1",
         "source": "cases_p1",
         "columns": [
-          { "name": "time", "role": "time" },
-          { "name": "cases_p1", "role": { "value": "count" } }
+          {
+            "name": "time",
+            "role": "time"
+          },
+          {
+            "name": "cases_p1",
+            "role": {
+              "value": "count"
+            }
+          }
         ],
         "scored": "cases_p1",
         "emit_schedule": {
@@ -9194,8 +9229,16 @@
         "name": "cases_p2",
         "source": "cases_p2",
         "columns": [
-          { "name": "time", "role": "time" },
-          { "name": "cases_p2", "role": { "value": "count" } }
+          {
+            "name": "time",
+            "role": "time"
+          },
+          {
+            "name": "cases_p2",
+            "role": {
+              "value": "count"
+            }
+          }
         ],
         "scored": "cases_p2",
         "emit_schedule": {
@@ -9235,8 +9278,16 @@
         "name": "cases_p3",
         "source": "cases_p3",
         "columns": [
-          { "name": "time", "role": "time" },
-          { "name": "cases_p3", "role": { "value": "count" } }
+          {
+            "name": "time",
+            "role": "time"
+          },
+          {
+            "name": "cases_p3",
+            "role": {
+              "value": "count"
+            }
+          }
         ],
         "scored": "cases_p3",
         "emit_schedule": {
@@ -9276,8 +9327,16 @@
         "name": "cases_p4",
         "source": "cases_p4",
         "columns": [
-          { "name": "time", "role": "time" },
-          { "name": "cases_p4", "role": { "value": "count" } }
+          {
+            "name": "time",
+            "role": "time"
+          },
+          {
+            "name": "cases_p4",
+            "role": {
+              "value": "count"
+            }
+          }
         ],
         "scored": "cases_p4",
         "emit_schedule": {
@@ -9317,8 +9376,16 @@
         "name": "cases_p5",
         "source": "cases_p5",
         "columns": [
-          { "name": "time", "role": "time" },
-          { "name": "cases_p5", "role": { "value": "count" } }
+          {
+            "name": "time",
+            "role": "time"
+          },
+          {
+            "name": "cases_p5",
+            "role": {
+              "value": "count"
+            }
+          }
         ],
         "scored": "cases_p5",
         "emit_schedule": {
@@ -9356,20 +9423,202 @@
       }
     ],
     "parameters": [
-      {"name": "R0", "value": {"mode": "estimated", "bounds": [5.0, 80.0], "prior": "flat", "transform": "identity"}, "param_kind": "positive", "param_dim": null},
-      {"name": "sigma", "value": {"mode": "estimated", "bounds": [0.01, 0.3], "prior": "flat", "transform": "identity"}, "param_kind": "rate", "param_dim": null},
-      {"name": "gamma", "value": {"mode": "estimated", "bounds": [0.01, 0.3], "prior": "flat", "transform": "identity"}, "param_kind": "rate", "param_dim": null},
-      {"name": "kappa", "value": {"mode": "estimated", "bounds": [0.001, 0.5], "prior": "flat", "transform": "identity"}, "param_kind": "positive", "param_dim": null},
-      {"name": "amplitude", "value": {"mode": "estimated", "bounds": [0.05, 0.7], "prior": "flat", "transform": "identity"}, "param_kind": "probability", "param_dim": null},
-      {"name": "s0", "value": {"mode": "estimated", "bounds": [0.01, 0.15], "prior": "flat", "transform": "identity"}, "param_kind": "probability", "param_dim": null},
-      {"name": "rho", "value": {"mode": "estimated", "bounds": [0.1, 0.9], "prior": "flat", "transform": "identity"}, "param_kind": "probability", "param_dim": null},
-      {"name": "sigma_se", "value": {"mode": "estimated", "bounds": [0.001, 1.0], "prior": "flat", "transform": "identity"}, "param_kind": "positive", "param_dim": null},
-      {"name": "N0_p1", "value": {"mode": "estimated", "bounds": [1000.0, 500000.0], "prior": "flat", "transform": "identity"}, "param_kind": "count", "param_dim": null},
-      {"name": "N0_p2", "value": {"mode": "estimated", "bounds": [1000.0, 500000.0], "prior": "flat", "transform": "identity"}, "param_kind": "count", "param_dim": null},
-      {"name": "N0_p3", "value": {"mode": "estimated", "bounds": [1000.0, 500000.0], "prior": "flat", "transform": "identity"}, "param_kind": "count", "param_dim": null},
-      {"name": "N0_p4", "value": {"mode": "estimated", "bounds": [1000.0, 500000.0], "prior": "flat", "transform": "identity"}, "param_kind": "count", "param_dim": null},
-      {"name": "N0_p5", "value": {"mode": "estimated", "bounds": [1000.0, 500000.0], "prior": "flat", "transform": "identity"}, "param_kind": "count", "param_dim": null},
-      {"name": "k", "value": {"mode": "estimated", "bounds": [1.0, 100.0], "prior": "flat", "transform": "identity"}, "param_kind": "positive", "param_dim": null}
+      {
+        "name": "R0",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            5.0,
+            80.0
+          ],
+          "prior": "flat",
+          "transform": "identity"
+        },
+        "param_kind": "positive",
+        "param_dim": null
+      },
+      {
+        "name": "sigma",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            0.01,
+            0.3
+          ],
+          "prior": "flat",
+          "transform": "identity"
+        },
+        "param_kind": "rate",
+        "param_dim": null
+      },
+      {
+        "name": "gamma",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            0.01,
+            0.3
+          ],
+          "prior": "flat",
+          "transform": "identity"
+        },
+        "param_kind": "rate",
+        "param_dim": null
+      },
+      {
+        "name": "kappa",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            0.001,
+            0.5
+          ],
+          "prior": "flat",
+          "transform": "identity"
+        },
+        "param_kind": "positive",
+        "param_dim": null
+      },
+      {
+        "name": "amplitude",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            0.05,
+            0.7
+          ],
+          "prior": "flat",
+          "transform": "identity"
+        },
+        "param_kind": "probability",
+        "param_dim": null
+      },
+      {
+        "name": "s0",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            0.01,
+            0.15
+          ],
+          "prior": "flat",
+          "transform": "identity"
+        },
+        "param_kind": "probability",
+        "param_dim": null
+      },
+      {
+        "name": "rho",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            0.1,
+            0.9
+          ],
+          "prior": "flat",
+          "transform": "identity"
+        },
+        "param_kind": "probability",
+        "param_dim": null
+      },
+      {
+        "name": "sigma_se",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            0.001,
+            1.0
+          ],
+          "prior": "flat",
+          "transform": "identity"
+        },
+        "param_kind": "positive",
+        "param_dim": null
+      },
+      {
+        "name": "N0_p1",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            1000.0,
+            500000.0
+          ],
+          "prior": "flat",
+          "transform": "identity"
+        },
+        "param_kind": "count",
+        "param_dim": null
+      },
+      {
+        "name": "N0_p2",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            1000.0,
+            500000.0
+          ],
+          "prior": "flat",
+          "transform": "identity"
+        },
+        "param_kind": "count",
+        "param_dim": null
+      },
+      {
+        "name": "N0_p3",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            1000.0,
+            500000.0
+          ],
+          "prior": "flat",
+          "transform": "identity"
+        },
+        "param_kind": "count",
+        "param_dim": null
+      },
+      {
+        "name": "N0_p4",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            1000.0,
+            500000.0
+          ],
+          "prior": "flat",
+          "transform": "identity"
+        },
+        "param_kind": "count",
+        "param_dim": null
+      },
+      {
+        "name": "N0_p5",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            1000.0,
+            500000.0
+          ],
+          "prior": "flat",
+          "transform": "identity"
+        },
+        "param_kind": "count",
+        "param_dim": null
+      },
+      {
+        "name": "k",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            1.0,
+            100.0
+          ],
+          "prior": "flat",
+          "transform": "identity"
+        },
+        "param_kind": "positive",
+        "param_dim": null
+      }
     ],
     "initial_conditions": {
       "S_p1": {
@@ -9379,11 +9628,17 @@
             "left": {
               "bin_op": {
                 "op": "mul",
-                "left": { "param": "s0" },
-                "right": { "param": "N0_p1" }
+                "left": {
+                  "param": "s0"
+                },
+                "right": {
+                  "param": "N0_p1"
+                }
               }
             },
-            "right": { "const": 50.0 }
+            "right": {
+              "const": 50.0
+            }
           }
         }
       },
@@ -9391,8 +9646,12 @@
         "deterministic": {
           "bin_op": {
             "op": "mul",
-            "left": { "param": "s0" },
-            "right": { "param": "N0_p2" }
+            "left": {
+              "param": "s0"
+            },
+            "right": {
+              "param": "N0_p2"
+            }
           }
         }
       },
@@ -9400,8 +9659,12 @@
         "deterministic": {
           "bin_op": {
             "op": "mul",
-            "left": { "param": "s0" },
-            "right": { "param": "N0_p3" }
+            "left": {
+              "param": "s0"
+            },
+            "right": {
+              "param": "N0_p3"
+            }
           }
         }
       },
@@ -9409,8 +9672,12 @@
         "deterministic": {
           "bin_op": {
             "op": "mul",
-            "left": { "param": "s0" },
-            "right": { "param": "N0_p4" }
+            "left": {
+              "param": "s0"
+            },
+            "right": {
+              "param": "N0_p4"
+            }
           }
         }
       },
@@ -9418,22 +9685,36 @@
         "deterministic": {
           "bin_op": {
             "op": "mul",
-            "left": { "param": "s0" },
-            "right": { "param": "N0_p5" }
+            "left": {
+              "param": "s0"
+            },
+            "right": {
+              "param": "N0_p5"
+            }
           }
         }
       },
-      "I_p1": { "deterministic": { "const": 50.0 } },
+      "I_p1": {
+        "deterministic": {
+          "const": 50.0
+        }
+      },
       "R_p1": {
         "deterministic": {
           "bin_op": {
             "op": "sub",
-            "left": { "param": "N0_p1" },
+            "left": {
+              "param": "N0_p1"
+            },
             "right": {
               "bin_op": {
                 "op": "mul",
-                "left": { "param": "s0" },
-                "right": { "param": "N0_p1" }
+                "left": {
+                  "param": "s0"
+                },
+                "right": {
+                  "param": "N0_p1"
+                }
               }
             }
           }
@@ -9443,12 +9724,18 @@
         "deterministic": {
           "bin_op": {
             "op": "sub",
-            "left": { "param": "N0_p2" },
+            "left": {
+              "param": "N0_p2"
+            },
             "right": {
               "bin_op": {
                 "op": "mul",
-                "left": { "param": "s0" },
-                "right": { "param": "N0_p2" }
+                "left": {
+                  "param": "s0"
+                },
+                "right": {
+                  "param": "N0_p2"
+                }
               }
             }
           }
@@ -9458,12 +9745,18 @@
         "deterministic": {
           "bin_op": {
             "op": "sub",
-            "left": { "param": "N0_p3" },
+            "left": {
+              "param": "N0_p3"
+            },
             "right": {
               "bin_op": {
                 "op": "mul",
-                "left": { "param": "s0" },
-                "right": { "param": "N0_p3" }
+                "left": {
+                  "param": "s0"
+                },
+                "right": {
+                  "param": "N0_p3"
+                }
               }
             }
           }
@@ -9473,12 +9766,18 @@
         "deterministic": {
           "bin_op": {
             "op": "sub",
-            "left": { "param": "N0_p4" },
+            "left": {
+              "param": "N0_p4"
+            },
             "right": {
               "bin_op": {
                 "op": "mul",
-                "left": { "param": "s0" },
-                "right": { "param": "N0_p4" }
+                "left": {
+                  "param": "s0"
+                },
+                "right": {
+                  "param": "N0_p4"
+                }
               }
             }
           }
@@ -9488,12 +9787,18 @@
         "deterministic": {
           "bin_op": {
             "op": "sub",
-            "left": { "param": "N0_p5" },
+            "left": {
+              "param": "N0_p5"
+            },
             "right": {
               "bin_op": {
                 "op": "mul",
-                "left": { "param": "s0" },
-                "right": { "param": "N0_p5" }
+                "left": {
+                  "param": "s0"
+                },
+                "right": {
+                  "param": "N0_p5"
+                }
               }
             }
           }

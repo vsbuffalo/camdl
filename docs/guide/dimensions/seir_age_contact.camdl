@@ -17,7 +17,7 @@ parameters {
 let N[a in age] = S[a] + E[a] + I[a] + R[a]
 
 tables {
-  C : age × age = read("data/age_contact.tsv")
+  C[from: age, to: age] : positive = read("data/age_contact.tsv")
 }
 
 transitions {

@@ -205,6 +205,48 @@ date_range(start, end, every = 7 'days)
 `(d + 1 month) − 1 month ≠ d` in general; a W327 warns on the literal nested
 round-trip shape.
 
+## Tables and list schedules
+
+Table declarations mirror indexed parameters:
+`NAME[AXIS, ...] : KIND [UNIT]?
+([]?) = SOURCE`, or
+`NAME : KIND [UNIT]? [] = SOURCE` for an unindexed list:
+
+```camdl
+tables {
+  pop[patch]                       : count           = read("data/lga_pop.tsv")
+  ifr[age]                         : probability     = [0.001, 0.02]
+  age_dur[age]                     : duration 'years = [5, 60]
+  mobility[src: patch, dst: patch] : rate 'per_day   = external("mobility", default = 0.0)
+  summer_start                     : instant[]       = external("calendar", ignore = ["year"])
+  campaigns[patch]                 : instant[]       = external("campaigns", default = [])
+}
+```
+
+- **Axes and labels:** each axis is `dim` or `label: dim` (`from`/`to` allowed).
+  Distinct explicit labels are required whenever a dimension repeats (`E381`).
+  Lookups accept positional (`mobility[q, p]`) or named
+  (`mobility[src = q, dst
+  = p]`) indices.
+- **Kinds, units, and range checks:** `rate` requires a per-time unit and
+  `duration` requires a duration unit (`E380`); `count`, `probability`, and
+  `instant` take no unit (`E380`); `positive` and `real` take an optional unit.
+  Constant cells and defaults are range-checked (`rate`/`positive`/`count`/
+  `duration >= 0`, `probability` in `[0, 1]`, finite; `E382`). ISO dates are
+  accepted only on `instant` tables under `origin` (refused on `duration`,
+  `E209`). Fixed-size cell brackets (`real[6]`) are reserved (`E129`).
+- **One long-format file format:** `read("path")` and `external("NAME")` read
+  the same headered TSV/CSV format, matching index columns by axis label and the
+  value column by table name (`E383`). Unread columns named after a declared
+  dimension not on the table require `ignore = ["col"]` (`E383`). Declare one
+  table per line when reading multiple columns from one file (`E128`).
+- **List schedules (`at LIST`):** `at` (and `set`'s `at =`) takes an `instant[]`
+  list table (`at summer_start`, `at campaigns[p]`), a bare `date_range(...)`,
+  or a bracketed list splicing lists (`at [0, summer_start]`). Non-`instant[]`
+  lists or using a list as a scalar/dimension are `E385`. Empty schedules are
+  legal; two in-window listed occurrences that share a step (discrete) or fall
+  within `1e-10` (continuous) are refused at run start and fit pre-flight.
+
 ## Periodic forcings — already calendar-friendly
 
 ```camdl
@@ -375,6 +417,14 @@ The compiler issues E-codes with source locations and fix-hints.
 | Code | Class    | Typical trigger                                                                                                                                                                              |
 | ---- | -------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | E100 | naming   | parameter name shadows reserved (`t`, etc.)                                                                                                                                                  |
+| E128 | table    | removed table declaration syntax (`name : dim = …`, `dim × dim`, `a, b : dim = …`, missing `: KIND`); hint gives the replacement                                                             |
+| E129 | table    | reserved fixed-size table cell cardinality (`real[6]`) — use `[]` or index by a declared dimension                                                                                           |
+| E380 | table    | table kind/unit mismatch (`rate`/`duration` missing unit, unit on `count`/`probability`/`instant`, or wrong dimension)                                                                       |
+| E381 | table    | table axis label error (repeated dim without distinct labels, duplicate label, label equals table name, or explicit label shadows another dimension)                                         |
+| E382 | table    | constant table cell or `default` is non-finite (before/after scaling) or outside its declared kind's range                                                                                   |
+| E383 | table    | table file header or `ignore = [...]` error (blank/duplicate header, missing axis/value column, unread dimension-named column without `ignore`, or invalid/stale `ignore`)                   |
+| E384 | table    | invalid `default = ...` for table cell cardinality (`[]` on scalar/unindexed table, scalar on list table, or non-constant)                                                                   |
+| E385 | table    | list table (`kind[]`) used where a scalar/dimension is expected, or a non-`instant[]` list passed to `at`                                                                                    |
 | E332 | indexing | a named index labels a dimension the thing indexed does not have                                                                                                                             |
 | E347 | obs      | a stream declares its temporal columns twice or by half (`: time` plus window columns, half a pair)                                                                                          |
 | E348 | obs      | `covers` or window columns on a state-reading stream                                                                                                                                         |

@@ -87,6 +87,7 @@ fn periodic_xfer_model(at_day: f64, period: f64, end: f64, model_dt: Option<f64>
                 count: Expr::Const(ConstExpr { value: 1.0 }),
             }),
         ],
+        schedule_sources: vec![],
     };
 
     Model {
@@ -224,6 +225,7 @@ fn at_times_intervention_fire_count_dt_invariant() {
                 count: Expr::Const(ConstExpr { value: 1.0 }),
             }),
         ],
+        schedule_sources: vec![],
     };
     let mut model_def = periodic_xfer_model(0.0, 1.0, 100.0, Some(1.0));
     model_def.interventions = vec![intervention];

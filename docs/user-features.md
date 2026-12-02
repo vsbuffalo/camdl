@@ -33,8 +33,8 @@ parameters {
 }
 
 tables {
-  age_dur : age 'years = [5, 60]           # durations in years
-  mu_age  : age 'per_day = [0.00007, 0.00004]  # rates in per-day
+  age_dur[age] : duration 'years = [5, 60]              # durations in years
+  mu_age[age]  : rate 'per_day   = [0.00007, 0.00004]   # rates in per-day
 }
 
 simulate {
@@ -266,8 +266,8 @@ dimensions {
 }
 
 tables {
-  pop : patch = read("data/population.tsv")
-  adj : patch × patch = read("data/adjacency.tsv", default = 0.0)
+  pop[district: patch]        : count           = read("data/population.tsv")
+  adj[src: patch, dst: patch] : positive 'ratio = read("data/adjacency.tsv", default = 0.0)
 }
 ```
 

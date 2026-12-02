@@ -1,33 +1,70 @@
 {
-  "ir_version": "0.50",
-  "validated_by": "ocaml-compiler-v0.50",
+  "ir_version": "0.51",
+  "validated_by": "ocaml-compiler-v0.51",
   "model": {
     "name": "seir_age",
     "version": "0.3",
     "time_unit": "days",
     "description": null,
     "compartments": [
-      { "name": "S_child", "kind": "integer" },
-      { "name": "S_adult", "kind": "integer" },
-      { "name": "E_child", "kind": "integer" },
-      { "name": "E_adult", "kind": "integer" },
-      { "name": "I_child", "kind": "integer" },
-      { "name": "I_adult", "kind": "integer" },
-      { "name": "R_child", "kind": "integer" },
-      { "name": "R_adult", "kind": "integer" }
+      {
+        "name": "S_child",
+        "kind": "integer"
+      },
+      {
+        "name": "S_adult",
+        "kind": "integer"
+      },
+      {
+        "name": "E_child",
+        "kind": "integer"
+      },
+      {
+        "name": "E_adult",
+        "kind": "integer"
+      },
+      {
+        "name": "I_child",
+        "kind": "integer"
+      },
+      {
+        "name": "I_adult",
+        "kind": "integer"
+      },
+      {
+        "name": "R_child",
+        "kind": "integer"
+      },
+      {
+        "name": "R_adult",
+        "kind": "integer"
+      }
     ],
     "transitions": [
       {
         "name": "infection_child",
-        "stoichiometry": [["S_child", -1], ["E_child", 1]],
+        "stoichiometry": [
+          [
+            "S_child",
+            -1
+          ],
+          [
+            "E_child",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
             "left": {
               "bin_op": {
                 "op": "mul",
-                "left": { "param": "beta" },
-                "right": { "pop": "S_child" }
+                "left": {
+                  "param": "beta"
+                },
+                "right": {
+                  "pop": "S_child"
+                }
               }
             },
             "right": {
@@ -42,10 +79,16 @@
                         "left": {
                           "table_lookup": {
                             "table": "C_age",
-                            "indices": [{ "const": 0.0 }]
+                            "indices": [
+                              {
+                                "const": 0.0
+                              }
+                            ]
                           }
                         },
-                        "right": { "pop": "I_child" }
+                        "right": {
+                          "pop": "I_child"
+                        }
                       }
                     },
                     "right": {
@@ -67,10 +110,16 @@
                         "left": {
                           "table_lookup": {
                             "table": "C_age",
-                            "indices": [{ "const": 1.0 }]
+                            "indices": [
+                              {
+                                "const": 1.0
+                              }
+                            ]
                           }
                         },
-                        "right": { "pop": "I_adult" }
+                        "right": {
+                          "pop": "I_adult"
+                        }
                       }
                     },
                     "right": {
@@ -174,15 +223,28 @@
       },
       {
         "name": "infection_adult",
-        "stoichiometry": [["S_adult", -1], ["E_adult", 1]],
+        "stoichiometry": [
+          [
+            "S_adult",
+            -1
+          ],
+          [
+            "E_adult",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
             "left": {
               "bin_op": {
                 "op": "mul",
-                "left": { "param": "beta" },
-                "right": { "pop": "S_adult" }
+                "left": {
+                  "param": "beta"
+                },
+                "right": {
+                  "pop": "S_adult"
+                }
               }
             },
             "right": {
@@ -197,10 +259,16 @@
                         "left": {
                           "table_lookup": {
                             "table": "C_age",
-                            "indices": [{ "const": 2.0 }]
+                            "indices": [
+                              {
+                                "const": 2.0
+                              }
+                            ]
                           }
                         },
-                        "right": { "pop": "I_child" }
+                        "right": {
+                          "pop": "I_child"
+                        }
                       }
                     },
                     "right": {
@@ -222,10 +290,16 @@
                         "left": {
                           "table_lookup": {
                             "table": "C_age",
-                            "indices": [{ "const": 3.0 }]
+                            "indices": [
+                              {
+                                "const": 3.0
+                              }
+                            ]
                           }
                         },
-                        "right": { "pop": "I_adult" }
+                        "right": {
+                          "pop": "I_adult"
+                        }
                       }
                     },
                     "right": {
@@ -329,12 +403,25 @@
       },
       {
         "name": "progression_child",
-        "stoichiometry": [["E_child", -1], ["I_child", 1]],
+        "stoichiometry": [
+          [
+            "E_child",
+            -1
+          ],
+          [
+            "I_child",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
-            "left": { "param": "sigma" },
-            "right": { "pop": "E_child" }
+            "left": {
+              "param": "sigma"
+            },
+            "right": {
+              "pop": "E_child"
+            }
           }
         },
         "metadata": {
@@ -342,16 +429,35 @@
           "source_compartment": "E_child",
           "dest_compartment": "I_child"
         },
-        "rate_grad": {"sigma":{"grad":{"pop":"E_child"}}}
+        "rate_grad": {
+          "sigma": {
+            "grad": {
+              "pop": "E_child"
+            }
+          }
+        }
       },
       {
         "name": "progression_adult",
-        "stoichiometry": [["E_adult", -1], ["I_adult", 1]],
+        "stoichiometry": [
+          [
+            "E_adult",
+            -1
+          ],
+          [
+            "I_adult",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
-            "left": { "param": "sigma" },
-            "right": { "pop": "E_adult" }
+            "left": {
+              "param": "sigma"
+            },
+            "right": {
+              "pop": "E_adult"
+            }
           }
         },
         "metadata": {
@@ -359,16 +465,35 @@
           "source_compartment": "E_adult",
           "dest_compartment": "I_adult"
         },
-        "rate_grad": {"sigma":{"grad":{"pop":"E_adult"}}}
+        "rate_grad": {
+          "sigma": {
+            "grad": {
+              "pop": "E_adult"
+            }
+          }
+        }
       },
       {
         "name": "recovery_child",
-        "stoichiometry": [["I_child", -1], ["R_child", 1]],
+        "stoichiometry": [
+          [
+            "I_child",
+            -1
+          ],
+          [
+            "R_child",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
-            "left": { "param": "gamma" },
-            "right": { "pop": "I_child" }
+            "left": {
+              "param": "gamma"
+            },
+            "right": {
+              "pop": "I_child"
+            }
           }
         },
         "metadata": {
@@ -376,16 +501,35 @@
           "source_compartment": "I_child",
           "dest_compartment": "R_child"
         },
-        "rate_grad": {"gamma":{"grad":{"pop":"I_child"}}}
+        "rate_grad": {
+          "gamma": {
+            "grad": {
+              "pop": "I_child"
+            }
+          }
+        }
       },
       {
         "name": "recovery_adult",
-        "stoichiometry": [["I_adult", -1], ["R_adult", 1]],
+        "stoichiometry": [
+          [
+            "I_adult",
+            -1
+          ],
+          [
+            "R_adult",
+            1
+          ]
+        ],
         "rate": {
           "bin_op": {
             "op": "mul",
-            "left": { "param": "gamma" },
-            "right": { "pop": "I_adult" }
+            "left": {
+              "param": "gamma"
+            },
+            "right": {
+              "pop": "I_adult"
+            }
           }
         },
         "metadata": {
@@ -393,7 +537,13 @@
           "source_compartment": "I_adult",
           "dest_compartment": "R_adult"
         },
-        "rate_grad": {"gamma":{"grad":{"pop":"I_adult"}}}
+        "rate_grad": {
+          "gamma": {
+            "grad": {
+              "pop": "I_adult"
+            }
+          }
+        }
       }
     ],
     "ode_equations": [],
@@ -401,29 +551,111 @@
     "tables": [
       {
         "name": "C_age",
-        "values": [
-          { "const": 12.0 },
-          { "const": 4.0 },
-          { "const": 4.0 },
-          { "const": 8.0 }
+        "axes": [
+          {
+            "label": "from",
+            "dim": "age",
+            "levels": [
+              "child",
+              "adult"
+            ]
+          },
+          {
+            "label": "to",
+            "dim": "age",
+            "levels": [
+              "child",
+              "adult"
+            ]
+          }
         ],
+        "kind": "positive",
+        "values": {
+          "scalars": [
+            {
+              "const": 12.0
+            },
+            {
+              "const": 4.0
+            },
+            {
+              "const": 4.0
+            },
+            {
+              "const": 8.0
+            }
+          ]
+        },
         "out_of_bounds": "error"
       }
     ],
     "interventions": [],
     "observations": [],
     "parameters": [
-      {"name": "beta", "value": {"mode": "estimated", "bounds": [0.001, 0.5], "prior": "flat"}, "param_kind": "rate", "param_dim": null},
-      {"name": "sigma", "value": {"mode": "estimated", "bounds": [0.01, 1.0], "prior": "flat"}, "param_kind": "rate", "param_dim": null},
-      {"name": "gamma", "value": {"mode": "estimated", "bounds": [0.01, 1.0], "prior": "flat"}, "param_kind": "rate", "param_dim": null}
+      {
+        "name": "beta",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            0.001,
+            0.5
+          ],
+          "prior": "flat"
+        },
+        "param_kind": "rate",
+        "param_dim": null
+      },
+      {
+        "name": "sigma",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            0.01,
+            1.0
+          ],
+          "prior": "flat"
+        },
+        "param_kind": "rate",
+        "param_dim": null
+      },
+      {
+        "name": "gamma",
+        "value": {
+          "mode": "estimated",
+          "bounds": [
+            0.01,
+            1.0
+          ],
+          "prior": "flat"
+        },
+        "param_kind": "rate",
+        "param_dim": null
+      }
     ],
     "initial_conditions": {
-      "S_child": { "deterministic": { "const": 4990.0 } },
-      "S_adult": { "deterministic": { "const": 5000.0 } },
-      "I_child": { "deterministic": { "const": 10.0 } }
+      "S_child": {
+        "deterministic": {
+          "const": 4990.0
+        }
+      },
+      "S_adult": {
+        "deterministic": {
+          "const": 5000.0
+        }
+      },
+      "I_child": {
+        "deterministic": {
+          "const": 10.0
+        }
+      }
     },
     "output": {
-      "times": { "regular": { "start": 0.0, "step": 1.0 } },
+      "times": {
+        "regular": {
+          "start": 0.0,
+          "step": 1.0
+        }
+      },
       "trajectory": true,
       "observations": true
     },
@@ -437,7 +669,11 @@
       {
         "name": "baseline",
         "label": "default",
-        "params": { "beta": 0.05, "sigma": 0.2, "gamma": 0.1 },
+        "params": {
+          "beta": 0.05,
+          "sigma": 0.2,
+          "gamma": 0.1
+        },
         "enable": [],
         "disable": [],
         "t_end": 100.0
@@ -445,23 +681,52 @@
       {
         "name": "child_driven",
         "label": "child-driven  (high beta)",
-        "params": { "beta": 0.08, "sigma": 0.2, "gamma": 0.1 },
+        "params": {
+          "beta": 0.08,
+          "sigma": 0.2,
+          "gamma": 0.1
+        },
         "enable": [],
         "disable": [],
         "t_end": 100.0
       }
     ],
     "model_structure": {
-      "dimensions": [{ "name": "age", "values": ["child", "adult"] }],
+      "dimensions": [
+        {
+          "name": "age",
+          "values": [
+            "child",
+            "adult"
+          ]
+        }
+      ],
       "compartment_dims": {
-        "S": ["age"],
-        "E": ["age"],
-        "I": ["age"],
-        "R": ["age"]
+        "S": [
+          "age"
+        ],
+        "E": [
+          "age"
+        ],
+        "I": [
+          "age"
+        ],
+        "R": [
+          "age"
+        ]
       },
-      "base_compartments": ["S", "E", "I", "R"],
-      "transmission_transitions": ["infection"],
-      "infectious_compartments": ["I"]
+      "base_compartments": [
+        "S",
+        "E",
+        "I",
+        "R"
+      ],
+      "transmission_transitions": [
+        "infection"
+      ],
+      "infectious_compartments": [
+        "I"
+      ]
     }
   }
 }

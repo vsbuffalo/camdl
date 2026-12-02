@@ -256,12 +256,15 @@ must not simply "resume" with the remaining time from the old exponential draw.
 steps, so an effect belongs to a step: it fires at the end of step
 `k = ⌊(t − t_start)/dt + ½⌋` of the run's grid `t_start + k·dt` (the nearest
 step, ties to the later one; within a shortened last step, at the nearer of its
-two ends, ties to `t_end`), the step is never truncated, and one intervention
-fires once per step however many of its times share it. The same rule holds on
-every path that runs chain-binomial steps — forward simulation, the particle
-filter, PMMH, IF2 and PGAS — so a fit scores the model the simulation generates
-(language spec §13.2). An effect at `t_start` (`k = 0`) applies to the initial
-state before the `t_start` row (§13.10).
+two ends, ties to `t_end`), and the step is never truncated. Two in-window
+occurrences of one listed schedule (`at_times`, or constant entries in a mixed
+schedule) that snap to the same step are refused at run start and fit pre-flight
+(collisions involving parameter-dependent entries in `at_times_expr` still
+collapse to one fire per step). The same rule holds on every path that runs
+chain-binomial steps — forward simulation, the particle filter, PMMH, IF2 and
+PGAS — so a fit scores the model the simulation generates (language spec §13.2).
+An effect at `t_start` (`k = 0`) applies to the initial state before the
+`t_start` row (§13.10).
 
 **ODE.** Standard ODE solvers handle discontinuities via solver restart. The
 intervention schedule must be communicated as "tstop" hints so adaptive steppers
@@ -269,8 +272,10 @@ don't overshoot. Most mature ODE libraries (SUNDIALS, etc.) support this
 natively via callbacks.
 
 The continuous backends (ODE and Gillespie) fire every effect at its declared
-time inside `[t_start, t_end]` — each declared time its own instant — and apply
-an effect at `t_start` to the initial state before the `t_start` row.
+time inside `[t_start, t_end]` — each declared time its own instant — refusing
+two in-window listed occurrences of one schedule within `1e-10` of each other,
+and applying an effect at `t_start` to the initial state before the `t_start`
+row.
 
 **Competing interventions.** When multiple interventions fire at the same time,
 execute in document order (order in the `interventions` list).
@@ -436,19 +441,23 @@ dimension.
 ```
 tables: [{
   name:          string,
-  values:        expr list,       -- row-major flat storage (Inline source); or
-  external:      string,          -- logical name (External source, resolved at compile time)
+  axes:          [{ label: string, dim: string }],
+  kind:          param_kind,      -- count | rate | probability | duration | instant | positive | real
+  values:        table_values,    -- Scalars(expr list) | Lists { offsets, values } | External(...)
   out_of_bounds: oob_policy
 }]
 
--- Note: there is no explicit shape field. Dimensionality is implicit: the
--- number of index expressions in each TableLookup node at the call site
--- determines how the flat array is indexed. For a 2D n×m table, the
--- OCaml expander lays values out in row-major order and emits two-index
--- TableLookup calls; the Rust backend uses the same row-major stride.
-
 oob_policy := Error          -- out-of-range table lookups fail loud
 ```
+
+Each axis `dim` refers to a declared dimension in `model_structure.dimensions`,
+which supplies its ordered level names for binding `External` long-format files.
+`Scalars` stores one expression per cell in row-major order; `Lists` stores
+ragged per-cell lists via CSR `offsets` and flat `values` (unindexed lists have
+`axes = []` and `offsets.len() == 2`); `External` carries the external input
+name, cardinality (`One` or `Many`), optional `default`, unit `scale`, and
+`ignore` column list, and is replaced by `Scalars` or `Lists` when the run's
+files are bound. `TableLookup` targets scalar tables only.
 
 Each index expression is evaluated and `floor`'d to an integer. The flat offset
 is computed using row-major (C-order) strides: for shape `[d0, d1, ..., dn]`,

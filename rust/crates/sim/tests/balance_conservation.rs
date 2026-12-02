@@ -91,6 +91,7 @@ fn balance_model() -> CompiledModel {
                 fraction_grad: Default::default(),
             })],
             kind: ir::intervention::InterventionKind::Scenario,
+            schedule_sources: vec![],
         }],
         observations: vec![],
         bindings: vec![],

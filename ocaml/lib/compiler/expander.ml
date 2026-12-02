@@ -407,11 +407,18 @@ type context = {
           reference ({!Ir.ObsColumnRef}), as [tested] in
           [binomial(n = tested, ...)]; elsewhere the list is empty. *)
   mutable table_index    : (string, Ir.expr array * string list) Hashtbl.t;
-      (** Each table with values in the model, as its cells (row-major) and
-          its dimensions, filled by [build_table_index] before transitions
-          are expanded so that a condition such as
-          [sum(q in patch where dist[p, q] < r, ...)] can read cells during
-          resolution. A table supplied at run time is not here. *)
+      (** Each compile-time scalar table, as its cells (row-major) and its
+          dimensions, filled by [build_table_index] before transitions are
+          expanded so that a `where` predicate or schedule lookup can read
+          cells during resolution. List tables and external tables are not
+          here. *)
+  mutable list_table_index : (string, int array * Ir.expr array * table_decl) Hashtbl.t;
+      (** Each compile-time list table, as CSR [(offsets, values, decl)],
+          filled by [build_table_index] so schedules can splice its instants. *)
+  mutable external_table_map : (string, Ir.external_table * table_decl) Hashtbl.t;
+      (** Each runtime external table, filled by [build_table_index] so
+          schedules referencing it emit [Ir.AtUnbound] and record its
+          [ext_name] in [schedule_sources]. *)
   mutable site_tallies : ((loc * string) * site_tally) list;
       (** The {!site_tally} of each source site, keyed by its location and
           code, newest site first. *)
@@ -532,6 +539,8 @@ let empty_context ?(source_dir = "") ?(filename = "<input>") () = {
   typed_let_seen       = Hashtbl.create 16;
   obs_aux_cols         = [];
   table_index          = Hashtbl.create 16;
+  list_table_index     = Hashtbl.create 16;
+  external_table_map   = Hashtbl.create 16;
   site_tallies         = [];
   via_transitions      = [];
   residences           = [];
@@ -939,210 +948,418 @@ let read_csv_rows ctx path ~ref_desc ~ref_hint_example ~on_header ~on_row ~on_do
     Some result
   end
 
-(** Load a `read(path, ...)` file → list of n_values float arrays (row-major).
-    The file must have a header row.
-    dims is the list of table_dim_entry (TDim/TDimUnit) for index columns.
-    n_values is the number of value columns (= List.length tnames).
-    default_val = Some f → sparse (missing cells get f); None → dense (all cells required). *)
-let load_table_data ctx path ~dims ~n_values ~default_val ~cell_kind =
-  let n_dims = List.length dims in
-  (* Compute dimension sizes and level lists *)
-  let dim_info = List.map (fun de ->
-    let dname = match de with
-      | TDim d | TDimUnit (d, _) -> d
-    in
-    (* An undeclared dimension contributes no levels, so the table gets zero
-       cells. The name itself is reported as E263 elsewhere, once
-       ([report_undeclared_dim], called by [check_table_dimensions] and
-       [dim_value_index]). *)
-    (dname, dim_levels_or_empty ctx dname)
-  ) dims in
-  let dim_sizes = List.map (fun (_, lvs) -> List.length lvs) dim_info in
-  let total = List.fold_left ( * ) 1 dim_sizes in
-  (* Allocate arrays; use nan as sentinel for dense-check *)
-  let sentinel = match default_val with
-    | Some f -> f
-    | None   -> Float.nan
-  in
-  let arrays = Array.init n_values (fun _ -> Array.make total sentinel) in
-  (* Keep track of which cells were set, for duplicate detection *)
-  let set_flags = Array.make total false in
-  (* Precompute strides: dim 0 has stride = product of all later dim sizes *)
-  let strides = Array.make n_dims 1 in
-  for i = n_dims - 2 downto 0 do
+(** Strip a leading UTF-8 BOM (0xEF 0xBB 0xBF) if present. *)
+let strip_utf8_bom s =
+  if String.length s >= 3
+     && Char.code s.[0] = 0xEF
+     && Char.code s.[1] = 0xBB
+     && Char.code s.[2] = 0xBF
+  then String.sub s 3 (String.length s - 3)
+  else s
+
+(** Strip only trailing CR/LF line endings, never trailing tabs or spaces, so a
+    trailing blank TSV cell stays a blank field rather than a short row. *)
+let strip_line_ending s =
+  let n = ref (String.length s) in
+  while !n > 0 && (s.[!n - 1] = '\r' || s.[!n - 1] = '\n') do
+    decr n
+  done;
+  String.sub s 0 !n
+
+(** Trim ASCII spaces (0x20) around a cell or header field. *)
+let trim_spaces s =
+  let len = String.length s in
+  let i = ref 0 in
+  while !i < len && s.[!i] = ' ' do incr i done;
+  let j = ref len in
+  while !j > !i && s.[!j - 1] = ' ' do decr j done;
+  String.sub s !i (!j - !i)
+
+let is_blank_or_comment_line raw =
+  let s = String.trim raw in
+  s = "" || s.[0] = '#'
+
+(** Whether a string has the shape of an ISO calendar date (`YYYY-MM-DD`). *)
+let looks_like_iso_date s =
+  String.length s = 10
+  && s.[4] = '-' && s.[7] = '-'
+  && let is_digit c = c >= '0' && c <= '9' in
+     is_digit s.[0] && is_digit s.[1] && is_digit s.[2] && is_digit s.[3]
+     && is_digit s.[5] && is_digit s.[6] && is_digit s.[8] && is_digit s.[9]
+
+let table_kind_accepts (k : param_type) (v : float) : bool =
+  if not (Float.is_finite v) then false
+  else match k with
+    | PRate | PPositive | PCount | PDuration -> v >= 0.0
+    | PProbability -> v >= 0.0 && v <= 1.0
+    | PReal | PInstant -> true
+
+let table_kind_range_desc = function
+  | PRate | PPositive | PCount | PDuration -> "[0, inf)"
+  | PProbability -> "[0, 1]"
+  | PReal | PInstant -> "a finite number"
+
+let table_kind_label = function
+  | PRate -> "rate" | PProbability -> "probability" | PPositive -> "positive"
+  | PCount -> "count" | PReal -> "real" | PInstant -> "instant" | PDuration -> "duration"
+
+(** Load a `read(path, ...)` long-format table file using header-based column
+    matching (proposal 2026-11-30 §4). Matches each axis by its label and the
+    value column by [td.tname], checks levels, kind range, finiteness before
+    and after scaling, duplicate headers, row widths, and unread
+    dimension-named columns (unless listed in [ignore_cols]). *)
+let load_table_file ctx path ~(td : table_decl) ~(loc : Diagnostics.loc)
+    ~(scale : float) ~(default_val : float option) ~(default_empty_list : bool)
+    ~(ignore_cols : string list) : Ir.table_values =
+  let axis_info = List.map (fun (a : table_axis_decl) ->
+    (a.ta_label, a.ta_dim, dim_levels_or_empty ctx a.ta_dim)
+  ) td.taxes in
+  let n_axes = List.length axis_info in
+  let dim_sizes = List.map (fun (_, _, lvs) -> List.length lvs) axis_info in
+  let total = if n_axes = 0 then 1 else List.fold_left ( * ) 1 dim_sizes in
+  let strides = Array.make n_axes 1 in
+  for i = n_axes - 2 downto 0 do
     strides.(i) <- strides.(i + 1) * (List.nth dim_sizes (i + 1))
   done;
-  let dim_names = List.map fst dim_info in
-  let on_header header_cols =
-    let n_header = List.length header_cols in
-    (* The header must have at least [n_dims] index columns, one per
-       dimension. A shorter header (such as a stray one-column line) is
-       reported here, and the reorder and name checks below, which pair
-       each dimension with a header column, are skipped. *)
-    if n_header < n_dims then
-      Diagnostics.error ctx.diags
-        ~code:"E221"
-        ~loc:Diagnostics.no_loc
-        ~message:(Printf.sprintf
-          "%s: header has %d column(s) but table needs at least %d index column(s) for dimensions %s"
-          path n_header n_dims (String.concat " × " dim_names))
-        ~hint:"the first row must be a header naming the dimension columns; \
-               if it is a comment, prefix it with '#'"
-        ()
-    else begin
-      let header_dims =
-        List.init n_dims (fun i -> String.trim (List.nth header_cols i))
-      in
-      if header_dims <> dim_names then begin
-        let header_sorted = List.sort compare header_dims in
-        let expected_sorted = List.sort compare dim_names in
-        if header_sorted = expected_sorted then
+
+  (* Open file using the same path resolution, W104, E200, E205 and depfile
+     recording as [read_csv_rows]. *)
+  if not (Filename.is_relative path) then
+    Diagnostics.warning ctx.diags
+      ~code:"W104" ~loc
+      ~message:(Printf.sprintf "read() uses an absolute path %S — non-portable model" path)
+      ~hint:"use a path relative to the .camdl source file (e.g. read(\"data/contact.tsv\")) \
+             so the model runs on any machine"
+      ();
+  let abs_path = resolve_data_path ctx path in
+  if not (Sys.file_exists abs_path) then begin
+    Diagnostics.error ctx.diags
+      ~code:"E200" ~loc
+      ~message:(Printf.sprintf "data file not found: %s" path)
+      ~hint:"check the path is relative to the .camdl source file"
+      ();
+    match td.tcell with
+    | TCellOne -> Ir.Scalars (List.init total (fun _ -> Ir.Const 0.0))
+    | TCellList -> Ir.Lists { offsets = List.init (total + 1) (fun _ -> 0); values = [] }
+  end else begin
+    ctx.reads <- (path, abs_path) :: ctx.reads;
+    let ext = String.lowercase_ascii (Filename.extension path) in
+    let sep_opt = match ext with
+      | ".csv" -> Some ','
+      | ".tsv" -> Some '\t'
+      | _ ->
+        Diagnostics.error ctx.diags
+          ~code:"E205" ~loc
+          ~message:(Printf.sprintf "unrecognized extension '%s' in %s; use .csv or .tsv" ext path)
+          ();
+        None
+    in
+    match sep_opt with
+    | None ->
+      (match td.tcell with
+       | TCellOne -> Ir.Scalars (List.init total (fun _ -> Ir.Const 0.0))
+       | TCellList -> Ir.Lists { offsets = List.init (total + 1) (fun _ -> 0); values = [] })
+    | Some sep ->
+      let ic = open_in abs_path in
+      Fun.protect ~finally:(fun () -> close_in_noerr ic) (fun () ->
+        let row_num = ref 0 in
+        let rec read_header () =
+          let raw = input_line ic in
+          incr row_num;
+          let raw = if !row_num = 1 then strip_utf8_bom raw else raw in
+          let line = strip_line_ending raw in
+          if is_blank_or_comment_line line then read_header ()
+          else List.map trim_spaces (split_by sep line)
+        in
+        match (try Some (read_header ()) with End_of_file -> None) with
+        | None ->
           Diagnostics.error ctx.diags
-            ~code:"E216"
-            ~loc:Diagnostics.no_loc
-            ~message:(Printf.sprintf
-              "%s: dimension columns appear reordered; expected %s, got %s"
-              path
-              (String.concat ", " dim_names)
-              (String.concat ", " header_dims))
-            ()
-        else
-          (* header_dims and dim_names are both length n_dims here, so the
-             zip is total. *)
-          List.iteri (fun i (expected, actual) ->
-            if expected <> actual then
-              Diagnostics.warning ctx.diags
-                ~code:"W201"
-                ~loc:Diagnostics.no_loc
+            ~code:"E210" ~loc
+            ~message:(Printf.sprintf "%s: file is empty (no header row)" path)
+            ();
+          (match td.tcell with
+           | TCellOne -> Ir.Scalars (List.init total (fun _ -> Ir.Const 0.0))
+           | TCellList -> Ir.Lists { offsets = List.init (total + 1) (fun _ -> 0); values = [] })
+        | Some header_cols ->
+          let n_header = List.length header_cols in
+          let header_ok = ref true in
+          (* Duplicate headers anywhere in the file are refused. *)
+          let seen_hdr = Hashtbl.create n_header in
+          List.iter (fun h ->
+            if h = "" then begin
+              header_ok := false;
+              Diagnostics.error ctx.diags ~code:"E383" ~loc
+                ~message:(Printf.sprintf "%s: header contains a blank column name" path) ()
+            end else if Hashtbl.mem seen_hdr h then begin
+              header_ok := false;
+              Diagnostics.error ctx.diags ~code:"E383" ~loc
+                ~message:(Printf.sprintf "%s: duplicate column header '%s'" path h)
+                ~hint:"every column in the header must have a unique name" ()
+            end else Hashtbl.replace seen_hdr h ()
+          ) header_cols;
+          let col_index name = List.find_index (fun h -> h = name) header_cols in
+          let expected_headers = List.map (fun (lbl, _, _) -> lbl) axis_info @ [td.tname] in
+          let axis_col_idxs = List.map (fun (lbl, _, _) ->
+            match col_index lbl with
+            | Some i -> Some i
+            | None ->
+              header_ok := false;
+              Diagnostics.error ctx.diags ~code:"E383" ~loc
                 ~message:(Printf.sprintf
-                  "%s: column %d is named '%s' but maps to dimension '%s'"
-                  path (i + 1) actual expected)
+                  "%s: table '%s' expects axis column '%s', but the file's headers are: %s"
+                  path td.tname lbl (String.concat ", " header_cols))
+                ~hint:(Printf.sprintf "expected headers: %s (rename the file column or label the axis)"
+                         (String.concat ", " expected_headers))
+                ();
+              None
+          ) axis_info in
+          let val_col_idx = match col_index td.tname with
+            | Some i -> Some i
+            | None ->
+              header_ok := false;
+              Diagnostics.error ctx.diags ~code:"E383" ~loc
+                ~message:(Printf.sprintf
+                  "%s: table '%s' expects value column '%s', but the file's headers are: %s"
+                  path td.tname td.tname (String.concat ", " header_cols))
+                ~hint:(Printf.sprintf "expected headers: %s (name the table for the column, or rename the column in the file)"
+                         (String.concat ", " expected_headers))
+                ();
+              None
+          in
+          (* Check ignore = [...] entries against file headers. *)
+          List.iter (fun ig ->
+            if not (List.mem ig header_cols) then begin
+              header_ok := false;
+              Diagnostics.error ctx.diags ~code:"E383" ~loc
+                ~message:(Printf.sprintf
+                  "%s: table '%s' lists '%s' in `ignore = [...]`, but the file has no column '%s' (headers: %s)"
+                  path td.tname ig ig (String.concat ", " header_cols))
+                ~hint:"remove the stale entry from `ignore = [...]` or fix the column name" ()
+            end
+          ) ignore_cols;
+          (* Refuse unread columns named after any declared dimension not on this table,
+             unless acknowledged via `ignore = [...]`. *)
+          let declared_dims = List.map fst ctx.dim_registry in
+          let table_dims_set = List.map (fun (_, d, _) -> d) axis_info in
+          List.iter (fun h ->
+            if not (List.mem h expected_headers)
+               && List.mem h declared_dims
+               && not (List.mem h table_dims_set)
+               && not (List.mem h ignore_cols) then begin
+              header_ok := false;
+              Diagnostics.error ctx.diags ~code:"E383" ~loc
+                ~message:(Printf.sprintf
+                  "%s: unread column '%s' matches declared dimension '%s', which is not an axis of table '%s'"
+                  path h h td.tname)
+                ~hint:(Printf.sprintf
+                  "add `[%s]` as an axis of '%s', remove column '%s' from the file, \
+                   or acknowledge it as metadata with `ignore = [\"%s\"]`"
+                  h td.tname h h)
                 ()
-          ) (List.combine dim_names header_dims)
-      end
-    end
-  in
-  let on_row row_num cols =
-    let ncols = List.length cols in
-    let expected = n_dims + n_values in
-    if ncols <> expected then begin
-      Diagnostics.error ctx.diags
-        ~code:"E206"
-        ~loc:Diagnostics.no_loc
-        ~message:(Printf.sprintf "%s row %d: expected %d columns (%d dim + %d value), got %d"
-          path row_num expected n_dims n_values ncols)
-        ()
-    end else begin
-      (* Compute flat index from dim columns *)
-      let flat_idx = ref 0 in
-      let ok = ref true in
-      List.iteri (fun i de ->
-        let dname, levels = List.nth dim_info i in
-        let cell = String.trim (List.nth cols i) in
-        (match List.find_index (fun v -> v = cell) levels with
-         | Some idx ->
-           flat_idx := !flat_idx + idx * strides.(i)
-         | None ->
-           Diagnostics.error ctx.diags
-             ~code:"E207"
-             ~loc:Diagnostics.no_loc
-             ~message:(Printf.sprintf "'%s' in column %d of %s is not a valid '%s' level"
-               cell (i + 1) path dname)
-             ();
-           ok := false);
-        ignore de
-      ) dims;
-      if !ok then begin
-        let idx = !flat_idx in
-        if set_flags.(idx) then begin
-          Diagnostics.error ctx.diags
-            ~code:"E208"
-            ~loc:Diagnostics.no_loc
-            ~message:(Printf.sprintf "%s row %d: duplicate key" path row_num)
-            ()
-        end else begin
-          set_flags.(idx) <- true;
-          for j = 0 to n_values - 1 do
-            let cell = String.trim (List.nth cols (n_dims + j)) in
-            (match float_of_string_opt cell with
-             | Some f -> arrays.(j).(idx) <- f
-             | None ->
-               (* A date-valued cell is allowed only in a table whose cells are
-                  instants or durations, in a model with an origin. The ISO
-                  date becomes model time from the origin and [time_unit] by
-                  [parse_date_to_float], the conversion a [date()] literal
-                  uses (docs/dates.md, "The one rule"). A bare number matched
-                  the branch above and is taken as model time. *)
-               (match cell_kind, ctx.origin with
-                | Some ("instant" | "duration"), Some origin_str ->
-                  (try arrays.(j).(idx) <- parse_date_to_float origin_str cell ctx.time_unit
-                   with Failure msg | Invalid_argument msg ->
-                     Diagnostics.error ctx.diags
-                       ~code:"E209"
-                       ~loc:Diagnostics.no_loc
-                       ~message:(Printf.sprintf
-                         "%s row %d column %d: expected a number or ISO date (YYYY-MM-DD), got '%s' (%s)"
-                         path row_num (n_dims + j + 1) cell msg)
-                       ())
-                | Some ("instant" | "duration"), None ->
-                  Diagnostics.error ctx.diags
-                    ~code:"E209"
-                    ~loc:Diagnostics.no_loc
-                    ~message:(Printf.sprintf
-                      "%s row %d column %d: date cell '%s' needs a top-level `origin = date(...)` to resolve (instant/duration table in an unanchored model)"
-                      path row_num (n_dims + j + 1) cell)
-                    ()
-                | _ ->
-                  Diagnostics.error ctx.diags
-                    ~code:"E209"
-                    ~loc:Diagnostics.no_loc
-                    ~message:(Printf.sprintf "%s row %d column %d: expected a number, got '%s'"
-                      path row_num (n_dims + j + 1) cell)
-                    ()))
-          done
-        end
-      end
-    end
-  in
-  let on_done () =
-    (* Dense check: if no default_val, all cells must have been set *)
-    if default_val = None then begin
-      for idx = 0 to total - 1 do
-        if not set_flags.(idx) then begin
-          (* Find which dim combination this idx corresponds to *)
-          let coords = ref [] in
-          let rem = ref idx in
-          for i = 0 to n_dims - 1 do
-            let q = !rem / strides.(i) in
-            rem := !rem mod strides.(i);
-            let (dname, levels) = List.nth dim_info i in
-            let level = if q < List.length levels then List.nth levels q else "?" in
-            coords := (dname ^ "=" ^ level) :: !coords
-          done;
-          let coord_str = String.concat ", " (List.rev !coords) in
-          Diagnostics.error ctx.diags
-            ~code:"E211"
-            ~loc:Diagnostics.no_loc
-            ~message:(Printf.sprintf "missing entry for (%s) in %s" coord_str path)
-            ()
-        end
-      done;
-      (* Replace the NaN sentinels of missing cells with 0.0, so that a
-         caller that ignores the errors cannot put NaN into the IR. E211 is
-         still reported, and the driver discards a model with errors. *)
-      Array.iter (fun arr ->
-        for i = 0 to Array.length arr - 1 do
-          if Float.is_nan arr.(i) then arr.(i) <- 0.0
-        done
-      ) arrays
-    end;
-    Array.to_list arrays
-  in
-  match read_csv_rows ctx path
-          ~ref_desc:"read()" ~ref_hint_example:"read(\"data/contact.tsv\")"
-          ~on_header ~on_row ~on_done with
-  | Some result -> result
-  | None -> List.init n_values (fun _ -> [||])
+            end
+          ) header_cols;
+
+          if not !header_ok then begin
+            match td.tcell with
+            | TCellOne -> Ir.Scalars (List.init total (fun _ -> Ir.Const 0.0))
+            | TCellList -> Ir.Lists { offsets = List.init (total + 1) (fun _ -> 0); values = [] }
+          end else begin
+            let axis_cols = Array.of_list (List.map Option.get axis_col_idxs) in
+            let axis_arr = Array.of_list axis_info in
+            let val_col = Option.get val_col_idx in
+
+            let scalar_arr =
+              match td.tcell with
+              | TCellOne ->
+                let init = match default_val with Some f -> f *. scale | None -> Float.nan in
+                Array.make total init
+              | TCellList -> [||]
+            in
+            let set_flags = Array.make total false in
+            let list_buckets =
+              match td.tcell with
+              | TCellList -> Array.init total (fun _ -> ref [])
+              | TCellOne -> [||]
+            in
+
+            let parse_value_cell rnum cell_raw =
+              let cell = trim_spaces cell_raw in
+              if cell = "" then begin
+                Diagnostics.error ctx.diags ~code:"E209" ~loc
+                  ~message:(Printf.sprintf "%s row %d column '%s': blank value" path rnum td.tname) ();
+                None
+              end else
+                let raw_opt = match float_of_string_opt cell with
+                  | Some f ->
+                    if not (Float.is_finite f) then begin
+                      Diagnostics.error ctx.diags ~code:"E382" ~loc
+                        ~message:(Printf.sprintf
+                          "%s row %d column '%s': value '%s' for table '%s' is not finite"
+                          path rnum td.tname cell td.tname) ();
+                      None
+                    end else Some f
+                  | None ->
+                    (match td.tkind, ctx.origin with
+                     | PInstant, Some origin_str ->
+                       (try Some (parse_date_to_float origin_str cell ctx.time_unit)
+                        with Failure msg | Invalid_argument msg ->
+                          Diagnostics.error ctx.diags ~code:"E209" ~loc
+                            ~message:(Printf.sprintf
+                              "%s row %d column '%s': expected a number or ISO date (YYYY-MM-DD), got '%s' (%s)"
+                              path rnum td.tname cell msg) ();
+                          None)
+                     | PInstant, None when looks_like_iso_date cell ->
+                       Diagnostics.error ctx.diags ~code:"E209" ~loc
+                         ~message:(Printf.sprintf
+                           "%s row %d column '%s': date cell '%s' needs a top-level `origin = date(...)` to resolve"
+                           path rnum td.tname cell)
+                         ~hint:"add `origin = date(\"YYYY-MM-DD\")` to the model, or supply numbers in model time" ();
+                       None
+                     | PDuration, _ when looks_like_iso_date cell ->
+                       Diagnostics.error ctx.diags ~code:"E209" ~loc
+                         ~message:(Printf.sprintf
+                           "%s row %d column '%s': ISO date '%s' is not valid in a `duration` table"
+                           path rnum td.tname cell)
+                         ~hint:"a `duration` is a length of time, not a calendar date; use `instant` for dates" ();
+                       None
+                     | PInstant, None ->
+                       Diagnostics.error ctx.diags ~code:"E209" ~loc
+                         ~message:(Printf.sprintf
+                           "%s row %d column '%s': expected a number or ISO date (YYYY-MM-DD), got '%s'"
+                           path rnum td.tname cell) ();
+                       None
+                     | _, _ ->
+                       Diagnostics.error ctx.diags ~code:"E209" ~loc
+                         ~message:(Printf.sprintf
+                           "%s row %d column '%s': expected a number, got '%s'"
+                           path rnum td.tname cell) ();
+                       None)
+                in
+                match raw_opt with
+                | None -> None
+                | Some raw_v ->
+                  if not (table_kind_accepts td.tkind raw_v) then begin
+                    Diagnostics.error ctx.diags ~code:"E382" ~loc
+                      ~message:(Printf.sprintf
+                        "%s row %d: value %g for table '%s' (kind '%s') is outside %s"
+                        path rnum raw_v td.tname (table_kind_label td.tkind)
+                        (table_kind_range_desc td.tkind)) ();
+                    None
+                  end else begin
+                    let scaled = raw_v *. scale in
+                    if not (Float.is_finite scaled) then begin
+                      Diagnostics.error ctx.diags ~code:"E382" ~loc
+                        ~message:(Printf.sprintf
+                          "%s row %d: value %g for table '%s' overflows after unit conversion (scale %g)"
+                          path rnum raw_v td.tname scale) ();
+                      None
+                    end else Some scaled
+                  end
+            in
+
+            let rec read_rows () =
+              match (try Some (input_line ic) with End_of_file -> None) with
+              | None -> ()
+              | Some raw ->
+                incr row_num;
+                let line = strip_line_ending raw in
+                if not (is_blank_or_comment_line line) then begin
+                  let cols = Array.of_list (split_by sep line) in
+                  let ncols = Array.length cols in
+                  if ncols <> n_header then begin
+                    Diagnostics.error ctx.diags ~code:"E206" ~loc
+                      ~message:(Printf.sprintf "%s row %d: expected %d column(s) to match header, got %d"
+                        path !row_num n_header ncols) ()
+                  end else begin
+                    let flat_idx = ref 0 in
+                    let ok = ref true in
+                    for i = 0 to n_axes - 1 do
+                      let (lbl, dname, levels) = axis_arr.(i) in
+                      let cell = trim_spaces cols.(axis_cols.(i)) in
+                      match List.find_index (fun v -> v = cell) levels with
+                      | Some idx -> flat_idx := !flat_idx + idx * strides.(i)
+                      | None ->
+                        Diagnostics.error ctx.diags ~code:"E207" ~loc
+                          ~message:(Printf.sprintf
+                            "'%s' in column '%s' (row %d) of %s is not a valid '%s' level"
+                            cell lbl !row_num path dname) ();
+                        ok := false
+                    done;
+                    if !ok then begin
+                      let idx = !flat_idx in
+                      match td.tcell with
+                      | TCellOne ->
+                        if set_flags.(idx) then
+                          Diagnostics.error ctx.diags ~code:"E208" ~loc
+                            ~message:(Printf.sprintf "%s row %d: duplicate key for table '%s'" path !row_num td.tname) ()
+                        else begin
+                          set_flags.(idx) <- true;
+                          match parse_value_cell !row_num cols.(val_col) with
+                          | Some v -> scalar_arr.(idx) <- v
+                          | None -> ()
+                        end
+                      | TCellList ->
+                        set_flags.(idx) <- true;
+                        match parse_value_cell !row_num cols.(val_col) with
+                        | Some v -> list_buckets.(idx) := Ir.Const v :: !(list_buckets.(idx))
+                        | None -> ()
+                    end
+                  end
+                end;
+                read_rows ()
+            in
+            read_rows ();
+
+            let coord_string idx =
+              let coords = ref [] in
+              let rem = ref idx in
+              for i = 0 to n_axes - 1 do
+                let q = !rem / strides.(i) in
+                rem := !rem mod strides.(i);
+                let (lbl, _, levels) = axis_arr.(i) in
+                let level = if q < List.length levels then List.nth levels q else "?" in
+                coords := (lbl ^ "=" ^ level) :: !coords
+              done;
+              String.concat ", " (List.rev !coords)
+            in
+
+            match td.tcell with
+            | TCellOne ->
+              if default_val = None then begin
+                for idx = 0 to total - 1 do
+                  if not set_flags.(idx) then
+                    Diagnostics.error ctx.diags ~code:"E211" ~loc
+                      ~message:(Printf.sprintf "missing entry for (%s) in %s for table '%s'"
+                        (coord_string idx) path td.tname)
+                      ~hint:"add the missing row or pass `default = VALUE` to `read(...)`" ()
+                done
+              end;
+              for i = 0 to total - 1 do
+                if Float.is_nan scalar_arr.(i) then scalar_arr.(i) <- 0.0
+              done;
+              Ir.Scalars (Array.to_list (Array.map (fun f -> Ir.Const f) scalar_arr))
+            | TCellList ->
+              if n_axes > 0 && not default_empty_list then begin
+                for idx = 0 to total - 1 do
+                  if not set_flags.(idx) then
+                    Diagnostics.error ctx.diags ~code:"E211" ~loc
+                      ~message:(Printf.sprintf "no rows for (%s) in %s for list table '%s'"
+                        (coord_string idx) path td.tname)
+                      ~hint:"add rows for that level, or pass `default = []` if an empty list is intended" ()
+                done
+              end;
+              let offsets_rev = ref [0] in
+              let values_rev = ref [] in
+              let cur = ref 0 in
+              for idx = 0 to total - 1 do
+                let cell_vals = List.rev !(list_buckets.(idx)) in
+                List.iter (fun e -> values_rev := e :: !values_rev; incr cur) cell_vals;
+                offsets_rev := !cur :: !offsets_rev
+              done;
+              Ir.Lists { offsets = List.rev !offsets_rev; values = List.rev !values_rev }
+          end
+      )
+  end
 
 (* Convert an Ast.loc into a Diagnostics.loc. If the AST loc's file
    field is empty (parser didn't know the filename), substitute the
@@ -1218,7 +1435,7 @@ let balance_loc ctx =
   | None -> Diagnostics.no_loc
 
 let table_loc ctx name =
-  match List.find_opt (fun (td : table_decl) -> List.mem name td.tnames)
+  match List.find_opt (fun (td : table_decl) -> td.tname = name)
           ctx.table_decls with
   | Some td -> diag_loc_of_ast_ctx ctx td.tloc
   | None -> Diagnostics.no_loc
@@ -3191,9 +3408,9 @@ let check_declaration_names ctx =
     List.iter (fun n -> add n "forcing" Diagnostics.no_loc)
       (expand_indexed_decl_names ctx fd.fname dims)
   ) ctx.func_decls;
-  (* Tables — by each declared name (multi-value `read` declares several). *)
+  (* Tables — one declaration per table name. *)
   List.iter (fun (td : table_decl) ->
-    List.iter (fun n -> add n "table" Diagnostics.no_loc) td.tnames
+    add td.tname "table" (diag_loc_of_ast_ctx ctx td.tloc)
   ) ctx.table_decls;
   (* Group occurrences by identifier, preserving first-seen order for
      deterministic diagnostics. *)
@@ -3276,72 +3493,123 @@ let build_lookup_tables ctx =
 
 (* ── Table helpers ───────────────────────────────────────────────────────── *)
 
-let dim_name_of_entry = function
-  | TDim d | TDimUnit (d, _) -> d
+let find_table_decl ctx (tname : string) : table_decl option =
+  List.find_opt (fun (td : table_decl) -> td.tname = tname) ctx.table_decls
 
-(** Refuses a table dimension that is not a declared dimension (E263).
+let is_list_table ctx (tname : string) : bool =
+  match find_table_decl ctx tname with
+  | Some td -> td.tcell = TCellList
+  | None    -> false
 
-    The other places that meet an undeclared dimension catch only some uses.
-    [dim_value_index] reports it when the table is indexed with a level of
-    that dimension, but a table never indexed on it would compile. The E202
-    cell-count check in [table_source_of_expr] skips a table with a
-    zero-size dimension, so its values would not be checked against a shape
-    either. And a forcing whose [time_dim] is the undeclared dimension would
-    lower to an [Interpolated] forcing with no knots, since
-    [table_backed_knots] makes one knot per level; that reads as 0 everywhere
-    and is refused only by the Rust loader, with no source location.
-
-    The declaration determines the mistake and has its exact location, so it
-    is reported here; [report_undeclared_dim] keeps the other places from
-    reporting it again. Runs after [resolve_dimensions], whose registry it
-    reads, and before any table is resolved. *)
 let check_table_dimensions ctx =
-  List.iter (fun td ->
+  List.iter (fun (td : table_decl) ->
     let loc = diag_loc_of_ast_ctx ctx td.tloc in
-    List.iter (fun de ->
-      let dim = dim_name_of_entry de in
-      if dim_values ctx dim = None then
-        ignore (report_undeclared_dim ctx ~loc dim : bool)
-    ) td.tdims
+    List.iter (fun (a : table_axis_decl) ->
+      if dim_values ctx a.ta_dim = None then
+        ignore (report_undeclared_dim ctx ~loc a.ta_dim : bool)
+    ) td.taxes
   ) ctx.table_decls
 
-(** Extract the unit literal from a table's dim list, if any.
-    Spec §6.1 permits at most one unit annotation per table (the annotation
-    is on the values, not on a particular dimension); the grammar allows
-    several, so the rule is checked here (E216). *)
-let extract_table_unit ctx ~table_name (dims : table_dim_entry list) =
-  let units = List.filter_map (function
-    | TDim _ -> None
-    | TDimUnit (_, u) -> Some u
-  ) dims in
-  match units with
-  | [] -> None
-  | [u] -> Some u
-  | _ ->
-    Diagnostics.error ctx.diags
-      ~code:"E216"
-      ~loc:Diagnostics.no_loc
-      ~message:(Printf.sprintf
-        "table '%s' has unit annotations on more than one dimension; \
-         declare the unit on exactly one dimension (it applies to all values)"
-        table_name)
-      ();
-    Some (List.hd units)
+(** Validate a table's kind/unit pairing (E380) and axis labels (E381). *)
+let validate_table_header ctx (td : table_decl) =
+  let loc = diag_loc_of_ast_ctx ctx td.tloc in
+  let kind_name = table_kind_label td.tkind in
+  (* Unit rules (proposal §3):
+     - rate: required, must be per_*
+     - duration: required, must be days/weeks/months/years
+     - positive, real: optional, any unit
+     - count, probability, instant: forbidden *)
+  (match td.tkind, td.tunit with
+   | PRate, None ->
+     Diagnostics.error ctx.diags ~code:"E380" ~loc
+       ~message:(Printf.sprintf "rate table '%s' requires a rate unit" td.tname)
+       ~hint:(Printf.sprintf
+         "write `%s[...] : rate 'per_day` (valid rate units: 'per_day, 'per_week, 'per_month, 'per_year)"
+         td.tname) ()
+   | PRate, Some (PerDay | PerWeek | PerMonth | PerYear) -> ()
+   | PRate, Some u ->
+     Diagnostics.error ctx.diags ~code:"E380" ~loc
+       ~message:(Printf.sprintf "rate table '%s' cannot take unit '%s'" td.tname (unit_lit_to_string u))
+       ~hint:"valid rate units are 'per_day, 'per_week, 'per_month, 'per_year" ()
+   | PDuration, None ->
+     Diagnostics.error ctx.diags ~code:"E380" ~loc
+       ~message:(Printf.sprintf "duration table '%s' requires a duration unit" td.tname)
+       ~hint:(Printf.sprintf
+         "write `%s[...] : duration 'days` (valid duration units: 'days, 'weeks, 'months, 'years)"
+         td.tname) ()
+   | PDuration, Some (Days | Weeks | Months | Years) -> ()
+   | PDuration, Some u ->
+     Diagnostics.error ctx.diags ~code:"E380" ~loc
+       ~message:(Printf.sprintf "duration table '%s' cannot take unit '%s'" td.tname (unit_lit_to_string u))
+       ~hint:"valid duration units are 'days, 'weeks, 'months, 'years" ()
+   | (PCount | PProbability | PInstant), Some u ->
+     Diagnostics.error ctx.diags ~code:"E380" ~loc
+       ~message:(Printf.sprintf "table '%s' of kind '%s' cannot carry unit '%s'"
+                   td.tname kind_name (unit_lit_to_string u))
+       ~hint:(Printf.sprintf "drop '%s' — `%s` values have a fixed scale" (unit_lit_to_string u) kind_name) ()
+   | (PCount | PProbability | PInstant), None -> ()
+   | (PPositive | PReal), _ -> ());
 
-(** Scale a list of Ir.Const values from `unit` to the model's time unit.
-    A non-constant entry (a [Param], a [BinOp]) is passed through unchanged
-    and reported as E217: converting it would mean wrapping it in a
-    multiplication, which the dimension checker would then have to read. *)
-let scale_table_values ctx ~table_name ~unit values =
+  (* Axis label rules (proposal §3):
+     - repeated dimension must have distinct explicit labels
+     - duplicate axis labels refused
+     - axis label equal to table name refused
+     - explicit axis label matching a DIFFERENT declared dimension refused *)
+  let dim_counts = Hashtbl.create 4 in
+  List.iter (fun (a : table_axis_decl) ->
+    Hashtbl.replace dim_counts a.ta_dim
+      (1 + Option.value ~default:0 (Hashtbl.find_opt dim_counts a.ta_dim))
+  ) td.taxes;
+  let seen_labels = Hashtbl.create 4 in
+  List.iter (fun (a : table_axis_decl) ->
+    if a.ta_label = td.tname then
+      Diagnostics.error ctx.diags ~code:"E381" ~loc
+        ~message:(Printf.sprintf
+          "table '%s': axis label '%s' collides with the table's own name (both would claim file column '%s')"
+          td.tname a.ta_label td.tname)
+        ~hint:(Printf.sprintf "give the axis a distinct label, e.g. `%s[group: %s]`" td.tname a.ta_dim) ();
+    if Option.value ~default:0 (Hashtbl.find_opt dim_counts a.ta_dim) > 1
+       && not a.ta_explicit_label then
+      Diagnostics.error ctx.diags ~code:"E381" ~loc
+        ~message:(Printf.sprintf
+          "table '%s' repeats dimension '%s' without distinct axis labels"
+          td.tname a.ta_dim)
+        ~hint:(Printf.sprintf
+          "label each '%s' axis, e.g. `%s[src: %s, dst: %s]`"
+          a.ta_dim td.tname a.ta_dim a.ta_dim) ();
+    if Hashtbl.mem seen_labels a.ta_label then
+      Diagnostics.error ctx.diags ~code:"E381" ~loc
+        ~message:(Printf.sprintf "table '%s' repeats axis label '%s'" td.tname a.ta_label)
+        ~hint:"each axis of a table must have a unique label" ()
+    else Hashtbl.replace seen_labels a.ta_label ();
+    if a.ta_explicit_label && a.ta_label <> a.ta_dim
+       && dim_values ctx a.ta_label <> None then
+      Diagnostics.error ctx.diags ~code:"E381" ~loc
+        ~message:(Printf.sprintf
+          "table '%s': axis label '%s' on dimension '%s' shadows another declared dimension '%s'"
+          td.tname a.ta_label a.ta_dim a.ta_label)
+        ~hint:"choose an axis label that is not the name of another declared dimension" ()
+  ) td.taxes
+
+(** Scale a list of Ir.Const values from `unit` to the model's time unit,
+    refusing non-finite results after scaling (E382) and non-constant entries (E217). *)
+let scale_table_values ctx ~loc ~table_name ~unit values =
   let scale = unit_to_model_time ctx 1.0 unit in
   if scale = 1.0 then values
   else List.map (fun v ->
     match v with
-    | Ir.Const f -> Ir.Const (f *. scale)
+    | Ir.Const f ->
+      let scaled = f *. scale in
+      if not (Float.is_finite scaled) then begin
+        Diagnostics.error ctx.diags ~code:"E382" ~loc
+          ~message:(Printf.sprintf
+            "table '%s': value %g overflows after unit conversion ('%s, scale %g)"
+            table_name f (unit_lit_to_string unit) scale) ();
+        Ir.Const 0.0
+      end else Ir.Const scaled
     | other ->
       Diagnostics.error ctx.diags
-        ~code:"E217"
-        ~loc:Diagnostics.no_loc
+        ~code:"E217" ~loc
         ~message:(Printf.sprintf
           "table '%s' has a '%s annotation but non-constant entries; \
            unit conversion of symbolic (parameter/expression) table \
@@ -3353,13 +3621,10 @@ let scale_table_values ctx ~table_name ~unit values =
   ) values
 
 (** Declared dimension names of table [tname], or [None] when no table declares
-    that name. The result is an [option] for the same reason as [dim_values]:
-    a table with no dimensions is a real declaration
-    (`tables { pop = read("pop.tsv") }`), so [[]] cannot also stand for "not a
-    table" at the call sites that dispatch on it. *)
+    that name. *)
 let table_dims ctx tname : string list option =
-  match List.find_opt (fun td -> List.mem tname td.tnames) ctx.table_decls with
-  | Some td -> Some (List.map dim_name_of_entry td.tdims)
+  match find_table_decl ctx tname with
+  | Some td -> Some (List.map (fun a -> a.ta_dim) td.taxes)
   | None    -> None
 
 (** Return the 0-based index of `value_name` within dimension
@@ -4322,7 +4587,7 @@ let body_refs_param_or_let ctx (e : expr) : bool =
           | Some lb ->
             if Hashtbl.mem visited n then false
             else begin Hashtbl.replace visited n (); go lb.lbody end)
-      || (match List.find_opt (fun td -> List.mem n td.tnames) ctx.table_decls with
+      || (match find_table_decl ctx n with
           | None -> false
           | Some td ->
             let key = "table:" ^ n in
@@ -4456,6 +4721,14 @@ let eval_tab_cell ctx env tname idxs : float option =
   in
   match Hashtbl.find_opt ctx.table_index tname with
   | None ->
+    if is_list_table ctx tname then begin
+      Diagnostics.error ctx.diags ~code:"E385" ~loc:Diagnostics.no_loc
+        ~message:(Printf.sprintf
+          "table '%s' is a list (`%s[]`) and cannot be indexed inside a `where` guard"
+          tname (match find_table_decl ctx tname with Some td -> table_kind_label td.tkind | None -> "value"))
+        ~hint:"hand a list whole to a schedule (`at ...`); a `where` guard reads compile-time scalar tables only" ();
+      None
+    end else
     err (Printf.sprintf
       "the where-predicate references '%s', which is not a compile-time-constant \
        table; a `where` predicate must be decidable before simulation (it may \
@@ -4865,9 +5138,9 @@ let classify_name ctx ~(obs_aux_cols : string list) ~(suppress_hoist : bool)
 (** What the head of an indexed reference [name[...]] resolves to, in
     precedence order. *)
 type indexed_name_class =
-  | Indexed_table of string list
-      (** A table with these (non-empty) dimensions. A table declared with no
-          dimensions has no index axes and is not classified here. *)
+  | Indexed_table of table_decl
+      (** A table declaration (scalar with axes, or a list table — the latter
+          is refused in ordinary expressions with E385). *)
   | Indexed_let_cyclic
       (** A [let] on a definition cycle (E201 already emitted). *)
   | Indexed_let of let_binding
@@ -4887,13 +5160,10 @@ type indexed_name_class =
 (** Classify the head of an indexed reference. [base_name] is the head after
     any binder substitution. Emits no diagnostic and builds no IR. *)
 let classify_indexed_name ctx (base_name : string) : indexed_name_class =
-  (* `Some []`, a table declared with no dimensions (`tables { pop =
-     read("pop.tsv") }`), is not a table lookup here: it has no index axes,
-     so it falls through to the name-resolution path as `None` ("no such
-     table") does. *)
-  let tdims = Option.value ~default:[] (table_dims ctx base_name) in
-  if tdims <> [] then Indexed_table tdims
-  else if Hashtbl.mem ctx.cyclic_lets base_name then Indexed_let_cyclic
+  match find_table_decl ctx base_name with
+  | Some td when td.taxes <> [] || td.tcell = TCellList -> Indexed_table td
+  | _ ->
+  if Hashtbl.mem ctx.cyclic_lets base_name then Indexed_let_cyclic
   else match Hashtbl.find_opt ctx.let_tbl base_name with
   | Some lb when lb.lindices <> [] -> Indexed_let lb
   | Some lb when lb.lshape <> None -> Indexed_shaped_let lb
@@ -5272,23 +5542,37 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
        For a table of dims [d1; d2; ...] with sizes [n1; n2; ...], the
        linear index is: i1*n2*n3*... + i2*n3*... + ... + iN.
        The IR and Rust runtime always expect exactly one index. *)
-    | Indexed_table tdims ->
+    | Indexed_table td ->
+    if td.tcell = TCellList then begin
+      Diagnostics.error ctx.diags ~code:"E385" ~loc:idx_loc
+        ~message:(Printf.sprintf
+          "table '%s' is a list (`%s[]`) and cannot be indexed as a scalar expression"
+          base_name (table_kind_label td.tkind))
+        ~hint:(if td.taxes = [] then
+                 Printf.sprintf "a list is handed whole to a schedule (`at %s`), not indexed by position" base_name
+               else
+                 Printf.sprintf "a per-level list is handed to a schedule (`at %s[p]`), not read as a scalar expression" base_name)
+        ();
+      Ir.Const 0.0
+    end else
+    let tdims = List.map (fun a -> a.ta_dim) td.taxes in
+    let axis_labels = List.map (fun a -> a.ta_label) td.taxes in
     if List.length items <> List.length tdims then begin
       (* Table-lookup arity guard. The stride math below maps over the
          user's `items`, not the declared `tdims`, so without this an
-         under-indexed lookup (`C_age[a]` against `age × age`) would produce
+         under-indexed lookup (`C_age[a]` against `[a: age, b: age]`) would produce
          a partial-prefix linear index (a wrong cell), and an over-indexed
          one would read `tdims` out of range. Mirrors shape_index's E273
          guard for shaped lets. *)
       Diagnostics.error ctx.diags
-        ~code:"E202" ~loc:Diagnostics.no_loc
+        ~code:"E202" ~loc:idx_loc
         ~message:(Printf.sprintf
           "table '%s' expects %d %s but was given %d"
           base_name (List.length tdims)
           (if List.length tdims = 1 then "index" else "indices")
           (List.length items))
-        ~hint:(Printf.sprintf "table dimensions: [%s]"
-          (String.concat " \xc3\x97 " tdims))
+        ~hint:(Printf.sprintf "table axes: [%s]"
+          (String.concat ", " axis_labels))
         ();
       (* Continue with a placeholder so a single pass collects further
          diagnostics; the compile aborts at phase end. *)
@@ -5297,7 +5581,7 @@ let rec resolve_expr ctx (env : (string * string) list) (e : expr) : Ir.expr =
     else
       let items = resolve_index_order ctx ~loc:idx_loc
                     ~what:(Printf.sprintf "table '%s'" base_name)
-                    ~dims:tdims items in
+                    ~dims:axis_labels items in
       let per_dim = List.mapi (fun i item ->
         let dim      = List.nth tdims i in
         let val_name = index_item_to_str env item in
@@ -6044,13 +6328,31 @@ and resolve_ident_name ctx name ~loc =
          ();
        Ir.Const 0.0)
   | Name_unresolved ->
-    Diagnostics.error ctx.diags
-      ~code:"E100"
-      ~loc
-      ~message:(Printf.sprintf "undeclared name '%s'" name)
-      ~hint:"check spelling, or add a declaration in compartments/parameters/let/tables"
-      ();
-    Ir.Const 0.0  (* placeholder — compilation continues to collect more errors *)
+    (match find_table_decl ctx name with
+     | Some td when td.tcell = TCellList ->
+       Diagnostics.error ctx.diags ~code:"E385" ~loc
+         ~message:(Printf.sprintf
+           "table '%s' is a list (`%s[]`) and cannot be used as a scalar value in an expression"
+           name (table_kind_label td.tkind))
+         ~hint:(Printf.sprintf "hand a list whole to a schedule (`at %s`)" name) ();
+       Ir.Const 0.0
+     | Some td ->
+       Diagnostics.error ctx.diags ~code:"E202" ~loc
+         ~message:(Printf.sprintf
+           "table '%s' expects %d %s but was used without indices"
+           name (List.length td.taxes)
+           (if List.length td.taxes = 1 then "index" else "indices"))
+         ~hint:(Printf.sprintf "index it by its axes: [%s]"
+                  (String.concat ", " (List.map (fun a -> a.ta_label) td.taxes))) ();
+       Ir.Const 0.0
+     | None ->
+       Diagnostics.error ctx.diags
+         ~code:"E100"
+         ~loc
+         ~message:(Printf.sprintf "undeclared name '%s'" name)
+         ~hint:"check spelling, or add a declaration in compartments/parameters/let/tables"
+         ();
+       Ir.Const 0.0)  (* placeholder — compilation continues to collect more errors *)
 
 (* ── Stoichiometry ────────────────────────────────────────────────────────── *)
 
@@ -6145,6 +6447,17 @@ let cartesian_product ?(loc = Diagnostics.no_loc) ibs ctx =
   match undeclared_binder_dims ctx ibs with
   | (_ :: _) as bad ->
     List.iter (fun d ->
+      if is_list_table ctx d then
+        Diagnostics.error ctx.diags
+          ~code:"E385" ~loc
+          ~message:(Printf.sprintf
+            "table '%s' is a list, not a dimension; a family cannot bind `[… in %s]` over a list"
+            d d)
+          ~hint:(Printf.sprintf
+            "a list's length may come from run-time data and cannot determine model structure; \
+             pass the list whole to a schedule (`at %s`) instead" d)
+          ()
+      else
       Diagnostics.error ctx.diags
         ~code:"E263" ~loc
         ~message:(Printf.sprintf "'%s' is not a declared dimension" d)
@@ -8900,155 +9213,341 @@ let extract_path_arg ctx func_name args =
    | Some _ -> ());
   path_opt
 
-let rec flatten_expr_list ctx (dim_entries : table_dim_entry list) = function
-  | EList es     ->
-    (* Splice date_range(...) calls inside list literals before
-       recursing. *)
-    let es = splice_date_ranges ctx es in
-    List.concat_map (flatten_expr_list ctx dim_entries) es
-  | EFuncCall ("date_range", args) ->
-    (* date_range at the top of a table value (without an outer
-       []) also splices. *)
-    List.concat_map (flatten_expr_list ctx dim_entries)
-      (expand_date_range_to_consts ctx args)
-  | EConst f     -> [Ir.Const f]
-  | EUnit (f, u) -> [Ir.Const (unit_to_model_time ctx f u)]
-  | other        -> [resolve_expr ctx [] other]
-
-(** Determine table source: External if `external("name")`, otherwise Inline. *)
-let table_source_of_expr ?table_name ctx (dim_entries : table_dim_entry list) e =
+let resolve_inline_leaf ctx (e : expr) : Ir.expr =
   match e with
-  | EFuncCall ("external", args) ->
-    (match extract_path_arg ctx "external" args with
-     | None -> Ir.Inline []
-     | Some name ->
-       let shape = List.map (fun de ->
-           let d = dim_name_of_entry de in
-           { Ir.axis_dim = d; Ir.axis_levels = List.length (dim_levels_or_empty ctx d) })
-           dim_entries in
-       Ir.External { name; shape })
-  | _ ->
-    let vals = flatten_expr_list ctx dim_entries e in
-    (* An inline table flattens to a row-major value list. Verify the
-       cell count equals the product of declared dimension sizes — a too-short
-       table would otherwise fail late (or read a default) and a too-long one
-       would silently carry unused data. Only checked when every declared dim
-       has known levels (a dim error is reported elsewhere). *)
-    let dim_sizes = List.map (fun de ->
-      List.length (dim_levels_or_empty ctx (dim_name_of_entry de))) dim_entries in
-    let expected = List.fold_left ( * ) 1 dim_sizes in
-    (if dim_entries <> [] && not (List.exists (fun s -> s = 0) dim_sizes)
-        && List.length vals <> expected then
-       Diagnostics.error ctx.diags
-         ~code:"E202" ~loc:Diagnostics.no_loc
+  | EConst f                  -> Ir.Const f
+  | EUnOp (Neg, EConst f)     -> Ir.Const (-. f)
+  | EUnit (f, u)              -> Ir.Const (unit_to_model_time ctx f u)
+  | EUnOp (Neg, EUnit (f, u)) -> Ir.Const (-. unit_to_model_time ctx f u)
+  | other                     -> normalize_expr (resolve_expr ctx [] other)
+
+let rec flatten_expr_list ctx = function
+  | EList es     ->
+    let es = splice_date_ranges ctx es in
+    List.concat_map (flatten_expr_list ctx) es
+  | EFuncCall ("date_range", args) ->
+    List.concat_map (flatten_expr_list ctx)
+      (expand_date_range_to_consts ctx args)
+  | other        -> [resolve_inline_leaf ctx other]
+
+let rec eval_const_ir_opt (e : Ir.expr) : float option =
+  match e with
+  | Ir.Const f -> Some f
+  | Ir.UnitLiteral { value; _ } -> Some value
+  | Ir.UnOp { op = Ir.Neg; arg } -> Option.map (fun f -> -. f) (eval_const_ir_opt arg)
+  | Ir.BinOp { op; left; right } ->
+    (match eval_const_ir_opt left, eval_const_ir_opt right with
+     | Some a, Some b ->
+       (match op with
+        | Ir.Add -> Some (a +. b)
+        | Ir.Sub -> Some (a -. b)
+        | Ir.Mul -> Some (a *. b)
+        | Ir.Div -> Some (a /. b)
+        | Ir.Pow -> Some (a ** b)
+        | _ -> None)
+     | _ -> None)
+  | _ -> None
+
+let check_inline_const_values ctx ~loc (td : table_decl) (vals : Ir.expr list) =
+  List.iteri (fun i e ->
+    match eval_const_ir_opt e with
+    | Some f ->
+      if not (table_kind_accepts td.tkind f) then
+        Diagnostics.error ctx.diags ~code:"E382" ~loc
+          ~message:(Printf.sprintf
+            "table '%s' cell %d: value %g (kind '%s') is outside %s"
+            td.tname (i + 1) f (table_kind_label td.tkind)
+            (table_kind_range_desc td.tkind)) ()
+    | None -> ()
+  ) vals
+
+(** Parse `default = ...` kwarg on `read(...)` or `external(...)`.
+    Returns `(scalar_default_opt, default_empty_list)`. *)
+let parse_table_default_arg ctx ~loc (td : table_decl) ~(scale : float) (args : (string * expr) list)
+    : float option * bool =
+  match List.find_map (fun (k, e) -> if k = "default" then Some e else None) args with
+  | None -> (None, false)
+  | Some (EList []) ->
+    (match td.tcell, td.taxes with
+     | TCellList, _ :: _ -> (None, true)
+     | TCellList, [] ->
+       Diagnostics.error ctx.diags ~code:"E384" ~loc
          ~message:(Printf.sprintf
-           "table '%s' declares dimensions [%s] (%d cells) but its inline \
-            value has %d cell%s"
-           (match table_name with Some n -> n | None -> "<table>")
-           (String.concat " \xc3\x97 " (List.map dim_name_of_entry dim_entries))
-           expected (List.length vals)
-           (if List.length vals = 1 then "" else "s"))
-         ~hint:"an inline table must list exactly one value per cell, in \
-                row-major order (last dimension varies fastest)"
-         ());
-    Ir.Inline vals
+           "table '%s': `default = []` is meaningless on a list with no axes (a header with no rows is already the empty list)"
+           td.tname)
+         ~hint:"remove `default = []`" ();
+       (None, false)
+     | TCellOne, _ ->
+       Diagnostics.error ctx.diags ~code:"E384" ~loc
+         ~message:(Printf.sprintf
+           "table '%s': `default = []` is valid only on an indexed list table (`kind[]`)"
+           td.tname)
+         ~hint:"pass a scalar default value (`default = 0.0`) for a one-value table" ();
+       (None, false))
+  | Some expr ->
+    (match td.tcell with
+     | TCellList ->
+       Diagnostics.error ctx.diags ~code:"E384" ~loc
+         ~message:(Printf.sprintf
+           "table '%s': a list table (`kind[]`) cannot take a scalar `default`" td.tname)
+         ~hint:(if td.taxes = [] then "remove `default = ...`"
+                else "use `default = []` for missing levels of an indexed list table") ();
+       (None, false)
+     | TCellOne ->
+       let val_opt = match expr with
+         | EConst f -> Some f
+         | EUnOp (Neg, EConst f) -> Some (-. f)
+         | EFuncCall ("date", [("", EIdent (s, _))]) ->
+           if td.tkind <> PInstant then begin
+             Diagnostics.error ctx.diags ~code:"E384" ~loc
+               ~message:(Printf.sprintf
+                 "table '%s': `default = date(...)` is valid only on an `instant` table" td.tname)
+               ~hint:"use a numeric default, or declare the table as `instant`" ();
+             None
+           end else (match ctx.origin with
+             | Some origin_str ->
+               (try Some (parse_date_to_float origin_str s ctx.time_unit)
+                with Failure msg | Invalid_argument msg ->
+                  Diagnostics.error ctx.diags ~code:"E209" ~loc
+                    ~message:(Printf.sprintf "table '%s': invalid date in default: %s" td.tname msg) ();
+                  None)
+             | None ->
+               Diagnostics.error ctx.diags ~code:"E209" ~loc
+                 ~message:(Printf.sprintf
+                   "table '%s': `default = date(...)` requires a top-level `origin = date(...)`"
+                   td.tname) ();
+               None)
+         | _ ->
+           Diagnostics.error ctx.diags ~code:"E384" ~loc
+             ~message:(Printf.sprintf
+               "table '%s': `default` must be a constant number (or `date(\"YYYY-MM-DD\")` on an `instant` table)"
+               td.tname) ();
+           None
+       in
+       (match val_opt with
+        | None -> (None, false)
+        | Some v ->
+          if not (table_kind_accepts td.tkind v) then begin
+            Diagnostics.error ctx.diags ~code:"E382" ~loc
+              ~message:(Printf.sprintf
+                "table '%s': `default = %g` (kind '%s') is outside %s"
+                td.tname v (table_kind_label td.tkind) (table_kind_range_desc td.tkind)) ();
+            (None, false)
+          end else if not (Float.is_finite (v *. scale)) then begin
+            Diagnostics.error ctx.diags ~code:"E382" ~loc
+              ~message:(Printf.sprintf
+                "table '%s': `default = %g` overflows after unit conversion (scale %g)"
+                td.tname v scale) ();
+            (None, false)
+          end else (Some v, false)))
+
+(** Parse `ignore = ["col", ...]` kwarg on `read(...)` or `external(...)`. *)
+let parse_table_ignore_arg ctx ~loc (td : table_decl) (args : (string * expr) list) : string list =
+  let axis_labels = List.map (fun a -> a.ta_label) td.taxes in
+  match List.find_map (fun (k, e) -> if k = "ignore" then Some e else None) args with
+  | None -> []
+  | Some (EList es) ->
+    let seen = Hashtbl.create 4 in
+    List.filter_map (fun e ->
+      match e with
+      | EIdent (s, l) when l = dummy_loc ->
+        if s = td.tname || List.mem s axis_labels then begin
+          Diagnostics.error ctx.diags ~code:"E383" ~loc
+            ~message:(Printf.sprintf
+              "table '%s': `ignore = [...]` cannot list '%s', which is read by this table"
+              td.tname s)
+            ~hint:"list only unread metadata columns in `ignore = [...]`" ();
+          None
+        end else if Hashtbl.mem seen s then begin
+          Diagnostics.error ctx.diags ~code:"E383" ~loc
+            ~message:(Printf.sprintf
+              "table '%s': `ignore = [...]` lists '%s' more than once" td.tname s) ();
+          None
+        end else begin
+          Hashtbl.replace seen s ();
+          Some s
+        end
+      | _ ->
+        Diagnostics.error ctx.diags ~code:"E383" ~loc
+          ~message:(Printf.sprintf
+            "table '%s': every entry of `ignore = [...]` must be a quoted column name string"
+            td.tname)
+          ~hint:"example: `ignore = [\"year\"]`" ();
+        None
+    ) es
+  | Some _ ->
+    Diagnostics.error ctx.diags ~code:"E383" ~loc
+      ~message:(Printf.sprintf
+        "table '%s': `ignore` must be a list of quoted column names, e.g. `ignore = [\"year\"]`"
+        td.tname) ();
+    []
+
+(** Parse an inline jagged list table literal with exact nesting depth
+    [List.length td.taxes + 1] (proposal §3). *)
+let parse_inline_list_table ctx ~loc (td : table_decl) (e : expr) : Ir.table_values =
+  let dim_sizes = List.map (fun a -> List.length (dim_levels_or_empty ctx a.ta_dim)) td.taxes in
+  let parse_leaf_cell (cell_expr : expr) : Ir.expr list =
+    let items = match cell_expr with
+      | EList es ->
+        let es = splice_date_ranges ctx es in
+        List.map (resolve_inline_leaf ctx) es
+      | EFuncCall ("date_range", args) ->
+        List.map (resolve_inline_leaf ctx) (expand_date_range_to_consts ctx args)
+      | _ ->
+        Diagnostics.error ctx.diags ~code:"E202" ~loc
+          ~message:(Printf.sprintf
+            "list table '%s': each cell must be a bracketed list `[...]` (or `date_range(...)`)"
+            td.tname)
+          ~hint:(Printf.sprintf
+            "a list table with %d axis/axes needs %d bracket level(s) around each cell's `[...]` list"
+            (List.length td.taxes) (List.length td.taxes)) ();
+        []
+    in
+    check_inline_const_values ctx ~loc td items;
+    match td.tunit with
+    | Some u -> scale_table_values ctx ~loc ~table_name:td.tname ~unit:u items
+    | None   -> items
+  in
+  let rec collect_cells sizes expr : Ir.expr list list =
+    match sizes with
+    | [] -> [parse_leaf_cell expr]
+    | sz :: rest ->
+      match expr with
+      | EList es ->
+        if sz > 0 && List.length es <> sz then begin
+          Diagnostics.error ctx.diags ~code:"E202" ~loc
+            ~message:(Printf.sprintf
+              "list table '%s': expected %d entries along axis (%d levels), got %d"
+              td.tname sz sz (List.length es))
+            ~hint:"write one `[...]` list per level of each axis, using `[]` for empty cells" ();
+          []
+        end else
+          List.concat_map (collect_cells rest) es
+      | _ ->
+        Diagnostics.error ctx.diags ~code:"E202" ~loc
+          ~message:(Printf.sprintf
+            "list table '%s': expected a nested list of length %d for its declared axes"
+            td.tname sz)
+          ~hint:"write one outer `[...]` per declared axis, with each cell as `[...]`" ();
+        []
+  in
+  let cells =
+    if List.exists (fun s -> s = 0) dim_sizes then []
+    else collect_cells dim_sizes e
+  in
+  let offsets_rev = ref [0] in
+  let values_rev = ref [] in
+  let cur = ref 0 in
+  List.iter (fun cell ->
+    List.iter (fun v -> values_rev := v :: !values_rev; incr cur) cell;
+    offsets_rev := !cur :: !offsets_rev
+  ) cells;
+  Ir.Lists { offsets = List.rev !offsets_rev; values = List.rev !values_rev }
 
 let expand_tables ctx =
-  List.concat_map (fun td ->
-    let dim_entries = td.tdims in
-    let primary_name = List.hd td.tnames in
-    let table_unit = extract_table_unit ctx ~table_name:primary_name dim_entries in
+  List.filter_map (fun (td : table_decl) ->
+    let loc = diag_loc_of_ast_ctx ctx td.tloc in
+    validate_table_header ctx td;
     Option.iter (fun u ->
-      List.iter (fun n ->
-        ctx.table_unit_dims <- (n, unit_lit_to_dim u) :: ctx.table_unit_dims) td.tnames)
-      table_unit;
-    let cell_kind = Option.map param_kind_to_string td.tcell_kind in
-    match td.tvalue with
-    | EFuncCall ("read", _) when dim_entries = [] ->
-      (* A `read(...)` with no index dimensions is the scalar-via-table
-         mistake: tables hold indexed data and require >=1 dimension. The
-         home for an externally-computed scalar is a parameter (params.toml /
-         --params, which a preprocessing pipeline can generate), not a table
-         read. Diagnose the seam here, before the loader trips a confusing
-         file/column error (E200/E206). *)
+      ctx.table_unit_dims <- (td.tname, unit_lit_to_dim u) :: ctx.table_unit_dims)
+      td.tunit;
+    let scale = match td.tunit with
+      | Some u -> unit_to_model_time ctx 1.0 u
+      | None   -> 1.0
+    in
+    let ir_kind = ir_param_kind_of_ast td.tkind in
+    let ir_axes = List.map (fun (a : table_axis_decl) ->
+      { Ir.axis_label = a.ta_label;
+        Ir.axis_dim = a.ta_dim;
+        Ir.axis_levels = dim_levels_or_empty ctx a.ta_dim }) td.taxes in
+    (* A table with no axes and one value per cell is not a table (E222). *)
+    if td.taxes = [] && td.tcell = TCellOne then begin
       Diagnostics.error ctx.diags
-        ~code:"E222" ~loc:Diagnostics.no_loc
+        ~code:"E222" ~loc
         ~message:(Printf.sprintf
-          "table '%s' uses read(...) but declares no index dimensions; read() loads \
-           indexed tables (one column per dimension) and needs at least one dimension. \
-           For a single externally-computed scalar, declare '%s' as a parameter, not a table."
-          primary_name primary_name)
+          "table '%s' has no axes and one value per cell; a single scalar is a parameter or `let` constant, not a table"
+          td.tname)
         ~hint:(Printf.sprintf
-          "supply the value via params.toml or `--params %s=<value>` (a value a \
-           preprocessing pipeline can generate); read() loads indexed tables, not scalars"
-          primary_name)
+          "declare '%s' in `parameters { }` (or `let %s = …`), or add `[]` for a list (`%s : %s[] = …`)"
+          td.tname td.tname td.tname (table_kind_label td.tkind))
         ();
-      []
-    | EFuncCall ("read", args) ->
-      (* Multi-value loader: produces one Ir.table per name in td.tnames *)
-      (match extract_path_arg ctx "read" args with
-       | None -> []
-       | Some path ->
-         let default_val = match List.find_map (fun (k, e) ->
-             if k = "default" then Some e else None) args with
-           | Some (EConst f) -> Some f
-           | _ -> None
-         in
-         let n_values = List.length td.tnames in
-         let arrays = load_table_data ctx path
-           ~dims:dim_entries ~n_values ~default_val ~cell_kind in
-         List.mapi (fun col_idx name ->
-           let arr = List.nth arrays col_idx in
-           let vals = Array.to_list (Array.map (fun f -> Ir.Const f) arr) in
-           let vals = match table_unit with
-             | Some u -> scale_table_values ctx ~table_name:name ~unit:u vals
+      None
+    end else
+    let values_opt = match td.tvalue with
+      | EFuncCall ("read", args) ->
+        (match extract_path_arg ctx "read" args with
+         | None -> None
+         | Some path ->
+           let default_val, default_empty_list = parse_table_default_arg ctx ~loc td ~scale args in
+           let ignore_cols = parse_table_ignore_arg ctx ~loc td args in
+           Some (load_table_file ctx path ~td ~loc ~scale ~default_val ~default_empty_list ~ignore_cols))
+      | EFuncCall ("external", args) ->
+        (match extract_path_arg ctx "external" args with
+         | None -> None
+         | Some ext_name ->
+           let default_val, default_empty_list = parse_table_default_arg ctx ~loc td ~scale args in
+           let ignore_cols = parse_table_ignore_arg ctx ~loc td args in
+           let ext_cell = match td.tcell with TCellOne -> Ir.CellOne | TCellList -> Ir.CellMany in
+           let ext_default = match default_val, default_empty_list with
+             | Some v, _ -> Some (Ir.DefaultValue v)
+             | None, true -> Some Ir.DefaultEmptyList
+             | None, false -> None
+           in
+           let ext_declared_dims =
+             List.map fst ctx.dim_registry |> List.sort compare
+           in
+           Some (Ir.External { Ir.ext_name; ext_cell; ext_default; ext_scale = scale; ext_ignore = ignore_cols; ext_declared_dims }))
+      | inline_expr ->
+        (match td.tcell with
+         | TCellList -> Some (parse_inline_list_table ctx ~loc td inline_expr)
+         | TCellOne ->
+           let vals = flatten_expr_list ctx inline_expr in
+           let dim_sizes = List.map (fun a -> List.length (dim_levels_or_empty ctx a.ta_dim)) td.taxes in
+           let expected = List.fold_left ( * ) 1 dim_sizes in
+           (if td.taxes <> [] && not (List.exists (fun s -> s = 0) dim_sizes)
+               && List.length vals <> expected then
+              Diagnostics.error ctx.diags
+                ~code:"E202" ~loc
+                ~message:(Printf.sprintf
+                  "table '%s' declares axes [%s] (%d cells) but its inline value has %d cell%s"
+                  td.tname
+                  (String.concat ", " (List.map (fun a -> a.ta_dim) td.taxes))
+                  expected (List.length vals)
+                  (if List.length vals = 1 then "" else "s"))
+                ~hint:"an inline table must list exactly one value per cell, in \
+                       row-major order (last axis varies fastest)"
+                ());
+           check_inline_const_values ctx ~loc td vals;
+           let vals = match td.tunit with
+             | Some u -> scale_table_values ctx ~loc ~table_name:td.tname ~unit:u vals
              | None   -> vals
            in
-           { Ir.name          = name;
-             Ir.source        = Ir.Inline vals;
-             Ir.out_of_bounds = Ir.Error;
-             Ir.cell_kind     = cell_kind;
-           }
-         ) td.tnames)
-    | _ ->
-      (* Single-value path: external() or inline literal *)
-      let name = match td.tnames with [n] -> n | _ ->
-        Diagnostics.error ctx.diags ~code:"E215" ~loc:Diagnostics.no_loc
-          ~message:"multi-name table declaration requires read(...)" ();
-        List.hd td.tnames
-      in
-      let source = table_source_of_expr ~table_name:name ctx dim_entries td.tvalue in
-      let source = match source, table_unit with
-        | Ir.Inline vs, Some u ->
-          Ir.Inline (scale_table_values ctx ~table_name:name ~unit:u vs)
-        | _ -> source
-      in
-      (match source with
-       | Ir.Inline [] -> []   (* empty inline = compile error upstream, skip *)
-       | _ -> [{ Ir.name; Ir.source; Ir.out_of_bounds = Ir.Error;
-                 Ir.cell_kind = cell_kind }])
+           if vals = [] then None else Some (Ir.Scalars vals))
+    in
+    Option.map (fun values ->
+      { Ir.name = td.tname; Ir.axes = ir_axes; Ir.kind = ir_kind;
+        Ir.values; Ir.out_of_bounds = Ir.Error }) values_opt
   ) ctx.table_decls
 
-(* Index the resolved constant tables by name → (row-major flattened cells,
-   ordered dimension names), so a compile-time `where` predicate can read a
-   cell's value during [resolve_expr]. Built once, right after [expand_tables]
-   and before transition expansion. External (`--table`) tables have no
-   compile-time values and are skipped (a predicate over one then errors with
-   E284 — "not a compile-time-constant table"). *)
+(* Index compile-time scalar tables, compile-time list tables, and external
+   tables right after [expand_tables] so `where` guards, `table_backed_knots`,
+   and schedules can look them up cleanly. *)
 let build_table_index ctx (tables : Ir.table list) : unit =
   Hashtbl.reset ctx.table_index;
-  let dim_name = function TDim s | TDimUnit (s, _) -> s in
+  Hashtbl.reset ctx.list_table_index;
+  Hashtbl.reset ctx.external_table_map;
   List.iter (fun (t : Ir.table) ->
-    match t.Ir.source with
-    | Ir.Inline cells ->
-      let dims =
-        match List.find_opt (fun (td : table_decl) -> List.mem t.Ir.name td.tnames)
-                ctx.table_decls with
-        | Some td -> List.map dim_name td.tdims
-        | None    -> []
-      in
-      Hashtbl.replace ctx.table_index t.Ir.name (Array.of_list cells, dims)
-    | Ir.External _ -> ()
+    match find_table_decl ctx t.Ir.name with
+    | None -> ()
+    | Some td ->
+      let dims = List.map (fun a -> a.ta_dim) td.taxes in
+      match t.Ir.values with
+      | Ir.Scalars cells ->
+        Hashtbl.replace ctx.table_index t.Ir.name (Array.of_list cells, dims)
+      | Ir.Lists { offsets; values } ->
+        Hashtbl.replace ctx.list_table_index t.Ir.name (Array.of_list offsets, Array.of_list values, td)
+      | Ir.External ext ->
+        Hashtbl.replace ctx.external_table_map t.Ir.name (ext, td)
   ) tables
 
 (* ── Probability-valued arguments ─────────────────────────────────────── *)
@@ -10071,11 +10570,18 @@ let expand_time_function_one ctx fname (env : (string * string) list)
        separately: the second is a valid declaration elsewhere
        (`tables { pop = read("pop.tsv") }`) and gets its own message. *)
     if tdims_opt = None then
-      (err ~hint:(Printf.sprintf "declare it as `tables { %s : dim \xc3\x97 time = read(...) }`" tbl)
+      (err ~hint:(Printf.sprintf "declare it as `tables { %s[dim, time] : positive = read(...) }`" tbl)
          (Printf.sprintf "forcing '%s': `table = %s` is not a table" fname tbl); [])
+    else if is_list_table ctx tbl then
+      (Diagnostics.error ctx.diags ~code:"E385" ~loc:Diagnostics.no_loc
+         ~message:(Printf.sprintf
+           "forcing '%s': `table = %s` is a list table (`[]`), which cannot back an `interpolated` forcing"
+           fname tbl)
+         ~hint:"list tables are handed to schedules (`at ...`); use a scalar table indexed by `time_dim`, or `data = ...`" ();
+       [])
     else if tdims = [] then
       (err ~hint:(Printf.sprintf
-         "give it a time axis, e.g. `tables { %s : week = read(...) }`" tbl)
+         "give it a time axis, e.g. `tables { %s[week] : positive = read(...) }`" tbl)
          (Printf.sprintf
             "forcing '%s': table '%s' has no dimensions, so there is nothing \
              to slice by `time_dim`" fname tbl); [])
@@ -11709,32 +12215,176 @@ let expand_scheduled_actions ctx decls ~(kind : Ir.intervention_kind) =
         if parts = [] then iv.ivname
         else iv.ivname ^ "_" ^ String.concat "_" parts
       in
-      let schedule = match iv.ivschedule with
-        | SAtTimes ps ->
-          (* `date_range(...)` calls are spliced into their expanded list of
-             `EConst` entries before resolving, inside
-             [Lower.instant_list_expr]. *)
-          (* Parametric `at [...]` lists must reach the runtime with their
-             parameter references intact. Resolve every entry, then: if every
-             entry is a compile-time constant, emit `Ir.AtTimes` with the
-             values in model time units; otherwise emit `Ir.AtTimesExpr` with
-             the resolved IR expressions, which the Rust runtime evaluates once
-             per simulation start against the current `params` vector. Mixed
-             constant + parametric lists go through `AtTimesExpr` uniformly.
-
-             An entry is a compile-time constant whatever its spelling: a bare
-             number, a unit literal (`10 'days`), or instant arithmetic closed
-             over constants (`origin + 2 'weeks`, `date(...)`), provided its
-             unit literals make it a time ([closed_time_value]). Testing for
-             `Ir.Const` alone would send unit-literal lists down the
-             parametric path, which the exact-alignment timeline refuses. *)
-          let resolved =
-            Lower.instant_list_expr ctx env ~context:(label ^ " at-time") ?bare:at_bare ps in
-          let folded = List.map closed_time_value resolved in
+      let rec fold_const_table_lookups (e : Ir.expr) : Ir.expr * string list =
+        match e with
+        | Ir.TableLookup (tname, [Ir.Const fi]) ->
+          (match Hashtbl.find_opt ctx.table_index tname with
+           | Some (cells, _) ->
+             let idx = int_of_float (Float.floor fi) in
+             if idx >= 0 && idx < Array.length cells then (cells.(idx), [])
+             else (e, [])
+           | None ->
+             (match Hashtbl.find_opt ctx.external_table_map tname with
+              | Some (ext, _) -> (e, [ext.Ir.ext_name])
+              | None -> (e, [])))
+        | Ir.BinOp b ->
+          let l, sl = fold_const_table_lookups b.left in
+          let r, sr = fold_const_table_lookups b.right in
+          (normalize_expr (Ir.BinOp { b with left = l; right = r }), sl @ sr)
+        | Ir.UnOp u ->
+          let a, sa = fold_const_table_lookups u.arg in
+          (normalize_expr (Ir.UnOp { u with arg = a }), sa)
+        | Ir.Cond c ->
+          let p, sp = fold_const_table_lookups c.pred in
+          let t, st = fold_const_table_lookups c.then_ in
+          let f, sf = fold_const_table_lookups c.else_ in
+          (Ir.Cond { pred = p; then_ = t; else_ = f }, sp @ st @ sf)
+        | Ir.UncheckedDim u ->
+          let i, si = fold_const_table_lookups u.inner in
+          (Ir.UncheckedDim { u with inner = i }, si)
+        | Ir.Reduce ts ->
+          let pairs = List.map fold_const_table_lookups ts in
+          (Ir.Reduce (List.map fst pairs), List.concat_map snd pairs)
+        | other -> (other, [])
+      in
+      let dedup_preserve xs =
+        let seen = Hashtbl.create 4 in
+        List.filter (fun x ->
+          if Hashtbl.mem seen x then false
+          else (Hashtbl.replace seen x (); true)
+        ) xs
+      in
+      (* Resolve a schedule list-table reference (`summer_start` or `campaigns[p]`)
+         returning either `Some (entries, ext_sources)` if the expression targets
+         a declared list table, or `None` if it is not a list-table reference. *)
+      let try_resolve_list_table_ref ~loc (e : expr) : (Ir.schedule_entry list * string list) option =
+        let resolve_for_table (td : table_decl) (items : index_item list) =
+          if td.tkind <> PInstant then begin
+            Diagnostics.error ctx.diags ~code:"E385" ~loc
+              ~message:(Printf.sprintf
+                "schedule of '%s' reads list table '%s' of kind '%s[]', but a schedule requires `instant[]`"
+                iv.ivname td.tname (table_kind_label td.tkind))
+              ~hint:(Printf.sprintf "declare '%s' as `instant[]`" td.tname) ();
+            Some ([], [])
+          end else if List.length items <> List.length td.taxes then begin
+            Diagnostics.error ctx.diags ~code:"E202" ~loc
+              ~message:(Printf.sprintf
+                "list table '%s' expects %d %s but was given %d"
+                td.tname (List.length td.taxes)
+                (if List.length td.taxes = 1 then "index" else "indices")
+                (List.length items))
+              ~hint:(if td.taxes = [] then Printf.sprintf "write `at %s` without indices" td.tname
+                     else Printf.sprintf "table axes: [%s]"
+                            (String.concat ", " (List.map (fun a -> a.ta_label) td.taxes))) ();
+            Some ([], [])
+          end else begin
+            let cell =
+              if td.taxes = [] then 0
+              else begin
+                let axis_labels = List.map (fun a -> a.ta_label) td.taxes in
+                let tdims = List.map (fun a -> a.ta_dim) td.taxes in
+                let items = resolve_index_order ctx ~loc
+                              ~what:(Printf.sprintf "table '%s'" td.tname)
+                              ~dims:axis_labels items in
+                let per_dim = List.mapi (fun i item ->
+                  let dim = List.nth tdims i in
+                  let val_name = index_item_to_str env item in
+                  (int_of_float (dim_value_index ctx ~loc dim val_name),
+                   List.length (dim_levels_or_empty ctx dim))
+                ) items in
+                let n = List.length per_dim in
+                List.fold_left (fun (acc, pos) (idx, _) ->
+                  let stride = List.fold_left (fun s j ->
+                    s * snd (List.nth per_dim j)
+                  ) 1 (List.init (n - pos - 1) (fun k -> pos + 1 + k)) in
+                  (acc + idx * stride, pos + 1)
+                ) (0, 0) per_dim |> fst
+              end
+            in
+            match Hashtbl.find_opt ctx.external_table_map td.tname with
+            | Some (ext, _) ->
+              Some ([Ir.SchedList { table = td.tname; cell }], [ext.Ir.ext_name])
+            | None ->
+              (match Hashtbl.find_opt ctx.list_table_index td.tname with
+               | Some (offs, vals, _) ->
+                 if cell >= 0 && cell + 1 < Array.length offs then
+                   let lo = offs.(cell) and hi = offs.(cell + 1) in
+                   let entries = List.init (hi - lo) (fun k -> Ir.SchedTime vals.(lo + k)) in
+                   Some (entries, [])
+                 else Some ([], [])
+               | None -> Some ([], []))
+          end
+        in
+        match e with
+        | EIdent (name, _) ->
+          let base = match List.assoc_opt name env with Some n -> n | None -> name in
+          (match find_table_decl ctx base with
+           | Some td when td.tcell = TCellList -> resolve_for_table td []
+           | _ -> None)
+        | EIndex (name, items, _) ->
+          let base = match List.assoc_opt name env with Some n -> n | None -> name in
+          (match find_table_decl ctx base with
+           | Some td when td.tcell = TCellList -> resolve_for_table td items
+           | _ -> None)
+        | _ -> None
+      in
+      let finalize_schedule_entries (entries : Ir.schedule_entry list) (ext_sources : string list) =
+        let sources = dedup_preserve ext_sources in
+        let has_unbound =
+          sources <> []
+          || List.exists (function Ir.SchedList _ -> true | Ir.SchedTime _ -> false) entries
+        in
+        if has_unbound then
+          (Ir.AtUnbound entries, sources)
+        else
+          let exprs = List.filter_map (function Ir.SchedTime e -> Some e | Ir.SchedList _ -> None) entries in
+          let folded = List.map closed_time_value exprs in
           if List.for_all Option.is_some folded then
-            Ir.AtTimes (List.filter_map Fun.id folded)
+            (Ir.AtTimes (List.filter_map Fun.id folded), [])
           else
-            Ir.AtTimesExpr resolved
+            (Ir.AtTimesExpr exprs, [])
+      in
+      let schedule, schedule_sources = match iv.ivschedule with
+        | SAtList p ->
+          let e = Time_pos.expr p in
+          let p_loc = diag_loc_of_ast_ctx ctx (Time_pos.loc p) in
+          (match try_resolve_list_table_ref ~loc:p_loc e with
+           | Some (entries, srcs) -> finalize_schedule_entries entries srcs
+           | None ->
+             (match e with
+              | EFuncCall ("date_range", _) ->
+                let resolved =
+                  Lower.instant_list_expr ctx env ~context:(label ^ " at-time") ?bare:at_bare [p] in
+                let entries = List.map (fun ex -> Ir.SchedTime ex) resolved in
+                finalize_schedule_entries entries []
+              | _ ->
+                Diagnostics.error ctx.diags ~code:"E385" ~loc:p_loc
+                  ~message:(Printf.sprintf
+                    "schedule of '%s': `at` without brackets requires an `instant[]` list table or `date_range(...)`"
+                    iv.ivname)
+                  ~hint:"write `at [t1, t2]` for individual times, `at summer_start` for a list table, \
+                         or `at date_range(...)`" ();
+                (Ir.AtTimes [], [])))
+        | SAtTimes ps ->
+          let entries_rev = ref [] in
+          let sources_rev = ref [] in
+          List.iter (fun p ->
+            let e = Time_pos.expr p in
+            let p_loc = diag_loc_of_ast_ctx ctx (Time_pos.loc p) in
+            match try_resolve_list_table_ref ~loc:p_loc e with
+            | Some (es, srcs) ->
+              entries_rev := List.rev_append es !entries_rev;
+              sources_rev := List.rev_append srcs !sources_rev
+            | None ->
+              let resolved =
+                Lower.instant_list_expr ctx env ~context:(label ^ " at-time") ?bare:at_bare [p] in
+              List.iter (fun r ->
+                let r', srcs = fold_const_table_lookups r in
+                entries_rev := Ir.SchedTime r' :: !entries_rev;
+                sources_rev := List.rev_append srcs !sources_rev
+              ) resolved
+          ) ps;
+          finalize_schedule_entries (List.rev !entries_rev) (List.rev !sources_rev)
         | SRecurring { every; from = from_opt; until = until_opt } ->
           let period =
             Lower.cadence ctx ~what:"a schedule's `every`" ~context:(label ^ ".every")
@@ -11795,7 +12445,7 @@ let expand_scheduled_actions ctx decls ~(kind : Ir.intervention_kind) =
                 ~hint:"Check units: e.g. every = 1 'days with until = 100 'years is 36_525 entries."
                 ()
           end;
-          Ir.Recurring { Ir.start; Ir.period; Ir.end_; Ir.at_day = None }
+          (Ir.Recurring { Ir.start; Ir.period; Ir.end_; Ir.at_day = None }, [])
         | SEveryAtDay { every; at_day = day } ->
           (* This schedule form has no `to` key in its grammar and its end is
              always the model horizon, so E336's advice ("give the schedule its
@@ -11816,7 +12466,7 @@ let expand_scheduled_actions ctx decls ~(kind : Ir.intervention_kind) =
             Lower.cadence ctx ~what:"a schedule's `every`" ~context:(label ^ ".every")
               ~field:"every" every in
           let at_day = Lower.at_day ctx ~context:(label ^ ".at_day") day in
-          Ir.Recurring { Ir.start = t_start; Ir.period; Ir.end_ = t_end; Ir.at_day = Some at_day }
+          (Ir.Recurring { Ir.start = t_start; Ir.period; Ir.end_ = t_end; Ir.at_day = Some at_day }, [])
       in
       let actions =
         List.concat_map
@@ -11825,7 +12475,8 @@ let expand_scheduled_actions ctx decls ~(kind : Ir.intervention_kind) =
           iv.ivaction
       in
       Some (env, { Ir.name = iv_name; Ir.base_name;
-                   Ir.fire = Ir.Scheduled schedule; Ir.actions; Ir.kind })
+                   Ir.fire = Ir.Scheduled schedule; Ir.actions; Ir.kind;
+                   Ir.schedule_sources })
     ) combos in
     let noun = match kind with Ir.Scenario -> "intervention" | Ir.Event -> "event" in
     check_family_instances_distinct ctx ~noun ~family:iv.ivname ~loc:iv_loc
@@ -12085,7 +12736,7 @@ let expand_reactive ctx decls =
       in
       Some (env, { Ir.name = rx_name; Ir.base_name;
                    Ir.fire = Ir.Reactive trigger; Ir.actions;
-                   Ir.kind = Ir.Scenario })
+                   Ir.kind = Ir.Scenario; Ir.schedule_sources = [] })
     ) combos in
     check_family_instances_distinct ctx ~noun:"reactive policy"
       ~family:rx.rxname ~loc:rx_loc ~indices:rx.rxindices ~errors_before
@@ -16799,11 +17450,10 @@ let lower_stage_forms ctx : unit =
       refuse_axis ~loc:lb.lloc ~written:(Printf.sprintf "let %s : %s" lb.lname d) d)
       (Option.value ~default:[] lb.lshape)) ctx.let_bindings;
   List.iter (fun (td : table_decl) ->
-    List.iter (fun entry ->
-      let d = match entry with TDim d | TDimUnit (d, _) -> d in
+    List.iter (fun (a : table_axis_decl) ->
       refuse_axis ~loc:td.tloc
-        ~written:(Printf.sprintf "%s : %s" (String.concat ", " td.tnames) d) d)
-      td.tdims) ctx.table_decls;
+        ~written:(Printf.sprintf "%s[%s]" td.tname a.ta_dim) a.ta_dim)
+      td.taxes) ctx.table_decls;
   List.iter (fun (sd : stratify_decl) ->
     refuse_axis ~loc:sd.sspan ~written:(Printf.sprintf "stratify(by = %s)" sd.sdim)
       sd.sdim) ctx.stratifies

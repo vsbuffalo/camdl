@@ -130,9 +130,9 @@ compartments { S, I, R }
 stratify(by = patch)
 parameters { beta : rate in [0.01, 2.0]  gamma : rate in [0.01, 1.0]  rho : probability in [0.05, 0.95] }
 tables {
-  w : patch = external("w")
-  W : patch × patch = [[0.0, 0.5],
-                       [0.5, 0.0]]
+  w[patch]                  : positive = external("w")
+  W[from: patch, to: patch] : real     = [[0.0, 0.5],
+                                          [0.5, 0.0]]
 }
 let N[l in patch] = S[l] + I[l] + R[l]
 transitions {
@@ -221,8 +221,8 @@ fn fixture_files() -> Vec<(&'static str, String)> {
         ("cases2.tsv", series(&|t| 4 + t, 20, "cases")),
         ("both.tsv", (1..=20).fold("time\tcases\tprevalent\n".to_string(), |s, t| s + &format!("{t}\t{}\t{}\n", 3 + t, 10 + 2 * t))),
         ("patch_cases.tsv", series(&|t| 2 + t, 10, "cases")),
-        ("w1.tsv", "1.0\n0.5\n".into()),
-        ("w2.tsv", "1.0\n0.7\n".into()),
+        ("w1.tsv", "patch\tw\np0\t1.0\np1\t0.5\n".into()),
+        ("w2.tsv", "patch\tw\np0\t1.0\np1\t0.7\n".into()),
         ("fit.toml", fit_toml("beta_b = 0.2\ngamma = 0.2\n")),
         ("fit_btrs.toml", fit_toml("beta_b = 0.2\ngamma = 0.2\n").replace("cooling = 0.9\n", "cooling = 0.9\nbinomial = \"btrs\"\n")),
         ("fit2.toml", fit_toml("beta_b = 0.25\ngamma = 0.2\n")),
@@ -1428,7 +1428,7 @@ fn an_nl_lbfgs_profile_compiles_the_model_file_it_is_given() {
     std::fs::write(
         cwd.path().join("rel.camdl"),
         "time_unit = 'days\ndimensions { g = [a, b] }\ncompartments { S, I, R }\n\
-         tables { w : g = read(\"data/w.tsv\") }\n\
+         tables { w[g] : positive = read(\"data/w.tsv\") }\n\
          parameters {\n  beta  : rate  in [0.05, 1.0]\n  gamma : rate  in [0.01, 0.5]\n  N0    : count\n  I0    : count\n}\n\
          let N = S + I + R\n\
          transitions {\n  infection : S --> I  @ beta * w[a] * S * I / N\n  recovery  : I --> R  @ gamma * I\n}\n\

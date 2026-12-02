@@ -388,7 +388,7 @@ let age_staged_manual_src =
   \  beta  : rate in [0.001, 0.5]\n\
   \  gamma : rate in [0.01, 1.0]\n\
    }\n\
-   tables { C_age : age \xc3\x97 age = [[12.0, 4.0], [4.0, 8.0]] }\n\
+   tables { C_age[from: age, to: age] : positive = [[12.0, 4.0], [4.0, 8.0]] }\n\
    transitions {\n\
   \  infection[a in age] : S[a] --> I[a, g1]\n\
   \    @ beta * S[a] * sum(b in age, C_age[a, b] * sum(s in inf_stage, I[b, s]) / N_local[b])\n\
@@ -409,7 +409,7 @@ let age_staged_via_src =
   \  beta  : rate in [0.001, 0.5]\n\
   \  gamma : rate in [0.01, 1.0]\n\
    }\n\
-   tables { C_age : age \xc3\x97 age = [[12.0, 4.0], [4.0, 8.0]] }\n\
+   tables { C_age[from: age, to: age] : positive = [[12.0, 4.0], [4.0, 8.0]] }\n\
    transitions {\n\
   \  infection[a in age] : S[a] --> I[a]\n\
   \    @ beta * S[a] * sum(b in age, C_age[a, b] * I[b] / N_local[b])\n\

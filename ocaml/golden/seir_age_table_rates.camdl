@@ -25,17 +25,17 @@ parameters {
 }
 
 tables {
-  C_age : age × age = [
+  C_age[from: age, to: age] : positive = [
     [12.0, 6.0, 4.0, 2.0, 1.0],
     [ 6.0,10.0, 4.0, 2.0, 1.0],
     [ 4.0, 4.0, 8.0, 3.0, 1.0],
     [ 2.0, 2.0, 3.0, 6.0, 2.0],
     [ 1.0, 1.0, 1.0, 2.0, 4.0]
   ]
-  # gh#32: `:rate` annotation stamps each cell with dim T^-1 so
+  # gh#32: `: rate 'per_day` annotation stamps each cell with dim T^-1 so
   # `aging_rate[a] * S[a]` typechecks as P*T^-1 in transition rate
   # position.
-  aging_rate : age :rate = [
+  aging_rate[age] : rate 'per_day = [
     1.0 / (2.0 * 365.0),
     1.0 / (3.0 * 365.0),
     1.0 / (5.0 * 365.0),

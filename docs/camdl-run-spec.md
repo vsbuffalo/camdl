@@ -3824,7 +3824,8 @@ refused rather than resolved (§3.2). See §5.4.
 --table NAME=FILE          # supply the file for an external input `external("NAME")`
 ```
 
-A model declaring `C : patch × patch = external("contact")` requires the
+A model declaring
+`C[src: patch, dst: patch] : real 'ratio = external("contact")` requires the
 matching `--table`:
 
 ```bash
@@ -3840,14 +3841,18 @@ error: external input 'contact' has no file: table 'C' reads it.
 camdl simulate sir_ext_table.camdl --scenario baseline --seed 1 --table contact=contact.tsv
 ```
 
-The table file is a headerless numeric TSV holding one number per cell of the
-declared dimensions; a file with more or fewer is refused. The same flag binds a
-forcing declared `data = external("NAME")`, whose file is read as a
-`data = "path"` forcing's is (language spec §7). A `--table` naming an input the
-model does not declare is refused. The file's bytes enter the run identity, so
-editing it produces a new leaf. `pfilter`, `profile` and `simulate --fit` take
-`--table` over the fit config's `[data.tables]`
-([`docs/fit-toml.md`](fit-toml.md)).
+The table file uses the same long-format TSV/CSV format as `read()` (language
+spec §6.2 and §6.5): a header row naming each axis label and the table name,
+level names checked against the declared dimensions, values checked against the
+table's declared kind and unit, optional `default` and `ignore = [...]`, ISO
+dates on `instant` tables, and 0..N rows per key for `kind[]` list tables.
+Headerless numeric files and JSON arrays are refused with a diagnostic naming
+the expected headers. The same flag binds a forcing declared
+`data = external("NAME")`, whose file is read as a `data = "path"` forcing's is
+(language spec §7). A `--table` naming an input the model does not declare is
+refused. The file's bytes enter the run identity, so editing it produces a new
+leaf. `pfilter`, `profile` and `simulate --fit` take `--table` over the fit
+config's `[data.tables]` ([`docs/fit-toml.md`](fit-toml.md)).
 
 **Backend and integration knobs.**
 

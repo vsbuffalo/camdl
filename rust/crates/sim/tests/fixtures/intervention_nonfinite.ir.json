@@ -1,5 +1,5 @@
 {
-  "ir_version": "0.50",
+  "ir_version": "0.51",
   "validated_by": "hand-curated-guard-fixture",
   "model": {
     "name": "intervention_nonfinite",

@@ -516,6 +516,20 @@ let diagnose_validate_error ctx (err : Validate.error) : Diagnostics.diagnostic 
             compartment — a bare E521 here means the IR was hand-written or \
             has drifted",
       Diagnostics.no_loc
+    | MalformedTable (tbl, what) ->
+      "E522",
+      Printf.sprintf "table '%s' %s" tbl what,
+      Some "the compiler enforces table shape, axis-label, offset, scale and \
+            default invariants — a bare E522 here means the IR was hand-written \
+            or has drifted",
+      Diagnostics.no_loc
+    | MalformedSchedule (iv, what) ->
+      "E523",
+      Printf.sprintf "schedule of intervention '%s' %s" iv what,
+      Some "an unbound schedule list entry must target an `instant[]` table \
+            with a valid cell index — a bare E523 here means the IR was \
+            hand-written or has drifted",
+      Diagnostics.no_loc
     | InitLawOnBalanceTarget comp ->
       "E517",
       Printf.sprintf

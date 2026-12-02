@@ -1710,6 +1710,7 @@ mod tests {
                 fire: ir::intervention::FireSource::Scheduled(InterventionSchedule::AtTimes(vec![1.0])),
                 actions,
                 kind: ir::intervention::InterventionKind::Scenario,
+                schedule_sources: vec![],
             }],
             observations: vec![],
             bindings: vec![],
@@ -2479,6 +2480,7 @@ mod tests {
                 fire: ir::intervention::FireSource::Scheduled(InterventionSchedule::AtTimes(vec![1.0])),
                 actions,
                 kind: ir::intervention::InterventionKind::Scenario,
+                schedule_sources: vec![],
             }],
             observations: vec![],
             bindings: vec![],
@@ -2642,6 +2644,7 @@ mod tests {
                 value_grad: Default::default(),
             })],
             kind: if always { ir::intervention::InterventionKind::Event } else { ir::intervention::InterventionKind::Scenario },
+            schedule_sources: vec![],
         };
         let m = Model {
             constants: vec![],
@@ -2739,6 +2742,7 @@ mod tests {
                 value_grad: Default::default(),
             })],
             kind: if always { ir::intervention::InterventionKind::Event } else { ir::intervention::InterventionKind::Scenario },
+            schedule_sources: vec![],
         };
         // Declaration order: evt_a(ev), camp_a(iv), evt_b(ev), camp_b(iv).
         let interventions = vec![

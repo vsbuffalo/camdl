@@ -19,7 +19,7 @@ parameters {
 let N[p in patch, a in age] = S[p, a] + E[p, a] + I[p, a] + R[p, a]
 
 tables {
-  pop_pa : patch × age = read("data/patch_age_pop.tsv")
+  pop_pa[patch, age] : count = read("data/patch_age_pop.tsv")
 }
 
 transitions {

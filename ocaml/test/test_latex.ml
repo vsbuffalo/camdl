@@ -138,7 +138,7 @@ parameters {
   sigma : rate in [0.01, 1.0]
   gamma : rate in [0.01, 1.0]
 }
-tables { C_age : age × age = [[12.0, 4.0], [4.0, 8.0]] }
+tables { C_age[from: age, to: age] : positive = [[12.0, 4.0], [4.0, 8.0]] }
 transitions {
   infection[a in age] : S[a] --> E[a]
     @ beta * S[a] * sum(b in age, C_age[a, b] * I[b] / N_local[b])

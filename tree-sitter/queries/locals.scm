@@ -25,6 +25,7 @@
 (compartment_decl name: (identifier) @local.definition)
 (parameter_decl   name: (identifier) @local.definition)
 (table_decl       name: (identifier) @local.definition)
+(table_axis       label: (identifier) @local.definition)
 (function_decl    name: (identifier) @local.definition)
 (transition_decl  name: (identifier) @local.definition)
 (obs_decl         name: (identifier) @local.definition)

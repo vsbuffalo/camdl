@@ -948,6 +948,7 @@ mod tests {
             ),
             actions: vec![],
             kind: ir::intervention::InterventionKind::Scenario,
+            schedule_sources: vec![],
         }
     }
 

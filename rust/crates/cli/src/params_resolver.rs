@@ -261,6 +261,9 @@ pub struct ResolveContext {
     /// forward run that draws a synthetic dataset. A notice names this source
     /// instead of a flag the user never gave.
     pub fixed_cli_label: Option<String>,
+    /// Per-bound-file column read/unread informational notices from
+    /// `crate::external_inputs::bind` (`external-table-columns`).
+    pub external_table_notices: Vec<Notice>,
 }
 
 /// How loudly to report `o`.
@@ -2233,7 +2236,8 @@ pub fn resolve_parameters_with_starts<'a>(
     }
 
     // ── External tables and forcings ────────────────────────────────────
-    crate::external_inputs::bind(&mut model, inputs.external).map_err(ResolveError::External)?;
+    let bound = crate::external_inputs::bind(&mut model, inputs.external).map_err(ResolveError::External)?;
+    context.external_table_notices = bound.column_notices();
 
     Ok(ResolvedParameters {
         params,
@@ -2507,6 +2511,9 @@ fn notices_of(resolved: &[PartsRef<'_>]) -> Notices {
                  IR's parameters recorded {}, at the value the model now fixes",
                 path.display(), names.join(", "),
                 if names.len() == 1 { "this model constant" } else { "these model constants" })));
+        }
+        for n in &r.context.external_table_notices {
+            pins.insert(n.clone());
         }
     }
     pins.into_iter()
@@ -3854,6 +3861,7 @@ n_particles = 10
                 count_grad: Default::default(),
             })],
             kind: if always_active { ir::intervention::InterventionKind::Event } else { ir::intervention::InterventionKind::Scenario },
+            schedule_sources: vec![],
         }
     }
 

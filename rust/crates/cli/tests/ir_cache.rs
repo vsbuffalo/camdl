@@ -56,7 +56,7 @@ dimensions { patch = [north, south] }
 compartments { S, I, R }
 stratify(by = patch)
 tables {
-  N0 : patch = read("pop.tsv")
+  N0[patch] : count = read("pop.tsv")
 }
 parameters {
   beta  : rate        in [0.001, 1.0]

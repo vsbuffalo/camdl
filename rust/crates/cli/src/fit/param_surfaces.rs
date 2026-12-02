@@ -35,10 +35,10 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use indexmap::IndexMap;
 use ir::expr::Expr;
-use ir::intervention::{Action, FireSource, InterventionSchedule, TriggerExpr, TriggerThreshold};
+use ir::intervention::{Action, FireSource, InterventionSchedule, ScheduleEntry, TriggerExpr, TriggerThreshold};
 use ir::model::{InitCountLaw, InitRealLaw, InitSpec};
 use ir::observation::{Likelihood, Projection};
-use ir::table::TableSource;
+use ir::table::TableValues;
 use ir::time_func::{BSplineKnots, InterpSource, TimeFuncKind};
 use sim::inference::pmmh::Prior;
 use sim::inference::prior::Density;
@@ -239,12 +239,32 @@ fn classify<'m>(
     }
 
     for iv in interventions {
-        let ir::intervention::Intervention { name, base_name: _, fire, actions, kind: _ } = iv;
+        let ir::intervention::Intervention { name, base_name: _, fire, actions, kind: _, schedule_sources: _ } = iv;
         match fire {
             FireSource::Scheduled(InterventionSchedule::AtTimes(_))
             | FireSource::Scheduled(InterventionSchedule::Recurring(_)) => {}
             FireSource::Scheduled(InterventionSchedule::AtTimesExpr(times)) => {
                 walk.surface(&mut out.dynamics, &Surface::InterventionTimes { intervention: name.clone() }, times)?;
+            }
+            FireSource::Scheduled(InterventionSchedule::AtUnbound(entries)) => {
+                let surface = Surface::InterventionTimes { intervention: name.clone() };
+                for entry in entries {
+                    match entry {
+                        ScheduleEntry::Time(e) => {
+                            walk.surface(&mut out.dynamics, &surface, [e])?;
+                        }
+                        ScheduleEntry::List { table, cell: _ } => {
+                            let mut params = BTreeSet::new();
+                            let mut stack = HashSet::new();
+                            let mut open = HashSet::new();
+                            walk.node(Node::Table(table), &mut stack, &mut params, &mut open)
+                                .map_err(|reason| (reason, surface.clone()))?;
+                            for p in params {
+                                out.dynamics.entry(p).or_insert_with(|| surface.clone());
+                            }
+                        }
+                    }
+                }
             }
             FireSource::Reactive(ir::intervention::ReactiveTrigger { when_, after: _, once: _, cooldown: _ }) => {
                 let mut thresholds = Vec::new();
@@ -488,11 +508,12 @@ impl<'m> Walk<'m> {
                 .ok_or_else(|| format!("time function `{n}` is referenced and not defined")),
             Node::Table(n) => {
                 let t = self.tables.get(n).ok_or_else(|| format!("table `{n}` is referenced and not defined"))?;
-                let ir::table::Table { name: _, source, out_of_bounds: _, cell_kind: _ } = *t;
-                Ok(match source {
-                    TableSource::Inline { values } => values.iter().collect(),
+                let ir::table::Table { name: _, axes: _, kind: _, values, out_of_bounds: _ } = *t;
+                Ok(match values {
+                    TableValues::Scalars(values) => values.iter().collect(),
+                    TableValues::Lists { offsets: _, values } => values.iter().collect(),
                     // Bound from a file of numbers when the model is run.
-                    TableSource::External { external: _, shape: _ } => Vec::new(),
+                    TableValues::External(_) => Vec::new(),
                 })
             }
         }

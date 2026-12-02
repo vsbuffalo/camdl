@@ -18,7 +18,7 @@ parameters {
 let N[p in patch] = S[p] + E[p] + I[p] + R[p]
 
 tables {
-  pop : patch = read("data/seir_defines_pop.tsv")
+  pop[patch] : count = read("data/seir_defines_pop.tsv")
 }
 
 transitions {
