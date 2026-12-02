@@ -119,6 +119,17 @@ pub trait ProcessModel: Send + Sync {
         None
     }
 
+    /// Validate a candidate parameter vector (such as an IF2 swarm-mean
+    /// estimate) against process-level parameter invariants without stepping.
+    ///
+    /// Default is `Ok(())`. Implementations whose parameter constraints can
+    /// fail on a convex combination of valid particles (such as nonlinear
+    /// variance-allocation matrices) override this to reject infeasible
+    /// estimates explicitly rather than silently projecting them.
+    fn validate_params(&self, _params: &[f64], _t: f64, _dt: f64) -> Result<(), SimError> {
+        Ok(())
+    }
+
     /// The clock this process's dynamics fire effects on, for a filter stepping
     /// it at `dt`. The step arrives per call, as it does
     /// for `step`, because a process stores none. Every process the particle

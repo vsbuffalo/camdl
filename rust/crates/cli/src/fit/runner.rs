@@ -3914,6 +3914,8 @@ mod tests {
                 if2_perturbed_loglik: in_run_ll,
                 param_means: vec![theta],
                 param_diag: vec![],
+                n_dead_particles: 0,
+                n_invalid_noise_particles: 0,
             }],
             mle: vec![theta],
             final_loglik: in_run_ll,
@@ -5844,6 +5846,8 @@ dt = 1.0
             param_means: (0..n_params).map(|p|
                 starts[p] + drifts[p] * (it as f64)).collect(),
             param_diag: vec![],
+            n_dead_particles: 0,
+            n_invalid_noise_particles: 0,
         }).collect();
         IF2Result {
             iterations,

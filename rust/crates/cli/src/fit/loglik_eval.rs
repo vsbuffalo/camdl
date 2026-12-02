@@ -318,6 +318,8 @@ mod tests {
             if2_perturbed_loglik: perturbed,
             param_means: params,
             param_diag: vec![],
+            n_dead_particles: 0,
+            n_invalid_noise_particles: 0,
         }
     }
 

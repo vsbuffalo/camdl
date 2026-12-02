@@ -617,3 +617,287 @@ fn the_binomial_sampler_reaches_if2() {
          `binomial` is not reaching the particle draws");
     assert_eq!(btrs.to_bits(), sir_if2_final_loglik(Btrs).to_bits(), "btrs must reproduce itself");
 }
+
+// ── PR 2: IF2 DeathMask general regression tests ──────────────────────────
+
+mod death_mask_tests {
+    use super::*;
+    use sim::error::{CollapseKind, PFDegenerateKind, SimError};
+    use sim::inference::traits::ProcessModel;
+
+    /// Minimal synthetic process with controllable per-particle failures,
+    /// non-assimilating stop tracking, and custom `validate_params`.
+    struct ControlledFailureProcess {
+        /// Fail with a per-particle-recoverable error when `params[0] > kill_above`.
+        kill_above: f64,
+        /// If `Some(t_fail)`, fail with a structural error (`GammaDrawOverflow`)
+        /// at `t >= t_fail`.
+        structural_at_t: Option<f64>,
+        /// If `Some((lo, hi))`, `validate_params` rejects `lo < params[0] < hi`
+        /// (a non-convex hole so valid particles can average into an infeasible MLE).
+        infeasible_mean_band: Option<(f64, f64)>,
+    }
+
+    impl ProcessModel for ControlledFailureProcess {
+        type State = ParticleState;
+        type Scratch = ();
+
+        fn n_compartments(&self) -> usize { 1 }
+        fn n_transitions(&self) -> usize { 1 }
+
+        fn initial_state_draw(
+            &self,
+            _params: &[f64],
+            _rng: &mut StatefulRng,
+        ) -> Result<ParticleState, SimError> {
+            let mut s = ParticleState::new(1, 1, 0);
+            s.counts[0] = 0; // counts[0] records how many steps this particle took
+            Ok(s)
+        }
+
+        fn step(
+            &self,
+            state: &mut ParticleState,
+            params: &[f64],
+            t: f64,
+            _dt: f64,
+            _per_eval: Option<&[f64]>,
+            _rng: &mut StatefulRng,
+            _scratch: &mut (),
+            _due_effects: &[usize],
+        ) -> Result<(), SimError> {
+            if let Some(tf) = self.structural_at_t {
+                if t >= tf {
+                    return Err(SimError::GammaDrawOverflow { shape: 1e-6, scale: 1e305 });
+                }
+            }
+            if params[0] > self.kill_above {
+                // Mark a sentinel in `counts[0]` before dying: if this dead
+                // trajectory is ever resumed without resampling, `step` will
+                // observe `counts[0] == -999` and panic!
+                state.counts[0] = -999;
+                return Err(SimError::NumericalCollapse { kind: CollapseKind::DivByZero, t });
+            }
+            assert_ne!(
+                state.counts[0], -999,
+                "dead particle resumed propagation at t={t} without being replaced by resampling!"
+            );
+            state.counts[0] += 1;
+            Ok(())
+        }
+
+        fn new_scratch(&self) -> () {}
+
+        fn validate_params(&self, params: &[f64], _t: f64, _dt: f64) -> Result<(), SimError> {
+            if let Some((lo, hi)) = self.infeasible_mean_band {
+                if params[0] > lo && params[0] < hi {
+                    return Err(SimError::InvalidNoiseAllocation {
+                        process: "synthetic".into(),
+                        reason: sim::error::NoiseAllocationError::RowSumMismatch {
+                            output: "out0".into(),
+                            sum: 1.5,
+                        },
+                    });
+                }
+            }
+            Ok(())
+        }
+    }
+
+    struct SparseAssimObs {
+        times: Vec<f64>,
+        assimilates: Vec<bool>,
+    }
+
+    impl ObservationModel<ParticleState> for SparseAssimObs {
+        fn log_likelihood(&self, state: &ParticleState, obs_idx: usize, params: &[f64]) -> f64 {
+            assert_ne!(
+                state.counts[0], -999,
+                "dead particle was scored at obs_idx={obs_idx} instead of receiving -inf!"
+            );
+            // Smooth Gaussian preference around params[0] = 0.2
+            let d = params[0] - 0.2;
+            -0.5 * d * d / (0.1 * 0.1)
+        }
+        fn n_observations(&self) -> usize { self.times.len() }
+        fn obs_time(&self, obs_idx: usize) -> f64 { self.times[obs_idx] }
+        fn assimilates_at(&self, obs_idx: usize) -> bool { self.assimilates[obs_idx] }
+        fn n_streams(&self) -> usize { 1 }
+        fn sample(&self, _: &ParticleState, _: usize, _: &[f64], _: &mut StatefulRng) -> Vec<f64> { vec![] }
+        fn mean(&self, _: &ParticleState, _: usize, _: &[f64]) -> Vec<f64> { vec![] }
+    }
+
+    fn base_config(n_particles: usize, n_iterations: usize, sd: f64) -> (Vec<EstimatedParam>, IF2Config) {
+        let ep = vec![EstimatedParam {
+            name: "theta".into(),
+            index: 0,
+            initial: 0.4,
+            transform: Transform::Identity,
+        }];
+        let cfg = IF2Config {
+            n_particles,
+            n_iterations,
+            cooling: sim::inference::if2::CoolingSchedule { fraction: 0.9, target_iters: 50 },
+            simplex_groups: vec![],
+            steps: vec![If2Step::every_observation(ZSd::new(sd).unwrap())],
+            dt: 1.0,
+            t_start: 0.0,
+            skip_first_obs_from_loglik: false,
+            max_substeps: sim::inference::degeneracy::ITER_BUDGET,
+            binomial: sim::rng::BinomialAlgorithm::Btpe,
+        };
+        (ep, cfg)
+    }
+
+    /// Deaths in a non-assimilating window persist across subsequent
+    /// non-assimilating windows (never resumed, never scored), are replaced
+    /// upon resampling at the next assimilation event, and leave all
+    /// diagnostics finite.
+    #[test]
+    fn if2_death_persists_across_non_assimilating_windows_and_clears_on_resample() {
+        let process = ControlledFailureProcess {
+            kill_above: 0.45,
+            structural_at_t: None,
+            infeasible_mean_band: None,
+        };
+        // Windows 0 and 1 do NOT assimilate; window 2 assimilates; window 3
+        // does not; window 4 assimilates.
+        let obs = SparseAssimObs {
+            times: vec![2.0, 4.0, 6.0, 8.0, 10.0],
+            assimilates: vec![false, false, true, false, true],
+        };
+        let (ep, cfg) = base_config(80, 3, 0.25);
+        let res = run_if2(&process, &obs, &[0.4], &ep, &cfg, 123).unwrap();
+        assert!(
+            res.iterations.iter().any(|it| it.n_dead_particles > 0),
+            "expected some perturbed particles to exceed kill_above and die recoverably"
+        );
+        for it in &res.iterations {
+            assert!(it.param_means[0].is_finite(), "param_means must be finite");
+            for d in &it.param_diag {
+                assert!(d.weighted_var_ratio.is_finite(), "wvr must be finite: {d:?}");
+                assert!(d.q_ratio.is_finite(), "q_ratio must be finite: {d:?}");
+            }
+        }
+        assert!(res.mle[0] <= 0.45, "surviving swarm mean {} must stay in valid region", res.mle[0]);
+    }
+
+    /// When every particle dies (even during a non-assimilating window), IF2
+    /// bails cleanly with `PFDegenerate(AllParticlesDead)`.
+    #[test]
+    fn if2_all_particles_dead_bails_with_all_particles_dead() {
+        let process = ControlledFailureProcess {
+            kill_above: -10.0, // every particle dies on the first window
+            structural_at_t: None,
+            infeasible_mean_band: None,
+        };
+        let obs = SparseAssimObs {
+            times: vec![2.0, 4.0],
+            assimilates: vec![false, true],
+        };
+        let (ep, cfg) = base_config(20, 1, 0.05);
+        let err = match run_if2(&process, &obs, &[0.4], &ep, &cfg, 7) {
+            Err(e) => e,
+            Ok(_) => panic!("expected AllParticlesDead error"),
+        };
+        assert!(
+            matches!(err, SimError::PFDegenerate { kind: PFDegenerateKind::AllParticlesDead, .. }),
+            "expected AllParticlesDead, got {err:?}"
+        );
+    }
+
+    /// A structural error (such as stochastic `GammaDrawOverflow`) is NOT
+    /// absorbed by `DeathMask` and propagates immediately.
+    #[test]
+    fn if2_structural_error_is_not_absorbed_by_death_mask() {
+        let process = ControlledFailureProcess {
+            kill_above: 1e9,
+            structural_at_t: Some(1.0),
+            infeasible_mean_band: None,
+        };
+        let obs = SparseAssimObs {
+            times: vec![3.0],
+            assimilates: vec![true],
+        };
+        let (ep, cfg) = base_config(20, 1, 0.05);
+        let err = match run_if2(&process, &obs, &[0.4], &ep, &cfg, 7) {
+            Err(e) => e,
+            Ok(_) => panic!("expected GammaDrawOverflow error"),
+        };
+        assert!(matches!(err, SimError::GammaDrawOverflow { .. }), "got {err:?}");
+    }
+
+    /// Final swarm-mean validation: when individual particles are valid on
+    /// either side of a non-convex hole (`validate_params` rejects `(0.1, 0.9)`
+    /// while accepting `<= 0.1` and `>= 0.9`), an infeasible swarm mean is
+    /// refused explicitly rather than silently returned or projected.
+    #[test]
+    fn if2_rejects_infeasible_final_swarm_mean() {
+        // Every individual particle at 0.0 or 1.0 is valid, and observation
+        // likelihood is symmetric around 0.5 so the swarm stays bimodal and
+        // its mean lands inside (0.1, 0.9), failing final `validate_params`.
+        struct BimodalHoleProcess;
+        impl ProcessModel for BimodalHoleProcess {
+            type State = ParticleState;
+            type Scratch = ();
+            fn n_compartments(&self) -> usize { 1 }
+            fn n_transitions(&self) -> usize { 1 }
+            fn initial_state_draw(&self, _: &[f64], _: &mut StatefulRng) -> Result<ParticleState, SimError> {
+                Ok(ParticleState::new(1, 1, 0))
+            }
+            fn step(
+                &self, _: &mut ParticleState, _: &[f64], _: f64, _: f64,
+                _: Option<&[f64]>, _: &mut StatefulRng, _: &mut (), _: &[usize],
+            ) -> Result<(), SimError> { Ok(()) }
+            fn new_scratch(&self) -> () {}
+            fn validate_params(&self, params: &[f64], _t: f64, _dt: f64) -> Result<(), SimError> {
+                if params[0] > 0.25 && params[0] < 0.75 {
+                    return Err(SimError::InvalidNoiseAllocation {
+                        process: "hole".into(),
+                        reason: sim::error::NoiseAllocationError::RowSumMismatch {
+                            output: "o".into(),
+                            sum: 2.0,
+                        },
+                    });
+                }
+                Ok(())
+            }
+        }
+        struct SymmetricBimodalObs;
+        impl ObservationModel<ParticleState> for SymmetricBimodalObs {
+            fn log_likelihood(&self, _: &ParticleState, _: usize, params: &[f64]) -> f64 {
+                // Equal peaks at 0.0 and 1.0.
+                let d0 = (params[0] - 0.0).abs();
+                let d1 = (params[0] - 1.0).abs();
+                let d = d0.min(d1);
+                -0.5 * (d / 0.15).powi(2)
+            }
+            fn n_observations(&self) -> usize { 1 }
+            fn obs_time(&self, _: usize) -> f64 { 1.0 }
+            fn n_streams(&self) -> usize { 1 }
+            fn sample(&self, _: &ParticleState, _: usize, _: &[f64], _: &mut StatefulRng) -> Vec<f64> { vec![] }
+            fn mean(&self, _: &ParticleState, _: usize, _: &[f64]) -> Vec<f64> { vec![] }
+        }
+        let ep = vec![EstimatedParam {
+            name: "theta".into(), index: 0, initial: 0.5,
+            transform: Transform::Identity,
+        }];
+        let cfg = IF2Config {
+            n_particles: 200, n_iterations: 1,
+            cooling: sim::inference::if2::CoolingSchedule { fraction: 0.9, target_iters: 50 },
+            simplex_groups: vec![],
+            steps: vec![If2Step::every_observation(ZSd::new(0.6).unwrap())],
+            dt: 1.0, t_start: 0.0, skip_first_obs_from_loglik: false,
+            max_substeps: sim::inference::degeneracy::ITER_BUDGET,
+            binomial: sim::rng::BinomialAlgorithm::Btpe,
+        };
+        let err = match run_if2(&BimodalHoleProcess, &SymmetricBimodalObs, &[0.5], &ep, &cfg, 42) {
+            Err(e) => e,
+            Ok(_) => panic!("expected final swarm-mean validation error"),
+        };
+        assert!(
+            matches!(err, SimError::Validation(ref msg) if msg.contains("final swarm-mean")),
+            "expected final swarm-mean validation error, got {err:?}"
+        );
+    }
+}
